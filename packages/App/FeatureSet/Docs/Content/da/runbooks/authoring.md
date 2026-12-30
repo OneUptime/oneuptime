@@ -159,7 +159,7 @@ fi
 
 Et trin kører som imagets bruger `node` (UID 1000), hvis hjemmemappe er `/home/node`: montér de nøgler og den kubeconfig, dine trin bruger, på `/home/node/.ssh` og `/home/node/.kube`, så den bruger kan læse dem. Imaget har Debians grundlæggende kommandoer samt `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` og `xz`.
 
-Hvis den valgte Runner er offline, når kørslen når dette trin, venter trinnet op til **claim timeout** (2 minutter som standard) og fejler derefter på grund af timeout. Tilføj en agent under **Runbooks → Runbook-agenter**, før du regner med et Bash-trin.
+Hvis den valgte Runner er offline, når kørslen når dette trin, venter trinnet op til **claim timeout** (2 minutter som standard) og fejler derefter på grund af timeout. Tilføj en agent under **Runbooks → Runnere**, før du regner med et Bash-trin.
 
 > [!TIP]
 > Hold adgangskoder og tokens ude af scriptet. Gem dem som hemmelige [runbook-variabler](/docs/runbooks/variables), og skriv `{{global.variables.NAME}}`, hvor værdien skal stå: Runneren modtager scriptet med værdien indsat, og trinnets output viser `[REDACTED]` i stedet.

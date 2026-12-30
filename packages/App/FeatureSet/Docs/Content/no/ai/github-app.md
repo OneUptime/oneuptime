@@ -179,7 +179,7 @@ En kjøring av den typen er allerede aktiv på denne issuen eller pull requesten
 :::
 
 :::details Den bekreftet og ble så stille lenge
-Sjekk at Runneren som repositoriet velger, er tilkoblet under **Runbooks → Runbook-agenter**. Et repositorium som ikke velger noen, jobber på en global Runner, og innstillingene i Kode viser om en er tilkoblet. Uten en tilkoblet Runner feiler kjøringen etter 30 minutter, og tråden får beskjed.
+Sjekk at Runneren som repositoriet velger, er tilkoblet under **Runbooks → Runnere**. Et repositorium som ikke velger noen, jobber på en global Runner, og innstillingene i Kode viser om en er tilkoblet. Uten en tilkoblet Runner feiler kjøringen etter 30 minutter, og tråden får beskjed.
 :::
 
 :::details Den sier at pull requesten kommer fra en fork
@@ -191,5 +191,5 @@ En revisjon trenger en branch i dette repositoriet. Be om en gjennomgang i stede
 :::cards
 - [Kode](/docs/ai/ai-agent): Den samme agenten, spurt i et repositorium eller startet fra et unntak, et spor eller en undersøkelse.
 - [GitHub-integrasjon](/docs/self-hosted/github-integration): Opprett og konfigurer GitHub App på en selvhostet instans.
-- [Runbook-agenter](/docs/runbooks/agents): Workeren som utfører hver kjøring.
+- [Runnere](/docs/runbooks/agents): Workeren som utfører hver kjøring.
 :::

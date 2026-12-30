@@ -56,7 +56,10 @@ import ValueFormatter, {
   ValueFormatterOptions,
 } from "Common/Utils/ValueFormatter";
 import { writeFigureInLanguage } from "Common/Types/DateLanguage";
-import { getUnitNameInLanguage } from "Common/UI/Components/Charts/Utils/UnitNames";
+import {
+  getUnitNameInLanguage,
+  isTypedUnit,
+} from "Common/UI/Components/Charts/Utils/UnitNames";
 import {
   AvailableChartColorsKeys,
   ChartColorValue,
@@ -210,6 +213,11 @@ export interface ComponentProps {
   widgetWidthInPx?: number | undefined;
   // The widget says what its chart is already, right above it (ChartGroup).
   isTitledByWidget?: boolean | undefined;
+  /*
+   * A dashboard's chart: a unit that is not its metric's own was typed in
+   * the widget's settings, and a word of theirs reads as typed (UnitNames).
+   */
+  areUnitsTyped?: boolean | undefined;
   /*
    * Called with the FULL replacement queryConfigs array when a chart
    * control changes query-level state (currently: the per-chart Top-N /
@@ -983,6 +991,8 @@ interface PanelMember {
   series: Array<SeriesPoint>;
   // Effective display unit: metricAliasData.legendUnit || MetricType.unit.
   unit: string;
+  // A person typed it on a dashboard's widget, over the metric's own.
+  isUnitTyped: boolean;
   metricName: string;
 }
 
@@ -3252,6 +3262,12 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           series: buildQuerySeries(queryConfig, result),
           unit:
             queryConfig.metricAliasData?.legendUnit || metricType?.unit || "",
+          isUnitTyped:
+            props.areUnitsTyped === true &&
+            isTypedUnit(
+              queryConfig.metricAliasData?.legendUnit,
+              metricType?.unit,
+            ),
           metricName:
             queryConfig.metricQueryData.filterData.metricName?.toString() || "",
         };
@@ -3377,16 +3393,6 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
 
       const unit: string = firstMember.unit;
       const queryMetricName: string = firstMember.metricName;
-      /*
-       * The reader's language: the value axis, its tooltip, the series list
-       * and the threshold lines write a figure in their digits, decimal sign
-       * and percent sign, and a unit by its symbol, as the tiles beside a
-       * chart and its time axis do (#8349, #8284).
-       */
-      const formatterOptions: ValueFormatterOptions = {
-        metricName: queryMetricName,
-        language: translator.language,
-      };
 
       /*
        * Show "%" on the y-axis legend for any percent-like metric — both
@@ -3590,6 +3596,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
           const unitName: string =
             getUnitNameInLanguage(member.unit, sentence, {
               metricName: member.metricName,
+              isTyped: member.isUnitTyped,
             }) || member.unit;
 
           if (unitName && !names.includes(unitName)) {
@@ -3885,11 +3892,15 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
         makeResolveColor,
         hasColorCustomization,
         unitLabel: unit
-          ? getUnitNameInLanguage(unit, translator, formatterOptions)
+          ? getUnitNameInLanguage(unit, translator, {
+              metricName: queryMetricName,
+              isTyped: firstMember.isUnitTyped,
+            })
           : "",
         secondAxisUnitLabel: secondAxisLead
           ? getUnitNameInLanguage(secondAxisUnit, translator, {
               metricName: secondAxisLead.metricName,
+              isTyped: secondAxisLead.isUnitTyped,
             }) || secondAxisUnit
           : undefined,
         // Each scale of its own, by its unit's name (issue #10080).
@@ -3898,6 +3909,7 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
               return (
                 getUnitNameInLanguage(ownScaleLead.unit, translator, {
                   metricName: ownScaleLead.metricName,
+                  isTyped: ownScaleLead.isUnitTyped,
                 }) || ownScaleLead.unit
               );
             })
@@ -4489,7 +4501,9 @@ const MetricCharts: FunctionComponent<ComponentProps> = (
             },
             hasColorCustomization: Boolean(formulaConfig.color),
             unitLabel: formulaUnit
-              ? getUnitNameInLanguage(formulaUnit, translator)
+              ? getUnitNameInLanguage(formulaUnit, translator, {
+                  isTyped: props.areUnitsTyped,
+                })
               : "",
             valueFormatter: (value: number): string => {
               return ValueFormatter.formatValue(value, formulaUnit, {

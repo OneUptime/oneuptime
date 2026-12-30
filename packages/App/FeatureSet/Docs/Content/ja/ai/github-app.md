@@ -191,5 +191,5 @@ AI が書いたプルリクエストは、Issue を読んだ新しいコント�
 :::cards
 - [コード](/docs/ai/ai-agent): リポジトリで頼むか、例外、トレース、調査から開始する同じエージェントです。
 - [GitHub 統合](/docs/self-hosted/github-integration): セルフホストのインスタンスで GitHub App を作成して設定します。
-- [Runbook エージェント](/docs/runbooks/agents): すべての実行を担うワーカーです。
+- [Runner](/docs/runbooks/agents): すべての実行を担うワーカーです。
 :::

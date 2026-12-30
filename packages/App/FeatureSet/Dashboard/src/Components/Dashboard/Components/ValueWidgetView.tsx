@@ -26,9 +26,7 @@ import { getValueMappingWords } from "./DashboardMappedValue";
 import Icon from "Common/UI/Components/Icon/Icon";
 import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import { ReadingDirection } from "Common/Types/ReadingDirection";
@@ -1664,7 +1662,7 @@ const ValueWidgetView: FunctionComponent<ValueWidgetViewProps> = (
    */
   const valueLineDirection: ReadingDirection | undefined = getLineDirection(
     shownWords ? shownWords.text : shownUnit,
-    getWidgetPageLanguage(translator.language),
+    translator.language,
   );
 
   /*

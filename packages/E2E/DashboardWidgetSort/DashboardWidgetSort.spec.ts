@@ -2414,6 +2414,10 @@ test.describe("a list on a public dashboard", () => {
   }: {
     page: Page;
   }, testInfo: TestInfo) => {
+    // Its frames are counted after the tap (waitForFrames), so recorded.
+    await recordDrawnBoxes(page, {
+      selector: `[data-testid="dashboard-honeycomb-tooltip"]`,
+    });
     await page.goto(`${PUBLIC_PATH}?view=honeycomb`);
 
     const tiles: Locator = page.getByTestId("dashboard-honeycomb-tile");

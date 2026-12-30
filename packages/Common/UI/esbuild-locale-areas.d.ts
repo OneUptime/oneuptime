@@ -1,12 +1,13 @@
 /*
  * Types for esbuild-locale-areas.js: which of a language's words each part
- * of a frontend needs, read from a build of it (#12408).
+ * of a frontend needs, read from a build of it (#12408, #22102).
  */
 
 import type {
   LocaleAreaPlan,
   LocaleDataSources,
   RuntimeLocaleTree,
+  SpelledLocalesPlan,
 } from "./esbuild-locales";
 
 // What esbuild's metafile says of a build, as far as the plan reads it.
@@ -77,6 +78,16 @@ export function planLocaleAreas(
   config: Record<string, unknown>,
 ): Promise<LocaleAreaPlan | null>;
 
+/*
+ * Plans which words of a language a build ships for the locales plugin that
+ * asks for only those its code spells, and hands it the plan: null when no
+ * plugin of `config` asks.
+ */
+export function planSpelledLocales(
+  esbuild: unknown,
+  config: Record<string, unknown>,
+): Promise<SpelledLocalesPlan | null>;
+
 // The files a build wrote its languages' shards to, by absolute path.
 export function getLocaleShardFiles(
   metafile: LocaleAreaMetafile,
@@ -85,3 +96,8 @@ export function getLocaleShardFiles(
 
 // What a build says of its plan.
 export function describeLocaleAreaPlan(plan: LocaleAreaPlan): string;
+
+// What it says of a plan of the words its code spells.
+export function describeSpelledPlan(
+  plan: Pick<SpelledLocalesPlan, "sentences" | "spelled">,
+): string;

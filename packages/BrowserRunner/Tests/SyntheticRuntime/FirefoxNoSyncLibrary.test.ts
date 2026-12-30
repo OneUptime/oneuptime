@@ -19,8 +19,8 @@ import { SyntheticMonitorWorkerConfig } from "../../src/SyntheticRuntime/Synthet
  * profile, so SyntheticBrowser preloads Native/synthetic-no-sync.c, which
  * turns both into no-ops. That only works while every sync Firefox issues goes
  * through those two libc functions. SyntheticBrowser.test.ts pins the launch
- * options against fakes and Tests/Build/ProbeFirefoxNoSyncLibrary.test.ts pins
- * the image step; neither can see a Firefox that syncs some other way -- a raw
+ * options against fakes and Tests/Ops/ContainerImageHardening.test.js pins the
+ * image step; neither can see a Firefox that syncs some other way -- a raw
  * syscall, sync_file_range(), a helper process that does not inherit the
  * preload. Then every Firefox check silently goes back to waiting on the disk.
  * This test fails instead.
@@ -36,10 +36,10 @@ import { SyntheticMonitorWorkerConfig } from "../../src/SyntheticRuntime/Synthet
  *   records the visit in Places) and close.
  *
  * Both go through the real SyntheticBrowser.start(). The library it preloads
- * lives at a fixed, root-owned path that exists only in the probe image, so
- * the test cannot put it there. Instead it makes SyntheticBrowser see that
- * path as present, and the browser wrapper -- the one piece standing in for
- * the image -- hands Firefox the library this test compiled wherever
+ * lives at a fixed, root-owned path that only the browser runner's image has.
+ * To run elsewhere too, the test makes SyntheticBrowser see that path as
+ * present, and the browser wrapper -- the one piece standing in for the
+ * image -- hands Firefox the library this test compiled wherever
  * SyntheticBrowser asked for the image's. Everything else is the production
  * path: the environment SyntheticBrowser builds, Playwright passing it to the
  * browser, and Firefox passing it on to its own processes.
@@ -50,7 +50,7 @@ const SHIM_SOURCE_PATH: string = path.resolve(
   "../../src/SyntheticRuntime/Native/synthetic-no-sync.c",
 );
 
-// The flags of the Dockerfile.tpl step, which ProbeFirefoxNoSyncLibrary.test.ts pins.
+// The flags of the Dockerfile.tpl step.
 const GCC_ARGUMENTS: string[] = [
   "-shared",
   "-fPIC",
@@ -273,7 +273,7 @@ describe("Firefox no-sync library tooling", () => {
      */
     if (isCi()) {
       throw new Error(
-        `The real-browser no-sync test needs gcc and strace and must not be skipped on CI: ${UNAVAILABLE_REASON}. Install them on the runner (see .github/workflows/test.probe.yaml).`,
+        `The real-browser no-sync test needs gcc and strace and must not be skipped on CI: ${UNAVAILABLE_REASON}. The test stage of packages/BrowserRunner/Dockerfile.tpl has them.`,
       );
     }
   });

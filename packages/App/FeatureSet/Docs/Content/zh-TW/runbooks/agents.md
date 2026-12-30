@@ -174,7 +174,7 @@ docker rm -f oneuptime-runner
 
 ### 選擇 Runner
 
-開啟步驟的 **更多欄位** ：其中的 **Runner** 下拉式清單會列出專案中的所有 Runner 以及它們是否已連線，摺疊後的那一行會顯示步驟執行所在的 Runner。如果專案中還沒有 Runner，步驟會提示這一點，並引導您前往 **Runbooks › Runners** 。 第一個選項就是未選擇 Runner 的步驟執行所在的位置：標有 **專案預設** 的 [專案預設 Runner](#專案預設-runner) ；如果沒有，對於 JavaScript 步驟則是 **全域 Runner** 。
+開啟步驟的 **更多欄位** ：其中的 **Runner** 下拉式清單會列出專案中的所有 Runner 以及它們是否已連線，摺疊後的那一行會顯示步驟執行所在的 Runner。如果專案中還沒有 Runner，步驟會提示這一點，並引導您前往 **運行手冊 › Runner** 。 第一個選項就是未選擇 Runner 的步驟執行所在的位置：標有 **專案預設** 的 [專案預設 Runner](#專案預設-runner) ；如果沒有，對於 JavaScript 步驟則是 **全域 Runner** 。
 
 ### 儲存步驟
 

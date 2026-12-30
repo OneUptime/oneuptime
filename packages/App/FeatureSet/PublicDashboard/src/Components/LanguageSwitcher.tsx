@@ -1,3 +1,4 @@
+import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "Common/Types/Dashboard/DashboardLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import {
   StatusPageLanguage,
@@ -6,7 +7,6 @@ import {
 import MoreMenu from "Common/UI/Components/MoreMenu/MoreMenu";
 import MoreMenuItem from "Common/UI/Components/MoreMenu/MoreMenuItem";
 import {
-  changeVisitorLanguage,
   getCurrentVisitorLanguage,
   onVisitorLanguageChanged,
 } from "Common/UI/Utils/VisitorLanguage";
@@ -17,7 +17,7 @@ import React, {
   useState,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "../Utils/i18n";
+import { showPageInLanguage } from "../Utils/WidgetWords";
 
 export const LANGUAGE_SWITCHER_TEST_ID: string =
   "public-dashboard-language-switcher";
@@ -33,7 +33,9 @@ export const getLanguageChoiceTestId: (code: string) => string = (
 /*
  * Compact toolbar language switcher matching ThemeMenu beside it: a globe
  * icon button opening the 18 supported languages in their native names,
- * persisting the visitor's choice in localStorage so reloads keep it.
+ * persisting the visitor's choice in localStorage so reloads keep it. The
+ * whole page follows a pick at once, its widgets' words loaded first
+ * (WidgetWords.ts).
  */
 const LanguageSwitcher: FunctionComponent = (): ReactElement => {
   const { i18n } = useTranslation();
@@ -67,12 +69,7 @@ const LanguageSwitcher: FunctionComponent = (): ReactElement => {
     }
 
     setCurrentLanguage(code);
-
-    if (typeof i18n?.changeLanguage === "function") {
-      void i18n.changeLanguage(code);
-    } else {
-      void changeVisitorLanguage(code);
-    }
+    void showPageInLanguage(code);
   };
 
   return (

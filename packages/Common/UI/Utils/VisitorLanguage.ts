@@ -12,21 +12,24 @@ import {
   leaveIsolatesOutOfCopiedText,
   setCodeApartWith,
 } from "./CodeReadsAsWritten";
+import { followLanguageForDates } from "./DateDisplayLanguage";
+import { followLanguageForPage } from "./PageLanguage";
 
 /*
- * THE WORDS A PAGE'S VISITOR READS, IN THE BROWSER'S LANGUAGE.
+ * THE LANGUAGE A PAGE'S VISITOR READS.
  *
- * A public dashboard's visitor picks no language: there is no menu to pick
- * one from, and nothing remembers one. What the page has words for in their
- * language - a locale file of its own, as every frontend has - it says in
- * the first language of theirs it speaks, as the browser lists them
- * (navigator.languages), and everything else in English.
+ * A public dashboard speaks the language its visitor picked in the
+ * toolbar's language menu, which their browser remembers under the key the
+ * page names (storageKey). A visitor who picked none reads the first of
+ * their browser's languages the page has words for (navigator.languages),
+ * else English.
  *
- * Unlike a frontend whose every screen is translated, the page itself does
- * not follow: <html lang> and <html dir> stay as the server drew them, and
- * dates keep their English. A screen that speaks the visitor's language
- * says so itself (PageScreenCard's lang and dir), so a Persian one reads
- * right to left on a page laid out left to right.
+ * The page's own words are in locale files of its own, as every frontend's
+ * are. The Dashboard's widgets on it have theirs in the Dashboard's, which
+ * the page loads with the board (addVisitorWords, #22102). So the page
+ * follows its language as a whole, as every translated frontend does: its
+ * dates and numbers, <html lang>, and <html dir>, so a Persian dashboard
+ * reads right to left.
  */
 
 /*
@@ -59,6 +62,9 @@ export interface StartVisitorTranslationOptions {
    */
   storageKey?: string | undefined;
 }
+
+// The one namespace every word of the page is in: i18next's own default.
+const NAMESPACE: string = "translation";
 
 const getStoredVisitorLanguage: (
   storageKey: string | undefined,
@@ -124,6 +130,10 @@ export const startVisitorTranslation: (
    */
   setCodeApartWith(setCodeApartInSentence);
 
+  // The dates and <html>, from the first render on and on every switch.
+  followLanguageForDates(i18n);
+  followLanguageForPage(i18n);
+
   void i18n
     .use(initReactI18next)
     .use(codeReadsAsWrittenPostProcessor)
@@ -159,6 +169,19 @@ export const onVisitorLanguageChanged: (
   return (): void => {
     i18n.off?.("languageChanged", listener);
   };
+};
+
+/*
+ * More words of one of the page's languages, loaded while it runs: the
+ * widgets' (#22102). Where the page words a text itself, its own words
+ * stay. What is on the page draws them from its next render, so they are
+ * added before the page is drawn in the language, or switched to it.
+ */
+export const addVisitorWords: (
+  language: string,
+  words: Record<string, string>,
+) => void = (language: string, words: Record<string, string>): void => {
+  i18n.addResourceBundle(language, NAMESPACE, words, true, false);
 };
 
 export const changeVisitorLanguage: (code: string) => Promise<void> = async (

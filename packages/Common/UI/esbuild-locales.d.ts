@@ -65,6 +65,13 @@ export interface RuntimeLocalesPluginOptions {
    */
   areas?: LocaleAreasOptions | undefined;
   /*
+   * Ship of each language but the fallback only the words the bundle's own
+   * code spells (esbuild-locale-areas.js): the public dashboard's, which
+   * draws the Dashboard's widgets (#22102). It takes neither areas nor
+   * shipsWholeLocales beside it.
+   */
+  onlySpelled?: OnlySpelledOptions | undefined;
+  /*
    * Ship each language but the fallback with its words set as it sets a
    * line (Common/Types/NoBreakSpaces), its parts too, and say so in its
    * module (NO_BREAK_SPACES_SET_EXPORT): the Dashboard's and the Admin
@@ -113,6 +120,15 @@ export interface LocaleAreasOptions {
   dataSources?: LocaleDataSources | undefined;
 }
 
+export interface OnlySpelledOptions {
+  /*
+   * Absolute paths of modules, or of directories of them, that are in the
+   * bundle and whose words the page never draws: those words, and those of
+   * the code only they load, do not count as spelled.
+   */
+  except?: ReadonlyArray<string> | undefined;
+}
+
 export interface RuntimeLocalesPlugin {
   name: string;
   setup: (build: unknown) => void;
@@ -143,6 +159,16 @@ export interface LocaleAreaPlan {
   digest: string;
 }
 
+// The plan of what a build that ships only the words its code spells ships.
+export interface SpelledLocalesPlan {
+  // Every sentence of the fallback (getLocaleSentences).
+  sentences: Set<string>;
+  // The words the code spells: sentences, and paths of nested entries.
+  spelled: Set<string>;
+  // A digest of the words, which a locale's cached module is kept by.
+  digest: string;
+}
+
 // A language's parts: its core and each shard's entries, by the plan's indices.
 export interface LocaleSplit {
   core: RuntimeLocaleTree;
@@ -157,6 +183,14 @@ export interface LocaleAreasHandle {
   readFallback: () => RuntimeLocaleTree;
   analyze: () => void;
   split: (plan: LocaleAreaPlan) => void;
+  whole: () => void;
+}
+
+// The same for a plugin made with onlySpelled.
+export interface SpelledLocalesHandle {
+  readFallback: () => RuntimeLocaleTree;
+  analyze: () => void;
+  keepSpelled: (plan: SpelledLocalesPlan) => void;
   whole: () => void;
 }
 
@@ -235,6 +269,15 @@ export function getSentenceOfKey(key: string, sentences: Set<string>): string;
 // The sentences of a parsed fallback locale: one for each key and its plural forms.
 export function getLocaleSentences(fallback: RuntimeLocaleTree): Set<string>;
 
+// The paths code reads a fallback locale's nested entries by: "header.help".
+export function getNestedPaths(fallback: RuntimeLocaleTree): Set<string>;
+
+// A shipped locale with only the words the plan says the code spells.
+export function getSpelledLocale(
+  locale: RuntimeLocaleTree,
+  plan: Pick<SpelledLocalesPlan, "sentences" | "spelled">,
+): RuntimeLocaleTree;
+
 // A shipped locale in its parts, by the plan.
 export function splitLocaleByPlan(
   locale: RuntimeLocaleTree,
@@ -265,3 +308,8 @@ export function createRuntimeLocalesPlugin(
 export function getLocaleAreasHandle(
   plugin: unknown,
 ): LocaleAreasHandle | undefined;
+
+// The handle of a plugin made with onlySpelled; undefined for any other.
+export function getSpelledLocalesHandle(
+  plugin: unknown,
+): SpelledLocalesHandle | undefined;

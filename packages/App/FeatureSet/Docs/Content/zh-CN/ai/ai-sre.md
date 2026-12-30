@@ -143,7 +143,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 AI 代理页面上代理状态旁的 **⋯** 菜单中的 **测试连接** 会通过代理运行 `kubectl version` 和 `kubectl auth can-i --list` 并显示结果：它能访问什么，以及它被允许做什么。如果页面显示代理未连接，请使用 `kubectl logs -n oneuptime-agent -l component=ai-agent --tail=100` 读取它的日志。设置了 **固定的服务名称** 的密钥无法注册代理——请给 chart 一个没有该设置的密钥。当服务器拒绝注册时，日志会说明这一拒绝是否会自行解除（之前的代理 Pod 仍在上报，或旧的集群内 Runner 在升级期间仍在关闭），或者需要更改什么。同一菜单中的 **重置代理** 会在您确认后让服务器忘记代理的密钥；Pod 会在几分钟内自动重新连接。
 
-Kubernetes AI 代理不是 Runner，也永远不会出现在 运行手册 → Runbook 代理 下。它只使用自己的 ServiceAccount，因此 OneUptime 永远不会向它提供凭据，它永远不会被用作运行手册的 Bash/SSH 主机，也永远不会被接受为 AI 规则的命令 Runner。
+Kubernetes AI 代理不是 Runner，也永远不会出现在 运行手册 → Runner 下。它只使用自己的 ServiceAccount，因此 OneUptime 永远不会向它提供凭据，它永远不会被用作运行手册的 Bash/SSH 主机，也永远不会被接受为 AI 规则的命令 Runner。
 
 ### AI 可以执行的操作——由代理设置
 

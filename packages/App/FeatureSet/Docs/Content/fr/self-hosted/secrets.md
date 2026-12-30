@@ -204,7 +204,7 @@ Ce qu'une sonde présente pour s'enregistrer comme sonde globale. Les sondes dé
 
 ### Clés des sondes et des agents Runbook
 
-Les sondes globales et l'agent Runbook fournis présentent `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` et `GLOBAL_RUNNER_KEY`, et se réenregistrent avec elles à chaque démarrage : définissez une nouvelle valeur dans `config.env` et exécutez `npm start`, sans interruption de la supervision. Une sonde ou un agent Runbook ajouté à un projet a une clé que OneUptime a créée : le bouton **Réinitialiser la clé de la sonde** sur la page de la sonde, ou le bouton **Réinitialiser la clé de l'agent Runbook** sur la page de l'agent Runbook, en crée une nouvelle, que vous donnez ensuite à la sonde ou à l'agent Runbook. Renouveler `ENCRYPTION_SECRET` garde chacune de ces clés fonctionnelle.
+Les sondes globales et l'agent Runbook fournis présentent `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` et `GLOBAL_RUNNER_KEY`, et se réenregistrent avec elles à chaque démarrage : définissez une nouvelle valeur dans `config.env` et exécutez `npm start`, sans interruption de la supervision. Une sonde ou un agent Runbook ajouté à un projet a une clé que OneUptime a créée : le bouton **Réinitialiser la clé de la sonde** sur la page de la sonde, ou le bouton **Réinitialiser la clé du Runner** sur la page de l'agent Runbook, en crée une nouvelle, que vous donnez ensuite à la sonde ou à l'agent Runbook. Renouveler `ENCRYPTION_SECRET` garde chacune de ces clés fonctionnelle.
 
 ### Mots de passe des magasins de données
 

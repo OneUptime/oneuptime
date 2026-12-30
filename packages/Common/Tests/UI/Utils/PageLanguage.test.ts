@@ -239,12 +239,12 @@ describe("which way the page is read, for code that places things itself", () =>
 });
 
 /*
- * The frontends with an i18n set-up that leave <html> as the server drew it,
- * and why. A public dashboard translates only the screens it draws while it
- * moves onto a new version of OneUptime, cannot load or hits an error, in
- * its visitor's browser language (Common/UI/Utils/VisitorLanguage): the
- * dashboard itself is not translated, so the page keeps its language, and
- * each of those screens says its own (PageScreenCard).
+ * The frontends whose set-up is their visitor's language (Common/UI/Utils/
+ * VisitorLanguage), which hands the instance over for them. A public
+ * dashboard left <html> as the server drew it while only its toolbar and
+ * its error screens were translated. Its widgets speak the visitor's
+ * language too since #22102, so the page says it, and a Persian one reads
+ * right to left.
  */
 const VISITOR_LANGUAGE_FRONTENDS: Array<string> = ["PublicDashboard"];
 
@@ -267,7 +267,7 @@ describe("each translated frontend follows its language on <html>", () => {
     },
   );
 
-  test("every frontend with an i18n set-up is one of them, or says why not", () => {
+  test("every frontend with an i18n set-up is one of them", () => {
     const withI18n: Array<string> = fs
       .readdirSync(FEATURE_SETS)
       .filter((folder: string): boolean => {
@@ -289,7 +289,7 @@ describe("each translated frontend follows its language on <html>", () => {
   });
 
   test.each(VISITOR_LANGUAGE_FRONTENDS)(
-    "%s's i18n set-up starts its visitor's language, and leaves <html> alone",
+    "%s's i18n set-up starts its visitor's language, which hands its instance over",
     (frontend: string) => {
       const source: string = fs.readFileSync(
         path.join(FEATURE_SETS, frontend, "src", "Utils", "i18n.ts"),
@@ -299,8 +299,18 @@ describe("each translated frontend follows its language on <html>", () => {
       expect(source).toContain(
         'import { startVisitorTranslation } from "Common/UI/Utils/VisitorLanguage";',
       );
+      expect(source).toContain("startVisitorTranslation(");
+      // Said once, where it starts, not again here.
       expect(source).not.toContain("followLanguageForPage");
       expect(source).not.toContain("documentElement");
+
+      const visitorLanguage: string = fs.readFileSync(
+        path.resolve(__dirname, "../../../UI/Utils/VisitorLanguage.ts"),
+        "utf8",
+      );
+
+      expect(visitorLanguage).toContain("followLanguageForPage(i18n);");
+      expect(visitorLanguage).not.toContain("documentElement");
     },
   );
 });

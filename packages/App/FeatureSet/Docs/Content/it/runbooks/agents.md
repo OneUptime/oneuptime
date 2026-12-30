@@ -53,7 +53,7 @@ Con i Runner, quei passaggi vengono eseguiti su un host che controlli tu, e sei 
 
 ## Runner globali
 
-I Runner globali sono i Runner che OneUptime esegue per ogni progetto. Un passaggio JavaScript che non sceglie un Runner proprio viene eseguito su uno di questi, a meno che il progetto non abbia un [Runner predefinito](#il-runner-predefinito-del-progetto), così puoi scriverlo prima di installare qualsiasi cosa. **Runbook → Agenti di runbook** li elenca sotto **Runner globali**, sopra i tuoi Runner, e il menu a discesa **Runner** di un passaggio JavaScript propone per primo **Runner globale**, o subito dopo il Runner predefinito del progetto. Il menu a discesa di un passaggio Bash, SSH o kubectl lo mostra per ultimo, in grigio, con **Esegue solo passaggi JavaScript.** Quei passaggi vengono eseguiti su un Runner tuo, nella tua rete, mai su uno condiviso da tutti i progetti.
+I Runner globali sono i Runner che OneUptime esegue per ogni progetto. Un passaggio JavaScript che non sceglie un Runner proprio viene eseguito su uno di questi, a meno che il progetto non abbia un [Runner predefinito](#il-runner-predefinito-del-progetto), così puoi scriverlo prima di installare qualsiasi cosa. **Runbook → Runner** li elenca sotto **Runner globali**, sopra i tuoi Runner, e il menu a discesa **Runner** di un passaggio JavaScript propone per primo **Runner globale**, o subito dopo il Runner predefinito del progetto. Il menu a discesa di un passaggio Bash, SSH o kubectl lo mostra per ultimo, in grigio, con **Esegue solo passaggi JavaScript.** Quei passaggi vengono eseguiti su un Runner tuo, nella tua rete, mai su uno condiviso da tutti i progetti.
 
 | | Runner globale | Il tuo Runner |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Un Runner globale precedente a 14.0.94, o avviato con `ONEUPTIME_RUNNER_ENABLE_C
 
 Un amministratore principale può tenere un Runner globale del tutto lontano dalle correzioni di codice: il suo interruttore **Esegue le correzioni di codice con l'IA**, sotto **Altri campi** nella pagina **Runner globali** della Dashboard di amministrazione, è attivo per impostazione predefinita. Disattivato, OneUptime non concede a quel Runner alcuna correzione di codice e non gli consegna il token di alcun repository, quindi esegue solo passaggi JavaScript. Su OneUptime Cloud i Runner globali lavorano solo nei repository GitHub e GitLab, con il token creato per ogni correzione: un repository Forgejo, Gitea o Git si raggiunge con il token proprio della sua connessione, quindi le sue correzioni di codice vengono eseguite su uno dei tuoi Runner, e così quelle di un repository GitLab quando GitLab non lascia che OneUptime crei quel token. GitLab ne crea uno solo per il token di qualcuno con il ruolo Maintainer e lo scope `api`, su GitLab self-managed o GitLab.com Premium o Ultimate. Un'installazione self-hosted che serve più tenant il cui codice deve restare separato può attivare la stessa regola con `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true`; un'installazione a tenant singolo resta invariata.
 
-Scegli uno dei tuoi Runner per un passaggio che deve raggiungere la tua rete, o per tenere il passaggio su host che controlli. Per tenere ogni passaggio sui tuoi Runner, disattiva **Usa i Runner globali** in fondo a **Runbook → Agenti di runbook**. Un passaggio JavaScript che non sceglie alcun Runner viene allora eseguito sul Runner predefinito del progetto oppure, se non ce n'è uno, fallisce, dicendolo, finché non sceglie uno dei tuoi; un passaggio che sceglie uno dei tuoi Runner lo mantiene in ogni caso. Un repository di codice che non sceglie alcun Runner nelle sue impostazioni in Codice lavora anch'esso sul Runner predefinito del progetto oppure, se non ce n'è uno, su un Runner globale, e ha bisogno di uno dei tuoi finché l'interruttore è disattivato; vedi [Codice](/docs/ai/ai-agent#scegli-il-runner-del-repository).
+Scegli uno dei tuoi Runner per un passaggio che deve raggiungere la tua rete, o per tenere il passaggio su host che controlli. Per tenere ogni passaggio sui tuoi Runner, disattiva **Usa i Runner globali** in fondo a **Runbook → Runner**. Un passaggio JavaScript che non sceglie alcun Runner viene allora eseguito sul Runner predefinito del progetto oppure, se non ce n'è uno, fallisce, dicendolo, finché non sceglie uno dei tuoi; un passaggio che sceglie uno dei tuoi Runner lo mantiene in ogni caso. Un repository di codice che non sceglie alcun Runner nelle sue impostazioni in Codice lavora anch'esso sul Runner predefinito del progetto oppure, se non ce n'è uno, su un Runner globale, e ha bisogno di uno dei tuoi finché l'interruttore è disattivato; vedi [Codice](/docs/ai/ai-agent#scegli-il-runner-del-repository).
 
 ### Da dove vengono i Runner globali
 
@@ -85,7 +85,7 @@ Su OneUptime Cloud li esegue OneUptime. Un'installazione self-hosted ne esegue u
 
 Un amministratore principale può aggiungerne altri, per eseguire passaggi e correzioni di codice da altri host: nella Dashboard di amministrazione apri **Impostazioni**, poi **Runner globali**, creane uno ed esegui il comando che dà il suo **Mostra ID e chiave** su un host che raggiunge internet. Mantieni le impostazioni predefinite di quel container: un container avviato con `no-new-privileges`, o senza le capability `SETUID` e `SETGID`, non può eseguire ogni passaggio come un utente a sé, quindi i suoi passaggi vengono eseguiti come l'utente del Runner, ciascuno comunque in un processo proprio, e il suo log lo segnala.
 
-Per disattivare quello incluso, imposta `GLOBAL_RUNNER_REPLICAS=0` nel `config.env` di Docker Compose, oppure `globalRunner.enabled` a `false` nel chart Helm. Senza alcun Runner globale, **Runbook → Agenti di runbook** elenca solo i tuoi Runner, e ogni passaggio JavaScript e ogni repository di codice ne sceglie uno.
+Per disattivare quello incluso, imposta `GLOBAL_RUNNER_REPLICAS=0` nel `config.env` di Docker Compose, oppure `globalRunner.enabled` a `false` nel chart Helm. Senza alcun Runner globale, **Runbook → Runner** elenca solo i tuoi Runner, e ogni passaggio JavaScript e ogni repository di codice ne sceglie uno.
 
 ### Quando un Runner globale smette di inviare heartbeat
 
@@ -110,7 +110,7 @@ La pagina **Runner globali** indica anche la release di ciascuno sotto il suo st
 
 ### 1. Crea il record dell'agente
 
-Vai in **Runbook → Agenti di runbook** e crea un nuovo agente. Fai clic su **Crea: Runner** e compila i suoi campi, tutti in un'unica pagina:
+Vai in **Runbook → Runner** e crea un nuovo agente. Fai clic su **Crea: Runner** e compila i suoi campi, tutti in un'unica pagina:
 
 | Campo | Dove | Note |
 | --- | --- | --- |
@@ -123,9 +123,9 @@ Un Runner applica una modifica alle sue funzionalità al successivo heartbeat; n
 
 ### 2. Copia il comando di installazione
 
-Nella riga del Runner, fai clic su **Mostra istruzioni di configurazione**. La finestra **Configurazione dell'agente Runbook** mostra un comando `docker run` già compilato con l'ID e la chiave di questo Runner. Lo stesso comando si trova nella pagina del Runner, in **Istruzioni di configurazione**.
+Nella riga del Runner, fai clic su **Mostra istruzioni di configurazione**. La finestra **Configurazione del Runner** mostra un comando `docker run` già compilato con l'ID e la chiave di questo Runner. Lo stesso comando si trova nella pagina del Runner, in **Istruzioni di configurazione**.
 
-Solo un Proprietario del progetto, un Amministratore del progetto o un Amministratore dei runbook possono leggere la chiave. Gli altri vedono «Non hai l'autorizzazione per visualizzare la chiave di questo agente Runbook» al posto del comando.
+Solo un Proprietario del progetto, un Amministratore del progetto o un Amministratore dei runbook possono leggere la chiave. Gli altri vedono «Non hai l'autorizzazione per visualizzare la chiave di questo Runner» al posto del comando.
 
 ### 3. Eseguilo su un host della tua infrastruttura
 
@@ -154,11 +154,11 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
 
 ### 4. Verifica che l'agente sia connesso
 
-Torna in **Runbook → Agenti di runbook**. Entro un minuto dall'avvio del container, lo **Stato** del Runner dovrebbe indicare **Connesso**, con un **Visto l'ultima volta** recente. Nella pagina del Runner, la scheda **Stato dell'agente Runbook** mostra la sua **Versione dell'agente Runbook** e il suo **Host**. Se resta **Mai connesso** o **Disconnesso**, vedi [Risoluzione dei problemi](#risoluzione-dei-problemi).
+Torna in **Runbook → Runner**. Entro un minuto dall'avvio del container, lo **Stato** del Runner dovrebbe indicare **Connesso**, con un **Visto l'ultima volta** recente. Nella pagina del Runner, la scheda **Stato del Runner** mostra la sua **Versione del Runner** e il suo **Host**. Se resta **Mai connesso** o **Disconnesso**, vedi [Risoluzione dei problemi](#risoluzione-dei-problemi).
 
 ### 5. Mantieni l'agente aggiornato
 
-Quando un agente esegue una versione più vecchia del tuo OneUptime, accanto alla sua **Versione dell'agente Runbook** compare un segnale di avviso nella sua pagina. Selezionalo per vedere come aggiornarlo: scarica la nuova immagine e rimuovi il container, poi esegui di nuovo il comando di installazione del passaggio 2. Un agente installato dal chart dell'agente Kubernetes si aggiorna invece con il chart.
+Quando un agente esegue una versione più vecchia del tuo OneUptime, accanto alla sua **Versione del Runner** compare un segnale di avviso nella sua pagina. Selezionalo per vedere come aggiornarlo: scarica la nuova immagine e rimuovi il container, poi esegui di nuovo il comando di installazione del passaggio 2. Un agente installato dal chart dell'agente Kubernetes si aggiorna invece con il chart.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -174,7 +174,7 @@ Nei **Passaggi** del tuo runbook, aggiungi un passaggio JavaScript, Bash, SSH o 
 
 ### Scegli il Runner
 
-Apri **Altri campi** del passaggio: il suo menu **Runner** elenca ogni Runner del progetto, con il suo stato di connessione, e la riga chiusa indica il Runner su cui viene eseguito il passaggio. Se il progetto non ne ha ancora, il passaggio lo dice e ti indica **Runbooks › Runners**. La prima scelta è ciò su cui viene eseguito un passaggio che non sceglie alcun Runner: il [Runner predefinito del progetto](#il-runner-predefinito-del-progetto), contrassegnato da **Predefinito del progetto**, oppure, per un passaggio JavaScript, **Runner globale**.
+Apri **Altri campi** del passaggio: il suo menu **Runner** elenca ogni Runner del progetto, con il suo stato di connessione, e la riga chiusa indica il Runner su cui viene eseguito il passaggio. Se il progetto non ne ha ancora, il passaggio lo dice e ti indica **Runbook › Runner**. La prima scelta è ciò su cui viene eseguito un passaggio che non sceglie alcun Runner: il [Runner predefinito del progetto](#il-runner-predefinito-del-progetto), contrassegnato da **Predefinito del progetto**, oppure, per un passaggio JavaScript, **Runner globale**.
 
 ### Salva i passaggi
 
@@ -189,7 +189,7 @@ Ti serve più di un Runner? Creali, poi indirizza ogni passaggio a quello adatto
 
 Un progetto può rendere uno dei propri Runner il suo predefinito, come rende predefinita una configurazione Twilio. Ogni passaggio di runbook che non sceglie alcun Runner viene allora eseguito su di esso: i passaggi Bash, SSH e kubectl, e i passaggi JavaScript, che altrimenti verrebbero eseguiti su un Runner globale. Lo stesso vale per l'IA in ogni repository di codice che non sceglie alcun Runner nelle sue impostazioni in Codice.
 
-Per rendere un Runner il predefinito, vai su **Runbook → Agenti di runbook**, apri il menu **⋯** nella riga del Runner, fai clic su **Imposta come predefinito del progetto** e conferma con **Rendi predefinito del progetto**. Oppure apri il Runner e, nella sua scheda **Impostazione predefinita del progetto**, attiva **Usa come predefinito del progetto**. L'elenco contrassegna il predefinito con **Predefinito del progetto**, accanto al suo nome, e così fa il menu a discesa **Runner** di un passaggio, sulla sua prima scelta. Un progetto ha un solo Runner predefinito: rendere predefinito un altro Runner lo sostituisce. **Non usare più come predefinito del progetto**, nello stesso menu, o l'interruttore nella pagina del Runner, smette di usarlo.
+Per rendere un Runner il predefinito, vai su **Runbook → Runner**, apri il menu **⋯** nella riga del Runner, fai clic su **Imposta come predefinito del progetto** e conferma con **Rendi predefinito del progetto**. Oppure apri il Runner e, nella sua scheda **Impostazione predefinita del progetto**, attiva **Usa come predefinito del progetto**. L'elenco contrassegna il predefinito con **Predefinito del progetto**, accanto al suo nome, e così fa il menu a discesa **Runner** di un passaggio, sulla sua prima scelta. Un progetto ha un solo Runner predefinito: rendere predefinito un altro Runner lo sostituisce. **Non usare più come predefinito del progetto**, nello stesso menu, o l'interruttore nella pagina del Runner, smette di usarlo.
 
 Dove viene eseguito un passaggio che non sceglie alcun Runner:
 
@@ -256,7 +256,7 @@ L'unica cosa che questo non può dirti è fin dove è arrivato uno script prima 
 
 ### Nessun agente online
 
-Se il Runner scelto è offline quando il passaggio viene eseguito, il lavoro attende come `Pending` finché non scade il claim timeout, e poi il passaggio fallisce con "No runbook agent picked up this step before the wait window expired." La pagina **Agenti di runbook** è il posto dove verificare la copertura prima di eseguire un runbook in una situazione reale. Un passaggio su un Runner globale fallisce invece con "No global Runner picked up this step before the wait window expired."
+Se il Runner scelto è offline quando il passaggio viene eseguito, il lavoro attende come `Pending` finché non scade il claim timeout, e poi il passaggio fallisce con "No runbook agent picked up this step before the wait window expired." La pagina **Runner** è il posto dove verificare la copertura prima di eseguire un runbook in una situazione reale. Un passaggio su un Runner globale fallisce invece con "No global Runner picked up this step before the wait window expired."
 
 Perché tu lo sappia prima di un runbook, i proprietari di un Runner, indicati nella sua pagina, vengono avvisati una volta quando va offline, dopo 5 minuti senza heartbeat, e una volta quando torna. Un Runner senza proprietari avvisa i Proprietari del progetto. Ognuno sceglie come esserne avvisato con **Stato del Runner modificato**, in **Impostazioni utente → Impostazioni notifiche**: all'inizio è attivo via email.
 
@@ -296,7 +296,7 @@ Se una chiave viene esposta, reimpostala. La vecchia chiave smette subito di fun
 :::steps
 ### Reimposta la chiave
 
-Apri il Runner da **Runbook → Agenti di runbook**, fai clic su **Reimposta la chiave dell'agente Runbook** e conferma. Il Runner smette di connettersi finché non ha la nuova chiave.
+Apri il Runner da **Runbook → Runner**, fai clic su **Reimposta la chiave del Runner** e conferma. Il Runner smette di connettersi finché non ha la nuova chiave.
 
 ### Esegui il container con la nuova chiave
 
@@ -308,7 +308,7 @@ docker rm -f oneuptime-runner
 
 ### Verifica che si riconnetta
 
-In **Runbook → Agenti di runbook**, lo **Stato** del Runner torna a **Connesso** entro un minuto.
+In **Runbook → Runner**, lo **Stato** del Runner torna a **Connesso** entro un minuto.
 :::
 
 ## Autorizzazioni

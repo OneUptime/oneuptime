@@ -1613,6 +1613,33 @@ then `npm run i18n:validate` from the root.
   [MonitorStoredMetricDescriptionsInLocales](../../packages/App/Tests/Dashboard/MonitorStoredMetricDescriptionsInLocales.test.ts)
   and
   [ExplorerChartDescriptionInReadersLanguage](../../packages/Common/Tests/App/Dashboard/ExplorerChartDescriptionInReadersLanguage.test.tsx).
+- **A public dashboard speaks its visitor's language, all of it.** It is often on a wall or on a
+  customer's screen. Its toolbar, its widgets, their dates and their figures are in one language from
+  the first frame on: the browser's, or the one its visitor picked in the toolbar. A German browser
+  drew a German toolbar over "No incidents found" (#22102). The page loads the widgets' words from
+  the Dashboard's locales, in that one language and only those its code spells, so spell a widget's
+  sentence whole. Enforced by
+  [PublicDashboardLanguage](../../packages/E2E/PublicDashboardTheme/PublicDashboardLanguage.spec.ts),
+  [PublicDashboardWidgetWords](../../packages/Common/Tests/App/PublicDashboard/PublicDashboardWidgetWords.test.ts)
+  and
+  [PublicDashboardWidgetLocales](../../packages/Common/Tests/UI/PublicDashboardWidgetLocales.test.ts).
+- **A widget follows a language picked while its board is open.** A widget draws again only for what
+  changed, and a board on a wall is not loaded again. So a widget asks for the reader's translator as
+  it draws (`useTranslator`), and what it works out once for several draws (`useMemo`) names the
+  language, `translator.language`, beside its data. A table's times, the "Query 1" of a chart whose
+  query has no name and a log chart's axis kept the old language until new data came (#22102).
+  Enforced by
+  [WidgetWordsFollowTheLanguage](../../packages/Common/Tests/App/Dashboard/WidgetWordsFollowTheLanguage.test.tsx).
+- **What a person typed on a dashboard reads as they typed it.** A widget's title, its text, a
+  column's name, a legend and a unit of one's own are never looked up, even where OneUptime has the
+  same word: a gauge of tickets whose unit is "Open" said "12 Öffnen" in German, the button's word
+  (#22102). A unit of measure is still the reader's ("1,5 Stunden"), because the figure is scaled in
+  it. Enforced by
+  [MetricChartTypedUnitInLocale](../../packages/Common/Tests/App/Dashboard/MetricChartTypedUnitInLocale.test.tsx)
+  and
+  [GaugeAndValueWidgetUnitsInLocale](../../packages/Common/Tests/App/Dashboard/GaugeAndValueWidgetUnitsInLocale.test.tsx),
+  and in a browser by
+  [PublicDashboardLanguage](../../packages/E2E/PublicDashboardTheme/PublicDashboardLanguage.spec.ts).
 - **A product's Help > Documentation page reads in the reader's language, its code as written.** A
   page that is one Markdown text holds a text per language (`DocumentationInReadersLanguage`, as Data
   Observability's does, #7531). A page that is a setup guide holds each language's words for every

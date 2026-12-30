@@ -10,9 +10,8 @@
  * served at a few dozen kB/s: 20 minutes in a Dashboard Offline UI group
  * (2026-10-22), 11.7 in another the next day, past the Backups job's
  * 10-minute limit twice on 2026-10-26, and on 14.0.93's release gate an
- * apt-get update that hung for over three hours. Limits
- * (Tests/Ops/BrowserInstallLimits) turned a hung install into a failed job,
- * not a working one.
+ * apt-get update that hung for over three hours. Limits turned a hung install
+ * into a failed job, not a working one.
  *
  * So the browser jobs run in mcr.microsoft.com/playwright, the image
  * Playwright publishes for each version: its Chromium, Firefox and WebKit,
@@ -24,11 +23,10 @@
  * the same minute.
  *
  * This suite holds:
- *   - every job that runs a browser to running in the image, or to
- *     installing browsers under BrowserInstallLimits' limits (the Probe's
- *     job, whose suite needs strace and gcc from apt as well, and which
- *     installs what apt fetched for it from the Actions cache since
- *     2026-11-02: Tests/Ops/ProbeAptCache);
+ *   - every job that runs a browser to running in the image. The browser
+ *     runner's tests need gcc and strace too, which the image lacks: they run
+ *     in the browser runner's own image, which has the browsers of the same
+ *     Playwright (Browser Runner Test, packages/BrowserRunner/Dockerfile.tpl);
  *   - the image's version to the one Playwright every lockfile pins: the
  *     image's browsers are the builds of its own version, and any other
  *     Playwright would look for builds the image does not have;
@@ -68,8 +66,8 @@ const RETRY_WAIT_SECONDS = 10;
 
 /*
  * Every job that runs a browser, "<workflow file> <job>": the Playwright
- * suites of packages/E2E and MobileApp, and the jest suites that drive a
- * real Chromium (BrowserRecorder's vitals, the Probe's synthetic monitors).
+ * suites of packages/E2E and MobileApp, and the jest suite that drives a real
+ * Chromium (BrowserRecorder's vitals).
  */
 const BROWSER_JOBS = [
   // The docs' screenshots drawn again on main (#6823).
@@ -82,9 +80,6 @@ const BROWSER_JOBS = [
   "test.mobile-app.yaml expo-web-export",
   "test.yaml lighthouse",
 ];
-
-// The jobs that install their browsers, and why they do not use the image.
-const INSTALLING_JOBS = {};
 
 // The lockfiles that pin Playwright, and the package each one names it by.
 const LOCKFILES = {
@@ -343,28 +338,7 @@ describe("browser jobs run in the Playwright image", () => {
           return key;
         })
         .sort(),
-    ).toEqual(
-      BROWSER_JOBS.filter((key) => {
-        return !INSTALLING_JOBS[key];
-      }).sort(),
-    );
-  });
-
-  test("every browser job runs in the image or installs its browsers, never neither", () => {
-    for (const key of BROWSER_JOBS) {
-      const { job, steps } = jobs.find((entry) => {
-        return entry.key === key;
-      });
-      expect({
-        job: key,
-        inTheImage: IMAGE.test(imageOf(job)),
-        installs: steps.some(isBrowserInstall),
-      }).toEqual({
-        job: key,
-        inTheImage: !INSTALLING_JOBS[key],
-        installs: Boolean(INSTALLING_JOBS[key]),
-      });
-    }
+    ).toEqual([...BROWSER_JOBS].sort());
   });
 
   test("every job that runs packages/E2E's suites on the runner is a browser job", () => {

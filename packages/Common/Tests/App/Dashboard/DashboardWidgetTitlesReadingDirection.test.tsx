@@ -504,13 +504,19 @@ describe("a metric Table widget: its title and the names in its rows", () => {
     );
   });
 
-  test("on a public dashboard - an English page - an English title is drawn as the page draws it, whatever its visitor reads", async () => {
+  // Its page speaks the visitor's language, as a board in the project does (#22102).
+  test("on a public dashboard an Arabic visitor reads an English title and name left to right, as on the project's own board", async () => {
     setPublicDashboardContext(PUBLIC_DASHBOARD);
     await inLanguage("ar");
     const { container } = await drawTable(ENGLISH_TITLE);
 
-    expectDrawnAsItWas(screen.getByRole("heading", { name: ENGLISH_TITLE }));
-    expectDrawnAsItWas(cellsHolding(container, ENGLISH_SERVICE)[0] || null);
+    expectOneLineReadLeftToRight(
+      screen.getByRole("heading", { name: ENGLISH_TITLE }),
+    );
+    expect(cellsHolding(container, ENGLISH_SERVICE)[0]).toHaveAttribute(
+      "dir",
+      "ltr",
+    );
   });
 });
 

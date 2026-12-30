@@ -82,6 +82,7 @@ const THE_BROWSERS_OWN: Record<string, string> = {
   statusPageLang: "fr",
   statusPageLangUserChoice: "true",
   "oneuptime-public-dashboard-theme": "dark",
+  "public-dashboard-language": "ja",
   // The docs and the API reference.
   "oneuptime-docs-theme": "dark",
   "oneuptime-reference-theme": "dark",

@@ -1,6 +1,11 @@
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../Types/Dashboard/DashboardVariable";
+import {
+  createTranslator,
+  translationKey,
+  Translator,
+} from "../../Types/Translator";
 import DashboardVariableInterpolation, {
   ResolvedVariableValue,
 } from "./VariableInterpolation";
@@ -76,31 +81,58 @@ export const SLO_WIDGET_NAME_MATCH_LIMIT: number = 2;
 
 /*
  * Copy for the states in which a variable-bound widget has nothing to render.
- * Exported so the renderer and its tests share one spelling.
+ * Exported so the renderer and its tests share one spelling. The renderer
+ * draws it in the reader's language; translationKey marks it for the locale
+ * files.
  */
-export const SLO_WIDGET_NO_SELECTION_TEXT: string =
-  "Choose an SLO in the toolbar to see it here.";
+export const SLO_WIDGET_NO_SELECTION_TEXT: string = translationKey(
+  "Choose an SLO in the toolbar to see it here.",
+);
 
-export const SLO_WIDGET_MULTIPLE_SELECTION_TEXT: string =
-  "Choose a single SLO in the toolbar to see it here.";
+export const SLO_WIDGET_MULTIPLE_SELECTION_TEXT: string = translationKey(
+  "Choose a single SLO in the toolbar to see it here.",
+);
 
-export const SLO_WIDGET_VARIABLE_MISSING_TEXT: string =
-  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.";
+export const SLO_WIDGET_VARIABLE_MISSING_TEXT: string = translationKey(
+  "The dashboard variable this widget follows was removed. Edit the widget to choose an SLO.",
+);
 
-export type GetSloWidgetNotFoundTextFunction = (sloName: string) => string;
+const SLO_WIDGET_NOT_FOUND_TEMPLATE: string = translationKey(
+  "No active SLO is named “{{name}}”.",
+);
 
-export const getSloWidgetNotFoundText: GetSloWidgetNotFoundTextFunction = (
+const SLO_WIDGET_AMBIGUOUS_TEMPLATE: string = translationKey(
+  "More than one SLO is named “{{name}}”. Rename one, or pin this widget to an SLO.",
+);
+
+/*
+ * The two that name the SLO the reader picked, in the language of the
+ * translator given - each language sets the name in its own quotation
+ * marks - and in English without one.
+ */
+export type GetSloWidgetNameTextFunction = (
   sloName: string,
+  translator?: Translator | undefined,
+) => string;
+
+export const getSloWidgetNotFoundText: GetSloWidgetNameTextFunction = (
+  sloName: string,
+  translator?: Translator | undefined,
 ): string => {
-  return `No active SLO is named “${sloName}”.`;
+  return (translator || createTranslator(undefined)).translateTemplate(
+    SLO_WIDGET_NOT_FOUND_TEMPLATE,
+    { name: sloName },
+  );
 };
 
-export type GetSloWidgetAmbiguousTextFunction = (sloName: string) => string;
-
-export const getSloWidgetAmbiguousText: GetSloWidgetAmbiguousTextFunction = (
+export const getSloWidgetAmbiguousText: GetSloWidgetNameTextFunction = (
   sloName: string,
+  translator?: Translator | undefined,
 ): string => {
-  return `More than one SLO is named “${sloName}”. Rename one, or pin this widget to an SLO.`;
+  return (translator || createTranslator(undefined)).translateTemplate(
+    SLO_WIDGET_AMBIGUOUS_TEMPLATE,
+    { name: sloName },
+  );
 };
 
 export type ResolveSloWidgetSourceFunction = (

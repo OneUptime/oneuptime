@@ -47,7 +47,7 @@ Lo que cambia:
 - **Una sola imagen para cada recurso.** `oneuptime/resource-ai-agent` sirve a los trece tipos de recurso, y `ONEUPTIME_AI_AGENT_RESOURCE_TYPE` indica a cuál sirve un agente. Se ejecuta junto al colector del recurso como un contenedor más, o en la cuenta en la nube a la que sirve, no desde un chart de Helm.
 - **El acceso de escritura es una variable de entorno.** `ONEUPTIME_AI_ALLOW_WRITES=true` en el agente es lo que le permite aplicar correcciones, y `ONEUPTIME_AI_WRITE_TARGETS` limita qué contenedores, servicios, VM, OSD, sesiones o unidades pueden tocar. En un clúster, de eso se encargan el RBAC del chart y `aiAgent.remediation.namespaces`.
 
-Al igual que el agente de IA de Kubernetes, un agente de IA de recursos no es un Runner. Nunca aparece en Runbooks → Agentes de runbook y nunca se usa como host de Bash o SSH para los runbooks.
+Al igual que el agente de IA de Kubernetes, un agente de IA de recursos no es un Runner. Nunca aparece en Runbooks → Runners y nunca se usa como host de Bash o SSH para los runbooks.
 
 ## Recursos compatibles
 

@@ -159,7 +159,7 @@ fi
 
 단계는 이미지의 사용자 `node`(UID 1000)로 실행되며, 홈 폴더는 `/home/node`입니다. 단계에서 쓰는 키와 kubeconfig는 이 사용자가 읽을 수 있게 `/home/node/.ssh`와 `/home/node/.kube`에 마운트하세요. 이미지에는 Debian의 기본 명령과 `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget`, `xz`가 있습니다.
 
-실행이 이 단계에 도달했을 때 선택한 Runner가 오프라인이면, 단계는 **claim timeout**(기본 2분)까지 기다린 뒤 시간 초과로 실패합니다. Bash 단계에 의존하기 전에 **런북 → Runbook 에이전트**에서 에이전트를 추가하세요.
+실행이 이 단계에 도달했을 때 선택한 Runner가 오프라인이면, 단계는 **claim timeout**(기본 2분)까지 기다린 뒤 시간 초과로 실패합니다. Bash 단계에 의존하기 전에 **런북 → Runner**에서 에이전트를 추가하세요.
 
 > [!TIP]
 > 비밀번호와 토큰을 스크립트에 넣지 마세요. 시크릿 [Runbook 변수](/docs/runbooks/variables)로 저장하고, 값이 들어갈 자리에 `{{global.variables.NAME}}`를 쓰세요. Runner는 값이 채워진 스크립트를 받고, 단계 출력에서는 그 자리에 `[REDACTED]`가 표시됩니다.

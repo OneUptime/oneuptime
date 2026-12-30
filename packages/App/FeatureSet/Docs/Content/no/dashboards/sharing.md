@@ -55,6 +55,7 @@ Et offentlig dashbord:
 - Lar besøkende [sortere listene og tabellene](/docs/dashboards/widgets#sortere-lister-og-tabeller) ved å klikke på en kolonneoverskrift, slik teamet ditt gjør. Nettleseren til hver besøkende husker deres egen sortering, og OneUptime sorterer selv hele listen, alltid bare etter en av widgetens egne kolonner.
 - Bruker merkevaren du angir på dashbordets side **Merkevare**: sidetittel, beskrivelse, logo, tema, favicon.
 - Lar hver besøkende bytte mellom det lyse og det mørke dashbordet med en sol- eller måneknapp i verktøylinjen; [Tema](#tema) forklarer hvordan.
+- Snakker språket til hver besøkende: nettleserens, eller det de velger med globusknappen i verktøylinjen, og som nettleseren deres husker. Fra 19.1.0 snakker widgetene det også, med datoer og tall. Det du selv har skrevet, som titler, tekster og dine egne enheter, vises slik du skrev det.
 
 Behandle deling av et dashbord som publisering av en nettside. Alle widgets på det blir lesbare for alle med lenken. Se hva som er på lerretet før du deler det.
 

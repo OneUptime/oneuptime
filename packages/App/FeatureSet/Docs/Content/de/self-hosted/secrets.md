@@ -204,7 +204,7 @@ Was eine Sonde vorlegt, um sich als globale Sonde zu registrieren. Bereits regis
 
 ### Sonden- und Runner-Schlüssel
 
-Die mitgelieferten globalen Sonden und der Runner legen `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` und `GLOBAL_RUNNER_KEY` vor und registrieren sich bei jedem Start erneut damit: Setzen Sie einen neuen Wert in `config.env` und führen Sie `npm start` aus, ohne Lücke in der Überwachung. Sonden und Runner, die einem Projekt hinzugefügt wurden, haben einen Schlüssel, den OneUptime erzeugt hat: Die Schaltfläche **Sonden-Schlüssel zurücksetzen** auf der Seite der Sonde oder **Runbook-Agent-Schlüssel zurücksetzen** auf der Seite des Runners erzeugt einen neuen, den Sie dann der Sonde oder dem Runner geben. Das Rotieren von `ENCRYPTION_SECRET` lässt alle diese Schlüssel weiter funktionieren.
+Die mitgelieferten globalen Sonden und der Runner legen `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` und `GLOBAL_RUNNER_KEY` vor und registrieren sich bei jedem Start erneut damit: Setzen Sie einen neuen Wert in `config.env` und führen Sie `npm start` aus, ohne Lücke in der Überwachung. Sonden und Runner, die einem Projekt hinzugefügt wurden, haben einen Schlüssel, den OneUptime erzeugt hat: Die Schaltfläche **Sonden-Schlüssel zurücksetzen** auf der Seite der Sonde oder **Runner-Schlüssel zurücksetzen** auf der Seite des Runners erzeugt einen neuen, den Sie dann der Sonde oder dem Runner geben. Das Rotieren von `ENCRYPTION_SECRET` lässt alle diese Schlüssel weiter funktionieren.
 
 ### Datenspeicher-Passwörter
 

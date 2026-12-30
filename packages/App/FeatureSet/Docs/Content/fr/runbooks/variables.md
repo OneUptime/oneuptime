@@ -49,14 +49,14 @@ Ouvrez **Runbooks → Paramètres → Variables globales**, ou **Paramètres →
 
 ### Choisir qui peut utiliser un secret
 
-À l'étape **Qui peut l'utiliser**, choisissez vos agents Runbook sous **Vos agents Runbook qui peuvent l'utiliser**. Sur un serveur avec des [agents Runbook globaux](/docs/runbooks/agents#agents-runbook-globaux), **Les agents Runbook globaux peuvent l'utiliser** permet aussi aux étapes de ce projet qui s'exécutent sur un agent Runbook global d'utiliser le secret : ce réglage est activé au départ tant que le projet utilise des agents Runbook globaux. Un secret a besoin de l'un ou de l'autre. Cliquez sur **Créer : Variable**.
+À l'étape **Qui peut l'utiliser**, choisissez vos agents Runbook sous **Vos Runners qui peuvent l'utiliser**. Sur un serveur avec des [agents Runbook globaux](/docs/runbooks/agents#agents-runbook-globaux), **Les Runners globaux peuvent l'utiliser** permet aussi aux étapes de ce projet qui s'exécutent sur un agent Runbook global d'utiliser le secret : ce réglage est activé au départ tant que le projet utilise des agents Runbook globaux. Un secret a besoin de l'un ou de l'autre. Cliquez sur **Créer : Variable**.
 :::
 
 Le fait qu'une variable soit un secret ne peut pas être modifié par la suite. Supprimez-la plutôt et recréez-la avec le même nom : les étapes nomment les variables par leur nom, elles continuent donc de fonctionner. L'agent Runbook interne d'un cluster, celui qu'installe le chart de l'agent Kubernetes, ne reçoit jamais de secret.
 
 ## Les valeurs secrètes sont en écriture seule
 
-La valeur d'un secret est chiffrée au repos et l'API **ne la renvoie jamais** : ni au tableau de bord, ni à un flux de travail, ni à un export. La liste indique **Secret** là où une variable simple affiche sa valeur, et sa colonne **Agents de runbook** indique quels agents Runbook reçoivent chaque secret. Pour la modifier, cliquez sur **Remplacer la valeur** dans sa ligne : la nouvelle valeur est chiffrée, l'ancienne disparaît définitivement, et les étapes reçoivent la nouvelle à leur prochaine exécution.
+La valeur d'un secret est chiffrée au repos et l'API **ne la renvoie jamais** : ni au tableau de bord, ni à un flux de travail, ni à un export. La liste indique **Secret** là où une variable simple affiche sa valeur, et sa colonne **Runners** indique quels agents Runbook reçoivent chaque secret. Pour la modifier, cliquez sur **Remplacer la valeur** dans sa ligne : la nouvelle valeur est chiffrée, l'ancienne disparaît définitivement, et les étapes reçoivent la nouvelle à leur prochaine exécution.
 
 Quand une étape affiche un secret qui lui a été remis, l'agent Runbook le remplace par `[REDACTED]` avant que la sortie ne quitte son hôte, et OneUptime le fait de nouveau avant de stocker la sortie. Une ligne d'une clé privée, ou le jeton d'un kubeconfig, est masqué aussi. Un secret de moins de 4 caractères n'est pas recherché.
 
@@ -82,7 +82,7 @@ Dans **Certificat de l'AC**, la référence est seule, par exemple `{{global.var
 @tab Connexion SSH
 Une [étape SSH](/docs/runbooks/authoring#ssh) choisit sous **Se connecter avec** la variable secrète qui contient sa clé privée ou son mot de passe, et sous **Plus de champs → Phrase secrète de la clé** la phrase secrète de sa clé. La valeur indique s'il s'agit d'une clé ou d'un mot de passe.
 @tab Kubeconfig
-Une [étape kubectl](/docs/runbooks/authoring#kubectl) choisit sous **Kubeconfig** la variable secrète qui contient le kubeconfig du cluster, ou **L'accès propre de l'agent Runbook** pour utiliser celui de l'agent Runbook.
+Une [étape kubectl](/docs/runbooks/authoring#kubectl) choisit sous **Kubeconfig** la variable secrète qui contient le kubeconfig du cluster, ou **L'accès propre du Runner** pour utiliser celui de l'agent Runbook.
 :::
 
 Une valeur est insérée exactement telle qu'elle est écrite, là où se trouve la référence : quiconque peut modifier une variable modifie donc ce qu'exécute chaque étape qui la nomme. Ne donnez les autorisations qui modifient les variables qu'aux personnes que vous laisseriez écrire ces étapes. Les valeurs venant de l'extérieur de OneUptime, comme ce qu'envoie un appel au webhook, parviennent en revanche à une étape Bash sous forme de variables d'environnement, jamais intégrées à son script : voir [Valeurs envoyées par un appel au webhook](/docs/runbooks/triggers#valeurs-envoyées-par-un-appel-au-webhook).
@@ -93,8 +93,8 @@ Sur la page **Étapes** d'un runbook, chaque script et chaque requête HTTP list
 
 | Qui exécute l'étape | Une variable simple | Un secret |
 | --- | --- | --- |
-| Un de vos agents Runbook | Toujours | Quand le secret le liste sous **Vos agents Runbook qui peuvent l'utiliser** |
-| Un agent Runbook global | Toujours | Quand **Les agents Runbook globaux peuvent l'utiliser** est activé, pour une étape du propre projet du secret |
+| Un de vos agents Runbook | Toujours | Quand le secret le liste sous **Vos Runners qui peuvent l'utiliser** |
+| Un agent Runbook global | Toujours | Quand **Les Runners globaux peuvent l'utiliser** est activé, pour une étape du propre projet du secret |
 | OneUptime lui-même, pour une étape de requête HTTP | Toujours | Toujours |
 
 Une étape qui nomme un secret que son agent Runbook n'a pas le droit d'utiliser échoue, en nommant le secret et ce qu'il faut changer, et rien n'est remis.

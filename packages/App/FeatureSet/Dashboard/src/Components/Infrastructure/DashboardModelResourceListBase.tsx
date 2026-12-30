@@ -40,6 +40,7 @@ import useDashboardListWidgetSort, {
   DashboardListWidgetSortProps,
 } from "../Dashboard/Utils/UseDashboardListWidgetSort";
 import { PluralTemplate } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 
 /*
  * Generic, model-class-driven engine behind the custom-dashboard
@@ -106,6 +107,13 @@ const DashboardModelResourceListBase: <TBaseModel extends BaseModel>(
 ) => ReactElement = <TBaseModel extends BaseModel>(
   props: DashboardModelResourceListBaseProps<TBaseModel>,
 ): ReactElement => {
+  /*
+   * Its rows and tiles are drawn by the wrapper's own functions, which read
+   * the page's translator: a language picked while the board is open draws
+   * them again at once, not at the next refresh (#22102).
+   */
+  useTranslator();
+
   const [resources, setResources] = useState<Array<TBaseModel>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);

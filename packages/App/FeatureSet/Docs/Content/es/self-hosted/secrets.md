@@ -204,7 +204,7 @@ Lo que presenta una sonda para registrarse como sonda global. Las sondas ya regi
 
 ### Claves de sondas y de Runners
 
-Las sondas globales y el Runner incluidos presentan `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` y `GLOBAL_RUNNER_KEY`, y vuelven a registrarse con ellas en cada arranque: define un valor nuevo en `config.env` y ejecuta `npm start`, sin interrupción de la supervisión. Una sonda o un Runner añadido a un proyecto tiene una clave que creó OneUptime: el botón **Restablecer clave de sonda** de la página de la sonda, o el botón **Restablecer clave del agente de runbook** de la página del Runner, crea una nueva, que después le das a la sonda o al Runner. Rotar `ENCRYPTION_SECRET` mantiene todas estas claves en funcionamiento.
+Las sondas globales y el Runner incluidos presentan `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_2_KEY` y `GLOBAL_RUNNER_KEY`, y vuelven a registrarse con ellas en cada arranque: define un valor nuevo en `config.env` y ejecuta `npm start`, sin interrupción de la supervisión. Una sonda o un Runner añadido a un proyecto tiene una clave que creó OneUptime: el botón **Restablecer clave de sonda** de la página de la sonda, o el botón **Restablecer clave del Runner** de la página del Runner, crea una nueva, que después le das a la sonda o al Runner. Rotar `ENCRYPTION_SECRET` mantiene todas estas claves en funcionamiento.
 
 ### Contraseñas de los almacenes de datos
 

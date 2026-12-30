@@ -179,7 +179,7 @@ Uma execução desse tipo já está ativa nesta issue ou neste pull request. `@o
 :::
 
 :::details Ela confirmou e depois ficou em silêncio por muito tempo
-Verifique se o Runner que o repositório escolhe está online em **Runbooks → Agentes de runbook**. Um repositório que não escolhe nenhum trabalha em um Runner global, e as configurações dele em Código mostram se há um conectado. Sem um Runner online, a execução falha após 30 minutos e a conversa é avisada.
+Verifique se o Runner que o repositório escolhe está online em **Runbooks → Runners**. Um repositório que não escolhe nenhum trabalha em um Runner global, e as configurações dele em Código mostram se há um conectado. Sem um Runner online, a execução falha após 30 minutos e a conversa é avisada.
 :::
 
 :::details Ela diz que o pull request vem de um fork
@@ -191,5 +191,5 @@ Uma revisão precisa de um branch neste repositório. Peça uma avaliação em v
 :::cards
 - [Código](/docs/ai/ai-agent): O mesmo agente, chamado em um repositório ou iniciado a partir de uma exceção, um trace ou uma investigação.
 - [Integração com GitHub](/docs/self-hosted/github-integration): Crie e configure a GitHub App em uma instância auto-hospedada.
-- [Agentes de runbook](/docs/runbooks/agents): O worker que realiza cada execução.
+- [Runners](/docs/runbooks/agents): O worker que realiza cada execução.
 :::
