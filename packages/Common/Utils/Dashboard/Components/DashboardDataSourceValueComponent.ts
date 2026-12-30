@@ -115,7 +115,7 @@ export default class DashboardDataSourceValueComponentUtil extends DashboardBase
       },
       {
         name: "Warning Threshold",
-        description: "Yellow background when value exceeds this",
+        description: "Yellow background from this value up",
         required: false,
         type: ComponentInputType.Number,
         id: "warningThreshold",
@@ -124,7 +124,7 @@ export default class DashboardDataSourceValueComponentUtil extends DashboardBase
       },
       {
         name: "Critical Threshold",
-        description: "Red background when value exceeds this",
+        description: "Red background from this value up",
         required: false,
         type: ComponentInputType.Number,
         id: "criticalThreshold",
