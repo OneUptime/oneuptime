@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "Reabierto {{count}} veces, la última: {{time}}",
   "Reopened {{time}}": "Reabierto: {{time}}",
   "{{duration}} after it was created": "{{duration}} después de la creación",
-  "{{duration}} after it was declared": "{{duration}} después de la declaración"
+  "{{duration}} after it was declared": "{{duration}} después de la declaración",
+  "You do not have permission to add checks.": "No tienes permiso para añadir comprobaciones.",
+  "You do not have permission to connect databases.": "No tienes permiso para conectar bases de datos.",
+  "You do not have permission to dismiss findings.": "No tienes permiso para descartar hallazgos.",
+  "You do not have permission to dismiss suggestions.": "No tienes permiso para descartar sugerencias.",
+  "You do not have permission to restore findings.": "No tienes permiso para restaurar hallazgos.",
+  "You do not have permission to restore suggestions.": "No tienes permiso para restaurar sugerencias.",
+  "Your permissions do not reach this record.": "Tus permisos no llegan a este elemento."
 }

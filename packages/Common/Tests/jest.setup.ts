@@ -139,6 +139,35 @@ jest.mock(
 );
 
 /*
+ * AND SO IS WHAT WAS DISMISSED OF THE SUGGESTIONS (#22148).
+ *
+ * The same pages, and Data Observability's two cards of suggestions, ask
+ * the server what the team dismissed (POST /recommendation-dismissal/read)
+ * where they read the dismissals through ModelAPI before. The Dashboard's
+ * client answers every suite from what the suite's ModelAPI lists of them
+ * (Tests/App/Dashboard/RecommendationDismissalsAnswer), and sends nothing;
+ * its own suite tests the real request with jest.unmock.
+ */
+jest.mock(
+  "../../App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil",
+  () => {
+    const client: { default: { getDismissalsOfResources: unknown } } =
+      jest.requireActual(
+        "../../App/FeatureSet/Dashboard/src/Components/Recommendations/RecommendationDismissalUtil",
+      ) as { default: { getDismissalsOfResources: unknown } };
+    const standIn: { answerDismissalsFromModelApi: unknown } =
+      jest.requireActual("./App/Dashboard/RecommendationDismissalsAnswer") as {
+        answerDismissalsFromModelApi: unknown;
+      };
+
+    client.default.getDismissalsOfResources =
+      standIn.answerDismissalsFromModelApi;
+
+    return client;
+  },
+);
+
+/*
  * THE HOST SERVICE MONITORS ROUTE IS ANSWERED IN EVERY SUITE (#12433).
  *
  * A host's Windows service page and its systemd unit page ask the server

@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "مرات إعادة الفتح: {{count}}، آخرها {{time}}",
   "Reopened {{time}}": "أُعيد فتحها {{time}}",
   "{{duration}} after it was created": "بعد {{duration}} من الإنشاء",
-  "{{duration}} after it was declared": "بعد {{duration}} من الإعلان"
+  "{{duration}} after it was declared": "بعد {{duration}} من الإعلان",
+  "You do not have permission to add checks.": "ليس لديك إذن بإضافة الفحوصات.",
+  "You do not have permission to connect databases.": "ليس لديك إذن بربط قواعد البيانات.",
+  "You do not have permission to dismiss findings.": "ليس لديك إذن بإخفاء الملاحظات.",
+  "You do not have permission to dismiss suggestions.": "ليس لديك إذن بإخفاء الاقتراحات.",
+  "You do not have permission to restore findings.": "ليس لديك إذن باستعادة الملاحظات.",
+  "You do not have permission to restore suggestions.": "ليس لديك إذن باستعادة الاقتراحات.",
+  "Your permissions do not reach this record.": "أذوناتك لا تشمل هذا العنصر."
 }

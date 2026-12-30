@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "{{count}}회 다시 열림, 마지막 {{time}}",
   "Reopened {{time}}": "{{time}}에 다시 열림",
   "{{duration}} after it was created": "생성 후 {{duration}}",
-  "{{duration}} after it was declared": "선언 후 {{duration}}"
+  "{{duration}} after it was declared": "선언 후 {{duration}}",
+  "You do not have permission to add checks.": "검사를 추가할 권한이 없습니다.",
+  "You do not have permission to connect databases.": "데이터베이스를 연결할 권한이 없습니다.",
+  "You do not have permission to dismiss findings.": "발견 사항을 숨길 권한이 없습니다.",
+  "You do not have permission to dismiss suggestions.": "제안을 숨길 권한이 없습니다.",
+  "You do not have permission to restore findings.": "발견 사항을 복원할 권한이 없습니다.",
+  "You do not have permission to restore suggestions.": "제안을 복원할 권한이 없습니다.",
+  "Your permissions do not reach this record.": "권한이 이 레코드에는 미치지 않습니다."
 }

@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "Повторных открытий: {{count}}, последнее: {{time}}",
   "Reopened {{time}}": "Повторно открыт: {{time}}",
   "{{duration}} after it was created": "{{duration}} после создания",
-  "{{duration}} after it was declared": "{{duration}} после объявления"
+  "{{duration}} after it was declared": "{{duration}} после объявления",
+  "You do not have permission to add checks.": "У вас нет прав на добавление проверок.",
+  "You do not have permission to connect databases.": "У вас нет прав на подключение баз данных.",
+  "You do not have permission to dismiss findings.": "У вас нет прав на скрытие замечаний.",
+  "You do not have permission to dismiss suggestions.": "У вас нет прав на скрытие предложений.",
+  "You do not have permission to restore findings.": "У вас нет прав на восстановление замечаний.",
+  "You do not have permission to restore suggestions.": "У вас нет прав на восстановление предложений.",
+  "Your permissions do not reach this record.": "Ваши права не распространяются на этот объект."
 }

@@ -395,7 +395,6 @@ const store = {
    * yet.
    */
   Monitor: [],
-  RecommendationDismissal: [],
   // The database badge on a container's page: no database discovered.
   DatabaseServer: [],
   Label: [],

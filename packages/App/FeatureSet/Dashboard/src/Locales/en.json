@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "Reopened {{count}} times, last {{time}}",
   "Reopened {{time}}": "Reopened {{time}}",
   "{{duration}} after it was created": "{{duration}} after it was created",
-  "{{duration}} after it was declared": "{{duration}} after it was declared"
+  "{{duration}} after it was declared": "{{duration}} after it was declared",
+  "You do not have permission to add checks.": "You do not have permission to add checks.",
+  "You do not have permission to connect databases.": "You do not have permission to connect databases.",
+  "You do not have permission to dismiss findings.": "You do not have permission to dismiss findings.",
+  "You do not have permission to dismiss suggestions.": "You do not have permission to dismiss suggestions.",
+  "You do not have permission to restore findings.": "You do not have permission to restore findings.",
+  "You do not have permission to restore suggestions.": "You do not have permission to restore suggestions.",
+  "Your permissions do not reach this record.": "Your permissions do not reach this record."
 }

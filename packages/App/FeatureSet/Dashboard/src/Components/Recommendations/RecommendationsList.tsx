@@ -10,6 +10,7 @@ import {
   RecommendationStatus,
   RecommendationViewModel,
 } from "./RecommendationViewModel";
+import { PermissionGateResult } from "Common/UI/Utils/PermissionGate";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getAlertTemplateCategoryLabel } from "../Form/Monitor/AlertTemplatePicker/AlertTemplateCategories";
@@ -18,6 +19,9 @@ export interface ComponentProps {
   groups: Array<RecommendationCategoryGroup>;
   selectedRecommendationIds: Set<string>;
   onSelectionChange: (selectedRecommendationIds: Set<string>) => void;
+  // Whether the reader may dismiss one, or bring one back.
+  dismissGate: PermissionGateResult;
+  restoreGate: PermissionGateResult;
   onDismiss: (viewModel: RecommendationViewModel) => void;
   onRestore: (viewModel: RecommendationViewModel) => void;
   getMonitorRoute: (monitorId: ObjectID) => Route;
@@ -180,6 +184,8 @@ const RecommendationsList: FunctionComponent<ComponentProps> = (
                           isSelected,
                         );
                       }}
+                      dismissGate={props.dismissGate}
+                      restoreGate={props.restoreGate}
                       onDismiss={() => {
                         props.onDismiss(viewModel);
                       }}

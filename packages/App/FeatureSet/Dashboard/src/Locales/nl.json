@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "{{count}} keer heropend, laatste keer: {{time}}",
   "Reopened {{time}}": "Heropend: {{time}}",
   "{{duration}} after it was created": "{{duration}} na het aanmaken",
-  "{{duration}} after it was declared": "{{duration}} na het melden"
+  "{{duration}} after it was declared": "{{duration}} na het melden",
+  "You do not have permission to add checks.": "U hebt geen toestemming om controles toe te voegen.",
+  "You do not have permission to connect databases.": "U hebt geen toestemming om databases te koppelen.",
+  "You do not have permission to dismiss findings.": "U hebt geen toestemming om bevindingen te verbergen.",
+  "You do not have permission to dismiss suggestions.": "U hebt geen toestemming om voorstellen te verbergen.",
+  "You do not have permission to restore findings.": "U hebt geen toestemming om bevindingen te herstellen.",
+  "You do not have permission to restore suggestions.": "U hebt geen toestemming om voorstellen te herstellen.",
+  "Your permissions do not reach this record.": "Uw rechten gelden niet voor dit record."
 }

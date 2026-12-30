@@ -2,6 +2,7 @@ import DataObservabilityApi from "./DataObservabilityApi";
 import { getDataCheckAlertConditionWords } from "./DataCheckAlertConditionWords";
 import { getDataCheckTypeLabel } from "./DataCheckTypeWords";
 import DataCheckFactsLine from "./DataCheckFactsLine";
+import { getDismissalGates } from "../Recommendations/RecommendationDismissalGate";
 import RecommendationDismissalUtil from "../Recommendations/RecommendationDismissalUtil";
 import DataAsset from "Common/Models/DatabaseModels/DataAsset";
 import DataCheck from "Common/Models/DatabaseModels/DataCheck";
@@ -28,11 +29,15 @@ import ObjectID from "Common/Types/ObjectID";
 import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import { translationKey } from "Common/Types/Translator";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
-import Card from "Common/UI/Components/Card/Card";
+import Card, { CardButtonSchema } from "Common/UI/Components/Card/Card";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import IsolatedLine from "Common/UI/Components/IsolatedText/IsolatedLine";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import PermissionGate, {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -81,6 +86,11 @@ export const SuggestedChecksWhatFailed: {
   dismiss: translationKey("The suggestion was not dismissed."),
 };
 
+// Why Add and Add All are locked, before the permission that is missing.
+export const ADD_CHECKS_LOCK_SENTENCE: string = translationKey(
+  "You do not have permission to add checks.",
+);
+
 // Why the card's last read or button failed, and which it was.
 interface CardError {
   message: string;
@@ -128,7 +138,8 @@ const MAX_CHECK_DESCRIPTION_LENGTH: number = 500;
  * The checks this table's columns call for (DataCheckSuggestions), offered
  * above its checks: add one, add them all, or dismiss one for good. Each
  * added suggestion is an ordinary check, with its alert set up as any check
- * saved by hand.
+ * saved by hand. Whoever may add checks does all three; whoever may only
+ * read the table sees what is suggested, and why the buttons are locked.
  */
 const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
@@ -392,22 +403,36 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
     return <></>;
   }
 
+  const addGate: PermissionGateResult = PermissionGate.check(
+    new DataCheck(),
+    ModelAction.Create,
+    { sentence: ADD_CHECKS_LOCK_SENTENCE },
+  );
+  const dismissGate: PermissionGateResult = getDismissalGates({
+    model: new DataCheck(),
+    action: ModelAction.Create,
+  }).dismiss;
+  const addAllButton: CardButtonSchema | null = PermissionGate.gateCardButton(
+    {
+      title: "Add All",
+      phoneTitle: "Add",
+      buttonStyle: ButtonStyleType.NORMAL,
+      icon: IconProp.Add,
+      disabled: working.size > 0 || suggestions.length === 0,
+      onClick: () => {
+        void addSuggestions(suggestions);
+      },
+    },
+    new DataCheck(),
+    ModelAction.Create,
+    { sentence: ADD_CHECKS_LOCK_SENTENCE },
+  );
+
   return (
     <Card
       title="Suggested Checks"
       description="Checks this table's columns call for, from their names and types. No row was read to suggest them."
-      buttons={[
-        {
-          title: "Add All",
-          phoneTitle: "Add",
-          buttonStyle: ButtonStyleType.NORMAL,
-          icon: IconProp.Add,
-          disabled: working.size > 0 || suggestions.length === 0,
-          onClick: () => {
-            void addSuggestions(suggestions);
-          },
-        },
-      ]}
+      buttons={addAllButton ? [addAllButton] : []}
     >
       <div>
         {error ? (
@@ -473,23 +498,36 @@ const SuggestedDataChecks: FunctionComponent<ComponentProps> = (
                   />
                 </div>
                 <div className={SUGGESTED_CHECK_BUTTONS_CLASS_NAME}>
-                  <Button
-                    title="Add"
-                    buttonStyle={ButtonStyleType.NORMAL}
-                    icon={IconProp.Add}
-                    isLoading={working.has(suggestion.id)}
-                    onClick={() => {
-                      void addSuggestions([suggestion]);
-                    }}
-                  />
-                  <Button
-                    title="Dismiss"
-                    buttonStyle={ButtonStyleType.OUTLINE}
-                    disabled={working.has(suggestion.id)}
-                    onClick={() => {
-                      void dismiss(suggestion);
-                    }}
-                  />
+                  {addGate.isAllowed || addGate.disabledReason ? (
+                    <Button
+                      title="Add"
+                      buttonStyle={ButtonStyleType.NORMAL}
+                      icon={IconProp.Add}
+                      isLoading={working.has(suggestion.id)}
+                      disabled={!addGate.isAllowed}
+                      tooltip={addGate.disabledReason}
+                      onClick={() => {
+                        void addSuggestions([suggestion]);
+                      }}
+                    />
+                  ) : (
+                    <></>
+                  )}
+                  {dismissGate.isAllowed || dismissGate.disabledReason ? (
+                    <Button
+                      title="Dismiss"
+                      buttonStyle={ButtonStyleType.OUTLINE}
+                      disabled={
+                        !dismissGate.isAllowed || working.has(suggestion.id)
+                      }
+                      tooltip={dismissGate.disabledReason}
+                      onClick={() => {
+                        void dismiss(suggestion);
+                      }}
+                    />
+                  ) : (
+                    <></>
+                  )}
                 </div>
               </li>
             );

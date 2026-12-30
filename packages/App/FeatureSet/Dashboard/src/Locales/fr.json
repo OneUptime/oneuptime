@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "Rouvert {{count}} fois, la dernière : {{time}}",
   "Reopened {{time}}": "Rouvert : {{time}}",
   "{{duration}} after it was created": "{{duration}} après la création",
-  "{{duration}} after it was declared": "{{duration}} après la déclaration"
+  "{{duration}} after it was declared": "{{duration}} après la déclaration",
+  "You do not have permission to add checks.": "Vous n'avez pas l'autorisation d'ajouter des vérifications.",
+  "You do not have permission to connect databases.": "Vous n'avez pas l'autorisation de connecter des bases de données.",
+  "You do not have permission to dismiss findings.": "Vous n'avez pas l'autorisation de masquer des constats.",
+  "You do not have permission to dismiss suggestions.": "Vous n'avez pas l'autorisation de masquer des suggestions.",
+  "You do not have permission to restore findings.": "Vous n'avez pas l'autorisation de restaurer des constats.",
+  "You do not have permission to restore suggestions.": "Vous n'avez pas l'autorisation de restaurer des suggestions.",
+  "Your permissions do not reach this record.": "Vos autorisations ne s'étendent pas à cet enregistrement."
 }

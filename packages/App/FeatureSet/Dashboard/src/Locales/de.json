@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "{{count}}-mal wieder geöffnet, zuletzt {{time}}",
   "Reopened {{time}}": "Wieder geöffnet: {{time}}",
   "{{duration}} after it was created": "{{duration}} nach der Erstellung",
-  "{{duration}} after it was declared": "{{duration}} nach der Meldung"
+  "{{duration}} after it was declared": "{{duration}} nach der Meldung",
+  "You do not have permission to add checks.": "Sie haben keine Berechtigung, Prüfungen hinzuzufügen.",
+  "You do not have permission to connect databases.": "Sie haben keine Berechtigung, Datenbanken zu verbinden.",
+  "You do not have permission to dismiss findings.": "Sie haben keine Berechtigung, Befunde auszublenden.",
+  "You do not have permission to dismiss suggestions.": "Sie haben keine Berechtigung, Vorschläge auszublenden.",
+  "You do not have permission to restore findings.": "Sie haben keine Berechtigung, Befunde wiederherzustellen.",
+  "You do not have permission to restore suggestions.": "Sie haben keine Berechtigung, Vorschläge wiederherzustellen.",
+  "Your permissions do not reach this record.": "Ihre Berechtigungen gelten nicht für diesen Datensatz."
 }

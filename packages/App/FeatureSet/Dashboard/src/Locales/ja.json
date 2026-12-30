@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "{{count}}回再オープン、最終 {{time}}",
   "Reopened {{time}}": "{{time}} に再オープン",
   "{{duration}} after it was created": "作成から {{duration}}",
-  "{{duration}} after it was declared": "宣言から {{duration}}"
+  "{{duration}} after it was declared": "宣言から {{duration}}",
+  "You do not have permission to add checks.": "チェックを追加する権限がありません。",
+  "You do not have permission to connect databases.": "データベースを接続する権限がありません。",
+  "You do not have permission to dismiss findings.": "指摘を非表示にする権限がありません。",
+  "You do not have permission to dismiss suggestions.": "提案を非表示にする権限がありません。",
+  "You do not have permission to restore findings.": "指摘を復元する権限がありません。",
+  "You do not have permission to restore suggestions.": "提案を復元する権限がありません。",
+  "Your permissions do not reach this record.": "あなたの権限はこのレコードには及びません。"
 }

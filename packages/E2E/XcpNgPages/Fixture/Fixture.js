@@ -41,6 +41,7 @@ import {
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationDismissals } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import PoolLayout from "../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/View/Layout";
 import PoolOverview from "../../../App/FeatureSet/Dashboard/src/Pages/XcpNg/View/Index";
@@ -371,7 +372,6 @@ const store = {
   Alert: alerts,
   ScheduledMaintenance: [],
   Monitor: monitors,
-  RecommendationDismissal: [],
   MonitorStatus: [
     {
       _id: uuid("55000000", 1),
@@ -879,6 +879,12 @@ async function handleApi(method, options) {
     }
 
     return ok({ covered });
+  }
+
+  // And which of them were dismissed: none.
+  const dismissals = answerRecommendationDismissals({ method, url, body });
+  if (dismissals) {
+    return dismissals;
   }
 
   // How OneUptime AI reaches the pool: the Overview's card and the AI pages.

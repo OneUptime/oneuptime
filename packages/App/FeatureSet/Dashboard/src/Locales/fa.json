@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "{{count}} بار بازگشایی شده، آخرین بار {{time}}",
   "Reopened {{time}}": "بازگشایی‌شده در {{time}}",
   "{{duration}} after it was created": "{{duration}} پس از ساخته‌شدن",
-  "{{duration}} after it was declared": "{{duration}} پس از اعلام"
+  "{{duration}} after it was declared": "{{duration}} پس از اعلام",
+  "You do not have permission to add checks.": "مجوز افزودن بررسی‌ها را ندارید.",
+  "You do not have permission to connect databases.": "مجوز اتصال پایگاه‌های داده را ندارید.",
+  "You do not have permission to dismiss findings.": "مجوز پنهان کردن یافته‌ها را ندارید.",
+  "You do not have permission to dismiss suggestions.": "مجوز پنهان کردن پیشنهادها را ندارید.",
+  "You do not have permission to restore findings.": "مجوز بازیابی یافته‌ها را ندارید.",
+  "You do not have permission to restore suggestions.": "مجوز بازیابی پیشنهادها را ندارید.",
+  "Your permissions do not reach this record.": "مجوزهای شما به این رکورد نمی‌رسد."
 }

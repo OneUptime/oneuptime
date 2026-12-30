@@ -2,21 +2,19 @@ import CloudConnection from "Common/Models/DatabaseModels/CloudConnection";
 import CloudResource from "Common/Models/DatabaseModels/CloudResource";
 import { CloudProvider } from "Common/Types/Cloud/CloudPlatform";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
-import Includes from "Common/Types/BaseDatabase/Includes";
-import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { CloudResourceKind } from "Common/Types/Cloud/CloudResourceKind";
 import { MonitorRecommendationResourceType } from "Common/Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "Common/Types/ObjectID";
 import OneUptimeDate from "Common/Types/Date";
-import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import EveryPage from "Common/UI/Utils/EveryPage";
 import { getCloudAccountResourcesQuery } from "../Cloud/CloudAccountScope";
 import CloudAccountRecommendationPlan, {
   CloudAccountRecommendationResource,
 } from "./CloudAccountRecommendationPlan";
 import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi";
+import RecommendationDismissalUtil from "./RecommendationDismissalUtil";
 import {
   CLOUD_RECOMMENDATION_CONNECTION_SELECT,
   readCloudConnectionRecommendationContext,
@@ -52,9 +50,6 @@ import {
 // The most resources one page of the account's holds.
 export const ACCOUNT_RESOURCES_PAGE_SIZE: number = 2500;
 
-// The most resources whose dismissals one read asks for.
-export const DISMISSALS_RESOURCES_PER_READ: number = 500;
-
 export interface CloudAccountRecommendationResources {
   // Every resource the account holds, each with what decides its monitors.
   resources: Array<CloudAccountRecommendationResource>;
@@ -83,15 +78,6 @@ export const CLOUD_ACCOUNT_RESOURCE_SELECT: Select<CloudResource> = {
   // What its account's stream is read by.
   cloudAccountId: true,
   cloudRegion: true,
-};
-
-// What the plan reads of a dismissal.
-export const CLOUD_ACCOUNT_DISMISSAL_SELECT: Select<RecommendationDismissal> = {
-  recommendationId: true,
-  recommendationType: true,
-  resourceType: true,
-  resourceId: true,
-  dismissalReason: true,
 };
 
 export async function loadCloudAccountRecommendationResources(data: {
@@ -198,10 +184,8 @@ async function loadCloudConnections(
 
 /*
  * What the team dismissed on these resources' tabs - every dismissal of
- * every one of them - read by the resources, a few hundred at a time, each
- * read a page at a time (a resource has a dismissal per recommendation it
- * was offered). A read that fails fails the answer: a dismissed
- * recommendation read as not dismissed would be offered again.
+ * every one of them the reader may open - read by the resources, a few
+ * hundred at a time (RecommendationDismissalUtil).
  */
 export async function loadCloudAccountDismissals(
   resourceIds: Array<string>,
@@ -218,33 +202,12 @@ export async function loadCloudAccountDismissals(
     ),
   );
 
-  const dismissals: Array<RecommendationDismissal> = [];
-
-  for (
-    let start: number = 0;
-    start < ids.length;
-    start += DISMISSALS_RESOURCES_PER_READ
-  ) {
-    dismissals.push(
-      ...(await EveryPage.read<RecommendationDismissal>({
-        modelType: RecommendationDismissal,
-        query: {
-          recommendationType: RecommendationType.Monitor,
-          resourceType: MonitorRecommendationResourceType.CloudResource,
-          resourceId: new Includes(
-            ids
-              .slice(start, start + DISMISSALS_RESOURCES_PER_READ)
-              .map((id: string): ObjectID => {
-                return new ObjectID(id);
-              }),
-          ),
-        } as Query<RecommendationDismissal>,
-        select: CLOUD_ACCOUNT_DISMISSAL_SELECT,
-      })),
-    );
-  }
-
-  return dismissals;
+  return await RecommendationDismissalUtil.getDismissalsOfResources({
+    resourceType: MonitorRecommendationResourceType.CloudResource,
+    resourceIds: ids.map((id: string): ObjectID => {
+      return new ObjectID(id);
+    }),
+  });
 }
 
 /*

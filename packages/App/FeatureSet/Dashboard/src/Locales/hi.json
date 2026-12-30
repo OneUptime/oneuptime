@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "{{count}} बार फिर से खोला गया, आख़िरी बार {{time}}",
   "Reopened {{time}}": "फिर से खोला गया: {{time}}",
   "{{duration}} after it was created": "बनाए जाने के {{duration}} बाद",
-  "{{duration}} after it was declared": "घोषित किए जाने के {{duration}} बाद"
+  "{{duration}} after it was declared": "घोषित किए जाने के {{duration}} बाद",
+  "You do not have permission to add checks.": "आपको जाँचें जोड़ने की अनुमति नहीं है।",
+  "You do not have permission to connect databases.": "आपको डेटाबेस कनेक्ट करने की अनुमति नहीं है।",
+  "You do not have permission to dismiss findings.": "आपको निष्कर्ष छिपाने की अनुमति नहीं है।",
+  "You do not have permission to dismiss suggestions.": "आपको सुझाव छिपाने की अनुमति नहीं है।",
+  "You do not have permission to restore findings.": "आपको निष्कर्ष पुनर्स्थापित करने की अनुमति नहीं है।",
+  "You do not have permission to restore suggestions.": "आपको सुझाव पुनर्स्थापित करने की अनुमति नहीं है।",
+  "Your permissions do not reach this record.": "आपकी अनुमतियां इस रिकॉर्ड तक नहीं पहुंचतीं।"
 }

@@ -1144,7 +1144,6 @@ const store = {
   Alert: alerts,
   ScheduledMaintenance: [],
   Monitor: monitors,
-  RecommendationDismissal: [],
   DatabaseServer: [],
   MetricType: [],
   MonitorStatus: [

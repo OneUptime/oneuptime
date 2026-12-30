@@ -70926,5 +70926,12 @@
   "Reopened {{count}} times, last {{time}}": "Gjenåpnet {{count}} ganger, sist {{time}}",
   "Reopened {{time}}": "Gjenåpnet {{time}}",
   "{{duration}} after it was created": "{{duration}} etter opprettelsen",
-  "{{duration}} after it was declared": "{{duration}} etter at den ble erklært"
+  "{{duration}} after it was declared": "{{duration}} etter at den ble erklært",
+  "You do not have permission to add checks.": "Du har ikke tillatelse til å legge til sjekker.",
+  "You do not have permission to connect databases.": "Du har ikke tillatelse til å koble til databaser.",
+  "You do not have permission to dismiss findings.": "Du har ikke tillatelse til å skjule funn.",
+  "You do not have permission to dismiss suggestions.": "Du har ikke tillatelse til å skjule forslag.",
+  "You do not have permission to restore findings.": "Du har ikke tillatelse til å gjenopprette funn.",
+  "You do not have permission to restore suggestions.": "Du har ikke tillatelse til å gjenopprette forslag.",
+  "Your permissions do not reach this record.": "Tillatelsene dine når ikke denne posten."
 }
