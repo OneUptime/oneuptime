@@ -8,6 +8,7 @@ import {
   EntityDetailData,
   fetchEntityAllTime,
 } from "../../../Components/Topology/EntityDetailApi";
+import { figureInSentence } from "../../../Components/ResourcePart/SentenceDigits";
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import InventoryItem from "Common/Models/DatabaseModels/InventoryItem";
@@ -29,7 +30,7 @@ import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { ComposedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
@@ -52,12 +53,13 @@ interface DependenciesState {
   serviceIdByInventoryId: Record<string, string>;
 }
 
-function formatErrorRatePercent(errorCount: number, callCount: number): string {
-  if (callCount <= 0) {
-    return "0%";
-  }
-  const pct: number = (errorCount / callCount) * 100;
-  return `${pct >= 10 ? pct.toFixed(0) : pct.toFixed(1)}%`;
+// The share of calls that failed, in its sentence's own digits and signs.
+function getErrorRate(errorCount: number, callCount: number): ComposedValue {
+  const percent: number = callCount > 0 ? (errorCount / callCount) * 100 : 0;
+  return figureInSentence(percent, {
+    decimals: callCount <= 0 || percent >= 10 ? 0 : 1,
+    isPercent: true,
+  });
 }
 
 const ServiceViewDependencies: FunctionComponent<
@@ -307,16 +309,13 @@ const ServiceViewDependencies: FunctionComponent<
           <div className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-gray-500">
             <span>
               {translator.translateTemplate("{{count}} calls", {
-                count: String(row.callCount || 0),
+                count: figureInSentence(row.callCount || 0, { decimals: 0 }),
               })}
             </span>
             {hasErrors && (
               <Pill
                 text={translator.translateTemplate("{{rate}} errors", {
-                  rate: formatErrorRatePercent(
-                    row.errorCount || 0,
-                    row.callCount || 0,
-                  ),
+                  rate: getErrorRate(row.errorCount || 0, row.callCount || 0),
                 })}
                 isUserContent={true}
                 tone={PillTone.Danger}
@@ -325,7 +324,9 @@ const ServiceViewDependencies: FunctionComponent<
             {typeof row.avgDurationMs === "number" && row.avgDurationMs > 0 && (
               <span>
                 {translator.translateTemplate("avg {{ms}} ms", {
-                  ms: String(Math.round(row.avgDurationMs)),
+                  ms: figureInSentence(Math.round(row.avgDurationMs), {
+                    decimals: 0,
+                  }),
                 })}
               </span>
             )}

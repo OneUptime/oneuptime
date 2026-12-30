@@ -1,4 +1,5 @@
 import VMwareResourceModel from "Common/Models/DatabaseModels/VMwareResource";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   getGlobalTranslator,
@@ -1109,36 +1110,36 @@ export const VMWARE_DISK_LATENCY_GAUGE_THRESHOLDS: {
 
 /*
  * A rate such as packets or errors per second, for a table cell: "0/s", a
- * small rate with two decimals, a large one in thousands or millions.
+ * small rate with two decimals, a large one in thousands or millions - in
+ * the reader's digits and decimal sign ("12,3K/s"; #22160).
  */
 export function formatVMwarePerSecond(value: number | null): string {
   if (value === null || !Number.isFinite(value)) {
     return EMPTY_VALUE_MARK;
   }
 
-  if (value === 0) {
-    return "0/s";
-  }
-
   const absolute: number = Math.abs(value);
 
   if (absolute >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1)}M/s`;
+    return `${formatReaderFigure(value / 1_000_000, { decimals: 1 })}M/s`;
   }
 
   if (absolute >= 1_000) {
-    return `${(value / 1_000).toFixed(1)}K/s`;
+    return `${formatReaderFigure(value / 1_000, { decimals: 1 })}K/s`;
   }
 
   if (absolute >= 10) {
-    return `${Math.round(value)}/s`;
+    return `${formatReaderFigure(Math.round(value), { decimals: 0 })}/s`;
   }
 
-  if (absolute >= 0.01) {
-    return `${Number(value.toFixed(2))}/s`;
+  if (value === 0 || absolute >= 0.01) {
+    return `${formatReaderFigure(value, {
+      decimals: 2,
+      dropTrailingZeros: true,
+    })}/s`;
   }
 
-  return "<0.01/s";
+  return `<${formatReaderFigure(0.01, { decimals: 2 })}/s`;
 }
 
 /*

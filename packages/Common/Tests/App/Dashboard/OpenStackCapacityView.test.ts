@@ -1,4 +1,5 @@
-import { describe, expect, test } from "@jest/globals";
+import { afterEach, describe, expect, test } from "@jest/globals";
+import { setDateDisplayLanguage } from "../../../Types/DateLanguage";
 import {
   OpenStackCapacityFlavor,
   OpenStackCapacityForecastRow,
@@ -14,6 +15,8 @@ import {
   getOpenStackCapacityView,
   sortOpenStackCapacityForecasts,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/OpenStack/Utils/OpenStackCapacityView";
+import { dashboardTranslator } from "../../Helpers/DashboardLocales";
+import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 
 /*
  * What the Capacity page says of a snapshot, and what goes in its CSV. The sums are
@@ -21,6 +24,10 @@ import {
  */
 
 const NOW: Date = new Date("2026-11-04T12:00:00Z");
+
+afterEach(() => {
+  setDateDisplayLanguage("en");
+});
 
 function flavorOf(
   name: string,
@@ -185,9 +192,38 @@ describe("how an amount reads", () => {
       formatOpenStackRatioRange({ lowestRatio: null, highestRatio: null }),
     ).toBe("");
   });
+
+  // "1,5:1 to 16:1" was half German: a point and "to" in every language.
+  test("a range of ratios is a sentence of the reader's language", () => {
+    setDateDisplayLanguage("de");
+
+    expect(
+      withoutIsolateMarks(
+        formatOpenStackRatioRange(
+          { lowestRatio: 1.5, highestRatio: 16 },
+          dashboardTranslator("de"),
+        ),
+      ),
+    ).toBe("1,5:1 bis 16:1");
+  });
 });
 
 describe("the CSV", () => {
+  test("keeps its points in every language: a spreadsheet reads them", () => {
+    const english: string = getOpenStackCapacityCsv({
+      snapshot: SNAPSHOT,
+      region: null,
+    });
+
+    for (const language of ["de", "fa", "ar"]) {
+      setDateDisplayLanguage(language);
+      expect(
+        getOpenStackCapacityCsv({ snapshot: SNAPSHOT, region: null }),
+      ).toBe(english);
+    }
+    expect(english).toContain(",18.8,");
+  });
+
   test("holds each table under a line that says what it is", () => {
     const csv: string = getOpenStackCapacityCsv({
       snapshot: SNAPSHOT,

@@ -430,11 +430,11 @@ export function getCephPoolReadings(
 
 /*
  * A share as the reasons write it: to a tenth, and whole without one - 91%,
- * 85.4% (a whole 85% would read as not past the 85% line).
+ * 85.4% (a whole 85% would read as not past the 85% line). A plain figure:
+ * the sentence it goes in draws it in the reader's digits (SentenceDigits).
  */
 export function formatCephPercent(percent: number): string {
-  const tenths: number = Math.round(percent * 10) / 10;
-  return Number.isInteger(tenths) ? `${tenths}%` : `${tenths.toFixed(1)}%`;
+  return `${Math.round(percent * 10) / 10}%`;
 }
 
 export function formatCephLatency(milliseconds: number): string {

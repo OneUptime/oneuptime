@@ -382,48 +382,37 @@ export default class KubernetesResourceUtils {
     return value;
   }
 
+  // English, for a chart's axis: the chart writes it in the reader's digits.
   public static formatBytesForChart(value: number): string {
     if (value === null || value === undefined) {
       return "N/A";
     }
 
     const absValue: number = Math.abs(value);
+    const write: (amount: number, decimals: number, unit: string) => string = (
+      amount: number,
+      decimals: number,
+      unit: string,
+    ): string => {
+      return `${formatReaderFigure(amount, {
+        decimals: decimals,
+        language: "en",
+      })}\u00A0${unit}`;
+    };
 
     if (absValue < 1024) {
-      return `${value.toFixed(0)}\u00A0B`;
+      return write(value, 0, "B");
     }
 
     if (absValue < 1024 * 1024) {
-      return `${(value / 1024).toFixed(1)}\u00A0KB`;
+      return write(value / 1024, 1, "KB");
     }
 
     if (absValue < 1024 * 1024 * 1024) {
-      return `${(value / (1024 * 1024)).toFixed(1)}\u00A0MB`;
+      return write(value / (1024 * 1024), 1, "MB");
     }
 
-    return `${(value / (1024 * 1024 * 1024)).toFixed(2)}\u00A0GB`;
-  }
-
-  public static formatBytesPerSecForChart(value: number): string {
-    if (value === null || value === undefined) {
-      return "N/A";
-    }
-
-    const absValue: number = Math.abs(value);
-
-    if (absValue < 1024) {
-      return `${value.toFixed(0)}\u00A0B/s`;
-    }
-
-    if (absValue < 1024 * 1024) {
-      return `${(value / 1024).toFixed(1)}\u00A0KB/s`;
-    }
-
-    if (absValue < 1024 * 1024 * 1024) {
-      return `${(value / (1024 * 1024)).toFixed(1)}\u00A0MB/s`;
-    }
-
-    return `${(value / (1024 * 1024 * 1024)).toFixed(2)}\u00A0GB/s`;
+    return write(value / (1024 * 1024 * 1024), 2, "GB");
   }
 
   /*

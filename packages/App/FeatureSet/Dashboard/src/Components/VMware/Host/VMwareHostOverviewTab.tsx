@@ -435,12 +435,17 @@ const VMwareHostOverviewTab: FunctionComponent<ComponentProps> = (
           value={formatBytesPerSecond(networkTotal)}
           sublabel={
             networkTotal !== null
-              ? translator.translateTemplate("↓ {{received}} · ↑ {{sent}}", {
-                  received: formatBytesPerSecond(
-                    tiles.networkReceivedBytesPerSecond,
-                  ),
-                  sent: formatBytesPerSecond(tiles.networkSentBytesPerSecond),
-                })
+              ? translator.translateTemplate(
+                  "↓ {{received}} · ↑ {{sent}}",
+                  {
+                    received: formatBytesPerSecond(
+                      tiles.networkReceivedBytesPerSecond,
+                    ),
+                    sent: formatBytesPerSecond(tiles.networkSentBytesPerSecond),
+                  },
+                  // Read from the right, the second arrow kept the first's unit.
+                  { setsValuesApart: true },
+                )
               : undefined
           }
           description={VMWARE_METRIC_DESCRIPTIONS.hostPageNetwork}
