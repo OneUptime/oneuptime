@@ -81,7 +81,7 @@ const LEFT_IN_ENGLISH: Record<string, LeftInEnglish> = {
   /* ---- Written in English, and put in the reader's language before it is drawn. ---- */
   [`${DASHBOARD}/Components/AIChat/ChatActivityFeed.tsx`]: {
     calls: 1,
-    why: "formatMilliseconds' `english`",
+    why: "the `english` of formatDurationInUnit",
   },
   [`${DASHBOARD}/Components/Dashboard/Components/TraceChartData.ts`]: {
     calls: 2,
@@ -95,11 +95,11 @@ const LEFT_IN_ENGLISH: Record<string, LeftInEnglish> = {
   },
   [`${DASHBOARD}/Components/Topology/TopologyMeta.ts`]: {
     calls: 3,
-    why: "the English branch, and formatMilliseconds' `english`",
+    why: "the English branch, and the `english` of formatDurationInUnit",
   },
   [`${DASHBOARD}/Pages/Database/Utils/DatabaseServerPresentation.ts`]: {
     calls: 17,
-    why: "handed to writeFigureInLanguage, or formatMilliseconds' `english`",
+    why: "handed to writeFigureInLanguage, or the `english` of a duration",
   },
   [`${DASHBOARD}/Pages/IoT/Utils/IoTDeviceAttention.ts`]: {
     calls: 2,
@@ -119,7 +119,7 @@ const LEFT_IN_ENGLISH: Record<string, LeftInEnglish> = {
   },
   [`${DASHBOARD}/Utils/ReplayCorrelation.ts`]: {
     calls: 1,
-    why: "formatMilliseconds' `english`",
+    why: "a time, rounded, then written by formatDurationInUnit",
   },
   [`${DASHBOARD}/Utils/TraceWaterfall.ts`]: {
     calls: 1,
@@ -217,10 +217,6 @@ const LEFT_IN_ENGLISH: Record<string, LeftInEnglish> = {
     calls: 1,
     why: "a price, rounded up to whole cents",
   },
-  [`${COMMON}/Types/Email/EmailReputation.ts`]: {
-    calls: 1,
-    why: "a value of a finding in Admin > Health, which words are English",
-  },
   [`${COMMON}/UI/Components/Charts/Utils/ValueAxisTicks.ts`]: {
     calls: 2,
     why: "an axis's steps, rounded",
@@ -281,9 +277,13 @@ const LEFT_IN_ENGLISH: Record<string, LeftInEnglish> = {
     calls: 1,
     why: "a price as the pricing page writes it",
   },
+  [`${COMMON}/Types/Email/EmailReputation.ts`]: {
+    calls: 1,
+    why: "a rate in a finding of OneUptime Health, which draws a finding's values as the server wrote them",
+  },
   [`${COMMON}/Types/InstallationHealth/AddressCheckFindings.ts`]: {
     calls: 1,
-    why: "a size in a finding: 5 MB, 50 MB",
+    why: "a size in a finding of OneUptime Health, which draws a finding's values as the server wrote them",
   },
   [`${COMMON}/Types/Monitor/MessageQueueAlertTemplates.ts`]: {
     calls: 2,
