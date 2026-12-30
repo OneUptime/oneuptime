@@ -1052,7 +1052,8 @@ describe("where the drawing is looked at from", () => {
 
   test("follows the canvas's size until the reader moves the view, then never again", async () => {
     await renderDrawn();
-    setViewportMock.mockClear();
+    // React Flow ready on a canvas of the size it was drawn for: nothing to look at again.
+    expect(setViewportMock).not.toHaveBeenCalled();
 
     expect(resizeCallbacks).toHaveLength(1);
 
@@ -1075,6 +1076,7 @@ describe("where the drawing is looked at from", () => {
     act(() => {
       mockFlowProps?.onMoveStart?.(null as never, { x: 0, y: 0, zoom: 1 });
     });
+    canvasBox = { width: 1200, height: 480 };
     act(() => {
       resizeCallbacks[0]!();
     });

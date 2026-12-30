@@ -1568,11 +1568,23 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
   // Looked at afresh, for the size the canvas has now, until the reader moves it.
   const lookAfresh: () => void = useCallback((): void => {
     const viewport: LineageViewport | null = readViewportRef.current();
+    const current: LineageViewport | null = viewportRef.current;
 
-    if (viewport && flowRef.current && !hasReaderMovedRef.current) {
-      flowRef.current.setViewport(viewport);
-      viewportRef.current = viewport;
+    if (!viewport || !flowRef.current || hasReaderMovedRef.current) {
+      return;
     }
+
+    // A canvas of the size it was looked at for: the drawing stands where it should.
+    if (
+      current?.x === viewport.x &&
+      current.y === viewport.y &&
+      current.zoom === viewport.zoom
+    ) {
+      return;
+    }
+
+    flowRef.current.setViewport(viewport);
+    viewportRef.current = viewport;
   }, []);
 
   // The canvas settling into its width, or the window resized. A changed drawing too: a new observer tells at once.
