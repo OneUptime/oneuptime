@@ -23,8 +23,9 @@
  *      all 16 translated Docs languages): file parity, structural shape parity
  *      (headings, code fences & languages, ::: containers & @tab counts, callouts,
  *      {{PLACEHOLDERS}}, /docs links, screen: images), the facts of each line
- *      (DocsFacts.js), shrinking ratchet against untranslated English copies,
- *      partial-drift detection, and prose guards.
+ *      (DocsFacts.js), no sentence left in English (DocsEnglish.js), shrinking
+ *      ratchet against untranslated English copies, partial-drift detection, and
+ *      prose guards.
  *   4. API Reference template <-> locale key sync & HTML raw/escaped draw safety.
  *   5. Dashboard SetupGuide DocumentationTranslations completeness & quality.
  *
@@ -36,6 +37,7 @@
 
 const fs = require("fs");
 const path = require("path");
+const { STAYS_ENGLISH, sentencesLeftInEnglish } = require("./DocsEnglish");
 const { docsFactProblems } = require("./DocsFacts");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
@@ -1279,6 +1281,7 @@ function validateDocsTranslations(repoRoot, options = {}) {
   const errors = [];
   const knownUntranslated =
     options.knownUntranslated || KNOWN_UNTRANSLATED_DOCS_PAGES;
+  const staysEnglish = options.staysEnglish || STAYS_ENGLISH;
   const docsRoot = path.join(repoRoot, "packages/App/FeatureSet/Docs");
   const contentDir = path.join(docsRoot, "Content");
   const localesDir = path.join(docsRoot, "Locales");
@@ -1394,6 +1397,8 @@ function validateDocsTranslations(repoRoot, options = {}) {
 
   // Track which known-untranslated pages are STILL untranslated in at least one language.
   const stillUntranslatedKnown = new Set();
+  // The entries of STAYS_ENGLISH a translation needs.
+  const stillEnglish = new Set();
   let checkedPages = 0;
 
   for (const lang of DOCS_TRANSLATED_LOCALES) {
@@ -1554,6 +1559,30 @@ function validateDocsTranslations(repoRoot, options = {}) {
         );
       }
 
+      if (!isUntranslatedCopy) {
+        const inEnglish = sentencesLeftInEnglish(
+          enEntry.raw,
+          raw,
+          info.generatedRestLine,
+        ).filter(({ sentence }) => {
+          const entry = staysEnglish.find(({ page, sentences }) => {
+            return page === rel && sentences.test(sentence);
+          });
+          if (entry) {
+            stillEnglish.add(entry);
+          }
+          return !entry;
+        });
+        if (inEnglish.length > 0) {
+          const named = inEnglish.slice(0, 8).map(({ line, sentence }) => {
+            return `line ${line} "${sentence}"`;
+          });
+          pageProblems.push(
+            `left in English (translate it, or say in STAYS_ENGLISH, Scripts/I18n/DocsEnglish.js, why it stays): ${named.join("; ")}${inEnglish.length > 8 ? ` ... (+${inEnglish.length - 8})` : ""}`,
+          );
+        }
+      }
+
       if (pageProblems.length > 0) {
         errors.push(`Docs ${lang}/${rel}: ${pageProblems.join("; ")}`);
       }
@@ -1566,6 +1595,13 @@ function validateDocsTranslations(repoRoot, options = {}) {
     if (enFileSet.has(listedPage) && !stillUntranslatedKnown.has(listedPage)) {
       errors.push(
         `Docs ratchet: '${listedPage}' is now translated in every language — remove it from KNOWN_UNTRANSLATED_DOCS_PAGES in Scripts/I18n/ValidateLocales.js`,
+      );
+    }
+  }
+  for (const entry of staysEnglish) {
+    if (enFileSet.has(entry.page) && !stillEnglish.has(entry)) {
+      errors.push(
+        `Docs: no translation of '${entry.page}' has a sentence like ${entry.sentences} in English any more — remove its entry from STAYS_ENGLISH in Scripts/I18n/DocsEnglish.js`,
       );
     }
   }
