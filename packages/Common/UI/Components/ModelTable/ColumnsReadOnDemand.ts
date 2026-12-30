@@ -3,6 +3,7 @@ import ModelTableColumn from "./Column";
 import { applyColumnPreference, ColumnPreference } from "./ColumnPreference";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
+import GenericObject from "../../../Types/GenericObject";
 
 /*
  * THE COLUMNS A LIST READS ONLY WHILE IT SHOWS THEM (Column.isReadOnDemand,
@@ -59,7 +60,7 @@ export const getShownColumnsReadOnDemand: <
  * Which of those columns each row was read with, by the row itself: a row
  * read again is another object, and one no longer held is forgotten.
  */
-export default class ColumnsReadOnDemand<TRow extends object> {
+export default class ColumnsReadOnDemand<TRow extends GenericObject> {
   private readonly columnIdsByRow: WeakMap<TRow, ReadonlySet<string>> =
     new WeakMap<TRow, ReadonlySet<string>>();
 

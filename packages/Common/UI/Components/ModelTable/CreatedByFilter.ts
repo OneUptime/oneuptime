@@ -13,6 +13,7 @@ import {
   CREATED_BY_USER_COLUMN,
   CREATED_BY_USER_ID_COLUMN,
 } from "../../../Types/Database/UserAttribution";
+import GenericObject from "../../../Types/GenericObject";
 import ObjectID from "../../../Types/ObjectID";
 import { translationKey } from "../../Utils/TranslateTemplate";
 import { DropdownOption } from "../Dropdown/Dropdown";
@@ -212,9 +213,9 @@ export const namesCreator: (fields: unknown) => boolean = (
  * columns that say it in place of the filter's own key. A query without the
  * filter is handed back as it came.
  */
-export const withCreatedByQuery: <TQuery extends object>(
+export const withCreatedByQuery: <TQuery extends GenericObject>(
   query: TQuery,
-) => TQuery = <TQuery extends object>(query: TQuery): TQuery => {
+) => TQuery = <TQuery extends GenericObject>(query: TQuery): TQuery => {
   if (!(CREATED_BY_FILTER_KEY in query)) {
     return query;
   }

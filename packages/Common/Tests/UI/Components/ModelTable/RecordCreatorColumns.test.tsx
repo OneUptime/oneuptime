@@ -326,10 +326,10 @@ describe("the Created By filter a list is given", () => {
     type: FieldType.Text,
   };
 
-  const filterOf: (
-    data?: Partial<Parameters<typeof getCreatedByFilter<Monitor>>[0]>,
-  ) => Filter<Monitor> | null = (
-    data?: Partial<Parameters<typeof getCreatedByFilter<Monitor>>[0]>,
+  type FilterData = Partial<Parameters<typeof getCreatedByFilter<Monitor>>[0]>;
+
+  const filterOf: (data?: FilterData) => Filter<Monitor> | null = (
+    data?: FilterData,
   ): Filter<Monitor> | null => {
     return getCreatedByFilter<Monitor>({
       model: new Monitor(),
@@ -361,9 +361,7 @@ describe("the Created By filter a list is given", () => {
     expect(filter?.filterDropdownOptions).toEqual([...CREATED_BY_KIND_OPTIONS]);
   });
 
-  test.each<
-    [string, Partial<Parameters<typeof getCreatedByFilter<Monitor>>[0]>]
-  >([
+  test.each<[string, FilterData]>([
     ["a list with no Filter dialog to put it in", { filters: [] }],
     ["a list outside a project, which has no people", { hasProject: false }],
     ["a page about what someone created", { isAboutACreator: true }],
@@ -380,7 +378,7 @@ describe("the Created By filter a list is given", () => {
         ],
       },
     ],
-  ])("is not offered on %s", (_name, data) => {
+  ])("is not offered on %s", (_list: string, data: FilterData) => {
     expect(filterOf(data)).toBeNull();
   });
 

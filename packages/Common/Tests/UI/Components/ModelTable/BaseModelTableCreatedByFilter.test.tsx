@@ -106,6 +106,7 @@ import Includes from "../../../../Types/BaseDatabase/Includes";
 import IncludesNoneOrNull from "../../../../Types/BaseDatabase/IncludesNoneOrNull";
 import SortOrder from "../../../../Types/BaseDatabase/SortOrder";
 import Email from "../../../../Types/Email";
+import GenericObject from "../../../../Types/GenericObject";
 import { JSONObject } from "../../../../Types/JSON";
 import Name from "../../../../Types/Name";
 import ObjectID from "../../../../Types/ObjectID";
@@ -208,13 +209,13 @@ const meets: (row: Row, query: Record<string, unknown>) => boolean = (
   return Object.entries(query).every(
     ([key, condition]: [string, unknown]): boolean => {
       if (condition instanceof FilterGroups) {
-        return condition.groups.some((group: object): boolean => {
+        return condition.groups.some((group: GenericObject): boolean => {
           return meets(row, group as Record<string, unknown>);
         });
       }
 
       if (key === "createdByUser") {
-        const name: string = Object.values(condition as object)
+        const name: string = Object.values(condition as GenericObject)
           .map(String)
           .join(" ");
 

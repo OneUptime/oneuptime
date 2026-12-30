@@ -29,7 +29,12 @@ jest.mock("../../../../UI/Utils/Project", () => {
     default: {
       getCurrentProjectId: () => {
         return mockProjectId
-          ? { toString: () => mockProjectId, isMockProject: true }
+          ? {
+              toString: () => {
+                return mockProjectId;
+              },
+              isMockProject: true,
+            }
           : null;
       },
     },

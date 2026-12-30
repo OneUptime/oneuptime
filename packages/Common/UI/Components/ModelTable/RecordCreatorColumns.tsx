@@ -43,6 +43,7 @@ import {
 } from "../../../Types/Database/RecordActor";
 import { CREATED_BY_USER_COLUMN } from "../../../Types/Database/UserAttribution";
 import OneUptimeDate from "../../../Types/Date";
+import GenericObject from "../../../Types/GenericObject";
 import React, { FunctionComponent, ReactElement } from "react";
 
 /*
@@ -557,9 +558,9 @@ export const getCreatedByFilter: <
  * as rows without a name do, and stood there in no order: a key's records
  * between a workflow's and OneUptime's own.
  */
-export const withCreatorKindSort: <TSort extends object>(
+export const withCreatorKindSort: <TSort extends GenericObject>(
   sort: TSort,
-) => TSort = <TSort extends object>(sort: TSort): TSort => {
+) => TSort = <TSort extends GenericObject>(sort: TSort): TSort => {
   if (Object.keys(sort)[0] !== CREATED_BY_USER_COLUMN) {
     return sort;
   }

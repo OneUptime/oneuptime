@@ -483,8 +483,10 @@ test.describe("who created each monitor, and when", () => {
           .last(),
       ])) as [FrameBox, FrameBox, FrameBox];
 
-      // Two lines in its column, or three small ones under the monitor's
-      // name, whole under the pointer, and the row's buttons on the card.
+      /*
+       * Two lines in its column, or three small ones under the monitor's
+       * name, whole under the pointer, and the row's buttons on the card.
+       */
       expect(who.height).toBeLessThanOrEqual(60);
       expect(lastButton.x + lastButton.width).toBeLessThanOrEqual(
         card.x + card.width,
@@ -594,8 +596,10 @@ test.describe("who created each monitor, and when", () => {
     expect(shown).toContain("Created By");
     expect(shown).not.toContain("Created");
 
-    // Under a name, and under the dash of what nobody recorded, which is
-    // narrower than a day.
+    /*
+     * Under a name, and under the dash of what nobody recorded, which is
+     * narrower than a day.
+     */
     for (const [monitor, day] of [
       ["Orders queue depth", /^Oct 6(, 2026)?/],
       ["Legacy status page", /^Mar 4, 2025$/],
