@@ -1,4 +1,10 @@
 import ColumnLength from "../../Types/Database/ColumnLength";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  translationKey,
+  Translator,
+} from "../../Types/Translator";
 
 /*
  * The optional operator-supplied name on a Network Device Discovery Scan.
@@ -42,6 +48,14 @@ export interface DiscoveryScanIdentity {
   name?: string | null | undefined;
   cidr?: string | null | undefined;
 }
+
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+const NAME_NOT_TEXT: string = translationKey("A scan name must be text.");
+
+const NAME_TOO_LONG: string = translationKey(
+  "A scan name cannot be longer than {{limit}} characters. This one is {{count}}.",
+);
 
 export class ScanNameUtil {
   /*
@@ -101,19 +115,23 @@ export class ScanNameUtil {
    * The single validation entry point for a scan name, shared by the create
    * form and both write hooks. Returns null when the name is storable —
    * INCLUDING when there is no name at all, because the field is optional and
-   * "" is a perfectly good way to say so.
+   * "" is a perfectly good way to say so. Otherwise a message in the language
+   * of `translator`: English, unless the caller has a reader (#22254).
    *
    * `name` is typed unknown for the same reason ScanTargetUtil's target is:
    * the server hook runs before the model's own type and length checks, so it
    * is the first thing to see whatever the client actually sent.
    */
-  public static getValidationError(name: unknown): string | null {
+  public static getValidationError(
+    name: unknown,
+    translator: Translator = ENGLISH,
+  ): string | null {
     if (name === undefined || name === null) {
       return null;
     }
 
     if (typeof name !== "string") {
-      return "A scan name must be text.";
+      return translator.translateTemplate(NAME_NOT_TEXT, {});
     }
 
     const normalized: string | null = ScanNameUtil.normalize(name);
@@ -129,10 +147,10 @@ export class ScanNameUtil {
      * anyway.
      */
     if (normalized.length > ScanNameUtil.MAX_SCAN_NAME_LENGTH) {
-      return (
-        `A scan name cannot be longer than ${ScanNameUtil.MAX_SCAN_NAME_LENGTH} characters. ` +
-        `This one is ${normalized.length}.`
-      );
+      return translator.translateTemplate(NAME_TOO_LONG, {
+        limit: translator.formatNumber(ScanNameUtil.MAX_SCAN_NAME_LENGTH),
+        count: translator.formatNumber(normalized.length),
+      });
     }
 
     return null;
