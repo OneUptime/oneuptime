@@ -320,6 +320,22 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * in most languages ("Ausblenden", 非表示).
    */
   "Dismiss (turn down)",
+  /*
+   * An on-call schedule, where a column, a pill or a line says no more than
+   * the word: a page's log, the schedule timeline, My on-call policies,
+   * Readiness, and the picker of who an escalation rule pages. The bare
+   * "Schedule" is when something runs - a report, a runbook, a CronJob - and
+   * most languages have another word for who is on call when
+   * ("Bereitschaftsplan", "Escala", "排班").
+   */
+  "Schedule (on-call schedule)",
+  /*
+   * Cloud's off-hours schedules, which stop non-production resources at
+   * night (#11010): their menu entry, their trail and their page in the
+   * search. The bare "Schedules" is On-Call's, over its own menu entries and
+   * in its pages' trails.
+   */
+  "Schedules (off-hours schedules)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

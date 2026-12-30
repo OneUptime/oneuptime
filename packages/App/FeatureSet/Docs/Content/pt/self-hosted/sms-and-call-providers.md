@@ -64,7 +64,7 @@ Selecione o cartão **Provedor de SMS**, escolha o seu provedor, informe os deta
 Selecione o cartão **Provedor de chamadas**, escolha o mesmo provedor ou um provedor de voz diferente, informe as credenciais e clique em **Salvar**.
 
 ### Teste a entrega
-Use **Enviar SMS de teste** e **Fazer chamada de teste** na página para confirmar a entrega de ponta a ponta antes de direcionar agendamentos de plantão de produção.
+Use **Enviar SMS de teste** e **Fazer chamada de teste** na página para confirmar a entrega de ponta a ponta antes de direcionar escalas de plantão de produção.
 :::
 
 ### Substituições por projeto

@@ -86,9 +86,9 @@ Eine Stufe einer Bereitschaftsrichtlinie: wer alarmiert wird und wie lange auf e
 
 Siehe [Eskalationsregeln](/docs/on-call/escalation-rules).
 
-### Bereitschaftszeitplan
+### Bereitschaftsplan
 
-Wer zu jedem Zeitpunkt Bereitschaft hat: Personen wechseln sich ab, und jede übergibt an die nächste. Eine Eskalationsregel, die einen Plan alarmiert, alarmiert die Person, die darin gerade Bereitschaft hat.
+Wer zu jedem Zeitpunkt Bereitschaft hat: Personen wechseln sich ab, und jede übergibt an die nächste. Eine Eskalationsregel, die einen Bereitschaftsplan alarmiert, alarmiert die Person, die darin gerade Bereitschaft hat.
 
 Auch genannt: **Rotation**, **Bereitschaftsplan der Richtlinie**. Siehe [Bereitschaftspläne](/docs/on-call/schedules).
 

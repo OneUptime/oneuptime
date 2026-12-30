@@ -31,6 +31,6 @@
 
 :::cards
 - [升级规则](/docs/on-call/escalation-rules): 级别呼叫的每个人如何被联系到，以及按什么顺序。
-- [值班计划](/docs/on-call/schedules): 决定谁在何时值班。
+- [值班排班](/docs/on-call/schedules): 决定谁在何时值班。
 - [Twilio 短信和语音集成](/docs/self-hosted/twilio-integration): 在自托管安装中使用自己的 Twilio 账户和号码。
 :::

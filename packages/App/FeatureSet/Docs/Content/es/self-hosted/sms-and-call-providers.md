@@ -64,7 +64,7 @@ Selecciona la tarjeta **Proveedor de SMS**, elige tu proveedor, introduce sus da
 Selecciona la tarjeta **Proveedor de llamadas**, elige el mismo proveedor u otro proveedor de voz, introduce sus credenciales y haz clic en **Guardar**.
 
 ### Probar la entrega
-Usa **Enviar SMS de prueba** y **Hacer llamada de prueba** en la página para confirmar la entrega de extremo a extremo antes de enrutar turnos de guardia de producción.
+Usa **Enviar SMS de prueba** y **Hacer llamada de prueba** en la página para confirmar la entrega de extremo a extremo antes de enrutar programaciones de guardia de producción.
 :::
 
 ### Anulaciones por proyecto

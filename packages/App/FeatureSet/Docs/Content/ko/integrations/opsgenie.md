@@ -10,7 +10,7 @@ OneUptime 인시던트를 [Opsgenie](https://www.atlassian.com/software/opsgenie
 :::
 
 > [!IMPORTANT]
-> Atlassian은 2025년 6월에 Opsgenie 판매를 중단했고, 2027년 4월에 지원을 종료합니다. OneUptime도 온콜 정책, 일정, 에스컬레이션 규칙으로 사람을 호출합니다. 팀을 옮기려면 [Opsgenie에서 이전](/docs/moving-to-oneuptime/opsgenie)을 참고하세요. 가져오기로 사용자, 팀, 일정, 에스컬레이션을 옮길 수 있습니다.
+> Atlassian은 2025년 6월에 Opsgenie 판매를 중단했고, 2027년 4월에 지원을 종료합니다. OneUptime도 온콜 정책, 스케줄, 에스컬레이션 규칙으로 사람을 호출합니다. 팀을 옮기려면 [Opsgenie에서 이전](/docs/moving-to-oneuptime/opsgenie)을 참고하세요. 가져오기로 사용자, 팀, 스케줄, 에스컬레이션을 옮길 수 있습니다.
 
 ## 작동 방식
 
@@ -155,7 +155,7 @@ Opsgenie는 요청을 처리하기 전에 `202`로 응답하므로, 나중에 �
 ## 다음 단계
 
 :::cards
-- [Opsgenie에서 이전](/docs/moving-to-oneuptime/opsgenie): Opsgenie가 종료되기 전에 팀, 일정, 에스컬레이션을 옮깁니다.
+- [Opsgenie에서 이전](/docs/moving-to-oneuptime/opsgenie): Opsgenie가 종료되기 전에 팀, 스케줄, 에스컬레이션을 옮깁니다.
 - [에스컬레이션 규칙](/docs/on-call/escalation-rules): OneUptime 자체에서 사람을 호출합니다.
 - [PagerDuty](/docs/integrations/pagerduty): PagerDuty용 같은 두 워크플로.
 - [통합 개요](/docs/integrations/index): 모든 통합의 바탕이 되는 패턴.

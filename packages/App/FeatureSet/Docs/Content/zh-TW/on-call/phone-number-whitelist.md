@@ -31,6 +31,6 @@
 
 :::cards
 - [上報規則](/docs/on-call/escalation-rules): 級別呼叫的每個人如何被聯絡到，以及依什麼順序。
-- [待命排程](/docs/on-call/schedules): 決定誰在何時待命。
+- [待命排班](/docs/on-call/schedules): 決定誰在何時待命。
 - [Twilio 簡訊與語音整合](/docs/self-hosted/twilio-integration): 在自行託管的安裝中使用自己的 Twilio 帳戶和號碼。
 :::

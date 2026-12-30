@@ -29,12 +29,12 @@ flowchart TB
 
 ## Wie als eerste wordt opgeroepen
 
-Wanneer u op de pagina **Bereikbaarheidsbeleid** een bereikbaarheidsbeleid maakt, vraagt het formulier om de **Naam** en **Wie wordt als eerste opgeroepen?**. De vraag gebruikt dezelfde kiezer als **Op de hoogte stellen**: bereikbaarheidsschema's, teams en personen, zoveel als nodig. Wie u kiest, vormt de eerste escalatieregel van het beleid, **Level 1**, die **30 minuten** op een bevestiging wacht voordat het volgende niveau wordt opgeroepen.
+Wanneer u op de pagina **Bereikbaarheidsbeleid** een bereikbaarheidsbeleid maakt, vraagt het formulier om de **Naam** en **Wie wordt als eerste opgeroepen?**. De vraag gebruikt dezelfde kiezer als **Op de hoogte stellen**: bereikbaarheidsroosters, teams en personen, zoveel als nodig. Wie u kiest, vormt de eerste escalatieregel van het beleid, **Level 1**, die **30 minuten** op een bevestiging wacht voordat het volgende niveau wordt opgeroepen.
 
 :::steps
 1. Ga naar **Bereikbaarheid** > **Bereikbaarheidsbeleid** en klik op **Bereikbaarheidsbeleid aanmaken**.
 2. Vul een **Naam** in.
-3. Klik onder **Wie wordt als eerste opgeroepen?** op **Ontvanger toevoegen** en kies de bereikbaarheidsschema's, teams en personen die als eerste worden opgeroepen.
+3. Klik onder **Wie wordt als eerste opgeroepen?** op **Ontvanger toevoegen** en kies de bereikbaarheidsroosters, teams en personen die als eerste worden opgeroepen.
 4. Klik op **Bereikbaarheidsbeleid aanmaken**. Het nieuwe beleid opent daarna op de pagina **Escalatieregels** ervan, waar u meer niveaus kunt toevoegen.
 :::
 
@@ -49,12 +49,12 @@ Open het bereikbaarheidsbeleid, kies **Escalatieregels** in het zijmenu ervan en
 
 ### Kies wie op de hoogte wordt gesteld
 
-Klik onder **Op de hoogte stellen** op **Ontvanger toevoegen**, zoek en kies zoveel bereikbaarheidsschema's, teams en personen als dit niveau moet oproepen. Voeg er minstens één toe.
+Klik onder **Op de hoogte stellen** op **Ontvanger toevoegen**, zoek en kies zoveel bereikbaarheidsroosters, teams en personen als dit niveau moet oproepen. Voeg er minstens één toe.
 
 | Ontvanger | Wie wordt opgeroepen wanneer het niveau wordt uitgevoerd |
 | --- | --- |
-| Een **bereikbaarheidsschema** | Wie er dienst in heeft wanneer het niveau wordt uitgevoerd, niet een vaste persoon. |
-| De **Volgende in de rotatie** van een schema | De persoon na wie er dienst in heeft, uit dezelfde rotatie. Zie [Escaleren naar de volgende persoon in de rotatie](#escaleren-naar-de-volgende-persoon-in-de-rotatie). |
+| Een **bereikbaarheidsrooster** | Wie er dienst in heeft wanneer het niveau wordt uitgevoerd, niet een vaste persoon. |
+| De **Volgende in de rotatie** van een rooster | De persoon na wie er dienst in heeft, uit dezelfde rotatie. Zie [Escaleren naar de volgende persoon in de rotatie](#escaleren-naar-de-volgende-persoon-in-de-rotatie). |
 | Een **team** | Elk lid van het team. |
 | Een **persoon** | Die persoon, rechtstreeks. |
 
@@ -86,7 +86,7 @@ Wanneer een incident of waarschuwing het beleid bereikt, roept **Level 1** metee
 
 Een incident, waarschuwing of episode die al bevestigd of opgelost wordt aangemaakt — achteraf vastgelegd — voert geen enkel beleid uit: niemand wordt opgeroepen, en de feed meldt dat, met de namen van het beleid erbij. Zie [Al bevestigd of opgelost gemeld](/docs/incidents/declaring-incidents#al-bevestigd-of-opgelost-gemeld).
 
-Een niveau dat niemand heeft om op te roepen wanneer het wordt bereikt, wordt meteen overgeslagen: het volgende niveau wordt direct opgeroepen, zonder wachten. Dat is een niveau zonder ontvangers, en een niveau waarvan de ontvangers op dat moment niemand opleveren om op te roepen: een team zonder leden, een schema waarin niemand dienst heeft, of mensen die afwezig zijn zonder vervanger, het project hebben verlaten of helemaal niet bereikbaar zijn. Heeft geen enkel niveau iemand om op te roepen, dan stopt het beleid meteen en wordt het niet herhaald.
+Een niveau dat niemand heeft om op te roepen wanneer het wordt bereikt, wordt meteen overgeslagen: het volgende niveau wordt direct opgeroepen, zonder wachten. Dat is een niveau zonder ontvangers, en een niveau waarvan de ontvangers op dat moment niemand opleveren om op te roepen: een team zonder leden, een rooster waarin niemand dienst heeft, of mensen die afwezig zijn zonder vervanger, het project hebben verlaten of helemaal niet bereikbaar zijn. Heeft geen enkel niveau iemand om op te roepen, dan stopt het beleid meteen en wordt het niet herhaald.
 
 Ook een niveau waarvan geen enkele oproep is afgeleverd, wordt meteen overgeslagen. Meldt de telecomprovider, de pushdienst of de maildienst dat elke oproep van een niveau is mislukt (een sms die niet is afgeleverd, een telefoonoproep die mislukte, een pushmelding die de telefoon nooit kreeg, een e-mail die als bounce terugkwam) en hebben de opgeroepen mensen niets meer te versturen, dan wordt het volgende niveau direct opgeroepen, zonder de wachttijd van het niveau af te wachten. De feed van het incident of de waarschuwing meldt dat. Het niveau wacht zoals voorheen zolang een van zijn oproepen iemand nog kan bereiken:
 
@@ -111,7 +111,7 @@ Iedere persoon die een niveau oproept, wordt bereikt zoals diens eigen bereikbaa
 flowchart TB
     subgraph notify["Op de hoogte stellen"]
         direction LR
-        schedule["Bereikbaarheidsschema"]
+        schedule["Bereikbaarheidsrooster"]
         team["Team"]
         user["Persoon"]
     end
@@ -122,7 +122,7 @@ flowchart TB
     rules --> methods["Diens meldingsmethoden"]
 ```
 
-Een override die voor een persoon geldt, stuurt diens oproepen naar de persoon die hem of haar vervangt. Een override die niemand als vervanger noemt, slaat de persoon over: die krijgt geen oproepen, de uitvoering van het beleid vermeldt dat die afwezig is en tot wanneer, en in een bereikbaarheidsschema gaat elke beurt van die persoon naar de volgende persoon in de rotatie. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
+Een override die voor een persoon geldt, stuurt diens oproepen naar de persoon die hem of haar vervangt. Een override die niemand als vervanger noemt, slaat de persoon over: die krijgt geen oproepen, de uitvoering van het beleid vermeldt dat die afwezig is en tot wanneer, en in een bereikbaarheidsrooster gaat elke beurt van die persoon naar de volgende persoon in de rotatie. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
 
 Elk bericht is er een dat de provider aanneemt, dus een oproep gaat altijd de deur uit. Zoveel draagt elk kanaal:
 
@@ -193,31 +193,31 @@ Op OneUptime Cloud wordt elke SMS, oproep, WhatsApp- en Telegram-bericht betaald
 
 ## Escaleren naar de volgende persoon in de rotatie
 
-Een niveau kan de volgende persoon in de rotatie van een bereikbaarheidsschema oproepen: de persoon na wie er dienst in heeft. Zo kan een beleid eerst wie dienst heeft oproepen, dan diens back-up uit dezelfde rotatie en dan een team of een manager, allemaal vanuit één schema.
+Een niveau kan de volgende persoon in de rotatie van een bereikbaarheidsrooster oproepen: de persoon na wie er dienst in heeft. Zo kan een beleid eerst wie dienst heeft oproepen, dan diens back-up uit dezelfde rotatie en dan een team of een manager, allemaal vanuit één rooster.
 
 | Niveau | Op de hoogte stellen | Wie wordt opgeroepen |
 | --- | --- | --- |
-| **Level 1** | Het schema Payments primary | Wie er dienst in heeft, bijvoorbeeld Alex |
-| **Level 2** | De **Volgende in de rotatie** van hetzelfde schema | De persoon na Alex in de rotatie, bijvoorbeeld Sam |
+| **Level 1** | Het rooster Payments primary | Wie er dienst in heeft, bijvoorbeeld Alex |
+| **Level 2** | De **Volgende in de rotatie** van hetzelfde rooster | De persoon na Alex in de rotatie, bijvoorbeeld Sam |
 | **Level 3** | Het team Platform | Elk lid van het team |
 
 :::steps
-1. Zorg dat het eerste niveau van het beleid, **Level 1**, het bereikbaarheidsschema op de hoogte stelt.
-2. Klik op **Escalatieregel toevoegen**, dan op **Ontvanger toevoegen**, en kies hetzelfde schema onder **Volgende in de rotatie**. Stel **Opgeroepen na (in minuten)** in en klik op **Regel maken**.
+1. Zorg dat het eerste niveau van het beleid, **Level 1**, het bereikbaarheidsrooster op de hoogte stelt.
+2. Klik op **Escalatieregel toevoegen**, dan op **Ontvanger toevoegen**, en kies hetzelfde rooster onder **Volgende in de rotatie**. Stel **Opgeroepen na (in minuten)** in en klik op **Regel maken**.
 3. Voeg nog een niveau toe voor het team of de manager die het daarna moet horen.
 :::
 
-De volgende persoon wordt bepaald wanneer het niveau wordt uitgevoerd, op basis van het schema zoals het dan is:
+De volgende persoon wordt bepaald wanneer het niveau wordt uitgevoerd, op basis van het rooster zoals het dan is:
 
 - Het is de persoon na wie er dienst heeft, in de volgorde waarin de mensen van de rotatie elkaar afwisselen. Na de laatste persoon komt weer de eerste.
 - Afwezige mensen worden overgeslagen, of iemand hen nu vervangt of niet, en ook wie dienst heeft in de plaats van iemand anders.
 - Het is altijd iemand uit dezelfde rotatie: bij meerdere lagen de laag waar wie dienst heeft uit komt. Een rotatie met verder niemand erin, of waarin alle anderen afwezig zijn, heeft geen volgende persoon; het niveau roept daar dan niemand op en meldt dat.
-- Heeft er in het schema helemaal niemand dienst, dan is er ook geen volgende persoon, en roept het niveau daar niemand op.
+- Heeft er in het rooster helemaal niemand dienst, dan is er ook geen volgende persoon, en roept het niveau daar niemand op.
 
-Het bericht van de uitvoering in Slack en Microsoft Teams, de feed van het incident en de **Tijdlijn van de uitvoering** vermelden wie als volgende in de rotatie is opgeroepen, en uit welk schema: "Sam Lee (next in the Payments primary rotation)".
+Het bericht van de uitvoering in Slack en Microsoft Teams, de feed van het incident en de **Tijdlijn van de uitvoering** vermelden wie als volgende in de rotatie is opgeroepen, en uit welk rooster: "Sam Lee (next in the Payments primary rotation)".
 
 > [!TIP]
-> Eén schema is genoeg: er is geen tweede back-upschema dat gelijk moet lopen met het eerste, en de afwezigheid die de mensen erin boeken, telt voor beide niveaus.
+> Eén rooster is genoeg: er is geen tweede back-uprooster dat gelijk moet lopen met het eerste, en de afwezigheid die de mensen erin boeken, telt voor beide niveaus.
 
 ## Een oproep escaleren
 
@@ -270,13 +270,13 @@ De kaart van elke regel heeft **Regel bewerken**, en een **⋯**-menu met de and
 
 ## Regels maken met de API of Terraform
 
-Escalatieregels zijn de resource `/api/on-call-duty-policy-escalation-rule`; de personen, teams en schema's die een regel oproept, zijn de resources `/api/on-call-duty-policy-escalation-rule-user`, `-team` en `-schedule`.
+Escalatieregels zijn de resource `/api/on-call-duty-policy-escalation-rule`; de personen, teams en roosters die een regel oproept, zijn de resources `/api/on-call-duty-policy-escalation-rule-user`, `-team` en `-schedule`.
 
 - Een regel die zonder `name` wordt gemaakt, wordt net als in het dashboard naar zijn niveau genoemd: **Level 3** voor een regel die het derde niveau van zijn beleid wordt.
 - `escalateAfterInMinutes` heeft buiten het dashboard geen standaardwaarde. Een regel die zonder deze waarde wordt gemaakt, wacht niet: het volgende niveau wordt opgeroepen zodra dit niveau is uitgevoerd. Stel de waarde expliciet in — het dashboard stelt 30 voor.
 - Een regel die wordt gemaakt met `onCallSchedules`, `teams` of `users` (lijsten met id's) in de `miscDataProps`, krijgt die ontvangers; zo stuurt de kiezer **Op de hoogte stellen** van het dashboard ze mee. Een regel die zonder deze lijsten wordt gemaakt, roept niemand op totdat u ontvangers toevoegt via de resources hierboven.
-- Een regel die wordt gemaakt met `nextInRotationSchedules` (een lijst met schema-id's) in de `miscDataProps`, roept de volgende persoon in de rotatie van elk van die schema's op. Op de resource `-schedule` doet een rij met `pageNextInRotation` op `true` hetzelfde; die waarde wordt gezet wanneer de rij wordt gemaakt.
-- Een regel roept elke persoon, elk team en elk schema één keer op, en een schema één keer voor elke manier waarop hij het oproept. Een ontvanger toevoegen die de regel al oproept, via de resources hierboven of Terraform, wordt geweigerd met een fout die de ontvanger en de regel noemt, en er verandert niets. Een id die twee keer in een lijst in `miscDataProps` staat, wordt één keer toegevoegd.
+- Een regel die wordt gemaakt met `nextInRotationSchedules` (een lijst met rooster-id's) in de `miscDataProps`, roept de volgende persoon in de rotatie van elk van die roosters op. Op de resource `-schedule` doet een rij met `pageNextInRotation` op `true` hetzelfde; die waarde wordt gezet wanneer de rij wordt gemaakt.
+- Een regel roept elke persoon, elk team en elk rooster één keer op, en een rooster één keer voor elke manier waarop hij het oproept. Een ontvanger toevoegen die de regel al oproept, via de resources hierboven of Terraform, wordt geweigerd met een fout die de ontvanger en de regel noemt, en er verandert niets. Een id die twee keer in een lijst in `miscDataProps` staat, wordt één keer toegevoegd.
 - Regels die naar hun niveau zijn genoemd, worden hernoemd wanneer u regels in het dashboard verplaatst of verwijdert. Wijzigt u `order` via de API of Terraform, dan verandert alleen de volgorde.
 - Een bereikbaarheidsbeleid dat via `/api/on-call-duty-policy` wordt gemaakt met `onCallSchedules`, `teams` of `users` (lijsten met id's) in de `miscDataProps`, krijgt net als in het dashboard zijn eerste escalatieregel: **Level 1**, die hen oproept, met een `escalateAfterInMinutes` van 30. Elke id moet bij het project horen en de aanroeper moet escalatieregels mogen maken; anders wordt het beleid niet gemaakt. Een beleid dat zonder deze lijsten wordt gemaakt, heeft zoals voorheen geen regels; de Terraform-resource voor beleid stuurt ze niet mee.
 
@@ -299,7 +299,7 @@ curl -X POST https://oneuptime.com/api/on-call-duty-policy \
 ## Volgende stappen
 
 :::cards
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Bouw de roosters die een niveau oproept.
-- [Tijdlijn van bereikbaarheidsschema's](/docs/on-call/schedule-timeline): Bekijk wie er dienst heeft in alle schema's, en vind dekkingsgaten.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Bouw de rotaties die een niveau oproept.
+- [Tijdlijn van bereikbaarheidsroosters](/docs/on-call/schedule-timeline): Bekijk wie er dienst heeft in alle roosters, en vind dekkingsgaten.
 - [Beleid voor inkomende oproepen](/docs/on-call/incoming-call-policy): Laat bellers de dienstdoende engineer per telefoon bereiken.
 :::

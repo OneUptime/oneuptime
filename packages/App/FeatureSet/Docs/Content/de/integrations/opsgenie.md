@@ -10,7 +10,7 @@ Senden Sie OneUptime-Vorfälle an [Opsgenie](https://www.atlassian.com/software/
 :::
 
 > [!IMPORTANT]
-> Atlassian hat den Verkauf von Opsgenie im Juni 2025 eingestellt und beendet den Support im April 2027. OneUptime alarmiert auch selbst, mit Bereitschaftsrichtlinien, Dienstplänen und Eskalationsregeln. Um Ihr Team herüberzuholen, siehe [Wechsel von Opsgenie](/docs/moving-to-oneuptime/opsgenie): Ein Import bringt Ihre Benutzer, Teams, Dienstpläne und Eskalationen herüber.
+> Atlassian hat den Verkauf von Opsgenie im Juni 2025 eingestellt und beendet den Support im April 2027. OneUptime alarmiert auch selbst, mit Bereitschaftsrichtlinien, Bereitschaftsplänen und Eskalationsregeln. Um Ihr Team herüberzuholen, siehe [Wechsel von Opsgenie](/docs/moving-to-oneuptime/opsgenie): Ein Import bringt Ihre Benutzer, Teams, Bereitschaftspläne und Eskalationen herüber.
 
 ## So funktioniert es
 
@@ -155,7 +155,7 @@ Prüfen Sie, dass er eingeschaltet ist: **Aktiviert**, oben in seinem **Editor**
 ## Nächste Schritte
 
 :::cards
-- [Wechsel von Opsgenie](/docs/moving-to-oneuptime/opsgenie): Bringen Sie Ihr Team, Ihre Dienstpläne und Eskalationen herüber, bevor Opsgenie endet.
+- [Wechsel von Opsgenie](/docs/moving-to-oneuptime/opsgenie): Bringen Sie Ihr Team, Ihre Bereitschaftspläne und Eskalationen herüber, bevor Opsgenie endet.
 - [Eskalationsregeln](/docs/on-call/escalation-rules): Alarmieren Sie Menschen direkt aus OneUptime.
 - [PagerDuty](/docs/integrations/pagerduty): Dieselben zwei Workflows für PagerDuty.
 - [Integrationsübersicht](/docs/integrations/index): Die Muster hinter jeder Integration.

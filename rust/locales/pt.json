@@ -527,7 +527,7 @@
   "SNMP is failing on {{monitorName}}": "O SNMP está falhando em {{monitorName}}",
   "Same name as another label": "Mesmo nome que outro rótulo",
   "Same name as another policy": "Mesmo nome que outra política",
-  "Same name as another schedule": "Mesmo nome que outro agendamento",
+  "Same name as another schedule": "Mesmo nome que outra escala",
   "Same name as another team": "Mesmo nome que outra equipe",
   "Savings waiting": "Economias pendentes",
   "Scheduled": "Agendado",

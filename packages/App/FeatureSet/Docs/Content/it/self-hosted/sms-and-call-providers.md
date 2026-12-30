@@ -64,7 +64,7 @@ Seleziona la scheda **Provider SMS**, scegli il tuo provider, inserisci i dettag
 Seleziona la scheda **Provider delle chiamate**, scegli lo stesso provider o un provider vocale diverso, inserisci le relative credenziali e fai clic su **Salva**.
 
 ### Testa la consegna
-Usa **Invia SMS di prova** e **Fai una chiamata di prova** nella pagina per verificare la consegna end-to-end prima di instradare i turni di reperibilità di produzione.
+Usa **Invia SMS di prova** e **Fai una chiamata di prova** nella pagina per verificare la consegna end-to-end prima di instradare le pianificazioni di reperibilità di produzione.
 :::
 
 ### Sostituzioni per progetto

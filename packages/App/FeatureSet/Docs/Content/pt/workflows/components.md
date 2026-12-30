@@ -236,7 +236,7 @@ Acione pessoas a partir de um workflow: cada uma recebe uma ligação, um SMS, u
 | --------------------------- | --------------- |
 | **Acionar usuários**              | As pessoas que você indicar. |
 | **Acionar uma equipe**             | Todos os membros de uma equipe. |
-| **Acionar quem está de plantão** | Quem estiver de plantão em um agendamento de plantão quando o bloco rodar. |
+| **Acionar quem está de plantão** | Quem estiver de plantão em uma escala de plantão quando o bloco rodar. |
 | **Acionar uma política de plantão**  | Uma política de plantão, que aciona pelas regras de escalonamento dela e se repete como estiver configurada. |
 
 Os três primeiros acionam ao mesmo tempo todos os que indicam, e mais ninguém depois. Para um escalonamento, use **Acionar uma política de plantão**.
@@ -253,7 +253,7 @@ Quando você cria um workflow, os modelos em **Plantão** têm este pronto, e um
 
 | Configuração | O que faz |
 | ------------ | --------- |
-| **Usuários**, **Equipes**, **Agendamentos de plantão** ou **Políticas de plantão** | Quem acionar: cada bloco tem a que combina com o nome dele. Escolha pelo nome, ou pressione **{ }** no fim da linha para adicionar um valor de um bloco anterior. Um valor pode trazer um ID ou vários e, em **Usuários**, um endereço de e-mail. |
+| **Usuários**, **Equipes**, **Escalas de plantão** ou **Políticas de plantão** | Quem acionar: cada bloco tem a que combina com o nome dele. Escolha pelo nome, ou pressione **{ }** no fim da linha para adicionar um valor de um bloco anterior. Um valor pode trazer um ID ou vários e, em **Usuários**, um endereço de e-mail. |
 | **Assunto do acionamento** | Do que trata o acionamento: **Um novo alerta**, **Um incidente** ou **Um alerta**. Confirmar o acionamento também o confirma. |
 | **Título** e **Mensagem** | Para um alerta novo. O OneUptime cria um alerta com eles, e ele fica entre os seus alertas como qualquer outro. |
 | **ID do incidente** ou **ID do alerta** | Para um incidente ou um alerta que já existe, normalmente aquele com que o workflow começou: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
@@ -262,9 +262,9 @@ Quando você cria um workflow, os modelos em **Plantão** têm este pronto, e um
 
 Um bloco adicionado a um workflow que começa em um incidente ou em um alerta já vem configurado para acionar sobre esse registro, então só pergunta quem acionar.
 
-**Sucesso** roda assim que pelo menos uma pessoa é acionada, ou uma política começou. **Erro** roda quando ninguém foi acionado, e o valor **Erro** do bloco diz por quê, por exemplo que não há ninguém de plantão no agendamento. **Resumo** diz em uma frase quem foi acionado e quem ficou de fora, pronta para publicar em um canal, e **Usuários acionados** lista as pessoas acionadas.
+**Sucesso** roda assim que pelo menos uma pessoa é acionada, ou uma política começou. **Erro** roda quando ninguém foi acionado, e o valor **Erro** do bloco diz por quê, por exemplo que não há ninguém de plantão na escala. **Resumo** diz em uma frase quem foi acionado e quem ficou de fora, pronta para publicar em um canal, e **Usuários acionados** lista as pessoas acionadas.
 
-Quem está ausente não é acionado: é acionado no lugar quem a substituição de usuário dessa pessoa nomeia para cobri-la. Quem uma política de plantão ou outro acionamento já está acionando sobre isso não é acionado de novo, e continua em **Usuários acionados**: se esse acionamento terminar sem a resposta dessa pessoa, o acionamento do bloco a aciona por conta própria. Um acionamento indica no máximo 100 pessoas, equipes e agendamentos. Veja [Como cada pessoa é contatada](/docs/on-call/escalation-rules#como-cada-pessoa-é-contatada).
+Quem está ausente não é acionado: é acionado no lugar quem a substituição de usuário dessa pessoa nomeia para cobri-la. Quem uma política de plantão ou outro acionamento já está acionando sobre isso não é acionado de novo, e continua em **Usuários acionados**: se esse acionamento terminar sem a resposta dessa pessoa, o acionamento do bloco a aciona por conta própria. Um acionamento indica no máximo 100 pessoas, equipes e escalas. Veja [Como cada pessoa é contatada](/docs/on-call/escalation-rules#como-cada-pessoa-é-contatada).
 
 Um acionamento sem política de plantão por trás aparece junto às execuções das políticas como **Acionamento direto**: nos logs de plantão do incidente ou do alerta, no feed e no canal do Slack ou do Microsoft Teams dele, e nos logs de cada pessoa acionada. Ele fica aberto por 30 minutos, e depois enquanto ainda houver acionamentos saindo. Se até lá ninguém tiver confirmado, ele termina sem acionar mais ninguém.
 

@@ -87,14 +87,14 @@ Den første policyen i et prosjekt kan gjøre dette allerede når den opprettes:
 | Seksjon | Sider |
 | --- | --- |
 | **Policyer** | **Vaktpolicyer**, **Beredskap**: hvem policyene dine faktisk kan nå, og **Policyer for innkommende anrop**: et telefonnummer som ringer til den som har vakt |
-| **Tidsplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, **Helligdagskalendere**: helligdager lagt inn én gang for lagene og arbeidstidene som hopper over dem, og **Kalenderfeeder** |
+| **Vaktplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, **Helligdagskalendere**: helligdager lagt inn én gang for lagene og arbeidstidene som hopper over dem, og **Kalenderfeeder** |
 | **Avansert** | **Utførelseslogger** og **Arkiverte policyer** |
 | **Rapporter** | **Brukerens vakttid**: hvor lenge hver person hadde vakt |
 | **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: regler som legger ut vakthendelser i en kanal |
 | **Innstillinger** | **Egendefinerte felt**, **Etikettregler**, **Eierregler** og **SMS- og anropsgrenser**: hvor mange SMS-er og anrop en storm av varsler sender til én person |
 | **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: vakt satt opp fra kode |
 
-**Policyer** og **Tidsplaner** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene i den. **Arbeidsområde** viser chatverktøyene prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen.
+**Policyer** og **Vaktplaner** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene i den. **Arbeidsområde** viser chatverktøyene prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen.
 
 Mens du har vakt for en policy, i et hvilket som helst av prosjektene dine, står det **På vakt** i topplinjen. På en liten skjerm er det et grønt telefonrør. Klikk på det for å åpne **Mine vaktpolicyer**: alle policyer du har vakt for, i alle prosjektene dine, og om du er nevnt direkte, i et team eller i en vaktplan.
 
@@ -109,7 +109,7 @@ Mens du har vakt for en policy, i et hvilket som helst av prosjektene dine, stå
 :::
 
 :::details En person på ferie blir fortsatt tilkalt
-Legg til en brukeroverstyring med personen under **Hvem er borte?**. En på siden **Overstyringer** for en vaktplan gjelder bare for den vaktplanen; en under **Vakt → Tidsplaner → Brukeroverstyringer** gjelder for alle policyer; en på en policys egen side **Brukeroverstyringer** gjelder bare for den policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
+Legg til en brukeroverstyring med personen under **Hvem er borte?**. En på siden **Overstyringer** for en vaktplan gjelder bare for den vaktplanen; en under **Vakt → Vaktplaner → Brukeroverstyringer** gjelder for alle policyer; en på en policys egen side **Brukeroverstyringer** gjelder bare for den policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
 :::
 
 ## Neste steg

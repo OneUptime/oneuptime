@@ -695,7 +695,7 @@ const ExecutionLogTimelineTable: FunctionComponent<ComponentProps> = (
                 name: true,
               },
             },
-            title: "Schedule",
+            title: "Schedule (on-call schedule)",
             type: FieldType.Element,
             /*
              * On a phone too: it is the only place a step says it paged the

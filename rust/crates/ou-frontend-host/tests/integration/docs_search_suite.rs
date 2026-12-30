@@ -800,20 +800,20 @@ fn chinese() -> DocsAiLanguageIndex {
     let made = [
         Made {
             page: "on-call/schedules",
-            title: "值班计划",
-            summary: "值班计划决定谁在什么时候值班。",
+            title: "值班排班",
+            summary: "值班排班决定谁在什么时候值班。",
             ..Made::default()
         },
         Made {
             page: "on-call/index",
             title: "值班概览",
-            summary: "设置值班：先设置策略，再设置计划。",
+            summary: "设置值班：先设置策略，再设置排班。",
             ..Made::default()
         },
         Made {
             page: "introduction/quickstart",
             title: "快速开始",
-            summary: "设置监视器，设置值班，设置计划。",
+            summary: "设置监视器，设置值班，设置排班。",
             ..Made::default()
         },
     ];
@@ -829,14 +829,14 @@ fn a_question_has_a_question_mark_or_a_word_its_language_asks_with() {
         (&russian, "Как отслеживать мой сайт?"),
         (&russian, "отслеживать сайт?"),
         (&spanish, "¿configurar guardia"),
-        (&chinese, "设置值班计划？"),
+        (&chinese, "设置值班排班？"),
         // A word it asks with.
         (&russian, "как отслеживать сайт"),
         (&russian, "отслеживать мой сайт"),
         (&german, "Wie überwache ich meine Website"),
         (&english, "how do I install the agent"),
         // Written without spaces: wherever it stands.
-        (&chinese, "如何设置值班计划"),
+        (&chinese, "如何设置值班排班"),
     ] {
         assert!(is_question(index, question), "{question}");
     }
@@ -847,7 +847,7 @@ fn a_question_has_a_question_mark_or_a_word_its_language_asks_with() {
         (&english, "kubernetes helm"),
         (&english, "create a monitor for the site"),
         (&english, "disk i/o latency"),
-        (&chinese, "设置值班计划"),
+        (&chinese, "设置值班排班"),
         // Another language's question words are words.
         (&english, "Wie ich erreichbar bin"),
         // The docs' own words, "when" and all.
@@ -902,7 +902,7 @@ fn a_question_finds_the_page_named_for_what_it_asks_about() {
         "/docs/es/on-call/schedules"
     );
     assert_eq!(
-        first(&chinese(), "如何设置值班计划？"),
+        first(&chinese(), "如何设置值班排班？"),
         "/docs/zh-CN/on-call/schedules"
     );
     // "Исключения" is the name of one word in three: offered to nobody.
@@ -931,7 +931,7 @@ fn keywords_still_need_every_word_typed() {
         .contains(&"/docs/es/on-call/schedules".to_string()));
     // No page says "班计" and "设置" both: the pages with most of the pairs.
     assert_eq!(
-        sorted(pages(&chinese(), "设置值班计划")),
+        sorted(pages(&chinese(), "设置值班排班")),
         strings(&[
             "/docs/zh-CN/introduction/quickstart",
             "/docs/zh-CN/on-call/index",
@@ -1601,10 +1601,10 @@ const OPENED: &[(&str, &str, &str, usize)] = &[
         "on-call/schedules",
         5,
     ),
-    ("zh-CN", "如何设置值班计划？", "on-call/schedules", 5),
+    ("zh-CN", "如何设置值班排班？", "on-call/schedules", 5),
     (
         "nl",
-        "Hoe stel ik een bereikbaarheidsschema in?",
+        "Hoe stel ik een bereikbaarheidsrooster in?",
         "on-call/schedules",
         5,
     ),
@@ -1620,6 +1620,29 @@ const OPENED: &[(&str, &str, &str, usize)] = &[
         "on-call/schedules",
         5,
     ),
+    // Asked with the word the docs said before the schedule had one name, or another tool's.
+    (
+        "de",
+        "Wie richte ich einen Dienstplan ein?",
+        "on-call/schedules",
+        5,
+    ),
+    (
+        "nl",
+        "Hoe stel ik een bereikbaarheidsschema in?",
+        "on-call/schedules",
+        5,
+    ),
+    (
+        "pt",
+        "Como configuro um agendamento de plantão?",
+        "on-call/schedules",
+        5,
+    ),
+    ("zh-CN", "值班计划", "on-call/schedules", 3),
+    ("zh-CN", "值班表", "on-call/schedules", 3),
+    ("zh-TW", "如何設定待命排程？", "on-call/schedules", 5),
+    ("zh-TW", "值班表", "on-call/schedules", 3),
     // A step of a page named for something else answers it (#8698, #8774).
     (
         "nl",
@@ -1776,7 +1799,7 @@ const KEYWORDS: &[(&str, &str)] = &[
     ("ru", "настроить сайт"),
     ("da", "opsætte vagtplan"),
     ("es", "configurar programación guardia"),
-    ("zh-CN", "设置值班计划"),
+    ("zh-CN", "设置值班排班"),
     ("ja", "ステータスページ 作成"),
 ];
 

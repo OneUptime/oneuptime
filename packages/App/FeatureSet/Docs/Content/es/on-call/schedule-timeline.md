@@ -33,7 +33,7 @@ Un equipo es propietario de una programación cuando figura en la página **Prop
 | Una barra atenuada | Un turno pasado. |
 | Una barra marcada con **⇄** | Una sustitución: alguien cubre un turno. El carril fino de debajo nombra a la persona cuyo turno se cubre, tachada. |
 | Una barra fina con el nombre de una política | Varias políticas de guardia usan esta programación y esa política tiene una sustitución propia: avisa a esta persona, mientras que las demás avisan a quien está de guardia en la fila. |
-| Un bloque ámbar rayado | Un hueco de cobertura: nadie está de guardia. Una alerta que escala a esa programación no avisa entonces a nadie. Una programación que cubre solo las horas activas de sus capas tiene huecos solo dentro de esas horas. Haz clic en él y elige **Editar capas del horario** para cubrirlo: una sustitución solo cambia quién tiene un turno, y un hueco no tiene ninguno. |
+| Un bloque ámbar rayado | Un hueco de cobertura: nadie está de guardia. Una alerta que escala a esa programación no avisa entonces a nadie. Una programación que cubre solo las horas activas de sus capas tiene huecos solo dentro de esas horas. Haz clic en él y elige **Editar capas de la programación** para cubrirlo: una sustitución solo cambia quién tiene un turno, y un hueco no tiene ninguno. |
 | La línea roja | Ahora. |
 | La línea bajo el nombre de una programación | Quién está de guardia ahora, o **Nadie de guardia ahora**. Una programación fuera de su [horario de guardia](/docs/on-call/schedules#horario-de-guardia) dice **Fuera de horario**. |
 

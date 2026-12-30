@@ -42,6 +42,10 @@ pub(super) const SYNONYMS: &[(&str, SynonymList)] = &[
         &[
             ("pager", &["bereitschaft*"]),
             ("rufbereitschaft", &["bereitschaft*"]),
+            // Who is on call when, by the names other tools and the older docs have for it.
+            ("dienstplan", &["bereitschaftsplan"]),
+            ("schichtplan", &["bereitschaftsplan"]),
+            ("bereitschaftszeitplan", &["bereitschaftsplan"]),
             ("ausfall", &["vorfall"]),
             ("ausfälle", &["vorfall"]),
             ("störung", &["vorfall"]),
@@ -99,6 +103,10 @@ pub(super) const SYNONYMS: &[(&str, SynonymList)] = &[
         "nl",
         &[
             ("pager", &["bereikbaarheid*"]),
+            // Who is on call when, by the names other tools and the older docs have for it.
+            ("bereikbaarheidsschema", &["bereikbaarheidsrooster"]),
+            ("dienstrooster", &["bereikbaarheidsrooster"]),
+            ("piketrooster", &["bereikbaarheidsrooster"]),
             ("storing", &["incident"]),
             ("uitval", &["incident"]),
             ("outage", &["incident"]),
@@ -217,6 +225,10 @@ pub(super) const SYNONYMS: &[(&str, SynonymList)] = &[
         &[
             ("pager", &["值班"]),
             ("寻呼", &["值班"]),
+            // Who is on call when, by the names other tools and the older docs have for it.
+            ("值班计划", &["值班排班"]),
+            ("值班表", &["值班排班"]),
+            ("排班表", &["值班排班"]),
             ("故障", &["事件"]),
             ("宕机", &["事件"]),
             ("outage", &["事件"]),
@@ -231,6 +243,11 @@ pub(super) const SYNONYMS: &[(&str, SynonymList)] = &[
         &[
             ("pager", &["待命"]),
             ("呼叫器", &["待命"]),
+            // On call, and who is when, by the names other tools and the older docs have for them.
+            ("值班", &["待命"]),
+            ("待命排程", &["待命排班"]),
+            ("值班表", &["待命排班"]),
+            ("排班表", &["待命排班"]),
             ("故障", &["事件"]),
             ("當機", &["事件"]),
             ("outage", &["事件"]),

@@ -482,6 +482,18 @@ const RESPONDER_SOURCE_ICONS: Record<ResponderSourceValue, IconProp> = {
   Override: IconProp.Bolt,
 };
 
+/*
+ * What a source reads as where it stands alone: a responder's "Reached via",
+ * and that column's filter. An on-call schedule's word is a key of its own
+ * (Common/Types/MeaningKeys): the bare "Schedule" is when something runs.
+ */
+const RESPONDER_SOURCE_WORDS: Record<ResponderSourceValue, string> = {
+  Direct: translationKey("Direct"),
+  Team: translationKey("Team"),
+  Schedule: translationKey("Schedule (on-call schedule)"),
+  Override: translationKey("Override"),
+};
+
 const RESPONDER_SOURCE_ORDER: Array<ResponderSourceValue> = [
   "Direct",
   "Team",
@@ -1297,7 +1309,7 @@ const OnCallReadinessPage: FunctionComponent<
         type: FieldType.MultiSelectDropdown,
         filterDropdownOptions: RESPONDER_SOURCE_ORDER.map(
           (source: ResponderSourceValue): DropdownOption => {
-            return { value: source, label: source };
+            return { value: source, label: RESPONDER_SOURCE_WORDS[source] };
           },
         ),
       },
@@ -1812,7 +1824,8 @@ const OnCallReadinessPage: FunctionComponent<
           );
         }
 
-        const word: string = translator.translateText(source) || source;
+        const word: string =
+          translator.translateText(RESPONDER_SOURCE_WORDS[source]) || source;
 
         return [
           {
