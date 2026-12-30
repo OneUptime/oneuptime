@@ -119,7 +119,12 @@ const SideMenuIconLink: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const isActive: boolean = props.ariaCurrent !== undefined;
-  const mark: PillTone | undefined = getSideMenuIconMark(props);
+  const mark: PillTone | undefined = getSideMenuIconMark({
+    badge: props.badge,
+    badgeType: props.badgeType,
+    showAlert: props.showAlert,
+    showWarning: props.showWarning,
+  });
 
   return (
     <SideMenuIconTooltip
