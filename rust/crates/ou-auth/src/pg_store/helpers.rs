@@ -578,7 +578,7 @@ impl ProviderTable {
 }
 
 pub(super) const SAML_COLUMNS: &str = r#""_id", "name", "description", "isEnabled", "signOnURL",
-    "issuerURL", "publicCertificate""#;
+    "issuerURL", "publicCertificate", "signatureMethod", "digestMethod""#;
 
 pub(super) const OIDC_COLUMNS: &str = r#""_id", "name", "description", "isEnabled", "discoveryURL",
     "issuerURL", "clientId", "clientSecret", "scopes", "emailClaimName""#;
@@ -757,6 +757,8 @@ impl PgIdentityStore {
                 sign_out_of_identity_provider: row.try_get("signsOut")?,
                 issuer_url: row.try_get("issuerURL")?,
                 public_certificate_pem: row.try_get("publicCertificate")?,
+                signature_method: row.try_get("signatureMethod")?,
+                digest_method: row.try_get("digestMethod")?,
                 default_team_ids,
                 disable_sign_up_with_sso: row.try_get("noSignUp")?,
                 global_attachments,

@@ -464,6 +464,8 @@ pub fn saml_provider(id: &str, idp: &Idp, teams: &[&str]) -> SamlProviderConfig 
         sign_out_of_identity_provider: false,
         issuer_url: ISSUER.to_string(),
         public_certificate_pem: idp.cert.clone(),
+        signature_method: None,
+        digest_method: None,
         default_team_ids: teams.iter().map(|t| t.to_string()).collect(),
         disable_sign_up_with_sso: false,
         global_attachments: vec![],

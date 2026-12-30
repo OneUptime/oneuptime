@@ -1124,12 +1124,15 @@ async fn cookie_csrf_guard(request: Request, next: Next) -> Response {
     if SameOriginRequest::is_foreign_page_request_to_host(headers, host.as_deref())
         || SameOriginRequest::is_same_site_scheme_downgrade(headers)
     {
-        let body = build_error_response(
+        let err = build_error_response(
             ExceptionCode::NotAuthorizedException,
             "Cross-origin state-changing requests authenticated by cookies are not allowed.",
             ErrorField::Error,
+            None,
+            None,
+            None,
         );
-        return (StatusCode::FORBIDDEN, Json(body)).into_response();
+        return (StatusCode::FORBIDDEN, Json(err.body)).into_response();
     }
     next.run(request).await
 }

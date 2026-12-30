@@ -142,6 +142,12 @@ impl MobileSsoHandOff {
         let claimed = relay_state.and_then(|rs| rs.strip_prefix("mobile:"));
         let intent = intent_cookie.filter(|v| !v.is_empty() && *v != "true");
         let Some(claimed_id) = claimed else {
+            if protocol.is_https()
+                && relay_state.is_some_and(|rs| rs.trim().eq_ignore_ascii_case("mobile"))
+                && intent_cookie.filter(|v| !v.is_empty()).is_none()
+            {
+                return Some(MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER.to_string());
+            }
             return intent.map(ToString::to_string);
         };
         if protocol.is_https() && intent != Some(claimed_id) {
@@ -411,5 +417,40 @@ impl MobileSsoHandOff {
             .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
         serde_json::from_slice(&plaintext)
             .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_flow_id_blocks_bare_mobile_relay_state_without_intent_cookie_on_https() {
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(None, Some("mobile"), None, HttpProtocol::Https),
+            Some(MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER.to_string())
+        );
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(
+                None,
+                Some("  MOBILE "),
+                Some(""),
+                HttpProtocol::Https
+            ),
+            Some(MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER.to_string())
+        );
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(
+                None,
+                Some("mobile"),
+                Some("true"),
+                HttpProtocol::Https
+            ),
+            None
+        );
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(None, Some("mobile"), None, HttpProtocol::Http),
+            None
+        );
     }
 }

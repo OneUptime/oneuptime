@@ -468,14 +468,20 @@ impl PgIdentityStore {
         let common = r#""name", "description", "signatureMethod", "digestMethod", "signOnURL",
             "issuerURL", "publicCertificate", "isEnabled""#;
         let updates = r#""name" = EXCLUDED."name", "description" = EXCLUDED."description",
+            "signatureMethod" = EXCLUDED."signatureMethod", "digestMethod" = EXCLUDED."digestMethod",
             "signOnURL" = EXCLUDED."signOnURL", "issuerURL" = EXCLUDED."issuerURL",
             "publicCertificate" = EXCLUDED."publicCertificate", "isEnabled" = EXCLUDED."isEnabled""#;
+        let signature_method = provider
+            .signature_method
+            .as_deref()
+            .unwrap_or("RSA-SHA256");
+        let digest_method = provider.digest_method.as_deref().unwrap_or("SHA256");
         match provider.owner_id.as_deref() {
             None => {
                 let sql = format!(
                     r#"INSERT INTO "GlobalSSO" ("_id", {common}, "disableSignUpWithSso",
                        "singleLogoutURL", "signOutOfIdentityProvider", "version", "createdAt",
-                       "updatedAt") VALUES ($1, $2, $3, 'RSA-SHA256', 'SHA256', $4, $5, $6, $7,
+                       "updatedAt") VALUES ($1, $2, $3, $11, $12, $4, $5, $6, $7,
                        $8, $9, $10, 1, now(), now()) ON CONFLICT ("_id") DO UPDATE SET {updates},
                        "disableSignUpWithSso" = EXCLUDED."disableSignUpWithSso",
                        "singleLogoutURL" = EXCLUDED."singleLogoutURL",
@@ -492,6 +498,8 @@ impl PgIdentityStore {
                     .bind(provider.disable_sign_up_with_sso)
                     .bind(&provider.sign_out_url)
                     .bind(provider.sign_out_of_identity_provider)
+                    .bind(signature_method)
+                    .bind(digest_method)
                     .execute(&self.pool)
                     .await
                     .map_err(failed)?;
@@ -515,7 +523,7 @@ impl PgIdentityStore {
                 let (sign_out, sign_out_values, sign_out_updates) = if is_project {
                     (
                         r#", "singleLogoutURL", "signOutOfIdentityProvider""#,
-                        ", $9, $10",
+                        ", $11, $12",
                         r#", "singleLogoutURL" = EXCLUDED."singleLogoutURL",
                         "signOutOfIdentityProvider" = EXCLUDED."signOutOfIdentityProvider""#,
                     )
@@ -526,12 +534,12 @@ impl PgIdentityStore {
                 let (owner_column, owner_value) = if is_project {
                     (String::new(), "")
                 } else {
-                    (format!(r#", "{column}""#), ", $9")
+                    (format!(r#", "{column}""#), ", $11")
                 };
                 let sql = format!(
                     r#"INSERT INTO "{table}" ("_id", "projectId"{owner_column}, {common}{sign_out},
                        "version", "createdAt", "updatedAt") VALUES ($1, $8{owner_value}, $2, $3,
-                       'RSA-SHA256', 'SHA256', $4, $5, $6, $7{sign_out_values}, 1, now(), now())
+                       $9, $10, $4, $5, $6, $7{sign_out_values}, 1, now(), now())
                        ON CONFLICT ("_id") DO UPDATE SET {updates}{sign_out_updates}"#
                 );
                 let mut query = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -542,7 +550,9 @@ impl PgIdentityStore {
                     .bind(&provider.issuer_url)
                     .bind(&provider.public_certificate_pem)
                     .bind(provider.is_enabled)
-                    .bind(project);
+                    .bind(project)
+                    .bind(signature_method)
+                    .bind(digest_method);
                 query = if is_project {
                     query
                         .bind(&provider.sign_out_url)

@@ -233,6 +233,8 @@ fn provider(id: &str, owner_id: Option<&str>, idp: &Idp) -> SamlProviderConfig {
         sign_out_of_identity_provider: true,
         issuer_url: ISSUER.to_string(),
         public_certificate_pem: idp.cert.clone(),
+        signature_method: None,
+        digest_method: None,
         default_team_ids: vec![TEAM.to_string()],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],

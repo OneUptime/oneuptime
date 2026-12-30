@@ -221,7 +221,11 @@ pub(super) async fn start_saml_redirect(
     let is_mobile = query.get("mobile").map(String::as_str) == Some("true");
     let force_authn = is_sign_in_again_requested(query) && !is_mobile;
     let mut cookies = Vec::new();
-    let mut relay_state = query.get("RelayState").cloned();
+    let mut relay_state = query.get("RelayState").cloned().filter(|rs| {
+        let trimmed = rs.trim();
+        !trimmed.eq_ignore_ascii_case("mobile")
+            && !trimmed.to_ascii_lowercase().starts_with("mobile:")
+    });
 
     if is_mobile {
         let flow_id = match start_provider_mobile_flow(state, query, true).await {
@@ -478,7 +482,13 @@ pub(super) async fn handle_project_saml_acs(
     );
     let xml = decode_saml_response_b64(saml_response)?;
     let now = Utc::now();
-    let verified = verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now)?;
+    let verified = verify_saml_response_with_policy(
+        &xml,
+        &provider.public_certificate_pem,
+        &sp,
+        now,
+        provider.algorithm_policy(),
+    )?;
     assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
     let resolved_provider_id = provider.id.as_str();
     let resolved_project_id = provider.owner_id.as_deref().unwrap_or(&project_id);
@@ -666,8 +676,15 @@ async fn sign_in_with_global_saml(
     let sp =
         SamlServiceProvider::for_global_sso(state.config.protocol, &state.config.host, provider_id);
     let now = Utc::now();
-    let verified = decode_saml_response_b64(saml_response)
-        .and_then(|xml| verify_saml_response(&xml, &provider.public_certificate_pem, &sp, now));
+    let verified = decode_saml_response_b64(saml_response).and_then(|xml| {
+        verify_saml_response_with_policy(
+            &xml,
+            &provider.public_certificate_pem,
+            &sp,
+            now,
+            provider.algorithm_policy(),
+        )
+    });
     let verified = match verified {
         Ok(verified) => verified,
         Err(refusal) => {
@@ -1148,7 +1165,7 @@ pub(super) async fn take_saml_sign_out(
         .and_then(|url| found(&url))
     };
 
-    match SamlSingleLogout::verify_received_message(
+    match SamlSingleLogout::verify_received_message_with_policy(
         &message,
         provider_type,
         provider_id,
@@ -1157,6 +1174,7 @@ pub(super) async fn take_saml_sign_out(
         &provider.public_certificate_pem,
         sp_key,
         now,
+        provider.algorithm_policy(),
     ) {
         Ok(Err(_confirmed)) => found(&format!(
             "{}{}/accounts",
@@ -1435,7 +1453,13 @@ pub(super) async fn finish_private_saml_acs(
 ) -> Result<Response, AuthError> {
     let xml = decode_saml_response_b64(saml_response_b64)?;
     let now = Utc::now();
-    let verified = verify_saml_response(&xml, &provider.public_certificate_pem, sp, now)?;
+    let verified = verify_saml_response_with_policy(
+        &xml,
+        &provider.public_certificate_pem,
+        sp,
+        now,
+        provider.algorithm_policy(),
+    )?;
     let mismatch = match res_kind {
         PrivateResourceKind::StatusPage => SAML_ISSUER_MISMATCH,
         PrivateResourceKind::Dashboard => DASHBOARD_SAML_ISSUER_MISMATCH,

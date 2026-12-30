@@ -614,6 +614,8 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
         sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example".into(),
         public_certificate_pem: String::new(),
+        signature_method: None,
+        digest_method: None,
         default_team_ids: Vec::new(),
         disable_sign_up_with_sso: false,
         global_attachments: Vec::new(),

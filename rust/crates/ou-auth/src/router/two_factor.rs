@@ -20,6 +20,7 @@ pub(super) async fn handle_verify_totp_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
+    let _code_present = CredentialGuard::assert_present(field_str(data, "code"), "Code", None)?;
     let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     let kind = TwoFactorCodeKind::AuthenticatorCode;
     let in_a_row = match count_code(&state, &user, kind, data, &meta.origin).await {
@@ -105,14 +106,14 @@ pub(super) async fn handle_verify_totp_enrolment(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
-    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
-    assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
     let named = CredentialGuard::assert_present(
         field_str(data, "twoFactorAuthId"),
         "Two factor auth id",
         None,
     )?;
     let code = CredentialGuard::assert_present(field_str(data, "code"), "Code", None)?;
+    let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
+    assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
     let mut pending = state
         .store
         .list_totp_authenticators(&user.id)
@@ -164,6 +165,7 @@ pub(super) async fn handle_verify_backup_code(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
+    let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
     let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     if !requires_two_factor(&state, &user).await? {
         return Err(AuthError::BadData(
@@ -177,7 +179,6 @@ pub(super) async fn handle_verify_backup_code(
             "Two factor authentication is not set up for this account.".to_string(),
         ));
     }
-    let code = CredentialGuard::assert_present(field_str(data, "backupCode"), "Backup code", None)?;
     let kind = TwoFactorCodeKind::BackupCode;
     let in_a_row = match count_code(&state, &user, kind, data, &meta.origin).await {
         Ok(in_a_row) => in_a_row,
@@ -253,10 +254,10 @@ pub(super) async fn handle_verify_webauthn_auth(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
+    let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
+        .ok_or_else(|| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
     let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     let verified = async {
-        let assertion = AuthenticationAssertionPayload::from_browser_json(&data["credential"])
-            .ok_or_else(|| AuthError::BadData("Invalid WebAuthn assertion payload.".to_string()))?;
         let expected_challenge = state
             .challenges
             .take(&challenge_keys::security_key_login(&user.id))
@@ -369,11 +370,11 @@ pub(super) async fn handle_verify_security_key_enrolment(
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     let data = payload_data(&body);
+    let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
+        .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
     let mut user = verify_primary_credentials(&state, data, &client, &meta.origin).await?;
     assert_may_enrol_second_step(&state, &user, data, &meta.origin).await?;
     let registered = async {
-        let payload = RegistrationResponsePayload::from_browser_json(&data["credential"])
-            .ok_or_else(|| AuthError::BadData("Invalid registration credential.".to_string()))?;
         let verified =
             verify_registration_response(state.challenges.as_ref(), &state.rp, &user.id, &payload)
                 .await?;
