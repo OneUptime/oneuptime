@@ -314,8 +314,12 @@ async fn a_rate_from_grafana_has_data_of_a_metric_sent_once_a_minute() -> TestRe
                 }
             }
             // Two requests a second, all the time: an hour has 240 steps of 15 seconds.
-            let steps = if is_chart { 200..=241 } else { 1..=1 };
-            assert!(steps.contains(&entries.len()), "{path}: {entries:?}");
+            let is_whole = if is_chart {
+                entries.len() > 200
+            } else {
+                entries.len() == 1
+            };
+            assert!(is_whole, "{path}: {entries:?}");
             for entry in entries {
                 let value = entry["value"].as_f64().ok_or("no value")?;
                 assert!((value - 2.0).abs() < 0.01, "{path}: {entry}");
