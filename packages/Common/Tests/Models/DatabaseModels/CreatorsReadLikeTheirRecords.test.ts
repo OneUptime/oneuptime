@@ -51,6 +51,8 @@ const KEPT_FROM_SOME_READERS: Record<string, string> = {
   StatusPageSSO: SIGN_IN_SETTINGS,
   BillingPaymentMethod:
     "Anyone in the project sees that there is a card, and who added it only who may see billing.",
+  MonitorStatus:
+    "The Network roles read what the status of a site or a device is (#22103), and nothing else of it.",
   Project:
     "Someone who has not signed in with the project's SSO yet, and whoever holds its billing alone, reads its name and no more of it.",
   Reseller: "The installation's own, made by a server admin.",
