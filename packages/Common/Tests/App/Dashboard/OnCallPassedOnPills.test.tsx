@@ -104,7 +104,8 @@ import OnCallDutyPolicyExecutionLogTimeline from "../../../Models/DatabaseModels
 import UserOnCallLog from "../../../Models/DatabaseModels/UserOnCallLog";
 import UserOnCallLogTimeline from "../../../Models/DatabaseModels/UserOnCallLogTimeline";
 import Route from "../../../Types/API/Route";
-import { Red, Yellow } from "../../../Types/BrandColors";
+import { Green, Red, Yellow } from "../../../Types/BrandColors";
+import Color from "../../../Types/Color";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import OnCallDutyExecutionLogTimelineStatus from "../../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
@@ -239,13 +240,44 @@ describe("a run's Execution Timeline", () => {
     ).toEqual({ text: "Escalated", color: Yellow.toString() });
   });
 
+  // Green: they were reached. Amber: under way, or gone by. Red: it failed.
+  const AROUND_IT: Array<[OnCallDutyExecutionLogTimelineStatus, Color]> = [
+    [OnCallDutyExecutionLogTimelineStatus.NotificationSent, Green],
+    [OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged, Green],
+    [OnCallDutyExecutionLogTimelineStatus.AlreadyPaged, Green],
+    [OnCallDutyExecutionLogTimelineStatus.Started, Yellow],
+    [OnCallDutyExecutionLogTimelineStatus.Executing, Yellow],
+    [OnCallDutyExecutionLogTimelineStatus.Skipped, Yellow],
+    [OnCallDutyExecutionLogTimelineStatus.Error, Red],
+  ];
+
   test("the lines around it are as they were", () => {
-    expect(
-      statusPill(table(), line(OnCallDutyExecutionLogTimelineStatus.Skipped)),
-    ).toEqual({ text: "Skipped", color: Yellow.toString() });
-    expect(
-      statusPill(table(), line(OnCallDutyExecutionLogTimelineStatus.Error)),
-    ).toEqual({ text: "Error", color: Red.toString() });
+    const recordedTable: RecordedTable = table();
+
+    for (const [status, color] of AROUND_IT) {
+      // They read as they are stored.
+      expect(statusPill(recordedTable, line(status))).toEqual({
+        text: status,
+        color: color.toString(),
+      });
+    }
+
+    expect(AROUND_IT).toHaveLength(
+      Object.values(OnCallDutyExecutionLogTimelineStatus).length - 1,
+    );
+  });
+
+  test("a status this build does not know is an error, as is none", () => {
+    const recordedTable: RecordedTable = table();
+
+    for (const status of ["Postponed", undefined]) {
+      expect(
+        statusPill(
+          recordedTable,
+          line(status as OnCallDutyExecutionLogTimelineStatus),
+        ),
+      ).toEqual({ text: "Error", color: Red.toString() });
+    }
   });
 
   test("the status filter offers it as Escalated, filtering by the stored Passed On", () => {

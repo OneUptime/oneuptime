@@ -209,6 +209,21 @@ const renderPickerBetweenFields: () => MockFunction = (): MockFunction => {
   return onPayload;
 };
 
+/*
+ * The browser's own outline is black, white in the dark theme, and the list
+ * cut it off at its edges: nothing else on the page has it (#22174).
+ */
+const expectProductsRing: (option: HTMLElement) => void = (
+  option: HTMLElement,
+): void => {
+  expect(option).toHaveClass(
+    "focus:outline-none",
+    "focus-visible:ring-2",
+    "focus-visible:ring-inset",
+    "focus-visible:ring-indigo-500",
+  );
+};
+
 beforeEach(() => {
   rowsByModel = new Map();
   rowsByModel.set(Monitor, [
@@ -643,5 +658,20 @@ describe("the alert's Edit modal: a Monitor dropdown above the picker", () => {
     expect(queryMonitorMenu()).toBeNull();
     expect(queryPickerList()).toBeNull();
     expect(harness.onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("an option Tab is on", () => {
+  test("wears the product's ring, among the resources and among the labels", async () => {
+    const user: UserEventController = userEvent.setup();
+    renderPickerBetweenFields();
+
+    await user.click(getPickerInput());
+    expectProductsRing(
+      await screen.findByRole("option", { name: MONITOR_NAME }),
+    );
+
+    await user.click(screen.getByRole("tab", { name: /Labels/ }));
+    expectProductsRing(await screen.findByRole("option", { name: LABEL_NAME }));
   });
 });

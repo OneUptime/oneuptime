@@ -42,6 +42,12 @@ export const OVERLAY_EVENT_CLASS_NAME: string =
   "oneuptime-calendar-event--overlay";
 
 /*
+ * The class of the block the current time is in: the line for that time
+ * passes behind its words (Calendar.css), which say who is on call now.
+ */
+export const NOW_EVENT_CLASS_NAME: string = "oneuptime-calendar-event--now";
+
+/*
  * The dark theme's tone, as custom properties on the block's inline style.
  * Each name has a type of its own, the one string it is, so a style keyed
  * by it keeps its exact key (as StatusColorStyle's names do).

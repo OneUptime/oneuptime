@@ -54,7 +54,9 @@ const CalendarEventTitle: FunctionComponent<ComponentProps> = (
   /*
    * A title alone reads the way it is written: an English one on a Persian
    * page is cut at its own end ("Database upg..."), not at its start
-   * ("...rade").
+   * ("...rade"). Its words are a piece of their own, as the two below are:
+   * the line for the current time passes behind them, not behind the whole
+   * width of the block (Calendar.css).
    */
   if (!props.subtitle) {
     return (
@@ -62,7 +64,7 @@ const CalendarEventTitle: FunctionComponent<ComponentProps> = (
         className={CALENDAR_EVENT_TITLE_CLASS_NAME}
         dir={getLineDirection(props.title, translator.language)}
       >
-        {props.title}
+        <span>{props.title}</span>
       </span>
     );
   }
