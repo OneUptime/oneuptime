@@ -1,5 +1,4 @@
 import PageComponentProps from "../../PageComponentProps";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
@@ -64,8 +63,11 @@ import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTool
 import { IOT_METRIC_DESCRIPTIONS } from "../../../Components/MetricDescriptions/IoTMetricDescriptions";
 import {
   fetchIoTInventoryRows,
+  formatPercent,
+  formatSignalStrength,
   routeParamFromExternalId,
 } from "../Utils/IoTDeviceUtils";
+import { withSentenceDigits } from "../../../Components/ResourcePart/SentenceDigits";
 // One rule for the Overview, the Devices list, a device's page and the Fleets list.
 import { isIoTFleetConnected } from "../Utils/IoTFleetConnection";
 import {
@@ -154,24 +156,6 @@ export function getIoTOfflineDevicesPill(data: {
     },
   };
 }
-
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
-
-const formatDbm: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(0)}\u00A0dBm`;
-};
 
 const DEFAULT_TIME_RANGE: RangeStartAndEndDateTime = {
   range: TimeRange.PAST_THIRTY_MINS,
@@ -912,7 +896,7 @@ const IoTFleetOverview: FunctionComponent<
           description={IOT_METRIC_DESCRIPTIONS.avgSignal}
           icon={IconProp.Wifi}
           iconColor="violet"
-          value={formatDbm(s.avgSignalDbm)}
+          value={formatSignalStrength(s.avgSignalDbm)}
           sublabel="across reporting devices"
           percent={signalPercent}
           thresholds={{ warn: 35, danger: 16 }}
@@ -984,7 +968,7 @@ const IoTFleetOverview: FunctionComponent<
                           >
                             {translator.translateTemplate(
                               reason.template,
-                              reason.values,
+                              withSentenceDigits(reason.values),
                             )}
                           </span>
                         );

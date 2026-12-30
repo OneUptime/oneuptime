@@ -1,8 +1,12 @@
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+
 /*
  * Numbers on a topology's cards and in its sentences, written the same way
  * for every product: whole percents on a card ("45%"), one decimal where a
- * threshold is being explained ("92.1% used"), sizes in binary units.
+ * threshold is being explained ("92.1% used"), sizes in binary units - in
+ * the reader's digits, decimal sign and percent sign, as the pages beside
+ * the map write them ("92,1 %", "۴۵٪"; #22160).
  */
 
 /* A finite number, or null: inventory columns arrive as numbers or strings. */
@@ -24,7 +28,7 @@ export function formatTopologyPercent(
     return EMPTY_VALUE_MARK;
   }
 
-  return `${value.toFixed(decimals)}%`;
+  return formatReaderFigure(value, { decimals: decimals, isPercent: true });
 }
 
 const BYTE_UNITS: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
@@ -35,7 +39,7 @@ export function formatTopologyBytes(bytes: number | null | undefined): string {
   }
 
   if (Math.abs(bytes) < 1024) {
-    return `${Math.round(bytes)}\u00A0B`;
+    return `${formatReaderFigure(Math.round(bytes), { decimals: 0 })}\u00A0B`;
   }
 
   let value: number = bytes / 1024;
@@ -46,7 +50,9 @@ export function formatTopologyBytes(bytes: number | null | undefined): string {
     unit++;
   }
 
-  return `${value.toFixed(Math.abs(value) >= 100 ? 0 : 1)}\u00A0${BYTE_UNITS[unit]}`;
+  return `${formatReaderFigure(value, {
+    decimals: Math.abs(value) >= 100 ? 0 : 1,
+  })}\u00A0${BYTE_UNITS[unit]}`;
 }
 
 export const MIDDLE_ELLIPSIS: string = "\u2026";

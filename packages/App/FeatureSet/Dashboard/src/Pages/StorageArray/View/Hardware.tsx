@@ -1,4 +1,5 @@
 import PageComponentProps from "../../PageComponentProps";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import React, {
@@ -254,7 +255,11 @@ const NETWORK_INTERFACE_COLUMNS: Columns<StorageArrayResource> = [
             errors > 0 ? "font-medium text-red-700" : "text-gray-700"
           }`}
         >
-          {`${errors.toFixed(errors > 0 && errors < 10 ? 2 : 0)}/s`}
+          <bdi>
+            {`${formatReaderFigure(errors, {
+              decimals: errors > 0 && errors < 10 ? 2 : 0,
+            })}/s`}
+          </bdi>
         </span>
       );
     },

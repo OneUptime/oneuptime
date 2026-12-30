@@ -1277,8 +1277,10 @@ what was further down.
   port or a Kubernetes quantity ("500m") is drawn as written. A figure a helper wrote in English
   ("2.5k", "3.5 TiB") is put in the reader's language with `writeFigureInLanguage`, its scale letter
   and unit kept. Checked on the Host and Kubernetes pages, on a database's Runtime charts, on the
-  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272) and
-  on a status page's uptime ("99.95٪ زمان کارکرد", #8292). The telemetry helpers (`formatCompact`,
+  Storage Arrays pages (a volume read "۳٫۵ TiB" on a dashboard and "3.5 TiB" on its page, #8272),
+  on a status page's uptime ("99.95٪ زمان کارکرد", #8292), and on the other infrastructure products'
+  pages, their maps and the network's traffic, links and transceivers, where a German page said
+  "24.0 MB" and "12.3 Mbps" (#22160). The telemetry helpers (`formatCompact`,
   `formatPercent`, `formatBytes`) take the reader's translator, and every Overview tile passes it: a
   service's, a function's, a site's and a cloud app's Requests, Error rate and Memory read "1.2k" in
   Latin digits beside a p95 tile in Persian (#8481). A figure's unit word is the reader's too: a
@@ -1291,6 +1293,8 @@ what was further down.
   [StorageArrayPageFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/StorageArrayPageFiguresInReadersLanguage.test.ts),
   [TelemetryOverviewTileFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/TelemetryOverviewTileFiguresInReadersLanguage.test.tsx),
   [EngineMetricTileUnitsInReadersLanguage](../../packages/Common/Tests/App/Dashboard/EngineMetricTileUnitsInReadersLanguage.test.ts),
+  [ProductFiguresInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/ProductFiguresInThePagesLanguage.test.ts),
+  [ProductFiguresOnTheirPages](../../packages/Common/Tests/App/Dashboard/ProductFiguresOnTheirPages.test.tsx),
   [StatusPageUptimeFiguresInLanguage](../../packages/Common/Tests/App/StatusPage/StatusPageUptimeFiguresInLanguage.test.ts)
   and
   [UptimeDaySummaryFigure](../../packages/Common/Tests/UI/Components/Graphs/UptimeDaySummaryFigure.test.tsx).

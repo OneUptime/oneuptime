@@ -20,6 +20,11 @@ image:
     runner: registry1.dso.mil/ironbank/oneuptime/runner:18.3.0
     probe: registry1.dso.mil/ironbank/oneuptime/probe:18.3.0
     postgres: registry1.dso.mil/ironbank/opensource/postgres/postgresql:17.11
+    # The newest ClickHouse on Iron Bank (looked up on 30 December 2026), and
+    # older than 26.7, the oldest OneUptime supports. Where you may run an image
+    # from elsewhere, name your registry's copy of the one a stock install runs
+    # here instead, and leave the rest of this file as it is: IronBank/README.md
+    # says more.
     clickhouse: registry1.dso.mil/ironbank/opensource/clickhouse:26.3.20.7
     valkey: registry1.dso.mil/ironbank/opensource/valkey-io/valkey:9.1.3
     # The chart's kubectl Jobs: the hook that grows a data volume, the cleanup

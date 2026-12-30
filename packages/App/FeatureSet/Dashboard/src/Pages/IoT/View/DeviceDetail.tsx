@@ -29,6 +29,8 @@ import {
   fetchIoTInventoryRow,
   formatBytes,
   formatPercent,
+  formatSignalStrength,
+  formatTemperature,
   formatUptime,
   displayNameForDevice,
 } from "../Utils/IoTDeviceUtils";
@@ -292,7 +294,7 @@ const IoTFleetDeviceDetail: FunctionComponent<
     ) {
       summaryFields.push({
         title: "Signal Strength",
-        value: `${Number(row.latestSignalStrengthDbm).toFixed(0)}\u00A0dBm`,
+        value: formatSignalStrength(Number(row.latestSignalStrengthDbm)),
         description: IOT_METRIC_DESCRIPTIONS.signalStrength,
       });
     }
@@ -303,7 +305,7 @@ const IoTFleetDeviceDetail: FunctionComponent<
     ) {
       summaryFields.push({
         title: "Temperature",
-        value: `${Number(row.latestTemperatureCelsius).toFixed(1)}\u00A0°C`,
+        value: formatTemperature(Number(row.latestTemperatureCelsius)),
         description: IOT_METRIC_DESCRIPTIONS.temperature,
       });
     }

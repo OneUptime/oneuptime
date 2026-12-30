@@ -665,13 +665,13 @@ Hver innsetting skriver en del, og ClickHouse slår sammen deler i bakgrunnen. E
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre: Øk `TELEMETRY_FANIN_MAX_WAIT_MS` og senk `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` i `config.env`, og kjør deretter `npm start`. Gi serveren mer CPU hvis sammenslåingene fortsatt henger etter.
+OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre: Sett `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` i `config.env`, og kjør deretter `npm start`. Da kjører innsettingene én etter én, hver med det som har kommet inn i mellomtiden, og ny telemetri vises et sekund eller to senere. Gi serveren mer CPU hvis sammenslåingene fortsatt henger etter.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre: Øk `app.telemetryFanInMaxWaitMs` og senk `app.telemetryFanInMaxConcurrentInserts` (det samme under `worker` med `worker.enabled`). Gi ClickHouse mer CPU med `clickhouse.resources`. Kjør deretter `helm upgrade`.
+OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre når bare én pod tar imot telemetri: Sett `app.telemetryFanInMaxConcurrentInserts` til `1` (det samme under `worker` med `worker.enabled`). Da kjører innsettingene én etter én, hver med det som har kommet inn i mellomtiden, og ny telemetri vises et sekund eller to senere. Med flere av disse podene skal den stå på `4`: ClickHouse samler innsettingene deres selv, og et lavere tall kan gi flere deler. Gi ClickHouse mer CPU med `clickhouse.resources`. Kjør deretter `helm upgrade`.
 :::
 
 ### ClickHouse-disk

@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime 已经在批量插入遥测数据。让批次更大、更少：调高 `config.env` 中的 `TELEMETRY_FANIN_MAX_WAIT_MS` 并调低 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`，然后运行 `npm start`。如果合并仍然落后，请为服务器提供更多 CPU。
+OneUptime 已经在批量插入遥测数据。让批次更大、更少：在 `config.env` 中设置 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1`，然后运行 `npm start`。之后插入会逐个执行，每次都带上这期间到达的数据，新的遥测数据会晚一两秒显示。如果合并仍然落后，请为服务器提供更多 CPU。
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime 已经在批量插入遥测数据。让批次更大、更少：调高 `app.telemetryFanInMaxWaitMs` 并调低 `app.telemetryFanInMaxConcurrentInserts`（启用 `worker.enabled` 时，`worker` 下的同名设置也一样）。用 `clickhouse.resources` 为 ClickHouse 提供更多 CPU。然后运行 `helm upgrade`。
+OneUptime 已经在批量插入遥测数据。只有一个 Pod 接收遥测数据时，让批次更大、更少：将 `app.telemetryFanInMaxConcurrentInserts` 设为 `1`（启用 `worker.enabled` 时，`worker` 下的同名设置也一样）。之后插入会逐个执行，每次都带上这期间到达的数据，新的遥测数据会晚一两秒显示。如果有多个这样的 Pod，请保持为 `4`：ClickHouse 会自行把它们的插入汇集起来，调低反而可能产生更多分区片段。用 `clickhouse.resources` 为 ClickHouse 提供更多 CPU。然后运行 `helm upgrade`。
 :::
 
 ### ClickHouse 磁盘

@@ -53,7 +53,9 @@ import RangeStartAndEndDateTime, {
   RangeStartAndEndDateTimeUtil,
 } from "Common/Types/Time/RangeStartAndEndDateTime";
 import TimeRange from "Common/Types/Time/TimeRange";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import CephResourceUtils, {
+  formatPercent,
   getCephShortVersion,
 } from "../Utils/CephResourceUtils";
 import AutoRefreshControl from "../../../Components/TelemetryResource/AutoRefreshControl";
@@ -353,22 +355,13 @@ const PROJECTION_WINDOW_HOURS: number = 24;
 // The Cluster Near Full alert's line, which the projection counts down to.
 const NEARFULL_RATIO: number = CEPH_CLUSTER_NEARFULL_PERCENT / 100;
 
-const formatPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  if (value === null || !isFinite(value)) {
-    return EMPTY_VALUE_MARK;
-  }
-  return `${value.toFixed(1)}%`;
-};
-
 const formatInt: (value: number | null) => string = (
   value: number | null,
 ): string => {
   if (value === null || !isFinite(value)) {
     return EMPTY_VALUE_MARK;
   }
-  return Math.round(value).toString();
+  return formatReaderFigure(Math.round(value), { decimals: 0 });
 };
 
 /*

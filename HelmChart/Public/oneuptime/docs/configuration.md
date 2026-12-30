@@ -1957,10 +1957,12 @@ its own, both off by default and both capped by `maxReplicas`, so keep
 
 Also:
 
-- **Batches:** `worker.telemetryFanInMaxBatchRows` and
-  `worker.telemetryFanInMaxWaitMs` set how many rows a batch holds and how long
-  a row waits for one, paired with `worker.telemetryFanInMaxBatchBytes` (32 MiB)
-  and `worker.telemetryFanInMaxPendingBytes` (128 MiB) to bound batch and buffer
+- **Batches:** a pod sends what has arrived once ClickHouse has answered its last
+  inserts, so batches grow with the load, and a longer
+  `worker.telemetryFanInMaxWaitMs` does not make them larger.
+  `worker.telemetryFanInMaxBatchRows` sets the most rows a batch holds, paired
+  with `worker.telemetryFanInMaxBatchBytes` (32 MiB) and
+  `worker.telemetryFanInMaxPendingBytes` (128 MiB) to bound batch and buffer
   memory under wide rows. With very large rows, such as log bodies
   of several KB, lower `telemetryFanInMaxBatchRows` or
   `telemetryFanInMaxBatchBytes`, so a batch sent to the writer tier stays well
