@@ -417,9 +417,10 @@ mod tests {
             away.err().as_deref(),
             Some("connection refused (ECONNREFUSED)")
         );
+        // It gives up once there is no time to ask again, however slow the machine is.
         let took = started.elapsed();
         assert!(
-            took >= Duration::from_millis(900) && took < Duration::from_secs(10),
+            took + ASKED_AGAIN_AFTER > at_most && took < Duration::from_secs(10),
             "{took:?}"
         );
 
