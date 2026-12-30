@@ -618,15 +618,13 @@ pub async fn late_tables_of_ai_apps(
                 "lastChangedAt": changed_at.map(iso),
             }),
         ));
-        if late.len() >= MAX_AI_APP_TABLES {
-            break;
-        }
     }
     if !scope.is_whole_project() {
         let ids: Vec<Uuid> = late.iter().map(|(id, _)| *id).collect();
         let readable = scope.readable_tables(service, &ids).await?;
         late.retain(|(id, _)| readable.contains(id));
     }
+    late.truncate(MAX_AI_APP_TABLES);
     Ok(late.into_iter().map(|(_, table)| table).collect())
 }
 

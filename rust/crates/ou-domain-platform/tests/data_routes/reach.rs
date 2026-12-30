@@ -743,6 +743,52 @@ async fn a_limited_role_is_told_of_the_pipelines_it_reaches() -> TestResult {
     Ok(())
 }
 
+/// At most 20 late tables that AI apps read are told of: a limited role is told of 20 it reaches, not
+/// of what it reaches among the first 20 of the project.
+#[tokio::test]
+async fn a_limited_role_is_told_of_the_late_tables_of_ai_apps_it_reaches() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let sides = two_sides(&platform).await?;
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "assetKey", "name", "lateAt")
+                   SELECT 1, '{{project}}', '{}', 'late_' || n, 'late_' || n, now() - interval '1 hour'
+                   FROM generate_series(1, 25) AS n"#,
+                sides.other.database
+            ),
+            &format!(
+                r#"UPDATE "DataAsset" SET "lateAt" = now() - interval '1 hour' WHERE "_id" = '{}'"#,
+                sides.reached.table
+            ),
+            r#"INSERT INTO "Service" ("version", "projectId", "name", "slug")
+               VALUES (1, '{project}', 'assistant', 'assistant')"#,
+            // The app has read those of the other side since.
+            r#"INSERT INTO "DataAssetUsage" ("version", "projectId", "dataAssetId", "dataStoreId", "serviceId",
+                                             "serviceName", "accessKind", "usageKey", "firstSeenAt",
+                                             "lastSeenAt", "isAiApp", "createdAt")
+               SELECT 1, late."projectId", late."_id", late."dataStoreId", app."_id", app."name", 'Read', 'r',
+                      now(), now(), true,
+                      CASE WHEN late."name" = 'orders' THEN now() - interval '1 day' ELSE now() END
+               FROM "DataAsset" late, "Service" app WHERE late."lateAt" IS NOT NULL"#,
+        ])
+        .await?;
+    let ada = platform.member("DataObservabilityViewer").await?;
+    let late = platform.ask(&ada, "/tables/ai-apps", json!({})).await?;
+    assert_eq!(texts(&late["tables"], "table").len(), 20);
+    for (limit, caller) in limited_callers(&platform, &sides).await? {
+        let late = platform.ask(&caller, "/tables/ai-apps", json!({})).await?;
+        assert_eq!(
+            texts(&late["tables"], "table"),
+            ["orders"],
+            "limited to {limit}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_limited_role_changes_only_the_databases_it_reaches() -> TestResult {
     let Some((_database, clickhouse)) = ou_db_ch::testing::fresh_clickhouse().await? else {
