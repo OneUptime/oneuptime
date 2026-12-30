@@ -3,7 +3,7 @@
 
 Admin Dashboard > Settings > Backups dumps a database with the oldest pg_dump at least as
 new as its server, and restores it with the pg_restore beside it
-(ee/Server/Backup/Postgres/PostgresTools.ts), so the image carries one set per PostgreSQL
+(ee/Rust/ou-ee/src/postgres_tools.rs), so the image carries one set per PostgreSQL
 major a server may run, in /usr/lib/postgresql/<major>/bin (rust/Dockerfile.app's
 postgres-tools stage). For each major, as the image's own user:
 
