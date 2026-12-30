@@ -214,13 +214,9 @@ Der **Schweregrad** ist das Label, das die Auswahl anzeigt. Der Vorfall und die 
 
 ### Wenn eine auslöst
 
-Ist `nova-compute` gestoppt, fällt seine Zeile auf der Seite **Dienste** der Cloud innerhalb weniger Minuten auf down:
+Ist `nova-compute` gestoppt, fällt seine Zeile auf der Seite **Dienste** der Cloud innerhalb weniger Minuten auf down.
 
-![Die Seite Dienste mit nova-compute seit 10 Minuten down auf seinem Host, alle anderen Dienste und APIs up](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Hat das das ganze Fenster der Vorlage gedauert, öffnet **Compute Service Down** einen Vorfall, der den Host nennt und sich von selbst auflöst, sobald der Dienst wieder da ist:
-
-![Ein Vorfall der Vorlage Compute Service Down, der Host, Dienst und Region nennt, sagt, was passiert ist, mit dem Monitor und der Cloud unter Betroffene Ressourcen](/docs/static/images/OpenStackIncidentComputeDown.png)
+Hat das das ganze Fenster der Vorlage gedauert, öffnet **Compute Service Down** einen Vorfall, der den Host nennt und sich von selbst auflöst, sobald der Dienst wieder da ist.
 
 ### Was die Dienste sagen
 

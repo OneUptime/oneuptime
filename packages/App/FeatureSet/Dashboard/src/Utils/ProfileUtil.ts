@@ -54,7 +54,8 @@ const ORIGIN_TO_MODULE: Record<ProfileFrameOrigin, ModuleCategory> = {
 export default class ProfileUtil {
   /**
    * Short, human-readable name for a profile type. Used everywhere the
-   * user sees a type (badges, dropdowns, table cells).
+   * user sees a type (badges, table cells, a profile's name). In English: a
+   * key, drawn in the reader's language.
    */
   public static getProfileTypeDisplayName(profileType: string): string {
     const type: string = profileType.toLowerCase().trim();
@@ -62,37 +63,37 @@ export default class ProfileUtil {
     switch (type) {
       case "cpu":
       case "samples":
-        return "CPU time";
+        return translationKey("CPU time");
       case "wall":
-        return "Wall time";
+        return translationKey("Wall time");
       case "inuse_objects":
-        return "Live memory (objects)";
+        return translationKey("Live memory (objects)");
       case "inuse_space":
-        return "Live memory";
+        return translationKey("Live memory");
       case "alloc_objects":
-        return "Allocations (count)";
+        return translationKey("Allocations (count)");
       case "alloc_space":
-        return "Allocations";
+        return translationKey("Allocations");
       case "heap":
-        return "Heap memory";
+        return translationKey("Heap memory");
       case "goroutine":
       case "goroutines":
-        return "Goroutines";
+        return translationKey("Goroutines");
       case "contention":
       case "mutex":
-        return "Lock contention";
+        return translationKey("Lock contention");
       case "block":
-        return "Blocking";
+        return translationKey("Blocking operations");
       /*
        * Category tokens carried by the pills (see getQueryProfileTypes)
        * — shown when the user filters by a whole category.
        */
       case "memory":
-        return "Memory";
+        return translationKey("Memory");
       case "locks":
-        return "Locks";
+        return translationKey("Locks");
       default:
-        return profileType || "Unknown";
+        return profileType || translationKey("Unknown");
     }
   }
 

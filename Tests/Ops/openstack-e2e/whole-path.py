@@ -59,7 +59,7 @@ _spec.loader.exec_module(live)
 API_URL = os.environ.pop("ONEUPTIME_URL").rstrip("/")
 PORT = urllib.parse.urlsplit(API_URL).port or 80
 
-# The name the docs' examples give a cloud, because the screenshots of these pages go in the docs.
+# The name the docs' examples give a cloud.
 AGENT_CLOUD = "prod-eu"
 PROBE_CLOUD = "prod-eu-probe"
 REGION = "RegionOne"
@@ -282,7 +282,7 @@ def cloud_path(cloud_id, page=""):
 
 
 def named_page(name, file, path_of_page, **wanted):
-    """A page the docs show: it has to hold what the cloud holds, and draw no empty state."""
+    """A page the docs send the reader to: it has to hold what the cloud holds, and draw no empty state."""
     return {"name": name, "file": file, "path": path_of_page, "isNamed": True, **wanted}
 
 
@@ -300,7 +300,7 @@ def sweep_of(cloud_id, label):
 
 
 def look_at(stage, pages):
-    """Real pages in a real browser, at the size the docs' screenshots are. Each fails by its own name."""
+    """Real pages in a real browser, each kept as a picture. Each fails by its own name."""
     os.makedirs(SCREENSHOTS, exist_ok=True)
     spec_file = f"spec-{stage}.json"
     report_file = f"report-{stage}.json"

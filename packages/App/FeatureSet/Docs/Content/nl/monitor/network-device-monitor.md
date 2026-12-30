@@ -1241,11 +1241,7 @@ Een [Meraki-verbinding](/docs/monitor/network-traffic#cisco-meraki-zonder-netflo
 
 Het overzicht van het apparaat heeft een kaart **Verbonden met** die de switch, de poort en de VLAN noemt. Een switch, router of firewall die zijn buren via LLDP of CDP meldt, toont die daar in plaats daarvan: zijn eigen poort, de buur (een link als het hier een apparaat is) en de poort aan de andere kant, met **Open de kaart** ernaast. Op de kaart toont het zijpaneel van het apparaat hetzelfde onder **Verbonden met**, en het paneel van de verbinding zegt dat ze is geleerd uit de forwardingtabel van de switch. De Parent-Child-weergave tekent het apparaat onder zijn switch. Een verbinding die je met de hand onder **Apparaatkoppelingen** voor hetzelfde paar hebt getekend, gaat op in de geleerde in plaats van haar te verdubbelen: de geleerde poort vervangt een verkeerd getypte, en een ouder die je op de handgetekende verbinding hebt ingesteld, blijft behouden.
 
-![Parent-Child-topologieweergave die een kassa met alleen ping onder zijn switch tekent via een geleerde verbinding](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Het paneel van de verbinding legt uit dat de switch het MAC-adres van het apparaat op poort Gi0/4 heeft geleerd](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![De kaart Connected to op de overzichtspagina van een apparaat noemt de switch, de poort en de VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![De Parent-Child-weergave: twee kassa's en een camera die alleen op ping antwoorden, onder hun switch aan gestreepte geleerde verbindingen](screen:network-learned-link)
 
 ## Aanbevolen werkwijzen
 

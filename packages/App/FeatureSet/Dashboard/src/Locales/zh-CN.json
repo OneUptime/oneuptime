@@ -25683,6 +25683,7 @@
   "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.": "Live inventory of serverless function instances (faas.instance), as last reported via OpenTelemetry. Populated by the ingest pipeline; not user-editable.",
   "Live inventory of this function's instances (faas.instance), as last reported via OpenTelemetry.": "此函数实例（faas.instance）的实时清单，以通过 OpenTelemetry 最后上报的为准。",
   "Live investigation": "Live investigation",
+  "Live memory": "活动内存",
   "Live memory (bytes)": "活动内存（字节）",
   "Live memory (objects)": "活动内存（对象）",
   "Live paused while inspecting": "查看详情时已暂停实时更新",

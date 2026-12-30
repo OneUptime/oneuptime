@@ -27,7 +27,7 @@ Il tuo server deve poter inviare email e SMS, e fare chiamate. Il suo amministra
 :::steps
 ### Aprire la configurazione guidata
 
-![La pagina Home chiede «Cosa vuoi fare per prima cosa?», con «Avvisare la persona giusta quando qualcosa si guasta» selezionato](screen:home-goal-paging)
+![L'obiettivo «Avvisare la persona giusta quando qualcosa si guasta» nella pagina Home, selezionato](screen:home-goal-paging)
 
 Nella **Home** del tuo progetto, fai clic su **Configura una policy di reperibilità** nell'elenco **Benvenuto in OneUptime 👋**. In un nuovo progetto, la home page chiede prima **Cosa vuoi fare per prima cosa?**: spunta **Avvisare la persona giusta quando qualcosa si guasta** e fai clic su **Continua**. Se il passaggio manca o è già fatto, premi `Ctrl+K` (`Cmd+K` su un Mac), digita `get paged` e scegli **Avvisare la persona giusta quando qualcosa si guasta**. In **Reperibilità**, anche **Configurazione guidata** la apre.
 
@@ -57,7 +57,7 @@ In **Chi viene chiamato per primo?** sei già in **Chiamati per primi**. Fai cli
 
 ![Il passaggio «E se nessuno risponde?», con «Salva e continua» evidenziato](screen:paging-no-answer)
 
-In **E se nessuno risponde?**, mantieni **Chiama qualcun altro**, scegli chi in **Chiamati dopo** e lascia **Minuti di attesa** a `30` o cambia il valore. Fai clic su **Salva e continua**. Con il piano Free, il passaggio propone invece **Richiama le stesse persone**, con **Volte da richiamare** a `2`.
+In **E se nessuno risponde?**, mantieni **Chiama qualcun altro**, lascia **Minuti di attesa** a `30` o cambia il valore e scegli chi in **Chiamati dopo**. Fai clic su **Salva e continua**. Con il piano Free, il passaggio propone invece **Richiama le stesse persone**, con **Volte da richiamare** a `2`.
 
 ### Inviare una chiamata di test
 

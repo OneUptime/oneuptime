@@ -1241,11 +1241,7 @@ Eine [Meraki-Verbindung](/docs/monitor/network-traffic#cisco-meraki-ohne-netflow
 
 Die Übersicht des Geräts hat eine Karte **Verbunden mit**, die Switch, Port und VLAN nennt. Meldet ein Switch, Router oder eine Firewall seine Nachbarn per LLDP oder CDP, stehen dort stattdessen diese: der eigene Port, der Nachbar (ein Link, wenn er hier ein Gerät ist) und der Port am anderen Ende, daneben **Karte öffnen**. Auf der Karte zeigt die Seitenleiste des Geräts dasselbe unter **Verbunden mit**, und die Seitenleiste der Verbindung sagt, dass sie aus der Forwarding-Tabelle des Switches gelernt wurde. Die Eltern-Kind-Ansicht zeichnet das Gerät unter seinem Switch. Eine Verbindung, die Sie für dasselbe Paar unter **Geräteverbindungen** von Hand gezeichnet haben, verschmilzt mit der gelernten, statt sie zu verdoppeln: Der gelernte Port ersetzt einen vertippten, und ein Elternteil, das Sie an der von Hand gezeichneten Verbindung festgelegt haben, bleibt erhalten.
 
-![Eltern-Kind-Topologieansicht, die eine nur angepingte Kasse über eine gelernte Verbindung unter ihrem Switch zeichnet](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Die Seitenleiste der Verbindung erklärt, dass der Switch die MAC-Adresse des Geräts an Port Gi0/4 gelernt hat](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Die Karte Verbunden mit in der Übersicht eines Geräts nennt Switch, Port und VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Die Eltern-Kind-Ansicht: zwei Kassen und eine Kamera, die nur auf Ping antworten, unter ihrem Switch an gestrichelten gelernten Verbindungen](screen:network-learned-link)
 
 ## Bewährte Vorgehensweisen
 

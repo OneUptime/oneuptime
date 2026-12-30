@@ -348,15 +348,11 @@ Docker 없이 설치했다면 `systemctl status oneuptime-openstack-agent oneupt
 
 클라우드의 **개요**에서 데이터가 OneUptime에 도달하고 있는지, 무엇을 먼저 확인해야 하는지, 각 서비스가 어떤 상태인지 확인할 수 있습니다.
 
-![OpenStack 클라우드의 개요: 데이터 연결 여부, 보고된 항목 수, 확인이 필요한 실패한 인스턴스와 볼륨, 그리고 API, 하이퍼바이저, vCPU, 메모리, 스토리지](/docs/static/images/OpenStackCloudOverview.png)
+![OpenStack 클라우드 개요의 맨 위: 연결되어 있지만 비정상이며, 항목별 개수와 확인이 필요한 항목이 급한 순서대로 표시됨](screen:openstack-cloud-overview)
 
-**하이퍼바이저**에서는 각 컴퓨트 호스트에 대해 Nova와 Placement가 약속한 내용을 보여 줍니다.
-
-![컴퓨트 호스트 하나를 상태, 할당된 vCPU, 메모리, 디스크, 집합체, 리전과 함께 나열한 하이퍼바이저 페이지](/docs/static/images/OpenStackHypervisors.png)
+**하이퍼바이저**에는 모든 컴퓨트 호스트가 상태, 집합체, 리전, 그리고 Nova와 Placement가 그 호스트에 약속한 vCPU, 메모리, 디스크와 함께 나열됩니다.
 
 **인스턴스**에는 모든 인스턴스가 Nova 자체의 상태 표기, 프로젝트, 플레이버, 하이퍼바이저와 함께 나열됩니다.
-
-![인스턴스 다섯 개를 상태, 프로젝트, 플레이버, 하이퍼바이저, 리전과 함께 나열한 인스턴스 페이지. 하나는 ERROR, 하나는 SHUTOFF 상태](/docs/static/images/OpenStackInstances.png)
 
 ## 환경 변수
 
@@ -737,9 +733,9 @@ Nova 메타데이터 키를 레이블로 보려면 exporter의 명령에 `--nova
 
 부분이 5,000개를 넘으면 지도는 모든 것 대신 실패한 항목과 그로 인해 영향받는 항목을 읽고, 실패한 호스트에서 열리며, 제외한 항목을 알려 줍니다. **확인 필요**를 누르면 나머지 전부로 좁혀집니다. [인프라](/docs/telemetry/topology)는 클라우드를 호스트 및 클러스터와 나란히 그립니다.
 
-호스트에서 `nova-compute`가 멈추면 호스트가 빨간색이 되고 그 아래에 인스턴스가 표시되며, 페이지에 열려 있는 인시던트와 경고의 수가 표시됩니다.
+호스트에서 `nova-compute`가 멈추면 **확인 필요**에 그 호스트가 빨간색으로 인스턴스와 함께 표시되고, 멈춘 서비스도 표시됩니다.
 
-![nova-compute가 중지된 토폴로지 페이지: 호스트가 빨간색이며 중단됨으로 표시되고, 그 아래의 인스턴스는 확인이 필요하며, 인시던트 하나와 경고 하나가 열려 있음](/docs/static/images/OpenStackTopologyComputeDown.png)
+![‘확인 필요’로 좁힌 토폴로지 페이지: 호스트는 빨간색이고 중단되었으며, 그 인스턴스는 확인이 필요하고, nova-compute도 중단됨](screen:openstack-topology-compute-down)
 
 구성 요소의 영향 범위는 그것이 함께 끌고 가는 항목이며, 개수와 프로젝트별로 나타냅니다.
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helm의 Nova 차트는 이미 둘 다 1로 설정하고 파드 수로 확장합니다.
 
 ### 요청 추적
-
-![클라우드의 트레이스 페이지: 마지막 스팬이 도착한 시점, 트레이스에 나타난 서비스와 나타나지 않은 서비스, 이 클라우드에서 요청에 서명하는 명령](/docs/static/images/OpenStackTraces.png)
 
 클라우드의 **트레이스** 페이지에 있는 **요청 추적**에 이 클라우드용 명령이 있습니다. 키를 화면에 표시하지 않고 입력받으므로 셸 기록과 머신의 프로세스 목록에 남지 않습니다.
 

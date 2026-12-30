@@ -1241,11 +1241,7 @@ PDF 包含：
 
 裝置的概覽上有一個 **連線至** 卡片，顯示交換器、連接埠和 VLAN。透過 LLDP 或 CDP 回報鄰居的交換器、路由器或防火牆，會在那裡列出這些鄰居：自己的連接埠、鄰居（若是此處的裝置則為連結）以及對端連接埠，旁邊有**開啟地圖**。在地圖上，裝置詳細資料面板的 **連線至** 下會顯示相同的內容，連結詳細資料面板會說明它是從交換器的轉送表學到的。Parent-Child 檢視會把裝置繪製在其交換器下方。你在 **裝置鏈路** 下為同一對裝置手動繪製的連結會與學到的連結合併，而不是重複：學到的連接埠會取代打錯的連接埠，你在手繪連結上設定的上層裝置會被保留。
 
-![Parent-Child 拓撲檢視透過學到的連結把僅 Ping 的收銀機繪製在其交換器下方](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![連結詳細資料面板說明交換器在連接埠 Gi0/4 上學到了裝置的 MAC 位址](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![裝置概覽頁面上顯示交換器、連接埠和 VLAN 的 Connected to 卡片](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child 檢視：兩台只回應 Ping 的收銀機和一台攝影機，透過學到的連結（虛線）排在其交換器下方](screen:network-learned-link)
 
 ## 最佳實務
 

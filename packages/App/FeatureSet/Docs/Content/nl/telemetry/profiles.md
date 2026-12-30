@@ -45,7 +45,7 @@ Klik op **Ingestiesleutel aanmaken**. In het dialoogvenster is de naam van de sl
 
 De nieuwe sleutel opent op zijn eigen pagina. Kopieer de **Geheime sleutel**: dat is het ingestietoken dat de voorbeelden hieronder `YOUR_ONEUPTIME_INGESTION_TOKEN` noemen.
 
-![De pagina van een telemetrie-ingestiesleutel, met de geheime sleutel](/docs/static/images/TelemetryIngestionKeyView.png)
+![De pagina van de nieuwe sleutel, met "Klik om te tonen" omcirkeld onder "Geheime sleutel"](screen:ingestion-key-server)
 :::
 
 ## Ingest-endpoint

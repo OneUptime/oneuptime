@@ -1241,11 +1241,7 @@ PDF에는 다음이 들어 있습니다.
 
 디바이스의 개요에는 스위치, 포트, VLAN을 알려 주는 **연결 대상** 카드가 있습니다. LLDP 또는 CDP로 이웃을 보고하는 스위치, 라우터, 방화벽은 대신 그 이웃을 나열합니다. 자체 포트, 이웃(여기 있는 디바이스이면 링크), 반대편 포트이며, 옆에 **맵 열기**가 있습니다. 맵에서는 디바이스 패널의 **연결 대상** 아래에 같은 내용이 표시되고, 링크 패널은 스위치의 포워딩 테이블에서 학습했다고 알려 줍니다. Parent-Child 보기는 디바이스를 스위치 아래에 그립니다. 같은 쌍에 대해 **디바이스 링크**에서 손으로 그린 링크는 학습된 링크와 겹치지 않고 합쳐집니다. 학습된 포트가 잘못 입력된 포트를 대체하며, 손으로 그린 링크에 설정한 부모는 유지됩니다.
 
-![학습된 링크로 핑 전용 계산대 단말기를 스위치 아래에 그리는 Parent-Child 토폴로지 보기](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![스위치가 포트 Gi0/4에서 디바이스의 MAC 주소를 학습했다고 설명하는 링크 패널](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![디바이스 개요 페이지에서 스위치, 포트, VLAN을 알려 주는 Connected to 카드](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child 보기: 핑에만 응답하는 계산대 단말기 두 대와 카메라 한 대가 점선으로 된 학습된 링크로 스위치 아래에 표시됨](screen:network-learned-link)
 
 ## 모범 사례
 

@@ -7,11 +7,12 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import React from "react";
 import OwnersCell from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnersCell";
 import LiveDuration from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/LiveDuration";
 import { ResourceOwnerEntry } from "../../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/OwnerEntry";
+import { INLINE_VALUE_SKELETON_TEST_ID } from "../../../UI/Components/Skeleton/InlineValueSkeleton";
 import { TABLE_EMPTY_VALUE_TEST_ID } from "../../../UI/Components/Table/TableEmptyValue";
 import {
   TABLE_FOLDED_VALUE_CLASS_NAME,
@@ -70,16 +71,27 @@ describe("a row's owners", () => {
     expect(screen.queryByText("No owners.", { selector: "p" })).toBeNull();
   });
 
-  test("while they load, the cell says so", () => {
+  /*
+   * "Loading..." was wider than the column's name, so every column beside it
+   * moved once the owners were in (#22201; the widths: ModelTables.spec).
+   */
+  test("while they load, a bar as wide as one owner, 'Loading...' kept for a screen reader", () => {
     render(<OwnersCell owners={undefined} isLoading={true} />);
 
-    expect(screen.getByText("Loading...")).toBeInTheDocument();
+    const value: HTMLElement = screen.getByTestId(
+      INLINE_VALUE_SKELETON_TEST_ID,
+    );
+
+    expect(value.querySelector(".w-6")).not.toBeNull();
+    expect(within(value).getByText("Loading...")).toHaveClass("sr-only");
   });
 
   test("and marks it as on its way: folded under a row's title, its line is left out until the owners are in", () => {
-    render(<OwnersCell owners={undefined} isLoading={true} />);
+    const { container } = render(
+      <OwnersCell owners={undefined} isLoading={true} />,
+    );
 
-    expect(screen.getByText("Loading...")).toHaveAttribute(
+    expect(container.firstElementChild).toHaveAttribute(
       TABLE_VALUE_LOADING_ATTRIBUTE,
       "true",
     );

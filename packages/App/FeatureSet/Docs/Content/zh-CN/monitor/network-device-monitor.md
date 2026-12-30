@@ -1241,11 +1241,7 @@ PDF 包含：
 
 设备的概览上有一个 **连接到** 卡片，显示交换机、端口和 VLAN。通过 LLDP 或 CDP 报告邻居的交换机、路由器或防火墙，会在那里列出这些邻居：自己的端口、邻居（若是此处的设备则为链接）以及对端端口，旁边有**打开地图**。在地图上，设备详情面板的 **连接到** 下显示相同的内容，链路详情面板会说明它是从交换机的转发表学到的。Parent-Child 视图会把设备绘制在其交换机下方。你在 **设备链路** 下为同一对设备手动绘制的链路会与学到的链路合并，而不是重复：学到的端口会替换输错的端口，你在手绘链路上设置的父设备会被保留。
 
-![Parent-Child 拓扑视图通过学到的链路把仅 Ping 的收银机绘制在其交换机下方](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![链路详情面板说明交换机在端口 Gi0/4 上学到了设备的 MAC 地址](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![设备概览页面上显示交换机、端口和 VLAN 的 Connected to 卡片](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child 视图：两台只响应 Ping 的收银机和一台摄像头，通过学到的链路（虚线）排在其交换机下方](screen:network-learned-link)
 
 ## 最佳实践
 

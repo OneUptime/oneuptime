@@ -95,9 +95,7 @@ La **Vista general** de la nube muestra una tarjeta **Recopilación de datos**. 
 
 Cuando ninguna sonda puede recopilar la nube, la tarjeta dice **Sin recopilar** al momento, con el motivo y lo que hay que cambiar: no hay ninguna credencial guardada, falta la dirección de Keystone, no hay ninguna sonda configurada para recopilarla, su sonda no puede recopilarla (una sonda compartida en OneUptime Cloud, o la de otro proyecto), o su sonda está desconectada. **Próxima recopilación** es la hora a la que una sonda la recopila la próxima vez, **Previsto ahora** mientras espera a una, **Atrasado** cuando ninguna se ha ocupado de ella en 15 minutos, y **Sin programar** mientras ninguna sonda puede recopilarla. Una nube archivada se sigue recopilando.
 
-La tarjeta **Recopilación de datos** de la página de **Ajustes** de la nube contiene lo que usaste para conectarla:
-
-![La tarjeta Recopilación de datos en la página de Ajustes de una nube: su dirección de Keystone, su sonda, la credencial de aplicación con la que inicia sesión, sus regiones, el certificado en el que confía y con qué frecuencia recopila](/docs/static/images/OpenStackDataCollection.png)
+La tarjeta **Recopilación de datos** de la página de **Ajustes** de la nube contiene lo que usaste para conectarla: su dirección de Keystone, su sonda, la credencial de aplicación con la que inicia sesión, sus regiones, el certificado en el que confía y con qué frecuencia recopila.
 
 ## Conectar una nube desde la API o Terraform
 

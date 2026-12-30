@@ -235,11 +235,14 @@ The top bar is on every page, so it says only what a person has to know wherever
   which one it was, and two of them can differ by their last word (#16337). Once a page's own title has
   scrolled away, the bar with Home and the product says whose page it is, in room it has to spare, and
   stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
-  `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
-  covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
-  place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
+  `ModelPage`, or in its trail (`nameRecordInTrail`). What nobody names goes by what a person would call
+  it, in one line: an exception by its type and message, a trace or a profile by what it is of, whose it
+  is and when it started (`TelemetryRecordName`, #22183). No page draws a bar of its own for the name.
+  That covers what the person scrolled to, moves everything that sticks under the top bar, and is one
+  more place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
   an incident's name had to be said a second time in the card under it (#22021). Enforced by
-  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
+  [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx) and
+  [ExceptionPagesSayWhichOne](../../packages/Common/Tests/App/Dashboard/ExceptionPagesSayWhichOne.test.tsx).
 
 ### Finding a page
 
@@ -1284,21 +1287,28 @@ what was further down.
 - **A chart's value axis, its legend and its tooltip write a figure as the tiles beside it do:** in
   the reader's digits, decimal sign and percent sign, as its time axis always has. A duration in
   milliseconds is `formatMilliseconds` with the reader's translator and a longer or shorter one
-  `formatDurationInUnit` ("۴۲ میلی‌ثانیه", "1,50 Sek."); a metric's unit goes through `ValueFormatter`
-  with the reader's language, which writes a unit by its symbol ("23,5 °C", "50 Hz", "1,5 MB/s"),
-  never its English name; a count keeps its scale letter ("1,5K", `formatChartCount`); a metric
-  query's own `yAxisValueFormatter` writes English, and the metric chart words it
-  (`writeFigureInLanguage`), as it does the resource pages' byte and rate charts (#8428). The value
+  `formatDurationInUnit` ("۴۲ میلی‌ثانیه", "1,50 Sek."); a metric's unit goes through `ValueFormatter`,
+  which writes the page's language when no other is named (#22160) and a unit by its symbol
+  ("23,5 °C", "50 Hz", "1,5 MB/s"), never its English name; a count keeps its scale letter
+  ("1,5K", `formatChartCount`); a metric query's own `yAxisValueFormatter` is asked in English, and
+  the metric chart words it once (`writeFigureInLanguage`), as it does the resource pages' byte and
+  rate charts (#8428). The value
   axis is as wide as its widest tick: the shared charts measure it, and a chart drawn with recharts
   asks `getYAxisWidthForValuesInPx`, which counts no mark that is never drawn. A Persian chart's
   time axis was in Persian digits and the tile above it said "۴۲ میلی‌ثانیه", while its value axis
   and tooltip said "42 ms" in English on purpose, and a German metric chart read "23,5 Celsius"
-  (#8349, #8284). Only the AI chat's PDF export writes English (`formatMillisecondsInEnglish`): its
-  Latin-1 font holds no Persian digit. The words stay where there is room for them: the unit chip
-  and the metric's details. Enforced by
+  (#8349, #8284). So does a metric's value away from its chart: in the list of metrics, on a chart
+  Ask AI draws, in a Database Health check's summary and in an ESXi host's tables, where German read
+  "1.54 MB" (#22160). Only the AI chat's PDF export writes English, and all of it does
+  (`inEnglishDates`, `formatMillisecondsInEnglish`): its Latin-1 font holds no Persian digit, and
+  the ticks, times and token counts of a Persian reader's PDF were rows of question marks. The words
+  stay where there is room for them: the unit chip and the metric's details. Enforced by
   [ChartValueAxesInReadersLanguageGuard](../../packages/Common/Tests/UI/ChartValueAxesInReadersLanguageGuard.test.ts),
-  whose list of charts still to write only shrinks, and
-  [ChartFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/ChartFiguresInReadersLanguage.test.ts).
+  whose list of charts still to write only shrinks,
+  [ChartFiguresInReadersLanguage](../../packages/Common/Tests/App/Dashboard/ChartFiguresInReadersLanguage.test.ts),
+  [MetricValuesInThePagesLanguage](../../packages/Common/Tests/App/Dashboard/MetricValuesInThePagesLanguage.test.tsx)
+  and
+  [ConversationPdfInEnglish](../../packages/Common/Tests/UI/Utils/AIChatExport/ConversationPdfInEnglish.test.ts).
 - **A rate on a chart keeps its slash:** "100 req/s", as "1.5 MB/s" always read, on the value axis,
   in the legend and in the tooltip, and the value axis is as wide as its widest tick. Written out,
   "100 req per Second" broke over two lines on a 64px axis and was cut at the card's edge, with

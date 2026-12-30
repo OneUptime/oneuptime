@@ -42,7 +42,7 @@ flowchart TB
 
 Den nye nøgle åbner på sin egen side. Kopiér dens **Hemmelig nøgle**: Det er det token, SDK'et sender som `x-oneuptime-token`. En Browser-nøgle er beregnet til at være offentlig: Den virker kun fra de oprindelser, du angiver, sender kun browsertelemetri og sessionsafspilninger og har en grænse for antal forespørgsler. Læg aldrig en Server-nøgle i en side.
 
-![En telemetri-indtagelsesnøgles side med dens hemmelige nøgle](/docs/static/images/TelemetryIngestionKeyView.png)
+![Siden for den nye nøgle, med »Klik for at vise« fremhævet under »Hemmelig nøgle«](screen:ingestion-key-browser)
 
 ### Installer pakkerne
 
