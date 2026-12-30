@@ -252,7 +252,7 @@ webpki-roots = "0.26"
 webpki-root-certs = "1"
 # The host agent as a Windows service: it answers the service manager, and configure registers it (oneuptime-agent, #14469).
 windows-service = "0.8"
-# What the host agent asks Windows for in a report: its API and its management classes, WMI (ou-agent).
+# Windows itself: its API, for what the host agent reports (ou-agent) and the CLI's hidden prompt (ou-cli), and its management classes, WMI (ou-agent).
 winsafe = { version = "0.0.29", features = ["advapi", "psapi"] }
 wmi = { version = "0.18", default-features = false }
 # What a host collector config is, read as YAML before OneUptime sends it to hosts (ou-ingest host_collector::policy).
