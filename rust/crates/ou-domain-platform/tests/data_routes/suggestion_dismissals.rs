@@ -341,11 +341,18 @@ fn may_not(why: &str) -> (StatusCode, Value) {
     (StatusCode::UNPROCESSABLE_ENTITY, refused(why))
 }
 
+/// Somebody who names the project and is not of it.
+fn outsider(platform: &Platform) -> Caller {
+    let person: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
+    outsider_headers(person, platform.project)
+}
+
 /// Keeps a row of `table`, whatever else its columns need filled in with anything. What it names of
 /// other tables is not looked for: only the record itself is read.
 async fn keep(platform: &Platform, table: &str, row: Value) -> TestResult {
-    let needed: Vec<(String, String)> = sqlx::query_as(
-        "SELECT column_name::text, data_type::text FROM information_schema.columns
+    let needed: Vec<(String, String, Option<i32>)> = sqlx::query_as(
+        "SELECT column_name::text, data_type::text, character_maximum_length::int
+         FROM information_schema.columns
          WHERE table_schema = current_schema() AND table_name = $1
            AND is_nullable = 'NO' AND column_default IS NULL",
     )
@@ -354,13 +361,21 @@ async fn keep(platform: &Platform, table: &str, row: Value) -> TestResult {
     .await?;
     let mut full: Map<String, Value> = needed
         .into_iter()
-        .map(|(column, holds)| {
+        .map(|(column, holds, most)| {
             let anything = match holds.as_str() {
                 "boolean" => json!(false),
                 "integer" | "bigint" | "numeric" | "double precision" => json!(1),
                 "json" | "jsonb" => json!({}),
                 "date" | "timestamp with time zone" => json!("2026-12-30T00:00:00Z"),
-                _ => json!(Uuid::new_v4()),
+                "uuid" => json!(Uuid::new_v4()),
+                _ => {
+                    let mut text = Uuid::new_v4().to_string();
+                    text.truncate(
+                        most.and_then(|most| usize::try_from(most).ok())
+                            .unwrap_or(36),
+                    );
+                    json!(text)
+                }
             };
             (column, anything)
         })
@@ -407,8 +422,9 @@ async fn the_record_decides(kinds: &[Kind]) -> TestResult {
     let Some(platform) = Platform::start(None).await? else {
         return Ok(());
     };
-    // Somebody whose role is about something else.
+    // Somebody whose role is about something else, and somebody of no project here.
     let stranger = platform.member("ReadProjectLabel").await?;
+    let outsider = outsider(&platform);
     for kind in kinds {
         let name = kind.of;
         let suggestion = Suggestion::of(&platform, *kind).await?;
@@ -439,15 +455,16 @@ async fn the_record_decides(kinds: &[Kind]) -> TestResult {
 
         // Who does not open it is answered as if there were none. The project itself is no secret
         // to anybody in it.
-        if name != ("SetupHealth", "Project") {
+        let of_the_project = (name != ("SetupHealth", "Project")).then_some(&stranger);
+        for who in of_the_project.into_iter().chain([&outsider]) {
             for about in [&suggestion, &suggestion.about_nothing()] {
-                let read = about.read(&platform, &stranger).await?;
+                let read = about.read(&platform, who).await?;
                 assert_eq!(read, nothing_told(), "{name:?}");
-                let dismissed = about.dismiss(&platform, &stranger).await?;
+                let dismissed = about.dismiss(&platform, who).await?;
                 assert_eq!(dismissed, not_found(), "{name:?}");
             }
             for of in [dismissal, Uuid::new_v4()] {
-                let answer = restore(&platform, &stranger, of).await?;
+                let answer = restore(&platform, who, of).await?;
                 assert_eq!(answer, restored(false), "{name:?}");
             }
         }
@@ -504,7 +521,7 @@ async fn whoever_the_table_lets_in_keeps_it() -> TestResult {
         .member("ReadHost,CreateRecommendationDismissal")
         .await?;
     let brings_back = platform
-        .member("ReadHost,DeleteRecommendationDismissal")
+        .member("ReadHost,ReadRecommendationDismissal,DeleteRecommendationDismissal")
         .await?;
     let takes = "Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Monitor Admin, Monitor Member, Create Monitor.";
     let dismissal = recommended.dismissed(&platform, &hides).await?;
@@ -760,24 +777,33 @@ async fn an_api_key_is_held_to_what_it_may() -> TestResult {
         }
     }
 
-    // Somebody who is not of the project, and nobody.
-    let person: &'static str = Box::leak(Uuid::new_v4().to_string().into_boxed_str());
-    for who in [outsider_headers(person, platform.project), Vec::new()] {
-        for (status, answer) in [
-            recommended.read(&platform, &who).await?,
-            recommended.dismiss(&platform, &who).await?,
-            restore(&platform, &who, dismissal).await?,
-        ] {
-            assert!(status.is_client_error(), "{status}: {answer}");
-        }
+    // Nobody.
+    for (status, answer) in [
+        recommended.read(&platform, &Vec::new()).await?,
+        recommended.dismiss(&platform, &Vec::new()).await?,
+        restore(&platform, &Vec::new(), dismissal).await?,
+    ] {
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{answer}");
     }
     assert_eq!(kept(&platform).await?, 1);
 
-    // The installation's own key.
+    // The server's own key, which acts as its admin: every project's records are open to it.
     let master = master_api_key_headers(platform.project);
     assert_eq!(told(recommended.read(&platform, &master).await?), itself);
     let answer = restore(&platform, &master, dismissal).await?;
     assert_eq!(answer, restored(true));
+    let of_project = Kind {
+        table: None,
+        ..finding("Project", "ProjectUser", "EditProject")
+    };
+    for kind in [CHECK, DATABASE, of_project] {
+        let suggestion = Suggestion::of(&platform, kind).await?;
+        let dismissal = suggestion.dismissed(&platform, &master).await?;
+        let read = told(suggestion.read(&platform, &master).await?);
+        assert_eq!(read, [suggestion.place()], "{:?}", kind.of);
+        let answer = restore(&platform, &master, dismissal).await?;
+        assert_eq!(answer, restored(true), "{:?}", kind.of);
+    }
     Ok(())
 }
 

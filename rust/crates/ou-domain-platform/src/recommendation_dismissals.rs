@@ -46,11 +46,11 @@ const NOT_FOUND: &str = "This resource was not found.";
 /// What somebody whose permission is limited to other records is told.
 const NOT_REACHED: &str = "Your permissions do not reach this record.";
 
-/// Anybody of the project, or its API key: the record decides the rest.
-const READS: CallerGuard = CallerGuard::thrown(&[Check::SignedIn, Check::Principal]);
+/// Anybody who names a project: whether they open the record decides the rest.
+const READS: CallerGuard = CallerGuard::thrown(&[Check::SignedIn, Check::TenantScoped]);
 /// The same, with a credential that may write.
 const CHANGES: CallerGuard =
-    CallerGuard::thrown(&[Check::SignedIn, Check::Principal, Check::CanWrite]);
+    CallerGuard::thrown(&[Check::SignedIn, Check::TenantScoped, Check::CanWrite]);
 
 /// Mounts the routes.
 pub fn routes() -> Router<Arc<PlatformDomainState>> {
@@ -238,13 +238,11 @@ impl Suggested {
                 })
             }
             Subject::Responder => {
-                let policies = ModelPermissions::for_table(table("OnCallDutyPolicy")?);
-                check_model_permissions(&policies, &call.props, DatabaseRequestType::Read)
-                    .map(|()| ids.iter().copied().collect())
+                may_read(&call.props, "OnCallDutyPolicy").map(|()| ids.iter().copied().collect())
             }
             Subject::Project => {
                 let itself = ids.iter().copied().filter(|id| *id == call.project_id);
-                Ok(itself.collect())
+                may_read(&call.props, "Project").map(|()| itself.collect())
             }
         };
         match opened {
@@ -357,6 +355,12 @@ fn refuse_who_is_blocked(
     let dismissals = ModelPermissions::for_table(table(DISMISSALS)?);
     check_table_level_block_permissions(&dismissals, props, DatabaseRequestType::Read)?;
     check_table_level_block_permissions(&dismissals, props, operation)
+}
+
+/// Refuses a caller who reads no record of this table.
+fn may_read(props: &InteractionProps, name: &str) -> Result<(), DbError> {
+    let records = ModelPermissions::for_table(table(name)?);
+    check_model_permissions(&records, props, DatabaseRequestType::Read)
 }
 
 /// The project's records of a table that `props` read, of those `ids` name.
