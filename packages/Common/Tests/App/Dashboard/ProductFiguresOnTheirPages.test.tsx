@@ -226,8 +226,10 @@ describe("an ESXi host's network adapters", () => {
       />,
     );
 
-    // The table, and the list a narrow screen shows: each reading on a line
-    // of its own, or "0/s" would read "s/0" from the right.
+    /*
+     * The table, and the list a narrow screen shows: each reading on a line
+     * of its own, or "0/s" would read "s/0" from the right.
+     */
     for (const adapter of [
       screen.getByTestId("vmware-host-network-adapter"),
       screen.getByTestId("vmware-host-network-adapter-list"),
