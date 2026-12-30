@@ -32,7 +32,6 @@ use ou_workers::workspace_summary::{
 };
 use ou_workflow::{BaseModelStore, PgBaseModelStore, RunPrincipal};
 use serde_json::{json, Map, Value};
-use std::time::Instant;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -378,6 +377,13 @@ impl Setup {
         self.change(incident, severity).await
     }
 
+    async fn open_worsen_and_resolve(&self) -> TestResult<Uuid> {
+        let incident = self.open_incident().await?;
+        self.worsen(incident).await?;
+        self.resolve(incident).await?;
+        Ok(incident)
+    }
+
     async fn delete(&self, incident: Uuid) -> TestResult {
         let table = find_table("Incident").ok_or("the table is missing")?;
         self.service
@@ -411,6 +417,20 @@ impl Setup {
 
     async fn finished(&self) -> TestResult {
         Ok(tokio::time::timeout(Duration::from_secs(60), self.metrics.finish()).await?)
+    }
+
+    /// Whether ClickHouse has all of an incident that was opened, made worse and resolved, once each.
+    async fn each_change_counts_once(&self, incident: Uuid) -> TestResult {
+        assert_eq!(self.metrics.waiting(), 0);
+        for metric in [
+            INCIDENT_COUNT,
+            INCIDENT_TTR,
+            INCIDENT_TIME_IN_STATE,
+            INCIDENT_SEVERITY_CHANGE,
+        ] {
+            assert_eq!(self.points(incident, metric).await?, 1, "{metric}");
+        }
+        Ok(())
     }
 
     /// How many points of `metric` count for `incident`.
@@ -942,35 +962,31 @@ async fn the_time_in_a_state_follows_the_corrected_start_of_the_next() -> TestRe
 /// #17211: nobody could open, acknowledge or resolve an incident while ClickHouse hung.
 #[tokio::test]
 async fn an_incident_is_opened_and_resolved_while_clickhouse_hangs() -> TestResult {
+    // Who waits for ClickHouse here waits an hour, so that no slow machine is taken for one.
+    let setup = ou_testkit::or_skip!(set_up(Duration::from_secs(3_600)).await?);
+    setup.gate.close();
+    let opened = setup.open_worsen_and_resolve();
+    let incident = tokio::time::timeout(Duration::from_secs(120), opened).await??;
+    // The record's page shows how long it was open at once.
+    assert_eq!(setup.status_of_measurement(incident).await?, ["Recorded"]);
+    assert!(setup.metrics.waiting() > 0);
+    setup.gate.open();
+    setup.finished().await?;
+    setup.each_change_counts_once(incident).await
+}
+
+#[tokio::test]
+async fn what_a_hanging_clickhouse_did_not_take_is_sent_again_and_counts_once() -> TestResult {
     // Each try gives up soon, so that several do while it hangs.
     let patience = Duration::from_secs(1);
     let setup = ou_testkit::or_skip!(set_up(patience).await?);
     setup.gate.close();
-    let started = Instant::now();
-    let incident = setup.open_incident().await?;
-    setup.worsen(incident).await?;
-    setup.resolve(incident).await?;
-    let took = started.elapsed();
-    // ClickHouse would have been waited for four times.
-    assert!(took < 4 * patience, "{took:?}");
-    // The record's page shows how long it was open at once.
-    assert_eq!(setup.status_of_measurement(incident).await?, ["Recorded"]);
-
+    let incident = setup.open_worsen_and_resolve().await?;
     tokio::time::sleep(3 * patience).await;
     assert!(setup.metrics.waiting() > 0);
     setup.gate.open();
     setup.finished().await?;
-    assert_eq!(setup.metrics.waiting(), 0);
-    for (metric, points) in [
-        (INCIDENT_COUNT, 1),
-        (INCIDENT_TTR, 1),
-        (INCIDENT_TIME_IN_STATE, 1),
-        // Sent again and again while it hung, and one change all the same.
-        (INCIDENT_SEVERITY_CHANGE, 1),
-    ] {
-        assert_eq!(setup.points(incident, metric).await?, points, "{metric}");
-    }
-    Ok(())
+    setup.each_change_counts_once(incident).await
 }
 
 /// Another server may write an older state last: it has to see that, and write again.
