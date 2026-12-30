@@ -617,8 +617,9 @@ impl<'a> LevelReader<'a> {
         let policy = policy.to_string();
         let of_policy = OverrideContext::of_policy(Some(&policy));
         let away_override = |candidate: &Candidate| {
-            Some(candidate.target.user_id.as_str())
-                .filter(|_| candidate.applies_override)
+            candidate
+                .applies_override
+                .then_some(candidate.target.user_id.as_str())
                 .and_then(|person| {
                     UserOverrideUtil::in_force(&overrides, of_policy, person, self.now)
                 })
