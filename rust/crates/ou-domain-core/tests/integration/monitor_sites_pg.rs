@@ -9,6 +9,7 @@ use ou_db_pg::{
     SqlxPgExecutor, UpdateBy,
 };
 use ou_domain_core::hooks::{register_model_hooks_with_deps, CoreHookDeps};
+use ou_domain_core::network_sites::register_network_hooks;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -47,6 +48,7 @@ impl World {
         let deps = ModelHookDeps::new().with_postgres(pool.clone());
         register_model_hooks(&mut hooks, &deps)?;
         register_model_hooks_with_deps(&mut hooks, CoreHookDeps::default())?;
+        register_network_hooks(&mut hooks)?;
         let service = PgService::new(
             Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
             PgServiceConfig {
