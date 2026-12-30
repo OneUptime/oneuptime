@@ -50,7 +50,7 @@ iOS または iPadOS 16.4 以降の iPhone と iPad、Android 7.0 以降の Andr
 :::
 
 :::details アプリはオフラインで動作しますか？
-いいえ。接続がない間は画面上部に **No internet connection** と表示され、接続が戻ると再開します。
+一部だけ使えます。接続がない間は画面上部に **No internet connection** と表示され、新しい内容は読み込めません。その間に **Acknowledge**、**Resolve**、**Add Note** で行った操作はスマートフォンに保存され、接続が戻るとすぐに送信されます。
 :::
 
 ## デスクトップアプリについての質問

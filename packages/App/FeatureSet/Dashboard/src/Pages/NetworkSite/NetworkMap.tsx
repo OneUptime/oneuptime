@@ -759,8 +759,8 @@ const NetworkSiteMap: FunctionComponent<
           ? translator.translateTemplate(
               "Showing {{attention}} of {{total}}: only what is offline or degraded, or has a unit that is.",
               {
-                attention: healthSummary.attention,
-                total: healthSummary.total,
+                attention: translator.formatNumber(healthSummary.attention),
+                total: translator.formatNumber(healthSummary.total),
               },
             )
           : translator.translateText(

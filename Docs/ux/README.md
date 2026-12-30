@@ -539,6 +539,15 @@ work out, starts from a default for everything else, and folds what most people 
   least 44px across, or 24px with room around it: the list's page buttons were 28px, 24px in a
   compact list, with nothing larger for touch (#9136). A mouse keeps the compact size. Not enforced:
   use judgement.
+- **A tooltip goes once its control is pressed.** It says what a link or a button is for, and after
+  the press it only covers what the press opened. Under a finger it stayed until the next tap: the
+  collapsed side menu's names hung over every page a tap opened (#22182). The shared `Tooltip` puts
+  it away on a press with the mouse, a finger or the keyboard and shows it again at the next hover
+  or focus, so no caller does. What does nothing when it is pressed, such as a cut name or a locked
+  button, keeps its tooltip, and a tap opens it. A button that only explains, an (i), says so
+  (`isShownOnPress`), and so do words that answer the press, such as "Copied!" (`isAnswerToPress`).
+  Enforced by
+  [TooltipPress](../../packages/Common/Tests/UI/Components/TooltipPress.test.tsx).
 - **A button keeps its words from a tablet to a wide screen.** A bell alone, named only by its
   tooltip, is found by hovering: the Logs and Traces explorers drew Create monitor so from 768px
   until their toolbars were 77rem wide, a service's Logs tab at 1280px too (#9455). A row with no

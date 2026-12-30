@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "untranslated": 7110
+    "untranslated": 6911
   },
   "sameAsEnglish": [
     " is",
@@ -21,6 +21,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AI / LLM",
     "AI: {{prompt}}",
@@ -868,6 +869,7 @@
     "traces",
     "tracing",
     "type",
+    "unit-1042-*",
     "vApp {{name}}",
     "vCenter",
     "vCenter {{name}}",
@@ -1028,6 +1030,7 @@
     "{{count}}m",
     "{{count}}s",
     "{{dataType}} in {{location}}",
+    "{{day}} — {{uptime}}% uptime",
     "{{delta}} pp",
     "{{exceptionType}} in {{serviceName}}",
     "{{field}} is {{values}}",

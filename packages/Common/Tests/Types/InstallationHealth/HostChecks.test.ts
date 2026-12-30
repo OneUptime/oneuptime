@@ -1,6 +1,8 @@
 import HostChecksUtil, {
   HOST_CHECKS_FINDINGS_LIMIT,
   HOST_CHECKS_OVERDUE_FINDING_ID,
+  HOST_CHECKS_SKIPPED_LIMIT,
+  HOST_CHECK_TEXT_LIMIT,
   HOST_CHECK_FINDING_PREFIX,
   HostChecksFact,
   HostChecksReport,
@@ -182,7 +184,7 @@ describe("a report a doctor posts", () => {
             source: "host",
             component: "postgres",
             title: "The disk of postgres's volume could not be read.",
-            fix: null,
+            fix: "Run it as root.",
           },
           {
             id: "clickhouse-disk",
@@ -221,6 +223,7 @@ describe("a report a doctor posts", () => {
           id: "volume-disks",
           component: "postgres",
           title: "The disk of postgres's volume could not be read.",
+          fix: "Run it as root.",
         },
       ],
     });
@@ -646,9 +649,12 @@ describe("the answer", () => {
             id: "volume-disks",
             source: "host",
             component: "postgres",
-            title: "Not read.",
-            fix: null,
+            title:
+              "The disk of postgres's volume could not be read, so how full it is was not checked",
+            fix: "Run npm run doctor as root.",
           },
+          // A report of a doctor that only names the check.
+          { id: "certificate", source: "host" },
         ],
       }),
     ),
@@ -678,7 +684,15 @@ describe("the answer", () => {
       receivedAt: RECEIVED.toISOString(),
       everyMinutes: 15,
       isOverdue: true,
-      skipped: ["postgres"],
+      skippedChecks: [
+        {
+          name: "postgres",
+          title:
+            "The disk of postgres's volume could not be read, so how full it is was not checked.",
+          fix: "Run npm run doctor as root.",
+        },
+        { name: "certificate", title: null, fix: null },
+      ],
     };
 
     expect(answer.hostChecks).toEqual([line]);
@@ -686,7 +700,8 @@ describe("the answer", () => {
       InstallationHealthUtil.parseAnswer(JSON.parse(JSON.stringify(answer)))
         ?.hostChecks,
     ).toEqual([line]);
-    expect(HostChecksUtil.getSkippedNames(line)).toBe("postgres");
+    expect(HostChecksUtil.countSkippedChecks([line, line])).toBe(4);
+    expect(HostChecksUtil.countSkippedChecks([])).toBe(0);
   });
 
   test("of a server no doctor reports to is as before", () => {
@@ -746,14 +761,14 @@ describe("the answer", () => {
           receivedAt: RECEIVED.toISOString(),
           everyMinutes: 15,
           isOverdue: false,
-          skipped: [],
+          skippedChecks: [],
         },
         {
           source: "host",
           receivedAt: RECEIVED.toISOString(),
           everyMinutes: 5,
           isOverdue: false,
-          skipped: [],
+          skippedChecks: [],
         },
         { source: "elsewhere", receivedAt: RECEIVED.toISOString() },
         // Run by hand: never overdue.
@@ -770,16 +785,98 @@ describe("the answer", () => {
         receivedAt: RECEIVED.toISOString(),
         everyMinutes: 15,
         isOverdue: false,
-        skipped: [],
+        skippedChecks: [],
       },
       {
         source: "cluster",
         receivedAt: RECEIVED.toISOString(),
         everyMinutes: null,
         isOverdue: false,
-        skipped: [],
+        skippedChecks: [],
       },
     ]);
+  });
+});
+
+/*
+ * THE CHECKS THE DOCTOR COULD NOT MAKE, READ BY THE PAGE (#22232).
+ *
+ * A server says each whole. One of before 19.1, which a page may still ask
+ * while an upgrade rolls out, says their names alone, and none is lost: a
+ * page that read no check left out would say that nothing is to look at.
+ */
+describe("the checks a report left out", () => {
+  function readSkippedOf(
+    line: Record<string, unknown>,
+  ): InstallationHealthHostChecksLine["skippedChecks"] {
+    return HostChecksUtil.readLines([
+      {
+        source: "cluster",
+        receivedAt: RECEIVED.toISOString(),
+        everyMinutes: 15,
+        isOverdue: false,
+        ...line,
+      },
+    ])[0]!.skippedChecks;
+  }
+
+  test("are read whole, not by the names beside them, with what a check lacks left out", () => {
+    expect(
+      readSkippedOf({
+        skipped: ["access", "storage", "images"],
+        skippedChecks: [
+          {
+            name: "access",
+            title: "Kubernetes does not let the doctor list events.",
+            fix: "Run helm upgrade.",
+          },
+          { name: "storage", title: "Could not list the volumes.", fix: null },
+          { name: "images", title: null },
+          { name: "", title: "No name." },
+          { title: "No name either." },
+          null,
+        ],
+      }),
+    ).toEqual([
+      {
+        name: "access",
+        title: "Kubernetes does not let the doctor list events.",
+        fix: "Run helm upgrade.",
+      },
+      { name: "storage", title: "Could not list the volumes.", fix: null },
+      { name: "images", title: null, fix: null },
+    ]);
+  });
+
+  test("of a server of before 19.1 are read by their names", () => {
+    expect(readSkippedOf({ skipped: ["access", 7, "", "storage"] })).toEqual([
+      { name: "access", title: null, fix: null },
+      { name: "storage", title: null, fix: null },
+    ]);
+    expect(readSkippedOf({})).toEqual([]);
+    expect(readSkippedOf({ skippedChecks: [], skipped: ["access"] })).toEqual(
+      [],
+    );
+  });
+
+  test("are no more, and no longer, than what is kept of a report", () => {
+    const checks: InstallationHealthHostChecksLine["skippedChecks"] =
+      readSkippedOf({
+        skippedChecks: Array.from(
+          { length: HOST_CHECKS_SKIPPED_LIMIT + 5 },
+          (_: unknown, index: number) => {
+            return {
+              name: `check-${index}`,
+              title: "t".repeat(HOST_CHECK_TEXT_LIMIT + 1),
+              fix: "f".repeat(HOST_CHECK_TEXT_LIMIT + 1),
+            };
+          },
+        ),
+      });
+
+    expect(checks).toHaveLength(HOST_CHECKS_SKIPPED_LIMIT);
+    expect(checks[0]!.title).toHaveLength(HOST_CHECK_TEXT_LIMIT);
+    expect(checks[0]!.fix).toHaveLength(HOST_CHECK_TEXT_LIMIT);
   });
 });
 

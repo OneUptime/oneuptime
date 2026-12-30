@@ -1,6 +1,5 @@
-import React, { useContext, useMemo } from "react";
+import React, { useMemo } from "react";
 import { ScrollView, View, type ScrollViewProps } from "react-native";
-import { HeaderHeightContext } from "@react-navigation/elements";
 import { useTheme } from "../theme";
 import { spacing } from "../theme/tokens";
 import PaneGap from "../components/PaneGap";
@@ -15,6 +14,7 @@ import {
 } from "./WindowLayoutProvider";
 import { READABLE_CONTENT_WIDTH, type WindowLayout } from "./windowLayout";
 import { getFoldSplit, type FoldSplit } from "./foldSplit";
+import { useScreenTop } from "./appTop";
 
 /*
  * A one-pane screen in two halves when a tabletop fold runs across it
@@ -24,16 +24,15 @@ import { getFoldSplit, type FoldSplit } from "./foldSplit";
 
 /**
  * How a tabletop fold splits the screen this is called in, or null where the
- * screen stays one scroll. The screen starts where the bar above it ends.
+ * screen stays one scroll.
  */
 export function useFoldSplit(): FoldSplit | null {
   const layout: WindowLayout = useWindowLayout();
-  // The bar above this screen; nothing outside a navigator (a test).
-  const headerHeight: number | undefined = useContext(HeaderHeightContext);
+  const screenTop: number = useScreenTop();
 
   return useMemo((): FoldSplit | null => {
-    return getFoldSplit(layout, headerHeight ?? 0);
-  }, [layout, headerHeight]);
+    return getFoldSplit(layout, screenTop);
+  }, [layout, screenTop]);
 }
 
 export interface FoldSplitViewProps {

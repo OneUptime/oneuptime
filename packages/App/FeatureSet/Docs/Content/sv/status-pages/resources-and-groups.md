@@ -162,7 +162,7 @@ De två fälten är **Gruppnamn** (`name`) och **Överordnad grupp** (`parentSta
   - **Gruppbeskrivning** (`description`): valfri markdown, visas under rubriken. En bild i den visas för alla besökare.
   - **Expandera på statussidan som standard** (`isExpandedByDefault`): på som standard; avgör om sektionen börjar öppen eller hopfälld för besökare.
   - **Visa aktuell gruppstatus** (`showCurrentStatus`): på som standard. Visar en status bredvid grupprubriken.
-  - **Statusaggregering** (`statusAggregation`): **Sämsta status** som standard; avgör hur gruppen sammanställer statusen för sina resurser (**Sämsta status**, **Partiellt avbrott**, **Offline-tröskel** eller **Bästa status**), med **Offline Threshold (%)** (`offlineThresholdPercent`) när **Offline-tröskel** väljs.
+  - **Statusaggregering** (`statusAggregation`): **Sämsta status** som standard; avgör hur gruppen sammanställer statusen för sina resurser (**Sämsta status**, **Partiellt avbrott**, **Offline-tröskel** eller **Bästa status**), med **Offline-tröskel (%)** (`offlineThresholdPercent`) när **Offline-tröskel** väljs.
   - **Visa upptid %** (`showUptimePercent`): av som standard, med **Välj precision för drifttid** när det är aktiverat.
 
 För att ändra en grupp använder du **Redigera grupp** i panelens rubrik, eller **Edit group** i navigatorns radmeny: **Redigera grupp på statussidan** öppnas, med knappen **Spara ändringar**. Panelens rubrik visar märken för de inställningar som är på (**Rutnät**, **Hopfälld som standard**, **Drifttid %**), så att du ser hur en grupp är inställd utan att öppna formuläret.

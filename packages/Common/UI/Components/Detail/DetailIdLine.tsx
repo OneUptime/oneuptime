@@ -199,6 +199,7 @@ const DetailIdLine: FunctionComponent<ComponentProps> = (
 
       <Tooltip
         text={isCopied ? "Copied!" : "Copy ID to clipboard"}
+        isAnswerToPress={isCopied}
         // The button's own name already says it.
         isTriggerAlreadyDescribed={true}
       >

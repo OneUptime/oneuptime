@@ -56,6 +56,7 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/notification-icon.png",
           "color": "#58A6FF",
           "defaultChannel": "oncall_alarm",
           "sounds": [
