@@ -60,7 +60,7 @@ import Permission from "../../Types/Permission";
   tableName: "TelemetrySourceMap",
   singularName: "Source Map",
   pluralName: "Source Maps",
-  icon: IconProp.Code,
+  icon: IconProp.Map,
   tableDescription:
     "Source maps uploaded for telemetry services. Used to resolve minified browser exception stack traces back to the original source code. Maps are matched to exceptions by service and release (the service.version OpenTelemetry resource attribute).",
   displayNameColumn: "bundlePath",

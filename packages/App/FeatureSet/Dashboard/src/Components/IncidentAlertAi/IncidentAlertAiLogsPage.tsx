@@ -455,7 +455,7 @@ const IncidentAlertAiLogsPage: FunctionComponent<ComponentProps> = (
       <div data-testid="ai-logs-empty">
         <EmptyState
           id={`${descriptor.testIdPrefix}-logs-empty`}
-          icon={IconProp.QueueList}
+          icon={IconProp.Bolt}
           title={
             filter === ALL_KINDS_FILTER
               ? AI_LOGS_EMPTY_TITLE

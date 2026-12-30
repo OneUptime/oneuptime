@@ -70938,6 +70938,7 @@
   "Checking SNMP, or NetBIOS lookup for Windows hosts, asks the device for its own name.": "Checking SNMP, or NetBIOS lookup for Windows hosts, asks the device for its own name.",
   "Checking ping reachability ({{done}} of {{total}}).": "Checking ping reachability ({{done}} of {{total}}).",
   "Credentials no host answered: {{names}}.": "Credentials no host answered: {{names}}.",
+  "Dismiss (turn down)": "Dismiss (turn down)",
   "Hosts it did not ask: {{left}} of {{total}}.": "Hosts it did not ask: {{left}} of {{total}}.",
   "Hosts it did not ask: {{left}}.": "Hosts it did not ask: {{left}}.",
   "Hosts it did not look up: {{left}} of {{total}}.": "Hosts it did not look up: {{left}} of {{total}}.",

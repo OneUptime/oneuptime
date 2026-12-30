@@ -22,12 +22,14 @@ import {
   getBaselineRegression,
   getEnglishProblems,
   getLocaleStatus,
+  getProgressPath,
   LocaleProblem,
   LocaleProblemKind,
   LocaleProgress,
   LocaleStatus,
   readGlobalSameAsEnglish,
   readLocaleProgress,
+  serializeLocaleProgress,
 } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleStatus";
 import {
   DEFAULT_DASHBOARD_LANGUAGE,
@@ -48,10 +50,10 @@ import path from "path";
  * seventeen files.
  *
  * Each locale's i18n/Progress/<code>.json records how many of its keys were
- * untranslated when its baseline was taken. New strings arrive untranslated,
- * so the untranslated count may grow by the keys added since - and by no
- * more: a translation turned back into English, deleted or overwritten fails
- * here. Translators lower the baseline with npm run i18n:baseline.
+ * untranslated when its baseline was taken, and there may be no more: a
+ * translation turned back into English, deleted or overwritten fails here, and
+ * so does a new sentence left in English. Translators lower the baseline with
+ * npm run i18n:baseline.
  *
  * npm run i18n:check reports the same, with the keys to fix; npm run
  * i18n:extract repairs order, missing keys and merge conflicts. See
@@ -186,28 +188,34 @@ describe("Dashboard locales", () => {
     (code: string) => {
       const progress: LocaleProgress | undefined = checkFor(code).progress;
 
-      expect(progress).toBeDefined();
-      expect(progress!.baseline.keys).toBeGreaterThan(0);
+      expect(progress?.baseline).toBeDefined();
+      /*
+       * As the tool writes it, and with nothing that changes with every
+       * sentence: two branches that each add one would conflict (#22185).
+       */
+      expect(fs.readFileSync(getProgressPath(code), "utf8")).toBe(
+        serializeLocaleProgress(progress!),
+      );
     },
   );
 
   /*
-   * The ratchet: untranslated may grow only by the keys added since the
-   * baseline. When this fails, a translation was lost - restore it rather
+   * The ratchet. When this fails, a translation was lost, or a new sentence
+   * has none in this language yet: translate it (npm run i18n:apply) rather
    * than raise the baseline.
    */
   test.each(TRANSLATED_LOCALES)(
-    "%s lost no translation against its baseline",
+    "%s has no more untranslated than its baseline",
     (code: string) => {
       const check: LocaleCheck = checkFor(code);
 
       expect({
         locale: code,
-        lostTranslations: Math.max(
+        moreUntranslated: Math.max(
           0,
-          getBaselineRegression(check.status, check.progress!.baseline),
+          getBaselineRegression(check.status, check.progress!.baseline!),
         ),
-      }).toEqual({ locale: code, lostTranslations: 0 });
+      }).toEqual({ locale: code, moreUntranslated: 0 });
     },
   );
 });

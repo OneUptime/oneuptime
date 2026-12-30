@@ -221,6 +221,21 @@ export function currentEntries(): Array<{ title: string; current: string }> {
   );
 }
 
+const PATH_SEPARATORS: RegExp = /[\s,]+/g;
+const CLOSE_PATH: RegExp = /Z/g;
+
+/*
+ * What an entry's icon draws, whatever its name: two names of IconProp can
+ * draw one picture, and write its path in two ways. "a9 9 0 11-18 0z" is
+ * "a9 9 0 1 1-18 0Z": an arc's flags need no space, and a path closes with
+ * either letter. Empty when the entry has no icon.
+ */
+export function iconDrawing(entry: Element): string {
+  return (entry.querySelector("svg")?.innerHTML || "")
+    .replace(PATH_SEPARATORS, "")
+    .replace(CLOSE_PATH, "z");
+}
+
 // Every anchor in a section carries an icon, rendered as an inline <svg>.
 export function iconCountIn(title: string): number {
   return Array.from(sectionRoot(title).querySelectorAll("a")).filter(

@@ -969,7 +969,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
         return (
           <EmptyState
             id="monitor-recommendations-none-for-resource"
-            icon={IconProp.Sparkles}
+            icon={IconProp.HandThumbUp}
             title={translator.translateTemplate(
               "No recommendations for this {{resourceName}} yet",
               { resourceName: resourceName },
@@ -982,7 +982,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
       return (
         <EmptyState
           id="monitor-recommendations-none"
-          icon={IconProp.Sparkles}
+          icon={IconProp.HandThumbUp}
           title="No recommendations for this resource type yet"
           description="OneUptime does not ship a recommended monitor library for this resource type. You can still create monitors by hand."
         />
@@ -1375,7 +1375,7 @@ const MonitorRecommendations: FunctionComponent<ComponentProps> = (
               />
             </div>
           }
-          submitButtonText="Dismiss"
+          submitButtonText="Dismiss (turn down)"
           submitButtonType={ButtonStyleType.DANGER}
           isLoading={isDismissing}
           onSubmit={() => {

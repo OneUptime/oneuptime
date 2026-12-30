@@ -428,7 +428,7 @@ De här verktygen tar reda på vad som har hänt i ditt projekt, utifrån dess t
 
 Ett verktyg läser det som API-nyckeln eller den inloggade personen får läsa i instrumentpanelen, och inget mer. Dess svar utelämnar hemligheter, och även personuppgifter utom säkerhetshändelsernas, och länkar till sidan i instrumentpanelen som visar samma sak. Anslut med `?toolsets=sre` för att lista alla verktygen.
 
-Verktyget **`confirm_or_dismiss_insight`** gör det som knapparna **Bekräfta** och **Dölj** på en insikt gör: `verdict: "Confirmed"` säger att fyndet var värt att ta upp, och `verdict: "Dismissed"` säger att det inte var det och stänger insikten. Om du bekräftar en dold insikt öppnas den igen. Dina svar talar om för OneUptime vilka av dess fynd som är till hjälp. Verktyget ändrar insikten, så en skrivskyddad anslutning kan inte använda det; anslut med `?toolsets=closed-loop` för att lista det.
+Verktyget **`confirm_or_dismiss_insight`** gör det som knapparna **Bekräfta** och **Avfärda** på en insikt gör: `verdict: "Confirmed"` säger att fyndet var värt att ta upp, och `verdict: "Dismissed"` säger att det inte var det och stänger insikten. Om du bekräftar en avfärdad insikt öppnas den igen. Dina svar talar om för OneUptime vilka av dess fynd som är till hjälp. Verktyget ändrar insikten, så en skrivskyddad anslutning kan inte använda det; anslut med `?toolsets=closed-loop` för att lista det.
 
 Verktyget **`start_code_task`** ber AI att arbeta i ett repository, som begäransrutan i **Kod** gör: `message` säger vad som ska undersökas eller åtgärdas, och ett `incidentId`, `alertId` eller `aiInsightId` ger den det du tittar på. För det gäller samma krav som när du ber om något i **Kod**: projektets plan, behörighet att redigera repositoriet, att AI är påslaget i projektet, repositoriets anslutning, en LLM-leverantör, dagens gränser och en Runner som är online. Uppgiften utgår från repositoriets huvudgren, eller från `baseBranch`, och öppnar en pull request när den ändrar kod; `list_code_tasks` visar hur det går. Verktyget startar arbete, så en skrivskyddad anslutning kan inte använda det; anslut med `?toolsets=closed-loop` för att lista det.
 
@@ -467,7 +467,7 @@ Servern har också [Fråga AI:s åtgärder för Datasäkerhet](/docs/data-securi
 - **`save_data_security_rule`**: en regel som `draft_data_security_rule` har skrivit
 - **`respond_on_data_store`**: en responsåtgärd via datalagrets molnanslutning, som **Blockera offentlig åtkomst**
 - **`fix_data_security_issue_with_ai`**: **Åtgärda med AI**, en pull request som någon granskar och slår ihop
-- **`decide_data_security_proposal`**: **Godkänn** eller **Dölj** för ett förslag
+- **`decide_data_security_proposal`**: **Godkänn** eller **Avfärda** för ett förslag
 
 Fråga AI frågar en person före några av dessa i alla lägen, på ett kort som säger vad som ändras, vad som slutar fungera och vad det kostar: att reagera på ett datalager, **Inte känsligt**, **Acceptera risk**, **Inte ett problem**, att ändra ett datalagers ägare, att spara en regel, att besluta om ett förslag, en rensning som något läser, och **Bekräfta** i ett projekt som larmar någon vid ett kritiskt problem. Den här servern kan inte visa dig det kortet, så den avvisar dem, säger varför och nämner sidan i OneUptime där du gör ändringen. Ingenting körs någonsin utan det.
 

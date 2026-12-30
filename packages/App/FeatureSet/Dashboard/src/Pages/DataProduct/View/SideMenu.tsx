@@ -61,7 +61,7 @@ const DataProductViewSideMenu: FunctionComponent<ComponentProps> = (
               PageMap.DATA_OBSERVABILITY_DATA_PRODUCT_VIEW_AUDIT_LOGS,
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

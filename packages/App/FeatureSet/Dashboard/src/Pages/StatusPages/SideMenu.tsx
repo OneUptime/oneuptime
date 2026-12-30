@@ -79,7 +79,7 @@ const DashboardSideMenu: FunctionComponent = (): ReactElement => {
               RouteMap[PageMap.STATUS_PAGES_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },
@@ -96,7 +96,7 @@ const DashboardSideMenu: FunctionComponent = (): ReactElement => {
               ] as Route,
             ),
           },
-          icon: IconProp.Announcement,
+          icon: IconProp.Template,
         },
         {
           link: {

@@ -351,6 +351,32 @@ export const LABELS_DRAWN_BY_OWN_KEY: Readonly<
     Call: "Call (phone call)",
     Push: "Push (push notification)",
   },
+  /*
+   * The answer "no" to what OneUptime proposes or has found, worded with
+   * the verb of its Dismissed; the bare Dismiss puts a notice away, Hide in
+   * most languages (#22202). DismissWordsInEveryLanguage holds the pages.
+   */
+  "ai/ai-sre": {
+    Dismiss: "Dismiss (turn down)",
+  },
+  "ai/mcp-server": {
+    Dismiss: "Dismiss (turn down)",
+  },
+  "data-observability/connect": {
+    Dismiss: "Dismiss (turn down)",
+  },
+  "data-observability/index": {
+    Dismiss: "Dismiss (turn down)",
+  },
+  "data-security/integrations": {
+    Dismiss: "Dismiss (turn down)",
+  },
+  "telemetry/cloud-costs": {
+    Dismiss: "Dismiss (turn down)",
+  },
+  "workspace-connections/video-calls": {
+    Dismiss: "Dismiss (turn down)",
+  },
 };
 
 /*

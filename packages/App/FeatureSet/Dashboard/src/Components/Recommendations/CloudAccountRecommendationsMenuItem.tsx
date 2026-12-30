@@ -11,7 +11,6 @@ export interface ComponentProps {
   link: Link;
   // The CloudAccount row whose resources are counted.
   accountId: ObjectID;
-  icon?: IconProp | undefined;
 }
 
 /*
@@ -55,7 +54,7 @@ const CloudAccountRecommendationsMenuItem: FunctionComponent<ComponentProps> = (
   return (
     <SideMenuItem
       link={props.link}
-      icon={props.icon || IconProp.Sparkles}
+      icon={IconProp.HandThumbUp}
       // Zero is no badge: a cleared count should look cleared.
       badge={count ? count : undefined}
       badgeType={BadgeType.WARNING}

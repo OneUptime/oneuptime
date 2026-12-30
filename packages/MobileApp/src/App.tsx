@@ -51,9 +51,10 @@ function AppContent(): React.JSX.Element {
        * moves the header that opened it.
        */}
       <ProjectSwitcherHost>
-        <RootNavigator />
+        <OfflineBanner>
+          <RootNavigator />
+        </OfflineBanner>
       </ProjectSwitcherHost>
-      <OfflineBanner />
     </View>
   );
 }

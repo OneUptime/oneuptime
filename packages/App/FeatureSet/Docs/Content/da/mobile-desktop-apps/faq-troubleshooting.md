@@ -50,7 +50,7 @@ Appen taler kun med dit OneUptime over HTTPS. Dit login gemmes i appens eget lag
 :::
 
 :::details Virker appen offline?
-Nej. Uden forbindelse viser den **No internet connection** øverst på skærmen og fortsætter, så snart forbindelsen er tilbage.
+Kun delvist. Uden forbindelse viser den **No internet connection** øverst på skærmen og kan ikke hente noget nyt. Det, du imens gør med **Acknowledge**, **Resolve** eller **Add Note**, gemmes på telefonen og sendes, så snart forbindelsen er tilbage.
 :::
 
 ## Spørgsmål om desktop-appen

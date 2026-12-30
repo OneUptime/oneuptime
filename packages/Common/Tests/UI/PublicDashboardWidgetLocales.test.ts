@@ -56,14 +56,15 @@ const LANGUAGES: Array<string> = SUPPORTED_DASHBOARD_LANGUAGE_CODES.filter(
 const BUILD_TIMEOUT_MS: number = 10 * 60 * 1000;
 
 /*
- * What a visitor downloads for their language: 49 to 56 KiB of brotli when
- * it was made (2026-12-30), where the whole language is some 2 MB. The
- * widgets' words grow with the widgets; a language that comes to more than
- * this has words in it that no widget draws, most likely a module's that a
- * widget now imports: look at what the page spells, and see whether
- * widget-locales.js should leave the module out (NEVER_DRAWN).
+ * What a visitor downloads for their language: 45 to 52 KiB of brotli,
+ * since the page no longer loads the catalog of widgets (2026-12-30,
+ * #22197), where the whole language is some 2 MB. The widgets' words grow
+ * with the widgets; a language that comes to more than this has words in it
+ * that no widget draws, most likely a module's that a widget now imports:
+ * look at what the page spells, and see whether widget-locales.js should
+ * leave the module out (NEVER_DRAWN).
  */
-const LANGUAGE_BUDGET_BYTES: number = 76 * 1024;
+const LANGUAGE_BUDGET_BYTES: number = 70 * 1024;
 
 interface PublicBuild {
   // Each language's words, as the page's build ships them.

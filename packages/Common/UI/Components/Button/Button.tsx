@@ -805,11 +805,11 @@ const Button: FunctionComponent<ComponentProps> = ({
       return (
         /*
          * A locked button's reason shows on a press too - a tap, or a click
-         * - and stays until the next one: on a phone nothing hovers, and a
-         * tap showed the reason only until the finger lifted (Chrome sends
-         * mouseleave then), so a locked action never said why. Pressing a
-         * locked button does nothing else. A busy one (isLoading) is not
-         * locked: it is about to answer, so its tooltip stays hover only.
+         * - and stays until the next one: on a phone nothing hovers, and the
+         * tap is how a person asks why. Pressing a locked button does nothing
+         * else. A busy one (isLoading) is not locked: it is about to answer,
+         * so its tooltip stays hover only - and away, once a press made it
+         * busy (TooltipPress).
          */
         <Tooltip
           text={translatedTooltip}

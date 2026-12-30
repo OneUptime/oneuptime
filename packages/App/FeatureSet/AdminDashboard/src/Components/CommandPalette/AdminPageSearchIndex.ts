@@ -589,7 +589,7 @@ const ADMIN_CORE_PAGES: ReadonlyArray<AdminPageIndexEntry> = [
     titleKey: "sideMenu.settingsGlobalRunners",
     category: "Settings",
     breadcrumb: ["Settings", "Shared with All Projects"],
-    icon: IconProp.Terminal,
+    icon: IconProp.Server,
     iconColor: "slate",
     keywords: ["runners", "runbooks", "ai fixes", "global runners"],
   },

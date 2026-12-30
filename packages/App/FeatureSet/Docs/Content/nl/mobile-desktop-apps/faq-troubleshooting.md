@@ -50,7 +50,7 @@ De app praat met uw OneUptime alleen via HTTPS. Uw aanmelding wordt bewaard in d
 :::
 
 :::details Werkt de app offline?
-Nee. Zonder verbinding toont hij bovenaan het scherm **No internet connection**, en gaat hij verder zodra de verbinding terug is.
+Maar deels. Zonder verbinding toont hij bovenaan het scherm **No internet connection** en kan hij niets nieuws laden. Wat u intussen met **Acknowledge**, **Resolve** of **Add Note** doet, blijft op de telefoon bewaard en wordt verzonden zodra de verbinding terug is.
 :::
 
 ## Vragen over de desktop-app
