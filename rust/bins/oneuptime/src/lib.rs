@@ -3649,14 +3649,20 @@ mod tests {
         )
         .await?;
         if let Some(routes) = maybe_routes {
-            // Wait until routes finish booting so OTLP service & MQTT broker are published
+            // Wait until routes finish booting so OTLP service & MQTT broker are published.
+            // Before that the server makes ClickHouse's tables, one after the other in a
+            // queue that every test's tables on the cluster go through: 24 seconds beside 41
+            // other tests.
             let mut otlp_rx = routes.subscribe_otlp_service();
-            let _ =
-                tokio::time::timeout(Duration::from_secs(15), otlp_rx.wait_for(Option::is_some))
-                    .await;
+            tokio::time::timeout(Duration::from_secs(200), otlp_rx.wait_for(Option::is_some))
+                .await
+                .map_err(|_| "the server did not finish booting in 200 seconds")??;
             let mut mqtt_rx = routes.subscribe_mqtt_broker();
-            let _ = tokio::time::timeout(Duration::from_secs(5), mqtt_rx.wait_for(Option::is_some))
-                .await;
+            tokio::time::timeout(Duration::from_secs(20), mqtt_rx.wait_for(Option::is_some))
+                .await
+                .map_err(|_| {
+                    "the server's MQTT broker was not there 20 seconds after it booted"
+                })??;
 
             // Occupied OTLP gRPC port inside spawn_otlp_grpc_task triggers fatal_tx & returns Err
             let occ_grpc = TcpListener::bind("127.0.0.1:0").await?;
