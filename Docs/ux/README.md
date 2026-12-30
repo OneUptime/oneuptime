@@ -228,7 +228,8 @@ The top bar is on every page, so it says only what a person has to know wherever
   stops when the title is back. `Page` tells it, so a page does nothing for it but name its record: with
   `ModelPage`, or in its trail (`nameRecordInTrail`). No page draws a bar of its own for the name. That
   covers what the person scrolled to, moves everything that sticks under the top bar, and is one more
-  place to look. Enforced by
+  place to look. The heading itself says the whole name, on as many lines as it needs: cut at one line,
+  an incident's name had to be said a second time in the card under it (#22021). Enforced by
   [RecordNameStaysInSight](../../packages/Common/Tests/App/Dashboard/RecordNameStaysInSight.test.tsx).
 
 ### Finding a page
@@ -307,8 +308,22 @@ next, and how to change it last.
   outline button beside it, and every other state is under the chevron joined to the main button,
   in order, never in a ⋯ menu. With a state of the project's own between Acknowledged and Resolved,
   the button said Resolve while the track beside it showed that state as next (#16340). Every header
-  takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Enforced
-  by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts).
+  takes its buttons from `getEventHeaderStateActions`, and its keys press the same buttons. Only a move
+  of the state is drawn as a button. What else the header offers (Declare Incident, Add Note, Post
+  Update, the record's chat and its call) is gray words after an icon, beside the buttons or in a row
+  under them, so five things to press never look like five equal answers to "what now?" (#22021).
+  Enforced by [EventActionControls](../../packages/App/Tests/Dashboard/EventActionControls.test.ts) and
+  [EventStatusPanel](../../packages/Common/Tests/App/Dashboard/EventStatusPanel.test.tsx).
+- **Times stand under the states they belong to.** The header of an incident, an alert, an episode or a
+  scheduled maintenance event draws its states on one line, and under each state the record came into
+  when that was, who or what moved it there and how long after the start. A pill, a progress bar and a
+  card of tiles told the state three times, "Not yet acknowledged" and "Not yet resolved" among them,
+  and kept the times away from it (#22021). Only the state it is in has its colour. One still to come,
+  or one it went past without stopping, is a hollow dot and its name, the latter read out as skipped: it
+  must never look reached. How long the whole thing lasts stands beside its severity, and the state's
+  pill there only while the states are a list under the buttons, on a phone or when there are more of
+  them than fit side by side. Enforced by
+  [EventStateTrack](../../packages/Common/Tests/App/Dashboard/EventStateTrack.test.tsx).
 - **A state is offered where it fits.** A state of the project's own can be only for the alerts or
   incidents with certain labels: the steps of a certificate's renewal were buttons on a full disk's
   alert too (#13775). Every place that moves a record, or picks the state of a new one, offers the
