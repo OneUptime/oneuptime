@@ -31,9 +31,14 @@ interface Source {
 }
 
 // A log's fields and a statement for the database do not end so.
+const END_OF_A_SENTENCE: RegExp = /[.:] ?(?:\{\w*\})?$/;
+
 function isSentence(literal: string): boolean {
-  return /[.:] ?(?:\{\w*\})?$/.test(literal) && !literal.startsWith("SELECT ");
+  return END_OF_A_SENTENCE.test(literal) && !literal.startsWith("SELECT ");
 }
+
+// What the server's job says to its log: "Discovery scan {id} …", "3 scan(s)".
+const SAID_TO_THE_LOG: RegExp = /^Discovery scan |\(s\)/;
 
 const WRITERS: ReadonlyArray<Source> = [
   {
@@ -48,9 +53,8 @@ const WRITERS: ReadonlyArray<Source> = [
   },
   {
     file: "rust/crates/ou-domain-core/src/infra_jobs/discovery_scans.rs",
-    // But not what the job says to its log: "Discovery scan {id} …", "3 scan(s)".
     isOfTheLine: (literal: string): boolean => {
-      return isSentence(literal) && !/^Discovery scan |\(s\)/.test(literal);
+      return isSentence(literal) && !SAID_TO_THE_LOG.test(literal);
     },
   },
 ];

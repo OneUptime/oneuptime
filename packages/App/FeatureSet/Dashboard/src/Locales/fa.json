@@ -70932,7 +70932,7 @@
   "Answered by credentials: {{credentials}}.": "پاسخ‌ها بر اساس اعتبارنامه: {{credentials}}.",
   "Check that the probe is running a version that supports network discovery, and that it can reach the probe-ingest endpoint. The scan will run on its own once the probe starts claiming scans again.": "بررسی کنید که پراب نسخه‌ای را اجرا می‌کند که از کشف شبکه پشتیبانی می‌کند و به نقطه پایانی probe-ingest دسترسی دارد. وقتی پراب دوباره اسکن‌ها را بردارد، اسکن خودبه‌خود اجرا می‌شود.",
   "Check that this probe can reach the range, that UDP is permitted to it on the SNMP port, and that the devices' SNMP ACL allows the probe's IP address.": "بررسی کنید که این پراب به بازه دسترسی دارد، UDP روی پورت SNMP برای آن مجاز است و ACL مربوط به SNMP دستگاه‌ها نشانی IP پراب را می‌پذیرد.",
-  "Check the probe's DNS resolver and the reverse DNS zone for this range.": "حل‌کننده DNS پراب و ناحیه DNS معکوس این بازه را بررسی کنید.",
+  "Check the probe's DNS resolver and the reverse DNS zone for this range.": "حل‌کننده DNS پراب و زُن DNS معکوس این بازه را بررسی کنید.",
   "Checking SNMP asks the device for its own name.": "بررسی SNMP نام خود دستگاه را از آن می‌پرسد.",
   "Checking SNMP credentials ({{done}} of {{total}}).": "در حال بررسی اعتبارنامه‌های SNMP ({{done}} از {{total}}).",
   "Checking SNMP on addresses that did not answer ping ({{done}} of {{total}}).": "در حال بررسی SNMP روی نشانی‌هایی که به پینگ پاسخ ندادند ({{done}} از {{total}}).",

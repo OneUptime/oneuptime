@@ -360,7 +360,7 @@ describe("the line as it is read (#22199)", () => {
     // Persian digits, and each value set apart from the words around it.
     [
       "fa",
-      "میزبان‌های بررسی‌شده: \u2068۴٬۰۹۶\u2069. پاسخ به پینگ ICMP: \u2068۱۲\u2069. پاسخ به SNMP: \u2068۰\u2069. جستجوهای DNS معکوس این پراب پاسخی نگرفت. دلیل: \u2068Connection refused\u2069. هیچ میزبانی از DNS معکوس نام نگرفت. حل‌کننده DNS پراب و ناحیه DNS معکوس این بازه را بررسی کنید.",
+      "میزبان‌های بررسی‌شده: \u2068۴٬۰۹۶\u2069. پاسخ به پینگ ICMP: \u2068۱۲\u2069. پاسخ به SNMP: \u2068۰\u2069. جستجوهای DNS معکوس این پراب پاسخی نگرفت. دلیل: \u2068Connection refused\u2069. هیچ میزبانی از DNS معکوس نام نگرفت. حل‌کننده DNS پراب و زُن DNS معکوس این بازه را بررسی کنید.",
     ],
   ])("why no host has a name, in %s", (language: string, said: string) => {
     expect(
