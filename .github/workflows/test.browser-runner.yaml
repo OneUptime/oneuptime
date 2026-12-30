@@ -73,15 +73,25 @@ jobs:
           max_attempts: 2
           command: docker build --target test -t oneuptime-browser-runner-test:ci -f ./packages/BrowserRunner/Dockerfile .
       # A user who is nobody, with no capability and no way to gain one, and the
-      # seccomp profile that lets the browsers build their sandboxes. A tool
-      # that is missing fails the tests that need it (CI, in the test stage).
+      # seccomp profile that lets the browsers build their sandboxes while
+      # blocking ptrace and io_uring in production. The two strace-based suites
+      # need ptrace and run in the next step under Docker's default seccomp.
       - name: Run every test in it, as Compose runs the image
         timeout-minutes: 20
         run: >-
           docker run --rm --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges
           --security-opt seccomp=packages/BrowserRunner/seccomp_profile.json --shm-size 512m
           --volume "$PWD:/repo:ro" --workdir /repo/packages/BrowserRunner --env HOME=/tmp
-          oneuptime-browser-runner-test:ci npm run test
+          oneuptime-browser-runner-test:ci npm run test -- --testPathIgnorePatterns='SyntheticBrowserSlowStorage|FirefoxNoSyncLibrary'
+      # The slow-storage and no-sync tests launch browsers under strace, which
+      # requires ptrace (intentionally denied by the production seccomp profile).
+      - name: Run the strace-based browser tests
+        timeout-minutes: 10
+        run: >-
+          docker run --rm --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges
+          --shm-size 512m --volume "$PWD:/repo:ro" --workdir /repo/packages/BrowserRunner
+          --env HOME=/tmp oneuptime-browser-runner-test:ci
+          npm run test -- SyntheticBrowserSlowStorage FirefoxNoSyncLibrary
       # Run as root, as the image is without a user, the runner gives each check
       # a user of its own and measures it with this helper. Two of its tests
       # are about root alone, and are skipped above.

@@ -18,10 +18,13 @@
 //!   now, are neither up nor down any more.
 
 use super::*;
+use crate::column_writers::{column_permissions, column_write_refusal, holds_column_permission};
+use crate::js;
 use crate::monitor_probe::refresh_probe_flags;
 use crate::network_device_status::forget_polls_nobody_renews;
 use crate::probe_flags::{refresh_monitors_of_probe, tell_owners_of_given_monitors};
 use crate::set_by_environment::{is_held_to_the_environment, SetRecords};
+use ou_db_pg::DatabaseRequestType;
 use sha2::{Digest, Sha256};
 use std::time::Duration;
 
@@ -207,6 +210,37 @@ impl ProbeHooks {
     }
 }
 
+/// Whether the caller may read a Probe's key (`ProjectOwner` / `ProjectAdmin`).
+/// OneUptime's own creates and master admins may.
+pub fn may_read_probe_key(props: &InteractionProps, project_id: Option<&str>) -> bool {
+    holds_column_permission(props, project_id, "Probe", "key", DatabaseRequestType::Read)
+}
+
+/// Choosing a probe's authentication key on create is equivalent to knowing it and allows
+/// authenticating as that probe to claim monitor/collection jobs and their write-only secrets.
+/// Only callers permitted to read `Probe.key` may supply a key; everyone else gets a
+/// server-generated key that is omitted from the create response.
+fn assert_may_choose_probe_key(
+    key: Option<&Value>,
+    props: &InteractionProps,
+    project_id: Option<&str>,
+) -> Result<(), DbError> {
+    let chosen = match key {
+        Some(Value::String(text)) => !js::trim(text).is_empty(),
+        None | Some(Value::Null) => false,
+        Some(_) => true,
+    };
+    if !chosen || may_read_probe_key(props, project_id) {
+        return Ok(());
+    }
+    Err(DbError::BadData(column_write_refusal(
+        DatabaseRequestType::Create,
+        "Probe",
+        "key",
+        &column_permissions("Probe", "key", DatabaseRequestType::Read),
+    )))
+}
+
 #[async_trait]
 impl ModelHooks for ProbeHooks {
     async fn on_before_create(
@@ -214,6 +248,17 @@ impl ModelHooks for ProbeHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        let project_id = create_by
+            .data
+            .get("projectId")
+            .and_then(relation_id::read)
+            .or_else(|| create_by.data.get("project").and_then(relation_id::read))
+            .or_else(|| create_by.props.normalized_tenant_id());
+        assert_may_choose_probe_key(
+            create_by.data.get("key"),
+            &create_by.props,
+            project_id.as_deref(),
+        )?;
         if is_missing_str(create_by.data.get("key")) {
             create_by
                 .data
@@ -226,6 +271,22 @@ impl ModelHooks for ProbeHooks {
             );
         }
         Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_create_success(
+        &self,
+        _ctx: HookContext<'_>,
+        on_create: &mut OnCreate,
+        mut created: PgRow,
+    ) -> Result<PgRow, DbError> {
+        let project_id = created
+            .get("projectId")
+            .and_then(relation_id::read)
+            .or_else(|| on_create.create_by.props.normalized_tenant_id());
+        if !may_read_probe_key(&on_create.create_by.props, project_id.as_deref()) {
+            created.remove("key");
+        }
+        Ok(created)
     }
 
     async fn on_before_update(
@@ -245,23 +306,16 @@ impl ModelHooks for ProbeHooks {
                 ("_id".to_string(), Value::Bool(true)),
                 ("key".to_string(), Value::Bool(true)),
             ]);
-            match ctx
+            let rows = ctx
                 .service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &select)
-                .await
-            {
-                Ok(rows) => {
-                    for row in rows {
-                        if let (Some(id), Some(prev_key)) = (
-                            row.get("_id").and_then(relation_id::read),
-                            extract_str(row.get("key")).filter(|s| !s.is_empty()),
-                        ) {
-                            carry.previous_keys.push((id, prev_key));
-                        }
-                    }
-                }
-                Err(err) => {
-                    tracing::debug!(error = %err, "could not snapshot probe keys before reset");
+                .await?;
+            for row in rows {
+                if let (Some(id), Some(prev_key)) = (
+                    row.get("_id").and_then(relation_id::read),
+                    extract_str(row.get("key")).filter(|s| !s.is_empty()),
+                ) {
+                    carry.previous_keys.push((id, prev_key));
                 }
             }
         }

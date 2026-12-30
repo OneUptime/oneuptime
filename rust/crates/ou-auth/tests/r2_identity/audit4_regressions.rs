@@ -390,6 +390,8 @@ async fn dashboard_and_form_sso_start_routes_validate_provider_config() -> TestR
             sign_out_of_identity_provider: false,
             issuer_url: ISSUER.to_string(),
             public_certificate_pem: String::new(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: Vec::new(),

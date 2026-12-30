@@ -129,36 +129,45 @@ incluster_req() {
   local method="$1" url="$2" token="$3"
   RESP_CODE=""; RESP_EXIT=""; RESP_BODY=""
 
-  # POST endpoints want a JSON body; GET (the /status validation endpoint) does
-  # not. Token is a UUID (validated before we call this), so it's safe to inline.
-  local body_args=""
-  [ "$method" = "POST" ] && body_args="-H 'Content-Type: application/json' --data '{}'"
+  # Reject control characters or whitespace in method/URL before passing them
+  # as positional arguments to the in-cluster shell.
+  case "$method" in
+    GET|POST|HEAD) ;;
+    *) RESP_CODE="000"; RESP_EXIT="1"; return 0 ;;
+  esac
+  case "$url" in
+    ""|*[[:space:]]*|*$'\n'*|*$'\r'*)
+      RESP_CODE="000"; RESP_EXIT="1"; return 0 ;;
+  esac
 
-  # -w prints OUSTATUS, then we echo curl's exit code.
-  local snippet
-  snippet=$(cat <<EOF
-out=\$(curl -sS -m 15 -w '\nOUSTATUS:%{http_code}' \
-  -X $method '$url' \
-  -H 'x-oneuptime-token: $token' \
-  $body_args 2>&1); cx=\$?
-printf '%s\n' "\$out"
-printf 'OUEXIT:%s\n' "\$cx"
-EOF
-)
-
+  # Pass method and url as positional args ($1, $2) rather than interpolating
+  # into `sh -c`, and deliver the token via stdin (`curl -H @-`) or Secret
+  # env (`secretKeyRef`) so the ingestion key never appears in kubectl argv,
+  # Pod specs/etcd, or Kubernetes API server audit logs.
   local raw=""
   if [ -n "${SIDECAR_POD:-}" ]; then
-    raw=$(kubectl exec "$SIDECAR_POD" -n "$NS" -c debug -- sh -c "$snippet" 2>&1)
+    local exec_snippet='method="$1"; url="$2"; if [ "$method" = "POST" ]; then out=$(curl -sS -m 15 -w "\nOUSTATUS:%{http_code}" -X "$method" -H @- -H "Content-Type: application/json" --data "{}" "$url" 2>&1); else out=$(curl -sS -m 15 -w "\nOUSTATUS:%{http_code}" -X "$method" -H @- "$url" 2>&1); fi; cx=$?; printf "%s\n" "$out"; printf "OUEXIT:%s\n" "$cx"'
+    raw=$(printf 'x-oneuptime-token: %s\n' "$token" | kubectl exec -i "$SIDECAR_POD" -n "$NS" -c debug -- sh -c "$exec_snippet" _ "$method" "$url" 2>&1)
   else
     local pod="oub-curl-${RANDOM}"
-    # Pin to a Linux node — the curl image is linux-only, and on clusters
-    # with untainted Windows pools the probe could otherwise land there and
-    # report a launch failure instead of an egress verdict.
-    raw=$(kubectl run "$pod" -n "$NS" --rm -i --restart=Never \
-            --image="$CURL_IMAGE" \
-            --labels="oneuptime-doctor=true" \
-            --overrides='{"apiVersion":"v1","spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}' \
-            --command -- sh -c "$snippet" 2>&1)
+    local overrides='{"apiVersion":"v1","spec":{"nodeSelector":{"kubernetes.io/os":"linux"}}}'
+    local run_snippet='method="$1"; url="$2"; if [ "$method" = "POST" ]; then out=$(curl -sS -m 15 -w "\nOUSTATUS:%{http_code}" -X "$method" -H @- -H "Content-Type: application/json" --data "{}" "$url" 2>&1); else out=$(curl -sS -m 15 -w "\nOUSTATUS:%{http_code}" -X "$method" -H @- "$url" 2>&1); fi; cx=$?; printf "%s\n" "$out"; printf "OUEXIT:%s\n" "$cx"'
+    if [ -n "$token" ] && [ -n "${SECRET_NAME:-}" ] && [ -n "${SECRET_KEY:-}" ] \
+      && [[ "$SECRET_NAME" =~ ^[A-Za-z0-9._-]+$ ]] && [[ "$SECRET_KEY" =~ ^[A-Za-z0-9._-]+$ ]]; then
+      overrides="{\"apiVersion\":\"v1\",\"spec\":{\"nodeSelector\":{\"kubernetes.io/os\":\"linux\"},\"containers\":[{\"name\":\"${pod}\",\"image\":\"${CURL_IMAGE}\",\"env\":[{\"name\":\"ONEUPTIME_API_KEY\",\"valueFrom\":{\"secretKeyRef\":{\"name\":\"${SECRET_NAME}\",\"key\":\"${SECRET_KEY}\"}}}]}]}}"
+      run_snippet='method="$1"; url="$2"; tok=$(printf "%s" "${ONEUPTIME_API_KEY:-}" | tr -d "[:space:]"); if [ "$method" = "POST" ]; then out=$(printf "x-oneuptime-token: %s\n" "$tok" | curl -sS -m 15 -w "\nOUSTATUS:%{http_code}" -X "$method" -H @- -H "Content-Type: application/json" --data "{}" "$url" 2>&1); else out=$(printf "x-oneuptime-token: %s\n" "$tok" | curl -sS -m 15 -w "\nOUSTATUS:%{http_code}" -X "$method" -H @- "$url" 2>&1); fi; cx=$?; printf "%s\n" "$out"; printf "OUEXIT:%s\n" "$cx"'
+      raw=$(kubectl run "$pod" -n "$NS" --rm -i --restart=Never \
+              --image="$CURL_IMAGE" \
+              --labels="oneuptime-doctor=true" \
+              --overrides="$overrides" \
+              --command -- sh -c "$run_snippet" _ "$method" "$url" 2>&1)
+    else
+      raw=$(printf 'x-oneuptime-token: %s\n' "$token" | kubectl run "$pod" -n "$NS" --rm -i --restart=Never \
+              --image="$CURL_IMAGE" \
+              --labels="oneuptime-doctor=true" \
+              --overrides="$overrides" \
+              --command -- sh -c "$run_snippet" _ "$method" "$url" 2>&1)
+    fi
   fi
 
   RESP_CODE=$(printf '%s\n' "$raw" | sed -n 's/^OUSTATUS:\([0-9]\{3\}\).*/\1/p' | head -1)

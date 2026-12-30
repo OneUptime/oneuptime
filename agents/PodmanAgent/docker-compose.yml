@@ -3,6 +3,13 @@ services:
     image: oneuptime/podman-agent:release
     container_name: oneuptime-podman-agent
     user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
       - /var/lib/containers/storage:/var/lib/containers/storage:ro
@@ -52,6 +59,11 @@ services:
     image: oneuptime/podman-agent:release
     container_name: oneuptime-podman-agent-config-check
     command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment: *collector-environment
     restart: "no"
 
@@ -78,6 +90,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /run/podman/podman.sock:/run/podman/podman.sock:ro
     environment:

@@ -47,18 +47,48 @@ USE_SECURE="${USE_SECURE:-true}"
 
 # --- Helpers ---
 
+# Escape backslash and double-quote for curl `-K` config file strings.
+curl_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g'
+}
+
+# Escape backslash and single-quote for ClickHouse SQL string literals.
+ch_sql_escape() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e "s/'/\\\\'/g"
+}
+
+# Redact source/target ClickHouse passwords before printing error output.
+redact_secrets() {
+  local text="$1"
+  if [ -n "${OLD_CH_PASSWORD:-}" ]; then
+    text="${text//${OLD_CH_PASSWORD}/[REDACTED]}"
+  fi
+  if [ -n "${NEW_CH_PASSWORD:-}" ]; then
+    text="${text//${NEW_CH_PASSWORD}/[REDACTED]}"
+  fi
+  printf '%s' "$text"
+}
+
+# Pass credentials via curl --config FD (never --user on argv) and query via
+# stdin (--data-binary @-) so neither passwords nor SQL appear in /proc/cmdline.
 old_ch_query() {
-  curl -sS \
-    --user "${OLD_CH_USER}:${OLD_CH_PASSWORD}" \
+  local escaped_user escaped_pass
+  escaped_user=$(curl_escape "${OLD_CH_USER}")
+  escaped_pass=$(curl_escape "${OLD_CH_PASSWORD}")
+  printf '%s' "$1" | curl -sS \
+    --config <(printf 'user = "%s:%s"\n' "$escaped_user" "$escaped_pass") \
     "${OLD_CH_PROTOCOL}://${OLD_CH_HOST}:${OLD_CH_PORT}/" \
-    --data-binary "$1"
+    --data-binary @-
 }
 
 new_ch_query() {
-  curl -sS \
-    --user "${NEW_CH_USER}:${NEW_CH_PASSWORD}" \
+  local escaped_user escaped_pass
+  escaped_user=$(curl_escape "${NEW_CH_USER}")
+  escaped_pass=$(curl_escape "${NEW_CH_PASSWORD}")
+  printf '%s' "$1" | curl -sS \
+    --config <(printf 'user = "%s:%s"\n' "$escaped_user" "$escaped_pass") \
     "${NEW_CH_PROTOCOL}://${NEW_CH_HOST}:${NEW_CH_PORT}/" \
-    --data-binary "$1"
+    --data-binary @-
 }
 
 get_remote_func() {
@@ -182,19 +212,25 @@ while IFS= read -r table; do
 
   echo -n "    Copying via ${REMOTE_FUNC}()... "
 
+  ESC_HOST=$(ch_sql_escape "${OLD_CH_HOST}:${OLD_CH_NATIVE_PORT}")
+  ESC_DB=$(ch_sql_escape "${OLD_CH_DATABASE}")
+  ESC_TABLE=$(ch_sql_escape "${table}")
+  ESC_USER=$(ch_sql_escape "${OLD_CH_USER}")
+  ESC_PASS=$(ch_sql_escape "${OLD_CH_PASSWORD}")
+
   QUERY="INSERT INTO ${NEW_CH_DATABASE}.${table}
 SELECT * FROM ${REMOTE_FUNC}(
-  '${OLD_CH_HOST}:${OLD_CH_NATIVE_PORT}',
-  '${OLD_CH_DATABASE}',
-  '${table}',
-  '${OLD_CH_USER}',
-  '${OLD_CH_PASSWORD}'
+  '${ESC_HOST}',
+  '${ESC_DB}',
+  '${ESC_TABLE}',
+  '${ESC_USER}',
+  '${ESC_PASS}'
 )
-SETTINGS max_execution_time=7200, receive_timeout=3600, send_timeout=3600"
+SETTINGS max_execution_time=7200, receive_timeout=3600, send_timeout=3600, log_queries=0"
 
   RESULT=$(new_ch_query "$QUERY" 2>&1) || {
     echo "FAILED"
-    echo "    Error: ${RESULT}"
+    echo "    Error: $(redact_secrets "${RESULT}")"
     continue
   }
   echo "OK"

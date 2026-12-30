@@ -709,12 +709,12 @@
       "required": false,
       "computed": false,
       "encrypted": false,
-      "hashed": false,
-      "secret": false,
+      "hashed": true,
+      "secret": true,
       "shownOnce": false,
       "canReadOnRelationQuery": false,
       "relationReaders": null,
-      "serverOwned": null,
+      "serverOwned": "always",
       "manyToOneRelationColumn": null,
       "uniqueBy": [
         {
@@ -722,17 +722,9 @@
         }
       ],
       "accessControl": {
-        "create": [
-          "ProjectOwner",
-          "ProjectAdmin",
-          "CreateStatusPageSSO"
-        ],
+        "create": [],
         "read": [],
-        "update": [
-          "ProjectOwner",
-          "ProjectAdmin",
-          "EditStatusPageSSO"
-        ]
+        "update": []
       },
       "billingAccessControl": null,
       "description": "SHA-256 hash of the connection's OAuth 2.0 client secret. The secret itself is shown once, when it is made, and never kept.",
@@ -796,12 +788,12 @@
       "required": false,
       "computed": false,
       "encrypted": false,
-      "hashed": false,
-      "secret": false,
+      "hashed": true,
+      "secret": true,
       "shownOnce": false,
       "canReadOnRelationQuery": false,
       "relationReaders": null,
-      "serverOwned": null,
+      "serverOwned": "always",
       "manyToOneRelationColumn": null,
       "uniqueBy": [
         {
@@ -809,17 +801,9 @@
         }
       ],
       "accessControl": {
-        "create": [
-          "ProjectOwner",
-          "ProjectAdmin",
-          "CreateStatusPageSSO"
-        ],
+        "create": [],
         "read": [],
-        "update": [
-          "ProjectOwner",
-          "ProjectAdmin",
-          "EditStatusPageSSO"
-        ]
+        "update": []
       },
       "billingAccessControl": null,
       "description": "SHA-256 hash of the client secret the current one replaced, which keeps working until it expires or is deleted.",

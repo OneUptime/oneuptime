@@ -38,6 +38,8 @@ fn saml(id: &str, owner_id: Option<&str>) -> SamlProviderConfig {
         sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example.com".to_string(),
         public_certificate_pem: String::new(),
+        signature_method: None,
+        digest_method: None,
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],

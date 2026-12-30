@@ -27,7 +27,9 @@ use crate::backup_store::BACKUP_CANCELLED_BEFORE_START_MESSAGE;
 use crate::caller::{thrown, with_callers, Caller, EeAuth};
 use crate::governance::license_required_response;
 use crate::license::EnterpriseFeature;
-use crate::pg_governance::{gov_db_error, PgGovernanceApiState, PgGovernanceStore};
+use crate::pg_governance::{
+    gov_db_error, require_admin_reauthentication, PgGovernanceApiState, PgGovernanceStore,
+};
 use crate::restore_preview::{
     issues_text, read_acknowledged_warnings, unacknowledged_warnings, RestorePreview,
 };
@@ -253,7 +255,8 @@ async fn restore(
     Extension(caller): Extension<Caller>,
     Json(body): Json<Value>,
 ) -> Answer {
-    let session = caller.master_admin_session().await?;
+    let (user_id, session_id) = caller.master_admin_with_session().await?;
+    let session = caller.session().await?;
     let confirmation = body["confirmation"].as_str().unwrap_or_default().trim();
     if !confirmation.eq_ignore_ascii_case(RESTORE_CONFIRMATION_WORD) {
         return Err(refuse(format!(
@@ -267,6 +270,7 @@ async fn restore(
             "Choose what to restore: PostgreSQL, ClickHouse or both.",
         ));
     }
+    require_admin_reauthentication(&state, &user_id, session_id.as_deref()).await?;
     let store = &state.store;
     if store.is_backup_run_active().await.map_err(gov_db_error)? {
         return Err(refuse(BACKUP_ALREADY_RUNNING_MESSAGE));
@@ -393,7 +397,8 @@ async fn delete(
     Extension(caller): Extension<Caller>,
     Json(body): Json<Value>,
 ) -> Answer {
-    caller.master_admin_session().await?;
+    let (user_id, session_id) = caller.master_admin_with_session().await?;
+    require_admin_reauthentication(&state, &user_id, session_id.as_deref()).await?;
     let store = &state.store;
     let (id, kind, status, _) = run_of(store, &body).await?;
     if matches!(status.as_str(), "queued" | "running") {

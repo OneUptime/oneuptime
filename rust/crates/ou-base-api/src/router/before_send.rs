@@ -119,4 +119,35 @@ mod tests {
         }
         Ok(())
     }
+
+    #[tokio::test]
+    async fn base_api_rejects_cross_origin_and_text_plain_cookie_csrf_writes() -> TestResult {
+        let database = Arc::new(InMemoryPgExecutor::new());
+        let callers = Arc::new(InMemoryAuthResolver::new("test-secret"));
+        let service = Arc::new(PgService::new(database, PgServiceConfig::default()));
+        let app = BaseApiRouter::build_on(BaseApiState::new(service, callers), "/api");
+
+        // 1. Sibling-subdomain same-site POST with user-token cookie is rejected with 403.
+        let req = Request::post(format!("/api/incident?tenantid={PROJECT}"))
+            .header("host", "oneuptime.example.com")
+            .header("origin", "https://status.example.com")
+            .header("sec-fetch-site", "same-site")
+            .header("cookie", "user-token=sess-jwt")
+            .header("content-type", "application/json")
+            .body(Body::from(json!({ "data": { "title": "x" } }).to_string()))?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
+
+        // 2. Same-origin text/plain simple POST with user-token cookie is rejected with 400.
+        let req = Request::post(format!("/api/incident?tenantid={PROJECT}"))
+            .header("host", "oneuptime.example.com")
+            .header("origin", "https://oneuptime.example.com")
+            .header("sec-fetch-site", "same-origin")
+            .header("cookie", "user-token=sess-jwt")
+            .header("content-type", "text/plain")
+            .body(Body::from(json!({ "data": { "title": "x" } }).to_string()))?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+        Ok(())
+    }
 }

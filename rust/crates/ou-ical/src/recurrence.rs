@@ -443,6 +443,13 @@ impl Occurrences<'_> {
         } else {
             rule.times_of_day(self.start, hour)
         };
+        // Cap the per-period days x times Cartesian expansion before allocation so a crafted
+        // FREQ=YEARLY + BYMONTH + BYMONTHDAY + BYHOUR + BYMINUTE + BYSECOND rule cannot allocate
+        // hundreds of megabytes in a single period before occurrence/step budgets are checked.
+        const MAX_PERIOD_CANDIDATES: usize = 10_000;
+        if days.len().saturating_mul(times.len()) > MAX_PERIOD_CANDIDATES {
+            return None;
+        }
         let mut found: Vec<NaiveDateTime> = days
             .iter()
             .flat_map(|day| {
@@ -828,6 +835,33 @@ mod tests {
         let periods = Cell::new(1_000);
         assert_eq!(rule.occurrences(start, false, far, &periods).count(), 1);
         assert_eq!(periods.get(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn huge_cartesian_period_expansion_is_capped_before_allocation() -> Result<(), String> {
+        // 12 months * 31 days * 24 hours * 60 minutes * 60 seconds would allocate >31M entries
+        // in a single period without MAX_PERIOD_CANDIDATES.
+        let months = (1..=12)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let days = (1..=31)
+            .map(|n| n.to_string())
+            .collect::<Vec<_>>()
+            .join(",");
+        let hours = (0..24).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let mins = (0..60).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let secs = (0..60).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let text = format!(
+            "FREQ=YEARLY;BYMONTH={months};BYMONTHDAY={days};BYHOUR={hours};BYMINUTE={mins};BYSECOND={secs}"
+        );
+        let rule = Rule::parse(&text).ok_or("no rule")?;
+        let start = wall(START).ok_or("no start")?;
+        let far = wall("20300101T000000").ok_or("no horizon")?;
+        let periods = Cell::new(100);
+        // Must terminate immediately without allocating millions of candidates.
+        assert_eq!(rule.occurrences(start, false, far, &periods).count(), 0);
         Ok(())
     }
 }

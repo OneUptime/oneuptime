@@ -620,6 +620,8 @@ async fn the_attached_projects_with_teams_of_another_project_are_found() -> Test
             sign_out_of_identity_provider: false,
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: "certificate".to_string(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: vec![
@@ -687,6 +689,8 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
                 .to_string(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: Vec::new(),
@@ -1146,6 +1150,8 @@ async fn a_providers_address_saved_without_https_is_completed() -> TestResult {
             sign_out_of_identity_provider: true,
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: "certificate".to_string(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: Vec::new(),

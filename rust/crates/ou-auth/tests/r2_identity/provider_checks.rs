@@ -340,6 +340,8 @@ fn saml_provider_of(resource: &str, unset: &[&str]) -> SamlProviderConfig {
         sign_out_of_identity_provider: false,
         issuer_url: keep("Issuer URL", "https://idp.example.com"),
         public_certificate_pem: keep("public certificate", "a certificate"),
+        signature_method: None,
+        digest_method: None,
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],

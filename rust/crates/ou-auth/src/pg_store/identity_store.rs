@@ -507,11 +507,27 @@ impl IdentityStore for PgIdentityStore {
             }
         }
         verified_address_on(&mut write, id).await.map_err(failed)?;
+        let mut ended_sessions: Vec<Uuid> = Vec::new();
         if !previous_email.eq_ignore_ascii_case(&normalized) {
             user.reset_password_token = None;
             user.reset_password_expires_at = None;
             user.magic_link_token = None;
             user.magic_link_expires_at = None;
+            ended_sessions = sqlx::query_scalar(
+                r#"UPDATE "UserSession"
+                   SET "isRevoked" = true,
+                       "revokedAt" = now(),
+                       "revokedReason" = 'Email changed',
+                       "updatedAt" = now()
+                   WHERE "userId" = $1
+                     AND "isRevoked" = false
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
+            )
+            .bind(id)
+            .fetch_all(&mut *write)
+            .await
+            .map_err(failed)?;
         }
         user.email = normalized;
         user.is_email_verified = true;
@@ -523,6 +539,9 @@ impl IdentityStore for PgIdentityStore {
             job.queue_on(&mut write).await.map_err(failed)?;
         }
         write.commit().await.map_err(failed)?;
+        if !ended_sessions.is_empty() {
+            self.end_sessions_everywhere(ended_sessions, None).await;
+        }
         Ok(Some(change))
     }
 

@@ -249,6 +249,179 @@ impl SameOriginRequest {
         let media = first.split(';').next().unwrap_or("").trim();
         media.eq_ignore_ascii_case("application/json")
     }
+
+    /// Returns `true` iff `Content-Type` uses a CORS-safelisted simple media type
+    /// (`text/plain`, `application/x-www-form-urlencoded`, or `multipart/form-data`)
+    /// that browsers allow cross-origin HTML forms / simple fetches to send without
+    /// a CORS preflight.
+    pub fn is_csrf_simple_content_type(headers: &HeaderMap) -> bool {
+        let first = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or("");
+        let media = first.split(';').next().unwrap_or("").trim();
+        media.eq_ignore_ascii_case("text/plain")
+            || media.eq_ignore_ascii_case("application/x-www-form-urlencoded")
+            || media.eq_ignore_ascii_case("multipart/form-data")
+    }
+
+    /// Returns `true` when `headers` carries any OneUptime browser session or SSO cookie.
+    pub fn has_browser_session_cookie(headers: &HeaderMap) -> bool {
+        for raw in headers.get_all(header::COOKIE) {
+            let Ok(text) = raw.to_str() else {
+                continue;
+            };
+            for pair in text.split(';') {
+                let Some((name, val)) = pair.split_once('=') else {
+                    continue;
+                };
+                let name = name.trim();
+                let val = val.trim();
+                if val.is_empty() {
+                    continue;
+                }
+                if name == "user-token"
+                    || name == "user-refresh-token"
+                    || name == "global-sso-token"
+                    || name.starts_with("sso-")
+                    || name.starts_with("status-page-user-token-")
+                    || name.starts_with("public-dashboard-user-token-")
+                    || name.starts_with("form-user-token-")
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Returns `true` when `headers` carries explicit non-cookie API/cluster credentials.
+    pub fn has_explicit_non_cookie_auth(headers: &HeaderMap) -> bool {
+        const EXPLICIT_HEADERS: [&str; 5] = [
+            "apikey",
+            "x-oneuptime-api-key",
+            "authorization",
+            "clusterkey",
+            "x-oneuptime-cluster-key",
+        ];
+        EXPLICIT_HEADERS.iter().any(|name| {
+            headers
+                .get(*name)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| !value.trim().is_empty())
+        })
+    }
+
+    /// Returns `true` when a request relies on ambient browser session cookies without
+    /// explicit API-key / Bearer / cluster-key headers.
+    pub fn is_cookie_authenticated_browser_request(headers: &HeaderMap) -> bool {
+        Self::has_browser_session_cookie(headers) && !Self::has_explicit_non_cookie_auth(headers)
+    }
+
+    /// Returns `true` when an HTTPS request carries a plaintext `http://` `Origin` header
+    /// (same-site HTTP -> HTTPS scheme downgrade CSRF).
+    pub fn is_same_site_scheme_downgrade(headers: &HeaderMap) -> bool {
+        let forwarded_https = headers
+            .get("x-forwarded-proto")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
+        if !forwarded_https {
+            return false;
+        }
+        let origin = joined_header_value(headers, "origin");
+        origin.to_ascii_lowercase().starts_with("http://")
+    }
+
+    /// Extracts the normalized request hostname from `Host` or the request URI authority.
+    pub fn request_hostname(headers: &HeaderMap, uri: &axum::http::Uri) -> Option<String> {
+        let authority = match headers.get(header::HOST) {
+            Some(host) => host.to_str().ok()?.trim().to_string(),
+            None => uri.authority()?.to_string(),
+        };
+        let is_refused = |c: char| c.is_whitespace() || "@,/?#".contains(c);
+        if authority.is_empty() || authority.contains(is_refused) {
+            return None;
+        }
+        let url = Url::parse(&format!("http://{authority}")).ok()?;
+        let host = url.host_str()?.to_ascii_lowercase();
+        Some(host.strip_suffix('.').unwrap_or(&host).to_string()).filter(|h| !h.is_empty())
+    }
+
+    /// Paths that legitimately receive cross-origin POST callbacks from external identity
+    /// providers, third-party webhooks, ingest senders, or public status-page/form visitors
+    /// even when the user's browser happens to hold a OneUptime session cookie.
+    pub fn is_cross_origin_post_exempt(path: &str) -> bool {
+        let lower = path.to_ascii_lowercase();
+        if is_ingest_request_path(&lower) {
+            return true;
+        }
+        const EXEMPT_PREFIXES: [&str; 44] = [
+            "/idp-login",
+            "/idp-logout",
+            "/global-idp-login",
+            "/global-idp-logout",
+            "/sso/",
+            "/global-sso/",
+            "/status-page-sso/",
+            "/dashboard-sso/",
+            "/form-sso/",
+            "/oidc-callback",
+            "/global-oidc-callback",
+            "/status-page-oidc-callback",
+            "/dashboard-oidc-callback",
+            "/form-oidc-callback",
+            "/api/identity/",
+            "/identity/",
+            "/api/notification/twilio",
+            "/api/notification/slack",
+            "/api/notification/sms",
+            "/api/notification/call",
+            "/api/notification/whatsapp/webhook",
+            "/api/notification/telegram/webhook",
+            "/api/notification/sendgrid",
+            "/api/notification/mailgun",
+            "/api/notification/postmark",
+            "/api/notification/resend",
+            "/api/notification/sns",
+            "/api/notification/push-relay",
+            "/api/microsoft-bot/",
+            "/api/github/",
+            "/api/code-host/",
+            "/api/billing/webhook",
+            "/api/marketplace/",
+            "/api/huntress/",
+            "/api/matrix/",
+            "/api/mattermost/",
+            "/api/zoom/",
+            "/workflow/trigger",
+            "/workflow/webhook",
+            "/workflow/huntress",
+            "/runbook/webhook",
+            "/status-page-api/",
+            "/public-dashboard-api/",
+            "/api/user-notification-log-timeline/call/",
+        ];
+        if EXEMPT_PREFIXES
+            .iter()
+            .any(|prefix| lower.starts_with(prefix))
+        {
+            return true;
+        }
+        matches!(
+            lower.as_str(),
+            "/api/form/custom-domain"
+                | "/api/status-page/subscribe"
+                | "/api/status-page/unsubscribe"
+                | "/api/status-page/update-subscription"
+                | "/api/status-page/confirm-subscription"
+        ) || lower.starts_with("/api/form/custom-domain/")
+            || lower.starts_with("/api/form/private-user/")
+            || lower.starts_with("/api/status-page/subscribe/")
+            || lower.starts_with("/api/status-page/unsubscribe/")
+            || lower.starts_with("/api/status-page/update-subscription/")
+            || lower.starts_with("/api/status-page/confirm-subscription/")
+    }
 }
 
 pub(super) fn joined_header_value(headers: &HeaderMap, name: &str) -> String {

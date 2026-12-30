@@ -41,6 +41,7 @@ const LICENSE_REQUIRED: &str =
 struct Page {
     router: Router,
     ids: Identities,
+    store: Arc<ou_ee::pg_governance::PgGovernanceStore>,
 }
 
 impl Page {
@@ -55,7 +56,11 @@ impl Page {
             }),
             ids.auth(),
         );
-        Self { router, ids }
+        Self {
+            router,
+            ids,
+            store: Arc::clone(&acme.store),
+        }
     }
 
     async fn ask(&self, method: &str, route: &str, body: Value) -> Fallible<(StatusCode, Value)> {
@@ -63,7 +68,10 @@ impl Page {
             .method(method)
             .uri(format!("/backup/{route}"))
             .header(header::CONTENT_TYPE, "application/json");
-        let (name, value) = self.ids.master_admin()?;
+        let (name, value) = match self.store.cache() {
+            Some(cache) => self.ids.confirmed_master_admin(cache).await?,
+            None => self.ids.master_admin()?,
+        };
         let request = request
             .header(name, value)
             .body(Body::from(body.to_string()))?;
@@ -113,6 +121,33 @@ async fn only_a_master_admin_asks() -> TestResult {
         assert!(response.status().is_client_error(), "{route}");
     }
     assert!(acme.runs().await?.is_empty());
+
+    // Destructive backup routes require recent session reauthentication.
+    let unconfirmed = page.ids.session_with_id(
+        &Uuid::new_v4().to_string(),
+        &Uuid::new_v4().to_string(),
+        true,
+    )?;
+    for (route, payload) in [
+        (
+            "restore",
+            json!({ "backupRunId": Uuid::new_v4(), "confirmation": "restore" }),
+        ),
+        ("delete", json!({ "backupRunId": Uuid::new_v4() })),
+    ] {
+        let request = Request::builder()
+            .method("POST")
+            .uri(format!("/backup/{route}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(unconfirmed.0, unconfirmed.1)
+            .body(Body::from(payload.to_string()))?;
+        let response = page.router.clone().oneshot(request).await?;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{route}");
+        let bytes = response.into_body().collect().await?.to_bytes();
+        let body: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["refusalCode"], "reauthentication_required", "{route}");
+        assert_eq!(body["reauthenticationPurpose"], "AdminChange", "{route}");
+    }
     Ok(())
 }
 

@@ -526,7 +526,7 @@ mod tests {
             ),
             (
                 "connect redis://:hunter@valkey:6379 failed",
-                "connect redis://:***REDACTED***@valkey:6379 failed",
+                "connect redis://:[REDACTED]@valkey:6379 failed",
             ),
             (
                 "key AKIAIOSFODNN7EXAMPLE refused",

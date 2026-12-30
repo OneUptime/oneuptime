@@ -453,7 +453,9 @@ describe("InvestigationConversation — an empty thread", () => {
     expect(send.data["content"]).toContain(
       "What changed right before this incident started",
     );
-    expect(send.data["permissionMode"]).toBe(AIChatPermissionMode.AutoRun);
+    expect(send.data["permissionMode"]).toBe(
+      AIChatPermissionMode.AskForApproval,
+    );
   });
 
   test("an action suggestion is placed in the composer, never sent on click", async () => {
@@ -2750,12 +2752,10 @@ describe("InvestigationConversation — the composer in the card", () => {
     );
     expect(
       within(frame).getByTitle("Choose what the AI is allowed to do"),
-    ).toHaveTextContent("Auto-run");
+    ).toHaveTextContent("Ask to act");
     expect(
       within(frame).getByTestId("investigation-conversation-mode"),
-    ).toHaveTextContent(
-      "Acts on clear requests right away, within your permissions.",
-    );
+    ).toHaveTextContent("Asks for approval before it changes anything.");
     expect(
       within(frame).getByRole("button", { name: "Send (Enter)" }),
     ).toBeDisabled();

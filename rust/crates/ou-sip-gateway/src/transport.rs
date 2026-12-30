@@ -520,17 +520,103 @@ async fn read_messages(
     }
 }
 
+/// Checks whether `ip` is permitted as an outbound SIP PBX target under strict production rules
+/// (always blocking loopback, unspecified, link-local, cloud metadata, multicast, reserved, and
+/// Kubernetes API host addresses).
+pub(crate) fn is_allowed_sip_target_ip_strict(ip: IpAddr) -> bool {
+    ou_http_kit::ssrf::classify_ip(ip) != ou_http_kit::ssrf::AddressTier::Forbidden
+}
+
+fn is_allowed_sip_target_ip(ip: IpAddr) -> bool {
+    #[cfg(any(test, feature = "testkit"))]
+    {
+        ip.is_loopback() || is_allowed_sip_target_ip_strict(ip)
+    }
+    #[cfg(not(any(test, feature = "testkit")))]
+    {
+        is_allowed_sip_target_ip_strict(ip)
+    }
+}
+
+fn validate_sip_target_hostname(host: &str) -> Result<(), GatewayError> {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim());
+    if bare.is_empty() {
+        return Err(GatewayError::Message("SIP PBX host is empty.".to_string()));
+    }
+    #[cfg(not(any(test, feature = "testkit")))]
+    if ou_http_kit::ssrf::is_forbidden_hostname(bare) {
+        return Err(GatewayError::Message(format!(
+            "SIP target host '{bare}' is blocked by egress guard."
+        )));
+    }
+    #[cfg(any(test, feature = "testkit"))]
+    {
+        let lower = bare.trim_end_matches('.').to_ascii_lowercase();
+        if ou_http_kit::ssrf::is_forbidden_hostname(bare)
+            && lower != "localhost"
+            && !lower.ends_with(".localhost")
+        {
+            return Err(GatewayError::Message(format!(
+                "SIP target host '{bare}' is blocked by egress guard."
+            )));
+        }
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if !is_allowed_sip_target_ip(ip) {
+            return Err(GatewayError::Message(format!(
+                "SIP target address '{ip}' is blocked by egress guard."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Opens a transport to the endpoint's PBX (`openSipTransport`): a UDP
 /// socket, or a TCP or TLS connection made within `connect_timeout_ms`.
 pub async fn open_sip_transport(
     config: &SipEndpointConfig,
     connect_timeout_ms: u64,
 ) -> Result<SipTransport, GatewayError> {
+    validate_sip_target_hostname(&config.pbx_host)?;
     let (messages, _) = broadcast::channel(MESSAGE_BACKLOG);
     let closed = CancellationToken::new();
 
     if config.transport == SipTransportKind::Udp {
-        let bind_ip = if config.pbx_host == "127.0.0.1" {
+        let udp_port = socket_port(config.pbx_port, true)?;
+        let bare = config
+            .pbx_host
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(config.pbx_host.trim());
+        let resolved_host = if let Ok(ip) = bare.parse::<IpAddr>() {
+            if !is_allowed_sip_target_ip(ip) {
+                return Err(GatewayError::Message(format!(
+                    "SIP target address '{ip}' is blocked by egress guard."
+                )));
+            }
+            ip.to_string()
+        } else if let Ok(addrs) = tokio::net::lookup_host((bare, udp_port)).await {
+            let addrs: Vec<SocketAddr> = addrs.collect();
+            if addrs
+                .iter()
+                .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+            {
+                return Err(GatewayError::Message(format!(
+                    "SIP target host '{bare}' resolved to an address blocked by egress guard."
+                )));
+            }
+            addrs
+                .first()
+                .map_or_else(|| config.pbx_host.clone(), |addr| addr.ip().to_string())
+        } else {
+            config.pbx_host.clone()
+        };
+        let bind_ip = if resolved_host == "127.0.0.1" {
             Ipv4Addr::LOCALHOST
         } else {
             Ipv4Addr::UNSPECIFIED
@@ -539,7 +625,7 @@ pub async fn open_sip_transport(
         let local = socket.local_addr()?;
         let advertised = match config.local_ip.as_deref().filter(|ip| !ip.is_empty()) {
             Some(ip) => ip.to_string(),
-            None if local.ip().is_unspecified() => detect_local_ip(&config.pbx_host).await,
+            None if local.ip().is_unspecified() => detect_local_ip(&resolved_host).await,
             None => local.ip().to_string(),
         };
         let reader_socket = Arc::clone(&socket);
@@ -570,7 +656,7 @@ pub async fn open_sip_transport(
             transport_name: "UDP",
             sender: Sender::Udp {
                 socket,
-                host: config.pbx_host.clone(),
+                host: resolved_host,
                 port: config.pbx_port,
             },
             peer: OnceLock::new(),
@@ -601,6 +687,14 @@ pub async fn open_sip_transport(
         if addresses.is_empty() {
             return Err(GatewayError::Message(format!(
                 "getaddrinfo ENOTFOUND {host}"
+            )));
+        }
+        if addresses
+            .iter()
+            .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+        {
+            return Err(GatewayError::Message(format!(
+                "SIP target host '{host}' resolved to an address blocked by egress guard."
             )));
         }
         // The gateway listens there as well.

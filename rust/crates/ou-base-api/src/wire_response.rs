@@ -22,6 +22,40 @@ use serde_json::{json, Map, Value};
 /// relation payloads returned by `get-list` / `get-item`.
 const MAX_RELATION_DEPTH: usize = 8;
 
+/// Fixed non-empty sentinel emitted over HTTP for `hashed` columns that are not
+/// `shownOnce` (such as `Dashboard.masterPassword`, `StatusPage.masterPassword`,
+/// and `StatusPagePrivateUser.password`). Clients that check `Boolean(record.masterPassword)`
+/// continue to see whether a password is set without ever receiving the stored digest.
+pub(crate) const REDACTED_HASHED_SENTINEL: &str = "********";
+
+/// Returns whether `table`'s `key` column is a stored hash that must never be
+/// returned verbatim over the HTTP wire.
+pub(crate) fn is_redacted_hashed_column(table: &PgTableDescriptor, key: &str) -> bool {
+    table
+        .find_column(key)
+        .is_some_and(|col| col.hashed && !col.shown_once)
+}
+
+fn redact_hashed_value(value: Value) -> Value {
+    match value {
+        Value::String(ref text) if !text.is_empty() => {
+            Value::String(REDACTED_HASHED_SENTINEL.to_string())
+        }
+        Value::Object(mut map) => {
+            if let Some(Value::String(text)) = map.get("value") {
+                if !text.is_empty() {
+                    map.insert(
+                        "value".to_string(),
+                        Value::String(REDACTED_HASHED_SENTINEL.to_string()),
+                    );
+                }
+            }
+            Value::Object(map)
+        }
+        other => other,
+    }
+}
+
 /// Encodes a single `PgRow` for HTTP JSON responses (`create`, `get-list`,
 /// `get-item`), wrapping typed scalar columns and nested relation rows in
 /// their OneUptime `{ "_type": ..., "value": ... }` envelopes.
@@ -46,6 +80,12 @@ fn encode_field(table: &'static PgTableDescriptor, key: &str, value: Value, dept
     if value.is_null() {
         return value;
     }
+
+    let value = if is_redacted_hashed_column(table, key) {
+        redact_hashed_value(value)
+    } else {
+        value
+    };
 
     // Preserve any value already carrying a OneUptime `_type` wire envelope
     // (for example JSONB domain objects like `MonitorSteps`, or values already
@@ -468,6 +508,55 @@ mod tests {
             assert_eq!(
                 encoded["userEmail"],
                 json!({ "_type": "Email", "value": "founder@example.com" })
+            );
+        }
+    }
+
+    #[test]
+    fn redacts_stored_password_hashes_on_wire_while_preserving_presence_and_shown_once_keys() {
+        for (table_name, col_name) in [
+            ("Dashboard", "masterPassword"),
+            ("StatusPage", "masterPassword"),
+            ("StatusPagePrivateUser", "password"),
+        ] {
+            let Some(table) = find_pg_table(table_name) else {
+                continue;
+            };
+            let encoded = encode_row_for_wire(
+                table,
+                row_of(json!({
+                    col_name: "legacy-sha256-or-scrypt-digest-must-not-leak"
+                })),
+            );
+            assert_eq!(
+                encoded[col_name],
+                json!({ "_type": "HashedString", "value": REDACTED_HASHED_SENTINEL }),
+                "{table_name}.{col_name} must redact raw digest"
+            );
+            let already_wrapped = encode_row_for_wire(
+                table,
+                row_of(json!({
+                    col_name: { "_type": "HashedString", "value": "raw-digest" }
+                })),
+            );
+            assert_eq!(
+                already_wrapped[col_name],
+                json!({ "_type": "HashedString", "value": REDACTED_HASHED_SENTINEL }),
+                "{table_name}.{col_name} wrapped envelope must redact raw digest"
+            );
+            let empty = encode_row_for_wire(table, row_of(json!({ col_name: Value::Null })));
+            assert_eq!(empty[col_name], Value::Null);
+            let csv = crate::router::render_rows_as_csv_for_table(
+                table,
+                &[row_of(json!({ col_name: "secret-digest-hex" }))],
+            );
+            assert!(
+                !csv.contains("secret-digest-hex"),
+                "{table_name}.{col_name} CSV must not leak raw digest: {csv}"
+            );
+            assert!(
+                csv.contains(REDACTED_HASHED_SENTINEL),
+                "{table_name}.{col_name} CSV should contain sentinel: {csv}"
             );
         }
     }

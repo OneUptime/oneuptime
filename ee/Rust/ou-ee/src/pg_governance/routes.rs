@@ -1021,16 +1021,95 @@ async fn pg_admin_health_pg_activity(
     Ok((StatusCode::OK, Json(snap)).into_response())
 }
 
+/// Verifies that the calling master-admin session recently confirmed its identity
+/// (`reauthentication:confirmed:<sessionId>` in the server cache, or a fresh
+/// `SignInAgain` on `"UserSession"`) before running high-impact Enterprise
+/// operations (query console, backup restore, backup delete). Fails closed
+/// (`503`) if the confirmation cache cannot be read.
+pub(crate) async fn require_admin_reauthentication(
+    state: &PgGovernanceApiState,
+    user_id: &str,
+    session_id: Option<&str>,
+) -> Result<(), Response> {
+    let Some(session_id) = session_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Err(thrown(
+            StatusCode::BAD_REQUEST,
+            "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it.",
+        ));
+    };
+    let key = ou_auth::reauthentication::reauthentication_confirmed_key(session_id);
+    let now_ms = Utc::now().timestamp_millis();
+    if let Some(cache) = state.store.cache() {
+        match cache.get(&key).await {
+            Ok(Some(raw))
+                if ou_auth::reauthentication::is_confirmed_record_valid(&raw, user_id, now_ms) =>
+            {
+                return Ok(());
+            }
+            Ok(_) => {}
+            Err(_) => {
+                return Err(thrown(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "We could not confirm it's you right now. Try again in a minute.",
+                ));
+            }
+        }
+    }
+    if let (Ok(sess_uuid), Ok(user_uuid)) = (Uuid::parse_str(session_id), Uuid::parse_str(user_id))
+    {
+        let info: Option<Option<Value>> = sqlx::query_scalar(
+            r#"SELECT "additionalInfo" FROM "UserSession"
+               WHERE _id = $1 AND "userId" = $2 AND "isRevoked" = false AND "deletedAt" IS NULL
+               LIMIT 1"#,
+        )
+        .bind(sess_uuid)
+        .bind(user_uuid)
+        .fetch_optional(&state.store.pool)
+        .await
+        .ok()
+        .flatten();
+        if is_sign_in_again_confirmed_at(info.flatten().as_ref(), now_ms) {
+            return Ok(());
+        }
+    }
+    Err((
+        StatusCode::BAD_REQUEST,
+        Json(serde_json::json!({
+            "error": "Confirm it's you before you make this change, then try again.",
+            "refusalCode": "reauthentication_required",
+            "reauthenticationPurpose": "AdminChange",
+        })),
+    )
+        .into_response())
+}
+
+fn is_sign_in_again_confirmed_at(additional_info: Option<&Value>, now_ms: i64) -> bool {
+    let Some(sign_in) = ou_auth::request_origin::read_session_sign_in(additional_info) else {
+        return false;
+    };
+    let Some(ou_auth::request_origin::SessionSignInAgain::Confirmed { reauthenticated_at }) =
+        sign_in.sign_in_again
+    else {
+        return false;
+    };
+    let window_ms = ou_auth::request_origin::REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
+    reauthenticated_at
+        .timestamp_millis()
+        .saturating_add(window_ms)
+        > now_ms
+}
+
 /// `POST /query/{engine}` (`QueryConsole.ts`): JWT-only master admin, refused
-/// on OneUptime Cloud and without the InstanceHealth feature; a statement that
-/// is refused or fails answers `200 { success: false, error }` as Node's does.
+/// on OneUptime Cloud and without the InstanceHealth feature; requires recent
+/// session reauthentication; a statement that is refused or fails answers
+/// `200 { success: false, error }` as Node's does.
 async fn pg_admin_health_query(
     State(state): State<Arc<PgGovernanceApiState>>,
     AxumPath(engine): AxumPath<String>,
     Extension(caller): Extension<Caller>,
     Json(body): Json<Value>,
 ) -> Result<Response, Response> {
-    caller.master_admin().await?;
+    let (user_id, session_id) = caller.master_admin_with_session().await?;
     if state.is_billing_enabled {
         return Err(thrown(
             StatusCode::PAYMENT_REQUIRED,
@@ -1052,6 +1131,7 @@ async fn pg_admin_health_query(
     if query.trim().is_empty() {
         return Err(thrown(StatusCode::BAD_REQUEST, "A query is required."));
     }
+    require_admin_reauthentication(&state, &user_id, session_id.as_deref()).await?;
     let read_only = body["readOnly"] != Value::Bool(false);
     let row_limit = admin_query_console::resolve_row_limit(body.get("maxRows"));
     let store = &state.store;
@@ -1074,4 +1154,112 @@ pub(crate) fn parse_ch_datetime(raw: &str) -> Option<DateTime<Utc>> {
         .or_else(|_| chrono::NaiveDateTime::parse_from_str(raw, "%Y-%m-%d %H:%M:%S"))
         .ok()
         .map(|ndt| ndt.and_utc())
+}
+
+#[cfg(test)]
+mod reauthentication_tests {
+    use super::*;
+    use chrono::Duration as ChronoDuration;
+    use ou_auth::reauthentication::reauthentication_confirmed_key;
+    use ou_cache::testing::ValkeyAway;
+    use ou_cache::{CacheBackend, LocalCacheBackend, ServerCache};
+    use ou_db_ch::ClickHouseConfig;
+    use serde_json::json;
+    use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
+    use std::time::Duration;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    async fn test_state(
+        cache: Option<Arc<dyn ServerCache>>,
+    ) -> Result<PgGovernanceApiState, Box<dyn std::error::Error>> {
+        let pool = PgPoolOptions::new().connect_lazy_with(PgConnectOptions::new());
+        pool.close().await;
+        let clickhouse =
+            ou_db_ch::ClickHouseClient::new(ClickHouseConfig::new("http://127.0.0.1:1"))?;
+        let license = Arc::new(LicenseProvider::new(
+            Arc::new(crate::license::InMemoryLicenseInputsLoader::new(
+                crate::license::LicenseInputs::default(),
+            )),
+            crate::license::TrustedLicenseKeyRing::empty(),
+        ));
+        Ok(PgGovernanceApiState {
+            is_billing_enabled: false,
+            license,
+            cluster_key: ClusterKeyAuthorization::in_memory(None, "unused"),
+            store: Arc::new(PgGovernanceStore::new(pool, clickhouse, cache)),
+        })
+    }
+
+    #[tokio::test]
+    async fn require_admin_reauthentication_checks_cache_and_fails_closed() -> TestResult {
+        let uid = Uuid::new_v4().to_string();
+        let sid = Uuid::new_v4().to_string();
+
+        // Missing or blank session_id -> 400.
+        let local = Arc::new(LocalCacheBackend::new(100));
+        let state = test_state(Some(local.clone())).await?;
+        let err = require_admin_reauthentication(&state, &uid, None)
+            .await
+            .err()
+            .ok_or("expected refusal without session_id")?;
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+
+        // Cache miss -> 400 reauthentication_required.
+        let err = require_admin_reauthentication(&state, &uid, Some(&sid))
+            .await
+            .err()
+            .ok_or("expected reauthentication_required on cache miss")?;
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
+        let bytes = axum::body::to_bytes(err.into_body(), usize::MAX).await?;
+        let body: Value = serde_json::from_slice(&bytes)?;
+        assert_eq!(body["refusalCode"], "reauthentication_required");
+        assert_eq!(body["reauthenticationPurpose"], "AdminChange");
+
+        // Cache hit for matching user within window -> Ok.
+        let key = reauthentication_confirmed_key(&sid);
+        let now_ms = Utc::now().timestamp_millis();
+        local
+            .set(
+                &key,
+                json!({ "userId": uid, "confirmedAt": now_ms }).to_string(),
+                Duration::from_secs(600),
+            )
+            .await?;
+        require_admin_reauthentication(&state, &uid, Some(&sid))
+            .await
+            .map_err(|_| "expected confirmed session to pass")?;
+
+        // Cache error -> fails closed with 503 Service Unavailable.
+        let failing_state = test_state(Some(Arc::new(ValkeyAway))).await?;
+        let err = require_admin_reauthentication(&failing_state, &uid, Some(&sid))
+            .await
+            .err()
+            .ok_or("expected 503 on failing cache")?;
+        assert_eq!(err.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        // SignInAgain helper covers confirmed, expired, refused, and missing cases.
+        let fresh_at = (Utc::now() - ChronoDuration::minutes(2)).to_rfc3339();
+        let stale_at = (Utc::now() - ChronoDuration::minutes(20)).to_rfc3339();
+        assert!(!is_sign_in_again_confirmed_at(None, now_ms));
+        assert!(!is_sign_in_again_confirmed_at(
+            Some(&json!({ "signInMethod": "SAML single sign-on" })),
+            now_ms
+        ));
+        assert!(is_sign_in_again_confirmed_at(
+            Some(&json!({
+                "signInMethod": "SAML single sign-on",
+                "signInAgain": { "reauthenticatedAt": fresh_at }
+            })),
+            now_ms
+        ));
+        assert!(!is_sign_in_again_confirmed_at(
+            Some(&json!({
+                "signInMethod": "SAML single sign-on",
+                "signInAgain": { "reauthenticatedAt": stale_at }
+            })),
+            now_ms
+        ));
+        Ok(())
+    }
 }

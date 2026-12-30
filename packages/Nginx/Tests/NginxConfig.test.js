@@ -86,7 +86,7 @@ const PROXY_HTTP_VERSION_EXCEPTIONS = [];
  * defeats the purpose on that listener.
  */
 const CALENDAR_FEED_LOCATION_SPEC =
-  "~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/";
+  "~* ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/";
 
 function findCalendarFeedLocation(serverBlock) {
   return getLocationBlocks(serverBlock.body).find((location) => {
@@ -671,6 +671,12 @@ test("nginx location precedence sends feed requests to the calendar block and ma
         .spec,
       CALENDAR_FEED_LOCATION_SPEC,
       `a ${kind} feed request must land in the unlogged location, not /api`,
+    );
+    assert.equal(
+      resolveLocation(locations, `/API/on-call-calendar/${kind}/${token}/x.ics`)
+        .spec,
+      CALENDAR_FEED_LOCATION_SPEC,
+      `a mixed-case ${kind} feed request must also land in the unlogged location`,
     );
   }
 
@@ -3467,6 +3473,11 @@ test("every proxying location forwards the visitor's scheme", () => {
 const SIGN_IN_COOKIE_ADDRESSES = {
   // The installation's own address.
   primary: [
+    "/",
+    "/files/legal/privacy.pdf",
+    "/workflows",
+    "/runbooks",
+    "/status-page",
     "/identity/login",
     "/identity/refresh-token",
     "/identity/logout",

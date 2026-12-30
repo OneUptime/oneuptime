@@ -1068,11 +1068,7 @@
         ],
         "update": [
           "ProjectOwner",
-          "ProjectAdmin",
-          "ProjectMember",
-          "SettingsAdmin",
-          "SettingsMember",
-          "EditProjectProbe"
+          "ProjectAdmin"
         ]
       },
       "billingAccessControl": null,

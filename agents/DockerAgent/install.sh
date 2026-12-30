@@ -40,8 +40,10 @@ fi
 # Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_SERVICE_TOKEN
 ONEUPTIME_INGESTION_KEY="${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}"
 if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
-    read -rp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
+    read -rsp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
+    echo ""
 fi
+export ONEUPTIME_INGESTION_KEY
 
 if [ -z "$DOCKER_HOST_NAME" ]; then
     read -rp "Docker host name (friendly label shown in OneUptime) [docker-host]: " DOCKER_HOST_NAME
@@ -120,7 +122,7 @@ if [ "$LOG_OPERATORS" -gt 0 ]; then
     echo "Checking your log operators..."
     if ! VALIDATION="$(docker run --rm \
         -e ONEUPTIME_URL="$ONEUPTIME_URL" \
-        -e ONEUPTIME_INGESTION_KEY="$ONEUPTIME_INGESTION_KEY" \
+        -e ONEUPTIME_INGESTION_KEY \
         -e DOCKER_HOST_NAME="$DOCKER_HOST_NAME" \
         "${COLLECTOR_EXTRA_ENV[@]}" \
         "$IMAGE" validate --config=/etc/otelcol-contrib/config.yaml 2>&1)"; then
@@ -148,7 +150,7 @@ docker run -d \
     -v /var/run/docker.sock:/var/run/docker.sock:ro \
     -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
     -e ONEUPTIME_URL="$ONEUPTIME_URL" \
-    -e ONEUPTIME_INGESTION_KEY="$ONEUPTIME_INGESTION_KEY" \
+    -e ONEUPTIME_INGESTION_KEY \
     -e DOCKER_HOST_NAME="$DOCKER_HOST_NAME" \
     "${COLLECTOR_EXTRA_ENV[@]}" \
     --log-driver json-file \
@@ -190,7 +192,7 @@ install_ai_agent() {
         --tmpfs /tmp \
         -v /var/run/docker.sock:/var/run/docker.sock:ro \
         -e ONEUPTIME_URL="$ONEUPTIME_URL" \
-        -e ONEUPTIME_INGESTION_KEY="$ONEUPTIME_INGESTION_KEY" \
+        -e ONEUPTIME_INGESTION_KEY \
         -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=docker \
         -e DOCKER_HOST_NAME="$DOCKER_HOST_NAME" \
         -e ONEUPTIME_AI_INVESTIGATION="${ONEUPTIME_AI_INVESTIGATION:-}" \

@@ -24,7 +24,7 @@ use crate::{looks_like_secret_code_text, REDACTED};
 const WS: &str = r"\t\n\x0B\x0C\r \x{A0}\x{1680}\x{2000}-\x{200A}\x{2028}\x{2029}\x{202F}\x{205F}\x{3000}\x{FEFF}";
 
 /// `OTHER_TEXT_SECRET_WORDS`.
-const OTHER_WORDS: &str = "password|passwd|passphrase|secret|token|credential|credentials|authorization|cookie|api[_-]?key|private[_-]?key|access[_-]?key|assertion|attestation|signature|raw[_-]?id|client[_-]?data[_-]?json|authenticator[_-]?data|user[_-]?handle|two[_-]?factor[_-]?secret|code[_-]?verifier";
+const OTHER_WORDS: &str = "password|passwd|passphrase|secret|token|credential|credentials|authorization|cookie|session[_-]?id|sessionid|api[_-]?key|private[_-]?key|access[_-]?key|assertion|attestation|signature|raw[_-]?id|client[_-]?data[_-]?json|authenticator[_-]?data|user[_-]?handle|two[_-]?factor[_-]?secret|code[_-]?verifier";
 
 /// `INTERNAL_KEY_WORDS`.
 const INTERNAL_WORDS: &str =
@@ -181,12 +181,13 @@ impl PatternRule {
 /// `SENSITIVE_TEXT_HINT_REGEX`: a text holding none of these is left as it is.
 static HINT: LazyLock<Pattern> = LazyLock::new(|| {
     Pattern::new(&format!(
-        r#"(?i-u:{OTHER_WORDS}|{INTERNAL_WORDS}|code=|pin=|otp=|totp=|"code"|"pin"|"otp"|"totp")|(?i-u:bearer)[{WS}]|(?i-u:basic)[{WS}]|(?i-u:eyj|xox|xapp-|gh[opusr]_|github_pat_|akia|asia|agpa|aida|aroa|aipa|anpa|anva|asca|aiza|ouca_)|(?i-u:/bot)[0-9]{{5,}}:|(?i-u:-----begin)|://[^{WS}/@]+@"#
+        r#"(?i-u:{OTHER_WORDS}|{INTERNAL_WORDS}|code=|pin=|otp=|totp=|"code"|"pin"|"otp"|"totp")|(?i-u:bearer)[{WS}]|(?i-u:basic)[{WS}]|(?i-u:eyj|xox|xapp-|gh[opusr]_|github_pat_|akia|asia|agpa|aida|aroa|aipa|anpa|anva|asca|aiza|ouca_)|(?i-u:/bot)[0-9]{{5,}}:|(?i-u:-----begin)|://[^{WS}/]*@"#
     ))
 });
 
 /// The pattern rules, by name.
 struct Rules {
+    cookie_header: PatternRule,
     json_string_member: PatternRule,
     json_number_member: PatternRule,
     internal_key: Pattern,
@@ -218,6 +219,12 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
     ];
     let key_and_redacted: &'static [Part] = &[Part::Group(1), Part::Group(2), REDACTED_PART];
     Rules {
+        cookie_header: PatternRule::new(
+            &format!(
+                r#"(?-u:\b)((?i-u:set-cookie|cookie))([{WS}]*:[{WS}]*)[^\n\r\x{{2028}}\x{{2029}}"']+"#
+            ),
+            key_and_redacted,
+        ),
         json_string_member: PatternRule::new(
             &format!(
                 r#""({KEY_PART}(?i-u:{words}){KEY_PART})"([{WS}]*:[{WS}]*)"(?:[^"\\]|{escaped_char})*""#
@@ -276,7 +283,7 @@ static RULES: LazyLock<Rules> = LazyLock::new(|| {
             &[Part::Group(1), REDACTED_PART],
         ),
         url_basic_auth: PatternRule::new(
-            &format!(r"(?-u:\b)((?i-u:[a-z][a-z0-9+.-]{{0,63}})://)([^{WS}/:@]+):[^{WS}/@]+@"),
+            &format!(r"(?-u:\b)((?i-u:[a-z][a-z0-9+.-]{{0,63}})://)([^{WS}/:@]*):[^{WS}/?#]+@"),
             &[
                 Part::Group(1),
                 Part::Group(2),
@@ -314,6 +321,7 @@ fn by_the_rules(value: &str) -> String {
     text = escaped_json_members(&text, EscapedValue::Number);
     text = internal_key_value(&text);
     text = rules.key_value_text.apply(&text);
+    text = rules.cookie_header.apply(&text);
     text = rules.code_parameter.apply(&text);
     text = json_code_member(&text);
     text = jwt(&text);
@@ -828,5 +836,29 @@ mod tests {
         let once = redact_strict_text("signing_key=mysecret12345");
         assert_eq!(once, "signing_key=[REDACTED]");
         assert_eq!(redact_strict_text(&once), once);
+    }
+
+    #[test]
+    fn redacts_empty_user_urls_at_in_password_cookies_and_session_ids() {
+        assert_eq!(
+            redact_log_string("redis://:s3cr3tpass@valkey.internal:6379/0"),
+            "redis://:[REDACTED]@valkey.internal:6379/0"
+        );
+        assert_eq!(
+            redact_log_string("postgres://alice:p@ssw0rd!@db.internal:5432/app"),
+            "postgres://alice:[REDACTED]@db.internal:5432/app"
+        );
+        assert_eq!(
+            redact_log_string("Cookie: session=abc123; csrf=def456; prefs=dark"),
+            "Cookie: [REDACTED]"
+        );
+        assert_eq!(
+            redact_log_string("Set-Cookie: sid=xyz789; HttpOnly; Secure; Path=/"),
+            "Set-Cookie: [REDACTED]"
+        );
+        assert_eq!(
+            redact_log_string("session_id=deadbeef12345 sessionid=cafebabe98765"),
+            "session_id=[REDACTED] sessionid=[REDACTED]"
+        );
     }
 }

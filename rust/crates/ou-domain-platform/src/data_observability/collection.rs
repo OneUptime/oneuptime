@@ -483,7 +483,8 @@ fn mongo_options_refusal(connection_string: &str) -> Option<&'static str> {
 }
 
 pub use ou_data_source_reader::engines::pg_hosts::{
-    has_unsafe_postgres_options, last_postgres_hostaddr, parse_libpq_pairs,
+    has_unsafe_postgres_options, is_postgres_options_bracket_param, last_postgres_hostaddr,
+    parse_libpq_pairs,
 };
 
 /// Validates a PostgreSQL/Redshift connection string (refusing file-reading parameters, socket
@@ -560,7 +561,7 @@ pub fn database_connection_hosts(
                 }
                 // `options[NAME]=VALUE` is the driver's other way to write `options=-c NAME=VALUE`.
                 if url.query_pairs().any(|(k, v)| {
-                    k.starts_with("options[")
+                    is_postgres_options_bracket_param(&k)
                         || (k.eq_ignore_ascii_case("options") && has_unsafe_postgres_options(&v))
                 }) {
                     return Err(POSTGRES_OPTIONS_REFUSAL.to_string());
@@ -1434,7 +1435,10 @@ mod tests {
         for bad_opt in [
             "host=db.example.com options='-c default_transaction_read_only=off'",
             "host=db.example.com options='--default_transaction_read_only=off'",
+            r"host=db.example.com options='\\-c role=admin_role'",
             "postgres://u:p@db.example.com/db?options=-c%20local_preload_libraries%3D/tmp/x.so",
+            "postgres://u:p@db.example.com/db?options=%5C-c%20role%3Dadmin_role",
+            "postgres://u:p@db.example.com/db?OPTIONS[role]=admin_role",
         ] {
             assert_eq!(
                 database_connection_hosts("postgresql", bad_opt),

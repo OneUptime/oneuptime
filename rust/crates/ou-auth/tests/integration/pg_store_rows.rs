@@ -1313,6 +1313,8 @@ async fn provider_of(
                 sign_out_of_identity_provider: false,
                 issuer_url: "https://idp.example.com".to_string(),
                 public_certificate_pem: "certificate".to_string(),
+                signature_method: None,
+                digest_method: None,
                 default_team_ids: Vec::new(),
                 disable_sign_up_with_sso: false,
                 global_attachments: Vec::new(),

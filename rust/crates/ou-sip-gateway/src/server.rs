@@ -499,11 +499,19 @@ async fn route(
     };
     let raw_body = String::from_utf8_lossy(&body).into_owned();
 
-    if !verify_gateway_signature(
-        &raw_body,
-        signature.as_deref(),
-        state.config.gateway_secret.as_deref(),
-    ) {
+    let secret = state
+        .config
+        .gateway_secret
+        .as_deref()
+        .filter(|secret| !secret.is_empty());
+    if secret.is_none() {
+        return Ok(error_response(
+            503,
+            "SIP Voice Gateway GATEWAY_SECRET is not configured.",
+        ));
+    }
+
+    if !verify_gateway_signature(&raw_body, signature.as_deref(), secret) {
         return Ok(error_response(403, "Invalid HMAC signature."));
     }
 

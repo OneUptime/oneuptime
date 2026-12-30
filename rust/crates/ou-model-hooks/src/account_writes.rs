@@ -79,6 +79,8 @@ pub const SOMEONES_ACCOUNT_IN_A_PROJECT_MESSAGE: &str = "This account is a membe
 mod revoked_reason {
     /// `SessionEndCause.PasswordChanged`.
     pub(super) const PASSWORD_CHANGED: &str = "Password changed";
+    /// `SessionEndCause.EmailChanged`.
+    pub(super) const EMAIL_CHANGED: &str = "Email changed";
     /// `SessionEndCause.AccountBlocked`.
     pub(super) const ACCOUNT_BLOCKED: &str = "User blocked";
     /// `SessionEndCause.TwoFactorRequired`.
@@ -613,8 +615,11 @@ pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
     revoke_sessions_of(ctx, &without, revoked_reason::TWO_FACTOR_REQUIRED, except).await
 }
 
-/// The accounts whose password a write gives, as they were before it.
-struct NewPasswords(Vec<String>);
+/// The accounts whose password or email address a write changes, as they were before it.
+struct AccountUpdateCarry {
+    new_passwords: Vec<String>,
+    moved_emails: Vec<String>,
+}
 
 /// What a write of an account's password or address, or of its two-factor authentication, is
 /// checked with: the account's standing, and what it has now.
@@ -738,20 +743,31 @@ impl ModelHooks for AccountWriteHooks {
         // yet, so theirs stay (`UserEmailChangeHooks`). Writing these
         // through `server_set_columns` commits them in the same atomic `UPDATE` statement as the
         // email change so a failed update (e.g. duplicate email) never burns active links (#16132).
-        if new_email.is_some() && (props.is_root || props.is_master_admin) {
-            let any_moving = rows
-                .iter()
-                .any(|row| changes_email(row, new_email.as_deref()));
-            if any_moving {
-                update_by.server_set_columns.extend(no_links());
-                update_by.server_set_columns.extend(no_waiting_address());
-            }
+        let moved_emails: Vec<String> =
+            if new_email.is_some() && (props.is_root || props.is_master_admin) {
+                rows.iter()
+                    .filter(|row| changes_email(row, new_email.as_deref()))
+                    .filter_map(id_of)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+        if !moved_emails.is_empty() {
+            update_by.server_set_columns.extend(no_links());
+            update_by.server_set_columns.extend(no_waiting_address());
         }
-        if changes_password {
-            let accounts = NewPasswords(rows.iter().filter_map(id_of).collect());
+        let new_passwords: Vec<String> = if changes_password {
+            rows.iter().filter_map(id_of).collect()
+        } else {
+            Vec::new()
+        };
+        if !new_passwords.is_empty() || !moved_emails.is_empty() {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
-                CarryForward::new(accounts),
+                CarryForward::new(AccountUpdateCarry {
+                    new_passwords,
+                    moved_emails,
+                }),
             ));
         }
         Ok(OnUpdate::new(update_by))
@@ -829,10 +845,31 @@ impl ModelHooks for AccountWriteHooks {
                 tracing::error!(error = %err, "accounts were made master admins, but the sessions of those without the two-factor authentication the server requires of them could not be ended");
             }
         }
-        if let Some(NewPasswords(accounts)) = on_update.carry_forward.take::<NewPasswords>() {
-            revoke_sessions_of(ctx, &accounts, revoked_reason::PASSWORD_CHANGED, None).await?;
-            for account in &accounts {
-                self.forget_wrong_codes(account).await;
+        if let Some(carry) = on_update.carry_forward.take::<AccountUpdateCarry>() {
+            if !carry.new_passwords.is_empty() {
+                revoke_sessions_of(
+                    ctx,
+                    &carry.new_passwords,
+                    revoked_reason::PASSWORD_CHANGED,
+                    None,
+                )
+                .await?;
+                for account in &carry.new_passwords {
+                    self.forget_wrong_codes(account).await;
+                }
+            }
+            let email_only: Vec<String> = carry
+                .moved_emails
+                .into_iter()
+                .filter(|id| {
+                    !carry
+                        .new_passwords
+                        .iter()
+                        .any(|pw_id| pw_id.eq_ignore_ascii_case(id))
+                })
+                .collect();
+            if !email_only.is_empty() {
+                revoke_sessions_of(ctx, &email_only, revoked_reason::EMAIL_CHANGED, None).await?;
             }
         }
         Ok(())
@@ -1271,6 +1308,112 @@ mod tests {
                 assert_eq!(err, DbError::BadData("Password is required.".to_string()));
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn root_email_change_clears_links_and_revokes_active_sessions(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let exec = Arc::new(InMemoryPgExecutor::new());
+        let service = PgService::new(exec.clone(), PgServiceConfig::default());
+        let user_table = find_pg_table("User").ok_or("User")?;
+        let session_table = find_pg_table("UserSession").ok_or("UserSession")?;
+        let uid = Uuid::new_v4();
+        let sid = Uuid::new_v4();
+
+        let created_user = service
+            .create(
+                user_table,
+                Map::from_iter([
+                    ("_id".to_string(), json!(uid.to_string())),
+                    ("email".to_string(), json!("old@example.com")),
+                    ("isMasterAdmin".to_string(), json!(false)),
+                    ("enableTwoFactorAuth".to_string(), json!(false)),
+                    ("isPasswordGenerated".to_string(), json!(false)),
+                ]),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let uid = Uuid::parse_str(
+            created_user
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("created user missing _id")?,
+        )?;
+        let created_session = service
+            .create(
+                session_table,
+                Map::from_iter([
+                    ("_id".to_string(), json!(sid.to_string())),
+                    ("userId".to_string(), json!(uid.to_string())),
+                    ("isRevoked".to_string(), json!(false)),
+                ]),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        let sid = Uuid::parse_str(
+            created_session
+                .record
+                .get("_id")
+                .and_then(Value::as_str)
+                .ok_or("created session missing _id")?,
+        )?;
+
+        let ctx = HookContext {
+            service: &service,
+            table: user_table,
+        };
+        let hooks = AccountWriteHooks::new(None, AccessChangeRelay::default());
+
+        // No-op email save (same address) must NOT revoke active sessions.
+        let mut same_email = PgRow::new();
+        same_email.insert("email".to_string(), json!("OLD@example.com"));
+        let mut noop_update = hooks
+            .on_before_update(
+                ctx,
+                UpdateBy::by_id(uid, same_email, InteractionProps::root()),
+            )
+            .await?;
+        hooks
+            .on_update_success(ctx, &mut noop_update, &[uid])
+            .await?;
+        let still_active = service
+            .find_one_by_id(session_table, sid, None, &InteractionProps::root())
+            .await?
+            .ok_or("session missing")?;
+        assert_eq!(still_active.get("isRevoked"), Some(&json!(false)));
+
+        // Moving to a new email clears emailed links and revokes active sessions.
+        let mut new_email = PgRow::new();
+        new_email.insert("email".to_string(), json!("new@example.com"));
+        let mut moved_update = hooks
+            .on_before_update(
+                ctx,
+                UpdateBy::by_id(uid, new_email, InteractionProps::root()),
+            )
+            .await?;
+        assert_eq!(
+            moved_update
+                .update_by
+                .server_set_columns
+                .get("resetPasswordToken"),
+            Some(&Value::Null)
+        );
+        hooks
+            .on_update_success(ctx, &mut moved_update, &[uid])
+            .await?;
+        let revoked = service
+            .find_one_by_id(session_table, sid, None, &InteractionProps::root())
+            .await?
+            .ok_or("session missing")?;
+        assert_eq!(revoked.get("isRevoked"), Some(&json!(true)));
+        assert_eq!(
+            revoked.get("revokedReason"),
+            Some(&json!(revoked_reason::EMAIL_CHANGED))
+        );
         Ok(())
     }
 }

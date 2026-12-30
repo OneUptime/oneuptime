@@ -336,7 +336,7 @@ pub(super) async fn calling_by(
         listen_port: 0,
         transport: SipInboundTransportMode::Both,
         local_ip: Some("127.0.0.1".to_string()),
-        allowed_ips: Vec::new(),
+        allowed_ips: vec!["127.0.0.1".to_string()],
         incoming_call_webhook_url: format!("{}/voice", oneuptime.base_url),
         gateway_secret: None,
         outbound_sip: Some(endpoint),

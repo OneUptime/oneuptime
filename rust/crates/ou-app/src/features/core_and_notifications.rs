@@ -808,9 +808,12 @@ pub(super) fn workers(context: &Context<'_>, builder: &mut Builder) {
             .env
             .get_non_empty("QUEUE_DASHBOARD_SECRET")
             .unwrap_or_default();
-        if secret.is_empty() {
+        if secret.is_empty()
+            || secret.len() < 16
+            || ou_http_kit::is_shipped_secret_value(Some(&secret))
+        {
             tracing::warn!(
-                "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty. Queue dashboard will not be mounted."
+                "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty, shorter than 16 characters, or a shipped placeholder. Queue dashboard will not be mounted."
             );
         } else {
             router = router.merge(ou_workers::queue_inspector::build_queue_inspector_router(

@@ -11,7 +11,7 @@ use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_database_agent::statements::{
     beyond_one_select, has_balanced_parens, strip_sql_comments_and_literals_for_dialect,
-    SqlReadOnlyDialect,
+    strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
 };
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
@@ -35,6 +35,22 @@ const FORBIDDEN_SQL_FUNCTIONS_ALWAYS: &[&str] = &[
     "pg_ls_waldir",
     "pg_ls_archive_statusdir",
     "pg_ls_tmpdir",
+    "pg_ls_logicalsnapdir",
+    "pg_ls_logicalmapdir",
+    "pg_ls_replslotdir",
+    "pg_file_write",
+    "pg_file_unlink",
+    "pg_file_rename",
+    "pg_terminate_backend",
+    "pg_cancel_backend",
+    "pg_reload_conf",
+    "pg_rotate_logfile",
+    "set_config",
+    "query_to_xml",
+    "query_to_xmlschema",
+    "query_to_xml_and_xmlschema",
+    "cursor_to_xml",
+    "cursor_to_xmlschema",
     "lo_import",
     "lo_export",
     "lo_get",
@@ -172,13 +188,18 @@ pub fn validate_read_only_sql_for_dialect(
         });
     }
 
+    // Scan across ALL dialects with comments and string literals blanked but
+    // quoted identifiers (`"..."` / `` `...` ``) unquoted and preserved so quoted
+    // built-in/table function calls such as `` `url`(...) ``, `"file"(...)`,
+    // `` `load_file`(...) ``, or `"pg_read_file"(...)` cannot bypass the denylist.
+    let without_strings = strip_sql_comments_and_string_literals_for_dialect(sql, dialect)?;
+    check_quoted_forbidden_calls(&without_strings)?;
+
     // For PostgreSQL (and conservative Generic mode), also verify with the shared
     // PostgreSQL lexical scanner in `ou_db_pg::sql_guard`:
     // 1. Re-check single-statement integrity under PostgreSQL `E'...'` backslash
-    //    escape-string semantics so `E'\''` / `E'\\'` cannot desynchronize scanners.
-    // 2. Scan with string literals blanked and quoted identifiers preserved so
-    //    quoted server-side function calls like `"pg_read_file"('/etc/passwd')`
-    //    or `pg_catalog."dblink"(...)` cannot evade the denylist.
+    //    escape-string semantics and reject `U&"..."` Unicode-escaped identifiers.
+    // 2. Scan with string literals blanked and quoted identifiers preserved.
     if matches!(
         dialect,
         SqlReadOnlyDialect::Postgres | SqlReadOnlyDialect::Generic
@@ -190,31 +211,36 @@ pub fn validate_read_only_sql_for_dialect(
             return Err(NOT_SINGLE_STATEMENT.to_string());
         }
         let pg_without_strings = strip_postgres_comments_and_string_literals(sql)?;
-        for &(_, end, word) in &extract_sql_words_with_spans(&pg_without_strings) {
-            if !is_followed_by_optional_quote_and_open_paren(&pg_without_strings, end) {
-                continue;
-            }
-            let lower = word.to_ascii_lowercase();
-            if lower.starts_with("xp_") || lower.starts_with("sp_") {
-                return Err(
-                    "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
-                        .to_string(),
-                );
-            }
-            if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
-                return Err(format!(
-                    "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
-                ));
-            }
-            if FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
-                return Err(format!(
-                    "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
-                ));
-            }
-        }
+        check_quoted_forbidden_calls(&pg_without_strings)?;
     }
 
     Ok(first)
+}
+
+fn check_quoted_forbidden_calls(without_strings: &str) -> Result<(), String> {
+    for &(_, end, word) in &extract_sql_words_with_spans(without_strings) {
+        if !is_followed_by_optional_quote_and_open_paren(without_strings, end) {
+            continue;
+        }
+        let lower = word.to_ascii_lowercase();
+        if lower.starts_with("xp_") || lower.starts_with("sp_") {
+            return Err(
+                "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
+                    .to_string(),
+            );
+        }
+        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
+            return Err(format!(
+                "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
+            ));
+        }
+        if FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
+            return Err(format!(
+                "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_followed_by_open_paren(stripped: &str, after_word: usize) -> bool {
@@ -689,6 +715,54 @@ mod tests {
         assert!(validate_read_only_sql("SELECT pg_read_file('/etc/passwd')").is_err());
         assert!(validate_read_only_sql("SELECT * FROM url('http://x')").is_err());
         assert!(validate_read_only_sql("SELECT url, share FROM events").is_ok());
+
+        // ClickHouse & MySQL quoted function identifier bypasses and ClickHouse dollar quotes.
+        for (dialect, payload) in [
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT $$'$$, * FROM url($$http://169.254.169.254/latest/meta-data/$$, $$RawBLOB$$) -- '",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT * FROM `url`('http://169.254.169.254/', 'RawBLOB')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                r#"SELECT * FROM "file"('/etc/passwd', 'RawBLOB')"#,
+            ),
+            (
+                SqlReadOnlyDialect::MySql,
+                "SELECT `load_file`('/etc/passwd')",
+            ),
+            (
+                SqlReadOnlyDialect::Postgres,
+                r#"SELECT U&"pg_read_\0066ile"('/etc/passwd')"#,
+            ),
+            (
+                SqlReadOnlyDialect::Postgres,
+                "SELECT query_to_xml('SELECT 1', false, true, '')",
+            ),
+            (
+                SqlReadOnlyDialect::Postgres,
+                "SELECT set_config('log_statement', 'none', false)",
+            ),
+        ] {
+            assert!(
+                validate_read_only_sql_for_dialect(payload, dialect).is_err(),
+                "must refuse under {dialect:?}: {payload}"
+            );
+        }
+        // Quoted column names that are not called as functions remain allowed.
+        assert!(validate_read_only_sql_for_dialect(
+            r#"SELECT "url", "file" FROM events"#,
+            SqlReadOnlyDialect::ClickHouse
+        )
+        .is_ok());
+        assert!(validate_read_only_sql_for_dialect(
+            "SELECT `load_file` FROM events",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_ok());
 
         // Non-ASCII PostgreSQL dollar-quote tags must not hide stacked statements or blocked calls.
         for refused in [

@@ -225,6 +225,10 @@ impl ModelHooks for ScimBearerTokenHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root {
+            create_by.data.remove("oauthClientSecretHash");
+            create_by.data.remove("oauthPreviousClientSecretHash");
+        }
         let provided = create_by
             .data
             .get("bearerToken")
@@ -265,6 +269,10 @@ impl ModelHooks for ScimBearerTokenHooks {
         _ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.is_root {
+            update_by.data.remove("oauthClientSecretHash");
+            update_by.data.remove("oauthPreviousClientSecretHash");
+        }
         let sent = update_by.data.get("bearerToken");
         if let Some(raw) = sent
             .and_then(extract_bearer_token_input)
@@ -1461,30 +1469,28 @@ async fn pg_rotate_secret(
     let new_secret = generate_scim_client_secret();
     let mut updated = conn.config;
     updated.rotate_oauth_secret(&new_secret, now);
-    let data = rotated_secret_columns(
+    let mut server_set_columns = rotated_secret_columns(
         updated.oauth_client_secret_hash.as_deref().unwrap_or(""),
         updated.oauth_previous_client_secret_hash.clone(),
     );
-    let server_set_columns = Map::from_iter([
-        (
-            "oauthClientSecretExpiresAt".to_string(),
-            updated
-                .oauth_client_secret_expires_at
-                .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
-        ),
-        (
-            "oauthPreviousClientSecretExpiresAt".to_string(),
-            updated
-                .oauth_previous_client_secret_expires_at
-                .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
-        ),
-    ]);
+    server_set_columns.insert(
+        "oauthClientSecretExpiresAt".to_string(),
+        updated
+            .oauth_client_secret_expires_at
+            .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
+    );
+    server_set_columns.insert(
+        "oauthPreviousClientSecretExpiresAt".to_string(),
+        updated
+            .oauth_previous_client_secret_expires_at
+            .map_or(Value::Null, |dt| Value::String(dt.to_rfc3339())),
+    );
     pg_update_scim_oauth_secrets(
         state,
         (caller, &session),
         is_status_page,
         updated.id,
-        data,
+        Map::new(),
         server_set_columns,
     )
     .await?;
@@ -1502,11 +1508,13 @@ async fn pg_revoke_previous_secret(
     is_status_page: bool,
 ) -> Result<Response, Response> {
     let (session, conn) = pg_load_owned_scim(state, id, caller, is_status_page).await?;
-    let data = Map::from_iter([("oauthPreviousClientSecretHash".to_string(), Value::Null)]);
-    let server_set_columns = Map::from_iter([(
-        "oauthPreviousClientSecretExpiresAt".to_string(),
-        Value::Null,
-    )]);
+    let server_set_columns = Map::from_iter([
+        ("oauthPreviousClientSecretHash".to_string(), Value::Null),
+        (
+            "oauthPreviousClientSecretExpiresAt".to_string(),
+            Value::Null,
+        ),
+    ]);
     let mut updated = conn.config;
     updated.clear_previous_oauth_secret();
     pg_update_scim_oauth_secrets(
@@ -1514,7 +1522,7 @@ async fn pg_revoke_previous_secret(
         (caller, &session),
         is_status_page,
         updated.id,
-        data,
+        Map::new(),
         server_set_columns,
     )
     .await?;
@@ -1568,5 +1576,67 @@ mod wave3f_pg_scim_unit_tests {
         // Why is logged; the identity provider is told Node's sentence alone.
         assert_eq!(fail.detail, crate::scim::SCIM_INTERNAL_ERROR_MESSAGE);
         assert!(!fail.body().to_string().contains("scrypt"));
+    }
+
+    #[tokio::test]
+    async fn scim_hooks_strip_direct_oauth_client_secret_hash_writes_for_non_root() {
+        let hooks = ScimBearerTokenHooks::new(Arc::new(RwLock::new("enc-secret".to_string())));
+        let executor = Arc::new(ou_db_pg::InMemoryPgExecutor::new());
+        let service = PgService::new(executor, ou_db_pg::PgServiceConfig::default());
+        let Some(table) = find_table(PROJECT_SCIM_TABLE) else {
+            return;
+        };
+        let ctx = HookContext {
+            service: &service,
+            table,
+        };
+
+        let user_props = InteractionProps::for_user(Uuid::new_v4().to_string(), None::<String>);
+        let create_by = CreateBy::new(
+            serde_json::json!({
+                "oauthClientSecretHash": "attacker-hash",
+                "oauthPreviousClientSecretHash": "attacker-prev-hash"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            user_props.clone(),
+        );
+        let on_create = hooks.on_before_create(ctx, create_by).await;
+        assert!(on_create.is_ok());
+        if let Ok(on_create) = on_create {
+            assert!(!on_create
+                .create_by
+                .data
+                .contains_key("oauthClientSecretHash"));
+            assert!(!on_create
+                .create_by
+                .data
+                .contains_key("oauthPreviousClientSecretHash"));
+        }
+
+        let update_by = UpdateBy::by_id(
+            Uuid::new_v4(),
+            serde_json::json!({
+                "oauthClientSecretHash": "attacker-hash",
+                "oauthPreviousClientSecretHash": "attacker-prev-hash"
+            })
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+            user_props,
+        );
+        let on_update = hooks.on_before_update(ctx, update_by).await;
+        assert!(on_update.is_ok());
+        if let Ok(on_update) = on_update {
+            assert!(!on_update
+                .update_by
+                .data
+                .contains_key("oauthClientSecretHash"));
+            assert!(!on_update
+                .update_by
+                .data
+                .contains_key("oauthPreviousClientSecretHash"));
+        }
     }
 }

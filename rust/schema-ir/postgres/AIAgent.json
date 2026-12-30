@@ -604,11 +604,7 @@
         ],
         "update": [
           "ProjectOwner",
-          "ProjectAdmin",
-          "ProjectMember",
-          "SettingsAdmin",
-          "SettingsMember",
-          "EditProjectAIAgent"
+          "ProjectAdmin"
         ]
       },
       "billingAccessControl": null,

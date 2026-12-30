@@ -83,8 +83,10 @@ fi
 # Accept canonical ONEUPTIME_INGESTION_KEY, falling back to legacy ONEUPTIME_SERVICE_TOKEN
 ONEUPTIME_INGESTION_KEY="${ONEUPTIME_INGESTION_KEY:-${ONEUPTIME_SERVICE_TOKEN:-}}"
 if [ -z "$ONEUPTIME_INGESTION_KEY" ]; then
-    read -rp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
+    read -rsp "OneUptime Ingestion Key: " ONEUPTIME_INGESTION_KEY
+    echo ""
 fi
+export ONEUPTIME_INGESTION_KEY
 
 if [ -z "$PODMAN_HOST_NAME" ]; then
     read -rp "Podman host name (friendly label shown in OneUptime) [podman-host]: " PODMAN_HOST_NAME
@@ -163,7 +165,7 @@ if [ "$LOG_OPERATORS" -gt 0 ]; then
     echo "Checking your log operators..."
     if ! VALIDATION="$(podman run --rm \
         -e ONEUPTIME_URL="$ONEUPTIME_URL" \
-        -e ONEUPTIME_INGESTION_KEY="$ONEUPTIME_INGESTION_KEY" \
+        -e ONEUPTIME_INGESTION_KEY \
         -e PODMAN_HOST_NAME="$PODMAN_HOST_NAME" \
         "${COLLECTOR_EXTRA_ENV[@]}" \
         "$IMAGE" validate --config=/etc/otelcol-contrib/config.yaml 2>&1)"; then
@@ -195,7 +197,7 @@ podman run -d \
     -v "$PODMAN_SOCKET":/run/podman/podman.sock:ro \
     -v "$PODMAN_STORAGE":/var/lib/containers/storage:ro \
     -e ONEUPTIME_URL="$ONEUPTIME_URL" \
-    -e ONEUPTIME_INGESTION_KEY="$ONEUPTIME_INGESTION_KEY" \
+    -e ONEUPTIME_INGESTION_KEY \
     -e PODMAN_HOST_NAME="$PODMAN_HOST_NAME" \
     "${COLLECTOR_EXTRA_ENV[@]}" \
     --log-driver json-file \
@@ -237,7 +239,7 @@ install_ai_agent() {
         --tmpfs /tmp \
         -v "$PODMAN_SOCKET":/run/podman/podman.sock:ro \
         -e ONEUPTIME_URL="$ONEUPTIME_URL" \
-        -e ONEUPTIME_INGESTION_KEY="$ONEUPTIME_INGESTION_KEY" \
+        -e ONEUPTIME_INGESTION_KEY \
         -e ONEUPTIME_AI_AGENT_RESOURCE_TYPE=podman \
         -e PODMAN_HOST_NAME="$PODMAN_HOST_NAME" \
         -e ONEUPTIME_AI_INVESTIGATION="${ONEUPTIME_AI_INVESTIGATION:-}" \

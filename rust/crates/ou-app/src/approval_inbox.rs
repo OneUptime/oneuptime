@@ -647,13 +647,25 @@ impl ApprovalSource for RunbookStepApprovals {
 pub struct WorkflowApprovals {
     service: Arc<PgService>,
     engine: Arc<WorkflowEngine>,
+    products: Option<ServerProducts>,
 }
 
 impl WorkflowApprovals {
     /// Over `engine`'s approval requests, whose workflows are read through `service`, as the
     /// caller may read them.
     pub fn new(service: Arc<PgService>, engine: Arc<WorkflowEngine>) -> Self {
-        Self { service, engine }
+        Self {
+            service,
+            engine,
+            products: None,
+        }
+    }
+
+    /// Holds decisions behind `products` (refusing workflow approval decisions when
+    /// `ProductKey::Workflows` is switched off server-wide).
+    pub fn with_server_products(mut self, products: ServerProducts) -> Self {
+        self.products = Some(products);
+        self
     }
 
     /// The workflows `records` are of that the caller may open, each with why they may not
@@ -844,6 +856,9 @@ impl ApprovalSource for WorkflowApprovals {
         request: &UnifiedApprovalDecisionRequest,
         _current: &UnifiedApprovalItem,
     ) -> Result<UnifiedApprovalDecisionResult, ApprovalError> {
+        if let Some(products) = &self.products {
+            products.assert_product_is_on(ProductKey::Workflows).await?;
+        }
         let asked = self
             .engine
             .approval_store
@@ -975,13 +990,13 @@ pub fn approval_inbox_state(
         ))
         .with_source(Arc::new(
             PublicNoteApprovals::new(Arc::clone(&parts.service), parts.public_note_asks)
-                .with_server_products(parts.products),
+                .with_server_products(parts.products.clone()),
         ))
         .with_source(Arc::new(ask_ai))
-        .with_source(Arc::new(WorkflowApprovals::new(
-            parts.service,
-            parts.workflow_engine,
-        )))
+        .with_source(Arc::new(
+            WorkflowApprovals::new(parts.service, parts.workflow_engine)
+                .with_server_products(parts.products),
+        ))
 }
 
 #[cfg(test)]

@@ -169,7 +169,14 @@ impl Search<'_> {
         let reader = automata.reader.get_or_init(|| automata.parsed.reader());
         match reader {
             Some(reader) => reader.match_at(text, start, visits),
-            None => automata.parsed.match_within(text, start, true, visits),
+            // Never run the backtracking fallback under an unbounded `Visits::of_the_server()`
+            // budget: always bound backtracking by the text's own step budget.
+            None => {
+                let mut bounded = Visits::of_text(text);
+                automata
+                    .parsed
+                    .match_within(text, start, true, &mut bounded)
+            }
         }
     }
 
@@ -824,6 +831,28 @@ mod tests {
             assert_eq!(ranges, expected, "{name}");
         }
         assert!(walked > 200, "{walked}");
+        Ok(())
+    }
+
+    #[test]
+    fn zero_max_repeat_does_not_hang_or_explode_linear_compiler() -> TestResult {
+        // Nested {0} quantifiers previously took exponential or large linear work.
+        let expr = JsRegExp::compile("((a{100}){100}){0}b", "")?;
+        let found = expr.first_match("b")?;
+        assert!(found.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn backtracking_capture_fallback_stays_bounded_when_reader_unavailable() -> TestResult {
+        // Large repetition that exceeds the automata reader step budget forces fallback in
+        // Search::groups; Visits must still be bounded rather than Visits::unlimited().
+        let pattern = format!("{}(a+)+$", "x".repeat(40));
+        let expr = JsRegExp::compile(&pattern, "")?;
+        let adversarial = format!("{}{}!", "x".repeat(40), "a".repeat(32));
+        let result = expr.first_match(&adversarial);
+        // Must complete promptly — either Ok(None) or Err(TooMuchWork), never exponential hang.
+        assert!(matches!(result, Ok(None) | Err(PatternError::TooMuchWork)));
         Ok(())
     }
 }

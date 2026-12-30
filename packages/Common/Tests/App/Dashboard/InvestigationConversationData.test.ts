@@ -514,11 +514,15 @@ describe("getSuggestedPrompts", () => {
 });
 
 describe("permission mode", () => {
-  test("acts on clear requests by default", () => {
-    expect(DEFAULT_THREAD_PERMISSION_MODE).toBe(AIChatPermissionMode.AutoRun);
-    expect(parseStoredPermissionMode(null)).toBe(AIChatPermissionMode.AutoRun);
+  test("asks for approval by default", () => {
+    expect(DEFAULT_THREAD_PERMISSION_MODE).toBe(
+      AIChatPermissionMode.AskForApproval,
+    );
+    expect(parseStoredPermissionMode(null)).toBe(
+      AIChatPermissionMode.AskForApproval,
+    );
     expect(parseStoredPermissionMode("garbage")).toBe(
-      AIChatPermissionMode.AutoRun,
+      AIChatPermissionMode.AskForApproval,
     );
   });
 

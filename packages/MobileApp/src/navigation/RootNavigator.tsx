@@ -199,7 +199,15 @@ export default function RootNavigator({
         return;
       }
 
-      void applyServerPairing(serverUrl);
+      Alert.alert("Connect to server?", `Connect OneUptime to ${serverUrl}?`, [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Connect",
+          onPress: (): void => {
+            void applyServerPairing(serverUrl);
+          },
+        },
+      ]);
     });
 
     processPendingDeepLink();

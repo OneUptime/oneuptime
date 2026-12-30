@@ -549,7 +549,7 @@ describe("the chart's troubleshooting guide", () => {
       "-n oneuptime get secret oneuptime-postgresql ",
     );
     expect(result.calls).toContain(
-      `-n oneuptime exec ${podOf(cluster, "oneuptime-postgresql-").metadata.name} -- sh -c `,
+      `-n oneuptime exec -i ${podOf(cluster, "oneuptime-postgresql-").metadata.name} -- sh -c `,
     );
     expect(result.calls).toContain(" logs ");
   });

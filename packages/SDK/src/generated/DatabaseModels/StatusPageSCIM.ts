@@ -29,9 +29,7 @@ export interface StatusPageSCIM {
   lastModifiedByUserId?: string | null;
   name?: string;
   oauthClientSecretExpiresAt?: Date | null;
-  oauthClientSecretHash?: string | null;
   oauthPreviousClientSecretExpiresAt?: Date | null;
-  oauthPreviousClientSecretHash?: string | null;
   projectId?: string;
   statusPageId?: string;
   updatedAt?: Date | null;
@@ -60,9 +58,7 @@ export type StatusPageSCIMColumn =
   | "lastModifiedByUserId"
   | "name"
   | "oauthClientSecretExpiresAt"
-  | "oauthClientSecretHash"
   | "oauthPreviousClientSecretExpiresAt"
-  | "oauthPreviousClientSecretHash"
   | "projectId"
   | "statusPageId"
   | "updatedAt"
@@ -124,9 +120,7 @@ export const StatusPageSCIMDescriptor: DatabaseModelDescriptor<
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     name: { type: "Text", sqlType: "varchar", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     oauthClientSecretExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageSSO"], update: TABLE_UPDATE } },
-    oauthClientSecretHash: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
     oauthPreviousClientSecretExpiresAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, serverOwned: "always", access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ReadStatusPageSSO"], update: TABLE_UPDATE } },
-    oauthPreviousClientSecretHash: { type: "Long Text", sqlType: "varchar", tsType: "string", nullable: true, length: 500, access: { create: TABLE_CREATE, update: TABLE_UPDATE } },
     projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

@@ -106,22 +106,37 @@ fn changes_of(
         .first("rrule")
         .and_then(|property| Rule::parse(&property.value));
     if let Some(rule) = rule {
-        let is_over = |change: &Change, wall: NaiveDateTime| {
-            rule.until.as_ref().is_some_and(|until| {
-                if until.is_zoned() {
-                    change.at > until.instant()
-                } else {
-                    wall > until.wall
+        // Sub-day VTIMEZONE RRULEs are never valid DST observances and can exhaust CPU/memory.
+        if !matches!(
+            rule.frequency,
+            crate::recurrence::Frequency::Minutely | crate::recurrence::Frequency::Secondly
+        ) {
+            let is_over = |change: &Change, wall: NaiveDateTime| {
+                rule.until.as_ref().is_some_and(|until| {
+                    if until.is_zoned() {
+                        change.at > until.instant()
+                    } else {
+                        wall > until.wall
+                    }
+                })
+            };
+            let mut seen: std::collections::HashSet<(i64, i64, i64)> = changes
+                .iter()
+                .map(|c| (c.at, c.offset, c.previous))
+                .collect();
+            for wall in rule.occurrences(start, false, horizon, changes_left) {
+                let left = changes_left.get();
+                if left == 0 {
+                    break;
                 }
-            })
-        };
-        for wall in rule.occurrences(start, false, horizon, changes_left) {
-            let change = on_wall(wall);
-            if is_over(&change, wall) {
-                break;
-            }
-            if !changes.contains(&change) {
-                changes.push(change);
+                changes_left.set(left - 1);
+                let change = on_wall(wall);
+                if is_over(&change, wall) {
+                    break;
+                }
+                if seen.insert((change.at, change.offset, change.previous)) {
+                    changes.push(change);
+                }
             }
         }
     }
@@ -389,6 +404,37 @@ mod tests {
                 .and_utc()
                 .timestamp()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn vtimezone_rejects_high_frequency_rules_and_bounds_rdate_transitions() -> Result<(), String> {
+        let mut rdates = String::new();
+        for day in 1..=28 {
+            rdates.push_str(&format!("202601{day:02}T020000,"));
+        }
+        rdates.pop();
+        let text = format!(
+            concat!(
+                "BEGIN:VCALENDAR\n",
+                "BEGIN:VTIMEZONE\n",
+                "TZID:EvilZone\n",
+                "BEGIN:DAYLIGHT\n",
+                "DTSTART:20260101T000000\n",
+                "TZOFFSETFROM:+0000\n",
+                "TZOFFSETTO:+0100\n",
+                "RRULE:FREQ=SECONDLY\n",
+                "RDATE:{rdates}\n",
+                "END:DAYLIGHT\n",
+                "END:VTIMEZONE\n",
+                "END:VCALENDAR"
+            ),
+            rdates = rdates
+        );
+        let z = zone(&text, "EvilZone")?;
+        // FREQ=SECONDLY is ignored; only DTSTART + bounded RDATEs are retained.
+        assert!(z.changes.len() <= MAX_CHANGES as usize);
+        assert_eq!(z.changes.len(), 29);
         Ok(())
     }
 }
