@@ -20,6 +20,7 @@ mod promql_eval_ops;
 mod promql_parser;
 mod quoted;
 mod re2;
+mod why_empty;
 
 pub(crate) use answer_cache::SharedAnswers;
 use answer_cache::*;
@@ -42,6 +43,7 @@ use prom_metadata::{prom_label_values, prom_labels, prom_metadata, prom_series};
 pub use promql_eval::*;
 pub use promql_eval_ops::*;
 pub use promql_parser::*;
+pub(crate) use why_empty::explain_empty_query;
 
 pub(super) use crate::caller::RequestCaller;
 pub(super) use crate::compatible_query_limit::{

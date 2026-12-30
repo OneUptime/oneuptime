@@ -5,7 +5,7 @@
 use std::future::Future;
 
 use axum::body::Bytes;
-use chrono::{TimeZone, Utc};
+use chrono::{DateTime, TimeZone, Utc};
 use serde_json::{json, Value};
 
 use super::PromEvalError;
@@ -19,6 +19,8 @@ use crate::AnalyticsApiState;
 pub(super) enum CompatibleAnswerRoute {
     Query,
     QueryRange,
+    /// Why a query answered nothing.
+    WhyEmpty,
 }
 
 impl CompatibleAnswerRoute {
@@ -26,6 +28,25 @@ impl CompatibleAnswerRoute {
         match self {
             Self::Query => "query",
             Self::QueryRange => "query_range",
+            Self::WhyEmpty => "why_empty",
+        }
+    }
+
+    /// How long an answer for the time from `start` to `end` is kept, and shared by whom. Why
+    /// there is no data is kept a minute at least: a dashboard that is broken asks again and
+    /// again, and is no less broken the next moment.
+    fn bucket(
+        self,
+        start: Option<DateTime<Utc>>,
+        end: Option<DateTime<Utc>>,
+    ) -> SnappedWindowBucket {
+        let bucket = SnappedWindowBucket::for_window(start, end);
+        match self {
+            Self::Query | Self::QueryRange => bucket,
+            Self::WhyEmpty => SnappedWindowBucket {
+                bucket_ms: bucket.bucket_ms.max(60_000),
+                ttl_secs: bucket.ttl_secs.max(60),
+            },
         }
     }
 }
@@ -56,7 +77,7 @@ pub(super) struct CompatibleAnswerKey<'a> {
 fn compatible_answer_slot(req: &CompatibleAnswerKey<'_>) -> CompatibleAnswerSlot {
     let start_dt = Utc.timestamp_millis_opt(req.start_ms).single();
     let end_dt = Utc.timestamp_millis_opt(req.end_ms).single();
-    let bucket = SnappedWindowBucket::for_window(start_dt, end_dt);
+    let bucket = req.route.bucket(start_dt, end_dt);
     let is_snapped = (req.end_ms - req.now_ms).abs() <= bucket.bucket_ms;
 
     let window = if is_snapped {
@@ -271,5 +292,18 @@ mod tests {
         set_cached_answer(&cache, &slot_other, &long).await;
         assert!(get_cached_answer(&cache, &slot_other).await.is_none());
         Ok(())
+    }
+
+    #[test]
+    fn why_a_query_answered_nothing_is_kept_for_a_minute_at_least() {
+        const HOUR_MS: i64 = 3_600_000;
+        let end = Utc.timestamp_millis_opt(1_700_000_000_000).single();
+        for hours in [1, 24, 24 * 30] {
+            let start = end.map(|end| end - chrono::Duration::milliseconds(hours * HOUR_MS));
+            let answer = CompatibleAnswerRoute::QueryRange.bucket(start, end);
+            let why = CompatibleAnswerRoute::WhyEmpty.bucket(start, end);
+            assert_eq!(why.bucket_ms, answer.bucket_ms.max(60_000), "{hours} hours");
+            assert_eq!(why.ttl_secs, answer.ttl_secs.max(60), "{hours} hours");
+        }
     }
 }
