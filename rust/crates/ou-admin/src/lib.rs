@@ -177,6 +177,7 @@ pub struct AdminState {
     queues_worked_here: Vec<String>,
     self_heartbeat_host: Option<String>,
     probe_scheduling_key: Arc<str>,
+    probe_scheduling_pg_cache: Arc<parking_lot::Mutex<Option<(Instant, probe_scheduling::ProbeSchedulingPgCounts)>>>,
     /// What the Delivery page's counts are kept under in Valkey: "" for the
     /// Node release's keys, a test's own prefix otherwise.
     delivery_ledger_prefix: Arc<str>,
@@ -526,6 +527,7 @@ impl AdminState {
             queues_worked_here: Vec::new(),
             self_heartbeat_host: None,
             probe_scheduling_key: Arc::from(PROBE_SCHEDULING_METRICS_KEY),
+            probe_scheduling_pg_cache: Arc::new(parking_lot::Mutex::new(None)),
             delivery_ledger_prefix: Arc::from(""),
             clock,
             started_at: Instant::now(),

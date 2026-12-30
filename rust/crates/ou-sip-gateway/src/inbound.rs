@@ -732,11 +732,22 @@ const NOT_ACCEPTABLE_HERE: Status = (488, "Not Acceptable Here");
 /// answers.
 const SERVICE_UNAVAILABLE: Status = (503, "Service Unavailable");
 
+/// Maximum concurrent inbound SIP TCP connections accepted by the gateway.
+const MAX_INBOUND_TCP_CONNECTIONS: usize = 64;
+/// Maximum concurrent active/in-progress inbound SIP dialogs accepted by the gateway.
+const MAX_ACTIVE_INBOUND_DIALOGS: usize = 64;
+
 impl InboundInner {
     fn accept_tcp(self: &Arc<Self>, stream: tokio::net::TcpStream, peer: SocketAddr) {
         let peer_ip = peer_ip_of(&peer);
         if !self.is_peer_allowed(&peer_ip) {
             tracing::warn!("Dropping inbound SIP TCP connection from disallowed peer {peer_ip}");
+            return;
+        }
+        if lock(&self.tcp_connections).len() >= MAX_INBOUND_TCP_CONNECTIONS {
+            tracing::warn!(
+                "Dropping inbound SIP TCP connection from {peer_ip}: max concurrent TCP connections ({MAX_INBOUND_TCP_CONNECTIONS}) reached"
+            );
             return;
         }
         let (mut read_half, write_half) = stream.into_split();
@@ -795,7 +806,7 @@ impl InboundInner {
     }
 
     fn is_peer_allowed(&self, peer_ip: &str) -> bool {
-        self.allowed_ips.is_empty() || self.allowed_ips.contains(&normalize_ip(peer_ip))
+        !self.allowed_ips.is_empty() && self.allowed_ips.contains(&normalize_ip(peer_ip))
     }
 
     async fn handle_sip_message(
@@ -1014,6 +1025,12 @@ impl InboundInner {
         if in_progress.contains_key(call_id) || dialogs.contains_key(call_id) {
             let why = "the same call came by another way".to_string();
             return Err(Some((LOOP_DETECTED, why)));
+        }
+        if dialogs.len().saturating_add(in_progress.len()) >= MAX_ACTIVE_INBOUND_DIALOGS {
+            let why = format!(
+                "maximum concurrent inbound dialogs ({MAX_ACTIVE_INBOUND_DIALOGS}) reached"
+            );
+            return Err(Some((SERVICE_UNAVAILABLE, why)));
         }
         in_progress.insert(call_id.clone(), id.clone());
         Ok(InviteReservation {

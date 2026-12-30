@@ -741,7 +741,7 @@ async fn non_master_admin_cannot_self_upgrade_to_custom_pricing_plan_via_yearly_
 ) -> Result<(), Box<dyn std::error::Error>> {
     use ou_billing::SubscriptionPlans;
 
-    let auth = Arc::new(InMemoryAuthResolver::new(SECRET));
+    let auth = Arc::new(InMemoryAuthResolver::new("bp-plan-test-jwt"));
     let store = Arc::new(InMemoryCoreStore::new());
     let uid = Uuid::new_v4().to_string();
     let marketplace_pid = Uuid::new_v4().to_string();
@@ -751,18 +751,18 @@ async fn non_master_admin_cannot_self_upgrade_to_custom_pricing_plan_via_yearly_
         (&marketplace_pid, Some("AWS".to_string()), None),
         (&card_pid, None, Some("cus_test123".to_string())),
     ] {
-        store.insert_project(ProjectRecord {
-            id: pid.clone(),
-            name: "Tenant".into(),
-            plan_name: Some("Growth".into()),
-            payment_provider_plan_id: Some("price_growth_monthly".into()),
-            payment_provider_subscription_id: Some("sub_123".into()),
-            payment_provider_metered_subscription_id: None,
-            payment_provider_customer_id: customer_id,
-            payment_provider_subscription_seats: 1,
-            trial_ends_at: None,
-            billing_marketplace: marketplace,
-            is_deleted: false,
+        let mut proj = ProjectRecord::new(pid, "Tenant");
+        proj.plan = PlanType::Growth;
+        proj.payment_provider_plan_id = Some("price_growth_monthly".into());
+        proj.payment_provider_subscription_id = Some("sub_123".into());
+        proj.payment_provider_customer_id = customer_id;
+        proj.payment_provider_subscription_seats = Some(1);
+        proj.billing_marketplace = marketplace;
+        store.insert_project(proj);
+        auth.add_project(ProjectAuthState {
+            project_id: pid.clone(),
+            is_blocked: false,
+            current_plan: Some(PlanType::Growth),
             is_subscription_unpaid: false,
             requires_sso: false,
         });
@@ -810,7 +810,8 @@ async fn non_master_admin_cannot_self_upgrade_to_custom_pricing_plan_via_yearly_
             "Enterprise,price_ent_monthly,price_ent_yearly,-1,-1,2,14",
         ),
     ]);
-    let app = build_router(Arc::new(state));
+    let state = Arc::new(state);
+    let app = build_router(Arc::clone(&state));
 
     for (pid, plan_id) in [
         (&marketplace_pid, "price_ent_monthly"),
@@ -832,8 +833,8 @@ async fn non_master_admin_cannot_self_upgrade_to_custom_pricing_plan_via_yearly_
             "project {pid} plan {plan_id} must be rejected: {body}"
         );
         assert_eq!(
-            store.get_project(pid).await?.and_then(|p| p.plan_name),
-            Some("Growth".to_string()),
+            state.store.get_project(pid).await?.map(|p| p.plan),
+            Some(PlanType::Growth),
             "project {pid} plan must remain unchanged"
         );
     }

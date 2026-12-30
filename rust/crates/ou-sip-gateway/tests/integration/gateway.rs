@@ -502,7 +502,8 @@ fn hmac_bodies_are_signed_and_checked() {
         Some("invalid"),
         Some("s3cr3t")
     ));
-    assert!(verify_gateway_signature(body, None, None));
+    assert!(!verify_gateway_signature(body, None, None));
+    assert!(!verify_gateway_signature(body, None, Some("")));
     assert!(verify_gateway_signature(
         body,
         Some(&format!("  {signature} ")),
@@ -1212,7 +1213,12 @@ async fn sip_over_tcp_answers_options_and_an_async_call_reports_486_busy() -> Te
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_unreachable_one_a_500(
 ) -> TestResult {
-    let (server, url) = gateway(None, TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (server, url) = gateway(
+        Some("test-gw-secret"),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
     let ringing = TelephoneSystem::over_udp(Phone::Rings).await?;
     let ringing_port = ringing.endpoint().pbx_port;
     let silent = udp().await?;
@@ -1240,7 +1246,7 @@ async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_un
                 "ringTimeoutMs": 1000,
                 "sip": {"pbxHost": "127.0.0.1", "pbxPort": port},
             }),
-            None,
+            Some("test-gw-secret"),
         )
         .await?;
         assert_eq!(status, 200);
@@ -1264,7 +1270,7 @@ async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_un
             "sync": true,
             "sip": {"pbxHost": "127.0.0.1", "pbxPort": closed, "transport": "tcp"},
         }),
-        None,
+        Some("test-gw-secret"),
     )
     .await?;
     assert_eq!(status, 500);
@@ -1276,7 +1282,7 @@ async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_un
     let (status, answer) = post_json(
         &format!("{url}/test"),
         &json!({"sip": {"pbxHost": "127.0.0.1", "pbxPort": closed, "transport": "tcp"}}),
-        None,
+        Some("test-gw-secret"),
     )
     .await?;
     assert_eq!(status, 500);
@@ -1285,13 +1291,25 @@ async fn a_phone_nobody_picks_up_is_a_no_answer_a_silent_pbx_a_failure_and_an_un
         format!("connect ECONNREFUSED 127.0.0.1:{closed}")
     );
     server.stop().await;
+
+    // A gateway started without GATEWAY_SECRET MUST fail closed with 503.
+    let (unconfigured, unconfigured_url) =
+        gateway(None, TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (status, _) = post_json(&format!("{unconfigured_url}/test"), &json!({}), None).await?;
+    assert_eq!(status, 503);
+    unconfigured.stop().await;
     Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_its_challenge(
 ) -> TestResult {
-    let (server, url) = gateway(None, TtsPreference::Only(TtsBackendKind::Synthetic), None).await?;
+    let (server, url) = gateway(
+        Some("test-gw-secret"),
+        TtsPreference::Only(TtsBackendKind::Synthetic),
+        None,
+    )
+    .await?;
     let pbx = udp().await?;
     let rtp = udp().await?;
     let pbx_rtp_port = port_of(&rtp)?;
@@ -1375,7 +1393,7 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
             "dtmfTimeoutMs": 5000,
             "sip": {"pbxHost": "127.0.0.1", "pbxPort": port_of(&pbx)?},
         }),
-        None,
+        Some("test-gw-secret"),
     )
     .await?;
     assert_eq!(status, 200);
@@ -1404,7 +1422,7 @@ async fn a_pbx_that_hangs_up_ends_the_call_and_a_pbx_without_credentials_fails_i
             "sync": true,
             "sip": {"pbxHost": "127.0.0.1", "pbxPort": port_of(&pbx)?},
         }),
-        None,
+        Some("test-gw-secret"),
     )
     .await?;
     assert_eq!(status, 200);

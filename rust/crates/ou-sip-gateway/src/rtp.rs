@@ -696,7 +696,8 @@ impl RtpSession {
     }
 
     /// Where the other end is, from where alone sound is taken, and in what it speaks
-    /// (`configureRemote`).
+    /// (`configureRemote`). Refuses forbidden/SSRF target addresses (link-local, metadata,
+    /// multicast, broadcast, unspecified, and loopback in production).
     pub async fn configure_remote(
         &self,
         remote_ip: &str,
@@ -706,6 +707,16 @@ impl RtpSession {
         telephone_event_payload_type: Option<u64>,
     ) {
         let addr = resolve_ipv4(remote_ip, remote_port).await;
+        if let Some(addr) = addr {
+            if !crate::way::is_allowed_media_or_route_ip(addr.ip()) {
+                tracing::warn!(
+                    "Refused RTP remote target {}:{} blocked by egress guard",
+                    addr.ip(),
+                    addr.port()
+                );
+                return;
+            }
+        }
         let mut st = self.inner.state();
         st.remote_ip = remote_ip.to_string();
         st.remote_port = remote_port;

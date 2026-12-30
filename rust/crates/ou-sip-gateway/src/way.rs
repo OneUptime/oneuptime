@@ -212,7 +212,8 @@ impl Way {
     }
 
     /// Where a request that goes this way over UDP is sent: to the nearest station. None when
-    /// the other end names none, when that is not reached over UDP, or its name is not known.
+    /// the other end names none, when that is not reached over UDP, when its resolved address
+    /// is blocked by the egress guard, or its name is not known.
     pub(crate) async fn station(&self) -> Option<SocketAddr> {
         let nearest = match self.proxies.first() {
             Some(proxy) => uri_in(proxy),
@@ -224,7 +225,33 @@ impl Way {
             return None;
         }
         let address = resolve_host_ipv4(station.host, station.port.unwrap_or(5060));
-        timeout(FINDS_A_NAME_WITHIN, address).await.ok()?.ok()
+        let resolved = timeout(FINDS_A_NAME_WITHIN, address).await.ok()?.ok()?;
+        if !is_allowed_media_or_route_ip(resolved.ip()) {
+            tracing::warn!(
+                "Refused SIP Record-Route/Contact target {} blocked by egress guard",
+                resolved
+            );
+            return None;
+        }
+        Some(resolved)
+    }
+}
+
+/// Whether `ip` is safe for outbound RTP media or SIP Record-Route/Contact UDP packets under
+/// strict production rules (blocking loopback, unspecified, link-local, cloud metadata,
+/// multicast, broadcast, and Kubernetes API host addresses).
+pub(crate) fn is_allowed_media_or_route_ip_strict(ip: std::net::IpAddr) -> bool {
+    ou_http_kit::ssrf::classify_ip(ip) != ou_http_kit::ssrf::AddressTier::Forbidden
+}
+
+pub(crate) fn is_allowed_media_or_route_ip(ip: std::net::IpAddr) -> bool {
+    #[cfg(any(test, feature = "testkit"))]
+    {
+        ip.is_loopback() || is_allowed_media_or_route_ip_strict(ip)
+    }
+    #[cfg(not(any(test, feature = "testkit")))]
+    {
+        is_allowed_media_or_route_ip_strict(ip)
     }
 }
 
@@ -393,10 +420,29 @@ mod tests {
             "<sip:phone@10.0.0.4;transport=tcp>",
             "<sips:phone@10.0.0.4>",
             "<sip:phone@phone.invalid>",
+            "<sip:phone@169.254.169.254:5060>",
+            "<sip:phone@224.0.0.1:5060>",
+            "<sip:phone@0.0.0.0:5060>",
         ] {
             let answer = message("SIP/2.0 200 OK", &format!("Contact: {contact}"))?;
-            assert_eq!(Way::of_answer(&answer, "").station().await, None);
+            assert_eq!(Way::of_answer(&answer, "").station().await, None, "{contact}");
         }
+        for blocked in [
+            "127.0.0.1",
+            "169.254.169.254",
+            "224.0.0.1",
+            "255.255.255.255",
+            "0.0.0.0",
+            "::1",
+            "fd00:ec2::254",
+        ] {
+            assert!(
+                !is_allowed_media_or_route_ip_strict(blocked.parse()?),
+                "must block {blocked}"
+            );
+        }
+        assert!(is_allowed_media_or_route_ip_strict("10.0.0.5".parse()?));
+        assert!(is_allowed_media_or_route_ip_strict("93.184.216.34".parse()?));
         Ok(())
     }
 }

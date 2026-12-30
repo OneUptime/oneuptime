@@ -173,7 +173,35 @@ fn round2(val: f64) -> f64 {
     (val * 100.0).round() / 100.0
 }
 
-async fn apply_postgres_metrics(pool: &PgPool, view: &mut ProbeSchedulingFleetView) {
+/// Cached PostgreSQL probe/monitor-probe counts kept briefly in memory so unauthenticated
+/// scrapes of `/metrics/probe-scheduling` cannot amplify load onto PostgreSQL.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ProbeSchedulingPgCounts {
+    pub(crate) probes_total: u64,
+    pub(crate) probes_connected: u64,
+    pub(crate) monitor_probes_enabled: u64,
+    pub(crate) overdue_monitor_probes: u64,
+}
+
+const PROBE_SCHEDULING_PG_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(10);
+
+async fn apply_postgres_metrics(
+    pool: &PgPool,
+    cache: &parking_lot::Mutex<Option<(std::time::Instant, ProbeSchedulingPgCounts)>>,
+    view: &mut ProbeSchedulingFleetView,
+) {
+    let now = std::time::Instant::now();
+    if let Some((fetched_at, counts)) = *cache.lock() {
+        if now.saturating_duration_since(fetched_at) < PROBE_SCHEDULING_PG_CACHE_TTL {
+            view.probes_total = counts.probes_total;
+            view.probes_connected = counts.probes_connected;
+            view.monitor_probes_enabled = counts.monitor_probes_enabled;
+            view.overdue_monitor_probes = counts.overdue_monitor_probes;
+            return;
+        }
+    }
+
+    let mut counts = ProbeSchedulingPgCounts::default();
     if let Ok(Some(row)) = sqlx::query(
         r#"
         SELECT
@@ -186,9 +214,9 @@ async fn apply_postgres_metrics(pool: &PgPool, view: &mut ProbeSchedulingFleetVi
     .fetch_optional(pool)
     .await
     {
-        view.probes_total =
+        counts.probes_total =
             u64::try_from(row.try_get::<i64, _>("total_probes").unwrap_or(0).max(0)).unwrap_or(0);
-        view.probes_connected =
+        counts.probes_connected =
             u64::try_from(row.try_get::<i64, _>("connected_probes").unwrap_or(0).max(0))
                 .unwrap_or(0);
     }
@@ -205,13 +233,17 @@ async fn apply_postgres_metrics(pool: &PgPool, view: &mut ProbeSchedulingFleetVi
     .fetch_optional(pool)
     .await
     {
-        let enabled =
+        counts.monitor_probes_enabled =
             u64::try_from(row.try_get::<i64, _>("enabled_cnt").unwrap_or(0).max(0)).unwrap_or(0);
-        let overdue =
+        counts.overdue_monitor_probes =
             u64::try_from(row.try_get::<i64, _>("overdue_cnt").unwrap_or(0).max(0)).unwrap_or(0);
-        view.monitor_probes_enabled = enabled;
-        view.overdue_monitor_probes = overdue;
     }
+
+    *cache.lock() = Some((std::time::Instant::now(), counts));
+    view.probes_total = counts.probes_total;
+    view.probes_connected = counts.probes_connected;
+    view.monitor_probes_enabled = counts.monitor_probes_enabled;
+    view.overdue_monitor_probes = counts.overdue_monitor_probes;
 }
 
 /// A replica's view of one lane: what it holds and what it refused.
@@ -443,7 +475,7 @@ pub async fn collect_probe_scheduling_metrics(state: &AdminState) -> ProbeSchedu
     };
     let mut view = aggregate_probe_scheduling(&views, fleet_wide);
     if let Some(pool) = state.postgres_pool() {
-        apply_postgres_metrics(pool, &mut view).await;
+        apply_postgres_metrics(pool, &state.probe_scheduling_pg_cache, &mut view).await;
     }
     view
 }

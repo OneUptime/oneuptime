@@ -1,7 +1,10 @@
 //! OneUptime's own SIP voice gateway, which somebody runs next to their telephone system
 //! (Node `Providers/SipVoiceGateway/*`, `rust/crates/ou-sip-gateway`).
 
+use std::net::IpAddr;
+
 use http::{header, HeaderMap, HeaderName, HeaderValue, Method};
+use ou_http_kit::SsrfPolicy;
 use serde_json::{json, Value};
 use url::Url;
 use uuid::Uuid;
@@ -115,6 +118,43 @@ pub(crate) async fn test(
     Ok(serde_json::from_str(&answer.text).unwrap_or_else(|_| json!({ "ok": true })))
 }
 
+/// Validates a caller-supplied `sipPbxHost` override against the deployment's SSRF policy before
+/// forwarding it to the SIP Voice Gateway (closing loops where `ALLOW_PRIVATE_NETWORK_WEBHOOKS`
+/// reaches an internal gateway and pivots via `sipPbxHost=127.0.0.1` or `169.254.169.254`).
+fn validate_sip_pbx_host(
+    provider: &str,
+    pbx_host: &str,
+    policy: &SsrfPolicy,
+) -> Result<(), TelephonyError> {
+    let trimmed = pbx_host.trim();
+    if trimmed.is_empty()
+        || trimmed
+            .bytes()
+            .any(|b| b == b'\r' || b == b'\n' || b == b'\0')
+    {
+        return Err(missing(&format!(
+            "{provider}: SIP PBX host is missing or contains invalid characters."
+        )));
+    }
+    let bare = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if let Err(err) = policy.validate_hostname(bare) {
+        return Err(missing(&format!(
+            "{provider}: SIP PBX host is blocked by egress guard ({err})."
+        )));
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if let Err(err) = policy.validate_host_and_ips(bare, &[ip]) {
+            return Err(missing(&format!(
+                "{provider}: SIP PBX host is blocked by egress guard ({err})."
+            )));
+        }
+    }
+    Ok(())
+}
+
 async fn ask(
     asker: &Asker,
     config: &AlternativeProviderConfig,
@@ -123,6 +163,13 @@ async fn ask(
     payload: &Value,
 ) -> Result<Answer, TelephonyError> {
     let provider = provider_name(config.kind, true);
+    if let Some(pbx_host) = payload
+        .get("sip")
+        .and_then(|sip| sip.get("pbxHost"))
+        .and_then(Value::as_str)
+    {
+        validate_sip_pbx_host(provider, pbx_host, &asker.ssrf_policy)?;
+    }
     let gateway = config.base_url.trim().trim_end_matches('/');
     if gateway.is_empty() {
         return Err(missing(
@@ -159,5 +206,40 @@ async fn ask(
         Ok(answer)
     } else {
         Err(refused(config, true, &answer))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validate_sip_pbx_host_blocks_forbidden_targets_even_when_private_webhooks_enabled() {
+        let private_ok = SsrfPolicy {
+            allow_private_networks: true,
+            ..SsrfPolicy::default()
+        };
+        for blocked in [
+            "",
+            "127.0.0.1",
+            "::1",
+            "[::1]",
+            "169.254.169.254",
+            "::ffff:169.254.169.254",
+            "localhost",
+            "metadata.google.internal",
+            "pbx.example.com\r\nX-Injected: 1",
+        ] {
+            assert!(
+                validate_sip_pbx_host("SIP Voice Gateway", blocked, &private_ok).is_err(),
+                "must refuse sipPbxHost: {blocked:?}"
+            );
+        }
+        assert!(validate_sip_pbx_host("SIP Voice Gateway", "10.0.1.5", &private_ok).is_ok());
+        assert!(validate_sip_pbx_host("SIP Voice Gateway", "pbx.example.com", &private_ok).is_ok());
+        // Strict policy blocks RFC1918 IP literals too.
+        let strict = SsrfPolicy::default();
+        assert!(validate_sip_pbx_host("SIP Voice Gateway", "10.0.1.5", &strict).is_err());
+        assert!(validate_sip_pbx_host("SIP Voice Gateway", "pbx.example.com", &strict).is_ok());
     }
 }
