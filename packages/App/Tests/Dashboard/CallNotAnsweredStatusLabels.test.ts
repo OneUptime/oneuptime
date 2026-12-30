@@ -126,8 +126,10 @@ describe("a call not answered in the person's on-call timeline", () => {
       expect(option.label).toBe(
         {
           [UserNotificationStatus.NotAnswered.toString()]: "Not answered",
-          // A message's, as the bare word is a figure's (MeaningKeys).
+          // A message's: the bare words are a figure's and a step's (MeaningKeys).
           [UserNotificationStatus.Held.toString()]: "Held (message status)",
+          [UserNotificationStatus.Skipped.toString()]:
+            "Skipped (message status)",
         }[option.value.toString()] || option.value,
       );
     }

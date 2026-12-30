@@ -155,9 +155,9 @@ Ved hvert vaktskifte får kanalene til en vaktpolicy vite hvem som har vakt, i �
 
 > 📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then @bob.
 
-- Payments lenker til policyen i OneUptime. Når policyen tilkaller mer enn én tidsplan, nevner linjen også tidsplanen: Payments (Primary).
+- Payments lenker til policyen i OneUptime. Når policyen tilkaller mer enn én vaktplan, nevner linjen også vaktplanen: Payments (Primary).
 - En person nevnes med Slack-navnet sitt når vedkommende har koblet Slack-kontoen sin til OneUptime, og med navnet sitt i OneUptime frem til da, i hver vaktmelding: vaktskifter, overstyringer og personer som legges til i policyen eller tas ut. Noen som er invitert, men ennå ikke har blitt medlem av prosjektet, nevnes med navnet som ble skrevet inn med invitasjonen, eller som "someone who hasn't joined the project yet", aldri med e-postadressen sin, her og i policyens feed. En person uten navn i OneUptime nevnes med delen av e-postadressen sin før @. Tidspunkter vises i hver lesers egen tidssone.
-- Når flere av policyens eskaleringsregler tilkaller den samme tidsplanen, publiseres hvert vaktskifte én gang, ikke én gang per regel.
+- Når flere av policyens eskaleringsregler tilkaller den samme vaktplanen, publiseres hvert vaktskifte én gang, ikke én gang per regel.
 
 En regel publiserer det den valgte i steget **Oppdateringer**, og en ny regel starter med **Bare viktige oppdateringer**: hvem som har vakt nå, og når ingen har det. Det gjør også en regel som er opprettet via API-et eller med Terraform uten `updatesToPost`: send `"updatesToPost": null` for alle oppdateringer. En endring uten `updatesToPost` beholder oppdateringene regelen publiserer.
 
@@ -165,9 +165,9 @@ En regel publiserer det den valgte i steget **Oppdateringer**, og en ny regel st
 | --- | --- |
 | **Hvem som har vakt nå** | Linjen over, ved hvert vaktskifte, og når den som har vakt, blir medlem av prosjektet i løpet av turen sin: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
 | **Hvem som har vakt neste gang** | Hvem som tar over ved neste vaktskifte, og når: på slutten av den linjen, eller i en egen linje for en regel som ikke publiserer hvem som har vakt nå. Har den neste ennå ikke blitt medlem av prosjektet, tar ingen over, og linjen sier hvorfor: "📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
-| **Ingen har vakt** | En tidsplan som står uten noen på vakt, slik at varsler som når den, ikke tilkaller noen: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." Også turen til noen som ennå ikke har blitt medlem av prosjektet, siden ingenting tilkaller vedkommende før det skjer: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
+| **Ingen har vakt** | En vaktplan som står uten noen på vakt, slik at varsler som når den, ikke tilkaller noen: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." Også turen til noen som ennå ikke har blitt medlem av prosjektet, siden ingenting tilkaller vedkommende før det skjer: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **Brukeroverstyringer** | En overstyring lagt til, endret eller trukket tilbake: hvem som er borte, og hvem som dekker. |
-| **Endringer i policyen** | Tidsplaner, personer og team som er lagt til i eskaleringsreglene eller tatt ut. |
+| **Endringer i policyen** | Vaktplaner, personer og team som er lagt til i eskaleringsreglene eller tatt ut. |
 | **Eiere** | Eiere lagt til og fjernet. |
 
 En kanal får én melding per vaktskifte, også når to regler publiserer i den. En vaktregel som ble lagret før regler valgte oppdateringene sine, publiserer alle, som før.
@@ -295,7 +295,7 @@ OneUptime svarer bare på det som er rettet til den.
 
 ## Tilkall noen fra Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` tilkaller Nawaz med en gang. Han får en telefonsamtale, en SMS, en pushvarsling eller en e-post, slik hans egne vaktregler sier, og hver av dem forteller ham hvem som tilkalte ham, gjennom hvilket team eller hvilken vaktplan, og meldingen din. Hvor du kjører kommandoen, avgjør hva tilkallingen gjelder:
+`/oneuptime page @nawaz The checkout API is throwing 500s` tilkaller Nawaz med en gang. Han får en telefonsamtale, en SMS, en pushvarsling eller en e-post, slik hans «Slik når man meg» sier, og hver av dem forteller ham hvem som tilkalte ham, gjennom hvilket team eller hvilken vaktplan, og meldingen din. Hvor du kjører kommandoen, avgjør hva tilkallingen gjelder:
 
 - **I en hendelses eller et varsels egen kanal**, den OneUptime opprettet for den, gjelder tilkallingen den hendelsen eller det varselet, og ingenting nytt opprettes. En melding er valgfri der: `/oneuptime page @nawaz` er nok. Personene du tilkaller, tilkalles til en av dem svarer, fra tilkallingen eller ved å bekrefte hendelsen eller varselet; bekrefter noen andre, stopper ikke tilkallingen, men løses den, stopper den.
 - **Alle andre steder**, for eksempel i en annen kanal, en direktemelding, appens fane **Home** eller kanalen til en løst hendelse eller et løst varsel, oppretter OneUptime et varsel med meldingen din som tittel og tilkaller til noen bekrefter varselet. Skjemaet sier det, og det gjør også svaret bare du ser, før noen tilkalles.
@@ -373,7 +373,7 @@ Når prosjektets offentlige notater må godkjennes og du slår på Slack for **G
 - Når en Slack-administrator avinstallerer OneUptime fra arbeidsområdet eller trekker tilbake tilgangen, kobles ingenting fra i OneUptime. Prosjektets Slack-kort sier **Fungerer ikke** med en gang, og Prosjekteier og Prosjektadministrator får en e-post. Trykk **Koble til på nytt** på kortet for å installere den igjen: Varslingsreglene og sammendragene beholdes.
 
 > [!WARNING]
-> Å avinstallere kobler også fra hvert medlems egen Slack-konto i prosjektet, og fjerner Slack-varslingsmetodene og vaktreglene som brukte dem. De som ble tilkalt i Slack, tilkalles via de andre varslingsmetodene sine til de legger til Slack igjen.
+> Å avinstallere kobler også fra hvert medlems egen Slack-konto i prosjektet, og fjerner Slack-varslingsmetodene og trinnene i «Slik når man meg» som brukte dem. De som ble tilkalt i Slack, tilkalles via de andre varslingsmetodene sine til de legger til Slack igjen.
 
 ## Dine Slack-data
 

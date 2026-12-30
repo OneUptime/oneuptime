@@ -45,7 +45,7 @@ flowchart TB
     SignIn["Du logger ind:<br/>adgangskode, Google,<br/>Microsoft, adgangsnøgle<br/>eller SSO"]
     Allow["Du tillader notifikationer"]
     Register["Appen registrerer<br/>telefonen i hvert<br/>af dine projekter"]
-    Rules["Hvert projekt viser<br/>telefonen, med<br/>standardvagtreglerne"]
+    Rules["Hvert projekt føjer<br/>telefonen til dit<br/>»Sådan når man mig«"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -66,7 +66,7 @@ Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din god
 ### Tillad notifikationer
 Når Android spørger, om OneUptime On-Call må sende notifikationer, trykker du på **Tillad**. Android 13 og nyere spørger; ældre versioner tillader dem, så længe du ikke slår dem fra.
 
-Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt viser den blandt dine push-enheder med standardvagtreglerne, så dine alarmer når den fra nu af.
+Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt viser den blandt dine push-enheder og føjer den til dit »Sådan når man mig«, så dine alarmer når den fra nu af.
 :::
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
@@ -117,7 +117,7 @@ Tryk på **Alarm Sound** under kontakten. Ud over telefonens egen lyd tilbyder a
 En advarsel spiller sin lyd én gang. Slå **Ring Until Answered** til under alarmlyden, så bliver den ved med at ringe, til du åbner eller afviser den, i op til 10 minutter.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen gjort lydløs på samme måde som om natten for at høre, hvad en advarsel vil gøre.
+Kun vagtalarmer ringer igennem, og kun fra trin i »Sådan når man mig«, der er sat til **Kritisk advarsel**, standarden. Et trin sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen gjort lydløs på samme måde som om natten for at høre, hvad en advarsel vil gøre.
 
 I versioner nyere end 1.8.0 ringer en kritisk advarsel som en alarm, så du også hører den på en telefon sat til vibration eller lydløs. Til og med 1.8.0 ringer den kun igennem Forstyr ikke: opdater appen.
 
@@ -141,7 +141,7 @@ Slå **Biometric Unlock** til under **Settings** i appen, så spørger appen om 
 ## Opdater, log ud eller afinstaller
 
 - **Opdater.** Google Play opdaterer appen. Til APK'en installerer du den nyeste oven på. Appens version står nederst på dens skærm **Settings**.
-- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner telefonen fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
+- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner telefonen fra dine push-enheder i alle projekter, sammen med dens trin i »Sådan når man mig«. Logger du ind igen, kommer den tilbage med standardtrinnene.
 - **Afinstaller.** Fjern appen som enhver anden. Var du stadig logget ind, bliver telefonen på din liste, indtil et push til den mislykkes: OneUptime markerer den så som **Modtager ikke notifikationer**. Slet den post med **Slet**: installerer du appen igen og logger ind, tilføjes telefonen som en ny post med standardreglerne.
 
 ## Fejlfinding

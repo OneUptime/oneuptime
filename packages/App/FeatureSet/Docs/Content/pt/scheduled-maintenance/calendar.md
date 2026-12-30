@@ -63,7 +63,7 @@ Os papéis que criam, editam e excluem eventos de manutenção adicionam, altera
 
 ## O link de calendário da equipe
 
-**Subscrever o calendário**, abaixo do calendário, abre o link de calendário do projeto: um único link iCalendar (`.ics`) secreto que coloca cada evento de manutenção do projeto no Google Agenda, no Outlook, no Calendário da Apple ou em qualquer app que assine um calendário por URL.
+**Assinar o calendário**, abaixo do calendário, abre o link de calendário do projeto: um único link iCalendar (`.ics`) secreto que coloca cada evento de manutenção do projeto no Google Agenda, no Outlook, no Calendário da Apple ou em qualquer app que assine um calendário por URL.
 
 :::steps
 ### Publique o link
@@ -111,10 +111,10 @@ O calendário contém cada evento de 90 dias atrás até um ano à frente, até 
 
 ## O calendário de uma página de status
 
-As pessoas que acompanham uma página de status podem colocar a manutenção programada dela no próprio calendário. Na página de eventos programados da página de status, **Subscrever o calendário** oferece o Google Agenda, o app de calendário do dispositivo delas ou o link para copiar. O link é o endereço da página seguido de `/maintenance.ics`, como `https://status.example.com/maintenance.ics`.
+As pessoas que acompanham uma página de status podem colocar a manutenção programada dela no próprio calendário. Na página de eventos programados da página de status, **Assinar o calendário** oferece o Google Agenda, o app de calendário do dispositivo delas ou o link para copiar. O link é o endereço da página seguido de `/maintenance.ics`, como `https://status.example.com/maintenance.ics`.
 
 - **O que ele contém.** Exatamente o que a página mostra: os eventos da janela de histórico da página, cada evento que ainda vai começar e cada um em andamento, enquanto **Visível na página de status** estiver ativado, e a partir do seu **Publicar em**, se você escolheu um. O que cada evento afeta é nomeado como a página nomeia os seus recursos, nunca pelos nomes dos seus monitores.
-- **Uma página privada.** Um app de calendário não consegue entrar, então uma página privada não oferece **Subscrever o calendário**, e o link dela entrega um calendário vazio que diz que a página é privada.
+- **Uma página privada.** Um app de calendário não consegue entrar, então uma página privada não oferece **Assinar o calendário**, e o link dela entrega um calendário vazio que diz que a página é privada.
 - **Um evento.** **Adicionar ao calendário** na página de um evento adiciona só esse evento: o Google Agenda abre com ele preenchido, ou ele é baixado como um arquivo que o app de calendário do dispositivo abre. Funciona também em uma página privada, para um visitante que entrou, e não é oferecido depois que o evento termina.
 
 ## O que um evento do calendário contém
@@ -139,7 +139,7 @@ Os apps de calendário leem um link assinado no seu próprio ritmo. O Google Age
 ## Solução de problemas
 
 :::details O app de calendário parou de mostrar eventos novos
-O link foi gerado de novo ou desativado: abra **Subscrever o calendário** para ver o status dele. Um link gerado de novo precisa ser assinado outra vez com o link novo; um link desativado volta com **Ativar link**.
+O link foi gerado de novo ou desativado: abra **Assinar o calendário** para ver o status dele. Um link gerado de novo precisa ser assinado outra vez com o link novo; um link desativado volta com **Ativar link**.
 :::
 
 :::details O Google Agenda não consegue adicionar o link

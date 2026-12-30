@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"當時待命的人"| person["被呼叫的人"]
     team -->|"每位成員"| person
     user -->|"直接"| person
-    person --> rules["其待命規則"]
+    person --> rules["其「如何聯絡我」"]
     rules --> methods["其通知方式"]
 ```
 

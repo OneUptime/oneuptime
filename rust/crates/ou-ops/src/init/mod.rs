@@ -25,7 +25,6 @@
 use std::collections::HashMap;
 use std::fs;
 use std::io::IsTerminal;
-use std::os::unix::fs::symlink;
 use std::path::{Path, PathBuf};
 
 use chrono::{DateTime, Utc};
@@ -37,6 +36,7 @@ use crate::doctor::config_checks::SHIPPED_CNAME_PLACEHOLDER;
 use crate::files::{
     not_written_reason_of, unreadable_finding_of, write_file_atomically, PRIVATE_MODE,
 };
+use crate::modes::link_to;
 use crate::preflight_checks::{
     default_is_port_in_use, default_lookup_host, detected_local_ipv4, DnsLookup, HostInfo,
 };
@@ -970,7 +970,7 @@ fn is_check_skipped(
 fn link_compose_env(folder: &Path, console: &mut Console<'_>) -> bool {
     let link = folder.join(COMPOSE_ENV_FILE);
     if fs::symlink_metadata(&link).is_err() {
-        return match symlink(CONFIG_FILE, &link) {
+        return match link_to(CONFIG_FILE, &link) {
             Ok(()) => {
                 console.say(&line(OK, &format!("Made {COMPOSE_ENV_FILE} a link to {CONFIG_FILE}, the file docker compose reads its settings from by itself.")));
                 true

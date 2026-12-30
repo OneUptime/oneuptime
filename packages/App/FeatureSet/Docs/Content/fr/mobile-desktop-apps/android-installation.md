@@ -45,7 +45,7 @@ flowchart TB
     SignIn["Vous vous connectez :<br/>mot de passe, Google,<br/>Microsoft, clé d'accès<br/>ou SSO"]
     Allow["Vous autorisez<br/>les notifications"]
     Register["L'application enregistre<br/>le téléphone dans<br/>chaque projet"]
-    Rules["Chaque projet<br/>liste le téléphone,<br/>avec les règles<br/>d'astreinte par défaut"]
+    Rules["Chaque projet ajoute<br/>le téléphone à votre<br/>« Comment me joindre »"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -66,7 +66,7 @@ Si l'authentification à deux facteurs est activée, saisissez le code à six ch
 ### Autoriser les notifications
 Quand Android demande si OneUptime On-Call peut envoyer des notifications, appuyez sur **Autoriser**. Android 13 et versions ultérieures le demandent ; les versions antérieures les autorisent tant que vous ne les désactivez pas.
 
-L'application enregistre ensuite le téléphone dans chacun de vos projets. Chaque projet le liste parmi vos appareils push, avec les règles d'astreinte par défaut, pour que vos alertes lui parviennent désormais.
+L'application enregistre ensuite le téléphone dans chacun de vos projets. Chaque projet le liste parmi vos appareils push et l'ajoute à votre « Comment me joindre », pour que vos alertes lui parviennent désormais.
 :::
 
 L'application affiche un projet à la fois : appuyez sur le nom du projet en haut d'un écran pour en changer. Un projet qui exige l'authentification unique est marqué **SSO Required** sous **Settings → Manage Projects** jusqu'à ce que vous y appuyiez sur **Authenticate with SSO**.
@@ -117,7 +117,7 @@ Appuyez sur **Alarm Sound** sous l'interrupteur. En plus du son du téléphone, 
 Une alerte joue son signal une seule fois. Activez **Ring Until Answered** sous le son d'alarme : elle continue alors de sonner jusqu'à ce que vous l'ouvriez ou la balayiez, pendant 10 minutes au plus.
 :::
 
-Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des règles d'astreinte réglées sur **Alerte critique**, la valeur par défaut. Une règle sur **Standard** suit les réglages du téléphone quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** avec le téléphone en silencieux comme vous le mettez la nuit, pour entendre ce que fera une alerte.
+Seules les alertes d'astreinte sonnent malgré tout, et seulement celles des étapes de « Comment me joindre » réglées sur **Alerte critique**, la valeur par défaut. Une étape sur **Standard** suit les réglages du téléphone quoi qu'indique l'interrupteur : vous pouvez ainsi être réveillé pour un incident critique et alerté discrètement pour un incident mineur. Envoyez une **Notification de test** avec le téléphone en silencieux comme vous le mettez la nuit, pour entendre ce que fera une alerte.
 
 Dans les versions ultérieures à la 1.8.0, une alerte critique sonne comme une alarme : vous l'entendez donc aussi sur un téléphone en vibreur ou en silencieux. Jusqu'à la 1.8.0, elle ne sonne qu'à travers Ne pas déranger : mettez l'application à jour.
 
@@ -141,7 +141,7 @@ Activez **Biometric Unlock** sous **Settings** dans l'application, et elle vous 
 ## Mettre à jour, se déconnecter ou désinstaller
 
 - **Mettre à jour.** Google Play met l'application à jour. Pour l'APK, installez le plus récent par-dessus. La version de l'application figure en bas de son écran **Settings**.
-- **Se déconnecter.** **Settings → Sign Out** vous déconnecte et retire le téléphone de vos appareils push dans chaque projet, avec ses règles d'astreinte. Si vous vous reconnectez, il revient avec les règles par défaut.
+- **Se déconnecter.** **Settings → Sign Out** vous déconnecte et retire le téléphone de vos appareils push dans chaque projet, avec ses étapes dans « Comment me joindre ». Si vous vous reconnectez, il revient avec les étapes par défaut.
 - **Désinstaller.** Supprimez l'application comme toute autre. Si vous étiez encore connecté, le téléphone reste dans votre liste jusqu'à ce qu'un push vers lui échoue : OneUptime le marque alors **Ne reçoit pas de notifications**. Supprimez cette entrée avec **Supprimer** : si vous réinstallez l'application et vous connectez, le téléphone est ajouté comme nouvelle entrée, avec les règles par défaut.
 
 ## Dépannage

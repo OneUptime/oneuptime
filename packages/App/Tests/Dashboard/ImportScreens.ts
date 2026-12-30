@@ -14,6 +14,33 @@ import {
 
 const PACKAGES: string = path.resolve(__dirname, "../../..");
 
+const SOURCE_FILE: RegExp = /\.tsx?$/;
+
+// Every source file under a folder of the packages, by its path from there.
+function filesUnder(folder: string): Array<string> {
+  return fs
+    .readdirSync(path.join(PACKAGES, folder), { withFileTypes: true })
+    .flatMap((entry: fs.Dirent): Array<string> => {
+      const inside: string = `${folder}/${entry.name}`;
+
+      if (entry.isDirectory()) {
+        return filesUnder(inside);
+      }
+
+      return SOURCE_FILE.test(entry.name) ? [inside] : [];
+    })
+    .sort();
+}
+
+/*
+ * Import from Grafana or Datadog, and Import Alerts (#22195): both dialogs,
+ * and what the converters say of each panel, variable and rule.
+ */
+const OBSERVABILITY_IMPORT: ReadonlyArray<string> = [
+  ...filesUnder("App/FeatureSet/Dashboard/src/Components/ObservabilityImport"),
+  ...filesUnder("Common/Utils/ObservabilityImport"),
+];
+
 export const IMPORT_SCREENS: ReadonlyArray<string> = [
   // Any model's JSON import and export (monitor groups, status pages...).
   "Common/UI/Components/ImportExport/ImportModelsModal.tsx",
@@ -27,6 +54,7 @@ export const IMPORT_SCREENS: ReadonlyArray<string> = [
   // Network > Settings > Auto Import Rules, its form and its run dialog.
   "App/FeatureSet/Dashboard/src/Pages/NetworkDevice/Settings/AutoImportRules.tsx",
   "App/FeatureSet/Dashboard/src/Components/NetworkAutomation/RunAutoImportRuleModal.tsx",
+  ...OBSERVABILITY_IMPORT,
 ];
 
 // The JSON import's files, which the Admin Dashboard draws too.

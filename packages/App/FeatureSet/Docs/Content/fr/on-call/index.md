@@ -28,7 +28,7 @@ flowchart TB
 1. Un nouvel incident, une nouvelle alerte ou un nouvel épisode exécute aussitôt ses politiques d'astreinte : celles choisies sur lui, et celles qu'ajoutent ses règles d'astreinte. Chaque politique s'exécute de son côté. Une règle d'astreinte réglée sur **Uniquement pendant les heures ouvrées** fait attendre les politiques qu'elle ajoute jusqu'au début de ces heures.
 2. La première règle d'escalade d'une politique alerte tout de suite : qui est d'astreinte en ce moment dans ses plannings, chaque membre de ses équipes et les personnes qu'elle nomme.
 3. Si l'une d'elles est absente, un remplacement d'utilisateur envoie son alerte à la personne qui la remplace, ou la saute.
-4. Chaque personne est jointe selon ses règles d'astreinte personnelles : quelle méthode est essayée, et au bout de combien de temps. Une alerte sans règle la joint quand même sur les méthodes qu'elle a vérifiées.
+4. Chaque personne est jointe comme l'indique son « Comment me joindre » : quelle méthode est essayée, et au bout de combien de temps. Une alerte sans règle la joint quand même sur les méthodes qu'elle a vérifiées.
 5. Si personne ne prend en compte avant la fin de l'attente de la règle, la règle suivante alerte. Après la dernière, la politique recommence si elle se répète, et sinon s'arrête.
 
 Prendre en compte ou résoudre l'incident, l'alerte ou l'épisode arrête toute politique qui alerte encore pour lui. OneUptime fait avancer les politiques en cours chaque minute et consigne chaque exécution, règle par règle, dans les **Journaux d'exécution**.
@@ -51,7 +51,7 @@ Les mots utilisés dans tout OneUptime se trouvent dans le [Glossaire](/docs/int
 | Comment me joindre | Comment une personne est jointe : par quelle méthode, et au bout de combien de temps | [Comment me joindre](/docs/notifications/on-call-rules) |
 | Politique d'appels entrants | Un numéro de téléphone qui fait sonner la personne d'astreinte | [Politique d'appels entrants](/docs/on-call/incoming-call-policy) |
 
-Les politiques, les règles d'escalade, les plannings et les remplacements appartiennent au projet, sous **Astreinte**. Les méthodes de notification et les règles d'astreinte personnelles appartiennent à chaque personne, sous **Paramètres utilisateur** : un administrateur peut consulter la configuration de quelqu'un, mais seule cette personne peut vérifier son téléphone ou son e-mail. Voir [Comment OneUptime vous joint](/docs/notifications/index).
+Les politiques, les règles d'escalade, les plannings et les remplacements appartiennent au projet, sous **Astreinte**. Les méthodes de notification et « Comment me joindre » appartiennent à chaque personne, sous **Paramètres utilisateur** : un administrateur peut consulter la configuration de quelqu'un, mais seule cette personne peut vérifier son téléphone ou son e-mail. Voir [Comment OneUptime vous joint](/docs/notifications/index).
 
 ## Mettre en place l'astreinte
 

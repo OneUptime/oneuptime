@@ -253,17 +253,6 @@ export function buildFleet(scenario, loadedAt, latestVersionOf) {
           : new Date(loadedAt - 15 * 1000),
       };
     }),
-    ResourceAiAgent: times(size.aiAgents, (number) => {
-      return {
-        _id: uuid("2a000000", number),
-        resourceType: "Host",
-        resourceId: uuid("21000000", number),
-        resourceIdentifier: hostName(number),
-        connectionStatus: "connected",
-        agentVersion: SERVER_VERSION,
-        lastAliveAt: new Date(loadedAt - 30 * 1000),
-      };
-    }),
     Monitor: times(size.serverMonitors, (number) => {
       return {
         _id: uuid("2b000000", number),
@@ -330,7 +319,6 @@ export function buildFleet(scenario, loadedAt, latestVersionOf) {
     CephCluster: [],
     DeviceManagementConnection: [],
     DockerSwarmCluster: [],
-    KubernetesAiAgent: [],
     NetworkControllerConnection: [],
     OpenStackCloud: [],
     StorageArray: [],
@@ -344,4 +332,42 @@ export function buildFleet(scenario, loadedAt, latestVersionOf) {
   }
 
   return fleet;
+}
+
+/*
+ * The AI agents of this fleet, as their own route answers them: a host's, a
+ * Docker host's that stopped, and a cluster's that was never updated.
+ */
+export function buildAiAgents(scenario, loadedAt) {
+  const agents = [
+    {
+      resourceType: "Host",
+      resourceId: uuid("21000000", 1),
+      resourceName: hostName(1),
+    },
+    {
+      resourceType: "DockerHost",
+      resourceId: uuid("22000000", 1),
+      resourceName: `docker-${siteOf(1)}-1`,
+      isOnline: Boolean(scenario.isCalm),
+    },
+    {
+      resourceType: "KubernetesCluster",
+      resourceId: uuid("24000000", 1),
+      resourceName: `k8s-${siteOf(1)}-1`,
+      agentVersion: scenario.isCalm ? SERVER_VERSION : OLD_RELEASE,
+    },
+  ];
+  const size = SIZES[scenario.fleet] || NO_FLEET;
+
+  return times(size.aiAgents, (number) => {
+    const agent = {
+      agentId: uuid("2a000000", number),
+      isOnline: true,
+      agentVersion: SERVER_VERSION,
+      ...agents[number - 1],
+    };
+    const lastAlive = loadedAt - (agent.isOnline ? 30 * 1000 : 3 * HOUR);
+    return { ...agent, lastAliveAt: new Date(lastAlive).toISOString() };
+  });
 }

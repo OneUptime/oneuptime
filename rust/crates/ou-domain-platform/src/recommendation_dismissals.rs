@@ -53,7 +53,7 @@ const CHANGES: CallerGuard =
     CallerGuard::thrown(&[Check::SignedIn, Check::TenantScoped, Check::CanWrite]);
 
 /// Mounts the routes.
-pub fn routes() -> Router<Arc<PlatformDomainState>> {
+pub(crate) fn routes() -> Router<Arc<PlatformDomainState>> {
     Router::new()
         .route("/recommendation-dismissal/read", post(post_read))
         .route("/recommendation-dismissal/dismiss", post(post_dismiss))

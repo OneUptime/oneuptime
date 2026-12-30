@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"тот, кто<br/>дежурит"| person["Оповещённый<br/>человек"]
     team -->|"каждый<br/>участник"| person
     user -->|"напрямую"| person
-    person --> rules["Его правила<br/>дежурства"]
+    person --> rules["Его<br/>«Как со мной связаться»"]
     rules --> methods["Его методы<br/>уведомлений"]
 ```
 

@@ -28,7 +28,7 @@ flowchart TB
 1. En ny incident, ett nytt larm eller en ny episod kör sina jourpolicyer direkt: de som valts på den och de som dess jourregler lägger till. Varje policy körs för sig. En jourregel inställd på **Endast under arbetstid** låter de policyer den lägger till vänta tills arbetstiden börjar.
 2. En policys första eskaleringsregel larmar direkt: den som har jour i dess scheman just nu, varje medlem i dess team och personerna den nämner.
 3. Om någon av dem är borta skickar en användaråsidosättning utlarmningen till personen som täcker upp för hen, eller hoppar över hen.
-4. Varje person nås via sina personliga jourregler: vilken av hens metoder som provas, och efter hur lång tid. En utlarmning utan regel når ändå personen på de metoder hen har verifierat.
+4. Varje person nås så som hens ”Så når man mig” säger: vilken av hens metoder som provas, och efter hur lång tid. En utlarmning utan regel når ändå personen på de metoder hen har verifierat.
 5. Om ingen bekräftar innan regelns väntetid har gått ut larmar nästa regel. Efter den sista börjar policyn om ifall den upprepas, och annars slutar den.
 
 Att bekräfta eller lösa incidenten, larmet eller episoden stoppar varje policy som fortfarande larmar för den. OneUptime för körande policyer ett steg vidare varje minut och registrerar varje körning, regel för regel, i **Exekveringsloggar**.
@@ -51,7 +51,7 @@ Orden som används i hela OneUptime finns samlade på sidan [Ordlista](/docs/int
 | Så når man mig | Hur en person nås: vilken metod, och efter hur lång tid | [Så når man mig](/docs/notifications/on-call-rules) |
 | Policy för inkommande samtal | Ett telefonnummer som ringer till den som har jour | [Policy för inkommande samtal](/docs/on-call/incoming-call-policy) |
 
-Policyer, eskaleringsregler, scheman och åsidosättningar hör till projektet, under **Jour**. Aviseringsmetoder och personliga jourregler hör till varje person, under **Användarinställningar**: en administratör kan titta på någons inställningar, men bara personen själv kan verifiera sin telefon eller e-post. Se [Så når OneUptime dig](/docs/notifications/index).
+Policyer, eskaleringsregler, scheman och åsidosättningar hör till projektet, under **Jour**. Aviseringsmetoder och ”Så når man mig” hör till varje person, under **Användarinställningar**: en administratör kan titta på någons inställningar, men bara personen själv kan verifiera sin telefon eller e-post. Se [Så når OneUptime dig](/docs/notifications/index).
 
 ## Konfigurera jour
 

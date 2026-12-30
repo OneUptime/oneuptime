@@ -233,7 +233,7 @@ Digitar `incident` ou `maintenance` para o bot do OneUptime abre um formulário 
 
 ## Acionar alguém pelo Microsoft Teams
 
-Em um canal ou em um chat em grupo, `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` aciona o Nawaz na hora. Ele recebe uma ligação, um SMS, uma notificação push ou um e-mail, conforme as próprias regras de plantão dele, e cada um diz a ele quem o acionou, por qual equipe ou agendamento, e a sua mensagem. Onde você envia o comando decide sobre o que é o acionamento:
+Em um canal ou em um chat em grupo, `@OneUptime page @Nawaz Dhandala The checkout API is throwing 500s` aciona o Nawaz na hora. Ele recebe uma ligação, um SMS, uma notificação push ou um e-mail, como diz o “Como me contatar” dele, e cada um diz a ele quem o acionou, por qual equipe ou agendamento, e a sua mensagem. Onde você envia o comando decide sobre o que é o acionamento:
 
 - **No canal próprio de um incidente ou de um alerta**, aquele que o OneUptime criou para ele, o acionamento é sobre esse incidente ou esse alerta, e nada novo é criado. Ali a mensagem é opcional: basta `@OneUptime page @Nawaz Dhandala`. As pessoas que você aciona são acionadas até que uma delas responda, pelo próprio acionamento ou confirmando o incidente ou o alerta; se outra pessoa o confirmar, o acionamento continua, e resolvê-lo o encerra.
 - **Em qualquer outro lugar**, como outro canal, um chat em grupo, um chat pessoal com o bot ou o canal de um incidente ou de um alerta já resolvido, o OneUptime cria um alerta cujo título é a sua mensagem, e aciona até que alguém confirme o alerta. O cartão diz isso, e o acionamento mostrado na conversa nomeia o alerta.
@@ -309,7 +309,7 @@ Quando as notas públicas do seu projeto precisam de aprovação e você ativa o
 - **Uninstall OneUptime from Microsoft Teams**, em **Configurações do projeto** > **Espaço de trabalho** > **Microsoft Teams**, desconecta o projeto. O OneUptime para de publicar no Microsoft Teams, e os menus **Espaço de trabalho** deixam de listá-lo. As regras de notificação e os resumos são mantidos para quando você conectar de novo.
 
 > [!WARNING]
-> Desinstalar também desvincula a conta do Microsoft Teams de cada membro do projeto, e remove os métodos de notificação do Microsoft Teams e as regras de plantão que os usavam. Um projeto fica conectado a uma única organização do Microsoft 365: para movê-lo para outra, escolha em vez disso **Connect a Different Organization** no mesmo menu. Ele desinstala o OneUptime da mesma forma e depois pede o consentimento a um administrador do Microsoft 365 da outra organização.
+> Desinstalar também desvincula a conta do Microsoft Teams de cada membro do projeto, e remove os métodos de notificação do Microsoft Teams e as etapas de “Como me contatar” que os usavam. Um projeto fica conectado a uma única organização do Microsoft 365: para movê-lo para outra, escolha em vez disso **Connect a Different Organization** no mesmo menu. Ele desinstala o OneUptime da mesma forma e depois pede o consentimento a um administrador do Microsoft 365 da outra organização.
 
 ## Solução de problemas
 

@@ -230,7 +230,7 @@ Les connexions vers les adresses de bouclage (`localhost`, `127.0.0.1`), de lien
 
 ## Paging
 
-Alerter des personnes depuis un flux de travail : chacune reçoit un appel, un SMS, une notification push ou un e-mail, comme le prévoient ses propres règles d'astreinte, jusqu'à ce que quelqu'un accuse réception. Il y a un bloc pour chaque façon de dire qui alerter. Dans le panneau **Ajouter un composant**, cherchez `page`.
+Alerter des personnes depuis un flux de travail : chacune reçoit un appel, un SMS, une notification push ou un e-mail, comme l'indique son « Comment me joindre », jusqu'à ce que quelqu'un accuse réception. Il y a un bloc pour chaque façon de dire qui alerter. Dans le panneau **Ajouter un composant**, cherchez `page`.
 
 | Bloc                        | Qui il alerte |
 | --------------------------- | ------------- |
@@ -258,7 +258,7 @@ Quand vous créez un flux de travail, les modèles sous **Astreinte** ont celui-
 | **Titre** et **Message** | Pour une nouvelle alerte. OneUptime crée une alerte à partir d'eux, et elle reste parmi vos alertes comme n'importe quelle autre. |
 | **ID d'incident** ou **ID d'alerte** | Pour un incident ou une alerte qui existe déjà, en général celui par lequel le flux de travail a commencé : `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Appeler en tant que** | Pour un incident ou une alerte qui existe déjà, sous **Plus de champs**. Les **Intervenants** le prennent en charge. Les **Observateurs** sont tenus informés pendant que d'autres répondent : accuser réception de leur appel indique seulement qu'ils l'ont vu, et l'incident ou l'alerte n'est pas acquitté. |
-| **Gravité** | Pour une nouvelle alerte, sous **Plus de champs**. Elle décide lesquelles des règles d'astreinte de chaque personne l'alertent. Laissée vide, c'est la plus grave du projet. |
+| **Gravité** | Pour une nouvelle alerte, sous **Plus de champs**. Elle décide quelles étapes du « Comment me joindre » de chaque personne l'alertent. Laissée vide, c'est la plus grave du projet. |
 
 Un bloc ajouté à un flux de travail qui commence par un incident ou une alerte est déjà réglé pour alerter à propos de cet enregistrement : il ne demande plus que qui alerter.
 

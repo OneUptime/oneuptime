@@ -60,7 +60,7 @@ Ga naar **Incidenten** > **Werkruimte** > **Mattermost** en maak een regel aan. 
 
 Het toegangstoken van de bot wordt alleen op de OneUptime-server bewaard, versleuteld samen met de andere geheimen van het project, en wordt nooit meer getoond. Het serveradres, de teams en de gebruikersnaam van de bot zijn voor iedereen in het project zichtbaar, op de instellingenpagina van Mattermost.
 
-Een project is aan één Mattermost-server gekoppeld. Om het naar een andere server te verplaatsen, ontkoppel je het eerst: **Projectinstellingen** > **Werkruimte** > **Mattermost**, daarna **⋯** > **Mattermost ontkoppelen**. Ontkoppelen ontkoppelt ook het eigen Mattermost-account van elk lid, en verwijdert diens Mattermost-meldingsmethode en de bereikbaarheidsregels die die gebruiken. Je meldingsregels en samenvattingen blijven bewaard voor als je opnieuw koppelt.
+Een project is aan één Mattermost-server gekoppeld. Om het naar een andere server te verplaatsen, ontkoppel je het eerst: **Projectinstellingen** > **Werkruimte** > **Mattermost**, daarna **⋯** > **Mattermost ontkoppelen**. Ontkoppelen ontkoppelt ook het eigen Mattermost-account van elk lid, en verwijdert diens Mattermost-meldingsmethode en de stappen in "Hoe ik bereikbaar ben" die die gebruiken. Je meldingsregels en samenvattingen blijven bewaard voor als je opnieuw koppelt.
 
 ## Meer dan één team
 

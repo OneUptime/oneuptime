@@ -133,7 +133,7 @@ Se nulla deve uscire dalla tua rete tramite Expo, il relay push o il servizio pu
 Finché i push sono disattivati:
 
 - Nulla viene inviato via push a telefoni o browser, in nessun progetto. Vale anche per i telefoni che ricevono i loro avvisi tramite [UnifiedPush](#push-nelle-reti-isolate-con-unifiedpush).
-- Nessun dispositivo può essere registrato. La scheda **Notifiche push** di ogni persona, in **Impostazioni utente > Metodi di notifica**, indica che i push sono disattivati, e le regole di reperibilità non offrono dispositivi push.
+- Nessun dispositivo può essere registrato. La scheda **Notifiche push** di ogni persona, in **Impostazioni utente > Metodi di notifica**, indica che i push sono disattivati, e «Come contattarmi» non offre dispositivi push.
 - Un avviso tramite una regola push non viene inviato. Il log di reperibilità della persona riporta `Push notification not sent: Push notifications are turned off on this server.`
 - La prontezza della reperibilità considera inutilizzabili i dispositivi push, e il ripiego li salta. Chi ha come unico metodo verificato un dispositivo push risulta irraggiungibile.
 

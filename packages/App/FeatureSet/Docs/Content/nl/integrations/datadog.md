@@ -93,9 +93,9 @@ Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) g
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Datadog` en klik op **Volgende**.
 
-### Een incident declareren voor elke waarschuwing
+### Een incident melden voor elke waarschuwing
 
-Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor offline zet. Zet het filter op **Verzoeklichaam**, **Bevat**, `"transition":"Triggered"`. Dit criterium declareert al een incident wanneer het filter overeenkomt. Vul het incident in:
+Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor offline zet. Zet het filter op **Verzoeklichaam**, **Bevat**, `"transition":"Triggered"`. Dit criterium meldt al een incident wanneer het filter overeenkomt. Vul het incident in:
 
 - **Incidenttitel**: `{{requestBody.title}}`.
 - **Incidentbeschrijving**, onder **Beschrijving**: `{{requestBody.body}}`, en daarna `Datadog: {{requestBody.link}}` op een eigen regel.

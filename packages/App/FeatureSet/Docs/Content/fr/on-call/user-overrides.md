@@ -1,6 +1,6 @@
 # Remplacements d'utilisateur
 
-Pendant l'absence de quelqu'un, un remplacement d'utilisateur envoie les alertes qui le joindraient à la personne qui le remplace, pour une durée fixée. Si personne n'est désigné pour remplacer, il le saute à la place : chacun de ses tours dans un planning d'astreinte passe à la personne suivante de la rotation. Utilisez-en un pour des vacances, un arrêt maladie ou un échange de permanence.
+Pendant l'absence de quelqu'un, un remplacement d'utilisateur envoie les alertes qui le joindraient à la personne qui le remplace, pour une durée fixée. Si personne n'est désigné pour remplacer, il lui fait passer son tour à la place : chacun de ses tours dans un planning d'astreinte revient à la personne suivante de la rotation. Utilisez-en un pour des vacances, un arrêt maladie ou un échange de permanence.
 
 :::cards
 - [Comment un remplacement change une alerte](#comment-un-remplacement-change-une-alerte): Qui est alerté à la place, et quand.
@@ -24,7 +24,7 @@ flowchart TB
 
 Tant qu'un remplacement est en vigueur, de son début à sa fin :
 
-- Avec quelqu'un sous **Qui remplace ?**, cette personne reçoit toutes les alertes de la personne absente, de chaque planning, équipe et règle auxquels le remplacement s'applique. L'alerte la joint selon ses propres règles d'astreinte personnelles.
+- Avec quelqu'un sous **Qui remplace ?**, cette personne reçoit toutes les alertes de la personne absente, de chaque planning, équipe et règle auxquels le remplacement s'applique. L'alerte la joint comme l'indique son « Comment me joindre ».
 - Sans remplaçant, la personne est sautée. Dans un planning d'astreinte, chacun de ses tours passe à la personne suivante de la rotation qui n'est pas absente ; si tout le monde dans une couche est absent, les couches en dessous prennent le relais. Une règle qui la nomme directement, ou par une équipe, ne l'alerte pas non plus, sauf si le remplacement ne vaut que pour un planning, et l'exécution de la politique indique qu'elle est absente, et jusqu'à quand.
 - Les remplacements ne s'enchaînent pas. Si le remplaçant est lui aussi absent, c'est quand même lui qui est alerté pour la personne qu'il remplace.
 - Une personne invitée qui n'a pas encore rejoint le projet peut être choisie sous **Qui remplace ?**, mais rien ne l'alerte tant qu'elle n'a pas accepté son invitation, donc d'ici là personne n'est alerté à la place de la personne absente, et les alertes continuent de lui parvenir. Le formulaire le dit dès que vous la choisissez, tout comme la ligne que reçoivent les canaux et le fil d'activité de la politique : « 🔁 Added an override on Payments: Ivy covers for @ana from Mon at 9:00 AM to Fri at 5:00 PM, but Ivy hasn't joined the project yet, so nobody is paged in place of @ana until they do. »
@@ -48,7 +48,7 @@ Sur la page d'un planning, **S'applique à** est d'abord réglé sur **Ce planni
 
 ### Indiquer qui remplace
 
-Laissez **Qui remplace ?** sur **Personne suivante de la rotation** pour sauter la personne, ou choisissez le collègue qui prend toutes ses alertes. La personne absente n'est pas proposée.
+Laissez **Qui remplace ?** sur **Personne suivante de la rotation** pour passer ses tours, ou choisissez le collègue qui prend toutes ses alertes. La personne absente n'est pas proposée.
 
 ### Fixer les horaires
 
@@ -69,7 +69,7 @@ Un remplacement terminé ne peut plus être modifié : son **Modifier** est verr
 
 ## Terminer un remplacement plus tôt
 
-Pour faire revenir quelqu'un avant la fin de son remplacement, cliquez sur **Terminer maintenant** : dans le menu de la ligne du remplacement, sur la page **Remplacements** d'un planning ou sur l'une ou l'autre page **Remplacements d'utilisateur**, à côté de lui dans la liste des remplacements d'utilisateur de la page **Couches** d'un planning, ou sous **Se termine** dans son formulaire de modification. Il demande d'abord confirmation et dit ce que devient le temps restant : la personne qui remplace cesse de remplacer, ou la personne cesse d'être sautée, et ses alertes lui reviennent dès lors. Le remplacement se termine alors aussitôt.
+Pour faire revenir quelqu'un avant la fin de son remplacement, cliquez sur **Terminer maintenant** : dans le menu de la ligne du remplacement, sur la page **Remplacements** d'un planning ou sur l'une ou l'autre page **Remplacements d'utilisateur**, à côté de lui dans la liste des remplacements d'utilisateur de la page **Couches** d'un planning, ou sous **Se termine** dans son formulaire de modification. Il demande d'abord confirmation et dit ce que devient le temps restant : la personne qui remplace cesse de remplacer, ou ses tours cessent d'être passés, et ses alertes lui reviennent dès lors. Le remplacement se termine alors aussitôt.
 
 **Terminer maintenant** n'est proposé que pendant qu'un remplacement est en cours : un remplacement qui n'a pas encore commencé n'a rien à terminer, supprimez-le plutôt. L'application mobile termine de la même façon un remplacement en cours.
 
@@ -137,7 +137,7 @@ Un remplacement dont la personne absente et le remplaçant sont la même personn
 
 Un remplacement sur un planning n'a pas de `onCallDutyPolicyId`, tout comme un remplacement global. Pour ne lister que les remplacements globaux, demandez ceux qui n'ont ni `onCallDutyPolicyId` ni `onCallDutyPolicyScheduleId`.
 
-Pour modifier un remplacement, envoyez `PUT /api/on-call-duty-policy-user-override/<override-id>` avec les champs à changer dans `data` : `routeAlertsToUserId` (`null` pour sauter plutôt la personne), `startsAt` et `endsAt`. `overrideUserId`, `onCallDutyPolicyScheduleId` et `onCallDutyPolicyId` ne peuvent pas changer. Un remplacement terminé ne peut pas être modifié, ni le début d'un remplacement déjà commencé, et une heure modifiée ne peut pas être déplacée dans le passé.
+Pour modifier un remplacement, envoyez `PUT /api/on-call-duty-policy-user-override/<override-id>` avec les champs à changer dans `data` : `routeAlertsToUserId` (`null` pour passer plutôt ses tours), `startsAt` et `endsAt`. `overrideUserId`, `onCallDutyPolicyScheduleId` et `onCallDutyPolicyId` ne peuvent pas changer. Un remplacement terminé ne peut pas être modifié, ni le début d'un remplacement déjà commencé, et une heure modifiée ne peut pas être déplacée dans le passé.
 
 Pour terminer un remplacement en cours, envoyez `POST /api/on-call-duty-policy-user-override/<override-id>/end-now`. Il se termine selon l'horloge du serveur, et la réponse donne son nouveau `endsAt`. Un remplacement qui n'a pas encore commencé, ou qui est déjà terminé, est refusé.
 
@@ -152,7 +152,7 @@ Le remplacement était sur une politique, ou global : dans les deux cas, il chan
 :::
 
 :::details Le remplaçant n'a pas été alerté non plus
-Il est joint selon ses propres règles d'astreinte personnelles et ses méthodes vérifiées. Cherchez-le dans **Astreinte → Disponibilité**, et consultez l'exécution dans les **Journaux d'exécution** de la politique.
+Il est joint par son « Comment me joindre » et ses méthodes vérifiées. Cherchez-le dans **Astreinte → Disponibilité**, et consultez l'exécution dans les **Journaux d'exécution** de la politique.
 :::
 
 :::details Je ne peux pas ajouter de remplacement
