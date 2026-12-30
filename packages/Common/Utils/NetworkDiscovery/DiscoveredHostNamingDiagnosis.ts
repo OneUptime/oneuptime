@@ -81,16 +81,18 @@ export const NOT_YET_NAMED_HOST_LABEL: string = translationKey("Not named yet");
  * host a running scan has reported so far is unnamed by construction — the
  * interesting question has not been asked yet.
  */
-export const IN_PROGRESS_EXPLANATION: string =
-  translationKey("Names are looked up after the sweep finishes, so hosts found so far are listed by address. Open Review Results again when the scan completes.");
+export const IN_PROGRESS_EXPLANATION: string = translationKey(
+  "Names are looked up after the sweep finishes, so hosts found so far are listed by address. Open Review Results again when the scan completes.",
+);
 
 /*
  * Said for a scan that failed. A sweep that misses its deadline or throws is
  * reported without ever reaching the naming passes, so its hosts are the ones
  * it had uploaded along the way — which carry no names by design.
  */
-export const FAILED_SCAN_EXPLANATION: string =
-  translationKey("This scan stopped before it looked up names, so its hosts are listed by address. Run it again to name them.");
+export const FAILED_SCAN_EXPLANATION: string = translationKey(
+  "This scan stopped before it looked up names, so its hosts are listed by address. Run it again to name them.",
+);
 
 /*
  * One sentence per code. None of them says how many times the probe asked:
@@ -100,24 +102,33 @@ export const FAILED_SCAN_EXPLANATION: string =
  * part the operator can act on.
  */
 const REVERSE_DNS_SENTENCES: Record<DiscoveredHostReverseDnsStatus, string> = {
-  [DiscoveredHostReverseDnsStatus.NoRecord]:
-    translationKey("Reverse DNS: the probe's DNS server has no PTR record for this address."),
-  [DiscoveredHostReverseDnsStatus.UnusableName]:
-    translationKey("Reverse DNS: a PTR record came back, but it is not a valid hostname, so it was not used."),
-  [DiscoveredHostReverseDnsStatus.Timeout]:
-    translationKey("Reverse DNS: the probe's DNS server did not answer in time."),
-  [DiscoveredHostReverseDnsStatus.ServerFailure]:
-    translationKey("Reverse DNS: the probe's DNS server answered with a server failure (SERVFAIL)."),
-  [DiscoveredHostReverseDnsStatus.Refused]:
-    translationKey("Reverse DNS: the probe's DNS server refused the query."),
-  [DiscoveredHostReverseDnsStatus.Unreachable]:
-    translationKey("Reverse DNS: the probe could not reach its DNS server."),
-  [DiscoveredHostReverseDnsStatus.Failed]:
-    translationKey("Reverse DNS: the lookup failed on the probe."),
-  [DiscoveredHostReverseDnsStatus.SkippedTimeBudget]:
-    translationKey("Reverse DNS: not looked up. The scan ran out of time for name lookups before reaching this address."),
-  [DiscoveredHostReverseDnsStatus.SkippedNoResolver]:
-    translationKey("Reverse DNS: not looked up. The probe's DNS server was not answering, so it stopped asking."),
+  [DiscoveredHostReverseDnsStatus.NoRecord]: translationKey(
+    "Reverse DNS: the probe's DNS server has no PTR record for this address.",
+  ),
+  [DiscoveredHostReverseDnsStatus.UnusableName]: translationKey(
+    "Reverse DNS: a PTR record came back, but it is not a valid hostname, so it was not used.",
+  ),
+  [DiscoveredHostReverseDnsStatus.Timeout]: translationKey(
+    "Reverse DNS: the probe's DNS server did not answer in time.",
+  ),
+  [DiscoveredHostReverseDnsStatus.ServerFailure]: translationKey(
+    "Reverse DNS: the probe's DNS server answered with a server failure (SERVFAIL).",
+  ),
+  [DiscoveredHostReverseDnsStatus.Refused]: translationKey(
+    "Reverse DNS: the probe's DNS server refused the query.",
+  ),
+  [DiscoveredHostReverseDnsStatus.Unreachable]: translationKey(
+    "Reverse DNS: the probe could not reach its DNS server.",
+  ),
+  [DiscoveredHostReverseDnsStatus.Failed]: translationKey(
+    "Reverse DNS: the lookup failed on the probe.",
+  ),
+  [DiscoveredHostReverseDnsStatus.SkippedTimeBudget]: translationKey(
+    "Reverse DNS: not looked up. The scan ran out of time for name lookups before reaching this address.",
+  ),
+  [DiscoveredHostReverseDnsStatus.SkippedNoResolver]: translationKey(
+    "Reverse DNS: not looked up. The probe's DNS server was not answering, so it stopped asking.",
+  ),
 };
 
 /*
@@ -125,46 +136,61 @@ const REVERSE_DNS_SENTENCES: Record<DiscoveredHostReverseDnsStatus, string> = {
  * by one whose pass failed outright. Nothing on the row says which, or why,
  * so this claims neither.
  */
-export const REVERSE_DNS_NOT_RECORDED_SENTENCE: string =
-  translationKey("Reverse DNS: no name was recorded for this address.");
+export const REVERSE_DNS_NOT_RECORDED_SENTENCE: string = translationKey(
+  "Reverse DNS: no name was recorded for this address.",
+);
 
 const NETBIOS_SENTENCES: Record<DiscoveredHostNetbiosStatus, string> = {
-  [DiscoveredHostNetbiosStatus.NoReply]:
-    translationKey("NetBIOS: no reply on UDP 137, which is usual for devices that are not Windows, or when a firewall blocks it."),
-  [DiscoveredHostNetbiosStatus.NoUsableName]:
-    translationKey("NetBIOS: the device replied, but reported no usable name."),
-  [DiscoveredHostNetbiosStatus.SendFailed]:
-    translationKey("NetBIOS: the query could not be sent from the probe."),
-  [DiscoveredHostNetbiosStatus.Skipped]:
-    translationKey("NetBIOS: not asked. The lookup stopped before reaching this address."),
-  [DiscoveredHostNetbiosStatus.SkippedHostCap]:
-    translationKey("NetBIOS: not asked. The scan reached the probe's NetBIOS host limit."),
-  [DiscoveredHostNetbiosStatus.SkippedIneligibleAddress]:
-    translationKey("NetBIOS: not asked. Only private addresses are asked."),
-  [DiscoveredHostNetbiosStatus.SkippedGlobalProbe]:
-    translationKey("NetBIOS: not asked. This scan ran on a global probe, and global probes never send NetBIOS queries."),
+  [DiscoveredHostNetbiosStatus.NoReply]: translationKey(
+    "NetBIOS: no reply on UDP 137, which is usual for devices that are not Windows, or when a firewall blocks it.",
+  ),
+  [DiscoveredHostNetbiosStatus.NoUsableName]: translationKey(
+    "NetBIOS: the device replied, but reported no usable name.",
+  ),
+  [DiscoveredHostNetbiosStatus.SendFailed]: translationKey(
+    "NetBIOS: the query could not be sent from the probe.",
+  ),
+  [DiscoveredHostNetbiosStatus.Skipped]: translationKey(
+    "NetBIOS: not asked. The lookup stopped before reaching this address.",
+  ),
+  [DiscoveredHostNetbiosStatus.SkippedHostCap]: translationKey(
+    "NetBIOS: not asked. The scan reached the probe's NetBIOS host limit.",
+  ),
+  [DiscoveredHostNetbiosStatus.SkippedIneligibleAddress]: translationKey(
+    "NetBIOS: not asked. Only private addresses are asked.",
+  ),
+  [DiscoveredHostNetbiosStatus.SkippedGlobalProbe]: translationKey(
+    "NetBIOS: not asked. This scan ran on a global probe, and global probes never send NetBIOS queries.",
+  ),
 };
 
-export const NETBIOS_OFF_SENTENCE: string = translationKey("NetBIOS: off for this scan.");
+export const NETBIOS_OFF_SENTENCE: string = translationKey(
+  "NetBIOS: off for this scan.",
+);
 
 // NetBIOS was on, and yet the row carries no code: an older probe's row.
-export const NETBIOS_NOT_RECORDED_SENTENCE: string =
-  translationKey("NetBIOS: no name was recorded.");
+export const NETBIOS_NOT_RECORDED_SENTENCE: string = translationKey(
+  "NetBIOS: no name was recorded.",
+);
 
-export const SNMP_NOT_CHECKED_SENTENCE: string =
-  translationKey("SNMP: not checked by this scan.");
-export const SNMP_NO_ANSWER_SENTENCE: string =
-  translationKey("SNMP: no answer with this scan's credentials.");
-export const SNMP_NO_SYSNAME_SENTENCE: string =
-  translationKey("SNMP: the device answered, but reported no name (sysName).");
+export const SNMP_NOT_CHECKED_SENTENCE: string = translationKey(
+  "SNMP: not checked by this scan.",
+);
+export const SNMP_NO_ANSWER_SENTENCE: string = translationKey(
+  "SNMP: no answer with this scan's credentials.",
+);
+export const SNMP_NO_SYSNAME_SENTENCE: string = translationKey(
+  "SNMP: the device answered, but reported no name (sysName).",
+);
 /*
  * The device answered with a sysName the naming rule does not take as a name
  * (OneUptime issue #4518): a placeholder such as "localhost", an IP address,
  * or bytes with control characters in them. The value itself is never quoted,
  * for the reason the header gives.
  */
-export const SNMP_UNUSABLE_SYSNAME_SENTENCE: string =
-  translationKey("SNMP: the device answered, but the name it reported (sysName) is not usable as a name, such as localhost or an IP address.");
+export const SNMP_UNUSABLE_SYSNAME_SENTENCE: string = translationKey(
+  "SNMP: the device answered, but the name it reported (sysName) is not usable as a name, such as localhost or an IP address.",
+);
 
 /*
  * The one piece of advice that fits the reverse-DNS code best, when any
@@ -179,10 +205,12 @@ export const SNMP_UNUSABLE_SYSNAME_SENTENCE: string =
  * (#22068), so the lookup is a command of its own program. Probes from before
  * 19.1 have nslookup instead, which the docs say (probe/custom-probe).
  */
-export const NO_RECORD_TIP: string =
-  translationKey("The probe uses its own DNS server, which may not be the one you asked. Run oneuptime lookup on this address inside the probe's container or pod to compare.");
-export const TRANSIENT_FAILURE_TIP: string =
-  translationKey("Rescan to try again. If it keeps happening, check the DNS servers the probe uses, inside its container or pod.");
+export const NO_RECORD_TIP: string = translationKey(
+  "The probe uses its own DNS server, which may not be the one you asked. Run oneuptime lookup on this address inside the probe's container or pod to compare.",
+);
+export const TRANSIENT_FAILURE_TIP: string = translationKey(
+  "Rescan to try again. If it keeps happening, check the DNS servers the probe uses, inside its container or pod.",
+);
 
 /*
  * Offered when the scan left one or both of the ways of asking the DEVICE for
@@ -193,12 +221,15 @@ export const TRANSIENT_FAILURE_TIP: string =
  * means the probe is not a global one AND the address is one its lookup
  * would query at all (isNetbiosQueryableIPv4Address).
  */
-export const ASK_THE_DEVICE_TIP: string =
-  translationKey("Checking SNMP, or NetBIOS lookup for Windows hosts, asks the device for its own name.");
-export const ASK_THE_DEVICE_SNMP_TIP: string =
-  translationKey("Checking SNMP asks the device for its own name.");
-export const ASK_THE_DEVICE_NETBIOS_TIP: string =
-  translationKey("NetBIOS lookup asks Windows hosts for their own name.");
+export const ASK_THE_DEVICE_TIP: string = translationKey(
+  "Checking SNMP, or NetBIOS lookup for Windows hosts, asks the device for its own name.",
+);
+export const ASK_THE_DEVICE_SNMP_TIP: string = translationKey(
+  "Checking SNMP asks the device for its own name.",
+);
+export const ASK_THE_DEVICE_NETBIOS_TIP: string = translationKey(
+  "NetBIOS lookup asks Windows hosts for their own name.",
+);
 
 /*
  * The codes that get TRANSIENT_FAILURE_TIP: the lookup failed rather than

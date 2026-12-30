@@ -1,4 +1,7 @@
-import { formatRelativeAmount, RelativeDateUnit } from "../../Types/DateLanguage";
+import {
+  formatRelativeAmount,
+  RelativeDateUnit,
+} from "../../Types/DateLanguage";
 import {
   getReadingDirection,
   setApartInSentence,
@@ -74,9 +77,7 @@ const NO_PING_SWEEP: string = translationKey(
 const NO_DNS_ANSWERS: string = translationKey(
   "Reverse DNS lookups from this probe got no answers.",
 );
-const NO_DNS_NAMES: string = translationKey(
-  "No host got a reverse DNS name.",
-);
+const NO_DNS_NAMES: string = translationKey("No host got a reverse DNS name.");
 const CHECK_DNS: string = translationKey(
   "Check the probe's DNS resolver and the reverse DNS zone for this range.",
 );
@@ -161,8 +162,7 @@ export const DISCOVERY_SCAN_SENTENCES: ReadonlyArray<ScanSentence> = [
     ),
   ),
   {
-    written:
-      "{{alive}} answered ICMP ping (Scan method is ICMP, so no SNMP).",
+    written: "{{alive}} answered ICMP ping (Scan method is ICMP, so no SNMP).",
     says: [ANSWERED_PING, PING_ONLY],
   },
   {
@@ -178,7 +178,8 @@ export const DISCOVERY_SCAN_SENTENCES: ReadonlyArray<ScanSentence> = [
 
   // A sweep that ended.
   {
-    written: "Swept {{swept}}: {{alive}} answered ICMP ping, {{snmp}} answered SNMP.",
+    written:
+      "Swept {{swept}}: {{alive}} answered ICMP ping, {{snmp}} answered SNMP.",
     says: [HOSTS_SWEPT, ANSWERED_PING, ANSWERED_SNMP],
   },
   {
@@ -264,11 +265,13 @@ export const DISCOVERY_SCAN_SENTENCES: ReadonlyArray<ScanSentence> = [
     says: [DNS_NAMED, DNS_NOT_LOOKED_UP, DNS_ALLOW_LONGER],
   },
   {
-    written: "Reverse DNS hit its {{limit}} limit after naming {{named}} of {{total}}.",
+    written:
+      "Reverse DNS hit its {{limit}} limit after naming {{named}} of {{total}}.",
     says: [DNS_NAMED],
   },
   {
-    written: "Reverse DNS hit its {{limit}} limit; {{left}} of {{total}} not looked up.",
+    written:
+      "Reverse DNS hit its {{limit}} limit; {{left}} of {{total}} not looked up.",
     says: [DNS_LIMIT, DNS_NOT_LOOKED_UP],
   },
   {
@@ -346,11 +349,13 @@ export const DISCOVERY_SCAN_SENTENCES: ReadonlyArray<ScanSentence> = [
     says: [NETBIOS_NAMED, NETBIOS_NOT_QUERIED],
   },
   {
-    written: "NetBIOS hit its {{limit}} limit after naming {{named}} of {{total}}.",
+    written:
+      "NetBIOS hit its {{limit}} limit after naming {{named}} of {{total}}.",
     says: [NETBIOS_NAMED],
   },
   {
-    written: "NetBIOS hit its {{limit}} limit; {{left}} of {{total}} not queried.",
+    written:
+      "NetBIOS hit its {{limit}} limit; {{left}} of {{total}} not queried.",
     says: [NETBIOS_LIMIT, NETBIOS_NOT_QUERIED],
   },
 
@@ -587,9 +592,7 @@ function readable(sentence: ScanSentence): ReadableSentence {
 
       const name: string | undefined = getTemplatePlaceholders(part)[0];
 
-      return name
-        ? `(${(VALUES[name] || COUNT).pattern})`
-        : escapeRegExp(part);
+      return name ? `(${(VALUES[name] || COUNT).pattern})` : escapeRegExp(part);
     })
     .join("");
 

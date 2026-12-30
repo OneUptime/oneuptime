@@ -155,9 +155,12 @@ describe("the line under a discovery scan (#22199)", () => {
       "NetBIOS skipped: this is a global probe.",
       "<NetBIOS names were not looked up: this is a global probe, and global probes never send NetBIOS queries.>",
     ],
-  ])("why hosts have no name: %s", (_what: string, line: string, said: string) => {
-    expect(marked(line)).toBe(said);
-  });
+  ])(
+    "why hosts have no name: %s",
+    (_what: string, line: string, said: string) => {
+      expect(marked(line)).toBe(said);
+    },
+  );
 
   test.each([
     [
@@ -188,9 +191,9 @@ describe("the line under a discovery scan (#22199)", () => {
 
   describe("a line that was too long, which the probe cut with …", () => {
     test("a cut value is read as far as it goes", () => {
-      expect(
-        marked(`${SWEPT} Answered by credentials: Core on 12, Bra…`),
-      ).toBe(`${SWEPT_SAID} <Answered by credentials: Core (12), Bra…>`);
+      expect(marked(`${SWEPT} Answered by credentials: Core on 12, Bra…`)).toBe(
+        `${SWEPT_SAID} <Answered by credentials: Core (12), Bra…>`,
+      );
       expect(marked(`${SWEPT} No host answered: Access, Pri…`)).toBe(
         `${SWEPT_SAID} <Credentials no host answered: Access, Pri…>`,
       );
@@ -208,7 +211,9 @@ describe("the line under a discovery scan (#22199)", () => {
 
     test("advice that was cut is said whole", () => {
       expect(
-        marked("Check that this probe can reach the range, that UDP/161, 1161 is per…"),
+        marked(
+          "Check that this probe can reach the range, that UDP/161, 1161 is per…",
+        ),
       ).toBe(
         "<Check that this probe can reach the range, that UDP is permitted to it on the SNMP port, and that the devices' SNMP ACL allows the probe's IP address.>",
       );
@@ -218,7 +223,9 @@ describe("the line under a discovery scan (#22199)", () => {
     });
 
     test("… for the sentences that had no room stays", () => {
-      expect(marked(`${SWEPT} NetBIOS skipped 1 host over its 2,000-host cap. …`)).toBe(
+      expect(
+        marked(`${SWEPT} NetBIOS skipped 1 host over its 2,000-host cap. …`),
+      ).toBe(
         `${SWEPT_SAID} <NetBIOS lookups are capped at 2.000 hosts per scan.> <Hosts it did not ask: 1.> …`,
       );
     });
@@ -231,9 +238,7 @@ describe("the line under a discovery scan (#22199)", () => {
   test("a sentence the page does not know stays as it was written, and those around it are read", () => {
     expect(
       marked(`Something new, at 10.0.0.1. ${SWEPT} Older probes said this.`),
-    ).toBe(
-      `Something new, at 10.0.0.1. ${SWEPT_SAID} Older probes said this.`,
-    );
+    ).toBe(`Something new, at 10.0.0.1. ${SWEPT_SAID} Older probes said this.`);
   });
 });
 
@@ -292,7 +297,9 @@ describe("the sentences the page reads (#22199)", () => {
     (written: string, sentence: ScanSentence) => {
       const whole: string = filled(written.replace(/[[\]]/g, ""));
 
-      expect(keysSaid(whole)).toEqual(expect.arrayContaining([...sentence.says]));
+      expect(keysSaid(whole)).toEqual(
+        expect.arrayContaining([...sentence.says]),
+      );
       expect(marked(whole)).toMatch(/^<.*>$/);
     },
   );
