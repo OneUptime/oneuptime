@@ -56,6 +56,7 @@ import StartsWith from "Common/Types/BaseDatabase/StartsWith";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import {
   BulkActionButtonSchema,
@@ -629,28 +630,43 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
                 </span>
               ) : (
                 <span className="text-gray-500">
-                  {method
-                    ? method.isVerified
-                      ? method.maskedIdentifier
-                      : channel === READINESS_METHOD_TYPE_PUSH
-                        ? /*
-                           * A push device is verified when it is registered:
-                           * one that is not stopped receiving notifications,
-                           * and is registered again rather than verified.
-                           */
-                          translator.translateTemplate(
-                            "{{identifier}} (not receiving notifications)",
-                            {
-                              identifier: method.maskedIdentifier,
-                            },
-                          )
-                        : translator.translateTemplate(
-                            "{{identifier}} (unverified)",
-                            {
-                              identifier: method.maskedIdentifier,
-                            },
-                          )
-                    : translator.translateText("Not set up")}
+                  {method ? (
+                    method.isVerified ? (
+                      /*
+                       * Set apart, so a number's plus sign and an
+                       * address's dots stay where they are written on a
+                       * Persian page too.
+                       */
+                      <PhoneNumberText phoneNumber={method.maskedIdentifier} />
+                    ) : channel === READINESS_METHOD_TYPE_PUSH ? (
+                      /*
+                       * A push device is verified when it is registered:
+                       * one that is not stopped receiving notifications,
+                       * and is registered again rather than verified.
+                       */
+                      translator.translateTemplate(
+                        "{{identifier}} (not receiving notifications)",
+                        {
+                          identifier: phoneNumberInLine(
+                            method.maskedIdentifier,
+                            translator.language,
+                          ),
+                        },
+                      )
+                    ) : (
+                      translator.translateTemplate(
+                        "{{identifier}} (unverified)",
+                        {
+                          identifier: phoneNumberInLine(
+                            method.maskedIdentifier,
+                            translator.language,
+                          ),
+                        },
+                      )
+                    )
+                  ) : (
+                    translator.translateText("Not set up")
+                  )}
                 </span>
               )}
             </li>
@@ -2277,9 +2293,10 @@ const OnCallReadinessPage: FunctionComponent<
                             }
                             className="h-3.5 w-3.5 flex-shrink-0 text-gray-400"
                           />
-                          <span className="text-gray-900">
-                            {method.maskedIdentifier}
-                          </span>
+                          <PhoneNumberText
+                            phoneNumber={method.maskedIdentifier}
+                            className="text-gray-900"
+                          />
                           {method.isUndelivered ? (
                             /*
                              * Its last pages were not delivered (#12946):

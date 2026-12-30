@@ -3868,6 +3868,52 @@ describe("no unmasked identifier reaches the DOM", () => {
   });
 
   /*
+   * #21832: each in an isolate of its own, read the way it is written, as
+   * the card's chips are. The dots of "@ja•••" have no direction, so in a
+   * Persian or Arabic cell they were drawn at the other end.
+   */
+  test("the page draws each identifier in its own direction, in the meter and in the dialog", async () => {
+    const isolatesOf: (within: HTMLElement) => Array<Array<string | null>> = (
+      container: HTMLElement,
+    ): Array<Array<string | null>> => {
+      return Array.from(container.querySelectorAll("bdi"))
+        .filter((isolate: HTMLElement): boolean => {
+          return (isolate.textContent || "").includes("•••");
+        })
+        .map((isolate: HTMLElement): Array<string | null> => {
+          return [isolate.textContent, isolate.getAttribute("dir")];
+        });
+    };
+
+    respondWith(summaryJson([PARTIAL_USER]));
+
+    await renderProjectPage();
+
+    await screen.findByText("Jane Partial");
+
+    fireEvent.mouseEnter(
+      within(tableRowFor("Jane Partial")).getByLabelText(
+        "2 of 7 notification channels verified",
+      ),
+    );
+
+    await screen.findByText(MASKED_EMAIL);
+
+    expect(isolatesOf(document.body)).toEqual([
+      [MASKED_EMAIL, "ltr"],
+      [MASKED_PHONE, "ltr"],
+    ]);
+
+    openCoverage("Jane Partial");
+
+    expect(isolatesOf(screen.getByRole("dialog"))).toEqual([
+      [MASKED_EMAIL, "ltr"],
+      [MASKED_PHONE, "ltr"],
+      [MASKED_TELEGRAM, "ltr"],
+    ]);
+  });
+
+  /*
    * The unverified method is the one most likely to be rendered carelessly,
    * since it is the only one drawn with an extra badge beside it.
    */

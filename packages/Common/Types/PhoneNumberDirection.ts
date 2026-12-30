@@ -31,6 +31,11 @@ import { getListSeparator } from "./Translator";
  * "Support line" - reads the way most of its letters do, as any value
  * someone wrote (IsolatedText): only a value with no letter at all is a
  * number, and reads left to right.
+ *
+ * So does a masked address of any other kind - an email's "•••mple", a
+ * handle's "@an•••" (#21832): its dots have no way of their own either, and
+ * a Persian page drew them at the other end, "mple•••". In a line it takes
+ * phoneNumberInLine as a number does, and as an element IsolatedText.
  */
 
 /*

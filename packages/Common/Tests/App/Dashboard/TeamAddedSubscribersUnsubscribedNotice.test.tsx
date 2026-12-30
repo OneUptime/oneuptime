@@ -25,6 +25,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
 
 const getListMock: MockFunction = getJestMockFunction();
 
+// The language the page is read in.
+let pageLanguage: string = "en";
+
 jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
   return {
     __esModule: true,
@@ -47,6 +50,7 @@ jest.mock("../../../UI/Utils/Translation", () => {
         translateValue: (value: unknown): unknown => {
           return value;
         },
+        language: pageLanguage,
       };
     },
   };
@@ -65,6 +69,7 @@ import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import Phone from "../../../Types/Phone";
+import { drawLine, isDrawnAsWritten } from "../../Helpers/BidiLayout";
 
 const PROJECT_ID: ObjectID = new ObjectID(
   "10000000-0000-4000-8000-000000000001",
@@ -107,6 +112,7 @@ function listRequest(): JSONObject {
 }
 
 beforeEach(() => {
+  pageLanguage = "en";
   getListMock.mockReset();
   getListMock.mockResolvedValue({
     data: [],
@@ -234,6 +240,37 @@ describe("TeamAddedSubscribersUnsubscribedNotice", () => {
     expect(
       await screen.findByTestId("team-added-subscribers-unsubscribed"),
     ).toHaveTextContent("+15555550123, unsubscribed");
+  });
+
+  // #21832: its plus sign has no direction, and went to the number's end.
+  test("the number is drawn as it is written on a page read from the right", async () => {
+    pageLanguage = "fa";
+
+    const phoneNumber: string = "+15555550123";
+    const sms: StatusPageSubscriber = new StatusPageSubscriber();
+    sms._id = "30000000-0000-4000-8000-000000000009";
+    sms.subscriberPhone = new Phone(phoneNumber);
+    sms.unsubscribedAt = new Date("2026-09-20T10:00:00.000Z");
+
+    getListMock.mockResolvedValue({
+      data: [sms],
+      count: 1,
+      skip: 0,
+      limit: RECENTLY_UNSUBSCRIBED_LIST_LIMIT,
+    } as never);
+
+    await renderNotice({
+      channelQuery: { subscriberPhone: new NotNull() } as never,
+      contactSelect: { subscriberPhone: true },
+    });
+
+    const line: string =
+      (await screen.findByText(/\+15555550123/)).textContent || "";
+    const from: number = line.indexOf(phoneNumber);
+
+    expect(
+      isDrawnAsWritten(drawLine(line, "rtl"), from, from + phoneNumber.length),
+    ).toBe(true);
   });
 
   test("a list that cannot load leaves the notice out", async () => {
