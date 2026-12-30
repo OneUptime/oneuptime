@@ -1364,7 +1364,7 @@ OneUptime se vérifie de l'intérieur : il ne peut donc pas voir l'un de ses pro
 
 ### Vu depuis l'hôte ou le cluster
 
-Chaque constat donne ce que le doctor a trouvé, et sa correction. Quand le doctor n'a rien pu vérifier, c'est cela le constat, avec la raison et ce qu'il lui faut. Exécutez le doctor pour voir chacun en entier :
+Chaque constat donne ce que le doctor a trouvé, et sa correction. Une vérification qui n'a pas pu s'exécuter figure en dessous, avec la raison et ce qu'il faut faire. Quand le doctor n'a rien pu vérifier, c'est cela le constat, avec la raison et ce qu'il lui faut. Exécutez le doctor pour voir chacun en entier :
 
 :::tabs
 @tab Docker Compose

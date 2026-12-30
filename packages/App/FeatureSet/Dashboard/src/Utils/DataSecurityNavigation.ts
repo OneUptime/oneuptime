@@ -154,7 +154,7 @@ export const DATA_SECURITY_MENU: Array<DataSecurityMenuSection> = [
       {
         page: PageMap.DATA_SECURITY_SETTINGS_AI,
         title: "OneUptime AI",
-        icon: IconProp.Sparkles,
+        icon: IconProp.Brain,
       },
     ],
   },

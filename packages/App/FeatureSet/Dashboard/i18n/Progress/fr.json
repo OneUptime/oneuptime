@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70498,
-    "untranslated": 4096
+    "untranslated": 3797
   },
   "sameAsEnglish": [
     " incidents",
@@ -802,6 +801,7 @@
     "traces",
     "transactions",
     "type",
+    "unit-1042-*",
     "vApp {{name}}",
     "vCenter",
     "vCenter {{name}}",

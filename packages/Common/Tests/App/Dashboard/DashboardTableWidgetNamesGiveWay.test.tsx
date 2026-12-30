@@ -31,10 +31,10 @@ import {
   WIDGET_TABLE_NAMES_BOX_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableTextRoom";
 import {
-  DashboardWidgetIdContext,
   WIDGET_TABLE_NAME_LINE_CLASS_NAME,
   WIDGET_TABLE_TEXT_CELL_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetColumns";
+import { DashboardWidgetIdContext } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetId";
 import {
   DashboardWidgetRoom,
   DashboardWidgetRoomContext,

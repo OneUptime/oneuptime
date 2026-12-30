@@ -18,16 +18,16 @@ import path from "path";
  * in en.json's order; a key a locale has not translated yet holds the English
  * text as a placeholder.
  *
- * Ordering is deterministic: existing keys never move (features keep their
- * keys together, and their tests rely on it), and the keys an extraction adds
- * go at the end of the file in sorted order. The output depends only on the
- * files and the set of new keys. Two branches that both add keys meet at the
- * end of the file; `npm run i18n:extract` reads both sides of that conflict
- * and writes the union, the two runs of new keys merged in sorted order, and
- * a key one branch alone moved where that branch put it - the same file
- * whichever branch is merged into which (resolveConflictedLocaleText and
- * mergeLocaleTrees below). Every locale mirrors en.json's order, so the same
- * lines change in all eighteen files.
+ * Ordering is deterministic: existing keys never move, and a key an
+ * extraction adds goes right after the existing key that sorts immediately
+ * before it. The output depends only on the files and the set of new keys.
+ * So two branches that both add keys rarely meet, and git merges them
+ * (#22185). Where they do meet, after the same key, `npm run i18n:extract`
+ * reads both sides of that conflict and writes the union, the two runs of new
+ * keys merged in sorted order, and a key one branch alone moved where that
+ * branch put it - the same file whichever branch is merged into which
+ * (resolveConflictedLocaleText and mergeLocaleTrees below). Every locale
+ * mirrors en.json's order, so the same lines change in all eighteen files.
  */
 
 export type LocaleNode = string | LocaleTree;
@@ -262,10 +262,11 @@ export const compareKeys: (a: string, b: string) => number = (
 };
 
 /*
- * Adds flat keys to en.json without moving any existing key: the new ones go
- * at the end of the file, in sorted order. The result depends only on the
- * existing file and the set of additions, never on the order they were found
- * in.
+ * Adds flat keys to en.json without moving any existing key. A new key goes
+ * right after the existing flat key that sorts immediately before it (keys
+ * sharing that neighbour go in sorted order), or before the first flat key
+ * if nothing sorts before it. The result depends only on the existing file
+ * and the set of additions, never on the order they were found in.
  */
 export const insertEnglishKeys: (
   english: LocaleTree,
@@ -284,10 +285,62 @@ export const insertEnglishKeys: (
     return { tree: english, added: [] };
   }
 
-  const tree: LocaleTree = { ...english };
+  const existingKeys: Array<string> = Object.keys(english);
+  const flatKeys: Array<string> = existingKeys.filter(
+    (key: string): boolean => {
+      return typeof english[key] === "string";
+    },
+  );
+  const firstFlatKey: string | undefined = flatKeys[0];
+  const sortedFlatKeys: Array<string> = [...flatKeys].sort(compareKeys);
+
+  // The new keys by the existing key they follow: none, for those before all.
+  const followers: Map<string | undefined, Array<string>> = new Map<
+    string | undefined,
+    Array<string>
+  >();
+  let passed: number = 0;
 
   for (const key of newKeys) {
-    tree[key] = additions[key] as string;
+    while (
+      passed < sortedFlatKeys.length &&
+      compareKeys(sortedFlatKeys[passed] as string, key) < 0
+    ) {
+      passed++;
+    }
+
+    const neighbour: string | undefined = sortedFlatKeys[passed - 1];
+    const group: Array<string> = followers.get(neighbour) || [];
+
+    group.push(key);
+    followers.set(neighbour, group);
+  }
+
+  const tree: LocaleTree = {};
+
+  const addFollowersOf: (neighbour: string | undefined) => void = (
+    neighbour: string | undefined,
+  ): void => {
+    for (const key of followers.get(neighbour) || []) {
+      tree[key] = additions[key] as string;
+    }
+  };
+
+  for (const key of existingKeys) {
+    if (key === firstFlatKey) {
+      addFollowersOf(undefined);
+    }
+
+    tree[key] = english[key] as LocaleNode;
+
+    if (typeof english[key] === "string") {
+      addFollowersOf(key);
+    }
+  }
+
+  // A file of nested keys alone: the additions go after them.
+  if (firstFlatKey === undefined) {
+    addFollowersOf(undefined);
   }
 
   return { tree: tree, added: newKeys };
@@ -797,9 +850,9 @@ export const mergeLocaleTrees: (data: {
      *
      * Each run of keys only one side has follows the last key both sides
      * have before it on that side (at the start if there is none), passing
-     * over a key the other side alone moved away: keys an extraction added
-     * at the end of the file stay there, and keys a side added after a key
-     * it moved go with it. Where both sides have a run after the same key,
+     * over a key the other side alone moved away: keys a side added at the
+     * end of the file stay there, and keys it added after a key it moved go
+     * with it. Where both sides have a run after the same key,
      * the two interleave in sorted order - what one extraction over both
      * branches would have written. After a key come its runs, then the keys
      * each side moved there, the two sides' in the order of their first

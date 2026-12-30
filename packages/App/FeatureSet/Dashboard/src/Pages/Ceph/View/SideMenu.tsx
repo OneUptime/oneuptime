@@ -192,7 +192,7 @@ const CephClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.QueueList}
+          icon={IconProp.Bolt}
         />
         <SideMenuItem
           link={{
@@ -202,7 +202,7 @@ const CephClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Automation}
+          icon={IconProp.Brain}
         />
       </SideMenuSection>
 
@@ -279,7 +279,7 @@ const CephClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Terminal}
+          icon={IconProp.DocumentText}
         />
       </SideMenuSection>
 
@@ -398,7 +398,7 @@ const CephClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

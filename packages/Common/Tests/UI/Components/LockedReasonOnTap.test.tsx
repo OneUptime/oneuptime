@@ -29,11 +29,11 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * switches, the security source cards) keeps its reason behind the help icon
  * after its title; a locked button (every gated card button, Page now, Turn
  * monitoring on) keeps it in a tooltip. Both opened on hover alone, so on a
- * phone a tap showed the reason for a moment and took it away as the finger
- * lifted - Chrome sends mouseleave then - and a locked switch or button just
- * looked broken. Now a press shows the reason and keeps it until the next
- * press, as a locked menu item's does (MoreMenuItemPressToExplain); hover
- * and the keyboard's focus show it as before.
+ * phone a tap showed the reason for a moment and took it away, and a locked
+ * switch or button just looked broken. Now a press shows the reason and keeps
+ * it until the next press, as a locked menu item's does
+ * (MoreMenuItemPressToExplain); hover and the keyboard's focus show it as
+ * before.
  */
 
 jest.setTimeout(30000);
@@ -48,7 +48,10 @@ const LOCK_REASON: string =
 const HELP_TEXT: string =
   "Alerts notify the team but are not shown on the status page.";
 
-// What a finger's tap sends an element, in the order the browser sends it.
+/*
+ * What a finger's tap sends an element, in the order a browser sends it, and
+ * the pointer leaving after it, which only some browsers send.
+ */
 function tap(element: HTMLElement): void {
   fireEvent.pointerDown(element);
   fireEvent.mouseOver(element);
@@ -60,7 +63,6 @@ function tap(element: HTMLElement): void {
   fireEvent.pointerUp(element);
   fireEvent.mouseUp(element);
   fireEvent.click(element);
-  // The finger lifts: the pointer leaves at once.
   fireEvent.mouseLeave(element);
   fireEvent.mouseOut(element);
 }

@@ -1,7 +1,16 @@
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
-import { UncheckedRows, UncheckedSummary } from "./UncheckedChecks";
+import FindingFold, {
+  FINDING_CONTROLS_CLASS_NAME,
+  FINDING_ROW_COPY,
+  FindingFix,
+} from "./FindingFold";
+import {
+  countUnchecked,
+  UncheckedRows,
+  UncheckedSummary,
+} from "./UncheckedChecks";
 import {
   FINDINGS_HISTORY_COPY,
   FindingsHistoryState,
@@ -23,6 +32,7 @@ import {
 } from "./BrowserHealthFindings";
 import { useLiveUpdatesCheck } from "./UseLiveUpdatesCheck";
 import {
+  HEALTH_CARD_PART_CLASS_NAME,
   HostChecksFindings,
   HostChecksGroups,
   splitHostChecksFindings,
@@ -406,20 +416,6 @@ export const getFindingRowHistory: (data: {
   };
 };
 
-/*
- * The words of a finding's fold (#13560). A finding reads as one sentence,
- * what is wrong; its fix and all else the row knows wait behind one
- * control. Worth knowing (Info) needs no fixing, so its fold says what to
- * do instead.
- */
-export const FINDING_ROW_COPY: {
-  howToFix: string;
-  whatToDo: string;
-} = {
-  howToFix: translationKey("How to fix"),
-  whatToDo: translationKey("What to do"),
-};
-
 export const FindingRow: FunctionComponent<{
   finding: InstallationHealthFinding;
   history?: FindingRowHistory | null | undefined;
@@ -449,11 +445,7 @@ export const FindingRow: FunctionComponent<{
   const fix: string | null = finding.fix
     ? translator.translateTemplate(finding.fix, values)
     : null;
-  const [isFoldOpen, setIsFoldOpen] = useState<boolean>(
-    props.isFoldOpen === true,
-  );
   const titleId: string = useId();
-  const foldId: string = useId();
   /*
    * The page its title links, never one that draws only an upsell for
    * it here (FindingLink, #12785).
@@ -492,10 +484,10 @@ export const FindingRow: FunctionComponent<{
        * it is listed said them (#12795); its own fix until they are read.
        */
       <VisitorAddressesInFinding>
-        {fix ? <p className="text-gray-600">{fix}</p> : <></>}
+        {fix ? <FindingFix text={fix} /> : <></>}
       </VisitorAddressesInFinding>
     ) : fix ? (
-      <p className="text-gray-600">{fix}</p>
+      <FindingFix text={fix} />
     ) : null;
   const hasDetails: boolean = Boolean(
     finding.details && finding.details.length > 0,
@@ -603,56 +595,14 @@ export const FindingRow: FunctionComponent<{
           >
             {translator.translateTemplate(finding.words, values)}
           </p>
-          {actions.length > 0 || hasFold ? (
-            <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
-              {actions}
-              {hasFold ? (
-                /*
-                 * One control, the same words both ways: its arrow and
-                 * aria-expanded say which way it is. Described by the
-                 * finding's title, for a reader that lists the buttons.
-                 */
-                <button
-                  type="button"
-                  aria-expanded={isFoldOpen}
-                  aria-controls={foldId}
-                  aria-describedby={titleId}
-                  onClick={(): void => {
-                    setIsFoldOpen(!isFoldOpen);
-                  }}
-                  className="inline-flex items-center gap-1 rounded text-sm font-medium text-indigo-600 hover:text-indigo-700 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
-                  data-testid="installation-health-finding-fold-toggle"
-                >
-                  <Icon
-                    icon={
-                      isFoldOpen ? IconProp.ChevronUp : IconProp.ChevronDown
-                    }
-                    className="h-4 w-4 flex-none"
-                  />
-                  {translator.translateTemplate(
-                    isInfo
-                      ? FINDING_ROW_COPY.whatToDo
-                      : FINDING_ROW_COPY.howToFix,
-                  )}
-                </button>
-              ) : (
-                <></>
-              )}
-            </div>
-          ) : (
-            <></>
-          )}
           {hasFold ? (
-            /*
-             * Everything else the finding says, nothing left out (#13560):
-             * still drawn while folded, so its words are the reader's too.
-             * No display class here: it would show what `hidden` folds.
-             */
-            <div
-              id={foldId}
-              hidden={!isFoldOpen}
-              className="mt-2 space-y-1 border-s-2 border-gray-100 ps-3"
-              data-testid="installation-health-finding-fold"
+            <FindingFold
+              label={
+                isInfo ? FINDING_ROW_COPY.whatToDo : FINDING_ROW_COPY.howToFix
+              }
+              describedBy={titleId}
+              actions={actions}
+              isOpen={props.isFoldOpen}
             >
               {hasDetails ? (
                 /*
@@ -741,7 +691,9 @@ export const FindingRow: FunctionComponent<{
               ) : (
                 <></>
               )}
-            </div>
+            </FindingFold>
+          ) : actions.length > 0 ? (
+            <div className={FINDING_CONTROLS_CLASS_NAME}>{actions}</div>
           ) : (
             <></>
           )}
@@ -1086,7 +1038,7 @@ const InstallationHealthSummary: FunctionComponent<
   /*
    * Info (#12885) is worth knowing, and nothing to do: listed under the
    * all-right line, never counted, and never a reason not to say it. A check
-   * that could not run is (#12759).
+   * that could not run is (#12759), the scheduled doctor's too (#22232).
    */
   const infoFindings: Array<InstallationHealthFinding> = findings.filter(
     (finding: InstallationHealthFinding): boolean => {
@@ -1096,7 +1048,7 @@ const InstallationHealthSummary: FunctionComponent<
   const isAllRight: boolean =
     findings.length === infoFindings.length &&
     state.kind === "answer" &&
-    (state.answer.unchecked || []).length === 0;
+    countUnchecked(state.answer) === 0;
   const checkedAtText: string | null =
     state.kind === "answer" &&
     state.answer.checkedAt &&
@@ -1375,7 +1327,7 @@ const InstallationHealthSummary: FunctionComponent<
           />
           {clearedRecently.length > 0 ? (
             <div
-              className="mt-4 border-t border-gray-100 pt-4"
+              className={HEALTH_CARD_PART_CLASS_NAME}
               data-testid="installation-health-cleared"
             >
               {/*

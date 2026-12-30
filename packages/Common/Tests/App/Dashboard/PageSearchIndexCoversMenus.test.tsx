@@ -27,10 +27,12 @@ import { MoreMenuItem, NavItem } from "../../../UI/Components/Navbar/NavBar";
 import SideMenuItem from "../../../UI/Components/SideMenu/SideMenuItem";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import {
+  entryTitle,
   goTo,
-  linksIn,
+  iconDrawing,
   PROJECT_ID,
   renderMenu,
+  sectionRoot,
   sectionTitlesInOrder,
 } from "./SideMenuHarness";
 import DashboardCommandPalette from "../../../../App/FeatureSet/Dashboard/src/Components/CommandPalette/DashboardCommandPalette";
@@ -53,8 +55,8 @@ import RouteMap, {
  * every side menu of the Dashboard is found on disk and drawn for real, and
  * for each page it links to (one that needs no record id) the real palette
  * is opened and the page's menu title typed into it. The page must be among
- * the results, under its menu title, with the menu's section in its
- * breadcrumb.
+ * the results, under its menu title and with its menu icon, and with the
+ * menu's section in its breadcrumb.
  *
  * Nothing is listed per menu: a page added to any menu is checked the day
  * it is written, and fails here until PageSearchIndex.ts has it.
@@ -282,6 +284,8 @@ interface MenuPageLink {
   section: string;
   title: string;
   href: string;
+  // What the entry's icon draws (iconDrawing).
+  icon: string;
 }
 
 // Every RouteMap key, by the path it opens in this project.
@@ -330,12 +334,22 @@ async function readMenuPageLinks(): Promise<Array<MenuPageLink>> {
     );
 
     for (const section of sectionTitlesInOrder()) {
-      for (const link of linksIn(section)) {
-        if (link.href.includes(MODEL_ID.toString())) {
+      for (const entry of Array.from(
+        sectionRoot(section).querySelectorAll("a"),
+      )) {
+        const href: string = entry.getAttribute("href") || "";
+
+        if (href.includes(MODEL_ID.toString())) {
           continue;
         }
 
-        links.push({ menu, section, title: link.title, href: link.href });
+        links.push({
+          menu,
+          section,
+          title: entryTitle(entry),
+          href,
+          icon: iconDrawing(entry),
+        });
       }
     }
 
@@ -532,6 +546,10 @@ describe("Search finds every page the side menus link to", () => {
 
       if (!breadcrumb) {
         continue;
+      }
+
+      if (iconDrawing(option) !== link.icon) {
+        problems.push(`${where}: has another icon in Search`);
       }
 
       /*

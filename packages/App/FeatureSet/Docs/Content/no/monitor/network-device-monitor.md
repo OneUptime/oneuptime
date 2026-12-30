@@ -232,7 +232,7 @@ Hvert sted som viser en enhet — listen Enheter, en lokasjons Enheter-side, ove
 | **Overvåking slått av** | Overvåkingen av den bundne monitoren er slått av, så enheten viser **Venter** i stedet for statusen monitoren ble stående med. | Slå på overvåkingen av monitoren igjen, eller bind en annen monitor. |
 | **Monitor arkivert** | Den bundne monitoren er arkivert, så enheten viser **Venter** i stedet for statusen monitoren ble stående med. | Hent monitoren ut av arkivet, eller bind en annen monitor. |
 
-Listen **Enheter** har et filter **SNMP** med tre verdier: **OK** (det siste walket lyktes), **Feiler** (det siste walket feilet) og **Not configured** (bare ping, ingen påloggingsinformasjon eller aldri pollet). "Hvilke enheter har påloggingsinformasjon som har sluttet å virke" er ett klikk unna. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhet som pinges og aldri walkes: null fungerende porter ville vært en annen påstand, og en feil påstand. Den viser **Ikke lest** når **Walk Interfaces** er slått av, og en strek når ingen poller enheten.
+Listen **Enheter** har et filter **SNMP** med tre verdier: **OK** (det siste walket lyktes), **Feiler** (det siste walket feilet) og **Not configured** (bare ping, ingen påloggingsinformasjon eller aldri pollet). "Hvilke enheter har påloggingsinformasjon som har sluttet å virke" er ett klikk unna. Listens kolonne **Grensesnitt (oppe / nede)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhet som pinges og aldri walkes: null fungerende porter ville vært en annen påstand, og en feil påstand. Den viser **Ikke lest** når **Walk Interfaces** er slått av, og en strek når ingen poller enheten.
 
 ## SNMP-påloggingsinformasjon og påloggingsprofiler
 
@@ -291,7 +291,7 @@ En sonde fra før SNMPv3-kontekster ville spurt standardkonteksten i stedet, så
 
 ## Lokasjonens standardverdier for overvåking
 
-En [nettverkslokasjon](/docs/monitor/network-sites#standardverdier-for-overvåking) har to standardverdier for enhetene sine. Dens **Default Probe** kopieres til en enhet som opprettes på lokasjonen, eller flyttes dit, uten egen sonde. Dens **Default SNMP Credential Profile** leses ved hver polling av en enhet på lokasjonen som ikke har egen påloggingsinformasjon. Sett begge på en lokasjon, så kan en enhet der legges til med bare adressen, og pinges og walkes fra første polling. Guiden om lokasjoner forteller hvor langt ned i lokasjonstreet hver standardverdi når.
+En [nettverkslokasjon](/docs/monitor/network-sites#standardverdier-for-overvåking) har to standardverdier for enhetene sine. Dens **Standardsonde** kopieres til en enhet som opprettes på lokasjonen, eller flyttes dit, uten egen sonde. Dens **Standard SNMP-påloggingsprofil** leses ved hver polling av en enhet på lokasjonen som ikke har egen påloggingsinformasjon. Sett begge på en lokasjon, så kan en enhet der legges til med bare adressen, og pinges og walkes fra første polling. Guiden om lokasjoner forteller hvor langt ned i lokasjonstreet hver standardverdi når.
 
 ## Overstyringen med bundet monitor
 
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### SNMPv3-traps og -informs
 
-En SNMPv3-trap er signert, og som regel kryptert, med en brukers nøkler, så en sonde tar bare imot en fra en bruker den kjenner: SNMPv3-påloggingsinformasjonen til enhetene som er tildelt den, og standard-påloggingsprofilen til hver lokasjon som den er **Default Probe** for. Hver enhets egen SNMP-påloggingsinformasjon, påloggingsprofilen dens og standarden for lokasjonen dens teller alle, så en enhet som polles over v2c, kan likevel sende trapene sine som lokasjonens SNMPv3-bruker, og en enhet som ikke er lagt til ennå, kan sende trapene sine som lokasjonens. Ingenting settes opp på sonden:
+En SNMPv3-trap er signert, og som regel kryptert, med en brukers nøkler, så en sonde tar bare imot en fra en bruker den kjenner: SNMPv3-påloggingsinformasjonen til enhetene som er tildelt den, og standard-påloggingsprofilen til hver lokasjon som den er **Standardsonde** for. Hver enhets egen SNMP-påloggingsinformasjon, påloggingsprofilen dens og standarden for lokasjonen dens teller alle, så en enhet som polles over v2c, kan likevel sende trapene sine som lokasjonens SNMPv3-bruker, og en enhet som ikke er lagt til ennå, kan sende trapene sine som lokasjonens. Ingenting settes opp på sonden:
 
 1. Gi enheten, påloggingsprofilen dens eller lokasjonen dens SNMPv3-brukeren som enheten sender trapene sine som: brukernavn, sikkerhetsnivå og autentiserings- og personvernprotokoller med passordfrasene sine (se [SNMP-påloggingsinformasjon og påloggingsprofiler](#snmp-påloggingsinformasjon-og-påloggingsprofiler)).
 2. Pek enhetens SNMPv3-traps mot sonden. På Cisco IOS for eksempel:
@@ -1045,7 +1045,7 @@ Hver bruker kommer med adressene til enhetene som har den, og sonden prøver fø
 | --- | --- |
 | En enhets egen SNMPv3-påloggingsinformasjon | Sonden enheten er tildelt. |
 | Påloggingsprofilen en enhet angir | Sonden enheten er tildelt. |
-| En lokasjons standard-påloggingsprofil | Sonden til hver enhet på lokasjonen, og lokasjonens egen **Default Probe**, allerede før en enhet på lokasjonen er lagt til. |
+| En lokasjons standard-påloggingsprofil | Sonden til hver enhet på lokasjonen, og lokasjonens egen **Standardsonde**, allerede før en enhet på lokasjonen er lagt til. |
 
 Et prosjekts øvrige påloggingsprofiler, standarden til en annen lokasjon og standarden til en lokasjon som bare arver sonden sin fra en overordnet lokasjon, når ingen sonde. Brukerne til ett prosjekt når aldri sonden til et annet prosjekt. En global sonde får brukerne til hvert prosjekt som bruker den, hver med prosjektene som har den, og en trap som er signert med en av dem, lagres bare i et prosjekt der prosjektets egen påloggingsinformasjon signerte den: enhetene til ett prosjekt får aldri trapene til et annet prosjekt, uansett hvilken adresse de sender fra.
 
@@ -1241,11 +1241,7 @@ En [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) 
 
 Enhetens oversikt har et kort **Koblet til** som navngir svitsjen, porten og VLAN-et. En svitsj, ruter eller brannmur som rapporterer naboene sine over LLDP eller CDP, viser dem der i stedet: sin egen port, naboen (en lenke når den er en enhet her) og porten i den andre enden, med **Åpne kartet** ved siden av. På kartet viser enhetens skuff det samme under **Koblet til**, og lenkens skuff sier at den ble lært fra svitsjens videresendingstabell. Parent-Child-visningen tegner enheten under svitsjen. En lenke du har tegnet for hånd under **Enhetslenker** for det samme paret, slås sammen med den lærte i stedet for å doble den: den lærte porten erstatter en feilskrevet, og en forelder du har satt på den håndtegnede lenken, beholdes.
 
-![Parent-Child-topologivisning som tegner en kasse med bare ping under svitsjen sin via en lært lenke](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Lenkens skuff forklarer at svitsjen lærte enhetens MAC-adresse på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enhets oversiktsside navngir svitsjen, porten og VLAN-et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-visningen: to kasser og et kamera som bare svarer på ping, under svitsjen sin via stiplede lærte lenker](screen:network-learned-link)
 
 ## Beste praksis
 

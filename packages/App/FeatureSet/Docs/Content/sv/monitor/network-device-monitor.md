@@ -232,7 +232,7 @@ Varje ställe som visar en enhet — listan Enheter, en plats Enheter-sida, öve
 | **Övervakning avstängd** | Övervakningen av den bundna monitorn är avstängd, så enheten visar **Väntar** i stället för den status monitorn lämnades i. | Slå på övervakningen av monitorn igen, eller bind en annan monitor. |
 | **Övervakning arkiverad** | Den bundna monitorn är arkiverad, så enheten visar **Väntar** i stället för den status monitorn lämnades i. | Återställ monitorn från arkivet, eller bind en annan monitor. |
 
-Listan **Enheter** har ett filter **SNMP** med tre värden: **OK** (den senaste walken lyckades), **Misslyckas** (den senaste walken misslyckades) och **Not configured** (bara ping, inga autentiseringsuppgifter eller aldrig avsökt). "Vilka enheter har autentiseringsuppgifter som har slutat fungera" är ett klick bort. Listans kolumn **Interfaces (Up / Down)** visar **Ingen SNMP** i stället för `0 / 0` för en enhet som pingas och aldrig walkas: noll fungerande portar vore ett annat påstående, och ett felaktigt. Den visar **Inte läst** när **Walk Interfaces** är avstängt, och ett streck när ingen avsöker enheten.
+Listan **Enheter** har ett filter **SNMP** med tre värden: **OK** (den senaste walken lyckades), **Misslyckas** (den senaste walken misslyckades) och **Not configured** (bara ping, inga autentiseringsuppgifter eller aldrig avsökt). "Vilka enheter har autentiseringsuppgifter som har slutat fungera" är ett klick bort. Listans kolumn **Gränssnitt (uppe / nere)** visar **Ingen SNMP** i stället för `0 / 0` för en enhet som pingas och aldrig walkas: noll fungerande portar vore ett annat påstående, och ett felaktigt. Den visar **Inte läst** när **Walk Interfaces** är avstängt, och ett streck när ingen avsöker enheten.
 
 ## SNMP-autentiseringsuppgifter och autentiseringsprofiler
 
@@ -291,7 +291,7 @@ En sond från före SNMPv3-kontexter skulle fråga standardkontexten i stället,
 
 ## Platsens standardvärden för övervakning
 
-En [nätverksplats](/docs/monitor/network-sites#standardvärden-för-övervakning) har två standardvärden för enheterna i den. Dess **Default Probe** kopieras till en enhet som skapas på platsen, eller flyttas dit, utan egen sond. Dess **Default SNMP Credential Profile** läses vid varje avsökning av en enhet på platsen som inte har egna autentiseringsuppgifter. Sätt båda på en plats så kan en enhet där läggas till med bara sin adress, och pingas och walkas från sin första avsökning. Guiden om platser beskriver hur långt ned i platsträdet varje standardvärde når.
+En [nätverksplats](/docs/monitor/network-sites#standardvärden-för-övervakning) har två standardvärden för enheterna i den. Dess **Standardsond** kopieras till en enhet som skapas på platsen, eller flyttas dit, utan egen sond. Dess **Standardprofil för SNMP-autentisering** läses vid varje avsökning av en enhet på platsen som inte har egna autentiseringsuppgifter. Sätt båda på en plats så kan en enhet där läggas till med bara sin adress, och pingas och walkas från sin första avsökning. Guiden om platser beskriver hur långt ned i platsträdet varje standardvärde når.
 
 ## Åsidosättningen med bunden monitor
 
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### SNMPv3-traps och -informs
 
-En SNMPv3-trap är signerad, och oftast krypterad, med en användares nycklar, så en sond tar bara emot en från en användare som den känner till: SNMPv3-autentiseringsuppgifterna för de enheter som är tilldelade den, och standardautentiseringsprofilen för varje plats som den är **Default Probe** för. Varje enhets egna SNMP-autentiseringsuppgifter, dess autentiseringsprofil och dess plats standard räknas alla, så en enhet som avsöks över v2c kan ändå skicka sina traps som platsens SNMPv3-användare, och en enhet som inte har lagts till än kan skicka sina traps som sin plats användare. Inget ställs in på sonden:
+En SNMPv3-trap är signerad, och oftast krypterad, med en användares nycklar, så en sond tar bara emot en från en användare som den känner till: SNMPv3-autentiseringsuppgifterna för de enheter som är tilldelade den, och standardautentiseringsprofilen för varje plats som den är **Standardsond** för. Varje enhets egna SNMP-autentiseringsuppgifter, dess autentiseringsprofil och dess plats standard räknas alla, så en enhet som avsöks över v2c kan ändå skicka sina traps som platsens SNMPv3-användare, och en enhet som inte har lagts till än kan skicka sina traps som sin plats användare. Inget ställs in på sonden:
 
 1. Ge enheten, dess autentiseringsprofil eller dess plats den SNMPv3-användare som enheten skickar sina traps som: användarnamn, säkerhetsnivå samt autentiserings- och sekretessprotokoll med sina lösenfraser (se [SNMP-autentiseringsuppgifter och autentiseringsprofiler](#snmp-autentiseringsuppgifter-och-autentiseringsprofiler)).
 2. Rikta enhetens SNMPv3-traps mot sonden. På Cisco IOS till exempel:
@@ -1045,7 +1045,7 @@ Varje användare kommer med adresserna till de enheter som bär den, och sonden 
 | --- | --- |
 | En enhets egna SNMPv3-autentiseringsuppgifter | Den sond som enheten är tilldelad. |
 | Den autentiseringsprofil som en enhet anger | Den sond som enheten är tilldelad. |
-| En plats standardautentiseringsprofil | Sonden för varje enhet på platsen, och platsens egen **Default Probe**, redan innan en enhet på platsen har lagts till. |
+| En plats standardautentiseringsprofil | Sonden för varje enhet på platsen, och platsens egen **Standardsond**, redan innan en enhet på platsen har lagts till. |
 
 Ett projekts övriga autentiseringsprofiler, en annan plats standard och standarden för en plats som bara ärver sin sond från en överordnad plats når ingen sond. Ett projekts användare når aldrig ett annat projekts sond. En global sond får användarna från varje projekt som använder den, var och en med de projekt som har den, och en trap som är signerad med en av dem sparas bara i ett projekt vars egna autentiseringsuppgifter signerade den: ett projekts enheter får aldrig ett annat projekts traps, oavsett vilken adress de skickar från.
 
@@ -1241,11 +1241,7 @@ En [Meraki-anslutning](/docs/monitor/network-traffic#cisco-meraki-utan-netflow) 
 
 Enhetens översikt har ett kort **Ansluten till** som namnger switchen, porten och VLAN:et. En switch, router eller brandvägg som rapporterar sina grannar via LLDP eller CDP visar dem där i stället: sin egen port, grannen (en länk när den är en enhet här) och porten i andra änden, med **Öppna kartan** bredvid. På kartan visar enhetens panel samma sak under **Ansluten till**, och länkens panel säger att den lärdes in från switchens vidarebefordringstabell. Parent-Child-vyn ritar enheten under dess switch. En länk som du har ritat för hand under **Enhetslänkar** för samma par slås ihop med den inlärda i stället för att dubbleras: den inlärda porten ersätter en felskriven, och en förälder som du har satt på den handritade länken behålls.
 
-![Parent-Child-topologivy som ritar en kassa med bara ping under dess switch via en inlärd länk](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Länkens panel förklarar att switchen lärde sig enhetens MAC-adress på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enhets översiktssida namnger switchen, porten och VLAN:et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-vyn: två kassor och en kamera som bara svarar på ping, under sin switch via streckade inlärda länkar](screen:network-learned-link)
 
 ## Bästa praxis
 

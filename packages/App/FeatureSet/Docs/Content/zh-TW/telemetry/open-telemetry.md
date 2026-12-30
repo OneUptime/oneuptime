@@ -56,7 +56,7 @@ flowchart TB
 
 新金鑰會在自己的頁面中開啟。複製它的 **密鑰金鑰**，這就是你以 `x-oneuptime-token` 傳送的權杖。
 
-![顯示密鑰的遙測擷取金鑰頁面](/docs/static/images/TelemetryIngestionKeyView.png)
+![新金鑰的頁面，「密鑰金鑰」下的「按一下以顯示」已框出](screen:ingestion-key-server)
 
 ### 設定 OpenTelemetry 環境變數
 

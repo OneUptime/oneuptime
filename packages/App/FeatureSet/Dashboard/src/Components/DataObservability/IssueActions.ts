@@ -64,7 +64,7 @@ export const ISSUES_CHANGE_COPY: Readonly<
   Record<IssuesChange, IssuesChangeCopy>
 > = {
   [IssuesChange.Dismiss]: {
-    title: translationKey("Dismiss"),
+    title: translationKey("Dismiss (turn down)"),
     icon: IconProp.EyeSlash,
     done: translationKey("Issue dismissed"),
     alreadyDone: translationKey("Already dismissed."),

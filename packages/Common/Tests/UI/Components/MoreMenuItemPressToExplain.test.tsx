@@ -18,12 +18,11 @@ import React from "react";
 /*
  * A locked item of a ⋯ menu - Delete, for a member who may not delete -
  * stays in the menu and says why it is locked. With a mouse that is a hover;
- * on a phone nothing hovers, and the tap is the only way to ask. A tap ends
- * with the pointer leaving (Chrome sends mouseleave the moment the finger
- * lifts), so the reason the tap brought up was gone before it could be read,
- * and the locked Delete just looked broken. Now pressing a locked item shows
- * its reason and keeps it until the item is pressed again or the menu
- * closes. Hover and keyboard focus show it as before.
+ * on a phone nothing hovers, and the tap is the only way to ask. The reason
+ * a tap brought up was gone before it could be read, and the locked Delete
+ * just looked broken. Now pressing a locked item shows its reason and keeps
+ * it until the next press or the menu closes, wherever the browser says the
+ * pointer went. Hover and keyboard focus show it as before.
  */
 
 jest.mock("react-i18next", () => {

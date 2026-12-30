@@ -65,7 +65,7 @@ import Permission from "../../Types/Permission";
   tableName: "RunnerOwnerUser",
   singularName: "Runner User Owner",
   pluralName: "Runner User Owners",
-  icon: IconProp.Terminal,
+  icon: IconProp.Server,
   tableDescription: "Add users as owners to your Runners.",
 })
 @UniqueColumnsTogether(

@@ -57,8 +57,12 @@ import {
  * that page instead of opening it again.
  */
 
-// How Chromium encodes a shot: lossy WebP, at a quality text stays sharp at.
-const WEBP_QUALITY: number = 0.8;
+/*
+ * How Chromium encodes a shot: lossy WebP, at the lowest quality its text
+ * looks the same as the page's at twice its size. At 0.7 a card's thin
+ * border smears; 0.8 weighs a seventh more and looks no better (#22147).
+ */
+const WEBP_QUALITY: number = 0.75;
 
 interface OpenShot {
   context: BrowserContext;
@@ -172,8 +176,10 @@ for (const lang of LANGUAGES) {
           open = await openShot(browser, shot, lang);
         }
 
-        const crop: Locator = open.driver.crop(shot.crop);
-        await expect(crop).toBeVisible({ timeout: 30000 });
+        const parts: Array<Locator> = open.driver.parts(shot);
+        for (const part of parts) {
+          await expect(part).toBeVisible({ timeout: 30000 });
+        }
         await open.driver.settle();
 
         if (open.problems.length > 0) {
@@ -181,7 +187,7 @@ for (const lang of LANGUAGES) {
         }
 
         const fingerprint: DocsScreenFingerprint =
-          await open.driver.fingerprint(crop);
+          await open.driver.fingerprint(parts);
         const reasons: Array<string> = compareFingerprints(
           recorded[shot.name],
           fingerprint,
@@ -207,7 +213,7 @@ for (const lang of LANGUAGES) {
         }
 
         const png: Buffer = await open.driver.draw(
-          crop,
+          parts,
           shot.padding,
           shot.highlight,
         );

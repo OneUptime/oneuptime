@@ -226,6 +226,14 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
   const [pickNotices, setPickNotices] = useState<Array<PeopleSearchNotice>>([]);
   const [activeIndex, setActiveIndex] = useState<number>(0);
 
+  /*
+   * The least height of a list above its button. It stands on the button there,
+   * its search box at the top: each row that a search takes away would bring the
+   * box down, away from whoever is typing in it. So from the first letter on the
+   * list gets no lower until it closes (#22203).
+   */
+  const [heldHeight, setHeldHeight] = useState<number>(0);
+
   const searchInputRef: React.MutableRefObject<HTMLInputElement | null> =
     useRef<HTMLInputElement | null>(null);
   const rowsRef: React.MutableRefObject<HTMLDivElement | null> =
@@ -270,6 +278,7 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
 
     activeOption.setPointedAt(false);
     setSearchText("");
+    setHeldHeight(0);
     setDebouncedSearch("");
     setLoadError("");
     setPickError("");
@@ -573,6 +582,10 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
         bottom: popup.popupPosition?.bottom,
         left: popup.popupPosition?.left ?? 0,
         maxHeight: popup.popupPosition?.maxHeight,
+        minHeight:
+          popup.popupPosition?.bottom !== undefined
+            ? Math.min(heldHeight, popup.popupPosition.maxHeight)
+            : undefined,
         top: popup.popupPosition?.top,
         visibility: popup.popupPosition ? "visible" : "hidden",
         width: popup.popupPosition?.width ?? PEOPLE_SEARCH_POPUP_WIDTH_PX,
@@ -599,6 +612,9 @@ const PeopleSearchPopup: FunctionComponent<ComponentProps> = (
             data-testid="people-search-input"
             value={searchText}
             onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
+              setHeldHeight(
+                Math.max(heldHeight, popup.popupRef.current?.offsetHeight || 0),
+              );
               setSearchText(event.target.value);
             }}
             onKeyDown={onSearchKeyDown}

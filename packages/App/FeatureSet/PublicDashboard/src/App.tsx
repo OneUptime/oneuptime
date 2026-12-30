@@ -44,8 +44,27 @@ import {
 } from "Common/Types/Dashboard/DashboardTheme";
 import useAsyncEffect from "use-async-effect";
 
-// Lazy load page components
-type AllPagesModule = typeof import("./Pages/AllPages");
+/*
+ * Each page is a file of its own, loaded when it is drawn, so a visitor
+ * downloads the page they see and no other: a dashboard's comes without the
+ * form of a password prompt (#22197) and without the sign-in pages of a
+ * dashboard that asks its visitors to sign in (#10250)
+ * (packages/Common/Scripts/first-load-budgets.js).
+ */
+type DashboardViewPageModule =
+  typeof import("./Pages/DashboardView/DashboardViewPage");
+type MasterPasswordPageModule =
+  typeof import("./Pages/MasterPassword/MasterPassword");
+type NotFoundPageModule = typeof import("./Pages/NotFound/NotFound");
+type ForbiddenPageModule = typeof import("./Pages/Forbidden/Forbidden");
+type SignInPageModule = typeof import("./Pages/SignIn/SignIn");
+type ForgotPasswordPageModule = typeof import("./Pages/SignIn/ForgotPassword");
+type ResetPasswordPageModule = typeof import("./Pages/SignIn/ResetPassword");
+
+const loadDashboardViewPage: () => Promise<DashboardViewPageModule> =
+  (): Promise<DashboardViewPageModule> => {
+    return import("./Pages/DashboardView/DashboardViewPage");
+  };
 
 /*
  * The dashboard, once its code and its widgets' words in the visitor's
@@ -53,48 +72,43 @@ type AllPagesModule = typeof import("./Pages/AllPages");
  * waits for the other.
  */
 const DashboardViewPage: React.LazyExoticComponent<
-  AllPagesModule["DashboardViewPage"]
+  DashboardViewPageModule["default"]
 > = lazy(() => {
   return Promise.all([
-    import("./Pages/AllPages"),
+    loadDashboardViewPage(),
     loadWidgetWords(getCurrentVisitorLanguage()),
-  ]).then(([m]: [AllPagesModule, void]) => {
-    return { default: m.DashboardViewPage };
-  });
-});
-
-const MasterPassword: React.LazyExoticComponent<
-  AllPagesModule["MasterPassword"]
-> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.MasterPassword };
-  });
-});
-
-const NotFoundPage: React.LazyExoticComponent<AllPagesModule["NotFoundPage"]> =
-  lazy(() => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.NotFoundPage };
-    });
-  });
-
-const ForbiddenPage: React.LazyExoticComponent<
-  AllPagesModule["ForbiddenPage"]
-> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.ForbiddenPage };
+  ]).then(([page]: [DashboardViewPageModule, void]) => {
+    return page;
   });
 });
 
 /*
- * The pages of a dashboard that asks its visitors to sign in (#10250): each
- * a file of its own, loaded when it is drawn, not with the dashboard's
- * pages - so a dashboard that asks nobody to sign in, as most do, downloads
- * none of them before it draws (packages/Common/Scripts/first-load-budgets.js).
+ * The password prompt. What the password opens is fetched behind it, while
+ * the visitor types, so the dashboard opens as soon as it is unlocked.
  */
-type SignInPageModule = typeof import("./Pages/SignIn/SignIn");
-type ForgotPasswordPageModule = typeof import("./Pages/SignIn/ForgotPassword");
-type ResetPasswordPageModule = typeof import("./Pages/SignIn/ResetPassword");
+const MasterPassword: React.LazyExoticComponent<
+  MasterPasswordPageModule["default"]
+> = lazy(() => {
+  return import("./Pages/MasterPassword/MasterPassword").then(
+    (page: MasterPasswordPageModule) => {
+      loadDashboardViewPage().catch((): void => {
+        // The dashboard asks for it again when it opens, and says if it fails.
+      });
+
+      return page;
+    },
+  );
+});
+
+const NotFoundPage: React.LazyExoticComponent<NotFoundPageModule["default"]> =
+  lazy(() => {
+    return import("./Pages/NotFound/NotFound");
+  });
+
+const ForbiddenPage: React.LazyExoticComponent<ForbiddenPageModule["default"]> =
+  lazy(() => {
+    return import("./Pages/Forbidden/Forbidden");
+  });
 
 const SignInPage: React.LazyExoticComponent<SignInPageModule["default"]> = lazy(
   () => {

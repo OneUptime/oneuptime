@@ -56,7 +56,7 @@ flowchart TB
 
 新しいキーは専用のページで開きます。その **シークレットキー** をコピーしてください。これが `x-oneuptime-token` として送るトークンです。
 
-![シークレットキーが表示されたテレメトリ取り込みキーのページ](/docs/static/images/TelemetryIngestionKeyView.png)
+![新しいキーのページ。「シークレットキー」の下の「クリックして表示」を枠で囲んでいます](screen:ingestion-key-server)
 
 ### OpenTelemetry の環境変数を設定する
 

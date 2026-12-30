@@ -61,7 +61,7 @@ const TeamRoleViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

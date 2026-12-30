@@ -43,7 +43,7 @@ Fluent Bit 會把每筆記錄包進一個 OpenTelemetry 信封，使其能夠攜
 
 新金鑰會在自己的頁面中開啟。複製它的 **密鑰金鑰**：這就是下方設定中的 `YOUR_TELEMETRY_INGESTION_TOKEN`。
 
-![顯示密鑰金鑰的遙測擷取金鑰頁面](/docs/static/images/TelemetryIngestionKeyView.png)
+![新金鑰的頁面，「密鑰金鑰」下的「按一下以顯示」已框出](screen:ingestion-key-server)
 :::
 
 ## 設定 Fluent Bit

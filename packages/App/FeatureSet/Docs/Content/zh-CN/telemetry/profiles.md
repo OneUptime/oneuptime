@@ -45,7 +45,7 @@ flowchart TB
 
 新密钥会在它自己的页面中打开。复制它的 **密钥**：这就是下文示例中称为 `YOUR_ONEUPTIME_INGESTION_TOKEN` 的摄取令牌。
 
-![显示密钥的遥测摄取密钥页面](/docs/static/images/TelemetryIngestionKeyView.png)
+![新密钥的页面，“密钥”下的“点击以显示”已框出](screen:ingestion-key-server)
 :::
 
 ## 摄取端点

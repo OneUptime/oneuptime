@@ -746,7 +746,7 @@ describe("SiteSummaryCards", () => {
   test("the tile that leaves the page says so", () => {
     expect(SITE_CARDS).toContain("Activate to open these on the device list.");
     expect(SITE_CARDS).toContain(
-      "ariaLabel={getTileAriaLabel(tile, count, isSelected)}",
+      "ariaLabel={getTileAriaLabel(tile, figure, isSelected)}",
     );
   });
 

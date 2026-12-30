@@ -519,7 +519,7 @@ const CallSummaryOfCall: FunctionComponent<{
                   )}
                   {props.canWorkOnCalls ? (
                     <Button
-                      title="Dismiss"
+                      title="Dismiss (turn down)"
                       buttonStyle={ButtonStyleType.NORMAL}
                       buttonSize={ButtonSize.Small}
                       isLoading={isDeciding}

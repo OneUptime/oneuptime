@@ -60,7 +60,6 @@ const getSiteStatusRank: (state: JSONObject) => number | undefined = (
   return typeof state["priority"] === "number" ? state["priority"] : undefined;
 };
 const DAILY_STRIP_DAYS: number = 30;
-const DAILY_UPTIME_TITLE: string = `Daily Uptime — Last ${DAILY_STRIP_DAYS} Days`;
 
 /*
  * Status history for one site: uptime percentages over four windows
@@ -222,6 +221,14 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
     />
   );
 
+  const dailyUptimeTitle: string = translator.translatePlural(
+    {
+      one: "Daily Uptime — Last {{count}} Day",
+      other: "Daily Uptime — Last {{count}} Days",
+    },
+    DAILY_STRIP_DAYS,
+  );
+
   return (
     <Fragment>
       {uptimeByWindow && (
@@ -273,8 +280,8 @@ const NetworkSiteStatusTimelinePage: FunctionComponent<
           <div className="mb-1 flex text-base font-medium text-gray-900">
             <WordsWithInfoTooltip
               className="min-w-0"
-              text={DAILY_UPTIME_TITLE}
-              label={DAILY_UPTIME_TITLE}
+              text={dailyUptimeTitle}
+              label={dailyUptimeTitle}
               description={NETWORK_SITE_METRIC_DESCRIPTIONS.dailyUptime}
             />
           </div>

@@ -248,7 +248,7 @@ const PAGES = [
   {
     frontend: "PublicDashboard",
     page: "a public dashboard",
-    route: "src/Pages/AllPages.tsx",
+    route: "src/Pages/DashboardView/DashboardViewPage.tsx",
     // 2026-11-03: 1,961,449 bytes.
     // 2026-11-03: 1,839,798 bytes, loading what it does not draw with where it is used (#5619).
     // 2026-11-04: 1,807,182 bytes, loading browser telemetry only where it is configured (#5619).
@@ -265,7 +265,20 @@ const PAGES = [
     // 2026-12-03: 724,290 bytes (707.3 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 7,776 bytes less; plain http's gzip counts 846,873, 8,899 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 683,521 bytes (667.5 KiB) in 130 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,754 bytes and 2 files less; plain http's gzip counts 796,461, 57,213 less. The ceiling lowered to about 2% above it.
     // 2026-12-30: 697,710 bytes (681.4 KiB) in 138 files, with what loads its widgets' words in the language its visitor reads (#22102): 1,417 bytes more than main's 696,293 that day, which left 1.0 KiB under the ceiling; plain http's gzip counts 812,017, 1,755 more. The words are no part of it: one file of 49 to 56 KiB, which a visitor who reads English never asks for (Common/Tests/UI/PublicDashboardWidgetLocales.test.ts holds its size). The ceiling raised to about 2% above it.
-    ceiling: 695 * KIB,
+    // 2026-12-30: 615,260 bytes (600.8 KiB) in 131 files, without what only editing a board needs, the forms and the permissions' table (#22197): 84,434 bytes and 7 files less; plain http's gzip counts 713,441, 101,109 less. The ceiling lowered to about 2% above it.
+    ceiling: 613 * KIB,
+    /*
+     * What a visitor has no use for, and came with what a widget or the page
+     * imports (#22197): the permissions' table (some 18 KiB, by way of the
+     * forms), every form, and what only editing a board shows - the catalog
+     * of widgets and their pictures.
+     */
+    leavesOut: [
+      "Common/Types/PermissionHelper.ts",
+      "Common/UI/Components/Forms/BasicForm.tsx",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetVisualPreview.tsx",
+    ],
   },
   {
     frontend: "Dashboard",
@@ -655,16 +668,18 @@ function headAssets(builtFiles, sentOfBuilt, sentOfRuntime) {
  * one of its outputs carries. A ceiling stands about 2% above what a page
  * measured, and a module can come back under that unnoticed: the
  * permission table, which a status page shows nothing of, is less than a
- * status page's 2% (#12645).
+ * status page's 2% (#12645). The metafile names a module by its path from
+ * the frontend's folder: the Dashboard's, on a public dashboard, as
+ * "../Dashboard/src/...".
  */
-function loadedLeftOut(metafile, outputs, leavesOut = []) {
+function loadedLeftOut(metafile, outputs, { frontend, leavesOut = [] }) {
   const loaded = new Set();
 
   for (const output of outputs) {
     for (const [input, info] of Object.entries(
       metafile.outputs[output].inputs || {},
     )) {
-      const module = input.replace(/^(\.\.\/)+/, "");
+      const module = path.posix.join("App/FeatureSet", frontend, input);
 
       if (info.bytesInOutput > 0 && leavesOut.includes(module)) {
         loaded.add(module);
@@ -732,7 +747,7 @@ function measurePage(
       !over && page.ceiling - bytes < page.ceiling * WARNING_HEADROOM_SHARE,
     heaviest: over ? heaviest(metafile, outputs) : [],
     // What it carries of the modules it leaves out: the run fails on one.
-    leftOutLoaded: loadedLeftOut(metafile, outputs, page.leavesOut),
+    leftOutLoaded: loadedLeftOut(metafile, outputs, page),
   };
 }
 

@@ -55,7 +55,7 @@ const SERVERLESS_FUNCTION_SHOWCASE: ResourceShowcase = {
       ),
     },
     {
-      icon: IconProp.Graph,
+      icon: IconProp.ChartBar,
       title: translationKey("Every metric it sends"),
       description: translationKey(
         "Chart any metric a function reports, without building a dashboard first.",

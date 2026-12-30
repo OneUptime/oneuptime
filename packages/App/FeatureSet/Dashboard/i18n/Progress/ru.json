@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70498,
-    "untranslated": 7260
+    "untranslated": 6843
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -14,6 +13,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "AM",
     "ANR, Hang",
     "Active + Clean",
@@ -249,6 +249,7 @@
     "svc-backup",
     "syslog",
     "timeout|connection refused",
+    "unit-1042-*",
     "up",
     "vApp {{name}}",
     "vCenter",

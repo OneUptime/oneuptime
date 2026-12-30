@@ -232,7 +232,7 @@ Todo lugar que mostra um dispositivo — a lista Dispositivos, a página Disposi
 | **Monitoramento desligado** | O monitoramento do monitor vinculado está desligado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Volte a ligar o monitoramento do monitor, ou vincule outro monitor. |
 | **Monitor arquivado** | O monitor vinculado está arquivado, então o dispositivo mostra **Pendente** em vez do status em que o monitor ficou. | Desarquive o monitor, ou vincule outro monitor. |
 
-A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (Up / Down)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada. Ela mostra **Não lido** quando **Walk Interfaces** está desativado, e um travessão quando ninguém consulta o dispositivo.
+A lista **Dispositivos** tem um filtro **SNMP** com três valores: **OK** (o último walk deu certo), **Com falha** (o último walk falhou) e **Not configured** (só ping, sem credenciais, ou nunca consultado). "Quais dispositivos têm credenciais que pararam de funcionar" está a um clique. A coluna **Interfaces (no ar / fora do ar)** da lista mostra **Sem SNMP** em vez de `0 / 0` para um dispositivo que recebe ping e nunca passa por walk: zero portas funcionando seria outra afirmação, e errada. Ela mostra **Não lido** quando **Walk Interfaces** está desativado, e um travessão quando ninguém consulta o dispositivo.
 
 ## Credenciais SNMP e perfis de credenciais
 
@@ -291,7 +291,7 @@ Uma sonda anterior aos contextos SNMPv3 consultaria o contexto padrão no lugar,
 
 ## Padrões de monitoramento do site
 
-Um [site de rede](/docs/monitor/network-sites#padrões-de-monitoramento) carrega dois padrões para os dispositivos dele. A **Default Probe** dele é copiada para um dispositivo criado no site, ou movido para ele, sem sonda própria. O **Default SNMP Credential Profile** dele é lido a cada sondagem de um dispositivo do site que não tem credenciais próprias. Defina os dois em um site e um dispositivo dali pode ser adicionado só com o endereço, recebendo ping e walk desde a primeira sondagem. O guia de sites diz até onde cada padrão desce pela árvore de sites.
+Um [site de rede](/docs/monitor/network-sites#padrões-de-monitoramento) carrega dois padrões para os dispositivos dele. A **Sonda padrão** dele é copiada para um dispositivo criado no site, ou movido para ele, sem sonda própria. O **Perfil de credenciais SNMP padrão** dele é lido a cada sondagem de um dispositivo do site que não tem credenciais próprias. Defina os dois em um site e um dispositivo dali pode ser adicionado só com o endereço, recebendo ping e walk desde a primeira sondagem. O guia de sites diz até onde cada padrão desce pela árvore de sites.
 
 ## A substituição por monitor vinculado
 
@@ -1024,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### Traps e informs SNMPv3
 
-Um trap SNMPv3 é assinado, e normalmente criptografado, com as chaves de um usuário, então uma sonda só o aceita de um usuário que ela conhece: as credenciais SNMPv3 dos dispositivos atribuídos a ela e o perfil de credenciais padrão de cada site do qual ela é a **Default Probe**. As credenciais SNMP próprias de cada dispositivo, o perfil de credenciais dele e o padrão do site dele contam, então um dispositivo sondado por v2c ainda pode enviar seus traps como o usuário SNMPv3 do site, e um dispositivo ainda não adicionado pode enviar seus traps como o do site dele. Nada é configurado na sonda:
+Um trap SNMPv3 é assinado, e normalmente criptografado, com as chaves de um usuário, então uma sonda só o aceita de um usuário que ela conhece: as credenciais SNMPv3 dos dispositivos atribuídos a ela e o perfil de credenciais padrão de cada site do qual ela é a **Sonda padrão**. As credenciais SNMP próprias de cada dispositivo, o perfil de credenciais dele e o padrão do site dele contam, então um dispositivo sondado por v2c ainda pode enviar seus traps como o usuário SNMPv3 do site, e um dispositivo ainda não adicionado pode enviar seus traps como o do site dele. Nada é configurado na sonda:
 
 1. Dê ao dispositivo, ao perfil de credenciais dele ou ao site dele o usuário SNMPv3 com o qual o dispositivo envia seus traps: nome de usuário, nível de segurança e os protocolos e frases secretas de autenticação e de privacidade (veja [Credenciais SNMP e perfis de credenciais](#credenciais-snmp-e-perfis-de-credenciais)).
 2. Aponte os traps SNMPv3 do dispositivo para a sonda. No Cisco IOS, por exemplo:
@@ -1045,7 +1045,7 @@ Cada usuário vem com os endereços dos dispositivos que o carregam, e a sonda t
 | --- | --- |
 | As credenciais SNMPv3 próprias de um dispositivo | A sonda à qual o dispositivo está atribuído. |
 | O perfil de credenciais que um dispositivo indica | A sonda à qual o dispositivo está atribuído. |
-| O perfil de credenciais padrão de um site | A sonda de cada dispositivo do site, e a própria **Default Probe** do site, mesmo antes de um dispositivo do site ser adicionado. |
+| O perfil de credenciais padrão de um site | A sonda de cada dispositivo do site, e a própria **Sonda padrão** do site, mesmo antes de um dispositivo do site ser adicionado. |
 
 Os outros perfis de credenciais de um projeto, o padrão de outro site e o padrão de um site que só herda a sonda de um site pai não chegam a nenhuma sonda. Os usuários de um projeto nunca chegam à sonda de outro projeto. Uma sonda global recebe os usuários de cada projeto que a usa, cada um com os projetos que o têm, e um trap assinado com um deles só é guardado em um projeto cujas próprias credenciais o assinaram: os dispositivos de um projeto nunca recebem os traps de outro projeto, qualquer que seja o endereço de onde enviam.
 
@@ -1241,11 +1241,7 @@ Uma [conexão Meraki](/docs/monitor/network-traffic#cisco-meraki-sem-netflow) fa
 
 A visão geral do dispositivo tem um cartão **Conectado a** que indica o switch, a porta e a VLAN. Um switch, roteador ou firewall que informa seus vizinhos por LLDP ou CDP os lista ali no lugar: a própria porta, o vizinho (um link quando é um dispositivo daqui) e a porta na outra ponta, com **Abrir o mapa** ao lado. No mapa, o painel do dispositivo mostra o mesmo em **Conectado a**, e o painel do enlace diz que ele foi aprendido da tabela de encaminhamento do switch. A visão Parent-Child desenha o dispositivo abaixo do switch dele. Um enlace que você desenhou à mão em **Links do dispositivo** para o mesmo par se funde com o aprendido em vez de duplicá-lo: a porta aprendida substitui uma digitada errado, e um pai que você definiu no enlace desenhado à mão é mantido.
 
-![Visão de topologia Parent-Child desenhando um caixa só com ping abaixo do seu switch por um enlace aprendido](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![O painel do enlace explicando que o switch aprendeu o endereço MAC do dispositivo na porta Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![O cartão Connected to na visão geral de um dispositivo indicando o switch, a porta e a VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![A visão Parent-Child: dois caixas e uma câmera que só respondem a ping, abaixo do seu switch, ligados por enlaces aprendidos tracejados](screen:network-learned-link)
 
 ## Boas práticas
 
