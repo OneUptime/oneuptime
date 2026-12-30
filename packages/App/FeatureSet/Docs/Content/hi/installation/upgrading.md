@@ -57,7 +57,7 @@ PostgreSQL का बैकअप लें, और अगर आपको Click
 git checkout release
 npm run update
 ```
-`npm run update` आपकी मौजूदा सेटिंग्स बदले बिना आपकी `config.env` में नई सेटिंग्स जोड़ता है, हर एक को `config.example.env` की उस टिप्पणी के नीचे जो उसे समझाती है, और उनके नाम प्रिंट करता है। यह नई इमेज पुल करता है और नई रिलीज़ शुरू करता है। चल रही रिलीज़ नई के तैयार होने तक सेवा देती रहती है। यह चल रहे संस्करण की जाँच करने के बाद इस फ़ोल्डर की फ़ाइलें भी अपडेट करता है: जब अपडेट किसी मेजर संस्करण को छोड़ देता, तो यह कुछ भी बदलने से पहले रुक जाता है और हर मेजर संस्करण के लिए बारी-बारी से कमांड प्रिंट करता है। जब पुल विफल होता है, तो यह Docker की त्रुटि के नीचे यह बताता है: जो रिलीज़ चल रही थी, वह अब भी चल रही है, और इस फ़ोल्डर की फ़ाइलें और `config.env` अब नई रिलीज़ की हैं। जब Docker इमेज पुल कर सके, तो `npm run update` फिर से चलाएँ। On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` आपकी मौजूदा सेटिंग्स बदले बिना आपकी `config.env` में नई सेटिंग्स जोड़ता है, हर एक को `config.example.env` की उस टिप्पणी के नीचे जो उसे समझाती है, और उनके नाम प्रिंट करता है। यह नई इमेज पुल करता है और नई रिलीज़ शुरू करता है। चल रही रिलीज़ नई के तैयार होने तक सेवा देती रहती है। यह चल रहे संस्करण की जाँच करने के बाद इस फ़ोल्डर की फ़ाइलें भी अपडेट करता है: जब अपडेट किसी मेजर संस्करण को छोड़ देता, तो यह कुछ भी बदलने से पहले रुक जाता है और हर मेजर संस्करण के लिए बारी-बारी से कमांड प्रिंट करता है। जब पुल विफल होता है, तो यह Docker की त्रुटि के नीचे यह बताता है: जो रिलीज़ चल रही थी, वह अब भी चल रही है, और इस फ़ोल्डर की फ़ाइलें और `config.env` अब नई रिलीज़ की हैं। जब Docker इमेज पुल कर सके, तो `npm run update` फिर से चलाएँ। 18.1.0 से पहले की रिलीज़ पर, `npm run update` छोड़े गए मेजर संस्करणों की जाँच नहीं करता था (और 14.0.89 से पहले वह `git pull` चलाता था और `config.env` को मर्ज किए बिना सबसे नई रिलीज़ शुरू कर देता था), इसलिए पहले `git pull` चलाएँ, ताकि नई रिलीज़ की जाँच काम करे, और एक बार में एक ही मेजर संस्करण अपग्रेड करें।
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ Enterprise Edition अब अपना लाइसेंस जाँचता 
 
 ## OneUptime 18 → 19 से अपग्रेड करना
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 सर्वर, प्रोब, Runner, CLI और एजेंट को Node.js के बजाय Rust पर चलाता है, बैकग्राउंड जॉब PostgreSQL में रखता है, और सिंथेटिक मॉनिटर के ब्राउज़र उनके अपने `browser-runner` कंटेनर में चलाता है। 18 से अपग्रेड करें — अगर आप अब भी 17 पर हैं, तो पहले 17 → 18 करें।
 
 ### 19 के लिए आपको क्या करना होगा
 

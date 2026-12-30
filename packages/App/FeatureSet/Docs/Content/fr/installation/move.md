@@ -1,6 +1,6 @@
 # Déplacer OneUptime
 
-Déplacez un OneUptime auto-hébergé, avec ses utilisateurs, ses moniteurs, ses incidents, les identifiants qu'il stocke et ses sondes, vers un nouveau serveur Docker Compose, de Docker Compose vers Kubernetes, vers un nouveau cluster Kubernetes, ou du PostgreSQL intégré vers un PostgreSQL que gère votre fournisseur cloud. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Déplacez un OneUptime auto-hébergé, avec ses utilisateurs, ses moniteurs, ses incidents, les identifiants qu'il stocke et ses sondes, vers un nouveau serveur Docker Compose, de Docker Compose vers Kubernetes, vers un nouveau cluster Kubernetes, ou du PostgreSQL intégré vers un PostgreSQL que gère votre fournisseur cloud. Chaque déplacement décrit sur cette page a été exécuté de bout en bout sur OneUptime 19.0.0, avec ses scripts et son chart Helm.
 
 :::cards
 - [Avant le déplacement](#avant-le-déplacement): L'ordre que suit chaque déplacement, et pourquoi.

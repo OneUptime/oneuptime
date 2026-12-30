@@ -131,7 +131,7 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید. [بازیابی از فاجعه](/docs/installation/disaster-recovery) می‌گوید هر روش ممکن است چقدر داده از دست بدهد و چگونه یک بازیابی را تمرین کنید.
 
 ### به OneUptime از نسخه‌های پشتیبانتان خبر دهید
 

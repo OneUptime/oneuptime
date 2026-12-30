@@ -199,20 +199,20 @@ Den neste tilkallingen eller **Send test** som kommer fram, fjerner det. Å lagr
 
 **Send test**, på siden i Admin Dashboard eller i en persons varslingsmetoder, sender en forespørsel med `event` satt til `test`, personen som trykket, som `user`, og `notificationId`, `record` og `actions` satt til `null`. Bruk den til å prøve tjenesten din før en ekte tilkalling kommer.
 
-## MQTT Broker Transport
+## MQTT-broker som transport
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+I tillegg til HTTP-webhooks kan en egendefinert kanal publisere direkte til en intern **MQTT**-broker (som Mosquitto, EMQX, HiveMQ eller VerneMQ), uten at du ruller ut en HTTP-til-MQTT-bro som sidecar.
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. Gå til **Admin Dashboard > Innstillinger > Varslinger > Egendefinerte kanaler**, velg **Legg til**, og sett **Transport** til **MQTT-megler**.
+2. Fyll ut dette i trinnet **MQTT-megler**:
+   - **Megler-URL**: en adresse med `mqtt://`, `mqtts://`, `ws://` eller `wss://` (adresser på private nettverk følger OneUptimes tillatelsesliste for webhooks til private nettverk).
+   - **Emnemal**: er som standard `oneuptime/pages/{{user.email}}`. Støttede variabler er `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}` og `{{channel.id}}`. Verdiene som settes inn, renses automatisk for MQTT-jokertegn (`+`, `#`), skråstreker (`/`) og kontrolltegn.
+   - **Brukernavn** og **Passord**: valgfri påloggingsinformasjon til brokeren, som lagres kryptert.
+3. Utvid **Flere felt** for å angi **QoS-nivå** (`0`, `1` som standard eller `2`), **Behold meldinger**, **Prefiks for klient-ID**, **Klientsertifikat (PEM)** / **Klientens private nøkkel (PEM)** for gjensidig TLS (mTLS) og, hvis du vil, et **CA-sertifikat (PEM)** bare for denne kanalen, som OneUptime stoler på ved siden av klyngens `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime publiserer nøyaktig den samme kanoniske JSON v1-payloaden (også med de signerte URL-ene `actions.acknowledge`, `actions.escalate` og `actions.resolve`, som gjelder i 7 dager). På MQTT 5.0-brokere sendes `X-OneUptime-Signature` (`sha256=<hex>`) og `X-OneUptime-Event` med som User Properties i MQTT 5.0, slik at abonnenter kan kontrollere ektheten med den samme HMAC-SHA256-kontrollen som for HTTP-webhooks. OneUptime går automatisk tilbake til MQTT 3.1.1 for brokere som ikke støtter MQTT 5.0.
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+For regulerte eller Google-frie Android-enheter, der Google Play Services, Firebase/FCM og kjøremiljøer på tvers av plattformer er forbudt, finnes [malen Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) i ren Kotlin, som kan revideres og er klar for MDM. Den støtter TLS/mTLS med intern CA, HMAC-verifisering av `X-OneUptime-Signature`, administrert konfigurasjon via `app_restrictions.xml` og Bekreft, Eskaler og Løs med 1 trykk i varslingen, uten å lagre API-nøkler på enheten.
 
 ## Uten lisens
 

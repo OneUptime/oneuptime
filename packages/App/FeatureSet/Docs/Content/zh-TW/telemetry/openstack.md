@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab 不使用 Docker
 在具備 systemd 235 或更新版本與 glibc 2.34 或更新版本的 Linux（x86_64 或 arm64）上，安裝指令碼會把同樣兩個程式的上游版本當作 systemd 服務執行。RHEL 8 及其衍生版本的 glibc 較舊，匯出器的版本無法在上面執行：指令碼會這麼說並且不做任何變更，所以在那裡請使用 Docker。
 
 ```bash

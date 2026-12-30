@@ -186,8 +186,8 @@ Mire el contador **Descartado** y la hora del **Último descarte** de cada filtr
 Su patrón está vacío, así que no depura nada. Edite la regla y dele un patrón que coincida con al menos un carácter.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details Una regla de depuración personalizada dice Oculta valores enteros
+Su patrón no es una expresión regular válida, o no se puede ejecutar, por ejemplo uno con una referencia inversa como `\1`. La regla oculta entonces por completo cada valor que lee, para que no se guarde nada de aquello para lo que se creó. Edite la regla y dele un patrón que se pueda ejecutar, o elimínela. Los valores que ya ha ocultado no se pueden recuperar.
 :::
 
 :::details Las entradas antiguas siguen mostrando los datos que depura una regla nueva

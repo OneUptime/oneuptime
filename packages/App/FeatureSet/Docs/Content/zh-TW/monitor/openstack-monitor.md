@@ -216,11 +216,11 @@ OneUptime 內建 120 個範本，對應常見的 OpenStack 問題，可在 **告
 
 `nova-compute` 停止後，它在雲端 **服務** 頁面上的那一列會在幾分鐘內變成停機：
 
-![The Services page with nova-compute down on its host for 10 minutes, and every other service and API up](/docs/static/images/OpenStackServicesComputeDown.png)
+![服務頁面：nova-compute 在其主機上已停機 10 分鐘，其他所有服務和 API 都正常運作](/docs/static/images/OpenStackServicesComputeDown.png)
 
 一旦這個狀況持續了範本的整個視窗，**Compute Service Down** 就會開啟一個事件，指名該主機，並在服務恢復後自動解除：
 
-![An incident from the Compute Service Down template, naming the host, service and region, saying what happened, with the monitor and the cloud under Affected Resources](/docs/static/images/OpenStackIncidentComputeDown.png)
+![由 Compute Service Down 範本開啟的事件，指出主機、服務和區域，說明發生了什麼，並在「受影響的資源」下列出監測器和雲端](/docs/static/images/OpenStackIncidentComputeDown.png)
 
 ### 服務怎麼說
 

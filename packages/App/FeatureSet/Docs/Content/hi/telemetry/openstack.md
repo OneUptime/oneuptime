@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Docker के बिना
 systemd 235 या बाद के और glibc 2.34 या बाद के वाले Linux (x86_64 या arm64) पर, इंस्टॉल स्क्रिप्ट उन्हीं दो प्रोग्रामों के अपस्ट्रीम रिलीज़ को systemd सेवाओं के रूप में चलाती है। RHEL 8 और उसके संबंधियों में पुराना glibc है, जिस पर एक्सपोर्टर का रिलीज़ नहीं चल सकता: स्क्रिप्ट यही कहती है और कुछ नहीं बदलती, इसलिए वहाँ Docker इस्तेमाल करें।
 
 ```bash

@@ -107,9 +107,9 @@ callProvider:
 > [!NOTE]
 > Helm 차트에서는 인라인으로 지정한 `smsProvider.secretsJson` 및 `callProvider.secretsJson` 값이 일반 Pod 환경 변수가 아니라 `<release>-integrations` Secret에 저장되어 `secretKeyRef`로 주입됩니다. 프로덕션 클러스터에서는 `existingSecret.name`을 통해 외부에서 관리되는 Secret을 전달하세요.
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### HTTP 템플릿의 OAuth 2.0 및 토큰 교환 인증
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+수명이 짧은 토큰(**Keycloak** OAuth 2.0 `client_credentials` 또는 **Wazo `wazo-auth`** 로그인 토큰 등)이 필요한 소버린 또는 규제 대상 REST SMS 및 음성 게이트웨이라면, **HTTP 템플릿** 공급자의 **고급**에서 `tokenAuthMode`(`oauth2-client-credentials` 또는 `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, `tokenHeaderName`을 구성하세요. 전체 JSON 예제는 [에어갭 환경 SMS 및 통화](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-및-토큰-교환-인증http-템플릿)를 참고하세요.
 
 ## 전달 콜백
 
@@ -126,7 +126,7 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | 해당 없음 | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+**AWS End User Messaging / SNS**와 **Azure Communication Services**의 경우, 공급자를 저장하면 OneUptime이 전송 보고서 비밀 키(`<token>`)를 자동으로 생성합니다(**고급**에서 사용자 지정 **전송 보고서 비밀 키**를 설정할 수도 있습니다). 저장한 공급자의 설정을 열어 완성된 콜백 URL을 복사하거나, `GLOBAL_SMS_PROVIDER_SECRETS_JSON`에 `webhookVerifyToken`(AWS) / `webhookSecret`(Azure)을 전달하세요.
 
 Admin Dashboard는 서버 자체 공급자에 대해 이 보고를 읽습니다. 공급자가 수락했는데도 한 시간 안에 세 개 이상의 번호로 보낸 SMS 5개가 전달되지 않으면, 같은 번호에서 보낸 SMS가 전달될 때까지 SMS가 실패한다고 표시합니다. 연결되지 못한 통화도 같은 방식으로 셉니다. Twilio에서는 오류 코드도 따집니다. [전달과 콜백을 별도로 테스트](/docs/self-hosted/twilio-integration#4-전달과-콜백을-별도로-테스트)를 참조하세요.
 

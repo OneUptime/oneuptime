@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Чарт запускает `browser-runner` в поде каждого зонда. Если в поде нет такого контейнера, значит, `probes.<name>.browserRunner.enabled` в ваших значениях Helm равно `false`: задайте `true`, затем выполните `helm upgrade`. Зонду, который вы запускаете сами, нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Зонд версии ниже 18.8 запускает браузеры сам. Обновите его или дайте ему Chromium и не меньше 512 МиБ `/dev/shm`.
 
 ### Состояние реплик зонда
 

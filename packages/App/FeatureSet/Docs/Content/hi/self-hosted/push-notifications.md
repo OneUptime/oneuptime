@@ -135,7 +135,7 @@ Web Push के लिए, आपकी टीम जिन ब्राउज�
 - पुश नियम के ज़रिए जाने वाला पेज नहीं भेजा जाता। उस व्यक्ति के ऑन-कॉल लॉग में लिखा होता है `Push notification not sent: Push notifications are turned off on this server.`
 - ऑन-कॉल तैयारी पुश डिवाइस को अनुपयोगी मानती है, और फ़ॉलबैक उन्हें छोड़ देता है। जिस व्यक्ति की एकमात्र सत्यापित विधि कोई पुश डिवाइस है, वह पहुँच से बाहर दिखता है।
 
-फ़ोन पर लोगों तक पहुँचते रहने के लिए, अपने खुद के ऐप या गेटवे के लिए एक [कस्टम चैनल](/docs/self-hosted/custom-notification-channels) जोड़ें। हर OneUptime सर्वर किसी बदलाव के 10 सेकंड के भीतर स्विच को फिर से पढ़ता है। पुश फिर से चालू होने पर, डिवाइस अगली बार मोबाइल ऐप शुरू होने पर उससे, या ब्राउज़र से, फिर से पंजीकृत होते हैं। Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+फ़ोन पर लोगों तक पहुँचते रहने के लिए, अपने खुद के ऐप या गेटवे के लिए एक [कस्टम चैनल](/docs/self-hosted/custom-notification-channels) जोड़ें। हर OneUptime सर्वर किसी बदलाव के 10 सेकंड के भीतर स्विच को फिर से पढ़ता है। पुश फिर से चालू होने पर, डिवाइस अगली बार मोबाइल ऐप शुरू होने पर उससे, या ब्राउज़र से, फिर से पंजीकृत होते हैं। एयर-गैप्ड मोबाइल पुश डिलीवरी के लिए, Enterprise के कस्टम चैनल HTTP वेबहुक और [MQTT ब्रोकर](/docs/self-hosted/custom-notification-channels#mqtt-ब्रोकर-ट्रांसपोर्ट), दोनों का सीधा समर्थन करते हैं।
 
 ## गंभीर ऑन-कॉल अलर्ट (साइलेंट मोड को ओवरराइड करना)
 
@@ -272,18 +272,18 @@ Expo `DeviceNotRegistered` तब बताता है जब मोबाइ�
 
 Admin Dashboard तब कहता है कि पुश विफल हो रहा है जब सर्वर की अपनी पुश सूचनाएँ जाना बंद हो गई हों: पुश रिले, Expo Push या Web Push ने उन्हें अस्वीकार किया, या उन तक पहुँचा नहीं जा सका। यह तब भी ऐसा कहता है जब कोई डिलीवरी रसीद बताती है कि Apple या Google ने पुश क्रेडेंशियल अस्वीकार कर दिए, भले ही Expo पुश स्वीकार करता रहे। यह बताता है कि कब से, और क्या जवाब मिला या क्या करना है। किसी एक डिवाइस का अस्वीकार किया गया पुश, जैसे अनइंस्टॉल किए गए ऐप को भेजा गया, नहीं गिना जाता। जैसे ही कोई पुश फिर से जाता है, पुश काम करता दिखता है; क्रेडेंशियल अस्वीकार होने के बाद, केवल तब जब कोई रसीद बताए कि उस तरह के फ़ोन, iPhone या Android, पर कोई पुश डिलीवर हुआ, जो उसके भेजे जाने के लगभग 15 मिनट बाद होता है। जाँचने के लिए एक टेस्ट पुश भेजें।
 
-## Air-Gapped Push with UnifiedPush
+## UnifiedPush के साथ एयर-गैप्ड पुश
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+ब्राउज़र का Web Push (VAPID) अब भी ब्राउज़र बनाने वाली कंपनियों के क्लाउड पुश सर्वर (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` और `notify.windows.com`) से होकर डिलीवर होता है, इसलिए ब्राउज़र का Web Push एयर-गैप्ड नहीं है।
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Google Play Services या बाहर जाने वाली इंटरनेट पहुँच के बिना चलने वाले 100% एयर-गैप्ड और Google-मुक्त Android डिप्लॉयमेंट के लिए, OneUptime UnifiedPush (`deviceType: "unifiedpush"`) का समर्थन करता है, जिसके पीछे ntfy, NextPush या किसी आंतरिक MQTT-से-UnifiedPush ब्रिज जैसे सेल्फ-होस्टेड डिस्ट्रीब्यूटर होते हैं:
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+1. अपने निजी नेटवर्क के अंदर एक आंतरिक UnifiedPush डिस्ट्रीब्यूटर (जैसे सेल्फ-होस्टेड `ntfy`) डिप्लॉय करें और उसका डिस्ट्रीब्यूटर ऐप प्रबंधित Android फ़ोन पर इंस्टॉल करें।
+2. निजी नेटवर्क पर वेबहुक भेजने की अनुमति दें (Helm में `webhooks.allowPrivateNetwork: true` या Docker Compose में `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`), और अगर आपका डिस्ट्रीब्यूटर किसी आंतरिक PKI प्रमाणपत्र प्राधिकरण का इस्तेमाल करता है, तो `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` सेट करें।
+3. `OneUptime On-Call` का Google-मुक्त Android संस्करण बनाएँ और वितरित करें (`EXPO_ANDROID_DEGOOGLED=true`, `packages/MobileApp/RELEASING.md` देखें)। जब Google Play Services / FCM उपलब्ध न हो (या UnifiedPush को प्राथमिकता दी गई हो), तो मोबाइल ऐप इंस्टॉल किया गया UnifiedPush डिस्ट्रीब्यूटर खोजता है और उसका एंडपॉइंट OneUptime में पंजीकृत करता है। OneUptime पेलोड को RFC 8291 (`aes128gcm`) से एंड-टू-एंड एन्क्रिप्ट करता है, ताकि डिस्ट्रीब्यूटर रास्ते में अलर्ट का टेक्स्ट न पढ़ सके।
+4. UnifiedPush से आए पेज, डिक्रिप्ट होने के बाद, Android के वही स्थानीय गंभीर सूचना चैनल और वही स्वीकार / एस्केलेट कार्रवाइयाँ इस्तेमाल करते हैं जो Expo Push करता है। अगर डिस्ट्रीब्यूटर HTTP `404` या `410` लौटाता है, तो OneUptime उस पुराने पड़ चुके डिवाइस को अपने आप सूचनाएँ न पाने वाला चिह्नित करता है, और उसके ऑन-कॉल नियम बने रहते हैं।
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+जिन परिवेशों में क्रॉस-प्लेटफ़ॉर्म मोबाइल रनटाइम की पूरी तरह मनाही है, वहाँ MQTT पर Enterprise के [कस्टम सूचना चैनल](/docs/self-hosted/custom-notification-channels#mqtt-ब्रोकर-ट्रांसपोर्ट) के साथ पूरी तरह Kotlin में लिखा [Android MQTT On-Call Companion टेम्पलेट](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) इस्तेमाल करें, या कोई आंतरिक [SMS और कॉल गेटवे](/docs/self-hosted/sms-and-call-gateway)।
 
 ## अगले कदम
 

@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Uten Docker
 På Linux (x86_64 eller arm64) med systemd 235 eller nyere og glibc 2.34 eller nyere kjører installasjonsskriptet oppstrømsutgavene av de samme to programmene som systemd-tjenester. RHEL 8 og beslektede systemer har en eldre glibc, som exporterens utgave ikke kan kjøre på: skriptet sier fra om det og endrer ingenting, så bruk Docker der.
 
 ```bash

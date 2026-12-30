@@ -57,7 +57,7 @@ Les versions mineures apportent aussi des changements incompatibles : [Changemen
 git checkout release
 npm run update
 ```
-`npm run update` ajoute les nouveaux paramètres à votre `config.env` sans modifier les vôtres, chacun sous le commentaire de `config.example.env` qui l'explique, et affiche leurs noms. Il récupère les nouvelles images et démarre la nouvelle version. Celle qui tourne continue de servir jusqu'à ce que la nouvelle soit prête. Il met aussi à jour les fichiers de ce dossier, une fois qu'il a vérifié la version qui tourne : quand la mise à jour sauterait une version majeure, il s'arrête avant de rien changer et affiche la commande pour chaque version majeure, l'une après l'autre. Quand le téléchargement échoue, il le dit sous l'erreur de Docker : la version qui tournait tourne toujours, et les fichiers de ce dossier et `config.env` sont ceux de la nouvelle version. Une fois que Docker peut télécharger les images, relancez `npm run update`. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` ajoute les nouveaux paramètres à votre `config.env` sans modifier les vôtres, chacun sous le commentaire de `config.example.env` qui l'explique, et affiche leurs noms. Il récupère les nouvelles images et démarre la nouvelle version. Celle qui tourne continue de servir jusqu'à ce que la nouvelle soit prête. Il met aussi à jour les fichiers de ce dossier, une fois qu'il a vérifié la version qui tourne : quand la mise à jour sauterait une version majeure, il s'arrête avant de rien changer et affiche la commande pour chaque version majeure, l'une après l'autre. Quand le téléchargement échoue, il le dit sous l'erreur de Docker : la version qui tournait tourne toujours, et les fichiers de ce dossier et `config.env` sont ceux de la nouvelle version. Une fois que Docker peut télécharger les images, relancez `npm run update`. Sur les versions antérieures à 18.1.0, `npm run update` ne vérifiait pas si des versions majeures étaient sautées (et avant 14.0.89, il exécutait `git pull` et démarrait la version la plus récente sans fusionner `config.env`) : exécutez donc d'abord `git pull` pour utiliser la vérification de la nouvelle version, et mettez à niveau une version majeure à la fois.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ Rien ne change pour vous. OneUptime Cloud exécute l'édition Enterprise, et vot
 
 ## Mise à niveau de OneUptime 18 → 19
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 exécute le serveur, la sonde, le Runner, la CLI et les agents en Rust au lieu de Node.js, garde les tâches en arrière-plan dans PostgreSQL et exécute les navigateurs des moniteurs synthétiques dans leur propre conteneur `browser-runner`. Mettez à niveau depuis la 18 ; si vous êtes encore en 17, faites d'abord 17 → 18.
 
 ### Ce que vous devez faire pour la 19
 

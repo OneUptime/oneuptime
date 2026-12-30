@@ -1,6 +1,6 @@
 # 搬移 OneUptime
 
-把自行託管的 OneUptime 連同它的使用者、監測器、事件、儲存的認證資訊和探測器，搬移到新的 Docker Compose 伺服器、從 Docker Compose 搬到 Kubernetes、搬到新的 Kubernetes 叢集，或從隨附的 PostgreSQL 搬到由你的雲端供應商執行的 PostgreSQL。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+把自行託管的 OneUptime 連同它的使用者、監測器、事件、儲存的認證資訊和探測器，搬移到新的 Docker Compose 伺服器、從 Docker Compose 搬到 Kubernetes、搬到新的 Kubernetes 叢集，或從隨附的 PostgreSQL 搬到由你的雲端供應商執行的 PostgreSQL。本頁的每種搬移方式都已在 OneUptime 19.0.0 上，使用其指令碼和 Helm chart 從頭到尾執行過。
 
 :::cards
 - [搬移之前](#搬移之前): 每次搬移都遵循的順序，以及原因。

@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Без Docker
 На Linux (x86_64 или arm64) с systemd 235 или новее и glibc 2.34 или новее скрипт установки запускает официальные релизы тех же двух программ как службы systemd. У RHEL 8 и её родственников более старая glibc, на которой релиз экспортера не запустится: скрипт сообщает об этом и ничего не меняет, поэтому там используйте Docker.
 
 ```bash

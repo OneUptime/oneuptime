@@ -179,7 +179,7 @@ Finché un canale è disattivato, nessuno nel progetto può aggiungervi un metod
 
 ## Eliminare un metodo
 
-Fate clic su **Elimina** nella riga del metodo. Eliminare un metodo elimina ogni regola di reperibilità che lo usa, quindi la finestra prima conta queste regole e nomina ogni gravità che l'eliminazione lascerebbe senza alcuna regola. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Fate clic su **Elimina** nella riga del metodo. Eliminare un metodo elimina ogni regola di reperibilità che lo usa, quindi la finestra prima conta queste regole e nomina ogni gravità che l'eliminazione lascerebbe senza alcuna regola. Dice anche quando nessun avviso di reperibilità vi raggiungerebbe più: perché non resta alcun metodo verificato, o perché ciò che resta è su canali disattivati, o perché i suoi ultimi avvisi non sono stati consegnati.
 
 ## Risoluzione dei problemi
 

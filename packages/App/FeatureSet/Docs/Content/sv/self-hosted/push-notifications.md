@@ -135,7 +135,7 @@ Så länge push är avstängt:
 - Ett larm via en push-regel skickas inte. Personens jourlogg säger `Push notification not sent: Push notifications are turned off on this server.`
 - Beredskapen räknar push-enheter som oanvändbara, och reservlösningen hoppar över dem. Den vars enda verifierade metod är en push-enhet visas som onåbar.
 
-För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal](/docs/self-hosted/custom-notification-channels) för din egen app eller gateway. Varje OneUptime-server läser reglaget igen inom 10 sekunder efter en ändring. När push slås på igen registreras enheterna igen från mobilappen nästa gång den startar, eller från webbläsaren. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal](/docs/self-hosted/custom-notification-channels) för din egen app eller gateway. Varje OneUptime-server läser reglaget igen inom 10 sekunder efter en ändring. När push slås på igen registreras enheterna igen från mobilappen nästa gång den startar, eller från webbläsaren. Anpassade kanaler i Enterprise Edition har inbyggt stöd för både HTTP-webhooks och [MQTT-mäklare](/docs/self-hosted/custom-notification-channels#transport-via-mqtt-mäklare) för air-gapped leverans av mobila pushar.
 
 ## Kritiska jourlarm (åsidosätter tyst läge)
 
@@ -272,18 +272,18 @@ Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:
 
 Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står också där när ett leveranskvitto säger att Apple eller Google avvisade push-inloggningsuppgifterna, trots att Expo fortsätter att ta emot pusharna. Det står sedan när, och vad som svarades eller vad du ska göra. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande; efter avvisade inloggningsuppgifter först när ett kvitto säger att en push till den sortens telefon, iPhone eller Android, levererades, ungefär 15 minuter efter att den skickades. Skicka en test-push för att kontrollera.
 
-## Air-Gapped Push with UnifiedPush
+## Air-gapped push med UnifiedPush
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+Web Push i webbläsaren (VAPID) levereras fortfarande via webbläsarleverantörernas push-servrar i molnet (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` och `notify.windows.com`), så Web Push i webbläsaren är inte air-gapped.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+För Android-driftsättningar som är 100 % air-gapped och fria från Google, utan Google Play Services och utan utgående internetåtkomst, stöder OneUptime UnifiedPush (`deviceType: "unifiedpush"`), med självhostade distributörer som ntfy, NextPush eller en intern brygga från MQTT till UnifiedPush:
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+1. Driftsätt en intern UnifiedPush-distributör (till exempel en självhostad `ntfy`) i ditt privata nätverk och installera dess distributörsapp på hanterade Android-telefoner.
+2. Tillåt utgående webhooks till privata nätverk (`webhooks.allowPrivateNetwork: true` i Helm eller `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` i Docker Compose) och konfigurera `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` om din distributör använder en certifikatutfärdare i en intern PKI.
+3. Bygg och distribuera Android-varianten utan Google av `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, se `packages/MobileApp/RELEASING.md`). När Google Play Services / FCM inte är tillgängligt (eller UnifiedPush föredras) hittar mobilappen den installerade UnifiedPush-distributören och registrerar dess slutpunkt hos OneUptime. OneUptime krypterar innehållet hela vägen med RFC 8291 (`aes128gcm`), så att distributören inte kan läsa larmtexten under överföringen.
+4. Inkommande dekrypterade UnifiedPush-larm utlöser samma lokala Android-aviseringskanaler för kritiska larm och samma åtgärder Bekräfta / Eskalera som Expo Push. Om en distributör svarar med HTTP `404` eller `410` markerar OneUptime automatiskt den inaktuella enheten som att den inte tar emot aviseringar, men behåller dess jourregler oförändrade.
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+För miljöer som helt förbjuder plattformsoberoende mobila runtimes kombinerar du [anpassade aviseringskanaler](/docs/self-hosted/custom-notification-channels#transport-via-mqtt-mäklare) i Enterprise Edition via MQTT med [mallen Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), skriven helt i Kotlin, eller använder en intern [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Nästa steg
 

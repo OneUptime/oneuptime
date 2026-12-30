@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Docker 없이
 systemd 235 이상과 glibc 2.34 이상을 갖춘 Linux(x86_64 또는 arm64)에서는 설치 스크립트가 같은 두 프로그램의 업스트림 릴리스를 systemd 서비스로 실행합니다. RHEL 8과 그 계열은 glibc가 더 오래되어 exporter 릴리스가 실행되지 않습니다. 이 경우 스크립트가 그렇게 알려 주고 아무것도 변경하지 않으므로, 그곳에서는 Docker를 사용하세요.
 
 ```bash

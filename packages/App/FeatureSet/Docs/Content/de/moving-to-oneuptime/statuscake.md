@@ -54,7 +54,7 @@ Der Bericht zählt, was erstellt und nicht übernommen wurde, und listet jedes E
 
 | In StatusCake | In OneUptime | Wie |
 | --- | --- | --- |
-| Uptime, SSL and heartbeat checks | Monitore | Jede Prüfung wird zu einem Monitor derselben Art, mit derselben Adresse, demselben Intervall und Timeout und dem Text, den eine Seite enthalten soll oder nicht enthalten darf. |
+| Verfügbarkeits-, SSL- und Heartbeat-Prüfungen | Monitore | Jede Prüfung wird zu einem Monitor derselben Art, mit derselben Adresse, demselben Intervall und Timeout und dem Text, den eine Seite enthalten soll oder nicht enthalten darf. |
 
 - **HTTP- und HEAD-Prüfungen** werden zu Website-Monitoren, oder zu API-Monitoren, wenn sie Daten senden oder Header mitschicken. StatusCake nennt die Statuscodes, die eine Warnung auslösen: Jeder andere Code gilt auch in OneUptime als verfügbar.
 - **Ping- und TCP-Prüfungen** werden zu Ping- und Port-Monitoren. **SMTP- und SSH-Prüfungen** werden zu Port-Monitoren auf ihrem Port: OneUptime prüft, ob der Port antwortet, nicht die Kommunikation darauf.

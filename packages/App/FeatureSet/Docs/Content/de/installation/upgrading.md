@@ -57,7 +57,7 @@ Auch Minor-Releases bringen inkompatible Änderungen mit: [Inkompatible Änderun
 git checkout release
 npm run update
 ```
-`npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, jede unter dem Kommentar aus `config.example.env`, der sie erklärt, und gibt ihre Namen aus. Es zieht die neuen Images und startet das neue Release. Das laufende bedient weiter, bis das neue bereit ist. Auch die Dateien dieses Ordners aktualisiert es, sobald es die laufende Version geprüft hat: Würde das Update eine Hauptversion überspringen, hält es an, bevor es etwas ändert, und gibt den Befehl für jede Hauptversion der Reihe nach aus. Schlägt das Laden der Images fehl, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum neuen Release. Sobald Docker die Images laden kann, führen Sie `npm run update` erneut aus. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` ergänzt Ihre `config.env` um neue Einstellungen, ohne Ihre zu ändern, jede unter dem Kommentar aus `config.example.env`, der sie erklärt, und gibt ihre Namen aus. Es zieht die neuen Images und startet das neue Release. Das laufende bedient weiter, bis das neue bereit ist. Auch die Dateien dieses Ordners aktualisiert es, sobald es die laufende Version geprüft hat: Würde das Update eine Hauptversion überspringen, hält es an, bevor es etwas ändert, und gibt den Befehl für jede Hauptversion der Reihe nach aus. Schlägt das Laden der Images fehl, sagt es das unter dem Fehler von Docker: Das Release, das lief, läuft weiter, und die Dateien dieses Ordners und `config.env` gehören jetzt zum neuen Release. Sobald Docker die Images laden kann, führen Sie `npm run update` erneut aus. In Releases vor 18.1.0 prüfte `npm run update` nicht, ob Hauptversionen übersprungen werden (und vor 14.0.89 führte es `git pull` aus und startete das neueste Release, ohne `config.env` um die neuen Einstellungen zu ergänzen). Führen Sie dort daher zuerst `git pull` aus, um die Prüfung des neuen Releases zu nutzen, und aktualisieren Sie immer nur um eine Hauptversion.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ Für Sie ändert sich nichts. OneUptime Cloud betreibt die Enterprise Edition, u
 
 ## Upgrade von OneUptime 18 → 19
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+In OneUptime 19 laufen der Server, die Sonde, der Runner, die CLI und die Agents auf Rust statt auf Node.js, die Hintergrundjobs liegen in PostgreSQL, und die Browser der synthetischen Monitore laufen in einem eigenen Container `browser-runner`. Aktualisieren Sie von 18 aus – wenn Sie noch auf 17 sind, führen Sie zuerst 17 → 18 durch.
 
 ### Was Sie für 19 tun müssen
 

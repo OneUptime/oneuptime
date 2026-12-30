@@ -31,7 +31,7 @@ flowchart TB
 - Монитор Сервер / ВМ в вашем проекте.
 - Право редактировать мониторы. Секретный ключ и содержащие его команды настройки видны только тем, кто может редактировать мониторы.
 - Права root (Linux, macOS) или администратора (Windows) на сервере. Агент устанавливает себя как системную службу.
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- Linux (systemd, OpenRC или SysV init), FreeBSD (x86-64), macOS или Windows на сервере, на x86-64 или ARM64 ([Поддерживаемые системы](#поддерживаемые-системы)).
 - Исходящий HTTPS с сервера на ваш URL OneUptime, напрямую или через HTTP-прокси.
 
 ## Подключение агента
@@ -153,11 +153,11 @@ oneuptime-infrastructure-agent start
 
 ## Справочник по агенту
 
-### Supported systems
+### Поддерживаемые системы
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+Агент работает как служба в Linux (systemd, OpenRC в Alpine/Gentoo/Artix или SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl`, если он собран из исходного кода), macOS (`launchd`) и Windows (служба Windows), на x86-64 и ARM64 (для готовых архивов FreeBSD — x86-64). С каждым выпуском публикуются и пакеты `.apk` для Alpine Linux, наряду с `.deb` и `.rpm`. В любой другой системе (например, в Termux/Android или в контейнере без системы инициализации) скрипт установки останавливается до того, как что-либо скачает, а `configure` — до того, как что-либо сохранит, и оба сообщают, почему агент там не работает.
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+Готовые архивы публикуются для Linux (x86-64 и ARM64, статические двоичные файлы musl, а также `.deb`, `.rpm` и `.apk`), FreeBSD (x86-64), macOS (x86-64 и ARM64) и Windows (x86-64 и ARM64). На хостах OpenBSD можно собрать `oneuptime-agent` из исходного кода и управлять им штатными средствами через `rcctl`, а на хостах Termux/Android можно оставить агент из 18.7.0 (который больше не получает исправлений): см. [Обновление](/docs/installation/upgrading).
 
 ### Команды
 

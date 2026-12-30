@@ -179,7 +179,7 @@ Zolang een kanaal uitstaat, kan niemand in het project er een methode op toevoeg
 
 ## Een methode verwijderen
 
-Klik op **Verwijderen** in de rij van de methode. Een methode verwijderen verwijdert elke bereikbaarheidsregel die haar gebruikt, dus het venster telt eerst die regels en noemt elke ernst die door het verwijderen helemaal zonder regel zou blijven. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Klik op **Verwijderen** in de rij van de methode. Een methode verwijderen verwijdert elke bereikbaarheidsregel die haar gebruikt, dus het venster telt eerst die regels en noemt elke ernst die door het verwijderen helemaal zonder regel zou blijven. Het zegt ook wanneer geen enkele oproep je daarna nog zou bereiken: omdat er geen geverifieerde methode overblijft, of omdat wat overblijft via kanalen loopt die uitstaan, of omdat de laatste oproepen daarlangs niet zijn afgeleverd.
 
 ## Probleemoplossing
 

@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab بدون Docker
 روی لینوکس (x86_64 یا arm64) با systemd نسخه 235 یا بالاتر و glibc نسخه 2.34 یا بالاتر، اسکریپت نصب نسخه‌های بالادستی همان دو برنامه را به‌صورت سرویس‌های systemd اجرا می‌کند. RHEL 8 و خویشاوندانش glibc قدیمی‌تری دارند که نسخه exporter روی آن اجرا نمی‌شود: اسکریپت همین را می‌گوید و چیزی را تغییر نمی‌دهد، پس آنجا از Docker استفاده کنید.
 
 ```bash

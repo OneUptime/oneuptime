@@ -27,8 +27,8 @@ flowchart TB
 - **五种信号。** 日志、追踪、指标、性能剖析数据和安全事件各有自己的预算。会话回放有其自己的限制：请参阅 [会话回放](/docs/telemetry/session-replay)。
 - **可选的合并总预算。** 实例管理员可以在 **默认总预算** 或 **此项目的总预算** 中为所有信号设置统一的每日预算和速率限制（显示为 **所有信号** 行，并以 `signal` `total` 发布指标）。
 - **项目管理员按信号拆分。** 项目所有者和项目管理员可以在用量页面的 **按信号分配预算** 下为项目每日预算内的单个信号设置上限，防止单个高频信号耗尽整个项目预算。
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **字节按存储的内容计算。** 预算统计的是存储遥测的行在 ClickHouse 压缩之前的大小，与 [遥测用量](/docs/telemetry/usage) 和计费相同。在请求中，服务或主机的属性对它的所有记录只写一次；存储之后，每一行都会重复这些属性。因此，一个请求计入的大小可能是它自身大小的许多倍，压缩请求也不会改变这一点。在它的行被存储之前，请求按自身解压后的大小计算。GB 为 1024³ 字节，MB 为 1024² 字节。
+- **未存储的内容不计入。** [丢弃过滤器](/docs/telemetry/drop-filters-and-scrub-rules) 移除的内容，会在请求处理完成后从预算的已用量中重新减去。速率限制则在请求到达时就计入它，无论其中有多少被存储。
 - **最后一个请求会被完整存储。** 在预算仍有余量时到达的请求会被完整存储，因此一个已用完的预算可能显示略高于 100%。
 - **设置预算之前，不会限制任何内容。** 每个安装一开始都没有预算，没有预算的项目根本不会被计数。
 - **更改会在一分钟内到达每台服务器。**
@@ -52,7 +52,7 @@ flowchart TB
 
 在 **默认每日预算** 卡片上，点击 **编辑默认每日预算**，为每个要限制的信号输入 GB 数，例如 **日志（GB/天）**，然后点击 **保存更改**。信号留空则表示无限制。
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+要选择一个数值，请在 Admin Dashboard 的 [遥测用量](/docs/telemetry/usage) 中查看项目繁忙的一天：它统计的是相同的字节。
 
 ### 按需设置速率限制
 
@@ -215,7 +215,7 @@ OneUptime 每 5 分钟把每个预算当天的数字写成项目的指标，[指
 :::
 
 :::details 今日已用高于遥测用量页面显示的数值
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+两者统计的是相同的字节，但不是同一天。预算统计的是今天，从预算当天重置的时刻算起。用量页面在某一天按 UTC 结束之后，即次日，才统计这一天。行尚未存储的请求按其自身大小计入。
 :::
 
 :::details 预算显示无法读取今天的计数

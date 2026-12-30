@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 chart 會在每個探測器的 pod 中執行 `browser-runner`。如果 pod 中沒有這個容器，表示你的 Helm values 中 `probes.<name>.browserRunner.enabled` 為 `false`：請將其設為 `true`，然後執行 `helm upgrade`。你自行執行的探測器需要自己的：參見 [執行合成監測器](/docs/probe/custom-probe#執行合成監測器)。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 之前的探測器會自行執行瀏覽器。請更新它，或為它提供 Chromium 和至少 512 MiB 的 `/dev/shm`。
 
 ### 探測器複本健康狀態
 

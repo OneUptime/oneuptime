@@ -29,7 +29,7 @@ flowchart TB
 
 ## 有効にする
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
+OneUptime に OpenTelemetry のエクスポーターを設定するまで、何も送信されません。エクスポーターがない場合、各サービスは再起動するまでメトリクスの合計をメモリに保持するだけで、系列はメトリクスごとに最大 5,000 です。エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
 
 :::tabs
 @tab Kubernetes

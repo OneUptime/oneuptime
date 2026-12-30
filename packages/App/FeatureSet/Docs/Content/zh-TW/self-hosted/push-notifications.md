@@ -135,7 +135,7 @@ vapid:
 - 透過推播規則進行的呼叫不會送出。此人的待命日誌會顯示 `Push notification not sent: Push notifications are turned off on this server.`
 - 待命就緒狀態會將推播裝置計為無法使用，備援傳送也會略過它們。唯一已驗證方式是推播裝置的人會顯示為無法連線。
 
-若要繼續透過手機聯絡到人員，請為你自己的應用程式或閘道新增一個 [自訂管道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 伺服器會在變更後 10 秒內重新讀取該開關。重新開啟推播後，裝置會在行動應用程式下次啟動時或從瀏覽器重新註冊。 Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+若要繼續透過手機聯絡到人員，請為你自己的應用程式或閘道新增一個 [自訂管道](/docs/self-hosted/custom-notification-channels)。每台 OneUptime 伺服器會在變更後 10 秒內重新讀取該開關。重新開啟推播後，裝置會在行動應用程式下次啟動時或從瀏覽器重新註冊。 Enterprise 自訂管道同時支援 HTTP Webhook 和原生的 [MQTT 代理](/docs/self-hosted/custom-notification-channels#mqtt-代理傳輸)，可在隔離網路中投遞行動推播。
 
 ## 重大值班警示（穿透靜音模式）
 
@@ -272,18 +272,18 @@ Expo 接受了推播，並不表示推播已到達裝置：Apple 或 Google 仍�
 
 當伺服器本身的推播通知不再送出時，Admin Dashboard 會顯示推播失敗：推播中繼、Expo Push 或 Web Push 拒絕了它們，或者無法連線。當送達回條顯示 Apple 或 Google 拒絕了推播憑證時，即使 Expo 仍持續接受這些推播，它也會這樣顯示。它會顯示從何時開始，以及得到了什麼回覆或該怎麼做。只有一部裝置拒絕的推播，例如傳往已解除安裝之應用程式的推播，不計在內。一旦推播再次送出，推播就顯示為正常；若是憑證遭拒，則要等到送達回條顯示傳往該類手機（iPhone 或 Android）的推播已送達，大約在傳送後 15 分鐘。傳送一則測試推播來確認。
 
-## Air-Gapped Push with UnifiedPush
+## 使用 UnifiedPush 在隔離網路中推播
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+瀏覽器 Web Push（VAPID）仍會經由瀏覽器廠商的雲端推播伺服器（`fcm.googleapis.com`、`push.services.mozilla.com`、`web.push.apple.com` 和 `notify.windows.com`）投遞，因此瀏覽器 Web Push 並未與網際網路隔離。
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+對於 100% 與網路隔離並去 Google 化、沒有 Google Play 服務也無法對外存取網際網路的 Android 部署，OneUptime 支援 UnifiedPush（`deviceType: "unifiedpush"`），並以自行託管的散佈程式（distributor）作為後端，例如 ntfy、NextPush，或內部的 MQTT 轉 UnifiedPush 橋接器：
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+1. 在你的私人網路中部署一個內部的 UnifiedPush 散佈程式（例如自行託管的 `ntfy`），並在受管理的 Android 手機上安裝該散佈程式的應用程式。
+2. 允許 Webhook 對外連線到私人網路（在 Helm 中為 `webhooks.allowPrivateNetwork: true`，在 Docker Compose 中為 `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`）；如果你的散佈程式使用內部 PKI 的憑證授權單位，請設定 `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE`。
+3. 建置並發布 `OneUptime On-Call` 的去 Google 化 Android 版本（`EXPO_ANDROID_DEGOOGLED=true`，請參閱 `packages/MobileApp/RELEASING.md`）。當 Google Play 服務 / FCM 無法使用（或偏好使用 UnifiedPush）時，行動應用程式會找出已安裝的 UnifiedPush 散佈程式，並向 OneUptime 註冊其端點。OneUptime 以 RFC 8291（`aes128gcm`）對酬載進行端對端加密，使散佈程式無法在傳輸途中讀取警示文字。
+4. 收到並解密後的 UnifiedPush 呼叫，會觸發與 Expo Push 相同的本機 Android 重大通知頻道，以及 Acknowledge / Escalate 動作。如果散佈程式傳回 HTTP `404` 或 `410`，OneUptime 會自動把失效的裝置標記為不再接收通知，並讓其待命規則保持不變。
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+對於完全禁止跨平台行動執行階段的環境，請將經由 MQTT 的 Enterprise [自訂通知管道](/docs/self-hosted/custom-notification-channels#mqtt-代理傳輸) 與純 Kotlin 的 [Android MQTT On-Call Companion 範本](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) 搭配使用，或使用內部的 [簡訊與電話閘道](/docs/self-hosted/sms-and-call-gateway)。
 
 ## 後續步驟
 

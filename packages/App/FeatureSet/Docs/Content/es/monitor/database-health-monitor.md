@@ -268,18 +268,18 @@ Mientras tanto se sigue recopilando el tamaño de la base de datos, porque es la
 
 ## Métricas recopiladas
 
-Cuarenta y una series en ocho categorías. Engines enumera los motores que pueden producir realmente la serie; en cualquier otro motor, simplemente no está. Group es el grupo de recopilación al que pertenece la serie, que es lo que activas o desactivas y lo que se degrada en conjunto.
+Cuarenta y una series en ocho categorías. La columna Motores enumera los que pueden producir realmente la serie; en cualquier otro motor, simplemente no está. La columna Grupo indica el grupo de recopilación al que pertenece la serie, que es lo que activas o desactivas y lo que se degrada en conjunto.
 
 ### Disponibilidad
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Tiempo de actividad** (s) | `oneuptime.monitor.database.uptime.seconds` | Conexiones | PostgreSQL, MySQL, SQL Server |
 | **Grupos de métricas fallidos** | `oneuptime.monitor.database.metric.groups.failed` | Conexiones | PostgreSQL, MySQL, SQL Server |
 
 ### Conexiones
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Conexiones** | `oneuptime.monitor.database.connections.total` | Conexiones | PostgreSQL, MySQL, SQL Server |
 | **Conexiones activas** | `oneuptime.monitor.database.connections.active` | Conexiones | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Cuarenta y una series en ocho categorías. Engines enumera los motores que puede
 
 ### Rendimiento
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Transacciones** | `oneuptime.monitor.database.transactions.total` | Rendimiento | PostgreSQL, SQL Server |
 | **Consultas** | `oneuptime.monitor.database.queries.total` | Rendimiento | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Cuarenta y una series en ocho categorías. Engines enumera los motores que puede
 
 ### Bloqueos y esperas
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Sesiones bloqueadas** | `oneuptime.monitor.database.sessions.blocked` | Bloqueos y esperas | PostgreSQL, MySQL, SQL Server |
 | **Esperas de bloqueo** | `oneuptime.monitor.database.locks.waiting` | Bloqueos y esperas | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ MySQL estándar no expone ningún contador de interbloqueos, por eso **Interbloq
 
 ### Caché y E/S
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Proporción de aciertos de caché** (%) | `oneuptime.monitor.database.cache.hit.percent` | Rendimiento | PostgreSQL, MySQL, SQL Server |
 | **Lecturas de disco** | `oneuptime.monitor.database.disk.reads.total` | Rendimiento | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL solo mide los tiempos de lectura y escritura de E/S cuando `track_io_
 
 ### Almacenamiento
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Tamaño de la base de datos** (bytes) | `oneuptime.monitor.database.size.bytes` | Almacenamiento | PostgreSQL, MySQL, SQL Server |
 | **Bytes temporales escritos** (bytes) | `oneuptime.monitor.database.temp.bytes.total` | Almacenamiento | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL solo mide los tiempos de lectura y escritura de E/S cuando `track_io_
 
 ### Replicación
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **Réplicas conectadas** | `oneuptime.monitor.database.replica.count` | Replicación | PostgreSQL, SQL Server |
 | **Retraso de replicación** (s) | `oneuptime.monitor.database.replication.lag.seconds` | Replicación | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ El retraso en segundos marca cero en un primario inactivo aunque una réplica va
 
 ### Mantenimiento
 
-| Métrica | Serie | Group | Engines |
+| Métrica | Serie | Grupo | Motores |
 |---|---|---|---|
 | **ID de transacción usados** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | Mantenimiento | PostgreSQL |
 | **Tuplas muertas** | `oneuptime.monitor.database.dead.tuples` | Mantenimiento | PostgreSQL |

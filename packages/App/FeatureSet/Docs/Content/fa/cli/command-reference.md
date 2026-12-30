@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh`، `fish` یا `powershell` تولید می‌کند. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+اسکریپت تکمیل خودکار پوسته را برای `bash`، `zsh`، `fish` یا `powershell` تولید می‌کند. این اسکریپت دستورها، زیردستورهای یک منبع، پرچم‌های هر دستور، قالب‌هایی که `-o` می‌پذیرد و پوسته‌ها را تکمیل می‌کند. پس از `--context`، `context use` و `context delete`، زمینه‌هایی را پیشنهاد می‌کند که در `~/.oneuptime/config.json` ذخیره شده‌اند و هنگام تکمیل با `jq`، یا جایی که `jq` نیست با `node`، خوانده می‌شوند، پس زمینه‌ای که پس از بارگذاری اسکریپت ذخیره شده باشد هم پیشنهاد می‌شود.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | بله | پوستهٔ هدف: `bash`، `zsh`، `fish` یا `powershell` |
 
-Load the script in your shell's startup file:
+اسکریپت را در فایل راه‌اندازی پوستهٔ خود بارگذاری کنید:
 
-| Shell | Line to add |
+| Shell | خطی که اضافه می‌کنید |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

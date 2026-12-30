@@ -488,7 +488,7 @@ oneuptime logs [--service <name>] [--severity <level>] [--since <duration>] [--s
 
 ### `oneuptime completion`
 
-Genereert een shell-aanvulscript voor `bash`, `zsh`, `fish` of `powershell`. The script completes the commands, a resource's subcommands, each command's flags, the formats `-o` takes and the shells. After `--context`, `context use` and `context delete` it offers the contexts saved in `~/.oneuptime/config.json`, read as you complete with `jq`, or with `node` where there is no `jq`, so a context saved after you loaded the script is offered too.
+Genereert een shell-aanvulscript voor `bash`, `zsh`, `fish` of `powershell`. Het script vult de opdrachten aan, de subopdrachten van een resource, de vlaggen van elke opdracht, de formaten die `-o` aanneemt, en de shells. Na `--context`, `context use` en `context delete` biedt het de contexten aan die in `~/.oneuptime/config.json` zijn opgeslagen. Het leest die op het moment dat je aanvult, met `jq`, of met `node` waar `jq` ontbreekt, zodat ook een context wordt aangeboden die je hebt opgeslagen nadat je het script laadde.
 
 ```bash
 oneuptime completion <shell>
@@ -498,9 +498,9 @@ oneuptime completion <shell>
 | --- | --- | --- |
 | `<shell>` | Ja | Doelshell: `bash`, `zsh`, `fish` of `powershell` |
 
-Load the script in your shell's startup file:
+Laad het script in het opstartbestand van je shell:
 
-| Shell | Line to add |
+| Shell | Toe te voegen regel |
 | --- | --- |
 | bash (`~/.bashrc`) | `eval "$(oneuptime completion bash)"` |
 | zsh (`~/.zshrc`) | `eval "$(oneuptime completion zsh)"` |

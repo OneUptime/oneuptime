@@ -1,6 +1,6 @@
 # OneUptime को स्थानांतरित करें
 
-सेल्फ़-होस्टेड OneUptime को, उसके उपयोगकर्ताओं, मॉनिटर, घटनाओं, सहेजे गए क्रेडेंशियल और प्रोब के साथ, किसी नए Docker Compose सर्वर पर, Docker Compose से Kubernetes पर, किसी नए Kubernetes क्लस्टर पर, या साथ आने वाले PostgreSQL से ऐसे PostgreSQL पर ले जाएँ जिसे आपका क्लाउड प्रदाता चलाता है। Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+सेल्फ़-होस्टेड OneUptime को, उसके उपयोगकर्ताओं, मॉनिटर, घटनाओं, सहेजे गए क्रेडेंशियल और प्रोब के साथ, किसी नए Docker Compose सर्वर पर, Docker Compose से Kubernetes पर, किसी नए Kubernetes क्लस्टर पर, या साथ आने वाले PostgreSQL से ऐसे PostgreSQL पर ले जाएँ जिसे आपका क्लाउड प्रदाता चलाता है। इस पेज का हर रास्ता OneUptime 19.0.0 पर, उसकी स्क्रिप्ट और उसके Helm चार्ट के साथ, शुरू से अंत तक चलाकर देखा गया है।
 
 :::cards
 - [स्थानांतरित करने से पहले](#स्थानांतरित-करने-से-पहले): वह क्रम जिसका हर स्थानांतरण पालन करता है, और क्यों।

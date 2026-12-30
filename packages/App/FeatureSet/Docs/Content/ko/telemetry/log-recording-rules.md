@@ -73,7 +73,7 @@ flowchart TB
 
 규칙 하나는 최대 10개의 속성과 100개의 텔레메트리 서비스로 필터링할 수 있습니다.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+한 프로젝트의 두 기록 규칙은 같은 출력 메트릭 이름을 가질 수 없으며, 다른 하나가 메트릭이나 트레이스를 읽는 경우에도 마찬가지입니다. 규칙을 저장하거나 켤 때 그 이름이 거부되고, 이름을 이미 쓰는 규칙이 함께 표시됩니다. 이 검사가 생기기 전에 이름을 함께 쓰던 규칙은 계속 실행되며, 그 숫자는 모든 차트에서 섞입니다. 규칙 목록 위의 안내에 그 규칙들이 나오므로, 규칙마다 고유한 이름을 줄 수 있습니다.
 
 ### 집계 유형
 

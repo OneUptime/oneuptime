@@ -27,8 +27,8 @@ flowchart TB
 - **پنج سیگنال.** لاگ‌ها، ترِیس‌ها، متریک‌ها، پروفایل‌ها و رویدادهای امنیتی هر کدام بودجهٔ خودشان را دارند. بازپخش‌های نشست محدودیت‌های جداگانهٔ خودشان را دارند: [بازپخش نشست](/docs/telemetry/session-replay) را ببینید.
 - **بودجه کل ترکیبی اختیاری.** مدیر نمونه می‌تواند یک بودجه روزانه و محدودیت نرخ واحد برای همه سیگنال‌ها در **بودجه کل پیش‌فرض** یا **بودجه کل برای این پروژه** تعیین کند (به صورت ردیف **همه سیگنال‌ها** نمایش داده شده و با `signal` `total` منتشر می‌شود).
 - **تقسیم سیگنال توسط مدیر پروژه.** مالکان پروژه و مدیران پروژه می‌توانند سیگنال‌های جداگانه را درون بودجه روزانه پروژه در **بودجه‌های سیگنال** در صفحه مصرف محدود کنند تا یک سیگنال پرحجم کل بودجه پروژه را مصرف نکند.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **بایت‌ها همان‌طور که ذخیره می‌شوند شمرده می‌شوند.** یک بودجه ردیف‌هایی را می‌شمارد که تله‌متری در آن‌ها ذخیره می‌شود، پیش از آنکه ClickHouse فشرده‌شان کند، همان‌طور که [مصرف تله‌متری](/docs/telemetry/usage) و صورت‌حساب می‌شمارند. در یک درخواست، ویژگی‌های یک سرویس یا میزبان یک بار برای همهٔ رکوردهایش می‌آیند؛ پس از ذخیره شدن، هر ردیف آن‌ها را تکرار می‌کند. پس یک درخواست ممکن است چندین برابر اندازهٔ خودش شمرده شود، و فشرده کردنش چیزی را تغییر نمی‌دهد. تا وقتی ردیف‌هایش ذخیره نشده‌اند، به اندازهٔ خودش در حالت فشرده‌نشده شمرده می‌شود. یک GB برابر 1024³ بایت است، و یک MB برابر 1024² بایت.
+- **آنچه ذخیره نشود شمرده نمی‌شود.** آنچه یک [فیلتر حذف](/docs/telemetry/drop-filters-and-scrub-rules) کنار می‌گذارد، پس از پردازش درخواست دوباره از شمارش بودجه بیرون می‌رود. محدودیت نرخ هر درخواست را هنگام رسیدنش می‌شمارد، صرف‌نظر از آنچه از آن ذخیره می‌شود.
 - **آخرین درخواست کامل ذخیره می‌شود.** درخواستی که وقتی بودجه هنوز جا دارد برسد، به‌طور کامل ذخیره می‌شود، پس یک بودجهٔ تمام‌شده ممکن است کمی بیش از ۱۰۰٪ نشان دهد.
 - **تا وقتی بودجه‌ای تعیین نشود، هیچ چیز محدود نمی‌شود.** هر نصب بدون هیچ بودجه‌ای آغاز می‌شود، و پروژه‌ای که بودجه ندارد اصلاً شمرده نمی‌شود.
 - **تغییرات ظرف یک دقیقه به همهٔ سرورها می‌رسند.**
@@ -52,7 +52,7 @@ flowchart TB
 
 در کارت **بودجه‌های روزانه پیش‌فرض**، روی **ویرایش بودجه‌های روزانه پیش‌فرض** کلیک کنید، برای هر سیگنالی که می‌خواهید محدود کنید تعداد GB را وارد کنید، مانند **لاگ‌ها (GB در روز)**، و روی **ذخیره تغییرات** کلیک کنید. برای بدون محدودیت، سیگنال را خالی بگذارید.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+برای انتخاب عدد، یک روز شلوغ پروژه را زیر [مصرف تله‌متری](/docs/telemetry/usage) در Admin Dashboard ببینید: همان بایت‌ها را می‌شمارد.
 
 ### تعیین محدودیت‌های نرخ، در صورت نیاز
 
@@ -215,7 +215,7 @@ This project's daily logs ingestion budget of 10 GB is used up, so OneUptime is 
 :::
 
 :::details استفاده‌شده امروز بیشتر از عددی است که صفحهٔ مصرف تله‌متری نشان می‌دهد
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+هر دو همان بایت‌ها را می‌شمارند، اما نه همان روز را. یک بودجه امروز را می‌شمارد، از زمانی که روزش بازنشانی می‌شود. صفحهٔ مصرف، هر روز را پس از پایانش به وقت UTC، در روز بعد، می‌شمارد. درخواستی که ردیف‌هایش هنوز ذخیره نشده‌اند به اندازهٔ خودش شمرده می‌شود.
 :::
 
 :::details بودجه‌ها می‌گویند شمارش‌های امروز خوانده نشد

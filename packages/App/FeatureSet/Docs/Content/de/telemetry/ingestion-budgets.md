@@ -27,8 +27,8 @@ flowchart TB
 - **Fünf Signale.** Protokolle, Traces, Metriken, Profile und Sicherheitsereignisse haben jeweils ein eigenes Budget. Sitzungswiedergaben haben eigene Limits: siehe [Sitzungswiedergabe](/docs/telemetry/session-replay).
 - **Optionales Gesamtbudget.** Ein Instanzadministrator kann unter **Standard-Gesamtbudget** oder **Gesamtbudget für dieses Projekt** ein gemeinsames Tagesbudget und Ratenlimit für alle Signale zusammen festlegen (angezeigt als Zeile **Alle Signale** und veröffentlicht unter `signal` `total`).
 - **Signalaufteilung durch Projektadministratoren.** Projektinhaber und Projektadministratoren können einzelne Signale innerhalb des Projekttagesbudgets unter **Signalbudgets** auf der Nutzungsseite begrenzen, damit ein lautes Signal nicht das gesamte Budget verbraucht.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Bytes werden so gezählt, wie sie gespeichert werden.** Ein Budget zählt die Zeilen, in denen Telemetrie gespeichert wird, bevor ClickHouse sie komprimiert, wie es auch die [Telemetrie-Nutzung](/docs/telemetry/usage) und die Abrechnung tun. In einer Anfrage stehen die Attribute eines Dienstes oder eines Hosts einmal für alle seine Datensätze; gespeichert wiederholt jede Zeile sie. Eine Anfrage kann daher ein Vielfaches ihrer eigenen Größe zählen, und sie zu komprimieren, ändert nichts. Bis ihre Zeilen gespeichert sind, zählt sie ihre eigene Größe, dekomprimiert. Ein GB sind 1024³ Bytes und ein MB 1024² Bytes.
+- **Was nicht gespeichert wird, zählt nicht.** Was ein [Drop-Filter](/docs/telemetry/drop-filters-and-scrub-rules) entfernt, belastet das Budget nicht mehr, sobald die Anfrage verarbeitet ist. Ein Ratenlimit zählt eine Anfrage so, wie sie ankommt, gleich, was davon gespeichert wird.
 - **Die letzte Anfrage wird vollständig gespeichert.** Eine Anfrage, die eintrifft, solange ein Budget noch Platz hat, wird ganz gespeichert, daher kann ein aufgebrauchtes Budget etwas über 100% zeigen.
 - **Nichts wird begrenzt, bevor ein Budget festgelegt ist.** Jede Installation startet ohne Budgets, und ein Projekt ohne Budget wird gar nicht gezählt.
 - **Änderungen erreichen jeden Server innerhalb einer Minute.**
@@ -52,7 +52,7 @@ Gehen Sie im Admin Dashboard zu **Einstellungen → Server → Ingestion-Budgets
 
 Klicken Sie auf der Karte **Standard-Tagesbudgets** auf **Standard-Tagesbudgets bearbeiten**, geben Sie für jedes zu begrenzende Signal eine Anzahl GB ein, etwa unter **Protokolle (GB pro Tag)**, und klicken Sie auf **Änderungen speichern**. Lassen Sie ein Signal für kein Limit leer.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+Um eine Zahl zu wählen, sehen Sie sich im Admin Dashboard unter [Telemetrie-Nutzung](/docs/telemetry/usage) einen Tag an, an dem das Projekt viel gesendet hat: Dort werden dieselben Bytes gezählt.
 
 ### Die Ratenlimits festlegen, wenn Sie sie brauchen
 
@@ -215,7 +215,7 @@ Er sendet schneller, als ein Ratenlimit erlaubt. Er versucht es nach der Warteze
 :::
 
 :::details „Heute verbraucht“ zeigt mehr als die Seite Telemetrie-Nutzung
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Beide zählen dieselben Bytes, aber nicht denselben Tag. Ein Budget zählt den heutigen Tag, ab der Uhrzeit, zu der sein Tag zurückgesetzt wird. Die Seite Nutzung zählt einen Tag, sobald er in UTC zu Ende ist, am Tag danach. Eine Anfrage, deren Zeilen noch nicht gespeichert sind, zählt ihre eigene Größe.
 :::
 
 :::details Die Budgets melden, dass die heutigen Zählungen nicht gelesen werden konnten

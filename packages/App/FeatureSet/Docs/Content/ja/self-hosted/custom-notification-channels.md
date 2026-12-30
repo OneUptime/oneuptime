@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Admin Dashboard のページや各自の通知方法にある **テストを送信** は、 `event` を `test`、ボタンを押した人を `user` とし、 `notificationId`、`record`、`actions` を `null` にしたリクエストを送ります。実際の呼び出しが届く前に、サービスを試すのに使います。
 
-## MQTT Broker Transport
+## MQTT ブローカーのトランスポート
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+カスタムチャネルは、HTTP の Webhook に加えて、社内の **MQTT** ブローカー (Mosquitto、EMQX、HiveMQ、VerneMQ など) に直接パブリッシュできます。HTTP を MQTT に変換するサイドカーのブリッジを用意する必要はありません。
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. **Admin Dashboard > 設定 > 通知 > カスタムチャネル** で **追加** を選び、 **トランスポート** を **MQTT ブローカー** に設定します。
+2. **MQTT ブローカー** ステップで、次を設定します:
+   - **ブローカー URL**: `mqtt://`、`mqtts://`、`ws://`、`wss://` のいずれかで始まるアドレス (プライベートネットワークのアドレスには、プライベートネットワークへの Webhook に対する OneUptime の許可リストが適用されます)。
+   - **トピックテンプレート**: 既定値は `oneuptime/pages/{{user.email}}` です。使える変数は `{{user.id}}`、`{{user.email}}`、`{{project.id}}`、`{{event}}`、`{{recordType}}`、`{{channel.id}}` です。埋め込まれる値の中の MQTT のワイルドカード (`+`、`#`)、スラッシュ (`/`)、制御文字は、自動的に無害化されます。
+   - **ユーザー名** と **パスワード**: ブローカーの認証情報です (任意)。保存時に暗号化されます。
+3. **その他の項目** を開き、 **QoS レベル** (`0`、既定の `1`、または `2`)、 **メッセージを保持**、 **クライアント ID プレフィックス**、相互 TLS (mTLS) 用の **クライアント証明書 (PEM)** / **クライアント秘密鍵 (PEM)**、そして必要に応じてチャネルごとの **CA 証明書 (PEM)** を設定します。この CA 証明書は、クラスターの `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` に加えて信頼されます。
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime は、HTTP の Webhook とまったく同じ標準の JSON v1 ペイロード (7 日間有効な署名付きの `actions.acknowledge`、`actions.escalate`、`actions.resolve` の URL を含む) をパブリッシュします。MQTT 5.0 のブローカーでは、`X-OneUptime-Signature` (`sha256=<hex>`) と `X-OneUptime-Event` が MQTT 5.0 のユーザープロパティとして付くため、受信側は HTTP の Webhook と同じ HMAC-SHA256 の検証で真正性を確認できます。MQTT 5.0 に対応していないブローカーでは、OneUptime は自動的に MQTT 3.1.1 に切り替えます。
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+Google Play 開発者サービス、Firebase/FCM、クロスプラットフォームのランタイムが禁止されている、規制対象の Android デバイスや Google サービスを除いた Android デバイスについては、監査可能で MDM にそのまま対応する、Kotlin だけで書かれた [Android MQTT On-Call Companion テンプレート](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) を参照してください (社内 CA の TLS/mTLS、`X-OneUptime-Signature` の HMAC 検証、`app_restrictions.xml` による管理対象設定、そしてデバイスに API キーを保存せずに 1 タップで行える Acknowledge、Escalate、Resolve の通知アクションに対応しています)。
 
 ## ライセンスがない場合
 

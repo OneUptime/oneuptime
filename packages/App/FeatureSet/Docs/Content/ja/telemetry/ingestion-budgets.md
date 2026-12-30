@@ -27,8 +27,8 @@ flowchart TB
 - **5 つのシグナル。** ログ、トレース、メトリクス、プロファイル、セキュリティイベントには、それぞれ独自の予算があります。セッションリプレイには独自の上限があります。[セッションリプレイ](/docs/telemetry/session-replay) を参照してください。
 - **任意の合計予算。** インスタンス管理者は **デフォルトの合計予算** または **このプロジェクトの合計予算** で全シグナル共通の 1 日の予算とレート制限を設定できます（**すべてのシグナル** 行として表示され、`signal` `total` として公開されます）。
 - **プロジェクト管理者によるシグナル配分。** プロジェクト所有者とプロジェクト管理者は、使用量ページの **シグナル別予算** でプロジェクトの 1 日の予算内に収まる個別のシグナル上限を設定でき、1 つのノイズの多いシグナルが全体を使い切るのを防げます。
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **バイトは、保存された大きさで数えます。** 予算は、[テレメトリ使用量](/docs/telemetry/usage) や課金と同じように、テレメトリが保存される行を、ClickHouse が圧縮する前の大きさで数えます。リクエストの中では、サービスやホストの属性はすべてのレコードに対して一度だけ書かれますが、保存されると、すべての行がそれを繰り返します。そのため、一つのリクエストが自身の大きさの何倍にも数えられることがあり、リクエストを圧縮しても変わりません。行が保存されるまでは、リクエストは展開後の自身の大きさで数えられます。GB は 1024³ バイト、MB は 1024² バイトです。
+- **保存されないものは数えません。** [破棄フィルター](/docs/telemetry/drop-filters-and-scrub-rules) が取り除いたものは、リクエストが処理されると、予算の使用量から再び除かれます。レート制限は、そのうち何が保存されるかにかかわらず、届いたままのリクエストを数えます。
 - **最後のリクエストは丸ごと保存されます。** 予算にまだ余裕があるうちに届いたリクエストは全体が保存されるため、使い切った予算は 100% を少し超えることがあります。
 - **予算を設定するまでは何も制限されません。** どのインストールも予算なしで始まり、予算のないプロジェクトはまったく集計されません。
 - **変更は 1 分以内にすべてのサーバーに届きます。**
@@ -52,7 +52,7 @@ Admin Dashboard で **設定 → サーバー → 取り込み予算** に移動
 
 **デフォルトの 1 日の予算** カードで **デフォルトの 1 日の予算を編集** をクリックし、**ログ（GB/日）** のように、制限する各シグナルに GB 数を入力して、**変更を保存** をクリックします。制限しないシグナルは空欄のままにします。
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+数値を決めるには、Admin Dashboard の [テレメトリ使用量](/docs/telemetry/usage) で、プロジェクトの使用量が多い日を見てください。そこでも同じバイトを数えています。
 
 ### 必要に応じてレート制限を設定する
 
@@ -215,7 +215,7 @@ OneUptime は 5 分ごとに、各予算のその日の数値をプロジェク�
 :::
 
 :::details 今日の使用量がテレメトリ使用量ページの表示より大きい
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+どちらも同じバイトを数えますが、同じ日ではありません。予算は、一日がリセットされる時刻から今日の分を数えます。使用量ページは、UTC で一日が終わった後、翌日にその日の分を数えます。行がまだ保存されていないリクエストは、自身の大きさで数えられます。
 :::
 
 :::details 予算に今日の集計を読み取れなかったと表示される

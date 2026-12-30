@@ -57,7 +57,7 @@ PostgreSQL をバックアップし、ClickHouse のテレメトリが必要な�
 git checkout release
 npm run update
 ```
-`npm run update` は、既存の設定を変更せずに新しい設定を `config.env` に追加します。追加する設定はそれぞれ、それを説明する `config.example.env` のコメントの下に置かれ、その名前が表示されます。新しいイメージを取得して新しいリリースを起動します。実行中のリリースは、新しいリリースの準備ができるまで応答し続けます。実行中のバージョンを確認した後で、このフォルダーのファイルも更新します。更新がメジャーバージョンを飛ばすことになる場合は、何かを変更する前に止まり、各メジャーバージョンを順に適用するコマンドを表示します。取得に失敗したときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに新しいリリースのものです。Docker がイメージを取得できるようになったら、`npm run update` をもう一度実行してください。 On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` は、既存の設定を変更せずに新しい設定を `config.env` に追加します。追加する設定はそれぞれ、それを説明する `config.example.env` のコメントの下に置かれ、その名前が表示されます。新しいイメージを取得して新しいリリースを起動します。実行中のリリースは、新しいリリースの準備ができるまで応答し続けます。実行中のバージョンを確認した後で、このフォルダーのファイルも更新します。更新がメジャーバージョンを飛ばすことになる場合は、何かを変更する前に止まり、各メジャーバージョンを順に適用するコマンドを表示します。取得に失敗したときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに新しいリリースのものです。Docker がイメージを取得できるようになったら、`npm run update` をもう一度実行してください。 18.1.0 より前のリリースでは、`npm run update` はメジャーバージョンが飛ばされるかどうかを確認しませんでした（14.0.89 より前は、`config.env` をマージせずに `git pull` を実行し、最新のリリースを起動していました）。そのため、先に `git pull` を実行して新しいリリースの確認機能を使い、メジャーバージョンを一つずつアップグレードしてください。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ Enterprise Edition は自身のライセンスを確認するようになりま�
 
 ## OneUptime 18 → 19 へのアップグレード
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 は、サーバー、プローブ、Runner、CLI、エージェントを Node.js ではなく Rust で動かし、バックグラウンドジョブを PostgreSQL に保持し、合成モニターのブラウザーを専用の `browser-runner` コンテナーで動かします。18 からアップグレードしてください。まだ 17 の場合は、先に 17 → 18 を行ってください。
 
 ### 19 で必要な作業
 

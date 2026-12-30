@@ -27,8 +27,8 @@ flowchart TB
 - **Пять сигналов.** У логов, трассировок, метрик, профилей и событий безопасности у каждого свой бюджет. У записей сеансов свои ограничения: см. [Воспроизведение сеансов](/docs/telemetry/session-replay).
 - **Необязательный общий бюджет.** Администратор экземпляра может задать единый дневной бюджет и лимит скорости для всех сигналов сразу в **Общий бюджет по умолчанию** или **Общий бюджет для этого проекта** (отображается строкой **Все сигналы** и публикуется с `signal` `total`).
 - **Разделение по сигналам администратором проекта.** Владельцы проекта и Администраторы проекта могут ограничить отдельные сигналы в пределах дневного бюджета проекта в разделе **Бюджеты по сигналам** на странице использования, чтобы один шумный сигнал не исчерпал весь бюджет.
-- **Bytes are counted as stored.** A budget counts the rows that telemetry is stored in, before ClickHouse compresses them, as [Telemetry Usage](/docs/telemetry/usage) and billing do. In a request, the attributes of a service or a host stand once for all its records; once stored, every row repeats them. So a request can count many times its own size, and compressing it changes nothing. Until its rows are stored, it counts its own size, decompressed. A GB is 1024³ bytes, and an MB 1024² bytes.
-- **What is not stored does not count.** What a [drop filter](/docs/telemetry/drop-filters-and-scrub-rules) removes leaves the budget again once the request is processed. A rate limit counts a request as it arrives, whatever is stored of it.
+- **Байты считаются в том виде, в каком они сохраняются.** Бюджет учитывает строки, в которых хранится телеметрия, до того, как ClickHouse их сожмёт, — так же, как [Использование телеметрии](/docs/telemetry/usage) и выставление счетов. В запросе атрибуты сервиса или хоста указаны один раз для всех его записей, а после сохранения их повторяет каждая строка. Поэтому запрос может засчитываться во много раз больше своего размера, и его сжатие ничего не меняет. Пока его строки не сохранены, засчитывается его собственный размер в распакованном виде. GB — это 1024³ байт, а MB — 1024² байт.
+- **То, что не сохранено, не считается.** То, что убирает [фильтр отбрасывания](/docs/telemetry/drop-filters-and-scrub-rules), снова вычитается из учтённого в бюджете, как только запрос обработан. Лимит скорости учитывает запрос в момент поступления, что бы из него ни сохранилось.
 - **Последний запрос сохраняется целиком.** Запрос, пришедший, пока в бюджете ещё есть место, сохраняется полностью, поэтому исчерпанный бюджет может показывать чуть больше 100%.
 - **Пока бюджет не задан, ничего не ограничивается.** Каждая установка начинается без бюджетов, а проект без бюджета вообще не учитывается.
 - **Изменения доходят до всех серверов в течение минуты.**
@@ -52,7 +52,7 @@ flowchart TB
 
 На карточке **Дневные бюджеты по умолчанию** нажмите **Изменить дневные бюджеты по умолчанию**, введите число GB для каждого сигнала, который нужно ограничить, например **Журналы (GB в день)**, и нажмите **Сохранить изменения**. Оставьте сигнал пустым, чтобы не ограничивать его.
 
-To choose a number, look at a busy day of the project under [Telemetry Usage](/docs/telemetry/usage) in the Admin Dashboard: it counts the same bytes.
+Чтобы выбрать число, посмотрите на загруженный день проекта в разделе [Использование телеметрии](/docs/telemetry/usage) в Admin Dashboard: там считаются те же байты.
 
 ### Задать лимиты скорости, если они нужны
 
@@ -215,7 +215,7 @@ This project's daily logs ingestion budget of 10 GB is used up, so OneUptime is 
 :::
 
 :::details Использовано сегодня больше, чем показывает страница Использование телеметрии
-Both count the same bytes, but not the same day. A budget counts today, from the time its day resets. The Usage page counts a day once it has ended in UTC, the day after. A request whose rows are not stored yet counts its own size.
+Оба числа считают одни и те же байты, но не один и тот же день. Бюджет считает сегодняшний день, с момента, когда его день сбрасывается. Страница Использование учитывает день после того, как он закончился по UTC, то есть на следующий день. Запрос, строки которого ещё не сохранены, засчитывается по собственному размеру.
 :::
 
 :::details Бюджеты сообщают, что сегодняшние подсчёты не удалось прочитать

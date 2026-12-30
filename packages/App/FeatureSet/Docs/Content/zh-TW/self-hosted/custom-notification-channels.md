@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Admin Dashboard 頁面上或個人通知方式中的 **傳送測試** 會傳送一個要求，其中 `event` 為 `test`，按下按鈕的人作為 `user`，`notificationId`、`record` 和 `actions` 為 `null`。可以用它在真正的呼叫到來之前試用你的服務。
 
-## MQTT Broker Transport
+## MQTT 代理傳輸
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+除了 HTTP Webhook 之外，自訂管道也可以直接發布到內部的 **MQTT** 代理（例如 Mosquitto、EMQX、HiveMQ 或 VerneMQ），不需要部署將 HTTP 轉為 MQTT 的 sidecar 橋接器。
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. 在 **Admin Dashboard > 設定 > 通知 > 自訂管道** 中，選擇 **新增**，並將 **傳輸** 設為 **MQTT 代理**。
+2. 在 **MQTT 代理** 步驟中設定：
+   - **代理 URL**：`mqtt://`、`mqtts://`、`ws://` 或 `wss://` 位址（私人網路位址依照 OneUptime 的私人網路 Webhook 允許清單處理）。
+   - **主題範本**：預設為 `oneuptime/pages/{{user.email}}`。支援的變數有 `{{user.id}}`、`{{user.email}}`、`{{project.id}}`、`{{event}}`、`{{recordType}}` 和 `{{channel.id}}`。代入的值會自動清理其中的 MQTT 萬用字元（`+`、`#`）、斜線（`/`）和控制字元。
+   - **使用者名稱** 和 **密碼**：選填的代理認證資訊，會加密儲存。
+3. 展開 **更多欄位**，設定 **QoS 等級**（`0`、預設的 `1` 或 `2`）、**保留訊息**、**用戶端 ID 前綴**、用於雙向 TLS（mTLS）的 **用戶端憑證 (PEM)** / **用戶端私密金鑰 (PEM)**，以及每個管道各自選填的 **CA 憑證 (PEM)**；它會與叢集的 `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` 一併受到信任。
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime 發布的是完全相同的標準 JSON v1 酬載（包括有效期 7 天、已簽署的 `actions.acknowledge`、`actions.escalate` 和 `actions.resolve` URL）。在 MQTT 5.0 代理上，`X-OneUptime-Signature`（`sha256=<hex>`）和 `X-OneUptime-Event` 會以 MQTT 5.0 使用者屬性（User Properties）的形式附加，讓訂閱端可以用與 HTTP Webhook 相同的 HMAC-SHA256 檢查來驗證真實性。對於不支援 MQTT 5.0 的代理，OneUptime 會自動改用 MQTT 3.1.1。
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+對於禁止使用 Google Play 服務、Firebase/FCM 和跨平台執行階段的受監管或去 Google 化 Android 裝置，請參閱可供稽核、可由 MDM 管理、純 Kotlin 的 [Android MQTT On-Call Companion 範本](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)（支援使用內部 CA 的 TLS/mTLS、`X-OneUptime-Signature` HMAC 驗證、`app_restrictions.xml` 受管理設定，以及只需點選 1 下的 Acknowledge、Escalate 和 Resolve 通知動作，且不在裝置上儲存 API 金鑰）。
 
 ## 沒有授權時
 

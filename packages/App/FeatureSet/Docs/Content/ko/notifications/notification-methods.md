@@ -179,7 +179,7 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 
 ## 알림 방법 삭제
 
-알림 방법 행의 **삭제**를 클릭합니다. 알림 방법을 삭제하면 그것을 쓰는 온콜 규칙도 모두 삭제되므로, 대화 상자는 먼저 그 규칙의 수를 세고, 삭제하면 규칙이 하나도 남지 않을 심각도를 알려 줍니다. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+알림 방법 행의 **삭제**를 클릭합니다. 알림 방법을 삭제하면 그것을 쓰는 온콜 규칙도 모두 삭제되므로, 대화 상자는 먼저 그 규칙의 수를 세고, 삭제하면 규칙이 하나도 남지 않을 심각도를 알려 줍니다. 더 이상 어떤 호출도 나에게 닿지 않게 되는 경우에도 알려 줍니다. 인증된 방법이 하나도 남지 않거나, 남은 방법이 꺼져 있는 채널에 있거나, 그 방법으로 보낸 최근 호출이 전달되지 않은 경우입니다.
 
 ## 문제 해결
 

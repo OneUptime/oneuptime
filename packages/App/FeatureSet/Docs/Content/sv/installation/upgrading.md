@@ -57,7 +57,7 @@ Du hittar dem i [tabellen nedan](#hitta-anteckningarna-för-din-version). Gör d
 git checkout release
 npm run update
 ```
-`npm run update` lägger till nya inställningar i din `config.env` utan att ändra dina egna, var och en under kommentaren från `config.example.env` som förklarar den, och skriver ut deras namn. Den hämtar de nya avbildningarna och startar den nya versionen. Den som körs är i drift tills den nya är redo. Den uppdaterar också den här mappens filer, när den har kontrollerat versionen som körs: när uppdateringen skulle hoppa över en huvudversion stannar den innan den ändrar något och skriver ut kommandot för varje huvudversion i tur och ordning. När hämtningen misslyckas säger den det under Dockers fel: versionen som kördes körs fortfarande, och den här mappens filer och `config.env` hör nu till den nya versionen. När Docker kan hämta avbildningarna kör du `npm run update` igen. On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` lägger till nya inställningar i din `config.env` utan att ändra dina egna, var och en under kommentaren från `config.example.env` som förklarar den, och skriver ut deras namn. Den hämtar de nya avbildningarna och startar den nya versionen. Den som körs är i drift tills den nya är redo. Den uppdaterar också den här mappens filer, när den har kontrollerat versionen som körs: när uppdateringen skulle hoppa över en huvudversion stannar den innan den ändrar något och skriver ut kommandot för varje huvudversion i tur och ordning. När hämtningen misslyckas säger den det under Dockers fel: versionen som kördes körs fortfarande, och den här mappens filer och `config.env` hör nu till den nya versionen. När Docker kan hämta avbildningarna kör du `npm run update` igen. I versioner före 18.1.0 kontrollerade `npm run update` inte om huvudversioner hoppades över (och före 14.0.89 körde det `git pull` och startade den nyaste versionen utan att slå ihop `config.env`), så kör `git pull` först för att använda den nya versionens kontroll och uppgradera en huvudversion i taget.
 @tab Kubernetes
 ```bash
 helm repo update
@@ -392,7 +392,7 @@ För dig ändras ingenting. OneUptime Cloud kör Enterprise Edition, och din pla
 
 ## Uppgradering från OneUptime 18 → 19
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 kör servern, sonden, Runner, CLI:n och agenterna på Rust i stället för Node.js, håller bakgrundsjobben i PostgreSQL och kör webbläsarna för syntetiska monitorer i en egen `browser-runner`-container. Uppgradera från 18 – om du fortfarande kör 17 gör du 17 → 18 först.
 
 ### Vad du behöver göra för 19
 

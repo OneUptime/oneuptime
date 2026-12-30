@@ -1,6 +1,6 @@
 # OneUptime 이전
 
-자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. 이 페이지의 각 경로는 스크립트와 Helm 차트까지 포함해 OneUptime 19.0.0에서 처음부터 끝까지 실행해 보았습니다.
 
 :::cards
 - [이전하기 전에](#이전하기-전에): 모든 이전이 지키는 순서와 그 이유.

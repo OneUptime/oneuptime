@@ -186,8 +186,8 @@ Hash:   Payment failed for [HASHED:5e29db14e508e09a]
 パターンが空のため、何もスクラブしません。ルールを編集し、少なくとも 1 文字に一致するパターンを指定してください。
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details カスタムのスクラブルールに「値全体を隠します」と表示される
+パターンが正規表現として正しくないか、実行できません（`\1` のような後方参照を含む場合など）。その場合、ルールは、対象にしているものが何も保存されないように、読み取るすべての値を丸ごと隠します。ルールを編集して実行できるパターンを指定するか、ルールを削除してください。すでに隠された値は元に戻せません。
 :::
 
 :::details 古いレコードに、新しいルールでスクラブされるデータが残っている
