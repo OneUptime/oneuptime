@@ -691,7 +691,9 @@ describe("what needs someone now", () => {
         "password authentication failed for user oneuptime_reader",
       ),
     ).toBeInTheDocument();
-    expect(within(warehouse).getByText(/Last tried/)).toBeInTheDocument();
+    // The time is that of the last collection that worked, not of the last try.
+    expect(within(warehouse).getByText(/Last collected/)).toBeInTheDocument();
+    expect(within(warehouse).queryByText(/Last tried/)).toBeNull();
   });
 
   test("a late table says by how much, and each item opens the page where it is put right", async () => {
