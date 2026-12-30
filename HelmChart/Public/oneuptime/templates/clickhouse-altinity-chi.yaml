@@ -14,6 +14,13 @@
 {{- $_ := set $altSettings "index_mark_cache_size" $scaleCfg.clickhouse.indexMarkCacheSize }}
 {{- end }}
 {{- end }}
+{{- /* How ClickHouse stops, as clickhouse-configmap.yaml says it for the built-in one (#22080); your own settings win. */}}
+{{- if not (hasKey $altSettings "shutdown_wait_unfinished") }}
+{{- $_ := set $altSettings "shutdown_wait_unfinished" (include "oneuptime.clickhouse.shutdownWaitSeconds" (dict "ServiceValue" $altinity.terminationGracePeriodSeconds)) }}
+{{- end }}
+{{- if not (hasKey $altSettings "shutdown_wait_unfinished_queries") }}
+{{- $_ := set $altSettings "shutdown_wait_unfinished_queries" "1" }}
+{{- end }}
 {{- $altFiles := deepCopy ($altinity.files | default dict) }}
 {{- if ($altinity.storage).enabled }}
 {{- $_ := set $altFiles "config.d/tiered-storage.xml" (printf "%s\n" (include "oneuptime.clickhouse.tieredStorageXml" (dict "Storage" $altinity.storage "ValuePrefix" "clickhouseOperator.altinity.storage") | trim)) }}

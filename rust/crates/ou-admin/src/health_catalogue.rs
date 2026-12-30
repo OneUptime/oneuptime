@@ -127,7 +127,7 @@ pub struct DatastoreEndOfLife {
 pub struct DatastoreSupport {
     /// `PostgreSQL`, `ClickHouse` or `Valkey`.
     pub datastore: String,
-    /// How many of a version's numbers compare: 1 for `"15"`, 2 for `"26.7"`.
+    /// How many of a version's numbers compare: 1 for `"15"`, 2 for `"26.8"`.
     pub precision: usize,
     /// The oldest version OneUptime runs on.
     pub minimum: String,

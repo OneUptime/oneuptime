@@ -738,6 +738,7 @@ describe("compose.quickstart.yml embeds the repository's drop-ins (#12227)", () 
 
   for (const [config, repoPath] of [
     ["clickhouse_system_log_ttl", "Clickhouse/config.d/system-log-ttl.xml"],
+    ["clickhouse_shutdown", "Clickhouse/config.d/shutdown.xml"],
     [
       "clickhouse_distributed_insert_tuning",
       "Clickhouse/users.d/distributed-insert-tuning.xml",
