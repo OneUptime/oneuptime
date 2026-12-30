@@ -8,6 +8,7 @@ import React, {
 import Route from "Common/Types/API/Route";
 import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
+import { inEnglishDates } from "Common/Types/DateLanguage";
 import Incident from "Common/Models/DatabaseModels/Incident";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -288,7 +289,10 @@ const ProfileFunctionPanel: FunctionComponent<ComponentProps> = (
     const summaryLines: Array<string> = [
       `**Function:** \`${props.functionName}\``,
       `**Profile type:** ${kindLabel}`,
-      `**Self share:** ${formatProfileShare(selfShare)} · **Total share:** ${formatProfileShare(totalShare)}`,
+      // English like the words around it: the incident is everybody's.
+      inEnglishDates((): string => {
+        return `**Self share:** ${formatProfileShare(selfShare)} · **Total share:** ${formatProfileShare(totalShare)}`;
+      }),
     ];
 
     if (props.fileName) {

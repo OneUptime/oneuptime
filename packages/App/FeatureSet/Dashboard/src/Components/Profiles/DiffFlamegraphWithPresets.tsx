@@ -13,6 +13,8 @@ import ProfileUtil from "../../Utils/ProfileUtil";
 import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import Icon from "Common/UI/Components/Icon/Icon";
 import IconProp from "Common/Types/Icon/IconProp";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -486,9 +488,19 @@ const DiffFlamegraphWithPresets: FunctionComponent<
                             className="text-sm font-mono text-gray-700"
                             data-testid="profile-function-share-change"
                           >
-                            <bdi>{row.baselineSharePercent.toFixed(1)}%</bdi>{" "}
+                            <bdi>
+                              {formatReaderFigure(row.baselineSharePercent, {
+                                decimals: 1,
+                                isPercent: true,
+                              })}
+                            </bdi>{" "}
                             <DirectionArrow className="text-gray-400" />{" "}
-                            <bdi>{row.comparisonSharePercent.toFixed(1)}%</bdi>
+                            <bdi>
+                              {formatReaderFigure(row.comparisonSharePercent, {
+                                decimals: 1,
+                                isPercent: true,
+                              })}
+                            </bdi>
                           </div>
                           <div
                             className={`text-xs font-medium ${
@@ -498,7 +510,10 @@ const DiffFlamegraphWithPresets: FunctionComponent<
                             }`}
                           >
                             {translator.translateTemplate("{{delta}} pp", {
-                              delta: `${row.deltaPercentagePoints >= 0 ? "+" : ""}${row.deltaPercentagePoints.toFixed(1)}`,
+                              delta: figureInSentence(
+                                row.deltaPercentagePoints,
+                                { decimals: 1, showsSign: true },
+                              ),
                             })}
                           </div>
                         </div>

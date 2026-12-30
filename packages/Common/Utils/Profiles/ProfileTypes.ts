@@ -1,3 +1,8 @@
+import {
+  formatReaderCount,
+  formatReaderFigure,
+} from "../../Types/DateLanguage";
+
 /*
  * WHAT A PROFILE MEASURES, IN ONE PLACE.
  *
@@ -589,10 +594,13 @@ const COUNT_STEPS: ReadonlyArray<ProfileValueStep> = [
  */
 function formatSignificant(amount: number): string {
   if (amount >= 99.5) {
-    return Math.round(amount).toLocaleString("en-US");
+    return formatReaderCount(Math.round(amount));
   }
 
-  return String(Number(amount.toFixed(amount >= 9.95 ? 1 : 2)));
+  return formatReaderFigure(amount, {
+    decimals: amount >= 9.95 ? 1 : 2,
+    dropTrailingZeros: true,
+  });
 }
 
 function formatInSteps(
@@ -608,7 +616,7 @@ function formatInSteps(
     if (!next || amount < 999.5) {
       return `${
         index === 0
-          ? Math.round(amount).toLocaleString("en-US")
+          ? formatReaderCount(Math.round(amount))
           : formatSignificant(amount)
       }${step.suffix}`;
     }
@@ -618,9 +626,10 @@ function formatInSteps(
 }
 
 /*
- * A raw value in its unit as a person reads it, in English: "2.41 s",
- * "124 s", "16.7 min", "12.5 MB", "1.23K". The Dashboard's profile pages
- * format with this too (ProfileUtil.formatProfileValue).
+ * A raw value in its unit as a person reads it: "2.41 s", "124 s", "16.7
+ * min", "12.5 MB", "1.23K", its number in the page's language ("2,41 s" in
+ * German, #22160). The Dashboard's profile pages format with this too
+ * (ProfileUtil.formatProfileValue).
  */
 export function formatProfileValue(
   value: number,
@@ -639,19 +648,26 @@ export function formatProfileValue(
   return formatInSteps(safe, COUNT_STEPS);
 }
 
-// A share (0-100) as a person reads it: "41%", "3.2%", "<0.1%".
+/*
+ * A share (0-100) as a person reads it: "41%", "3.2%", "<0.1%", in the
+ * page's language. What is kept for others - an incident's summary - asks
+ * for it in English (inEnglishDates).
+ */
 export function formatProfileShare(percent: number): string {
   if (!Number.isFinite(percent)) {
     return "-";
   }
-  if (percent <= 0) {
-    return "0%";
+
+  if (percent > 0 && percent < 0.1) {
+    return `<${formatReaderFigure(0.1, { decimals: 1, isPercent: true })}`;
   }
-  if (percent < 0.1) {
-    return "<0.1%";
+
+  if (percent > 0 && percent < 10) {
+    return formatReaderFigure(percent, { decimals: 1, isPercent: true });
   }
-  if (percent < 10) {
-    return `${percent.toFixed(1)}%`;
-  }
-  return `${Math.round(percent)}%`;
+
+  return formatReaderFigure(Math.max(0, Math.round(percent)), {
+    decimals: 0,
+    isPercent: true,
+  });
 }

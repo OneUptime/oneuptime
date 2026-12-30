@@ -506,21 +506,9 @@ export default class ProfileUtil {
 
   /**
    * Format a percentage share (0..100) using a tight, readable form
-   * ("41%", "3.2%", "<0.1%").
+   * ("41%", "3.2%", "<0.1%"), as the Profiler's lists do.
    */
   public static formatPercent(pct: number): string {
-    if (!isFinite(pct)) {
-      return EMPTY_VALUE_MARK;
-    }
-    if (pct === 0) {
-      return "0%";
-    }
-    if (pct < 0.1) {
-      return "<0.1%";
-    }
-    if (pct < 10) {
-      return `${pct.toFixed(1)}%`;
-    }
-    return `${Math.round(pct)}%`;
+    return isFinite(pct) ? formatProfileShare(pct) : EMPTY_VALUE_MARK;
   }
 }
