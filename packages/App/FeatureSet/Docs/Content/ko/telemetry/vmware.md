@@ -233,7 +233,7 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 | `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | 호스트: `on` / `off` / `standby` / `unknown`; VM: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false`(문자열로 저장됨) | `vcenter.cluster.host.count` |
-| `object` | NIC, 디스크 또는 vCPU 인스턴스(예: `vmnic0`) | 호스트와 VM의 장치별 디스크 및 네트워크 시리즈 |
+| `object` | NIC, 디스크 또는 vCPU 인스턴스(예: `vmnic0`) | 호스트와 VM의 디바이스별 디스크 및 네트워크 시리즈 |
 | `cpu_reservation_type` | `total` / `used` | `vcenter.host.cpu.reserved` |
 | `type` | 메모리: `guest` / `host` / `overhead`, `private` / `shared`; vSAN: `read` / `write` / `unmap` | 리소스 풀 메모리 시리즈, vSAN 지연 시간과 작업 |
 

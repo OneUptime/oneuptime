@@ -103,7 +103,7 @@ Zie [Goedkeuring van openbare notities](/docs/incidents/notes-owners-and-feed#go
 Deze schakelaars bepalen welk nieuws je bereikt, niet hoeveel e-mails het oplevert. **Gebruikersinstellingen → E-mailvoorkeuren** heeft daar twee kaarten voor, allebei alleen voor jou, in dit project:
 
 - **Email Rollup** bundelt een golf nieuws in één e-mail: de eerste berichten komen nog één voor één, de rest samen een paar minuten later.
-- **Fewer routine emails** zet met **Reduce routine emails** de e-mails uit over notities, nieuwe eigenaren, nieuwe monitors en statuspagina's, toevoegingen aan episodes en wijzigingen in bereikbaarheidsbeleid.
+- **Fewer routine emails** zet met **Reduce routine emails** de e-mails uit over notities, nieuwe eigenaren, nieuwe monitoren en statuspagina's, toevoegingen aan episodes en wijzigingen in bereikbaarheidsbeleid.
 
 Zie [Meldingsoverzicht](/docs/emails/notification-rollup).
 

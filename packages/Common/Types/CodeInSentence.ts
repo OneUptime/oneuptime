@@ -37,7 +37,8 @@ import {
  * that belongs to the code: a function's brackets, a path's slash, a
  * file's or a flag's leading dot or dash, a glob's star, a sign beside a
  * number ("+1", "-2", "{{count}}+"). So is an expression that starts
- * with a number - a cron line, "2^64", "2001:db8::1" - whose digits the
+ * with a number - a cron line, "2^64", "2001:db8::1", an address with a
+ * range in it ("10.16-22.0-255.51-66") - whose digits the
  * bidi algorithm reads as a number of the sentence's. What belongs to the
  * sentence stays outside: the full stop after the code, the brackets and
  * quotation marks the sentence puts round it, a slash or an arrow set off
@@ -228,6 +229,14 @@ const EMPHASIS_SIGNS: ReadonlyArray<string> = ["*", "_"];
  * of nothing but brackets is read in time that grows with its length.
  */
 const MOST_OPEN_BRACKETS: number = 63;
+
+/*
+ * An IPv4 address with a range in it, "10.16-22.0-255.51-66". The bidi
+ * algorithm joins numbers over a hyphen after a Latin letter only: after an
+ * Arabic one the whole address was drawn back to front.
+ */
+const ADDRESS_RANGE_REGEX: RegExp =
+  /(?<![\d.-])(?=[\d.]{1,16}-)\d{1,3}(?:-\d{1,3})?(?:\.\d{1,3}(?:-\d{1,3})?){3}(?![\d-])/;
 
 // How far an expression from a number is read for the sign that makes it one.
 const MOST_EXPRESSION_PIECES: number = 128;
@@ -599,9 +608,10 @@ const isAfterWord: (piece: Piece | undefined) => boolean = (
 
 /*
  * Whether a stretch is an expression that starts with a number - the cron
- * line "0 9 * * 1-5", "2^64", "0=inactive", "2001:db8::1". In a
- * sentence read from the right the bidi algorithm reads its digits as a
- * number of the sentence's, and a sign after them that does not join two
+ * line "0 9 * * 1-5", "2^64", "0=inactive", "2001:db8::1", the addresses
+ * "10.16-22.0-255.51-66". In a sentence read from the right the bidi
+ * algorithm reads its digits as a number of the sentence's, and a sign
+ * after them that does not join two
  * digits takes the sentence's direction: the expression was drawn back to
  * front. A star, or a sign written between two pieces of it, makes one.
  * A number on its own, with the signs it is written with ("10.0.0.1",
@@ -628,6 +638,17 @@ const isNumberExpression: (
 
   if (index >= end || pieces[index]?.kind !== "digit") {
     return false;
+  }
+
+  const text: string = pieces
+    .slice(index, end)
+    .map((piece: Piece) => {
+      return piece.text;
+    })
+    .join("");
+
+  if (ADDRESS_RANGE_REGEX.test(text)) {
+    return true;
   }
 
   for (; index < end; index++) {

@@ -165,13 +165,13 @@ Wie het dashboard kan bewerken, bepaalt wat deze widget uitvoert, en iedereen di
 
 De tracewidgets tellen alleen rootspans, net als de trace-verkenner, tenzij je onderliggende spans opneemt in hun instellingen. Een gangbaar patroon is een latentiegrafiek bovenaan met een lijst trage traces eronder.
 
-## Incidenten, waarschuwingen en monitors
+## Incidenten, waarschuwingen en monitoren
 
 | Widget | Wat hij toont | Filters |
 | --- | --- | --- |
-| **Incidentenlijst** | Incidenten met hun toestand en ernst. | Niet opgelost, bevestigd of opgelost; ernst, toestand, monitors en labels. |
-| **Waarschuwingslijst** | Waarschuwingen met hun toestand en ernst. | Niet opgelost, bevestigd of opgelost; ernst, toestand, monitors en labels. |
-| **Monitorlijst** | Monitors met hun huidige status. | Operationeel of niet, status, monitortype en labels, of een **Labelvariabele** die kijkers in de werkbalk kiezen. |
+| **Incidentenlijst** | Incidenten met hun toestand en ernst. | Niet opgelost, bevestigd of opgelost; ernst, toestand, monitoren en labels. |
+| **Waarschuwingslijst** | Waarschuwingen met hun toestand en ernst. | Niet opgelost, bevestigd of opgelost; ernst, toestand, monitoren en labels. |
+| **Monitorlijst** | Monitoren met hun huidige status. | Operationeel of niet, status, monitortype en labels, of een **Labelvariabele** die kijkers in de werkbalk kiezen. |
 
 Net als de meeste lijstwidgets kunnen deze drie een honingraat tekenen van cellen gekleurd naar status in plaats van een tabel: kies dat onder **Weergavemodus**. Ze tonen de huidige toestand, wat het tijdsbereik van het dashboard ook is.
 
@@ -188,7 +188,7 @@ Eén serviceniveaudoelstelling (SLO), getekend als één getal of als een lijn i
 
 Gebruik hem als het dashboard antwoord geeft op "halen we wat we hebben beloofd?" in plaats van op "wat gebeurt er nu?".
 
-De SLO-widget werkt op [openbare dashboards](/docs/dashboards/sharing). Wat er wordt gepubliceerd, zijn de kerncijfers van de SLO (de naam, het doel, de huidige SLI, het resterende error budget, de burn rate en de status), welke daarvan de widget ook tekent. De definitie blijft privé: de monitors die hij bewaakt, de labels, de beschrijving, de query en het evaluatieschema worden nooit naar een openbare kijker gestuurd. Een Tile-widget publiceert alleen die huidige getallen; een Grafiek-widget publiceert ook de geschiedenis van de ene reeks die hij tekent, en verder niets.
+De SLO-widget werkt op [openbare dashboards](/docs/dashboards/sharing). Wat er wordt gepubliceerd, zijn de kerncijfers van de SLO (de naam, het doel, de huidige SLI, het resterende error budget, de burn rate en de status), welke daarvan de widget ook tekent. De definitie blijft privé: de monitoren die hij bewaakt, de labels, de beschrijving, de query en het evaluatieschema worden nooit naar een openbare kijker gestuurd. Een Tile-widget publiceert alleen die huidige getallen; een Grafiek-widget publiceert ook de geschiedenis van de ene reeks die hij tekent, en verder niets.
 
 ### SLO List
 

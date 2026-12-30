@@ -312,7 +312,7 @@ Een instelling die iemand in OneUptime aan de stappen van een monitor toevoegt, 
 
 ## Labels en andere lijsten waar OneUptime ook aan toevoegt
 
-OneUptime voegt zelf toe aan sommige lijsten van een record: een labelregel voegt zijn labels toe aan de records die erbij passen, een bereikbaarheidsregel voegt zijn beleid toe aan de incidenten en waarschuwingen die erbij passen, en de monitorregels van een SLO koppelen de monitors die erbij passen. De referentie zegt het bij elk zo'n attribuut: "OneUptime adds to it too, on its own". Een configuratie die er een instelt, houdt de items die ze opsomt, en laat de rest:
+OneUptime voegt zelf toe aan sommige lijsten van een record: een labelregel voegt zijn labels toe aan de records die erbij passen, een bereikbaarheidsregel voegt zijn beleid toe aan de incidenten en waarschuwingen die erbij passen, en de monitorregels van een SLO koppelen de monitoren die erbij passen. De referentie zegt het bij elk zo'n attribuut: "OneUptime adds to it too, on its own". Een configuratie die er een instelt, houdt de items die ze opsomt, en laat de rest:
 
 - **Wat de configuratie opsomt, wordt toegevoegd**, en teruggezet als iemand het weghaalt.
 - **Wat je uit de configuratie haalt, wordt weggehaald.** `labels = []` haalt elk label weg dat de configuratie opsomde.

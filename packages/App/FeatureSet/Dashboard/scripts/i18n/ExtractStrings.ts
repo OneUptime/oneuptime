@@ -848,6 +848,15 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     directory: "packages/Common/Utils/NetworkDiscovery/DiscoveryScanStatus.ts",
     kind: "keys",
   },
+  // Why the scan form refuses a target or a name (issue #22254).
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/ScanTargetUtil.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/ScanNameUtil.ts",
+    kind: "keys",
+  },
   /*
    * Why Add or Delete is locked on the Global User Overrides page for a
    * reader whose permission to add or delete overrides covers only some

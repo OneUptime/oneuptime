@@ -90,7 +90,7 @@ Onder **Monitoren** voegt de schakelaar **Monitorgroepen** monitorgroepen toe aa
 
 ## Labels
 
-Labels zijn markeringen die u op monitors, incidenten, statuspagina's en andere resources zet. Ze filteren en groeperen lijsten, en ze beperken hoe ver de machtigingen van een team en de regels van het project reiken.
+Labels zijn markeringen die u op monitoren, incidenten, statuspagina's en andere resources zet. Ze filteren en groeperen lijsten, en ze beperken hoe ver de machtigingen van een team en de regels van het project reiken.
 
 :::steps
 ### Labels openen
@@ -124,7 +124,7 @@ Een label met dezelfde naam als een ander label, uit de tijd dat namen nog niet 
 
 ## Het project verwijderen
 
-Een project verwijderen verwijdert alles erin, voor elk lid: de monitors, incidenten, statuspagina's en piketinstellingen meteen, de telemetrie binnen een dag. Niets brengt het terug.
+Een project verwijderen verwijdert alles erin, voor elk lid: de monitoren, incidenten, statuspagina's en piketinstellingen meteen, de telemetrie binnen een dag. Niets brengt het terug.
 
 :::steps
 ### De gevarenzone openen

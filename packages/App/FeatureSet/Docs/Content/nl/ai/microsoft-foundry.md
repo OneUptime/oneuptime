@@ -39,7 +39,7 @@ Eén providertype, **Azure OpenAI / Microsoft Foundry**, dekt elke implementatie
 | Claude | Anthropic Messages | `https://contoso-ai.services.ai.azure.com/anthropic` |
 
 > [!IMPORTANT]
-> De AI-functies van OneUptime roepen tools aan: terwijl ze werken, bevragen ze uw monitors, incidenten en telemetrie. Implementeer een model dat tool calling (function calling) ondersteunt. De knop **Testen** van de provider controleert dat voor u.
+> De AI-functies van OneUptime roepen tools aan: terwijl ze werken, bevragen ze uw monitoren, incidenten en telemetrie. Implementeer een model dat tool calling (function calling) ondersteunt. De knop **Testen** van de provider controleert dat voor u.
 
 ## Voordat u begint
 

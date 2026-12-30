@@ -345,7 +345,7 @@ PostgreSQL meet de lees- en schrijftijd van I/O alleen als `track_io_timing` aan
 | **In herstel** | `oneuptime.monitor.database.is.in.recovery` | Replicatie | PostgreSQL |
 | **Inactieve replicatieslots** | `oneuptime.monitor.database.replication.slots.inactive` | Replicatie | PostgreSQL |
 
-Replicatiemetrics worden gerapporteerd vanaf de kant van de koppeling waarmee de monitor verbonden is. Richt een monitor op de primaire server om verbonden replica's en de verzendwachtrij te zien; richt er een op elke standby om te zien hoe ver die standby echt achterloopt.
+Replicatiemetrics worden gerapporteerd vanaf de kant van de link waarmee de monitor verbonden is. Richt een monitor op de primaire server om verbonden replica's en de verzendwachtrij te zien; richt er een op elke standby om te zien hoe ver die standby echt achterloopt.
 
 De vertraging in seconden staat op een inactieve primaire server op nul, ook als een replica ver achterloopt, omdat er niets nieuws is geschreven. **Replicatieachterstand (bytes)** heeft die blinde vlek niet, dus alarmeer op allebei.
 

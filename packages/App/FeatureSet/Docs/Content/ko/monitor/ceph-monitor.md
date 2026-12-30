@@ -188,10 +188,10 @@ flowchart TB
 | `ceph_osd_in` | 개수 | OSD가 데이터 분산에 포함되어 있으면 1. |
 | `ceph_osd_apply_latency_ms` | ms | 작업을 백엔드 저장소에 적용하는 데 걸린 시간. |
 | `ceph_osd_commit_latency_ms` | ms | 작업을 저널이나 WAL에 커밋하는 데 걸린 시간. |
-| `ceph_osd_stat_bytes` | 바이트 | OSD 장치의 원시 용량. |
+| `ceph_osd_stat_bytes` | 바이트 | OSD 디바이스의 원시 용량. |
 | `ceph_osd_stat_bytes_used` | 바이트 | OSD에서 사용 중인 원시 바이트. 전체 용량과 비교하면 고르지 않거나 거의 가득 찬 OSD를 찾을 수 있습니다. |
 | `ceph_osd_numpg` | 개수 | OSD에 있는 배치 그룹. |
-| `ceph_osd_metadata` | 개수 | OSD 메타데이터(호스트 이름, 장치 클래스, 버전). OSD가 보고하는 동안 항상 1. 합계는 매분의 스크레이프를 모두 더하므로 OSD 수가 아닙니다. |
+| `ceph_osd_metadata` | 개수 | OSD 메타데이터(호스트 이름, 디바이스 클래스, 버전). OSD가 보고하는 동안 항상 1. 합계는 매분의 스크레이프를 모두 더하므로 OSD 수가 아닙니다. |
 
 ### 풀 메트릭
 

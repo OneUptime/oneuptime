@@ -85,7 +85,7 @@ flowchart TB
 | 필드 | 탭 | 하는 일 |
 | --- | --- | --- |
 | **스토리지 어레이** | 모두 | 필수. 모든 쿼리를 `resource.storage.array.name` 으로 한정하므로, 둘 다 `vol-01` 이라는 볼륨을 가진 두 어레이가 섞이지 않습니다. |
-| **볼륨** | Custom Metric, 고급 | 볼륨 하나. FlashArray에서는 `name` 레이블로 지정하고(예: `vol-db-01`. 파드나 볼륨 그룹 안의 볼륨은 `pod::volume` 이나 `group/volume` 이라는 이름을 씀), ONTAP에서는 `volume` 레이블로 지정하는데, 이 레이블은 두 SVM이 같은 값을 가질 수 있습니다. PowerMax에서는 `volume` 레이블, 즉 장치 ID로 지정하고(예: `00847`), HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble에서는 `volume` 레이블로 지정합니다. |
+| **볼륨** | Custom Metric, 고급 | 볼륨 하나. FlashArray에서는 `name` 레이블로 지정하고(예: `vol-db-01`. 파드나 볼륨 그룹 안의 볼륨은 `pod::volume` 이나 `group/volume` 이라는 이름을 씀), ONTAP에서는 `volume` 레이블로 지정하는데, 이 레이블은 두 SVM이 같은 값을 가질 수 있습니다. PowerMax에서는 `volume` 레이블, 즉 디바이스 ID로 지정하고(예: `00847`), HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble에서는 `volume` 레이블로 지정합니다. |
 | **호스트** | Custom Metric, 고급 | FlashArray, HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble. 어레이가 아는 호스트 또는 이니시에이터 그룹 하나를 `host` 레이블로(예: `esxi-01`). |
 | **파드** | Custom Metric, 고급 | FlashArray만. ActiveCluster 또는 ActiveDR 파드 하나를 `name` 레이블로, 복제 링크 시리즈에서는 `local_pod` 로. |
 | **하드웨어 구성 요소** | Custom Metric, 고급 | 하드웨어 구성 요소 하나(예: `CH0.BAY1`, `CT0`). FlashArray에서는 `component_name` 레이블, FlashBlade에서는 `name`, ONTAP에서는 시리즈가 그것을 가리키는 레이블(`node`, `disk`, `shelf` 또는 `port`), PowerMax, HPE 3PAR / Primera / Alletra 및 HPE Alletra 6000 / Nimble에서는 `component` 레이블입니다(PowerMax는 `FA-1D` 같은 디렉터 또는 `FA-1D:4` 같은 포트, HPE 3PAR / Primera / Alletra는 노드, 물리 드라이브 또는 `node:slot:port` 포트, HPE Alletra 6000 / Nimble은 컨트롤러, 물리 드라이브, 쉘프 또는 포트). PowerScale에서는 `node` 레이블로 노드를 지정합니다(예: `ps-prod-2`). |

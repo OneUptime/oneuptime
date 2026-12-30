@@ -21,6 +21,14 @@
  * to enumerate, and IPv6 discovery will be neighbour-discovery based.
  */
 
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  TemplateValues,
+  translationKey,
+  Translator,
+} from "../../Types/Translator";
+
 // Which of the two notations a target string is written in.
 export enum ScanTargetNotation {
   Cidr = "CIDR",
@@ -48,14 +56,53 @@ export interface ScanTarget {
   blockSize?: number | undefined;
 }
 
-interface ParseOutcome {
-  target?: ScanTarget | undefined;
-  /*
-   * Human-readable, shown to the operator who typed the target. Never null when
-   * `target` is absent.
-   */
-  error?: string | undefined;
+// Why a target is refused: the sentence, and what the operator typed that fills it.
+interface TargetRefusal {
+  template: string;
+  values: Record<string, string | number>;
 }
+
+type ParseOutcome =
+  | { target: ScanTarget; refusal?: undefined }
+  | { target?: undefined; refusal: TargetRefusal };
+
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+const TARGET_REQUIRED: string = translationKey(
+  "A scan target is required. Use CIDR notation (e.g. {{cidr}}) or octet-range notation, where any octet may be an inclusive low-high range (e.g. {{octetRange}}).",
+);
+
+const TARGET_TOO_LONG: string = translationKey(
+  "A scan target cannot be longer than {{limit}} characters. Use CIDR notation (e.g. {{cidr}}) or octet-range notation, where any octet may be an inclusive low-high range (e.g. {{octetRange}}).",
+);
+
+const NOT_A_SCAN_TARGET: string = translationKey(
+  '"{{target}}" is not a valid scan target. Use CIDR notation (e.g. {{cidr}}) or octet-range notation, where any octet may be an inclusive low-high range (e.g. {{octetRange}}).',
+);
+
+const NOT_A_CIDR: string = translationKey(
+  '"{{target}}" is not a valid IPv4 CIDR. Expected four octets and a prefix length, e.g. {{cidr}}.',
+);
+
+const OCTET_OUT_OF_RANGE: string = translationKey(
+  'Octet "{{octet}}" in "{{target}}" is out of range. Each octet must be between 0 and 255.',
+);
+
+const PREFIX_OUT_OF_RANGE: string = translationKey(
+  'Prefix length "{{prefix}}" in "{{target}}" is out of range. An IPv4 prefix must be between /0 and /32.',
+);
+
+const NOT_AN_OCTET: string = translationKey(
+  '"{{octet}}" in "{{target}}" is not a valid octet. Each octet must be a number (42) or an inclusive range ({{range}}).',
+);
+
+const OCTET_RANGE_REVERSED: string = translationKey(
+  'Octet range "{{octet}}" in "{{target}}" is reversed. Write the lower bound first, e.g. {{range}}.',
+);
+
+const TOO_MANY_ADDRESSES: string = translationKey(
+  '"{{target}}" expands to {{count}} addresses, exceeding the {{limit}}-address scan limit. Narrow the target (a smaller subnet, or tighter octet ranges) or split it into several scans.',
+);
 
 export class ScanTargetUtil {
   /*
@@ -101,9 +148,10 @@ export class ScanTargetUtil {
   // One octet of a bare address. Bounds are validated after parsing.
   private static readonly IP_OCTET_PATTERN: RegExp = /^\d{1,3}$/;
 
-  private static readonly EXAMPLE_CIDR: string = "192.168.1.0/24";
+  public static readonly EXAMPLE_CIDR: string = "192.168.1.0/24";
 
-  private static readonly EXAMPLE_OCTET_RANGE: string = "10.16-22.0-255.51-66";
+  public static readonly EXAMPLE_OCTET_RANGE: string = "10.16-22.0-255.51-66";
+  private static readonly EXAMPLE_RANGE: string = "16-22";
 
   /*
    * Parses a target into the shape needed to count and expand it. Returns null
@@ -144,25 +192,58 @@ export class ScanTargetUtil {
   /*
    * The single validation entry point for a scan target: syntax first, then
    * the size ceiling. Returns null when the target is good to scan, otherwise
-   * a message written for the operator who typed it.
+   * a message written for the operator who typed it, in the language of
+   * `translator`: English, unless the caller has a reader (#22254).
    */
-  public static getValidationError(target: string): string | null {
+  public static getValidationError(
+    target: string,
+    translator: Translator = ENGLISH,
+  ): string | null {
     const outcome: ParseOutcome = ScanTargetUtil.parseWithError(target);
 
     if (!outcome.target) {
-      return outcome.error || ScanTargetUtil.getMalformedTargetMessage(target);
+      return ScanTargetUtil.wordRefusal(outcome.refusal, translator);
     }
 
     if (outcome.target.hostCount > ScanTargetUtil.MAX_SCAN_HOSTS) {
-      return (
-        `"${String(target).trim()}" expands to ` +
-        `${outcome.target.hostCount.toLocaleString("en-US")} addresses, ` +
-        `exceeding the ${ScanTargetUtil.MAX_SCAN_HOSTS.toLocaleString("en-US")}-address scan limit. ` +
-        `Narrow the target (a smaller subnet, or tighter octet ranges) or split it into several scans.`
+      return ScanTargetUtil.wordRefusal(
+        {
+          template: TOO_MANY_ADDRESSES,
+          values: {
+            target: String(target).trim(),
+            count: outcome.target.hostCount,
+            limit: ScanTargetUtil.MAX_SCAN_HOSTS,
+          },
+        },
+        translator,
       );
     }
 
     return null;
+  }
+
+  // Counts are written with the reader's digits; an octet or a target as it was typed.
+  private static wordRefusal(
+    refusal: TargetRefusal,
+    translator: Translator,
+  ): string {
+    const values: TemplateValues = {
+      cidr: ScanTargetUtil.EXAMPLE_CIDR,
+      octetRange: ScanTargetUtil.EXAMPLE_OCTET_RANGE,
+    };
+
+    for (const [name, value] of Object.entries(refusal.values)) {
+      values[name] =
+        typeof value === "number" ? translator.formatNumber(value) : value;
+    }
+
+    /*
+     * On a page, what was typed is set apart: an Arabic or Persian sentence
+     * would draw "16-22" as "22-16". The server's answer is plain text.
+     */
+    return translator.translateTemplate(refusal.template, values, {
+      setsValuesApart: translator !== ENGLISH,
+    });
   }
 
   /*
@@ -252,23 +333,9 @@ export class ScanTargetUtil {
     );
   }
 
-  /*
-   * Both notations in one sentence, for form hints and error messages. Kept
-   * here so the UI, the server-side validator and the probe all describe the
-   * accepted syntax identically.
-   */
-  public static getSyntaxHint(): string {
-    return (
-      `Use CIDR notation (e.g. ${ScanTargetUtil.EXAMPLE_CIDR}) or octet-range notation, ` +
-      `where any octet may be an inclusive low-high range (e.g. ${ScanTargetUtil.EXAMPLE_OCTET_RANGE}).`
-    );
-  }
-
   private static parseWithError(target: string): ParseOutcome {
     if (typeof target !== "string" || target.trim().length === 0) {
-      return {
-        error: `A scan target is required. ${ScanTargetUtil.getSyntaxHint()}`,
-      };
+      return { refusal: { template: TARGET_REQUIRED, values: {} } };
     }
 
     const trimmed: string = target.trim();
@@ -284,9 +351,10 @@ export class ScanTargetUtil {
      */
     if (trimmed.length > ScanTargetUtil.MAX_TARGET_LENGTH) {
       return {
-        error:
-          `A scan target cannot be longer than ${ScanTargetUtil.MAX_TARGET_LENGTH} characters. ` +
-          ScanTargetUtil.getSyntaxHint(),
+        refusal: {
+          template: TARGET_TOO_LONG,
+          values: { limit: ScanTargetUtil.MAX_TARGET_LENGTH },
+        },
       };
     }
 
@@ -310,9 +378,7 @@ export class ScanTargetUtil {
 
     if (!match) {
       return {
-        error:
-          `"${trimmed}" is not a valid IPv4 CIDR. ` +
-          `Expected four octets and a prefix length, e.g. ${ScanTargetUtil.EXAMPLE_CIDR}.`,
+        refusal: { template: NOT_A_CIDR, values: { target: trimmed } },
       };
     }
 
@@ -321,9 +387,10 @@ export class ScanTargetUtil {
       const octet: number = parseInt(match[i]!, 10);
       if (octet > 255) {
         return {
-          error:
-            `Octet "${match[i]}" in "${trimmed}" is out of range. ` +
-            `Each octet must be between 0 and 255.`,
+          refusal: {
+            template: OCTET_OUT_OF_RANGE,
+            values: { octet: match[i]!, target: trimmed },
+          },
         };
       }
       baseLong = baseLong * 256 + octet;
@@ -332,9 +399,10 @@ export class ScanTargetUtil {
     const prefix: number = parseInt(match[5]!, 10);
     if (prefix > 32) {
       return {
-        error:
-          `Prefix length "/${match[5]}" in "${trimmed}" is out of range. ` +
-          `An IPv4 prefix must be between /0 and /32.`,
+        refusal: {
+          template: PREFIX_OUT_OF_RANGE,
+          values: { prefix: `/${match[5]}`, target: trimmed },
+        },
       };
     }
 
@@ -368,7 +436,9 @@ export class ScanTargetUtil {
     const terms: Array<string> = trimmed.split(".");
 
     if (terms.length !== 4) {
-      return { error: ScanTargetUtil.getMalformedTargetMessage(trimmed) };
+      return {
+        refusal: { template: NOT_A_SCAN_TARGET, values: { target: trimmed } },
+      };
     }
 
     const octetRanges: Array<OctetRange> = [];
@@ -381,9 +451,14 @@ export class ScanTargetUtil {
 
       if (!match) {
         return {
-          error:
-            `"${term}" in "${trimmed}" is not a valid octet. ` +
-            `Each octet must be a number (42) or an inclusive range (16-22).`,
+          refusal: {
+            template: NOT_AN_OCTET,
+            values: {
+              octet: term,
+              target: trimmed,
+              range: ScanTargetUtil.EXAMPLE_RANGE,
+            },
+          },
         };
       }
 
@@ -394,9 +469,10 @@ export class ScanTargetUtil {
 
       if (start > 255 || end > 255) {
         return {
-          error:
-            `Octet "${term}" in "${trimmed}" is out of range. ` +
-            `Each octet must be between 0 and 255.`,
+          refusal: {
+            template: OCTET_OUT_OF_RANGE,
+            values: { octet: term, target: trimmed },
+          },
         };
       }
 
@@ -407,9 +483,10 @@ export class ScanTargetUtil {
        */
       if (start > end) {
         return {
-          error:
-            `Octet range "${term}" in "${trimmed}" is reversed. ` +
-            `Write the lower bound first, e.g. ${end}-${start}.`,
+          refusal: {
+            template: OCTET_RANGE_REVERSED,
+            values: { octet: term, target: trimmed, range: `${end}-${start}` },
+          },
         };
       }
 
@@ -500,15 +577,6 @@ export class ScanTargetUtil {
     }
 
     return octets;
-  }
-
-  private static getMalformedTargetMessage(target: string): string {
-    const shown: string =
-      typeof target === "string" ? target.trim() : String(target);
-
-    return (
-      `"${shown}" is not a valid scan target. ` + ScanTargetUtil.getSyntaxHint()
-    );
   }
 
   private static longToIp(long: number): string {

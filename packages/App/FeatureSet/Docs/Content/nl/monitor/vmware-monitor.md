@@ -150,7 +150,7 @@ Templates lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 - **Drempels staan vast in hun eenheid** (`%`, `ms`, `us`, `MiBy`), zodat ze hun betekenis houden welke eenheid een grafiek ook toont.
 - **De swappingtemplates lezen de uitswapsnelheid**, `oneuptime.vmware.vm.memory.swap_out.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate`: OneUptime schrijft ze uit elke melding, met de eigen snelheid van vSphere waar een sonde het vCenter verzamelt en anders de snelheid die uit het geswapte geheugen is berekend. Hun attribuut `source` zegt welke (`vsphere` of `derived`).
 
-### Monitors die vóór de uitswapsnelheid zijn gemaakt
+### Monitoren die vóór de uitswapsnelheid zijn gemaakt
 
 VM Memory Swapping en Resource Pool Memory Swapped gingen vroeger af bij elk geswapt geheugen (`vcenter.vm.memory.swapped` of `vcenter.resource_pool.memory.swapped` boven 0), dus ze sloegen nog weken alarm nadat de geheugendruk voorbij was. Een monitor die van een van beide is gemaakt, wordt niet automatisch aangepast. Zijn pagina's **Overzicht** en **Criteria** zeggen waarop hij afgaat en bieden **Bijwerken naar ‘Swapping nu’** aan, waarmee hij in plaats daarvan de uitswapsnelheid leest en zijn drempels, incidenten, waarschuwingen en wie er wordt gewaarschuwd behoudt. **Aanbevelingen** telt hem als de template, zodat de template niet twee keer wordt aangeboden.
 

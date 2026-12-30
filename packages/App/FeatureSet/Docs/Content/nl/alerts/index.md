@@ -4,7 +4,7 @@ Een waarschuwing wijst je team op een probleem dat bekeken moet worden voordat j
 
 :::cards
 - [Waarschuwingen en incidenten](#waarschuwingen-en-incidenten): Wat een probleem moet zijn, en hoe de twee samenhangen.
-- [Waar waarschuwingen vandaan komen](#waar-waarschuwingen-vandaan-komen): Monitors, SLO's, chat, AI vragen, de API of met de hand.
+- [Waar waarschuwingen vandaan komen](#waar-waarschuwingen-vandaan-komen): Monitoren, SLO's, chat, AI vragen, de API of met de hand.
 - [Een waarschuwing met de hand aanmaken](#een-waarschuwing-met-de-hand-aanmaken): Twee stappen in het dashboard.
 - [Op een waarschuwing reageren](#op-een-waarschuwing-reageren): Bevestig haar, los haar op of meld een incident.
 :::
@@ -15,7 +15,7 @@ De meeste waarschuwingen worden aangemaakt door een monitor waarvan de criteria 
 
 ```mermaid title="Van een signaal naar de mensen die het oppakken"
 flowchart TB
-    sources["Monitors, SLO's, chat,<br/>de API of een persoon"] --> alert["Nieuwe waarschuwing"]
+    sources["Monitoren, SLO's, chat,<br/>de API of een persoon"] --> alert["Nieuwe waarschuwing"]
     alert --> rules["De regels draaien"]
     rules --> people["Dienst opgeroepen,<br/>eigenaren ingelicht"]
     rules --> episode["Gegroepeerd in<br/>een episode"]

@@ -87,7 +87,7 @@ Klik op **Monitor maken**. OneUptime opent de pagina van de monitor en evalueert
 | **Opslagarray** | Alle | Verplicht. Beperkt elke query tot `resource.storage.array.name`, zodat twee arrays die allebei een volume `vol-01` hebben nooit door elkaar lopen. |
 | **Volume** | Custom Metric, Geavanceerd | Eén volume: op een FlashArray via het label `name`, zoals `vol-db-01` (een volume in een pod of een volumegroep heet `pod::volume` of `group/volume`); op ONTAP via het label `volume`, dat twee SVM's kunnen delen; op een PowerMax via het label `volume`, zijn apparaat-ID, zoals `00847`; op HPE 3PAR / Primera / Alletra en HPE Alletra 6000 / Nimble via het label `volume`. |
 | **Host** | Custom Metric, Geavanceerd | FlashArray, HPE 3PAR / Primera / Alletra en HPE Alletra 6000 / Nimble. Eén host of initiatorgroep zoals de array hem kent, via het label `host`, zoals `esxi-01`. |
-| **Pod** | Custom Metric, Geavanceerd | Alleen FlashArray. Eén ActiveCluster- of ActiveDR-pod, via het label `name`, of `local_pod` op reeksen van replicakoppelingen. |
+| **Pod** | Custom Metric, Geavanceerd | Alleen FlashArray. Eén ActiveCluster- of ActiveDR-pod, via het label `name`, of `local_pod` op reeksen van replicalinken. |
 | **Hardwarecomponent** | Custom Metric, Geavanceerd | Eén hardwarecomponent, zoals `CH0.BAY1` of `CT0`: het label `component_name` op een FlashArray, `name` op een FlashBlade, op ONTAP het label waarmee de reeks het component benoemt (`node`, `disk`, `shelf` of `port`), en `component` op een PowerMax (een director zoals `FA-1D` of een poort zoals `FA-1D:4`), HPE 3PAR / Primera / Alletra (een node, fysieke schijf of `node:slot:port`-poort) en HPE Alletra 6000 / Nimble (een controller, fysieke schijf, shelf of poort). Op een PowerScale een node via het label `node`, zoals `ps-prod-2`. |
 | **Bestandssysteem** | Custom Metric, Geavanceerd | FlashBlade en PowerScale. Eén bestandssysteem via het label `name` op een FlashBlade; één quotum via het label `quota` op een PowerScale, zoals `/ifs/data/home`. |
 | **Bucket** | Custom Metric, Geavanceerd | Alleen FlashBlade. Eén objectopslagbucket, via het label `name`. |
@@ -124,7 +124,7 @@ In monitorfilters en groeperingssleutels beginnen de attributen van de agent met
 
 ## Hoe de reeksen van PowerStore zijn opgebouwd
 
-De exporter van Dell schrijft één waarde per metrieknaam, dus een PowerStore-reeks heeft geen labelfilter nodig. Zijn labels noemen het object: `appliance_id` een appliance, `name` een onderdeel, volume of bestandssysteem, en `volume_id`, `fc_port_id`, `eth_port_id`, `nas_id` of `volume_group_id` het object van een prestatiereeks. Zijn toestandsreeksen zijn 1 zolang alles gezond is en anders 0, dus de templates gaan af onder 1. Zijn eigen waarschuwingen komen per syslog binnen, en hun templates, logboekmonitors, staan na zijn tabel hieronder.
+De exporter van Dell schrijft één waarde per metrieknaam, dus een PowerStore-reeks heeft geen labelfilter nodig. Zijn labels noemen het object: `appliance_id` een appliance, `name` een onderdeel, volume of bestandssysteem, en `volume_id`, `fc_port_id`, `eth_port_id`, `nas_id` of `volume_group_id` het object van een prestatiereeks. Zijn toestandsreeksen zijn 1 zolang alles gezond is en anders 0, dus de templates gaan af onder 1. Zijn eigen waarschuwingen komen per syslog binnen, en hun templates, logboekmonitoren, staan na zijn tabel hieronder.
 
 ## Hoe de reeksen van ONTAP zijn opgebouwd
 
@@ -199,7 +199,7 @@ Een criterium gaat alleen af als de voorwaarde geldt voor **elke** waarde in zij
 
 ### PowerStore-waarschuwingen, per syslog
 
-De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun templates zijn monitors van het type **Logboeken**, aangeboden op de pagina **Aanbevelingen** van de array onder **Arraywaarschuwingen**. Elk opent één waarschuwing per PowerStore-waarschuwing, gegroepeerd op `powerstore.resource.name` en `powerstore.alert.id`, en lost die op wanneer de PowerStore die waarschuwing opheft:
+De eigen waarschuwingen van een PowerStore komen als logboeken binnen, dus hun templates zijn monitoren van het type **Logboeken**, aangeboden op de pagina **Aanbevelingen** van de array onder **Arraywaarschuwingen**. Elk opent één waarschuwing per PowerStore-waarschuwing, gegroepeerd op `powerstore.resource.name` en `powerstore.alert.id`, en lost die op wanneer de PowerStore die waarschuwing opheft:
 
 | Template | Ernst | Opent bij een regel met | Lost op bij |
 | --- | --- | --- | --- |
@@ -596,8 +596,8 @@ De agent stuurt alles wat de array exporteert, en een sonde alles wat ze van een
 
 | Metriek                                              | Filter                                 | Platform   | Eenheid   | Beschrijving                                                                                                                                                 |
 | ---------------------------------------------------- | -------------------------------------- | ---------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `purefa_pod_replica_links_lag_max_msec`              | —                                      | FlashArray | `ms`      | Grootste replicatieachterstand van elke podreplicakoppeling (ActiveDR / asynchroon), met de labels `local_pod`, `remote_pod`, `remote`, `direction` en `status` — groepeer op `local_pod` |
-| `purefa_pod_replica_links_lag_average_msec`          | —                                      | FlashArray | `ms`      | Gemiddelde replicatieachterstand van elke podreplicakoppeling                                                                                                |
+| `purefa_pod_replica_links_lag_max_msec`              | —                                      | FlashArray | `ms`      | Grootste replicatieachterstand van elke podreplicalink (ActiveDR / asynchroon), met de labels `local_pod`, `remote_pod`, `remote`, `direction` en `status` — groepeer op `local_pod` |
+| `purefa_pod_replica_links_lag_average_msec`          | —                                      | FlashArray | `ms`      | Gemiddelde replicatieachterstand van elke podreplicalink                                                                                                |
 | `purefa_pod_performance_replication_bandwidth_bytes` | `direction=total`                      | FlashArray | `bytes/s` | Replicatieverkeer van elke pod, met de labels `direction` en `dimension`                                                                                     |
 | `purefa_pod_performance_latency_usec`                | `dimension=usec_per_mirrored_write_op` | FlashArray | `µs`      | Gemiddelde latentie van gespiegelde schrijfacties van elke ActiveCluster-pod                                                                                 |
 | `powerstore_metro_witness_status` | — | PowerStore | `count` | Toestand van elke Metro-witness: 0 OK, 1 gedeeltelijk verbonden, 2 verbroken, 3 wordt verwijderd, 4 wordt geïnitialiseerd. Boven 0 schakelt een Metro-sessie mogelijk niet zelf over. |

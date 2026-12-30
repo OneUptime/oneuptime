@@ -54,7 +54,7 @@ Het rapport telt wat is aangemaakt en niet overgenomen, en toont elk item met ee
 
 | In UptimeRobot | In OneUptime | Hoe |
 | --- | --- | --- |
-| Monitors | Monitoren | Elke monitor wordt een monitor van hetzelfde soort, met hetzelfde adres, interval en dezelfde time-out, en dezelfde statuscodes die als beschikbaar gelden. |
+| Monitoren | Monitoren | Elke monitor wordt een monitor van hetzelfde soort, met hetzelfde adres, interval en dezelfde time-out, en dezelfde statuscodes die als beschikbaar gelden. |
 | Public status pages | Statuspagina's | Elke pagina toont dezelfde monitoren: de monitoren die ze noemt, die met haar tags, of allemaal, met beschikbaarheid en geschiedenisbalken zoals ze die toonde. Een pagina met een wachtwoord wordt privé overgenomen. |
 
 - **HTTP(S)- en trefwoordmonitoren** worden websitemonitoren, of API-monitoren als ze een andere methode, headers of een body sturen. Een trefwoordmonitor valt uit als zijn trefwoord verschijnt of ontbreekt, zoals in UptimeRobot, en zoekt het exact, inclusief hoofdletters.

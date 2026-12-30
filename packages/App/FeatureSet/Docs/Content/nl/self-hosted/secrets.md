@@ -12,7 +12,7 @@ Een zelf gehoste OneUptime bewaart zijn opgeslagen inloggegevens versleuteld met
 
 ## ENCRYPTION_SECRET
 
-`ENCRYPTION_SECRET` versleutelt alle inloggegevens die OneUptime opslaat: de instellingen voor SMTP, Twilio en e-mailproviders van de server, clientgeheimen voor single sign-on, geheimen van monitors, workflowvariabelen, tokens van integraties en de privésleutels van de certificaten die OneUptime van Let's Encrypt krijgt. Het is ook de sleutel van elke wachtwoordhash, en van de hash waarmee elke API-, sonde-, runner-, agent- en ingestiesleutel wordt opgezocht.
+`ENCRYPTION_SECRET` versleutelt alle inloggegevens die OneUptime opslaat: de instellingen voor SMTP, Twilio en e-mailproviders van de server, clientgeheimen voor single sign-on, geheimen van monitoren, workflowvariabelen, tokens van integraties en de privésleutels van de certificaten die OneUptime van Let's Encrypt krijgt. Het is ook de sleutel van elke wachtwoordhash, en van de hash waarmee elke API-, sonde-, runner-, agent- en ingestiesleutel wordt opgezocht.
 
 | Installatie | Waar hij wordt ingesteld |
 | --- | --- |

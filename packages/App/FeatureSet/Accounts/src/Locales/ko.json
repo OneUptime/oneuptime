@@ -84,7 +84,7 @@
       "authenticatorApp": "인증 앱",
       "securityKey": "보안 키",
       "authenticatingWithSecurityKey": "보안 키로 인증 중",
-      "securityKeyInstructions": "보안 키 장치의 지침을 따르세요.",
+      "securityKeyInstructions": "보안 키 기기의 지침을 따르세요.",
       "codeFieldDescription": "인증 앱에서 코드를 입력하세요",
       "selectDifferentMethod": "다른 2단계 인증 방법 선택",
       "backupCodeInstruction": "2단계 인증을 설정할 때 저장한 백업 코드 중 하나를 입력하세요. 각 코드는 한 번만 사용할 수 있습니다.",

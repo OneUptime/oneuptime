@@ -16,7 +16,7 @@ flowchart TB
     OU["OneUptime"] -->|"pollt geplande hosts<br/>elke 10 seconden"| P["Je sonde"]
     P -->|"SSH, WinRM,<br/>SNMP of Redfish"| H["Linux-, Windows-,<br/>SNMP- of BMC-host"]
     P -->|"OTLP-metrics<br/>via HTTPS"| OU
-    OU --> V["Hostpagina's, status<br/>en Hostmonitors"]
+    OU --> V["Hostpagina's, status<br/>en Hostmonitoren"]
 ```
 
 Elke 10 seconden vraagt je sonde OneUptime welke hosts aan de beurt zijn voor verzameling en welke verbindingstests openstaan. Voor elke host die aan de beurt is, maakt de sonde verbinding via het geconfigureerde protocol met alleen-lezen query's, vertaalt de metingen naar standaard OpenTelemetry-metrics `system.*`, `process.*`, `systemd.unit.state`, `windows.service.status` en `hw.*`, en uploadt ze naar OneUptime. Alle bestaande Host-weergaven, gezondheidscontroles en waarschuwingssjablonen beoordelen die metrics op precies dezelfde manier als bij een host met een collector.
@@ -33,7 +33,7 @@ Elke 10 seconden vraagt je sonde OneUptime welke hosts aan de beurt zijn voor ve
 | Grootste rapport per verzameling | Geen limiet | 16 MiB |
 | Beste keuze | Productiehosts die logs en uitgebreide telemetrie nodig hebben | Afgeschermde hosts, Windows-omgevingen, legacy-appliances, bare-metal BMC's |
 
-Je kunt elke host op elk moment op de pagina **Instellingen** van de host omschakelen tussen **Zonder agent (Sonde)** en **OpenTelemetry Collector**, met behoud van geschiedenis, monitors, labels en eigenaren.
+Je kunt elke host op elk moment op de pagina **Instellingen** van de host omschakelen tussen **Zonder agent (Sonde)** en **OpenTelemetry Collector**, met behoud van geschiedenis, monitoren, labels en eigenaren.
 
 ### Wat elk protocol leest
 
@@ -192,7 +192,7 @@ resource "oneuptime_host" "web_prod_01" {
 
 Open de pagina **Instellingen** van een host:
 
-- Klik op een host zonder agent op **Overschakelen naar Collector** en voer daarna op de machine de opdracht uit van de pagina **Collector** van de host. Die installeert de [OpenTelemetry Collector](/docs/telemetry/hosts) voor logs, Windows Event Logs of continue profilering en zegt welke host de machine is (`--host-name`): de host houdt zijn geschiedenis, monitors, labels en eigenaren, hoe de machine zichzelf ook noemt.
+- Klik op een host zonder agent op **Overschakelen naar Collector** en voer daarna op de machine de opdracht uit van de pagina **Collector** van de host. Die installeert de [OpenTelemetry Collector](/docs/telemetry/hosts) voor logs, Windows Event Logs of continue profilering en zegt welke host de machine is (`--host-name`): de host houdt zijn geschiedenis, monitoren, labels en eigenaren, hoe de machine zichzelf ook noemt.
 - Klik op een host met collector op **Overschakelen naar Zonder agent (Sonde)**, kies een protocol, sonde en inloggegevensprofiel, en stop de collector zodra de eerste poll van de sonde slaagt.
 
 ## Referentie

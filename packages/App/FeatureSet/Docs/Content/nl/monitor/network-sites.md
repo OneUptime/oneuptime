@@ -1,12 +1,12 @@
 # Netwerklocaties (gezondheidsoverzicht en uptime)
 
-Een netwerklocatie is een plaats: een regio, een markt, een franchisenemer, een distributiecentrum, één winkel. Locaties liggen in elkaar genest, netwerkapparaten en monitors hangen eraan, en OneUptime vat hun gezondheid samen omhoog in de boom, zodat één status op een regio antwoord geeft op "is er daarbuiten iets mis?".
+Een netwerklocatie is een plaats: een regio, een markt, een franchisenemer, een distributiecentrum, één winkel. Locaties liggen in elkaar genest, netwerkapparaten en monitoren hangen eraan, en OneUptime vat hun gezondheid samen omhoog in de boom, zodat één status op een regio antwoord geeft op "is er daarbuiten iets mis?".
 
 Je vindt ze onder **Netwerk → Locaties**, en op een kaart onder **Netwerk → Kaart**. Deze pagina legt vast hoe de status van een locatie wordt bepaald uit wat eronder hangt, wat haar uptime betekent en hoe gepland onderhoud allebei verandert.
 
 :::cards
 - [Een locatie toevoegen](#een-locatie-toevoegen): Drie stappen, of een CSV-bestand voor een hele omgeving.
-- [Monitors aan een locatie hangen](#monitors-op-een-locatie): De server en kassa's van een winkel tellen ook mee, niet alleen het netwerk.
+- [Monitoren aan een locatie hangen](#monitoren-op-een-locatie): De server en kassa's van een winkel tellen ook mee, niet alleen het netwerk.
 - [Monitoringstandaarden instellen](#monitoringstandaarden): Een sonde en inloggegevens voor elk apparaat in een locatie.
 - [Kiezen hoe gezondheid wordt samengevat](#hoe-de-gezondheid-van-de-ouder-wordt-berekend): De slechtste status voor een winkel, een aandeel voor een regio.
 - [Uptime lezen](#uptime): Wat de percentages tellen, dag voor dag.
@@ -16,9 +16,9 @@ Je vindt ze onder **Netwerk → Locaties**, en op een kaart onder **Netwerk → 
 
 ```mermaid title="Gezondheid stijgt op in de locatieboom"
 flowchart BT
-    Devices1["Apparaten<br/>en monitors<br/>van winkel 1"]
-    Devices2["Apparaten<br/>en monitors<br/>van winkel 2"]
-    Devices3["Apparaten<br/>en monitors<br/>van winkel 3"]
+    Devices1["Apparaten<br/>en monitoren<br/>van winkel 1"]
+    Devices2["Apparaten<br/>en monitoren<br/>van winkel 2"]
+    Devices3["Apparaten<br/>en monitoren<br/>van winkel 3"]
     Store1["Winkel 1<br/>slechtste<br/>status"]
     Store2["Winkel 2<br/>slechtste<br/>status"]
     Store3["Winkel 3<br/>slechtste<br/>status"]
@@ -39,15 +39,15 @@ De status van elke locatie komt van elk apparaat en elke monitor in haar subboom
 
 ## De hiërarchie
 
-Locaties vormen een boom. Elke locatie heeft een **Locatietype** en optioneel een bovenliggende locatie. Locatietypen zijn de eigen lijst van het project, onder **Netwerk → Instellingen → Locatietypen**, en een nieuw project begint met Account Type, Region, Franchisee, Market en Unit, in die volgorde van boven af, plus Data Center en Other. Typen vormen een eigen hiërarchie (**Bovenliggend locatietype**), die bepaalt welke locaties de ouder van een locatie kunnen zijn. Een type gemarkeerd als **Is eenheidsniveau** is het onderste niveau van je omgeving, de afzonderlijke winkel of vestiging: de locaties ervan bevatten apparaten en monitors, geen andere locaties.
+Locaties vormen een boom. Elke locatie heeft een **Locatietype** en optioneel een bovenliggende locatie. Locatietypen zijn de eigen lijst van het project, onder **Netwerk → Instellingen → Locatietypen**, en een nieuw project begint met Account Type, Region, Franchisee, Market en Unit, in die volgorde van boven af, plus Data Center en Other. Typen vormen een eigen hiërarchie (**Bovenliggend locatietype**), die bepaalt welke locaties de ouder van een locatie kunnen zijn. Een type gemarkeerd als **Is eenheidsniveau** is het onderste niveau van je omgeving, de afzonderlijke winkel of vestiging: de locaties ervan bevatten apparaten en monitoren, geen andere locaties.
 
 Het type, de naam, de beschrijving, de ouder en de ligging van een locatie bewerk je op één plek: de kaart **Locatie-instellingen** op de pagina **Instellingen** van de locatie. Het overzicht van de locatie toont ze met een link **Bewerken in Instellingen**, en de lijst **Locaties** voegt locaties toe maar bewerkt ze niet.
 
-Locaties die niets bevatten, gaan in één stap: **Lege locaties verwijderen**, in het menu boven de lijst **Locaties**, toont elke locatie zonder apparaten en monitors (ook gearchiveerde), zonder locaties eronder en zonder endpoint, koppeling, regel of onderhoudsgebeurtenis die haar gebruikt. Het noemt de eerste tien en verwijdert na uw bevestiging precies de getoonde locaties: een locatie die intussen een apparaat of monitor krijgt, blijft bestaan. Het is voor wie locaties mag verwijderen.
+Locaties die niets bevatten, gaan in één stap: **Lege locaties verwijderen**, in het menu boven de lijst **Locaties**, toont elke locatie zonder apparaten en monitoren (ook gearchiveerde), zonder locaties eronder en zonder endpoint, link, regel of onderhoudsgebeurtenis die haar gebruikt. Het noemt de eerste tien en verwijdert na uw bevestiging precies de getoonde locaties: een locatie die intussen een apparaat of monitor krijgt, blijft bestaan. Het is voor wie locaties mag verwijderen.
 
 De kaart **Hiërarchie** boven aan de pagina **Locaties** tekent de boom. Ze blijft ingeklapt tot je op **Hiërarchie tonen** klikt, en blijft de volgende keer zichtbaar als je haar zichtbaar laat. Ze toont eerst de locaties op het hoogste niveau, vijftig tegelijk, en de onderliggende locaties van een locatie zodra je die opent. **Locaties zoeken op naam** vindt een locatie overal in de boom en opent de locaties erboven, en **Locaties zonder apparaten en monitoren verbergen** laat elke locatie weg die geen van beide heeft, erin noch eronder.
 
-Een apparaat of monitor hangt aan één locatie tegelijk. De subboom van een locatie is de locatie zelf plus elke locatie eronder, en de apparaten en monitors van de subboom zijn waaruit haar gezondheid wordt samengevat, dus een regio zonder iets van zichzelf heeft toch een status, omdat de units eronder die hebben.
+Een apparaat of monitor hangt aan één locatie tegelijk. De subboom van een locatie is de locatie zelf plus elke locatie eronder, en de apparaten en monitoren van de subboom zijn waaruit haar gezondheid wordt samengevat, dus een regio zonder iets van zichzelf heeft toch een status, omdat de units eronder die hebben.
 
 > [!NOTE]
 > Een samenvatting wordt opnieuw berekend als de status van een apparaat of monitor verandert, als een ervan naar een andere locatie verhuist, als een locatie in de boom verschuift, en door een ronde elke vijf minuten die de gevallen oppikt waarin alleen het verstrijken van de tijd het antwoord veranderde.
@@ -98,19 +98,19 @@ Een import van een Meraki-organisatie voegt een locatie toe voor elk van haar ne
 
 Elke actie is één dialoogvenster en één keer opslaan voor de hele selectie, en elke locatie doorloopt dezelfde controles als een bewerking op haar eigen pagina Instellingen. Als een actie klaar is, somt ze op hoeveel locaties zijn gewijzigd, welke mislukten en waarom (een locatie kan niet onder zichzelf of een locatie eronder komen, en ook niet onder een locatie van een type dat alleen apparaten bevat), en welke ze niet heeft gewijzigd en waarom: een locatie die al onder die bovenliggende locatie stond, of de locatie die als bovenliggende is gekozen.
 
-## Monitors op een locatie
+## Monitoren op een locatie
 
 Een winkel is meer dan haar netwerk. De server onder de toonbank, de kassa's en de website hebben elk een eigen monitor: hang die aan de locatie en hun status telt mee naast haar apparaten. Een winkel waarvan de router antwoordt terwijl de server is uitgevallen, staat dan niet meer op groen.
 
 | Waar | Wat je doet |
 | --- | --- |
-| De pagina **Monitoren** van de locatie | **Monitoren toevoegen** hangt monitors die je al hebt aan de locatie, **Monitor maken** maakt er daar een nieuwe, en **Van locatie verwijderen** haalt er een af. |
+| De pagina **Monitoren** van de locatie | **Monitoren toevoegen** hangt monitoren die je al hebt aan de locatie, **Monitor maken** maakt er daar een nieuwe, en **Van locatie verwijderen** haalt er een af. |
 | De monitor | Kies zijn **Netwerklocatie** onder **Meer velden** als je hem maakt, of later op de kaart **Monitordetails** van zijn overzicht. |
-| De lijst **Monitoren** | Selecteer monitors en kies **Netwerklocatie instellen** of **Netwerklocatie wissen** onder **Bulkacties**. Het filter **Netwerklocatie** toont de monitors van de locaties die je kiest. |
+| De lijst **Monitoren** | Selecteer monitoren en kies **Netwerklocatie instellen** of **Netwerklocatie wissen** onder **Bulkacties**. Het filter **Netwerklocatie** toont de monitoren van de locaties die je kiest. |
 
 Een monitor van elk type kan aan een locatie hangen, aan één tegelijk. Een monitor die alleen zegt of een netwerkapparaat antwoordt, telt niet mee naast dat apparaat, zodat één storing één stem is: zie [Wat er stemt](#wat-er-stemt).
 
-Het overzicht van de locatie telt haar monitors in een tegel naast haar apparaten. Klik op hoeveel er offline zijn om te zien welke, en wat hun status heeft gezet. De tooltip van de kaart zegt hetzelfde in één regel, zoals "2 apparaten · 1 van 4 monitoren offline". Wie geen monitors mag lezen, ziet de status van de locatie zonder ze.
+Het overzicht van de locatie telt haar monitoren in een tegel naast haar apparaten. Klik op hoeveel er offline zijn om te zien welke, en wat hun status heeft gezet. De tooltip van de kaart zegt hetzelfde in één regel, zoals "2 apparaten · 1 van 4 monitoren offline". Wie geen monitoren mag lezen, ziet de status van de locatie zonder ze.
 
 De metrics die een monitor schrijft, dragen zijn locatie als `siteId`, `siteName` en `siteCode`, [net als die van een apparaat](/docs/monitor/network-device-monitor#apparaten-per-locatie-in-grafieken), dus één grafiek kan beide bevatten.
 
@@ -119,7 +119,7 @@ De metrics die een monitor schrijft, dragen zijn locatie als `siteId`, `siteName
 
 ## De kaart
 
-**Netwerk → Kaart** toont je locaties op een kaart, ingekaderd waar ze ook liggen; klik op een locatie om in te zoomen. Een locatie met locaties eronder toont die, op de kaart en als een graaf van de verbindingen ertussen. Een locatie zonder locaties eronder maar met eigen apparaten, of een locatie waarvan het type op unitniveau ligt, opent de live topologie van die apparaten.
+**Netwerk → Kaart** toont je locaties op een kaart, ingekaderd waar ze ook liggen; klik op een locatie om in te zoomen. Een locatie met locaties eronder toont die, op de kaart en als een graaf van de links ertussen. Een locatie zonder locaties eronder maar met eigen apparaten, of een locatie waarvan het type op unitniveau ligt, opent de live topologie van die apparaten.
 
 De kleur van een markering zegt hoe het gaat met de locaties erachter:
 
@@ -169,7 +169,7 @@ Voor een regio boven vierhonderd winkels is het meestal het verkeerde antwoord. 
 
 ### Percentage uitgevallen
 
-De status van de locatie wordt bepaald door het aandeel van de meldende apparaten en monitors in de subboom, samen geteld, dat niet in een operationele status is:
+De status van de locatie wordt bepaald door het aandeel van de meldende apparaten en monitoren in de subboom, samen geteld, dat niet in een operationele status is:
 
 | Aandeel uitgevallen | Locatiestatus |
 | --- | --- |
@@ -250,24 +250,24 @@ Dekking reikt alleen omlaag. Een venster op één unit zet haar regio niet in on
 | --- | --- |
 | De live status van de locatie | Ongewijzigd. Een unit die voor gepland werk uit staat, toont nog steeds Offline op de kaart en in de boom, met een badge "In onderhoud" ernaast: wie ernaar kijkt, moet weten dat ze uit staat. |
 | De uptime van de locatie | Het venster wordt uit zowel de downtime als de gemeten periode gehaald. Twee uur onderhoud maakt de dag 22 uur lang, en niets binnen die twee uur telt in welke richting dan ook. |
-| Het gezondheidsoverzicht van haar bovenliggende locaties | De apparaten en monitors van de subboom in onderhoud stemmen niet meer, dus de regio wordt niet rood door een overstap die in de agenda stond. |
+| Het gezondheidsoverzicht van haar bovenliggende locaties | De apparaten en monitoren van de subboom in onderhoud stemmen niet meer, dus de regio wordt niet rood door een overstap die in de agenda stond. |
 | De uptime van haar bovenliggende locaties | Niet beïnvloed, zonder iets te corrigeren, omdat de geplande storing hun tijdlijnen nooit heeft bereikt. |
 
 Die laatste rij is waarom bovenliggende locaties worden behandeld door stemmen achter te houden in plaats van het venster uit hun uptime te halen: het uit de periode van de regio halen, zou ook een echte storing elders in de regio in dezelfde uren wissen.
 
 Uptime wordt gecorrigeerd met de opgegeven begin- en eindtijd van de gebeurtenis, niet met het moment waarop een proces haar tussen toestanden verplaatste, dus het getal kan met de hand tegen de agenda worden gecontroleerd. Een dag die helemaal binnen een venster valt, wordt in de dagbalken als onderhoud getekend in plaats van als perfecte dag, en draagt niets bij aan het gemiddelde.
 
-### Samenspel met monitors
+### Samenspel met monitoren
 
-Een monitor aan dezelfde gebeurtenis koppelen, doet nog steeds wat het altijd deed: actieve monitoring van die monitor pauzeert tijdens het venster, en hij stemt niet op zijn locatie totdat de gebeurtenis eindigt. De twee staan los van elkaar: koppel de locatie om haar buiten het overzicht en haar uptime te houden, en koppel de monitors om ze te laten stoppen met waarschuwen. Een venster op alleen de locatie pauzeert de monitors die eraan hangen niet.
+Een monitor aan dezelfde gebeurtenis koppelen, doet nog steeds wat het altijd deed: actieve monitoring van die monitor pauzeert tijdens het venster, en hij stemt niet op zijn locatie totdat de gebeurtenis eindigt. De twee staan los van elkaar: koppel de locatie om haar buiten het overzicht en haar uptime te houden, en koppel de monitoren om ze te laten stoppen met waarschuwen. Een venster op alleen de locatie pauzeert de monitoren die eraan hangen niet.
 
 ## Waarschuwen op een locatie
 
 De kaart **Waarschuwingen** op de pagina **Instellingen** van een locatie heeft **Waarschuwen bij ongezond**: er opent een waarschuwing als het overzicht van de locatie naar een status gaat die niet operationeel is, en die lost zichzelf op als de locatie herstelt. **Ernst van waarschuwing** stelt de ernst in; leeg gelaten is het de zwaarste van het project. De eigenaren van de locatie, op haar pagina **Eigenaren**, zijn eigenaar van de waarschuwing.
 
-Er wordt alleen op de wijziging gewaarschuwd: het aanzetten voor een locatie die al ongezond is, wacht op de volgende wijziging in plaats van over het verleden te waarschuwen. Degraded is niet operationeel, dus een locatie met het percentagebeleid waarschuwt zodra een van haar meldende apparaten of monitors uitvalt, net als een locatie met het beleid van de slechtste status; de waarschuwing blijft open, zonder een tweede, terwijl de locatie tussen Degraded en Offline wisselt, en haar titel noemt de status die de locatie als eerste bereikte.
+Er wordt alleen op de wijziging gewaarschuwd: het aanzetten voor een locatie die al ongezond is, wacht op de volgende wijziging in plaats van over het verleden te waarschuwen. Degraded is niet operationeel, dus een locatie met het percentagebeleid waarschuwt zodra een van haar meldende apparaten of monitoren uitvalt, net als een locatie met het beleid van de slechtste status; de waarschuwing blijft open, zonder een tweede, terwijl de locatie tussen Degraded en Offline wisselt, en haar titel noemt de status die de locatie als eerste bereikte.
 
-Als niets op een locatie nog een status meldt, omdat het pollen van haar apparaten uit staat, ze geen sonde hebben, de monitors op de locatie of achter haar apparaten hun bewaking uit hebben staan, gearchiveerd zijn of verwijderd zijn, of alles naar andere locaties is verplaatst, gaat de locatie terug naar geen status in plaats van haar laatste te houden, en haar open waarschuwing wordt opgelost met die reden als oorzaak. Een apparaat of monitor waarvan opnieuw een probleem wordt gemeld, opent een nieuwe waarschuwing. Als een locatie wordt verwijderd, wordt ook haar open waarschuwing opgelost.
+Als niets op een locatie nog een status meldt, omdat het pollen van haar apparaten uit staat, ze geen sonde hebben, de monitoren op de locatie of achter haar apparaten hun bewaking uit hebben staan, gearchiveerd zijn of verwijderd zijn, of alles naar andere locaties is verplaatst, gaat de locatie terug naar geen status in plaats van haar laatste te houden, en haar open waarschuwing wordt opgelost met die reden als oorzaak. Een apparaat of monitor waarvan opnieuw een probleem wordt gemeld, opent een nieuwe waarschuwing. Als een locatie wordt verwijderd, wordt ook haar open waarschuwing opgelost.
 
 ## Problemen oplossen
 
@@ -276,7 +276,7 @@ De locatie staat op het beleid van de slechtste status, dus één offline appara
 :::
 
 :::details Een locatie toont — in plaats van een uptime
-Er heeft nog nooit een samenvatting gedraaid voor de locatie, dus ze heeft geen tijdlijnrijen: ze is niet gemonitord, niet perfect. Voeg apparaten of monitors toe aan de locatie, of aan de locaties eronder, en de volgende samenvatting start haar tijdlijn.
+Er heeft nog nooit een samenvatting gedraaid voor de locatie, dus ze heeft geen tijdlijnrijen: ze is niet gemonitord, niet perfect. Voeg apparaten of monitoren toe aan de locatie, of aan de locaties eronder, en de volgende samenvatting start haar tijdlijn.
 :::
 
 :::details Een apparaat telt niet mee voor zijn locatie
@@ -288,11 +288,11 @@ Een gearchiveerde monitor, een waarvan de bewaking uit staat en een waarop een l
 :::
 
 :::details Een locatie heeft geen status meer
-Niets op de locatie meldt een status: het pollen van haar apparaten staat uit of ze hebben geen sonde, de monitors op de locatie of achter haar apparaten hebben hun bewaking uit staan, zijn gearchiveerd of zijn verwijderd, of alles is naar andere locaties verplaatst, dus de laatste status van de locatie is gewist en haar waarschuwing opgelost. Zet het pollen van die apparaten weer aan, wijs ze een sonde toe, of zet de bewaking van die monitors weer aan of haal ze uit het archief, en de status van de locatie wordt weer berekend.
+Niets op de locatie meldt een status: het pollen van haar apparaten staat uit of ze hebben geen sonde, de monitoren op de locatie of achter haar apparaten hebben hun bewaking uit staan, zijn gearchiveerd of zijn verwijderd, of alles is naar andere locaties verplaatst, dus de laatste status van de locatie is gewist en haar waarschuwing opgelost. Zet het pollen van die apparaten weer aan, wijs ze een sonde toe, of zet de bewaking van die monitoren weer aan of haal ze uit het archief, en de status van de locatie wordt weer berekend.
 :::
 
 :::details De waarschuwing van een locatie ging niet af
-**Waarschuwen bij ongezond** gaat af bij een overgang van een operationele status naar een andere, dus een locatie die al ongezond was toen je het aanzette, waarschuwt bij haar volgende wijziging, nadat ze hersteld is. Controleer ook of stemt wat eraan hangt: gearchiveerde apparaten en monitors, apparaten die op hun eerste poll wachten, apparaten die niemand pollt en monitors waarvan de bewaking uit staat doen dat nooit, en niets aan een locatie in onderhoud stemt mee in de samenvattingen daarboven.
+**Waarschuwen bij ongezond** gaat af bij een overgang van een operationele status naar een andere, dus een locatie die al ongezond was toen je het aanzette, waarschuwt bij haar volgende wijziging, nadat ze hersteld is. Controleer ook of stemt wat eraan hangt: gearchiveerde apparaten en monitoren, apparaten die op hun eerste poll wachten, apparaten die niemand pollt en monitoren waarvan de bewaking uit staat doen dat nooit, en niets aan een locatie in onderhoud stemt mee in de samenvattingen daarboven.
 :::
 
 ## Volgende stappen

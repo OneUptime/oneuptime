@@ -17,6 +17,7 @@ import {
   pairedBlocksOf,
 } from "../FeatureSet/Docs/DocsBlocks";
 import { listPages, readPage } from "../FeatureSet/Docs/DocsContentSupport";
+import { SetupGuidePiece, setupGuidePiecesOf } from "./SetupGuidePieces";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -66,6 +67,7 @@ import { PRODUCT_TITLES } from "Common/Types/Product/ProductCatalog";
  *     any app's locale file (Dashboard, Admin Dashboard, sign-in pages,
  *     status page, public dashboards, API reference, the server) says one of
  *     the words the language dropped;
+ *   - each piece of its setup guides (Help > Documentation, #22254);
  *   - the docs pages, their Mermaid diagrams' labels, and the docs
  *     navigation, of every language: each block of a page beside its English
  *     block, so what the English has word for word - a label the Dashboard
@@ -171,10 +173,15 @@ function sightingsInLocale(
   name: OneName,
 ): Array<Sighting> {
   const strings: Strings | null = stringsIn(directory, language);
+  const english: Strings | null = stringsIn(directory, "en");
   const sightings: Array<Sighting> = [];
 
   for (const [key, text] of strings || []) {
     if (name.keptKeys && key in name.keptKeys) {
+      continue;
+    }
+
+    if (name.othersAreEnglish && text === english?.get(key)) {
       continue;
     }
 
@@ -240,6 +247,20 @@ function sightingsInDocs(language: string, name: OneName): Array<Sighting> {
   }
 
   return sightings;
+}
+
+// The pieces of a language's setup guides that say a word `name` dropped.
+async function sightingsInGuides(
+  language: string,
+  name: OneName,
+): Promise<Array<Sighting>> {
+  return (await setupGuidePiecesOf(language)).flatMap(
+    (piece: SetupGuidePiece): Array<Sighting> => {
+      const says: string | null = otherWordIn(name, piece.words);
+
+      return says ? [{ where: piece.guide, text: piece.words, says }] : [];
+    },
+  );
 }
 
 function namesOf(language: string): ReadonlyArray<OneName> {
@@ -327,6 +348,29 @@ describe("the check of a text for a dropped word", () => {
       ),
     ).toBeNull();
     expect(wordsOf("<WorkflowCard /> {{workflow}}")).not.toMatch(/workflow/i);
+  });
+
+  test("Dutch monitors are read alone and at the end of a compound", () => {
+    const dutch: OneName = nameOf("nl", "Monitors");
+
+    expect(otherWordIn(dutch, "Voeg monitors toe.")).toBe("monitors");
+    expect(otherWordIn(dutch, "IPv6-Ping-monitors op macOS")).toBe("monitors");
+    expect(otherWordIn(dutch, "De {{engine}}-monitors lezen ze.")).toBe(
+      "monitors",
+    );
+    expect(otherWordIn(dutch, "Logmonitors")).toBe("monitors");
+    expect(
+      otherWordIn(dutch, "Monitoren, de monitorstatus, `monitors`"),
+    ).toBeNull();
+  });
+
+  test("a Korean power supply, load balancer or safeguard is no device", () => {
+    const korean: OneName = nameOf("ko", "Network");
+
+    expect(otherWordIn(korean, "네트워크 장치를 추가합니다.")).toBe("장치");
+    expect(otherWordIn(korean, "전원 공급 장치 2개")).toBeNull();
+    expect(otherWordIn(korean, "부하 분산 장치 뒤의 안전장치")).toBeNull();
+    expect(otherWordIn(korean, "장치의 전원 공급 장치")).toBe("장치");
   });
 
   test("Swedish keeps its verb: a monitor övervakar a service", () => {
@@ -827,6 +871,12 @@ describe("the sentences that named a thing another way", () => {
       "Group Matching Alerts Into One Open Incident",
       "Gruppér matchende advarsler i én åben hændelse",
     ],
+    // Two sites and two devices have a link in Dutch, and a rule draws them (#22254).
+    ["nl", "Site Links", "Locatielinks"],
+    ["nl", "Device Links", "Apparaatlinks"],
+    ["nl", "Link Rules", "Linkregels"],
+    ["nl", "Add Multiple Monitors", "Meerdere monitoren toevoegen"],
+    ["ko", "A monitor for each device", "디바이스마다 모니터 하나"],
     // Norwegian's on-call policy: the list, one policy and the first one (#8527).
     ["no", "On-Call Policies", "Vaktpolicyer"],
     ["no", "on-call policies", "vaktpolicyer"],
@@ -1171,6 +1221,76 @@ describe("Norwegian calls every product's policy a policy (#8562)", () => {
   });
 });
 
+/*
+ * DUTCH CALLS A LINK A LINK (#22254).
+ *
+ * A link between two devices, a web address and a page's header link were
+ * "link" in most Dutch strings and "koppeling" in forty. "Koppeling" is also
+ * Dutch for a connection and for what ties two records, so the word is read
+ * only in a string whose English says link.
+ */
+describe("Dutch calls a link a link (#22254)", () => {
+  const LINK: RegExp = /\blinks?\b/i;
+  const KOPPELING: RegExp = /koppeling/i;
+
+  // Not a link, or not OneUptime's words.
+  const KEPT: ReadonlyArray<KeptPhrase> = [
+    {
+      phrase: /de koppeling met het sjabloon/,
+      why: "what ties a copied monitor to its template: no page or address to open",
+    },
+    {
+      phrase: /Koppeling naar team ophalen/,
+      why: "the entry of Microsoft Teams' own menu, as Teams draws it in Dutch",
+    },
+  ];
+
+  function withoutKept(text: string): string {
+    return KEPT.reduce((rest: string, kept: KeptPhrase): string => {
+      return rest.replace(new RegExp(kept.phrase.source, "g"), " ");
+    }, text);
+  }
+
+  // The strings of an app whose English says link, in Dutch.
+  function linkStringsOf(app: string): Array<string> {
+    const english: Strings = stringsIn(LOCALE_DIRS[app]!, "en")!;
+
+    return Array.from(stringsIn(LOCALE_DIRS[app]!, "nl")!)
+      .filter(([key, text]: [string, string]): boolean => {
+        const said: string = english.get(key) || key;
+
+        return text !== said && LINK.test(wordsOf(said));
+      })
+      .map(([, text]: [string, string]): string => {
+        return wordsOf(text);
+      });
+  }
+
+  test.each(Object.keys(LOCALE_DIRS))(
+    "no string of the %s calls a link a koppeling",
+    (app: string) => {
+      expect(
+        linkStringsOf(app).filter((text: string): boolean => {
+          return KOPPELING.test(withoutKept(text));
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  test("reads the Dashboard's links, and keeps only phrases still there", () => {
+    const texts: Array<string> = linkStringsOf("Dashboard");
+
+    expect(texts.length).toBeGreaterThan(300);
+    expect(
+      KEPT.filter((kept: KeptPhrase): boolean => {
+        return !texts.some((text: string): boolean => {
+          return kept.phrase.test(text);
+        });
+      }),
+    ).toEqual([]);
+  });
+});
+
 describe("every name in OneNamePerThing", () => {
   test("names a Products-menu title", () => {
     for (const [language, names] of Object.entries(ONE_NAME)) {
@@ -1205,7 +1325,8 @@ describe("every name in OneNamePerThing", () => {
    * "дашборд" and the Norwegian "metrikk" in about 3,800 blocks and 35
    * navigation titles beside their Dashboard's word (#8230): they are read
    * for it like every other name's. So are the Italian, Portuguese and
-   * Norwegian on-call policy's (#8565, #8527).
+   * Norwegian on-call policy's (#8565, #8527), the Korean device's and the
+   * Dutch monitors' and links' (#22254).
    */
   test.each([
     ["fr", "Workflows"],
@@ -1216,6 +1337,9 @@ describe("every name in OneNamePerThing", () => {
     ["it", "On-Call"],
     ["pt", "On-Call"],
     ["no", "On-Call"],
+    ["ko", "Network"],
+    ["nl", "Monitors"],
+    ["nl", "Network"],
   ])(
     "%s %s: its docs are read for the one name",
     (language: string, title: string) => {
@@ -1348,6 +1472,10 @@ describe.each(Object.keys(ONE_NAME))(
           );
         },
       );
+
+      test("no setup guide says a dropped word", async () => {
+        expect(await sightingsInGuides(language, name)).toEqual([]);
+      });
 
       const stillApartInDocs: boolean = DOCS_STILL_APART.some(
         (entry: { language: string; title: string }): boolean => {

@@ -43,7 +43,7 @@ Begin bovenaan de tabel: hoe hoger een manier staat, hoe minder er te onderhoude
 | [Zabbix](/docs/integrations/zabbix) | Beide | Maakt van Zabbix-problemen incidenten of waarschuwingen, lost ze op bij herstel, en bevestigt of sluit de problemen vanuit OneUptime. |
 | [Prometheus Alertmanager](/docs/integrations/prometheus-alertmanager) | Inkomend | Maakt van Alertmanager-meldingen incidenten. |
 | [Grafana](/docs/integrations/grafana) | Inkomend | Maakt van Grafana-alerts incidenten. |
-| [Datadog](/docs/integrations/datadog) | Inkomend | Maakt van alerts van Datadog-monitors incidenten of waarschuwingen, en lost ze op bij herstel. |
+| [Datadog](/docs/integrations/datadog) | Inkomend | Maakt van alerts van Datadog-monitoren incidenten of waarschuwingen, en lost ze op bij herstel. |
 | [New Relic](/docs/integrations/new-relic) | Inkomend | Maakt van New Relic-issues incidenten of waarschuwingen, en lost ze op wanneer het issue sluit. |
 
 ### Beveiligingstools
@@ -100,7 +100,7 @@ Begin bovenaan de tabel: hoe hoger een manier staat, hoe minder er te onderhoude
 
 | Tool | Richting | Wat hij doet |
 | --- | --- | --- |
-| [Vercel](/docs/integrations/vercel) | Inkomend | Voeg OneUptime toe vanuit de Vercel Marketplace: traces, logs, uptime-monitors en een statuspagina voor uw Vercel-projecten. |
+| [Vercel](/docs/integrations/vercel) | Inkomend | Voeg OneUptime toe vanuit de Vercel Marketplace: traces, logs, uptime-monitoren en een statuspagina voor uw Vercel-projecten. |
 
 ## Overstappen van een andere tool
 
