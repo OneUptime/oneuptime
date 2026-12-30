@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"la personne<br/>d'astreinte"| person["Personne alertée"]
     team -->|"chaque membre"| person
     user -->|"directement"| person
-    person --> rules["Ses règles<br/>d'astreinte"]
+    person --> rules["Son<br/>« Comment me joindre »"]
     rules --> methods["Ses méthodes<br/>de notification"]
 ```
 
@@ -258,7 +258,7 @@ Escalader une alerte n'en accuse pas réception : l'incident ou l'alerte attend 
 
 Une alerte qu'un flux de travail envoie directement à des personnes n'a pas de niveaux : l'escalader arrête de vous alerter, et une fois que tous ceux qu'elle a alertés l'ont escaladée, les alertes s'arrêtent.
 
-Chaque escalade est enregistrée. La **Chronologie d'exécution** de l'exécution marque la ligne de la personne **Escaladé**, le fil d'activité de l'incident indique « Alex Kim escalated the page from on-call policy Payments at Level 1 of 3. », le message de l'exécution dans Slack et Microsoft Teams indique qu'elle l'a escaladée, et ses **Journaux d'astreinte** montrent l'alerte comme **Escaladé**. Un niveau sauté pour un niveau plus loin est marqué **Ignoré** dans la **Chronologie d'exécution**, et le fil d'activité indique « On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it. »
+Chaque escalade est enregistrée. La **Chronologie d'exécution** de l'exécution marque la ligne de la personne **Escaladé**, le fil d'activité de l'incident indique « Alex Kim escalated the page from on-call policy Payments at Level 1 of 3. », le message de l'exécution dans Slack et Microsoft Teams indique qu'elle l'a escaladée, et ses **Journaux d'astreinte** montrent l'alerte comme **Escaladé**. Un niveau sauté pour un niveau plus loin est marqué **Non envoyé** dans la **Chronologie d'exécution**, et le fil d'activité indique « On-call policy Payments skipped Platform leads (Level 2 of 3): the page was escalated past it. »
 
 ## Modifier, réordonner et supprimer des règles
 

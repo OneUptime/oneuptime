@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"chi è reperibile"| person["Persona avvisata"]
     team -->|"ogni membro"| person
     user -->|"direttamente"| person
-    person --> rules["Le sue regole<br/>di reperibilità"]
+    person --> rules["Il suo<br/>«Come contattarmi»"]
     rules --> methods["I suoi metodi di notifica"]
 ```
 

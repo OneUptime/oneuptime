@@ -948,10 +948,9 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
   const hasTemplates: boolean = props.templates.length > 0;
 
   const editorProps: EditorProps | null =
-    session && person && hasLoaded
+    session && hasLoaded
       ? {
           session: session,
-          user: { name: person.name, color: person.color },
           isEditable: isDocumentWritable,
           ariaLabel: EDITOR_LABEL,
           placeholder: EDITOR_PLACEHOLDER,

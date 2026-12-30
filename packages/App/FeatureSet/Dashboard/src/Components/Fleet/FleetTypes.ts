@@ -477,13 +477,13 @@ export const FLEET_TROUBLESHOOT_STEPS: Readonly<
   ],
   [FleetTroubleshootKind.AiAgent]: [
     translationKey(
-      "Verify the Resource AI Agent container is running beside its collector and has not exited.",
+      "Check that the AI agent is running where it was installed: beside a collector, in the cluster or in the cloud account.",
     ),
     translationKey(
       "Confirm the ingestion key used by the AI agent is enabled and not expired.",
     ),
     translationKey(
-      "Open the resource's AI Agent tab to check registration posture and verification status.",
+      "Open the resource's AI agent page: it says what is wrong and what to do next.",
     ),
   ],
   [FleetTroubleshootKind.ReadByProbe]: [

@@ -229,7 +229,7 @@ Para criar uma política com seu primeiro nível em uma única requisição, vej
 ## Solução de problemas
 
 :::details Uma política foi executada, mas ninguém foi acionado
-A execução dela diz **Execução concluída - ninguém foi notificado**. Abra **Ver linha do tempo**: uma linha com **Ninguém estava de plantão** aponta para um agendamento com uma lacuna, e a mensagem de status de uma linha **Ignorado** diz por quê, por exemplo alguém ausente sem ninguém para cobrir. **Plantão → Prontidão** mostra quem não pôde ser contatado.
+A execução dela diz **Execução concluída - ninguém foi notificado**. Abra **Ver linha do tempo**: uma linha com **Ninguém estava de plantão** aponta para um agendamento com uma lacuna, e a mensagem de status de uma linha **Não enviado** diz por quê, por exemplo alguém ausente sem ninguém para cobrir. **Plantão → Prontidão** mostra quem não pôde ser contatado.
 :::
 
 :::details O próximo nível foi acionado um minuto depois da espera

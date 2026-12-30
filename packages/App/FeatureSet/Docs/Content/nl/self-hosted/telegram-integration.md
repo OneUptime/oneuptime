@@ -66,7 +66,7 @@ Teamleden openen **Gebruikersinstellingen → Meldingsmethoden → Telegram** en
 
 ### Kies gebeurtenissen en on-call regels
 
-Zodra het account is geverifieerd, voegt OneUptime direct standaard on-call regels toe. Medewerkers kiezen in **Gebruikersinstellingen → Meldingsinstellingen** welke updates ze in Telegram ontvangen en passen hun escalatievolgorde aan onder **Gebruikersinstellingen → Hoe mij te bereiken**.
+Zodra het account is geverifieerd, voegt OneUptime direct standaard on-call regels toe. Medewerkers kiezen in **Gebruikersinstellingen → Meldingsinstellingen** welke updates ze in Telegram ontvangen en passen hun escalatievolgorde aan onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**.
 :::
 
 ## Polling vs. webhook

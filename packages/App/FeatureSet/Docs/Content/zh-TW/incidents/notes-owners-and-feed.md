@@ -111,7 +111,7 @@ flowchart TB
 
 私人事件不會出現在任何狀態頁面上，也不會通知任何訂閱者（請參閱[讓事件不出現在狀態頁面上](/docs/incidents/states-and-severities#讓事件不出現在狀態頁面上)），因此在它上面發布公開備註不會送達任何預期的讀者。OneUptime 不提供公開備註：
 
-- **它的公開備註頁面**在原先撰寫器的位置顯示「此事件為私人事件，因此無法新增公開備註。請使用私人備註。」，並提供一個開啟其私人備註的 **新增私人註記** 按鈕。在其動態頂部的撰寫器中，**公開** 會被鎖定，並給出相同的原因。
+- **它的公開備註頁面**在原先撰寫器的位置顯示「此事件為私人事件，因此無法新增公開備註。請使用私人備註。」，並提供一個開啟其私人備註的 **新增私人備註** 按鈕。在其動態頂部的撰寫器中，**公開** 會被鎖定，並給出相同的原因。
 - **變更它的狀態時**，對話方塊在 **新增私人備註** 下摺疊一則私人備註來取代公開備註，並且不詢問訂閱者。批次操作 **變更狀態** 會把它的備註作為私人備註新增到它移動的每個私人事件上，並且不就這些事件通知任何人。
 - **在 Slack 和 Microsoft Teams 中**，對其頻道中某則訊息加上 📣 或 📢 會把該訊息儲存為私人備註，確認訊息會說明原因。
 - **透過 API、工作流程和 OneUptime AI**，為它新增公開備註會以同一句話被拒絕，隨公開備註送出的狀態變更會被整個拒絕，因此狀態不會改變。SLA 規則的公開備註提醒會等到它再次公開；它的私人提醒照常發布。
@@ -311,7 +311,7 @@ flowchart TB
 - **自動化** —— `LabelRuleExecuted`、`OwnerRuleExecuted`、`PrivacyRuleExecuted`、`OnCallRuleExecuted`、`AutoRemediation`，以及 `EpisodeNotOpened`，顯示為 **片段未開啟**，表示分組規則符合該事件，但無法為它開啟片段：項目會說明原因，在你將該事件新增至某個片段之前，它不在任何片段中。
 - **視訊通話** —— `VideoCallStarted`、 `VideoCallFailed`、 `VideoCallTranscriptAdded`、 `VideoCallTranscriptRemoved` 和 `VideoCallSummary`：為事件發起的通話及其加入連結、提供者無法發起通話的原因、由某人新增、從提供者讀取或已移除的通話逐字稿，或 OneUptime AI 從逐字稿中讀出的內容，後者也會發布到事件的頻道。請參閱 [視訊通話](/docs/workspace-connections/video-calls)。
 
-待命條目說明每次呼叫的經過。一次呼叫的條目在其通知發出時寫下，此時 OneUptime 還不知道它們是否送達，條目會寫出這些通知正經由的管道："On-call policy Payments is paging Nitin Kumar via push notification and email at Level 1 of 3." 此人自己的待命規則稍後發送的通知（例如十分鐘後的電話）有自己的條目（"… is paging Nitin Kumar again via phone call …"），未能發送的通知也一樣（"… could not page Nitin Kumar via email …"）。當 Twilio 回報電話無人接聽或忙線時，未接的電話也會有自己的項目："Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3." 語音信箱接聽的電話同樣算作未接聽，其項目會說明是否留下了留言："… It went to voicemail, and a message was left." 每個管道在一次呼叫中只寫一次，因此在有人回應之前不斷重複的推播不會每分鐘增加一行。回應會寫出它來自哪則通知："Nitin Kumar acknowledged the page from on-call policy Payments at Level 1 of 3 via phone call." 以其他方式確認的呼叫，例如在 OneUptime 本身或 OneUptime On-Call 應用程式中確認的，不會寫出管道。Feed 從不寫出通知未能發送的原因，因為服務商給出的原因可能包含電話號碼或電子郵件地址：原因會顯示在事件的 **通知日誌** 和此人自己的 **待命日誌** 中。
+待命條目說明每次呼叫的經過。一次呼叫的條目在其通知發出時寫下，此時 OneUptime 還不知道它們是否送達，條目會寫出這些通知正經由的管道："On-call policy Payments is paging Nitin Kumar via push notification and email at Level 1 of 3." 此人自己的「如何聯絡我」稍後發送的通知（例如十分鐘後的電話）有自己的條目（"… is paging Nitin Kumar again via phone call …"），未能發送的通知也一樣（"… could not page Nitin Kumar via email …"）。當 Twilio 回報電話無人接聽或忙線時，未接的電話也會有自己的項目："Nitin Kumar did not answer the phone call from on-call policy Payments at Level 1 of 3." 語音信箱接聽的電話同樣算作未接聽，其項目會說明是否留下了留言："… It went to voicemail, and a message was left." 每個管道在一次呼叫中只寫一次，因此在有人回應之前不斷重複的推播不會每分鐘增加一行。回應會寫出它來自哪則通知："Nitin Kumar acknowledged the page from on-call policy Payments at Level 1 of 3 via phone call." 以其他方式確認的呼叫，例如在 OneUptime 本身或 OneUptime On-Call 應用程式中確認的，不會寫出管道。Feed 從不寫出通知未能發送的原因，因為服務商給出的原因可能包含電話號碼或電子郵件地址：原因會顯示在事件的 **通知日誌** 和此人自己的 **待命日誌** 中。
 
 每種類型都有自己的圖示，所以你可以快速瀏覽一條很長的動態，從閒聊中挑出狀態變更。AI 產生的根本原因分析會另外標記，並以受限的 Markdown 模式轉譯。**已建立事件** 項目、記錄新標題的項目，以及加入或離開片段的項目，會完全依輸入的樣子顯示標題：它們會跳脫其中的 `\`、`[`、`]`、`*`、`_`、`~`、反引號和 \<，因此標題不會變成圖片、原始 HTML、像 \<!here\> 這樣的 Slack 提及、隱藏了目的地的連結，或粗體、斜體或程式碼。標題中的位址仍會顯示為指向該位址的連結。
 

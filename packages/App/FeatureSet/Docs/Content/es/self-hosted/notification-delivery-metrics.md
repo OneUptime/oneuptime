@@ -155,7 +155,7 @@ Los estados solo llegan donde el proveedor puede informarlos:
 
 ### Tiempo de envío
 
-`notification.time_to_send` va desde el disparador de un aviso hasta que su proveedor acepta la notificación. Solo mide las notificaciones que vencen al empezar el aviso: las personas de la primera regla de escalado, según sus reglas de guardia que no esperan nada, y cualquier nivel al que el aviso pasa de inmediato porque no llegó a nadie. Las esperas que pide la configuración de guardia no son un retraso de la plataforma, así que quedan fuera: están en el [retraso de envío](#retraso-de-envío). Solo se miden las notificaciones que aceptó su proveedor; un fallo aparece en `notification.send.count`.
+`notification.time_to_send` va desde el disparador de un aviso hasta que su proveedor acepta la notificación. Solo mide las notificaciones que vencen al empezar el aviso: las personas de la primera regla de escalado, según los pasos de su «Cómo contactarme» que no esperan nada, y cualquier nivel al que el aviso pasa de inmediato porque no llegó a nadie. Las esperas que pide la configuración de guardia no son un retraso de la plataforma, así que quedan fuera: están en el [retraso de envío](#retraso-de-envío). Solo se miden las notificaciones que aceptó su proveedor; un fallo aparece en `notification.send.count`.
 
 | Atributo | Valores |
 | --- | --- |

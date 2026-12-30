@@ -63,7 +63,7 @@ Estes destinos estão cobertos, porque o destino é uma URL escrita por um membr
 - Os **webhooks de usuário** do plantão
 - Os servidores de push dos celulares que recebem os seus alertas pelo [UnifiedPush](/docs/self-hosted/push-notifications#push-em-redes-isoladas-com-o-unifiedpush)
 - Os assinantes de webhook de páginas de status que sua equipe adiciona, pelo painel, com uma chave de API ou por um workflow
-- Form **On Submit** webhooks
+- Os webhooks da página **Ao enviar** de um formulário
 
 **Não** estão cobertos, e nunca estarão: os **assinantes de webhook que se inscrevem em uma página de status**. Qualquer visitante de uma página de status pública pode inscrever um, então afrouxar esse destino deixaria qualquer pessoa na internet fazer o seu servidor enviar POSTs para a sua rede privada. Os webhooks deles só alcançam endereços públicos, mesmo depois de alguém da sua equipe editar um deles. Isso não é configurável.
 

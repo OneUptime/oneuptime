@@ -53,7 +53,7 @@ Under rutenettet viser **På vakt denne uken** (**På vakt denne måneden** i m�
 ## Finn en vaktplan eller en person
 
 - **Søk** finner navn på vaktplaner, navn på team og personene som har vakt.
-- Teamfilteret snevrer visningen inn til ett team eller til **Mine team**; **Tidsplaner jeg er med i** beholder bare vaktplanene du er en del av.
+- Teamfilteret snevrer visningen inn til ett team eller til **Mine team**; **Vaktplaner jeg er med i** beholder bare vaktplanene du er en del av.
 - Klikk på **uten noen på vakt nå** eller **med hull i dekningen denne uken** (**med hull i dekningen denne måneden** i månedsvisningen) over rutenettet for å se bare de vaktplanene. Klikk igjen for å se alle. En vaktplan utenfor vakttid telles ikke med i noen av dem.
 - Klikk på en person under rutenettet, eller på en av personens stolper, for å utheve alle vaktene til personen. **Fjern utheving** opphever det, og **Fjern filtre** tilbakestiller søket og filtrene.
 

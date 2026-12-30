@@ -1,6 +1,6 @@
 # Paramètres de notification
 
-Les paramètres de notification décident quelles nouvelles vous parviennent sur les éléments dont vous êtes propriétaire, comme un incident, un moniteur ou une page de statut, et sur vos propres permanences d'astreinte, et par quels canaux. Ils ne vous alertent jamais : alerter est le rôle de vos règles d'astreinte. Vous les réglez dans **Paramètres utilisateur → Paramètres de notification**, avec un interrupteur par événement et par canal.
+Les paramètres de notification décident quelles nouvelles vous parviennent sur les éléments dont vous êtes propriétaire, comme un incident, un moniteur ou une page de statut, et sur vos propres permanences d'astreinte, et par quels canaux. Ils ne vous alertent jamais : alerter est le rôle de « Comment me joindre ». Vous les réglez dans **Paramètres utilisateur → Paramètres de notification**, avec un interrupteur par événement et par canal.
 
 :::cards
 - [Fonctionnement des paramètres](#fonctionnement-des-paramètres): Un interrupteur par événement et par canal, envoyé à chaque méthode vérifiée.

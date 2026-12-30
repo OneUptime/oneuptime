@@ -1418,6 +1418,56 @@ describe("release.yml and test.cli.yaml ship the Rust CLI", () => {
 
   // #14530: the Linux builds needed glibc 2.38. They are static now, and the
   // release checks that each needs nothing from the system it runs on.
+  /*
+   * Only the release compiled the CLI for Windows, and it shares a crate with
+   * the server that named what only Unix has: 19.0.0's release run stopped
+   * there. Rust Test compiles it for each target of the release now, on every
+   * pull request that changes rust/, and lints it on each system.
+   */
+  test("every target it builds is compiled on pull requests (rust.yml's agent-platforms)", () => {
+    const targetsOf = (legs) => {
+      return legs
+        .map((leg) => {
+          return leg.target;
+        })
+        .sort();
+    };
+    const platforms = yaml.load(read(".github/workflows/rust.yml")).jobs[
+      "agent-platforms"
+    ];
+    const checked = platforms.strategy.matrix.include.filter((leg) => {
+      return leg.cli === "true";
+    });
+
+    expect(targetsOf(checked)).toEqual(
+      targetsOf(release.jobs["oneuptime-cli-build"].strategy.matrix.include),
+    );
+    const linted = checked.filter((leg) => {
+      return leg.lint === "true";
+    });
+    expect(targetsOf(linted)).toEqual([
+      "aarch64-apple-darwin",
+      "x86_64-pc-windows-msvc",
+      "x86_64-unknown-linux-musl",
+    ]);
+
+    const commands = Object.fromEntries(
+      platforms.steps
+        .filter((step) => {
+          return step.run?.includes("-p oneuptime-cli");
+        })
+        .map((step) => {
+          return [step.if, step.run.trim()];
+        }),
+    );
+    expect(commands).toEqual({
+      "matrix.cli == 'true' && matrix.lint == 'true'":
+        'cargo clippy --locked -p oneuptime-cli --target "$TARGET" -- -D warnings',
+      "matrix.cli == 'true' && matrix.lint != 'true'":
+        'cargo check --locked -p oneuptime-cli --target "$TARGET"',
+    });
+  });
+
   test("the Linux builds are made static with musl-gcc, and the release checks they are", () => {
     const buildJob = jobs["oneuptime-cli-build"];
     const byTarget = Object.fromEntries(

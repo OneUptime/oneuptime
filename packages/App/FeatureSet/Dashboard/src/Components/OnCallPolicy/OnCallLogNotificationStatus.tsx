@@ -12,6 +12,7 @@ import NotificationLogStatusPill from "../NotificationLogs/NotificationLogStatus
 import {
   HELD,
   SENT_IN_SUMMARY,
+  SKIPPED,
 } from "Common/Types/Notification/NotificationLogStatus";
 import UserNotificationStatus from "Common/Types/UserNotification/UserNotificationStatus";
 import Pill from "Common/UI/Components/Pill/Pill";
@@ -72,7 +73,7 @@ export const PAGE_NOTIFICATION_STATUS_CHIPS: Readonly<
     tone: PillTone.Warning,
   },
   [UserNotificationStatus.Skipped]: {
-    text: "Skipped",
+    text: SKIPPED,
     tone: PillTone.Warning,
   },
   [UserNotificationStatus.Error]: { text: "Error", tone: PillTone.Danger },

@@ -4,8 +4,6 @@
 
 use std::collections::HashMap;
 use std::fs;
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::time::Duration;
 
@@ -16,6 +14,7 @@ use super::finding::Report;
 use crate::console::OK;
 use crate::http::{ask, Asked, Request, REQUEST_TIMEOUT};
 use crate::ingress::ingress_of;
+use crate::modes::{mode_of, set_mode};
 use crate::runner::{Command, Finished, Input, Runner, SystemRunner};
 use crate::settings::{is_placeholder_value, Settings};
 
@@ -326,20 +325,8 @@ impl SystemScheduleEffects {
 }
 
 fn is_executable_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
-    if !meta.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        (meta.permissions().mode() & 0o111) != 0
-    }
-    #[cfg(not(unix))]
-    {
-        true
-    }
+    fs::metadata(path)
+        .is_ok_and(|meta| meta.is_file() && mode_of(&meta).is_none_or(|mode| mode & 0o111 != 0))
 }
 
 fn default_is_cron_running() -> Option<bool> {
@@ -419,10 +406,7 @@ impl ScheduleEffects for SystemScheduleEffects {
 
     fn write(&self, path: &Path, text: &str) -> Result<(), String> {
         fs::write(path, text).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o644));
-        }
+        let _ = set_mode(path, 0o644);
         Ok(())
     }
 

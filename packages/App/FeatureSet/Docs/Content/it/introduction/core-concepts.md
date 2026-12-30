@@ -196,7 +196,7 @@ Molte cose in OneUptime si chiamano regola. Ognuna prende una decisione per te q
 | Cosa viene eseguito | Le **Regole di runbook** avviano runbook, e le **Regole IA** decidono cosa OneUptime AI indaga e risolve |
 | Quando dare seguito | Le **Regole SLA** tengono traccia dei tempi di risposta e di risoluzione, e le **Regole dei promemoria** fanno da promemoria ai proprietari finché resta aperto |
 
-Le regole proprie di un monitor sono i suoi criteri. Le regole di reperibilità in **Impostazioni utente** sono ancora un'altra cosa: sono di ciascuna persona, e decidono come una chiamata raggiunge quella persona.
+Le regole proprie di un monitor sono i suoi criteri. «Come contattarmi», in **Impostazioni utente**, è ancora un'altra cosa: i passaggi propri di ciascuna persona, che decidono come una chiamata la raggiunge.
 
 :::cards
 - [Impostazioni e automazione degli incidenti](/docs/incidents/settings#regole-che-vengono-eseguite-alla-creazione-di-un-incidente): Le regole eseguite quando viene creato un incidente, in ordine.

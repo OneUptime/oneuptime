@@ -39,7 +39,7 @@ Arraste um cartão pela alça para movê-lo, ou use **Mover para cima** e **Move
 
 ### Salvar o formulário
 
-**Salvar alterações** salva todas as alterações de uma vez. Até você salvar, o editor diz **Alterações não guardadas** e oferece **Descartar alterações**. Sair do editor antes de salvar pergunta antes. Um link no menu lateral, na trilha de navegação ou na barra superior, ou os botões Voltar e Avançar do seu navegador, abrem **Sair sem salvar?** com três opções: **Salvar alterações** salva as perguntas e depois segue para a página que você estava abrindo, **Continuar Editando** fica no editor com suas alterações, e **Descartar alterações** segue sem salvar. Fechar ou recarregar a aba pergunta com a própria caixa de diálogo do navegador.
+**Salvar alterações** salva todas as alterações de uma vez. Até você salvar, o editor diz **Alterações não salvas** e oferece **Descartar alterações**. Sair do editor antes de salvar pergunta antes. Um link no menu lateral, na trilha de navegação ou na barra superior, ou os botões Voltar e Avançar do seu navegador, abrem **Sair sem salvar?** com três opções: **Salvar alterações** salva as perguntas e depois segue para a página que você estava abrindo, **Continuar Editando** fica no editor com suas alterações, e **Descartar alterações** segue sem salvar. Fechar ou recarregar a aba pergunta com a própria caixa de diálogo do navegador.
 :::
 
 - **O cabeçalho do formulário** mostra o nome e a descrição dele como a página pública mostrará. **Editar nome e descrição** os altera.
@@ -62,7 +62,7 @@ Recolhida, a seção lista **Logotipo** e **Favicon** — marcados como definido
 
 O logotipo mantém a altura do logotipo do OneUptime que ele substitui, e um largo é ajustado à largura da página. Cada imagem é verificada quando é salva — pelo painel, pela API, pelo Terraform ou por um fluxo de trabalho: ela precisa ter sido enviada no próprio projeto do formulário, ser de um dos tipos acima e não passar do seu limite. Um logotipo que não é uma dessas imagens é recusado com "The logo must be a PNG, JPEG, GIF, WebP or SVG image.", um grande demais com "The logo must be 512 KB or smaller.", e um cujo envio não existe mais — ou que foi enviado em outro projeto — com "The logo's file could not be found. Upload the logo again." Um favicon é recusado do mesmo jeito, com "The favicon must be a PNG, JPEG, GIF, WebP, SVG or ICO image.", "The favicon must be 128 KB or smaller." e "The favicon's file could not be found. Upload the favicon again."
 
-**Pré-visualização** mostra o logotipo como a página mostra. Quem pode ler um formulário, mas não editá-lo, vê a marca dele sem **Editar marca**. O logotipo e o favicon só chegam à página do formulário dentro do próprio formulário — consulte [Partilha e segurança](/docs/forms/sharing-and-security#o-que-protege-um-formulário).
+**Pré-visualização** mostra o logotipo como a página mostra. Quem pode ler um formulário, mas não editá-lo, vê a marca dele sem **Editar marca**. O logotipo e o favicon só chegam à página do formulário dentro do próprio formulário — consulte [Compartilhamento e segurança](/docs/forms/sharing-and-security#o-que-protege-um-formulário).
 
 ## O que você pode adicionar
 
@@ -175,9 +175,9 @@ Clique em **Adicionar modelo**. O editor tem duas partes. **Perguntas** lista ca
 
 **Padrão** o torna o modelo com que o formulário abre. Só um modelo pode ser o padrão, e um formulário cujo único modelo é o padrão é simplesmente um formulário pré-preenchido.
 
-### Partilhar o link dele
+### Compartilhar o link dele
 
-**Copiar link** copia o link próprio do modelo, que abre o formulário preenchido com ele. Consulte [Partilha e segurança](/docs/forms/sharing-and-security#um-link-para-cada-modelo).
+**Copiar link** copia o link próprio do modelo, que abre o formulário preenchido com ele. Consulte [Compartilhamento e segurança](/docs/forms/sharing-and-security#um-link-para-cada-modelo).
 :::
 
 Cada modelo lista o que preenche e as perguntas que faz do seu jeito, como **Data da manutenção programada · Oculto**, e tem **Editar**, **Duplicar** — uma cópia logo depois dele, com um nome como **Falha da aplicação 2** —, **Mover para cima** e **Mover para baixo**, para a ordem em que o formulário os lista, e **Excluir**.
@@ -218,7 +218,7 @@ Um cartão com algo errado diz o quê, em âmbar:
 
 | O cartão diz | O que está errado |
 | --- | --- |
-| **Este campo personalizado foi eliminado, por isso a pergunta não é feita. Elimine a pergunta.** | A página pública deixa a pergunta de fora. |
+| **Este campo personalizado foi excluído, por isso a pergunta não é feita. Exclua a pergunta.** | A página pública deixa a pergunta de fora. |
 | **Escolha pelo menos uma opção para oferecer, ou a pergunta não é feita.** | Um campo respondido escolhendo registros não oferece nenhum: escolha os monitores, rótulos ou páginas de status que ele oferece. |
 | **Adicione pelo menos uma opção.** | Uma lista suspensa ou de seleção múltipla não tem nada para escolher. |
 | **Escreva a pergunta.** | A pergunta não tem texto. |
@@ -233,7 +233,7 @@ O formulário não pode ser salvo enquanto uma pergunta tiver um dos três últi
 
 A página pública mostra o logotipo do formulário — o logotipo do OneUptime até você enviar o seu —, depois o nome e a descrição do formulário, os modelos dele se tiver algum, as perguntas que ele faz — como o modelo escolhido as faz, ou as que ele não oculta quando nenhum modelo é escolhido — e **Enviar**, e a aba do navegador mostra o nome do formulário e o favicon dele. Ela fica no idioma do remetente quando o OneUptime o tem — o idioma que ele escolheu por último no OneUptime naquele navegador, ou então o que o navegador dele pede — e em inglês caso contrário. As suas perguntas, opções e textos de ajuda são mostrados como você os escreveu.
 
-Depois de enviar, a página diz "Obrigado — sua resposta foi enviada." e dá o número do que foi criado — "Seu número de referência é INC-42." —, seguido da mensagem de agradecimento do formulário, se você escreveu uma na página **Partilhar**. **Enviar outra resposta** abre um formulário vazio. Com **Acompanhamento** ligado, a página também oferece **Abrir sua solicitação**, o link privado que o remetente recebe ainda por e-mail. Com ele desligado, o remetente não recebe nenhum e-mail nem tem como voltar ao incidente ou ao evento.
+Depois de enviar, a página diz "Obrigado — sua resposta foi enviada." e dá o número do que foi criado — "Seu número de referência é INC-42." —, seguido da mensagem de agradecimento do formulário, se você escreveu uma na página **Compartilhar**. **Enviar outra resposta** abre um formulário vazio. Com **Acompanhamento** ligado, a página também oferece **Abrir sua solicitação**, o link privado que o remetente recebe ainda por e-mail. Com ele desligado, o remetente não recebe nenhum e-mail nem tem como voltar ao incidente ou ao evento.
 
 ## Limites de tamanho
 
@@ -257,6 +257,6 @@ Um envio que passa de um limite, deixa de fora uma resposta obrigatória ou dá 
 :::cards
 - [O que um envio cria](/docs/forms/on-submit): Como as respostas e as configurações Ao enviar se tornam um incidente ou um evento de manutenção.
 - [Acompanhar um envio](/docs/forms/follow-ups): Quem envia acompanha a sua solicitação, escreve para a sua equipe e adiciona outras pessoas.
-- [Partilha e segurança](/docs/forms/sharing-and-security): Partilhar o link, um link para cada modelo, e o que os protege.
+- [Compartilhamento e segurança](/docs/forms/sharing-and-security): Compartilhar o link, um link para cada modelo, e o que os protege.
 - [Configurações e automação de incidentes](/docs/incidents/settings): Campos personalizados e modelos de incidente.
 :::

@@ -72,7 +72,7 @@ Uma mudança nessas configurações vale em até um minuto.
 
 Filtre por **Tipo de recurso**, **Nome do recurso**, **Ação**, **E-mail do Usuário**, **User Type**, **Fluxo de trabalho executado como**, **Permissões do fluxo de trabalho dadas por** ou **Hora**. Uma alteração lista só os campos que mudaram, antes e depois, e um salvamento que não muda nada não adiciona entrada.
 
-Um campo que aponta para outro recurso, como o status de um monitor, mostra o nome atual desse recurso, com o ID abaixo. Um recurso que você não pode ler mostra **Nome oculto**, e um excluído desde então mostra **Eliminado**.
+Um campo que aponta para outro recurso, como o status de um monitor, mostra o nome atual desse recurso, com o ID abaixo. Um recurso que você não pode ler mostra **Nome oculto**, e um excluído desde então mostra **Excluído**.
 
 Um recurso sem nome próprio recebe o nome do que o nomeia no OneUptime: uma exceção, pelo seu tipo e pelo início da sua mensagem, com ids, endereços e tudo o que pareça um segredo mascarados; uma execução de runbook, pelo seu runbook; o número de telefone de uma política de chamadas recebidas, pelo próprio número; e um modelo ou um domínio, pelo seu próprio nome.
 
@@ -91,10 +91,10 @@ Tudo o que as pessoas criam, alteram ou excluem em um projeto é registrado: mon
 | O que os agentes e a telemetria informam | Recursos descobertos, leituras e uso mudam a cada informe, não porque alguém os alterou. |
 | Feeds de atividade | Um feed mostra alterações que o registro de auditoria já registra. |
 | O estado de trabalho do OneUptime | Tarefas na fila e outros estados que o OneUptime mantém enquanto trabalha. |
-| A configuração de notificações própria de uma pessoa | Os endereços, números e regras de plantão pessoais de cada pessoa são só dela. |
+| A configuração de notificações própria de uma pessoa | Os endereços, os números e o “Como me contatar” de cada pessoa são só dela. |
 | As preferências próprias de uma pessoa | Os produtos que cada pessoa fixa na sua própria barra superior são só dela, e só ela os vê. |
 
-Também fica registrado quando um administrador adiciona ou remove um método de notificação ou uma regra de plantão pessoal na conta de outra pessoa, sem o endereço ou o número em si.
+Também fica registrado quando um administrador adiciona ou remove um método de notificação ou uma regra de “Como me contatar” na conta de outra pessoa, sem o endereço ou o número em si.
 
 Os campos que só o OneUptime escreve, como quando um host foi visto pela última vez, ficam de fora de toda entrada, assim como os campos que ninguém pode ler. Quando o OneUptime escreve um deles porque alguém pediu, como ao mesclar uma exceção a outra ou redefinir a URL de um webhook, a entrada o registra como uma alteração dessa pessoa. Chaves, tokens e senhas são registrados como `[REDACTED]`: a entrada mostra que mudaram, nunca o seu valor. Os passos de um fluxo de trabalho são registrados como o que mudou, com os nomes das configurações de um passo, mas nunca o que foi digitado nelas, e mover um passo na tela de edição não é registrado.
 

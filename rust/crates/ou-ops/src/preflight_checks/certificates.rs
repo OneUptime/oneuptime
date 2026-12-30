@@ -491,7 +491,7 @@ pub fn trusted_ca_file_findings(
             format!("Keep only the certificate authorities' certificates in {file_str}, and the key elsewhere. Then restart OneUptime: npm stop, then npm start."),
         ));
     }
-    if (meta.permissions().mode() & 0o004) == 0 {
+    if mode_of(&meta).is_some_and(|mode| mode & 0o004 == 0) {
         findings.push(Finding::warn(
             "trusted-ca-file-permissions",
             format!("{file_str} is not readable by every user of this server, and OneUptime's containers run as users of their own: the app, the global Runner and synthetic monitors' scripts would not trust its certificate authorities."),
@@ -798,7 +798,7 @@ fn read_own_certificate_files(
             Ok(text) => {
                 texts.push(text);
                 if setting == "SSL_CERTIFICATE_KEY_FILE" {
-                    key_mode = Some(meta.permissions().mode());
+                    key_mode = mode_of(&meta);
                 }
             }
             Err(error) => {

@@ -18,7 +18,6 @@
 //! the exact exit codes of `QuickstartDoctor.js` (0 ok, 1 fix, 2 invalid option).
 
 use std::fmt;
-use std::io::ErrorKind;
 use std::net::SocketAddr;
 #[cfg(unix)]
 use std::os::unix::fs::FileTypeExt;
@@ -61,7 +60,6 @@ pub const SERVER_TIMEOUT: Duration = Duration::from_secs(20);
 pub const DOCS_URL: &str = "https://oneuptime.com/docs/installation/docker-compose";
 
 const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-const MAX_UNIX_HEADER_OVERHEAD: usize = 64 * 1024;
 const OPTIONS: &[&str] = &["--json", "--quiet", "--exit-zero", "--help", "-h"];
 const LEVEL_ORDER: [Level; 4] = [Level::Fix, Level::Warn, Level::Note, Level::Ok];
 
@@ -816,11 +814,12 @@ async fn unix_http_get(
     path: &str,
     timeout: Duration,
 ) -> Result<HttpAnswer, ProbeError> {
+    const MAX_HEADER_BYTES: usize = 64 * 1024;
     let work = async {
         let mut stream = tokio::net::UnixStream::connect(socket_path)
             .await
             .map_err(|error| {
-                let code = if error.kind() == ErrorKind::PermissionDenied {
+                let code = if error.kind() == std::io::ErrorKind::PermissionDenied {
                     "EACCES"
                 } else {
                     io_code_of(error.kind())
@@ -832,7 +831,7 @@ async fn unix_http_get(
             .write_all(req.as_bytes())
             .await
             .map_err(|error| ProbeError::with_code(io_code_of(error.kind()), error.to_string()))?;
-        let max_total = MAX_BODY_BYTES + MAX_UNIX_HEADER_OVERHEAD;
+        let max_total = MAX_BODY_BYTES + MAX_HEADER_BYTES;
         let mut raw = Vec::new();
         let mut buf = [0u8; 8192];
         loop {

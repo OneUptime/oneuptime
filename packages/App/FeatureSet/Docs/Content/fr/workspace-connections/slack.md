@@ -295,7 +295,7 @@ OneUptime ne répond qu'à ce qui lui est adressé.
 
 ## Alerter quelqu'un depuis Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` alerte Nawaz immédiatement. Il reçoit un appel téléphonique, un SMS, une notification push ou un e-mail, selon ses propres règles d'astreinte, et chacun lui dit qui l'a alerté, par quelle équipe ou quel planning, et votre message. Ce sur quoi porte l'appel dépend de l'endroit où vous lancez la commande :
+`/oneuptime page @nawaz The checkout API is throwing 500s` alerte Nawaz immédiatement. Il reçoit un appel téléphonique, un SMS, une notification push ou un e-mail, comme l'indique son « Comment me joindre », et chacun lui dit qui l'a alerté, par quelle équipe ou quel planning, et votre message. Ce sur quoi porte l'appel dépend de l'endroit où vous lancez la commande :
 
 - **Dans le canal propre d'un incident ou d'une alerte**, celui que OneUptime a créé pour lui, l'appel porte sur cet incident ou cette alerte, et rien de nouveau n'est créé. Un message y est facultatif : `/oneuptime page @nawaz` suffit. Les personnes que vous alertez sont alertées jusqu'à ce que l'une d'elles réponde, depuis l'appel ou en accusant réception de l'incident ou de l'alerte ; si quelqu'un d'autre en accuse réception, l'appel continue, et le résoudre l'arrête.
 - **Partout ailleurs**, comme dans un autre canal, un message direct, l'onglet **Home** de l'application ou le canal d'un incident ou d'une alerte résolus, OneUptime crée une alerte dont le titre est votre message, et alerte jusqu'à ce que quelqu'un accuse réception de l'alerte. Le formulaire le dit, et la réponse que vous seul voyez aussi, avant que quiconque soit alerté.
@@ -373,7 +373,7 @@ Lorsque les notes publiques de votre projet doivent être approuvées et que vou
 - Quand un administrateur Slack désinstalle OneUptime de l'espace de travail ou révoque son accès, rien n'est déconnecté dans OneUptime. La carte Slack du projet indique aussitôt **Ne fonctionne pas**, et les Propriétaires du projet et les Administrateurs du projet reçoivent un e-mail. Appuyez sur **Reconnecter** sur la carte pour l'installer de nouveau : les règles de notification et les résumés sont conservés.
 
 > [!WARNING]
-> Désinstaller dissocie aussi le compte Slack de chaque membre du projet, et retire les méthodes de notification Slack et les règles d'astreinte qui les utilisaient. Les personnes alertées dans Slack sont alertées sur leurs autres méthodes de notification jusqu'à ce qu'elles ajoutent à nouveau Slack.
+> Désinstaller dissocie aussi le compte Slack de chaque membre du projet, et retire les méthodes de notification Slack et les étapes de « Comment me joindre » qui les utilisaient. Les personnes alertées dans Slack sont alertées sur leurs autres méthodes de notification jusqu'à ce qu'elles ajoutent à nouveau Slack.
 
 ## Vos données Slack
 

@@ -49,7 +49,7 @@ flowchart TB
 | **Succès** | Il a été envoyé avant que OneUptime ne suive la livraison, et Twilio l'a accepté. |
 | **Retenu** | La personne avait atteint la [limite](/docs/on-call/policies#limiter-les-sms-et-les-appels-pendant-une-tempête-dalertes) du projet, il n'a donc pas été envoyé seul. Un seul résumé part à la place de tous ceux qui sont retenus : **Voir le message de statut** indique quand. |
 | **Envoyé dans un résumé** | Il a été retenu, et un seul résumé a informé la personne de tous ceux qui l'étaient. **Voir le message de statut** indique quand. |
-| **Ignoré** | Il a été retenu, et aucun résumé n'a eu à en parler : plus personne n'en avait besoin, ou l'alerte elle-même est partie à la place. |
+| **Non envoyé** | Il a été retenu, et aucun résumé n'a eu à en parler : plus personne n'en avait besoin, ou l'alerte elle-même est partie à la place. |
 
 Un SMS que la passerelle SMS et appels du serveur a pris reste **Envoyé**, en vert : la passerelle ne signale pas la livraison, c'est donc son dernier statut.
 
@@ -95,7 +95,7 @@ Un code qui ne vient pas de Twilio, comme le statut HTTP qu'a renvoyé votre pas
 | **Solde insuffisant** | Il n'a pas été passé : le solde du projet était insuffisant pour le payer. |
 | **Retenu** | La personne avait atteint la [limite](/docs/on-call/policies#limiter-les-sms-et-les-appels-pendant-une-tempête-dalertes) du projet, l'appel n'a donc pas été passé seul. Un seul résumé part à la place de tous ceux qui sont retenus : **Voir le message de statut** indique quand. |
 | **Envoyé dans un résumé** | Il a été retenu, et un seul résumé a informé la personne de tous ceux qui l'étaient. **Voir le message de statut** indique quand. |
-| **Ignoré** | Il a été retenu, et aucun résumé n'a eu à en parler : plus personne n'en avait besoin, ou l'alerte elle-même est partie à la place. |
+| **Non envoyé** | Il a été retenu, et aucun résumé n'a eu à en parler : plus personne n'en avait besoin, ou l'alerte elle-même est partie à la place. |
 
 ## WhatsApp et Telegram
 

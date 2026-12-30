@@ -119,7 +119,7 @@ flowchart TB
 ### API टोकन बनाएं
 
 :::steps
-1. किसी व्यक्ति के बजाय एक समर्पित Jira यूज़र के लिए टोकन बनाएं, यानी एक सामान्य Atlassian खाता जिसे सिर्फ़ इंटिग्रेशन इस्तेमाल करता है: इश्यू और टिप्पणियां टोकन के मालिक के नाम दर्ज होती हैं। उस यूज़र के रूप में साइन इन करें और [id.atlassian.com/manage-profile/security/api-tokens](https://id.atlassian.com/manage-profile/security/api-tokens) पर टोकन बनाएं। क्लासिक टोकन (**Create API token**) आपके साइट URL के साथ काम करता है। स्कोप वाला टोकन (**Create API token with scopes**) सिर्फ़ ऊपर के `api.atlassian.com` पते के साथ काम करता है। क्लासिक स्कोप `read:jira-work` और `write:jira-work` टेम्पलेट की हर कॉल को कवर करते हैं।
+1. किसी व्यक्ति के बजाय एक समर्पित Jira यूज़र के लिए टोकन बनाएं, यानी एक सामान्य Atlassian खाता जिसे सिर्फ़ इंटिग्रेशन इस्तेमाल करता है: इश्यू और टिप्पणियां टोकन के स्वामी के नाम दर्ज होती हैं। उस यूज़र के रूप में साइन इन करें और [id.atlassian.com/manage-profile/security/api-tokens](https://id.atlassian.com/manage-profile/security/api-tokens) पर टोकन बनाएं। क्लासिक टोकन (**Create API token**) आपके साइट URL के साथ काम करता है। स्कोप वाला टोकन (**Create API token with scopes**) सिर्फ़ ऊपर के `api.atlassian.com` पते के साथ काम करता है। क्लासिक स्कोप `read:jira-work` और `write:jira-work` टेम्पलेट की हर कॉल को कवर करते हैं।
 2. उस खाते का ईमेल और टोकन एनकोड करें:
 
    ```bash

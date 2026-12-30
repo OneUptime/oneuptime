@@ -1,6 +1,6 @@
 # Incident- en waarschuwingstemplates
 
-Wanneer de criteria van een monitor een incident verklaren of een waarschuwing aanmaken, vullen ze de titel, de beschrijving en de herstelnotities in vanuit een template dat je zelf schrijft. Zet er placeholders `{{variable}}` in, zoals `{{monitorName}}` of `{{responseStatusCode}}`, en elk incident zegt wat er misging, met de waarden van de controle die het opende.
+Wanneer de criteria van een monitor een incident melden of een waarschuwing aanmaken, vullen ze de titel, de beschrijving en de herstelnotities in vanuit een template dat je zelf schrijft. Zet er placeholders `{{variable}}` in, zoals `{{monitorName}}` of `{{responseStatusCode}}`, en elk incident zegt wat er misging, met de waarden van de controle die het opende.
 
 :::cards
 - [Waar je een template schrijft](#waar-je-een-template-schrijft): De titel, de beschrijving en de herstelnotities van het incident of de waarschuwing van een criterium.
@@ -16,7 +16,7 @@ Een template wordt één keer ingevuld, wanneer het criterium het incident of de
 ```mermaid title="Van een controle naar de tekst van een incident"
 flowchart TB
     check["Een controle van de monitor"] --> criteria{"Een criterium komt overeen"}
-    criteria -->|"verklaart een incident<br/>of maakt een waarschuwing"| vars["Variabelen van de monitor<br/>en deze controle"]
+    criteria -->|"meldt een incident<br/>of maakt een waarschuwing"| vars["Variabelen van de monitor<br/>en deze controle"]
     vars --> title["Titel:<br/>platte tekst"]
     vars --> body["Beschrijving en notities:<br/>Markdown, waarden als tekst"]
     title --> record["Het incident of de waarschuwing"]
@@ -36,7 +36,7 @@ Ga naar **Monitoren**, open de monitor en klik in het zijmenu op **Criteria**. K
 
 ### Het incident of de waarschuwing inschakelen
 
-Schakel in een criterium onder **Acties** **Wanneer filters overeenkomen, verklaar een incident.** of **Wanneer filters overeenkomen, maak een waarschuwing aan.** in. Het formulier van het incident of de waarschuwing opent daaronder.
+Schakel in een criterium onder **Acties** **Wanneer filters overeenkomen, meld een incident.** of **Wanneer filters overeenkomen, maak een waarschuwing aan.** in. Het formulier van het incident of de waarschuwing opent daaronder.
 
 ### De titel schrijven
 
@@ -629,7 +629,7 @@ Controleer het formaat en de grootte van de afbeelding aan de hand van [Een sche
 
 :::cards
 - [JavaScript-expressies](/docs/monitor/javascript-expression): Dezelfde placeholders, in de voorwaarden van een criterium.
-- [Een incident melden](/docs/incidents/declaring-incidents): Wat er gebeurt nadat een criterium er een verklaart.
+- [Een incident melden](/docs/incidents/declaring-incidents): Wat er gebeurt nadat een criterium er een meldt.
 - [Synthetische monitor](/docs/monitor/synthetic-monitor): Maak de schermafbeeldingen die een beschrijving kan tonen.
 - [Inkomende-verzoek-monitor](/docs/monitor/incoming-request-monitor): Maak van webhooks incidenten die naar elke waarschuwing heten.
 :::

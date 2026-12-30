@@ -49,7 +49,7 @@ flowchart TB
 | **Sucesso** | Foi enviado antes de o OneUptime acompanhar a entrega, e o Twilio o aceitou. |
 | **Retido** | A pessoa tinha atingido o [limite](/docs/on-call/policies#limitar-sms-e-chamadas-em-uma-tempestade-de-alertas) do projeto, então não houve um envio separado. Um único resumo sai no lugar de todos os retidos: **Ver mensagem de status** informa quando. |
 | **Enviado em um resumo** | Foi retido, e um único resumo avisou a pessoa de todos os retidos. **Ver mensagem de status** informa quando. |
-| **Ignorado** | Foi retido, e nenhum resumo precisou falar dele: ninguém mais precisava dele, ou o próprio acionamento saiu no lugar. |
+| **Não enviado** | Foi retido, e nenhum resumo precisou falar dele: ninguém mais precisava dele, ou o próprio acionamento saiu no lugar. |
 
 Um SMS que o próprio gateway de SMS e chamadas do servidor aceitou fica em **Enviado**, em verde: o gateway não informa a entrega, então esse é o seu último status.
 
@@ -95,7 +95,7 @@ Um código que não é do Twilio, como o status HTTP com que o seu gateway de SM
 | **Saldo insuficiente** | Não foi feita: o saldo do projeto era baixo demais para pagar por ela. |
 | **Retido** | A pessoa tinha atingido o [limite](/docs/on-call/policies#limitar-sms-e-chamadas-em-uma-tempestade-de-alertas) do projeto, então a chamada não foi feita separadamente. Um único resumo sai no lugar de todas as retidas: **Ver mensagem de status** informa quando. |
 | **Enviado em um resumo** | Foi retida, e um único resumo avisou a pessoa de todas as retidas. **Ver mensagem de status** informa quando. |
-| **Ignorado** | Foi retida, e nenhum resumo precisou falar dela: ninguém mais precisava dela, ou o próprio acionamento saiu no lugar. |
+| **Não enviado** | Foi retida, e nenhum resumo precisou falar dela: ninguém mais precisava dela, ou o próprio acionamento saiu no lugar. |
 
 ## WhatsApp e Telegram
 

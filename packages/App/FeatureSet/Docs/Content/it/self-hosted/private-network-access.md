@@ -63,7 +63,7 @@ Queste destinazioni sono coperte, perché la destinazione è un URL scritto da u
 - I **webhook utente** della reperibilità
 - I server push dei telefoni che ricevono i loro avvisi tramite [UnifiedPush](/docs/self-hosted/push-notifications#push-nelle-reti-isolate-con-unifiedpush)
 - Gli iscritti webhook delle pagine di stato aggiunti dal tuo team, dalla dashboard, con una chiave API o tramite un flusso di lavoro
-- Form **On Submit** webhooks
+- I webhook della pagina **All'invio** di un modulo
 
 **Non** sono coperti, e non lo saranno mai: gli **iscritti webhook che si registrano su una pagina di stato**. Qualsiasi visitatore di una pagina di stato pubblica può registrarne uno, quindi allentare questa destinazione permetterebbe a chiunque su internet di far inviare al tuo server delle POST nella tua rete privata. I loro webhook raggiungono solo indirizzi pubblici, anche dopo che qualcuno del tuo team ne ha modificato uno. Non è configurabile.
 

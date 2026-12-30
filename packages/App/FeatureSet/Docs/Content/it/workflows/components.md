@@ -230,7 +230,7 @@ Le connessioni agli indirizzi di loopback (`localhost`, `127.0.0.1`), link-local
 
 ## Paging
 
-Chiama delle persone da un flusso di lavoro: ognuna riceve una telefonata, un SMS, una notifica push o un'email, come dicono le sue regole di reperibilità, finché qualcuno conferma. C'è un blocco per ogni modo di dire chi chiamare. Nel pannello **Aggiungi componente**, cerca `page`.
+Chiama delle persone da un flusso di lavoro: ognuna riceve una telefonata, un SMS, una notifica push o un'email, come dice il suo «Come contattarmi», finché qualcuno conferma. C'è un blocco per ogni modo di dire chi chiamare. Nel pannello **Aggiungi componente**, cerca `page`.
 
 | Blocco                      | Chi chiama |
 | --------------------------- | ---------- |
@@ -258,7 +258,7 @@ Quando crei un flusso di lavoro, i modelli sotto **Reperibilità** hanno questo 
 | **Titolo** e **Messaggio** | Per un nuovo avviso. OneUptime ne crea un avviso, che resta tra i tuoi avvisi come qualsiasi altro. |
 | **ID incidente** o **ID avviso** | Per un incidente o un avviso che esiste già, di solito quello da cui è partito il flusso di lavoro: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Chiama come** | Per un incidente o un avviso che esiste già, sotto **Altri campi**. I **Destinatari** se ne occupano. Gli **Osservatori** vengono tenuti informati mentre altri rispondono: confermare la loro chiamata dice solo che l'hanno vista, e l'incidente o l'avviso non viene confermato. |
-| **Gravità** | Per un nuovo avviso, sotto **Altri campi**. Decide quali regole di reperibilità di ciascuna persona la chiamano. Lasciata vuota, è la più grave del progetto. |
+| **Gravità** | Per un nuovo avviso, sotto **Altri campi**. Decide quali passaggi del «Come contattarmi» di ciascuna persona la chiamano. Lasciata vuota, è la più grave del progetto. |
 
 Un blocco aggiunto a un flusso di lavoro che parte da un incidente o da un avviso è già impostato per chiamare riguardo a quel record, quindi chiede soltanto chi chiamare.
 
