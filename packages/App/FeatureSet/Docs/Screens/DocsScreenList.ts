@@ -152,6 +152,11 @@ export interface DocsScreen {
   state: ReadonlyArray<DocsScreenAction>;
   // What the picture is cropped to: a CSS selector, its first visible match.
   crop: string;
+  /*
+   * How far down the picture reaches, where one card is not enough: a second
+   * selector, for the part right below `crop`. The picture holds both.
+   */
+  cropTo?: string | undefined;
   // Space around the crop, in CSS pixels, kept inside the page.
   padding: number;
   /*

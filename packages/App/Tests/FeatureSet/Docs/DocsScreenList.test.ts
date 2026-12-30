@@ -252,10 +252,14 @@ describe("the docs' shot list", () => {
   );
 
   it.each(SHOT_CASES)(
-    "%s is cropped to one thing, at a window a docs column can show",
+    "%s is cropped to one thing, or two that belong together, at a window a docs column can show",
     (_name: string, shot: DocsScreen) => {
-      expect(shot.crop.trim().length).toBeGreaterThan(0);
-      expect(shot.crop).not.toBe("body");
+      for (const part of [shot.crop, ...(shot.cropTo ? [shot.cropTo] : [])]) {
+        expect(part.trim().length).toBeGreaterThan(0);
+        expect(part).not.toBe("body");
+      }
+      // A picture that reaches down to a second card starts at another one.
+      expect(shot.cropTo).not.toBe(shot.crop);
       expect(shot.width).toBeGreaterThanOrEqual(375);
       expect(shot.width).toBeLessThanOrEqual(1440);
       expect(shot.height).toBeGreaterThanOrEqual(600);
