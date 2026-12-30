@@ -3103,7 +3103,7 @@
   "Deleting an alert episode also deletes its notes and state timeline. Its alerts stay.": "अलर्ट एपिसोड हटाने से उसके नोट और स्थिति टाइमलाइन भी हट जाते हैं। उसके अलर्ट बने रहते हैं।",
   "Deleting a monitor group takes it off status pages. Its monitors stay.": "मॉनिटर समूह हटाने से वह स्थिति पृष्ठों से हट जाता है। उसके मॉनिटर बने रहते हैं।",
   "Deleting an on-call policy also deletes its escalation rules and user overrides, so nobody is paged through it any more.": "ऑन-कॉल नीति हटाने से उसके एस्केलेशन नियम और उपयोगकर्ता ओवरराइड भी हट जाते हैं, इसलिए उसके ज़रिए अब किसी को पेज नहीं किया जाता।",
-  "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.": "ऑन-कॉल शेड्यूल हटाने से उसकी परतें भी हट जाती हैं, और वह हर उस एस्केलेशन नियम से हट जाता है जो उसे पेज करता है।",
+  "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.": "ऑन-कॉल शेड्यूल हटाने से उसकी परतें और ओवरराइड भी हट जाते हैं, और वह हर उस एस्केलेशन नियम से हट जाता है जो उसे पेज करता है।",
   "Deleting an incoming call policy also releases its phone numbers, so they can no longer be called, and deletes its escalation rules and call logs.": "इनकमिंग कॉल नीति हटाने से उसके फ़ोन नंबर भी छोड़ दिए जाते हैं, जिससे उन पर अब कॉल नहीं की जा सकती, और उसके एस्केलेशन नियम और कॉल लॉग भी हट जाते हैं।",
   "Deleting a workflow also deletes its variables and run logs.": "वर्कफ़्लो हटाने से उसके वेरिएबल और रन लॉग भी हट जाते हैं।",
   "Deleting a dashboard also deletes its custom domains.": "डैशबोर्ड हटाने से उसके कस्टम डोमेन भी हट जाते हैं।",

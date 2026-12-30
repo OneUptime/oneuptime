@@ -1793,6 +1793,8 @@ describe("the real source roots", () => {
       "keys packages/Common/Types/OnCallDutyPolicy/EveryNewEventRules.ts",
       // A template's sync fields: each one's name, and what it keeps together.
       "keys packages/Common/Types/Monitor/MonitorTemplateSyncField.ts",
+      // What makes a network site up, as its settings and its Overview say it (#22009).
+      "keys packages/Common/Types/NetworkSite/SiteHealthRollupPolicy.ts",
       // A cron schedule in words.
       "ui packages/Common/Utils/CronScheduleText.ts",
       // What an import from Grafana or Datadog says of each panel, variable and rule (#7697).

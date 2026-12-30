@@ -56,6 +56,8 @@ export interface ComponentProps {
   differ: MonitorsThatDiffer;
   // The sync's button, as the card below would draw it.
   buttonTitle: string;
+  // Whether that title is in the reader's words already.
+  isButtonTitleTranslated: boolean;
   onSync: () => void;
   dataTestId: string;
 }
@@ -81,6 +83,7 @@ const MonitorsThatDifferNotice: FunctionComponent<ComponentProps> = (
       rightElement={
         <Button
           title={props.buttonTitle}
+          isTitleTranslated={props.isButtonTitleTranslated}
           icon={IconProp.Refresh}
           buttonStyle={ButtonStyleType.NORMAL}
           buttonSize={ButtonSize.Small}
