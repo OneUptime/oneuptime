@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#errors
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
@@ -24,11 +25,11 @@ import {
  *
  * rust/crates/ou-domain-incidents/tests/fixtures/on_call_log_lines.json has
  * every line the server writes into the status message of an on-call run, of
- * a step of it and of a person's page: "runs" and "steps" about a record,
- * "testRuns" and "testSteps" of a test page, and "own", what only this server
- * tells. ou-domain-incidents' own test holds the file to the lines it writes.
- * The Dashboard reads each of the others back and says it in the reader's
- * language.
+ * a step of it and of a person's page: "runs" and "steps" about a record, and
+ * "testRuns" and "testSteps" of a test page. What it writes of a page's
+ * "notifications" is asked about in RustMessageLines.test.ts.
+ * ou-domain-incidents' own test holds the file to the lines it writes. The
+ * Dashboard reads each of them back and says it in the reader's language.
  */
 
 type Lines = {
@@ -36,7 +37,6 @@ type Lines = {
   testRuns: Array<string>;
   steps: Array<string>;
   testSteps: Array<string>;
-  own: Array<string>;
 };
 
 const LINES: Lines = JSON.parse(
@@ -100,12 +100,6 @@ describe("a line of an on-call log is said in the reader's language", () => {
   test.each(LINES.testSteps)("a person's test page: %s", (line: string) => {
     expect(stepWords(line, TEST_PAGE)).toEqual(expect.any(String));
     expect(stepWords(line, TEST_PAGE)).not.toBe(line);
-  });
-
-  // A line that gets words of its own belongs in one of the other lists.
-  test.each(LINES.own)("drawn as written: %s", (line: string) => {
-    expect(runWords(line, REAL_PAGE)).toBeNull();
-    expect(stepWords(line, REAL_PAGE)).toBeNull();
   });
 });
 

@@ -1,3 +1,4 @@
+import { getMessageLineWords } from "../../NotificationLogs/MessageLineWords";
 import {
   getAcknowledgedSentence,
   getResultLineSentence,
@@ -1381,7 +1382,8 @@ export function getOnCallPolicyRunLineSentence(
 /*
  * A line the readers have no code for, in the reader's words when the
  * Dashboard has the line itself as a key - as the dialog always looked its
- * text up - and otherwise null, for it to be drawn as written.
+ * text up - or knows it as one the server writes about a message or a step
+ * (MessageLineWords), and otherwise null, for it to be drawn as written.
  */
 function getWordedLine(
   translator: Translator,
@@ -1395,7 +1397,9 @@ function getWordedLine(
 
   const words: string | undefined = translator.translateText(message);
 
-  return words && words !== message ? words : null;
+  return words && words !== message
+    ? words
+    : getMessageLineWords(translator, message);
 }
 
 /*
