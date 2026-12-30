@@ -5,6 +5,7 @@ Das Inventar ist eine einzige Liste von allem, was OneUptime über Ihre Umgebung
 :::cards
 - [Wie Elemente ins Inventar kommen](#wie-elemente-ins-inventar-kommen): Erkannt, gespiegelt oder von Ihnen hinzugefügt.
 - [Sich zurechtfinden](#sich-zurechtfinden): Die Seiten des Inventars und die eigenen Seiten jedes Elements.
+- [Alle Agenten in einer Liste sehen](#alle-agenten-in-einer-liste-sehen): Was nichts mehr meldet, was veraltet ist und wie Sie davon erfahren.
 - [Geräte aus Esper importieren](#geräte-aus-esper-importieren): Jedes Android- und Apple-Gerät, das Ihr Esper-Tenant registriert, stets aktuell.
 - [Geräte aus Microsoft Intune importieren](#geräte-aus-microsoft-intune-importieren): Jeder Windows-PC, jeder Mac, jedes iPhone, iPad und Android-Gerät, das Intune verwaltet, stets aktuell.
 - [Geräte aus Workspace ONE UEM importieren](#geräte-aus-workspace-one-uem-importieren): Jedes Smartphone, jedes Tablet und jeder Computer, die Workspace ONE verwaltet, stets aktuell.
@@ -62,7 +63,7 @@ Eine Beziehung, die OneUptime erkannt hat, wird entfernt, sobald sie 30 Tage lan
 | --- | --- |
 | **Übersicht** | Wie viele Elemente Sie haben, was sie sind, wie viele verstummt sind und was zuletzt hinzugekommen ist. |
 | **Alle Elemente** | Jedes Element. Suchen Sie nach Name, Beschreibung oder Identitätsschlüssel, grenzen Sie die Liste nach Typ, Quelle, Status, Platzierung oder benutzerdefiniertem Feld ein und fügen Sie ein Element von Hand hinzu. |
-| **Flotte** | Jeder verbundene Agent, Collector, benutzerdefinierte Sonde, Runner sowie jede Cloud-, Sicherheits- oder Datenverbindung in einer Ansicht, mit Zustand, Versionsstatus und schneller Upgrade- oder Fehlerbehebungshilfe. |
+| **Flotte** | Jeder Agent, Collector und Runner, jede benutzerdefinierte Sonde und jede Verbindung, die Sie eingerichtet haben, mit Status und Version: [Alle Agenten in einer Liste sehen](#alle-agenten-in-einer-liste-sehen). |
 | **Verwaltete Geräte** | Ihre Verbindungen zu Geräteverwaltungen – Esper, Microsoft Intune, Workspace ONE UEM und SOTI MobiControl – und jedes Gerät, das sie importieren, mit Status, Gruppe, Modell und Betriebssystem. |
 | **Topologie** | Wie die Elemente verbunden sind: Dienste, was sie aufrufen, und die Hosts, Pods und Geräte, auf denen sie laufen. |
 | **Verstummt** | Die Elemente, von denen seit mehr als einem Tag nichts zu hören war: erkannte Elemente, die keine Telemetrie gesendet haben, und Geräte, die sich nicht mehr bei ihrer Geräteverwaltung melden. |
@@ -104,6 +105,35 @@ Dieselben Fakten sind Spalten der Liste **Alle Elemente**, ausgeblendet, bis Sie
 ### Verbindungen
 
 Die Seite **Verbindungen** eines Elements listet seine Nachbarn in beide Richtungen auf, gruppiert in **Aufrufe**, **Aufgerufen von**, **Läuft auf** und **Zugehörig**. Jede Gruppe zeigt ihre Gesamtzahl (eine Gruppe mit mehr als 100.000 Verbindungen zeigt „100.000+"), und **Mehr anzeigen** blättert durch den Rest, sodass ein ausgelasteter Cluster, Namespace oder Knoten jede Verbindung zeigt statt nur der ersten. Die Seite ist an keinen Zeitraum gebunden: Sie enthält Beziehungen, die von Hand über die API hinzugefügt wurden, und archivierte Nachbarn. Ein Nachbar, der nicht mehr im Inventar ist, wird mit seinem Schlüssel angezeigt.
+
+## Alle Agenten in einer Liste sehen
+
+**Flotte** listet alles auf, was Sie installiert oder verbunden haben, damit Daten bei OneUptime ankommen: Agenten und Collectors, was eine Sonde ohne Agent ausliest, benutzerdefinierte Sonden, Runner sowie Cloud-, Sicherheits- und Datenverbindungen. Was Ihr Eingreifen braucht, steht oben: was nichts mehr meldet und was einen Fehler meldet. Ein Server mit zwei Agenten, etwa dem Host-Collector und dem Docker-Agent, hat für jeden eine eigene Zeile, denn jeder kann für sich ausfallen.
+
+- **Einen unter Tausenden finden.** Grenzen Sie die Liste nach Status und Typ ein oder suchen Sie nach Name, Typ oder Version. Die Adresse der Seite behält Ihre Auswahl, sodass Sie sie als Lesezeichen speichern oder jemandem schicken können.
+- **Versionen aktuell halten.** **Update verfügbar** listet auf, was mit einer älteren Version läuft als der neuesten, die OneUptime kennt. **Upgraden** zeigt die Schritte, und Sie führen sie dort aus, wo der Agent läuft.
+- **Herausfinden, warum einer schweigt.** **Fehlerbehebung** zeigt, wann er zuletzt gesehen wurde, seinen letzten Fehler und was zu prüfen ist.
+
+### Erfahren, wenn ein Agent nichts mehr meldet
+
+Für alle Agenten einer Art genügt ein Monitor. Für Ihre Hosts:
+
+1. Öffnen Sie einen beliebigen Host unter **Produkte → Infrastruktur → Hosts** und gehen Sie zu **Empfehlungen**.
+2. Wählen Sie **Flottenweit (Alle Hosts)**, damit ein Monitor jeden Host abdeckt, auch die, die Sie später hinzufügen.
+3. Wählen Sie **Host Stopped Reporting**, legen Sie fest, wer alarmiert wird, und erstellen Sie ihn.
+
+Jeder Host, der 10 Minuten lang nichts sendet, öffnet dann einen eigenen Vorfall oder eine eigene Warnung, und beides wird gelöst, sobald seine Daten zurück sind. Dasselbe geht für Kubernetes-, Proxmox-, Ceph- und Docker-Swarm-Cluster, Docker- und Podman-Hosts, vCenter, OpenStack-Clouds, Speicher-Arrays, XCP-ng-Pools (**Pool Disconnected**) und Datenbanken (**Engine Metrics Stopped**).
+
+Der Rest wird auf andere Weise überwacht:
+
+| Was ausgefallen ist | Wer davon erfährt |
+| --- | --- |
+| Eine benutzerdefinierte Sonde | Ihre Eigentümer, nach etwa 3 Minuten, und noch einmal, wenn sie zurück ist. Um alarmiert zu werden, fügen Sie einen [Sondenstatus-Monitor](/docs/monitor/probe-status-monitor) hinzu. |
+| Ein Runner | Seine Eigentümer, nach 5 Minuten, und noch einmal, wenn er zurück ist. |
+| Der Infrastruktur-Agent | Wen sein [Server- / VM-Monitor](/docs/monitor/server-monitor) alarmiert, nach 3 Minuten. |
+| Eine Cloud-, Sicherheits- oder Datenverbindung | Niemand. In der Flotte steht sie oben, und der [Einrichtungsstatus](/docs/introduction/home#einrichtungsstatus) führt sie auf. |
+
+Eine Sonde oder ein Runner ohne Eigentümer benachrichtigt die Projektinhaber.
 
 ## Geräte aus Esper importieren
 

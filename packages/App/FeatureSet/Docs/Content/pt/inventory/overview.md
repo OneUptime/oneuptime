@@ -5,6 +5,7 @@ O inventário é uma única lista de tudo o que o OneUptime sabe sobre o seu amb
 :::cards
 - [Como os itens chegam ao inventário](#como-os-itens-chegam-ao-inventário): Descobertos, espelhados ou adicionados por você.
 - [Como se orientar](#como-se-orientar): As páginas do inventário e as páginas próprias de cada item.
+- [Ver todos os agentes em uma só lista](#ver-todos-os-agentes-em-uma-só-lista): O que parou de enviar dados, o que está desatualizado e como ser avisado.
 - [Importar dispositivos do Esper](#importar-dispositivos-do-esper): Todos os dispositivos Android e Apple que o seu locatário do Esper registra, mantidos atualizados.
 - [Importar dispositivos do Microsoft Intune](#importar-dispositivos-do-microsoft-intune): Todos os PCs com Windows, Macs, iPhones, iPads e dispositivos Android que o Intune gerencia, mantidos atualizados.
 - [Importar dispositivos do Workspace ONE UEM](#importar-dispositivos-do-workspace-one-uem): Todos os celulares, tablets e computadores que o Workspace ONE gerencia, mantidos atualizados.
@@ -62,7 +63,7 @@ Abra **Produtos → Recursos → Inventário**. O menu lateral tem estas página
 | --- | --- |
 | **Visão geral** | Quantos itens você tem, o que são, quantos ficaram em silêncio e o que foi adicionado mais recentemente. |
 | **Todos os itens** | Todos os itens. Pesquise por nome, descrição ou chave de identidade, filtre a lista por tipo, origem, status, localização ou campo personalizado e adicione um item manualmente. |
-| **Frota** | Cada agente, coletor, sonda personalizada, Runner e conexão de nuvem, segurança ou dados em uma única visão, com integridade, status da versão e orientação rápida de atualização ou solução de problemas. |
+| **Frota** | Cada agente, coletor, sonda personalizada, Runner e conexão que você configurou, com status e versão: [Ver todos os agentes em uma só lista](#ver-todos-os-agentes-em-uma-só-lista). |
 | **Dispositivos gerenciados** | As suas conexões de gerenciadores de dispositivos — Esper, Microsoft Intune, Workspace ONE UEM e SOTI MobiControl — e todos os dispositivos que elas importam, com o status, o grupo, o modelo e o sistema operacional de cada um. |
 | **Topologia** | Como os itens se conectam: os serviços, o que eles chamam e os hosts, pods e dispositivos em que rodam. |
 | **Em silêncio** | Os itens sem notícias há mais de um dia: itens descobertos que não enviaram telemetria e dispositivos que pararam de fazer check-in no gerenciador de dispositivos deles. |
@@ -104,6 +105,35 @@ Os mesmos dados são colunas da lista **Todos os itens**, ocultas até você ati
 ### Conexões
 
 A página **Conexões** de um item lista os seus vizinhos nas duas direções, agrupados em **Chamadas**, **Chamado por**, **Executado em** e **Relacionados**. Cada grupo mostra o seu total (um grupo com mais de 100.000 conexões mostra "100.000+"), e **Mostrar mais** percorre o restante, então um cluster, namespace ou nó movimentado mostra todas as conexões, e não só as primeiras. A página não se limita a um intervalo de tempo: inclui relações adicionadas manualmente pela API e vizinhos arquivados. Um vizinho que não está mais no inventário aparece pela sua chave.
+
+## Ver todos os agentes em uma só lista
+
+**Frota** lista tudo o que você instalou ou conectou para que os dados cheguem ao OneUptime: agentes e coletores, o que uma sonda lê sem agente, sondas personalizadas, Runners e conexões de nuvem, de segurança e de dados. O que precisa de atenção vem primeiro: o que parou de enviar dados e o que informa um erro. Um servidor com dois agentes, como o coletor de host e o agente Docker, tem uma linha para cada um, porque cada um pode parar por conta própria.
+
+- **Encontrar um entre milhares.** Restrinja a lista por status e por tipo, ou pesquise por nome, tipo ou versão. O endereço da página guarda o que você escolheu, então você pode salvá-lo nos favoritos ou enviá-lo a alguém.
+- **Manter as versões em dia.** **Atualização disponível** lista o que roda uma versão mais antiga que a mais nova que o OneUptime conhece. **Atualizar** mostra os passos, que você executa onde o agente está.
+- **Descobrir por que um está em silêncio.** **Solucionar problemas** mostra quando ele foi visto pela última vez, o último erro e o que verificar.
+
+### Ser avisado quando um agente para de enviar dados
+
+Basta um monitor para todos os agentes de um tipo. Para os seus hosts:
+
+1. Abra qualquer host em **Produtos → Infraestrutura → Hosts** e vá para **Recomendações**.
+2. Escolha **Toda a frota (Todos os hosts)**, para que um só monitor cubra todos os hosts, inclusive os que você adicionar depois.
+3. Selecione **Host Stopped Reporting**, escolha quem é acionado e crie-o.
+
+Cada host que não envia nada por 10 minutos abre então seu próprio incidente ou seu próprio alerta, que é resolvido quando os dados voltam. O mesmo vale para clusters Kubernetes, Proxmox, Ceph e Docker Swarm, hosts Docker e Podman, vCenters, nuvens OpenStack, arrays de armazenamento, pools XCP-ng (**Pool Disconnected**) e bancos de dados (**Engine Metrics Stopped**).
+
+O resto é vigiado de outras formas:
+
+| O que parou | Quem é avisado |
+| --- | --- |
+| Uma sonda personalizada | Seus proprietários, depois de cerca de 3 minutos, e de novo quando ela volta. Para ser acionado, adicione um [monitor de status de sondas](/docs/monitor/probe-status-monitor). |
+| Um Runner | Seus proprietários, depois de 5 minutos, e de novo quando ele volta. |
+| O agente de infraestrutura | Quem o [monitor de servidor / VM](/docs/monitor/server-monitor) dele aciona, depois de 3 minutos. |
+| Uma conexão de nuvem, de segurança ou de dados | Ninguém. A Frota a mostra primeiro, e [Saúde da configuração](/docs/introduction/home#saúde-da-configuração) a lista. |
+
+Uma sonda ou um Runner sem proprietários avisa os Proprietários do projeto.
 
 ## Importar dispositivos do Esper
 
