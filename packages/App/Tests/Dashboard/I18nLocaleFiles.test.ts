@@ -175,26 +175,58 @@ describe("adding keys to en.json", () => {
   });
 
   /*
-   * Features keep their keys together in en.json, and their tests pin those
-   * blocks, so a new key never lands inside one: it goes at the end.
+   * At the end of the file, the keys of any two branches met (#22185). Beside
+   * their neighbours they lie apart.
    */
-  test("puts new keys at the end of the file, in sorted order", () => {
+  test("puts a new key after the existing key that sorts right before it", () => {
     const { tree, added } = insertEnglishKeys(ENGLISH, {
       Deploy: "Deploy",
       "Monitors list": "Monitors list",
-      "A first": "A first",
+    });
+
+    expect(Object.keys(tree)).toEqual([
+      "common",
+      "Monitors",
+      "Monitors list",
+      "Delete",
+      "Deploy",
+      "Incidents",
+    ]);
+    expect(added).toEqual(["Deploy", "Monitors list"]);
+  });
+
+  test("keys with the same neighbour go in sorted order", () => {
+    const { tree } = insertEnglishKeys(ENGLISH, {
+      "Delete one": "Delete one",
+      Deletes: "Deletes",
+      "Delete all": "Delete all",
     });
 
     expect(Object.keys(tree)).toEqual([
       "common",
       "Monitors",
       "Delete",
+      "Delete all",
+      "Delete one",
+      "Deletes",
       "Incidents",
-      "A first",
-      "Deploy",
-      "Monitors list",
     ]);
-    expect(added).toEqual(["A first", "Deploy", "Monitors list"]);
+  });
+
+  test("a key that sorts before them all goes before the first flat key", () => {
+    const { tree } = insertEnglishKeys(ENGLISH, {
+      "A first": "A first",
+      "A second": "A second",
+    });
+
+    expect(Object.keys(tree)).toEqual([
+      "common",
+      "A first",
+      "A second",
+      "Monitors",
+      "Delete",
+      "Incidents",
+    ]);
   });
 
   test("a file with no flat keys takes them after its objects", () => {
@@ -257,9 +289,9 @@ describe("adding keys to en.json", () => {
   });
 
   /*
-   * Two branches that both add keys meet at the end of the file, which git
-   * reports as a conflict; merging the two sides gives the same file one
-   * extraction over both branches would have written.
+   * Whether git merges the two branches' files itself, or finds their keys
+   * after the same one and `npm run i18n:extract` merges the two sides: it is
+   * the file one extraction over both branches would have written.
    */
   test("keys added on two branches merge into what a run over both writes", () => {
     const ours: LocaleTree = insertEnglishKeys(ENGLISH, {
@@ -615,10 +647,10 @@ describe("merge conflicts", () => {
 
   /*
    * A branch moves a key into its feature's block and adds keys of its own,
-   * one after the moved key; the other adds keys at the end of the file
+   * one after the moved key; the other adds two beside their neighbours
    * (#13080). The moved key keeps its new place, the key added after it goes
-   * with it, and the new keys at the end merge in sorted order - whichever
-   * branch is merged into which.
+   * with it, and the new keys after the same one merge in sorted order -
+   * whichever branch is merged into which.
    */
   test("a key one branch moved keeps its new place, whichever way the merge goes", () => {
     const base: LocaleTree = {
@@ -644,6 +676,7 @@ describe("merge conflicts", () => {
       Alpha: "Alpha",
     }).tree;
     const expected: Array<string> = [
+      "Alpha",
       "Last Level",
       "Last Migrated Version",
       "Last Migrated At",
@@ -651,7 +684,6 @@ describe("merge conflicts", () => {
       "Delete",
       "Incidents",
       "Status",
-      "Alpha",
       "Version",
       "Zone",
     ];
@@ -664,7 +696,7 @@ describe("merge conflicts", () => {
     ).toEqual(expected);
   });
 
-  // The keys an extraction added at the end do not follow the last key away.
+  // Keys added after the last key do not follow it away.
   test("keys added at the end stay there when the other branch moves the last key", () => {
     const base: LocaleTree = { A: "A", B: "B", C: "C", Last: "Last" };
     const moving: LocaleTree = { A: "A", Last: "Last", B: "B", C: "C" };
