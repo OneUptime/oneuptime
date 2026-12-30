@@ -1,10 +1,10 @@
-# SLO Burn Rate Rules, Error Budget Policy and Overview fixture
+# SLO Burn Rate Rules, Error Budget Policy, Overview and Settings fixture
 
 An offline harness for the real
 `packages/App/FeatureSet/Dashboard/src/Pages/Slo/View/BurnRateRules.tsx` page, the
 Error Budget Policy page (`Pages/Slo/View/ErrorBudgetPolicy.tsx`), the SLO
-overview with its production layout and side menu, and the SLO list with its Bulk
-Actions (`Pages/Slo/Slos.tsx`). It bundles the
+overview and Settings with their production layout and side menu, and the SLO list with
+its Bulk Actions (`Pages/Slo/Slos.tsx`). It bundles the
 production component with esbuild, replaces only the `ModelAPI` / `API` data boundary
 with synthetic records, and serves it on `127.0.0.1:4213`. No Docker, no database, no
 sign-in — so it runs against a branch without touching a shared dev stack.
@@ -56,6 +56,16 @@ which the overview shows under its summary, with what the team does there and a 
 to the policy. With `?policy=frozen` it is in Budget exhausted with its budget
 overspent, and the overview's tier card says since when deployments are frozen, at
 desktop and phone widths.
+
+`ServiceHours.spec.ts` opens the same URL ending in `/settings`. An SLO is measured around
+the clock until its Service Hours card's dialog says Only during service hours, which
+starts with Monday to Friday, 09:00 to 17:00, in the reader's time zone. A shop's hours are
+set there - Monday to Saturday, a Sunday with hours of its own, the time zone, and the
+holiday calendar it is closed on - and the card and the overview then say them. A row
+without a day is refused under its days and nothing is sent (each save is recorded on
+`window.__sloSaves`), and going back to Around the clock removes the hours. With
+`?hours=shop` the SLO starts with those hours; the dialog and the overview are checked at
+1280, 768 and 390 pixels (#1599).
 
 ## Run it
 
