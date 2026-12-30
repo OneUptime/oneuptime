@@ -96,6 +96,9 @@ async fn every_scheduled_job_fails_while_its_stores_do_not_answer() -> TestResul
     let away = [
         ("CLICKHOUSE_HOST", "127.0.0.1"),
         ("CLICKHOUSE_PORT", nowhere.as_str()),
+        // Its locks are its own. On the Valkey that all tests share, another test's server may hold
+        // the lock of a job, which leaves its run out then and ends well (#22123).
+        ("VALKEY_HOST", ""),
         ("DISABLE_INSTANCE_CHECK_IN", "true"),
     ];
     let composition = composition(&services, &away).await?;

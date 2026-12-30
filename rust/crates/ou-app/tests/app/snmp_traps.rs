@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::support::{composition, Services, TestResult, LIMIT};
+use crate::support::{composition, queue_without_a_clock, Services, TestResult, LIMIT};
 
 const LINK_DOWN: &str = "1.3.6.1.6.3.1.1.5.3";
 
@@ -143,7 +143,7 @@ async fn a_server_judges_traps_whether_or_not_it_keeps_telemetry() -> TestResult
         let composition = composition(&services, &settings).await?;
         let pool = composition.datastores.postgres.clone();
         let switch = WatchedSwitch::new(&pool).await?;
-        workers::ensure_queue(&pool).await?;
+        queue_without_a_clock(&pool).await?;
         let jobs = workers::start(&composition).await?;
         switch.says_that_a_port_is_down(&pool).await?;
         composition.gate.begin_shutdown();
