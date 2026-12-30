@@ -102,7 +102,7 @@ vCenter 每个采集间隔(默认 2 分钟)读取一次，因此 1 分钟的窗�
 | 数据存储 | `vcenter.datacenter.name`、`vcenter.datastore.name` |
 | 资源池 | `vcenter.datacenter.name`、`vcenter.resource_pool.name`、`vcenter.resource_pool.inventory_path`(+ `vcenter.cluster.name` 或 `vcenter.host.name`) |
 
-在监视器过滤器和分组键中，资源属性以 `resource.` 开头(`resource.vcenter.host.name`)，而数据点属性不以它开头(`disk_state`、`power_state`、`status`、`effective`、`direction`、`object`、`type`)。布尔属性 `effective` 以文本 `"true"` 或 `"false"` 存储，因此请用文本过滤它。按标识属性过滤可定位一个对象，按它分组则可分别判断每个对象。
+在监视器过滤器和分组键中，资源属性以 `resource.` 开头(`resource.vcenter.host.name`)，而数据点属性不以它开头(`disk_state`、`power_state`、`status`、`effective`、`direction`、`object`、`type`、`vcenter.alarm.state`、`vcenter.problem.name`)。布尔属性 `effective` 以文本 `"true"` 或 `"false"` 存储，因此请用文本过滤它。按标识属性过滤可定位一个对象，按它分组则可分别判断每个对象。
 
 ## 预置警报模板
 
@@ -156,13 +156,13 @@ VM Memory Swapping 和 Resource Pool Memory Swapped 过去只要有任何已换�
 
 ## 采集的指标
 
-下面的指标是监视器表单提供的目录：接收器的 `vcenter.*` 序列，以及 OneUptime 写入的交换速率 `oneuptime.vmware.*`。单位是接收器自己的单位：`MHz`、`%`、`MiBy`(MiB)、`By`(字节)、`KiBy`、`ms`、`us`(微秒)、`{KiBy/s}`、`By/s` 和计数。标记为 _默认关闭_ 的指标在你于代理的 `otel-collector-config.yaml` 中开启之前不会被采集；随附的配置已经开启了 `vcenter.host.memory.capacity`。
+下面的指标是监视器表单提供的目录：接收器的 `vcenter.*` 序列，以及 OneUptime 写入的交换速率 `oneuptime.vmware.*`。单位是接收器自己的单位：`MHz`、`%`、`MiBy`(MiB)、`By`(字节)、`KiBy`、`ms`、`us`(微秒)、`{KiBy/s}`、`By/s` 和计数。标记为 _默认关闭_ 的指标在你于代理的 `otel-collector-config.yaml` 中开启之前不会被采集；随附的配置已经开启了 `vcenter.host.memory.capacity`、`vcenter.host.alarm.count` 和 `vcenter.datastore.alarm.count`。
 
 ### 数据中心
 
 | 指标 | 单位 | 描述 |
 | --- | --- | --- |
-| `vcenter.datacenter.cluster.count` | `{clusters}` | 数据中心中的集群，按 `status`(`red` / `yellow` / `green` / `gray`)细分。求和得到总数；过滤 `status = red` 可得到有严重警报的集群 |
+| `vcenter.datacenter.cluster.count` | `{clusters}` | 数据中心中的集群，按 `status`(`red` / `yellow` / `green` / `gray`)细分。求和得到总数；过滤 `status = red` 可得到有严重问题的集群 |
 | `vcenter.datacenter.cpu.limit` | `MHz` | 数据中心在所有 ESXi 主机上可用的 CPU 总量 |
 | `vcenter.datacenter.datastore.count` | `{datastores}` | 数据中心中的数据存储 |
 | `vcenter.datacenter.disk.space` | `By` | 整个数据中心的数据存储空间，按 `disk_state`(`used` / `available`)细分。used ÷ (used + available) 是整个数据中心的存储利用率 |
@@ -181,6 +181,7 @@ VM Memory Swapping 和 Resource Pool Memory Swapped 过去只要有任何已换�
 | `vcenter.cluster.memory.limit` | `By` | 集群中每台 ESXi 主机的物理内存总量 |
 | `vcenter.cluster.vm.count` | `{virtual_machines}` | 集群中的虚拟机，按 `power_state` 细分。求和得到总数；过滤 `power_state = on` 可得到正在运行的 VM |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | 集群中的虚拟机模板 |
+| `vcenter.cluster.problem` | `{problems}` | vCenter 在该对象上报告的每个问题（已触发的警报或配置问题）对应一个 1。具体是哪个问题，由数据点属性 `vcenter.problem.name`、`vcenter.problem.type`（`alarm` / `configuration-issue`）和 `vcenter.problem.severity`（`critical` / `warning`）说明。没有问题时不发送任何数据。只有由探测器采集的 vCenter 才有此指标 |
 
 ### 主机(ESXi)
 
@@ -206,6 +207,8 @@ VM Memory Swapping 和 Resource Pool Memory Swapped 过去只要有任何已换�
 | `vcenter.host.network.usage` | `{KiBy/s}` | 主机所有 NIC 的发送与接收合计速率，按 `object` |
 | `vcenter.host.memory.swap_in.rate` | `By/s` | 主机从其交换文件读回已换出内存的速度，取自 vSphere 的 `mem.swapinRate`，为自上次采集以来的平均值。仅由探测器发送：代理的接收器不读取它 |
 | `vcenter.host.memory.swap_out.rate` | `By/s` | 主机将内存换出到其交换文件的速度，取自 vSphere 的 `mem.swapoutRate`，为自上次采集以来的平均值。仅由探测器发送 |
+| `vcenter.host.alarm.count` | `{alarms}` | vCenter 中在 ESXi 主机上触发的警报数，按数据点属性 `vcenter.alarm.state` 拆分（`red` = 严重、`yellow` = 警告）。没有警报时为 0。上游默认禁用；OneUptime 代理配置从版本 0.167.2 起启用它 |
+| `vcenter.host.problem` | `{problems}` | vCenter 在该对象上报告的每个问题（已触发的警报或配置问题）对应一个 1。具体是哪个问题，由数据点属性 `vcenter.problem.name`、`vcenter.problem.type`（`alarm` / `configuration-issue`）和 `vcenter.problem.severity`（`critical` / `warning`）说明。没有问题时不发送任何数据。只有由探测器采集的 vCenter 才有此指标 |
 
 ### 虚拟机
 
@@ -234,6 +237,7 @@ VM Memory Swapping 和 Resource Pool Memory Swapped 过去只要有任何已换�
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM 的发送与接收合计速率，按 `object` |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | 主机现在将 VM 的内存换出到磁盘的速度：由探测器采集 vCenter 时为 vSphere 的 `mem.swapoutRate`，否则根据两次报告之间 `vcenter.vm.memory.swapped` 的增长计算得出。由 OneUptime 写入，带有 `source` 属性(`vsphere` 或 `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM 读回其已换出内存的速度：vSphere 的 `mem.swapinRate`，否则根据其已换出内存的减少计算得出。由 OneUptime 写入，带有 `source` 属性 |
+| `vcenter.vm.problem` | `{problems}` | vCenter 在该对象上报告的每个问题（已触发的警报或配置问题）对应一个 1。具体是哪个问题，由数据点属性 `vcenter.problem.name`、`vcenter.problem.type`（`alarm` / `configuration-issue`）和 `vcenter.problem.severity`（`critical` / `warning`）说明。没有问题时不发送任何数据。只有由探测器采集的 vCenter 才有此指标 |
 
 ### 数据存储
 
@@ -241,6 +245,8 @@ VM Memory Swapping 和 Resource Pool Memory Swapped 过去只要有任何已换�
 | --- | --- | --- |
 | `vcenter.datastore.disk.usage` | `By` | 数据存储上的空间，按 `disk_state`(`used` / `available`)细分。used + available 是数据存储的容量 |
 | `vcenter.datastore.disk.utilization` | `%` | 数据存储容量中已使用的百分比(0–100)。写满的数据存储会暂停每个向其写入的 VM，因此请在远未达到 100% 之前警报 |
+| `vcenter.datastore.alarm.count` | `{alarms}` | vCenter 中在数据存储上触发的警报数，按数据点属性 `vcenter.alarm.state` 拆分（`red` = 严重、`yellow` = 警告）。没有警报时为 0。上游默认禁用；OneUptime 代理配置从版本 0.167.2 起启用它 |
+| `vcenter.datastore.problem` | `{problems}` | vCenter 在该对象上报告的每个问题（已触发的警报或配置问题）对应一个 1。具体是哪个问题，由数据点属性 `vcenter.problem.name`、`vcenter.problem.type`（`alarm` / `configuration-issue`）和 `vcenter.problem.severity`（`critical` / `warning`）说明。没有问题时不发送任何数据。只有由探测器采集的 vCenter 才有此指标 |
 
 ### 资源池
 

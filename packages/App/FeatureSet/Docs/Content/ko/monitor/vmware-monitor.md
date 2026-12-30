@@ -102,7 +102,7 @@ vCenter는 수집 간격(기본 2분)마다 한 번 읽히므로, 1분 기간에
 | 데이터스토어 | `vcenter.datacenter.name`, `vcenter.datastore.name` |
 | 리소스 풀 | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path`(+ `vcenter.cluster.name` 또는 `vcenter.host.name`) |
 
-모니터 필터와 그룹화 키에서 리소스 속성은 `resource.` 로 시작하지만(`resource.vcenter.host.name`), 데이터 포인트 속성은 그렇지 않습니다(`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`). 불리언 속성 `effective` 는 텍스트 `"true"` 또는 `"false"` 로 저장되므로 텍스트로 필터링하세요. 개체 하나를 대상으로 하려면 식별 속성으로 필터링하고, 각 개체를 따로 판단하려면 식별 속성으로 그룹화하세요.
+모니터 필터와 그룹화 키에서 리소스 속성은 `resource.` 로 시작하지만(`resource.vcenter.host.name`), 데이터 포인트 속성은 그렇지 않습니다(`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`). 불리언 속성 `effective` 는 텍스트 `"true"` 또는 `"false"` 로 저장되므로 텍스트로 필터링하세요. 개체 하나를 대상으로 하려면 식별 속성으로 필터링하고, 각 개체를 따로 판단하려면 식별 속성으로 그룹화하세요.
 
 ## 미리 만든 경고 템플릿
 
@@ -156,13 +156,13 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 
 ## 수집되는 메트릭
 
-아래 메트릭은 모니터 양식이 제공하는 카탈로그입니다. 리시버의 `vcenter.*` 시리즈와 OneUptime이 `oneuptime.vmware.*`로 기록하는 스왑 속도입니다. 단위는 리시버 자체의 단위로, `MHz`, `%`, `MiBy`(메비바이트), `By`(바이트), `KiBy`, `ms`, `us`(마이크로초), `{KiBy/s}`, `By/s`, 그리고 개수입니다. _기본적으로 꺼짐_ 으로 표시된 메트릭은 에이전트의 `otel-collector-config.yaml` 에서 켤 때까지 수집되지 않으며, 함께 제공되는 구성은 이미 `vcenter.host.memory.capacity` 를 켜 둡니다.
+아래 메트릭은 모니터 양식이 제공하는 카탈로그입니다. 리시버의 `vcenter.*` 시리즈와 OneUptime이 `oneuptime.vmware.*`로 기록하는 스왑 속도입니다. 단위는 리시버 자체의 단위로, `MHz`, `%`, `MiBy`(메비바이트), `By`(바이트), `KiBy`, `ms`, `us`(마이크로초), `{KiBy/s}`, `By/s`, 그리고 개수입니다. _기본적으로 꺼짐_ 으로 표시된 메트릭은 에이전트의 `otel-collector-config.yaml` 에서 켤 때까지 수집되지 않으며, 함께 제공되는 구성은 이미 `vcenter.host.memory.capacity`, `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` 를 켜 둡니다.
 
 ### 데이터센터
 
 | 메트릭 | 단위 | 설명 |
 | --- | --- | --- |
-| `vcenter.datacenter.cluster.count` | `{clusters}` | 데이터센터의 클러스터. `status`(`red` / `yellow` / `green` / `gray`)별로 나뉩니다. 합하면 총수이며, `status = red` 로 필터링하면 심각 경보가 있는 클러스터를 볼 수 있습니다 |
+| `vcenter.datacenter.cluster.count` | `{clusters}` | 데이터센터의 클러스터. `status`(`red` / `yellow` / `green` / `gray`)별로 나뉩니다. 합하면 총수이며, `status = red` 로 필터링하면 심각한 문제가 있는 클러스터를 볼 수 있습니다 |
 | `vcenter.datacenter.cpu.limit` | `MHz` | 모든 ESXi 호스트에 걸쳐 데이터센터가 쓸 수 있는 CPU 총량 |
 | `vcenter.datacenter.datastore.count` | `{datastores}` | 데이터센터의 데이터스토어 |
 | `vcenter.datacenter.disk.space` | `By` | 데이터센터 전체의 데이터스토어 공간. `disk_state`(`used` / `available`)별로 나뉩니다. used ÷ (used + available)가 데이터센터 전체의 스토리지 사용률입니다 |
@@ -181,6 +181,7 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 | `vcenter.cluster.memory.limit` | `By` | 클러스터의 모든 ESXi 호스트의 물리 메모리 총량 |
 | `vcenter.cluster.vm.count` | `{virtual_machines}` | 클러스터의 가상 머신. `power_state` 별로 나뉩니다. 합하면 총수이며, `power_state = on` 으로 필터링하면 실행 중인 VM을 볼 수 있습니다 |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | 클러스터의 가상 머신 템플릿 |
+| `vcenter.cluster.problem` | `{problems}` | vCenter가 개체에 대해 보고하는 문제(트리거된 경보 또는 구성 문제)마다 1입니다. 어떤 문제인지는 데이터 포인트 속성 `vcenter.problem.name`, `vcenter.problem.type`(`alarm` / `configuration-issue`), `vcenter.problem.severity`(`critical` / `warning`)가 알려 줍니다. 문제가 없는 동안은 아무것도 전송되지 않습니다. 프로브가 수집하는 vCenter에만 있습니다 |
 
 ### 호스트(ESXi)
 
@@ -206,6 +207,8 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 | `vcenter.host.network.usage` | `{KiBy/s}` | 호스트의 NIC 전체에서 보내기와 받기를 합한 속도(`object` 별) |
 | `vcenter.host.memory.swap_in.rate` | `By/s` | 호스트가 스왑 파일에서 스왑된 메모리를 다시 읽는 속도. 이전 수집 이후 평균한 vSphere의 `mem.swapinRate` 값. 프로브만 보내며, 에이전트의 리시버는 이 값을 읽지 않음 |
 | `vcenter.host.memory.swap_out.rate` | `By/s` | 호스트가 메모리를 스왑 파일로 스왑 아웃하는 속도. 이전 수집 이후 평균한 vSphere의 `mem.swapoutRate` 값. 프로브만 보냄 |
+| `vcenter.host.alarm.count` | `{alarms}` | vCenter에서 ESXi 호스트에 트리거된 경보 수로, 데이터 포인트 속성 `vcenter.alarm.state`(`red` = 심각, `yellow` = 경고)별로 나뉩니다. 경보가 없는 동안은 0입니다. 업스트림에서는 기본적으로 꺼져 있지만, OneUptime 에이전트 설정이 버전 0.167.2부터 이를 켭니다 |
+| `vcenter.host.problem` | `{problems}` | vCenter가 개체에 대해 보고하는 문제(트리거된 경보 또는 구성 문제)마다 1입니다. 어떤 문제인지는 데이터 포인트 속성 `vcenter.problem.name`, `vcenter.problem.type`(`alarm` / `configuration-issue`), `vcenter.problem.severity`(`critical` / `warning`)가 알려 줍니다. 문제가 없는 동안은 아무것도 전송되지 않습니다. 프로브가 수집하는 vCenter에만 있습니다 |
 
 ### 가상 머신
 
@@ -234,6 +237,7 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 | `vcenter.vm.network.usage` | `{KiBy/s}` | VM의 보내기와 받기를 합한 속도(`object` 별) |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s` | 호스트가 지금 VM의 메모리를 디스크로 스왑 아웃하는 속도. 프로브가 vCenter를 수집하면 vSphere의 `mem.swapoutRate`, 그렇지 않으면 두 보고 사이 `vcenter.vm.memory.swapped`의 증가량으로 계산. OneUptime이 기록하며 `source` 속성(`vsphere` 또는 `derived`)이 있음 |
 | `oneuptime.vmware.vm.memory.swap_in.rate` | `By/s` | VM이 스왑된 메모리를 다시 읽는 속도. vSphere의 `mem.swapinRate`, 그렇지 않으면 스왑된 메모리의 감소량으로 계산. OneUptime이 기록하며 `source` 속성이 있음 |
+| `vcenter.vm.problem` | `{problems}` | vCenter가 개체에 대해 보고하는 문제(트리거된 경보 또는 구성 문제)마다 1입니다. 어떤 문제인지는 데이터 포인트 속성 `vcenter.problem.name`, `vcenter.problem.type`(`alarm` / `configuration-issue`), `vcenter.problem.severity`(`critical` / `warning`)가 알려 줍니다. 문제가 없는 동안은 아무것도 전송되지 않습니다. 프로브가 수집하는 vCenter에만 있습니다 |
 
 ### 데이터스토어
 
@@ -241,6 +245,8 @@ VM Memory Swapping과 Resource Pool Memory Swapped는 예전에는 스왑된 메
 | --- | --- | --- |
 | `vcenter.datastore.disk.usage` | `By` | 데이터스토어의 공간. `disk_state`(`used` / `available`)별로 나뉩니다. used + available이 데이터스토어의 용량입니다 |
 | `vcenter.datastore.disk.utilization` | `%` | 데이터스토어 용량 중 사용 중인 비율(0–100). 가득 찬 데이터스토어는 거기에 쓰는 모든 VM을 일시 중지시키므로, 100%가 되기 훨씬 전에 경고를 보내세요 |
+| `vcenter.datastore.alarm.count` | `{alarms}` | vCenter에서 데이터스토어에 트리거된 경보 수로, 데이터 포인트 속성 `vcenter.alarm.state`(`red` = 심각, `yellow` = 경고)별로 나뉩니다. 경보가 없는 동안은 0입니다. 업스트림에서는 기본적으로 꺼져 있지만, OneUptime 에이전트 설정이 버전 0.167.2부터 이를 켭니다 |
+| `vcenter.datastore.problem` | `{problems}` | vCenter가 개체에 대해 보고하는 문제(트리거된 경보 또는 구성 문제)마다 1입니다. 어떤 문제인지는 데이터 포인트 속성 `vcenter.problem.name`, `vcenter.problem.type`(`alarm` / `configuration-issue`), `vcenter.problem.severity`(`critical` / `warning`)가 알려 줍니다. 문제가 없는 동안은 아무것도 전송되지 않습니다. 프로브가 수집하는 vCenter에만 있습니다 |
 
 ### 리소스 풀
 

@@ -1,13 +1,15 @@
-//! OTLP/JSON metric builder matching OpenTelemetry `vcenterreceiver` 0.161.0 + OneUptime's
-//! swap-rate metrics (`VCenterMetricDefinitions.ts`, `OneUptimeVCenterMetricDefinitions.ts`,
-//! and `VMwareOtlpBuilder.ts` at `9d77202ce4e`).
+//! OTLP/JSON metric builder matching OpenTelemetry `vcenterreceiver` 0.161.0, its alarm counts of
+//! 0.167.0, OneUptime's swap-rate metrics (`VCenterMetricDefinitions.ts`,
+//! `OneUptimeVCenterMetricDefinitions.ts`, and `VMwareOtlpBuilder.ts` at `9d77202ce4e`) and what
+//! vCenter reports as wrong on an object, by name (`vcenter.host.problem` and its like).
 
 use crate::vmware::inventory::{
     VMwareComputeResource, VMwareDatacenter, VMwareHost, VMwareInventorySnapshot,
     VMwareResourcePool, VMwareSwapRates, VMwareVirtualMachine, VMwareVsanMetric,
 };
-use crate::vmware::soap::{PerfEntityMetric, PerfSeries};
-use chrono::{DateTime, Utc};
+use crate::vmware::problems::{VMwareProblemSeverity, VMwareProblemType};
+use crate::vmware::soap::{MoRef, PerfEntityMetric, PerfSeries};
+use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 use MetricKind::{Gauge, Sum};
@@ -82,6 +84,12 @@ fn get_vcenter_cluster_datacenter_metric_definition(name: &str) -> Option<VCente
             description: "The available memory of the cluster.",
             unit: "By",
             kind: Sum,
+            value_type: Int,
+        },
+        "vcenter.cluster.problem" => VCenterMetricDefinition {
+            description: "One for each problem vCenter reports on the cluster, by name: an alarm triggered on it or a configuration issue.",
+            unit: "{problems}",
+            kind: Gauge,
             value_type: Int,
         },
         "vcenter.cluster.vm.count" => VCenterMetricDefinition {
@@ -162,6 +170,18 @@ fn get_vcenter_cluster_datacenter_metric_definition(name: &str) -> Option<VCente
             kind: Sum,
             value_type: Int,
         },
+        "vcenter.datastore.alarm.count" => VCenterMetricDefinition {
+            description: "The number of triggered alarms on the datastore.",
+            unit: "{alarms}",
+            kind: Sum,
+            value_type: Int,
+        },
+        "vcenter.datastore.problem" => VCenterMetricDefinition {
+            description: "One for each problem vCenter reports on the datastore, by name: an alarm triggered on it or a configuration issue.",
+            unit: "{problems}",
+            kind: Gauge,
+            value_type: Int,
+        },
         "vcenter.datastore.disk.usage" => VCenterMetricDefinition {
             description: "The amount of space in the datastore.",
             unit: "By",
@@ -181,6 +201,18 @@ fn get_vcenter_cluster_datacenter_metric_definition(name: &str) -> Option<VCente
 
 fn get_vcenter_host_metric_definition(name: &str) -> Option<VCenterMetricDefinition> {
     let def = match name {
+        "vcenter.host.alarm.count" => VCenterMetricDefinition {
+            description: "The number of triggered alarms on the host.",
+            unit: "{alarms}",
+            kind: Sum,
+            value_type: Int,
+        },
+        "vcenter.host.problem" => VCenterMetricDefinition {
+            description: "One for each problem vCenter reports on the ESXi host, by name: an alarm triggered on it or a configuration issue.",
+            unit: "{problems}",
+            kind: Gauge,
+            value_type: Int,
+        },
         "vcenter.host.cpu.capacity" => VCenterMetricDefinition {
             description: "Total CPU capacity of the host system.",
             unit: "MHz",
@@ -474,6 +506,12 @@ fn get_vcenter_pool_and_vm_metric_definition(name: &str) -> Option<VCenterMetric
             description: "The network utilization combined transmit and receive rates during an interval.",
             unit: "{KiBy/s}",
             kind: Sum,
+            value_type: Int,
+        },
+        "vcenter.vm.problem" => VCenterMetricDefinition {
+            description: "One for each problem vCenter reports on the virtual machine, by name: an alarm triggered on it or a configuration issue.",
+            unit: "{problems}",
+            kind: Gauge,
             value_type: Int,
         },
         "vcenter.vm.vsan.latency.avg" => VCenterMetricDefinition {
@@ -825,6 +863,7 @@ impl OtlpBuildCtx<'_> {
                     );
                 }
             }
+            record_problems(&mut b, dc, &ds.mo_ref, "datastore", &now);
             self.emit(
                 b,
                 &[
@@ -1091,6 +1130,7 @@ impl OtlpBuildCtx<'_> {
                 record_vsan(&mut b, vsan, "host");
             }
         }
+        record_problems(&mut b, dc, &host.mo_ref, "host", now);
         self.emit(b, &attrs);
     }
 
@@ -1245,6 +1285,7 @@ impl OtlpBuildCtx<'_> {
                     record_vsan(&mut b, vsan, "vm");
                 }
             }
+            record_problems(&mut b, dc, &vm.mo_ref, "vm", now);
         }
         self.emit(b, &attrs);
     }
@@ -1323,6 +1364,7 @@ impl OtlpBuildCtx<'_> {
                 }
             }
         }
+        record_problems(&mut b, dc, &compute.mo_ref, "cluster", now);
         self.emit(
             b,
             &[
@@ -1428,6 +1470,67 @@ impl OtlpBuildCtx<'_> {
                 record_perf_value(b, is_host, name.as_str(), raw_val as f64, series, &time);
             }
         }
+    }
+}
+
+/// What vCenter reports as wrong on an object of `kind`: how many alarms are triggered on a host
+/// or a datastore, none of them too, as the receiver counts them; and each problem by its name,
+/// which the receiver does not tell. Nothing when the probe could not read it.
+fn record_problems(
+    b: &mut ResourceMetricsBuilder,
+    dc: &VMwareDatacenter,
+    mo_ref: &MoRef,
+    kind: &str,
+    now: &str,
+) {
+    let Some(problems) = &dc.problems else {
+        return;
+    };
+    let own = problems
+        .get(&mo_ref.value)
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    if matches!(kind, "host" | "datastore") {
+        for severity in VMwareProblemSeverity::ALL {
+            let triggered = own.iter().filter(|problem| {
+                problem.problem_type == VMwareProblemType::Alarm && problem.severity == severity
+            });
+            b.record(
+                &format!("vcenter.{kind}.alarm.count"),
+                Some(triggered.count() as f64),
+                now,
+                &[("vcenter.alarm.state", AttrVal::Str(severity.status()))],
+            );
+        }
+    }
+    for problem in own {
+        let started_at = problem
+            .started_at
+            .map(|time| time.to_rfc3339_opts(SecondsFormat::Secs, true));
+        let mut attrs = vec![
+            (
+                "vcenter.problem.type",
+                AttrVal::Str(problem.problem_type.as_str()),
+            ),
+            (
+                "vcenter.problem.severity",
+                AttrVal::Str(problem.severity.as_str()),
+            ),
+            ("vcenter.problem.name", AttrVal::Str(&problem.name)),
+        ];
+        if let Some(system_name) = &problem.system_name {
+            attrs.push(("vcenter.problem.system_name", AttrVal::Str(system_name)));
+        }
+        if let Some(started_at) = &started_at {
+            attrs.push(("vcenter.problem.started_at", AttrVal::Str(started_at)));
+        }
+        if problem.problem_type == VMwareProblemType::Alarm {
+            attrs.push((
+                "vcenter.problem.acknowledged",
+                AttrVal::Bool(problem.is_acknowledged),
+            ));
+        }
+        b.record(&format!("vcenter.{kind}.problem"), Some(1.0), now, &attrs);
     }
 }
 

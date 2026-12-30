@@ -18,9 +18,9 @@ import { describePageLanguages } from "../SuiteHelpers/LocaleChunks";
  * So, read the way a vSphere administrator reads them: the vCenter's
  * Overview says what needs attention first, the most urgent first - an ESXi
  * host vCenter has lost, a datastore nearly full, a VM the host swaps, what
- * a datacenter's own alarms count - with one step to each part's page or
- * list; how many clustered hosts DRS and HA can use, and why the others are
- * not; each host's state and load. The lists say each part's state in
+ * vCenter itself reports - with one step to each part's page or list; how
+ * many clustered hosts DRS and HA can use, and why the others are not; each
+ * host's state and load. The lists say each part's state in
  * vCenter's words with why it needs a look under it, and fit a laptop beside
  * the side menu. A host's, a VM's, a datastore's and a cluster's own page
  * says who it is and where it sits, what on it needs a look, how busy or
@@ -64,6 +64,7 @@ function clusterPath(datacenter: string, name: string): string {
 // The busy vCenter's attention list, most urgent first (Fixture/Data.js).
 const BUSY_ATTENTION: Array<{ key: string; severity: string }> = [
   { key: "Datacenter:datacenter/dc-east:hosts", severity: "critical" },
+  { key: "Datacenter:datacenter/dc-east:clusters", severity: "critical" },
   { key: "Host:host/dc-east/esx03.acme.example", severity: "critical" },
   { key: "Datastore:datastore/dc-east/ds-prod-01", severity: "critical" },
   { key: `VirtualMachine:${vmId(1)}`, severity: "critical" },
@@ -442,25 +443,28 @@ test.describe("the vCenter's Overview", () => {
     );
     await expect(
       page.getByTestId("vmware-needs-attention-summary").locator("span"),
-    ).toHaveText(["4 critical", "8 to look at"]);
+    ).toHaveText(["5 critical", "8 to look at"]);
 
     // Six rows first, the rest one click away.
     expect(await attentionRows(card)).toEqual(BUSY_ATTENTION.slice(0, 6));
     await expect(page.getByTestId("vmware-needs-attention-toggle")).toHaveText(
-      "Show 6 more",
+      "Show 7 more",
     );
     await page.getByTestId("vmware-needs-attention-toggle").click();
     expect(await attentionRows(card)).toEqual(BUSY_ATTENTION);
 
-    // Each row says why, in vCenter's words.
+    /*
+     * Each row says why, in vCenter's words. A lost host is counted once, by
+     * its own row.
+     */
     const reasonsOf: (key: string) => Locator = (key: string): Locator => {
       return card
         .locator(`[data-key="${key}"]`)
         .getByTestId("vmware-needs-attention-reason");
     };
     await expect(reasonsOf("Datacenter:datacenter/dc-east:hosts")).toHaveText([
-      "1 host with a critical alarm",
-      "1 host with a warning alarm",
+      "1 host with a critical problem",
+      "2 hosts with a warning",
     ]);
     await expect(reasonsOf("Host:host/dc-east/esx03.acme.example")).toHaveText(
       "Not responding",
@@ -512,6 +516,16 @@ test.describe("the vCenter's Overview", () => {
       .click();
     await expect(page).toHaveURL((url: URL): boolean => {
       return url.pathname === `${VCENTER_PATH}/hosts`;
+    });
+
+    await openOverview(page);
+    await page
+      .getByTestId("vmware-needs-attention")
+      .locator('[data-key="Datacenter:datacenter/dc-east:clusters"]')
+      .getByRole("link")
+      .click();
+    await expect(page).toHaveURL((url: URL): boolean => {
+      return url.pathname === `${VCENTER_PATH}/clusters`;
     });
 
     await openOverview(page);
@@ -950,6 +964,415 @@ test.describe("the lists", () => {
       ),
     ).toBe(AMBER_700);
     await expectTablesFitTheirCards(page);
+  });
+});
+
+/*
+ * What vCenter itself reports as wrong, its triggered alarms and its
+ * configuration issues (#21623), as far as what collects the vCenter tells
+ * OneUptime (Fixture/Data.js, scenario.problems): what Needs attention names
+ * is what its list and its page show, and where which one is not told, the
+ * list says so and how to find out.
+ */
+const PROBLEMS_NOTE: string = "vmware-unnamed-parts-note";
+
+// A list's rows, as name and reason, in order.
+async function reasonsOfList(
+  page: Page,
+): Promise<Array<{ name: string; reason: string }>> {
+  await expect(page.locator("table tbody tr").first()).toBeVisible();
+  return await page
+    .locator("table tbody tr")
+    .evaluateAll(
+      (rows: Array<Element>): Array<{ name: string; reason: string }> => {
+        return rows.map((row: Element) => {
+          return {
+            name: row.querySelector("a")?.textContent || "",
+            reason:
+              row.querySelector('[data-testid="resource-status-reason"]')
+                ?.textContent || "",
+          };
+        });
+      },
+    );
+}
+
+// The problems of a part's page, as severity, name and facts, in order.
+async function problemsOfPage(
+  page: Page,
+): Promise<Array<{ severity: string; name: string; facts: string }>> {
+  await expect(page.getByTestId("vmware-problems")).toBeVisible();
+  return await page
+    .getByTestId("vmware-problem")
+    .evaluateAll(
+      (
+        items: Array<Element>,
+      ): Array<{ severity: string; name: string; facts: string }> => {
+        const textOf: (item: Element, testId: string) => string = (
+          item: Element,
+          testId: string,
+        ): string => {
+          return (
+            item.querySelector(`[data-testid="${testId}"]`)?.textContent || ""
+          ).replace(/\u00A0/g, " ");
+        };
+        return items.map((item: Element) => {
+          return {
+            severity: item.getAttribute("data-severity") || "",
+            name: textOf(item, "vmware-problem-name"),
+            facts: textOf(item, "vmware-problem-facts"),
+          };
+        });
+      },
+    );
+}
+
+async function linksOf(scope: Locator): Promise<Array<[string, string]>> {
+  return await scope
+    .getByRole("link")
+    .evaluateAll((links: Array<Element>): Array<[string, string]> => {
+      return links.map((link: Element): [string, string] => {
+        return [link.textContent || "", link.getAttribute("href") || ""];
+      });
+    });
+}
+
+test.describe("what vCenter itself reports as wrong", () => {
+  test("from a probe: Needs attention names the host and its alarm, its page lists them all, and the list has it first", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openOverview(page, "problems=probe");
+    const card: Locator = page.getByTestId("vmware-needs-attention");
+    await expect(
+      page.getByTestId("vmware-needs-attention-summary").locator("span"),
+    ).toHaveText(["5 critical", "9 to look at"]);
+    await page.getByTestId("vmware-needs-attention-toggle").click();
+
+    // Every part by name, no datacenter with an anonymous count.
+    const rows: Array<{ key: string; severity: string }> =
+      await attentionRows(card);
+    expect(
+      rows.filter((row: { key: string }): boolean => {
+        return row.key.startsWith("Datacenter:");
+      }),
+    ).toEqual([]);
+    expect(rows.slice(0, 3)).toEqual([
+      { key: "Cluster:cluster/dc-east/dev-cluster", severity: "critical" },
+      { key: "Host:host/dc-east/esx02.acme.example", severity: "critical" },
+      { key: "Host:host/dc-east/esx03.acme.example", severity: "critical" },
+    ]);
+
+    const reasonsOf: (key: string) => Locator = (key: string): Locator => {
+      return card
+        .locator(`[data-key="${key}"]`)
+        .getByTestId("vmware-needs-attention-reason");
+    };
+    // An alarm is called one, a configuration issue is not.
+    await expect(reasonsOf("Cluster:cluster/dc-east/dev-cluster")).toHaveText([
+      /^Insufficient resources to satisfy vSphere HA failover level…$/,
+      "1 host not effective",
+    ]);
+    // Its CPU alarm says no more than the CPU does.
+    await expect(reasonsOf("Host:host/dc-east/esx02.acme.example")).toHaveText([
+      "Alarm: Host hardware power status",
+      "CPU at 94%",
+    ]);
+    // The alarm of a host vCenter lost says no more than its status does.
+    await expect(reasonsOf("Host:host/dc-east/esx03.acme.example")).toHaveText(
+      "Not responding",
+    );
+    await expect(
+      reasonsOf("Datastore:datastore/dc-east/ds-prod-01"),
+    ).toHaveText("93% full");
+    await screenshot(page, "problems-probe-overview");
+
+    // One step to the host, whose page has the whole list.
+    await reasonsOf("Host:host/dc-east/esx02.acme.example").first().click();
+    await expect(page.getByTestId("vmware-host-hero-name")).toHaveText(
+      "esx02.acme.example",
+    );
+    expect(await problemsOfPage(page)).toEqual([
+      {
+        severity: "critical",
+        name: "Host cpu usage",
+        facts: "Critical alarm · Began 48 minutes ago",
+      },
+      {
+        severity: "critical",
+        name: "Host hardware power status",
+        facts: "Critical alarm · Began 3 hours ago",
+      },
+    ]);
+    await expect(page.getByTestId("vmware-problems-ways")).toHaveCount(0);
+
+    // The list: the affected hosts first, each with its reason.
+    await openPage(page, `${VCENTER_PATH}/hosts`, "problems=probe");
+    await expect(listRow(page, "esx02.acme.example")).toBeVisible();
+    const hosts: Array<{ name: string; reason: string }> =
+      await reasonsOfList(page);
+    expect(hosts.slice(0, 4)).toEqual([
+      {
+        name: "esx02.acme.example",
+        reason: "Alarm: Host hardware power status +1 more",
+      },
+      { name: "esx03.acme.example", reason: "" },
+      {
+        name: "esx01.acme.example",
+        reason:
+          "Alarm: Storage: path redundancy to the Pure FA-C40 in rack 14… +2 more",
+      },
+      {
+        name: "esx04.acme.example",
+        reason: "Alarm: Network uplink redundancy lost",
+      },
+    ]);
+    expect(
+      hosts.slice(4).filter((host: { reason: string }): boolean => {
+        return host.reason !== "";
+      }),
+    ).toEqual([]);
+    // The reason follows the status in its own cell: read out right after it.
+    await expect(
+      listRow(page, "esx02.acme.example").getByRole("cell", {
+        name: /^Connected\s*Alarm: Host hardware power status/,
+      }),
+    ).toHaveCount(1);
+    await expect(page.getByTestId(PROBLEMS_NOTE)).toHaveCount(0);
+    await expectTablesFitTheirCards(page);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "problems-probe-hosts");
+  });
+
+  test("a host's page says since when, a long name in full, and which alarm somebody acknowledged in vCenter", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openHost(page, "dc-east", "esx01.acme.example", "problems=probe");
+    expect(await problemsOfPage(page)).toEqual([
+      {
+        severity: "warning",
+        name: "Storage: path redundancy to the Pure FA-C40 in rack 14 lost, call the storage on-call before you touch it",
+        facts: "Warning alarm · Began yesterday",
+      },
+      {
+        severity: "warning",
+        name: "SSH for the host esx01.acme.example has been enabled",
+        facts: "Configuration issue · Began 9 days ago",
+      },
+      {
+        severity: "warning",
+        name: "System logs on host esx01.acme.example are stored on non-persistent storage. Consult product documentation to configure a syslog server or a scratch partition.",
+        facts: "Configuration issue · Began 3 months ago",
+      },
+    ]);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "problems-probe-host");
+
+    await openHost(page, "dc-east", "esx04.acme.example", "problems=probe");
+    expect(await problemsOfPage(page)).toEqual([
+      {
+        severity: "warning",
+        name: "Network uplink redundancy lost",
+        facts: "Warning alarm · Began 5 days ago · Acknowledged in vCenter",
+      },
+    ]);
+  });
+
+  test("from the VMware agent: how many alarms each host has, and how to see which", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page, `${VCENTER_PATH}/hosts`, "problems=agent");
+    await expect(listRow(page, "esx02.acme.example")).toBeVisible();
+    expect((await reasonsOfList(page)).slice(0, 4)).toEqual([
+      {
+        name: "esx02.acme.example",
+        reason: "2 critical alarms +1 more",
+      },
+      { name: "esx03.acme.example", reason: "" },
+      { name: "esx01.acme.example", reason: "1 warning alarm" },
+      { name: "esx04.acme.example", reason: "1 warning alarm" },
+    ]);
+    // Every host vCenter marks is one of those.
+    await expect(page.getByTestId(PROBLEMS_NOTE)).toHaveCount(0);
+    await expectTablesFitTheirCards(page);
+    await screenshot(page, "problems-agent-hosts");
+
+    await openHost(page, "dc-east", "esx02.acme.example", "problems=agent");
+    expect(await problemsOfPage(page)).toEqual([
+      { severity: "critical", name: "2 critical alarms", facts: "" },
+    ]);
+    const ways: Locator = page.getByTestId("vmware-problems-ways");
+    await expect(ways).toHaveText(
+      "The VMware agent reports how many alarms are triggered, not which. To see which, collect this vCenter with a probe, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    );
+    expect(await linksOf(ways)).toEqual([
+      ["collect this vCenter with a probe", `${VCENTER_PATH}/settings`],
+    ]);
+    await screenshot(page, "problems-agent-host");
+
+    // It is told nothing about a VM, only how many vCenter marks.
+    await openPage(page, `${VCENTER_PATH}/virtual-machines`, "problems=agent");
+    const note: Locator = page.getByTestId(PROBLEMS_NOTE);
+    await expect(note).toHaveText(
+      "vCenter reports a critical problem on 1 VM. To see which, collect this vCenter with a probe, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    );
+    await expectTablesFitTheirCards(page);
+  });
+
+  test("from an earlier agent or probe: how many hosts, and how to see which", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPage(page, `${VCENTER_PATH}/hosts`);
+    const note: Locator = page.getByTestId(PROBLEMS_NOTE);
+    // The host vCenter lost is told by its status.
+    await expect(note).toHaveText(
+      "vCenter reports a problem on 3 hosts. To see which, upgrade the VMware agent, collect this vCenter with a probe, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    );
+    expect(await linksOf(note)).toEqual([
+      ["upgrade the VMware agent", `${VCENTER_PATH}/documentation`],
+      ["collect this vCenter with a probe", `${VCENTER_PATH}/settings`],
+    ]);
+    await expectTablesFitTheirCards(page);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "problems-earlier-agent-hosts");
+    await note.getByRole("link", { name: "with a probe" }).click();
+    await expect(page).toHaveURL((url: URL): boolean => {
+      return url.pathname === `${VCENTER_PATH}/settings`;
+    });
+
+    await openPage(page, `${VCENTER_PATH}/hosts`, "problems=old-probe");
+    await expect(page.getByTestId(PROBLEMS_NOTE)).toHaveText(
+      "vCenter reports a problem on 3 hosts. To see which, upgrade the probe that collects this vCenter, or look under Monitor > Issues and Alarms in the vSphere Client.",
+    );
+    expect(await linksOf(page.getByTestId(PROBLEMS_NOTE))).toEqual([]);
+
+    // A host's page says nothing where which hosts they are is not known.
+    await openHost(page, "dc-east", "esx01.acme.example", "problems=old-probe");
+    await expect(page.getByTestId("vmware-host-tiles")).toBeVisible();
+    await expect(page.getByTestId("vmware-problems")).toHaveCount(0);
+
+    // And where vCenter reports nothing, the list has nothing to add.
+    await openPage(page, `${VCENTER_PATH}/hosts`, "estate=calm");
+    await expect(page.locator("table tbody tr").first()).toBeVisible();
+    await expect(page.getByTestId(PROBLEMS_NOTE)).toHaveCount(0);
+  });
+
+  test("forty hosts, ten of them affected: the first six and how many more, and the list has the ten first", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openOverview(page, "estate=large&problems=probe");
+    await expect(
+      page.getByTestId("vmware-needs-attention-item"),
+    ).toHaveCount(6);
+    const toggle: Locator = page.getByTestId("vmware-needs-attention-toggle");
+    await expect(toggle).toHaveText(/^Show \d+ more$/);
+
+    await openPage(
+      page,
+      `${VCENTER_PATH}/hosts`,
+      "estate=large&problems=probe",
+    );
+    await expect(listRow(page, "esx-fra-02.acme.example")).toBeVisible();
+    const statuses: Array<string> = await page
+      .locator("table tbody tr")
+      .evaluateAll((rows: Array<Element>): Array<string> => {
+        return rows.map((row: Element): string => {
+          return (row.textContent || "").includes("Not responding")
+            ? "lost"
+            : row.querySelector('[data-testid="resource-status-reason"]')
+              ? "alarm"
+              : "";
+        });
+      });
+    expect(statuses.length).toBeGreaterThanOrEqual(10);
+    expect(statuses.slice(0, 10).sort()).toEqual([
+      ...new Array<string>(9).fill("alarm"),
+      "lost",
+    ]);
+    await expectTablesFitTheirCards(page);
+  });
+
+  test("at 390px, in dark mode, in German and in Persian: the host's alarm under its status, and nothing off the screen", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+
+    for (const theme of ["light", "dark"]) {
+      const query: string = `problems=probe&theme=${theme}`;
+      await openPage(page, `${VCENTER_PATH}/hosts`, query);
+      await expect(
+        page.getByTestId("resource-status-reason").first(),
+      ).toHaveText("Alarm: Host hardware power status +1 more");
+      await expect(
+        page.getByTestId("resource-status-reason").first(),
+      ).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `problems-phone-hosts-${theme}`);
+
+      await openHost(page, "dc-east", "esx01.acme.example", query);
+      expect((await problemsOfPage(page)).length).toBe(3);
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `problems-phone-host-${theme}`);
+
+      await openPage(page, `${VCENTER_PATH}/hosts`, `theme=${theme}`);
+      await expect(page.getByTestId(PROBLEMS_NOTE)).toBeVisible();
+      await expectNoSidewaysScroll(page);
+      await screenshot(page, `problems-phone-earlier-agent-${theme}`);
+    }
+
+    await page.setViewportSize({ width: 1280, height: 900 });
+    await openPage(page, `${VCENTER_PATH}/hosts`, "problems=probe&theme=dark");
+    await expect(listRow(page, "esx02.acme.example")).toBeVisible();
+    await expect(page.locator("html")).toHaveClass(/dark/);
+    await screenshot(page, "problems-dark-hosts");
+
+    for (const [language, words] of [
+      ["de", GERMAN],
+      ["fa", PERSIAN],
+    ] as Array<[string, Record<string, string>]>) {
+      const alarm: string = words["Alarm: {{name}}"] as string;
+      expect(alarm).not.toBe("Alarm: {{name}}");
+
+      for (const width of [1280, 390]) {
+        await page.setViewportSize({ width: width, height: 900 });
+        await openPage(
+          page,
+          `${VCENTER_PATH}/hosts`,
+          `problems=probe&theme=light&lang=${language}`,
+        );
+        // The alarm's name stays vCenter's.
+        await expect(
+          page.getByTestId("resource-status-reason").first(),
+        ).toContainText(
+          alarm.replace("{{name}}", "Host hardware power status"),
+        );
+        await expectNoSidewaysScroll(page);
+        await screenshot(page, `problems-hosts-${language}-${width}`);
+
+        await openHost(
+          page,
+          "dc-east",
+          "esx01.acme.example",
+          `problems=probe&theme=light&lang=${language}`,
+        );
+        await expect(page.getByTestId("vmware-problems")).toContainText(
+          words["Problems in vCenter"] as string,
+        );
+        await expectNoSidewaysScroll(page);
+        await screenshot(page, `problems-host-${language}-${width}`);
+      }
+    }
   });
 });
 

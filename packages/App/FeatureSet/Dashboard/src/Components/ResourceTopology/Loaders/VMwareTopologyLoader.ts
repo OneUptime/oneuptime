@@ -56,6 +56,10 @@ export const VMWARE_TOPOLOGY_SELECT: Record<
   hostCount: true,
   effectiveHostCount: true,
   poweredOnHostCount: true,
+  // What vCenter itself reports on the part (#21623).
+  criticalProblemCount: true,
+  warningProblemCount: true,
+  problems: true,
   metricsUpdatedAt: true,
   lastSeenAt: true,
   // What the age of its readings is counted to (getReadingsCountedTo).

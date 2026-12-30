@@ -18,6 +18,7 @@ import {
   getVMwareUsageBarThresholds,
   toVMwareListResources,
 } from "../../../Components/VMware/VMwareResourceColumns";
+import VMwareUnnamedPartsNote from "../../../Components/VMware/VMwareUnnamedPartsNote";
 import { useVMwareHealthRuleBook } from "../Utils/VMwareHealthRulesStore";
 import React, {
   FunctionComponent,
@@ -40,7 +41,11 @@ const VMwareVCenterClusters: FunctionComponent<
   const modelId: ObjectID = Navigation.getLastParamAsObjectID(1);
   const rules: VMwareHealthRuleBook = useVMwareHealthRuleBook();
 
-  const [resources, setResources] = useState<Array<InfrastructureResource>>([]);
+  const [clusters, setClusters] = useState<Array<VMwareResourceModel>>([]);
+  const [hosts, setHosts] = useState<Array<VMwareResourceModel>>([]);
+  const [datacenters, setDatacenters] = useState<Array<VMwareResourceModel>>(
+    [],
+  );
   const [isLoading, setIsLoading] = useState<boolean>(true);
   const [error, setError] = useState<string>("");
 
@@ -75,13 +80,9 @@ const VMwareVCenterClusters: FunctionComponent<
         }),
       ]);
 
-      setResources(
-        toVMwareListResources(clusterRows, {
-          datacenters: datacenterRows,
-          hosts: hostRows,
-          now: OneUptimeDate.getCurrentDate(),
-        }),
-      );
+      setClusters(clusterRows);
+      setHosts(hostRows);
+      setDatacenters(datacenterRows);
     } catch (err) {
       setError(API.getFriendlyMessage(err));
     }
@@ -113,6 +114,17 @@ const VMwareVCenterClusters: FunctionComponent<
     return Number.isFinite(n) ? n : null;
   };
 
+  const now: Date = OneUptimeDate.getCurrentDate();
+  const resources: Array<InfrastructureResource> = toVMwareListResources(
+    clusters,
+    {
+      datacenters: datacenters,
+      hosts: hosts,
+      now: now,
+      rules: rules,
+    },
+  );
+
   return (
     <ResourceTable
       error={error}
@@ -121,6 +133,16 @@ const VMwareVCenterClusters: FunctionComponent<
       }}
       title="Clusters"
       description="vSphere compute clusters in this vCenter, whether each one needs attention, its host and VM counts and how much of its effective capacity its hosts use. A standalone ESXi host has no cluster."
+      note={
+        <VMwareUnnamedPartsNote
+          kind={VMwareResourceKind.Cluster}
+          rows={clusters}
+          datacenters={datacenters}
+          hosts={hosts}
+          now={now}
+          vcenterId={modelId}
+        />
+      }
       resources={resources}
       showGroupColumn={true}
       groupColumnTitle="Datacenter"

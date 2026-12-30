@@ -1,6 +1,7 @@
 //! vSphere inventory, real-time performance counter, swap-rate, and vSAN collector
 //! (`packages/Probe/Utils/VMware/VMwareInventory.ts` and `VMwareInventoryCollector.ts` at `9d77202ce4e`).
 
+use crate::vmware::problems::{collect_problems, AlarmNames, VMwareProblems};
 use crate::vmware::soap::{
     read_moref, MoRef, PerfCounterInfo, PerfEntityMetric, PerfQuery, VSphereAbout, VSphereObject,
     VSphereSoapClient, VSphereSoapError,
@@ -66,7 +67,12 @@ pub const SWAP_RATE_PERF_COUNTERS: &[&str] =
     &[VSPHERE_SWAP_OUT_RATE_COUNTER, VSPHERE_SWAP_IN_RATE_COUNTER];
 
 /// Property paths for `Datastore`.
-pub const DATASTORE_PATHS: &[&str] = &["name", "summary.capacity", "summary.freeSpace"];
+pub const DATASTORE_PATHS: &[&str] = &[
+    "name",
+    "summary.capacity",
+    "summary.freeSpace",
+    "overallStatus",
+];
 /// Property paths for `ComputeResource`.
 pub const COMPUTE_PATHS: &[&str] = &["name", "host", "summary"];
 /// Property paths for `HostSystem`.
@@ -148,6 +154,7 @@ pub struct VMwareDatastore {
     pub name: String,
     pub capacity: Option<f64>,
     pub free_space: Option<f64>,
+    pub overall_status: Option<String>,
 }
 
 /// Collected `ComputeResource` / `ClusterComputeResource` properties.
@@ -277,6 +284,8 @@ pub struct VMwareDatacenter {
     pub host_swap_rates: BTreeMap<String, VMwareSwapRates>,
     pub vm_swap_rates: BTreeMap<String, VMwareSwapRates>,
     pub vsan: VMwareVsanResults,
+    /// What vCenter reports as wrong on them; none when it could not be read.
+    pub problems: Option<VMwareProblems>,
 }
 
 /// Complete vCenter inventory and metrics snapshot (`VMwareInventorySnapshot`).
@@ -645,6 +654,7 @@ pub async fn collect_vmware_inventory(
         vapp_parent_vapps: &vapp_parent_vapps,
     };
 
+    let mut alarm_names = AlarmNames::default();
     let mut datacenters = Vec::with_capacity(datacenter_objects.len());
     for dc_obj in datacenter_objects {
         let mut dc = VMwareDatacenter {
@@ -660,6 +670,7 @@ pub async fn collect_vmware_inventory(
             host_swap_rates: BTreeMap::new(),
             vm_swap_rates: BTreeMap::new(),
             vsan: VMwareVsanResults::default(),
+            problems: None,
         };
 
         let perf_counters = PerfCounterMaps {
@@ -676,6 +687,7 @@ pub async fn collect_vmware_inventory(
             &mut warnings,
         )
         .await?;
+        collect_problems(client, &mut dc, &mut alarm_names, &mut warnings).await;
         datacenters.push(dc);
     }
 
@@ -721,7 +733,7 @@ impl HierarchyLookup<'_> {
     }
 }
 
-fn push_warning(warnings: &mut Vec<String>, msg: String) {
+pub(crate) fn push_warning(warnings: &mut Vec<String>, msg: String) {
     if !warnings.contains(&msg) {
         warnings.push(msg);
     }
@@ -762,6 +774,9 @@ async fn collect_datacenter(
             name: read_string(&obj, "name").unwrap_or_default(),
             capacity: read_number(&obj, "summary.capacity"),
             free_space: read_number(&obj, "summary.freeSpace"),
+            overall_status: read_string(&obj, "overallStatus")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
         });
     }
 

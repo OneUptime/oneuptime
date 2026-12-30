@@ -49,6 +49,7 @@ use ou_probe::vmware::inventory::{
     VMwareDatacenter, VMwareDatastore, VMwareInventorySnapshot, VMwareVsanResults,
 };
 use ou_probe::vmware::otlp::build_vmware_otlp;
+use ou_probe::vmware::problems::{VMwareProblem, VMwareProblemSeverity, VMwareProblemType};
 use ou_probe::vmware::soap::{MoRef, VSphereAbout};
 use ou_probe::vmware::VMwareCollectionReport;
 use ou_testkit::TestClickHouseDatabase;
@@ -501,6 +502,7 @@ fn a_vcenters_readings_are_in_its_charts_its_inventory_and_with_its_monitors() -
                     name: "ssd-1".to_string(),
                     capacity: Some(1000.0),
                     free_space: Some(250.0),
+                    overall_status: Some("yellow".to_string()),
                 }],
                 computes: BTreeMap::new(),
                 hosts: BTreeMap::new(),
@@ -511,6 +513,17 @@ fn a_vcenters_readings_are_in_its_charts_its_inventory_and_with_its_monitors() -
                 host_swap_rates: BTreeMap::new(),
                 vm_swap_rates: BTreeMap::new(),
                 vsan: VMwareVsanResults::default(),
+                problems: Some(BTreeMap::from([(
+                    "datastore-11".to_string(),
+                    vec![VMwareProblem {
+                        problem_type: VMwareProblemType::Alarm,
+                        severity: VMwareProblemSeverity::Warning,
+                        name: "Datastore usage on disk".to_string(),
+                        system_name: Some("alarm.DatastoreDiskUsageAlarm".to_string()),
+                        started_at: DateTime::from_timestamp(1_800_000_000, 0),
+                        is_acknowledged: true,
+                    }],
+                )])),
             }],
             counter_names: HashMap::new(),
             collected_at: Utc::now(),
@@ -545,6 +558,16 @@ fn a_vcenters_readings_are_in_its_charts_its_inventory_and_with_its_monitors() -
             { "kind": "Datastore", "name": "ssd-1", "full": 75 },
         ]);
         site.holds(inventory, expected).await?;
+        // What vCenter itself reports as wrong on it (#21623).
+        let problems = r#"SELECT "criticalProblemCount" AS "critical",
+                                 "warningProblemCount" AS "warnings", "problems"
+                          FROM "VMwareResource" WHERE "projectId" = $1 AND "kind" = 'Datastore'"#;
+        let expected = json!([{ "critical": 0, "warnings": 1, "problems": [{
+            "type": "alarm", "severity": "warning", "name": "Datastore usage on disk",
+            "startedAt": "2027-01-15T08:00:00.000Z", "isAcknowledged": true,
+            "systemName": "alarm.DatastoreDiskUsageAlarm",
+        }] }]);
+        site.holds(problems, expected).await?;
         let collection =
             r#"SELECT "name", "collectionStatus" FROM "VMwareVCenter" WHERE "projectId" = $1"#;
         let expected = json!([{ "name": "Frankfurt", "collectionStatus": "Succeeded" }]);

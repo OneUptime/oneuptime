@@ -1,6 +1,6 @@
 {
   "baseline": {
-    "keys": 70586,
+    "keys": 70567,
     "untranslated": 7304
   },
   "sameAsEnglish": [
@@ -23,6 +23,7 @@
     "Agent",
     "Alabama",
     "Alarm",
+    "Alarm: {{name}}",
     "Alaska",
     "Alias",
     "Amazon EKS",

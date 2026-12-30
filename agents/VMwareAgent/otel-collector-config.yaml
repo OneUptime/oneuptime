@@ -38,6 +38,14 @@ receivers:
       # it is enabled here. Do not disable it.
       vcenter.host.memory.capacity:
         enabled: true
+      # Off by default upstream. How many alarms vCenter has triggered on
+      # each host and datastore, so OneUptime can say which of them need
+      # attention, not only how many. They cost vCenter nothing: the
+      # receiver reads the alarms either way.
+      vcenter.host.alarm.count:
+        enabled: true
+      vcenter.datastore.alarm.count:
+        enabled: true
       # Other optional metrics the receiver can emit, all off by default.
       # Enable any of them the same way if you want them in OneUptime:
       #   vcenter.vm.cpu.time                        (CPU time by cpu_state: idle/ready/wait)
@@ -90,7 +98,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.167.1"
+        value: "0.167.2"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES

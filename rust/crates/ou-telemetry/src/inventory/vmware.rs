@@ -3,7 +3,8 @@
 //! Node's ingest read them (`bufferVMwareSnapshotMetric`, `flushVMwareSnapshotBuffers` and
 //! `VMwareResourceService`'s `bulkUpsert` and `bulkUpdateLatestMetrics`), and the swap rates
 //! worked out between two reports (`VMwareSwapRateMetrics`). How many of them the vCenter holds
-//! is counted from the rows ([`VMWARE_VCENTER_COUNTS`]).
+//! is counted from the rows ([`VMWARE_VCENTER_COUNTS`]). What vCenter itself reports as wrong on
+//! one of them (an alarm, a configuration issue) is on its row as the latest report says it (#21623).
 //!
 //! The receiver sends one resource per vSphere object and names the object on the resource
 //! (`vcenter.vm.id`, `vcenter.host.name`...), so a block's identity is read once.
@@ -21,7 +22,8 @@ use crate::otlp_codec::{
     AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpMetric, OtlpMetricData,
 };
 use crate::pipelines::trim_js;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde_json::{json, Value};
 use sha1::{Digest, Sha1};
 use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::collections::BTreeMap;
@@ -46,6 +48,10 @@ const HEALTH_READINGS_KEEP_SECONDS: u32 = 30 * 60 + 15 * 60;
 
 /// `VMWARE_HEALTH_READINGS_MAX`.
 const HEALTH_READINGS_MAX: u32 = 64;
+
+/// The most problems of one object a row keeps by name, the critical ones first; its counts are
+/// of all of them.
+const PROBLEMS_KEPT_MAX: usize = 50;
 
 /// `anyValueToString`: a value as text, trimmed; none for an empty one, a list or a map.
 fn value_text(value: &AnyValue) -> Option<String> {
@@ -213,8 +219,49 @@ fn metric_kind(metric: &str) -> Option<&'static str> {
     .find_map(|(prefix, kind)| metric.starts_with(prefix).then_some(kind))
 }
 
+/// One thing vCenter reports as wrong on an object, by its name: an alarm triggered on it or a
+/// configuration issue. Only a probe tells them (`vcenter.host.problem` and its like, one point
+/// a problem); the pages read what is kept of it (`Types/VMware/VMwareProblems`).
+#[derive(Debug, Clone, PartialEq)]
+struct Problem {
+    is_critical: bool,
+    kept: Value,
+}
+
+impl Problem {
+    fn read(reading: &Reading<'_>, label: &dyn Fn(&str) -> Option<String>) -> Option<Self> {
+        let one_of = |key: &str, known: [&str; 2]| {
+            label(key).filter(|value| known.contains(&value.as_str()))
+        };
+        let severity = one_of("vcenter.problem.severity", ["critical", "warning"])?;
+        let kind = one_of("vcenter.problem.type", ["alarm", "configuration-issue"])?;
+        let name = label("vcenter.problem.name")?;
+        if !reading.is_on() {
+            return None;
+        }
+        let started_at = label("vcenter.problem.started_at")
+            .and_then(|time| DateTime::parse_from_rfc3339(&time).ok())
+            .map(|time| {
+                time.with_timezone(&Utc)
+                    .to_rfc3339_opts(SecondsFormat::Millis, true)
+            });
+        Some(Self {
+            is_critical: severity == "critical",
+            kept: json!({
+                "type": kind,
+                "severity": severity,
+                "name": long_text(&name),
+                "startedAt": started_at,
+                "isAcknowledged": label("vcenter.problem.acknowledged").as_deref() == Some("true"),
+                "systemName": label("vcenter.problem.system_name").as_deref().map(short_text),
+            }),
+        })
+    }
+}
+
 /// What a batch's readings say of one object: its identity, its latest readings by the
-/// column that holds them, and the counts the receiver splits by state, which are summed.
+/// column that holds them, the counts the receiver splits by state, which are summed, and
+/// what vCenter reports as wrong on it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct VMwareEntry {
     /// The object.
@@ -223,6 +270,7 @@ pub struct VMwareEntry {
     saw_non_cpu_metric: bool,
     readings: BTreeMap<&'static str, f64>,
     counts: BTreeMap<&'static str, (f64, DateTime<Utc>)>,
+    problems: Option<(Vec<Problem>, DateTime<Utc>)>,
     /// The latest of its readings.
     pub observed_at: DateTime<Utc>,
 }
@@ -231,6 +279,10 @@ pub struct VMwareEntry {
 const DISK_AVAILABLE: &str = "diskAvailableBytes";
 const SWAP_OUT_RATE: &str = "swapOutRate";
 const SWAP_IN_RATE: &str = "swapInRate";
+
+const CRITICAL_PROBLEM_COUNT: &str = "criticalProblemCount";
+const WARNING_PROBLEM_COUNT: &str = "warningProblemCount";
+const PROBLEMS: &str = "problems";
 
 impl VMwareEntry {
     /// `bufferVMwareSnapshotMetric`'s patch: what one reading says of its object; none for
@@ -245,6 +297,7 @@ impl VMwareEntry {
             saw_non_cpu_metric: false,
             readings: BTreeMap::new(),
             counts: BTreeMap::new(),
+            problems: None,
             observed_at: reading.observed_at,
         };
         let value = reading.value;
@@ -318,6 +371,14 @@ impl VMwareEntry {
                 }
                 say("latestMemoryBytes", mebibytes);
             }
+            "vcenter.host.problem"
+            | "vcenter.vm.problem"
+            | "vcenter.cluster.problem"
+            | "vcenter.datastore.problem" => {
+                let problem = Problem::read(reading, &label)?;
+                entry.problems = Some((vec![problem], reading.observed_at));
+                return Some(entry);
+            }
             _ => return entry.read_count(reading, &label).then_some(entry),
         }
         if identity.kind == VIRTUAL_MACHINE {
@@ -327,8 +388,9 @@ impl VMwareEntry {
         Some(entry)
     }
 
-    /// The counts of a cluster or a datacenter, sent as one series a state: every series
-    /// adds to the whole, and the ones in a state to that state's count.
+    /// The counts of a cluster or a datacenter, and of the alarms triggered on a host or a
+    /// datastore, sent as one series a state: every series adds to the whole, and the ones in
+    /// a state to that state's count.
     fn read_count(
         &mut self,
         reading: &Reading<'_>,
@@ -371,6 +433,11 @@ impl VMwareEntry {
                 count("criticalClusterCount", status_is("red"));
             }
             "vcenter.datacenter.datastore.count" => count("datastoreCount", true),
+            "vcenter.host.alarm.count" | "vcenter.datastore.alarm.count" => {
+                let state = label("vcenter.alarm.state");
+                count(CRITICAL_PROBLEM_COUNT, state.as_deref() == Some("red"));
+                count(WARNING_PROBLEM_COUNT, state.as_deref() == Some("yellow"));
+            }
             _ => return false,
         }
         true
@@ -412,6 +479,13 @@ impl VMwareEntry {
                 })
                 .or_insert((value, observed_at));
         }
+        if let Some((more, observed_at)) = patch.problems {
+            match &mut self.problems {
+                Some((problems, seen_at)) if observed_at == *seen_at => problems.extend(more),
+                Some((_, seen_at)) if observed_at < *seen_at => {}
+                known => *known = Some((more, observed_at)),
+            }
+        }
         self.observed_at = self.observed_at.max(patch.observed_at);
     }
 
@@ -429,6 +503,42 @@ impl VMwareEntry {
         } else {
             self.saw_non_cpu_metric.then_some(false)
         }
+    }
+
+    /// Whether the report says what vCenter finds wrong on the object, "nothing" too.
+    fn says_problems(&self) -> bool {
+        self.problems.is_some() || self.counts.contains_key(CRITICAL_PROBLEM_COUNT)
+    }
+
+    /// How many problems of a severity it has: the ones told by name, or as many as are counted
+    /// where the names are not told.
+    fn problem_count(&self, column: &str) -> Option<f64> {
+        let is_critical = column == CRITICAL_PROBLEM_COUNT;
+        let named = self.problems.as_ref().map(|(problems, _)| {
+            problems
+                .iter()
+                .filter(|problem| problem.is_critical == is_critical)
+                .count() as f64
+        });
+        let counted = self.counts.get(column).map(|(count, _)| *count);
+        match (named, counted) {
+            (Some(named), Some(counted)) => Some(named.max(counted)),
+            (named, counted) => named.or(counted),
+        }
+    }
+
+    /// The problems told by name, as the row keeps them: the critical ones first.
+    fn named_problems(&self) -> Option<Value> {
+        let (problems, _) = self.problems.as_ref()?;
+        let critical = problems.iter().filter(|problem| problem.is_critical);
+        let warnings = problems.iter().filter(|problem| !problem.is_critical);
+        Some(Value::Array(
+            critical
+                .chain(warnings)
+                .take(PROBLEMS_KEPT_MAX)
+                .map(|problem| problem.kept.clone())
+                .collect(),
+        ))
     }
 
     fn max_disk_bytes(&self) -> Option<f64> {
@@ -791,6 +901,18 @@ const READING_COLUMNS: [(&str, ColumnType); 28] = [
     ("criticalClusterCount", ColumnType::Integer),
 ];
 
+/// What a column of the object's problems is written with: what the report says; as it was when
+/// this is the same report again, a part of it at a time; empty when a newer report says nothing
+/// of them. A problem that is gone would stay for good, were it kept as the readings are.
+fn problem_sql(column: &str) -> String {
+    format!(
+        r#"CASE
+          WHEN v."saysProblems" THEN v."{column}"
+          WHEN v."observedAt" = p."metricsUpdatedAt" THEN p."{column}"
+        END"#
+    )
+}
+
 /// `swapRateSql`: the rate as the report measured it; else what `moved` between the two
 /// last reports; as it was when the report says nothing of swap, or is the same report
 /// again; nothing when there is no report close enough to compare with.
@@ -873,7 +995,8 @@ fn health_readings_sql(swap_out: &str, swap_in: &str) -> String {
 }
 
 /// `VMwareResourceService.bulkUpdateLatestMetrics`: each row's latest readings, its swap
-/// rates and its readings for the health rules; what the rows' swap rates are now.
+/// rates, its readings for the health rules and what vCenter reports as wrong on it; what the
+/// rows' swap rates are now.
 async fn update_latest_metrics(
     pool: &PgPool,
     project_id: &str,
@@ -896,6 +1019,10 @@ async fn update_latest_metrics(
         .iter()
         .map(|(column, _)| format!(r#""{column}" = COALESCE(v."{column}", p."{column}"), "#))
         .collect();
+    let problems: String = [CRITICAL_PROBLEM_COUNT, WARNING_PROBLEM_COUNT, PROBLEMS]
+        .iter()
+        .map(|column| format!(r#""{column}" = {}, "#, problem_sql(column)))
+        .collect();
     let aliases: String = READING_COLUMNS
         .iter()
         .map(|(column, _)| format!(r#", "{column}""#))
@@ -909,6 +1036,7 @@ async fn update_latest_metrics(
               "memorySwapInBytesPerSecond" = {swap_in},
               "memorySwapRateSource" = {source},
               "healthReadings" = {health},
+              {problems}
               "metricsUpdatedAt" = v."observedAt",
               "updatedAt" = now()
             FROM ("#,
@@ -933,10 +1061,15 @@ async fn update_latest_metrics(
                     ColumnType::Bigint => row.push_bind(int8(value)),
                 };
             }
+            row.push_bind(entry.says_problems())
+                .push_bind(int4(entry.problem_count(CRITICAL_PROBLEM_COUNT)))
+                .push_bind(int4(entry.problem_count(WARNING_PROBLEM_COUNT)))
+                .push_bind(entry.named_problems());
         });
         query
             .push(format!(
-                r#") AS v("kind", "externalId", "observedAt", "{SWAP_OUT_RATE}", "{SWAP_IN_RATE}"{aliases})
+                r#") AS v("kind", "externalId", "observedAt", "{SWAP_OUT_RATE}", "{SWAP_IN_RATE}"{aliases},
+                  "saysProblems", "{CRITICAL_PROBLEM_COUNT}", "{WARNING_PROBLEM_COUNT}", "{PROBLEMS}")
                 WHERE p."projectId" = "#
             ))
             .push_bind(project)
@@ -1301,6 +1434,52 @@ mod tests {
             ..rate
         };
         assert_eq!(derived.metrics().len(), 1);
+    }
+
+    /// A row stays small, and is right about how many problems there are (#21623).
+    #[test]
+    fn a_row_names_the_worst_of_many_problems_and_counts_them_all() {
+        let Some(host) = resolve_identity(&[
+            kv("vcenter.datacenter.name", "dc1"),
+            kv("vcenter.host.name", "esx1"),
+        ]) else {
+            return;
+        };
+        let earlier = Utc::now();
+        let now = earlier + ChronoDuration::minutes(5);
+        let problem = |severity: &str, name: String| {
+            [
+                kv("vcenter.problem.type", "alarm"),
+                kv("vcenter.problem.severity", severity),
+                kv("vcenter.problem.name", &name),
+            ]
+        };
+        let mut snapshot = VMwareSnapshot::default();
+        let mut observe = |severity: &str, name: String, at: DateTime<Utc>| {
+            let labels = problem(severity, name);
+            snapshot.observe(&host, &mk_reading("vcenter.host.problem", 1.0, at, &labels));
+        };
+        for number in 0..PROBLEMS_KEPT_MAX + 10 {
+            observe("warning", format!("Alarm {number}"), now);
+        }
+        observe("critical", "Host hardware power status".to_string(), now);
+        // What an earlier report said is no longer so.
+        observe("critical", "Host cpu usage".to_string(), earlier);
+
+        let entry = snapshot.entries.values().next();
+        assert_eq!(
+            entry.and_then(|entry| entry.problem_count(CRITICAL_PROBLEM_COUNT)),
+            Some(1.0)
+        );
+        assert_eq!(
+            entry.and_then(|entry| entry.problem_count(WARNING_PROBLEM_COUNT)),
+            Some(60.0)
+        );
+        let kept = entry
+            .and_then(VMwareEntry::named_problems)
+            .unwrap_or_default();
+        assert_eq!(kept.as_array().map(Vec::len), Some(PROBLEMS_KEPT_MAX));
+        assert_eq!(kept[0]["name"], "Host hardware power status");
     }
 
     #[tokio::test]
