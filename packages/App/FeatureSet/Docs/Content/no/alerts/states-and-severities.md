@@ -166,7 +166,7 @@ Et varsel er bekreftet fra det øyeblikket det flyttes til bekreftet-tilstanden 
 
 - **Vakten slutter å tilkalle for det.** Vaktpolicyene tilkaller ikke neste nivå.
 - **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en knapp som trykkes for sent, sier hvem som kom først, og når, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
-- **Tiden til bekreftelse fastsettes** fra den første slike endringen: den første ruten i **Oversikt** og en måling som slutter når **Varselet blir bekreftet**.
+- **Tiden til bekreftelse fastsettes** fra den første slike endringen: det toppen sier under den tilstanden, og en måling som slutter når **Varselet blir bekreftet**.
 - **Varsellisten sier hvem som bekreftet det**, i kolonnen **Bekreftet av** eller, der listen ikke har plass til den, under varselets tilstand: den som gjorde den første endringen, fra dashbordet, mobilappen, en tilkalling, Slack eller Microsoft Teams. En API-nøkkel, en arbeidsflyt eller OneUptime selv nevnes som nettopp det. Et varsel som ble løst før noen bekreftet det, nevner personen som løste det, eller ingen når det ikke var en person, og et som er åpent igjen, nevner ingen. Filteret **Bekreftet av** over listen finner varslene én person har bekreftet.
 
 ## Hva løsning gjør

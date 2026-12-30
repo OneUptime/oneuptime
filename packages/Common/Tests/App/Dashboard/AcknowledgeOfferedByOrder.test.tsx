@@ -110,7 +110,6 @@ const RESOLVED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
 // A second state flagged acknowledged, placed further down the list.
 const ACKNOWLEDGED_AGAIN: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa5";
 
-const TITLE: string = "Checkout latency above 2s";
 const START: Date = new Date("2026-09-14T18:00:00.000Z");
 
 interface StateSpec {
@@ -199,7 +198,6 @@ const KINDS: Array<HeaderKind> = [
         <ChangeIncidentState
           incidentId={new ObjectID(RECORD_ID)}
           eventNumber="INC-42"
-          title={TITLE}
           eventStartsAt={START}
           onActionComplete={(): void => {}}
         />,
@@ -220,7 +218,6 @@ const KINDS: Array<HeaderKind> = [
         <ChangeAlertState
           alertId={new ObjectID(RECORD_ID)}
           eventNumber="ALR-12"
-          title={TITLE}
           eventStartsAt={START}
           onActionComplete={(): void => {}}
         />,
@@ -294,7 +291,7 @@ function respondWith(
 
 async function renderLoaded(kind: HeaderKind): Promise<void> {
   kind.renderHeader();
-  await screen.findByRole("heading", { level: 2, name: TITLE });
+  await screen.findByTestId("event-header");
 }
 
 /*
@@ -417,7 +414,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
 
     fireEvent.click(document.getElementById(kind.acknowledgeId)!);
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
 
     expect(screen.queryByTestId("state-change-modal")).toBeNull();
     expect(createMock).toHaveBeenCalledTimes(1);

@@ -30,7 +30,6 @@ import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import API from "Common/UI/Utils/API/API";
 import Exception from "Common/Types/Exception/Exception";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import { Black } from "Common/Types/BrandColors";
 import ScheduledMaintenanceNoteTemplate from "Common/Models/DatabaseModels/ScheduledMaintenanceNoteTemplate";
 import PublicNoteSubscriberNotificationDefault, {
   ScheduledMaintenanceStateChangeSubscriberNotificationSetting,
@@ -55,17 +54,22 @@ import Icon from "Common/UI/Components/Icon/Icon";
 import EventStatusPanel, {
   EventPanelAction,
   EventStateAction,
-  EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
 import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { getEventHeaderStates } from "../EventView/EventHeaderStates";
 import { EventStateKind } from "../EventView/EventStateKinds";
+import {
+  EVENT_STATE_ROW_AUTHOR_SELECT,
+  EventOpenedBy,
+  EventStateEntry,
+  getEventStateEntries,
+} from "../../Utils/EventStateSteps";
 import {
   SCHEDULED_MAINTENANCE_STATE_RECHECK_MIN_INTERVAL_IN_MS,
   ScheduledMaintenancePhase,
   ScheduledMaintenanceStateFlags,
   ScheduledMaintenanceStateKind,
-  ScheduledMaintenanceTimelineEntry,
   ScheduledMaintenanceTiming,
   getCurrentTimelineStateId,
   getScheduledMaintenanceStateKind,
@@ -86,9 +90,10 @@ export interface ComponentProps {
   secondaryActions?: Array<EventPanelAction> | undefined;
   onActionComplete: () => void;
   eventNumber?: string | undefined;
-  title?: string | undefined;
   eventStartsAt?: Date | undefined;
   eventEndsAt?: Date | undefined;
+  // Who created it, said under the first state of the header's strip.
+  openedBy?: EventOpenedBy | undefined;
   /*
    * The event's subscriber notification settings. They decide where "Notify
    * Status Page Subscribers" starts in the state change form, which also
@@ -102,7 +107,7 @@ export interface ComponentProps {
     | ScheduledMaintenanceStateChangeSubscriberNotificationSetting
     | undefined;
   /*
-   * Context shown under the header pills ("Status pages", "Created by").
+   * What the header says at a glance ("Maintenance window", "Owners").
    * Facts with an empty value are skipped by EventStatusPanel.
    */
   facts?: Array<EventStatusFact> | undefined;
@@ -129,29 +134,23 @@ export const PLANNED_END_SENTENCE: string = translationKey(
   "Planned to end at {{time}}, but it has not been marked as {{state}} yet.",
 );
 
-type ToTimelineEntriesFunction = (
+const toTimelineEntries: (
   timelines: Array<ScheduledMaintenanceStateTimeline>,
-) => Array<ScheduledMaintenanceTimelineEntry>;
-
-const toTimelineEntries: ToTimelineEntriesFunction = (
+) => Array<EventStateEntry> = (
   timelines: Array<ScheduledMaintenanceStateTimeline>,
-): Array<ScheduledMaintenanceTimelineEntry> => {
-  return timelines.map(
-    (
-      timeline: ScheduledMaintenanceStateTimeline,
-    ): ScheduledMaintenanceTimelineEntry => {
-      return {
-        stateId: timeline.scheduledMaintenanceStateId?.toString(),
-        startsAt: timeline.startsAt,
-      };
+): Array<EventStateEntry> => {
+  return getEventStateEntries(
+    timelines,
+    (row: ScheduledMaintenanceStateTimeline): ObjectID | undefined => {
+      return row.scheduledMaintenanceStateId;
     },
   );
 };
 
 /*
  * Drawn as the loaded header is (EventHeaderSkeleton): the two Mark as
- * buttons, and when, the owners, the status pages and who created it - so
- * the page does not jump when the states arrive.
+ * buttons with Post Update beside them, and its window, its owners and its
+ * status pages - so the page does not jump when the states arrive.
  */
 const HeaderPlaceholder: FunctionComponent = (): ReactElement => {
   return (
@@ -159,7 +158,8 @@ const HeaderPlaceholder: FunctionComponent = (): ReactElement => {
       testId="scheduled-maintenance-state-loading"
       loadingText={SCHEDULED_MAINTENANCE_STATE_LOADING_TEXT}
       buttonCount={2}
-      factCount={4}
+      quietActionCount={1}
+      factCount={3}
     />
   );
 };
@@ -374,6 +374,7 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
           _id: true,
           scheduledMaintenanceStateId: true,
           startsAt: true,
+          ...EVENT_STATE_ROW_AUTHOR_SELECT,
         },
         sort: {
           startsAt: SortOrder.Ascending,
@@ -440,8 +441,9 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
       },
     );
 
-  const timelineEntries: Array<ScheduledMaintenanceTimelineEntry> =
-    toTimelineEntries(scheduledMaintenanceStateTimelines);
+  const timelineEntries: Array<EventStateEntry> = toTimelineEntries(
+    scheduledMaintenanceStateTimelines,
+  );
 
   const currentTimelineStateId: string | undefined =
     getCurrentTimelineStateId(timelineEntries);
@@ -666,17 +668,13 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
   return (
     <div className="mb-5">
       <EventStatusPanel
-        states={scheduledMaintenanceStates.map(
-          (state: ScheduledMaintenanceState): EventStateItem => {
-            return {
-              id: state.id?.toString() || "",
-              name: state.name || "",
-              color: state.color || Black,
-              order: state.order,
-              isArchived: Boolean(state.isArchived),
-            };
-          },
-        )}
+        states={getEventHeaderStates<ScheduledMaintenanceState>({
+          states: scheduledMaintenanceStates,
+          // A scheduled maintenance state is for every event.
+          labels: null,
+          currentStateId: currentTimelineStateId,
+          timeline: timelineEntries,
+        })}
         stateList={StateListType.ScheduledMaintenanceState}
         /*
          * A state change is a new row on the state timeline: someone who
@@ -696,7 +694,7 @@ const ChangeScheduledMaintenanceState: FunctionComponent<ComponentProps> = (
           ),
         )}
         identifier={props.eventNumber}
-        title={props.title}
+        progress={{ entries: timelineEntries, openedBy: props.openedBy }}
         currentStateId={currentScheduledMaintenanceState?.id?.toString()}
         durationPrefix={timing.durationPrefix}
         durationStartsAt={timing.durationStartsAt}

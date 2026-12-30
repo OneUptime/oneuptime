@@ -160,7 +160,7 @@ jest.mock(
     return {
       __esModule: true,
       default: (props: {
-        title?: string;
+        eventNumber?: string;
         onActionComplete: () => void;
       }): React.ReactElement => {
         changeStateRenderMock(props);
@@ -171,7 +171,8 @@ jest.mock(
         return React.createElement(
           "div",
           { "data-testid": "change-state" },
-          React.createElement("h2", {}, props.title),
+          // Which event it is the header of.
+          React.createElement("p", {}, props.eventNumber),
           React.createElement(
             "button",
             { type: "button", onClick: props.onActionComplete },
@@ -419,6 +420,9 @@ import PositiveNumber from "../../../Types/PositiveNumber";
 import StatusPageSubscriberNotificationStatus from "../../../Types/StatusPage/StatusPageSubscriberNotificationStatus";
 import { DetailStyle } from "../../../UI/Components/Detail/Detail";
 import Navigation from "../../../UI/Utils/Navigation";
+import UptimeMaintenanceUtil, {
+  MaintenanceWindowText,
+} from "../../../Utils/Uptime/UptimeMaintenanceUtil";
 import StatusPageEventType from "../../../Types/StatusPage/StatusPageEventType";
 import {
   RecordStatusPageSuggestions,
@@ -474,9 +478,10 @@ function createDeferred<T>(): Deferred<T> {
 
 interface ChangeStateProps {
   eventNumber?: string;
-  title?: string;
   eventStartsAt?: Date;
   eventEndsAt?: Date;
+  // Who created it: the strip of states says it under the first state.
+  openedBy?: { user?: User | undefined };
   facts?: Array<EventStatusFact>;
 }
 
@@ -609,7 +614,8 @@ function stateOf(record: StateRecord): ScheduledMaintenanceState {
 }
 
 function makeEvent(overrides?: {
-  title?: string;
+  // "#58" unless a test tells two events apart by it.
+  number?: string;
   statusPageNames?: Array<string>;
   createdBy?: User | null;
   // In the project's completed state.
@@ -621,9 +627,8 @@ function makeEvent(overrides?: {
 }): ScheduledMaintenance {
   const now: number = Date.now();
   const event: ScheduledMaintenance = new ScheduledMaintenance();
-  event.title = overrides?.title || "Primary database failover drill";
   event.scheduledMaintenanceNumber = 58;
-  event.scheduledMaintenanceNumberWithPrefix = "#58";
+  event.scheduledMaintenanceNumberWithPrefix = overrides?.number || "#58";
   // Half a minute past the hour, so relative text is not on a boundary.
   event.startsAt = new Date(now + 2 * HOUR + 30 * 1000);
   event.endsAt = new Date(now + 4 * HOUR + 30 * 1000);
@@ -820,7 +825,6 @@ describe("Scheduled maintenance overview page", () => {
       expect(request.select).toEqual({
         startsAt: true,
         endsAt: true,
-        title: true,
         scheduledMaintenanceNumber: true,
         scheduledMaintenanceNumberWithPrefix: true,
         /*
@@ -840,7 +844,7 @@ describe("Scheduled maintenance overview page", () => {
         publishOnStatusPageAt: true,
         subscriberNotificationStatusOnEventScheduled: true,
         statusPages: { _id: true, name: true },
-        createdByUser: { name: true, email: true },
+        createdByUser: { name: true, email: true, profilePictureId: true },
         /*
          * When it was created: a new event's Slack or Teams channel arrives
          * a moment later, so Open in Slack / Teams looks again meanwhile.
@@ -971,63 +975,55 @@ describe("Scheduled maintenance overview page", () => {
 
       expect(getItemMock).toHaveBeenCalledTimes(2);
 
-      second.resolve(makeEvent({ title: "The event now on screen" }));
+      second.resolve(makeEvent({ number: "#59" }));
       await flush();
-      first.resolve(makeEvent({ title: "The event left behind" }));
+      first.resolve(makeEvent({ number: "#58" }));
       await flush();
 
-      expect(
-        screen.getByRole("heading", { name: "The event now on screen" }),
-      ).toBeInTheDocument();
-      expect(screen.queryByText("The event left behind")).toBe(null);
+      expect(screen.getByText("#59")).toBeInTheDocument();
+      expect(screen.queryByText("#58")).toBe(null);
     });
 
     test("switching to another event shows the skeleton again instead of the old event", async () => {
       const second: Deferred<ScheduledMaintenance> =
         createDeferred<ScheduledMaintenance>();
       getItemMock
-        .mockResolvedValueOnce(makeEvent({ title: "First event" }) as never)
+        .mockResolvedValueOnce(makeEvent({ number: "#58" }) as never)
         .mockReturnValueOnce(second.promise);
 
       const view: RenderResult = await renderPage();
 
-      expect(
-        screen.getByRole("heading", { name: "First event" }),
-      ).toBeInTheDocument();
+      expect(screen.getByText("#58")).toBeInTheDocument();
 
       currentEventId = OTHER_EVENT_ID;
       view.rerender(<ScheduledMaintenanceView {...PAGE_PROPS} />);
       await flush();
 
-      expect(screen.queryByText("First event")).toBe(null);
+      expect(screen.queryByText("#58")).toBe(null);
       expect(screen.getByRole("status")).toHaveTextContent(
         "Loading maintenance event",
       );
 
-      second.resolve(makeEvent({ title: "Second event" }));
+      second.resolve(makeEvent({ number: "#59" }));
       await flush();
 
-      expect(
-        screen.getByRole("heading", { name: "Second event" }),
-      ).toBeInTheDocument();
+      expect(screen.getByText("#59")).toBeInTheDocument();
     });
 
     /*
      * The page stays mounted across events. A failed first load for the next
      * event used to fall back to the item still in state, which belonged to
-     * the previous event: its title, number, dates and facts rendered under
+     * the previous event: its number, dates and facts rendered under
      * the new URL, with a header whose actions acted on the new id.
      */
     test("a failed first load of the next event shows the error, not the previous event", async () => {
       getItemMock
-        .mockResolvedValueOnce(makeEvent({ title: "First event" }) as never)
+        .mockResolvedValueOnce(makeEvent({ number: "#58" }) as never)
         .mockRejectedValueOnce(new Error("Server exploded") as never);
 
       const view: RenderResult = await renderPage();
 
-      expect(
-        screen.getByRole("heading", { name: "First event" }),
-      ).toBeInTheDocument();
+      expect(screen.getByText("#58")).toBeInTheDocument();
       expect(changeStateMountMock).toHaveBeenCalledTimes(1);
 
       const headerRendersBefore: number =
@@ -1038,27 +1034,20 @@ describe("Scheduled maintenance overview page", () => {
       await flush();
 
       expect(getItemMock).toHaveBeenCalledTimes(2);
-      expect(screen.queryByText("First event")).toBe(null);
+      expect(screen.queryByText("#58")).toBe(null);
       expect(screen.getByText("Server exploded")).toBeInTheDocument();
       expect(screen.queryByTestId("change-state")).toBe(null);
       expect(screen.queryByTestId("feed")).toBe(null);
-      expect(screen.queryByRole("group", { name: "Maintenance window" })).toBe(
-        null,
-      );
       // The header never rendered again, not even once, for the new id.
       expect(changeStateRenderMock.mock.calls.length).toBe(headerRendersBefore);
 
       // The retry recovers the event the reader is actually on.
-      getItemMock.mockResolvedValueOnce(
-        makeEvent({ title: "Second event" }) as never,
-      );
+      getItemMock.mockResolvedValueOnce(makeEvent({ number: "#59" }) as never);
       fireEvent.click(screen.getByTestId("refresh-button"));
       await flush();
 
       expect(screen.queryByText("Server exploded")).toBe(null);
-      expect(
-        screen.getByRole("heading", { name: "Second event" }),
-      ).toBeInTheDocument();
+      expect(screen.getByText("#59")).toBeInTheDocument();
       expect(
         (getItemMock.mock.calls[2]![0] as { id: ObjectID }).id.toString(),
       ).toBe(OTHER_EVENT_ID);
@@ -1069,7 +1058,7 @@ describe("Scheduled maintenance overview page", () => {
         createDeferred<ScheduledMaintenance>();
 
       getItemMock
-        .mockResolvedValueOnce(makeEvent({ title: "First event" }) as never)
+        .mockResolvedValueOnce(makeEvent({ number: "#58" }) as never)
         .mockRejectedValueOnce(new Error("Server exploded") as never)
         .mockReturnValueOnce(backAgain.promise);
 
@@ -1091,12 +1080,10 @@ describe("Scheduled maintenance overview page", () => {
         "Loading maintenance event",
       );
 
-      backAgain.resolve(makeEvent({ title: "First event, reloaded" }));
+      backAgain.resolve(makeEvent({ number: "#58" }));
       await flush();
 
-      expect(
-        screen.getByRole("heading", { name: "First event, reloaded" }),
-      ).toBeInTheDocument();
+      expect(screen.getByText("#58")).toBeInTheDocument();
     });
   });
 
@@ -1127,12 +1114,14 @@ describe("Scheduled maintenance overview page", () => {
         !refresherBefore,
       );
 
-      refetch.resolve(makeEvent({ title: "Renamed drill" }));
+      const movedEvent: ScheduledMaintenance = makeEvent();
+      movedEvent.endsAt = new Date(movedEvent.endsAt!.getTime() + HOUR);
+      refetch.resolve(movedEvent);
       await flush();
 
       expect(
-        screen.getByRole("heading", { name: "Renamed drill" }),
-      ).toBeInTheDocument();
+        lastProps<ChangeStateProps>(changeStateRenderMock).eventEndsAt,
+      ).toBe(movedEvent.endsAt);
       expect(changeStateMountMock).toHaveBeenCalledTimes(1);
     });
 
@@ -1181,7 +1170,7 @@ describe("Scheduled maintenance overview page", () => {
   });
 
   describe("header", () => {
-    test("passes the number, title, window and facts to the header", async () => {
+    test("passes the number, the window, who created it and the facts to the header, and no title: that is the page's", async () => {
       const event: ScheduledMaintenance = makeEvent();
       getItemMock.mockResolvedValue(event as never);
 
@@ -1192,9 +1181,10 @@ describe("Scheduled maintenance overview page", () => {
       );
 
       expect(props.eventNumber).toBe("#58");
-      expect(props.title).toBe("Primary database failover drill");
+      expect(props).not.toHaveProperty("title");
       expect(props.eventStartsAt).toBe(event.startsAt);
       expect(props.eventEndsAt).toBe(event.endsAt);
+      expect(props.openedBy).toEqual({ user: event.createdByUser });
       // Owners are not read yet: the header says nothing about them.
       expect(
         (props.facts || []).map(
@@ -1203,11 +1193,10 @@ describe("Scheduled maintenance overview page", () => {
           },
         ),
       ).toEqual([
+        ["Maintenance window", IconProp.Calendar],
         ["Status pages", IconProp.Globe],
-        ["Created by", IconProp.User],
       ]);
       expect(factText("Status pages")).toBe("Acme Internal StatusAcme Public");
-      expect(factText("Created by")).toBe("JDJane Doe");
     });
 
     /*
@@ -1283,7 +1272,7 @@ describe("Scheduled maintenance overview page", () => {
       expect(link).toHaveClass("text-indigo-600", "hover:underline");
     });
 
-    test("names the creator as the header names people, by email without a name, and leaves the fact out without a creator", async () => {
+    test("hands the header who created it, and nobody once nobody is on record", async () => {
       const user: User = new User();
       user.email = new Email("jane@example.com");
       getItemMock
@@ -1292,25 +1281,19 @@ describe("Scheduled maintenance overview page", () => {
 
       await renderPage();
 
-      const value: HTMLElement = renderFact("Created by");
-
-      expect(within(value).getByTestId("event-person-name")).toHaveTextContent(
-        "jane@example.com",
-      );
+      expect(
+        lastProps<ChangeStateProps>(changeStateRenderMock).openedBy?.user,
+      ).toBe(user);
 
       fireEvent.click(screen.getByRole("button", { name: "Complete action" }));
       await flush();
 
       expect(
-        (lastProps<ChangeStateProps>(changeStateRenderMock).facts || []).map(
-          (fact: EventStatusFact): string => {
-            return fact.label;
-          },
-        ),
-      ).toEqual(["Status pages"]);
+        lastProps<ChangeStateProps>(changeStateRenderMock).openedBy?.user,
+      ).toBeUndefined();
     });
 
-    test("reads the event's own owners, and names them first once read", async () => {
+    test("reads the event's own owners, and names them after its window once read", async () => {
       ownersForTest = [];
       getItemMock.mockResolvedValue(makeEvent() as never);
 
@@ -1337,7 +1320,7 @@ describe("Scheduled maintenance overview page", () => {
             return fact.label;
           },
         ),
-      ).toEqual(["Owners", "Status pages", "Created by"]);
+      ).toEqual(["Maintenance window", "Owners", "Status pages"]);
     });
 
     test("offers to add owners until the event is over, right there in the header - not on its Owners page", async () => {
@@ -1435,56 +1418,32 @@ describe("Scheduled maintenance overview page", () => {
     });
   });
 
-  describe("stat bar", () => {
-    test("shows start, end and window length with relative times, and the timezone inside the bar", async () => {
+  /*
+   * When it is planned for is a fact of the header: when it really started
+   * and ended stands under its states (PlannedWindowFact.test.tsx draws the
+   * fact, EventStateTrack.test.tsx the states).
+   */
+  describe("the planned window", () => {
+    test("says from when to when, with its zone, and how long that is", async () => {
       const event: ScheduledMaintenance = makeEvent();
       getItemMock.mockResolvedValue(event as never);
 
       await renderPage();
 
-      const bar: HTMLElement = screen.getByRole("group", {
-        name: "Maintenance window",
-      });
-      const cells: Array<HTMLElement> = Array.from(
-        bar.children,
-      ) as Array<HTMLElement>;
-
-      expect(cells).toHaveLength(3);
-      expect(cells[0]).toHaveTextContent("Starts");
-      expect(cells[0]).toHaveTextContent(
-        OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-          event.startsAt!,
-        ),
+      const planned: HTMLElement = renderFact("Maintenance window");
+      const times: HTMLElement = within(planned).getByTestId(
+        "scheduled-maintenance-planned-window-times",
       );
-      expect(cells[0]).toHaveTextContent("in 2 hours");
-      expect(cells[1]).toHaveTextContent("Ends");
-      expect(cells[1]).toHaveTextContent("in 4 hours");
-      expect(cells[2]).toHaveTextContent("Duration");
-      expect(cells[2]).toHaveTextContent("2 hours");
-      expect(cells[2]).not.toHaveTextContent("0 minutes");
-      /*
-       * The t() mocked above returns the template untouched, like
-       * react-i18next's not-ready t(), so the page fills the zone in itself.
-       * ScheduledMaintenanceWindowStatsTranslation covers a real translation.
-       */
-      expect(cells[2]).toHaveTextContent(
-        "Planned window · times in " + OneUptimeDate.getCurrentTimezoneString(),
-      );
-      expect(cells[2]).not.toHaveTextContent("{{");
+      const text: MaintenanceWindowText = UptimeMaintenanceUtil.getWindowText({
+        startsAt: event.startsAt!,
+        endsAt: event.endsAt!,
+        showYear: false,
+      })!;
 
-      // Segment cells: no card chrome of their own, values wrap.
-      for (const cell of cells) {
-        expect(cell).not.toHaveClass("rounded-xl");
-        expect(cell).toHaveClass("px-5", "py-4");
-      }
-
-      /*
-       * The timezone used to be a loose footnote floating under the bar. It
-       * is said once, inside the Duration cell, and nowhere else.
-       */
-      expect(screen.queryByText(/^Times in /)).toBeNull();
-      expect(screen.getAllByText(/times in /i)).toHaveLength(1);
-      expect(bar.nextElementSibling).toBeNull();
+      expect(times).toHaveTextContent(`${text.start} – ${text.end}`);
+      expect(planned).toHaveTextContent(/2 hours$/);
+      // Not under way: nothing has gone by yet.
+      expect(within(planned).queryByRole("progressbar")).toBeNull();
     });
 
     test("is left out when the event has no window", async () => {
@@ -1494,11 +1453,56 @@ describe("Scheduled maintenance overview page", () => {
 
       await renderPage();
 
-      expect(screen.queryByRole("group", { name: "Maintenance window" })).toBe(
-        null,
-      );
+      expect(
+        (lastProps<ChangeStateProps>(changeStateRenderMock).facts || []).map(
+          (fact: EventStatusFact): string => {
+            return fact.label;
+          },
+        ),
+      ).toEqual(["Status pages"]);
       expect(screen.getByTestId("change-state")).toBeInTheDocument();
     });
+
+    // How the event stands, not the clock, says whether it is under way.
+    test.each([
+      ["scheduled", SCHEDULED_STATE, false],
+      [
+        "in a state of the project's own before it starts",
+        PREPARING_STATE,
+        false,
+      ],
+      ["ongoing", ONGOING_STATE, true],
+      ["in a state of the project's own while it runs", VERIFYING_STATE, true],
+      ["ended", ENDED_STATE, false],
+      ["completed", COMPLETED_STATE, false],
+    ] as Array<[string, StateRecord, boolean]>)(
+      "an event that is %s draws its progress only while it is under way",
+      async (_standing: string, state: StateRecord, isDrawn: boolean) => {
+        const event: ScheduledMaintenance = makeEvent();
+        event.currentScheduledMaintenanceState = stateOf(state);
+        event.startsAt = new Date(Date.now() - HOUR / 2);
+        event.endsAt = new Date(Date.now() + (3 * HOUR) / 2);
+        getItemMock.mockResolvedValue(event as never);
+
+        await renderPage();
+
+        const planned: HTMLElement = renderFact("Maintenance window");
+        const progress: HTMLElement | null = within(planned).queryByTestId(
+          "scheduled-maintenance-window-progress",
+        );
+
+        if (!isDrawn) {
+          expect(progress).toBeNull();
+          return;
+        }
+
+        expect(progress).toHaveAttribute("data-progress-tone", "normal");
+        expect(within(planned).getByRole("progressbar")).toHaveAttribute(
+          "aria-valuenow",
+          "25",
+        );
+      },
+    );
   });
 
   describe("details card", () => {
@@ -3209,7 +3213,7 @@ describe("Scheduled maintenance overview page", () => {
     });
   });
 
-  describe("hero Post Update and ongoing progress bar (issue #11994)", () => {
+  describe("hero Post Update (issue #11994)", () => {
     test("Post Update in the header opens the composer at the top of the feed, on a public note, with a private one a press away", async () => {
       jest
         .spyOn(PermissionUtil, "getAllPermissions")
@@ -3270,30 +3274,6 @@ describe("Scheduled maintenance overview page", () => {
           pressed: false,
         }),
       ).toBeEnabled();
-    });
-
-    test("renders the live elapsed-vs-planned progress bar while the maintenance event is Ongoing", async () => {
-      const ongoingState: ScheduledMaintenanceState =
-        new ScheduledMaintenanceState();
-      ongoingState._id = "a0000000-0000-4000-8000-000000000022";
-      ongoingState.name = "Ongoing";
-      ongoingState.order = 2;
-      ongoingState.isOngoingState = true;
-
-      const ongoingEvent: ScheduledMaintenance = makeEvent();
-      ongoingEvent.currentScheduledMaintenanceState = ongoingState;
-      ongoingEvent.startsAt = new Date(Date.now() - 30 * 60 * 1000);
-      ongoingEvent.endsAt = new Date(Date.now() + 90 * 60 * 1000);
-      getItemMock.mockResolvedValue(ongoingEvent as never);
-
-      await renderPage();
-
-      const progressBar: HTMLElement = screen.getByTestId(
-        "scheduled-maintenance-window-progress",
-      );
-      expect(progressBar).toBeInTheDocument();
-      expect(progressBar).toHaveAttribute("data-progress-tone", "normal");
-      expect(screen.getByRole("progressbar")).toBeInTheDocument();
     });
   });
 });

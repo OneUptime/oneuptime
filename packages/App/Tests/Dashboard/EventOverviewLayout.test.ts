@@ -8,11 +8,12 @@ import path from "path";
  *   - the first load shows EventOverviewSkeleton, and nothing after that ever
  *     unmounts the page again (an acknowledge, an edit or a role change
  *     refreshes it in the background);
- *   - the header carries facts - who runs it first: the commander and the
- *     owners - and the AI summary; directly under it sits one EventStatBar,
- *     read left to right as the response (started, acknowledged in, resolved
- *     in), and the duration is the header's alone; an incident's bar then
- *     says how many alerts are linked to it, while any are (#13428);
+ *   - the header says everything about where the event stands, once
+ *     (#22021): its strip of states carries the times of the response and who
+ *     moved it, so there is no card of response times under it; beside the
+ *     severity stands how long it has been going on; its facts say who runs it
+ *     first - the commander and the owners - and then, on an incident, how
+ *     many alerts are linked to it, while any are (#13428);
  *   - What happened (the description and the root cause) leads the left
  *     column, then the AI investigation;
  *   - the right column opens on what the event affects, and its details
@@ -163,17 +164,10 @@ interface EventPage {
   detailsId: string;
   expectedDetailTitles: Array<string>;
   expectedFactLabels: Array<string>;
-  /*
-   * The stat bar's opening tag, and every cell it can draw: the response's
-   * three, then the page's own.
-   */
-  statBarOpening: string;
-  statBarCells: number;
-  // The first tile of the stat bar: when it started, and by whom.
-  startLabel: string;
-  startedAt: string;
+  // What the header's strip says of the start: who opened it, and since when.
+  openedBy: string;
   impactStartedAt: string;
-  startedBy: string;
+  firstPagedAt: string;
   // The model the What happened card edits.
   model: string;
   description: string;
@@ -203,8 +197,8 @@ const INCIDENT_PAGE: EventPage = {
   detailsCardName: 'name="Incident Details"',
   detailsId: 'id: "model-detail-incidents"',
   /*
-   * When it was declared, and by whom, are the stat bar's Declared tile:
-   * the card no longer says them a second time.
+   * When it was declared, and by whom, stand under the first state of the
+   * header's strip: the card does not say them a second time.
    */
   expectedDetailTitles: [
     "On-Call Policies",
@@ -216,17 +210,10 @@ const INCIDENT_PAGE: EventPage = {
     "Incident ID",
   ],
   // The commander and the owners are built by the shared fact builders.
-  expectedFactLabels: [],
-  /*
-   * A fourth column for the Linked Alerts cell, while alerts are linked to
-   * the incident (#13428).
-   */
-  statBarOpening: "<EventStatBar columns={linkedAlertCount > 0 ? 4 : 3}",
-  statBarCells: 4,
-  startLabel: "Declared",
-  startedAt: "incidentStartedAt",
+  expectedFactLabels: ["Linked Alerts"],
+  openedBy: "incidentDeclaredBy",
   impactStartedAt: "incidentImpactStartedAt",
-  startedBy: "incidentDeclaredBy",
+  firstPagedAt: "incidentFirstPagedAt",
   model: "Incident",
   description: "incidentDescription",
   rootCause: "incidentRootCause",
@@ -254,25 +241,22 @@ const ALERT_PAGE: EventPage = {
   detailsCardName: 'name="Alert Details"',
   detailsId: 'id: "model-detail-alerts"',
   /*
-   * Who raised it is the stat bar's Created tile. Created At stays: it is
-   * drawn on the card's ID line, as every details card's record time is.
+   * Who raised it stands under the first state of the header's strip.
+   * Created At stays: it is drawn on the card's ID line, as every details
+   * card's record time is. Its monitor is the first of its affected
+   * resources, in the card above, and its episode is a fact of the header.
    */
   expectedDetailTitles: [
     "Created At",
-    "Monitor",
-    "Episode",
     "On-Call Policies",
     "Labels",
     "Alert Number",
     "Alert ID",
   ],
   expectedFactLabels: ["Monitor", "Episode"],
-  statBarOpening: "<EventStatBar columns={3}",
-  statBarCells: 3,
-  startLabel: "Created",
-  startedAt: "alertStartedAt",
+  openedBy: "alertCreatedBy",
   impactStartedAt: "alertImpactStartedAt",
-  startedBy: "alertCreatedBy",
+  firstPagedAt: "alertFirstPagedAt",
   model: "Alert",
   description: "alertDescription",
   rootCause: "alertRootCause",
@@ -296,7 +280,7 @@ describe.each(PAGES)(
         "const [loadedModelId, setLoadedModelId] = useState<string | null>(null);",
       );
       expect(page.view).toMatch(
-        /if \(loadedModelId !== modelIdString\) \{ return \(? ?<EventOverviewSkeleton statCount=\{3\}/,
+        /if \(loadedModelId !== modelIdString\) \{ return \(? ?<EventOverviewSkeleton loadingText=/,
       );
       expect(page.view).toContain(
         'import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";',
@@ -428,55 +412,44 @@ describe.each(PAGES)(
 );
 
 describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
-  test("the stat bar sits between the header and the grid", () => {
+  /*
+   * "Declared", "Acknowledged in" and "Resolved in" were a card of their own
+   * between the header and the page's sections, away from the states they
+   * belong to: each time stands under its state now (#22021).
+   */
+  test("no card of response times stands between the header and the page's sections", () => {
     const header: number = indexOfOrFail(page.view, page.changeStateElement);
-    const statBar: number = indexOfOrFail(page.view, page.statBarOpening);
-    const grid: number = indexOfOrFail(
-      page.view,
-      '<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">',
-    );
+    const sections: number = indexOfOrFail(page.view, "<Tabs label=");
 
-    expect(header).toBeLessThan(statBar);
-    expect(statBar).toBeLessThan(grid);
+    expect(header).toBeLessThan(sections);
+    expect(page.view).not.toContain("<EventStatBar");
+    expect(page.view).not.toContain("<EventStatTile");
+    expect(page.view).not.toContain("response times");
   });
 
-  test("the stat bar's cells are segments, opening on when it started", () => {
-    expect(countOccurrences(page.view, 'variant="segment"')).toBe(
-      page.statBarCells,
-    );
-    expect(countOccurrences(page.view, "<EventStatTile")).toBe(
-      page.statBarCells,
-    );
-    expect(page.view).toContain(
-      `ariaLabel="${page.noun === "incident" ? "Incident" : "Alert"} response times"`,
+  test("the header is handed what its strip says of the start: who opened it, when impact began and when somebody was first paged", () => {
+    const header: string = page.view.slice(
+      indexOfOrFail(page.view, page.changeStateElement),
     );
 
-    // The first tile: when it started, how long impact had gone on, by whom.
-    const startTile: string = tight(
-      page.view.slice(
-        indexOfOrFail(page.view, "<EventStatTile"),
-        indexOfOrFail(
-          page.view,
-          'label={translator.translateTemplate("{{stateName}} in"',
-        ),
-      ),
-    );
+    for (const [prop, value] of [
+      ["openedBy", page.openedBy],
+      ["impactStartedAt", page.impactStartedAt],
+      ["firstPagedAt", page.firstPagedAt],
+    ]) {
+      expect(header.slice(0, 1200)).toContain(`${prop}={${value}}`);
+      expect(page.changeState).toContain(`${prop}: props.${prop},`);
+    }
 
-    expect(startTile).toContain(`label="${page.startLabel}"`);
-    expect(startTile).toContain("icon={IconProp.Calendar}");
-    // The time, then its zone, smaller (EventStartTileValue).
-    expect(startTile).toContain(
-      `${page.startedAt} ? (<EventStartTileValue startedAt={${page.startedAt}} />) : undefined`,
-    );
-    expect(startTile).toContain(
-      `note={getImpactBeforeStartText({ impactStartedAt: ${page.impactStartedAt}, startedAt: ${page.startedAt}, }, translator)}`,
-    );
-    expect(startTile).toContain(
-      `description={getEventStartedByText(${page.startedBy} || {}, translator)}`,
+    // It counts from where the duration beside the severity counts from.
+    expect(page.changeState).toContain("startedAt: durationStartsAt,");
+    // An incident is declared, an alert is created: the strip says which.
+    expect(page.changeState).toContain(
+      `startWords: "${page.noun === "incident" ? "declared" : "created"}",`,
     );
   });
 
-  test("the duration is said once: the header's, beside the state", () => {
+  test("the duration is said once: the header's, beside the severity", () => {
     // No Duration tile, live or ended, a second time under the header.
     expect(page.view).not.toContain('label="Duration"');
     expect(page.view).not.toContain("<LiveDuration");
@@ -486,16 +459,13 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     expect(page.changeState).toContain("durationStartsAt={durationStartsAt}");
   });
 
-  test("response times come from the shared first-entry reading", () => {
-    expect(page.view).toContain("getEventResponseTimes({");
-    expect(countOccurrences(tight(page.view), "getTimeToStateText({")).toBe(2);
-    // Worded in the reader's language: the page hands its translator in.
-    expect(
-      countOccurrences(tight(page.view), "}, translator)"),
-    ).toBeGreaterThanOrEqual(2);
-    expect(page.view).toContain("reachedAt: responseTimes.acknowledgedAt,");
-    expect(page.view).toContain("reachedAt: responseTimes.resolvedAt,");
-    expect(page.view).not.toContain(".reverse()");
+  /*
+   * One reading of the timeline gives the strip its times and its names, and
+   * tells a state that was passed over from one that is still ahead.
+   */
+  test("the strip reads the page's own timeline, and who wrote each of its rows", () => {
+    expect(page.view).toContain("...EVENT_STATE_ROW_AUTHOR_SELECT,");
+    expect(page.changeState).toContain("entries: stateEntries,");
     expect(page.view).not.toContain("getLastTimelineDateForState");
   });
 
@@ -632,7 +602,7 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     );
   });
 
-  test("details fields: the facts the header and the stat bar do not say, number and id last", () => {
+  test("details fields: the facts the header does not say, number and id last", () => {
     /*
      * The card's field list ends where its own modelId follows it; a field
      * may pass `{ modelId: modelId }` to a route of its own before that.
@@ -661,7 +631,7 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     }
 
     expect(page.view).toContain("onItemLoaded: (item:");
-    // When it started is the stat bar's: no Declared / Created fact.
+    // When it started, and by whom, is the strip's: no Declared / Created fact.
     expect(page.view).not.toContain('label: "Declared"');
     expect(page.view).not.toContain('label: "Created"');
     expect(page.view).not.toContain('label: "Declared by"');
@@ -718,7 +688,7 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
     }
   });
 
-  test("the page reads what the card and the start tile show with its own row", () => {
+  test("the page reads what the card and the header's strip show with its own row", () => {
     const fetchBody: string = arrowBodyAfter(
       page.view,
       "const fetchData: (options: FetchDataOptions) => Promise<void> =",
@@ -728,9 +698,10 @@ describe.each(PAGES)("%s overview layout", (_name: string, page: EventPage) => {
       "description: true,",
       "rootCause: true,",
       "impactStartedAt: true,",
+      "firstPagedAt: true,",
       "isCreatedAutomatically: true,",
       "createdByProbe: { name: true, },",
-      "createdByUser: { name: true, email: true, },",
+      "createdByUser: { name: true, email: true, profilePictureId: true, },",
     ]) {
       expect(fetchBody).toContain(column);
     }
@@ -852,36 +823,29 @@ describe("incident-only layout", () => {
     );
   });
 
-  test("the stat bar says how many alerts are linked, after the response and only while any are (#13428)", () => {
+  test("the header says how many alerts are linked, after who runs it and only while any are (#13428)", () => {
     const view: string = INCIDENT_PAGE.view;
-    const statBar: string = tight(
-      view.slice(
-        indexOfOrFail(view, "<EventStatBar"),
-        indexOfOrFail(view, "</EventStatBar>"),
-      ),
-    );
-    const linkedAlertsCell: string = statBar.slice(
-      indexOfOrFail(statBar, "{linkedAlertCount > 0 && ("),
+    const start: number = indexOfOrFail(view, "if (linkedAlertCount > 0) {");
+    const linkedAlertsFact: string = tight(
+      view.slice(start, view.indexOf("const isMetricSnapshot", start)),
     );
 
-    // The fourth column is there only with its cell.
-    expect(statBar).toContain(
-      "<EventStatBar columns={linkedAlertCount > 0 ? 4 : 3}",
-    );
-    // The last cell: the response, read left to right, comes first.
+    // Who runs it is read first.
     expect(
-      indexOfOrFail(statBar, 'fallbackStateName: "Resolved"'),
-    ).toBeLessThan(indexOfOrFail(statBar, "{linkedAlertCount > 0 && ("));
-    expect(countOccurrences(linkedAlertsCell, "<EventStatTile")).toBe(1);
-    expect(linkedAlertsCell).toContain(
-      '<EventStatTile variant="segment" label="Linked Alerts" icon={IconProp.Link} value={linkedAlertCount.toString()}',
+      indexOfOrFail(view, "headerFacts.push(commanderFact);"),
+    ).toBeLessThan(start);
+    expect(indexOfOrFail(view, "headerFacts.push(ownersFact);")).toBeLessThan(
+      start,
     );
-    // Its note opens the incident's Linked Alerts page, in the reader's language.
-    expect(linkedAlertsCell).toContain(
+    expect(linkedAlertsFact).toContain(
+      'headerFacts.push({ label: "Linked Alerts", icon: IconProp.Link,',
+    );
+    // The count opens the incident's Linked Alerts page, in the reader's language.
+    expect(linkedAlertsFact).toContain(
       "to={RouteUtil.populateRouteParams(RouteMap[PageMap.INCIDENT_VIEW_ALERTS] as Route, { modelId: modelId })}",
     );
-    expect(linkedAlertsCell).toContain(
-      'translator.translateText("View linked alerts")',
+    expect(linkedAlertsFact).toContain(
+      'translator.translatePlural({ one: "{{count}} alert", other: "{{count}} alerts" }, linkedAlertCount)',
     );
 
     // The count is the incident's own column, read with the page's row.
@@ -975,6 +939,16 @@ describe("incident-only layout", () => {
     expect(INCIDENT_PAGE.view).toContain(
       "affectedMonitorsState?.subjectId === modelIdString",
     );
+    /*
+     * Only where that card is far down the page: from two columns on it
+     * stands beside the feed, and names them itself (#22021).
+     */
+    expect(INCIDENT_PAGE.view).toContain(
+      "if (isOneColumn && affectedMonitors && affectedMonitors.length > 0) {",
+    );
+    expect(INCIDENT_PAGE.view).toContain(
+      "const isOneColumn: boolean = useIsBelowWidth(EVENT_PAGE_TWO_COLUMNS_FROM_PX);",
+    );
     // Who declared it is read with the incident's own row, not a card's.
     expect(INCIDENT_PAGE.view).not.toContain("setDeclaredBy(");
     expect(INCIDENT_PAGE.view).toContain(
@@ -994,6 +968,7 @@ describe("alert-only layout", () => {
      * makes the server reject the whole details request.
      */
     const detailsSection: string = ALERT_PAGE.view.slice(
+      indexOfOrFail(ALERT_PAGE.view, 'title: "Alert Details"'),
       indexOfOrFail(ALERT_PAGE.view, 'id: "model-detail-alerts"'),
     );
     const episodeSelect: string =
@@ -1004,18 +979,40 @@ describe("alert-only layout", () => {
   });
 
   test("the header reads the monitor and episode from the details card", () => {
+    const view: string = ALERT_PAGE.view;
+
     // Stamped with the alert they were read for, and read only for that one.
-    expect(ALERT_PAGE.view).toContain(
-      "setAlertMonitorState({ subjectId: modelIdString, value: item.monitor || undefined, });",
+    expect(view).toContain(
+      "onItemLoaded: (item: Alert): void => { setDetailsRow({ subjectId: modelIdString, value: item, }); },",
     );
-    expect(ALERT_PAGE.view).toContain(
-      "setAlertEpisodeState({ subjectId: modelIdString, value: item.alertEpisode || undefined, });",
+    expect(view).toContain(
+      "detailsRow?.subjectId === modelIdString ? detailsRow.value : undefined;",
     );
-    expect(ALERT_PAGE.view).toContain(
-      "alertMonitorState?.subjectId === modelIdString",
+    expect(view).toContain(
+      "const alertMonitor: Monitor | undefined = alertDetails?.monitor;",
     );
-    expect(ALERT_PAGE.view).toContain(
-      "alertEpisodeState?.subjectId === modelIdString",
+    expect(view).toContain(
+      "const alertEpisode: AlertEpisode | undefined = alertDetails?.alertEpisode;",
+    );
+  });
+
+  /*
+   * The monitor stood in the header and in the panel on the right, twice on
+   * one screen (#22021): Affected Resources names it where the page has two
+   * columns, the header only where that card is far down the page.
+   */
+  test("the header names the monitor only where the page is one column", () => {
+    const view: string = ALERT_PAGE.view;
+
+    expect(view).toContain(
+      'if (isOneColumn && alertMonitor?.name) { headerFacts.push({ label: "Monitor",',
+    );
+    expect(view).toContain(
+      "const isOneColumn: boolean = useIsBelowWidth(EVENT_PAGE_TWO_COLUMNS_FROM_PX);",
+    );
+    // The card lists it first whatever else the alert affects.
+    expect(tight(view)).toContain(
+      "monitors={item.monitor ? [item.monitor] : []}",
     );
   });
 });
@@ -1135,9 +1132,9 @@ describe.each(PAGES)(
 
 describe("header duration label", () => {
   /*
-   * The stat bar's "Resolved in" counts to the FIRST resolution. The header's
-   * duration runs to the CURRENT one, so it must not borrow that label: a
-   * reopened event would read "Resolved in" twice with two numbers.
+   * It runs to the CURRENT resolution, over every time the event was open:
+   * "Lasted", never "Resolved in", which counted to the first one and stood
+   * beside it with another number (#22021).
    */
   test.each(PAGES)(
     "the %s header says how long a resolved event lasted",
@@ -1145,29 +1142,12 @@ describe("header duration label", () => {
       expect(page.changeState).toContain(
         'durationPrefix = translationKey("Lasted");',
       );
-      expect(page.changeState).not.toContain("Resolved in");
-      expect(page.changeState).not.toContain('"{{stateName}} in"');
-      /*
-       * The stat bar's label: "<resolved state's name> in", translated whole.
-       * The state's name is read by its list (Common/Utils/DefaultRecordNames):
-       * the seeded "Resolved" is a term the sentence translates, a state the
-       * project named itself - "Open" - reads as written, never "Abrir"
-       * (#8064).
-       */
-      const stateList: string =
-        page.noun === "incident"
-          ? "StateListType.IncidentState"
-          : "StateListType.AlertState";
 
-      expect(page.view).toContain(
-        `label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence( ${stateList}, resolvedState?.name || "Resolved", ), })}`,
-      );
-      expect(page.view).toContain(
-        `label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence( ${stateList}, acknowledgeState?.name || "Acknowledged", ), })}`,
-      );
-      expect(page.view).not.toContain("translatableTerm(");
-      // The time to it, before it is reached, names it by the same list.
-      expect(countOccurrences(page.view, `stateList: ${stateList},`)).toBe(2);
+      for (const source of [page.changeState, page.view]) {
+        expect(source).not.toContain("Resolved in");
+        expect(source).not.toContain('"{{stateName}} in"');
+        expect(source).not.toContain("translatableTerm(");
+      }
     },
   );
 });

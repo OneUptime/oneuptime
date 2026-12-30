@@ -98,7 +98,6 @@ const CREATED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const ACKNOWLEDGED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const RESOLVED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
 
-const TITLE: string = "Checkout latency above 2s";
 const START: Date = new Date("2026-09-14T18:00:00.000Z");
 
 interface StateSpec {
@@ -186,7 +185,6 @@ const KINDS: Array<HeaderKind> = [
         <ChangeIncidentState
           incidentId={new ObjectID(RECORD_ID)}
           eventNumber="INC-42"
-          title={TITLE}
           eventStartsAt={START}
           refreshToken={handedDown.refreshToken}
           states={statesOf(IncidentState) as Array<IncidentState>}
@@ -213,7 +211,6 @@ const KINDS: Array<HeaderKind> = [
         <ChangeAlertState
           alertId={new ObjectID(RECORD_ID)}
           eventNumber="ALR-12"
-          title={TITLE}
           eventStartsAt={START}
           refreshToken={handedDown.refreshToken}
           states={statesOf(AlertState) as Array<AlertState>}
@@ -288,9 +285,7 @@ describe.each(KINDS)(
       );
 
       // No placeholder while anything is read: the header and its actions now.
-      expect(
-        screen.getByRole("heading", { level: 2, name: TITLE }),
-      ).toBeInTheDocument();
+      expect(screen.getByTestId("event-header")).toBeInTheDocument();
       expect(acknowledgeButton(kind)).not.toBeNull();
 
       await settle();

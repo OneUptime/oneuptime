@@ -1644,7 +1644,7 @@ async fn a_block_is_lifted_once_a_signed_in_user_is_seen_from_its_address() -> T
     );
     let lines = w.lines().await?;
     assert!(
-        lines.iter().any(|line| line.starts_with("↩️ The Password Guessing policy lifted its block of `35.205.11.131`: a signed-in user was seen from it since (jane@example.com). Your security owners were told.")),
+        lines.iter().any(|line| line.starts_with("↩️ The Password Guessing policy lifted its block of `35.205.11.131`: a signed-in user was seen from it since (jane@example.com). Your security owners are being emailed.")),
         "{lines:?}"
     );
     let mail = w.mail().await?;

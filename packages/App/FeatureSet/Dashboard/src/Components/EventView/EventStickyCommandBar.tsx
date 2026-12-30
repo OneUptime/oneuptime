@@ -17,6 +17,7 @@ import {
   EVENT_HEADER_NUMBER_CLASS_NAME,
   EVENT_HEADER_PRIMARY_BUTTON_CLASS_NAME,
   EVENT_HEADER_PRIMARY_BUTTON_HOVER_CLASS_NAME,
+  EVENT_HEADER_QUIET_ACTION_HOVER_CLASS_NAME,
 } from "./EventHeaderLayout";
 import LiveDuration from "./LiveDuration";
 import type {
@@ -37,8 +38,12 @@ export const EVENT_STICKY_COMMAND_BAR_TEST_IDS: {
   actions: "event-sticky-command-bar-actions",
 };
 
-const STICKY_BAR_BUTTON_BASE_CLASS_NAME: string =
-  "inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 text-xs font-semibold shadow-sm transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+const STICKY_BAR_BASE_CLASS_NAME: string =
+  "inline-flex h-8 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md px-2.5 text-xs transition-colors duration-150 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2";
+
+// A move of the record is a button here too, and everything else is quiet.
+const STICKY_BAR_BUTTON_CLASS_NAME: string = "border font-semibold shadow-sm";
+const STICKY_BAR_QUIET_ACTION_CLASS_NAME: string = "font-medium text-gray-600";
 
 /*
  * How each button takes its room. A state button can carry a name of any
@@ -73,7 +78,16 @@ function getStickyBarButtonClassName(data: {
   isLocked: boolean;
   place: StickyBarButtonPlace;
 }): string {
-  return `${STICKY_BAR_BUTTON_BASE_CLASS_NAME} ${
+  if (data.place === StickyBarButtonPlace.Action) {
+    return `${STICKY_BAR_BASE_CLASS_NAME} ${STICKY_BAR_QUIET_ACTION_CLASS_NAME} ${
+      STICKY_BAR_PLACE_CLASS_NAMES[data.place]
+    } ${getHandDrawnButtonStateClassName({
+      isLocked: data.isLocked,
+      hoverClassName: EVENT_HEADER_QUIET_ACTION_HOVER_CLASS_NAME,
+    })}`;
+  }
+
+  return `${STICKY_BAR_BASE_CLASS_NAME} ${STICKY_BAR_BUTTON_CLASS_NAME} ${
     STICKY_BAR_PLACE_CLASS_NAMES[data.place]
   } ${
     data.isPrimary

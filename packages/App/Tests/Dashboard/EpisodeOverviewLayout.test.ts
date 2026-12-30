@@ -6,8 +6,9 @@ import path from "path";
  * The incident episode and alert episode overviews were a single column: a
  * two-column details card, a legacy stepper, two fixed-width info cards and
  * a feed, with a full-page loader that unmounted everything on every change.
- * They now follow the incident page: a header built on EventStatusPanel, one
- * stat bar, and a two-thirds / one-third grid with the member list first.
+ * They now follow the incident page: a header built on EventStatusPanel,
+ * whose strip of states carries the episode's times (#22021), and a
+ * two-thirds / one-third grid with the member list first.
  *
  * App's node test environment cannot render React, so the layout contract is
  * pinned here as comment-stripped, whitespace-squashed source. Behaviour is
@@ -84,14 +85,12 @@ interface EpisodePage {
   startedAt: string;
   // The episode's own model, which the What happened card edits.
   episodeModel: string;
-  // The first tile of the stat bar.
-  startLabel: string;
+  // What the header's strip says of its start: it was declared, or created.
+  startWords: string;
   // The owners the header names, and where its Add owners goes.
   ownerUserModel: string;
   ownerTeamModel: string;
   ownersPage: string;
-  // The list its states are of, which its tiles read their names by.
-  stateList: string;
 }
 
 const EPISODE_PAGES: Array<EpisodePage> = [
@@ -117,11 +116,10 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     startedAt:
       "startedAt: episode?.declaredAt || episode?.createdAt || undefined",
     episodeModel: "IncidentEpisode",
-    startLabel: "Declared",
+    startWords: "declared",
     ownerUserModel: "IncidentEpisodeOwnerUser",
     ownerTeamModel: "IncidentEpisodeOwnerTeam",
     ownersPage: "PageMap.INCIDENT_EPISODE_VIEW_OWNERS",
-    stateList: "StateListType.IncidentState",
   },
   {
     name: "Alert episode",
@@ -144,11 +142,10 @@ const EPISODE_PAGES: Array<EpisodePage> = [
     memberRow: "getAlertEpisodeMemberRow",
     startedAt: "startedAt: episode?.createdAt || undefined",
     episodeModel: "AlertEpisode",
-    startLabel: "Created",
+    startWords: "created",
     ownerUserModel: "AlertEpisodeOwnerUser",
     ownerTeamModel: "AlertEpisodeOwnerTeam",
     ownersPage: "PageMap.ALERT_EPISODE_VIEW_OWNERS",
-    stateList: "StateListType.AlertState",
   },
 ];
 
@@ -168,7 +165,7 @@ describe("episode overview layout", () => {
        * with the new id over the previous episode's numbers.
        */
       expect(source).toContain(
-        'if (loadedModelId !== modelIdString) { return ( <EventOverviewSkeleton statCount={4} loadingText="Loading episode" /> ); }',
+        'if (loadedModelId !== modelIdString) { return <EventOverviewSkeleton loadingText="Loading episode" />; }',
       );
       expect(source).not.toContain("isFirstLoad");
       // The old full-page loader unmounted every card on each state change.
@@ -220,64 +217,27 @@ describe("episode overview layout", () => {
     },
   );
 
+  /*
+   * "Declared", "Acknowledged in", "Resolved in" and the number of members
+   * were a card of their own between the header and the grid. Each time
+   * stands under its state in the header now, and the number of members at
+   * the card that lists them (#22021).
+   */
   test.each(EPISODE_PAGES)(
-    "$name renders the header, then one four-cell stat bar, then the grid",
+    "$name renders the header, then the grid, with no card of figures between them",
     (page: EpisodePage) => {
       const source: string = readSquashed(page.pagePath);
 
       const header: number = indexOfOrFail(source, "<ChangeEpisodeState");
-      const statBar: number = indexOfOrFail(
-        source,
-        '<EventStatBar columns={4} ariaLabel="Episode timing">',
-      );
       const grid: number = indexOfOrFail(
         source,
         '<div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">',
       );
 
-      expect(header).toBeLessThan(statBar);
-      expect(statBar).toBeLessThan(grid);
-
-      expect(countOccurrences(source, '<EventStatTile variant="segment"')).toBe(
-        4,
-      );
-      /*
-       * "<state's name> in", translated whole, the name read by its list
-       * (Common/Utils/DefaultRecordNames): the default "Resolved" in the
-       * reader's words, a state the project named "Open" as written (#8064).
-       */
-      expect(source).toContain(
-        `label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence( ${page.stateList}, timing.acknowledgedStateName, ), })}`,
-      );
-      expect(source).toContain(
-        `label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence( ${page.stateList}, timing.resolvedStateName, ), })}`,
-      );
-      expect(source).not.toContain("translatableTerm(timing.");
-      expect(source).toContain(`label="${page.countLabel}"`);
-
-      /*
-       * The bar opens on when the episode started and who opened it; how
-       * long it has lasted is the header's alone, beside its state.
-       */
-      const startTile: string = tight(
-        source.slice(
-          indexOfOrFail(source, "<EventStatTile"),
-          indexOfOrFail(
-            source,
-            'label={translator.translateTemplate("{{stateName}} in", { stateName: recordNameInSentence(',
-          ),
-        ),
-      );
-
-      expect(startTile).toContain(`label="${page.startLabel}"`);
-      expect(startTile).toContain("icon={IconProp.Calendar}");
-      // The time, then its zone, smaller (EventStartTileValue).
-      expect(startTile).toContain(
-        "timing.durationStartsAt ? (<EventStartTileValue startedAt={timing.durationStartsAt} />) : undefined",
-      );
-      expect(startTile).toContain(
-        "description={getEventStartedByText({ user: episode?.createdByUser, isCreatedAutomatically: episode?.isManuallyCreated === false, }, translator)}",
-      );
+      expect(header).toBeLessThan(grid);
+      expect(source).not.toContain("<EventStatBar");
+      expect(source).not.toContain("<EventStatTile");
+      expect(source).not.toContain('"{{stateName}} in"');
       expect(source).not.toContain('label="Duration"');
       expect(source).not.toContain("<LiveDuration");
 
@@ -427,10 +387,9 @@ describe("episode overview layout", () => {
         return match[1]!;
       });
 
+      // Its state and its severity stand in the header, right above the card.
       expect(titles).toEqual([
         "Episode Number",
-        "Current State",
-        "Episode Severity",
         page.countLabel === "Incidents" ? "Incident Count" : "Alert Count",
         "Grouping Rule",
         "On-Call Policies",
@@ -488,13 +447,7 @@ describe("episode overview layout", () => {
         indexOfOrFail(source, `modelType: ${page.episodeModel}, id: modelId,`),
       );
 
-      for (const column of [
-        "description: true,",
-        "rootCause: true,",
-        "createdByUser: { name: true, email: true, },",
-        // Whether a grouping rule opened it, for Automatically.
-        "isManuallyCreated: true,",
-      ]) {
+      for (const column of ["description: true,", "rootCause: true,"]) {
         expect(read.slice(0, 700)).toContain(column);
       }
 
@@ -656,30 +609,36 @@ describe("episode header", () => {
   );
 
   test.each(EPISODE_PAGES)(
-    "$name header passes identifier, title, severity, privacy, duration and facts",
+    "$name header passes identifier, severity, privacy, duration, times and facts",
     (page: EpisodePage) => {
       const source: string = readSquashed(page.changeStatePath);
 
       expect(source).toContain(
         'episode?.episodeNumberWithPrefix || (episode?.episodeNumber ? "#" + episode.episodeNumber : undefined)',
       );
-      expect(source).toContain(
-        'title={episode?.title || translator.translateText("Untitled episode")}',
-      );
+      // Its title is the page's heading, said once (#22021).
+      expect(source).not.toContain("title={episode?.title");
       expect(source).toContain("isPrivate={episode?.isPrivate === true}");
       expect(source).toContain(
         "durationStartsAt={timing.durationStartsAt} durationEndsAt={timing.durationEndsAt}",
       );
       /*
-       * The pill runs to the CURRENT resolution; the stat bar's "Resolved in"
-       * counts to the FIRST. Sharing that label made a reopened episode
-       * contradict itself.
+       * It runs to the CURRENT resolution, over every time the episode was
+       * open: "Lasted", never "Resolved in", which counted to the first one.
        */
       expect(source).toContain(
         'durationPrefix={ timing.durationStartsAt ? timing.isResolved ? translationKey("Lasted") : translationKey("Ongoing for") : undefined }',
       );
-      expect(source).not.toContain("${timing.resolvedStateName} in");
       expect(source).toContain(page.startedAt);
+      // Its strip counts from the same start, and says who opened it.
+      expect(source).toContain(
+        `progress={{ entries: stateEntries, startWords: "${page.startWords}", startedAt: timing.durationStartsAt, openedBy: { user: episode?.createdByUser, isCreatedAutomatically: episode?.isManuallyCreated === false, },`,
+      );
+      expect(source).toContain(
+        "createdByUser: { name: true, email: true, profilePictureId: true, },",
+      );
+      // Whether a grouping rule opened it, for Automatically.
+      expect(source).toContain("isManuallyCreated: true,");
       // Who runs it first, then how the episode was formed.
       expect(source).toContain(
         "facts={[ ...(props.peopleFacts || []), ...getEpisodeHeaderFacts( {",
@@ -687,7 +646,7 @@ describe("episode header", () => {
       expect(source).toContain(
         "peopleFacts?: Array<EventStatusFact> | undefined;",
       );
-      // Who opened it is the stat bar's Declared / Created tile now.
+      // Who opened it stands under its first state, and is no fact of its own.
       expect(source).not.toContain("createdByName");
       expect(source).not.toContain("getEpisodeCreatorName");
       expect(source).toContain(

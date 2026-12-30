@@ -1,5 +1,4 @@
 import OneUptimeDate from "Common/Types/Date";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import {
   EventDurationPart,
   EventStateTimelineDate,
@@ -7,7 +6,6 @@ import {
   TABLE_DURATION_MAX_UNITS,
   formatEventDurationParts,
   getEventDurationParts,
-  getEventDurationText,
 } from "./EventDuration";
 import {
   Translator,
@@ -19,10 +17,10 @@ import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 
 /*
- * Pure helpers shared by the incident and alert overview pages: the response
- * times in the stat bar and the small bits of text the header facts need.
- * Kept free of React and of API calls so they can be unit tested in the App
- * suite, which has no renderer.
+ * Pure helpers shared by the incident and alert overview pages: a record's
+ * response times, and the small bits of text its header and its postmortem
+ * say about them. Kept free of React and of API calls so they can be unit
+ * tested in the App suite, which has no renderer.
  */
 
 export interface EventResponseTimesInput {
@@ -177,17 +175,6 @@ export const getEventResponseTimes: (
   };
 };
 
-export interface TimeToStateTextInput {
-  // The list the state is of: the incident states, or the alert states.
-  stateList: StateListType;
-  startedAt?: Date | undefined;
-  reachedAt?: Date | undefined;
-  // The project's own name for the state, e.g. "Mitigated".
-  stateName?: string | undefined;
-  // Used when the project has no such state, e.g. "Acknowledged".
-  fallbackStateName: string;
-}
-
 /*
  * "Not yet acknowledged": one sentence, looked up whole, with the state's
  * name read by its list (Common/Utils/DefaultRecordNames): one of
@@ -216,39 +203,6 @@ export const getNotYetInStateText: (
   });
 };
 
-/*
- * "12 minutes" once the state was reached, "Not yet acknowledged" before.
- * A state entry stamped before the start (a backdated declaredAt) reads as
- * "less than a minute" rather than as the absolute gap, which would claim a
- * response time that never happened.
- */
-export const getTimeToStateText: (
-  input: TimeToStateTextInput,
-  translator?: Translator,
-) => string = (
-  input: TimeToStateTextInput,
-  translator: Translator = getGlobalTranslator(),
-): string => {
-  if (!input.reachedAt) {
-    return getNotYetInStateText(
-      input.stateList,
-      input.stateName?.trim() || input.fallbackStateName,
-      translator,
-    );
-  }
-
-  if (!input.startedAt) {
-    return EMPTY_VALUE_MARK;
-  }
-
-  const endDate: Date =
-    input.reachedAt.getTime() < input.startedAt.getTime()
-      ? input.startedAt
-      : input.reachedAt;
-
-  return getEventDurationText(input.startedAt, endDate);
-};
-
 export interface AcknowledgedAfterPagingInput {
   /*
    * When somebody was first paged about the record (firstPagedAt), or
@@ -266,12 +220,12 @@ export interface AcknowledgedAfterPagingInput {
  * How long after the first page a record was acknowledged, as the units of
  * the duration (getEventDurationParts): none under a minute, and at most the
  * two largest ("1 day, 2 hours"), so the line stays one short line under the
- * tile's value. Null when there is nothing to say: nobody was paged, nobody
+ * state's time. Null when there is nothing to say: nobody was paged, nobody
  * has acknowledged it yet, or it was acknowledged before anybody was paged.
  *
- * "Acknowledged in" counts from when the record started, so an alert raised
- * at night and paged in the morning reads as hours; this is the part of it
- * that the people paged took.
+ * A record's times are counted from when it started, so an alert raised at
+ * night and paged in the morning reads as hours; this is the part of it that
+ * the people paged took.
  */
 export const getAcknowledgedAfterPagingParts: (
   input: AcknowledgedAfterPagingInput,
@@ -291,7 +245,7 @@ export const getAcknowledgedAfterPagingParts: (
   });
 };
 
-// The line the "Acknowledged in" tile adds for a record somebody was paged about.
+// What the state that answered it adds, for a record somebody was paged about.
 export const ACKNOWLEDGED_AFTER_PAGING_TEMPLATE: string = translationKey(
   "{{duration}} after paging",
 );
@@ -326,85 +280,32 @@ export const getAcknowledgedAfterPagingText: (
   });
 };
 
-export interface EventCreatorInput {
-  probe?: { name?: string | undefined } | undefined | null;
-  user?:
-    | {
-        name?: { toString: () => string } | string | undefined | null;
-        email?: { toString: () => string } | string | undefined | null;
-      }
-    | undefined
-    | null;
-}
-
-/*
- * Who opened an event: the probe that raised it, else the user (by name,
- * then email), else undefined when nobody is recorded.
- */
-export const getKnownEventCreatorName: (
-  input: EventCreatorInput,
-) => string | undefined = (input: EventCreatorInput): string | undefined => {
-  const probeName: string = input.probe?.name?.trim() || "";
-
-  if (probeName) {
-    return probeName;
-  }
-
-  const userName: string = input.user?.name?.toString().trim() || "";
-
-  if (userName) {
-    return userName;
-  }
-
-  const userEmail: string = input.user?.email?.toString().trim() || "";
-
-  if (userEmail) {
-    return userEmail;
-  }
-
-  return undefined;
-};
-
-/*
- * Who opened an event, as plain text: the probe that raised it, else the
- * user (by name, then email), else "Unknown".
- */
-export const getEventCreatorName: (input: EventCreatorInput) => string = (
-  input: EventCreatorInput,
-): string => {
-  return getKnownEventCreatorName(input) || "Unknown";
-};
-
 // Keeps the words on either side of it on one line.
 export const NON_BREAKING_SPACE: string = "\u00a0";
 
-export interface EventStartTileParts {
+export interface EventTimeParts {
   // "Sep 14, 6:01 PM": the date and the time, each held together.
   dateTime: string;
+  // "6:01 PM": the time alone.
+  time: string;
   // "GMT": the reader's time zone at that moment, or "" when it has none.
   zone: string;
 }
 
 /*
- * When a record started, as the first tile of its stat bar says it: "Sep 14,
- * 6:01 PM" and "GMT", in the reader's time zone and clock, with the year
- * only when it was not this year. The tile's neighbours say how long after
- * it the record was acknowledged and resolved, so this is the headline of
- * the three; the full stamp ("Sep 14, 2026, 6:01 PM GMT", as their own dates
- * read) did not fit a tile of the episode's four-tile bar on one line.
+ * When something happened to a record, short: "Sep 14, 6:01 PM" and "GMT", in
+ * the reader's time zone and clock, with the year only when it was not this
+ * year. The full stamp ("Sep 14, 2026, 6:01 PM GMT") does not fit under a
+ * state's name in the header's strip (EventStateTrack).
  *
- * Where a tile is too narrow even for this (three tiles at 640px, four
- * beside the side menu at 1024px), it breaks after the date's comma - "Sep
- * 14," over "6:01 PM" - and then before the zone, never inside the date,
- * the time or the zone: each holds together with no-break spaces.
+ * Where even this is too wide, it breaks after the date's comma - "Sep 14,"
+ * over "6:01 PM" - and then before the zone, never inside the date, the time
+ * or the zone: each holds together with no-break spaces.
  */
-export const getEventStartTileParts: (
-  startedAt: Date,
+export const getEventTimeParts: (
+  at: Date,
   now?: Date | undefined,
-) => EventStartTileParts = (
-  startedAt: Date,
-  now?: Date | undefined,
-): EventStartTileParts => {
+) => EventTimeParts = (at: Date, now?: Date | undefined): EventTimeParts => {
   const format: (date: Date, pattern: string) => string = (
     date: Date,
     pattern: string,
@@ -416,20 +317,17 @@ export const getEventStartTileParts: (
   };
 
   const isThisYear: boolean =
-    format(startedAt, "YYYY") ===
+    format(at, "YYYY") ===
     format(now || OneUptimeDate.getCurrentDate(), "YYYY");
 
-  const datePart: string = format(
-    startedAt,
-    isThisYear ? "MMM D" : "MMM D, YYYY",
-  );
+  const datePart: string = format(at, isThisYear ? "MMM D" : "MMM D, YYYY");
   const timePart: string = format(
-    startedAt,
+    at,
     OneUptimeDate.getUserPrefers12HourFormat() ? "h:mm A" : "HH:mm",
   );
   const zone: string = OneUptimeDate.getZoneAbbrByTimezone(
     OneUptimeDate.getCurrentTimezone(),
-    startedAt,
+    at,
   );
 
   const keepTogether: (text: string) => string = (text: string): string => {
@@ -438,69 +336,17 @@ export const getEventStartTileParts: (
 
   /*
    * The comma of the script the date is written in: "14 سبتمبر، 06:01 م" in
-   * Arabic and Persian, whose comma is turned. Joined with English's, the
-   * Arabic tile read "14 سبتمبر, 06:01 م". Every other language keeps the
+   * Arabic and Persian, whose comma is turned. Joined with English's, it
+   * read "14 سبتمبر, 06:01 م". Every other language keeps the
    * comma and space it had (OneUptimeDate.getDateTimeSeparator).
    */
   const comma: string = OneUptimeDate.getDateTimeSeparator(datePart);
 
   return {
     dateTime: `${keepTogether(datePart)}${comma}${keepTogether(timePart)}`,
+    time: keepTogether(timePart),
     zone: keepTogether(zone || ""),
   };
-};
-
-// The start tile's time as one line of text: "Sep 14, 06:01 PM GMT".
-export const getEventStartTileText: (
-  startedAt: Date,
-  now?: Date | undefined,
-) => string = (startedAt: Date, now?: Date | undefined): string => {
-  const parts: EventStartTileParts = getEventStartTileParts(startedAt, now);
-
-  return parts.zone ? `${parts.dateTime} ${parts.zone}` : parts.dateTime;
-};
-
-export interface EventStartedByInput extends EventCreatorInput {
-  /*
-   * Opened by OneUptime itself - a monitor's criteria, a rule - with no
-   * probe or person on record (isCreatedAutomatically).
-   */
-  isCreatedAutomatically?: boolean | undefined;
-}
-
-// The line under the Declared / Created tile's time: who or what opened it.
-export const EVENT_STARTED_BY_TEMPLATE: string = translationKey("By {{name}}");
-export const EVENT_STARTED_AUTOMATICALLY: string =
-  translationKey("Automatically");
-
-/*
- * "By eu-west-1 probe", "By Maya Chen", "Automatically", in the reader's
- * language - or undefined when nothing about it is on record, rather than
- * "By Unknown".
- */
-export const getEventStartedByText: (
-  input: EventStartedByInput,
-  translator: Translator,
-) => string | undefined = (
-  input: EventStartedByInput,
-  translator: Translator,
-): string | undefined => {
-  const name: string | undefined = getKnownEventCreatorName(input);
-
-  if (name) {
-    return translator.translateTemplate(EVENT_STARTED_BY_TEMPLATE, {
-      name: name,
-    });
-  }
-
-  if (input.isCreatedAutomatically) {
-    return (
-      translator.translateText(EVENT_STARTED_AUTOMATICALLY) ||
-      EVENT_STARTED_AUTOMATICALLY
-    );
-  }
-
-  return undefined;
 };
 
 export interface ImpactBeforeStartInput {
@@ -537,7 +383,7 @@ export const getImpactBeforeStartParts: (
   });
 };
 
-// The line the Declared tile adds when somebody recorded the impact's start.
+// What the first state adds when somebody recorded the impact's start.
 export const IMPACT_BEFORE_START_TEMPLATE: string = translationKey(
   "{{duration}} after impact began",
 );

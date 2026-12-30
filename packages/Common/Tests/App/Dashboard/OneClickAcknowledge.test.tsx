@@ -200,7 +200,6 @@ describe("1-click Acknowledge on Incidents and Alerts (#11674)", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(RECORD_ID)}
         eventNumber="INC-3AM"
-        title="Checkout outage at 3am"
         eventStartsAt={START}
         notifyStatusPageSubscribersByDefault={false}
         onActionComplete={onActionComplete}
@@ -208,10 +207,7 @@ describe("1-click Acknowledge on Incidents and Alerts (#11674)", () => {
       />,
     );
 
-    await screen.findByRole("heading", {
-      level: 2,
-      name: "Checkout outage at 3am",
-    });
+    await screen.findByTestId("event-header");
 
     fireEvent.click(document.getElementById("incident-acknowledge-btn")!);
 
@@ -282,13 +278,12 @@ describe("1-click Acknowledge on Incidents and Alerts (#11674)", () => {
       <ChangeAlertState
         alertId={new ObjectID(RECORD_ID)}
         eventNumber="ALT-3AM"
-        title="High CPU alert"
         eventStartsAt={START}
         onActionComplete={onActionComplete}
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: "High CPU alert" });
+    await screen.findByTestId("event-header");
     fireEvent.click(document.getElementById("alert-acknowledge-btn")!);
 
     await waitFor(() => {

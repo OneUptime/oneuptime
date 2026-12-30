@@ -322,7 +322,8 @@ describe("every event header gives the menu its states' places and list", () => 
 
       const panel: string = source.slice(source.indexOf("<EventStatusPanel"));
 
-      expect(panel).toMatch(/order: state\.order,/);
+      // With their places (EventHeaderStates, by its own test).
+      expect(panel).toMatch(/states=\{getEventHeaderStates<\w+>\(\{/);
       expect(panel).toContain(`stateList={${list}}`);
     },
   );

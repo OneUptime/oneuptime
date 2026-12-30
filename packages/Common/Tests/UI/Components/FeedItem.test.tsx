@@ -498,13 +498,11 @@ describe("the details", () => {
     renderEntry({
       item: item({
         moreTextInMarkdown: "- Nitin Kumar\n- Aidil Rahman",
-        detailsLabel: "Show who was notified",
+        detailsLabel: "Show owners",
       }),
     });
 
-    expect(
-      screen.getByRole("button", { name: "Show who was notified" }),
-    ).toBeVisible();
+    expect(screen.getByRole("button", { name: "Show owners" })).toBeVisible();
   });
 
   test("who an older owner notification reached unfolds as a list, not one run-on line", () => {
@@ -512,7 +510,7 @@ describe("the details", () => {
       item: item({
         moreTextInMarkdown:
           "**Notified:** Nitin Kumar (nitin@example.com)\n**Notified:** Aidil Rahman (aidil@example.com)\n",
-        detailsLabel: "Show who was notified",
+        detailsLabel: "Show owners",
       }),
     });
 

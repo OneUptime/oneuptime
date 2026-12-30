@@ -225,6 +225,34 @@ type MadeProposal = (
     Option<Uuid>,
 );
 
+/// What an issue's timeline says of the owners of its store and the store's service once `told` of
+/// `owners` were emailed about the change.
+fn owners_told_line(told: usize, owners: usize) -> String {
+    const OF: &str = "of the store and its service";
+    const CHANGE: &str = "the change OneUptime AI made";
+    match (told, owners) {
+        (0, 0) => format!(
+            "No one was emailed about {CHANGE}: neither the store nor its service has an owner."
+        ),
+        (0, 1) => format!("OneUptime could not email the owner {OF} about {CHANGE}."),
+        (0, _) => {
+            format!("OneUptime could not email any of the {owners} owners {OF} about {CHANGE}.")
+        }
+        // Somebody emailed by an earlier run may not be an owner any more.
+        (1, 0 | 1) => format!("The owner {OF} was emailed about {CHANGE}."),
+        _ if told >= owners => format!("The {told} owners {OF} were emailed about {CHANGE}."),
+        _ => {
+            let were = if told == 1 { "was" } else { "were" };
+            let rest = if owners - told == 1 {
+                "the other"
+            } else {
+                "the others"
+            };
+            format!("{told} of the {owners} owners {OF} {were} emailed about {CHANGE}. OneUptime could not email {rest}.")
+        }
+    }
+}
+
 #[async_trait]
 impl Notice for ChangeMadeWithoutAsking {
     const JOB: &'static str = "DataSecurity:TellOwnersOfAiChange";
@@ -281,14 +309,7 @@ impl Notice for ChangeMadeWithoutAsking {
         let Some(issue_id) = issue_id.filter(|_| telling.is_over()) else {
             return Ok(());
         };
-        let line = match telling.people_told().await? {
-            _ if recipients.is_empty() => "No one was emailed about the change OneUptime AI made: neither the store nor its service has an owner.".to_string(),
-            0 => return Ok(()),
-            1 => "The owner of the store and its service was emailed about the change OneUptime AI made.".to_string(),
-            emailed => format!(
-                "The {emailed} owners of the store and its service were emailed about the change OneUptime AI made."
-            ),
-        };
+        let line = owners_told_line(telling.people_told().await?, recipients.len());
         let service = Arc::clone(&deps.service);
         let write = async move {
             let line = IssueLine {
@@ -301,5 +322,28 @@ impl Notice for ChangeMadeWithoutAsking {
         };
         telling.tell(TIMELINE, write).await;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::owners_told_line;
+
+    #[test]
+    fn the_timeline_says_which_owners_have_the_email_and_whom_it_did_not_reach() {
+        for (told, owners, line) in [
+            (0, 0, "No one was emailed about the change OneUptime AI made: neither the store nor its service has an owner."),
+            (0, 1, "OneUptime could not email the owner of the store and its service about the change OneUptime AI made."),
+            (0, 3, "OneUptime could not email any of the 3 owners of the store and its service about the change OneUptime AI made."),
+            (1, 1, "The owner of the store and its service was emailed about the change OneUptime AI made."),
+            (3, 3, "The 3 owners of the store and its service were emailed about the change OneUptime AI made."),
+            (1, 3, "1 of the 3 owners of the store and its service was emailed about the change OneUptime AI made. OneUptime could not email the others."),
+            (2, 3, "2 of the 3 owners of the store and its service were emailed about the change OneUptime AI made. OneUptime could not email the other."),
+            // An owner was emailed, and is none any more.
+            (1, 0, "The owner of the store and its service was emailed about the change OneUptime AI made."),
+            (3, 2, "The 3 owners of the store and its service were emailed about the change OneUptime AI made."),
+        ] {
+            assert_eq!(owners_told_line(told, owners), line, "{told} of {owners}");
+        }
     }
 }

@@ -17,8 +17,8 @@ import {
  *   Incident created via the OneUptime AI copilot.  the copilot's tool
  *
  * That says who, not why - and the record names who opened it already (its
- * creator, the Declared / Created tile, the feed's first entry). Written as
- * the root cause, it stood where the cause belongs: the What happened card,
+ * creator, the header's first state, the feed's first entry). Written as the
+ * root cause, it stood where the cause belongs: the What happened card,
  * the feed's "Root Cause", the first state's timeline row, and the status
  * timeline of every monitor the incident changed. New records are left with
  * no root cause until somebody writes one; the ones written before read as

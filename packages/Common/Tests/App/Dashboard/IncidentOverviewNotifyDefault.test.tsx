@@ -375,7 +375,8 @@ interface NotifyDefaultProps {
   notifyStatusPageSubscribersByDefault?: boolean;
   // The feed's: its composer's.
   noteComposer?: ReactElement<NoteComposerStubProps>;
-  title?: string;
+  // The header's: what a refreshed row can be told by.
+  severity?: IncidentSeverity;
   onActionComplete?: () => void;
 }
 
@@ -428,6 +429,7 @@ const listResult: (data: Array<unknown>) => ListResultShape = (
 interface IncidentRow {
   id?: string;
   title?: string;
+  severityName?: string;
   isPrivate?: boolean;
   // Left out of the row entirely when the key is absent.
   notifyOnDeclare?: boolean | null;
@@ -450,7 +452,7 @@ const buildIncident: (row: IncidentRow) => Incident = (
   }
 
   const severity: IncidentSeverity = new IncidentSeverity();
-  severity.name = "Critical";
+  severity.name = row.severityName || "Critical";
   severity.color = new Color("#ef4444");
   incident.incidentSeverity = severity;
 
@@ -734,21 +736,21 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
 
   describe("background refresh", () => {
     test("a state change keeps a quiet incident's default unticked without remounting a card", async () => {
-      serve({ notifyOnDeclare: false, title: "Checkout slow" });
+      serve({ notifyOnDeclare: false, severityName: "Critical" });
 
       renderPage();
       await waitForPage();
 
-      serve({ notifyOnDeclare: false, title: "Checkout slow (acknowledged)" });
+      expect(latestProps(CHANGE_STATE_KEY).severity?.name).toBe("Critical");
+
+      serve({ notifyOnDeclare: false, severityName: "Major" });
 
       act(() => {
         latestProps(CHANGE_STATE_KEY).onActionComplete!();
       });
 
       await waitFor(() => {
-        expect(latestProps(CHANGE_STATE_KEY).title).toBe(
-          "Checkout slow (acknowledged)",
-        );
+        expect(latestProps(CHANGE_STATE_KEY).severity?.name).toBe("Major");
       });
 
       expect(new Set(notifyDefaultsFor(CHANGE_STATE_KEY, INCIDENT_ID))).toEqual(
@@ -762,7 +764,7 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
     });
 
     test("a refresh that reads a different flag moves both defaults with it", async () => {
-      serve({ notifyOnDeclare: true, title: "Checkout slow" });
+      serve({ notifyOnDeclare: true, severityName: "Critical" });
 
       renderPage();
       await waitForPage();
@@ -771,16 +773,14 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
         latestProps(CHANGE_STATE_KEY).notifyStatusPageSubscribersByDefault,
       ).toBe(true);
 
-      serve({ notifyOnDeclare: false, title: "Checkout slow (updated)" });
+      serve({ notifyOnDeclare: false, severityName: "Major" });
 
       act(() => {
         latestProps(CHANGE_STATE_KEY).onActionComplete!();
       });
 
       await waitFor(() => {
-        expect(latestProps(CHANGE_STATE_KEY).title).toBe(
-          "Checkout slow (updated)",
-        );
+        expect(latestProps(CHANGE_STATE_KEY).severity?.name).toBe("Major");
       });
 
       expect(

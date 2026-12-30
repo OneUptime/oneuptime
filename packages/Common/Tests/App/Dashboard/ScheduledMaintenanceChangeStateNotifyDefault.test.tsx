@@ -211,8 +211,6 @@ const STARTS_AT: Date = new Date(Date.now() + DAY);
 const ENDS_AT: Date = new Date(Date.now() + DAY + 2 * HOUR);
 const SCHEDULED_AT: Date = new Date(Date.now() - DAY);
 
-const TITLE: string = "Primary database failover drill";
-
 const NOTIFY_FIELD_KEY: string = "shouldStatusPageSubscribersBeNotified";
 const ORIGINAL_DESCRIPTION: string = "Notify subscribers of this state change.";
 const QUIET_DESCRIPTION: string =
@@ -489,7 +487,6 @@ const headerElement: (settings?: Settings | undefined) => ReactElement = (
     <ChangeScheduledMaintenanceState
       scheduledMaintenanceId={new ObjectID(EVENT_ID)}
       eventNumber="#58"
-      title={TITLE}
       eventStartsAt={STARTS_AT}
       eventEndsAt={ENDS_AT}
       onActionComplete={jest.fn()}
@@ -506,10 +503,7 @@ const renderHeader: (settings?: Settings | undefined) => RenderResult = (
 
 const waitForHeader: () => Promise<HTMLElement> =
   async (): Promise<HTMLElement> => {
-    return screen.findByRole("heading", {
-      level: 2,
-      name: TITLE,
-    });
+    return screen.findByTestId("event-header");
   };
 
 const modalPropsHistory: () => Array<StateChangeModalProps> =

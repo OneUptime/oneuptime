@@ -391,7 +391,6 @@ const SCHEDULED_MAINTENANCE: DialogCase = {
       <ChangeScheduledMaintenanceState
         scheduledMaintenanceId={new ObjectID(EVENT_ID)}
         eventNumber="#58"
-        title={TITLE}
         eventStartsAt={new Date(Date.now() + 60 * 60 * 1000)}
         eventEndsAt={new Date(Date.now() + 2 * 60 * 60 * 1000)}
         onActionComplete={jest.fn()}
@@ -425,7 +424,6 @@ const INCIDENT: DialogCase = {
       <ChangeIncidentState
         incidentId={new ObjectID(EVENT_ID)}
         eventNumber="INC-42"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={true}
@@ -447,7 +445,6 @@ const PRIVATE_INCIDENT: DialogCase = {
       <ChangeIncidentState
         incidentId={new ObjectID(EVENT_ID)}
         eventNumber="INC-42"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         isPrivate={true}
@@ -482,7 +479,6 @@ const ALERT: DialogCase = {
       <ChangeAlertState
         alertId={new ObjectID(EVENT_ID)}
         eventNumber="ALT-7"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
       />
@@ -702,7 +698,7 @@ async function openDialog(
     </RecordAccessScopeProvider>,
   );
 
-  await screen.findByRole("heading", { level: 2, name: TITLE });
+  await screen.findByTestId("event-header");
 
   await waitFor(() => {
     expect(fetchRecordAccessMock).toHaveBeenCalledWith({

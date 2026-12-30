@@ -87,7 +87,7 @@ import ProjectUtil from "../../../UI/Utils/Project";
  *
  * The project of the issue: between Acknowledged and Resolved stand the three
  * steps of a certificate's renewal, for the label "certificate" alone. A
- * header has three places that name a state - the step track, the main
+ * header has three places that name a state - the strip of states, the main
  * button, and the Change State menu joined to it - and all three agree:
  *
  *   - on a full disk's alert there are Created, Acknowledged and Resolved,
@@ -224,7 +224,6 @@ const KINDS: Array<HeaderKind> = [
       return (
         <ChangeIncidentState
           incidentId={new ObjectID(RECORD_ID)}
-          title={TITLE}
           eventStartsAt={START}
           states={statesOf(IncidentState)}
           stateTimeline={timelineOf(
@@ -241,7 +240,6 @@ const KINDS: Array<HeaderKind> = [
       return (
         <ChangeIncidentState
           incidentId={new ObjectID(RECORD_ID)}
-          title={TITLE}
           onActionComplete={(): void => {}}
         />
       );
@@ -255,7 +253,6 @@ const KINDS: Array<HeaderKind> = [
       return (
         <ChangeAlertState
           alertId={new ObjectID(RECORD_ID)}
-          title={TITLE}
           eventStartsAt={START}
           states={statesOf(AlertState)}
           stateTimeline={timelineOf(
@@ -272,7 +269,6 @@ const KINDS: Array<HeaderKind> = [
       return (
         <ChangeAlertState
           alertId={new ObjectID(RECORD_ID)}
-          title={TITLE}
           onActionComplete={(): void => {}}
         />
       );
@@ -361,7 +357,7 @@ async function show(kind: HeaderKind, shown: Shown): Promise<void> {
   }
 
   render(kind.element(shown));
-  await screen.findByRole("heading", { level: 2, name: TITLE });
+  await screen.findByTestId(EVENT_HEADER_TEST_IDS.track);
   await act(async () => {
     for (let index: number = 0; index < 10; index++) {
       await Promise.resolve();
@@ -369,20 +365,22 @@ async function show(kind: HeaderKind, shown: Shown): Promise<void> {
   });
 }
 
-// The steps of the track under the title, in order.
+// The states of the strip, in order: each by its name, over when and by whom.
 function trackNames(): Array<string> {
-  return Array.from(
-    screen.getByTestId(EVENT_HEADER_TEST_IDS.track).querySelectorAll("li"),
-  ).map((step: HTMLElement): string => {
-    return step.textContent || "";
-  });
+  return screen
+    .getAllByTestId("event-state-track-name")
+    .map((name: HTMLElement): string => {
+      return name.textContent || "";
+    });
 }
 
 function currentStep(): string | undefined {
   return (
     screen
       .getByTestId(EVENT_HEADER_TEST_IDS.track)
-      .querySelector('[aria-current="step"]')?.textContent || undefined
+      .querySelector(
+        '[aria-current="step"] [data-testid="event-state-track-name"]',
+      )?.textContent || undefined
   );
 }
 
@@ -547,7 +545,7 @@ describe.each(KINDS)(
       }
 
       render(kind.elementOnItsOwn());
-      await screen.findByRole("heading", { level: 2, name: TITLE });
+      await screen.findByTestId(EVENT_HEADER_TEST_IDS.header);
 
       const stateReads: Array<Record<string, unknown>> = (
         getListMock.mock.calls as Array<Array<unknown>>
@@ -593,7 +591,7 @@ describe.each(
       kind.element({ path: [CREATED, ACKNOWLEDGED], labels: [] }),
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId(EVENT_HEADER_TEST_IDS.track);
     expect(trackNames()).toEqual(STATES_FOR_EVERY_RECORD);
 
     view.rerender(
