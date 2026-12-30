@@ -1629,9 +1629,11 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
 #[tokio::test]
 async fn a_template_is_compared_with_its_linked_monitors() -> TestResult {
     let step = |address: &str, timeout: u32| {
+        let criteria = json!({ "monitorCriteriaInstanceArray": [] });
         stored_steps(json!({
             "id": "step", "monitorDestination": { "_type": "URL", "value": address },
             "requestTimeoutInMs": timeout,
+            "monitorCriteria": { "_type": "MonitorCriteria", "value": criteria },
         }))
     };
     let fx = Fixture::new()?;

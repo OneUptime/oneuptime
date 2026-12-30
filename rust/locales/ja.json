@@ -395,6 +395,8 @@
   "Near the limit too once it is forecast to fill within {{nearDays}}; within {{criticalDays}}, master admins are emailed again.": "{{nearDays}} 以内にいっぱいになると予測された時点でも「上限に接近」になります。{{criticalDays}} 以内なら、マスター管理者に再びメールが送られます。",
   "Need help?": "お困りですか？",
   "Need help? Ask your server's admin.": "お困りですか？サーバー管理者にお問い合わせください。",
+  "Need help? Ask {{inviter}}, who added you, or write to {{address}}.": "お困りですか？あなたを追加した {{inviter}} さんにお問い合わせいただくか、{{address}} までご連絡ください。",
+  "Need help? Ask {{inviter}}, who added you, or your server's admin.": "お困りですか？あなたを追加した {{inviter}} さん、またはサーバー管理者にお問い合わせください。",
   "Need help? Ask {{inviter}}, who invited you, or write to {{address}}.": "お困りですか？あなたを招待した {{inviter}} さんにお問い合わせいただくか、{{address}} までご連絡ください。",
   "Need help? Ask {{inviter}}, who invited you, or your server's admin.": "お困りですか？あなたを招待した {{inviter}} さん、またはサーバー管理者にお問い合わせください。",
   "Need help? Write to {{address}}.": "お困りですか？{{address}} までご連絡ください。",

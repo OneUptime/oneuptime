@@ -41,6 +41,7 @@ import TranslatedSentence from "Common/UI/Components/TranslatedSentence/Translat
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "../Components/DashboardWidgetFallbackWords";
+import EmptyPromQLReasons from "../../Metrics/PromQL/EmptyPromQLReasons";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import {
   PROMQL_FUNCTION_SNIPPETS,
@@ -51,6 +52,7 @@ import {
   toPromQLLabelName,
   validatePromQLSyntax,
 } from "../Utils/PromQLQueryHelper";
+import { EmptyWidgetQuery } from "../Utils/UseWhyWidgetIsEmpty";
 
 // Each query card's header: its label, and its Remove at the other end.
 export const DATA_SOURCE_QUERY_CARD_HEADER_TEST_ID: string =
@@ -70,6 +72,8 @@ export interface ComponentProps {
   variables?: Array<DashboardVariable> | undefined;
   metricTypes?: Array<MetricType> | undefined;
   telemetryAttributes?: Array<string> | undefined;
+  // Those of its queries that came back empty, as the live preview ran them.
+  emptyQueries?: ReadonlyArray<EmptyWidgetQuery> | undefined;
 }
 
 /*
@@ -260,6 +264,13 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
     const typeProps: DataSourceTypeProps | undefined = selectedType
       ? DataSourceTypeUtil.getProps(selectedType)
       : undefined;
+    // Nothing is said of a query that was changed since it was run.
+    const emptyQuery: EmptyWidgetQuery | undefined =
+      ProjectMetricsDataSourceUtil.isProjectMetrics(config.dataSourceId)
+        ? props.emptyQueries?.find((empty: EmptyWidgetQuery): boolean => {
+            return empty.writtenQuery === config.query;
+          })
+        : undefined;
 
     const updateConfig: (partial: Partial<DataSourceQueryConfig>) => void = (
       partial: Partial<DataSourceQueryConfig>,
@@ -341,6 +352,18 @@ const DataSourceQueryEditor: FunctionComponent<ComponentProps> = (
             updateConfig({ query: value });
           }}
         />
+        {emptyQuery && (
+          <div className="mt-2">
+            <EmptyPromQLReasons
+              query={emptyQuery.ran}
+              writtenQuery={config.query}
+              isSmall={true}
+              onQueryCorrected={(query: string) => {
+                updateConfig({ query });
+              }}
+            />
+          </div>
+        )}
         {selectedType === DataSourceType.Prometheus &&
           (() => {
             const syntaxIssues: Array<PromQLValidationIssue> =

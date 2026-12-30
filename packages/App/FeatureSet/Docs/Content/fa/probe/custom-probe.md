@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | خطا | چه معنایی دارد |
 | --- | --- |
 | `Network is unreachable` | شبکهٔ پراب هیچ مسیر IPv6 ندارد: یک شبکهٔ bridge در Docker بدون IPv6، یک کلاستر Kubernetes فقط-IPv4، یا میزبانی بدون اتصال IPv6. |
-| `Cannot assign requested address` | IPv6 در فضای نام شبکهٔ پراب خاموش است. `net.ipv6.conf.all.disable_ipv6` و `net.ipv6.conf.lo.disable_ipv6` را بررسی کنید: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` درون پراب وقتی خاموش است `1` چاپ می‌کند. با شبکهٔ میزبان، این‌ها تنظیمات میزبان‌اند. |
+| `Cannot assign requested address` | IPv6 در فضای نام شبکهٔ پراب خاموش است. `net.ipv6.conf.all.disable_ipv6` و `net.ipv6.conf.lo.disable_ipv6` را بررسی کنید: در [کانتینری که شبکهٔ پراب را به اشتراک می‌گذارد](#آزمایش-از-درون-پراب)، `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` وقتی خاموش است `1` چاپ می‌کند. با شبکهٔ میزبان، این‌ها تنظیمات میزبان‌اند. |
 | `Address family not supported by protocol` | کرنل با `ipv6.disable=1` بوت شده، پس ماشین اصلاً IPv6 ندارد. آن را از خط فرمان کرنل بردارید و دوباره راه‌اندازی کنید، یا پراب را روی ماشین دیگری اجرا کنید. |
 
 در هر یک از این حالت‌ها چیزی به مقصد فرستاده نشده، پس پراب نمی‌تواند بگوید مقصد بالاست یا نه. بررسی همچنان شکست می‌خورد، اما دلیل شکست یک مانیتور Ping به‌جای اینکه بگوید مقصد پاسخ نداد، پراب را نام می‌برد:
@@ -731,6 +731,45 @@ Docker Engine ۲۷ و نسخه‌های بعدی یک زیرشبکهٔ IPv6 بر
 برای پراب‌هایی که یک OneUptime خودمیزبان اجرا می‌کند، با Docker Compose در `config.env` مقدار `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` را بگذارید (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` برای پرابی که نامش در `GLOBAL_PROBE_2_NAME` است) و `npm start` را اجرا کنید، یا `probes.<name>.holdResultsWhenOffline: false` را در مقادیر چارت Helm بگذارید و `helm upgrade` را اجرا کنید. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` و `probes.<name>.internetAccessCheckEnabled: false` این بررسی را به همین شیوه خاموش می‌کنند.
 
 وقتی بیش از یک پراب همان مانیتورها را بررسی می‌کند، OneUptime پرابی را هم نام می‌برد که در آنچه پراب‌های دیگر موفق می‌شوند ناموفق می‌شود: بیش از ۸۰٪ بررسی‌هایش روی دست‌کم ۱۰ مانیتور که پراب دیگری در ۱۰ دقیقهٔ گذشته آن‌ها را بالا دیده است. سلامت OneUptime این را می‌گوید، و صفحهٔ یک پراب سفارشی زیر **پراب‌های دیگر**.
+
+### آزمایش از درون پراب
+
+پراب ممکن است به نشانی‌هایی برسد و نام‌هایی پیدا کند که با رایانهٔ شما فرق دارند. این دستورها را در کانتینر پراب اجرا کنید تا ببینید پراب چه می‌بیند:
+
+| دستور | چه نشان می‌دهد |
+| --- | --- |
+| `ping -c 3 <address>` | اینکه یک نشانی به ping پاسخ می‌دهد یا نه. |
+| `traceroute <address>` | مسیر تا یک نشانی. |
+| `oneuptime lookup <name>` | نشانی‌های یک نام، همان‌طور که بررسی‌های پراب آن‌ها را پیدا می‌کنند. |
+| `oneuptime lookup <address>` | نام یک نشانی، از هر یک از سرورهای DNS پراب. پویش‌های شبکه میزبان‌ها را با همین نام می‌نامند. |
+| `oneuptime in-container fetch <URL>` | وضعیت HTTP که یک URL با آن پاسخ می‌دهد، یا اینکه چرا پاسخ نمی‌دهد. |
+| `oneuptime in-container date` | ساعت پراب. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+پراب‌های پیش از 19.1 دستور `nslookup` را به‌جای `oneuptime lookup` دارند.
+
+ایمیج پراب نه پوسته (shell) دارد و نه ابزار دیگری. برای استفاده از ابزارهای خودتان، کانتینری راه بیندازید که شبکهٔ پراب را به اشتراک می‌گذارد:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### مشکل‌های دیگر
 

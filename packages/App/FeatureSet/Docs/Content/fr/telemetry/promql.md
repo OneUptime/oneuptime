@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 Pour une requête qui ne s'exécute pas, l'éditeur montre ce qui n'a pas marché, et où : `rate(http_requests_total)`, par exemple, indique que la fonction a besoin d'une plage comme `[5m]`.
 
+## Quand une requête ne trouve rien
+
+Prometheus répond de la même façon à un nom de métrique mal écrit et à une heure calme : par rien. OneUptime dit lequel des deux c'est. La raison s'affiche sous la requête dans l'onglet **PromQL**, dans les paramètres d'un [widget de tableau de bord](/docs/dashboards/data-sources) et dans une [surveillance des métriques](/docs/monitor/metrics-monitor), ainsi que dans le widget lui-même, sous la ligne qui dit qu'il n'y a pas de données.
+
+| Ce qui est écrit | Que faire |
+| --- | --- |
+| Aucune métrique ne s'appelle `http_requsts_total`. Vouliez-vous dire `http_requests_total` ? | Cliquez sur le nom proposé : il remplace le vôtre dans la requête. Si aucun n'est proposé, vérifiez que la métrique est bien envoyée. |
+| `http_requests_total` n'a pas d'étiquette `staus_code`. Cette métrique a `status_code`, `method`. | Utilisez une étiquette que la métrique possède. Les plus proches de la vôtre viennent en premier. |
+| `http_requests_total` a des données sur cette période, mais aucune avec `method="PUT"`. | Vérifiez la valeur : la métrique a bien l'étiquette, mais jamais avec cette valeur. |
+| `http_requests_total` existe, mais n'a aucune donnée sur cette période. | Regardez une période plus longue, ou vérifiez ce qui envoie la métrique. |
+| `rate()` a besoin d'au moins deux points de données dans son intervalle, et `http_requests_total` en a moins dans `[1m]`. Essayez `[5m]`. | Utilisez l'intervalle plus long. Sauf indication contraire, OpenTelemetry envoie une métrique une fois par minute : `[1m]` ne contient donc souvent qu'un seul point. |
+| `histogram_quantile()` a besoin de l'étiquette `le`, et cette requête l'omet. | Gardez l'étiquette quand vous agrégez les buckets : `sum by (le) (...)`. |
+| Les métriques et les étiquettes de cette requête existent, mais elle ne donne aucun résultat sur cette période. | Les noms sont justes. Regardez le reste de la requête : une comparaison comme `> 0.5` n'est peut-être vraie pour aucune série. |
+
+- **Seul ce que vous pouvez lire est dit.** Une métrique d'un service que vous ne pouvez pas lire n'existe pas pour vous.
+- **Un [tableau de bord public](/docs/dashboards/sharing) dit seulement qu'il n'y a pas de données.** Ses visiteurs n'apprennent pas quelles métriques et étiquettes a votre projet.
+- **Grafana n'affiche pas la raison.** L'API répond à un résultat vide comme le fait Prometheus. Exécutez la requête dans l'onglet **PromQL** pour lire la raison.
+
 ## Comment les métriques sont nommées
 
 OneUptime stocke les métriques à la manière d'OpenTelemetry. PromQL les lit avec les noms que leur donne la prise en charge d'OpenTelemetry intégrée à Prometheus, si bien qu'une requête écrite pour Prometheus fonctionne ici :

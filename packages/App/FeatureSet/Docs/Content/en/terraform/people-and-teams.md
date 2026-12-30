@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` invites Alice by email, as an invitation from the dashboard does. OneUptime makes her an account if she has none. `has_accepted_invitation` stays `false` until she accepts, and her accepting is no change to the plan. Someone who is in the project already joins a new team at once.
+`terraform apply` invites Alice by email, as an invitation from the dashboard does. OneUptime makes her an account if she has none. `has_accepted_invitation` stays `false` until she accepts, and her accepting is no change to the plan. Someone who is in the project already joins a new team at once, and so does everyone on a self-hosted server that [adds people without an invitation](/docs/permissions/inviting-people#add-people-without-an-invitation).
 
 To put someone this configuration invites on call, or make them an owner, refer to their membership with `user_id = oneuptime_team_member.<name>.user_id`: Terraform then invites them before it names them anywhere else. An address nobody in the project has is a warning in the plan, and an error in the apply.
 

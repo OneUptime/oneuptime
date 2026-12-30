@@ -6,16 +6,19 @@ import {
   wordsOf,
 } from "../SuiteHelpers/Frames";
 import {
-  FixtureRecord,
   MonitorState,
+  applyAndSave,
   atDesktopOnly,
   channelsOf,
   enterEditMode,
   german,
   keepToTheFixture,
   lowContrastTextsIn,
+  openSettings,
   press,
   record,
+  savedArgumentsOf,
+  seen,
   shoot,
   widgetTitled,
 } from "./FixturePage";
@@ -277,32 +280,6 @@ const setMonitor: (page: Page, state: MonitorState) => Promise<void> = async (
   }, state);
 };
 
-/*
- * A widget off the screen reads again when it is seen (#12438), and on a
- * phone, which stacks them, most are.
- */
-const seen: (page: Page, id: string) => Promise<void> = async (
-  page: Page,
-  id: string,
-): Promise<void> => {
-  await widgetTitled(page, id).scrollIntoViewIfNeeded();
-};
-
-// A click on a widget while its dashboard is edited opens its settings.
-const openSettings: (page: Page, id: string) => Promise<Locator> = async (
-  page: Page,
-  id: string,
-): Promise<Locator> => {
-  await widgetTitled(page, id).scrollIntoViewIfNeeded();
-  await widgetTitled(page, id).click({ position: { x: 12, y: 40 } });
-
-  const modal: Locator = page.getByTestId("modal");
-
-  await expect(modal).toBeVisible();
-
-  return modal;
-};
-
 const openSection: (modal: Locator, name: string) => Promise<void> = async (
   modal: Locator,
   name: string,
@@ -375,41 +352,6 @@ const dragOnto: (
 
 const gripIn: (row: Locator) => Locator = (row: Locator): Locator => {
   return row.getByRole("button", { name: /^Drag to reorder/ }).first();
-};
-
-const applyAndSave: (page: Page, modal: Locator) => Promise<void> = async (
-  page: Page,
-  modal: Locator,
-): Promise<void> => {
-  await press(modal.getByRole("button", { name: "Apply", exact: true }));
-  await expect(modal).toHaveCount(0);
-  await press(page.getByRole("button", { name: "Save Changes" }));
-  await expect
-    .poll(async (): Promise<number> => {
-      return ((await record(page)).saves || []).length;
-    })
-    .toBe(1);
-};
-
-const savedArgumentsOf: (
-  page: Page,
-  id: string,
-) => Promise<Record<string, unknown>> = async (
-  page: Page,
-  id: string,
-): Promise<Record<string, unknown>> => {
-  const saves: FixtureRecord["saves"] = (await record(page)).saves;
-  const components: Array<Record<string, unknown>> = saves![0]!
-    .dashboardViewConfig["components"] as Array<Record<string, unknown>>;
-  const saved: Record<string, unknown> | undefined = components.find(
-    (component: Record<string, unknown>): boolean => {
-      return JSON.stringify(component["componentId"]).includes(id);
-    },
-  );
-
-  expect(saved, `the saved widget ${id}`).toBeTruthy();
-
-  return saved!["arguments"] as Record<string, unknown>;
 };
 
 keepToTheFixture();

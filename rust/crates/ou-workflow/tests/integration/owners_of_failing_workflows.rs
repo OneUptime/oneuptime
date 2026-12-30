@@ -183,11 +183,14 @@ async fn its_owners_are_told_once_that_it_fails_and_once_that_it_works_again() -
 
     let run = site.runs(|_| ()).await?;
     let (failing_since, _) = site.standing().await?;
-    let ended: Option<DateTime<Utc>> =
-        sqlx::query_scalar(r#"SELECT "completedAt" FROM "WorkflowLog" WHERE "_id" = $1::uuid"#)
-            .bind(&run)
-            .fetch_one(&site.pool)
-            .await?;
+    // A workflow keeps it to the millisecond.
+    let ended: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT date_trunc('milliseconds', "completedAt") FROM "WorkflowLog"
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&run)
+    .fetch_one(&site.pool)
+    .await?;
     assert_eq!(failing_since, ended);
     assert!(failing_since.is_some());
     assert_eq!(site.owed().await?, [0]);

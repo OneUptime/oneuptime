@@ -53,6 +53,38 @@ describe("Badge", () => {
     expect(testId).toHaveTextContent("2");
   });
 
+  /*
+   * The digits were drawn for the eye only, and most entries of a menu gave
+   * no words for them: a screen reader said "Active Alerts" beside a red 517
+   * (#22018).
+   */
+  test("a screen reader reads the count as it stands", () => {
+    render(<Badge id="badge" badgeCount={517} badgeType={BadgeType.DANGER} />);
+
+    expect(screen.getByTestId("badge")).not.toHaveAttribute("aria-hidden");
+    expect(screen.getByTestId("badge")).toHaveTextContent("517");
+  });
+
+  test("a count with words of its own is said in them, not in its digits", () => {
+    render(
+      <Badge
+        id="badge"
+        badgeCount={23}
+        badgeType={BadgeType.WARNING}
+        label="23 need attention"
+      />,
+    );
+
+    expect(screen.getByTestId("badge")).toHaveAttribute("aria-hidden", "true");
+    expect(screen.getByText("23 need attention")).toHaveClass("sr-only");
+  });
+
+  test("a count of nothing says nothing, whatever words it was given", () => {
+    render(<Badge badgeCount={0} label="0 need attention" />);
+
+    expect(screen.queryByText("0 need attention")).not.toBeInTheDocument();
+  });
+
   test("should not show a badge when the count is 0", () => {
     render(<Badge badgeCount={0} badgeType={BadgeType.WARNING} />);
     expect(screen.queryByRole("badge")).toBeFalsy();

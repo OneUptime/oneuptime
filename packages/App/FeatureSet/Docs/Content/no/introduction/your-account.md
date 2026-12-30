@@ -165,7 +165,7 @@ Dialogen **Bekreft at det er deg** ber om passordet ditt og, mens tofaktorautent
 
 Når du har bekreftet, blir du ikke spurt igjen på 10 minutter i den nettleseren. Fem feil forsøk logger av den nettleseren, men låser aldri kontoen din: Logg på igjen, og prøv en gang til. OneUptime sender deg en e-post når det skjer, og hver gang en reservekode bekrefter at det er deg.
 
-På en selvhostet server bekrefter hovedadministratorer på samme måte at det er dem, før de endrer hvordan noen andre logger på, sletter kontoen til noen andre, gjør noen til hovedadministrator, endrer serverens leverandører for enkel pålogging eller e-postinnstillinger, eller oppretter en hoved-API-nøkkel eller slår den på igjen. Hoved-API-nøkkelen kan ikke gjøre disse endringene.
+På en selvhostet server bekrefter hovedadministratorer på samme måte at det er dem, før de endrer hvordan noen andre logger på, sletter kontoen til noen andre, gjør noen til hovedadministrator, endrer serverens leverandører for enkel pålogging eller e-postinnstillinger, lar folk bli lagt til i team uten invitasjon, eller oppretter en hoved-API-nøkkel eller slår den på igjen. Hoved-API-nøkkelen kan ikke gjøre disse endringene.
 
 Å logge på igjen teller bare når identitetsleverandøren din sier at du logget på etter at OneUptime sendte deg dit. Logger leverandøren deg på med en økt den allerede har, uten å be om passordet ditt, bekrefter det ingenting: Logg først av hos leverandøren, og klikk så på **Logg på igjen**. Der serveren din lar deg logge på med en lenke på e-post, gjør **Logg på på en annen måte** det i stedet. Hva OneUptime ber hver leverandør om, og hva en administrator kan endre når en ny pålogging ikke bekrefter noe:
 

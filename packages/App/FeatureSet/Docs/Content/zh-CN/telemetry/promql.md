@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 对于无法运行的查询，编辑器会指出哪里出了问题、问题出在什么位置：比如对于 `rate(http_requests_total)`，编辑器会提示该函数需要 `[5m]` 这样的范围。
 
+## 查询什么也没找到时
+
+无论是指标名称写错，还是那段时间本来就很平静，Prometheus 的回答都一样：什么也没有。OneUptime 会说明是哪一种情况。在 **PromQL** 标签页、[仪表板小部件](/docs/dashboards/data-sources) 的设置和 [指标监控](/docs/monitor/metrics-monitor) 中，原因显示在查询下方；在小部件本身中，原因显示在提示没有数据的那一行下方。
+
+| 显示的内容 | 该怎么做 |
+| --- | --- |
+| 没有名为 `http_requsts_total` 的指标。是不是要找 `http_requests_total`？ | 点击建议的名称，它就会替换你在查询中写的名称。如果没有建议，请检查该指标是否正在发送。 |
+| `http_requests_total` 没有标签 `staus_code`。该指标有 `status_code`, `method`。 | 使用该指标具有的标签。与你所写的标签最相近的排在最前面。 |
+| `http_requests_total` 在此时间范围内有数据，但没有符合 `method="PUT"` 的数据。 | 检查这个值：该指标有这个标签，但从来没有这个值。 |
+| `http_requests_total` 存在，但在此时间范围内没有数据。 | 查看更长的时间范围，或检查是什么在发送该指标。 |
+| `rate()` 的范围内至少需要两个数据点，而 `http_requests_total` 在 `[1m]` 内不足两个。请尝试 `[5m]`。 | 使用更长的范围。除非另行设置，OpenTelemetry 每分钟发送一次指标，因此 `[1m]` 内往往只有一个数据点。 |
+| `histogram_quantile()` 需要标签 `le`，而此查询没有保留它。 | 聚合桶时保留这个标签：`sum by (le) (...)`。 |
+| 此查询中的指标和标签都存在，但在此时间范围内没有结果。 | 名称都没有问题。请检查查询的其余部分：可能没有任何序列满足 `> 0.5` 这样的比较。 |
+
+- **只会告诉你有权读取的内容。** 对你来说，无权读取的服务的指标就是不存在的。
+- **[公开仪表板](/docs/dashboards/sharing) 只说明没有数据。** 不会告诉访客你的项目有哪些指标和标签。
+- **Grafana 不显示原因。** API 对空结果的响应与 Prometheus 相同。要查看原因，请在 **PromQL** 标签页中运行该查询。
+
 ## 指标的命名方式
 
 OneUptime 以 OpenTelemetry 的方式存储指标。PromQL 按照 Prometheus 自身的 OpenTelemetry 支持给它们起的名称来读取它们，因此为 Prometheus 编写的查询在这里同样可用：

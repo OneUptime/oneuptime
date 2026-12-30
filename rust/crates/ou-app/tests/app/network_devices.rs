@@ -17,7 +17,10 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 use uuid::Uuid;
 
-use crate::support::{composition, on_a_stack_of_its_own, post_json, Services, TestResult, LIMIT};
+use crate::support::{
+    composition, on_a_stack_of_its_own, post_json, queue_without_a_clock, Services, TestResult,
+    LIMIT,
+};
 
 mod device_values;
 mod poll_times;
@@ -71,7 +74,7 @@ impl Network {
         let database = [("CLICKHOUSE_DATABASE", clickhouse.database())];
         let composition = composition(&services, &database).await?;
         let pool = &composition.datastores.postgres;
-        workers::ensure_queue(pool).await?;
+        queue_without_a_clock(pool).await?;
         let jobs = workers::start(&composition).await?;
         let routes = probes::router(
             &composition.env,

@@ -87,18 +87,108 @@ fn the_tool_says_what_it_is_and_whom_it_invites() {
     );
 }
 
-#[tokio::test]
-async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycle() -> TestResult {
-    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
-        return Ok(());
-    };
-    let service = Arc::new(PgService::new(
+fn service_on(pool: &sqlx::PgPool) -> Arc<PgService> {
+    Arc::new(PgService::new(
         Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
         PgServiceConfig {
             encryption_secret: "invite-test-secret".to_string(),
             ..PgServiceConfig::default()
         },
-    ));
+    ))
+}
+
+/// The card, the chip and the model's answer promise an invitation only to whoever gets one
+/// (#14611).
+#[test]
+fn what_is_said_of_them_follows_whether_they_have_to_accept() {
+    let on_the_card = |can_email, joins_at_once| -> Vec<&'static str> {
+        what_happens_to_them("Members", can_email, joins_at_once)
+            .iter()
+            .map(|sentence| sentence.template)
+            .collect()
+    };
+    assert_eq!(on_the_card(true, false), [INVITATIONS_TO_TEAM_LINE]);
+    assert_eq!(on_the_card(true, true), [JOIN_AT_ONCE_LINE]);
+    assert_eq!(
+        on_the_card(false, false),
+        [INVITATIONS_JOIN_TEAM_LINE, INVITATIONS_WITHOUT_EMAIL_LINE]
+    );
+    assert_eq!(
+        on_the_card(false, true),
+        [INVITATIONS_JOIN_TEAM_LINE, JOIN_WITHOUT_EMAIL_LINE]
+    );
+
+    let people = ["ana@acme.com".to_string(), "ben@acme.com".to_string()];
+    for can_email in [true, false] {
+        let invited = told_of_them(&people, "Members", can_email, false);
+        assert!(
+            invited.starts_with(
+                "Invited ana@acme.com, ben@acme.com to this project, on the Members team. "
+            ),
+            "{invited}"
+        );
+        assert!(
+            invited.contains("Until they accept, they are not paged"),
+            "{invited}"
+        );
+
+        let added = told_of_them(&people, "Members", can_email, true);
+        assert!(
+            added.starts_with(
+                "Added ana@acme.com, ben@acme.com to this project, on the Members team. "
+            ),
+            "{added}"
+        );
+        assert!(added.contains("each is a member already"), "{added}");
+        assert!(!added.contains("Until they accept"), "{added}");
+        assert_eq!(invited.contains("cannot send email yet"), !can_email);
+        assert_eq!(added.contains("cannot send email yet"), !can_email);
+    }
+}
+
+/// People join at once where the server's master admin has it so, and never on OneUptime Cloud
+/// (#14611).
+#[tokio::test]
+async fn they_join_at_once_only_where_the_server_has_it_so() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service_on(&pool);
+    let asked = |billing_enabled| {
+        make_ctx(
+            pool.clone(),
+            Arc::clone(&service),
+            Uuid::new_v4(),
+            Uuid::new_v4(),
+            "ProjectOwner",
+            billing_enabled,
+            None,
+        )
+    };
+    sqlx::query(r#"DELETE FROM "GlobalConfig""#)
+        .execute(&pool)
+        .await?;
+    assert!(!joins_at_once(&asked(false)).await, "no settings yet");
+    sqlx::query(r#"INSERT INTO "GlobalConfig" ("_id", "version") VALUES ($1, 1)"#)
+        .bind(Uuid::nil())
+        .execute(&pool)
+        .await?;
+    assert!(!joins_at_once(&asked(false)).await, "off by default");
+    sqlx::query(r#"UPDATE "GlobalConfig" SET "addTeamMembersWithoutInvitation" = TRUE"#)
+        .execute(&pool)
+        .await?;
+    assert!(joins_at_once(&asked(false)).await);
+    assert!(
+        !joins_at_once(&asked(true)).await,
+        "never on OneUptime Cloud"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn covers_db_email_config_scim_seat_free_plan_refusals_and_invite_lifecycle() -> TestResult {
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let service = service_on(&pool);
     let project_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
     let existing_id = Uuid::new_v4();

@@ -42,7 +42,7 @@ use uuid::Uuid;
 
 use crate::support::{
     compose, composition, get, image, logged, master_admin_cookie, mounted, on_a_stack_of_its_own,
-    Services, TestResult, LIMIT,
+    queue_without_a_clock, Services, TestResult, LIMIT,
 };
 use crate::without_valkey::{booted, health_that_finds, server};
 
@@ -680,7 +680,7 @@ async fn the_server_s_ai_insight_scan_files_a_new_exception() -> TestResult {
     .execute(&pool)
     .await?;
 
-    workers::ensure_queue(&pool).await?;
+    queue_without_a_clock(&pool).await?;
     let jobs = workers::start(&comp).await?;
     let job = workers::AI_INSIGHT_SCAN_JOB_NAME;
     let handler = jobs

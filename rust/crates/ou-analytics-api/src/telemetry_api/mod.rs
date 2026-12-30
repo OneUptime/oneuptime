@@ -57,6 +57,7 @@ pub(super) use crate::profiles_api::{
     profiles_monitor_preview, profiles_profile_types, profiles_service_activity,
     profiles_service_hot_spots, profiles_trace_presence,
 };
+pub(super) use crate::promql_loki::explain_empty_query;
 pub(super) use crate::query_rewrites::{
     append_resource_scopes_to_statement, resolve_resource_entity_scopes,
     EXCLUDED_RESOURCE_FILTERS_KEY, RESOURCE_FILTERS_KEY,
@@ -290,6 +291,10 @@ pub fn build_telemetry_router(state: Arc<AnalyticsApiState>) -> Router {
             post(metrics_has_exemplars),
         )
         .route("/telemetry/metrics/for-trace", post(metrics_for_trace))
+        .route(
+            "/telemetry/metrics/explain-empty-query",
+            post(explain_empty_query),
+        )
         // Exceptions
         .route(
             "/telemetry/exceptions/histogram",

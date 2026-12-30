@@ -29,13 +29,17 @@ import {
 import HyphenatedWords from "../HyphenatedWords/HyphenatedWords";
 import useSideMenuHiddenEdges from "./UseSideMenuHiddenEdges";
 import Icon from "../Icon/Icon";
-import Tooltip from "../Tooltip/Tooltip";
 import IconProp from "../../../Types/Icon/IconProp";
 import useSideMenuCollapsed from "./useSideMenuCollapsed";
 import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import Navigation from "../../Utils/Navigation";
 import useTranslateValue from "../../Utils/Translation";
+import useIsBelowWidth, {
+  PHONE_BELOW_WIDTH_IN_PX,
+} from "../../Utils/UseIsBelowWidth";
 import SideMenuItem from "./SideMenuItem";
+import SideMenuIconsOnlyContext from "./SideMenuIconsOnly";
+import { SideMenuIconTooltip } from "./SideMenuIconLink";
 import SideMenuSection, {
   ComponentProps as SideMenuSectionElementProps,
 } from "./SideMenuSection";
@@ -117,6 +121,14 @@ export interface ComponentProps {
   // Keep children support for backward compatibility
   children?: ReactElement | Array<ReactElement>;
 }
+
+/*
+ * Around the icons of the collapsed menu. Tighter under a finger, which is
+ * given 44 pixels to hit (46 of the menu's 56).
+ */
+const ICONS_PADDING_CLASS_NAME: string = "p-1.5 [@media(pointer:coarse)]:p-1";
+
+type RenderFilterFunction = () => ReactElement | null;
 
 type MapSectionFunction = (
   section: ReactElement<SideMenuSectionElementProps>,
@@ -235,7 +247,8 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     translateString("Pages in this section") || "Pages in this section";
   // The Page's last breadcrumb, for a page none of the entries read here is for.
   const pageTrailEnd: Link | null = useContext(PageTrailEndContext);
-  const [isMobile, setIsMobile] = useState<boolean>(false);
+  // Known as the page is first drawn: a phone's has its menu's button at once.
+  const isMobile: boolean = useIsBelowWidth(PHONE_BELOW_WIDTH_IN_PX);
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
   const [filterQuery, setFilterQuery] = useState<string>("");
@@ -249,16 +262,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const mobileListRef: RefObject<HTMLElement> = useRef<HTMLElement>(null);
   const mobileMenuId: string = `side-menu-${useId()}`;
   const desktopContentId: string = `side-menu-content-${useId()}`;
-  const collapseToggleRef: RefObject<HTMLButtonElement> =
-    useRef<HTMLButtonElement>(null);
-  const shouldRestoreToggleFocusRef: React.MutableRefObject<boolean> =
-    useRef<boolean>(false);
   const { isCollapsed, toggleCollapsed } = useSideMenuCollapsed();
-  const handleToggleCollapsed: () => void = (): void => {
-    shouldRestoreToggleFocusRef.current =
-      document.activeElement === collapseToggleRef.current;
-    toggleCollapsed();
-  };
   const currentPath: string = Navigation.getCurrentPath().toString();
 
   /*
@@ -341,35 +345,6 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     hiddenEdges: SideMenuHiddenEdges;
     onScroll: () => void;
   } = useSideMenuHiddenEdges(mobileListRef, isMobile && isMobileMenuVisible);
-
-  // Check if we're on mobile
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < 768); // md breakpoint
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
-
-  /*
-   * Keep keyboard focus on the collapse/expand control across state changes:
-   * the button swaps between the expanded header bar and the collapsed rail,
-   * so without restoring focus a keyboard user toggling the sidebar would
-   * lose focus to document.body.
-   */
-  useEffect(() => {
-    if (!shouldRestoreToggleFocusRef.current) {
-      return;
-    }
-
-    shouldRestoreToggleFocusRef.current = false;
-    collapseToggleRef.current?.focus();
-  }, [isCollapsed]);
 
   // Close mobile menu when clicking on a menu item
   /*
@@ -632,7 +607,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
    * list's fades follow at once, not on the scroll event a frame later.
    */
   useEffect(() => {
-    if (isMobile || isCollapsed) {
+    if (isMobile) {
       return;
     }
 
@@ -659,7 +634,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
    * the page grows then, and the card is fitted again.
    */
   useEffect(() => {
-    if (isMobile || isCollapsed) {
+    if (isMobile) {
       return;
     }
 
@@ -687,7 +662,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
       window.removeEventListener("resize", refit);
       pageSize?.disconnect();
     };
-  }, [isMobile, isCollapsed]);
+  }, [isMobile]);
 
   // ...and in the phone's menu, each time it opens.
   useEffect(() => {
@@ -706,8 +681,12 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   }, [isMobile, isMobileMenuVisible, measureMobileEdges]);
 
   const normalizedFilterQuery: string = filterQuery.trim().toLowerCase();
+  const isIconsOnly: boolean = isCollapsed && !isMobile;
+  // Collapsed, the filter box is out of sight, and holds no icon back.
   const isFiltering: boolean =
-    Boolean(props.filterPlaceholder) && normalizedFilterQuery.length > 0;
+    Boolean(props.filterPlaceholder) &&
+    normalizedFilterQuery.length > 0 &&
+    !isIconsOnly;
   const translatedFilterPlaceholder: string = props.filterPlaceholder
     ? translateString(props.filterPlaceholder) || props.filterPlaceholder
     : "";
@@ -737,24 +716,14 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
     });
   };
 
-  const renderFilterInput: (
-    trailingAction?: ReactElement,
-  ) => ReactElement | null = (
-    trailingAction?: ReactElement,
-  ): ReactElement | null => {
+  const renderFilterInput: RenderFilterFunction = (): ReactElement | null => {
     if (!props.filterPlaceholder) {
       return null;
     }
 
     return (
-      <div
-        className={`flex-shrink-0 border-b border-gray-100 p-2 ${
-          trailingAction ? "flex items-center gap-1.5" : ""
-        }`}
-      >
-        <div
-          className={`group relative ${trailingAction ? "flex-1 min-w-0" : ""}`}
-        >
+      <div className="flex-shrink-0 border-b border-gray-100 p-2">
+        <div className="group relative">
           <span
             aria-hidden="true"
             className="pointer-events-none absolute inset-y-0 start-0 flex items-center ps-3 text-gray-400 transition-colors duration-150 group-focus-within:text-indigo-500"
@@ -805,7 +774,6 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             <></>
           )}
         </div>
-        {trailingAction}
       </div>
     );
   };
@@ -1236,6 +1204,41 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
   const expandSidebarLabel: string =
     translateString("Expand sidebar") || "Expand sidebar";
 
+  /*
+   * At the foot of the card, under the pages people came for: collapsing is
+   * done once in a while. One button in both states, so the keyboard's focus
+   * stays on it, and its icon keeps to the entries' column.
+   */
+  const collapseToggle: ReactElement = (
+    <div
+      className={`flex-shrink-0 border-t border-gray-100 ${
+        isCollapsed ? ICONS_PADDING_CLASS_NAME : "p-2"
+      }`}
+    >
+      <SideMenuIconTooltip title={expandSidebarLabel} isHidden={!isCollapsed}>
+        <button
+          type="button"
+          data-testid="side-menu-collapse-toggle"
+          aria-label={isCollapsed ? expandSidebarLabel : undefined}
+          aria-expanded={!isCollapsed}
+          aria-controls={desktopContentId}
+          onClick={toggleCollapsed}
+          className={`flex w-full items-center rounded-md text-sm font-medium text-gray-500 transition-colors duration-150 ease-out hover:bg-gray-50 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 ${
+            isCollapsed ? "h-9 justify-center" : "gap-2.5 py-1.5 pl-3 pr-2"
+          }`}
+        >
+          <Icon
+            icon={isCollapsed ? IconProp.ChevronRight : IconProp.ChevronLeft}
+            className={`flex-shrink-0 ${isCollapsed ? "h-5 w-5" : "h-4 w-4"}`}
+          />
+          {!isCollapsed && (
+            <span className="text-start">{collapseSidebarLabel}</span>
+          )}
+        </button>
+      </SideMenuIconTooltip>
+    </div>
+  );
+
   // Desktop view
   return (
     <aside
@@ -1247,9 +1250,9 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
        * ellipsised on every page that has them. 16px buys those back without
        * taking a visible bite out of the content column.
        *
-       * When collapsed (#13493), narrows to w-10 (40px) so wide tables, charts
-       * and split-screen windows reclaim nearly the full page width, while the
-       * sticky expand control stays in the same place at the top.
+       * When collapsed (#13493), narrows to w-14 (56px): its entries' icons,
+       * and the rest of the width goes to wide tables, charts and
+       * split-screen windows (#22018).
        *
        * `max-md:hidden`, not `hidden`, for the reason given on the NavBar's
        * desktop view: a foreign `.hidden` rule must not remove the menu.
@@ -1263,7 +1266,7 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
        */
       className={`${
         isCollapsed
-          ? "max-md:hidden md:block w-10 flex-shrink-0 mb-10"
+          ? "max-md:hidden md:block w-14 flex-shrink-0 mb-10"
           : "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10"
       } transition-[width] duration-200 ease-in-out motion-reduce:transition-none [overflow-anchor:none] ${props.className || ""}`}
       role="navigation"
@@ -1308,117 +1311,77 @@ const SideMenu: FunctionComponent<ComponentProps> = (props: ComponentProps) => {
             maxHeight: "calc(100vh - var(--app-header-height, 0px) - 3rem)",
           }}
         >
-          {/* Desktop sidebar collapse / expand bar */}
-          {isCollapsed ? (
-            <Tooltip text="Expand sidebar" isShownOnKeyboardFocusOnly={true}>
-              <button
-                ref={collapseToggleRef}
-                type="button"
-                data-testid="side-menu-collapse-toggle"
-                aria-label={expandSidebarLabel}
-                aria-expanded={!isCollapsed}
-                aria-controls={desktopContentId}
-                onClick={handleToggleCollapsed}
-                className="flex h-10 w-10 items-center justify-center text-gray-500 transition-colors hover:bg-gray-50 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-              >
-                <Icon icon={IconProp.ChevronRight} className="h-4 w-4" />
-              </button>
-            </Tooltip>
-          ) : props.filterPlaceholder ? (
-            renderFilterInput(
-              <Tooltip
-                text="Collapse sidebar"
-                isShownOnKeyboardFocusOnly={true}
-              >
-                <button
-                  ref={collapseToggleRef}
-                  type="button"
-                  data-testid="side-menu-collapse-toggle"
-                  aria-label={collapseSidebarLabel}
-                  aria-expanded={!isCollapsed}
-                  aria-controls={desktopContentId}
-                  onClick={handleToggleCollapsed}
-                  className="inline-flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-lg text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11 [@media(pointer:coarse)]:min-w-11"
-                >
-                  <Icon icon={IconProp.ChevronLeft} className="h-4 w-4" />
-                </button>
-              </Tooltip>,
-            )
-          ) : (
-            <div className="flex flex-shrink-0 items-center justify-end border-b border-gray-100 px-2 py-1.5">
-              <button
-                ref={collapseToggleRef}
-                type="button"
-                data-testid="side-menu-collapse-toggle"
-                aria-expanded={!isCollapsed}
-                aria-controls={desktopContentId}
-                onClick={handleToggleCollapsed}
-                className="inline-flex items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 [@media(pointer:coarse)]:min-h-11"
-              >
-                <Icon
-                  icon={IconProp.ChevronLeft}
-                  className="h-3.5 w-3.5 flex-shrink-0"
-                />
-                <span>{collapseSidebarLabel}</span>
-              </button>
-            </div>
-          )}
-
           {/*
-           * Keep the menu body mounted while collapsed (matching
-           * SideMenuSection) so CountModelSideMenuItem live counts never
-           * re-fetch on every toggle, while `invisible` and `aria-hidden`
-           * remove collapsed links from keyboard Tab order and screen readers.
+           * As wide as it will be, from the first moment of the card's
+           * widening or narrowing: the card uncovers it, so no title breaks
+           * its line and no icon moves on the way.
            */}
           <div
-            id={desktopContentId}
-            aria-hidden={isCollapsed ? true : undefined}
-            className={
+            className={`flex min-h-0 flex-1 flex-col ${
               isCollapsed
-                ? "max-h-0 max-w-0 opacity-0 invisible overflow-hidden pointer-events-none"
-                : "flex flex-col min-h-0 flex-1"
-            }
+                ? "w-[calc(3.5rem-2px)]"
+                : "w-[calc(14rem-2px)] lg:w-[calc(16rem-2px)]"
+            }`}
           >
-            {/* Optional Header */}
-            {props.header && (
-              <div className="flex-shrink-0 px-3 py-3 border-b border-gray-100 bg-gradient-to-b from-gray-50 to-white">
-                {props.header}
-              </div>
-            )}
+            {!isCollapsed && renderFilterInput()}
 
             {/*
-             * Menu Content. Scrolled, or with entries below its fold, the list
-             * fades out at that edge, so the reader sees it goes on - its
-             * scrollbar shows only while it scrolls on many screens - and the
-             * keyboard's focus stays clear of the fades (SideMenuScroll).
+             * The entries stay mounted as the menu collapses and opens
+             * (SideMenuIconsOnly), so no live count is fetched again.
              */}
-            {/*
-             * The list keeps its tag; role="none" leaves the menu one
-             * landmark, the aside's, never an unnamed navigation in it.
-             */}
-            <nav
-              role="none"
-              ref={desktopListRef}
-              className={`p-2 min-h-0 overflow-y-auto ${SIDE_MENU_SCROLL_PADDING_CLASS_NAME} ${getSideMenuFadeClassName(
-                desktopList.hiddenEdges,
-              )}`}
-              data-hidden-top={desktopList.hiddenEdges.top ? "true" : "false"}
-              data-hidden-bottom={
-                desktopList.hiddenEdges.bottom ? "true" : "false"
-              }
-              onScroll={desktopList.onScroll}
-            >
-              <SideMenuRowListContext.Provider value={rowList}>
-                <div className="space-y-1">{renderMenuContent()}</div>
-              </SideMenuRowListContext.Provider>
-            </nav>
+            <div id={desktopContentId} className="flex min-h-0 flex-1 flex-col">
+              {/* Optional Header */}
+              {props.header && !isCollapsed && (
+                <div className="flex-shrink-0 px-3 py-3 border-b border-gray-100 bg-gradient-to-b from-gray-50 to-white">
+                  {props.header}
+                </div>
+              )}
 
-            {/* Optional Footer */}
-            {props.footer && (
-              <div className="flex-shrink-0 px-3 py-2 border-t border-gray-100 bg-gray-50/50">
-                {props.footer}
-              </div>
-            )}
+              {/*
+               * Menu Content. Scrolled, or with entries below its fold, the list
+               * fades out at that edge, so the reader sees it goes on - its
+               * scrollbar shows only while it scrolls on many screens - and the
+               * keyboard's focus stays clear of the fades (SideMenuScroll).
+               * Collapsed, it has no scrollbar: one would take a third of it.
+               */}
+              {/*
+               * The list keeps its tag; role="none" leaves the menu one
+               * landmark, the aside's, never an unnamed navigation in it.
+               */}
+              <nav
+                role="none"
+                ref={desktopListRef}
+                className={`min-h-0 overflow-y-auto ${
+                  isCollapsed
+                    ? `${ICONS_PADDING_CLASS_NAME} [scrollbar-width:none] [&::-webkit-scrollbar]:hidden`
+                    : "p-2"
+                } ${SIDE_MENU_SCROLL_PADDING_CLASS_NAME} ${getSideMenuFadeClassName(
+                  desktopList.hiddenEdges,
+                )}`}
+                data-hidden-top={desktopList.hiddenEdges.top ? "true" : "false"}
+                data-hidden-bottom={
+                  desktopList.hiddenEdges.bottom ? "true" : "false"
+                }
+                onScroll={desktopList.onScroll}
+              >
+                <SideMenuIconsOnlyContext.Provider value={isIconsOnly}>
+                  <SideMenuRowListContext.Provider value={rowList}>
+                    <div className={isCollapsed ? "" : "space-y-1"}>
+                      {renderMenuContent()}
+                    </div>
+                  </SideMenuRowListContext.Provider>
+                </SideMenuIconsOnlyContext.Provider>
+              </nav>
+
+              {/* Optional Footer */}
+              {props.footer && !isCollapsed && (
+                <div className="flex-shrink-0 px-3 py-2 border-t border-gray-100 bg-gray-50/50">
+                  {props.footer}
+                </div>
+              )}
+            </div>
+
+            {collapseToggle}
           </div>
         </div>
       </div>

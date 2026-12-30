@@ -172,6 +172,7 @@ import URL from "../../../Types/API/URL";
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 
 const mockGetList: jest.MockedFunction<any> =
   AdminModelAPI.getList as unknown as jest.MockedFunction<any>;
@@ -202,6 +203,7 @@ let navigateSpy: SpyInstance<typeof Navigation.navigate>;
 beforeEach(() => {
   mockCanSendEmail = false;
   mockTables.length = 0;
+  standInForGlobalConfig();
 
   jest
     .spyOn(Navigation, "getLastParamAsObjectID")

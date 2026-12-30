@@ -526,22 +526,6 @@ impl IdentityStore for PgIdentityStore {
         Ok(Some(change))
     }
 
-    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
-        let Some(id) = id_of(user_id) else {
-            return Ok(false);
-        };
-        let exists: Option<i32> = sqlx::query_scalar(
-            r#"SELECT 1 FROM "TeamMember"
-               WHERE "userId" = $1 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(exists.is_some())
-    }
-
     async fn upgrade_password_hash(
         &self,
         user_id: &str,

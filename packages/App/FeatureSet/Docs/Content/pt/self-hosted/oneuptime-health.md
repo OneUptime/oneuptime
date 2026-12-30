@@ -919,7 +919,7 @@ timedatectl status
 Os pods de uma sonda usam o relógio do nó deles. Compare o da sonda com o do app:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 

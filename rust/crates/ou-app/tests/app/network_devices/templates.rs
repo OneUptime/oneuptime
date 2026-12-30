@@ -331,11 +331,6 @@ fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
             api.label("Payments").await?,
             api.label("Shop Berlin").await?,
         ];
-        let rule = json!({
-            "name": "Shops", "ipMatchTarget": "10.60.0.0/24", "monitorTemplateId": first,
-        });
-        let rule = network.create("NetworkDeviceAutoImportRule", rule).await?;
-        network.found(&["10.60.0.4", "10.60.0.5"]).await?;
         let addresses = [
             "10.60.0.1",
             "10.60.0.2",
@@ -366,6 +361,17 @@ fn a_monitor_that_gets_another_template_keeps_what_is_its_own() -> TestResult {
             devices.push(device);
             monitors.push(monitor);
         }
+        // The rule comes last, and finds the devices it would have imported (#22124).
+        let rule = json!({
+            "name": "Shops", "ipMatchTarget": "10.60.0.0/24", "monitorTemplateId": first,
+        });
+        let rule = network.create("NetworkDeviceAutoImportRule", rule).await?;
+        network.found(&["10.60.0.4", "10.60.0.5"]).await?;
+        network
+            .run("NetworkDeviceDiscovery:ProcessAutoImportRules")
+            .await?;
+        let is_done = r#""autoImportProcessedAt" IS NOT NULL"#;
+        network.first("NetworkDeviceDiscoveryScan", is_done).await?;
         network.poll(&devices, DOWN).await?;
         let mut before = Vec::new();
         for monitor in &monitors {

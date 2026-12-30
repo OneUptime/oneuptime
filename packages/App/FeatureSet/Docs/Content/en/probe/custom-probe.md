@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Error | What it means |
 | --- | --- |
 | `Network is unreachable` | The probe's network has no IPv6 route: a Docker bridge network without IPv6, an IPv4-only Kubernetes cluster, or a host with no IPv6 connectivity. |
-| `Cannot assign requested address` | IPv6 is turned off in the probe's network namespace. Check `net.ipv6.conf.all.disable_ipv6` and `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` inside the probe prints `1` when it is off. With host networking these are the host's settings. |
+| `Cannot assign requested address` | IPv6 is turned off in the probe's network namespace. Check `net.ipv6.conf.all.disable_ipv6` and `net.ipv6.conf.lo.disable_ipv6`: in [a container that shares the probe's network](#test-from-inside-the-probe), `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` prints `1` when it is off. With host networking these are the host's settings. |
 | `Address family not supported by protocol` | The kernel was booted with `ipv6.disable=1`, so the machine has no IPv6 at all. Remove it from the kernel command line and reboot, or run the probe on another machine. |
 
 In each case nothing was sent to the destination, so the probe cannot tell whether it is up. The check still fails, but a Ping monitor's failure reason names the probe instead of saying the destination did not reply:
@@ -731,6 +731,45 @@ In a network kept off the internet, set `PROBE_INTERNET_ACCESS_CHECK_ENABLED=fal
 For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` and `probes.<name>.internetAccessCheckEnabled: false` turn the check off in the same way.
 
 When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+
+### Test from inside the probe
+
+A probe may reach other addresses and find other names than your computer. These commands show what the probe sees, run in its container:
+
+| Command | What it shows |
+| --- | --- |
+| `ping -c 3 <address>` | Whether an address answers a ping. |
+| `traceroute <address>` | The route to an address. |
+| `oneuptime lookup <name>` | The addresses of a name, as the probe's checks find them. |
+| `oneuptime lookup <address>` | The name of an address, from each of the probe's DNS servers. Network scans name hosts by it. |
+| `oneuptime in-container fetch <URL>` | The HTTP status that a URL answers with, or why it does not answer. |
+| `oneuptime in-container date` | The probe's clock. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+Probes from before 19.1 have `nslookup` instead of `oneuptime lookup`.
+
+The probe's image has no shell and no other tools. To use your own, start a container that shares the probe's network:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Other problems
 

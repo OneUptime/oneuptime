@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Su equipo decide qué puede hacer.** Nadie tiene permisos propios: una persona puede hacer lo que permiten los equipos de los que forma parte. Consulte [Usuarios, equipos y permisos](/docs/permissions/index).
-- **No se concede nada hasta que acepta.** Una invitación pendiente aparece como **Invitación enviada** y no da acceso al proyecto.
+- **No se concede nada hasta que acepta.** Una invitación pendiente aparece como **Invitación enviada** y no da acceso al proyecto. En un servidor autoalojado, un administrador maestro puede [hacer que las personas se unan sin invitación](#añadir-personas-sin-invitación).
 - **Una aceptación vale para todo el proyecto.** Aceptar una invitación acepta todas las demás invitaciones que la persona tenga en el mismo proyecto. Un miembro al que añade después a otro equipo está en él al instante, sin nada que aceptar.
 
 ## Antes de empezar
@@ -75,6 +75,30 @@ Quien inicia sesión, o se registra de otra forma, acepta en uno de dos lugares:
 | Ya en otro proyecto | La invitación pendiente en la campana de arriba a la derecha, que abre **Invitaciones del proyecto** | **Aceptar**, o **Rechazar** |
 
 Al aceptar entra en el proyecto al instante, con los permisos de su equipo y la configuración de notificaciones con la que empieza cada miembro: consulte [Con qué empieza](/docs/notifications/index#con-qué-empiezas). Rechazar elimina la invitación, así que para unirse más tarde hace falta una nueva.
+
+## Añadir personas sin invitación
+
+En un servidor autoalojado que usa una sola organización, un administrador maestro puede hacer que todos se unan al instante: quien se añade a un equipo ya está en él, en todos los proyectos, sin ninguna invitación que aceptar. Está desactivado hasta que un administrador maestro lo activa, y OneUptime Cloud no lo tiene.
+
+:::steps
+### Abrir los ajustes de inicio de sesión
+
+En el Admin Dashboard, vaya a **Ajustes → Autenticación**.
+
+### Activarlo
+
+Active **Añadir personas a equipos sin invitación** y haga clic en **Añadir sin invitación**. OneUptime le pide antes [confirmar que es usted](/docs/introduction/your-account#confirmar-que-eres-tú): ninguna clave API puede activarlo.
+:::
+
+Desde entonces vale para todas las personas que se añaden a un equipo, en el panel, con la API, con Terraform o con Preguntar a la IA:
+
+- **Se unen al instante.** Aparecen como **Miembro**, y un correo les dice a qué proyecto se las ha añadido. Quien se añade a varios equipos de un proyecto en una hora recibe un solo correo.
+- **Aún no necesitan una cuenta.** OneUptime crea una para la dirección y le envía el enlace para terminar de crearla, incluso con el registro desactivado. Solo quien pueda leer el correo de esa dirección puede usar la cuenta.
+- **Todo lo demás sigue valiendo.** Solo puede añadir personas a un equipo cuyos permisos usted mismo tenga, y un proyecto que exige SSO lo sigue pidiendo antes de dejarlas entrar.
+- **Las invitaciones ya enviadas siguen esperando.** La persona las acepta como antes. También quedan aceptadas cuando la añade a otro equipo del proyecto.
+
+> [!WARNING]
+> Déjelo desactivado si el servidor aloja más de una organización. De lo contrario, cualquiera que pueda añadir personas a un equipo podría traer a su proyecto cualquier cuenta del servidor sin preguntar a su titular. El proyecto ve el nombre y la foto de esa persona, y sus reglas de inicio de sesión, como exigir SSO, se le aplican.
 
 ## Ver quién está en el proyecto
 

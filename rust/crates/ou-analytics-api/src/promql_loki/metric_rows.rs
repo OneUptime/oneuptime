@@ -263,6 +263,30 @@ impl Part {
     }
 }
 
+/// Whether points stored as `point_type` have a series of `kind`: a histogram has none under its
+/// plain name.
+pub(in crate::promql_loki) fn has_series(point_type: &str, kind: SeriesKind) -> bool {
+    Part::of(PointType::of(point_type), kind).is_some()
+}
+
+/// The labels that a series of `kind` has besides those its `attributes` make, of points stored
+/// as `point_type`: `le` for the buckets of a histogram, `quantile` for a summary, and either as
+/// an attribute of a number.
+pub(in crate::promql_loki) fn labels_of_points(
+    point_type: &str,
+    kind: SeriesKind,
+    attributes: &Map<String, Value>,
+) -> Vec<String> {
+    let point_type = PointType::of(point_type);
+    if point_type.is_number() {
+        return own_point_labels(attributes).into_keys().collect();
+    }
+    match Part::of(point_type, kind) {
+        Some(Part::Each { label, .. }) => vec![label.to_string()],
+        Some(Part::Alone(_)) | None => Vec::new(),
+    }
+}
+
 /// A series as its points are gathered.
 #[derive(Debug, Default)]
 struct Gathered {
@@ -979,6 +1003,34 @@ mod tests {
         let refused = gatherer.add(&histogram, &counted);
         assert!(matches!(refused, Err(PromEvalError::Execution(_))));
         Ok(())
+    }
+
+    #[test]
+    fn which_series_and_labels_points_have_is_told_by_their_type() {
+        let mut attributes = Map::new();
+        for name in ["job", "le"] {
+            attributes.insert(name.to_string(), json!("a value"));
+        }
+        for (point_type, kind, labels) in [
+            ("Histogram", SeriesKind::Bucket, Some(&["le"][..])),
+            ("Histogram", SeriesKind::Count, Some(&[])),
+            ("Histogram", SeriesKind::Value, None),
+            // Its buckets are not stored.
+            ("ExponentialHistogram", SeriesKind::Bucket, None),
+            ("ExponentialHistogram", SeriesKind::Sum, Some(&[])),
+            ("Summary", SeriesKind::Value, Some(&["quantile"])),
+            ("Summary", SeriesKind::Sum, Some(&[])),
+            // A classic histogram, sent as its series: `le` is an attribute of each.
+            ("Sum", SeriesKind::Value, Some(&["le"])),
+            ("Sum", SeriesKind::Bucket, None),
+            // Stored without a type: a number.
+            ("", SeriesKind::Value, Some(&["le"])),
+        ] {
+            let told = has_series(point_type, kind)
+                .then(|| labels_of_points(point_type, kind, &attributes));
+            let labels = labels.map(|labels| labels.iter().map(ToString::to_string).collect());
+            assert_eq!(told, labels, "{point_type} {kind:?}");
+        }
     }
 
     #[test]

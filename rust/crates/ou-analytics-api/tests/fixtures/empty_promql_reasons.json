@@ -1,0 +1,53 @@
+{
+  "reasons": [
+    {
+      "kind": "UnknownMetric",
+      "metric": "http_requsts_total",
+      "suggestions": ["http_requests_total", "http_request_size_bytes"]
+    },
+    { "kind": "UnknownMetric", "metric": "up", "suggestions": [] },
+    { "kind": "NoData", "metric": "http_requests_total" },
+    { "kind": "NoData", "metric": "http_requests_total", "earlierBy": "1w" },
+    {
+      "kind": "MissingLabels",
+      "metric": "http_requests_total",
+      "missing": ["staus_code"],
+      "labels": ["status_code", "http_route", "instance", "job", "method"],
+      "moreLabels": 3
+    },
+    {
+      "kind": "MissingLabels",
+      "metric": "http_requests_total",
+      "missing": ["zone", "region"],
+      "labels": ["job"],
+      "moreLabels": 0
+    },
+    {
+      "kind": "MissingLabels",
+      "metric": "queue_size",
+      "missing": ["job"],
+      "labels": [],
+      "moreLabels": 0
+    },
+    {
+      "kind": "NoMatch",
+      "metric": "http_requests_total",
+      "matchers": ["job=\"chekout\"", "method=~\"GET|POST\""]
+    },
+    { "kind": "NoBucketLabel" },
+    {
+      "kind": "ShortRange",
+      "metric": "http_requests_total",
+      "function": "rate",
+      "range": "1m",
+      "enough": "5m"
+    },
+    {
+      "kind": "ShortRange",
+      "metric": "backups_total",
+      "function": "increase",
+      "range": "1h"
+    },
+    { "kind": "NothingMatched" }
+  ]
+}

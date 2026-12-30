@@ -74,6 +74,39 @@
       "title": "ID"
     },
     {
+      "name": "addTeamMembersWithoutInvitation",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "When enabled, people added to a team of any project join at once instead of accepting an invitation, and get an email that says so. Only for self-hosted servers: never applies on OneUptime Cloud.",
+      "title": "Add Team Members Without an Invitation",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
       "name": "adminNotificationEmail",
       "sqlType": "varchar",
       "columnType": "Email",
@@ -6295,6 +6328,7 @@
     "requireTwoFactorAuthForMasterAdmins",
     "disableUserProjectCreation",
     "suggestServerAccountsWhenInviting",
+    "addTeamMembersWithoutInvitation",
     "sessionLengthInMinutes",
     "sessionIdleTimeoutInMinutes",
     "useSeparateSsoSessionLengths",

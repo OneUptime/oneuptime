@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Ошибка | Что она означает |
 | --- | --- |
 | `Network is unreachable` | В сети зонда нет маршрута IPv6: сеть bridge в Docker без IPv6, кластер Kubernetes только с IPv4 или хост без подключения IPv6. |
-| `Cannot assign requested address` | IPv6 выключен в сетевом пространстве имён зонда. Проверьте `net.ipv6.conf.all.disable_ipv6` и `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` внутри зонда выводит `1`, когда он выключен. При сети хоста это настройки хоста. |
+| `Cannot assign requested address` | IPv6 выключен в сетевом пространстве имён зонда. Проверьте `net.ipv6.conf.all.disable_ipv6` и `net.ipv6.conf.lo.disable_ipv6`: в [контейнере, который использует сеть зонда](#проверка-изнутри-зонда), `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` выводит `1`, когда он выключен. При сети хоста это настройки хоста. |
 | `Address family not supported by protocol` | Ядро загружено с `ipv6.disable=1`, поэтому у машины вообще нет IPv6. Уберите это из командной строки ядра и перезагрузитесь или запустите зонд на другой машине. |
 
 Во всех этих случаях на адрес ничего не отправлялось, поэтому зонд не может сказать, работает ли он. Проверка всё равно завершается ошибкой, но причина сбоя монитора Ping называет зонд, а не утверждает, что адрес не ответил:
@@ -731,6 +731,45 @@ Docker Engine 27 и новее выбирает для сети подсеть I
 Для зондов, которые запускает самостоятельно размещённый OneUptime, с Docker Compose задайте `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` в `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` для зонда с именем из `GLOBAL_PROBE_2_NAME`) и выполните `npm start` либо задайте `probes.<name>.holdResultsWhenOffline: false` в значениях Helm-чарта и выполните `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` и `probes.<name>.internetAccessCheckEnabled: false` выключают эту проверку таким же образом.
 
 Когда одни и те же мониторы проверяют несколько зондов, OneUptime также называет зонд, у которого не проходит то, что проходит у других: больше 80 % его проверок не меньше чем 10 мониторов, которые другой зонд за последние 10 минут видел работающими. Об этом сообщают «Состояние OneUptime» и страница пользовательского зонда в разделе **Другие зонды**.
+
+### Проверка изнутри зонда
+
+Зонд может достигать других адресов и находить другие имена, чем ваш компьютер. Эти команды, запущенные в контейнере зонда, показывают, что видит зонд:
+
+| Команда | Что она показывает |
+| --- | --- |
+| `ping -c 3 <address>` | Отвечает ли адрес на ping. |
+| `traceroute <address>` | Маршрут до адреса. |
+| `oneuptime lookup <name>` | Адреса имени в том виде, в каком их находят проверки зонда. |
+| `oneuptime lookup <address>` | Имя адреса по данным каждого DNS-сервера зонда. По нему сканирования сети называют хосты. |
+| `oneuptime in-container fetch <URL>` | HTTP-статус, с которым отвечает URL, или почему он не отвечает. |
+| `oneuptime in-container date` | Часы зонда. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+В зондах до 19.1 есть `nslookup` вместо `oneuptime lookup`.
+
+В образе зонда нет ни оболочки, ни других инструментов. Чтобы использовать свои, запустите контейнер, который использует сеть зонда:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Другие проблемы
 

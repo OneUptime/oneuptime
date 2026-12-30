@@ -258,6 +258,17 @@ export const DASHBOARD_WIDGET_EMPTY_LINE_TEST_ID: string =
   "dashboard-widget-empty-line";
 
 /*
+ * The line under it that says why, where that is known (issue #22007), in the
+ * same look: a metric's name in it, longer than a narrow widget is wide, breaks
+ * where the widget ends.
+ */
+export const DASHBOARD_WIDGET_NO_DATA_REASON_CLASS_NAME: string =
+  "mx-auto text-xs text-gray-500 text-center text-balance max-w-xs px-2 [overflow-wrap:anywhere]";
+
+export const DASHBOARD_WIDGET_NO_DATA_REASON_TEST_ID: string =
+  "dashboard-widget-no-data-reason";
+
+/*
  * A list's or a table's no-data row, under the column headers it keeps
  * (a list widget in list view, the metric Table): the same readable gray as
  * the line, in a cell as wide as the table.

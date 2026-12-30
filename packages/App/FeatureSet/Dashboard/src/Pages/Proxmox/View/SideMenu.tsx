@@ -215,7 +215,7 @@ const ProxmoxClusterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{

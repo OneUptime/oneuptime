@@ -765,6 +765,12 @@ export interface BaseTableProps<
     | undefined;
   createVerb?: string;
   /*
+   * What the toast says was done, where the button says something else: a
+   * person added with Invite is "added" on a server that adds people
+   * without an invitation (#14611). One of createVerb's words.
+   */
+  createdVerb?: string | undefined;
+  /*
    * The create dialog's own title and button, for a table whose noun would
    * misname what the button that opened the dialog adds: a custom role's
    * Permissions card adds a role or a single permission ("Add a Role to
@@ -8144,7 +8150,10 @@ const BaseModelTable: <TBaseModel extends BaseModel | AnalyticsBaseModel>(
                 );
               }
             } else {
-              sayItemChanged(getItemCreatedTemplate(props.createVerb), item);
+              sayItemChanged(
+                getItemCreatedTemplate(props.createdVerb || props.createVerb),
+                item,
+              );
             }
 
             setCurrentPageNumber(1);

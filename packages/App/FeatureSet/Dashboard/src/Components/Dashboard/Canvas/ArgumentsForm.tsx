@@ -89,6 +89,7 @@ import {
   supportsWidgetQueryModeSwitch,
   switchWidgetQueryMode,
 } from "../Utils/WidgetQueryMode";
+import { EmptyWidgetQuery } from "../Utils/UseWhyWidgetIsEmpty";
 
 // Each added metric query's header: "Query 2", and its Remove.
 export const METRIC_QUERY_ROW_HEADER_TEST_ID: string =
@@ -113,6 +114,8 @@ export interface ComponentProps {
   widgetSortColumns?: DashboardWidgetSortColumns | null | undefined;
   // What a Data Source table's query returned, as its live preview reports it.
   widgetTableResult?: DataSourceTableResult | null | undefined;
+  // A Data Source widget's queries that came back empty, as it reports them.
+  widgetEmptyQueries?: ReadonlyArray<EmptyWidgetQuery> | undefined;
 }
 
 interface SectionGroup {
@@ -1674,6 +1677,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
           variables={variables}
           metricTypes={props.metrics.metricTypes}
           telemetryAttributes={props.metrics.telemetryAttributes}
+          emptyQueries={props.widgetEmptyQueries}
         />
       )}
       {componentType === DashboardComponentType.DataSourceTable &&

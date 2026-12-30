@@ -12,6 +12,7 @@
 //! - Throttled incremental progress uploads (`isPartial: true`, SHA-256 host-list deduplication)
 //!   and sweep deadline enforcement (`PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS`)
 
+mod lookup;
 mod resolvers;
 mod scanner;
 mod status_message;
@@ -51,6 +52,7 @@ use tokio::net::UdpSocket;
 use tokio::process::Command;
 use tokio::sync::Notify;
 
+pub use lookup::look_up;
 pub use resolvers::{
     attach_netbios_names, attach_reverse_dns_hostnames, get_icmp_batch_interval_ms,
     get_netbios_total_budget_ms, get_reverse_dns_total_budget_ms, get_segment_size,

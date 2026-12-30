@@ -69,6 +69,11 @@ export interface ComponentProps {
    */
   isShownOnKeyboardFocusOnly?: boolean | undefined;
   /*
+   * The trigger is a box around what takes the focus - a Link, which hands
+   * out no reference to its element - so focus inside it shows the tooltip.
+   */
+  isShownOnFocusWithin?: boolean | undefined;
+  /*
    * Which side of its trigger the tooltip opens on: "top" unless given.
    * fallbackPlacements are the sides it may move to, in order, when that one
    * has no room. An item of a menu opens to the side, so the reason a locked
@@ -151,6 +156,7 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
   );
 
   const isRich: boolean = Boolean(props.richContent);
+  const focusTrigger: string = props.isShownOnFocusWithin ? "focusin" : "focus";
 
   const themeProps: { theme: string } | Record<string, never> = isRich
     ? { theme: "light-border" }
@@ -226,8 +232,8 @@ const TooltipPopup: FunctionComponent<PopupProps> = (
        */
       trigger={
         props.isShownOnPress || props.isShownOnFirstTap
-          ? "mouseenter focus click"
-          : "mouseenter focus"
+          ? `mouseenter ${focusTrigger} click`
+          : `mouseenter ${focusTrigger}`
       }
       hideOnClick={
         props.isShownOnPress ? "toggle" : Boolean(props.isShownOnFirstTap)

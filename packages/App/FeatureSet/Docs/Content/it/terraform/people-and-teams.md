@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` invita Alice via email, come fa un invito dal pannello. OneUptime le crea un account se non ne ha uno. `has_accepted_invitation` resta `false` finché non accetta, e il fatto che accetti non è un cambiamento nel plan. Chi è già nel progetto entra subito in un nuovo team.
+`terraform apply` invita Alice via email, come fa un invito dal pannello. OneUptime le crea un account se non ne ha uno. `has_accepted_invitation` resta `false` finché non accetta, e il fatto che accetti non è un cambiamento nel plan. Chi è già nel progetto entra subito in un nuovo team, come chiunque su un server self-hosted che [aggiunge persone senza invito](/docs/permissions/inviting-people#aggiungere-persone-senza-invito).
 
 Per mettere in reperibilità qualcuno che questa configurazione invita, o renderlo proprietario, fai riferimento alla sua appartenenza con `user_id = oneuptime_team_member.<name>.user_id`: così Terraform lo invita prima di indicarlo altrove. Un indirizzo che nessuno nel progetto ha è un avviso nel plan e un errore nell'apply.
 

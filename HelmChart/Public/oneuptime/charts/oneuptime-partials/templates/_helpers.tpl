@@ -1255,8 +1255,9 @@ Pod terminationGracePeriodSeconds with explicit 0 preserved.
 Container lifecycle preStop hook (`sleep <N>`) so kube-proxy / cloud load
 balancers drain endpoints before the process stops accepting connections.
 Set preStopSleepSeconds: 0 to omit. Sleep, when given, is the command that
-sleeps, its seconds added: the app image holds no shell, so its pods pass
-(list "/usr/local/bin/oneuptime" "sleep"); other images sleep with /bin/sh.
+sleeps, its seconds added: the app's and the probe's images hold no shell, so
+their pods pass (list "/usr/local/bin/oneuptime" "sleep"); other images sleep
+with /bin/sh.
 */}}
 {{- define "oneuptime.preStopLifecycle" -}}
 {{- $secs := int (.DefaultSeconds | default 0) -}}

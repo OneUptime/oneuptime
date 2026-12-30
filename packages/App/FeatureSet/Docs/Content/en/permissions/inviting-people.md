@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Their team decides what they can do.** Nobody holds permissions of their own: a person can do what the teams they are in allow. See [Users, Teams & Permissions](/docs/permissions/index).
-- **Nothing is granted until they accept.** A pending invitation shows as **Invitation Sent**, and gives no access to the project.
+- **Nothing is granted until they accept.** A pending invitation shows as **Invitation Sent**, and gives no access to the project. On a self-hosted server, a master admin can [have people join without one](#add-people-without-an-invitation).
 - **One acceptance covers the project.** Accepting one invitation accepts every other invitation the person has to the same project. A member you add to another team later is on it at once, with nothing to accept.
 
 ## Before you begin
@@ -75,6 +75,30 @@ Someone who signs in, or signs up another way, accepts in one of two places:
 | In another project already | The pending invitation on the bell at the top right, which opens **Project Invitations** | **Accept**, or **Reject** |
 
 Accepting puts them in the project straight away, with their team's permissions and the notification setup every member starts with: see [What you start with](/docs/notifications/index#what-you-start-with). Declining deletes the invitation, so joining later takes a new one.
+
+## Add people without an invitation
+
+On a self-hosted server that one organization uses, a master admin can have everyone join at once: whoever is added to a team is on it straight away, in every project, with no invitation to accept. This is off until a master admin turns it on, and OneUptime Cloud does not have it.
+
+:::steps
+### Open the sign-in settings
+
+In the Admin Dashboard, go to **Settings → Authentication**.
+
+### Turn it on
+
+Turn on **Add people to teams without an invitation** and click **Add Without Invitation**. OneUptime asks you to [confirm it's you](/docs/introduction/your-account#confirm-its-you) first: no API key can turn it on.
+:::
+
+From then on it counts for everyone who is added to a team, in the dashboard, through the API, with Terraform or by Ask AI:
+
+- **They join at once.** They show as **Member**, and an email tells them which project they were added to. Someone added to several teams of a project within an hour gets one email.
+- **They need no account yet.** OneUptime makes one for the address and emails it the link to finish creating it, even while sign-up is off. Only someone who can read that address's email can use the account.
+- **Everything else still counts.** You can add people only to a team whose permissions you hold yourself, and a project that requires SSO still asks for it before it lets them in.
+- **Invitations sent before still wait.** The person accepts them as before. Adding them to another team of the project accepts them too.
+
+> [!WARNING]
+> Leave it off if the server hosts more than one organization. Anyone who may add people to a team could then bring any account on the server into their project without asking its owner. The project sees that person's name and picture, and its sign-in rules, such as requiring SSO, apply to them.
 
 ## See who is in the project
 

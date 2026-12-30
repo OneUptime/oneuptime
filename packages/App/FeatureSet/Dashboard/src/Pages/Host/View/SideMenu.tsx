@@ -250,7 +250,7 @@ const HostViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.ChartBar}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -260,7 +260,7 @@ const HostViewSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Cube}
+          icon={IconProp.CPUChip}
         />
         {isWindowsHost ? (
           <SideMenuItem

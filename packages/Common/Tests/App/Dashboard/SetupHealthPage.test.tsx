@@ -689,6 +689,25 @@ describe("a finding, in the reader's words, with where to fix it", () => {
     },
   );
 
+  test("an old agent or Runner opens Fleet on what runs an older version (#11262)", () => {
+    const link: ReturnType<typeof getSetupHealthFixLink> =
+      getSetupHealthFixLink({
+        finding: {
+          ...POLICY_FINDING,
+          fix: SetupHealthFix.Fleet,
+          fixRecordId: "",
+        },
+        translator: translator,
+      });
+
+    expect(link).toEqual({
+      route: new Route(
+        `${RouteUtil.populateRouteParams(RouteMap[PageMap.INVENTORY_FLEET] as Route).toString()}?show=update-available`,
+      ),
+      text: "Open Fleet",
+    });
+  });
+
   test.each([
     [WorkspaceType.Slack, PageMap.INCIDENTS_WORKSPACE_CONNECTION_SLACK],
     [

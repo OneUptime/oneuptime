@@ -95,6 +95,7 @@ fn fresh_vars() -> Value {
         "canSendEmail": true,
         "canSendSmsOrCall": true,
         "canProjectsChooseCallVoice": false,
+        "addTeamMembersWithoutInvitation": false,
     })
 }
 
@@ -159,8 +160,26 @@ async fn the_vars_follow_the_servers_switches_and_settings() -> TestResult {
             "canSendEmail": false,
             "canSendSmsOrCall": false,
             "canProjectsChooseCallVoice": false,
+            "addTeamMembersWithoutInvitation": false,
         })
     );
+    Ok(())
+}
+
+/// The pages that add people say whether they join at once or are invited (#14611): at once only
+/// on a self-hosted server whose master admin has it so, never on OneUptime Cloud, which goes by
+/// no such setting.
+#[tokio::test]
+async fn the_vars_say_whether_people_join_without_an_invitation() -> TestResult {
+    for (server, is_on) in [(Fixture::new()?, false), (self_hosted()?, true)] {
+        configure(&server, |cfg| {
+            cfg.add_team_members_without_invitation = true;
+        })
+        .await?;
+        let reply = server.get("/api/global-config/vars").send().await?;
+        reply.assert_ok();
+        assert_eq!(reply.json["addTeamMembersWithoutInvitation"], json!(is_on));
+    }
     Ok(())
 }
 

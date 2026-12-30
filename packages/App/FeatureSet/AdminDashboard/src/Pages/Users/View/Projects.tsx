@@ -34,6 +34,10 @@ import InvitationLinkModal, {
   getInvitationLinkRowAction,
 } from "Common/UI/Components/InvitationLink/InvitationLinkModal";
 import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
+import {
   MembersNotSignedUp,
   useMembersNotSignedUp,
 } from "Common/UI/Components/InvitationLink/MembersNotSignedUp";
@@ -81,6 +85,8 @@ const UserProjects: FunctionComponent = (): ReactElement => {
    * (#7168).
    */
   const cannotSendEmail: boolean = useServerCanSendEmail() === false;
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
 
   /*
    * A member whose invitation was accepted for them before they had an
@@ -628,7 +634,11 @@ const UserProjects: FunctionComponent = (): ReactElement => {
             name="Add User to Project"
             title={t("pages.userProjects.addToProjectTitle")}
             isTitleTranslated={true}
-            description={t("pages.userProjects.addToProjectDescription")}
+            description={
+              joinsWithoutInvitation
+                ? t("pages.userProjects.addToProjectJoinDescription")
+                : t("pages.userProjects.addToProjectDescription")
+            }
             onClose={() => {
               setShowAddToProjectModal(false);
             }}
@@ -705,9 +715,17 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                    * invite form does (#8192): nobody is emailed, and the link
                    * is handed over once they are added.
                    */
-                  description: cannotSendEmail
-                    ? INVITATION_LINK_COPY.inviteDescriptionForAdmin
-                    : t("pages.userProjects.fieldTeamDescription"),
+                  description: getAddToTeamDescription({
+                    joinsWithoutInvitation: joinsWithoutInvitation,
+                    cannotSendEmail: cannotSendEmail,
+                    isMasterAdmin: true,
+                    inviteDescription: t(
+                      "pages.userProjects.fieldTeamDescription",
+                    ),
+                    joinDescription: t(
+                      "pages.userProjects.fieldTeamDescription",
+                    ),
+                  }),
                   /*
                    * A custom element rather than `fetchDropdownOptions`: the
                    * teams to offer depend on the project picked above it, and
@@ -745,18 +763,23 @@ const UserProjects: FunctionComponent = (): ReactElement => {
                     );
                   },
                 },
-                {
-                  field: {
-                    hasAcceptedInvitation: true,
-                  },
-                  title: t("pages.userProjects.fieldAutoAccept"),
-                  description: t(
-                    "pages.userProjects.fieldAutoAcceptDescription",
-                  ),
-                  fieldType: FormFieldSchemaType.Checkbox,
-                  required: false,
-                  defaultValue: false,
-                },
+                // Nothing to accept where people join at once.
+                ...(joinsWithoutInvitation
+                  ? []
+                  : [
+                      {
+                        field: {
+                          hasAcceptedInvitation: true,
+                        },
+                        title: t("pages.userProjects.fieldAutoAccept"),
+                        description: t(
+                          "pages.userProjects.fieldAutoAcceptDescription",
+                        ),
+                        fieldType: FormFieldSchemaType.Checkbox,
+                        required: false,
+                        defaultValue: false,
+                      },
+                    ]),
               ],
               formType: FormType.Create,
             }}

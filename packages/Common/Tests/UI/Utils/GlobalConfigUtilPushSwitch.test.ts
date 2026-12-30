@@ -83,6 +83,7 @@ describe("what it reads", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
 
     GlobalConfigUtil.clearCache();
@@ -99,6 +100,7 @@ describe("what it reads", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
   });
 
@@ -119,6 +121,7 @@ describe("what it reads", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
   });
 });
@@ -135,6 +138,7 @@ describe("an answer the server refused", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
   });
 
@@ -170,6 +174,7 @@ describe("a request that never got an answer", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
     expect(get).toHaveBeenCalledTimes(2);
   });
@@ -216,6 +221,7 @@ describe("once per page load", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
     expect(get).toHaveBeenCalledTimes(2);
   });
