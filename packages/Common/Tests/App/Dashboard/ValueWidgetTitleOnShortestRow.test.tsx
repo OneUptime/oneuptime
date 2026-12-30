@@ -255,12 +255,15 @@ describe("a Value widget one cell large, with no number to show", () => {
       const element: HTMLElement = screen.getByTestId(
         VALUE_WIDGET_NUMBER_TEST_ID,
       );
-      const said: { drawn: string; whole: string | null; element: HTMLElement } =
-        {
-          drawn: element.textContent || "",
-          whole: element.getAttribute("title"),
-          element,
-        };
+      const said: {
+        drawn: string;
+        whole: string | null;
+        element: HTMLElement;
+      } = {
+        drawn: element.textContent || "",
+        whole: element.getAttribute("title"),
+        element,
+      };
 
       cleanup();
 

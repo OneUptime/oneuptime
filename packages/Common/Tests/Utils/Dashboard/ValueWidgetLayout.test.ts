@@ -1385,7 +1385,9 @@ describe("ValueWidgetLayout", () => {
                   }),
                 );
 
-                if (layout.valueFontSizeInPx <= MIN_NARROW_VALUE_FONT_SIZE_IN_PX) {
+                if (
+                  layout.valueFontSizeInPx <= MIN_NARROW_VALUE_FONT_SIZE_IN_PX
+                ) {
                   // Read whole under the pointer, as a number that is cut is.
                   continue;
                 }

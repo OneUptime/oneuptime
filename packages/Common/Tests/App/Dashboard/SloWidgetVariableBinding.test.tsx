@@ -446,9 +446,7 @@ describe("SLO widget that shows nothing until it is edited", () => {
       drawAt(place, []);
 
       expect(
-        await screen.findByText(
-          "This widget's variable was removed.",
-        ),
+        await screen.findByText("This widget's variable was removed."),
       ).toBeInTheDocument();
       expect(nextStep()).toBe(step);
       expect(countRequests()).toBe(0);

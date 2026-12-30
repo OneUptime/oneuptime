@@ -90,7 +90,7 @@ const REGION: DashboardVariable = {
 function toolbar(options: {
   mode?: DashboardMode;
   withWidget?: boolean;
-  variables?: Array<DashboardVariable>;
+  variables?: Array<DashboardVariable> | undefined;
   isSaving?: boolean;
   name?: string;
   description?: string;
