@@ -14,14 +14,12 @@ import Sort from "Common/Types/BaseDatabase/Sort";
 
 // How a form's dropdown offers the project's own probes (getProjectProbeDropdown).
 export interface ProjectProbeDropdown {
-  dropdownModal?:
-    | {
-        type: typeof Probe;
-        labelField: string;
-        valueField: string;
-        sort: { [columnName: string]: SortOrder };
-      }
-    | undefined;
+  dropdownModal?: {
+    type: typeof Probe;
+    labelField: string;
+    valueField: string;
+    sort: { [columnName: string]: SortOrder };
+  };
   fetchDropdownOptions?: (() => Promise<Array<DropdownOption>>) | undefined;
 }
 

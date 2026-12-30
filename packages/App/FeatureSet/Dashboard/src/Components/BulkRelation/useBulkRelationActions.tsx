@@ -79,14 +79,12 @@ export interface BulkRelationConfig<T extends BaseModel> {
       description?: string | undefined;
       placeholder: string;
       // The records to pick one of: a model's, or a list of the field's own.
-      dropdownModal?:
-        | {
-            type: DatabaseBaseModelType;
-            labelField: string;
-            valueField: string;
-            sort?: { [columnName: string]: SortOrder } | undefined;
-          }
-        | undefined;
+      dropdownModal?: {
+        type: DatabaseBaseModelType;
+        labelField: string;
+        valueField: string;
+        sort?: { [columnName: string]: SortOrder } | undefined;
+      };
       fetchDropdownOptions?: (() => Promise<Array<DropdownOption>>) | undefined;
       sideLink?: FormFieldSideLink | undefined;
     };
@@ -340,7 +338,9 @@ function useBulkRelationActions<T extends BaseModel>(
                   : {}),
                 fieldType: FormFieldSchemaType.Dropdown,
                 required: true,
-                dropdownModal: config.set.field.dropdownModal,
+                ...(config.set.field.dropdownModal
+                  ? { dropdownModal: config.set.field.dropdownModal }
+                  : {}),
                 fetchDropdownOptions: config.set.field.fetchDropdownOptions,
                 ...(config.set.field.sideLink
                   ? { sideLink: config.set.field.sideLink }
