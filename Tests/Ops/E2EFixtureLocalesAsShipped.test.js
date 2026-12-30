@@ -19,7 +19,10 @@
  * A fixture does the same with packages/E2E/SuiteHelpers: its server.js
  * hands createConfig dashboardLocalesPlugin() (FixtureLocalesBuild.js), and
  * its page imports English and loads its own language with an import() of
- * a string literal (FixtureLocales.js).
+ * a string literal (FixtureLocales.js). A page the docs' screenshots draw
+ * in every language fetches the ones its suite never draws from its own
+ * server instead, so that no run of the suite builds them (`fetchFrom`,
+ * #22147).
  *
  * Every fixture does so since #8645 moved the last ones; the lists of those
  * still to move are gone with them.
@@ -35,11 +38,12 @@
  *     with import() hands createConfig dashboardLocalesPlugin().
  * And the helpers do their jobs: the plugin's options are the Dashboard's
  * own and ship a locale as the Dashboard does, localeResources hands
- * i18next English and the page's language alone, and changeToLanguage
- * loads a language once.
+ * i18next English and the page's language alone, from its loader or from
+ * the fixture's server, and changeToLanguage loads a language once.
  */
 
 const fs = require("fs");
+const http = require("http");
 const path = require("path");
 const ts = require("typescript");
 const { ownModulesOf } = require("./Utils/JsxRouters");
@@ -430,10 +434,12 @@ describe("the offline fixtures' Dashboard locales", () => {
 });
 
 describe("the fixtures' locale helpers", () => {
-  const { localeResources, changeToLanguage } = require(HELPER);
-  const { DASHBOARD_LOCALES_OPTIONS, dashboardLocalesPlugin } = require(
-    BUILD_HELPER,
-  );
+  const { localeResources, changeToLanguage, languageOf } = require(HELPER);
+  const {
+    DASHBOARD_LOCALES_OPTIONS,
+    dashboardLocalesPlugin,
+    serveDashboardLocale,
+  } = require(BUILD_HELPER);
   const { RUNTIME_LOCALES_PLUGIN_NAME } = require(
     path.join(REPO_ROOT, "packages", "Common", "UI", "esbuild-locales.js"),
   );
@@ -515,13 +521,136 @@ describe("the fixtures' locale helpers", () => {
         language: "ja",
         loaders: {
           ja: async () => {
-            return { Save: "保存" };
+            // The Dashboard has a word "default" of its own.
+            return { Save: "保存", default: "デフォルト" };
           },
         },
       }),
     ).toEqual({
       en: { translation: {} },
-      ja: { translation: { Save: "保存" } },
+      ja: { translation: { Save: "保存", default: "デフォルト" } },
+    });
+  });
+
+  test("a page's address names a language as the Dashboard's locale files are named, and anything else reads English", () => {
+    const languages = fs
+      .readdirSync(LOCALES_DIR)
+      .filter((file) => {
+        return file.endsWith(".json");
+      })
+      .map((file) => {
+        return path.basename(file, ".json");
+      });
+
+    expect(languages.length).toBeGreaterThan(15);
+    for (const language of languages) {
+      expect(languageOf(language)).toBe(language);
+    }
+    for (const other of [
+      null,
+      undefined,
+      "",
+      "DE",
+      "zh-cn",
+      "de.json",
+      "../de",
+      "de/../../i18n/SameAsEnglish",
+      "__proto__",
+      "constructor",
+    ]) {
+      expect({ other, language: languageOf(other) }).toEqual({
+        other,
+        language: "en",
+      });
+    }
+  });
+
+  describe("a language only the fixture's server has", () => {
+    let server = null;
+    let fetchFrom = "";
+    // What the page asked its server for.
+    let asked = [];
+
+    beforeAll(async () => {
+      server = http.createServer((request, response) => {
+        asked.push(request.url);
+        if (!serveDashboardLocale(request.url, response)) {
+          response.writeHead(418).end();
+        }
+      });
+      await new Promise((resolve) => {
+        server.listen(0, "127.0.0.1", resolve);
+      });
+      fetchFrom = `http://127.0.0.1:${server.address().port}/locales/`;
+    });
+
+    beforeEach(() => {
+      asked = [];
+    });
+
+    afterAll(async () => {
+      server.closeAllConnections();
+      await new Promise((resolve) => {
+        server.close(resolve);
+      });
+    });
+
+    test("is fetched from it, the Dashboard's own words, alone", async () => {
+      expect(
+        await localeResources({ language: "zh-CN", english: {}, fetchFrom }),
+      ).toEqual({
+        en: { translation: {} },
+        "zh-CN": {
+          translation: JSON.parse(
+            fs.readFileSync(path.join(LOCALES_DIR, "zh-CN.json"), "utf8"),
+          ),
+        },
+      });
+      expect(asked).toEqual(["/locales/zh-CN.json"]);
+    });
+
+    test("is not fetched where the fixture has a loader for it, nor for an English page, nor for what is no language", async () => {
+      const { calls, loaders } = countingLoaders({ de: { Save: "Speichern" } });
+
+      expect(
+        await localeResources({ language: "de", loaders, fetchFrom }),
+      ).toEqual({
+        en: { translation: {} },
+        de: { translation: { Save: "Speichern" } },
+      });
+      expect(calls).toEqual(["de"]);
+
+      for (const language of ["en", undefined, null, "../de", "__proto__"]) {
+        expect(await localeResources({ language, loaders, fetchFrom })).toEqual(
+          { en: { translation: {} } },
+        );
+      }
+      expect(asked).toEqual([]);
+    });
+
+    test("that the Dashboard does not have fails, and never draws English under its name", async () => {
+      await expect(
+        localeResources({ language: "tl", english: {}, fetchFrom }),
+      ).rejects.toThrow("The tl locale could not be loaded.");
+      expect(asked).toEqual(["/locales/tl.json"]);
+    });
+
+    test("is all the server answers at that address: nothing outside the Dashboard's locales", async () => {
+      const origin = fetchFrom.replace("/locales/", "");
+
+      for (const address of [
+        "/locales/SameAsEnglish.json",
+        "/locales/%2e%2e%2fde.json",
+        "/locales/de.json.bak",
+        "/other/locales/de.json",
+        "/locales/",
+      ]) {
+        const response = await fetch(`${origin}${address}`);
+        expect({ address, status: response.status }).toEqual({
+          address,
+          status: 418,
+        });
+      }
     });
   });
 
