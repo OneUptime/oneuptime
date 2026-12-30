@@ -52,5 +52,6 @@ ou-ops = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 regex-automata.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio-rustls.workspace = true
