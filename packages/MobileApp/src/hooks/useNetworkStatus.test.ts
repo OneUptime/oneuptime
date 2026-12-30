@@ -37,6 +37,7 @@ jest.mock("@react-native-community/netinfo", () => {
   return {
     __esModule: true,
     default: {
+      configure: jest.fn(),
       addEventListener: jest.fn((listener: (state: unknown) => void) => {
         mockNetInfo.listeners.push(listener);
         return mockNetInfo.unsubscribe;

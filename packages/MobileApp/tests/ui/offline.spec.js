@@ -1,5 +1,5 @@
 const { test, expect } = require("@playwright/test");
-const { installFixtures, projects } = require("./fixtures");
+const { installFixtures, projects, INBOX_TAB_NAME } = require("./fixtures");
 
 /*
  * A network without the internet (#22236): an air-gapped site, whose OneUptime
@@ -46,7 +46,7 @@ test("the line that the app is offline leaves the project switcher free", async 
   await openWithoutInternet(page, { serverAnswers: false });
   const line = page.getByTestId("offline-banner");
   const switcher = page.getByTestId("project-switcher");
-  await expect(line).toHaveText(/No internet connection/);
+  await expect(line).toHaveText(/Can't reach OneUptime/);
   await capture(page, "server-does-not-answer", testInfo);
 
   const top = await line.boundingBox();
@@ -62,4 +62,47 @@ test("the line that the app is offline leaves the project switcher free", async 
   await switcher.click();
   await page.getByTestId(`project-switcher-option-${projects[1]._id}`).click();
   await expect(switcher).toContainText(projects[1].name);
+});
+
+// What the browser tells the app of the phone's network.
+function setNetwork(page, isThere) {
+  return page.evaluate((onLine) => {
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => { return onLine; } });
+    navigator.connection.dispatchEvent(new Event("change"));
+  }, isThere);
+}
+
+/*
+ * An acknowledgement the app loses lets the escalation go on. Made without a
+ * network, it waits through a restart of the server too, and needs no tap.
+ */
+test("an acknowledgement made offline waits until the server takes it", async ({ page }, testInfo) => {
+  await installFixtures(page);
+  let isRestarting = true;
+  const sent = [];
+  await page.route("**/api/incident-state-timeline", (route) => {
+    sent.push(isRestarting ? "refused" : "taken");
+    return isRestarting ? route.fulfill({ status: 503, json: {} }) : route.fallback();
+  });
+  await page.goto("/");
+  await page.getByRole("tab", { name: INBOX_TAB_NAME }).click();
+  await page.getByTestId("response-list").getByRole("button", { name: /^Incident INC-1042/ }).click();
+  const acknowledge = page.getByRole("button", { name: "Acknowledge incident", exact: true });
+  await expect(acknowledge).toBeVisible();
+
+  await setNetwork(page, false);
+  await acknowledge.click();
+  await expect(page.getByTestId("offline-banner")).toHaveText(/No internet connection · 1 queued/);
+  expect(sent).toEqual([]);
+
+  await setNetwork(page, true);
+  const waits = page.getByTestId("offline-retry-banner");
+  await expect(waits).toHaveText(/1 queued change · Tap to retry/);
+  await capture(page, "waits-for-the-server", testInfo);
+
+  // Ten seconds after the server refused it, or twenty more if it was refused again.
+  isRestarting = false;
+  await expect.poll(() => { return sent.at(-1); }, { timeout: 40000 }).toBe("taken");
+  await expect(waits).toHaveCount(0);
+  await expect(page.getByTestId("offline-banner")).toHaveCount(0);
 });
