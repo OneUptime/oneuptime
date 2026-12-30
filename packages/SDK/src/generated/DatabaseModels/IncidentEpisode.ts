@@ -20,6 +20,9 @@ import type { User } from "./User";
  */
 export interface IncidentEpisode {
   _id?: string | null;
+  acknowledgedAt?: Date | null;
+  acknowledgedByActorType?: string | null;
+  acknowledgedByUserId?: string | null;
   allIncidentsResolvedAt?: Date | null;
   assignedToTeamId?: string | null;
   assignedToUserId?: string | null;
@@ -62,6 +65,7 @@ export interface IncidentEpisode {
   titleTemplate?: string | null;
   updatedAt?: Date | null;
   version?: number | null;
+  acknowledgedByUser?: User | null;
   assignedToTeam?: Team | null;
   assignedToUser?: User | null;
   createdByUser?: User | null;
@@ -77,6 +81,9 @@ export interface IncidentEpisode {
 /** The names of IncidentEpisode's columns. */
 export type IncidentEpisodeColumn =
   | "_id"
+  | "acknowledgedAt"
+  | "acknowledgedByActorType"
+  | "acknowledgedByUserId"
   | "allIncidentsResolvedAt"
   | "assignedToTeamId"
   | "assignedToUserId"
@@ -122,6 +129,7 @@ export type IncidentEpisodeColumn =
 
 /** The names of IncidentEpisode's relations. */
 export type IncidentEpisodeRelation =
+  | "acknowledgedByUser"
   | "assignedToTeam"
   | "assignedToUser"
   | "createdByUser"
@@ -167,6 +175,9 @@ export const IncidentEpisodeDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    acknowledgedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
+    acknowledgedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
+    acknowledgedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     allIncidentsResolvedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, access: { read: TABLE_READ } },
     assignedToTeamId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     assignedToUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
@@ -211,6 +222,7 @@ export const IncidentEpisodeDescriptor: DatabaseModelDescriptor<
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
+    acknowledgedByUser: { type: "many-to-one", target: "User", joinColumn: "acknowledgedByUserId", nullable: true, access: { read: TABLE_READ } },
     assignedToTeam: { type: "many-to-one", target: "Team", joinColumn: "assignedToTeamId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     assignedToUser: { type: "many-to-one", target: "User", joinColumn: "assignedToUserId", nullable: true, onDelete: "SET NULL", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },

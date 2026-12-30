@@ -700,7 +700,6 @@ mod tests {
 
         let with_current = encrypt_with_salt("ghp_current_token", current, b"pipe-k-1");
         let with_previous = encrypt_with_salt("ghp_previous_token", previous, b"pipe-k-2");
-        // Deterministic salt so lenient wrong-key AES unpadding cannot randomly yield valid UTF-8.
         let with_wrong = encrypt_with_salt("ghp_unreachable_token", wrong, b"pipe-k-3");
 
         assert_eq!(
