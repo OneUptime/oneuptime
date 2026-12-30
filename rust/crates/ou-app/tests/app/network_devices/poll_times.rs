@@ -265,18 +265,23 @@ fn a_device_that_is_refreshed_is_new_in_the_inventory_at_once() -> TestResult {
             report
         };
         let in_the_inventory = || async {
-            let serial_number: Option<String> = sqlx::query_scalar(
+            let serial_number: Option<Option<String>> = sqlx::query_scalar(
                 r#"SELECT "descriptiveAttributes"->>'host.serial_number' FROM "InventoryItem"
                    WHERE "resourceId" = $1"#,
             )
             .bind(device)
-            .fetch_one(network.pool())
+            .fetch_optional(network.pool())
             .await?;
-            TestResult::Ok(serial_number)
+            TestResult::Ok(serial_number.flatten())
         };
         assert_eq!(network.ids_handed_out().await?, [json!(device)]);
         network.post(REPORTED, answers_with("Q2SW-0001")).await?;
-        network.run("TelemetryEntity:SyncInventoryEntities").await?;
+        // Where a run is, the job keeps in the Valkey that all tests share. So this run may go on
+        // from where another test's is, past the network devices.
+        let deadline = Instant::now() + super::LIMIT;
+        while in_the_inventory().await?.is_none() && Instant::now() < deadline {
+            network.run("TelemetryEntity:SyncInventoryEntities").await?;
+        }
         assert_eq!(in_the_inventory().await?.as_deref(), Some("Q2SW-0001"));
 
         let refresh = format!("/network-device/{device}/refresh");

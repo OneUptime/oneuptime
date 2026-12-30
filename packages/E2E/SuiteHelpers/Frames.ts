@@ -31,6 +31,58 @@ interface DrawnElement {
   pieces: Array<FrameBox>;
 }
 
+type FoundElement = ElementHandle<HTMLElement | SVGElement>;
+
+// How often elements the page keeps replacing are looked for again.
+const MOST_READS: number = 20;
+
+/*
+ * What `read` makes of the locators' elements. Each locator waits for its
+ * element as boundingBox() does. The page can draw an element again between
+ * the moment it is found and the moment it is read - the rows of a list,
+ * once the library that drags them has arrived - and what was found is then
+ * on the page no more. It is found and read again, instead of being taken
+ * for an element that is not displayed.
+ */
+async function readFound<T>(
+  locators: Array<Locator>,
+  read: (page: Page, elements: Array<FoundElement>) => Promise<T>,
+): Promise<T> {
+  const page: Page = locators[0]!.page();
+
+  for (let reads: number = 1; ; reads++) {
+    const elements: Array<FoundElement> = [];
+
+    try {
+      for (const locator of locators) {
+        elements.push((await locator.elementHandle()) as FoundElement);
+      }
+
+      const result: T = await read(page, elements);
+
+      // On the page after the read, so on it while it was read.
+      const areOnPage: boolean = await page.evaluate(
+        (nodes: Array<HTMLElement | SVGElement>): boolean => {
+          return nodes.every((node: HTMLElement | SVGElement): boolean => {
+            return node.isConnected;
+          });
+        },
+        elements,
+      );
+
+      if (areOnPage || reads === MOST_READS) {
+        return result;
+      }
+    } finally {
+      await Promise.all(
+        elements.map((element: FoundElement): Promise<void> => {
+          return element.dispose();
+        }),
+      );
+    }
+  }
+}
+
 /*
  * The locators' elements as drawn in one frame of the page they belong to,
  * in the order given: each one's bounding box and its client rects. Each
@@ -48,59 +100,47 @@ async function drawnInOneFrame(
     return [];
   }
 
-  const page: Page = locators[0]!.page();
-  const elements: Array<ElementHandle<HTMLElement | SVGElement>> = [];
-  let drawn: Array<DrawnElement | null>;
-
-  try {
-    for (const locator of locators) {
-      elements.push(
-        (await locator.elementHandle()) as ElementHandle<
-          HTMLElement | SVGElement
-        >,
-      );
-    }
-
-    drawn = await page.evaluate(
-      (nodes: Array<HTMLElement | SVGElement>): Array<DrawnElement | null> => {
-        const boxOf: (rect: DOMRect) => FrameBox = (
-          rect: DOMRect,
-        ): FrameBox => {
-          return {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
-          };
-        };
-
-        return nodes.map(
-          (node: HTMLElement | SVGElement): DrawnElement | null => {
-            const rects: Array<DOMRect> = Array.from(node.getClientRects());
-
-            // No box at all, where boundingBox() answers null.
-            if (rects.length === 0) {
-              return null;
-            }
-
+  const drawn: Array<DrawnElement | null> = await readFound(
+    locators,
+    async (
+      page: Page,
+      elements: Array<FoundElement>,
+    ): Promise<Array<DrawnElement | null>> => {
+      return await page.evaluate(
+        (
+          nodes: Array<HTMLElement | SVGElement>,
+        ): Array<DrawnElement | null> => {
+          const boxOf: (rect: DOMRect) => FrameBox = (
+            rect: DOMRect,
+          ): FrameBox => {
             return {
-              bounds: boxOf(node.getBoundingClientRect()),
-              pieces: rects.map(boxOf),
+              x: rect.x,
+              y: rect.y,
+              width: rect.width,
+              height: rect.height,
             };
-          },
-        );
-      },
-      elements,
-    );
-  } finally {
-    await Promise.all(
-      elements.map(
-        (element: ElementHandle<HTMLElement | SVGElement>): Promise<void> => {
-          return element.dispose();
+          };
+
+          return nodes.map(
+            (node: HTMLElement | SVGElement): DrawnElement | null => {
+              const rects: Array<DOMRect> = Array.from(node.getClientRects());
+
+              // No box at all, where boundingBox() answers null.
+              if (rects.length === 0) {
+                return null;
+              }
+
+              return {
+                bounds: boxOf(node.getBoundingClientRect()),
+                pieces: rects.map(boxOf),
+              };
+            },
+          );
         },
-      ),
-    );
-  }
+        elements,
+      );
+    },
+  );
 
   const notDisplayed: Array<string> = locators
     .filter((_locator: Locator, index: number): boolean => {
@@ -320,176 +360,162 @@ export const wordBoxesInOneFrame: WordBoxesInOneFrameFunction = async (
       return { mode: target.mode, text: target.text ?? null };
     },
   );
-  const page: Page = locators[0]!.page();
-  const elements: Array<ElementHandle<HTMLElement | SVGElement>> = [];
-  let drawn: Array<FrameBox | null>;
-
-  try {
-    for (const locator of locators) {
-      elements.push(
-        (await locator.elementHandle()) as ElementHandle<
-          HTMLElement | SVGElement
-        >,
-      );
-    }
-
-    drawn = await page.evaluate(
-      ([nodes, readSpecs]: [
-        Array<HTMLElement | SVGElement>,
-        Array<WordReadSpec>,
-      ]): Array<FrameBox | null> => {
-        const boxOf: (rect: DOMRect) => FrameBox = (
-          rect: DOMRect,
-        ): FrameBox => {
-          return {
-            x: rect.x,
-            y: rect.y,
-            width: rect.width,
-            height: rect.height,
+  const drawn: Array<FrameBox | null> = await readFound(
+    locators,
+    async (
+      page: Page,
+      elements: Array<FoundElement>,
+    ): Promise<Array<FrameBox | null>> => {
+      return await page.evaluate(
+        ([nodes, readSpecs]: [
+          Array<HTMLElement | SVGElement>,
+          Array<WordReadSpec>,
+        ]): Array<FrameBox | null> => {
+          const boxOf: (rect: DOMRect) => FrameBox = (
+            rect: DOMRect,
+          ): FrameBox => {
+            return {
+              x: rect.x,
+              y: rect.y,
+              width: rect.width,
+              height: rect.height,
+            };
           };
-        };
 
-        return nodes.map(
-          (
-            element: HTMLElement | SVGElement,
-            index: number,
-          ): FrameBox | null => {
-            if (element.getClientRects().length === 0) {
-              return null;
-            }
+          return nodes.map(
+            (
+              element: HTMLElement | SVGElement,
+              index: number,
+            ): FrameBox | null => {
+              if (element.getClientRects().length === 0) {
+                return null;
+              }
 
-            const spec: WordReadSpec = readSpecs[index]!;
+              const spec: WordReadSpec = readSpecs[index]!;
 
-            if (spec.mode === "element") {
-              return boxOf(element.getBoundingClientRect());
-            }
+              if (spec.mode === "element") {
+                return boxOf(element.getBoundingClientRect());
+              }
 
-            const range: Range = document.createRange();
+              const range: Range = document.createRange();
 
-            if (spec.mode === "all") {
+              if (spec.mode === "all") {
+                const walker: TreeWalker = document.createTreeWalker(
+                  element,
+                  NodeFilter.SHOW_TEXT,
+                );
+                let left: number = Number.POSITIVE_INFINITY;
+                let top: number = Number.POSITIVE_INFINITY;
+                let right: number = Number.NEGATIVE_INFINITY;
+                let bottom: number = Number.NEGATIVE_INFINITY;
+                let foundText: boolean = false;
+
+                for (
+                  let node: Node | null = walker.nextNode();
+                  node;
+                  node = walker.nextNode()
+                ) {
+                  if (
+                    (node.parentElement &&
+                      node.parentElement.closest(".sr-only")) ||
+                    !(node.textContent || "").trim()
+                  ) {
+                    continue;
+                  }
+
+                  range.selectNodeContents(node);
+                  const rect: DOMRect = range.getBoundingClientRect();
+
+                  if (rect.width > 0 || rect.height > 0) {
+                    left = Math.min(left, rect.left);
+                    top = Math.min(top, rect.top);
+                    right = Math.max(right, rect.right);
+                    bottom = Math.max(bottom, rect.bottom);
+                    foundText = true;
+                  }
+                }
+
+                if (foundText) {
+                  return {
+                    x: left,
+                    y: top,
+                    width: right - left,
+                    height: bottom - top,
+                  };
+                }
+
+                range.selectNodeContents(element);
+                return boxOf(range.getBoundingClientRect());
+              }
+
+              if (spec.mode === "first-line") {
+                const walker: TreeWalker = document.createTreeWalker(
+                  element,
+                  NodeFilter.SHOW_TEXT,
+                );
+                let node: Node | null = walker.nextNode();
+
+                while (
+                  node &&
+                  ((node.parentElement &&
+                    node.parentElement.closest(".sr-only")) ||
+                    !(node.textContent || "").trim())
+                ) {
+                  node = walker.nextNode();
+                }
+
+                if (!node) {
+                  throw new Error(
+                    "wordBoxesInOneFrame: element has no visible text for firstLineOf",
+                  );
+                }
+
+                const text: string = node.textContent || "";
+                let offset: number = 0;
+
+                while (
+                  offset < text.length &&
+                  text.charAt(offset).trim() === ""
+                ) {
+                  offset++;
+                }
+
+                range.setStart(node, offset);
+                range.setEnd(node, offset + 1);
+                return boxOf(range.getBoundingClientRect());
+              }
+
+              const needle: string = spec.text || "";
               const walker: TreeWalker = document.createTreeWalker(
                 element,
                 NodeFilter.SHOW_TEXT,
               );
-              let left: number = Number.POSITIVE_INFINITY;
-              let top: number = Number.POSITIVE_INFINITY;
-              let right: number = Number.NEGATIVE_INFINITY;
-              let bottom: number = Number.NEGATIVE_INFINITY;
-              let foundText: boolean = false;
 
               for (
                 let node: Node | null = walker.nextNode();
                 node;
                 node = walker.nextNode()
               ) {
-                if (
-                  (node.parentElement &&
-                    node.parentElement.closest(".sr-only")) ||
-                  !(node.textContent || "").trim()
-                ) {
-                  continue;
-                }
+                const at: number = (node.textContent || "").indexOf(needle);
 
-                range.selectNodeContents(node);
-                const rect: DOMRect = range.getBoundingClientRect();
-
-                if (rect.width > 0 || rect.height > 0) {
-                  left = Math.min(left, rect.left);
-                  top = Math.min(top, rect.top);
-                  right = Math.max(right, rect.right);
-                  bottom = Math.max(bottom, rect.bottom);
-                  foundText = true;
+                if (at >= 0) {
+                  range.setStart(node, at);
+                  range.setEnd(node, at + needle.length);
+                  return boxOf(range.getBoundingClientRect());
                 }
               }
 
-              if (foundText) {
-                return {
-                  x: left,
-                  y: top,
-                  width: right - left,
-                  height: bottom - top,
-                };
-              }
-
-              range.selectNodeContents(element);
-              return boxOf(range.getBoundingClientRect());
-            }
-
-            if (spec.mode === "first-line") {
-              const walker: TreeWalker = document.createTreeWalker(
-                element,
-                NodeFilter.SHOW_TEXT,
-              );
-              let node: Node | null = walker.nextNode();
-
-              while (
-                node &&
-                ((node.parentElement &&
-                  node.parentElement.closest(".sr-only")) ||
-                  !(node.textContent || "").trim())
-              ) {
-                node = walker.nextNode();
-              }
-
-              if (!node) {
-                throw new Error(
-                  "wordBoxesInOneFrame: element has no visible text for firstLineOf",
-                );
-              }
-
-              const text: string = node.textContent || "";
-              let offset: number = 0;
-
-              while (
-                offset < text.length &&
-                text.charAt(offset).trim() === ""
-              ) {
-                offset++;
-              }
-
-              range.setStart(node, offset);
-              range.setEnd(node, offset + 1);
-              return boxOf(range.getBoundingClientRect());
-            }
-
-            const needle: string = spec.text || "";
-            const walker: TreeWalker = document.createTreeWalker(
-              element,
-              NodeFilter.SHOW_TEXT,
-            );
-
-            for (
-              let node: Node | null = walker.nextNode();
-              node;
-              node = walker.nextNode()
-            ) {
-              const at: number = (node.textContent || "").indexOf(needle);
-
-              if (at >= 0) {
-                range.setStart(node, at);
-                range.setEnd(node, at + needle.length);
-                return boxOf(range.getBoundingClientRect());
-              }
-            }
-
-            throw new Error(`"${needle}" is not in the element's words`);
-          },
-        );
-      },
-      [elements, specs] as [
-        Array<ElementHandle<HTMLElement | SVGElement>>,
-        Array<WordReadSpec>,
-      ],
-    );
-  } finally {
-    await Promise.all(
-      elements.map(
-        (element: ElementHandle<HTMLElement | SVGElement>): Promise<void> => {
-          return element.dispose();
+              throw new Error(`"${needle}" is not in the element's words`);
+            },
+          );
         },
-      ),
-    );
-  }
+        [elements, specs] as [
+          Array<ElementHandle<HTMLElement | SVGElement>>,
+          Array<WordReadSpec>,
+        ],
+      );
+    },
+  );
 
   const notDisplayed: Array<string> = locators
     .filter((_locator: Locator, index: number): boolean => {
