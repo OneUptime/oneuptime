@@ -185,6 +185,9 @@ fn is_quiet(timeline_table: &str, record_column: &str, record: &str) -> String {
 ///
 /// Up to March 2025 an end was written some milliseconds beside the next start. That is no gap
 /// anyone sees.
+///
+/// Whether somebody is writing at a timeline is asked last, of those few: asked of every record,
+/// PostgreSQL may read the whole timeline table to answer it, for each page.
 async fn with_wrong_ends_among(
     pool: &PgPool,
     timeline: TimelineSpec,
@@ -195,23 +198,25 @@ async fn with_wrong_ends_among(
         record_column,
         ..
     } = timeline;
-    let is_quiet = is_quiet(timeline_table, record_column, "l.record_id");
+    let is_quiet = is_quiet(timeline_table, record_column, "wrong.record_id");
     sqlx::query_scalar(AssertSqlSafe(format!(
-        r#"SELECT l.record_id
-           FROM (SELECT t."{record_column}" AS record_id, t."endsAt",
-                        LEAD(t."_id") OVER of_record AS next_id,
-                        LEAD(t."startsAt") OVER of_record AS next_starts_at
-                 FROM "{timeline_table}" t
-                 WHERE t."{record_column}" = ANY($1) AND t."deletedAt" IS NULL
-                 WINDOW of_record AS (PARTITION BY t."{record_column}"
-                                      ORDER BY t."startsAt" NULLS FIRST, t."createdAt")) l
+        r#"SELECT wrong.record_id
+           FROM (SELECT l.record_id
+                 FROM (SELECT t."{record_column}" AS record_id, t."endsAt",
+                              LEAD(t."_id") OVER of_record AS next_id,
+                              LEAD(t."startsAt") OVER of_record AS next_starts_at
+                       FROM "{timeline_table}" t
+                       WHERE t."{record_column}" = ANY($1) AND t."deletedAt" IS NULL
+                       WINDOW of_record AS (PARTITION BY t."{record_column}"
+                                            ORDER BY t."startsAt" NULLS FIRST, t."createdAt")) l
+                 GROUP BY l.record_id
+                 HAVING bool_or(l.next_id IS NULL AND l."endsAt" IS NULL)
+                    AND bool_or(l.next_starts_at IS NOT NULL
+                                AND (l."endsAt" BETWEEN l.next_starts_at - INTERVAL '1 second'
+                                                    AND l.next_starts_at + INTERVAL '1 second')
+                                    IS NOT TRUE)) wrong
            WHERE {is_quiet}
-           GROUP BY l.record_id
-           HAVING bool_or(l.next_id IS NULL AND l."endsAt" IS NULL)
-              AND bool_or(l.next_starts_at IS NOT NULL
-                          AND (l."endsAt" BETWEEN l.next_starts_at - INTERVAL '1 second'
-                                              AND l.next_starts_at + INTERVAL '1 second') IS NOT TRUE)
-           ORDER BY l.record_id"#
+           ORDER BY wrong.record_id"#
     )))
     .bind(records)
     .bind(UNDER_WAY_MINUTES)
