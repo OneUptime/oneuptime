@@ -1,6 +1,11 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import React, { FunctionComponent, ReactElement, ReactNode } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  ReactNode,
+  RefObject,
+} from "react";
 import {
   FILTER_CHIP_ACTIVE_CLASSES,
   FILTER_CHIP_BOX_CLASSES,
@@ -29,6 +34,8 @@ export interface ComponentProps {
   // Draws the chip as an applied filter (indigo) rather than an empty one.
   isActive: boolean;
   isExpanded: boolean;
+  // The chip's own button, which its popover hangs from (FilterChipPopover).
+  buttonRef: RefObject<HTMLButtonElement>;
   // What the chip opens: a list of options, or a popover of its own.
   popupKind: "listbox" | "dialog";
   onToggle: () => void;
@@ -48,10 +55,14 @@ const FilterChipButton: FunctionComponent<ComponentProps> = (
     <div
       data-testid="filter-chip"
       /*
-       * Whether the chip holds a filter. On a phone the bar folds away the
-       * chips that do not (FacetFilterBar) and keeps these in sight.
+       * Whether the chip holds a filter, or is open to be given one. On a
+       * phone the bar folds away the chips that are neither (FacetFilterBar)
+       * and keeps these in sight: a chip whose last pick is taken away stays
+       * where its popover hangs from until that is closed.
        */
-      data-filter-chip-set={props.isActive ? "true" : "false"}
+      data-filter-chip-set={
+        props.isActive || props.isExpanded ? "true" : "false"
+      }
       className={`${FILTER_CHIP_BOX_CLASSES} ${
         props.isActive
           ? FILTER_CHIP_ACTIVE_CLASSES
@@ -59,6 +70,7 @@ const FilterChipButton: FunctionComponent<ComponentProps> = (
       }`}
     >
       <button
+        ref={props.buttonRef}
         type="button"
         onClick={props.onToggle}
         className={FILTER_CHIP_TRIGGER_CLASSES}

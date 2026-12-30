@@ -25,7 +25,7 @@ import {
  * menu and dark look are every other picker's (#9294); it was a raw select
  * with classes of its own in each chip. An operator is always set, so it
  * has no clear control. Its menu is drawn over the page, and a pick there
- * leaves the popover open (UseComponentOutsideClick).
+ * is a pick in the popover, which stays open (FilterChipPopover).
  */
 
 export const FILTER_CHIP_OPERATOR_ROW_CLASSES: string =

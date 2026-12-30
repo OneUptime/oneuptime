@@ -91,12 +91,6 @@ export const STILL_DRAWN_IN_PLACE: Record<
       reason:
         "Find a name or an IP address's matches, under its box in the traffic page's filters, which no box clips: a field's popup (isFieldPopup) to move (#10162).",
     },
-  "packages/App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipStyles.ts":
-    {
-      count: 1,
-      reason:
-        "The owner filter chips' panels (FilterChipButton), opened from a list's filter row above its card, which nothing clips; shared by every owner chip, so moved with all of them (#10162).",
-    },
   "packages/App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayTabSwitcher.tsx":
     {
       count: 1,
