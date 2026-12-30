@@ -8,7 +8,7 @@ Um runbook é um procedimento de resposta reutilizável: uma lista ordenada de e
 - [Executar um runbook](/docs/runbooks/running): Iniciar uma execução, concluir e aprovar suas etapas, cancelá-la.
 - [Gatilhos de runbook](/docs/runbooks/triggers): Executar um runbook por agendamento, ou a partir de outra ferramenta pela URL do webhook dele.
 - [Variáveis de runbook](/docs/runbooks/variables): Os hosts, chaves, senhas e kubeconfigs que suas etapas usam pelo nome.
-- [Agentes de runbook](/docs/runbooks/agents): Instalar o Runner que executa seus scripts na sua própria infraestrutura.
+- [Runners](/docs/runbooks/agents): Instalar o Runner que executa seus scripts na sua própria infraestrutura.
 :::
 
 ## Como um runbook é executado
@@ -49,7 +49,7 @@ As palavras usadas em todo o OneUptime estão no [Glossário](/docs/introduction
 | **Regra de runbook** | Uma regra que anexa automaticamente um ou mais runbooks a incidentes, alertas ou eventos de manutenção que atendem às suas condições: seus monitores, severidade, rótulos, rótulos dos monitores, título ou descrição. |
 | **Execução** | Uma execução de um runbook. É criada quando uma regra dispara, quando alguém clica em **Executar Runbook** em um evento ou quando alguém clica em **Executar agora** no próprio runbook. Guarda um instantâneo das etapas e o status e a saída de cada etapa. |
 | **Instantâneo** | A cópia congelada das etapas do runbook que fica em cada execução. Você pode editar o runbook depois sem reescrever o histórico das execuções anteriores. |
-| **Runner** | Um pequeno agente que você executa em um host da sua própria infraestrutura. Ele executa as etapas JavaScript, Bash, SSH e kubectl que o indicam. Também chamado de agente de runbook. Um Runner global, um dos que o OneUptime executa para todos os projetos, executa as etapas JavaScript que não citam nenhum, a menos que o projeto tenha um Runner padrão. |
+| **Runner** | Um pequeno agente que você executa em um host da sua própria infraestrutura. Ele executa as etapas JavaScript, Bash, SSH e kubectl que o indicam. Antes chamado de agente de runbook. Um Runner global, um dos que o OneUptime executa para todos os projetos, executa as etapas JavaScript que não citam nenhum, a menos que o projeto tenha um Runner padrão. |
 | **Variável** | Um valor que as etapas usam pelo nome, como um host ou uma URL: `{{global.variables.NAME}}` para um do projeto, que qualquer runbook pode usar, ou `{{local.variables.NAME}}` para um do próprio runbook. |
 | **Segredo** | Uma variável cujo valor é criptografado em repouso, nunca mais é exibido e fica oculto no que as etapas imprimem, como uma chave SSH, uma senha, um kubeconfig ou um token de API. Entregue apenas aos Runners que você permite usá-lo; Runners globais o recebem só se você permitir. |
 
@@ -173,7 +173,7 @@ A execução fica na página **Runbooks** do incidente. Quando você escrever o 
 
 :::cards
 - [Escrever um runbook](/docs/runbooks/authoring): Criar seu primeiro runbook e suas etapas.
-- [Agentes de runbook](/docs/runbooks/agents): Instalar um Runner antes de escrever uma etapa Bash, SSH ou kubectl.
+- [Runners](/docs/runbooks/agents): Instalar um Runner antes de escrever uma etapa Bash, SSH ou kubectl.
 - [Regras de runbook](/docs/runbooks/rules): Iniciar runbooks automaticamente quando incidentes forem criados.
 - [Configuração e segurança de runbooks](/docs/runbooks/configuration): Limites, timeouts, permissões e proteção.
 :::

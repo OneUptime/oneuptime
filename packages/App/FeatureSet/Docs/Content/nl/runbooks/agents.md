@@ -1,6 +1,6 @@
 # Runners
 
-Een **Runner**, ook wel runbook-agent genoemd, is een klein zelf gehost proces dat de JavaScript-, Bash-, SSH- en kubectl-stappen van uw runbooks **in uw eigen infrastructuur** uitvoert. De OneUptime Worker voert uw scripts nooit uit: hij zet ze in de wachtrij, en de Runner die de schrijver van de stap koos, pakt elk script op, voert het uit en meldt het resultaat terug. Deze pagina is voor wie Runners installeert en beheert. Een stap die geen Runner kiest, loopt op de [standaard-Runner van het project](#de-standaard-runner-van-het-project), als u er een hebt ingesteld; anders loopt een JavaScript-stap op een [globale Runner](#globale-runners), een van de Runners die OneUptime voor elk project draait.
+Een **Runner**, vroeger runbook-agent genoemd, is een klein zelf gehost proces dat de JavaScript-, Bash-, SSH- en kubectl-stappen van uw runbooks **in uw eigen infrastructuur** uitvoert. De OneUptime Worker voert uw scripts nooit uit: hij zet ze in de wachtrij, en de Runner die de schrijver van de stap koos, pakt elk script op, voert het uit en meldt het resultaat terug. Deze pagina is voor wie Runners installeert en beheert. Een stap die geen Runner kiest, loopt op de [standaard-Runner van het project](#de-standaard-runner-van-het-project), als u er een hebt ingesteld; anders loopt een JavaScript-stap op een [globale Runner](#globale-runners), een van de Runners die OneUptime voor elk project draait.
 
 :::cards
 - [Een Runner installeren](#een-runner-installeren): Van het dashboard naar een verbonden container, in vijf stappen.
@@ -108,9 +108,9 @@ De pagina **Globale Runners** toont onder de status van elke Runner ook zijn ver
 
 ## Een Runner installeren
 
-### 1. Het agentrecord maken
+### 1. De Runner aanmaken
 
-Ga naar **Runbooks → Runners** en maak een nieuwe agent. Klik op **Runner aanmaken** en vul de velden in, allemaal op één pagina:
+Ga naar **Runbooks → Runners** en maak een nieuwe Runner. Klik op **Runner aanmaken** en vul de velden in, allemaal op één pagina:
 
 | Veld | Waar | Opmerkingen |
 | --- | --- | --- |
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. Controleren dat de agent verbonden is
+### 4. Controleren dat de Runner verbonden is
 
 Ga terug naar **Runbooks → Runners**. Binnen een minuut na het starten van de container moet de **Status** van de Runner **Verbonden** tonen, met een recente **Laatst gezien**. Op de eigen pagina van de Runner toont de kaart **Status van Runner** zijn **Versie van Runner** en **Host**. Blijft hij op **Nooit verbonden** of **Verbinding verbroken** staan, zie dan [Problemen oplossen](#problemen-oplossen).
 
-### 5. De agent bijwerken
+### 5. De Runner bijwerken
 
-Draait een agent een oudere versie dan uw OneUptime, dan verschijnt op zijn pagina een waarschuwingsteken naast zijn **Versie van Runner**. Kies het om te zien hoe u bijwerkt: haal de nieuwe image op en verwijder de container, en voer dan de installatieopdracht uit stap 2 opnieuw uit. Een agent die de Kubernetes-agentchart installeerde, wordt in plaats daarvan met de chart bijgewerkt.
+Draait een Runner een oudere versie dan uw OneUptime, dan verschijnt op zijn pagina een waarschuwingsteken naast zijn **Versie van Runner**. Kies het om te zien hoe u bijwerkt: haal de nieuwe image op en verwijder de container, en voer dan de installatieopdracht uit stap 2 opnieuw uit. Een Runner die de Kubernetes-agentchart installeerde, wordt in plaats daarvan met de chart bijgewerkt.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -254,9 +254,9 @@ Een runbook-uitvoering loopt van begin tot eind op één Worker, dus een deploy 
 
 Het enige wat dit u niet kan vertellen, is hoe ver een script kwam voordat de Worker verdween. Een stap die halverwege was, wordt als mislukt gemeld met een notitie dat hij mogelijk deels is uitgevoerd: controleer het doelsysteem voordat u het runbook opnieuw uitvoert.
 
-### Geen agent online
+### Geen Runner online
 
-Is de gekozen Runner offline wanneer de stap loopt, dan wacht de taak als `Pending` tot de claim timeout verstrijkt, en mislukt de stap vervolgens met "No runbook agent picked up this step before the wait window expired." Op de pagina **Runners** controleert u de dekking voordat u een runbook in een echte situatie uitvoert. Een stap op een globale Runner mislukt in plaats daarvan met "No global Runner picked up this step before the wait window expired."
+Is de gekozen Runner offline wanneer de stap loopt, dan wacht de taak als `Pending` tot de claim timeout verstrijkt, en mislukt de stap vervolgens met "No Runner picked up this step before the wait window expired." Op de pagina **Runners** controleert u de dekking voordat u een runbook in een echte situatie uitvoert. Een stap op een globale Runner mislukt in plaats daarvan met "No global Runner picked up this step before the wait window expired."
 
 Zodat u ervan hoort voordat een runbook erop stuit, krijgen de eigenaren van een Runner, die op zijn pagina staan, één keer bericht wanneer hij offline gaat, na 5 minuten zonder heartbeat, en één keer wanneer hij terug is. Een Runner zonder eigenaren waarschuwt de Projecteigenaren. Ieder kiest hoe hij het hoort met **Status van Runner gewijzigd**, onder **Gebruikersinstellingen → Meldingsinstellingen**: het staat standaard aan per e-mail.
 
@@ -289,7 +289,7 @@ De Runner leest deze variabelen bij het starten:
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | nee | — | Zet op `false` zodat deze Runner geen AI-codecorrecties meer oppakt, ook niet voor een code-repository die hem kiest. De repository meldt dan dat deze Runner er geen oppakt. |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | nee | — | Zet op `false` zodat deze Runner geen AI-herstelopdrachten meer uitvoert, wat het dashboard ook zegt. |
 
-## Een agentsleutel vervangen
+## De sleutel van een Runner vervangen
 
 Lekt een sleutel uit, stel hem dan opnieuw in. De oude sleutel werkt meteen niet meer.
 
@@ -313,9 +313,9 @@ Onder **Runbooks → Runners** springt de **Status** van de Runner binnen een mi
 
 ## Machtigingen
 
-Het beheer van agenten valt onder de bestaande machtigingsgroep Runbooks:
+Het beheer van Runners valt onder de bestaande machtigingsgroep Runbooks:
 
-- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — agentrecords beheren.
+- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — Runners beheren.
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (rollen) — `RunbookAdmin` bouwt runbooks, hun regels en de Runners waarop ze lopen, en voert ze uit. `RunbookMember` opent runbooks en hun uitvoeringen en voert ze uit — start een uitvoering, voltooit of slaat stappen over en annuleert haar — maar maakt, wijzigt en verwijdert geen runbook of Runner. `RunbookViewer` leest runbooks en hun uitvoeringen en voert niets uit. `RunbookAdmin` bundelt alle gedetailleerde machtigingen hierboven.
 - Globale Runners horen bij geen enkel project: alleen een hoofdbeheerder voegt er een toe, wijzigt of verwijdert er een, in het beheerdashboard. Iedereen die de Runners van een project mag lezen, ziet ze, en **Globale Runners gebruiken** uitzetten vraagt de machtiging om het project te bewerken.
 
@@ -323,7 +323,7 @@ Een runbook starten (en zo zijn stappen naar Runners sturen) vereist een rol die
 
 De sleutel van een Runner is alleen leesbaar voor Projecteigenaren, Projectbeheerders en Runbookbeheerders.
 
-## API voor agenten
+## De API van de Runner
 
 Voor wie het wil weten: de Runner gebruikt deze endpoints, gekoppeld onder `/runner-ingest`. Het pad van vóór de samenvoeging, `/runbook-agent-ingest`, wordt nog steeds bediend voor agenten die nog niet opnieuw zijn uitgerold, zodat een serverupgrade ze niet breekt. Ze worden geauthenticeerd met het ID en de sleutel van de Runner in de JSON-body (`agentId` en `agentKey`), of in de headers `x-agent-id` en `x-agent-key`.
 
@@ -335,7 +335,7 @@ Voor wie het wil weten: de Runner gebruikt deze endpoints, gekoppeld onder `/run
 | `POST /job/:jobId/result` | Het eindresultaat indienen. Wordt genegeerd als de lease al is doorgegaan. |
 | `POST /disconnect` | Afmelden bij een nette afsluiting. |
 
-U zou ze niet met de hand hoeven aan te roepen: de Runner-container doet dat. Ze staan hier zodat u uw eigen agent kunt bouwen als u een beperking hebt waar de onze niet in past.
+U zou ze niet met de hand hoeven aan te roepen: de Runner-container doet dat. Ze staan hier zodat u uw eigen Runner kunt bouwen als u een beperking hebt waar de onze niet in past.
 
 ## Problemen oplossen
 
@@ -347,11 +347,11 @@ U zou ze niet met de hand hoeven aan te roepen: de Runner-container doet dat. Ze
 **Nooit verbonden** betekent dat de Runner zich nooit heeft gemeld. **Verbinding verbroken** betekent dat hij dat wel deed, maar niet in de laatste 5 minuten.
 :::
 
-:::details Stappen mislukken met "No runbook agent picked up this step before the wait window expired."
+:::details Stappen mislukken met "No Runner picked up this step before the wait window expired."
 De Runner van de stap pakte de taak niet op binnen zijn claim timeout. Controleer dat de Runner **Verbonden** is, dat **Voert Runbooks uit** voor hem aan staat en dat hij niet bezig is met een lange stap: hij voert één taak tegelijk uit, tenzij u `ONEUPTIME_RUNNER_CONCURRENCY` verhoogt. Een claim timeout korter dan het pollinginterval mislukt op dezelfde manier.
 :::
 
-:::details Stappen mislukken met "The runbook agent stopped responding while this step was running."
+:::details Stappen mislukken met "The Runner stopped responding while this step was running."
 De Runner pakte de taak op en stopte toen met het verlengen van zijn lease: hij crashte, herstartte of verloor zijn netwerk. Controleer dat hij online is en controleer dan het doelsysteem voordat u het runbook opnieuw uitvoert.
 :::
 
@@ -364,7 +364,7 @@ De stap noemt een geheime variabele die zijn Runner niet toestaat, dus de Runner
 :::
 
 :::details Een kubectl-stap mislukt omdat zijn Runner te oud is
-De stap mislukte met "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." Een Runner die ouder is dan kubectl-scripts, kan er geen uitvoeren. Een Kubernetes-stap die bij de upgrade in een kubectl-script is omgezet, draait er nog steeds op als de actie waarmee hij is geschreven, totdat zijn script of kubeconfig wordt gewijzigd. Werk de Runner bij, zoals [De agent bijwerken](#5-de-agent-bijwerken) laat zien, en voer het runbook dan opnieuw uit.
+De stap mislukte met "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." Een Runner die ouder is dan kubectl-scripts, kan er geen uitvoeren. Een Kubernetes-stap die bij de upgrade in een kubectl-script is omgezet, draait er nog steeds op als de actie waarmee hij is geschreven, totdat zijn script of kubeconfig wordt gewijzigd. Werk de Runner bij, zoals [De Runner bijwerken](#5-de-runner-bijwerken) laat zien, en voer het runbook dan opnieuw uit.
 :::
 
 ## Volgende stappen

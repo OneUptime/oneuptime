@@ -152,7 +152,7 @@ docker compose -f compose.quickstart.yml up -d
 
 첫 실행 시 `init-secrets`가 무작위 256비트 시크릿을 영구 Docker 볼륨에 생성해 재시작 시 자동으로 재사용되며, ClickHouse 설정도 Compose 파일 안에 직접 포함되어 있습니다. `browser-runner` 서비스는 합성 모니터의 브라우저를 전체 설치와 같이 잠근 상태로 실행하며, 그 seccomp 프로필은 `compose.quickstart.seccomp.json`에 있습니다. 이 파일을 같은 폴더에 두세요. 없으면 시작은 아무것도 바꾸기 전에 멈춥니다.
 
-사용자 지정 `HOST`, HTTPS, 포트, 이메일 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요. [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env)에 있는 앱, 인그레스, 프로브, 러너의 설정은 모두 그곳에서 작동하며, 기본값도 전체 설치와 같습니다. `$`나 `#`가 들어간 값은 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`처럼 작은따옴표로 감싸세요. 감싸지 않으면 Compose는 `$`를 변수의 시작으로, `#`를 주석의 시작으로 읽습니다.
+사용자 지정 `HOST`, HTTPS, 포트, 이메일 또는 직접 만든 시크릿을 사용하려면 `compose.quickstart.yml` 옆에 표준 `.env` 파일을 두고 `docker compose -f compose.quickstart.yml up -d`를 다시 실행하세요. [`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env)에 있는 앱, 인그레스, 프로브, Runner의 설정은 모두 그곳에서 작동하며, 기본값도 전체 설치와 같습니다. `$`나 `#`가 들어간 값은 `GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'`처럼 작은따옴표로 감싸세요. 감싸지 않으면 Compose는 `$`를 변수의 시작으로, `#`를 주석의 시작으로 읽습니다.
 
 그런 다음 앱이 올라오면 로그에 기록하는 가입 링크로 관리자 계정을 만드세요. 서버의 설정 토큰이 담긴 그 링크만 첫 계정을 만들 수 있습니다. 다음 명령으로 링크를 찾으세요:
 

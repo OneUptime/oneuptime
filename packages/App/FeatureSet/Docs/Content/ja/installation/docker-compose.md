@@ -152,7 +152,7 @@ docker compose -f compose.quickstart.yml up -d
 
 初回起動時に `init-secrets` がランダムな 256 ビットのシークレットを永続的な Docker ボリュームへ生成するため、再起動後も自動的に再利用されます。ClickHouse の設定も Compose ファイル内に直接組み込まれています。`browser-runner` サービスは合成モニターのブラウザーをフルインストールと同じように制限して実行し、その seccomp プロファイルは `compose.quickstart.seccomp.json` にあります。このファイルは同じフォルダーに置いてください。ない場合、起動は何も変更する前に止まります。
 
-独自の `HOST`、HTTPS、ポート、メール、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) にあるアプリ、イングレス、プローブ、ランナーの設定はすべてそこで使え、デフォルト値もフルインストールと同じです。`$` や `#` を含む値は、`GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'` のように一重引用符で囲んでください。囲まないと、Compose は `$` を変数の始まり、`#` をコメントの始まりとして読みます。
+独自の `HOST`、HTTPS、ポート、メール、またはシークレットを設定するには、`compose.quickstart.yml` と同じディレクトリに標準の `.env` ファイルを置き、`docker compose -f compose.quickstart.yml up -d` をもう一度実行します。[`config.example.env`](https://github.com/OneUptime/oneuptime/blob/release/config.example.env) にあるアプリ、イングレス、プローブ、Runner の設定はすべてそこで使え、デフォルト値もフルインストールと同じです。`$` や `#` を含む値は、`GLOBAL_EMAIL_SMTP_PASSWORD='p@ss$word #1'` のように一重引用符で囲んでください。囲まないと、Compose は `$` を変数の始まり、`#` をコメントの始まりとして読みます。
 
 次に、起動後にアプリがログに書き出すサインアップリンクで管理者アカウントを作成します: サーバーのセットアップトークンを含むそのリンクだけが、最初のアカウントを作成できます。次のコマンドでリンクを見つけられます:
 
@@ -263,7 +263,7 @@ cp config.example.env config.env
   ! PORT in config.env is not a setting OneUptime reads, so it does nothing. Did you mean ONEUPTIME_HTTP_PORT?
 ```
 
-これは警告にすぎず、OneUptime は起動します。`npm run doctor` も直し方とともに同じことを伝えます。Docker Compose が起動するプローブとランナーは、独自の `GLOBAL_PROBE_1_...`、`GLOBAL_PROBE_2_...`、`GLOBAL_RUNNER_...` の設定を読み取ります。それらのどれかに別の設定を渡すには、`docker-compose.override.yml` でそのサービスの `environment` に追加します。
+これは警告にすぎず、OneUptime は起動します。`npm run doctor` も直し方とともに同じことを伝えます。Docker Compose が起動するプローブと Runner は、独自の `GLOBAL_PROBE_1_...`、`GLOBAL_PROBE_2_...`、`GLOBAL_RUNNER_...` の設定を読み取ります。それらのどれかに別の設定を渡すには、`docker-compose.override.yml` でそのサービスの `environment` に追加します。
 
 ### ホスト名を設定する
 
@@ -1690,7 +1690,7 @@ OneUptime の準備ができていないとき、doctor はアプリのコンテ
 
 今動いているサービスも、夜の間に止まってもう一度起動したかもしれません。コンテナーが過去 24 時間に再起動していた場合、doctor は何回再起動したか、最後にいつ起動したか、直前の実行がどう終わったかを、その前の一分間に出力した行とともに示します。メモリ不足で強制終了された場合は、そのメモリのサイズを決める `config.env` の設定を示します。コンテナーのメモリ上限の 90% より多くを使っているサービスも、強制終了される前に確認する価値があります。
 
-OneUptime 自身のサービス (アプリ、プローブ、ランナー、ingress) は、すべて一つのリリースを実行しているはずです。`npm run pull` より前のイメージのまま残ったプローブや、一つのサービスに独自のイメージを与える `docker-compose.override.yml` のように、そうなっていない場合、doctor は各サービスが実行しているイメージ、リリース、イメージ ID を一覧にし、`npm start` で直るかどうかを示します。Docker Compose がそのどれかを、今実行しているものとは別のイメージで起動することになる場合も、そう伝えます: 起動後に取得されたイメージや、`config.env` の別の `APP_TAG` です。
+OneUptime 自身のサービス (アプリ、プローブ、Runner、ingress) は、すべて一つのリリースを実行しているはずです。`npm run pull` より前のイメージのまま残ったプローブや、一つのサービスに独自のイメージを与える `docker-compose.override.yml` のように、そうなっていない場合、doctor は各サービスが実行しているイメージ、リリース、イメージ ID を一覧にし、`npm start` で直るかどうかを示します。Docker Compose がそのどれかを、今実行しているものとは別のイメージで起動することになる場合も、そう伝えます: 起動後に取得されたイメージや、`config.env` の別の `APP_TAG` です。
 
 各サービスの最近のエラーもサービス名付きで表示するには、次を実行します:
 

@@ -116,6 +116,6 @@ Runbook-Anmeldedaten wurden inzwischen entfernt, und ein Schritt, der noch welch
 
 :::cards
 - [Ein Runbook erstellen](/docs/runbooks/authoring): Die SSH- und kubectl-Schritte schreiben, die eine Variable verwenden.
-- [Runbook-Agents](/docs/runbooks/agents): Den Runner installieren, dem ein Geheimnis übergeben wird.
+- [Runner](/docs/runbooks/agents): Den Runner installieren, dem ein Geheimnis übergeben wird.
 - [Runbook-Konfiguration und Sicherheit](/docs/runbooks/configuration): Berechtigungen und Härtung für den gesamten Runbook-Stack.
 :::

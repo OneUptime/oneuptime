@@ -116,6 +116,6 @@ As credenciais de runbook foram removidas depois, e uma etapa que ainda nomeava 
 
 :::cards
 - [Criar um runbook](/docs/runbooks/authoring): Escreva as etapas SSH e kubectl que usam uma variável.
-- [Agentes de runbook](/docs/runbooks/agents): Instale o Runner ao qual um segredo é entregue.
+- [Runners](/docs/runbooks/agents): Instale o Runner ao qual um segredo é entregue.
 - [Configuração e segurança de runbooks](/docs/runbooks/configuration): Permissões e proteção de toda a pilha de runbooks.
 :::

@@ -116,6 +116,6 @@ Runbook 變數取代了 Runbook 機密，以及 SSH 和 Kubernetes 步驟引用�
 
 :::cards
 - [撰寫 Runbook](/docs/runbooks/authoring): 撰寫使用變數的 SSH 和 kubectl 步驟。
-- [Runbook 代理程式](/docs/runbooks/agents): 安裝接收機密的 Runner。
+- [Runner](/docs/runbooks/agents): 安裝接收機密的 Runner。
 - [Runbook 設定與安全](/docs/runbooks/configuration): 整個 Runbook 體系的權限和強化。
 :::

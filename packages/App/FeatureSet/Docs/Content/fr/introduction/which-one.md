@@ -6,7 +6,7 @@ Certaines choses se ressemblent dans OneUptime. Cette page met chaque groupe cô
 - [Incident, alerte ou autre type de problème ?](#incident-alerte-ou-autre-type-de-problème): Ce que devient un problème dans OneUptime.
 - [Flux de travail, runbook, playbook ou règle IA ?](#flux-de-travail-runbook-playbook-ou-règle-ia): Avec quoi automatiser.
 - [Groupe de moniteurs, service ou étiquette ?](#groupe-de-moniteurs-service-ou-étiquette): Comment regrouper ce que vous surveillez.
-- [Sonde, agent, collecteur ou agent Runbook ?](#sonde-agent-collecteur-ou-agent-runbook): Quoi installer, et la clé que chacun utilise.
+- [Sonde, agent, collecteur ou Runner ?](#sonde-agent-collecteur-ou-runner): Quoi installer, et la clé que chacun utilise.
 - [Tableau de bord, tableau de bord public ou page de statut ?](#tableau-de-bord-tableau-de-bord-public-ou-page-de-statut): Quoi partager, et avec qui.
 - [Moniteur Serveur / VM ou Hôtes ?](#moniteur-serveur-vm-ou-hôtes): Deux façons de surveiller une machine.
 - [Site web, API, Synthétique ou Real User Monitoring ?](#site-web-api-synthétique-ou-real-user-monitoring): Comment surveiller ce que voient vos utilisateurs.
@@ -54,7 +54,7 @@ Tous les trois rassemblent des choses, pour des lecteurs différents. Ils foncti
 
 Les groupes de moniteurs sont désactivés au départ : activez-les sous **Paramètres du projet → Basique → Produits**.
 
-## Sonde, agent, collecteur ou agent Runbook ?
+## Sonde, agent, collecteur ou Runner ?
 
 L'essentiel de OneUptime ne nécessite aucune installation : n'installez quelque chose que pour atteindre ce que OneUptime ne voit pas de l'extérieur. Chaque élément se connecte en sortie, avec un type de clé qui lui est propre.
 
@@ -64,7 +64,7 @@ L'essentiel de OneUptime ne nécessite aucune installation : n'installez quelque
 | [Agent d'infrastructure](/docs/monitor/server-monitor) | Rapporte le CPU, la mémoire, les disques et les processus d'une machine à un ancien moniteur Serveur / VM. | Vous maintenez un moniteur Serveur / VM existant ; utilisez Hôtes pour les nouveaux serveurs. | La clé secrète du moniteur |
 | [OpenTelemetry Collector](/docs/telemetry/hosts) | Envoie les métriques, journaux et processus d'une machine. **Ajouter un hôte** l'installe en une seule commande. | Vous voulez une machine sous **Hôtes**, avec sa télémétrie. | Une clé d'ingestion |
 | [Agent Kubernetes](/docs/telemetry/kubernetes-agent) | Collecte les métriques, événements, journaux et traces d'un cluster. Vous l'installez avec Helm. | Vous exploitez Kubernetes. | Une clé d'ingestion |
-| [Agent Runbook](/docs/runbooks/agents) | Exécute des étapes de runbook, comme Bash, SSH et kubectl, dans votre infrastructure. | Vos runbooks doivent atteindre vos propres hôtes et clusters. | Son propre ID d'agent Runbook et sa propre clé |
+| [Runner](/docs/runbooks/agents) | Exécute des étapes de runbook, comme Bash, SSH et kubectl, dans votre infrastructure. | Vos runbooks doivent atteindre vos propres hôtes et clusters. | Son propre ID de Runner et sa propre clé |
 
 ### Clé d'ingestion ou clé API ?
 

@@ -143,8 +143,8 @@ Runbook का **इस Runbook को चलाएं** स्विच उस�
 संदेश "This step names variables it cannot use, so it was not run:" से शुरू होता है और हर वेरिएबल के लिए बताता है कि क्या ग़लत है और उसे कहाँ ठीक करना है: उस नाम का कोई वेरिएबल नहीं है, सीक्रेट का कोई मान नहीं है, या चरण का Runner उसे इस्तेमाल नहीं कर सकता। वेरिएबल बनाएँ या चरण में उसका नाम ठीक करें, या Runner को सीक्रेट इस्तेमाल करने दें, फिर Runbook दोबारा चलाएँ। [Runbook वेरिएबल](/docs/runbooks/variables) देखें।
 :::
 
-:::details कोई चरण इसलिए विफल हुआ क्योंकि किसी Runbook एजेंट ने उसे नहीं उठाया
-संदेश है "No runbook agent picked up this step before the wait window expired." चरण के Runner ने अपने claim timeout के भीतर जॉब क्लेम नहीं किया। **रनबुक → Runner** में जाँचें कि Runner **कनेक्टेड** है और **Runbook चलाता है** चालू है। [Runbook एजेंट](/docs/runbooks/agents#समस्या-निवारण) देखें। ग्लोबल Runner पर चरण इसके बजाय "No global Runner picked up this step before the wait window expired." बताता है: Runbook फिर से चलाएँ, चरण का claim timeout बढ़ाएँ, या अपना कोई Runner चुनें।
+:::details कोई चरण इसलिए विफल हुआ क्योंकि किसी Runner ने उसे नहीं उठाया
+संदेश है "No Runner picked up this step before the wait window expired." चरण के Runner ने अपने claim timeout के भीतर जॉब क्लेम नहीं किया। **रनबुक → Runner** में जाँचें कि Runner **कनेक्टेड** है और **Runbook चलाता है** चालू है। [Runner](/docs/runbooks/agents#समस्या-निवारण) देखें। ग्लोबल Runner पर चरण इसके बजाय "No global Runner picked up this step before the wait window expired." बताता है: Runbook फिर से चलाएँ, चरण का claim timeout बढ़ाएँ, या अपना कोई Runner चुनें।
 :::
 
 :::details रन घंटों से प्रतीक्षा कर रहा है
@@ -160,5 +160,5 @@ Runbook का **इस Runbook को चलाएं** स्विच उस�
 :::cards
 - [Runbook लिखना](/docs/runbooks/authoring): जहाँ किसी व्यक्ति को निर्णय लेना हो, वहाँ Manual चरण और अनुमोदन जोड़ें।
 - [Runbook नियम](/docs/runbooks/rules): नई घटनाओं पर रन अपने-आप शुरू करें।
-- [Runbook एजेंट](/docs/runbooks/agents): अपने चरणों को जिन Runner की ज़रूरत है, उन्हें ऑनलाइन रखें।
+- [Runner](/docs/runbooks/agents): अपने चरणों को जिन Runner की ज़रूरत है, उन्हें ऑनलाइन रखें।
 :::

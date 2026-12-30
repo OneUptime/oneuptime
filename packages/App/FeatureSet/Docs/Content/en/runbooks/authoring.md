@@ -74,7 +74,7 @@ Use it for what only a human can check or do: "Confirm traffic has moved to the 
 
 ### JavaScript
 
-A snippet of JavaScript, run in the JavaScript sandbox of a [Runbook Agent](/docs/runbooks/agents), not on the OneUptime Worker: on one of yours, or on a [global Runner](/docs/runbooks/agents#global-runners) when the step picks none.
+A snippet of JavaScript, run in the JavaScript sandbox of a [Runner](/docs/runbooks/agents), not on the OneUptime Worker: on one of yours, or on a [global Runner](/docs/runbooks/agents#global-runners) when the step picks none.
 
 | Field | What it does | Default |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-A bash script, run with `bash -c <script>` on a [Runbook Agent](/docs/runbooks/agents) in your own infrastructure. Bash never runs on the OneUptime Worker.
+A bash script, run with `bash -c <script>` on a [Runner](/docs/runbooks/agents) in your own infrastructure. Bash never runs on the OneUptime Worker.
 
 | Field | What it does | Default |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 A step runs as the image's user `node` (UID 1000), whose home folder is `/home/node`: mount the keys and the kubeconfig your steps use at `/home/node/.ssh` and `/home/node/.kube`, readable by that user. The image has Debian's basic commands, and `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` and `xz`.
 
-If the selected Runner is offline when the run reaches this step, the step waits up to the **claim timeout** (default 2 minutes) and then fails as timed out. Add an agent under **Runbooks → Runners** before relying on a Bash step.
+If the selected Runner is offline when the run reaches this step, the step waits up to the **claim timeout** (default 2 minutes) and then fails as timed out. Add a Runner under **Runbooks → Runners** before relying on a Bash step.
 
 > [!TIP]
 > Keep passwords and tokens out of the script. Store them as secret [runbook variables](/docs/runbooks/variables) and write `{{global.variables.NAME}}` where the value goes: the Runner receives the script with the value filled in, and the step's output shows `[REDACTED]` in its place.
@@ -276,6 +276,6 @@ The responder watches step 1 run, ticks off step 2, watches step 3 run, ticks of
 :::cards
 - [Running a Runbook](/docs/runbooks/running): Start a run, and complete, approve or skip its steps.
 - [Runbook Rules](/docs/runbooks/rules): Start this runbook automatically on matching incidents.
-- [Runbook Agents](/docs/runbooks/agents): Install the Runner your script steps need.
+- [Runners](/docs/runbooks/agents): Install the Runner your script steps need.
 - [Runbook Variables](/docs/runbooks/variables): Keep hosts, keys, passwords and kubeconfigs out of your steps.
 :::

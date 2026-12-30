@@ -8,7 +8,7 @@ Runbook は再利用できる対応手順です。インシデント、アラー
 - [Runbook を実行する](/docs/runbooks/running): 実行を開始し、ステップを完了・承認し、キャンセルします。
 - [Runbook のトリガー](/docs/runbooks/triggers): スケジュールに従って、またはほかのツールから Webhook URL 経由で Runbook を実行します。
 - [Runbook の変数](/docs/runbooks/variables): ステップが名前で使うホスト、鍵、パスワード、kubeconfig。
-- [Runbook エージェント](/docs/runbooks/agents): 自社インフラでスクリプトを実行する Runner をインストールします。
+- [Runner](/docs/runbooks/agents): 自社インフラでスクリプトを実行する Runner をインストールします。
 :::
 
 ## Runbook の実行の流れ
@@ -49,7 +49,7 @@ OneUptime 全体で使われる言葉は [用語集](/docs/introduction/glossary
 | **Runbook ルール** | 条件（モニター、重大度、ラベル、モニターのラベル、タイトル、説明）を満たすインシデント、アラート、メンテナンスイベントに、1 つ以上の Runbook を自動で関連付けるルールです。 |
 | **実行** | Runbook の 1 回の実行です。ルールが発火したとき、誰かがイベントで **Runbook を実行** をクリックしたとき、または Runbook 自体で **今すぐ実行** をクリックしたときに作成されます。ステップのスナップショットと、各ステップのステータスと出力を保持します。 |
 | **スナップショット** | 各実行に保存される、Runbook のステップの固定されたコピーです。後から Runbook を編集しても、過去の実行の履歴は書き換わりません。 |
-| **Runner** | 自社インフラのホストで動かす小さなエージェントです。自分を指定した JavaScript、Bash、SSH、kubectl のステップを実行します。Runbook エージェントとも呼ばれます。 OneUptime がすべてのプロジェクトのために動かすグローバル Runner は、プロジェクトにデフォルト Runner がない限り、Runner を指定しない JavaScript のステップを実行します。 |
+| **Runner** | 自社インフラのホストで動かす小さなエージェントです。自分を指定した JavaScript、Bash、SSH、kubectl のステップを実行します。以前は Runbook エージェントと呼ばれていました。OneUptime がすべてのプロジェクトのために動かすグローバル Runner は、プロジェクトにデフォルト Runner がない限り、Runner を指定しない JavaScript のステップを実行します。 |
 | **変数** | ステップが名前で使う値です。ホストや URL などで、すべての Runbook が使えるプロジェクトの変数は `{{global.variables.NAME}}`、Runbook 自身の変数は `{{local.variables.NAME}}` と書きます。 |
 | **シークレット** | 値が保存時に暗号化され、二度と表示されず、ステップの出力では隠される変数です。SSH の鍵、パスワード、kubeconfig、API トークンなどに使います。使用を許可した Runner にだけ渡され、グローバル Runner には許可した場合にだけ渡されます。 |
 
@@ -173,7 +173,7 @@ Runbooks:    [DB primary failover]
 
 :::cards
 - [Runbook を作成する](/docs/runbooks/authoring): 最初の Runbook とそのステップを作成します。
-- [Runbook エージェント](/docs/runbooks/agents): Bash、SSH、kubectl のステップを書く前に Runner をインストールします。
+- [Runner](/docs/runbooks/agents): Bash、SSH、kubectl のステップを書く前に Runner をインストールします。
 - [Runbook ルール](/docs/runbooks/rules): インシデントが作成されたときに Runbook を自動で開始します。
 - [Runbook の設定と安全性](/docs/runbooks/configuration): 上限、タイムアウト、権限、堅牢化。
 :::

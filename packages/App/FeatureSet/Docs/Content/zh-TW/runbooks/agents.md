@@ -1,6 +1,6 @@
 # Runner
 
-**Runner** 也稱為 Runbook 代理程式，是一個小型的自行託管處理程序，它 **在您自己的基礎架構中** 執行 Runbook 的 JavaScript、Bash、SSH 和 kubectl 步驟。OneUptime Worker 絕不會執行您的指令碼：它把指令碼放入佇列，由步驟作者選擇的 Runner 認領每項工作、執行它並傳回結果。本頁面向安裝和維運 Runner 的人員。 未選擇 Runner 的步驟會在您設定的 [專案預設 Runner](#專案預設-runner) 上執行；如果沒有設定，JavaScript 步驟會在 [全域 Runner](#全域-runner) 上執行，也就是 OneUptime 為所有專案執行的 Runner。
+**Runner**（舊稱 Runbook 代理程式）是一個小型的自行託管處理程序，它 **在您自己的基礎架構中** 執行 Runbook 的 JavaScript、Bash、SSH 和 kubectl 步驟。OneUptime Worker 絕不會執行您的指令碼：它把指令碼放入佇列，由步驟作者選擇的 Runner 認領每項工作、執行它並傳回結果。本頁面向安裝和維運 Runner 的人員。 未選擇 Runner 的步驟會在您設定的 [專案預設 Runner](#專案預設-runner) 上執行；如果沒有設定，JavaScript 步驟會在 [全域 Runner](#全域-runner) 上執行，也就是 OneUptime 為所有專案執行的 Runner。
 
 :::cards
 - [安裝 Runner](#安裝-runner): 五個步驟，從儀表板到已連線的容器。
@@ -108,9 +108,9 @@ Runner 只保存自己的 ID 和金鑰。其餘一切都隨它認領的工作一
 
 ## 安裝 Runner
 
-### 1. 建立代理程式紀錄
+### 1. 建立 Runner
 
-前往 **運行手冊 → Runner** ，建立一個新的代理程式。點選 **建立Runner** ，在同一頁上填寫它的欄位：
+前往 **運行手冊 → Runner** ，建立一個新的 Runner。點選 **建立Runner** ，在同一頁上填寫它的欄位：
 
 | 欄位 | 位置 | 說明 |
 | --- | --- | --- |
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. 確認代理程式已連線
+### 4. 確認 Runner 已連線
 
 回到 **運行手冊 → Runner** 。容器啟動後一分鐘內，Runner 的 **狀態** 應顯示為 **已連線** ，並有新的 **上次出現** 時間。在 Runner 本身的頁面上， **Runner 狀態** 卡片會顯示它的 **Runner 版本** 和 **主機** 。如果一直顯示 **從未連線** 或 **已中斷** ，請參閱 [疑難排解](#疑難排解)。
 
-### 5. 讓代理程式保持最新
+### 5. 讓 Runner 保持最新
 
-當代理程式執行的版本比您的 OneUptime 舊時，其頁面上的 **Runner 版本** 旁會出現警告標記。選擇它即可查看升級方式：拉取新的映像檔，移除容器，然後重新執行第 2 步的安裝指令。由 Kubernetes 代理程式的 Chart 安裝的代理程式，則改用該 Chart 升級。
+當 Runner 執行的版本比您的 OneUptime 舊時，其頁面上的 **Runner 版本** 旁會出現警告標記。選擇它即可查看升級方式：拉取新的映像檔，移除容器，然後重新執行第 2 步的安裝指令。由 Kubernetes 代理程式的 Chart 安裝的 Runner，則改用該 Chart 升級。
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -254,9 +254,9 @@ Runner 認領工作時會取得一個短租約（預設 30 秒）。步驟執行
 
 唯一無法得知的是：Worker 消失之前，指令碼執行到了哪裡。執行到一半的步驟會被回報為失敗，並附註它可能只執行了一部分：再次執行 Runbook 之前，請先檢查目標系統。
 
-### 沒有在線的代理程式
+### 沒有在線的 Runner
 
-如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No runbook agent picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runner** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
+如果步驟執行時所選的 Runner 離線，工作會以 `Pending` 等待到 claim timeout 結束，然後步驟失敗，訊息為「No Runner picked up this step before the wait window expired.」在正式執行 Runbook 之前，可以在 **Runner** 頁面上檢查涵蓋範圍。 全域 Runner 上的步驟則會失敗，訊息為「No global Runner picked up this step before the wait window expired.」
 
 為了讓您比運行手冊更早得知，Runner 的擁有者（列在其頁面上）會在 Runner 離線時（5 分鐘沒有心跳後）收到一次通知，並在它恢復時再收到一次。沒有擁有者的 Runner 會通知專案擁有者。每個人可以在 **使用者設定 → 通知設定** 下，用 **Runner 狀態已變更** 選擇如何得知此事：它預設以電子郵件開啟。
 
@@ -289,7 +289,7 @@ Runner 在啟動時讀取以下變數：
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | 否 | — | 設為 `false` 可讓此 Runner 停止認領 AI 程式碼修復，即使是選擇了它的程式碼儲存庫。此時儲存庫會提示此 Runner 不接受任何程式碼修復。 |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | 否 | — | 設為 `false` 可讓此 Runner 停止執行 AI 修復指令，無論儀表板如何設定。 |
 
-## 輪替代理程式金鑰
+## 輪替 Runner 的金鑰
 
 如果金鑰外洩，請重設它。舊金鑰會立即失效。
 
@@ -313,9 +313,9 @@ docker rm -f oneuptime-runner
 
 ## 權限
 
-代理程式管理位於現有的 Runbooks 權限群組中：
+Runner 管理位於現有的 Runbooks 權限群組中：
 
-- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理代理程式紀錄。
+- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` —— 管理 Runner。
 - `RunbookAdmin`、`RunbookMember`、`RunbookViewer`（角色）—— `RunbookAdmin` 建構 Runbook、其規則以及執行它們的 Runner，並執行 Runbook。`RunbookMember` 開啟 Runbook 及其執行並執行它們（啟動執行、完成或略過其步驟、取消執行），但不建立、變更或刪除任何 Runbook 或 Runner。`RunbookViewer` 只讀取 Runbook 及其執行，不執行任何東西。`RunbookAdmin` 包含上述所有細部權限。
 - 全域 Runner 不屬於任何專案：只有主管理員可以在 Admin Dashboard 中新增、變更或移除全域 Runner。任何能讀取專案 Runner 的人都能看到它們，而關閉 **使用全域 Runner** 需要編輯專案的權限。
 
@@ -323,7 +323,7 @@ docker rm -f oneuptime-runner
 
 只有專案擁有者、專案管理員和運行手冊管理員能讀取 Runner 的金鑰。
 
-## 供代理程式使用的 API
+## 供 Runner 使用的 API
 
 供好奇的讀者參考：Runner 使用以下掛載在 `/runner-ingest` 下的端點。合併之前的路徑 `/runbook-agent-ingest` 仍會為尚未重新部署的代理程式提供服務，因此升級伺服器不會讓它們失效。它們使用 JSON 本文中的 Runner ID 和金鑰（`agentId` 和 `agentKey`），或標頭 `x-agent-id` 和 `x-agent-key` 進行驗證。
 
@@ -335,7 +335,7 @@ docker rm -f oneuptime-runner
 | `POST /job/:jobId/result` | 提交最終結果。如果租約已經轉移，則忽略。 |
 | `POST /disconnect` | 正常關閉時登出。 |
 
-您不需要手動呼叫它們：Runner 容器會呼叫。在這裡記錄它們，是為了在我們的代理程式不符合您的限制時，您可以自行建構代理程式。
+您不需要手動呼叫它們：Runner 容器會呼叫。在這裡記錄它們，是為了在我們的 Runner 不符合您的限制時，您可以自行建構 Runner。
 
 ## 疑難排解
 
@@ -347,11 +347,11 @@ docker rm -f oneuptime-runner
 **從未連線** 表示 Runner 從未回報過。 **已中斷** 表示它回報過，但過去 5 分鐘內沒有。
 :::
 
-:::details 步驟失敗，顯示「No runbook agent picked up this step before the wait window expired.」
+:::details 步驟失敗，顯示「No Runner picked up this step before the wait window expired.」
 步驟的 Runner 沒有在其 claim timeout 內認領工作。請確認 Runner 為 **已連線** 、已為它開啟 **執行運行手冊** ，以及它沒有被長步驟佔用：除非您調高 `ONEUPTIME_RUNNER_CONCURRENCY`，否則它一次只執行一項工作。短於輪詢間隔的 claim timeout 也會以同樣方式失敗。
 :::
 
-:::details 步驟失敗，顯示「The runbook agent stopped responding while this step was running.」
+:::details 步驟失敗，顯示「The Runner stopped responding while this step was running.」
 Runner 認領了工作，然後停止續約：它當機了、重新啟動了或失去網路。請確認它已上線，然後在再次執行 Runbook 之前檢查目標系統。
 :::
 
@@ -364,7 +364,7 @@ Runner 認領了工作，然後停止續約：它當機了、重新啟動了或�
 :::
 
 :::details kubectl 步驟失敗，因為其 Runner 太舊
-步驟失敗並顯示 "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." 早於 kubectl 指令碼的 Runner 無法執行指令碼。升級時遷移為 kubectl 指令碼的 Kubernetes 步驟，在其指令碼或 kubeconfig 被變更之前，仍會以撰寫時的操作在這樣的 Runner 上執行。按 [讓代理程式保持最新](#5-讓代理程式保持最新) 中的說明更新 Runner，然後再次執行 Runbook。
+步驟失敗並顯示 "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." 早於 kubectl 指令碼的 Runner 無法執行指令碼。升級時遷移為 kubectl 指令碼的 Kubernetes 步驟，在其指令碼或 kubeconfig 被變更之前，仍會以撰寫時的操作在這樣的 Runner 上執行。按 [讓 Runner 保持最新](#5-讓-runner-保持最新) 中的說明更新 Runner，然後再次執行 Runbook。
 :::
 
 ## 後續步驟

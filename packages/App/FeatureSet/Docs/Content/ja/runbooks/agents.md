@@ -1,6 +1,6 @@
 # Runner
 
-**Runner** （Runbook エージェントとも呼ばれます）は、Runbook の JavaScript、Bash、SSH、kubectl のステップを **自社インフラで** 実行する、小さなセルフホストのプロセスです。OneUptime Worker がスクリプトを実行することはありません。Worker はスクリプトをキューに入れ、ステップの作成者が選んだ Runner が各ジョブを取得して実行し、結果を返します。このページは Runner をインストールして運用する人のためのものです。 Runner を選ばないステップは、設定していれば [プロジェクトのデフォルト Runner](#プロジェクトのデフォルト-runner) で実行されます。設定していなければ、JavaScript のステップは [グローバル Runner](#グローバル-runner) で実行されます。これは OneUptime がすべてのプロジェクトのために動かす Runner です。
+**Runner** （旧称は Runbook エージェント）は、Runbook の JavaScript、Bash、SSH、kubectl のステップを **自社インフラで** 実行する、小さなセルフホストのプロセスです。OneUptime Worker がスクリプトを実行することはありません。Worker はスクリプトをキューに入れ、ステップの作成者が選んだ Runner が各ジョブを取得して実行し、結果を返します。このページは Runner をインストールして運用する人のためのものです。 Runner を選ばないステップは、設定していれば [プロジェクトのデフォルト Runner](#プロジェクトのデフォルト-runner) で実行されます。設定していなければ、JavaScript のステップは [グローバル Runner](#グローバル-runner) で実行されます。これは OneUptime がすべてのプロジェクトのために動かす Runner です。
 
 :::cards
 - [Runner をインストールする](#runner-をインストールする): ダッシュボードから接続済みのコンテナまで 5 ステップ。
@@ -108,9 +108,9 @@ OneUptime Cloud では OneUptime がグローバル Runner を動かします。
 
 ## Runner をインストールする
 
-### 1. エージェントのレコードを作成する
+### 1. Runner を作成する
 
-**Runbook → Runner** に移動して、新しいエージェントを作成します。 **Runnerを作成** をクリックし、1 ページにまとまった項目を入力します。
+**Runbook → Runner** に移動して、新しい Runner を作成します。 **Runnerを作成** をクリックし、1 ページにまとまった項目を入力します。
 
 | 項目 | 場所 | メモ |
 | --- | --- | --- |
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. エージェントが接続されたことを確認する
+### 4. Runner が接続されたことを確認する
 
 **Runbook → Runner** に戻ります。コンテナの起動から 1 分以内に、Runner の **ステータス** が **接続済み** になり、 **最終確認** が新しくなるはずです。Runner 自身のページでは、 **Runner のステータス** カードに **Runner のバージョン** と **ホスト** が表示されます。 **未接続** や **切断済み** のままの場合は、[トラブルシューティング](#トラブルシューティング) を参照してください。
 
-### 5. エージェントを最新に保つ
+### 5. Runner を最新に保つ
 
-エージェントが OneUptime より古いバージョンで動いていると、そのページの **Runner のバージョン** の横に警告マークが表示されます。それを選ぶとアップグレード方法が表示されます。新しいイメージを取得してコンテナを削除し、ステップ 2 のインストールコマンドを再実行します。Kubernetes エージェントのチャートがインストールしたエージェントは、代わりにチャートでアップグレードします。
+Runner が OneUptime より古いバージョンで動いていると、そのページの **Runner のバージョン** の横に警告マークが表示されます。それを選ぶとアップグレード方法が表示されます。新しいイメージを取得してコンテナを削除し、ステップ 2 のインストールコマンドを再実行します。Kubernetes エージェントのチャートがインストールした Runner は、代わりにチャートでアップグレードします。
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -254,9 +254,9 @@ Runbook の実行は最初から最後まで 1 つの Worker で動くため、�
 
 わからないのは、Worker が消える前にスクリプトがどこまで進んだかだけです。実行中だったステップは、部分的に実行された可能性があるという注記付きで失敗として報告されます。Runbook を再実行する前に、対象のシステムを確認してください。
 
-### オンラインのエージェントがない
+### オンラインの Runner がない
 
-ステップの実行時に選んだ Runner がオフラインだと、ジョブは取得のタイムアウトが過ぎるまで `Pending` で待ち、その後ステップは「No runbook agent picked up this step before the wait window expired.」で失敗します。本番で Runbook を実行する前に、 **Runner** ページで対応範囲を確認してください。 グローバル Runner のステップは、代わりに「No global Runner picked up this step before the wait window expired.」で失敗します。
+ステップの実行時に選んだ Runner がオフラインだと、ジョブは取得のタイムアウトが過ぎるまで `Pending` で待ち、その後ステップは「No Runner picked up this step before the wait window expired.」で失敗します。本番で Runbook を実行する前に、 **Runner** ページで対応範囲を確認してください。 グローバル Runner のステップは、代わりに「No global Runner picked up this step before the wait window expired.」で失敗します。
 
 Runbook より先に気づけるよう、Runner のページで設定した所有者には、ハートビートが 5 分途絶えてオフラインになったときに 1 回、復帰したときに 1 回知らせます。所有者のいない Runner は、プロジェクト所有者に知らせます。知らせの受け取り方は、各自が **ユーザー設定 → 通知設定** の **Runner のステータスが変更されました** で選びます。最初はメールでオンになっています。
 
@@ -289,7 +289,7 @@ Runner は起動時に次の変数を読みます。
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | いいえ | — | `false` にすると、この Runner を選んでいるコードリポジトリについても、この Runner は AI によるコード修正の取得をやめます。その場合、リポジトリにはこの Runner がコード修正を受け付けないと表示されます。 |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | いいえ | — | `false` にすると、ダッシュボードの設定にかかわらず、この Runner は AI 修復コマンドの実行をやめます。 |
 
-## エージェントのキーをローテーションする
+## Runner のキーをローテーションする
 
 キーが漏洩したらリセットします。古いキーはすぐに使えなくなります。
 
@@ -313,9 +313,9 @@ docker rm -f oneuptime-runner
 
 ## 権限
 
-エージェントの管理は、既存の Runbooks 権限グループにあります。
+Runner の管理は、既存の Runbooks 権限グループにあります。
 
-- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` — エージェントのレコードを管理します。
+- `CreateRunner`、`EditRunner`、`DeleteRunner`、`ReadRunner` — Runner を管理します。
 - `RunbookAdmin`、`RunbookMember`、`RunbookViewer`（ロール） — `RunbookAdmin` は Runbook、そのルール、それを実行する Runner を構築し、Runbook を実行します。`RunbookMember` は Runbook とその実行を開いて Runbook を実行します（実行を開始し、ステップを完了またはスキップし、実行をキャンセルします）が、Runbook や Runner の作成、変更、削除はしません。`RunbookViewer` は Runbook とその実行を読むだけで、何も実行しません。`RunbookAdmin` は上記の詳細な権限をすべてまとめたものです。
 - グローバル Runner はどのプロジェクトにも属しません。追加、変更、削除できるのは、Admin Dashboard を使うマスター管理者だけです。プロジェクトの Runner を読めるユーザーなら誰でもグローバル Runner を見ることができ、 **グローバル Runner を使用** をオフにするにはプロジェクトを編集する権限が必要です。
 
@@ -323,7 +323,7 @@ Runbook をトリガーする（つまりステップを Runner に送る）に�
 
 Runner のキーを読めるのは、プロジェクト所有者、プロジェクト管理者、Runbook 管理者だけです。
 
-## エージェント向け API
+## Runner 向け API
 
 参考までに、Runner は `/runner-ingest` の下にマウントされた次のエンドポイントを使います。統合前のパス `/runbook-agent-ingest` も、まだ再デプロイされていないエージェントのために引き続き提供されるため、サーバーをアップグレードしても壊れません。認証には、JSON 本文（`agentId` と `agentKey`）またはヘッダー `x-agent-id` と `x-agent-key` で Runner の ID とキーを使います。
 
@@ -335,7 +335,7 @@ Runner のキーを読めるのは、プロジェクト所有者、プロジェ�
 | `POST /job/:jobId/result` | 最終結果を送信します。リースがすでに移っている場合は無視されます。 |
 | `POST /disconnect` | 正常なシャットダウン時にサインオフします。 |
 
-手動で呼び出す必要はありません。Runner のコンテナが呼び出します。ここに記載しているのは、当社のエージェントが合わない制約がある場合に独自のエージェントを作れるようにするためです。
+手動で呼び出す必要はありません。Runner のコンテナが呼び出します。ここに記載しているのは、当社の Runner が合わない制約がある場合に独自の Runner を作れるようにするためです。
 
 ## トラブルシューティング
 
@@ -347,11 +347,11 @@ Runner のキーを読めるのは、プロジェクト所有者、プロジェ�
 **未接続** は、Runner が一度も報告していないことを意味します。 **切断済み** は、報告したことはあるものの、直近 5 分間は報告していないことを意味します。
 :::
 
-:::details ステップが「No runbook agent picked up this step before the wait window expired.」で失敗する
+:::details ステップが「No Runner picked up this step before the wait window expired.」で失敗する
 ステップの Runner が取得のタイムアウト内にジョブを取得しませんでした。Runner が **接続済み** であること、その Runner で **Runbook を実行** がオンになっていること、長いステップで占有されていないことを確認してください。`ONEUPTIME_RUNNER_CONCURRENCY` を引き上げない限り、Runner は一度に 1 つのジョブを実行します。ポーリング間隔より短い取得のタイムアウトも同じように失敗します。
 :::
 
-:::details ステップが「The runbook agent stopped responding while this step was running.」で失敗する
+:::details ステップが「The Runner stopped responding while this step was running.」で失敗する
 Runner はジョブを取得した後、リースの更新をやめました。クラッシュ、再起動、ネットワークの切断のいずれかです。Runner がオンラインであることを確認し、Runbook を再実行する前に対象のシステムを確認してください。
 :::
 
@@ -364,7 +364,7 @@ Runner はジョブを取得した後、リースの更新をやめました。�
 :::
 
 :::details Runner が古すぎるために kubectl のステップが失敗する
-ステップは "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." で失敗しました。kubectl スクリプトより古い Runner はスクリプトを実行できません。アップグレードで kubectl スクリプトに移された Kubernetes ステップは、スクリプトまたは kubeconfig を変更するまで、書かれたときのアクションとして引き続きその Runner で実行されます。[エージェントを最新に保つ](#5-エージェントを最新に保つ) のとおりに Runner を更新してから、Runbook をもう一度実行してください。
+ステップは "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." で失敗しました。kubectl スクリプトより古い Runner はスクリプトを実行できません。アップグレードで kubectl スクリプトに移された Kubernetes ステップは、スクリプトまたは kubeconfig を変更するまで、書かれたときのアクションとして引き続きその Runner で実行されます。[Runner を最新に保つ](#5-runner-を最新に保つ) のとおりに Runner を更新してから、Runbook をもう一度実行してください。
 :::
 
 ## 次のステップ

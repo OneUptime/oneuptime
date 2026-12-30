@@ -8,7 +8,7 @@ Un runbook est une procédure de réponse réutilisable : une liste ordonnée d'
 - [Exécuter un runbook](/docs/runbooks/running): Lancer une exécution, terminer et approuver ses étapes, l'annuler.
 - [Déclencheurs de runbook](/docs/runbooks/triggers): Exécuter un runbook selon une planification, ou depuis un autre outil via son URL de webhook.
 - [Variables de runbook](/docs/runbooks/variables): Les hôtes, clés, mots de passe et kubeconfigs que vos étapes utilisent par leur nom.
-- [Agents de runbook](/docs/runbooks/agents): Installer l'agent Runbook qui exécute vos scripts dans votre propre infrastructure.
+- [Runners](/docs/runbooks/agents): Installer le Runner qui exécute vos scripts dans votre propre infrastructure.
 :::
 
 ## Comment un runbook s'exécute
@@ -27,7 +27,7 @@ flowchart TB
     execution --> worker["Le Worker<br/>OneUptime<br/>traite les<br/>étapes dans<br/>l'ordre"]
     worker -->|"Étape Manual<br/>ou approbation"| person["Attend une<br/>personne"]
     worker -->|"Étapes<br/>HTTP et IA"| onworker["S'exécute<br/>sur le Worker"]
-    worker -->|"JavaScript,<br/>Bash, SSH,<br/>kubectl"| runner["Agent Runbook<br/>dans votre<br/>infrastructure"]
+    worker -->|"JavaScript,<br/>Bash, SSH,<br/>kubectl"| runner["Runner<br/>dans votre<br/>infrastructure"]
     person --> record["Statut, sortie<br/>et erreurs<br/>enregistrés"]
     onworker --> record
     runner --> record
@@ -36,7 +36,7 @@ flowchart TB
 
 Chaque exécution d'un runbook est une **exécution**. Au démarrage, les étapes du runbook y sont copiées, et OneUptime les traite dans l'ordre. Une étape Manual, ou une étape qui exige une approbation, met l'exécution en pause jusqu'à ce que quelqu'un agisse.
 
-Les étapes HTTP et IA s'exécutent sur le Worker OneUptime. Les étapes Bash, SSH et kubectl s'exécutent sur un [agent Runbook](/docs/runbooks/agents) que vous installez dans votre propre infrastructure, de sorte que ces scripts ne s'exécutent jamais sur les serveurs d'OneUptime. Une étape JavaScript s'exécute elle aussi sur l'un de vos agents ou, si elle n'en choisit aucun et que le projet n'a pas d'[agent Runbook par défaut](/docs/runbooks/agents#lagent-runbook-par-défaut-du-projet), sur un [agent Runbook global](/docs/runbooks/agents#agents-runbook-globaux), dans un bac à sable qui n'atteint qu'Internet. Le statut, la sortie et le message d'erreur de chaque étape sont enregistrés sur l'exécution, qui reste attachée à l'incident, à l'alerte ou à l'événement pour lequel elle a tourné.
+Les étapes HTTP et IA s'exécutent sur le Worker OneUptime. Les étapes Bash, SSH et kubectl s'exécutent sur un [Runner](/docs/runbooks/agents) que vous installez dans votre propre infrastructure, de sorte que ces scripts ne s'exécutent jamais sur les serveurs d'OneUptime. Une étape JavaScript s'exécute elle aussi sur l'un de vos Runners ou, si elle n'en choisit aucun et que le projet n'a pas de [Runner par défaut](/docs/runbooks/agents#le-runner-par-défaut-du-projet), sur un [Runner global](/docs/runbooks/agents#runners-globaux), dans un bac à sable qui n'atteint qu'Internet. Le statut, la sortie et le message d'erreur de chaque étape sont enregistrés sur l'exécution, qui reste attachée à l'incident, à l'alerte ou à l'événement pour lequel elle a tourné.
 
 ## Concepts clés
 
@@ -49,9 +49,9 @@ Les mots utilisés dans tout OneUptime se trouvent dans le [Glossaire](/docs/int
 | **Règle de runbook** | Une règle qui attache automatiquement un ou plusieurs runbooks aux incidents, alertes ou événements de maintenance qui remplissent ses conditions : leurs moniteurs, leur gravité, leurs étiquettes, les étiquettes de leurs moniteurs, leur titre ou leur description. |
 | **Exécution** | Une exécution d'un runbook. Elle est créée quand une règle se déclenche, quand quelqu'un clique sur **Exécuter le Runbook** sur un événement, ou quand quelqu'un clique sur **Exécuter maintenant** sur le runbook lui-même. Elle contient un instantané des étapes ainsi que le statut et la sortie de chaque étape. |
 | **Instantané** | La copie figée des étapes du runbook qui vit sur chaque exécution. Vous pouvez modifier le runbook plus tard sans réécrire l'historique des exécutions passées. |
-| **Runner** | Un petit agent que vous faites tourner sur un hôte de votre propre infrastructure. Il exécute les étapes JavaScript, Bash, SSH et kubectl qui le désignent. Aussi appelé Runner. Un agent Runbook global, l'un de ceux qu'OneUptime fait tourner pour chaque projet, exécute les étapes JavaScript qui n'en nomment aucun, sauf si le projet a un agent Runbook par défaut. |
+| **Runner** | Un petit agent que vous faites tourner sur un hôte de votre propre infrastructure. Il exécute les étapes JavaScript, Bash, SSH et kubectl qui le désignent. Autrefois appelé agent Runbook. Un Runner global, l'un de ceux qu'OneUptime fait tourner pour chaque projet, exécute les étapes JavaScript qui n'en nomment aucun, sauf si le projet a un Runner par défaut. |
 | **Variable** | Une valeur que les étapes utilisent par son nom, comme un hôte ou une URL : `{{global.variables.NAME}}` pour une variable du projet, que chaque runbook peut utiliser, ou `{{local.variables.NAME}}` pour une variable propre au runbook. |
-| **Secret** | Une variable dont la valeur est chiffrée au repos, n'est plus jamais affichée et est masquée dans ce que les étapes affichent, comme une clé SSH, un mot de passe, un kubeconfig ou un jeton d'API. Remis uniquement aux agents Runbook que vous autorisez à l'utiliser ; les agents Runbook globaux ne le reçoivent que si vous les y autorisez. |
+| **Secret** | Une variable dont la valeur est chiffrée au repos, n'est plus jamais affichée et est masquée dans ce que les étapes affichent, comme une clé SSH, un mot de passe, un kubeconfig ou un jeton d'API. Remis uniquement aux Runners que vous autorisez à l'utiliser ; les Runners globaux ne le reçoivent que si vous les y autorisez. |
 
 ## Types d'étapes
 
@@ -60,11 +60,11 @@ Choisissez le type qui convient à chaque étape. [Rédiger un runbook](/docs/ru
 | Type d'étape | S'exécute sur | À utiliser quand… | Exemple |
 | --- | --- | --- | --- |
 | **Manual** | Une personne | Un humain doit vérifier quelque chose, trancher, ou agir là où OneUptime ne le peut pas. | « Confirmer que le trafic est passé dans la région secondaire. » |
-| **JavaScript** | Un agent Runbook | Vous avez besoin d'un petit calcul isolé, dans un bac à sable. | Calculer le retard de réplication et décider de continuer ou non. |
+| **JavaScript** | Un Runner | Vous avez besoin d'un petit calcul isolé, dans un bac à sable. | Calculer le retard de réplication et décider de continuer ou non. |
 | **HTTP request** | Le Worker OneUptime | Vous appelez une API existante : un fournisseur cloud, PagerDuty, un webhook Slack, votre propre service. | `POST` vers votre orchestrateur de bascule. |
-| **Bash** | Un agent Runbook | Vous avez besoin de commandes shell sur votre propre infrastructure. | Lancer un script de reprise, ou interroger avec `curl` un service que seul votre réseau atteint. |
-| **SSH** | Un agent Runbook | Vous avez besoin d'un script bash sur une machine distante, connecté avec une variable secrète. | Redémarrer un service sur un serveur web. |
-| **kubectl** | Un agent Runbook | Vous avez besoin de commandes kubectl sur un cluster. | Redémarrer `checkout-api` dans `production`, puis attendre ses nouveaux pods. |
+| **Bash** | Un Runner | Vous avez besoin de commandes shell sur votre propre infrastructure. | Lancer un script de reprise, ou interroger avec `curl` un service que seul votre réseau atteint. |
+| **SSH** | Un Runner | Vous avez besoin d'un script bash sur une machine distante, connecté avec une variable secrète. | Redémarrer un service sur un serveur web. |
+| **kubectl** | Un Runner | Vous avez besoin de commandes kubectl sur un cluster. | Redémarrer `checkout-api` dans `production`, puis attendre ses nouveaux pods. |
 | **AI** | Le Worker OneUptime | Vous voulez une analyse, un résumé ou un avis en cours d'exécution, fourni par le fournisseur LLM de votre projet. | « Examine les diagnostics ci-dessus. La bascule est-elle sûre ? » |
 
 Un runbook peut tous les mélanger. La force des runbooks est d'entremêler des vérifications humaines, de l'automatisation et de l'analyse par IA.
@@ -97,7 +97,7 @@ Runbooks se trouve sous **Produits**, dans le groupe **Tableaux de bord et autom
 | Les **Propriétaires** d'un runbook | Ajouter les personnes et les équipes qui en sont responsables. |
 | Les **Paramètres** d'un runbook | Désactiver **Exécuter ce runbook** sans supprimer le runbook. |
 | **Runbooks → Exécutions** | Toutes les exécutions de tous les runbooks du projet. |
-| **Runbooks → Runners** | Installer les [agents Runbook](/docs/runbooks/agents) sur lesquels s'exécutent les étapes de vos runbooks. |
+| **Runbooks → Runners** | Installer les [Runners](/docs/runbooks/agents) sur lesquels s'exécutent les étapes de vos runbooks. |
 | **Runbooks → Paramètres** | Gérer, sous **Variables globales**, les variables que chaque runbook peut [utiliser](/docs/runbooks/variables), ainsi que les **Règles de propriétaire** et les **Règles d'étiquettes** qui ajoutent des propriétaires et des étiquettes aux nouveaux runbooks. **Journaux d'audit des règles** indique qui a créé, modifié ou supprimé ces règles et les règles de runbook de chaque produit, et quand. |
 | **Incidents / Alertes / Maintenance planifiée → Règles → Règles de runbook** | Créer les règles qui lancent des runbooks automatiquement. |
 | Un incident, une alerte ou un événement de maintenance → **Runbooks** | Voir les exécutions qui y sont attachées, et cliquer sur **Exécuter le Runbook** pour en lancer une. |
@@ -141,7 +141,7 @@ Runbooks:    [DB primary failover]
 
 Un moniteur ouvre l'incident `INC-4821 · db-primary connection timeout`. La règle correspond et une exécution démarre :
 
-- L'étape 1 (JavaScript) s'exécute sur l'agent Runbook que vous avez choisi pour elle. Sa valeur de retour, par exemple `{ lagMs: 412 }`, est capturée. Une étape qui ne choisit aucun agent s'exécute sur l'agent Runbook par défaut du projet ou, s'il n'y en a pas, sur un agent Runbook global.
+- L'étape 1 (JavaScript) s'exécute sur le Runner que vous avez choisi pour elle. Sa valeur de retour, par exemple `{ lagMs: 412 }`, est capturée. Une étape qui ne choisit aucun Runner s'exécute sur le Runner par défaut du projet ou, s'il n'y en a pas, sur un Runner global.
 - L'étape 2 (Manual) met l'exécution en pause, qui affiche **En attente de votre part**. La personne d'astreinte vérifie le tableau de bord et clique sur **Marquer comme terminé**.
 - L'étape 3 (HTTP request) s'exécute, et la réponse au `POST` est capturée.
 - L'étape 4 (Manual) remet l'exécution en pause jusqu'à ce que quelqu'un la termine.
@@ -173,7 +173,7 @@ L'exécution reste sur la page **Runbooks** de l'incident. Quand vous rédigez l
 
 :::cards
 - [Rédiger un runbook](/docs/runbooks/authoring): Créer votre premier runbook et ses étapes.
-- [Agents de runbook](/docs/runbooks/agents): Installer un agent Runbook avant d'écrire une étape Bash, SSH ou kubectl.
+- [Runners](/docs/runbooks/agents): Installer un Runner avant d'écrire une étape Bash, SSH ou kubectl.
 - [Règles de runbook](/docs/runbooks/rules): Lancer des runbooks automatiquement à la création d'incidents.
 - [Configuration & sécurité des runbooks](/docs/runbooks/configuration): Limites, délais, autorisations et durcissement.
 :::

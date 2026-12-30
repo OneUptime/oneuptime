@@ -42,7 +42,7 @@ Sur une installation OneUptime auto-hébergée, un seul interrupteur envoie sa t
 - Un tableau de bord, **OneUptime** : les requêtes et les réponses 5xx par route, les tâches en attente dans chaque file, les connexions de la base de données, ce que l'ingestion a accepté et refusé, la boucle d'événements et la mémoire de chaque service, et les notifications envoyées et en échec.
 - Un [moniteur de métriques](/docs/monitor/metrics-monitor) pour chacune des [alertes ci-dessous](#des-alertes-pour-commencer), sauf `OneUptimeMetricsDown`, qui lit une série que seul Prometheus enregistre. Chacun ouvre une alerte.
 
-En moins d'une minute, chaque processus serveur de OneUptime commence à y envoyer ses métriques, ses traces et ses journaux, sous le nom de service `api`, et chaque sonde globale en fait autant à son prochain signalement, sous le nom `probe`. La page liste chaque service à mesure qu'il arrive, avec la dernière fois qu'il a donné signe de vie. Les sondes d'un projet, l'agent Runbook et l'ingress n'y envoient rien.
+En moins d'une minute, chaque processus serveur de OneUptime commence à y envoyer ses métriques, ses traces et ses journaux, sous le nom de service `api`, et chaque sonde globale en fait autant à son prochain signalement, sous le nom `probe`. La page liste chaque service à mesure qu'il arrive, avec la dernière fois qu'il a donné signe de vie. Les sondes d'un projet, le Runner et l'ingress n'y envoient rien.
 
 Tant qu'il est activé :
 
@@ -65,7 +65,7 @@ openTelemetryExporter:
   endpoint: https://oneuptime.example.com/otlp
   headers: x-oneuptime-token=YOUR_INGESTION_KEY
 ```
-Chaque pod qui exécute le code de OneUptime envoie sa télémétrie : `app`, `worker`, les sondes, `nginx`, l'agent Runbook global et les autres. Une charge de travail dont le `disableTelemetryCollection` vaut `true` n'envoie rien ; chacun vaut `false` par défaut.
+Chaque pod qui exécute le code de OneUptime envoie sa télémétrie : `app`, `worker`, les sondes, `nginx`, le Runner global et les autres. Une charge de travail dont le `disableTelemetryCollection` vaut `true` n'envoie rien ; chacun vaut `false` par défaut.
 @tab Docker Compose
 ```bash
 OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT=https://oneuptime.example.com/otlp
@@ -572,7 +572,7 @@ Cette version enregistre les pages connectées et ce qu'elles suivent, les deman
 | `oneuptime.realtime.before_write.decision.duration` | Histogramme | `ms` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type`, `oneuptime.realtime.outcome` | Le temps qu'une modification a attendu pour savoir qui peut lire les enregistrements qu'elle touche |
 | `oneuptime.realtime.before_write.decision.skipped.count` | Compteur | `1` | `oneuptime.realtime.table`, `oneuptime.realtime.event_type` | Modifications pour lesquelles aucun droit de lecture n'a eu besoin d'être vérifié |
 
-### Flux de travail, runbooks, l'agent Runbook et l'IA
+### Flux de travail, runbooks, le Runner et l'IA
 
 | Métrique | Type | Unité | Attributs | Ce qu'elle mesure |
 | --- | --- | --- | --- | --- |
@@ -584,9 +584,9 @@ Cette version enregistre les pages connectées et ce qu'elles suivent, les deman
 | `oneuptime.runbook.execution.duration` | Histogramme | `ms` | `outcome` | La durée de chacune |
 | `oneuptime.runbook.step.count` | Compteur | `1` | `runbook.step.type`, `outcome` | Étapes de runbook exécutées, par `runbook.step.type` et `outcome` |
 | `oneuptime.runbook.step.duration` | Histogramme | `ms` | `runbook.step.type`, `outcome` | La durée de chaque étape |
-| `oneuptime.runner.job.count` | Compteur | `1` | `job.kind`, `job.subtype`, `outcome` | Tâches qu'un agent Runbook a exécutées, par `job.kind` (`runbook` ou `code_fix`) et `outcome` |
+| `oneuptime.runner.job.count` | Compteur | `1` | `job.kind`, `job.subtype`, `outcome` | Tâches qu'un Runner a exécutées, par `job.kind` (`runbook` ou `code_fix`) et `outcome` |
 | `oneuptime.runner.job.duration` | Histogramme | `ms` | `job.kind`, `job.subtype`, `outcome` | La durée de chaque tâche |
-| `oneuptime.runner.job.active` | Compteur bidirectionnel | `1` | `job.kind` | Tâches en cours sur un agent Runbook |
+| `oneuptime.runner.job.active` | Compteur bidirectionnel | `1` | `job.kind` | Tâches en cours sur un Runner |
 | `gen_ai.client.operation.count` | Compteur | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | Appels à un modèle d'IA, par fournisseur, modèle et `outcome` |
 | `gen_ai.client.operation.duration` | Histogramme | `ms` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.operation.name`, `outcome` | La durée de chaque appel |
 | `gen_ai.client.token.usage` | Compteur | `1` | `gen_ai.provider.name`, `gen_ai.request.model`, `gen_ai.token.type` | Jetons utilisés, par fournisseur, modèle et `gen_ai.token.type` |

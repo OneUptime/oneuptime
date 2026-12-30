@@ -420,9 +420,9 @@ L'agent open source qui reçoit, traite et envoie la télémétrie. **Ajouter un
 
 Autres noms : **Collecteur**. Voir [Hôtes](/docs/telemetry/hosts) et [Collecteur OpenTelemetry sur l'hôte](/docs/telemetry/host-otel-collector).
 
-### Agent Runbook
+### Runner
 
-Un petit processus que vous exécutez dans votre propre infrastructure et qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks. Il se connecte en sortie à OneUptime avec son propre identifiant d'agent Runbook et sa propre clé.
+Un petit processus que vous exécutez dans votre propre infrastructure et qui exécute les étapes JavaScript, Bash, SSH et kubectl de vos runbooks. Il se connecte en sortie à OneUptime avec son propre identifiant de Runner et sa propre clé.
 
 Voir [Runners](/docs/runbooks/agents).
 
@@ -484,9 +484,9 @@ Voir [Slack](/docs/workspace-connections/slack).
 
 ### Agent
 
-Un programme que vous installez et qui rend compte à OneUptime ou agit pour lui : les agents d'infrastructure, Kubernetes et Docker envoient ce qu'ils collectent, un agent Runbook exécute les étapes de runbook, et un agent IA permet à OneUptime AI d'examiner un cluster ou un hôte. Les tâches que vous confiez à **Code** sont des tâches d'agent IA.
+Un programme que vous installez et qui rend compte à OneUptime ou agit pour lui : les agents d'infrastructure, Kubernetes et Docker envoient ce qu'ils collectent, un Runner exécute les étapes de runbook, et un agent IA permet à OneUptime AI d'examiner un cluster ou un hôte. Les tâches que vous confiez à **Code** sont des tâches d'agent IA.
 
-Voir [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-agent-runbook).
+Voir [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-runner).
 
 ### Règles d'astreinte
 

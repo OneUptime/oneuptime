@@ -116,6 +116,6 @@ Runbook-loginoplysninger er siden fjernet, og et trin, der stadig nævnte logino
 
 :::cards
 - [Skriv et runbook](/docs/runbooks/authoring): Skriv de SSH- og kubectl-trin, der bruger en variabel.
-- [Runbook-agenter](/docs/runbooks/agents): Installer den Runner, som en hemmelighed udleveres til.
+- [Runnere](/docs/runbooks/agents): Installer den Runner, som en hemmelighed udleveres til.
 - [Runbook-konfiguration og sikkerhed](/docs/runbooks/configuration): Tilladelser og hærdning af hele runbook-stakken.
 :::
