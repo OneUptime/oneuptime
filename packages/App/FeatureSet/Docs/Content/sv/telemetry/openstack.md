@@ -348,15 +348,11 @@ Utan Docker, fråga `systemctl status oneuptime-openstack-agent oneuptime-openst
 
 Molnets **Översikt** visar om dess data når OneUptime, vad som kräver uppmärksamhet först och hur varje tjänst mår:
 
-![Ett OpenStack-moln i Översikt: om dess data är ansluten, antalen för det som rapporteras, den misslyckade instansen och volymen som kräver uppmärksamhet, samt dess API:er, hypervisorer, vCPU:er, minne och lagring](/docs/static/images/OpenStackCloudOverview.png)
+![Överst i översikten för ett OpenStack-moln: det är anslutet men ej felfritt, med sina antal och det som kräver uppmärksamhet, det mest brådskande först](screen:openstack-cloud-overview)
 
-**Hypervisorer** visar vad Nova och Placement har utlovat på varje beräkningsvärd:
+**Hypervisorer** listar varje beräkningsvärd med dess tillstånd, dess aggregat och dess region, och vad Nova och Placement har utlovat på den: vCPU:er, minne och disk.
 
-![Sidan Hypervisorer med en beräkningsvärd, dess tillstånd, de vCPU:er, det minne och den disk som allokerats på den, dess aggregat och dess region](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanser** listar varje instans med dess status med Novas egna ord, dess projekt, flavor och hypervisor:
-
-![Sidan Instanser med fem instanser, deras status, projekt, flavor, hypervisor och region, en av dem i ERROR och en SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanser** listar varje instans med dess status med Novas egna ord, dess projekt, flavor och hypervisor.
 
 ## Miljövariabler
 
@@ -737,9 +733,9 @@ Ett molns sida **Topologi** ritar det region för region: tillgänglighetszoner,
 
 Över 5 000 delar läser kartan vad som har fallerat och vad det drar med sig i stället för allt, öppnas på de värdar som fallerat och säger vad den lämnade utanför. **Kräver uppmärksamhet** avgränsar den till allt annat. [Infrastruktur](/docs/telemetry/topology) ritar molnet bredvid dina värdar och kluster.
 
-Med `nova-compute` stoppad på en värd blir värden röd med sina instanser under sig, och sidan räknar den öppna incidenten och det öppna larmet:
+Med `nova-compute` stoppad på en värd visar **Kräver uppmärksamhet** värden i rött med dess instanser, och tjänsten som har stoppats:
 
-![Sidan Topologi med nova-compute stoppad: värden är röd och visar Nere, dess instanser ligger under den och kräver uppmärksamhet, och en incident och ett larm är öppna](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Sidan Topologi avgränsad till ”Kräver uppmärksamhet”: värden är röd och nere, dess instanser kräver uppmärksamhet och nova-compute är nere](screen:openstack-topology-compute-down)
 
 En dels sprängradie är vad den drar med sig, till antal och per projekt:
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helms Nova-diagram sätter redan båda till 1 och skalar med poddar.
 
 ### Spåra en begäran
-
-![Ett molns sida Spår: när det senaste spanet kom, vilka tjänster som har funnits i ett spår och vilka som inte har det, samt kommandona som signerar en begäran på det här molnet](/docs/static/images/OpenStackTraces.png)
 
 **Spåra en begäran**, på ditt molns sida **Spår**, har kommandona för det här molnet. De ber om din nyckel utan att skriva ut den, vilket håller den borta från ditt skals historik och maskinens processlista:
 

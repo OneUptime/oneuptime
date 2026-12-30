@@ -56,7 +56,7 @@ flowchart TB
 
 Der neue Schlüssel öffnet sich auf einer eigenen Seite. Kopieren Sie seinen **Geheimer Schlüssel** — das ist das Token, das Sie als `x-oneuptime-token` senden.
 
-![Die Seite eines Telemetrie-Ingestion-Schlüssels mit seinem geheimen Schlüssel](/docs/static/images/TelemetryIngestionKeyView.png)
+![Die Seite des neuen Schlüssels, „Zum Anzeigen klicken“ unter „Geheimer Schlüssel“ ist markiert](screen:ingestion-key-server)
 
 ### Die OpenTelemetry-Umgebungsvariablen setzen
 

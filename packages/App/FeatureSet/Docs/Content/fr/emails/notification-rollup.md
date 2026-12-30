@@ -46,12 +46,10 @@ La ligne d'objet vous indique l'ampleur _et la nature_ de la tempête avant mêm
 Chaque section contient une ligne par ressource plutôt qu'une ligne par événement :
 
 - **Les lignes montrent où une ressource en est arrivée.** Si un incident a été créé, puis acquitté, puis résolu, c'est une seule ligne dans son dernier état, ce qui rend le regroupement _plus_ à jour que ne l'auraient été trois e-mails séparés.
-- **Les totaux concordent.** Chaque ligne porte l'heure de sa dernière mise à jour, et une ligne qui en a absorbé plusieurs indique combien, si bien que les sections et la carte de synthèse donnent toujours le même total.
+- **Les totaux concordent.** Chaque ligne porte l'heure de sa dernière mise à jour, et une ligne qui en a absorbé plusieurs indique combien, par exemple `3 updates · latest 12:04 UTC`, si bien que les sections et la carte de synthèse donnent toujours le même total.
 - **La gravité et l'état sont affichés.** Les cartes d'alerte et d'incident affichent la gravité et l'état de leur dernière notification, noms personnalisés compris. Les anciennes notifications en file d'attente sans ces informations apparaissent quand même, sans les libellés manquants.
 
 Les heures sont affichées en UTC, avec la date en plus dès qu'un regroupement couvre plus d'une journée.
-
-![Un e-mail de regroupement contenant quinze notifications](/docs/static/images/NotificationRollupEmail.png)
 
 ## Ce qui n'est jamais regroupé
 

@@ -1,4 +1,3 @@
-import { writeFigureInLanguage } from "../../Types/DateLanguage";
 import MonitorEvaluationSummary, {
   MonitorEvaluationCriteriaResult,
   MonitorEvaluationSeries,
@@ -153,14 +152,12 @@ export default class MonitorSeriesTableUtil {
       );
     }
 
-    return writeFigureInLanguage(
-      MetricValueFormatter.format({
-        value: value,
-        unit: input.row.unit,
-        metricName: input.row.metricName,
-      }),
-      input.translator.language,
-    );
+    return MetricValueFormatter.format({
+      value: value,
+      unit: input.row.unit,
+      metricName: input.row.metricName,
+      language: input.translator.language,
+    });
   }
 
   /*

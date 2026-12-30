@@ -348,15 +348,11 @@ Ohne Docker fragen Sie `systemctl status oneuptime-openstack-agent oneuptime-ope
 
 Die **Übersicht** der Cloud sagt, ob ihre Daten OneUptime erreichen, was zuerst Aufmerksamkeit braucht und wie es jedem Dienst geht:
 
-![Die Übersicht einer OpenStack-Cloud: ob ihre Daten verbunden sind, die Anzahl dessen, was sie meldet, die fehlgeschlagene Instanz und das fehlgeschlagene Volume, die Aufmerksamkeit brauchen, sowie ihre APIs, Hypervisoren, vCPUs, Arbeitsspeicher und Speicher](/docs/static/images/OpenStackCloudOverview.png)
+![Der obere Teil der Übersicht einer OpenStack-Cloud: Sie ist verbunden, aber fehlerhaft, mit ihren Zählwerten und dem, was Aufmerksamkeit erfordert, das Dringendste zuerst](screen:openstack-cloud-overview)
 
-**Hypervisoren** sagt, was Nova und Placement auf jedem Compute-Host zugesagt haben:
+**Hypervisoren** listet jeden Compute-Host mit seinem Zustand, seinen Aggregaten und seiner Region sowie dem, was Nova und Placement darauf zugesagt haben: vCPUs, Arbeitsspeicher und Datenträger.
 
-![Die Seite Hypervisoren mit einem Compute-Host, seinem Zustand, den darauf zugeteilten vCPUs, dem Arbeitsspeicher und Datenträger, seinen Aggregaten und seiner Region](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanzen** listet jede Instanz mit ihrem Status in Novas eigenen Worten, ihrem Projekt, Flavor und Hypervisor:
-
-![Die Seite Instanzen mit fünf Instanzen und ihrem Status, Projekt, Flavor, Hypervisor und ihrer Region, eine davon in ERROR und eine SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanzen** listet jede Instanz mit ihrem Status in Novas eigenen Worten, ihrem Projekt, Flavor und Hypervisor.
 
 ## Umgebungsvariablen
 
@@ -737,9 +733,9 @@ Die Seite **Topologie** einer Cloud zeichnet sie Region für Region: Verfügbark
 
 Ab 5.000 Teilen liest die Karte, was ausgefallen ist und was das mitreißt, statt alles, öffnet sich auf den ausgefallenen Hosts und sagt, was sie ausgelassen hat. **Erfordert Aufmerksamkeit** engt sie auf alles Übrige ein. [Infrastruktur](/docs/telemetry/topology) zeichnet die Cloud neben Ihren Hosts und Clustern.
 
-Ist `nova-compute` auf einem Host gestoppt, wird der Host rot mit seinen Instanzen darunter, und die Seite zählt den offenen Incident und die Warnung:
+Ist `nova-compute` auf einem Host gestoppt, zeigt **Erfordert Aufmerksamkeit** den Host in Rot mit seinen Instanzen und den Dienst, der gestoppt ist:
 
-![Die Seite Topologie bei gestopptem nova-compute: Der Host ist rot und zeigt Down, seine Instanzen darunter brauchen Aufmerksamkeit, und ein Incident und eine Warnung sind offen](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Die Seite Topologie, eingegrenzt auf „Erfordert Aufmerksamkeit“: Der Host ist rot und ausgefallen, seine Instanzen brauchen Aufmerksamkeit, und nova-compute ist ausgefallen](screen:openstack-topology-compute-down)
 
 Der Auswirkungsradius eines Teils ist, was er mitreißt, nach Anzahl und nach Projekt:
 
@@ -1319,8 +1315,6 @@ workers = 1
 Das Nova-Chart von OpenStack-Helm setzt beide bereits auf 1 und skaliert über Pods.
 
 ### Eine Anfrage nachverfolgen
-
-![Die Seite Traces einer Cloud: wann der letzte Span ankam, welche Dienste in einem Trace waren und welche nicht, und die Befehle, die eine Anfrage auf dieser Cloud signieren](/docs/static/images/OpenStackTraces.png)
 
 **Eine Anfrage nachverfolgen**, auf der Seite **Traces** Ihrer Cloud, enthält die Befehle für diese Cloud. Sie fragen Ihren Schlüssel ohne Echo ab, was ihn aus der History Ihrer Shell und der Prozessliste der Maschine heraushält:
 

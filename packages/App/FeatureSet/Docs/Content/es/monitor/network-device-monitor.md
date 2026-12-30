@@ -1241,11 +1241,7 @@ Una [conexión de Meraki](/docs/monitor/network-traffic#cisco-meraki-sin-netflow
 
 La vista general del dispositivo tiene una tarjeta **Conectado a** que nombra el switch, el puerto y la VLAN. Un switch, router o firewall que informa de sus vecinos por LLDP o CDP los muestra ahí en su lugar: su propio puerto, el vecino (un enlace cuando es un dispositivo de aquí) y el puerto del otro extremo, con **Abrir el mapa** al lado. En el mapa, el panel del dispositivo muestra lo mismo bajo **Conectado a**, y el panel del enlace indica que se aprendió de la tabla de reenvío del switch. La vista padre-hijo dibuja el dispositivo bajo su switch. Un enlace que dibujaste a mano en **Enlaces del dispositivo** para el mismo par se fusiona con el aprendido en lugar de duplicarlo: el puerto aprendido sustituye a uno mal escrito, y se conserva un padre que hayas definido en el enlace dibujado a mano.
 
-![Vista de topología padre-hijo que dibuja una caja registradora solo con ping bajo su switch mediante un enlace aprendido](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![El panel del enlace explica que el switch aprendió la dirección MAC del dispositivo en el puerto Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La tarjeta Conectado a de la vista general de un dispositivo nombra el switch, el puerto y la VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vista padre-hijo: dos cajas registradoras y una cámara que solo responden a ping, bajo su switch, unidas por enlaces aprendidos en línea discontinua](screen:network-learned-link)
 
 ## Buenas prácticas
 

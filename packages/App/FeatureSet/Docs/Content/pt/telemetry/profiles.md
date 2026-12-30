@@ -45,7 +45,7 @@ Clique em **Criar chave de ingestão**. A caixa de diálogo já vem com o nome d
 
 A nova chave abre na página dela. Copie a **Chave secreta**: é o token de ingestão que os exemplos abaixo chamam de `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![A página de uma chave de ingestão de telemetria, mostrando a chave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![A página da nova chave, com "Clique para mostrar" destacado em "Chave secreta"](screen:ingestion-key-server)
 :::
 
 ## Endpoint de ingestão

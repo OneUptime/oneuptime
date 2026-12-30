@@ -37,12 +37,12 @@ import {
  *     card's yFormatter, a histogram's valueFormatter or
  *     histogramValueFormatter, and a shared chart's yAxis.options.formatter.
  *     It writes English when its own code calls toFixed, toPrecision or
- *     toString, String(), toLocaleString with no locale,
- *     ValueFormatter.formatValue with no language, or puts a bare figure in
- *     a template ("`${Math.round(value)}`"). The formatter is read where it
- *     is written - inline, or the function or const of the same file it
- *     names; one another module exports is that module's, held by its own
- *     tests;
+ *     toString, String(), toLocaleString with no locale, a ValueFormatter
+ *     told to write English (left to itself it writes the page's language,
+ *     #22160), or puts a bare figure in a template
+ *     ("`${Math.round(value)}`"). The formatter is read where it is
+ *     written - inline, or the function or const of the same file it names;
+ *     one another module exports is that module's, held by its own tests;
  *   - a metric chart that draws a query's yAxisValueFormatter as it comes.
  *     That formatter is a page's own figure in English - "1.5 GiB" from
  *     KubernetesResourceUtils.formatBytesForChart and forty more - and the
@@ -99,6 +99,13 @@ const ENGLISH_FIGURE_METHODS: ReadonlyArray<string> = [
   "toString",
 ];
 
+// ValueFormatter's writers, in the page's language unless told another.
+const VALUE_FORMATTER_METHODS: ReadonlyArray<string> = [
+  "formatValue",
+  "formatValueInParts",
+  "formatValueCompact",
+];
+
 export interface EnglishFigure {
   file: string;
   line: number;
@@ -147,7 +154,7 @@ function collectLocalDeclarations(
 /*
  * Why `node` writes a figure as English does, or undefined: a figure's
  * toFixed, toPrecision or toString, String(), toLocaleString with no
- * locale, ValueFormatter.formatValue with no language, a bare figure in a
+ * locale, a ValueFormatter told to write English, a bare figure in a
  * template.
  */
 export function getEnglishFigureReason(node: ts.Node): string | undefined {
@@ -166,29 +173,27 @@ export function getEnglishFigureReason(node: ts.Node): string | undefined {
       }
 
       if (
-        method === "formatValue" &&
+        VALUE_FORMATTER_METHODS.includes(method) &&
         ts.isIdentifier(callee.expression) &&
         callee.expression.text === "ValueFormatter"
       ) {
         const options: ts.Expression | undefined = node.arguments[2];
 
-        if (!options) {
-          return "ValueFormatter.formatValue with no language writes English";
-        }
-
         if (
+          options &&
           ts.isObjectLiteralExpression(options) &&
-          !options.properties.some(
+          options.properties.some(
             (property: ts.ObjectLiteralElementLike): boolean => {
               return (
-                ts.isSpreadAssignment(property) ||
-                (property.name !== undefined &&
-                  getPropertyName(property.name) === "language")
+                ts.isPropertyAssignment(property) &&
+                getPropertyName(property.name) === "language" &&
+                ts.isStringLiteral(property.initializer) &&
+                property.initializer.text === "en"
               );
             },
           )
         ) {
-          return "ValueFormatter.formatValue with no language writes English";
+          return `ValueFormatter.${method} is told to write English`;
         }
       }
     }
@@ -605,14 +610,22 @@ describe("a chart's value axis and tooltip write a figure as the tiles beside th
       path.join(REPOSITORY_ROOT, METRIC_CHARTS_FILE),
       "utf8",
     );
+    /*
+     * Asked in English, then written once: a page's formatter may write the
+     * page's language by itself (ValueFormatter does, #22160), and German's
+     * "12.350" read as an English figure is twelve and a third.
+     */
     const drawn: Array<string> =
-      source.match(/[^\n]*\n[^\n]*\.yAxisValueFormatter\(value\)/g) || [];
+      source.match(/\bpageFormatter\(value\)/g) || [];
+    const wordedOnce: Array<string> =
+      source.match(
+        /writeFigureInLanguage\(\s*inEnglishDates\(\(\): string => \{\s*return pageFormatter\(value\);\s*\}\),\s*language,\s*\)/g,
+      ) || [];
 
-    expect(drawn.length).toBeGreaterThanOrEqual(1);
-
-    for (const call of drawn) {
-      expect(call).toContain("writeFigureInLanguage(");
-    }
+    expect(source).toContain("member.queryConfig.yAxisValueFormatter;");
+    expect(drawn).toHaveLength(1);
+    expect(wordedOnce).toHaveLength(1);
+    expect(source).not.toMatch(/yAxisValueFormatter\??\.?!?\(value\)/);
 
     // Both value axes and the series list draw through it.
     expect(source).toContain(
@@ -664,7 +677,7 @@ describe("negative controls: the scan catches what it is for", () => {
       "x.tsx",
       [
         "const a = <ChartCard yFormatter={(n: number) => `${Math.round(n)}`} />;",
-        "const chart = { yAxis: { legend: '', options: { formatter: (v: number) => ValueFormatter.formatValue(v, 'By/s') } } };",
+        "const chart = { yAxis: { legend: '', options: { formatter: (v: number) => ValueFormatter.formatValue(v, 'By/s', { language: 'en' }) } } };",
         "const query = { yAxisValueFormatter: (v: number) => ValueFormatter.formatValue(v, 'By', { metricName: 'x' }) };",
         "const latencyYAxis: YAxis = { legend: '', options: { formatter: (v: number) => v.toString() } };",
         "const h = <TelemetryHistogram valueFormatter={(v: number) => v.toLocaleString()} />;",
@@ -711,6 +724,7 @@ describe("negative controls: the scan catches what it is for", () => {
           "const b = <ChartCard yFormatter={(v: number) => translator.formatNumber(Math.round(v))} />;",
           "const c = { yAxis: { options: { formatter: (v: number) => ValueFormatter.formatValue(v, unit, { metricName: m, language: translator.language }) } } };",
           "const d = { yAxis: { options: { formatter: (v: number) => ValueFormatter.formatValue(v, unit, formatterOptions) } } };",
+          "const i = { yAxis: { options: { formatter: (v: number) => ValueFormatter.formatValue(v, 'By/s') } } };",
           "const e = { yAxis: { options: { formatter: (v: number) => `${formatOpenStackChartBytes(v)}/s` } } };",
           "const f = <Tooltip formatter={(v: number) => v.toLocaleString(getReaderNumberLocale())} />;",
           "const g = { yAxisValueFormatter: KubernetesResourceUtils.formatBytesForChart };",
@@ -742,15 +756,19 @@ describe("negative controls: the scan catches what it is for", () => {
     expect(reasonOf("v.toString()")).toContain("toString");
     expect(reasonOf("String(v)")).toContain("String()");
     expect(reasonOf("v.toLocaleString()")).toContain("browser");
-    expect(reasonOf("ValueFormatter.formatValue(v, 'ms')")).toContain(
-      "no language",
-    );
+    expect(
+      reasonOf(
+        "ValueFormatter.formatValueCompact(v, 'ms', { language: 'en', step: 5 })",
+      ),
+    ).toContain("told to write English");
     expect(reasonOf("`${v} req`")).toContain("bare figure");
     expect(reasonOf("`${Math.round(v * 100) / 100}/s`")).toContain(
       "bare figure",
     );
     expect(reasonOf("v.toLocaleString('de')")).toBeUndefined();
     expect(reasonOf("`${formatBytes(v)}/s`")).toBeUndefined();
+    // The page's language, when none is named (#22160).
+    expect(reasonOf("ValueFormatter.formatValue(v, 'ms')")).toBeUndefined();
     expect(
       reasonOf("ValueFormatter.formatValue(v, 'ms', { ...options })"),
     ).toBeUndefined();

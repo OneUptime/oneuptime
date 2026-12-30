@@ -25,12 +25,23 @@
  * fixture loads from its imports, these included. The fixture's server.js
  * builds them as the Dashboard does (FixtureLocalesBuild.js).
  *
+ * The docs' screenshots are drawn in every language of the docs
+ * (DocsScreens/README.md), many more than the suite of a fixture draws. A
+ * loader for each would have every run of the suite build a chunk of each,
+ * for pictures it does not draw, so the page fetches those languages from
+ * its own server instead (`fetchFrom`, serveDashboardLocale in
+ * FixtureLocalesBuild.js).
+ *
  * CommonJS with no imports, so the page bundles it and Tests/Ops reads it.
  */
 
-// What a loader's import() gives: the module, the locale its default export.
+/*
+ * What a loader's import() gives: the module, the locale its default export.
+ * A locale that comes by itself may have a word "default" of its own: only
+ * a module's default is a whole locale.
+ */
 function localeOf(loaded) {
-  if (loaded && typeof loaded === "object" && "default" in loaded) {
+  if (loaded && typeof loaded.default === "object") {
     return loaded.default;
   }
 
@@ -60,16 +71,53 @@ function loaderFor(loaders, language) {
   return typeof loader === "function" ? loader : null;
 }
 
+// A language as the Dashboard names its locale files: "de", "zh-CN".
+const LANGUAGE_NAME = /^[a-z]{2}(?:-[A-Z]{2})?$/;
+
+/*
+ * The language a page's address asks for (`?lang=`), or English for none
+ * and for what is no language's name, so an address never names a file.
+ */
+function languageOf(requested) {
+  return typeof requested === "string" && LANGUAGE_NAME.test(requested)
+    ? requested
+    : "en";
+}
+
+/*
+ * A loader that fetches a language's locale from the fixture's own server,
+ * or null for English and for a fixture that fetches none. A language the
+ * Dashboard does not have fails there, rather than drawing English under
+ * another language's name.
+ */
+function fetcherFor(fetchFrom, language) {
+  if (!fetchFrom || language === "en" || languageOf(language) !== language) {
+    return null;
+  }
+
+  return async () => {
+    const response = await fetch(`${fetchFrom}${language}.json`);
+
+    if (!response.ok) {
+      throw new Error(`The ${language} locale could not be loaded.`);
+    }
+
+    return response.json();
+  };
+}
+
 /*
  * i18next's resources for a page drawn in `language`: English (`english`,
  * or none, when the keys are the English) and, for another language the
- * fixture draws, that language alone, from its loader. A language with no
- * loader (English, or one the fixture does not draw) loads nothing more.
+ * fixture draws, that language alone, from its loader or, with `fetchFrom`,
+ * from the fixture's server. A language with neither (English, or one the
+ * fixture does not draw) loads nothing more.
  */
 async function localeResources(options) {
-  const { language, english, loaders } = options || {};
+  const { language, english, loaders, fetchFrom } = options || {};
   const resources = { en: { translation: english || {} } };
-  const loader = loaderFor(loaders, language);
+  const loader =
+    loaderFor(loaders, language) || fetcherFor(fetchFrom, language);
 
   if (loader) {
     resources[language] = {
@@ -97,4 +145,5 @@ async function changeToLanguage(i18n, language, loaders) {
 module.exports = {
   localeResources,
   changeToLanguage,
+  languageOf,
 };

@@ -249,7 +249,7 @@ De receiver stuurt geen metric voor de aan/uit-status van een VM. Hij stuurt `vc
 
 ## Het vCenter in OneUptime
 
-![Het vCenter-overzicht met de aantallen datacenters, clusters, ESXi-hosts, virtuele machines en datastores naast host-CPU, hostgeheugen, datastoregebruik en VM-CPU-ready](/docs/static/images/VMwareVCenterOverview.png)
+![De bovenkant van het overzicht van een vCenter: het is verbonden maar ongezond, met de aantallen en wat aandacht vraagt, het dringendste eerst](screen:vcenter-overview)
 
 De pagina **Overzicht** beantwoordt eerst de vraag "is dit vCenter gezond". De kop zegt of er gegevens binnenkomen en hoe het met het vCenter gaat: **Gezond**, **Verminderd** zolang iets een blik nodig heeft, **Ongezond** zolang iets nu iemand nodig heeft, of **Gezondheid onbekend** zolang het vCenter niet verbonden is, omdat zijn laatste melding dan niet meer de waarheid is. De chips tellen de datacenters, de clusters, de ESXi-hosts die vCenter bereikt van het totaal, de ingeschakelde VM's van het totaal, de sjablonen en de datastores, en alle behalve de datacenters openen hun lijst.
 
@@ -328,8 +328,6 @@ Regel voor regel wint de meest specifieke overschrijving: die van een VM boven d
 
 ### ESXi-hosts
 
-![De pagina Hosts met elke ESXi-host en zijn cluster, datacenter en CPU- en geheugenbenutting](/docs/static/images/VMwareHosts.png)
-
 De lijst **Hosts** geeft de status van elke host, met daaronder waarom hij een blik nodig heeft, en zijn CPU en geheugen, oranje boven 90 %. Selecteer een host om zijn pagina te openen. Die beantwoordt wat de pagina van een host buiten VMware beantwoordt, met wat vCenter over een hypervisor weet:
 
 - **Overzicht**: **Vraagt aandacht** voor de host en de VM's die hij draait; CPU, geheugen, de latentie van de traagste schijf en de netwerkdoorvoer over het tijdsbereik dat u kiest, als tegels en grafieken (sleep over een grafiek om in te zoomen); de open incidenten en waarschuwingen van de host; zijn drukste virtuele machines, met de machines die op een fysieke CPU wachten gemarkeerd; zijn fysieke netwerkadapters en opslagapparaten, met pakketfouten en trage schijven gemarkeerd; welke hostwaarschuwingen aan staan; en de details van de host.
@@ -343,17 +341,13 @@ De zes hostwaarschuwingen (een host die niet reageert, CPU- en geheugenverzadigi
 
 ### Virtuele machines
 
-![De pagina Virtuele machines met elke VM en haar host, aan/uit-status, cluster, resourcepool, CPU-ready, CPU en geheugen](/docs/static/images/VMwareVirtualMachines.png)
-
-Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
+De lijst **Virtuele machines** geeft van elke VM de status, de host, het cluster en de resourcepool, en de CPU ready, de CPU, het geheugen en de opslag. Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
 
 De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de acht VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
 
 ### Datastores
 
-![De pagina Datastores met elke datastore en zijn gebruikte en totale capaciteit en een benuttingsbalk](/docs/static/images/VMwareDatastores.png)
-
-De pagina van een datastore zegt hoe vol hij is, rood boven 90 % en oranje boven 80 %, hoeveel er vrij is en, zolang hij groeit, hoeveel dagen er over zijn tot hij vol is. Hij toont de open incidenten en waarschuwingen van de datastore, en welke van zijn twee capaciteitswaarschuwingen aan staan.
+De lijst **Datastores** geeft van elke datastore het datacenter, de capaciteit en hoeveel daarvan in gebruik is. De pagina van een datastore zegt hoe vol hij is, rood boven 90 % en oranje boven 80 %, hoeveel er vrij is en, zolang hij groeit, hoeveel dagen er over zijn tot hij vol is. Hij toont de open incidenten en waarschuwingen van de datastore, en welke van zijn twee capaciteitswaarschuwingen aan staan.
 
 ### Clusters
 
