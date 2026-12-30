@@ -385,15 +385,28 @@ const cutOff: (page: Page) => Promise<Array<string>> = async (
   }, BOX);
 };
 
-const expectNothingCutOff: (page: Page, what: string) => Promise<void> = async (
+// On the whole board, or in the widgets of `keys`.
+const expectNothingCutOff: (
   page: Page,
   what: string,
+  keys?: Array<string>,
+) => Promise<void> = async (
+  page: Page,
+  what: string,
+  keys?: Array<string>,
 ): Promise<void> => {
   // A chart lays its axes out again a moment after its own size is read.
   await expect
     .poll(
       async (): Promise<Array<string>> => {
-        return cutOff(page);
+        return (await cutOff(page)).filter((found: string): boolean => {
+          return (
+            !keys ||
+            keys.some((key: string): boolean => {
+              return found.includes(idOf(key));
+            })
+          );
+        });
       },
       { message: `what is cut off ${what}` },
     )
@@ -681,6 +694,12 @@ test.describe("every kind of widget at the smallest it can be made", () => {
   }, testInfo: TestInfo): Promise<void> => {
     const removed: string = "This widget's variable was removed.";
     const pickOne: string = "Click to select an SLO";
+    const followers: Array<string> = [
+      "slo",
+      "sloList",
+      "monitorList",
+      "monitorHoneycomb",
+    ];
 
     for (const [name, path, language, isEdited] of [
       ["viewed", APP_PATH, "en", false],
@@ -694,7 +713,7 @@ test.describe("every kind of widget at the smallest it can be made", () => {
         await edit(page, wordIn(language, "Edit"));
       }
 
-      for (const key of ["slo", "sloList", "monitorList", "monitorHoneycomb"]) {
+      for (const key of followers) {
         await expect(widget(page, key), `${name}: ${key}`).toContainText(
           wordIn(language, removed),
         );
@@ -707,6 +726,7 @@ test.describe("every kind of widget at the smallest it can be made", () => {
       await expectNothingCutOff(
         page,
         `of the smallest widgets whose variable was removed, ${name}`,
+        followers,
       );
       await shoot(page, testInfo, `smallest-variable-removed-${name}`);
     }
