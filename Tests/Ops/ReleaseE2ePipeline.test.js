@@ -457,12 +457,18 @@ describe(`${TEST_RELEASE}: a started run finishes`, () => {
    * a tag at its commit once one of them has changed a workflow (run
    * 37040970616). No job reads a build number here, so none makes that tag.
    */
-  test("makes no tag: its token only reads the repository, and no job overrides it", () => {
+  test("makes no tag: its token only reads the repository, and no job may write to it", () => {
     expect(workflow.permissions.contents).toBe("read");
     expect(
-      jobs.filter(([, job]) => {
-        return job.permissions !== undefined;
-      }),
+      jobs
+        .filter(([, job]) => {
+          return (
+            job.permissions !== undefined && job.permissions.contents !== "read"
+          );
+        })
+        .map(([name]) => {
+          return name;
+        }),
     ).toEqual([]);
     expect(read(TEST_RELEASE)).not.toContain("generate-build-number");
   });

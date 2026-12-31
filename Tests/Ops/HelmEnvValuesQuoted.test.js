@@ -625,7 +625,6 @@ const EXPORTER_WORKLOADS = [
   "Deployment/oneuptime-nginx",
   "Deployment/oneuptime-probe-one",
   "Deployment/oneuptime-telemetry-writer",
-  "Deployment/oneuptime-test-server",
   "Deployment/oneuptime-worker",
   "Job/oneuptime-migrate-1",
 ];

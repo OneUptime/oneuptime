@@ -236,13 +236,14 @@ describe(`release.yml: ${GOOGLE_PLAY_JOB}`, () => {
   test("checks its secrets, builds, signs, keeps and publishes, in that order (the checks below are not vacuous)", () => {
     expect(
       steps.map((step) => {
-        return step.name || step.uses;
+        // Which action, whether it is named by a version or by a commit.
+        return (step.name || step.uses).replace(/@.*/, "");
       }),
     ).toEqual([
       "Check the publishing secrets",
-      "actions/checkout@v4",
-      "actions/setup-java@v4",
-      "gradle/actions/setup-gradle@v4",
+      "actions/checkout",
+      "actions/setup-java",
+      "gradle/actions/setup-gradle",
       "Install the Android SDK packages the agent builds with",
       "Build the Android agent's release bundle",
       "Sign the bundle with the upload key",

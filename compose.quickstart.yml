@@ -1443,8 +1443,9 @@ services:
     init: true
     networks:
       - oneuptime
+    # The app's settings: they are what it checks.
     environment:
-      <<: *common-env
+      <<: *app-env
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
       - *trusted-ca-certificates-file
