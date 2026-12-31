@@ -413,7 +413,9 @@ export default class BrowserRun {
         chromiumSandboxEnabled: this.settings.chromiumSandboxEnabled,
         proxy: browserProxyFor(this.settings),
         egressPolicy: {
-          allowPrivateNetworkAddresses: request.allowPrivateNetworks,
+          allowPrivateNetworkAddresses:
+            request.allowPrivateNetworks &&
+            this.settings.allowPrivateNetworkMonitors,
           privateNetworkHint:
             request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
         },

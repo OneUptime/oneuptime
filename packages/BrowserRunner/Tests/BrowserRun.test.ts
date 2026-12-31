@@ -355,6 +355,7 @@ describe("BrowserRun", () => {
     const run: BrowserRun = new BrowserRun({
       settings: settings({
         chromiumSandboxEnabled: true,
+        allowPrivateNetworkMonitors: true,
         maxScreenshotBytesPerCheck: 4096,
         httpProxyUrl: "http://proxy.internal:3128",
       }),

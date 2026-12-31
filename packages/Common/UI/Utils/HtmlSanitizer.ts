@@ -30,6 +30,7 @@ const PREVIEW_FORBIDDEN_TAGS: Array<string> = [
 ];
 
 const PREVIEW_FORBIDDEN_ATTRS: Array<string> = [
+  "style",
   "target",
   "action",
   "formaction",

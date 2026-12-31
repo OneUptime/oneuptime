@@ -64,6 +64,7 @@ describe("the browser runner, with a browser", () => {
           PROBE_BROWSER_RUNNER_KEY: KEY,
           HTTP_PROXY_URL: fakeInternet.url(),
           PROBE_SYNTHETIC_MONITOR_MAX_CONCURRENCY: "1",
+          PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "true",
         },
         null,
       ),

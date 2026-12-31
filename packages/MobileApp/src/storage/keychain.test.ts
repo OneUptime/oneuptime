@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import {
   clearTokens,
   clearTokensIfCurrent,
@@ -60,7 +61,7 @@ function makeTokens(overrides: Partial<StoredTokens> = {}): StoredTokens {
  * hide the very thing they are asserting.
  */
 async function persistedSession(): Promise<unknown> {
-  const raw: string | null = await AsyncStorage.getItem(STORAGE_KEY);
+  const raw: string | null = await SecureStore.getItemAsync(STORAGE_KEY);
 
   if (raw === null) {
     return null;
@@ -70,15 +71,19 @@ async function persistedSession(): Promise<unknown> {
 }
 
 /*
- * The AsyncStorage mock in src/__tests__/setup.ts is one Map for the whole
- * file, and the token cache in keychain.ts is one variable for the whole file.
- * clearTokens empties both, which is exactly the reset these tests need; going
- * through it rather than reaching into the module also means the reset itself
- * would fail loudly if it ever stopped clearing both.
+ * The SecureStore and AsyncStorage mocks in src/__tests__/setup.ts are
+ * module-level Maps for the whole file, and the token cache in keychain.ts is
+ * one variable for the whole file. clearTokens empties SecureStore, legacy
+ * AsyncStorage, and the cache.
  */
 beforeEach(async () => {
   await AsyncStorage.clear();
   await clearTokens();
+  jest.mocked(SecureStore.getItemAsync).mockClear();
+  jest.mocked(SecureStore.setItemAsync).mockClear();
+  jest.mocked(SecureStore.deleteItemAsync).mockClear();
+  jest.mocked(AsyncStorage.setItem).mockClear();
+  jest.mocked(AsyncStorage.removeItem).mockClear();
 });
 
 describe("storeTokens and getTokens round-trip the session", () => {
@@ -115,12 +120,24 @@ describe("storeTokens and getTokens round-trip the session", () => {
     expect(await getTokens()).toEqual(second);
   });
 
-  test("the session is stored as JSON under the keychain module's own key", async () => {
+  test("the session is stored as JSON in hardware-backed SecureStore, never AsyncStorage", async () => {
     const tokens: StoredTokens = makeTokens();
 
     await storeTokens(tokens);
 
     expect(await persistedSession()).toEqual(tokens);
+    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  test("migrates a legacy plaintext AsyncStorage session into SecureStore and deletes the plaintext copy", async () => {
+    const tokens: StoredTokens = makeTokens({
+      accessToken: "legacy-access-token",
+    });
+    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+
+    expect(await getTokens()).toEqual(tokens);
+    expect(await persistedSession()).toEqual(tokens);
+    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 });
 
@@ -162,7 +179,7 @@ describe("the synchronous cache the request interceptor reads", () => {
      * there would be nothing left to prove.
      */
     const tokens: StoredTokens = makeTokens();
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+    await SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify(tokens));
 
     expect(getCachedAccessToken()).toBeNull();
 
@@ -181,7 +198,7 @@ describe("the synchronous cache the request interceptor reads", () => {
     await storeTokens(makeTokens());
     expect(getCachedAccessToken()).toBe("access-token");
 
-    await AsyncStorage.setItem(STORAGE_KEY, '{"accessToken": "trunc');
+    await SecureStore.setItemAsync(STORAGE_KEY, '{"accessToken": "trunc');
 
     expect(await getTokens()).toBeNull();
     expect(getCachedAccessToken()).toBeNull();
@@ -194,7 +211,7 @@ describe("the synchronous cache the request interceptor reads", () => {
      * storage rather than outlive it.
      */
     await storeTokens(makeTokens());
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    await SecureStore.deleteItemAsync(STORAGE_KEY);
 
     expect(await getTokens()).toBeNull();
     expect(getCachedAccessToken()).toBeNull();
@@ -207,7 +224,7 @@ describe("the synchronous cache the request interceptor reads", () => {
      * turned away before parsing rather than through the parse failure path.
      */
     await storeTokens(makeTokens());
-    await AsyncStorage.setItem(STORAGE_KEY, "");
+    await SecureStore.setItemAsync(STORAGE_KEY, "");
 
     expect(await getTokens()).toBeNull();
     expect(getCachedAccessToken()).toBeNull();
@@ -304,18 +321,18 @@ describe("canceling an old passkey cannot erase a newer password or SSO session"
       },
     );
     jest
-      .mocked(AsyncStorage.removeItem)
+      .mocked(SecureStore.deleteItemAsync)
       .mockImplementationOnce(async (key: string): Promise<void> => {
         await removalGate;
-        await AsyncStorage.removeItem(key);
+        await SecureStore.deleteItemAsync(key);
       });
-    jest.mocked(AsyncStorage.setItem).mockClear();
+    jest.mocked(SecureStore.setItemAsync).mockClear();
 
     const cleanup: Promise<void> = clearTokensIfCurrent(oldSession.accessToken);
     await Promise.resolve();
     const replacement: Promise<void> = storeTokens(newSession);
     expect(getCachedAccessToken()).toBe(newSession.accessToken);
-    expect(AsyncStorage.setItem).not.toHaveBeenCalled();
+    expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
 
     finishRemoval?.();
     await Promise.all([cleanup, replacement]);
@@ -333,11 +350,11 @@ describe("canceling an old passkey cannot erase a newer password or SSO session"
       },
     );
     jest
-      .mocked(AsyncStorage.setItem)
+      .mocked(SecureStore.setItemAsync)
       .mockImplementationOnce(
         async (key: string, value: string): Promise<void> => {
           await writeGate;
-          await AsyncStorage.setItem(key, value);
+          await SecureStore.setItemAsync(key, value);
         },
       );
     const oldWrite: Promise<void> = storeTokens(oldSession);
@@ -364,7 +381,7 @@ describe("canceling an old passkey cannot erase a newer password or SSO session"
       await storeTokens(oldSession);
       let finishRead: ((value: string | null) => void) | undefined;
       jest
-        .mocked(AsyncStorage.getItem)
+        .mocked(SecureStore.getItemAsync)
         .mockImplementationOnce((): Promise<string | null> => {
           return new Promise(
             (resolve: (value: string | null) => void): void => {
@@ -396,15 +413,15 @@ describe("canceling an old passkey cannot erase a newer password or SSO session"
       accessToken: "new-password",
     });
     await storeTokens(newSession);
-    jest.mocked(AsyncStorage.removeItem).mockClear();
+    jest.mocked(SecureStore.deleteItemAsync).mockClear();
     await clearTokensIfCurrent("old-passkey");
-    expect(AsyncStorage.removeItem).not.toHaveBeenCalled();
+    expect(SecureStore.deleteItemAsync).not.toHaveBeenCalled();
     expect(await persistedSession()).toEqual(newSession);
   });
 
   test("a failed old write does not block a later successful login", async () => {
     jest
-      .mocked(AsyncStorage.setItem)
+      .mocked(SecureStore.setItemAsync)
       .mockRejectedValueOnce(new Error("storage failure"));
     await expect(
       storeTokens(makeTokens({ accessToken: "old-passkey" })),

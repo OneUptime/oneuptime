@@ -914,6 +914,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Connection "";
 
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
         # BEGIN edge-rate-limit
         limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;

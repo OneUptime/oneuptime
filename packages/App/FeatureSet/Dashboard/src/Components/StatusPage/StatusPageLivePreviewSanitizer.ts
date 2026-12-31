@@ -37,7 +37,7 @@ const KEYFRAMES_AT_RULES: ReadonlySet<string> = new Set([
 const DANGEROUS_VALUE_TOKEN_REGEX: RegExp =
   /(?:expression\s*\(|-moz-binding|behavior\s*:|javascript\s*:|vbscript\s*:|@import\b)/i;
 const URL_FUNCTION_REGEX: RegExp =
-  /(?:^|[\s,/:(])(?:url|src|image-set|-webkit-image-set)\s*\(/i;
+  /(?:^|[^a-z0-9_-])(?:url|src|image-set|-webkit-image-set)\s*\(/i;
 const SAFE_DATA_IMAGE_URL_REGEX: RegExp =
   /^url\(\s*(?:"data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+"|'data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[A-Za-z0-9+/=\s]+'|data:image\/(?:png|jpeg|jpg|gif|webp|avif);base64,[A-Za-z0-9+/=]+)\s*\)$/i;
 const SINGLE_URL_CALL_REGEX: RegExp =
@@ -47,6 +47,7 @@ const FORBIDDEN_PROPERTY_NAMES: ReadonlySet<string> = new Set([
   "-moz-binding",
 ]);
 const FORBIDDEN_SELECTOR_CHARS_REGEX: RegExp = /[{};@]/;
+const FORBIDDEN_COMMENT_OR_ESCAPE_REGEX: RegExp = /\/\*|\*\/|\\/;
 
 /**
  * Decodes CSS backslash escape sequences (CSS Syntax Level 3 §4.3.7) so
@@ -277,7 +278,10 @@ function hasUnquotedBracesOrUnclosedString(text: string): boolean {
 function isSafeCssValue(rawValue: string): boolean {
   const decoded: string = decodeCssEscapes(rawValue);
 
-  if (DANGEROUS_VALUE_TOKEN_REGEX.test(decoded)) {
+  if (
+    FORBIDDEN_COMMENT_OR_ESCAPE_REGEX.test(decoded) ||
+    DANGEROUS_VALUE_TOKEN_REGEX.test(decoded)
+  ) {
     return false;
   }
 
@@ -493,6 +497,7 @@ export function scopePreviewCss(data: {
         if (
           !part ||
           FORBIDDEN_SELECTOR_CHARS_REGEX.test(part) ||
+          FORBIDDEN_COMMENT_OR_ESCAPE_REGEX.test(part) ||
           hasUnquotedBracesOrUnclosedString(part)
         ) {
           return "";
@@ -636,8 +641,14 @@ export function scopePreviewCss(data: {
         }
         const atName: string = decodeCssEscapes(match[1]!).trim().toLowerCase();
         const atRest: string = match[2] || "";
+        const decodedAtRest: string = decodeCssEscapes(atRest);
 
-        if (!isSafeCssValue(atRest)) {
+        if (
+          !isSafeCssValue(atRest) ||
+          FORBIDDEN_COMMENT_OR_ESCAPE_REGEX.test(decodedAtRest) ||
+          hasUnquotedBracesOrUnclosedString(atRest) ||
+          hasUnquotedBracesOrUnclosedString(decodedAtRest)
+        ) {
           continue;
         }
 

@@ -187,6 +187,7 @@ services:
       - no-new-privileges:true
     environment:
       PORT: ${PROBE_BROWSER_RUNNER_PORT:-4100}
+      PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       # The probe's proxy, which its browsers go through too.
       HTTP_PROXY_URL: ${HTTP_PROXY_URL:-}
       HTTPS_PROXY_URL: ${HTTPS_PROXY_URL:-}
