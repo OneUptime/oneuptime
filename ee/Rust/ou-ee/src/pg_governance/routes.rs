@@ -1226,9 +1226,15 @@ mod reauthentication_tests {
                 Duration::from_secs(600),
             )
             .await?;
-        require_admin_reauthentication(&state, &uid, Some(&sid))
+        let confirmed = require_admin_reauthentication(&state, &uid, Some(&sid)).await;
+        assert!(confirmed.is_ok());
+
+        // A session no row can have, its id being no UUID -> refused as well.
+        let err = require_admin_reauthentication(&state, &uid, Some("not-a-uuid"))
             .await
-            .map_err(|_| "expected confirmed session to pass")?;
+            .err()
+            .ok_or("expected refusal of a session id that is no UUID")?;
+        assert_eq!(err.status(), StatusCode::BAD_REQUEST);
 
         // Cache error -> fails closed with 503 Service Unavailable.
         let failing_state = test_state(Some(Arc::new(ValkeyAway))).await?;

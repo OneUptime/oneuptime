@@ -1314,6 +1314,32 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     assert_eq!(unconfirmed_status, StatusCode::BAD_REQUEST);
     assert_eq!(unconfirmed_body["refusalCode"], "reauthentication_required");
 
+    // Nobody confirmed a session that has no id, or an id no row can have.
+    let without_session = ids.master_admin()?;
+    let no_such_session = ids.session_with_id(&Uuid::new_v4().to_string(), "not-a-uuid", true)?;
+    for (caller, words) in [
+        (
+            without_session,
+            "This change can only be made from a session you signed in to, after you confirm it's you. An API key cannot make it.",
+        ),
+        (
+            no_such_session,
+            "Confirm it's you before you make this change, then try again.",
+        ),
+    ] {
+        let (status, refused) = send(
+            &app,
+            "POST",
+            "/query/postgres",
+            &[caller],
+            Some(json!({ "query": "SELECT 1 AS one" })),
+        )
+        .await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(refused["error"], words);
+        assert!(refused.get("rows").is_none());
+    }
+
     // Verify the UserSession SignInAgain DB fallback also satisfies reauthentication
     // when the confirmation cache has no entry for the session.
     let db_reauth_user_id = Uuid::new_v4();
