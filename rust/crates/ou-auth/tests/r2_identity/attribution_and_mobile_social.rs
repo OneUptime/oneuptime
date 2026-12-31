@@ -433,11 +433,13 @@ async fn mobile_social_legacy_without_pkce_redirects_with_session_tokens() -> Te
     assert_eq!(status, StatusCode::FOUND);
     let deep_link = parse_deep_link(&headers)?;
     assert_eq!(
-        query_value(deep_link.as_str(), "email")?,
-        "legacy-mobile@example.com"
+        query_value(deep_link.as_str(), "error")?,
+        MOBILE_SSO_HAND_OFF_EXPIRED_ERROR
     );
-    assert!(!query_value(deep_link.as_str(), "accessToken")?.is_empty());
-    assert!(!query_value(deep_link.as_str(), "refreshToken")?.is_empty());
+    assert!(
+        !deep_link.as_str().contains("accessToken") && !deep_link.as_str().contains("refreshToken"),
+        "legacy non-PKCE mobile SSO must never leak session tokens in deep-link URL: {deep_link}"
+    );
     Ok(())
 }
 

@@ -477,12 +477,15 @@ impl ModelHooks for ScheduleHooks {
         }
         if let Some(ref pool) = self.postgres {
             match sqlx::query_scalar::<_, Uuid>(
-                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                r#"UPDATE "OnCallDutyPolicyTimeLog" tl
                    SET "endsAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "onCallDutyPolicyScheduleId" = ANY($1)
-                     AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL
-                   RETURNING "_id""#,
+                   FROM "OnCallDutyPolicySchedule" s
+                   WHERE s."_id" = ANY($1)
+                     AND tl."onCallDutyPolicyScheduleId" = s."_id"
+                     AND tl."projectId" = s."projectId"
+                     AND tl."endsAt" IS NULL
+                     AND tl."deletedAt" IS NULL
+                   RETURNING tl."_id""#,
             )
             .bind(deleted_ids)
             .fetch_all(pool)

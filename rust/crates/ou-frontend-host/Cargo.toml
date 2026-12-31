@@ -33,6 +33,7 @@ ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-crypto.workspace = true
 ou-db-pg.workspace = true
 ou-domain-platform = { version = "19.0.0", path = "../ou-domain-platform" }
 ou-http-kit = { workspace = true, features = ["openssl"] }

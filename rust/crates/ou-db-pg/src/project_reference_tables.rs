@@ -7911,7 +7911,12 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
             target: "User",
         }],
         checked_by_service: &[],
-        json_columns: &[],
+        json_columns: &[
+            "onCallDutyPolicyId",
+            "onCallDutyPolicyEscalationRuleId",
+            "onCallDutyPolicyScheduleId",
+            "teamId",
+        ],
     },
     ProjectReferenceTable {
         table: "OnCallDutyPolicyUserOverride",

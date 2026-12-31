@@ -380,7 +380,7 @@ impl PageFeeds {
                 "noindex, nofollow",
             );
         };
-        if meta.is_archived_or_missing {
+        if meta.is_archived_or_missing || !meta.is_open_to_everyone {
             return public_text_error_response(
                 StatusCode::NOT_FOUND,
                 "Status page not found",

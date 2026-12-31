@@ -28,7 +28,6 @@ on:
 
 permissions:
   contents: read
-  packages: write
 
 jobs:
   read-version:
@@ -101,6 +100,9 @@ jobs:
   # ─── Docker image build jobs (per-arch matrix) ───────────────────────
 
   nginx-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -136,12 +138,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -156,6 +164,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   nginx-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [nginx-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -173,12 +184,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -190,6 +207,9 @@ jobs:
 
 
   e2e-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -225,12 +245,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -245,6 +271,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   e2e-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [e2e-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -262,12 +291,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -278,6 +313,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   test-server-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -313,12 +351,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -333,6 +377,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   test-server-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [test-server-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -350,12 +397,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -366,6 +419,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   home-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -407,12 +463,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -427,6 +489,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   home-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [home-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -444,12 +509,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -460,6 +531,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   test-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -495,12 +569,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -515,6 +595,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   test-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [test-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -532,12 +615,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -548,6 +637,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   probe-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -587,12 +679,18 @@ jobs:
       - uses: ./.github/actions/add-swap
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -607,6 +705,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   probe-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [probe-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -624,12 +725,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -642,6 +749,9 @@ jobs:
   # The browser runner (packages/BrowserRunner/Dockerfile.tpl), where the
   # probe's synthetic monitors run their scripts: built wherever the probe is.
   browser-runner-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -677,12 +787,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -697,6 +813,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   browser-runner-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [browser-runner-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -714,12 +833,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -730,6 +855,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   runner-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -765,12 +893,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -785,6 +919,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   runner-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [runner-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -802,12 +939,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -823,6 +966,9 @@ jobs:
   # architectures on every push to main so amd64/arm64 kubectl digests and Rust
   # builds are verified before a release.
   agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -841,12 +987,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -861,6 +1013,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   agent-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [agent-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -873,12 +1028,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -889,6 +1050,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   resource-ai-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -907,12 +1071,18 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -927,6 +1097,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   resource-ai-agent-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [resource-ai-agent-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -939,12 +1112,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -955,6 +1134,9 @@ jobs:
             --tags "${SANITIZED_VERSION},test,enterprise-${SANITIZED_VERSION},enterprise-test"
 
   app-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -994,12 +1176,18 @@ jobs:
       - uses: ./.github/actions/add-swap
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1014,6 +1202,9 @@ jobs:
             --extra-enterprise-tags enterprise-test
 
   app-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [app-docker-image-build, read-version]
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -1031,12 +1222,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -1085,7 +1282,9 @@ jobs:
           sudo apt-get install -y -qq mold pkg-config libssl-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo registry & build artifacts
         uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2

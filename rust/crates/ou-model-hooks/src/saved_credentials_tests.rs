@@ -278,7 +278,7 @@ fn a_credential_the_form_has_no_name_for_is_asked_for_by_its_key() {
 }
 
 /// Why a table that has a credential nobody reads back beside an address has no rule here.
-const HELD_OTHERWISE: [(&str, &str); 7] = [
+const HELD_OTHERWISE: [(&str, &str); 10] = [
     (
         "HostCredentialProfile",
         "names no address: each host that uses it has its own",
@@ -288,10 +288,22 @@ const HELD_OTHERWISE: [(&str, &str); 7] = [
         "keeps its region and its organization",
     ),
     (
+        "NetworkSnmpCredentialProfile",
+        "names no address: each network device that uses it has its own",
+    ),
+    (
         "OpenStackCloud",
         "bound to its address, its probe and its certificate",
     ),
     ("OpenStackCloudCheck", "bound to its cloud's address"),
+    (
+        "OpenStackProjectNotice",
+        "webhookUrl is itself the secret; changing it replaces it rather than sending another secret there",
+    ),
+    (
+        "StatusPage",
+        "embeddedOverallStatusToken is an inbound embed token, not sent to SMTP or SMS configs",
+    ),
     (
         "StorageArrayConnection",
         "bound to its address, its probe and its certificate",
@@ -314,14 +326,38 @@ const WORDS_OF_ADDRESSES: [&str; 12] = [
 ];
 
 fn words_of(name: &str) -> Vec<String> {
+    let chars: Vec<char> = name.chars().collect();
     let mut words: Vec<String> = Vec::new();
-    for letter in name.chars() {
-        match words.last_mut() {
-            Some(word) if !letter.is_uppercase() => word.push(letter),
-            _ => words.push(letter.to_string()),
+    for (i, &letter) in chars.iter().enumerate() {
+        let is_up = letter.is_uppercase();
+        if words.is_empty() {
+            words.push(letter.to_string());
+        } else if !is_up {
+            if let Some(word) = words.last_mut() {
+                word.push(letter);
+            }
+        } else {
+            let prev_up = chars[i - 1].is_uppercase();
+            let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+            if prev_up && !next_lower {
+                if let Some(word) = words.last_mut() {
+                    word.push(letter);
+                }
+            } else {
+                words.push(letter.to_string());
+            }
         }
     }
     words.iter().map(|word| word.to_lowercase()).collect()
+}
+
+fn is_credential_column(column: &PgColumnDescriptor) -> bool {
+    column.read_permissions().is_empty()
+        || ((column.encrypted || column.secret)
+            && column
+                .update_permissions()
+                .iter()
+                .any(|p| !column.read_permissions().contains(p)))
 }
 
 #[test]
@@ -335,7 +371,7 @@ fn every_table_with_a_credential_beside_an_address_has_a_rule() {
             let mut words = words_of(column.name).into_iter();
             may_read(column) && words.any(|word| WORDS_OF_ADDRESSES.contains(&word.as_str()))
         });
-        if changed().any(|column| !may_read(column)) {
+        if changed().any(is_credential_column) {
             let addresses: Vec<&str> = addresses.map(|column| column.name).collect();
             if !addresses.is_empty() {
                 found.insert(table.table_name, addresses);
@@ -358,7 +394,7 @@ fn every_table_with_a_credential_beside_an_address_has_a_rule() {
     }
 }
 
-/// The columns a rule names are the table's, and its credentials are ones nobody reads back.
+/// The columns a rule names are the table's, and its credentials are ones an editor may not read back.
 #[test]
 fn the_rules_name_columns_that_exist() -> Result<(), String> {
     for setting in IN_COLUMNS {
@@ -371,7 +407,7 @@ fn the_rules_name_columns_that_exist() -> Result<(), String> {
             if let Credentials::Columns(credentials) = binding.credentials {
                 for (name, _) in credentials {
                     let column = column(name).ok_or(*name)?;
-                    assert!(column.read_permissions().is_empty(), "{name}");
+                    assert!(is_credential_column(column), "{name}");
                 }
             }
         }

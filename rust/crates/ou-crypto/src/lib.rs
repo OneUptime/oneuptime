@@ -76,6 +76,35 @@ pub fn hmac_sha256_base64url(key: &[u8], data: &[u8]) -> String {
     URL_SAFE_NO_PAD.encode(hmac_sha256_bytes(key, data))
 }
 
+/// Derives a 32-byte scrypt key from `plain`, `salt`, and `secret` pepper with the
+/// default parameters (`N=16384, r=8, p=1`), used for self-contained compact password hashes.
+pub fn scrypt_derive_key(plain: &str, salt: &str, secret: &str) -> Result<[u8; 32], CryptoError> {
+    let params = ScryptParams::new(14, SCRYPT_DEFAULT_R, SCRYPT_DEFAULT_P, 32)
+        .map_err(|_| CryptoError::InvalidPasswordInput("invalid scrypt parameters".to_string()))?;
+    let peppered = hmac_sha256_bytes(secret.as_bytes(), plain.as_bytes());
+    let mut out = [0u8; 32];
+    scrypt(&peppered, salt.as_bytes(), &params, &mut out)
+        .map_err(|_| CryptoError::InvalidPasswordInput("scrypt derivation failed".to_string()))?;
+    Ok(out)
+}
+
+/// Keyed 128-bit version tag binding a signed master-password cookie (or reseller token) to the
+/// currently stored credential hash so rotating or clearing the password immediately invalidates
+/// previously issued cookies/tokens.
+pub fn credential_version_tag(
+    signing_key: &str,
+    domain: &str,
+    resource_id: &str,
+    stored_credential: &str,
+) -> String {
+    let input = format!(
+        "{domain}:{}:{stored_credential}",
+        resource_id.trim().to_ascii_lowercase()
+    );
+    let full = hmac_sha256_hex(signing_key.as_bytes(), input.as_bytes());
+    full[..32].to_string()
+}
+
 /// Constant base64 prefix of `"Salted__"` OpenSSL ciphertext headers.
 pub const ENCRYPTED_VALUE_PREFIX: &str = "U2FsdGVkX1";
 

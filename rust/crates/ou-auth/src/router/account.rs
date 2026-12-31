@@ -1,6 +1,7 @@
 //! Core authentication, sign-up, invitations, password reset, magic link, and email verification handlers.
 
 use super::*;
+use crate::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 
 // ============================================================================
 // 1. Core Auth, Account Lifecycle, 2FA & Passkey Handlers
@@ -1084,6 +1085,12 @@ pub(super) async fn handle_reset_password(
     if !is_link_live(user.reset_password_expires_at) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
     }
+    if user.is_blocked {
+        return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
+    }
+    if state.store.is_user_managed_by_sso(&user).await? {
+        return Err(AuthError::BadData(SSO_MANAGED_SIGN_IN_MESSAGE.to_string()));
+    }
     if let Some(refusal) = password_validation_error(password) {
         return Err(AuthError::BadData(refusal.to_string()));
     }
@@ -1105,10 +1112,13 @@ pub(super) async fn handle_reset_password(
         language: None,
     });
     let job = told.as_ref().and_then(|mail| state.mailer.job_of(mail));
-    state
+    let consumed = state
         .store
         .set_password_and_tell(&read, &user, job.as_ref())
         .await?;
+    if !consumed {
+        return Err(AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string()));
+    }
     // Whoever held the old password entered the wrong codes after it.
     state.wrong_codes.forget(&user.id).await;
     // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing

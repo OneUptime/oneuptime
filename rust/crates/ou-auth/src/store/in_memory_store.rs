@@ -167,6 +167,20 @@ impl IdentityStore for InMemoryIdentityStore {
                 return Ok(false);
             }
         }
+        if let (Some(reset_hash), None) = (
+            read.reset_password_token.as_deref(),
+            &changed.reset_password_token,
+        ) {
+            let still_live = inner.users.get(&read.id).is_some_and(|current| {
+                current.reset_password_token.as_deref() == Some(reset_hash)
+                    && current
+                        .reset_password_expires_at
+                        .is_some_and(|exp| exp > Utc::now())
+            });
+            if !still_live {
+                return Ok(false);
+            }
+        }
         write_account(&mut inner, read, changed)?;
         if let Some(token) = &token {
             inner.email_verification_tokens.remove(token);
@@ -461,31 +475,35 @@ impl IdentityStore for InMemoryIdentityStore {
             session.refresh_token = renewed;
             if is_rotation {
                 session.refresh_token_expires_at = Utc::now() + ChronoDuration::days(30);
-            }
-            session.last_active_at = renewal.last_active_at;
-            if let Some(user_agent) = &renewal.user_agent {
-                session.user_agent = Some(user_agent.clone());
-            }
-            if let Some(ip) = truncate_short_text(renewal.ip_address.as_deref(), SHORT_TEXT_LIMIT) {
-                session.ip_address = Some(ip);
-            }
-            if let Some(name) =
-                truncate_short_text(renewal.device_name.as_deref(), SHORT_TEXT_LIMIT)
-            {
-                session.device_name = Some(name);
-            }
-            if let Some(kind) =
-                truncate_short_text(renewal.device_type.as_deref(), SHORT_TEXT_LIMIT)
-            {
-                session.device_type = Some(kind);
-            }
-            if let Some(os) = truncate_short_text(renewal.device_os.as_deref(), SHORT_TEXT_LIMIT) {
-                session.device_os = Some(os);
-            }
-            if let Some(browser) =
-                truncate_short_text(renewal.device_browser.as_deref(), SHORT_TEXT_LIMIT)
-            {
-                session.device_browser = Some(browser);
+                session.last_active_at = renewal.last_active_at;
+                if let Some(user_agent) = &renewal.user_agent {
+                    session.user_agent = Some(user_agent.clone());
+                }
+                if let Some(ip) =
+                    truncate_short_text(renewal.ip_address.as_deref(), SHORT_TEXT_LIMIT)
+                {
+                    session.ip_address = Some(ip);
+                }
+                if let Some(name) =
+                    truncate_short_text(renewal.device_name.as_deref(), SHORT_TEXT_LIMIT)
+                {
+                    session.device_name = Some(name);
+                }
+                if let Some(kind) =
+                    truncate_short_text(renewal.device_type.as_deref(), SHORT_TEXT_LIMIT)
+                {
+                    session.device_type = Some(kind);
+                }
+                if let Some(os) =
+                    truncate_short_text(renewal.device_os.as_deref(), SHORT_TEXT_LIMIT)
+                {
+                    session.device_os = Some(os);
+                }
+                if let Some(browser) =
+                    truncate_short_text(renewal.device_browser.as_deref(), SHORT_TEXT_LIMIT)
+                {
+                    session.device_browser = Some(browser);
+                }
             }
             session.clone()
         }))
@@ -1293,6 +1311,30 @@ impl IdentityStore for InMemoryIdentityStore {
 
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {
         Ok(self.inner.read().resellers.get(reseller_id).cloned())
+    }
+
+    async fn update_reseller_password(
+        &self,
+        reseller_id: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        if let Some(reseller) = self.inner.write().resellers.get_mut(reseller_id) {
+            reseller.password = new_password.to_string();
+        }
+        Ok(())
+    }
+
+    async fn find_status_page_master_password_hash(
+        &self,
+        status_page_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        Ok(self
+            .inner
+            .read()
+            .private_resources
+            .get(&(PrivateResourceKind::StatusPage, status_page_id.to_string()))
+            .filter(|d| !d.is_archived && d.has_master_password)
+            .map(|_| "seeded-master-password".to_string()))
     }
 
     async fn find_private_resource(

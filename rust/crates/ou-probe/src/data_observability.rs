@@ -92,10 +92,8 @@ use std::time::Duration;
 use url::Url;
 
 pub use egress::default_data_observability_ssrf_policy;
-use egress::{
-    execute_checks_and_freshness, resolve_and_pin_host, AllowedHosts, CheckQueryRunner, CollectCtx,
-    GuardedHttpClient,
-};
+use egress::{execute_checks_and_freshness, CheckQueryRunner, CollectCtx, GuardedHttpClient};
+pub(crate) use egress::{resolve_and_pin_host, AllowedHosts};
 use ou_http_kit::SsrfPolicy;
 use ou_oracle_reader::OracleSettings;
 pub(crate) use sql_server::open_sql_server;

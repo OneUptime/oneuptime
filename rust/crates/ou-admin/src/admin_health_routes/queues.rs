@@ -23,8 +23,9 @@ use crate::support_bundle_probes::{
 };
 use crate::AdminState;
 
+use super::actions::assert_session_confirmed;
 use super::{bad_data, pg_table_exists, server_error};
-use crate::answers::json_ok;
+use crate::answers::{exception_answer_with_details, json_ok, request_id};
 
 /// Maximum length of a grouped failure reason line (`QUEUE_FAILURE_REASON_LENGTH`).
 const QUEUE_FAILURE_REASON_LENGTH: usize = 300;
@@ -528,6 +529,14 @@ pub(crate) async fn handle_post_queue_failed_jobs_retry(
         Ok(j) => j,
         Err(msg) => return bad_data(&headers, &msg),
     };
+    if let Err(refusal) = assert_session_confirmed(&state, &principal).await {
+        return exception_answer_with_details(
+            refusal.code,
+            &refusal.message,
+            &refusal.details,
+            &request_id(&headers),
+        );
+    }
     let count = match state.postgres_pool() {
         Some(pool) => match retry_failed_jobs_of(pool, queue, job.as_deref()).await {
             Ok(n) => n,
@@ -570,6 +579,14 @@ pub(crate) async fn handle_post_queue_failed_jobs_discard(
         Ok(j) => j,
         Err(msg) => return bad_data(&headers, &msg),
     };
+    if let Err(refusal) = assert_session_confirmed(&state, &principal).await {
+        return exception_answer_with_details(
+            refusal.code,
+            &refusal.message,
+            &refusal.details,
+            &request_id(&headers),
+        );
+    }
     let count = match state.postgres_pool() {
         Some(pool) => match discard_failed_jobs_of(pool, queue, job.as_deref()).await {
             Ok(n) => n,

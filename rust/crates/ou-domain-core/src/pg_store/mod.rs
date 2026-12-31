@@ -259,6 +259,34 @@ impl PgCoreStore {
         &self.pool
     }
 
+    /// A value kept encrypted at rest, read with this store's secret, or with
+    /// the previous one while it is rotated (Node's `DatabaseService.decrypt`),
+    /// and as it is where it was stored before its column was kept encrypted;
+    /// empty when there is no secret to read it with.
+    pub(super) fn read_stored(&self, stored: &str) -> String {
+        ou_crypto::read_stored_value(
+            stored,
+            self.encryption_secret.as_deref().unwrap_or_default(),
+            self.previous_encryption_secret.as_deref(),
+        )
+        .unwrap_or_else(|| {
+            tracing::warn!("ou-domain-core could not decrypt a value kept encrypted at rest.");
+            String::new()
+        })
+    }
+
+    /// Encrypts `value` for an encrypted column using this store's current
+    /// encryption secret, preserving empty or already-encrypted values.
+    pub(super) fn encrypt_stored(&self, value: &str) -> String {
+        if value.is_empty() || value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+            return value.to_string();
+        }
+        match self.encryption_secret.as_deref().filter(|s| !s.is_empty()) {
+            Some(secret) => ou_crypto::encrypt(value, secret),
+            None => value.to_string(),
+        }
+    }
+
     /// The server's records; without them, as in a test, the same tables and nothing that
     /// follows a write.
     fn written_through(&self) -> Arc<PgService> {

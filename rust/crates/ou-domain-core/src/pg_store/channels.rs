@@ -398,24 +398,6 @@ const fn testable(kind: &str) -> Option<(&'static str, &'static str)> {
     })
 }
 
-impl PgCoreStore {
-    /// A value kept encrypted at rest, read with this store's secret, or with
-    /// the previous one while it is rotated (Node's `DatabaseService.decrypt`),
-    /// and as it is where it was stored before its column was kept encrypted;
-    /// empty when there is no secret to read it with.
-    fn read_stored(&self, stored: &str) -> String {
-        ou_crypto::read_stored_value(
-            stored,
-            self.encryption_secret.as_deref().unwrap_or_default(),
-            self.previous_encryption_secret.as_deref(),
-        )
-        .unwrap_or_else(|| {
-            tracing::warn!("ou-domain-core could not decrypt a value kept encrypted at rest.");
-            String::new()
-        })
-    }
-}
-
 #[async_trait]
 impl ChannelStore for PgCoreStore {
     async fn get_notification_channel(

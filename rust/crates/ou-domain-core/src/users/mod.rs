@@ -570,8 +570,39 @@ pub(super) async fn assert_within_verification_limit(
     }
 }
 
+pub(super) async fn assert_project_standing_for_member(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    props: &InteractionProps,
+    project_id: &str,
+    user_id: &str,
+) -> Result<(), DomainError> {
+    let Some(project) = state.auth.get_project(project_id).await? else {
+        return Ok(());
+    };
+    if project.is_blocked && !props.is_master_admin {
+        return Err(DomainError::Forbidden(
+            "This project has been blocked. Please contact your administrator.".to_string(),
+        ));
+    }
+    if project.requires_sso {
+        let sso = state
+            .auth
+            .check_project_sso(user_id, project_id, headers)
+            .await?;
+        if sso == ou_base_api::SsoCheckStatus::Awaited {
+            return Err(DomainError::SsoRequired(
+                "SSO authentication is required to access this project.".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 pub(super) async fn load_owned_member_channel(
     state: &CoreDomainState,
+    headers: &HeaderMap,
+    props: &InteractionProps,
     kind: VerificationChannelKind,
     item_id: &str,
     caller_user_id: &str,
@@ -589,6 +620,8 @@ pub(super) async fn load_owned_member_channel(
     {
         return Err(DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()));
     }
+    assert_project_standing_for_member(state, headers, props, &channel.project_id, caller_user_id)
+        .await?;
     Ok(channel)
 }
 
@@ -625,7 +658,8 @@ pub(super) async fn handle_channel_verify(
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_CODE_MESSAGE.to_string()))?;
     let code = code.as_str();
 
-    let mut channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
+    let mut channel =
+        load_owned_member_channel(&state, &headers, &props, kind, &item_id, &caller_id).await?;
     if channel.is_verified {
         return Err(DomainError::BadData(
             CHANNEL_ALREADY_VERIFIED_MESSAGE.to_string(),
@@ -923,7 +957,8 @@ pub(super) async fn handle_channel_resend(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
-    let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
+    let channel =
+        load_owned_member_channel(&state, &headers, &props, kind, &item_id, &caller_id).await?;
     let updated = send_new_verification_code(&state, channel).await?;
 
     // Where the new code stands, so the dialog shows its times and the next
@@ -949,7 +984,8 @@ pub(super) async fn handle_channel_status(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| DomainError::BadData(CHANNEL_NO_ITEM_MESSAGE.to_string()))?;
     let item_id = parse_uuid(item_id_raw, CHANNEL_NOT_FOUND_MESSAGE)?;
-    let channel = load_owned_member_channel(&state, kind, &item_id, &caller_id).await?;
+    let channel =
+        load_owned_member_channel(&state, &headers, &props, kind, &item_id, &caller_id).await?;
 
     Ok(Json(verification_status_json(&state, &channel).await?))
 }

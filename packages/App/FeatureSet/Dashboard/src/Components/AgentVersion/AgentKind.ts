@@ -188,7 +188,7 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.3";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.4";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every

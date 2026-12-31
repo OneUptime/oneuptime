@@ -732,7 +732,10 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
             ),
         )
         .route("/forgot-password", post(handle_forgot_password))
-        .route("/reset-password", post(handle_reset_password))
+        .route(
+            "/reset-password",
+            limited(post(handle_reset_password), Bucket::MagicLink),
+        )
         .route("/send-magic-link", post(handle_send_magic_link))
         .route(
             "/verify-email",

@@ -167,7 +167,7 @@ const EnterpriseFeatureUpgrade: FunctionComponent<ComponentProps> = (
           buttonStyle={ButtonStyleType.NORMAL}
           icon={copy.ctaIcon}
           onClick={() => {
-            window.open(copy.ctaUrl, "_blank");
+            window.open(copy.ctaUrl, "_blank", "noopener,noreferrer");
           }}
         />
       }
@@ -242,7 +242,7 @@ const EnterpriseFeatureUpgrade: FunctionComponent<ComponentProps> = (
             buttonStyle={ButtonStyleType.PRIMARY}
             icon={copy.ctaIcon}
             onClick={() => {
-              window.open(copy.ctaUrl, "_blank");
+              window.open(copy.ctaUrl, "_blank", "noopener,noreferrer");
             }}
           />
           <Button
@@ -250,7 +250,7 @@ const EnterpriseFeatureUpgrade: FunctionComponent<ComponentProps> = (
             buttonStyle={ButtonStyleType.OUTLINE}
             icon={copy.secondaryIcon}
             onClick={() => {
-              window.open(copy.secondaryUrl, "_blank");
+              window.open(copy.secondaryUrl, "_blank", "noopener,noreferrer");
             }}
           />
         </div>

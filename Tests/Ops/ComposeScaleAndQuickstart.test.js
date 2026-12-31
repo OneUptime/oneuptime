@@ -633,12 +633,34 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       );
     }
 
-    // Secrets are auto-generated and least-privilege split between server and agent volumes.
+    // Secrets are auto-generated and split into least-privilege per-service volumes.
     expect(quickstart.services["init-secrets"]).toBeDefined();
     expect(quickstart.services["init-secrets"].restart).toBe("no");
     expect(
       quickstart.services.postgres.environment.POSTGRES_PASSWORD_FILE,
     ).toBe("/run/oneuptime-secrets/DATABASE_PASSWORD");
+    expect(quickstart.services.postgres.volumes).toContain(
+      "postgres-secrets:/run/oneuptime-secrets:ro",
+    );
+    expect(quickstart.services.clickhouse.volumes).toContain(
+      "clickhouse-secrets:/run/oneuptime-secrets:ro",
+    );
+    expect(quickstart.services.valkey.volumes).toContain(
+      "valkey-secrets:/run/oneuptime-secrets:ro",
+    );
+    expect(quickstart.services.ingress.volumes).toContain(
+      "ingress-secrets:/run/oneuptime-secrets:ro",
+    );
+    const ingressCommand = quickstart.services.ingress.command.join(" ");
+    for (const forbidden of [
+      "CLICKHOUSE_PASSWORD",
+      "VALKEY_PASSWORD",
+      "REDIS_PASSWORD",
+      "REGISTER_PROBE_KEY",
+      "GLOBAL_RUNNER_KEY",
+    ]) {
+      expect(ingressCommand).not.toContain(forbidden);
+    }
     // The probe and the runner: their own keys, and the file of certificate authorities (#13117).
     expect(quickstart.services["probe-1"].volumes).toEqual([
       "agent-secrets:/run/oneuptime-agent-secrets:ro",
@@ -648,6 +670,10 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(quickstart.services["global-runner"].volumes).toEqual([
       "agent-secrets:/run/oneuptime-agent-secrets:ro",
       quickstart["x-trusted-ca-certificates-file"],
+    ]);
+    expect(quickstart.services["global-runner"].cap_drop).toEqual(["ALL"]);
+    expect(quickstart.services["global-runner"].security_opt).toEqual([
+      "no-new-privileges:true",
     ]);
 
     // No datastore ports published; all services define stop_grace_period and healthchecks.

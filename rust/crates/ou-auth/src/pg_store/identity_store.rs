@@ -37,6 +37,29 @@ impl PgIdentityStore {
                 return Ok(false);
             }
         }
+        // When consuming a password-reset token, atomically claim it inside the same
+        // transaction so concurrent submissions with the same link cannot both succeed.
+        if let (Some(reset_hash), None) = (
+            read.reset_password_token.as_deref(),
+            &changed.reset_password_token,
+        ) {
+            let claimed = sqlx::query(
+                r#"UPDATE "User"
+                   SET "resetPasswordToken" = NULL, "resetPasswordExpires" = NULL
+                   WHERE "_id" = $1
+                     AND "resetPasswordToken" = $2
+                     AND "resetPasswordExpires" > now()
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(user)
+            .bind(reset_hash)
+            .execute(&mut *write)
+            .await
+            .map_err(failed)?;
+            if claimed.rows_affected() == 0 {
+                return Ok(false);
+            }
+        }
         write_account(&mut write, read, changed).await?;
         let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
         if let Some(job) = told {
@@ -282,10 +305,8 @@ impl IdentityStore for PgIdentityStore {
         read: &UserRecord,
         changed: &UserRecord,
         told: Option<&JobWithRecord>,
-    ) -> Result<(), AuthError> {
-        self.write_password((read, changed), None, told)
-            .await
-            .map(|_| ())
+    ) -> Result<bool, AuthError> {
+        self.write_password((read, changed), None, told).await
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -705,16 +726,19 @@ impl IdentityStore for PgIdentityStore {
         let sql = format!(
             r#"UPDATE "UserSession" SET "refreshToken" = $1,
                "refreshTokenExpiresAt" = CASE WHEN "refreshToken" = $12 THEN $2 ELSE "refreshTokenExpiresAt" END,
-               "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
-               "ipAddress" = COALESCE($5, "ipAddress"),
-               "deviceName" = COALESCE($6, "deviceName"),
-               "deviceType" = COALESCE($7, "deviceType"),
-               "deviceOS" = COALESCE($8, "deviceOS"),
-               "deviceBrowser" = COALESCE($9, "deviceBrowser"),
-               "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
-                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
+               "lastActiveAt" = CASE WHEN "refreshToken" = $12 THEN $3 ELSE "lastActiveAt" END,
+               "userAgent" = CASE WHEN "refreshToken" = $12 THEN COALESCE($4, "userAgent") ELSE "userAgent" END,
+               "ipAddress" = CASE WHEN "refreshToken" = $12 THEN COALESCE($5, "ipAddress") ELSE "ipAddress" END,
+               "deviceName" = CASE WHEN "refreshToken" = $12 THEN COALESCE($6, "deviceName") ELSE "deviceName" END,
+               "deviceType" = CASE WHEN "refreshToken" = $12 THEN COALESCE($7, "deviceType") ELSE "deviceType" END,
+               "deviceOS" = CASE WHEN "refreshToken" = $12 THEN COALESCE($8, "deviceOS") ELSE "deviceOS" END,
+               "deviceBrowser" = CASE WHEN "refreshToken" = $12 THEN COALESCE($9, "deviceBrowser") ELSE "deviceBrowser" END,
+               "additionalInfo" = CASE WHEN "refreshToken" = $12 THEN
+                   COALESCE("additionalInfo", '{{}}'::jsonb)
+                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean)
+                   ELSE "additionalInfo" END,
                "updatedAt" = CASE WHEN "refreshToken" = $12 THEN now() ELSE "updatedAt" END,
-               "version" = "version" + 1
+               "version" = CASE WHEN "refreshToken" = $12 THEN "version" + 1 ELSE "version" END
                WHERE "_id" = $11::uuid
                AND ("refreshToken" = $12
                     OR ("refreshToken" = $1 AND "updatedAt" > now() - make_interval(hours => $13)))
@@ -1629,6 +1653,23 @@ impl IdentityStore for PgIdentityStore {
 
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {
         self.pg_find_reseller(reseller_id).await
+    }
+
+    async fn update_reseller_password(
+        &self,
+        reseller_id: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        self.pg_update_reseller_password(reseller_id, new_password)
+            .await
+    }
+
+    async fn find_status_page_master_password_hash(
+        &self,
+        status_page_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        self.pg_find_status_page_master_password_hash(status_page_id)
+            .await
     }
 
     async fn find_private_resource(

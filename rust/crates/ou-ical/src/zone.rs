@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 /// The most changes of clocks worked out of a calendar's zones. A zone that has had two a year
 /// since 1601, as Exchange writes them, has under a thousand.
-const MAX_CHANGES: u64 = 500_000;
+const MAX_CHANGES: u64 = 10_000;
 
 /// A zone a calendar defines: when its clocks change, in order.
 #[derive(Debug)]
@@ -106,11 +106,18 @@ fn changes_of(
         .first("rrule")
         .and_then(|property| Rule::parse(&property.value));
     if let Some(rule) = rule {
-        // Sub-day VTIMEZONE RRULEs are never valid DST observances and can exhaust CPU/memory.
-        if !matches!(
+        // Real DST observances change at most on yearly/monthly/weekly rules without sub-day
+        // BYHOUR/BYMINUTE/BYSECOND expansions; reject Daily/Hourly/Minutely/Secondly or sub-day
+        // time expansions in VTIMEZONE to prevent CPU exhaustion.
+        if matches!(
             rule.frequency,
-            crate::recurrence::Frequency::Minutely | crate::recurrence::Frequency::Secondly
-        ) {
+            crate::recurrence::Frequency::Yearly
+                | crate::recurrence::Frequency::Monthly
+                | crate::recurrence::Frequency::Weekly
+        ) && rule.by_hour.is_empty()
+            && rule.by_minute.is_empty()
+            && rule.by_second.is_empty()
+        {
             let is_over = |change: &Change, wall: NaiveDateTime| {
                 rule.until.as_ref().is_some_and(|until| {
                     if until.is_zoned() {

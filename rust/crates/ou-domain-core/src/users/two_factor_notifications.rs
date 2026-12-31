@@ -1596,7 +1596,7 @@ pub(super) async fn custom_channel_test(
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, Some(payload.clone())).await?;
-    assert_authenticated_user(&props)?;
+    let user = assert_authenticated_user(&props)?;
     assert_credential_can_write(&props)?;
     assert_custom_channels_available(&state)?;
     let body_id = |key: &str| {
@@ -1633,6 +1633,7 @@ pub(super) async fn custom_channel_test(
         }
         let project = assert_sender_is_member_of(&props, body_id("projectId"))?;
         let project_id = project.to_string();
+        assert_project_standing_for_member(&state, &headers, &props, &project_id, &user).await?;
         let channel_cfg = custom_channel_config_from_row(&state, cid, &row);
         let about = NotificationAbout {
             project_id: Some(project),
@@ -1689,7 +1690,9 @@ pub(super) async fn custom_channel_test(
     }
 
     // A server without its records sends nothing: the test is only checked.
-    assert_sender_is_member_of(&props, body_id("projectId"))?;
+    let project = assert_sender_is_member_of(&props, body_id("projectId"))?;
+    assert_project_standing_for_member(&state, &headers, &props, &project.to_string(), &user)
+        .await?;
     Ok(Json(json!({
         "ok": true,
         "responseStatusCode": Value::Null,

@@ -979,10 +979,17 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     let ids = Identities::new();
     let user_hdr = ids.user()?;
     let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-test-signing-key-01"));
+    let appsumo_pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "appsumo",
+        "as_pass",
+    );
     let reseller_token = JsonWebToken::sign_reseller_token(
         &signing_key,
         &ResellerClaims {
             reseller_id: "appsumo".to_string(),
+            pwv: Some(appsumo_pwv),
         },
         3600,
         None,
@@ -992,6 +999,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         &signing_key,
         &ResellerClaims {
             reseller_id: "other-partner".to_string(),
+            pwv: None,
         },
         3600,
         None,
@@ -2503,10 +2511,17 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // 3j. POST /reseller-plan/action/{reseller_id}: ALL auth, validation, error, enhance_tier, reduce_tier, refund, unknown action, closed pool branches!
     let ids = Identities::new();
     let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-cov-signing-key-01"));
+    let cov_pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "res_cov",
+        "p",
+    );
     let cov_reseller_tok = JsonWebToken::sign_reseller_token(
         &signing_key,
         &ResellerClaims {
             reseller_id: "res_cov".to_string(),
+            pwv: Some(cov_pwv),
         },
         3600,
         None,
@@ -2516,6 +2531,7 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
         &signing_key,
         &ResellerClaims {
             reseller_id: "wrong_reseller".to_string(),
+            pwv: None,
         },
         3600,
         None,

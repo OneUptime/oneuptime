@@ -336,13 +336,17 @@ pub fn calendar_window(now: DateTime<Utc>) -> Window {
     }
 }
 
+/// Upper bound on how long parsing an external iCalendar payload may occupy a blocking thread.
+const CALENDAR_PARSE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// What `work` makes of a calendar's text, on a thread of its own: a large calendar takes long
 /// enough to hold up the requests beside it.
 pub async fn work_out<T: Send + 'static>(
     work: impl FnOnce() -> Result<T, CalendarError> + Send + 'static,
 ) -> Result<T, CalendarReadError> {
-    tokio::task::spawn_blocking(work)
+    tokio::time::timeout(CALENDAR_PARSE_TIMEOUT, tokio::task::spawn_blocking(work))
         .await
+        .map_err(|_| CalendarReadError::TooComplex)?
         .map_err(|_| CalendarReadError::TooComplex)?
         .map_err(CalendarReadError::from)
 }

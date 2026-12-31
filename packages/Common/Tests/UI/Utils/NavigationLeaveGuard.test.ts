@@ -124,7 +124,11 @@ describe("Navigation.navigate while a page holds unsaved work", () => {
     Navigation.navigate(new Route(MONITORS), { openInNewTab: true });
 
     expect(asked).toHaveLength(0);
-    expect(open).toHaveBeenCalledWith(MONITORS, "_blank");
+    expect(open).toHaveBeenCalledWith(
+      MONITORS,
+      "_blank",
+      "noopener,noreferrer",
+    );
   });
 
   test("a new version's full load waits too, and meets no browser dialog after the page's", () => {

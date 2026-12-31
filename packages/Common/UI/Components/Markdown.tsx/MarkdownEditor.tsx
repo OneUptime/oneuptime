@@ -215,12 +215,61 @@ interface ActiveMediaUpload {
   progress: number;
 }
 
+const MARKDOWN_SAFE_URI_REGEX: RegExp =
+  /^(?:(?:https?|mailto|tel|ftp|placeholder|oneuptime-uploading):|data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i;
+const MARKDOWN_SAFE_DATA_IMAGE_REGEX: RegExp =
+  /^data:image\/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$/i;
+const MARKDOWN_SAFE_WIDTH_STYLE_REGEX: RegExp = /^width:\s*\d+(?:\.\d+)?px;?$/i;
+
 const sanitizeHtml: (html: string) => string = (html: string): string => {
-  return DOMPurify.sanitize(html, {
+  const cleaned: string = DOMPurify.sanitize(html, {
     ADD_ATTR: ["target", "contenteditable", "playsinline"],
-    ALLOWED_URI_REGEXP:
-      /^(?:(?:https?|mailto|tel|ftp|data|placeholder|oneuptime-uploading):|[^a-z]|[a-z+.-]+(?:[^a-z+.\-:]|$))/i,
+    ALLOWED_URI_REGEXP: MARKDOWN_SAFE_URI_REGEX,
   });
+
+  if (typeof document === "undefined") {
+    return cleaned;
+  }
+
+  const template: HTMLTemplateElement = document.createElement("template");
+  template.innerHTML = cleaned;
+  const elements: NodeListOf<Element> = template.content.querySelectorAll("*");
+
+  for (let i: number = 0; i < elements.length; i += 1) {
+    const el: Element = elements[i]!;
+    const tag: string = el.tagName.toLowerCase();
+    const isVideoWrapper: boolean =
+      el.getAttribute("data-oneuptime-video") === "true";
+
+    if (el.hasAttribute("contenteditable")) {
+      if (!isVideoWrapper || el.getAttribute("contenteditable") !== "false") {
+        el.removeAttribute("contenteditable");
+      }
+    }
+
+    if (el.hasAttribute("style")) {
+      const styleVal: string = (el.getAttribute("style") || "").trim();
+      const allowWidth: boolean = tag === "img" || isVideoWrapper;
+      if (!allowWidth || !MARKDOWN_SAFE_WIDTH_STYLE_REGEX.test(styleVal)) {
+        el.removeAttribute("style");
+      }
+    }
+
+    for (const uriAttr of ["href", "src"]) {
+      const rawUri: string | null = el.getAttribute(uriAttr);
+      if (rawUri && rawUri.trim().toLowerCase().startsWith("data:")) {
+        const allowDataImage: boolean =
+          tag === "img" &&
+          uriAttr === "src" &&
+          MARKDOWN_SAFE_DATA_IMAGE_REGEX.test(rawUri.trim());
+        if (!allowDataImage) {
+          el.removeAttribute(uriAttr);
+        }
+      }
+    }
+  }
+
+  return template.innerHTML;
 };
 
 const prepareEditableHtml: (md: string) => string = (md: string): string => {

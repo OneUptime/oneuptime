@@ -46,8 +46,14 @@ const FORBIDDEN_PROPERTY_NAMES: ReadonlySet<string> = new Set([
   "behavior",
   "-moz-binding",
 ]);
+const SAFE_CSS_PROPERTY_REGEX: RegExp =
+  /^(?:--[A-Za-z0-9_-]+|[a-zA-Z-][a-zA-Z0-9-]*)$/;
 const FORBIDDEN_SELECTOR_CHARS_REGEX: RegExp = /[{};@]/;
 const FORBIDDEN_COMMENT_OR_ESCAPE_REGEX: RegExp = /\/\*|\*\/|\\/;
+
+function isCssNewline(ch: string): boolean {
+  return ch === "\n" || ch === "\r" || ch === "\f";
+}
 
 /**
  * Decodes CSS backslash escape sequences (CSS Syntax Level 3 §4.3.7) so
@@ -95,7 +101,7 @@ function stripCssComments(css: string): string {
         i += 2;
         continue;
       }
-      if (ch === quote) {
+      if (ch === quote || isCssNewline(ch)) {
         quote = "";
       }
       i += 1;
@@ -143,7 +149,7 @@ function findMatchingBrace(css: string, openIndex: number): number {
         i += 2;
         continue;
       }
-      if (ch === quote) {
+      if (ch === quote || isCssNewline(ch)) {
         quote = "";
       }
       i += 1;
@@ -192,7 +198,7 @@ function splitTopLevel(input: string, delimiter: string): Array<string> {
         i += 1;
         continue;
       }
-      if (ch === quote) {
+      if (ch === quote || isCssNewline(ch)) {
         quote = "";
       }
       continue;
@@ -246,6 +252,9 @@ function hasUnquotedBracesOrUnclosedString(text: string): boolean {
       if (ch === "\\" && i + 1 < text.length) {
         i += 1;
         continue;
+      }
+      if (isCssNewline(ch)) {
+        return true;
       }
       if (ch === quote) {
         quote = "";
@@ -331,7 +340,7 @@ function sanitizeDeclarationBlock(body: string): string {
           i += 1;
           continue;
         }
-        if (ch === quote) {
+        if (ch === quote || isCssNewline(ch)) {
           quote = "";
         }
         continue;
@@ -360,6 +369,8 @@ function sanitizeDeclarationBlock(body: string): string {
       .toLowerCase();
     if (
       !decodedProperty ||
+      !SAFE_CSS_PROPERTY_REGEX.test(rawProperty) ||
+      !SAFE_CSS_PROPERTY_REGEX.test(decodedProperty) ||
       decodedProperty.startsWith("@") ||
       FORBIDDEN_PROPERTY_NAMES.has(decodedProperty)
     ) {
@@ -404,7 +415,7 @@ function sanitizeKeyframesBody(body: string): string {
           i += 1;
           continue;
         }
-        if (ch === quote) {
+        if (ch === quote || isCssNewline(ch)) {
           quote = "";
         }
         continue;
@@ -581,7 +592,7 @@ export function scopePreviewCss(data: {
             i += 1;
             continue;
           }
-          if (ch === quote) {
+          if (ch === quote || isCssNewline(ch)) {
             quote = "";
           }
           continue;

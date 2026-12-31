@@ -1179,6 +1179,27 @@ impl IdentityStore for TwinStore {
         self.ready().await?.find_reseller(reseller_id).await
     }
 
+    async fn update_reseller_password(
+        &self,
+        reseller_id: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        self.ready()
+            .await?
+            .update_reseller_password(reseller_id, new_password)
+            .await
+    }
+
+    async fn find_status_page_master_password_hash(
+        &self,
+        status_page_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        self.ready()
+            .await?
+            .find_status_page_master_password_hash(status_page_id)
+            .await
+    }
+
     async fn find_private_resource(
         &self,
         kind: PrivateResourceKind,

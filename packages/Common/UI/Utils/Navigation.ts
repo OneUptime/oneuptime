@@ -460,7 +460,7 @@ abstract class Navigation {
 
     if (options?.openInNewTab) {
       // open in new tab
-      window.open(finalUrl, "_blank");
+      window.open(finalUrl, "_blank", "noopener,noreferrer");
       return;
     }
 

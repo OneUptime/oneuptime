@@ -59,7 +59,7 @@ export type ProjectUserProfileRelation =
   | "project"
   | "user";
 
-const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CurrentUser"];
 const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "ReadTeamMemberCustomField"];
 const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "CurrentUser"];
 const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin"];
@@ -97,21 +97,21 @@ export const ProjectUserProfileDescriptor: DatabaseModelDescriptor<
     createdByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     createdByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     createdByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    customFields: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    customFields: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"], read: TABLE_READ, update: TABLE_UPDATE } },
     deletedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"], read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    userId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    userId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"], read: TABLE_READ } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
   },
   relations: {
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
     lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
-    user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"], read: TABLE_READ } },
+    user: { type: "many-to-one", target: "User", joinColumn: "userId", onDelete: "CASCADE", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "CurrentUser"], read: TABLE_READ } },
   },
 };

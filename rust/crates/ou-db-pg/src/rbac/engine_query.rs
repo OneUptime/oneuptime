@@ -589,11 +589,13 @@ impl RbacEngine {
             if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
                 continue;
             }
-            // Skip projects awaiting SSO sign-in (except Project table itself so UI can show SSO prompt).
-            let is_awaited = props
+            // Skip projects awaiting SSO sign-in or missing resolved tenant standing (blocked
+            // or unverified projects fail closed), except on the Project table itself so UI can
+            // display the SSO prompt / project picker.
+            let is_allowed_tenant = props
                 .tenant_access(tid)
-                .is_some_and(|access| access.is_sso_sign_in_awaited);
-            if is_awaited && table.table_name != "Project" {
+                .is_some_and(|access| !access.is_sso_sign_in_awaited);
+            if !is_allowed_tenant && table.table_name != "Project" {
                 continue;
             }
             if self.is_held_to_a_plan(table, DatabaseRequestType::Read)
@@ -774,7 +776,7 @@ impl RbacEngine {
     /// Whether a read of `table` that names no project is a person's, of a kind everybody reads
     /// as themselves: their notification methods and rules, their on-call log. It reads what is
     /// theirs in each of their projects (Node's `TenantPermission.addTenantScopeToQuery`).
-    fn reads_as_oneself(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
+    pub fn reads_as_oneself(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
         table.tenant_column.is_some()
             && !table.allow_user_query_without_tenant
             && props.user_id.is_some()

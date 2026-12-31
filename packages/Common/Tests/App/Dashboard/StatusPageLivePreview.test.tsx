@@ -1024,4 +1024,27 @@ describe("StatusPageLivePreview", () => {
       ).toEqual([]);
     }
   });
+
+  test("scopePreviewCss rejects unescaped newlines inside quoted strings and non-identifier property names", () => {
+    const newlineBreakout: string = scopePreviewCss({
+      rawCss:
+        'a { content: "x\n} body { background: url(https://attacker.example/leak) } /*"; color: red; }',
+      scopeClass: "sp-scope",
+      darkClass: "sp-dark",
+    });
+    expect(newlineBreakout).not.toContain("attacker.example");
+    expect(newlineBreakout).not.toContain("url(");
+    expect(newlineBreakout).not.toContain("body {");
+
+    const invalidProp: string = scopePreviewCss({
+      rawCss:
+        ".card { col\\6fr: red; bad prop: 1px; color: green; --brand-bg: #fff; }",
+      scopeClass: "sp-scope",
+      darkClass: "sp-dark",
+    });
+    expect(invalidProp).not.toContain("col\\6fr");
+    expect(invalidProp).not.toContain("bad prop");
+    expect(invalidProp).toContain("color: green;");
+    expect(invalidProp).toContain("--brand-bg: #fff;");
+  });
 });

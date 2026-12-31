@@ -250,14 +250,31 @@ async fn reseller_activate_rejects_duplicates_and_refund_revokes_coupons_and_all
     ));
 
     let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-sec-secret"));
+    let reseller_pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "appsumo-sec",
+        "p",
+    );
     let bearer = JsonWebToken::sign_reseller_token(
         &signing_key,
         &ResellerClaims {
             reseller_id: "appsumo-sec".to_string(),
+            pwv: Some(reseller_pwv),
         },
         3600,
         None,
     )?;
+    let stale_bearer = JsonWebToken::sign_reseller_token(
+        &signing_key,
+        &ResellerClaims {
+            reseller_id: "appsumo-sec".to_string(),
+            pwv: Some("00000000000000000000000000000000".to_string()),
+        },
+        3600,
+        None,
+    )?;
+    let stale_auth_header = format!("Bearer {stale_bearer}");
     let auth_header = format!("Bearer {bearer}");
     let ids = Identities::new();
     let state = Arc::new(
@@ -273,6 +290,22 @@ async fn reseller_activate_rejects_duplicates_and_refund_revokes_coupons_and_all
         .with_dashboard_url("https://app.oneuptime.test"),
     );
     let router = build_pg_billing_router(state, ids.auth());
+
+    // 0. Reseller token with stale/rotated pwv must be rejected with 401.
+    let (stale_st, _) = send_json(
+        &router,
+        "POST",
+        "/reseller-plan/action/appsumo-sec",
+        &[("authorization", stale_auth_header.as_str())],
+        Some(json!({
+            "action": "activate",
+            "plan_id": "plan-sec",
+            "uuid": "LIC-STALE-1",
+            "activation_email": "buyer@example.com",
+        })),
+    )
+    .await?;
+    assert_eq!(stale_st, StatusCode::UNAUTHORIZED);
 
     // 1. Activate creates PromoCode; duplicate activate for same license is refused with 400.
     let activate_body = json!({

@@ -726,7 +726,7 @@ const WRITTEN_SERVICES = [
     service: "valkey",
     comment: [
       "Valkey as the full install runs it (docker-compose.base.yml), with its",
-      "password from the server-secrets volume. VALKEY_APPEND_ONLY=yes in .env",
+      "password from the least-privilege valkey-secrets volume. VALKEY_APPEND_ONLY=yes in .env",
       "keeps what it holds - caches, locks and counts - across a restart of it,",
       "in an append-only file in the valkey volume. The jobs waiting to run, and",
       "all else that must not be lost, are in PostgreSQL.",
@@ -749,8 +749,15 @@ const SECRET_FILES = {
   VALKEY_PASSWORD: "/run/oneuptime-secrets/VALKEY_PASSWORD",
 };
 
-// The volume and the folder the server's secrets are in, in every service that reads one.
-const SERVER_SECRETS_MOUNT = "server-secrets:/run/oneuptime-secrets:ro";
+// The volume and the folder a written service's secrets live in (least-privilege
+// per-service volumes populated by init-secrets).
+const SERVICE_SECRETS_VOLUMES = {
+  valkey: "valkey-secrets",
+};
+const secretsMountOf = (serviceName) => {
+  const volume = SERVICE_SECRETS_VOLUMES[serviceName] || "server-secrets";
+  return `${volume}:/run/oneuptime-secrets:ro`;
+};
 
 // The logging every service of the quickstart has, as default-logging.
 const DEFAULT_LOGGING = {
@@ -948,7 +955,7 @@ const writtenServiceLines = (name, service, template) => {
   });
 
   if (secrets.length) {
-    volumes.push(SERVER_SECRETS_MOUNT);
+    volumes.push(secretsMountOf(name));
   }
 
   if (volumes.length) {

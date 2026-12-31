@@ -180,6 +180,17 @@ describe("check_action_refs.sh reads every action ref of the real workflows", ()
       });
     }
   });
+
+  test("every third-party (non-actions/*) remote action is pinned to a 40-char commit SHA", () => {
+    const unpinnedThirdParty = listed.filter((use) => {
+      if (use.target.startsWith("actions/")) {
+        return false;
+      }
+      const ref = use.target.split("@").pop();
+      return !FULL_SHA.test(ref);
+    });
+    expect(unpinnedThirdParty).toEqual([]);
+  });
 });
 
 describe("the release signs its images with an installer that exists", () => {

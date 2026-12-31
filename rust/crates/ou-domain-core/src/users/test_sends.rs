@@ -57,17 +57,18 @@ const MATTERMOST: ChatTool = ChatTool {
 /// nothing. What a person may do is kept between requests, so their memberships are asked too.
 pub(super) async fn assert_may_send_test_in(
     state: &CoreDomainState,
+    headers: &HeaderMap,
     props: &InteractionProps,
     project: &str,
     user: &str,
 ) -> Result<(), DomainError> {
     assert_sender_is_member_of(props, Uuid::parse_str(project).ok())?;
-    if state.store.is_active_project_member(project, user).await? {
-        return Ok(());
+    if !state.store.is_active_project_member(project, user).await? {
+        return Err(DomainError::NotAuthorized(
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+        ));
     }
-    Err(DomainError::NotAuthorized(
-        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-    ))
+    assert_project_standing_for_member(state, headers, props, project, user).await
 }
 
 /// The method a test is to go to: one of the caller's own, in a project they are a member of.
@@ -97,7 +98,7 @@ async fn method_to_test(
         .await?
         .filter(|method| method.user_id.eq_ignore_ascii_case(&user))
         .ok_or_else(|| DomainError::BadData(CHANNEL_NOT_FOUND_MESSAGE.to_string()))?;
-    assert_may_send_test_in(state, &props, &method.project_id, &user).await?;
+    assert_may_send_test_in(state, headers, &props, &method.project_id, &user).await?;
     Ok(method)
 }
 

@@ -134,14 +134,11 @@ const RE_LEADING_LINE_FEEDS: RegExp = /^\n+/;
 
 /*
  * A small allowlist of inline HTML tags a person may have typed: "<u>",
- * "</sub>", "<br/>", "<kbd class=x>". One with white space after its name
- * runs to the next ">" - or, with no ">" after it, to the end of the text,
- * which is then left as it is (no later tag can end either). Looked for
- * alone, each "<u " of a run with no ">" after it was read on to the end of
- * the text again, in time that grew with the square of its length.
+ * "</sub>", "<br/>", "<kbd>". Attributes are stripped/escaped so inline HTML
+ * inside Markdown can never smuggle event handlers, arbitrary styles, or
+ * contenteditable attributes.
  */
-const RE_ALLOWED_TAG_OR_UNCLOSED: RegExp =
-  /<\/?(?:u|sub|sup|kbd|br)(?:\s[^>]*(?:>|$)|\/?>)/gi;
+const RE_ALLOWED_TAG_OR_UNCLOSED: RegExp = /<\/?(?:u|sub|sup|kbd|br)\s*\/?>/gi;
 
 /*
  * "***a***", bold and italic at once - or, with no "***" after it that

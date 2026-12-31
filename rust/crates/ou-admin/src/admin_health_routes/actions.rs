@@ -256,7 +256,7 @@ pub(super) fn assert_action_runs_here(
 /// The master admin's own session confirmed it's theirs lately
 /// (`MasterAdminAuthorization.assertSessionConfirmed`): refused otherwise, and
 /// when this server cannot ask - never a fix run unasked.
-async fn assert_session_confirmed(
+pub(super) async fn assert_session_confirmed(
     state: &AdminState,
     principal: &MasterAdminPrincipal,
 ) -> Result<(), crate::health_actions::SessionRefusal> {

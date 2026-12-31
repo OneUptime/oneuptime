@@ -1123,6 +1123,7 @@ async fn pg_reseller_plan_action(
     match execute_reseller_plan_action(
         &state,
         &reseller_id,
+        claims.pwv.as_deref(),
         action,
         plan_id,
         license_key,
@@ -1139,18 +1140,20 @@ async fn pg_reseller_plan_action(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn execute_reseller_plan_action(
     state: &PgBillingApiState,
     reseller_id: &str,
+    token_pwv: Option<&str>,
     action: &str,
     plan_id: &str,
     license_key: &str,
     body: &Map<String, Value>,
     headers: &HeaderMap,
 ) -> Result<Response, sqlx::Error> {
-    type ResellerPlanRow = (Uuid, Uuid, String, Option<i32>, Option<i32>, String);
+    type ResellerPlanRow = (Uuid, Uuid, String, String, Option<i32>, Option<i32>, String);
     let plan_row: Option<ResellerPlanRow> = sqlx::query_as(
-        r#"SELECT rp._id, rp."resellerId", r."resellerId", rp."monitorLimit",
+        r#"SELECT rp._id, rp."resellerId", r."resellerId", r."password", rp."monitorLimit",
                   rp."teamMemberLimit", rp."planType"
            FROM "ResellerPlan" rp
            INNER JOIN "Reseller" r ON r._id = rp."resellerId" AND r."deletedAt" IS NULL
@@ -1161,8 +1164,15 @@ async fn execute_reseller_plan_action(
     .fetch_optional(&state.store.pool)
     .await?;
 
-    let Some((rp_id, reseller_obj_id, row_reseller_id, monitor_limit, seat_limit, plan_type)) =
-        plan_row
+    let Some((
+        rp_id,
+        reseller_obj_id,
+        row_reseller_id,
+        row_password,
+        monitor_limit,
+        seat_limit,
+        plan_type,
+    )) = plan_row
     else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "Invalid reseller plan id."));
     };
@@ -1170,6 +1180,18 @@ async fn execute_reseller_plan_action(
         return Ok(thrown(
             StatusCode::BAD_REQUEST,
             &format!("This plan does not belong to reseller: {reseller_id}"),
+        ));
+    }
+    let expected_pwv = ou_crypto::credential_version_tag(
+        state.token_signing_key.active_key(),
+        "reseller-password-v1",
+        &row_reseller_id,
+        &row_password,
+    );
+    if !token_pwv.is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv)) {
+        return Ok(thrown(
+            StatusCode::UNAUTHORIZED,
+            "Invalid bearer token, or bearer token not provided.",
         ));
     }
 

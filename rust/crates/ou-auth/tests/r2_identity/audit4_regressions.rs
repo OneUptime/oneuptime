@@ -1039,9 +1039,16 @@ async fn status_page_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gate
         session.refresh_token
     );
 
+    let mp_pwv = ou_crypto::credential_version_tag(
+        app.state.config.token_signing_key.active_key(),
+        "status-page-master-password-v1",
+        &sp_id,
+        "seeded-master-password",
+    );
     let mut mp_payload = Map::new();
     mp_payload.insert("statusPageId".to_string(), json!(sp_id));
     mp_payload.insert("type".to_string(), json!("status-page-master-password"));
+    mp_payload.insert("pwv".to_string(), json!(mp_pwv));
     let mp_jwt = JsonWebToken::sign_json_payload(
         &app.state.config.token_signing_key,
         mp_payload,
@@ -1050,6 +1057,19 @@ async fn status_page_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gate
     )?;
     let master_cookie = format!(
         "{}={mp_jwt}",
+        cookie_names::status_page_master_password_cookie(&sp_id)
+    );
+    let mut legacy_mp_payload = Map::new();
+    legacy_mp_payload.insert("statusPageId".to_string(), json!(sp_id));
+    legacy_mp_payload.insert("type".to_string(), json!("status-page-master-password"));
+    let legacy_mp_jwt = JsonWebToken::sign_json_payload(
+        &app.state.config.token_signing_key,
+        legacy_mp_payload,
+        3600,
+        None,
+    )?;
+    let legacy_master_cookie = format!(
+        "{}={legacy_mp_jwt}",
         cookie_names::status_page_master_password_cookie(&sp_id)
     );
 
@@ -1270,6 +1290,22 @@ async fn status_page_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gate
             assert_eq!(st, StatusCode::OK, "{case} master-pw refresh fallback");
             let parsed: Value = serde_json::from_slice(&body_bytes)?;
             assert_eq!(parsed, json!({}));
+
+            // A legacy master-password cookie without `pwv` must be rejected.
+            let combined_legacy = format!("{refresh_cookie}; {legacy_master_cookie}");
+            let legacy_req = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/status-page/refresh-token/{sp_id}"))
+                .header(header::HOST, HOST)
+                .header(header::CONTENT_TYPE, "application/json")
+                .header(header::COOKIE, &combined_legacy)
+                .header("x-forwarded-for", ip)
+                .body(Body::from("{}"))?;
+            let (legacy_st, _, _) = app.send(legacy_req).await?;
+            assert_eq!(
+                legacy_st, expected_status,
+                "{case} legacy master-pw cookie without pwv must be rejected"
+            );
         } else {
             assert_eq!(st, expected_status, "{case} refresh with master-pw cookie");
         }
@@ -1302,8 +1338,12 @@ async fn status_page_sso_oidc_exchange_and_refresh_enforce_sign_in_resource_gate
         .header(header::COOKIE, &master_cookie)
         .header("x-forwarded-for", "203.0.113.9")
         .body(Body::from("{}"))?;
-    let (st, _, _) = app.send(req).await?;
-    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, hdrs, _) = app.send(req).await?;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    assert!(
+        hdrs.get_all(header::SET_COOKIE).iter().count() >= 2,
+        "archived master-pw refresh must clear session cookies"
+    );
 
     // Restoring active + allowed IP allows the unspent login code to succeed.
     app.store.seed_private_resource_details(base_details);

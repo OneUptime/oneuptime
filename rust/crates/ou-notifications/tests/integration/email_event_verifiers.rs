@@ -107,7 +107,30 @@ fn sendgrid_refuses_keys_and_signatures_it_cannot_read() -> TestResult {
     let key = STANDARD.encode(pair.public_key().as_der()?.as_ref());
     let signature = STANDARD.encode(pair.sign(&rng, b"1700000000body")?.as_ref());
     // The key itself verifies, so each refusal below is for what was changed.
-    assert!(verify_sendgrid_event(&key, Some(&signature), Some("1700000000"), "body").verified);
+    let now = 1_700_000_000i64;
+    assert!(
+        verify_sendgrid_event(&key, Some(&signature), Some("1700000000"), "body", now).verified
+    );
+    assert_eq!(
+        refusal(&verify_sendgrid_event(
+            &key,
+            Some(&signature),
+            Some("1700000000"),
+            "body",
+            now + 301
+        )),
+        "SendGrid webhook timestamp is outside the allowed tolerance window."
+    );
+    assert_eq!(
+        refusal(&verify_sendgrid_event(
+            &key,
+            Some(&signature),
+            Some("not-a-ts"),
+            "body",
+            now
+        )),
+        "SendGrid timestamp header is not valid."
+    );
 
     let cases = [
         (
@@ -153,11 +176,17 @@ fn sendgrid_refuses_keys_and_signatures_it_cannot_read() -> TestResult {
     ];
     for (key, signature, expected) in cases {
         let verification =
-            verify_sendgrid_event(&key, Some(&signature), Some("1700000000"), "body");
+            verify_sendgrid_event(&key, Some(&signature), Some("1700000000"), "body", now);
         assert_eq!(refusal(&verification), expected);
     }
     assert_eq!(
-        refusal(&verify_sendgrid_event(&key, Some(&signature), None, "body")),
+        refusal(&verify_sendgrid_event(
+            &key,
+            Some(&signature),
+            None,
+            "body",
+            now
+        )),
         "SendGrid signature headers are missing."
     );
     Ok(())
@@ -165,31 +194,51 @@ fn sendgrid_refuses_keys_and_signatures_it_cannot_read() -> TestResult {
 
 #[test]
 fn mailgun_refuses_malformed_signatures() {
+    let now = 1_700_000_000i64;
     let sig = |timestamp: &str, token: &str, signature: &str| json!({ "signature": { "timestamp": timestamp, "token": token, "signature": signature } });
     assert_eq!(
         refusal(&verify_mailgun_event(
             "key",
-            &json!({ "signature": { "timestamp": "1" } })
+            &json!({ "signature": { "timestamp": "1" } }),
+            now
         )),
         "Mailgun signature fields missing."
     );
     assert_eq!(
         refusal(&verify_mailgun_event(
             "key",
-            &sig(&"1".repeat(4_000), &"t".repeat(100), &"a".repeat(64))
+            &sig(&"1".repeat(4_000), &"t".repeat(100), &"a".repeat(64)),
+            now
         )),
         "Malformed Mailgun signature."
     );
     assert_eq!(
-        refusal(&verify_mailgun_event("key", &sig("1", "t", "abcd"))),
+        refusal(&verify_mailgun_event("key", &sig("1", "t", "abcd"), now)),
         "Malformed Mailgun signature."
     );
     assert_eq!(
         refusal(&verify_mailgun_event(
             "key",
-            &sig("1", "t", &"z".repeat(64))
+            &sig("1700000000", "t", &"z".repeat(64)),
+            now
         )),
         "Mailgun signature is not valid hex."
+    );
+    assert_eq!(
+        refusal(&verify_mailgun_event(
+            "key",
+            &sig("1", "t", &"a".repeat(64)),
+            now
+        )),
+        "Mailgun webhook timestamp is outside the allowed tolerance window."
+    );
+    assert_eq!(
+        refusal(&verify_mailgun_event(
+            "key",
+            &sig("not-a-ts", "t", &"a".repeat(64)),
+            now
+        )),
+        "Mailgun signature timestamp is not valid."
     );
 }
 

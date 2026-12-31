@@ -875,14 +875,30 @@ services:
     volumes:
       - server-secrets:/run/oneuptime-secrets
       - agent-secrets:/run/oneuptime-agent-secrets
+      - postgres-secrets:/run/oneuptime-postgres-secrets
+      - clickhouse-secrets:/run/oneuptime-clickhouse-secrets
+      - valkey-secrets:/run/oneuptime-valkey-secrets
+      - ingress-secrets:/run/oneuptime-ingress-secrets
       - *trusted-ca-certificates-file
     command:
       - /bin/sh
       - -c
       - |
         set -eu
-        mkdir -p /run/oneuptime-secrets /run/oneuptime-agent-secrets
-        chmod 755 /run/oneuptime-secrets /run/oneuptime-agent-secrets
+        mkdir -p \
+          /run/oneuptime-secrets \
+          /run/oneuptime-agent-secrets \
+          /run/oneuptime-postgres-secrets \
+          /run/oneuptime-clickhouse-secrets \
+          /run/oneuptime-valkey-secrets \
+          /run/oneuptime-ingress-secrets
+        chmod 755 \
+          /run/oneuptime-secrets \
+          /run/oneuptime-agent-secrets \
+          /run/oneuptime-postgres-secrets \
+          /run/oneuptime-clickhouse-secrets \
+          /run/oneuptime-valkey-secrets \
+          /run/oneuptime-ingress-secrets
 
         gen_secret() {
           od -An -N32 -tx1 /dev/urandom | tr -d ' \n'
@@ -909,7 +925,26 @@ services:
         ensure_secret /run/oneuptime-secrets REGISTER_PROBE_KEY "$${REGISTER_PROBE_KEY:-}"
         ensure_secret /run/oneuptime-secrets GLOBAL_RUNNER_KEY "$${GLOBAL_RUNNER_KEY:-}"
 
-        # Mirror only probe/runner keys into the least-privilege agent volume.
+        # Mirror only each service's minimum required secrets into its own
+        # least-privilege volume so datastores, ingress, probes, and runners
+        # never receive unrelated credentials.
+        cp /run/oneuptime-secrets/DATABASE_PASSWORD /run/oneuptime-postgres-secrets/DATABASE_PASSWORD
+        chmod 644 /run/oneuptime-postgres-secrets/DATABASE_PASSWORD
+
+        cp /run/oneuptime-secrets/CLICKHOUSE_PASSWORD /run/oneuptime-clickhouse-secrets/CLICKHOUSE_PASSWORD
+        chmod 644 /run/oneuptime-clickhouse-secrets/CLICKHOUSE_PASSWORD
+
+        cp /run/oneuptime-secrets/VALKEY_PASSWORD /run/oneuptime-valkey-secrets/VALKEY_PASSWORD
+        chmod 644 /run/oneuptime-valkey-secrets/VALKEY_PASSWORD
+
+        cp /run/oneuptime-secrets/ONEUPTIME_SECRET /run/oneuptime-ingress-secrets/ONEUPTIME_SECRET
+        cp /run/oneuptime-secrets/ENCRYPTION_SECRET /run/oneuptime-ingress-secrets/ENCRYPTION_SECRET
+        cp /run/oneuptime-secrets/DATABASE_PASSWORD /run/oneuptime-ingress-secrets/DATABASE_PASSWORD
+        chmod 644 \
+          /run/oneuptime-ingress-secrets/ONEUPTIME_SECRET \
+          /run/oneuptime-ingress-secrets/ENCRYPTION_SECRET \
+          /run/oneuptime-ingress-secrets/DATABASE_PASSWORD
+
         cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
         cp /run/oneuptime-secrets/GLOBAL_RUNNER_KEY /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
         ensure_secret /run/oneuptime-agent-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
@@ -918,7 +953,7 @@ services:
 
   # >>> Services written by Scripts/Install/GenerateQuickstart.js from the full install's: do not change by hand.
   # Valkey as the full install runs it (docker-compose.base.yml), with its
-  # password from the server-secrets volume. VALKEY_APPEND_ONLY=yes in .env
+  # password from the least-privilege valkey-secrets volume. VALKEY_APPEND_ONLY=yes in .env
   # keeps what it holds - caches, locks and counts - across a restart of it,
   # in an append-only file in the valkey volume. The jobs waiting to run, and
   # all else that must not be lost, are in PostgreSQL.
@@ -940,7 +975,7 @@ services:
       VALKEY_MAX_MEMORY: "${VALKEY_MAX_MEMORY:-2gb}"
     volumes:
       - valkey:/data
-      - server-secrets:/run/oneuptime-secrets:ro
+      - valkey-secrets:/run/oneuptime-secrets:ro
     command: >-
       sh -c 'VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)";
       umask 077;
@@ -1035,7 +1070,7 @@ services:
         exec /entrypoint.sh
     volumes:
       - clickhouse:/var/lib/clickhouse/
-      - server-secrets:/run/oneuptime-secrets:ro
+      - clickhouse-secrets:/run/oneuptime-secrets:ro
     configs:
       - source: clickhouse_cluster
         target: /etc/clickhouse-server/config.d/cluster.xml
@@ -1132,7 +1167,7 @@ services:
       POSTGRES_DB: ${DATABASE_NAME:-oneuptimedb}
     volumes:
       - postgres:/var/lib/postgresql/data
-      - server-secrets:/run/oneuptime-secrets:ro
+      - postgres-secrets:/run/oneuptime-secrets:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -p 5432 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
       interval: 10s
@@ -1218,7 +1253,7 @@ services:
       - "${STATUS_PAGE_HTTPS_PORT:-443}:7850"
       - "${ONEUPTIME_OTLP_GRPC_PORT:-127.0.0.1:}:4317"
     volumes:
-      - server-secrets:/run/oneuptime-secrets:ro
+      - ingress-secrets:/run/oneuptime-secrets:ro
       - *trusted-ca-certificates-file
       - *certs-folder
     command:
@@ -1229,11 +1264,6 @@ services:
         export ONEUPTIME_SECRET="$$(cat /run/oneuptime-secrets/ONEUPTIME_SECRET)"
         export ENCRYPTION_SECRET="$$(cat /run/oneuptime-secrets/ENCRYPTION_SECRET)"
         export DATABASE_PASSWORD="$$(cat /run/oneuptime-secrets/DATABASE_PASSWORD)"
-        export CLICKHOUSE_PASSWORD="$$(cat /run/oneuptime-secrets/CLICKHOUSE_PASSWORD)"
-        export VALKEY_PASSWORD="$$(cat /run/oneuptime-secrets/VALKEY_PASSWORD)"
-        export REDIS_PASSWORD="$$VALKEY_PASSWORD"
-        export REGISTER_PROBE_KEY="$$(cat /run/oneuptime-secrets/REGISTER_PROBE_KEY)"
-        export GLOBAL_RUNNER_KEY="$$(cat /run/oneuptime-secrets/GLOBAL_RUNNER_KEY)"
         exec ./run.sh
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-7851}/status/ready\" >/dev/null"]
@@ -1335,6 +1365,10 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     networks:
       - oneuptime
     deploy:
@@ -1541,6 +1575,10 @@ volumes:
   clickhouse:
   server-secrets:
   agent-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:

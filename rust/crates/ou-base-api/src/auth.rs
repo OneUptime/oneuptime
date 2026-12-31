@@ -900,36 +900,56 @@ async fn authenticate_session(
         }
         props.user_team_ids = resolver.get_user_team_ids(&session.user_id, tid).await?;
     } else if multi_tenant {
-        for pid in &global.project_ids {
-            let Some(project) = resolver.get_project(pid).await? else {
-                continue;
-            };
-            if project.is_blocked && !session.is_master_admin {
-                continue;
-            }
-            if project.requires_sso {
-                let sso = resolver
-                    .check_project_sso(&session.user_id, pid, &input.headers)
-                    .await?;
-                if sso == SsoCheckStatus::Awaited {
-                    props
-                        .user_tenant_access_permission
-                        .insert(pid.to_ascii_lowercase(), sso_sign_in_awaited_access());
-                    continue;
-                }
-            }
-            if let Some(tp) = resolver
-                .get_user_tenant_permissions(&session.user_id, pid)
-                .await?
-            {
-                props
-                    .user_tenant_access_permission
-                    .insert(pid.to_ascii_lowercase(), tp);
-            }
-        }
+        populate_across_projects_access(
+            resolver,
+            &session.user_id,
+            session.is_master_admin,
+            &global.project_ids,
+            &input.headers,
+            &mut props,
+        )
+        .await?;
     }
     props.user_global_access_permission = Some(global);
     Ok(props)
+}
+
+/// Resolves project standing (`is_blocked`, `requires_sso`) and tenant permissions across
+/// `project_ids` for cross-project reads (explicit `is-multi-tenant-query` requests and
+/// tenantless `reads_as_oneself` reads on `CurrentUser`-readable tenant tables). Blocked
+/// projects are omitted for non-master-admins and SSO-awaiting projects receive
+/// `sso_sign_in_awaited_access()` so downstream RBAC skips them.
+pub(crate) async fn populate_across_projects_access(
+    resolver: &dyn AuthResolver,
+    user_id: &str,
+    is_master_admin: bool,
+    project_ids: &[String],
+    headers: &HeaderMap,
+    props: &mut InteractionProps,
+) -> Result<(), DbError> {
+    for pid in project_ids {
+        let Some(project) = resolver.get_project(pid).await? else {
+            continue;
+        };
+        if project.is_blocked && !is_master_admin {
+            continue;
+        }
+        if project.requires_sso {
+            let sso = resolver.check_project_sso(user_id, pid, headers).await?;
+            if sso == SsoCheckStatus::Awaited {
+                props
+                    .user_tenant_access_permission
+                    .insert(pid.to_ascii_lowercase(), sso_sign_in_awaited_access());
+                continue;
+            }
+        }
+        if let Some(tp) = resolver.get_user_tenant_permissions(user_id, pid).await? {
+            props
+                .user_tenant_access_permission
+                .insert(pid.to_ascii_lowercase(), tp);
+        }
+    }
+    Ok(())
 }
 
 /// How many projects' sign-in rules one request reads at once.

@@ -221,9 +221,14 @@ fn a_caller_here_only_as_themselves_creates_rows_only_for_themselves(
         Err(another)
     );
 
-    // A member may add another member's profile; a viewer is here only as themselves.
+    // An admin may add another member's profile; a regular member or viewer is here only as themselves.
+    let admin = user_with_perms(P1, vec![UserPermission::allow("ProjectAdmin")]);
     let theirs = json!({"userId": U2, "projectId": P1});
-    assert_eq!(create(profile, &member, json!({"userId": U2}))?, theirs);
+    assert_eq!(create(profile, &admin, json!({"userId": U2}))?, theirs);
+    let member_refused = create(profile, &member, json!({"userId": U2}))
+        .err()
+        .ok_or("member refused")?;
+    assert!(matches!(member_refused, DbError::NotAuthorized(_)));
     let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
     let refused = create(profile, &viewer, json!({"userId": U2}))
         .err()

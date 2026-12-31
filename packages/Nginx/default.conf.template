@@ -9,6 +9,11 @@ server_names_hash_max_size ${SERVER_NAMES_HASH_MAX_SIZE};
 ## SecP256r1MLKEM768, SecP384r1MLKEM1024) prioritized ahead of classical ECDHE
 ## fallback; normalized and validated by envsubst-on-templates.sh.
 ssl_protocols ${NGINX_SSL_PROTOCOLS};
+## Restrict TLS 1.2 exclusively to forward-secret ECDHE AEAD suites (Mozilla
+## Intermediate; no static RSA key exchange, no CBC/SHA-1). TLS 1.3 cipher
+## suites are negotiated independently per RFC 8446.
+ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;
+ssl_prefer_server_ciphers off;
 ssl_ecdh_curve ${NGINX_SSL_ECDH_CURVE};
 
 ## Upstream connection pools for the app backend. The block below is kept only
@@ -278,7 +283,14 @@ map "$request_method:$uri" $oneuptime_custom_domain_blocked {
     default                                                     0;
 
     # Explicit custom-domain APIs, ACME, any-host ingest, and credential-bearing URLs.
-    "~*^[^:]+:/(status-page-api|status-page-identity-api|status-page-sso-api|status-page-oidc-api|public-dashboard-api)/" 0;
+    # /status-page-api/* and /public-dashboard-api/* rewrite onto /api/status-page/*
+    # and /api/dashboard/* where BaseAPI CRUD and admin routes also live, so only
+    # viewer/public sub-routes are allowlisted here; everything else under those
+    # two prefixes is blocked below.
+    "~*^[^:]+:/(status-page-identity-api|status-page-sso-api|status-page-oidc-api)/" 0;
+    "~*^[^:]+:/status-page-api/(overview|summary|master-page|master-password|seo|favicon|logo|dark-theme-logo|cover-image|badge|incidents|episodes|announcements|scheduled-maintenance-events|resources|uptime|domain|sso|oidc|cname-verification|custom-domain-readiness|\.well-known|subscribe|manage-subscription|confirm-subscription|unsubscribe|update-subscription|get-subscription|forms|incident-public-note/attachment|incident-episode-public-note/attachment|incident/postmortem/attachment|scheduled-maintenance-public-note/attachment|status-page-announcement/attachment)(/|$)" 0;
+    "~*^[^:]+:/public-dashboard-api/(seo|favicon|logo|dark-theme-logo|overview|domain|metadata|view-config|attribute-values|metric-types|metrics-aggregate|slo-history-aggregate|promql-query|master-password|resource-list|private-user|cname-verification)(/|$)" 0;
+    "~*^[^:]+:/(status-page-api|public-dashboard-api)(/|$)"     1;
     "~*^[^:]+:/(otlp|telemetry|probe-ingest|ingestor|incoming-request-ingest|\.well-known)(/|$)" 0;
     "~*^[^:]+:/api/form/custom-domain(/|$)"                     0;
     "~*^[^:]+:/api/form/private-user/"                          0;
@@ -943,6 +955,53 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
     }
     # END status-page-proxy-cache
 
+    # Plain-HTTP exceptions for custom-domain CNAME and readiness checks run
+    # before a status page or dashboard custom domain has a TLS certificate
+    # (mirrors /api/form/custom-domain/cname-verification/ below).
+    location /status-page-api/cname-verification/ {
+        resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+        proxy_set_header X-Request-Id $oneuptime_request_id;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
+    location /status-page-api/custom-domain-readiness/ {
+        resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
+        set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $visitor_scheme;
+        proxy_set_header X-Request-Id $oneuptime_request_id;
+
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # BEGIN edge-rate-limit
+        limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
+        limit_req_status 429;
+        # END edge-rate-limit
+
+        rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
+        proxy_pass ${BACKEND_APP_TARGET};
+    }
+
     location /status-page-api/ {
         resolver ${NGINX_RESOLVER} valid=${NGINX_RESOLVER_VALID};
         set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
@@ -957,6 +1016,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
         # BEGIN edge-rate-limit
         limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
         limit_req_status 429;
@@ -969,6 +1032,9 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         location ~* ^/status-page-api/((get-subscription|resources|unsubscribe|update-subscription)/[^/]+/[^/]+|confirm-subscription)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
+            if ($billing_enabled = true) {
+                return 301 https://$host$request_uri;
+            }
             rewrite ^/status-page-api/(.*)$ /api/status-page/$1 break;
             proxy_pass ${BACKEND_APP_TARGET};
         }
@@ -991,6 +1057,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
 
         # BEGIN edge-rate-limit
         limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
@@ -1017,6 +1087,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
         rewrite ^/status-page-sso-api/(.*)$ /api/identity/status-page-sso/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
     }
@@ -1034,6 +1108,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
 
         rewrite ^/status-page-oidc-api/(.*)$ /api/identity/status-page-oidc/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
@@ -1053,6 +1131,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
         rewrite ^/status-page-identity-api/(.*)$ /api/identity/status-page/$1 break;
         proxy_pass ${BACKEND_APP_TARGET};
     }
@@ -1070,6 +1152,10 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_http_version 1.1;
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
+
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
 
         # BEGIN edge-rate-limit
         limit_req zone=edge_public_limit burst=${NGINX_EDGE_RATE_LIMIT_BURST} nodelay;
@@ -1094,13 +1180,24 @@ ${NGINX_IPV6_LISTEN_DEFAULT_DIRECTIVE}
         proxy_set_header Upgrade $http_upgrade;
         proxy_set_header Connection $connection_upgrade;
 
-        proxy_pass ${BACKEND_APP_TARGET};
+        if ($billing_enabled = true) {
+            return 301 https://$host$request_uri;
+        }
+
+        if ($billing_enabled != true) {
+            proxy_pass ${BACKEND_APP_TARGET};
+        }
 
         # A key in the address: no error line holds it (nginx.conf).
         location ~* ^/public-dashboard/[^/]+/(reset-password|set-password|verify-email|unsubscribe|update-subscription|magic-link-login|enterprise-license)/ {
             error_log /dev/null crit;
             set $backend_app http://${SERVER_APP_HOSTNAME}:${APP_PORT};
-            proxy_pass ${BACKEND_APP_TARGET};
+            if ($billing_enabled = true) {
+                return 301 https://$host$request_uri;
+            }
+            if ($billing_enabled != true) {
+                proxy_pass ${BACKEND_APP_TARGET};
+            }
         }
     }
 
