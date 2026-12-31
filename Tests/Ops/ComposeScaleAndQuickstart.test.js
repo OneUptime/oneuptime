@@ -526,6 +526,34 @@ describe("3 & 4. stop_grace_period, healthchecks, and depends_on ordering", () =
 });
 
 describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
+  /*
+   * Compose merges an override's list into the file's, and before 5.6 refuses
+   * the whole configuration when the same item is then in it twice. An
+   * override commonly has "no-new-privileges:true", so no file here may.
+   */
+  test("a server whose override file sets no-new-privileges:true still starts", () => {
+    for (const file of [
+      "docker-compose.base.yml",
+      "docker-compose.scale.yml",
+      "compose.quickstart.yml",
+    ]) {
+      const hardened = Object.values(readCompose(file).services)
+        .map((service) => {
+          return service.security_opt || [];
+        })
+        .filter((options) => {
+          return options.join(" ").includes("no-new-privileges");
+        });
+
+      expect(hardened.length).toBeGreaterThan(0);
+
+      for (const options of hardened) {
+        expect(options).toContain("no-new-privileges=true");
+        expect(options).not.toContain("no-new-privileges:true");
+      }
+    }
+  });
+
   const scale = readCompose("docker-compose.scale.yml");
   const quickstart = readCompose("compose.quickstart.yml");
   const helmValues = readCompose("HelmChart/Public/oneuptime/values.yaml");
@@ -680,7 +708,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     expect(quickstart.services["global-runner"].security_opt).toBeUndefined();
     expect(quickstart.services.app.cap_drop).toEqual(["ALL"]);
     expect(quickstart.services.app.security_opt).toEqual([
-      "no-new-privileges:true",
+      "no-new-privileges=true",
     ]);
     expect(quickstart.services.ingress.cap_drop).toEqual(["ALL"]);
     expect(quickstart.services.ingress.cap_add).toEqual([
@@ -690,7 +718,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       "SETGID",
     ]);
     expect(quickstart.services.ingress.security_opt).toEqual([
-      "no-new-privileges:true",
+      "no-new-privileges=true",
     ]);
 
     // No datastore ports published; all services define stop_grace_period and healthchecks.
