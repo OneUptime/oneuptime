@@ -620,7 +620,8 @@ if python3 "${MARKETPLACE_DIR}/build.py" --marketplace aws-eks-addon --version "
     # value (kubeletstats.nodesProxy), and CIS 5.1.10 then passes; the pod list is read with
     # nodes/pods, which the role always grants.
     agent_role_grants() {
-        # agent_role_grants <rendered.yaml> <resource> -> yes or no, of the agent's own ClusterRole
+        # agent_role_grants <rendered.yaml> <resource> -> yes or no, of the agent's own ClusterRole,
+        # or of the one that holds nodes/proxy alone, for the service accounts that need it
         python3 - "$1" "$2" <<'PY'
 import sys
 
@@ -632,7 +633,14 @@ roles = [
 ]
 if len(roles) != 1:
     sys.exit(f"{rendered}: {len(roles)} ClusterRoles named kubernetes-agent")
-print("yes" if f"\n      - {resource}\n" in roles[0] else "no")
+if "\n      - nodes/proxy\n" in roles[0]:
+    sys.exit(f"{rendered}: the role of every workload of the agent grants nodes/proxy")
+roles += [
+    doc
+    for doc in open(rendered, encoding="utf-8").read().split("\n---\n")
+    if "\nkind: ClusterRole\n" in "\n" + doc and "\n  name: kubernetes-agent-nodes-proxy\n" in doc
+]
+print("yes" if any(f"\n      - {resource}\n" in role for role in roles) else "no")
 PY
     }
 

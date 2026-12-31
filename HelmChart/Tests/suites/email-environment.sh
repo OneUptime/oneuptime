@@ -151,9 +151,7 @@ SECRET_SETTINGS=(
 # denied -- the settings.
 EXPECTED_WORKLOADS=(
     Deployment@oneuptime-app
-    Deployment@oneuptime-home
     Deployment@oneuptime-telemetry-writer
-    Deployment@oneuptime-test-server
     Deployment@oneuptime-worker
     Job@oneuptime-migrate-1
 )
