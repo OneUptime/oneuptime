@@ -1437,7 +1437,11 @@ describe("Scheduled maintenance overview page", () => {
       const text: MaintenanceWindowText = UptimeMaintenanceUtil.getWindowText({
         startsAt: event.startsAt!,
         endsAt: event.endsAt!,
-        showYear: false,
+        // With the year when it is not all in this one, as on New Year's Eve.
+        showYear: !OneUptimeDate.isWindowInTheCurrentYear({
+          start: event.startsAt!,
+          end: event.endsAt!,
+        }),
       })!;
 
       expect(times).toHaveTextContent(`${text.start} – ${text.end}`);
