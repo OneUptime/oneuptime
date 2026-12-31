@@ -5,6 +5,7 @@ use crate::data_observability::{
     default_data_observability_ssrf_policy, open_sql_server, resolve_and_pin_host, AllowedHosts,
 };
 use ou_data_source_reader::sql_server::{SqlServerClient, SqlServerTarget};
+use std::net::IpAddr;
 use tiberius::{ColumnData, Query as TdsQuery};
 
 // ============================================================================
@@ -93,6 +94,26 @@ pub(super) enum SqlSamplerSession {
     SqlServer(Box<SqlServerClient>),
 }
 
+/// Connects to the first of `addresses` that answers. What it answers is final, also when it is
+/// a refusal; when none does, the first address says why.
+pub(crate) async fn connect_mysql_at(
+    options: &MySqlConnectOptions,
+    addresses: &[IpAddr],
+) -> Result<MySqlConnection, String> {
+    let mut unreachable = None;
+    for address in addresses {
+        let pinned = options.clone().host(&address.to_string());
+        let why = match tokio::time::timeout(CONNECT_TIMEOUT, connect_mysql(&pinned)).await {
+            Ok(Ok(connection)) => return Ok(connection),
+            Ok(Err(error @ sqlx::Error::Io(_))) => mysql_error(error).to_string(),
+            Ok(Err(refusal)) => return Err(mysql_error(refusal).to_string()),
+            Err(_) => "Connecting to MySQL timed out.".to_string(),
+        };
+        unreachable.get_or_insert(why);
+    }
+    Err(unreachable.unwrap_or_else(|| "Connecting to MySQL failed.".to_string()))
+}
+
 impl SqlSamplerSession {
     async fn open(
         engine: &str,
@@ -142,24 +163,7 @@ impl SqlSamplerSession {
                 }
                 let approved =
                     resolve_and_pin_host(options.get_host(), options.get_port(), &policy).await?;
-                let mut opened = None;
-                let mut last_error = None;
-                for address in approved {
-                    let pinned = options.clone().host(&address.to_string());
-                    match tokio::time::timeout(CONNECT_TIMEOUT, connect_mysql(&pinned)).await {
-                        Ok(Ok(conn)) => {
-                            opened = Some(conn);
-                            break;
-                        }
-                        Ok(Err(e)) => last_error = Some(mysql_error(e).to_string()),
-                        Err(_) => {
-                            last_error = Some("Connecting to MySQL timed out.".to_string());
-                        }
-                    }
-                }
-                let mut conn = opened.ok_or_else(|| {
-                    last_error.unwrap_or_else(|| "Connecting to MySQL failed.".to_string())
-                })?;
+                let mut conn = connect_mysql_at(&options, &approved).await?;
                 let setup = async {
                     conn.execute(sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY"))
                         .await?;
