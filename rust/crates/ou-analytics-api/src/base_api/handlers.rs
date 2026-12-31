@@ -284,7 +284,8 @@ pub(super) async fn handle_aggregate(
             &req.sort,
             &req.group_by,
             Some(&req.aggregate_column_name),
-        );
+        )
+        .with_column(&req.aggregation_timestamp_column_name);
         if !reads_everything(&props)
             && hidden.any()
             && hold_audit_log_query_to_reader(&state, table, &mut req.query, &props, hidden.values)

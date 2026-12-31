@@ -403,7 +403,10 @@ class User extends UserModel {
     read: [],
     update: [],
   })
-  @TableColumn({ type: TableColumnType.ShortText })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    secret: true,
+  })
   public webauthnRegistrationChallenge?: string = undefined;
 
   @ColumnAccessControl({
@@ -419,7 +422,10 @@ class User extends UserModel {
     read: [],
     update: [],
   })
-  @TableColumn({ type: TableColumnType.ShortText })
+  @TableColumn({
+    type: TableColumnType.ShortText,
+    secret: true,
+  })
   public webauthnAuthenticationChallenge?: string = undefined;
 
   @ColumnAccessControl({
@@ -563,6 +569,7 @@ class User extends UserModel {
   @TableColumn({
     type: TableColumnType.OTP,
     computed: true,
+    secret: true,
   })
   public alertPhoneVerificationCode?: string = undefined;
 

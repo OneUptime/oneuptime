@@ -1715,10 +1715,16 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    # Mirrors Helm _security-context.tpl: drops all Linux capabilities except
+    # SETUID, SETGID, and KILL and omits no-new-privileges so the setuid
+    # javascript-sandbox launcher can isolate each tenant's JS runbook step
+    # under its own ephemeral UID.
     cap_drop:
       - ALL
-    security_opt:
-      - no-new-privileges:true
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
@@ -1829,6 +1835,15 @@ services:
   ingress:
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
     networks:
       - oneuptime
     # nginx reuses its connections to the app (NGINX_UPSTREAM_KEEPALIVE below).

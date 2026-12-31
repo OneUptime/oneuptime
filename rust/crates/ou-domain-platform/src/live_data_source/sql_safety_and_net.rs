@@ -13,7 +13,8 @@ use ou_database_agent::statements::{
     beyond_one_select, has_balanced_parens, has_clickhouse_inline_settings,
     strip_sql_comments_and_literals_for_dialect,
     strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
-    CLICKHOUSE_FORBIDDEN_CALLS as FORBIDDEN_SQL_CALL_FUNCTIONS, FORBIDDEN_SQL_FUNCTIONS_ALWAYS,
+    CLICKHOUSE_FORBIDDEN_CALLS as FORBIDDEN_SQL_CALL_FUNCTIONS, FORBIDDEN_ORACLE_MEMBER_PACKAGES,
+    FORBIDDEN_SQL_FUNCTIONS_ALWAYS,
 };
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
@@ -195,20 +196,7 @@ fn check_quoted_forbidden_calls(without_strings: &str) -> Result<(), String> {
         }
         if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str())
             && (called
-                || (member_access
-                    && matches!(
-                        lower.as_str(),
-                        "utl_http"
-                            | "httpuritype"
-                            | "utl_inaddr"
-                            | "utl_tcp"
-                            | "utl_smtp"
-                            | "utl_file"
-                            | "dbms_ldap"
-                            | "dbms_xmlgen"
-                            | "dbms_sql"
-                            | "xmltype"
-                    )))
+                || (member_access && FORBIDDEN_ORACLE_MEMBER_PACKAGES.contains(&lower.as_str())))
         {
             return Err(format!(
                 "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."

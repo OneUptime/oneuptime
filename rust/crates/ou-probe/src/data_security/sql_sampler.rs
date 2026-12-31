@@ -134,6 +134,12 @@ impl SqlSamplerSession {
                     .await
                     .map_err(|e| e.to_string())?
                     .statement_cache_capacity(0);
+                if options.get_socket().is_some() {
+                    return Err(
+                        "Unix socket paths are not allowed in MySQL data security sampling."
+                            .to_string(),
+                    );
+                }
                 let approved =
                     resolve_and_pin_host(options.get_host(), options.get_port(), &policy).await?;
                 let mut opened = None;

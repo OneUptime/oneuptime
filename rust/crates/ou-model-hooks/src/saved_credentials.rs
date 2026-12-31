@@ -460,6 +460,31 @@ fn is_filled(value: Option<&Value>) -> bool {
     }
 }
 
+/// Whether a column value sent in an update payload replaces or explicitly clears (`Value::Null`)
+/// a stored credential, rather than omitting it or passing an empty/whitespace string (or typed
+/// wire wrapper with an empty string) that `PgService::protect_write_columns` strips while
+/// keeping the existing encrypted credential in PostgreSQL.
+fn replaces_or_clears_column(value: Option<&Value>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let unwrapped = unwrap_typed_wire_scalar(value).unwrap_or_else(|_| value.clone());
+    match unwrapped {
+        Value::Null => true,
+        Value::String(text) => !js::trim(&text).is_empty(),
+        Value::Object(entries)
+            if entries.contains_key("_type") && entries.contains_key("value") =>
+        {
+            match entries.get("value") {
+                Some(Value::Null) => true,
+                Some(Value::String(text)) => !js::trim(text).is_empty(),
+                _ => false,
+            }
+        }
+        _ => true,
+    }
+}
+
 /// What a form calls a credential, as a sentence says it: `API Token` is `API token` there.
 fn in_a_sentence(title: &str) -> String {
     let is_a_name = |word: &str| word.chars().skip(1).any(char::is_uppercase);
@@ -532,13 +557,19 @@ impl Setting {
     }
 
     /// The same for a setting that is kept in columns, `row` with `data` written over it.
+    ///
+    /// A column only satisfies the re-entry requirement when `data` explicitly clears it
+    /// (`Value::Null`) or provides a non-empty replacement that `PgService::protect_write_columns`
+    /// will actually write rather than silently dropping as `""`.
     fn check_columns(&self, row: &PgRow, data: &PgRow) -> Result<(), String> {
         let mut changed = row.clone();
         changed.extend(data.clone());
         let moved = self.moved(row, &changed).into_iter();
         let kept = moved
             .flat_map(|binding| binding.credentials.columns())
-            .filter(|(column, _)| !data.contains_key(*column) && is_filled(row.get(*column)));
+            .filter(|(column, _)| {
+                !replaces_or_clears_column(data.get(*column)) && is_filled(row.get(*column))
+            });
         ask_for(kept.map(|(_, name)| name.to_string()))
     }
 

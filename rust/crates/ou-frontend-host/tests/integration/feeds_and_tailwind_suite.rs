@@ -1048,6 +1048,7 @@ async fn http_handlers_for_rss_maintenance_ics_llms_txt_and_head() -> TestResult
         title: "Latency Metrics".to_string(),
         description: "SLO charts".to_string(),
         theme: "dark".to_string(),
+        is_open_to_everyone: true,
         is_private_or_missing: false,
     };
     resolver

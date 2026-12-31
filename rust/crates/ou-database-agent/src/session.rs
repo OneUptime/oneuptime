@@ -249,6 +249,11 @@ impl ReadOnlySession {
         approved: Option<&[IpAddr]>,
         explain: impl Fn(sqlx::Error) -> SessionError,
     ) -> Result<Self, SessionError> {
+        if approved.is_some() && options.get_socket().is_some() {
+            return Err(SessionError(
+                "Unix socket paths cannot be used with IP-pinned MySQL connections.".to_string(),
+            ));
+        }
         let options = options.statement_cache_capacity(0);
         let ways = match approved {
             Some(approved) => approved

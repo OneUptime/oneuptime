@@ -271,11 +271,24 @@ setup_gomplate() {
         # `<'"); worse, the poisoned file then existed, so the outer retry saw
         # gomplate as installed and skipped the re-download, failing every
         # attempt identically.
+        local GOMPLATE_OS
+        GOMPLATE_OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+        local EXPECTED_SHA256=""
+        case "${GOMPLATE_OS}-${ARCHITECTURE}" in
+            "linux-amd64") EXPECTED_SHA256="edd7e578094a08e97552d002e84cce576b4df61bb6e29724c2026dc9c9afbc38" ;;
+            "linux-arm64") EXPECTED_SHA256="d1fff4b99629fe9186c5ec2ecb1307a3370a1101343b457ef19ae947f2def480" ;;
+            "darwin-amd64") EXPECTED_SHA256="c16574f309311f2ee5edd136634e5ab6a78c218f30c5f698f76038e173a7747d" ;;
+            "darwin-arm64") EXPECTED_SHA256="4a7d11174755ca72aa01728d5d7a33e438801dc6cb5149d430c27cbba3131e8f" ;;
+            *)
+                print_error "No pinned SHA-256 digest for gomplate v${GOMPLATE_VERSION} on ${GOMPLATE_OS}-${ARCHITECTURE}."
+                return 1
+                ;;
+        esac
         local GOMPLATE_TMP
         GOMPLATE_TMP=$(mktemp)
         if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
             -o "$GOMPLATE_TMP" \
-            "https://github.com/hairyhenderson/gomplate/releases/download/v${GOMPLATE_VERSION}/gomplate_$(uname -s)-$ARCHITECTURE"; then
+            "https://github.com/hairyhenderson/gomplate/releases/download/v${GOMPLATE_VERSION}/gomplate_${GOMPLATE_OS}-${ARCHITECTURE}"; then
             rm -f "$GOMPLATE_TMP"
             print_error "Failed to download gomplate v${GOMPLATE_VERSION}."
             return 1
@@ -286,24 +299,17 @@ setup_gomplate() {
             print_error "Downloaded gomplate is not a valid binary (got an error page?)."
             return 1
         fi
-        # Verify pinned SHA-256 digest (matching .github/actions/setup-gomplate/action.yml).
-        local EXPECTED_SHA256=""
-        case "$(uname -s)-$ARCHITECTURE" in
-            "Linux-amd64") EXPECTED_SHA256="edd7e578094a08e97552d002e84cce576b4df61bb6e29724c2026dc9c9afbc38" ;;
-            "Linux-arm64") EXPECTED_SHA256="d1fff4b99629fe9186c5ec2ecb1307a3370a1101343b457ef19ae947f2def480" ;;
-        esac
-        if [ -n "$EXPECTED_SHA256" ]; then
-            local ACTUAL_SHA256
-            if command_exists sha256sum; then
-                ACTUAL_SHA256=$(sha256sum "$GOMPLATE_TMP" | awk '{print $1}')
-            else
-                ACTUAL_SHA256=$(shasum -a 256 "$GOMPLATE_TMP" | awk '{print $1}')
-            fi
-            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
-                rm -f "$GOMPLATE_TMP"
-                print_error "gomplate SHA-256 mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})."
-                return 1
-            fi
+        # Verify pinned SHA-256 digest (fail closed — matching .github/actions/setup-gomplate/action.yml).
+        local ACTUAL_SHA256
+        if command_exists sha256sum; then
+            ACTUAL_SHA256=$(sha256sum "$GOMPLATE_TMP" | awk '{print $1}')
+        else
+            ACTUAL_SHA256=$(shasum -a 256 "$GOMPLATE_TMP" | awk '{print $1}')
+        fi
+        if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            rm -f "$GOMPLATE_TMP"
+            print_error "gomplate SHA-256 mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})."
+            return 1
         fi
         sudo install -m 755 "$GOMPLATE_TMP" /usr/local/bin/gomplate
         rm -f "$GOMPLATE_TMP"

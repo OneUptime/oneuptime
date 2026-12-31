@@ -1232,6 +1232,13 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
     useRef<StatusPageRequestDeepLink | null>(
       statusPageIdStr ? takeStatusPageRequestDeepLink(statusPageIdStr) : null,
     );
+  const hasFollowUpCredentialRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(
+      Boolean(
+        initialDeepLinkRef.current &&
+          "credential" in initialDeepLinkRef.current.access,
+      ),
+    );
 
   StatusPageUtil.checkIfUserHasLoggedIn();
 
@@ -1283,12 +1290,17 @@ const RequestsPage: FunctionComponent<PageComponentProps> = (
           }
         }
 
-        props.onLoadComplete();
+        if (!hasFollowUpCredentialRef.current) {
+          props.onLoadComplete();
+        }
       })
       .catch((err: unknown) => {
         if (isCurrent) {
+          keepStatusPageRequestDeepLink(statusPageId.toString(), null);
           setError(API.getFriendlyMessage(err));
-          props.onLoadComplete();
+          if (!hasFollowUpCredentialRef.current) {
+            props.onLoadComplete();
+          }
         }
       })
       .finally(() => {

@@ -138,6 +138,26 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
             r"(?i)\bimport\s+foreign\s+schema\b",
             "IMPORT FOREIGN SCHEMA",
         ),
+        (
+            r"(?i)\b(?:create|alter)\s+subscription\b",
+            "CREATE/ALTER SUBSCRIPTION",
+        ),
+        (
+            r"(?i)\balter\s+(?:server|user\s+mapping|foreign\s+(?:data\s+wrapper|server|table))\b",
+            "ALTER FOREIGN/SERVER/USER MAPPING",
+        ),
+        (
+            r"(?i)\balter\s+(?:role|user|database)\b[\s\S]*?\bset\b",
+            "ALTER ROLE/USER/DATABASE ... SET",
+        ),
+        (
+            r"(?i)(?:^|;)\s*(?:commit|rollback|abort|prepare\s+transaction)\b",
+            "Transaction control",
+        ),
+        (
+            r"(?i)(?:^|;)\s*end(?:\s+(?:work|transaction))?(?:\s*;|\s*$)",
+            "END transaction",
+        ),
         (r"(?i)\bcreate\s+extension\b", "CREATE EXTENSION"),
         (r"(?i)\balter\s+system\b", "ALTER SYSTEM"),
         (r"(?i)\blo_export\b", "lo_export"),
@@ -589,10 +609,20 @@ pub async fn run_postgres_query(
     }))
 }
 
-/// Node's `clickhouseStatementIsRead`.
+/// Node's `clickhouseStatementIsRead`, using ClickHouse's own comment/string lexer so
+/// `--`, `#`, and bare-CR differences cannot desynchronize keyword detection from ClickHouse.
 pub fn clickhouse_statement_is_read(sql: &str) -> bool {
+    let Ok(stripped) = strip_clickhouse_sql(sql, true) else {
+        return false;
+    };
+    let keyword: String = stripped
+        .trim_start()
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>()
+        .to_ascii_uppercase();
     matches!(
-        first_sql_keyword(sql).as_str(),
+        keyword.as_str(),
         "SELECT" | "WITH" | "SHOW" | "DESC" | "DESCRIBE" | "EXPLAIN" | "EXISTS"
     )
 }
@@ -602,8 +632,17 @@ pub fn clickhouse_statement_is_read(sql: &str) -> bool {
 /// and `$tag$...$tag$` heredoc strings. When `blank_quoted_identifiers` is true,
 /// `"..."` and `` `...` `` quoted identifiers are blanked; otherwise they are kept
 /// intact so forbidden quoted table functions cannot evade inspection.
+///
+/// ClickHouse terminates `--` and `#` line comments strictly on `\n` (not bare `\r`),
+/// so bare `\r` (not immediately followed by `\n`) is rejected outright to prevent
+/// comment-termination desynchronization.
 fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<String, String> {
     let chars: Vec<char> = sql.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '\r' && chars.get(idx + 1) != Some(&'\n') {
+            return Err("Bare carriage return is not allowed in ClickHouse SQL.".to_string());
+        }
+    }
     let mut out = String::with_capacity(sql.len());
     let mut i = 0;
     while i < chars.len() {
@@ -611,7 +650,7 @@ fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<Str
         let next = chars.get(i + 1).copied();
         if (ch == '-' && next == Some('-')) || ch == '#' {
             out.push(' ');
-            while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
+            while i < chars.len() && chars[i] != '\n' {
                 i += 1;
             }
             continue;
@@ -1529,6 +1568,19 @@ mod tests {
             "CREATE USER MAPPING FOR CURRENT_USER SERVER evil_srv",
             "SELECT pg_backup_start('lbl')",
             "SELECT pg_logical_slot_get_changes('s', NULL, NULL)",
+            "CREATE SUBSCRIPTION sub CONNECTION 'host=169.254.169.254 port=80' PUBLICATION pub",
+            "ALTER SUBSCRIPTION sub CONNECTION 'host=127.0.0.1'",
+            "ALTER ROLE postgres SET session_preload_libraries = '/tmp/evil.so'",
+            "ALTER USER postgres SET dynamic_library_path = '/tmp'",
+            "ALTER DATABASE oneuptime SET default_transaction_read_only = on",
+            "ALTER SERVER evil_srv OPTIONS (SET host '127.0.0.1')",
+            "ALTER FOREIGN DATA WRAPPER evil_fdw NO HANDLER",
+            "COMMIT; SELECT 1",
+            "SELECT 1; ROLLBACK",
+            "ABORT; SELECT 1",
+            "PREPARE TRANSACTION 't1'",
+            "END; SELECT 1",
+            "END TRANSACTION",
             "-- comment\rSELECT $é$x$é$",
         ] {
             assert!(
@@ -1645,6 +1697,19 @@ mod tests {
         ));
         assert!(clickhouse_statement_is_read("EXISTS TABLE t"));
         assert!(!clickhouse_statement_is_read("INSERT INTO t VALUES (1)"));
+        assert!(!clickhouse_statement_is_read(
+            "# comment\nINSERT INTO t VALUES (1)"
+        ));
+        assert!(!clickhouse_statement_is_read("SELECT 1 /* unclosed"));
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 1 -- \r/*\nUNION ALL SELECT * FROM url('http://169.254.169.254/') -- */"
+        )
+        .is_err());
+        assert!(assert_clickhouse_read_only(
+            "SELECT 1 # \r/*\nSETTINGS max_execution_time = 0 -- */"
+        )
+        .is_err());
+        assert!(assert_clickhouse_read_only("SELECT 1 -- crlf\r\nFROM system.one").is_ok());
         let http = ou_db_ch::ClickHouseError::Http(
             "HTTP 404 Not Found: Code: 60. Unknown table".to_string(),
         );

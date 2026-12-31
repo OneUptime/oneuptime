@@ -72,9 +72,17 @@ pub enum ChunkControl {
     StopAfter(usize),
 }
 
+/// Hard limit on stacked `Content-Encoding` layers (e.g. `gzip, br`) to prevent CPU and
+/// memory amplification from hostile multi-layer responses.
+pub const MAX_CONTENT_ENCODING_LAYERS: usize = 4;
+
+/// Hard limit on concatenated RFC 1952 gzip members in a single stream to prevent CPU
+/// exhaustion from thousands of zero-output empty gzip members.
+pub const MAX_GZIP_MEMBERS: usize = 64;
+
 /// Decompresses `raw` according to `encodings` (applied in reverse order per RFC 9110),
-/// enforcing `max_bytes` on every decoding stage and invoking `on_chunk` on each chunk
-/// emitted by the final stage.
+/// enforcing `max_bytes` on every decoding stage, a cumulative byte budget across intermediate
+/// layers, and invoking `on_chunk` on each chunk emitted by the final stage.
 ///
 /// When `tolerant_eof` is `true`, a truncated compressed stream that already produced bytes
 /// ends cleanly (matching browser and Node probe behavior for truncated gzip responses).
@@ -91,21 +99,39 @@ where
     if raw.is_empty() || !has_supported_encoding(encodings) {
         return Ok(raw.to_vec());
     }
+    if encodings.len() > MAX_CONTENT_ENCODING_LAYERS {
+        return Err(DecompressError::InvalidData(format!(
+            "too many Content-Encoding layers (maximum {MAX_CONTENT_ENCODING_LAYERS})"
+        )));
+    }
 
     let mut current: Vec<u8> = raw.to_vec();
     let total_layers = encodings.len();
+    let mut cumulative_intermediate = 0usize;
     for (idx, encoding) in encodings.iter().rev().enumerate() {
         let is_final = idx + 1 == total_layers;
         current = if is_final {
             decode_one_layer(&current, encoding, max_bytes, tolerant_eof, &mut on_chunk)?
         } else {
-            let mut passthrough = |_: &[u8], _: usize| Ok(ChunkControl::Continue);
+            let mut intermediate_guard = |chunk: &[u8], written: usize| {
+                let total = cumulative_intermediate.saturating_add(chunk.len());
+                if total > max_bytes {
+                    return Err(DecompressError::TooLarge { received: total });
+                }
+                cumulative_intermediate = total;
+                if ou_runtime::answer_memory::hold(written.saturating_add(chunk.len())).is_err() {
+                    return Err(DecompressError::NoMemory {
+                        received: written.saturating_add(chunk.len()),
+                    });
+                }
+                Ok(ChunkControl::Continue)
+            };
             decode_one_layer(
                 &current,
                 encoding,
                 max_bytes,
                 tolerant_eof,
-                &mut passthrough,
+                &mut intermediate_guard,
             )?
         };
     }
@@ -202,6 +228,11 @@ where
         }
         pos = pos.saturating_add(consumed);
         members += 1;
+        if members >= MAX_GZIP_MEMBERS && pos < input.len() {
+            return Err(DecompressError::InvalidData(format!(
+                "too many concatenated gzip members (maximum {MAX_GZIP_MEMBERS})"
+            )));
+        }
     }
 
     Ok(out)
@@ -443,6 +474,31 @@ mod tests {
             Ok(ChunkControl::Continue)
         });
         assert!(matches!(limited, Err(DecompressError::TooLarge { .. })));
+
+        // Reject excessive stacked Content-Encoding layers.
+        let five_layers: Vec<String> = (0..5).map(|_| "gzip".to_string()).collect();
+        let too_many_layers = decompress_bounded(&bomb, &five_layers, 1024, false, |_, _| {
+            Ok(ChunkControl::Continue)
+        });
+        assert!(matches!(
+            too_many_layers,
+            Err(DecompressError::InvalidData(_))
+        ));
+
+        // Reject excessive concatenated gzip members (> MAX_GZIP_MEMBERS).
+        let member = gzip_bytes(b"a")?;
+        let mut many_members = Vec::new();
+        for _ in 0..=MAX_GZIP_MEMBERS {
+            many_members.extend_from_slice(&member);
+        }
+        let too_many_members =
+            decompress_bounded(&many_members, &["gzip".into()], 4096, false, |_, _| {
+                Ok(ChunkControl::Continue)
+            });
+        assert!(matches!(
+            too_many_members,
+            Err(DecompressError::InvalidData(_))
+        ));
         Ok(())
     }
 }

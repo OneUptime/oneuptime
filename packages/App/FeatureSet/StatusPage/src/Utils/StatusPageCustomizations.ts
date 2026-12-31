@@ -1,3 +1,7 @@
+import {
+  clearAllStatusPageRequestDeepLinks,
+  hasPendingStatusPageRequestFollowUp,
+} from "./StatusPageRequestLinkStorage";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 
 export interface StatusPageCustomizationContext {
@@ -42,20 +46,22 @@ export const canRenderStatusPageCustomHtml: (data: {
 }): boolean => {
   return (
     canUseStatusPageCustomizations(data.context) &&
-    !SensitiveUrlToken.isTokenRoute(data.pathname)
+    !SensitiveUrlToken.isTokenRoute(data.pathname) &&
+    !hasPendingStatusPageRequestFollowUp()
   );
 };
 
 /*
  * What the tab lets go of before the page's custom code runs - its
  * JavaScript, or header and footer HTML that can run script: the credential
- * a link to a subscription's manage or unsubscribe page, or a reset password
- * link, left with it (SensitiveUrlToken). No custom code ever runs beside
- * one: the pages that use it run none, and leaving them for a page that does
- * drops it first.
+ * a link to a subscription's manage or unsubscribe page, a reset password
+ * link, or a form follow-up link left with it. No custom code ever runs
+ * beside one: the pages that use it run none, and leaving them for a page
+ * that does drops it first.
  */
 export const releaseCredentialsBeforeCustomCode: () => void = (): void => {
   SensitiveUrlToken.clear();
+  clearAllStatusPageRequestDeepLinks();
 };
 
 export const executeStatusPageCustomJavaScript: (

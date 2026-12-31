@@ -834,9 +834,14 @@ impl<'a> StatementGenerator<'a> {
                 "Unknown aggregate column: {agg_col}"
             )));
         }
-        if self.table.find_column(ts_col).is_none() {
+        let Some(ts_col_desc) = self.table.find_column(ts_col) else {
             return Err(ClickHouseError::BadQuery(format!(
                 "Unknown timestamp column: {ts_col}"
+            )));
+        };
+        if !matches!(ts_col_desc.column_type, "Date" | "DateTime64") {
+            return Err(ClickHouseError::BadQuery(format!(
+                "Invalid timestamp column (not a date/datetime type): {ts_col}"
             )));
         }
 
@@ -1318,6 +1323,15 @@ mod tests {
             .sql
             .contains("ORDER BY __agg_value DESC NULLS LAST"));
         assert!(total_stmt.sql.contains("ASC NULLS LAST, "));
+
+        // R4-DATA-001: aggregate_statement refuses non-date aggregationTimestampColumnName
+        // (such as AuditLog.changes / resourceName) to prevent range-predicate probing.
+        let mut non_date_req = req.clone();
+        non_date_req.aggregation_timestamp_column_name = "severityText".to_string();
+        assert!(matches!(
+            log_gen.to_aggregate_statement(&non_date_req),
+            Err(ClickHouseError::BadQuery(_))
+        ));
         Ok(())
     }
 }

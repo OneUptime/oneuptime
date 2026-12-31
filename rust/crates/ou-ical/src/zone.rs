@@ -9,9 +9,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The most changes of clocks worked out of a calendar's zones. A zone that has had two a year
-/// since 1601, as Exchange writes them, has under a thousand.
-const MAX_CHANGES: u64 = 10_000;
+/// The most changes of clocks worked out of a calendar's zones across the entire `.ics` file.
+/// A zone that has had two a year since 1601, as Exchange writes them, has under a thousand.
+pub(crate) const MAX_CHANGES: u64 = 10_000;
 
 /// A zone a calendar defines: when its clocks change, in order.
 #[derive(Debug)]
@@ -52,12 +52,19 @@ impl Timezone {
         change.offset
     }
 
-    /// The zone `component` defines, its changes worked out up to `horizon`; `changes_left` is
-    /// what the calendar's zones may still take.
-    fn read(component: &Component, horizon: NaiveDateTime, changes_left: &Cell<u64>) -> Self {
+    /// The zone `component` defines, its changes worked out up to `horizon`; `changes_left` and
+    /// `periods_left` are shared across all `VCALENDAR`s in the input.
+    fn read(
+        component: &Component,
+        horizon: NaiveDateTime,
+        changes_left: &Cell<u64>,
+        periods_left: &Cell<u64>,
+    ) -> Self {
         let mut changes = Vec::new();
         for observance in &component.components {
-            changes.extend(changes_of(observance, horizon, changes_left).unwrap_or_default());
+            changes.extend(
+                changes_of(observance, horizon, changes_left, periods_left).unwrap_or_default(),
+            );
         }
         changes.sort_unstable_by_key(|change| change.at);
         Self { changes }
@@ -70,6 +77,7 @@ fn changes_of(
     observance: &Component,
     horizon: NaiveDateTime,
     changes_left: &Cell<u64>,
+    periods_left: &Cell<u64>,
 ) -> Option<Vec<Change>> {
     let zones = Zones::default();
     let time_of = |name: &str| {
@@ -88,8 +96,15 @@ fn changes_of(
     let on_wall = |wall: NaiveDateTime| at(wall.and_utc().timestamp() - previous);
 
     let mut changes = vec![on_wall(start)];
-    for property in observance.all("rdate") {
+    'rdates: for property in observance.all("rdate") {
         for value in property.value.split(',') {
+            let left = changes_left.get();
+            let p_left = periods_left.get();
+            if left == 0 || p_left == 0 {
+                break 'rdates;
+            }
+            changes_left.set(left - 1);
+            periods_left.set(p_left - 1);
             let Some(time) = Time::parse(value, property, &zones) else {
                 continue;
             };
@@ -133,10 +148,12 @@ fn changes_of(
                 .collect();
             for wall in rule.occurrences(start, false, horizon, changes_left) {
                 let left = changes_left.get();
-                if left == 0 {
+                let p_left = periods_left.get();
+                if left == 0 || p_left == 0 {
                     break;
                 }
                 changes_left.set(left - 1);
+                periods_left.set(p_left - 1);
                 let change = on_wall(wall);
                 if is_over(&change, wall) {
                     break;
@@ -171,12 +188,19 @@ pub(crate) struct Zones<'c> {
     defined: HashMap<String, &'c Component>,
     read: RefCell<HashMap<String, Arc<Timezone>>>,
     horizon: NaiveDateTime,
-    changes_left: Cell<u64>,
+    changes_left: Option<&'c Cell<u64>>,
+    periods_left: Option<&'c Cell<u64>>,
 }
 
 impl<'c> Zones<'c> {
-    /// The zones `calendar` defines, for times up to `horizon`.
-    pub(crate) fn of(calendar: &'c Component, horizon: NaiveDateTime) -> Self {
+    /// The zones `calendar` defines, for times up to `horizon`, sharing `changes_left` and
+    /// `periods_left` across all root calendars in the file.
+    pub(crate) fn of(
+        calendar: &'c Component,
+        horizon: NaiveDateTime,
+        changes_left: &'c Cell<u64>,
+        periods_left: &'c Cell<u64>,
+    ) -> Self {
         let mut defined = HashMap::new();
         for component in &calendar.components {
             if component.name == "vtimezone" && component.has("tzid") {
@@ -190,7 +214,8 @@ impl<'c> Zones<'c> {
             horizon: horizon
                 .checked_add_signed(Span::days(366))
                 .unwrap_or(horizon),
-            changes_left: Cell::new(MAX_CHANGES),
+            changes_left: Some(changes_left),
+            periods_left: Some(periods_left),
         }
     }
 
@@ -200,7 +225,14 @@ impl<'c> Zones<'c> {
         if let Some(zone) = self.read.borrow().get(name) {
             return Some(Arc::clone(zone));
         }
-        let zone = Arc::new(Timezone::read(component, self.horizon, &self.changes_left));
+        let fallback_changes = Cell::new(MAX_CHANGES);
+        let fallback_periods = Cell::new(MAX_CHANGES);
+        let zone = Arc::new(Timezone::read(
+            component,
+            self.horizon,
+            self.changes_left.unwrap_or(&fallback_changes),
+            self.periods_left.unwrap_or(&fallback_periods),
+        ));
         self.read
             .borrow_mut()
             .insert(name.to_string(), Arc::clone(&zone));
@@ -209,7 +241,9 @@ impl<'c> Zones<'c> {
 
     /// Whether the calendar's zones took more to work out than they may.
     pub(crate) fn took_too_much(&self) -> bool {
-        !self.defined.is_empty() && self.changes_left.get() == 0
+        !self.defined.is_empty()
+            && (self.changes_left.is_some_and(|left| left.get() == 0)
+                || self.periods_left.is_some_and(|left| left.get() == 0))
     }
 }
 
@@ -258,7 +292,9 @@ mod tests {
         let calendars = parse(&lines).map_err(|_| "malformed")?;
         let calendar = calendars.first().ok_or("no calendar")?;
         let horizon = wall("2030-12-31 00:00").map_err(|error| error.to_string())?;
-        Zones::of(calendar, horizon)
+        let changes_left = Cell::new(MAX_CHANGES);
+        let periods_left = Cell::new(MAX_CHANGES);
+        Zones::of(calendar, horizon, &changes_left, &periods_left)
             .named(name)
             .ok_or_else(|| "no zone".to_string())
     }

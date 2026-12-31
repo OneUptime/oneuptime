@@ -235,6 +235,7 @@ class UserCall extends BaseModel {
       return Text.generateRandomText(64);
     },
     example: "9f2c1b4a7d3e6058c1f0a9b8d7e6f5c4b3a291807f6e5d4c3b2a19081726354",
+    secret: true,
   })
   public verificationCode?: string = undefined;
 

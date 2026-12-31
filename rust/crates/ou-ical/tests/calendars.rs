@@ -1074,5 +1074,46 @@ fn recurrence_error_display_override_and_vtimezone_edge_cases() -> TestResult {
     let events = read(&calendar(&bad_lines))?;
     assert_eq!(titles(&events), ["After Long Fold"]);
     assert_eq!(events.skipped_series, 1);
+
+    // R4-SANDBOX-001: reject excessive root VCALENDAR components.
+    let mut many_cals = String::new();
+    for idx in 0..9 {
+        many_cals.push_str(&format!(
+            "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cal-{idx}\r\nDTSTART:20261103T090000Z\r\nDTEND:20261103T100000Z\r\nSUMMARY:E{idx}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+        ));
+    }
+    assert_eq!(
+        read_events(
+            &many_cals,
+            utc("2026-10-15T10:20:00Z")?,
+            window()?,
+            &Limits::default(),
+        ),
+        Err(CalendarError::TooComplex)
+    );
+
+    // R4-SANDBOX-002: pathological hourly + BYSETPOS + BYMONTHDAY + BYDAY terminates promptly.
+    let hourly_complex = calendar(&event(
+        "hourly-complex",
+        "Hourly Complex",
+        (":19700101T000000Z", ":19700101T010000Z"),
+        &["RRULE:FREQ=HOURLY;BYMONTH=2;BYMONTHDAY=30;BYDAY=MO,TU,WE,TH,FR;BYSETPOS=1,-1"],
+    ));
+    let started = std::time::Instant::now();
+    let res = read_events(
+        &hourly_complex,
+        utc("2026-10-15T10:20:00Z")?,
+        window()?,
+        &Limits::default(),
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_secs(2),
+        "hourly complex rule took too long: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        res.is_ok() || matches!(res, Err(CalendarError::TooComplex)),
+        "unexpected result: {res:?}"
+    );
     Ok(())
 }

@@ -1228,6 +1228,22 @@ async fn a_feeds_links_take_the_scheme_and_host_asked_for() -> TestResult {
         "dash.example.test".to_string(),
         PublicDashboardDocumentMeta {
             title: "Example".to_string(),
+            is_open_to_everyone: true,
+            ..Default::default()
+        },
+    );
+    resolver.custom_domains.insert(
+        "locked-dash.example.test".to_string(),
+        CustomDomainKind::DashboardDomain {
+            dashboard_id: "dash-locked".to_string(),
+        },
+    );
+    resolver.public_dashboards.insert(
+        "locked-dash.example.test".to_string(),
+        PublicDashboardDocumentMeta {
+            id: "dash-locked".to_string(),
+            title: "Restricted Dashboard".to_string(),
+            is_open_to_everyone: false,
             ..Default::default()
         },
     );
@@ -1264,9 +1280,11 @@ async fn a_feeds_links_take_the_scheme_and_host_asked_for() -> TestResult {
         .await?
         .contains("https://dash.example.test"));
 
-    // Private status pages must not leak metadata over /llms.txt.
+    // Private status pages and restricted dashboards must not leak metadata over /llms.txt.
     let private_llms = get(&feeds, "private.example.test", "/llms.txt").await?;
     assert_eq!(private_llms.status(), StatusCode::NOT_FOUND);
+    let locked_dash_llms = get(&feeds, "locked-dash.example.test", "/llms.txt").await?;
+    assert_eq!(locked_dash_llms.status(), StatusCode::NOT_FOUND);
 
     // A request that names no host is at the installation's own, where no page is.
     for path in ["/rss", "/maintenance.ics", "/llms.txt"] {

@@ -177,11 +177,17 @@ const RegisterPage: () => JSX.Element = () => {
       : null;
   });
 
+  const [initialRegistrationToken] = React.useState<string | null>(
+    (): string | null => {
+      return Navigation.getQueryStringByName("token");
+    },
+  );
+
   // Remove bearer setup/invitation tokens from the address bar once stashed in state.
   React.useEffect(() => {
     if (
       typeof window === "undefined" ||
-      (!setupToken && !invitationLink?.token)
+      (!setupToken && !invitationLink?.token && !initialRegistrationToken)
     ) {
       return;
     }
@@ -204,7 +210,7 @@ const RegisterPage: () => JSX.Element = () => {
     } catch {
       // History API unavailable; SensitiveUrlToken.ejs already suppressed analytics.
     }
-  }, [setupToken, invitationLink]);
+  }, [setupToken, invitationLink, initialRegistrationToken]);
 
   const [invitation, setInvitation] = React.useState<SignUpInvitation | null>(
     null,
@@ -740,6 +746,8 @@ const RegisterPage: () => JSX.Element = () => {
                * it is not part of the account being created.
                */
               const registrationToken: string | null =
+                initialRegistrationToken ||
+                invitationLink?.token ||
                 Navigation.getQueryStringByName("token");
 
               if (registrationToken) {

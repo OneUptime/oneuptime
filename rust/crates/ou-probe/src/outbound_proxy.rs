@@ -61,7 +61,7 @@ const WILDCARD_INSIDE: &str = "a \"*\" stands for every name only at the start o
 
 /// The proxies the probe's requests go through, and the hosts they skip.
 /// Empty when no proxy is set: requests then go directly, as on the Node probe.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub struct ProbeProxy {
     http: Option<Url>,
     https: Option<Url>,
@@ -69,6 +69,17 @@ pub struct ProbeProxy {
     /// `ALL_PROXY`, when it is an `http://` or `https://` URL: what a request to OneUptime
     /// of a scheme the probe has no proxy for goes through.
     all: Option<Url>,
+}
+
+impl std::fmt::Debug for ProbeProxy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProbeProxy")
+            .field("http", &self.http.as_ref().map(without_credentials))
+            .field("https", &self.https.as_ref().map(without_credentials))
+            .field("no_proxy", &self.no_proxy)
+            .field("all", &self.all.as_ref().map(without_credentials))
+            .finish()
+    }
 }
 
 /// What a request connects to: its proxy, else the host of its URL.

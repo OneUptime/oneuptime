@@ -164,6 +164,7 @@ use ou_config::js;
 use ou_crypto::{legacy_hash_bare, timing_safe_equal};
 use ou_db_pg::{DbError, InteractionProps, UserType, READ_ONLY_CREDENTIAL_MESSAGE};
 use ou_runtime::requests::{answer_error, answer_unexplained};
+use ou_security::SameOriginRequest;
 use ou_wire::{ErrorField, ExceptionCode, HEADER_API_KEY};
 use serde_json::{Map, Value};
 use std::collections::HashMap;
@@ -587,6 +588,71 @@ pub(crate) fn assert_tenant_scoped(props: &InteractionProps) -> Result<String, D
     props
         .normalized_tenant_id()
         .ok_or_else(|| DomainError::BadData(PROJECT_ID_REQUIRED_MESSAGE.to_string()))
+}
+
+/// Rejects cross-site or top-level browser `GET` navigations on legacy cookie-authenticated
+/// state-changing `GET` endpoints (which bypass `cookie_csrf_guard` and receive `SameSite=Lax`
+/// session cookies on cross-site link/window navigations).
+pub(crate) fn assert_safe_cookie_get_mutation(
+    headers: &HeaderMap,
+    query: &HashMap<String, String>,
+) -> Result<(), DomainError> {
+    if !SameOriginRequest::has_browser_session_cookie(headers)
+        || SameOriginRequest::has_explicit_non_cookie_auth(headers)
+    {
+        return Ok(());
+    }
+    let fetch_mode = headers
+        .get("sec-fetch-mode")
+        .and_then(|v| v.to_str().ok())
+        .map(|v| v.trim().to_ascii_lowercase());
+    if fetch_mode.as_deref() == Some("navigate") {
+        return Err(DomainError::NotAuthorized(
+            "Browser navigation requests are not allowed for this action.".to_string(),
+        ));
+    }
+    let host = headers
+        .get(header::HOST)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|authority| format!("http://{authority}").parse::<http::Uri>().ok())
+        .and_then(|uri| uri.host().map(str::to_string));
+    if SameOriginRequest::is_foreign_page_request_to_host(headers, host.as_deref()) {
+        return Err(DomainError::NotAuthorized(
+            "Cross-origin requests are not allowed for this action.".to_string(),
+        ));
+    }
+    if let Some(referer) = headers
+        .get(header::REFERER)
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let referer_host = referer
+            .parse::<http::Uri>()
+            .ok()
+            .and_then(|uri| uri.host().map(str::to_string));
+        if match (referer_host.as_deref(), host.as_deref()) {
+            (Some(r), Some(h)) => !r.eq_ignore_ascii_case(h),
+            _ => true,
+        } {
+            return Err(DomainError::NotAuthorized(
+                "Cross-origin requests are not allowed for this action.".to_string(),
+            ));
+        }
+    }
+    if query.get("tenantid").is_some_and(|v| !v.trim().is_empty())
+        && headers
+            .get("tenantid")
+            .and_then(|v| v.to_str().ok())
+            .is_none_or(|v| v.trim().is_empty())
+    {
+        return Err(DomainError::NotAuthorized(
+            "The tenantid header is required for cookie-authenticated actions.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Requires an interactive authenticated human user (rejects anonymous with 401 and API keys with 422).
@@ -1014,5 +1080,50 @@ mod master_api_key_tests {
             DomainError::from(DbError::ServiceUnavailable("down".to_string())),
             DomainError::ServiceUnavailable(_)
         ));
+    }
+
+    #[test]
+    fn cookie_get_mutation_guard_blocks_cross_site_navigations_and_query_only_tenantid() {
+        let mut headers = HeaderMap::new();
+        headers.insert(header::COOKIE, HeaderValue::from_static("user-token=jwt"));
+        headers.insert(header::HOST, HeaderValue::from_static("app.example.com"));
+        headers.insert("tenantid", HeaderValue::from_static("proj-1"));
+
+        // Same-origin XHR/fetch with tenantid header succeeds.
+        let mut same_origin = headers.clone();
+        same_origin.insert("sec-fetch-site", HeaderValue::from_static("same-origin"));
+        same_origin.insert("sec-fetch-mode", HeaderValue::from_static("cors"));
+        assert!(assert_safe_cookie_get_mutation(&same_origin, &HashMap::new()).is_ok());
+
+        // Top-level browser navigation is blocked even if same-site.
+        let mut nav = headers.clone();
+        nav.insert("sec-fetch-mode", HeaderValue::from_static("navigate"));
+        assert!(assert_safe_cookie_get_mutation(&nav, &HashMap::new()).is_err());
+
+        // Cross-site Sec-Fetch-Site is blocked.
+        let mut cross = headers.clone();
+        cross.insert("sec-fetch-site", HeaderValue::from_static("cross-site"));
+        assert!(assert_safe_cookie_get_mutation(&cross, &HashMap::new()).is_err());
+
+        // Foreign Referer is blocked.
+        let mut foreign_ref = headers.clone();
+        foreign_ref.insert(
+            header::REFERER,
+            HeaderValue::from_static("https://evil.example/link"),
+        );
+        assert!(assert_safe_cookie_get_mutation(&foreign_ref, &HashMap::new()).is_err());
+
+        // Cookie-auth with ?tenantid= query param only (no tenantid header) is blocked.
+        let mut query_only_headers = HeaderMap::new();
+        query_only_headers.insert(header::COOKIE, HeaderValue::from_static("user-token=jwt"));
+        query_only_headers.insert(header::HOST, HeaderValue::from_static("app.example.com"));
+        let mut qp = HashMap::new();
+        qp.insert("tenantid".to_string(), "proj-1".to_string());
+        assert!(assert_safe_cookie_get_mutation(&query_only_headers, &qp).is_err());
+
+        // Explicit API key auth with ?tenantid= remains permitted.
+        let mut api_headers = query_only_headers;
+        api_headers.insert("apikey", HeaderValue::from_static("secret-api-key"));
+        assert!(assert_safe_cookie_get_mutation(&api_headers, &qp).is_ok());
     }
 }

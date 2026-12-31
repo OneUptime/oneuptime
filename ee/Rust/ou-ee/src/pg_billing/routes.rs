@@ -1151,12 +1151,41 @@ async fn execute_reseller_plan_action(
     body: &Map<String, Value>,
     headers: &HeaderMap,
 ) -> Result<Response, sqlx::Error> {
-    type ResellerPlanRow = (Uuid, Uuid, String, String, Option<i32>, Option<i32>, String);
+    // Verify reseller existence and credential version (`pwv`) BEFORE looking up the plan
+    // so revoked or deleted reseller tokens cannot enumerate `ResellerPlan.planId` or ownership.
+    let reseller_row: Option<(Uuid, String)> = sqlx::query_as(
+        r#"SELECT _id, "password"
+           FROM "Reseller"
+           WHERE "resellerId" = $1 AND "deletedAt" IS NULL
+           LIMIT 1"#,
+    )
+    .bind(reseller_id)
+    .fetch_optional(&state.store.pool)
+    .await?;
+    let Some((reseller_obj_id, row_password)) = reseller_row else {
+        return Ok(thrown(
+            StatusCode::UNAUTHORIZED,
+            "Invalid bearer token, or bearer token not provided.",
+        ));
+    };
+    let expected_pwv = ou_crypto::credential_version_tag(
+        state.token_signing_key.active_key(),
+        "reseller-password-v1",
+        reseller_id,
+        &row_password,
+    );
+    if !token_pwv.is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv)) {
+        return Ok(thrown(
+            StatusCode::UNAUTHORIZED,
+            "Invalid bearer token, or bearer token not provided.",
+        ));
+    }
+
+    type ResellerPlanRow = (Uuid, Uuid, Option<i32>, Option<i32>, String);
     let plan_row: Option<ResellerPlanRow> = sqlx::query_as(
-        r#"SELECT rp._id, rp."resellerId", r."resellerId", r."password", rp."monitorLimit",
+        r#"SELECT rp._id, rp."resellerId", rp."monitorLimit",
                   rp."teamMemberLimit", rp."planType"
            FROM "ResellerPlan" rp
-           INNER JOIN "Reseller" r ON r._id = rp."resellerId" AND r."deletedAt" IS NULL
            WHERE rp."planId" = $1 AND rp."deletedAt" IS NULL
            LIMIT 1"#,
     )
@@ -1164,34 +1193,13 @@ async fn execute_reseller_plan_action(
     .fetch_optional(&state.store.pool)
     .await?;
 
-    let Some((
-        rp_id,
-        reseller_obj_id,
-        row_reseller_id,
-        row_password,
-        monitor_limit,
-        seat_limit,
-        plan_type,
-    )) = plan_row
-    else {
+    let Some((rp_id, plan_reseller_obj_id, monitor_limit, seat_limit, plan_type)) = plan_row else {
         return Ok(thrown(StatusCode::BAD_REQUEST, "Invalid reseller plan id."));
     };
-    if row_reseller_id != reseller_id {
+    if plan_reseller_obj_id != reseller_obj_id {
         return Ok(thrown(
             StatusCode::BAD_REQUEST,
             &format!("This plan does not belong to reseller: {reseller_id}"),
-        ));
-    }
-    let expected_pwv = ou_crypto::credential_version_tag(
-        state.token_signing_key.active_key(),
-        "reseller-password-v1",
-        &row_reseller_id,
-        &row_password,
-    );
-    if !token_pwv.is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv)) {
-        return Ok(thrown(
-            StatusCode::UNAUTHORIZED,
-            "Invalid bearer token, or bearer token not provided.",
         ));
     }
 

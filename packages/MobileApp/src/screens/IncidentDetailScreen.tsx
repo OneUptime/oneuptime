@@ -977,6 +977,14 @@ export default function IncidentDetailScreen({
           accessibilityRole="button"
           accessibilityLabel={`Join war-room call${activeVideoCall.title ? `: ${activeVideoCall.title}` : ""}`}
           onPress={() => {
+            const safeJoinUrlPattern: RegExp = /^https?:\/\/[!-~]+$/i;
+            if (!safeJoinUrlPattern.test(activeVideoCall.joinUrl)) {
+              Alert.alert(
+                "Invalid meeting link",
+                "This meeting link uses an unsupported address scheme.",
+              );
+              return;
+            }
             void Linking.openURL(activeVideoCall.joinUrl).catch(() => {
               Alert.alert(
                 "Could not open meeting",

@@ -774,6 +774,12 @@ pub struct ScopedQueryBranch {
     pub scope_predicates: Vec<ScopePredicate>,
 }
 
+/// Maximum nesting depth of related-record filter objects (`{ a: { b: { c: ... } } }`).
+pub const MAX_FILTER_RELATION_DEPTH: usize = 3;
+
+/// Maximum total nested relation `EXISTS` subqueries per compiled `WHERE` clause.
+const MAX_FILTER_RELATION_SUBQUERIES: usize = 64;
+
 /// Options governing `WHERE` compilation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WhereOptions {
@@ -781,6 +787,8 @@ pub struct WhereOptions {
     pub include_deleted: bool,
     /// Internal guard forbidding `MultiSearch` inside nested relation filters.
     pub in_nested_relation: bool,
+    /// Current nesting depth of relation `EXISTS` filters (0 at top level).
+    pub relation_depth: usize,
     /// Internal guard restricting `FilterGroups` to scalar-only filters.
     pub scalar_only: bool,
     /// In a read across projects, the project of the branch: whose grants say which related
@@ -1110,6 +1118,14 @@ fn compile_held_relation_filter(
                 rel.property_name
             ))
         })?;
+        let next_depth = opts.relation_depth + 1;
+        if next_depth > MAX_FILTER_RELATION_DEPTH {
+            return Err(DbError::BadData(format!(
+                "Filter relation nesting cannot exceed {MAX_FILTER_RELATION_DEPTH} levels (at '{}').",
+                rel.property_name
+            )));
+        }
+        binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
         let target = relation_target(rel)?;
         let sub_alias = binder.next_alias("m2o");
         let target_ident = quote_table_ident(target.table_name)?;
@@ -1122,6 +1138,7 @@ fn compile_held_relation_filter(
             props,
             WhereOptions {
                 in_nested_relation: true,
+                relation_depth: next_depth,
                 project: opts.project,
                 ..WhereOptions::default()
             },
@@ -1267,6 +1284,14 @@ fn compile_held_relation_filter(
             }
 
             // Nested target table predicate via EXISTS (JOIN target)
+            let next_depth = opts.relation_depth + 1;
+            if next_depth > MAX_FILTER_RELATION_DEPTH {
+                return Err(DbError::BadData(format!(
+                    "Filter relation nesting cannot exceed {MAX_FILTER_RELATION_DEPTH} levels (at '{}').",
+                    rel.property_name
+                )));
+            }
+            binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
             let target = relation_target(rel)?;
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
@@ -1279,6 +1304,7 @@ fn compile_held_relation_filter(
                 props,
                 WhereOptions {
                     in_nested_relation: true,
+                    relation_depth: next_depth,
                     project: opts.project,
                     ..WhereOptions::default()
                 },

@@ -268,6 +268,7 @@ pub(super) async fn domain_check_txt(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let domain_id = parse_uuid(&id, "The domain ID is not valid.")?;
+    crate::assert_safe_cookie_get_mutation(&headers, &qp)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_credential_can_write(&props)?;

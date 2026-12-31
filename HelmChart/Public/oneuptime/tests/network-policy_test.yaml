@@ -11,7 +11,7 @@ tests:
       networkPolicy.enabled: true
     asserts:
       - hasDocuments:
-          count: 9
+          count: 11
       - isKind:
           of: NetworkPolicy
         documentIndex: 0
@@ -105,12 +105,68 @@ tests:
         documentIndex: 7
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-ingress-public
+          value: RELEASE-NAME-vllm-ingress
         documentIndex: 8
       - equal:
           path: spec.podSelector.matchLabels.app
-          value: RELEASE-NAME-nginx
+          value: RELEASE-NAME-vllm
         documentIndex: 8
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-app
+        documentIndex: 8
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-worker
+        documentIndex: 8
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-critical-worker
+        documentIndex: 8
+      - notContains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-global-runner
+        documentIndex: 8
+      - notContains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-nginx
+        documentIndex: 8
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-telemetry-writer-ingress
+        documentIndex: 9
+      - equal:
+          path: spec.podSelector.matchLabels.app
+          value: RELEASE-NAME-telemetry-writer
+        documentIndex: 9
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-app
+        documentIndex: 9
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-ingest
+        documentIndex: 9
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-worker
+        documentIndex: 9
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-critical-worker
+        documentIndex: 9
+      - notContains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-global-runner
+        documentIndex: 9
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-ingress-public
+        documentIndex: 10
+      - equal:
+          path: spec.podSelector.matchLabels.app
+          value: RELEASE-NAME-nginx
+        documentIndex: 10
   - it: appends extraIngressPeers to datastore policies
     set:
       networkPolicy.enabled: true

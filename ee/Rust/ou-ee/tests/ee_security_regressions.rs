@@ -447,6 +447,45 @@ async fn reseller_activate_rejects_duplicates_and_refund_revokes_coupons_and_all
         remaining_active, 0,
         "refund must delete all matching projects"
     );
+
+    // 5. Rotating the reseller password immediately returns 401 BEFORE looking up plan_id
+    //    (preventing plan-existence or ownership enumeration with a revoked token).
+    sqlx::query(r#"UPDATE "Reseller" SET "password" = 'rotated-secret' WHERE _id = $1"#)
+        .bind(reseller_obj_id)
+        .execute(&pool)
+        .await?;
+    let (revoked_st, _) = send_json(
+        &router,
+        "POST",
+        "/reseller-plan/action/appsumo-sec",
+        &[("authorization", auth_header.as_str())],
+        Some(json!({
+            "action": "refund",
+            "plan_id": "nonexistent-plan-probe",
+            "uuid": "LIC-MULTI-1",
+        })),
+    )
+    .await?;
+    assert_eq!(revoked_st, StatusCode::UNAUTHORIZED);
+
+    // 6. Soft-deleting the reseller also returns 401 BEFORE looking up plan_id.
+    sqlx::query(r#"UPDATE "Reseller" SET "deletedAt" = now() WHERE _id = $1"#)
+        .bind(reseller_obj_id)
+        .execute(&pool)
+        .await?;
+    let (deleted_st, _) = send_json(
+        &router,
+        "POST",
+        "/reseller-plan/action/appsumo-sec",
+        &[("authorization", auth_header.as_str())],
+        Some(json!({
+            "action": "refund",
+            "plan_id": "nonexistent-plan-probe",
+            "uuid": "LIC-MULTI-1",
+        })),
+    )
+    .await?;
+    assert_eq!(deleted_st, StatusCode::UNAUTHORIZED);
     Ok(())
 }
 

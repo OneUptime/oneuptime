@@ -94,6 +94,33 @@ const LoginWithProjectSsoPage: FunctionComponent = (): ReactElement => {
     },
   );
 
+  /*
+   * Strip the single-use invitation capability parameters from the address bar immediately
+   * so they do not persist in browser history, synced history, or session restore.
+   */
+  useEffect(() => {
+    try {
+      const currentUrl: globalThis.URL = new globalThis.URL(
+        window.location.href,
+      );
+      if (
+        currentUrl.searchParams.has("invitation") ||
+        currentUrl.searchParams.has("signature")
+      ) {
+        currentUrl.searchParams.delete("invitation");
+        currentUrl.searchParams.delete("signature");
+        const queryString: string = currentUrl.searchParams.toString();
+        window.history.replaceState(
+          window.history.state,
+          "",
+          `${currentUrl.pathname}${queryString ? `?${queryString}` : ""}${currentUrl.hash}`,
+        );
+      }
+    } catch {
+      // Ignore malformed URLs in non-browser environments.
+    }
+  }, []);
+
   // Null until read; empty when the link names no project.
   const [providers, setProviders] = useState<Array<SsoSignInProvider> | null>(
     null,

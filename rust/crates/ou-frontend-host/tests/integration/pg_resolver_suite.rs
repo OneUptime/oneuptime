@@ -537,6 +537,7 @@ async fn a_public_dashboards_data_is_read_as_node_reads_it() -> TestResult {
         title: "Public Metrics".to_string(),
         description: "Latency and errors".to_string(),
         theme: "dark".to_string(),
+        is_open_to_everyone: true,
         is_private_or_missing: false,
     };
     assert_eq!(
@@ -621,6 +622,7 @@ async fn a_public_dashboards_data_is_read_as_node_reads_it() -> TestResult {
             title: "Dashboard".to_string(),
             description: "View dashboard metrics and insights.".to_string(),
             theme: "system".to_string(),
+            is_open_to_everyone: false,
             is_private_or_missing: false,
         })
     );

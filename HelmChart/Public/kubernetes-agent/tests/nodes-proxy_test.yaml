@@ -530,7 +530,7 @@ tests:
           pattern: "- target_label: __address__\\n\\s+replacement: kubernetes\\.default\\.svc:443\\n\\s+- source_labels: \\[__meta_kubernetes_node_name\\]\\n\\s+regex: \\(\\.\\+\\)\\n\\s+target_label: __metrics_path__\\n\\s+replacement: /api/v1/nodes/\\$1/proxy/metrics/cadvisor\\n"
       - matchRegex:
           path: data["prometheus.yml"]
-          pattern: "tls_config:\\n\\s+ca_file: /var/run/secrets/kubernetes\\.io/serviceaccount/ca\\.crt\\n\\s+insecure_skip_verify: true\\n\\s+authorization:\\n\\s+credentials_file: /var/run/secrets/kubernetes\\.io/serviceaccount/token\\n"
+          pattern: "tls_config:\\n\\s+ca_file: /var/run/secrets/kubernetes\\.io/serviceaccount/ca\\.crt\\n\\s+authorization:\\n\\s+credentials_file: /var/run/secrets/kubernetes\\.io/serviceaccount/token\\n"
       - notMatchRegex:
           path: data["prometheus.yml"]
           pattern: "metrics_path: /metrics/cadvisor|eks_amazonaws_com_compute_type"

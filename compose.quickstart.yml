@@ -874,7 +874,8 @@ services:
       GLOBAL_RUNNER_KEY: ${GLOBAL_RUNNER_KEY:-}
     volumes:
       - server-secrets:/run/oneuptime-secrets
-      - agent-secrets:/run/oneuptime-agent-secrets
+      - probe-secrets:/run/oneuptime-probe-secrets
+      - runner-secrets:/run/oneuptime-runner-secrets
       - postgres-secrets:/run/oneuptime-postgres-secrets
       - clickhouse-secrets:/run/oneuptime-clickhouse-secrets
       - valkey-secrets:/run/oneuptime-valkey-secrets
@@ -887,14 +888,16 @@ services:
         set -eu
         mkdir -p \
           /run/oneuptime-secrets \
-          /run/oneuptime-agent-secrets \
+          /run/oneuptime-probe-secrets \
+          /run/oneuptime-runner-secrets \
           /run/oneuptime-postgres-secrets \
           /run/oneuptime-clickhouse-secrets \
           /run/oneuptime-valkey-secrets \
           /run/oneuptime-ingress-secrets
         chmod 755 \
           /run/oneuptime-secrets \
-          /run/oneuptime-agent-secrets \
+          /run/oneuptime-probe-secrets \
+          /run/oneuptime-runner-secrets \
           /run/oneuptime-postgres-secrets \
           /run/oneuptime-clickhouse-secrets \
           /run/oneuptime-valkey-secrets \
@@ -945,10 +948,12 @@ services:
           /run/oneuptime-ingress-secrets/ENCRYPTION_SECRET \
           /run/oneuptime-ingress-secrets/DATABASE_PASSWORD
 
-        cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
-        cp /run/oneuptime-secrets/GLOBAL_RUNNER_KEY /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
-        ensure_secret /run/oneuptime-agent-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
-        chmod 644 /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
+        cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
+        ensure_secret /run/oneuptime-probe-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
+        chmod 644 /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
+
+        cp /run/oneuptime-secrets/GLOBAL_RUNNER_KEY /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
+        chmod 644 /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
     logging: *default-logging
 
   # >>> Services written by Scripts/Install/GenerateQuickstart.js from the full install's: do not change by hand.
@@ -1180,6 +1185,10 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/app:${APP_TAG:-release}
     restart: always
     stop_grace_period: 60s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     networks:
       - oneuptime
     depends_on:
@@ -1230,6 +1239,15 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/nginx:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
     networks:
       - oneuptime
     sysctls:
@@ -1310,10 +1328,10 @@ services:
       # browser-runner by its name, too.
       PROBE_BROWSER_RUNNER_URL: http://browser-runner:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
       # Rust probe reads secrets directly from *_FILE paths.
-      REGISTER_PROBE_KEY_FILE: /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
-      PROBE_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY
+      REGISTER_PROBE_KEY_FILE: /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
+      PROBE_KEY_FILE: /run/oneuptime-probe-secrets/GLOBAL_PROBE_1_KEY
     volumes:
-      - agent-secrets:/run/oneuptime-agent-secrets:ro
+      - probe-secrets:/run/oneuptime-probe-secrets:ro
       - browser-runner-key:/run/oneuptime-browser-runner
       - *trusted-ca-certificates-file
     healthcheck:
@@ -1365,10 +1383,16 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}oneuptime/runner:${APP_TAG:-release}
     restart: always
     stop_grace_period: 30s
+    # Mirrors Helm _security-context.tpl: drops all Linux capabilities except
+    # SETUID, SETGID, and KILL and omits no-new-privileges so the setuid
+    # javascript-sandbox launcher can isolate each tenant's JS runbook step
+    # under its own ephemeral UID.
     cap_drop:
       - ALL
-    security_opt:
-      - no-new-privileges:true
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
     networks:
       - oneuptime
     deploy:
@@ -1381,9 +1405,9 @@ services:
     environment:
       <<: *global-runner-env
       # Rust runner reads ONEUPTIME_RUNNER_KEY directly from *_FILE (ou-config).
-      ONEUPTIME_RUNNER_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
+      ONEUPTIME_RUNNER_KEY_FILE: /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
     volumes:
-      - agent-secrets:/run/oneuptime-agent-secrets:ro
+      - runner-secrets:/run/oneuptime-runner-secrets:ro
       - *trusted-ca-certificates-file
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS \"http://127.0.0.1:$${PORT:-3877}/status/live\" >/dev/null"]
@@ -1574,7 +1598,8 @@ volumes:
   postgres:
   clickhouse:
   server-secrets:
-  agent-secrets:
+  probe-secrets:
+  runner-secrets:
   postgres-secrets:
   clickhouse-secrets:
   valkey-secrets:

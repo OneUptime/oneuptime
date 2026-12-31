@@ -615,6 +615,18 @@ impl AuditLogHiddenReads {
         Self { names, values }
     }
 
+    /// Marks hidden-column access when another request parameter (such as
+    /// `aggregationTimestampColumnName`) names `resourceName` or `changes`.
+    pub fn with_column(mut self, column: &str) -> Self {
+        if column == AUDIT_LOG_NAME_COLUMN {
+            self.names = true;
+        }
+        if column == AUDIT_LOG_CHANGES_COLUMN {
+            self.values = true;
+        }
+        self
+    }
+
     /// Whether either hidden column is referenced.
     pub const fn any(self) -> bool {
         self.names || self.values

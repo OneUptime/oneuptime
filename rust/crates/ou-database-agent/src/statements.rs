@@ -796,6 +796,25 @@ pub const FORBIDDEN_SQL_FUNCTIONS_ALWAYS: &[&str] = &[
     "read_files",
 ];
 
+/// Oracle package and type identifiers forbidden when referenced via member access
+/// (`PACKAGE.METHOD(...)`), shared with quoted-identifier checks in `ou-domain-platform`.
+pub const FORBIDDEN_ORACLE_MEMBER_PACKAGES: &[&str] = &[
+    "utl_http",
+    "httpuritype",
+    "urifactory",
+    "apex_web_service",
+    "utl_inaddr",
+    "utl_tcp",
+    "utl_smtp",
+    "utl_file",
+    "dbms_ldap",
+    "dbms_xmlgen",
+    "dbms_xmlquery",
+    "dbms_sql",
+    "drithsx",
+    "xmltype",
+];
+
 /// ClickHouse `SELECT`-callable external, filesystem, cluster, script, and lakehouse table
 /// functions blocked in read-only queries.
 pub const CLICKHOUSE_FORBIDDEN_CALLS: &[&str] = &[
@@ -816,7 +835,9 @@ pub const CLICKHOUSE_FORBIDDEN_CALLS: &[&str] = &[
     "azureblobstoragecluster",
     "azurequeue",
     "cosn",
+    "cosncluster",
     "oss",
+    "osscluster",
     "file",
     "filecluster",
     "sqlite",
@@ -830,6 +851,7 @@ pub const CLICKHOUSE_FORBIDDEN_CALLS: &[&str] = &[
     "executable",
     "executablepool",
     "iceberg",
+    "icebergcluster",
     "icebergs3",
     "icebergs3cluster",
     "icebergazure",
@@ -840,9 +862,14 @@ pub const CLICKHOUSE_FORBIDDEN_CALLS: &[&str] = &[
     "iceberglocalcluster",
     "deltalake",
     "deltalakes3",
+    "deltalakes3cluster",
     "deltalakeazure",
+    "deltalakeazurecluster",
+    "deltalakehdfs",
+    "deltalakehdfscluster",
     "deltalakecluster",
     "deltalakelocal",
+    "deltalakelocalcluster",
     "hudi",
     "hudicluster",
     "hive",
@@ -852,6 +879,9 @@ pub const CLICKHOUSE_FORBIDDEN_CALLS: &[&str] = &[
     "arrowflight",
     "ytsaurus",
     "meilisearch",
+    "loop",
+    "fuzzquery",
+    "throwif",
 ];
 const BRACKET_REFUSAL: &str = "Close every square bracket, and leave quotes and comments out of \
      them: databases read those in two ways.";
@@ -904,11 +934,12 @@ fn skip_line(
 }
 
 /// Skips a `/* ... */` block comment starting at `at`. Refuses the comments that a database runs
-/// (`/*!` MySQL and MariaDB, `/*M!` MariaDB, `/*T!` TiDB), nested `/*`, and unclosed block
+/// (`/*!` MySQL and MariaDB, `/*M!` MariaDB, `/*T!` TiDB, `/*+` MySQL/TiDB/Oracle executable
+/// optimizer hints such as `SET_VAR(max_execution_time=0)`), nested `/*`, and unclosed block
 /// comments.
 fn skip_block_comment(chars: &[char], at: usize) -> Result<usize, &'static str> {
     let is_run = match chars.get(at + 2) {
-        Some('!') => true,
+        Some('!' | '+') => true,
         Some(letter) => letter.is_ascii_alphabetic() && chars.get(at + 3) == Some(&'!'),
         None => false,
     };
@@ -2727,6 +2758,41 @@ mod tests {
             (
                 "SELECT pg_advisory_lock(1)",
                 SqlReadOnlyDialect::Postgres,
+            ),
+            // R4-DATA-003: optimizer hint comment bypasses
+            (
+                "SELECT /*+ SET_VAR(max_execution_time=0) */ 1",
+                SqlReadOnlyDialect::MySql,
+            ),
+            // R4-DATA-004: ClickHouse cluster/loop/fuzz/throwIf table functions
+            (
+                "SELECT * FROM deltaLakeS3Cluster('c', 'https://s3.amazonaws.com/b/p')",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            (
+                "SELECT * FROM icebergCluster('c', 'https://s3.amazonaws.com/b/p')",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            (
+                "SELECT * FROM loop(numbers(1))",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            (
+                "SELECT * FROM fuzzQuery('SELECT 1')",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            (
+                "SELECT throwIf(1, 'Cannot modify setting in readonly mode', 164)",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            // R4-DATA-006: quoted Oracle SSRF package identifiers
+            (
+                "SELECT \"URIFACTORY\".GETURI('http://169.254.169.254/').GETCLOB() FROM DUAL",
+                SqlReadOnlyDialect::Oracle,
+            ),
+            (
+                "SELECT \"APEX_WEB_SERVICE\".MAKE_REST_REQUEST('http://169.254.169.254/') FROM DUAL",
+                SqlReadOnlyDialect::Oracle,
             ),
         ] {
             assert!(
