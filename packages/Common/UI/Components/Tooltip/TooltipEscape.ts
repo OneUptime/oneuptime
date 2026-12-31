@@ -215,13 +215,18 @@ export const hideOnEscape: Plugin = {
        * the tooltip would drop it on the page. It goes back to the
        * trigger, where it was before the tooltip took it - first, while
        * the tooltip is still up, so the trigger's focus does not open it
-       * again; a show that focus scheduled is dropped.
+       * again.
        */
       if (hadFocusInside && reference instanceof HTMLElement) {
         reference.focus({ preventScroll: true });
-        instance.clearDelayTimeouts();
       }
 
+      /*
+       * A show still waiting its delay is dropped: that focus's, or a click's
+       * on a trigger whose tooltip the mouse had already brought up, which
+       * showed it again right after the Escape.
+       */
+      instance.clearDelayTimeouts();
       instance.hide();
 
       return isSpent;
