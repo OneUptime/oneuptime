@@ -112,14 +112,7 @@ export default class AIAgent extends BaseModel {
       Permission.CreateProjectAIAgent,
     ],
     read: [Permission.ProjectOwner, Permission.ProjectAdmin],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditProjectAIAgent,
-    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
   })
   @TableColumn({
     secret: true,

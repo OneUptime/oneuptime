@@ -167,14 +167,7 @@ export default class Probe extends BaseModel {
       Permission.CreateProjectProbe,
     ],
     read: [Permission.ProjectOwner, Permission.ProjectAdmin],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.SettingsAdmin,
-      Permission.SettingsMember,
-      Permission.EditProjectProbe,
-    ],
+    update: [Permission.ProjectOwner, Permission.ProjectAdmin],
   })
   @TableColumn({
     secret: true,

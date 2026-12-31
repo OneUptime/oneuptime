@@ -208,13 +208,15 @@ export default class ProjectSCIM extends BaseModel {
    * Utils/SCIMOAuth.ts).
    */
   @ColumnAccessControl({
-    create: [Permission.ProjectOwner],
+    create: [],
     read: [],
-    update: [Permission.ProjectOwner],
+    update: [],
   })
   @TableColumn({
     required: false,
     hideColumnInDocumentation: true,
+    secret: true,
+    serverOwned: ServerOwned.Always,
     type: TableColumnType.LongText,
     title: "OAuth Client Secret Hash",
     description:
@@ -238,13 +240,15 @@ export default class ProjectSCIM extends BaseModel {
   public oauthClientSecretExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
-    create: [Permission.ProjectOwner],
+    create: [],
     read: [],
-    update: [Permission.ProjectOwner],
+    update: [],
   })
   @TableColumn({
     required: false,
     hideColumnInDocumentation: true,
+    secret: true,
+    serverOwned: ServerOwned.Always,
     type: TableColumnType.LongText,
     title: "Previous OAuth Client Secret Hash",
     description:
