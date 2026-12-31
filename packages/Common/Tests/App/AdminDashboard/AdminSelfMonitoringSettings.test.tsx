@@ -482,7 +482,9 @@ describe("the heartbeat to someone outside", () => {
       screen.getByRole("button", { name: SelfMonitoringCopy.readTheGuide }),
     );
 
-    expect(opened).toEqual([[SELF_MONITORING_GUIDE, "_blank"]]);
+    expect(opened).toEqual([
+      [SELF_MONITORING_GUIDE, "_blank", "noopener,noreferrer"],
+    ]);
   });
 
   /*

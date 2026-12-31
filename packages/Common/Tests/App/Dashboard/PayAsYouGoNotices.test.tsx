@@ -159,6 +159,7 @@ describe("Pay as you go notices", () => {
       expect(open).toHaveBeenCalledWith(
         "https://oneuptime.com/pricing",
         "_blank",
+        "noopener,noreferrer",
       );
     });
 
