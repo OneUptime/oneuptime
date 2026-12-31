@@ -39,10 +39,12 @@ impl MarketingEventConsumer {
     /// Creates a [`MarketingEventConsumer`] using `deps.env` and a 15s HTTP client.
     pub fn new(deps: ExecutorDeps) -> Self {
         let http = ou_http_kit::trusting_process_roots(Client::builder())
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(REQUEST_TIMEOUT)
             .build()
             .unwrap_or_else(|_| {
                 ou_http_kit::trusting_process_roots(Client::builder())
+                    .redirect(reqwest::redirect::Policy::none())
                     .build()
                     .unwrap_or_default()
             });
@@ -110,7 +112,21 @@ impl WorkerJobHandler for MarketingEventConsumer {
 
         let status = response.status();
         if !status.is_success() {
-            let err_body = response.text().await.unwrap_or_default();
+            const MAX_ERR_BYTES: usize = 4096;
+            let mut resp = response;
+            let mut raw = Vec::new();
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                let remaining = MAX_ERR_BYTES.saturating_sub(raw.len());
+                if remaining == 0 {
+                    break;
+                }
+                let take = chunk.len().min(remaining);
+                raw.extend_from_slice(&chunk[..take]);
+                if raw.len() >= MAX_ERR_BYTES {
+                    break;
+                }
+            }
+            let err_body = String::from_utf8_lossy(&raw);
             let snippet: String = err_body.chars().take(500).collect();
             return Err(HandlerError::Failed(format!(
                 "Marketing webhook delivery failed for {event_type} ({event_id}): HTTP {status}: {snippet}"

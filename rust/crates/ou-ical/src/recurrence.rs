@@ -64,11 +64,19 @@ pub(crate) struct Rule {
     pub(crate) by_minute: Vec<i32>,
     pub(crate) by_hour: Vec<i32>,
     by_day: Vec<ByDay>,
+    /// Precomputed 7-bit weekday mask (`1 << num_days_from_monday()`) for `O(1)` `lets_day_through`.
+    by_day_weekday_mask: u8,
     by_month_day: Vec<i32>,
+    /// Precomputed positive (`bit (d-1)`) and negative (`bit (abs-1)`) day-of-month bitmasks for
+    /// `O(1)` `lets_day_through` without heap allocation.
+    by_month_day_pos_mask: u32,
+    by_month_day_neg_mask: u32,
     by_year_day: Vec<i32>,
     by_week: Vec<i32>,
     by_month: Vec<i32>,
     by_set_position: Vec<i32>,
+    /// Whether `by_set_position` selects position `1` or `-1` (for `O(1)` single-item `BYSETPOS`).
+    has_unit_set_position: bool,
     week_start: Weekday,
 }
 
@@ -86,11 +94,15 @@ impl Rule {
             by_minute: Vec::new(),
             by_hour: Vec::new(),
             by_day: Vec::new(),
+            by_day_weekday_mask: 0,
             by_month_day: Vec::new(),
+            by_month_day_pos_mask: 0,
+            by_month_day_neg_mask: 0,
             by_year_day: Vec::new(),
             by_week: Vec::new(),
             by_month: Vec::new(),
             by_set_position: Vec::new(),
+            has_unit_set_position: false,
             week_start: Weekday::Mon,
         };
         for part in value.split(';').filter(|part| !part.trim().is_empty()) {
@@ -113,13 +125,33 @@ impl Rule {
                         value.split(',').map(parse_by_day).collect::<Option<_>>()?;
                     parsed.sort_unstable_by_key(|b| (b.weekday.num_days_from_monday(), b.position));
                     parsed.dedup();
+                    rule.by_day_weekday_mask = parsed.iter().fold(0u8, |mask, b| {
+                        mask | (1u8 << b.weekday.num_days_from_monday())
+                    });
                     rule.by_day = parsed;
                 }
-                "BYMONTHDAY" => rule.by_month_day = positions(value, 31)?,
+                "BYMONTHDAY" => {
+                    let parsed = positions(value, 31)?;
+                    let (mut pos_mask, mut neg_mask) = (0u32, 0u32);
+                    for &d in &parsed {
+                        if (1..=31).contains(&d) {
+                            pos_mask |= 1u32 << (d - 1);
+                        } else if (-31..=-1).contains(&d) {
+                            neg_mask |= 1u32 << (d.unsigned_abs() - 1);
+                        }
+                    }
+                    rule.by_month_day_pos_mask = pos_mask;
+                    rule.by_month_day_neg_mask = neg_mask;
+                    rule.by_month_day = parsed;
+                }
                 "BYYEARDAY" => rule.by_year_day = positions(value, 366)?,
                 "BYWEEKNO" => rule.by_week = positions(value, 53)?,
                 "BYMONTH" => rule.by_month = numbers(value, 1, 12)?,
-                "BYSETPOS" => rule.by_set_position = positions(value, 366)?,
+                "BYSETPOS" => {
+                    let parsed = positions(value, 366)?;
+                    rule.has_unit_set_position = parsed.iter().any(|&p| p == 1 || p == -1);
+                    rule.by_set_position = parsed;
+                }
                 "WKST" => rule.week_start = parse_weekday(value)?,
                 // A part nobody knows says nothing.
                 _ => {}
@@ -148,7 +180,10 @@ impl Rule {
         unlimited.by_month.clear();
         if limits_days {
             unlimited.by_day.clear();
+            unlimited.by_day_weekday_mask = 0;
             unlimited.by_month_day.clear();
+            unlimited.by_month_day_pos_mask = 0;
+            unlimited.by_month_day_neg_mask = 0;
         }
         if self.frequency == Frequency::Hourly {
             unlimited.by_hour.clear();
@@ -211,12 +246,34 @@ impl Rule {
     }
 
     /// Whether the rule's BYMONTH and, when a period is a day or less, its BYMONTHDAY and BYDAY
-    /// let `day` through.
+    /// let `day` through (O(1) bitmask checks with zero heap allocation).
     fn lets_day_through(&self, day: NaiveDate) -> bool {
         self.is_in_months(day)
-            && (self.by_month_day.is_empty()
-                || month_days(day.year(), day.month(), &self.by_month_day).contains(&day))
-            && (self.by_day.is_empty() || self.by_day.iter().any(|by| by.weekday == day.weekday()))
+            && self.matches_month_day(day)
+            && (self.by_day_weekday_mask == 0
+                || (self.by_day_weekday_mask & (1u8 << day.weekday().num_days_from_monday())) != 0)
+    }
+
+    fn matches_month_day(&self, day: NaiveDate) -> bool {
+        if self.by_month_day.is_empty() {
+            return true;
+        }
+        let d = day.day();
+        if (1..=31).contains(&d) && (self.by_month_day_pos_mask & (1u32 << (d - 1))) != 0 {
+            return true;
+        }
+        if self.by_month_day_neg_mask != 0 {
+            let month_len = first_of_next_month(day.year(), day.month())
+                .and_then(|next| next.pred_opt())
+                .map_or(31, |last| last.day());
+            let from_end = month_len.saturating_sub(d) + 1;
+            if (1..=31).contains(&from_end)
+                && (self.by_month_day_neg_mask & (1u32 << (from_end - 1))) != 0
+            {
+                return true;
+            }
+        }
+        false
     }
 
     fn is_in_months(&self, day: NaiveDate) -> bool {
@@ -366,8 +423,15 @@ impl Rule {
 
     /// Of a period's `times`, in their order, the ones BYSETPOS names - every one without it.
     fn at_set_positions(&self, times: Vec<NaiveDateTime>) -> Vec<NaiveDateTime> {
-        if self.by_set_position.is_empty() {
+        if self.by_set_position.is_empty() || times.is_empty() {
             return times;
+        }
+        if times.len() == 1 {
+            return if self.has_unit_set_position {
+                times
+            } else {
+                Vec::new()
+            };
         }
         let mut picked: Vec<NaiveDateTime> = self
             .by_set_position
@@ -538,9 +602,15 @@ impl Occurrences<'_> {
         if candidates > MAX_PERIOD_CANDIDATES {
             return None;
         }
-        // Charge large per-period candidate expansions (e.g. BYSETPOS=1 over hundreds of
-        // candidates per period) against the shared calendar period budget so CPU stays bounded.
-        let extra_work = (candidates.saturating_sub(1) / 8) as u64;
+        // Charge large per-period candidate expansions and multi-item BYSETPOS scans against the
+        // shared calendar period budget so CPU stays strictly bounded.
+        let mut extra_work = (candidates.saturating_sub(1) / 8) as u64;
+        if candidates > 1 && !rule.by_set_position.is_empty() {
+            extra_work = extra_work.saturating_add((rule.by_set_position.len() / 8) as u64);
+        }
+        if rule.frequency == Frequency::Hourly {
+            extra_work = extra_work.saturating_add(3);
+        }
         if extra_work > 0 {
             self.periods_left
                 .set(self.periods_left.get().saturating_sub(extra_work));

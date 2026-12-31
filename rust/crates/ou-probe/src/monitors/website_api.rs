@@ -238,7 +238,7 @@ pub enum ApiRequestBody {
 }
 
 /// Configuration for a Website or API monitor check.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HttpMonitorRequestConfig {
     /// Target URL (may contain `{{timestamp}}`, `{{random}}`, or `{{monitorSecrets.NAME}}`).
     pub url: String,
@@ -301,6 +301,63 @@ pub struct HttpMonitorRequestConfig {
     pub head_refusals: Option<Arc<HeadRequestRefusals>>,
     /// What looks the names of the target and its redirects up: the system's resolver.
     resolver: Arc<dyn HostResolver>,
+}
+
+impl std::fmt::Debug for HttpMonitorRequestConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let redacted_url = Url::parse(&self.url)
+            .map(|mut parsed| {
+                if !parsed.username().is_empty() || parsed.password().is_some() {
+                    let _ = parsed.set_username("redacted");
+                    let _ = parsed.set_password(Some("redacted"));
+                }
+                if parsed.query().is_some() {
+                    parsed.set_query(Some("<redacted>"));
+                }
+                parsed.to_string()
+            })
+            .unwrap_or_else(|_| "<redacted>".to_string());
+        let header_names: Vec<&str> = self.headers.keys().map(String::as_str).collect();
+        let totp_names: Vec<&str> = self.totp_secrets.keys().map(String::as_str).collect();
+        let body_summary = match &self.body {
+            ApiRequestBody::None => "None",
+            ApiRequestBody::Json(_) => "Json(<redacted>)",
+            ApiRequestBody::JsonText(_) => "JsonText(<redacted>)",
+            ApiRequestBody::Text(_) => "Text(<redacted>)",
+        };
+        f.debug_struct("HttpMonitorRequestConfig")
+            .field("url", &redacted_url)
+            .field("method", &self.method)
+            .field("header_names", &header_names)
+            .field("body", &body_summary)
+            .field("is_api_monitor", &self.is_api_monitor)
+            .field("follow_redirects", &self.follow_redirects)
+            .field("max_redirects", &self.max_redirects)
+            .field(
+                "allow_self_signed_certificates",
+                &self.allow_self_signed_certificates,
+            )
+            .field(
+                "tls_client_certificate_present",
+                &self.tls_client_certificate.is_some(),
+            )
+            .field("tls_client_key_present", &self.tls_client_key.is_some())
+            .field(
+                "tls_client_key_passphrase_present",
+                &self.tls_client_key_passphrase.is_some(),
+            )
+            .field(
+                "check_certificate_revocation",
+                &self.check_certificate_revocation,
+            )
+            .field("timeout", &self.timeout)
+            .field("retries", &self.retries)
+            .field("max_response_bytes", &self.max_response_bytes)
+            .field("totp_secret_names", &totp_names)
+            .field("proxy", &self.proxy)
+            .field("monitor_id", &self.monitor_id)
+            .finish_non_exhaustive()
+    }
 }
 
 impl HttpMonitorRequestConfig {

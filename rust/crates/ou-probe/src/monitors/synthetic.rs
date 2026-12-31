@@ -192,7 +192,7 @@ pub struct BrowserRunnerJobResponse {
 
 /// What each check sent to the browser runner carries to show it comes from this probe: the
 /// runner refuses any other (`Authorization: Bearer <key>`).
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq)]
 pub enum BrowserRunnerKey {
     /// No key is set: the runner refuses the checks.
     #[default]
@@ -202,6 +202,16 @@ pub enum BrowserRunnerKey {
     /// The file the key is in (`PROBE_BROWSER_RUNNER_KEY_FILE`), read for each check: a runner
     /// beside the probe writes a new key there each time it starts.
     File(PathBuf),
+}
+
+impl std::fmt::Debug for BrowserRunnerKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Unset => f.write_str("BrowserRunnerKey::Unset"),
+            Self::Value(_) => f.write_str("BrowserRunnerKey::Value(<redacted>)"),
+            Self::File(path) => f.debug_tuple("BrowserRunnerKey::File").field(path).finish(),
+        }
+    }
 }
 
 impl BrowserRunnerKey {
