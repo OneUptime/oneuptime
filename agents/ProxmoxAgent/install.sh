@@ -155,17 +155,17 @@ download_agent_file() {
 # The cluster's nodes, comma-separated, as the Proxmox VE API at PVE_HOST lists
 # them (cluster/status: the address each node's name resolves to), or nothing
 # when the API cannot be asked. The token reaches curl on stdin, never on its
-# command line, where any local user could read it; TLS certificates are
-# verified by default unless PVE_VERIFY_SSL is explicitly disabled.
+# command line, where any local user could read it; the certificate is checked
+# only when PVE_VERIFY_SSL=true, as the exporter does.
 discover_pve_nodes() {
-    local host="$PVE_HOST" insecure="" status=""
+    local host="$PVE_HOST" insecure="-k" status=""
     case "$host" in
         *:*) ;;
         *) host="$host:${PVE_PORT:-8006}" ;;
     esac
-    case "$(printf '%s' "${PVE_VERIFY_SSL:-true}" | tr '[:upper:]' '[:lower:]')" in
-        false|0|no|off) insecure="-k" ;;
-    esac
+    if [ "$(printf '%s' "$PVE_VERIFY_SSL" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
+        insecure=""
+    fi
     status="$(printf 'Authorization: PVEAPIToken=%s=%s\n' "$PVE_API_TOKEN_ID" "$PVE_API_TOKEN_SECRET" \
         | curl -fsS ${insecure:+"$insecure"} --max-time 10 -H @- "https://$host/api2/json/cluster/status" 2>/dev/null)" || return 0
     printf '%s' "$status" | tr '{' '\n' | grep -E '"type": ?"node"' \
