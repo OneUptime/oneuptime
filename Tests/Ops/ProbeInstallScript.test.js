@@ -139,6 +139,25 @@ describe("the custom probe's install script", () => {
     expect(dockerCalls().slice(-2)).toEqual(["compose pull", "compose up -d"]);
   });
 
+  test("the probe keeps the two capabilities that its pings and receivers use, on Docker before 26 too", () => {
+    const { probe, install } = machine();
+
+    install();
+
+    const { services } = composeOf(probe);
+    const custom = services["oneuptime-probe"];
+
+    expect(custom.cap_drop).toEqual(["ALL"]);
+    expect(custom.cap_add).toEqual(["NET_RAW", "NET_BIND_SERVICE"]);
+    // Docker before 26 gives a user other than root neither of them with
+    // no-new-privileges, and the probe cannot ping (rust/Dockerfile.probe).
+    expect(custom.security_opt ?? []).not.toContain("no-new-privileges:true");
+    // The browser runner uses no capability.
+    expect(services["browser-runner"].security_opt).toContain(
+      "no-new-privileges:true",
+    );
+  });
+
   test("the browser runner is given the probe's proxy and not its key", () => {
     const { probe, install } = machine();
 
@@ -150,6 +169,9 @@ describe("the custom probe's install script", () => {
     expect(envFile).toBeUndefined();
     expect(environment).toEqual({
       PORT: "${PROBE_BROWSER_RUNNER_PORT:-4100}",
+      // Whether its browsers may open private addresses, as the probe may.
+      PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:
+        "${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}",
       HTTP_PROXY_URL: "${HTTP_PROXY_URL:-}",
       HTTPS_PROXY_URL: "${HTTPS_PROXY_URL:-}",
       NO_PROXY: "${NO_PROXY:-}",
