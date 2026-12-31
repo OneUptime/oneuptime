@@ -253,6 +253,8 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/metrics/queue-size"],
   ["GET", "/status/health"],
   ["GET", "/status/database"],
+  ["GET", "/status/live/x"],
+  ["POST", "/status/live"],
   ["GET", "/mqtt"],
   ["GET", "/analytics-api"],
   ["GET", "/runbook/webhook/id/secret"],
@@ -267,6 +269,12 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
 ];
 
 const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
+  // A load balancer's health check, which asks by the server's address
+  // (installation/docker-compose.md, the chart's configuration.md)
+  ["GET", "/status"],
+  ["HEAD", "/status"],
+  ["GET", "/status/live"],
+  ["HEAD", "/status/live"],
   // Status page & public dashboard browser SPA pages
   ["GET", "/"],
   ["HEAD", "/"],
