@@ -41,6 +41,8 @@ pub(crate) fn is_never_selectable_by_api(
             ("EmailVerificationToken", "token")
                 | ("EnterpriseLicenseAccessLink", "tokenHash")
                 | ("InstanceTokenSigningKey", "signingKey")
+                | ("McpOAuthClient", "clientSecretHash")
+                | ("McpOAuthToken", "tokenHash")
         )
 }
 
@@ -241,6 +243,7 @@ impl RbacEngine {
                             props,
                             held,
                             is_read_pinned_to_caller,
+                            1,
                         )?;
                     }
                 }
@@ -393,7 +396,14 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
+        depth: usize,
     ) -> Result<(), DbError> {
+        if depth > crate::query::where_clause::MAX_FILTER_RELATION_DEPTH {
+            return Err(DbError::BadData(format!(
+                "Filter relation nesting cannot exceed {} levels (at '{relation_name}').",
+                crate::query::where_clause::MAX_FILTER_RELATION_DEPTH
+            )));
+        }
         let retired = sanitize_retired_query(target, nested);
         for (inner_key, inner_val) in &retired.query {
             if let Some(col) = find_column(target, inner_key) {
@@ -475,6 +485,7 @@ impl RbacEngine {
                             props,
                             held,
                             is_read_pinned_to_caller,
+                            depth + 1,
                         )?;
                     }
                 }
@@ -973,6 +984,7 @@ impl RbacEngine {
                             props,
                             held,
                             is_read_pinned_to_caller,
+                            1,
                         )?;
                     }
                 }
@@ -1007,6 +1019,7 @@ impl RbacEngine {
     /// the related record's, a level deeper, the same way. Through more than one relation, a column
     /// the caller reads on some of the related records only is refused: nothing can hold that order
     /// to them (#10472).
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn check_relation_sort_columns(
         &self,
         target: &PgTableDescriptor,
@@ -1015,7 +1028,14 @@ impl RbacEngine {
         props: &InteractionProps,
         held: &HeldPermissions,
         is_read_pinned_to_caller: bool,
+        depth: usize,
     ) -> Result<(), DbError> {
+        if depth > crate::query::MAX_SORT_RELATION_DEPTH {
+            return Err(DbError::BadData(format!(
+                "Sort relation nesting cannot exceed {} levels (at \"{relation_path}\").",
+                crate::query::MAX_SORT_RELATION_DEPTH
+            )));
+        }
         for (field, order) in fields {
             if is_retired_column(target, field) {
                 continue;
@@ -1052,6 +1072,7 @@ impl RbacEngine {
                         props,
                         held,
                         is_read_pinned_to_caller,
+                        depth + 1,
                     )?;
                 }
                 continue;

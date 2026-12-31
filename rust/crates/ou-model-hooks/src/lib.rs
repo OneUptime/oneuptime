@@ -628,6 +628,14 @@ pub fn register_model_hooks(
             )),
         )?;
     }
+    registry.register(
+        "EmailVerificationToken",
+        Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(true)),
+    )?;
+    registry.register(
+        "UserTwoFactorBackupCode",
+        Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(false)),
+    )?;
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
@@ -893,7 +901,13 @@ mod tests {
                 .map(|kind| kind.table),
         );
         tables.extend(ACTIVATION_MILESTONE_HOOK_TABLES);
-        tables.extend(["DatabaseServer", "DatabaseServerEndpoint", "MessageQueue"]);
+        tables.extend([
+            "DatabaseServer",
+            "DatabaseServerEndpoint",
+            "EmailVerificationToken",
+            "MessageQueue",
+            "UserTwoFactorBackupCode",
+        ]);
         tables.push("RumSessionErasureRequest");
         tables.extend(settings_checks::checked_tables());
         tables.extend(rule_criteria_hooks::rule_tables());

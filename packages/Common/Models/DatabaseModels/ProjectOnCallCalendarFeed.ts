@@ -154,6 +154,7 @@ export default class ProjectOnCallCalendarFeed extends BaseModel {
     title: "Token Hash",
     description: "SHA-256 digest of the feed token; the lookup key",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public tokenHash?: string = undefined;
 
@@ -185,6 +186,7 @@ export default class ProjectOnCallCalendarFeed extends BaseModel {
     title: "Previous Token Hash",
     description: "Digest of the rotated-out token, honoured with an empty feed",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public previousTokenHash?: string = undefined;
 

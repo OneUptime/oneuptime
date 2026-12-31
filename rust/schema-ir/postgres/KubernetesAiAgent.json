@@ -312,7 +312,7 @@
       "computed": false,
       "encrypted": false,
       "hashed": false,
-      "secret": false,
+      "secret": true,
       "shownOnce": false,
       "canReadOnRelationQuery": false,
       "relationReaders": null,

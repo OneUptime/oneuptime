@@ -228,6 +228,7 @@ class UserWhatsApp extends BaseModel {
     forceGetDefaultValueOnCreate: () => {
       return Text.generateRandomText(64);
     },
+    secret: true,
   })
   public verificationCode?: string = undefined;
 

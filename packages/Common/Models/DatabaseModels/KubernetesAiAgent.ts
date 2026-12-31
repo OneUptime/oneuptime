@@ -145,6 +145,7 @@ export default class KubernetesAiAgent extends BaseModel {
     title: "Key Hash",
     description:
       "SHA-256 of the key the agent authenticates with. Set by the server; never readable.",
+    secret: true,
   })
   public keyHash?: string = undefined;
 

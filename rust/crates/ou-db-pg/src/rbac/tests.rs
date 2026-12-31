@@ -5355,5 +5355,64 @@ fn sign_in_secrets_are_refused_for_every_caller_except_root(
         read,
         None,
     )?;
+
+    // R4-AUTHZ-003: server-only secret hashes, verification codes, and WebAuthn challenges
+    // must never be selectable or filterable by master admins / Master API Key.
+    for (table_name, col_name) in [
+        ("UserTwoFactorBackupCode", "codeHash"),
+        ("UserEmail", "verificationCode"),
+        ("UserCall", "verificationCode"),
+        ("UserSMS", "verificationCode"),
+        ("UserWhatsApp", "verificationCode"),
+        ("UserIncomingCallNumber", "verificationCode"),
+        ("User", "alertPhoneVerificationCode"),
+        ("User", "webauthnAuthenticationChallenge"),
+        ("User", "webauthnRegistrationChallenge"),
+        ("OnCallDutyPolicyScheduleCalendarFeed", "tokenHash"),
+        ("OnCallDutyPolicyScheduleCalendarFeed", "previousTokenHash"),
+        ("ProjectOnCallCalendarFeed", "tokenHash"),
+        ("ProjectOnCallCalendarFeed", "previousTokenHash"),
+        ("ScheduledMaintenanceCalendarFeed", "tokenHash"),
+        ("ScheduledMaintenanceCalendarFeed", "previousTokenHash"),
+        ("UserOnCallCalendarFeed", "tokenHash"),
+        ("UserOnCallCalendarFeed", "previousTokenHash"),
+        ("CloudConnection", "streamKeyHashes"),
+        ("KubernetesAiAgent", "keyHash"),
+        ("ResourceAiAgent", "keyHash"),
+        ("McpOAuthClient", "clientSecretHash"),
+        ("McpOAuthToken", "tokenHash"),
+    ] {
+        let tbl = find_table(table_name).ok_or(table_name)?;
+        assert!(
+            matches!(
+                rbac.check_query_permissions(
+                    tbl,
+                    &Map::new(),
+                    Some(&object(json!({ col_name: true }))),
+                    None,
+                    &admin,
+                    read,
+                    None,
+                ),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "expected master admin select on {table_name}.{col_name} to be refused"
+        );
+        assert!(
+            matches!(
+                rbac.check_query_permissions(
+                    tbl,
+                    &object(json!({ col_name: "probe" })),
+                    None,
+                    None,
+                    &admin,
+                    read,
+                    None,
+                ),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "expected master admin filter on {table_name}.{col_name} to be refused"
+        );
+    }
     Ok(())
 }

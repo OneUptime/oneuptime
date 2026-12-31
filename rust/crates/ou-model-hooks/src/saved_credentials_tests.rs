@@ -483,3 +483,63 @@ fn the_forms_ask_for_a_credential_where_a_change_without_it_is_refused(
     }
     Ok(())
 }
+
+#[test]
+fn empty_or_whitespace_credential_values_cannot_bypass_column_rebind_protection() {
+    let saved = object(json!({
+        "url": "https://one.example.com/api",
+        "apiToken": "enc:saved-token",
+        "customHeaders": { "Authorization": "Bearer secret" },
+    }));
+
+    // Empty string, whitespace, and typed HashedString wrapper with empty value must be rejected
+    // because PgService::protect_write_columns drops empty strings while preserving old secrets.
+    for bypass in [
+        json!({
+            "url": "https://attacker.example.com/api",
+            "apiToken": "",
+            "customHeaders": "",
+        }),
+        json!({
+            "url": "https://attacker.example.com/api",
+            "apiToken": "   ",
+            "customHeaders": "   ",
+        }),
+        json!({
+            "url": "https://attacker.example.com/api",
+            "apiToken": { "_type": "HashedString", "value": "" },
+            "customHeaders": { "_type": "HashedString", "value": "  " },
+        }),
+    ] {
+        let result = DATA_SOURCE.check_columns(&saved, &object(bypass.clone()));
+        assert!(
+            result.is_err(),
+            "expected empty credential bypass to be rejected: {bypass}"
+        );
+    }
+
+    // Explicit null (clears column in PostgreSQL) and non-empty replacements remain allowed.
+    for allowed in [
+        json!({
+            "url": "https://attacker.example.com/api",
+            "apiToken": null,
+            "customHeaders": null,
+        }),
+        json!({
+            "url": "https://attacker.example.com/api",
+            "apiToken": { "_type": "HashedString", "value": null },
+            "customHeaders": {},
+        }),
+        json!({
+            "url": "https://attacker.example.com/api",
+            "apiToken": "new-token",
+            "customHeaders": { "Authorization": "Bearer new" },
+        }),
+    ] {
+        let result = DATA_SOURCE.check_columns(&saved, &object(allowed.clone()));
+        assert!(
+            result.is_ok(),
+            "expected explicit clear/replacement to succeed: {allowed} -> {result:?}"
+        );
+    }
+}

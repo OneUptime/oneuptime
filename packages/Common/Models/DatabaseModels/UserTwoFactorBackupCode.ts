@@ -124,6 +124,7 @@ class UserTwoFactorBackupCode extends BaseModel {
     title: "Backup Code Hash",
     description: "Keyed hash of this single-use two factor backup code",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public codeHash?: string = undefined;
 

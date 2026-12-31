@@ -974,6 +974,98 @@ fn cleared(columns: &[&str]) -> Map<String, Value> {
         .collect()
 }
 
+/// What the server alone writes and reads (or writes alone): `EmailVerificationToken` and
+/// `UserTwoFactorBackupCode` have no BaseAPI CRUD routes (`TABLES_WITHOUT_ROUTES`), and these
+/// hooks enforce that non-root writes (including Master API Key and un-reauthenticated master
+/// admin sessions) can never forge verification tokens or mutate/replay/delete 2FA backup codes.
+#[derive(Debug, Clone, Copy)]
+pub struct ServerOnlyAccountTokenHooks {
+    block_non_root_reads: bool,
+}
+
+impl ServerOnlyAccountTokenHooks {
+    /// Hooks refusing every non-root write; when `block_non_root_reads` is true, non-root reads
+    /// are also refused.
+    pub const fn new(block_non_root_reads: bool) -> Self {
+        Self {
+            block_non_root_reads,
+        }
+    }
+}
+
+#[async_trait]
+impl ModelHooks for ServerOnlyAccountTokenHooks {
+    async fn on_before_find(
+        &self,
+        ctx: HookContext<'_>,
+        find_by: ou_db_pg::FindBy,
+    ) -> Result<ou_db_pg::OnFind, DbError> {
+        if self.block_non_root_reads && !find_by.props.is_root {
+            return Err(DbError::NotAuthorized(format!(
+                "Direct API access to {} is not permitted.",
+                ctx.table.table_name
+            )));
+        }
+        Ok(ou_db_pg::OnFind::new(find_by))
+    }
+
+    async fn on_before_count(
+        &self,
+        ctx: HookContext<'_>,
+        count_by: ou_db_pg::CountBy,
+    ) -> Result<ou_db_pg::CountBy, DbError> {
+        if self.block_non_root_reads && !count_by.props.is_root {
+            return Err(DbError::NotAuthorized(format!(
+                "Direct API access to {} is not permitted.",
+                ctx.table.table_name
+            )));
+        }
+        Ok(count_by)
+    }
+
+    async fn on_before_create(
+        &self,
+        ctx: HookContext<'_>,
+        create_by: CreateBy,
+    ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root {
+            return Err(DbError::NotAuthorized(format!(
+                "Direct API writes to {} are not permitted.",
+                ctx.table.table_name
+            )));
+        }
+        Ok(OnCreate::new(create_by))
+    }
+
+    async fn on_before_update(
+        &self,
+        ctx: HookContext<'_>,
+        update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.is_root {
+            return Err(DbError::NotAuthorized(format!(
+                "Direct API writes to {} are not permitted.",
+                ctx.table.table_name
+            )));
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+
+    async fn on_before_delete(
+        &self,
+        ctx: HookContext<'_>,
+        delete_by: DeleteBy,
+    ) -> Result<OnDelete, DbError> {
+        if !delete_by.props.is_root {
+            return Err(DbError::NotAuthorized(format!(
+                "Direct API writes to {} are not permitted.",
+                ctx.table.table_name
+            )));
+        }
+        Ok(OnDelete::new(delete_by))
+    }
+}
+
 /// A write to the server's own sign-in providers waits until the master admin's session confirms
 /// it's theirs (Node's `GlobalSsoService` and `GlobalOidcService.assertChangeIsConfirmed`): such
 /// a provider signs anyone in by the address it names.
