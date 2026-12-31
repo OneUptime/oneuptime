@@ -128,6 +128,7 @@ import ConfirmSubscription from "../../../../App/FeatureSet/StatusPage/src/Pages
 import English from "../../../../App/FeatureSet/StatusPage/src/Locales/en.json";
 import PageMap from "../../../../App/FeatureSet/StatusPage/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/StatusPage/src/Utils/RouteMap";
+import { STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY } from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageRequestLinkStorage";
 import StatusPageInTab from "../../../../App/FeatureSet/StatusPage/src/Utils/StatusPageInTab";
 
 const STATUS_PAGE_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -153,6 +154,14 @@ let subscriberId: string;
 let navigatedTo: Array<string>;
 
 async function renderPage(channels: Channels = EMAIL_AND_SMS): Promise<void> {
+  // The page's first script took the code out of the address.
+  if (code) {
+    window.sessionStorage.setItem(
+      STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY,
+      code,
+    );
+  }
+
   await act(async () => {
     render(
       <ConfirmSubscription
@@ -201,11 +210,6 @@ beforeEach(() => {
       return new ObjectID(subscriberId);
     },
   );
-  getJestSpyOn(Navigation, "getQueryStringByName").mockImplementation(
-    (name: string): string | null => {
-      return name === "verification-token" ? code : null;
-    },
-  );
   getJestSpyOn(Navigation, "navigate").mockImplementation(
     (route: unknown): void => {
       navigatedTo.push(String(route));
@@ -215,6 +219,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  window.sessionStorage.clear();
   StatusPageInTab.set(null);
   jest.restoreAllMocks();
 });
@@ -327,6 +332,26 @@ describe("a link to confirm a subscription, opened", () => {
       ),
     ).toBeInTheDocument();
     expect(subscribeAgain()).toBeNull();
+  });
+
+  test("works again after a reload, when the network failed and once it is confirmed", async () => {
+    answer = new Error("Error connecting to server.");
+    await renderPage();
+    expect(apiGet).toHaveBeenCalledTimes(1);
+
+    // The code is in neither the address nor the page any more.
+    code = null;
+    answer = new HTTPResponse<JSONObject>(200, {}, {});
+
+    for (let reload: number = 0; reload < 2; reload++) {
+      cleanup();
+      await renderPage();
+      expect(await screen.findByText(COPY["success"]!)).toBeInTheDocument();
+    }
+
+    expect(
+      new URL(requestedUrls()[2]!).searchParams.get("verification-token"),
+    ).toBe(CODE);
   });
 
   test("Subscribe again leads to the email Subscribe page", async () => {
