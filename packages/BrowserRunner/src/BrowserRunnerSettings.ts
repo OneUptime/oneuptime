@@ -71,6 +71,28 @@ export function parseNoProxy(raw: string | undefined): Array<string> {
     }, []);
 }
 
+/*
+ * Whether this runner lets a check reach a private network when the probe asks
+ * for it. The probe decides, and its request carries the key, so a runner
+ * without the setting follows the probe: one started before it had the setting
+ * is given none. It refuses where the setting is false, or is not a switch,
+ * and wherever projects are billed.
+ */
+function readAllowPrivateNetworkMonitors(env: NodeJS.ProcessEnv): boolean {
+  if (parseBooleanEnvVar("BILLING_ENABLED", false, { env })) {
+    return false;
+  }
+
+  const isSet: boolean = Boolean(
+    (env["PROBE_ALLOW_PRIVATE_NETWORK_MONITORS"] || "").trim(),
+  );
+
+  return (
+    !isSet ||
+    parseBooleanEnvVar("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", false, { env })
+  );
+}
+
 export function readBrowserRunnerSettings(
   env: NodeJS.ProcessEnv = process.env,
   memoryLimitBytes: number | null = MemoryUtil.getContainerMemoryLimitInBytes(),
@@ -107,11 +129,7 @@ export function readBrowserRunnerSettings(
       false,
       { env },
     ),
-    allowPrivateNetworkMonitors:
-      !parseBooleanEnvVar("BILLING_ENABLED", false, { env }) &&
-      parseBooleanEnvVar("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", false, {
-        env,
-      }),
+    allowPrivateNetworkMonitors: readAllowPrivateNetworkMonitors(env),
     httpProxyUrl:
       env["HTTP_PROXY_URL"] || env["http_proxy"] || env["HTTP_PROXY"] || null,
     httpsProxyUrl:
