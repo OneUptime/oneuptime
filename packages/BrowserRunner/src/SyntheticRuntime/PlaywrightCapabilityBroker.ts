@@ -1447,26 +1447,30 @@ export default class PlaywrightCapabilityBroker {
 
     const requestedConfig: Record<string, unknown> = bridgeRequest.config || {};
     const requestedResponseType: unknown = requestedConfig["responseType"];
+    const rawMaxRedirects: number = Number(
+      requestedConfig["maxRedirects"] ?? 5,
+    );
+    const maxRedirects: number = Number.isFinite(rawMaxRedirects)
+      ? Math.min(Math.max(Math.trunc(rawMaxRedirects), 0), 5)
+      : 5;
+    const rawTimeout: number = Number(requestedConfig["timeout"] ?? 30_000);
+    const timeout: number = Number.isFinite(rawTimeout)
+      ? Math.min(Math.max(rawTimeout, 1), 30_000)
+      : 30_000;
     const config: AxiosRequestConfig = {
       method: bridgeRequest.method,
       url: bridgeRequest.url,
       signal: this.signal,
       maxBodyLength: 1_000_000,
       maxContentLength: MAX_RPC_RESULT_BYTES,
-      maxRedirects: Math.min(
-        Math.max(Number(requestedConfig["maxRedirects"] ?? 5), 0),
-        5,
-      ),
+      maxRedirects,
       responseType:
         requestedResponseType === "arraybuffer"
           ? "arraybuffer"
           : requestedResponseType === "text"
             ? "text"
             : "json",
-      timeout: Math.min(
-        Math.max(Number(requestedConfig["timeout"] ?? 30_000), 1),
-        30_000,
-      ),
+      timeout,
     };
 
     if (bridgeRequest.data !== undefined) {

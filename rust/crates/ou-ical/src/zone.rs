@@ -247,15 +247,48 @@ impl<'c> Zones<'c> {
     }
 }
 
+/// Maximum byte length of any valid IANA timezone identifier (longest in tzdb is < 40 bytes).
+const MAX_IANA_ZONE_NAME_BYTES: usize = 64;
+
 /// The IANA zone a TZID names: `America/New_York` as it is, and the old Mozilla prefixes
 /// (`/mozilla.org/20050126_1/America/New_York`) cut off. Windows names (`W. Europe Standard
 /// Time`) come with a VTIMEZONE in every calendar that uses them.
 pub(crate) fn iana_zone(name: &str) -> Option<Tz> {
     let name = name.trim();
-    zone_called(name).or_else(|| {
-        let parts: Vec<&str> = name.split('/').filter(|part| !part.is_empty()).collect();
-        (1..parts.len()).find_map(|from| zone_called(&parts.get(from..)?.join("/")))
-    })
+    if name.len() <= MAX_IANA_ZONE_NAME_BYTES {
+        if let Some(zone) = zone_called(name) {
+            return Some(zone);
+        }
+    }
+    // Valid IANA identifiers have at most 3 `/`-separated components (e.g.
+    // `America/Argentina/Buenos_Aires`), so only the last 3 non-empty trailing segments can ever
+    // form a valid suffix; checking from 3 down to 1 avoids O(L^2) allocation on crafted TZIDs.
+    let mut tail: [&str; 3] = [""; 3];
+    let mut count = 0usize;
+    for part in name.rsplit('/').filter(|part| !part.is_empty()).take(3) {
+        tail[count] = part;
+        count += 1;
+    }
+    for segs in (1..=count).rev() {
+        let mut candidate = String::new();
+        let mut too_long = false;
+        for idx in (0..segs).rev() {
+            if !candidate.is_empty() {
+                candidate.push('/');
+            }
+            if candidate.len().saturating_add(tail[idx].len()) > MAX_IANA_ZONE_NAME_BYTES {
+                too_long = true;
+                break;
+            }
+            candidate.push_str(tail[idx]);
+        }
+        if !too_long && candidate != name {
+            if let Some(zone) = zone_called(&candidate) {
+                return Some(zone);
+            }
+        }
+    }
+    None
 }
 
 /// The zone called `name`, however it is capitalized.

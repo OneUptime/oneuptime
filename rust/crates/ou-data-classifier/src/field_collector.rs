@@ -77,6 +77,14 @@ impl FieldCollector {
 
     /// Adds one value under one path, for a source that is already flat.
     pub fn add_value(&mut self, path: &JsString, value: FieldValue) {
+        const MAX_PATH_LENGTH: usize = 1024;
+        let bounded_owned;
+        let path: &JsString = if path.as_js().len() > MAX_PATH_LENGTH {
+            bounded_owned = JsString::from(path.as_js().slice_to(MAX_PATH_LENGTH));
+            &bounded_owned
+        } else {
+            path
+        };
         let at = match self.places.get(path) {
             Some(at) => *at,
             None if self.fields.len() >= self.limits.max_fields => return,
@@ -115,24 +123,35 @@ impl FieldCollector {
     }
 
     fn walk(&mut self, value: &JsonValue, path: &JsString, depth: usize) {
+        const MAX_KEY_LENGTH: usize = 512;
+        const MAX_PATH_LENGTH: usize = 1024;
         if depth > self.limits.max_depth {
             return;
         }
         match value {
             JsonValue::Array(items) => {
                 let mut item_path = path.clone();
-                item_path.push_str("[]");
+                if item_path.as_js().len() + 2 <= MAX_PATH_LENGTH {
+                    item_path.push_str("[]");
+                }
                 for item in items.iter().take(self.limits.max_values_per_field) {
                     self.walk(item, &item_path, depth + 1);
                 }
             }
             JsonValue::Object(entries) => {
                 for (key, child) in entries {
-                    let mut child_path = path.clone();
-                    if !path.as_js().is_empty() {
-                        child_path.push_str(".");
-                    }
-                    child_path.push(key.as_js());
+                    let key_slice = key.as_js().slice_to(key.as_js().len().min(MAX_KEY_LENGTH));
+                    let child_path = if path.as_js().is_empty() {
+                        JsString::from(key_slice)
+                    } else if path.as_js().len() >= MAX_PATH_LENGTH {
+                        path.clone()
+                    } else {
+                        let mut next = path.clone();
+                        next.push_str(".");
+                        let remaining = MAX_PATH_LENGTH.saturating_sub(next.as_js().len());
+                        next.push(key_slice.slice_to(key_slice.len().min(remaining)));
+                        next
+                    };
                     self.walk(child, &child_path, depth + 1);
                 }
             }
@@ -235,5 +254,32 @@ mod tests {
         ] {
             assert_eq!(is_left_out(path, named), is_out, "{path} by {named}");
         }
+    }
+
+    #[test]
+    fn long_keys_and_paths_are_bounded() {
+        let mut collector = FieldCollector::new(FieldCollectorLimits::default());
+        let long_key = "k".repeat(4_096);
+        let nested = json!({
+            long_key.clone(): {
+                long_key.clone(): {
+                    long_key.clone(): {
+                        long_key.clone(): {
+                            long_key: "leaf"
+                        }
+                    }
+                }
+            }
+        });
+        collector.add_record(&JsonValue::from(&nested), "");
+        assert_eq!(collector.fields().len(), 1);
+        assert!(collector.fields()[0].path.as_js().len() <= 1024);
+
+        let huge_flat_path = JsString::from("p".repeat(8_192));
+        collector.add_value(&huge_flat_path, FieldValue::from("v"));
+        assert!(collector
+            .fields()
+            .iter()
+            .all(|field| field.path.as_js().len() <= 1024));
     }
 }
