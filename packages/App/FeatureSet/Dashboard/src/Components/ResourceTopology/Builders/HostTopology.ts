@@ -35,7 +35,7 @@ import {
   readSeriesLabel,
   sameName,
 } from "../ResourceTopologyIssues";
-import { isRecent } from "../ResourceTopologyFormat";
+import { formatTopologyPercent, isRecent } from "../ResourceTopologyFormat";
 import {
   HostHealthAssessment,
   HostHealthRow,
@@ -239,13 +239,13 @@ export function getHostTopologyRootState(data: {
     if (cpu !== null) {
       facts.push({
         label: translationKey("CPU"),
-        value: `${Math.round(cpu)}%`,
+        value: formatTopologyPercent(cpu),
       });
     }
     if (memory !== null) {
       facts.push({
         label: translationKey("Memory"),
-        value: `${Math.round(memory)}%`,
+        value: formatTopologyPercent(memory),
       });
     }
   }

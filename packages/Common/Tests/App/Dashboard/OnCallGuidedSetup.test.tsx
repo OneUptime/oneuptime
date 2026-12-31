@@ -597,6 +597,11 @@ import {
 import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import {
+  drawLine,
+  isDrawnAsWritten,
+  ParagraphDirection,
+} from "../../Helpers/BidiLayout";
+import {
   guidedSetupRunServer,
   readKeptRunValues,
 } from "./GuidedSetupRunServerMock";
@@ -4645,6 +4650,59 @@ describe("read in another language (#7252)", () => {
       expect(alert).toBe(worded(language, ON_CALL_SETUP_COPY.couldNotSave));
       expect(alert).not.toContain("Check your connection");
       expect(api["createPolicy"]).not.toHaveBeenCalled();
+    });
+
+    /*
+     * #21832: the dots of a masked address have no direction of their own,
+     * so a line read from the right put them at its other end, and
+     * "•••mple" was drawn "mple•••" - in the step, and in the list of
+     * records beside it.
+     */
+    test("each address pages go to is drawn as it is written", async () => {
+      const direction: ParagraphDirection = language === "de" ? "ltr" : "rtl";
+
+      api["loadMyReach"]!.mockResolvedValue({
+        isReachable: true,
+        methods: [
+          {
+            methodType: "Email",
+            maskedIdentifier: "•••mple",
+            isVerified: true,
+          },
+          { methodType: "SMS", maskedIdentifier: "•••4567", isVerified: true },
+          { methodType: "Push", maskedIdentifier: "iPh•••", isVerified: true },
+        ],
+      });
+      await renderSetup();
+
+      const lines: Array<{ testId: string; address: string }> = [
+        { testId: "on-call-setup-reach-email-value", address: "•••mple" },
+        { testId: "on-call-setup-reach-phone-value", address: "•••4567" },
+        { testId: "on-call-setup-reach-push-value", address: "iPh•••" },
+        {
+          testId: "guided-setup-resource-notification_methods-name",
+          address: "•••mple",
+        },
+        {
+          testId: "guided-setup-resource-phone_number-name",
+          address: "•••4567",
+        },
+      ];
+
+      for (const { testId, address } of lines) {
+        const line: string = screen.getByTestId(testId).textContent || "";
+        const from: number = line.indexOf(address);
+
+        expect({
+          testId: testId,
+          isNamed: from >= 0,
+          isDrawnAsWritten: isDrawnAsWritten(
+            drawLine(line, direction),
+            from,
+            from + address.length,
+          ),
+        }).toEqual({ testId: testId, isNamed: true, isDrawnAsWritten: true });
+      }
     });
   });
 });

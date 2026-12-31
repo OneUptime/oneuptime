@@ -34,7 +34,6 @@ const path = require("path");
 const { spawnSync } = require("child_process");
 const yaml = require("js-yaml");
 const { agentFilesCurlStub } = require("./Utils/AgentFilesCurlStub");
-const { agentKindVersion } = require("./Utils/AgentKindVersion");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const AGENT_DIR = path.join(REPO_ROOT, "agents", "StorageArrayAgent");
@@ -770,9 +769,9 @@ describe("PowerStore's syslog, as the shipped collector sends it", () => {
       expect(record.resource).toEqual({
         "storage.array.name": "ps-prod-01",
         "storage.system": "dell.powerstore",
-        "oneuptime.agent.version": agentKindVersion(
-          "STORAGE_ARRAY_AGENT_VERSION",
-        ),
+        // The version of the agent that the recording was made with: what the
+        // shipped files stamp is AgentFilesVersion.test.ts's to say.
+        "oneuptime.agent.version": expect.stringMatching(/^\d+\.\d+\.\d+$/),
       });
       // PowerStore's record is read out; nothing raw is left behind.
       expect(record.attributes).not.toHaveProperty("powerstore");
@@ -1480,10 +1479,12 @@ describe("agents/StorageArrayAgent/troubleshoot.sh for a PowerStore", () => {
     expect(probes[0]).toContain(
       "http://powerstore-exporter:9010/metrics/ps-prod-01.example.com/cluster",
     );
-    // No credential: Dell's exporter holds it.
+    // No credential: Dell's exporter holds it. All that a container reads on
+    // stdin is the ingestion key, for the script's own call to OneUptime.
     expect(probes[0]).not.toContain("-H");
     expect(probes[0]).not.toContain(" -i ");
-    expect(run.stdin).toBe("");
+    expect(run.stdin).toBe(`x-oneuptime-token: ${INGESTION_KEY}\n`);
+    expect(run.docker).not.toContain(INGESTION_KEY);
     expect(run.output).not.toContain(POWERSTORE_ENV.POWERSTORE_PASSWORD);
     expect(run.docker).not.toContain(POWERSTORE_ENV.POWERSTORE_PASSWORD);
     expect(run.output).toContain(

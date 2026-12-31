@@ -1,5 +1,5 @@
-//! The control API (`Server.ts`), every request of which is signed with
-//! HMAC-SHA256 when `GATEWAY_SECRET` is set:
+//! The control API (`Server.ts`), every POST of which is signed with HMAC-SHA256 and
+//! `GATEWAY_SECRET`. Without the secret it takes none, and places no calls:
 //!
 //!   GET  /healthz  whether it runs and is registered, and the registration's
 //!                  state; with ?exclude=registration whether it runs, also

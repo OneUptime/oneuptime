@@ -14,6 +14,7 @@ use ou_db_pg::{
     find_table, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
 };
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
+use ou_domain_platform::dashboards_integrations::MATTERMOST_UNVERIFIED_PRESS;
 use ou_domain_platform::pg_store::PgPlatformStore;
 use ou_domain_platform::state::{
     InMemoryDataSourceExecutor, InMemoryOAuthProvider, PlatformConfig, PlatformDomainState,
@@ -587,7 +588,11 @@ async fn a_note_is_added_from_mattermost_to_every_kind_of_record() -> TestResult
             if has_public_notes {
                 note["noteType"] = json!(sent_as);
             }
+            let form = mattermost.opens(&opens, record.id, None).await?;
             assert_eq!(mattermost.sends(&form, &note).await?, json!({}));
+            // What a form did is not done twice.
+            let again = json!({ "error": MATTERMOST_UNVERIFIED_PRESS });
+            assert_eq!(mattermost.sends(&form, &note).await?, again);
             let table = format!("{}{table}Note", record.name);
             let whose = ("Rolled **back**".to_string(), Some(mattermost.ada));
             assert_eq!(mattermost.made(&table, "note", record).await?, [whose]);
@@ -732,6 +737,7 @@ async fn what_a_form_in_mattermost_did_is_told_where_nothing_shows_it() -> TestR
 
     let opens = "ViewAddIncidentNote";
     let form = mattermost.opens(opens, incident.id, None).await?;
+    let form_from_before = mattermost.opens(opens, incident.id, None).await?;
     let kinds = options(&form, "noteType");
     assert_eq!(
         kinds[0],
@@ -758,7 +764,8 @@ async fn what_a_form_in_mattermost_did_is_told_where_nothing_shows_it() -> TestR
         .execute(&pool)
         .await?;
     // The form from before still offers a public note.
-    assert_eq!(mattermost.sends(&form, &note).await?, json!({}));
+    let sent = mattermost.sends(&form_from_before, &note).await?;
+    assert_eq!(sent, json!({}));
     assert_eq!(
         mattermost.whispered(),
         [format!("📄 You added a private note to {the_incident}. The incident is private, so public notes cannot be added to it.")]
@@ -787,6 +794,18 @@ async fn what_a_form_in_mattermost_did_is_told_where_nothing_shows_it() -> TestR
     let form = mattermost.opens("ViewAddAlertNote", alert.id, Some(CHANNEL));
     let form = form.await?;
     let note = json!({ "note": "Looking." });
+    // It stays open where nothing came of it, and is sent once more.
+    sqlx::query(r#"UPDATE "Alert" SET "deletedAt" = now() WHERE "_id" = $1"#)
+        .bind(alert.id)
+        .execute(&pool)
+        .await?;
+    let refused = mattermost.sends(&form, &note).await?;
+    let is_said = refused["error"].is_string() && refused["error"] != MATTERMOST_UNVERIFIED_PRESS;
+    assert!(is_said, "{refused}");
+    sqlx::query(r#"UPDATE "Alert" SET "deletedAt" = NULL WHERE "_id" = $1"#)
+        .bind(alert.id)
+        .execute(&pool)
+        .await?;
     assert_eq!(mattermost.sends(&form, &note).await?, json!({}));
     assert_eq!(
         mattermost.whispered(),

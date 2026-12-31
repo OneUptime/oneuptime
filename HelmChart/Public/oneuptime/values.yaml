@@ -1116,14 +1116,18 @@ postgresql:
       log_min_duration_statement = 1000
       log_lock_waits = on
       log_temp_files = 10MB
-    # pg_hba.conf rules. These enable password auth (scram-sha-256) from any host/IP.
+    # pg_hba.conf rules. These enable password auth from any host/IP. "md5" uses
+    # scram-sha-256 for every role whose password is stored that way, as on every
+    # new volume. Volumes made before 19.1.0 store it as an MD5 hash, which the
+    # method "scram-sha-256" refuses: name that one only after setting the
+    # password again with password_encryption = scram-sha-256.
     # Tighten these for production to your pod/service/network CIDRs.
     hbaConfiguration: |-
       # Local connections (needed for initdb/entrypoint to create databases)
       local   all             all                                     trust
-      # Allow all IPv4 and IPv6 clients with scram-sha-256 password auth
-      host    all             all             0.0.0.0/0               scram-sha-256
-      host    all             all             ::/0                    scram-sha-256
+      # Allow all IPv4 and IPv6 clients with password auth
+      host    all             all             0.0.0.0/0               md5
+      host    all             all             ::/0                    md5
 
 # =============================================================================
 # Operator-managed PostgreSQL (opt-in). A SEPARATE top-level object — NOT nested
@@ -5115,7 +5119,8 @@ sipVoiceGateway:
     listenPort: 5060
     # udp, tcp, or both
     transport: both
-    # Optional comma-separated peer PBX IP allowlist (empty allows any peer).
+    # The addresses of the telephone system whose calls are taken, with commas
+    # between them. Empty takes no calls.
     allowedIps: ""
     # Optional override for OneUptime's incoming call webhook URL. Empty defaults
     # to http://<release>-app:3002/notification/incoming-call/voice inside the cluster.

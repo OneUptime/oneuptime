@@ -217,7 +217,7 @@ Si votre locataire Microsoft 365 se trouve dans l'un des clouds du gouvernement 
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Pour GCC High et DoD, créez l'inscription d'application et l'Azure Bot dans Azure Government : aux étapes 1 à 5, utilisez le [portail Azure Government](https://portal.azure.us) au lieu du portail Azure. Tout le reste est identique. Pour vérifier le cloud qu'utilise le serveur, exécutez `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` : il indique le cloud et ses hôtes.
+Pour GCC High et DoD, créez l'inscription d'application et l'Azure Bot dans Azure Government : aux étapes 1 à 5, utilisez le [portail Azure Government](https://portal.azure.us) au lieu du portail Azure. Tout le reste est identique. Pour vérifier le cloud qu'utilise le serveur, connectez-vous en tant qu'administrateur principal et ouvrez `https://your-oneuptime-domain.com/api/microsoft-bot/test` dans le même navigateur : la réponse indique le cloud et ses hôtes.
 
 Une valeur qui ne nomme aucun cloud arrête chaque requête Microsoft Teams avec une erreur qui nomme `MICROSOFT_TEAMS_CLOUD`, afin que les connexions de votre locataire ne soient jamais envoyées au cloud commercial. Microsoft Teams exploité par 21Vianet, en Chine, n'est pas pris en charge.
 
@@ -334,8 +334,10 @@ Une discussion de groupe qui n'a pas de nom dans Teams est listée sous les noms
 
 ### Vérifier la configuration du bot de ce déploiement
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Connectez-vous en tant qu'administrateur principal, et ouvrez cette adresse dans le même navigateur :
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Cela indique ce que OneUptime peut voir localement : si `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` et `MICROSOFT_TEAMS_APP_TENANT_ID` sont définis, le locataire auquel les utilisateurs se connectent pour lier leur compte, le point de terminaison de messagerie qu'attend ce déploiement et — le plus utile — l'**ID du bot** que doit porter votre package d'application Teams.

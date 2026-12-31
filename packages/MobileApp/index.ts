@@ -1,6 +1,10 @@
 import { registerRootComponent } from "expo";
 
 import App from "./App";
+import { forgetPreviousInstallSecrets } from "./src/storage/secureStore";
+
+// Before anything else writes to the phone's storage, which it reads.
+void forgetPreviousInstallSecrets();
 
 /*
  * registerRootComponent calls AppRegistry.registerComponent('main', () => App);

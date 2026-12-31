@@ -108,6 +108,25 @@ describe("BrowserRunnerSettings", () => {
     expect(outOfBounds.chromiumSandboxEnabled).toBe(false);
   });
 
+  test("follows the probe on private networks unless it is set not to, or projects are billed", () => {
+    const allows: (env: NodeJS.ProcessEnv) => boolean = (
+      env: NodeJS.ProcessEnv,
+    ): boolean => {
+      return readBrowserRunnerSettings(env, null).allowPrivateNetworkMonitors;
+    };
+    const setting: string = "PROBE_ALLOW_PRIVATE_NETWORK_MONITORS";
+
+    // A runner from before it had the setting: the probe's request decides.
+    expect(allows({})).toBe(true);
+    expect(allows({ [setting]: " " })).toBe(true);
+    expect(allows({ [setting]: "true", BILLING_ENABLED: "false" })).toBe(true);
+
+    expect(allows({ [setting]: "false" })).toBe(false);
+    expect(allows({ [setting]: "yes" })).toBe(false);
+    expect(allows({ BILLING_ENABLED: "true" })).toBe(false);
+    expect(allows({ [setting]: "true", BILLING_ENABLED: "true" })).toBe(false);
+  });
+
   test("reads the proxy the Node probe's browsers went through", () => {
     expect(
       readBrowserRunnerSettings(

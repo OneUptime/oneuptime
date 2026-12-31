@@ -45,6 +45,7 @@ use ou_auth::account_mail::{JobOf, SpentBackupCode};
 use ou_auth::crypto_tokens::totp_otp_url;
 use ou_auth::session_audit::{SessionAudit, SessionKind};
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::settling_credentials::{is_settling, TOTP_SECRETS_MIGRATION};
 use ou_db_pg::{AccessChange, SignInSettingsClearedAudit, Slug};
 use sqlx::postgres::PgRow;
 use sqlx::{PgExecutor, Row};
@@ -456,6 +457,10 @@ impl PgCoreStore {
             .execute(&self.pool)
             .await
             .map_err(failed)?;
+        let is_settling = !record.totp_authenticators.is_empty()
+            && is_settling(&self.pool, TOTP_SECRETS_MIGRATION)
+                .await
+                .map_err(failed)?;
         for app in &record.totp_authenticators {
             let Some(id) = id_of(&app.id) else { continue };
             let otp_url = if app.is_verified {
@@ -463,22 +468,28 @@ impl PgCoreStore {
             } else {
                 totp_otp_url(&app.secret, &record.email.trim().to_ascii_lowercase())
             };
-            let stored_secret = self.encrypt_stored(&app.secret);
-            let stored_otp_url = self.encrypt_stored(&otp_url);
+            let (stored_secret, stored_otp_url) = if is_settling {
+                (app.secret.clone(), otp_url)
+            } else {
+                (
+                    self.encrypt_stored(&app.secret),
+                    self.encrypt_stored(&otp_url),
+                )
+            };
+            // The secret of one there is stays: it never changes, and reads as empty while the key
+            // it was encrypted with is away.
             sqlx::query(
                 r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
                    "twoFactorOtpUrl", "isVerified", "version", "createdByActorType", "createdAt",
                    "updatedAt") VALUES ($1, $2, $3, $4, $5, $6, 1, $7, now(), now())
                    ON CONFLICT ("_id") DO UPDATE SET "name" = EXCLUDED."name",
-                   "twoFactorSecret" = EXCLUDED."twoFactorSecret",
-                   "twoFactorOtpUrl" = EXCLUDED."twoFactorOtpUrl",
+                   "twoFactorOtpUrl" = CASE WHEN EXCLUDED."isVerified" THEN ''
+                       ELSE "UserTotpAuth"."twoFactorOtpUrl" END,
                    "isVerified" = EXCLUDED."isVerified",
                    "version" = "UserTotpAuth"."version" + 1, "updatedAt" = now()
                    WHERE "UserTotpAuth"."userId" = EXCLUDED."userId"
-                   AND ("UserTotpAuth"."name", "UserTotpAuth"."twoFactorSecret",
-                   "UserTotpAuth"."twoFactorOtpUrl", "UserTotpAuth"."isVerified") IS DISTINCT FROM
-                   (EXCLUDED."name", EXCLUDED."twoFactorSecret", EXCLUDED."twoFactorOtpUrl",
-                   EXCLUDED."isVerified")"#,
+                   AND ("UserTotpAuth"."name", "UserTotpAuth"."isVerified") IS DISTINCT FROM
+                   (EXCLUDED."name", EXCLUDED."isVerified")"#,
             )
             .bind(id)
             .bind(user)

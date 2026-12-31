@@ -204,12 +204,9 @@ const LLM_PROVIDER: Setting = Setting {
 const NETWORK_DEVICE: Setting = Setting {
     table: "NetworkDevice",
     bindings: &[Binding {
-        address: &[
-            host("hostname"),
-            host("dnsName"),
-            port("snmpPort"),
-            name("otherAddresses"),
-        ],
+        // SNMP is asked of the hostname alone: `dnsName` is a name, and `otherAddresses` tell whose
+        // flows, traps and logs come in.
+        address: &[host("hostname"), port("snmpPort")],
         credentials: Credentials::Columns(&[
             ("snmpCommunityString", "SNMP community string"),
             ("snmpV3Auth", "SNMPv3 auth"),
@@ -299,11 +296,10 @@ pub(crate) const BACKUP_SETTING: Setting = Setting {
     table: "BackupSetting",
     bindings: &[Binding {
         address: &[
+            // Neither the bucket nor the container: another one is on the same server.
             url("endpoint"),
-            name("bucket"),
             name("region"),
             name("accountName"),
-            name("container"),
             CLOUD,
         ],
         credentials: Credentials::Document,
@@ -466,12 +462,25 @@ impl Address {
     }
 }
 
+/// The settings of an SNMP config that are secret.
+const SNMP_SECRETS: [&str; 4] = [
+    "snmpCommunityString",
+    "snmpV3AuthKey",
+    "snmpV3PrivKey",
+    "snmpV3Auth",
+];
+
 /// Whether there is a credential in `value`.
 fn is_filled(value: Option<&Value>) -> bool {
     match value {
         None | Some(Value::Null) => false,
         Some(Value::String(text)) => !matches!(js::trim(text), "" | "{}"),
         Some(Value::Object(entries)) => entries.keys().any(|key| key != RUNNER_PROXY_KEY),
+        // A scan's SNMP configs: one that names a version and no secret holds none.
+        Some(Value::Array(entries)) => entries.iter().any(|entry| match entry {
+            Value::Object(config) => SNMP_SECRETS.iter().any(|key| is_filled(config.get(*key))),
+            entry => is_filled(Some(entry)),
+        }),
         Some(_) => true,
     }
 }

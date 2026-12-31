@@ -217,7 +217,7 @@ microsoftTeamsApp:
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-برای GCC High و DoD، ثبت برنامه و Azure Bot را در Azure Government بسازید: در گام‌های ۱ تا ۵ به‌جای درگاه Azure از [درگاه Azure Government](https://portal.azure.us) استفاده کنید. باقی کارها همان است. برای دیدن ابری که سرور به کار می‌برد، `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` را اجرا کنید: نام ابر و میزبان‌هایش را می‌گوید.
+برای GCC High و DoD، ثبت برنامه و Azure Bot را در Azure Government بسازید: در گام‌های ۱ تا ۵ به‌جای درگاه Azure از [درگاه Azure Government](https://portal.azure.us) استفاده کنید. باقی کارها همان است. برای دیدن ابری که سرور به کار می‌برد، به‌عنوان مدیر اصلی وارد شوید و `https://your-oneuptime-domain.com/api/microsoft-bot/test` را در همان مرورگر باز کنید: نام ابر و میزبان‌هایش را می‌گوید.
 
 مقداری که نام هیچ ابری نیست، هر درخواست Microsoft Teams را با خطایی متوقف می‌کند که نام `MICROSOFT_TEAMS_CLOUD` را می‌برد، تا ورودهای مستأجر شما هرگز به ابر تجاری فرستاده نشوند. Microsoft Teams با گردانندگی 21Vianet در چین پشتیبانی نمی‌شود.
 
@@ -334,11 +334,13 @@ Teams نام یک گفت‌وگوی گروهی را به‌طور قابل‌ا�
 
 ### بررسی پیکربندی ربات این استقرار
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+به‌عنوان مدیر اصلی وارد شوید و این نشانی را در همان مرورگر باز کنید:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
-این فرمان گزارش می‌دهد که OneUptime به‌طور محلی چه می‌بیند: آیا `MICROSOFT_TEAMS_APP_CLIENT_ID`، `MICROSOFT_TEAMS_APP_CLIENT_SECRET` و `MICROSOFT_TEAMS_APP_TENANT_ID` تنظیم شده‌اند، افراد هنگام اتصال حساب خود به کدام مستأجر وارد می‌شوند، این استقرار انتظار چه نقطهٔ پایانی پیام‌رسانی‌ای را دارد، و از همه سودمندتر، **شناسهٔ ربات**ی که بستهٔ برنامهٔ Teams شما باید داشته باشد.
+این نشانی گزارش می‌دهد که OneUptime به‌طور محلی چه می‌بیند: آیا `MICROSOFT_TEAMS_APP_CLIENT_ID`، `MICROSOFT_TEAMS_APP_CLIENT_SECRET` و `MICROSOFT_TEAMS_APP_TENANT_ID` تنظیم شده‌اند، افراد هنگام اتصال حساب خود به کدام مستأجر وارد می‌شوند، این استقرار انتظار چه نقطهٔ پایانی پیام‌رسانی‌ای را دارد، و از همه سودمندتر، **شناسهٔ ربات**ی که بستهٔ برنامهٔ Teams شما باید داشته باشد.
 
 این فرمان فقط متغیرهای محیطی را می‌خواند و نه چیز دیگری. Azure را فرا نمی‌خواند، پس نمی‌تواند به شما بگوید آیا منبع Azure Bot وجود دارد، آیا نقطهٔ پایانی پیام‌رسانی آن به اینجا اشاره می‌کند، آیا کانال Teams روشن است، آیا رمز هنوز معتبر است یا آیا Azure می‌تواند به شما برسد. خود پاسخ این را می‌گوید و فهرست می‌کند چه چیزی را بررسی کرده و چه چیزی را نه، تا هرگز با چراغ سبز اشتباه گرفته نشود.
 

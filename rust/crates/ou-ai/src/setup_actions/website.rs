@@ -77,9 +77,9 @@ const EVENT_MONITOR_STATUS_CHANGED: &str =
 const MONITOR_OWNER_EMAILED: &str =
     "You own this monitor, so you are emailed when its status changes.";
 /// `AI_ACTION_LINES.monitorOwnerEmailOff`.
-const MONITOR_OWNER_EMAIL_OFF: &str = "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.";
+const MONITOR_OWNER_EMAIL_OFF: &str = "You own this monitor, but \"Monitor status changed\" is off in your notification settings, so you are not emailed when its status changes.";
 /// `AI_ACTION_LINES.monitorOwnerEmailTurnedOn`.
-const MONITOR_OWNER_EMAIL_TURNED_ON: &str = "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.";
+const MONITOR_OWNER_EMAIL_TURNED_ON: &str = "You own this monitor, and this turns on \"Monitor status changed\" email for you so you are emailed when its status changes.";
 /// `PROBE_AGREEMENT_SENTENCES.some`.
 const PROBE_AGREEMENT_SOME: &str =
     "A status change needs {{required}} of {{count}} connected probes to agree.";
@@ -793,7 +793,7 @@ mod tests {
                 "An API monitor checks https://example.com every minute.",
                 "No location checks example.com yet. Probes are added under Monitors > Settings > Probes.",
                 "If it does not answer, or answers with an error, its status changes to Offline.",
-                "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+                "You own this monitor, but \"Monitor status changed\" is off in your notification settings, so you are not emailed when its status changes.",
             ]
         );
         let lines = describe_website_monitoring(
@@ -807,7 +807,7 @@ mod tests {
         let english: Vec<String> = lines.iter().map(Sentence::english).collect();
         assert_eq!(
             english.last().map(String::as_str),
-            Some("You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.")
+            Some("You own this monitor, and this turns on \"Monitor status changed\" email for you so you are emailed when its status changes.")
         );
         Ok(())
     }

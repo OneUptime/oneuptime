@@ -11,9 +11,11 @@
  * A package is a package.json with a `test` script and test files of its own.
  * Its tests are run when a step of a workflow runs that script, all of it: in
  * the package's folder, through another npm script, or in a container that
- * works in the checkout (Utils/CiScripts.js). The workflow has to do so on a
- * pull request that changes the package: on every one, or for paths that name
- * the package's whole folder.
+ * works in the checkout (Utils/CiScripts.js). A step may leave files out by
+ * name when another one of the workflow runs these: packages/BrowserRunner's
+ * tests that trace a browser need what the image's own rules deny it. The
+ * workflow has to do so on a pull request that changes the package: on every
+ * one, or for paths that name the package's whole folder.
  */
 
 const { execFileSync } = require("child_process");
@@ -32,6 +34,9 @@ const TEST_FILE = /\.(test|spec)\.[cm]?[jt]sx?$/;
 
 // An npm command that hands the script more than a shard: the files to run.
 const SOME_OF_THEM = / -- (?!--shard=)/;
+// One that leaves files out by name, and one that runs files by name.
+const ALL_BUT = / -- --testPathIgnorePatterns=(['"]?)([\w|]+)\1$/;
+const ONLY = / -- (\w+(?: \w+)*)$/;
 
 /*
  * The packages whose `test` script no workflow runs on a pull request, and
@@ -96,12 +101,42 @@ function runsForChangesIn(folder, triggers) {
   );
 }
 
+// Whether a command runs all of the script's files, with what the other steps of its workflow run of those it leaves out.
+function runsAll({ command, directory, script }, triggers, steps) {
+  if (!SOME_OF_THEM.test(command)) {
+    return true;
+  }
+  const [, , leftOut] = ALL_BUT.exec(command) || [];
+  if (!leftOut) {
+    return false;
+  }
+
+  const runByName = steps
+    .filter((step) => {
+      return step.triggers === triggers;
+    })
+    .flatMap((step) => {
+      return step.runs.scripts;
+    })
+    .filter((other) => {
+      return other.directory === directory && other.script === script;
+    })
+    .flatMap((other) => {
+      const [, names = ""] = ONLY.exec(other.command) || [];
+      return names.split(" ");
+    });
+
+  return leftOut.split("|").every((name) => {
+    return runByName.includes(name);
+  });
+}
+
 // The packages whose tests the steps run on a pull request that changes the package.
 function testedBy(steps, scriptsOf = readScripts) {
   const tested = steps.flatMap(({ triggers, runs }) => {
     return runs.scripts
-      .filter(({ command }) => {
-        return !SOME_OF_THEM.test(command);
+      .filter((run) => {
+        return runsAll(run, triggers, steps);
       })
       .flatMap((script) => {
         return reachedFrom(script, scriptsOf);
@@ -142,6 +177,21 @@ describe("the tests of every package", () => {
     ["npm run test -- --shard=1/2", { pull_request: null }, true],
     ["npm run all", { pull_request: null }, true],
     ["npm run test -- One.test.ts", { pull_request: null }, false],
+    [
+      "npm run test -- --testPathIgnorePatterns='One|Two' && npm run test -- One Two",
+      { pull_request: null },
+      true,
+    ],
+    [
+      "npm run test -- --testPathIgnorePatterns='One|Two' && npm run test -- One",
+      { pull_request: null },
+      false,
+    ],
+    [
+      "npm run test -- --testPathIgnorePatterns='One|Two'",
+      { pull_request: null },
+      false,
+    ],
     ["npm run compile", { pull_request: null }, false],
     ["npm test", { schedule: [], workflow_dispatch: null }, false],
     ["npm test", { pull_request: { paths: ["packages/A/**"] } }, true],

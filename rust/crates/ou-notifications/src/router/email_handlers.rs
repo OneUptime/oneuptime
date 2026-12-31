@@ -154,7 +154,8 @@ async fn check_email_event(
             if verdict.verified {
                 // Mailgun signs only `(timestamp, token)` and not `event-data`; record each
                 // `(timestamp, token)` nonce for twice the ±300s freshness window so a captured
-                // signature cannot be replayed with swapped `event-data`.
+                // signature cannot be replayed with swapped `event-data`. The same event may come
+                // again: one that could not be written down is asked for once more.
                 if let (Some(ts), Some(tok)) = (
                     posted
                         .get("signature")
@@ -171,7 +172,12 @@ async fn check_email_event(
                     );
                     let is_fresh = state
                         .seen_email_events
-                        .is_first(state.cache.as_deref(), &nonce_key, Duration::from_secs(600))
+                        .is_first_or_same(
+                            state.cache.as_deref(),
+                            &nonce_key,
+                            &ou_crypto::sha256_hex(body),
+                            Duration::from_secs(600),
+                        )
                         .await;
                     if !is_fresh {
                         return Err(refuse(

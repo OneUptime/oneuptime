@@ -57,6 +57,7 @@ import {
 import GuidedSetupFrame, { GuidedSetupFrameStep } from "../GuidedSetupFrame";
 import { getDescribeItPrompt } from "../AskAiGuidedSetupLinks";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import GuidedSetupRunStore, {
   GuidedSetupResourceUpdate,
   GuidedSetupRun,
@@ -827,9 +828,13 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
           translator,
         );
 
-        return method.maskedIdentifier
-          ? `${channel} · ${method.maskedIdentifier}`
-          : channel;
+        // Set apart: a Persian line puts its dots last ("mple•••").
+        const address: string = phoneNumberInLine(
+          method.maskedIdentifier,
+          translator.language,
+        );
+
+        return address ? `${channel} · ${address}` : channel;
       }),
     );
   };
@@ -2868,9 +2873,12 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       stepKey: OnCallSetupStep.ReachYou,
       kind: ON_CALL_RESOURCE_COPY.phoneNumber,
       name:
-        phones[0]?.maskedIdentifier ||
-        resources[OnCallResource.PhoneNumber]?.name ||
-        (verifying ? maskPhoneNumber(verifying.phone) : undefined),
+        phoneNumberInLine(
+          phones[0]?.maskedIdentifier ||
+            resources[OnCallResource.PhoneNumber]?.name ||
+            (verifying ? maskPhoneNumber(verifying.phone) : undefined),
+          translator.language,
+        ) || undefined,
       ...(verifying && phones.length === 0
         ? {
             status: GuidedSetupResourceStatus.Creating,

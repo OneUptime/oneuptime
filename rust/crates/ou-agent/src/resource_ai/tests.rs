@@ -2161,7 +2161,6 @@ async fn the_proxmox_agent_sends_only_the_request_its_policy_judged(
     let (port, _) = serve_https(api).await?;
     let env = EnvSource::from_pairs([
         ("PVE_HOST", format!("127.0.0.1:{port}").as_str()),
-        ("PVE_VERIFY_SSL", "false"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "oneuptime@pve!ai"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "token-secret"),
     ]);
@@ -3167,7 +3166,6 @@ async fn the_guests_task_log_is_read_whether_the_agent_is_registered_or_not(
     let host = format!("127.0.0.1:{port}");
     let mut ctx = loop_ctx(EnvSource::from_pairs([
         ("PVE_HOST", host.as_str()),
-        ("PVE_VERIFY_SSL", "false"),
         ("PVE_API_TOKEN_ID", "monitoring@pve!oneuptime"),
         ("PVE_API_TOKEN_SECRET", "secret"),
     ]))?;
@@ -3693,7 +3691,6 @@ async fn issue_14471_resource_agent_key_posture_proxmox_and_xo_env_vars(
     let (pve_port, _) = serve_https(pve_api).await?;
     let pve_env = EnvSource::from_pairs([
         ("PVE_HOST", format!("127.0.0.1:{pve_port}").as_str()),
-        ("PVE_VERIFY_SSL", "false"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_ID", "root@pam!ai"),
         ("ONEUPTIME_AI_PVE_API_TOKEN_SECRET", "sec"),
     ]);

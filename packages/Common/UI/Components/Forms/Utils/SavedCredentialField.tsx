@@ -131,11 +131,17 @@ export function credentialOnEdit<T>(data: {
     return isBlank(values, credential) && !isRemoved(values);
   };
 
-  // One that is not asked for at the new address is not used there.
+  /*
+   * One that is not asked for at the new address is not used there. A field
+   * with a rule of its own is held to it at any address.
+   */
   const doesBlankRemoveStoredValue: ValuesRule<T> = (
     values: FormValues<T>,
   ): boolean => {
-    return isMoved(values) && (!isShown(values) || isRemoved(values));
+    return (
+      Boolean(asked.doesBlankRemoveStoredValue?.(values)) ||
+      (isMoved(values) && (!isShown(values) || isRemoved(values)))
+    );
   };
 
   const fields: Array<Field<T>> = [];

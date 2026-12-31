@@ -581,6 +581,14 @@ impl RbacEngine {
             Some(filter) => Some(projects_the_filter_keeps(table, &filter)?),
             None => None,
         };
+        // Whatever roles they have in a project: an owner asks for their own here too. Each
+        // project's query below names its project, and no longer says that this one named none.
+        if !props.is_multi_tenant_request
+            && Self::reads_as_oneself(table, props)
+            && current_user_column(table.table_name).is_some()
+        {
+            Self::keep_to_current_user(table, props, DatabaseRequestType::Read, &mut query)?;
+        }
 
         let mut branches = Vec::new();
         let mut withholding = ColumnWithholdingPlan::default();
@@ -859,6 +867,16 @@ impl RbacEngine {
         if !writes_what_it_reads && !Self::is_granted_only_as_current_user(table, op, held) {
             return Ok(());
         }
+        Self::keep_to_current_user(table, props, op, query)
+    }
+
+    /// Keeps `query` to the caller's own rows; refused where it names another user.
+    fn keep_to_current_user(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        query: &mut Map<String, Value>,
+    ) -> Result<(), DbError> {
         let (column, user_id) = Self::current_user_scope(table, props, op)?;
         if query
             .get(column)

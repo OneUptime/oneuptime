@@ -874,7 +874,7 @@ services:
       GLOBAL_RUNNER_KEY: ${GLOBAL_RUNNER_KEY:-}
     volumes:
       - server-secrets:/run/oneuptime-secrets
-      - probe-secrets:/run/oneuptime-probe-secrets
+      - agent-secrets:/run/oneuptime-agent-secrets
       - runner-secrets:/run/oneuptime-runner-secrets
       - postgres-secrets:/run/oneuptime-postgres-secrets
       - clickhouse-secrets:/run/oneuptime-clickhouse-secrets
@@ -888,7 +888,7 @@ services:
         set -eu
         mkdir -p \
           /run/oneuptime-secrets \
-          /run/oneuptime-probe-secrets \
+          /run/oneuptime-agent-secrets \
           /run/oneuptime-runner-secrets \
           /run/oneuptime-postgres-secrets \
           /run/oneuptime-clickhouse-secrets \
@@ -896,7 +896,7 @@ services:
           /run/oneuptime-ingress-secrets
         chmod 755 \
           /run/oneuptime-secrets \
-          /run/oneuptime-probe-secrets \
+          /run/oneuptime-agent-secrets \
           /run/oneuptime-runner-secrets \
           /run/oneuptime-postgres-secrets \
           /run/oneuptime-clickhouse-secrets \
@@ -948,11 +948,15 @@ services:
           /run/oneuptime-ingress-secrets/ENCRYPTION_SECRET \
           /run/oneuptime-ingress-secrets/DATABASE_PASSWORD
 
-        cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
-        ensure_secret /run/oneuptime-probe-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
-        chown -R 65532:65532 /run/oneuptime-probe-secrets
-        chmod 700 /run/oneuptime-probe-secrets
-        chmod 600 /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY /run/oneuptime-probe-secrets/GLOBAL_PROBE_1_KEY
+        # The probe's volume, by the name it has had since the first quickstart:
+        # another would give the probe a new key, and OneUptime a new probe
+        # that no monitor is on. It held the runner's key too.
+        rm -f /run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY
+        cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
+        ensure_secret /run/oneuptime-agent-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
+        chown -R 65532:65532 /run/oneuptime-agent-secrets
+        chmod 700 /run/oneuptime-agent-secrets
+        chmod 600 /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY
 
         cp /run/oneuptime-secrets/GLOBAL_RUNNER_KEY /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
         chown -R 1000:1000 /run/oneuptime-runner-secrets
@@ -1336,10 +1340,10 @@ services:
       # browser-runner by its name, too.
       PROBE_BROWSER_RUNNER_URL: http://browser-runner:${GLOBAL_PROBE_1_BROWSER_RUNNER_PORT:-4100}
       # Rust probe reads secrets directly from *_FILE paths.
-      REGISTER_PROBE_KEY_FILE: /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
-      PROBE_KEY_FILE: /run/oneuptime-probe-secrets/GLOBAL_PROBE_1_KEY
+      REGISTER_PROBE_KEY_FILE: /run/oneuptime-agent-secrets/REGISTER_PROBE_KEY
+      PROBE_KEY_FILE: /run/oneuptime-agent-secrets/GLOBAL_PROBE_1_KEY
     volumes:
-      - probe-secrets:/run/oneuptime-probe-secrets:ro
+      - agent-secrets:/run/oneuptime-agent-secrets:ro
       - browser-runner-key:/run/oneuptime-browser-runner
       - *trusted-ca-certificates-file
     healthcheck:
@@ -1439,8 +1443,9 @@ services:
     init: true
     networks:
       - oneuptime
+    # The app's settings: they are what it checks.
     environment:
-      <<: *common-env
+      <<: *app-env
     volumes:
       - server-secrets:/run/oneuptime-secrets:ro
       - *trusted-ca-certificates-file
@@ -1606,7 +1611,7 @@ volumes:
   postgres:
   clickhouse:
   server-secrets:
-  probe-secrets:
+  agent-secrets:
   runner-secrets:
   postgres-secrets:
   clickhouse-secrets:

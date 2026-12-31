@@ -527,13 +527,15 @@ async fn a_new_address_is_asked_for_five_times_an_hour(world: &World) -> TestRes
 async fn an_address_an_admin_or_an_identity_provider_writes_is_not_counted(
     world: &World,
 ) -> TestResult {
-    let (admin, person) = (world.person(true).await?, world.person(false).await?);
-    world.confirms(&admin).await?;
+    let (mut admin, mut person) = (world.person(true).await?, world.person(false).await?);
     let users = find_table("User").ok_or("User table")?;
     for nth in 1..=6 {
-        for whose in [&admin.id, &person.id] {
+        for whose in [person.id.clone(), admin.id.clone()] {
+            // A new address ends the sessions of whoever has it, the admin's own too.
+            (admin.session, admin.token) = world.session_of(&admin.id, true).await?;
+            world.confirms(&admin).await?;
             let new_address = json!({ "email": format!("{nth}-{whose}@example.com") });
-            let written = world.change(&admin, whose, new_address).await?;
+            let written = world.change(&admin, &whose, new_address).await?;
             assert_eq!(written.status, StatusCode::OK, "{nth} {written:?}");
         }
         let provisioned = format!("scim-{nth}-{}@example.com", person.id);
@@ -545,6 +547,7 @@ async fn an_address_an_admin_or_an_identity_provider_writes_is_not_counted(
         assert_eq!(world.service.update_by(users, update).await?, 1);
         assert_eq!(world.addresses(&person.id).await?.0, provisioned);
     }
+    (person.session, person.token) = world.session_of(&person.id, false).await?;
     world.confirms(&person).await?;
     let new_address = json!({ "email": format!("own-{}@example.com", person.id) });
     let asked = world.change(&person, &person.id, new_address).await?;

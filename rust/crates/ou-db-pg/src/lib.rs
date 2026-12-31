@@ -95,6 +95,7 @@ pub mod server_products;
 pub mod service;
 pub mod session;
 pub mod session_audit;
+pub mod settling_credentials;
 pub mod sql_guard;
 pub mod sql_script;
 pub mod storable;

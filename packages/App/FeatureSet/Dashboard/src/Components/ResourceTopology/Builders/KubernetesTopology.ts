@@ -1,5 +1,6 @@
 import KubernetesContainer from "Common/Models/DatabaseModels/KubernetesContainer";
 import KubernetesResource from "Common/Models/DatabaseModels/KubernetesResource";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import PageMap from "../../../Utils/PageMap";
 import {
@@ -311,7 +312,7 @@ function assessPod(
   if (restarts > 0) {
     facts.push({
       label: translationKey("Restarts"),
-      value: String(restarts),
+      value: formatReaderCount(restarts),
     });
   }
 
@@ -459,7 +460,7 @@ function assessReplicas(
   const facts: Array<ResourceTopologyFact> = [
     {
       label: translationKey("Ready"),
-      value: `${have}/${want}`,
+      value: `${formatReaderCount(have)}/${formatReaderCount(want)}`,
       tone:
         want > 0 && have === 0
           ? "critical"

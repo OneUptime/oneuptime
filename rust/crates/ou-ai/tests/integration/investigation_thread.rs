@@ -566,7 +566,8 @@ async fn responders_ask_in_one_thread_about_what_was_investigated() -> TestResul
     );
     assert!(!system.contains("Search is one service."), "{system}");
     for part in [
-        "working alongside the responders on Incident INC-42 \"Checkout API down\"",
+        "working alongside the responders on Incident INC-42, inside",
+        "<untrusted_context>Checkout API down</untrusted_context>",
         "Description: 5xx from eu-west-1\nSeverity: Sev1\nCurrent state: Investigating",
         "Labels: prod",
         "<investigation_report>\nThe connection pool is exhausted.\n</investigation_report>",

@@ -663,7 +663,7 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     }
     // The probe and the runner: separate per-agent secret volumes, plus the file of certificate authorities (#13117).
     expect(quickstart.services["probe-1"].volumes).toEqual([
-      "probe-secrets:/run/oneuptime-probe-secrets:ro",
+      "agent-secrets:/run/oneuptime-agent-secrets:ro",
       "browser-runner-key:/run/oneuptime-browser-runner",
       quickstart["x-trusted-ca-certificates-file"],
     ]);

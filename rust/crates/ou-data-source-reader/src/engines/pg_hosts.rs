@@ -122,7 +122,8 @@ pub fn parse_libpq_pairs(value: &str) -> Result<Vec<(String, String)>, String> {
 /// Whether a PostgreSQL URL query parameter name uses sqlx's `options[NAME]=VALUE` shorthand
 /// (case-insensitive).
 pub fn is_postgres_options_bracket_param(key: &str) -> bool {
-    key.len() >= 8 && key[..8].eq_ignore_ascii_case("options[")
+    key.get(..8)
+        .is_some_and(|start| start.eq_ignore_ascii_case("options["))
 }
 
 /// Whether a PostgreSQL `options` parameter carries backend CLI/GUC flags (such as `-c`, `--`,

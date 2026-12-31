@@ -949,14 +949,14 @@ const buildReachabilitySteps: BuildStepsFunction = (
                   translator,
                   method.methodType,
                 );
-                // A number reads +1 •••• 4821 on a Persian page too (#6605).
-                const identifier: string =
-                  NotificationMethodUtil.isPhoneNumberMethod(method.methodType)
-                    ? phoneNumberInLine(
-                        method.maskedIdentifier,
-                        translator.language,
-                      )
-                    : method.maskedIdentifier;
+                /*
+                 * A number reads +1 •••• 4821 on a Persian page too (#6605),
+                 * and a masked address keeps its dots where they are.
+                 */
+                const identifier: string = phoneNumberInLine(
+                  method.maskedIdentifier,
+                  translator.language,
+                );
 
                 return identifier ? `${name} · ${identifier}` : name;
               }),

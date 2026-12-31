@@ -1397,7 +1397,7 @@ async fn database_executor_ca_errors_timeouts_posture_bson_mongo_wire_and_redis(
         ("DATABASE_ENDPOINT", "db.internal:5432"),
         ("DATABASE_USERNAME", "reader"),
         ("DATABASE_PASSWORD", "s3cr3t"),
-        ("DATABASE_TLS_INSECURE", "true"),
+        ("ONEUPTIME_AI_DATABASE_TLS_INSECURE", "true"),
     ]);
     let mut pg_settings = resolve_database_settings(&pg_env)?;
     for (msg, code, expected) in [

@@ -132,7 +132,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DatabaseAgent/configs",
     ],
     version: "0.167.2",
-    digest: "7d7915c19f6071ad14e9257acd1755c5d437af4e8d7debc887b7676dffe94d7a",
+    digest: "86882d7920275d9430ef3a1f6210745abec4687e67232711e12c892f8a992141",
   },
   /*
    * The Proxmox, OpenStack, Ceph and VMware agents' compose files (and
@@ -158,7 +158,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/ProxmoxAgent/otel-collector-config.yaml",
     ],
     version: "0.167.2",
-    digest: "511e118bedd80e95e85abaa74a20fd2ed5a72dd1778f825bd75c84794c86cfef",
+    digest: "afd97cd9a4e85069d8184848884ebfb18c063ddaab29989fdbc83cee8cebd35e",
   },
   /*
    * The logs and traces profiles' compose files and collector configs, on
@@ -252,7 +252,7 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
     ],
     version: "0.167.2",
-    digest: "ebbd1ed0b6da1e592e38cf311b90008ccd876962b45249a777eb9be42c81b5f8",
+    digest: "a6cfd8e16bb4308563ec1ac56f2bd290926723a8be8e732e7c1033ea4f7d23ca",
   },
   /*
    * Its files first ship in 18.0.0 (17.3.0 has no XCP-ng agent), so a change

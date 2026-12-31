@@ -7,6 +7,7 @@
 //!   `16`), list and map keys, tags, anchors and an alias inside its own anchor, documents and
 //!   `%YAML`, indentation, characters, and where yaml-rust2 and js-yaml differ (a tab after `:`,
 //!   a key longer than 1024 characters, a line starting `: `).
+//!   Two of them also hold what Node let pass and this server names: a merge key (`<<`).
 //!   A config Node could not read as YAML is matched by that alone: js-yaml and yaml-rust2 word
 //!   their reasons differently.
 

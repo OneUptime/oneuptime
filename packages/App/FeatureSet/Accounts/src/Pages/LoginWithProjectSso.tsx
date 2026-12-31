@@ -1,4 +1,5 @@
 import { getProjectSignInMethodsApiUrl } from "../Utils/ApiPaths";
+import { keepLinkTokens } from "../Utils/LinkTokens";
 import { rememberSsoProvider } from "../Utils/RememberedSsoProvider";
 import { confirmInvitationSsoSignIn } from "../Utils/SignUpInvitation";
 import {
@@ -86,11 +87,18 @@ const LoginWithProjectSsoPage: FunctionComponent = (): ReactElement => {
   const params: Readonly<Params<string>> = useParams();
   const projectId: string = (params["projectId"] || "").trim();
 
-  // An invitation's single-use link, when the page was opened with one (#10178).
+  /*
+   * An invitation's single-use link, when the page was opened with one
+   * (#10178). It leaves the address below, and the tab keeps it for this
+   * project, for a reload or a way back from the provider.
+   */
   const location: Location = useLocation();
   const [invitationLink] = useState<InvitationSsoSignInLink | null>(
     (): InvitationSsoSignInLink | null => {
-      return readInvitationSsoSignInLink(location.search || "");
+      return keepLinkTokens<InvitationSsoSignInLink>(
+        `project-sso:${projectId}`,
+        readInvitationSsoSignInLink(location.search || ""),
+      );
     },
   );
 

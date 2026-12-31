@@ -664,8 +664,7 @@ describe("URI scheme allowlist for external Markdown links", () => {
     for (const [label, href] of [
       ["pair link", "oneuptime://connect?server=https://evil.example"],
       ["android intent", "intent://evil/#Intent;scheme=https;end"],
-      ["phone dialer", "tel:+15551234567"],
-      ["sms", "sms:+15551234567"],
+      ["no number", "tel:"],
       ["local file", "file:///etc/passwd"],
       ["script url", "javascript:alert(1)"],
       ["data url", "data:text/html,<script>alert(1)</script>"],
@@ -697,4 +696,16 @@ describe("URI scheme allowlist for external Markdown links", () => {
 
     expect(mockOpenUrl).toHaveBeenCalledWith("mailto:oncall@example.com");
   });
+
+  test.each(["tel:+15551234567", "sms:+15551234567"])(
+    "opens %s, so a responder reaches the person a runbook names",
+    async (href: string) => {
+      mockOpenUrl.mockClear();
+      await render(<MarkdownContent content={`Reach [on-call](${href}).`} />);
+
+      await fireEvent.press(screen.getByText("on-call"));
+
+      expect(mockOpenUrl).toHaveBeenCalledWith(href);
+    },
+  );
 });

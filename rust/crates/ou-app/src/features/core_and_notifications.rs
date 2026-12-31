@@ -819,6 +819,7 @@ pub(super) fn workers(context: &Context<'_>, builder: &mut Builder) {
             router = router.merge(ou_workers::queue_inspector::build_queue_inspector_router(
                 context.datastores.postgres.clone(),
                 secret,
+                ou_security::client_ip::ClientIpResolver::from_env(context.env),
             ));
         }
     }

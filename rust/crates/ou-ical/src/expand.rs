@@ -20,7 +20,7 @@ const MAX_PERIODS: u64 = 2_000_000;
 
 /// Maximum root `VCALENDAR` components accepted in a single `.ics` input so crafted feeds cannot
 /// multiply per-calendar parsing overhead.
-const MAX_ROOT_CALENDARS: usize = 8;
+const MAX_ROOT_CALENDARS: usize = 100;
 
 /// The window of time whose events are kept: the ones that touch it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

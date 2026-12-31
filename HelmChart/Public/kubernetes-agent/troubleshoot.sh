@@ -159,13 +159,13 @@ incluster_req() {
       raw=$(kubectl run "$pod" -n "$NS" --rm -i --restart=Never \
               --image="$CURL_IMAGE" \
               --labels="oneuptime-doctor=true" \
-              --overrides="$overrides" \
+              --override-type=strategic --overrides="$overrides" \
               --command -- sh -c "$run_snippet" _ "$method" "$url" 2>&1)
     else
       raw=$(printf 'x-oneuptime-token: %s\n' "$token" | kubectl run "$pod" -n "$NS" --rm -i --restart=Never \
               --image="$CURL_IMAGE" \
               --labels="oneuptime-doctor=true" \
-              --overrides="$overrides" \
+              --override-type=strategic --overrides="$overrides" \
               --command -- sh -c "$run_snippet" _ "$method" "$url" 2>&1)
     fi
   fi

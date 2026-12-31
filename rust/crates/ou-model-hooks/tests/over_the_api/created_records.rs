@@ -47,7 +47,7 @@ async fn a_status_page_made_by_its_name_is_answered_as_it_is_read() -> TestResul
     assert_eq!(created["pageTitle"], Value::Null);
     assert_eq!(created.get("masterPasswordSalt"), None);
 
-    // As told to who may make one and not read it later.
+    // Who may make one and not read it is told its ID, and nothing that they may not read.
     let makers = server
         .team(&[allow("CreateProjectStatusPage", &[])])
         .await?;
@@ -57,7 +57,8 @@ async fn a_status_page_made_by_its_name_is_answered_as_it_is_read() -> TestResul
         .ask(&maker, Method::POST, "/status-page", another)
         .await?;
     assert_eq!(status, StatusCode::OK, "{created}");
-    assert_eq!(created["showIncidentsOnStatusPage"], json!(true));
+    assert!(created["_id"].is_string(), "{created}");
+    assert_eq!(created.get("showIncidentsOnStatusPage"), None, "{created}");
     Ok(())
 }
 

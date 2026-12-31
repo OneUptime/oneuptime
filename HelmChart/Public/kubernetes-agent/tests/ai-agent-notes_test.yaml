@@ -146,7 +146,6 @@ tests:
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.remediation.enabled: true
-      aiAgent.remediation.nodeOperations: true
     asserts:
       - matchRegexRaw:
           pattern: "patch on workloads and pods \\(and create on\njobs\\) in a namespace is as good as running any image as any ServiceAccount\nthere and reading its Secrets"

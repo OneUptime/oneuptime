@@ -305,15 +305,9 @@ impl SameOriginRequest {
         false
     }
 
-    /// Returns `true` when `headers` carries explicit non-cookie API/cluster credentials.
+    /// Returns `true` when `headers` carries credentials of its own, which no browser adds by itself.
     pub fn has_explicit_non_cookie_auth(headers: &HeaderMap) -> bool {
-        const EXPLICIT_HEADERS: [&str; 5] = [
-            "apikey",
-            "x-oneuptime-api-key",
-            "authorization",
-            "clusterkey",
-            "x-oneuptime-cluster-key",
-        ];
+        const EXPLICIT_HEADERS: [&str; 3] = ["apikey", "x-oneuptime-api-key", "authorization"];
         EXPLICIT_HEADERS.iter().any(|name| {
             headers
                 .get(*name)
@@ -323,39 +317,77 @@ impl SameOriginRequest {
     }
 
     /// Returns `true` when a request relies on ambient browser session cookies without
-    /// explicit API-key / Bearer / cluster-key headers.
+    /// explicit API-key / Bearer headers.
     pub fn is_cookie_authenticated_browser_request(headers: &HeaderMap) -> bool {
         Self::has_browser_session_cookie(headers) && !Self::has_explicit_non_cookie_auth(headers)
     }
 
-    /// Returns `true` when an HTTPS request carries a plaintext `http://` `Origin` header
-    /// (same-site HTTP -> HTTPS scheme downgrade CSRF).
-    pub fn is_same_site_scheme_downgrade(headers: &HeaderMap) -> bool {
-        let forwarded_https = headers
-            .get("x-forwarded-proto")
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.split(',').next())
-            .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"));
-        if !forwarded_https {
+    /// Whether a browser sent this request for a page of another site. Asked where the browser signs
+    /// a request by itself, with its cookies, whoever's page wants it.
+    ///
+    /// The browser says so in `Sec-Fetch-Site`, which no page can write and no proxy on the way
+    /// changes: `same-origin`, or `none` for what its person asked for. It leaves that out on plain
+    /// HTTP, and old browsers always do. Then the host in `Origin` has to be one that the request
+    /// was sent to: `Host`, or, where a proxy writes a host of its own there (Nginx and Apache do,
+    /// unless they are told otherwise), the one that it hands on in `X-Forwarded-Host`, or
+    /// `installation_host`, the `HOST` of this installation. No page can have a browser send
+    /// `X-Forwarded-Host` along with its cookies.
+    ///
+    /// A `Host` that is an address or a single word, such as `localhost`, and nothing else to go by,
+    /// is a proxy's too, and says nothing of where the browser went. Such a request is let through:
+    /// the cookies are `SameSite=Lax`, so browsers send them for a page of another site only when
+    /// both names are of one domain, which an address and a single word have no others of.
+    pub fn is_sent_for_another_site(
+        headers: &HeaderMap,
+        uri: &axum::http::Uri,
+        installation_host: Option<&str>,
+    ) -> bool {
+        match joined_header_value(headers, "sec-fetch-site")
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "same-origin" | "none" => return false,
+            "" => {}
+            _ => return true,
+        }
+
+        let origin = joined_header_value(headers, "origin");
+        if origin.is_empty() {
             return false;
         }
-        let origin = joined_header_value(headers, "origin");
-        origin.to_ascii_lowercase().starts_with("http://")
+        let Some(origin) = http_origin_url(&origin) else {
+            return true;
+        };
+        if origin.scheme == "http" && is_forwarded_as_https(headers) {
+            return true;
+        }
+
+        let host = Self::request_hostname(headers, uri);
+        let handed_on = headers
+            .get("x-forwarded-host")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(',').next())
+            .and_then(hostname_in);
+        let says_nothing = handed_on.is_none()
+            && host
+                .as_deref()
+                .is_some_and(|host| !host.contains('.') || is_address(host));
+        let page = origin.host.to_ascii_lowercase();
+        let page = page.strip_suffix('.').unwrap_or(&page);
+        let is_ours = [host, handed_on, installation_host.and_then(hostname_in)]
+            .iter()
+            .flatten()
+            .any(|ours| ours == page);
+
+        !is_ours && !says_nothing
     }
 
     /// Extracts the normalized request hostname from `Host` or the request URI authority.
     pub fn request_hostname(headers: &HeaderMap, uri: &axum::http::Uri) -> Option<String> {
-        let authority = match headers.get(header::HOST) {
-            Some(host) => host.to_str().ok()?.trim().to_string(),
-            None => uri.authority()?.to_string(),
-        };
-        let is_refused = |c: char| c.is_whitespace() || "@,/?#".contains(c);
-        if authority.is_empty() || authority.contains(is_refused) {
-            return None;
+        match headers.get(header::HOST) {
+            Some(host) => hostname_in(host.to_str().ok()?),
+            None => hostname_in(uri.authority()?.as_str()),
         }
-        let url = Url::parse(&format!("http://{authority}")).ok()?;
-        let host = url.host_str()?.to_ascii_lowercase();
-        Some(host.strip_suffix('.').unwrap_or(&host).to_string()).filter(|h| !h.is_empty())
     }
 
     /// Paths that legitimately receive cross-origin POST callbacks from external identity
@@ -464,7 +496,10 @@ impl SameOriginRequest {
             "/runbook/webhook",
             "/status-page-api/",
             "/public-dashboard-api/",
-            "/api/user-notification-log-timeline/call/",
+            // The links of a page that OneUptime sent somebody, and the buttons behind them: each
+            // carries a key of its own, whoever is signed in where it is opened.
+            "/api/user-notification-log-timeline/",
+            "/api/custom-notification-channel/page/",
         ];
         if EXEMPT_PREFIXES.iter().any(|prefix| {
             if prefix.ends_with('/') {
@@ -492,6 +527,36 @@ impl SameOriginRequest {
             || lower.starts_with("/api/status-page/update-subscription/")
             || lower.starts_with("/api/status-page/confirm-subscription/")
     }
+}
+
+/// The host in an authority (`host`, `host:port`), in lower case and without a trailing dot.
+fn hostname_in(authority: &str) -> Option<String> {
+    let authority = authority.trim();
+    let is_refused = |c: char| c.is_whitespace() || "@,/?#".contains(c);
+    if authority.is_empty() || authority.contains(is_refused) {
+        return None;
+    }
+    let url = Url::parse(&format!("http://{authority}")).ok()?;
+    let host = url.host_str()?.to_ascii_lowercase();
+    Some(host.strip_suffix('.').unwrap_or(&host).to_string()).filter(|host| !host.is_empty())
+}
+
+/// Whether a host, as [`hostname_in`] gives it, is an IPv4 or IPv6 address.
+fn is_address(host: &str) -> bool {
+    let bare = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'))
+        .unwrap_or(host);
+    bare.parse::<std::net::IpAddr>().is_ok()
+}
+
+/// Whether the proxy in front says that the browser came over HTTPS.
+fn is_forwarded_as_https(headers: &HeaderMap) -> bool {
+    headers
+        .get("x-forwarded-proto")
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.split(',').next())
+        .is_some_and(|proto| proto.trim().eq_ignore_ascii_case("https"))
 }
 
 pub(super) fn joined_header_value(headers: &HeaderMap, name: &str) -> String {

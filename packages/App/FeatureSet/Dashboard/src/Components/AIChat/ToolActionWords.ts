@@ -8,6 +8,7 @@ import {
   getAIActionSentenceSeparator,
   getAIActionSentenceShownValues,
   isKnownAIActionWords,
+  withCurrentAIActionLines,
 } from "Common/Types/AI/AIActionWords";
 import {
   AI_ACTION_ARGUMENTS_KEPT_BY_ONEUPTIME,
@@ -61,9 +62,14 @@ export interface DrawnActionSentence {
   isCaution?: true | undefined;
 }
 
-// The action's words, when they are sentences this Dashboard can say.
+/*
+ * The action's words, when they are sentences this Dashboard can say: one
+ * the module has since reworded reads as it is said now (#21832).
+ */
 function getKnownWords(action: AIChatToolAction): AIActionWords | null {
-  return isKnownAIActionWords(action.words) ? action.words : null;
+  const words: unknown = withCurrentAIActionLines(action.words);
+
+  return isKnownAIActionWords(words) ? words : null;
 }
 
 /*

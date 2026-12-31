@@ -217,7 +217,7 @@ microsoftTeamsApp:
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Для GCC High и DoD создайте регистрацию приложения и Azure Bot в Azure Government: на шагах 1–5 используйте [портал Azure Government](https://portal.azure.us) вместо портала Azure. Всё остальное не меняется. Чтобы проверить, какое облако использует сервер, выполните `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`: он называет облако и его узлы.
+Для GCC High и DoD создайте регистрацию приложения и Azure Bot в Azure Government: на шагах 1–5 используйте [портал Azure Government](https://portal.azure.us) вместо портала Azure. Всё остальное не меняется. Чтобы проверить, какое облако использует сервер, войдите как главный администратор и откройте `https://your-oneuptime-domain.com/api/microsoft-bot/test` в том же браузере: он называет облако и его узлы.
 
 Значение, не называющее ни одного облака, останавливает каждый запрос к Microsoft Teams с ошибкой, называющей `MICROSOFT_TEAMS_CLOUD`, поэтому входы вашего клиента никогда не отправляются в коммерческое облако. Microsoft Teams под управлением 21Vianet в Китае не поддерживается.
 
@@ -334,11 +334,13 @@ Teams ненадёжно передаёт боту название группо
 
 ### Проверка конфигурации бота этого развёртывания
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Войдите как главный администратор и откройте этот адрес в том же браузере:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
-Этот запрос сообщает, что OneUptime видит локально: заданы ли `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` и `MICROSOFT_TEAMS_APP_TENANT_ID`, в какой клиент входят пользователи, подключая свою учётную запись, какую конечную точку сообщений ожидает это развёртывание и, что полезнее всего, какой **идентификатор бота** должен содержать ваш пакет приложения Teams.
+Этот адрес сообщает, что OneUptime видит локально: заданы ли `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` и `MICROSOFT_TEAMS_APP_TENANT_ID`, в какой клиент входят пользователи, подключая свою учётную запись, какую конечную точку сообщений ожидает это развёртывание и, что полезнее всего, какой **идентификатор бота** должен содержать ваш пакет приложения Teams.
 
 Он читает переменные окружения и ничего больше. Он не обращается к Azure, поэтому не может сказать, существует ли ресурс Azure Bot, указывает ли его конечная точка сообщений сюда, включён ли канал Teams, действителен ли ещё секрет и может ли Azure до вас дотянуться. Ответ говорит об этом сам, перечисляя, что он проверил, а что нет, чтобы его никогда не принимали за зелёный свет.
 

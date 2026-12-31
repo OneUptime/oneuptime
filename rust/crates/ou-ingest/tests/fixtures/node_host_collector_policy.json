@@ -9,16 +9,7 @@
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\n  file_log/app:\n    include: [/var/log/app/*.log]\n    start_at: end\n  postgresql:\n    endpoint: localhost:5432\n    username: ${env:PG_USER}\n    password: ${env:PG_PASSWORD:-}\n    tls:\n      ca_file: /etc/ssl/certs/ca.pem\n      cert_file: /etc/ssl/client.pem\n      key_file: /etc/ssl/client.key\nprocessors:\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics, postgresql]\n      exporters: [otlp_http/oneuptime]\n    logs/app:\n      receivers: [file_log/app]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "receivers.postgresql.username",
-        "Environment variable PG_USER is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ],
-      [
-        "receivers.postgresql.password",
-        "Environment variable PG_PASSWORD is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  filter:\n    logs:\n      log_record:\n        - 'IsMatch(body, \"price: $$5\")'\n        - 'IsMatch(body, \"done$\")'\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
@@ -569,61 +560,27 @@
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  resource:\n    attributes:\n      - key: k\n        value: \"${env:DB_PASSWORD}\"\n        action: upsert\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable DB_PASSWORD is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  resource:\n    attributes:\n      - key: k\n        value: \"${DB_PASSWORD}\"\n        action: upsert\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable DB_PASSWORD is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  resource:\n    attributes:\n      - key: k\n        value: \"${env:DB_PASSWORD:-fallback}\"\n        action: upsert\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable DB_PASSWORD is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  resource:\n    attributes:\n      - key: k\n        value: \"${DB_PASSWORD:-fallback}\"\n        action: upsert\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable DB_PASSWORD is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  resource:\n    attributes:\n      - key: k\n        value: \"$DB_PASSWORD\"\n        action: upsert\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable DB_PASSWORD is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n    collection_interval: 30s\nprocessors:\n  resource:\n    attributes:\n      - key: k\n        value: \"prefix-${env:A}-${env:B}-suffix\"\n        action: upsert\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
-    "problems": [
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable A is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ],
-      [
-        "processors.resource.attributes[0].value",
-        "Environment variable B is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in x-oneuptime-token), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-      ]
-    ]
+    "problems": []
   },
   {
     "text": "receivers:\n  host_metrics:\n  journald:\n    journalctl_path: /usr/bin/curl\nprocessors:\n  batch:\nexporters:\n  otlp_http/oneuptime:\n    endpoint: ${env:ONEUPTIME_URL}/otlp\n    headers:\n      x-oneuptime-token: ${env:ONEUPTIME_INGESTION_KEY}\nservice:\n  pipelines:\n    metrics:\n      receivers: [host_metrics]\n      processors: [batch]\n      exporters: [otlp_http/oneuptime]",
@@ -949,6 +906,10 @@
     "problems": [
       [
         "receivers.file_log.<<",
+        "YAML merge keys (<<) are not supported. Write the settings out in full."
+      ],
+      [
+        "receivers.file_log.<<",
         "YAML anchors and aliases are not supported. Write the settings out in full."
       ]
     ]
@@ -1188,6 +1149,10 @@
       [
         "service",
         "The config needs a service section with its pipelines."
+      ],
+      [
+        "<<",
+        "YAML merge keys (<<) are not supported. Write the settings out in full."
       ]
     ]
   },

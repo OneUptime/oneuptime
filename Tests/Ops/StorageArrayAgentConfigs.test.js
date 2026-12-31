@@ -817,7 +817,7 @@ describe("agents/StorageArrayAgent/docker-compose.yml", () => {
   test("defaults the two optional settings so an empty .env value cannot stop the collector", () => {
     expect(compose().services[COLLECTOR_SERVICE].environment).toEqual([
       "STORAGE_SYSTEM=${STORAGE_SYSTEM:-purestorage.flasharray}",
-      "STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-false}",
+      "STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-true}",
       // The Go runtime's, fixed at the memory limiter's limit (#12456).
       "GOMEMLIMIT=512MiB",
     ]);
@@ -880,7 +880,7 @@ describe("agents/StorageArrayAgent/docker-compose.yml", () => {
       "NETAPP_ONTAP_ENDPOINT=${NETAPP_ONTAP_ENDPOINT}",
       "NETAPP_ONTAP_USERNAME=${NETAPP_ONTAP_USERNAME}",
       "NETAPP_ONTAP_PASSWORD=${NETAPP_ONTAP_PASSWORD}",
-      "STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-false}",
+      "STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-true}",
     ]);
     // Its config and its collectors' templates, read-only, where Harvest looks.
     expect(service.volumes).toEqual([

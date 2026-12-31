@@ -313,12 +313,26 @@ function differences(models: Schema, file: Schema): Array<string> {
   });
 }
 
+/*
+ * The one thing they say differently, on purpose. Visitors subscribe through a
+ * status page's own route, so the API lets nobody but the project's people
+ * make a subscriber, and the schema file has no Public. The page's form is
+ * drawn from the model, which shows a visitor only the fields it lets the
+ * public fill in.
+ */
+const VISITORS_SUBSCRIBE_ON_THE_PAGE: RegExp =
+  /^StatusPageSubscriber(?:\.\w+)? create: the model says \["Public"\], the schema file \[\]$/;
+
 describe("The models and the server's schema", () => {
   const models: Schema = saidByTheModels();
   const file: Schema = saidByTheFile();
 
   test("say the same of every table, column and relation", () => {
-    expect(differences(models, file)).toEqual([]);
+    expect(
+      differences(models, file).filter((difference: string): boolean => {
+        return !VISITORS_SUBSCRIBE_ON_THE_PAGE.test(difference);
+      }),
+    ).toEqual([]);
   });
 
   test("a mistake of any kind in one of them is told by its name", () => {

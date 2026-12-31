@@ -10,8 +10,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 /// The most changes of clocks worked out of a calendar's zones across the entire `.ics` file.
-/// A zone that has had two a year since 1601, as Exchange writes them, has under a thousand.
-pub(crate) const MAX_CHANGES: u64 = 10_000;
+/// A zone that has had two a year since 1601, as Exchange writes them, has under a thousand, and
+/// each counts twice. The calendar of an international team names dozens of zones.
+pub(crate) const MAX_CHANGES: u64 = 100_000;
 
 /// A zone a calendar defines: when its clocks change, in order.
 #[derive(Debug)]

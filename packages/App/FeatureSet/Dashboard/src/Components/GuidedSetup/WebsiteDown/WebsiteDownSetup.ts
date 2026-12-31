@@ -336,7 +336,7 @@ export const WEBSITE_DOWN_COPY: {
     "This project already pages people through its on-call policies and on-call rules, so they decide who is paged when this monitor opens an incident. You own this monitor, so you are also emailed when it goes down.",
   ),
   whoExistingHelpEmailOff: translationKey(
-    "This project already pages people through its on-call policies and on-call rules, so they decide who is paged when this monitor opens an incident. You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down.",
+    'This project already pages people through its on-call policies and on-call rules, so they decide who is paged when this monitor opens an incident. You own this monitor, but "Monitor status changed" is off in your notification settings, so you are not emailed when it goes down.',
   ),
   /*
    * The same for someone who does not own the monitor: one the setup could
@@ -382,7 +382,7 @@ export const WEBSITE_DOWN_COPY: {
     "You own this monitor, so you are emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.",
   ),
   whoOwnerOnlyHelpEmailOff: translationKey(
-    "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.",
+    'You own this monitor, but "Monitor status changed" is off in your notification settings, so you are not emailed when it goes down. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.',
   ),
   whoOwnerOnlyHelpNotOwner: translationKey(
     "You do not own this monitor, so you are not emailed when it goes down: add yourself on its Owners page. Paging a team needs an on-call policy: ask a Project Owner or Project Admin to set one up.",
@@ -1228,7 +1228,7 @@ export const getWhoIsToldDoneLine: (data: {
           "You are emailed as the monitor's owner.",
         ) || ""
       : data.translator.translateText(
-          "Monitor status changed is off in your notification settings, so you are not emailed.",
+          '"Monitor status changed" is off in your notification settings, so you are not emailed.',
         ) || "";
   }
 
@@ -1473,7 +1473,7 @@ export const getWebsiteDownSummaryRows: (
               "You own this monitor, so you are emailed when its status changes.",
             ) || ""
           : translator.translateText(
-              "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+              'You own this monitor, but "Monitor status changed" is off in your notification settings, so you are not emailed when its status changes.',
             ) || "",
     );
   }

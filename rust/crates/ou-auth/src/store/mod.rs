@@ -491,12 +491,9 @@ pub struct SamlProviderConfig {
 }
 
 impl SamlProviderConfig {
-    /// Returns the XML-DSig algorithm policy configured for this SAML provider.
+    /// What this SAML provider may sign with.
     pub fn algorithm_policy(&self) -> crate::xml_dsig::XmlDsigAlgorithmPolicy {
-        crate::xml_dsig::XmlDsigAlgorithmPolicy::from_provider_methods(
-            self.signature_method.as_deref(),
-            self.digest_method.as_deref(),
-        )
+        crate::xml_dsig::XmlDsigAlgorithmPolicy::of_a_saved_provider()
     }
 }
 

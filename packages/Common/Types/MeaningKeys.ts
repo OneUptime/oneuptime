@@ -268,6 +268,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
   "Up (port link)",
   "Down (port link)",
   /*
+   * The buttons that move a column of a log list before or after another, in
+   * its Columns panel (#21832). The bare "Up" and "Down" are a machine's or a
+   * service's state, so the buttons read "Activo" and "Caído" in Spanish,
+   * "Доступен" and "Недоступен" in Russian.
+   */
+  "Up (move a column)",
+  "Down (move a column)",
+  /*
    * The US state, as "Where do the people live?" offers it and an exposure's
    * assessment names it (BREACH_PLACE_WORDS and BREACH_PLACE_CHOICES,
    * #10952). The bare "Georgia" is the country, in the country lists - German

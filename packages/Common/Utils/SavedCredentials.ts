@@ -180,12 +180,11 @@ export const SavedCredentialSettings: Record<string, SavedCredentialSetting> = {
   NetworkDevice: {
     bindings: [
       {
-        address: [
-          host("hostname"),
-          host("dnsName"),
-          port("snmpPort"),
-          name("otherAddresses"),
-        ],
+        /*
+         * Where SNMP is sent. The DNS name and the other addresses only say
+         * which device a flow, a trap or a log line came from.
+         */
+        address: [host("hostname"), port("snmpPort")],
         credentials: [
           "snmpCommunityString",
           "snmpV3Auth",

@@ -870,13 +870,13 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
     let service = pg_service(&pool);
     let writer = RecordingWriter::default();
 
-    // Part A: mock ClickHouse HTTP server verifying readonly=2 -> readonly=1 fallback + view lineage + check.
+    // Part A: mock ClickHouse HTTP server whose profile is readonly=2 already: readonly=1 -> readonly=2 fallback + view lineage + check.
     let conn = "https://default:secret-pass@ch.example.com:8443/analytics";
     let mock_store = insert_store(&pool, project_id, "CH Mock", "ClickHouse", Some(conn)).await?;
     let saw_readonly_fallback = Arc::new(AtomicUsize::new(0));
     let saw_fallback_ref = Arc::clone(&saw_readonly_fallback);
     let mock: Arc<dyn ConnectorTransport> = FakeApi::new(move |req, _before| {
-        if req.url.contains("readonly=2") {
+        if req.url.contains("readonly=1") {
             saw_fallback_ref.fetch_add(1, Ordering::SeqCst);
             return Ok(HttpResponse::new(
                 500,
@@ -986,7 +986,7 @@ async fn clickhouse_collects_with_readonly_fallback_and_against_real_local_click
     assert_eq!(
         saw_readonly_fallback.load(Ordering::SeqCst),
         1,
-        "readonly=2 should fall back to readonly=1 once and stay on readonly=1"
+        "readonly=1 should fall back to readonly=2 once and stay on readonly=2"
     );
     let events_id: Uuid = asset_row(&pool, mock_store, "analytics.events")
         .await?

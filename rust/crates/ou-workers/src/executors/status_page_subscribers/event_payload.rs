@@ -65,7 +65,8 @@ const KEPT_FOR_THE_LAST_MESSAGES: Duration = Duration::from_secs(10 * 60);
 const SHORTEST_TURN: Duration = Duration::from_secs(30);
 /// How long a run leaves alone what it could do nothing about.
 const LEFT_ALONE: Duration = Duration::from_secs(30);
-/// How often a run reads a notification again at once whose record was changed meanwhile.
+/// How often a run reads a notification again at once whose record was changed meanwhile, or whose
+/// project was busy.
 const READ_AGAIN: u32 = 5;
 /// How many turns in a row may tell nobody before the notification ends as failed.
 const MAX_TRIES: i32 = 5;
@@ -127,8 +128,8 @@ struct Hands {
     under_way: HashMap<Uuid, Uuid>,
     /// Those that are left alone until then.
     left_alone: HashMap<Uuid, Instant>,
-    /// How often the record of a notification was changed after this run had read it.
-    changed: HashMap<Uuid, u32>,
+    /// How often this run was to read a notification again at once.
+    read_again: HashMap<Uuid, u32>,
     processed: u64,
     /// The first one.
     problem: Option<HandlerError>,
@@ -142,6 +143,8 @@ enum Moved {
     On,
     /// Nothing: its record was changed after it was read.
     Changed,
+    /// Nothing: as many of its project are sent as may be at once.
+    Busy,
     /// Nothing: it is not due yet, or another run has it.
     Not,
 }
@@ -164,10 +167,11 @@ impl Hands {
         )
     }
 
-    /// Whether the notification, whose record was changed meanwhile, is read again at once. One
-    /// that is changed again and again holds up no other.
+    /// Whether the notification is read again at once: its record was changed meanwhile, or its
+    /// project was busy, perhaps with one that is told and has yet to give its slot back. One that
+    /// comes to nothing again and again holds up no other.
     fn is_read_again(&mut self, id: Uuid) -> bool {
-        let times = self.changed.entry(id).or_default();
+        let times = self.read_again.entry(id).or_default();
         *times += 1;
         *times <= READ_AGAIN
     }
@@ -219,7 +223,7 @@ impl<'a> Run<'a> {
             hands.under_way.remove(&id);
             let is_left_alone = match &moved {
                 Ok(Moved::Ended | Moved::On) => false,
-                Ok(Moved::Changed) => !hands.is_read_again(id),
+                Ok(Moved::Changed | Moved::Busy) => !hands.is_read_again(id),
                 Ok(Moved::Not) | Err(_) => true,
             };
             if is_left_alone {
@@ -227,7 +231,7 @@ impl<'a> Run<'a> {
             }
             match moved {
                 Ok(Moved::Ended) => hands.processed += 1,
-                Ok(Moved::On | Moved::Changed | Moved::Not) => {}
+                Ok(Moved::On | Moved::Changed | Moved::Busy | Moved::Not) => {}
                 Err(error) => {
                     hands.problem.get_or_insert(error);
                 }
@@ -246,6 +250,8 @@ impl<'a> Run<'a> {
             if !self.has_time(self.last_turn) {
                 return None;
             }
+            // Asked before it looks: one that ends meanwhile may be the one that another waits for.
+            let is_sending = !self.hands.lock().under_way.is_empty();
             let looks_again = match self.look().await {
                 Ok(Found::Next(waiting)) => {
                     let of = waiting.of;
@@ -259,7 +265,7 @@ impl<'a> Run<'a> {
                     return None;
                 }
             };
-            if !looks_again && self.hands.lock().under_way.is_empty() {
+            if !looks_again && !is_sending {
                 return None;
             }
             tokio::select! {
@@ -344,7 +350,7 @@ impl<'a> Run<'a> {
         let (slots, job) = (&self.semaphore, kind.job_name());
         let slot = take_project_slot(slots, job, of.project_id, self.of_one_project).await;
         let ProjectSlotOutcome::Acquired(permit) = slot else {
-            return Ok(Moved::Not);
+            return Ok(Moved::Busy);
         };
         let moved = self.send(&waiting, &payload, &prepared).await;
         release_project_slot(slots, permit, job, of.project_id).await;

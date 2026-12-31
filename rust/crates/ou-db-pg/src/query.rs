@@ -158,6 +158,11 @@ impl ParamBinder {
         Ok(())
     }
 
+    /// Counts the relation subqueries anew: the next project's part of the query starts.
+    pub(crate) fn start_relation_count(&mut self) {
+        self.relation_subqueries = 0;
+    }
+
     /// Borrows all parameters bound so far.
     pub(crate) fn params(&self) -> &[SqlParam] {
         &self.params

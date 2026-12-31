@@ -740,6 +740,69 @@ const startsASentence: (template: string, at: number) => boolean = (
 };
 
 /*
+ * ONE FULL STOP WHERE A SENTENCE ENDS IN AN ABBREVIATION.
+ *
+ * Many languages shorten a unit and end it with a full stop: "14 seconds"
+ * is Russian "14 сек.", and Intl writes "5 Min." in German, "30 дек.
+ * 2026 г." in Russian and "9:49 a. m." in Spanish. A sentence that ends in
+ * such a value ends with that full stop and takes no second one, and with
+ * its own after it "... через {{duration}}." read "через 14 сек..".
+ *
+ * So where a sentence's own full stop comes right after a value, the value
+ * goes in without the one it ends in. The sentence's is the one that
+ * stays: a value set apart in a sentence read right to left holds its full
+ * stop on its own side, away from the sentence's end. A value a caller
+ * draws as an element keeps its text, and the words after it go without
+ * theirs (wordsAfterDrawnValue).
+ *
+ * Both have to be what they look like: the value ends in a letter and a
+ * full stop, not in the dots of "../.." or "...", and the template's full
+ * stop ends a sentence - an end, a space or a closing mark after it - where
+ * the dot of "{{host}}.{{domain}}" and the dots of "{{name}}..." do not.
+ */
+
+// A letter, with the marks a script writes on it, and a full stop.
+const ENDS_IN_ITS_OWN_FULL_STOP: RegExp = /[\p{L}\p{M}]\.$/u;
+
+// The full stop a sentence ends in, first in the words after a value.
+const FULL_STOP_AFTER_A_VALUE: RegExp = /^\.(?=[\s"'»«”“’‘)\]]|$)/u;
+
+/*
+ * `value` as it goes in before `after`, the words the template writes next:
+ * without its own full stop where a sentence's follows it.
+ */
+const withOneFullStop: (value: string, after: string) => string = (
+  value: string,
+  after: string,
+): string => {
+  return ENDS_IN_ITS_OWN_FULL_STOP.test(value) &&
+    FULL_STOP_AFTER_A_VALUE.test(after)
+    ? value.slice(0, -1)
+    : value;
+};
+
+/*
+ * The words a sentence writes after a value a caller draws as an element
+ * (TranslatedSentence's slots), given the text drawn in it: without the
+ * sentence's full stop where the value ends in one. The mark that sets the
+ * value apart comes first in them, and stays.
+ */
+export const wordsAfterDrawnValue: (words: string, drawn: string) => string = (
+  words: string,
+  drawn: string,
+): string => {
+  const mark: string = words.startsWith(POP_DIRECTIONAL_ISOLATE)
+    ? POP_DIRECTIONAL_ISOLATE
+    : "";
+  const after: string = words.slice(mark.length);
+
+  return ENDS_IN_ITS_OWN_FULL_STOP.test(drawn) &&
+    FULL_STOP_AFTER_A_VALUE.test(after)
+    ? `${mark}${after.slice(1)}`
+    : words;
+};
+
+/*
  * WHICH ENDS OF A SENTENCE ARE ONEUPTIME'S OWN WORDS.
  *
  * A sentence can hold another as a value (composedValue): a criteria
@@ -1085,9 +1148,10 @@ const fillPieces: (
       closesAtEnd: false,
     });
     pieces.push({
-      text: startsASentence(template, start)
-        ? value.atSentenceStart
-        : value.text,
+      text: withOneFullStop(
+        startsASentence(template, start) ? value.atSentenceStart : value.text,
+        template.slice(at),
+      ),
       isValue: true,
       closesAtStart: value.closesAtStart,
       closesAtEnd: value.closesAtEnd,
@@ -1344,6 +1408,10 @@ const fillSettingValuesApart: (
  * one (startsASentence). A placeholder with no value is left as it is, which
  * a test notices and a reader at least recognises as a slot. Each value goes
  * in literally: braces or "$t(" inside a name are never looked up again.
+ *
+ * On a page a sentence that ends in a value's full stop takes no second one
+ * (withOneFullStop). English that OneUptime stores keeps both: the pages
+ * that read it back look for the words it was written with.
  */
 export const fillTemplate: (
   template: string,
@@ -1370,10 +1438,13 @@ export const fillTemplate: (
 
       const value: TemplateValue = safeValues[key] as TemplateValue;
       const text: string = englishValue(value, onPage);
-
-      return startsASentence(template, at)
+      const placed: string = startsASentence(template, at)
         ? toSentenceValue(value, text, DEFAULT_LANGUAGE).atSentenceStart
         : text;
+
+      return onPage
+        ? withOneFullStop(placed, template.slice(at + match.length))
+        : placed;
     },
   );
 };

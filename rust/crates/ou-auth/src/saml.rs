@@ -387,7 +387,7 @@ pub struct VerifiedSamlResponse {
 }
 
 /// Runs Rules 1–12 of OneUptime's hardened SAML 2.0 verification pipeline with the default
-/// strong-algorithm policy (rejecting legacy SHA-1 unless explicitly configured).
+/// strong-algorithm policy (rejecting legacy SHA-1).
 ///
 /// Callers MUST also invoke `SamlAssertionOneTimeUse::claim` (Rule 13) before creating
 /// any user or session!

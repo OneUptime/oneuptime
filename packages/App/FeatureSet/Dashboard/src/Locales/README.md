@@ -107,6 +107,11 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   sentence's subject takes ("3 Tage"). Word a translation so the duration
   stands where that case is right: German "{{headline}} · {{duration}}",
   never "seit {{duration}}", which needs "3 Tagen".
+- **A sentence that ends in a value.** Write its full stop, whatever the
+  value: where the value ends in one of its own ("14 сек.", "5 Min.",
+  "9:49 a. m."), the translator writes one full stop, not two
+  (`withOneFullStop` in `Common/Types/Translator`, held for every sentence
+  by `OneFullStopAtASentencesEnd`).
 - **A moment in a sentence.** A security case's sentence names a moment
   with no preposition ("Blocked {{until}}"), and the moment brings its own
   words, from keys of its own (`Common/Utils/MomentPhrases.ts`): "at
@@ -761,13 +766,11 @@ English, and the lower of the two untranslated counts.
   Metric Groups switch does, says why in the reader's words and keeps the
   database's own error as written (`Common/Utils/Monitor/DatabaseCollectionIssueReading`,
   #8609); the translated docs name the groups the same way.
-- "Up", "Down", "Manual", "Not evaluated yet", "Interfaces" and "Security
-  Events" are still English in some languages, the monitor overview's
-  verdicts among them. The translated docs quote each label as that
-  language's Dashboard draws it, so a label is translated in the same change
-  as the docs pages that quote it. The labels the resource showcases draw
-  (Stale, Devices, Broker health, Queries, Page loads and the rest) were
-  translated that way.
+- The translated docs quote each label as that language's Dashboard draws
+  it, so a label is translated in the same change as the docs pages that
+  quote it. The labels the resource showcases draw (Stale, Devices, Broker
+  health, Queries, Page loads and the rest) and German's "Up" (Aktiv,
+  #21832) were translated that way.
 - A chart's legend draws its series names as given, because most series
   are named by data (a service, a container, eth0). `ChartCard` translates
   the lines it plots, which the overviews name in the product's words, and

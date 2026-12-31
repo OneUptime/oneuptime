@@ -4,7 +4,7 @@
 
 use crate::support::{refusal, TestResult, World};
 use async_trait::async_trait;
-use ou_db_pg::{InteractionProps, UserType};
+use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::WebhookAddresses;
 use ou_sandbox::{DnsLookup, SandboxError};
@@ -96,10 +96,10 @@ async fn a_subscriber_the_team_adds_is_marked_as_the_teams_whoever_adds_it() -> 
         ..InteractionProps::default()
     };
     let subscriber = json!({"statusPageId": page, "subscriberEmail": "visitor@example.com"});
-    let refused = refusal(world.create(SUBSCRIBER, subscriber, &visitor).await);
+    let refused = world.create(SUBSCRIBER, subscriber, &visitor).await;
     assert!(
-        refused.starts_with("User is not allowed to create on statusPageId column"),
-        "{refused}"
+        matches!(refused, Err(DbError::NotAuthenticated(_))),
+        "{refused:?}"
     );
     Ok(())
 }

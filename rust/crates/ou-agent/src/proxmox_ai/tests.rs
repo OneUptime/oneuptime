@@ -231,7 +231,7 @@ async fn a_read_is_one_get_with_the_token_and_nothing_else_of_the_environment() 
         ]
     );
     assert_eq!(sent.body, None);
-    assert!(sent.trust == Trust::Agent);
+    assert!(sent.trust == Trust::Anyone);
     assert_eq!(sent.timeout, Duration::from_secs(30));
     assert_eq!(sent.connect_timeout, None);
     assert_eq!(sent.max_response_bytes, MAX_RESPONSE_BYTES);

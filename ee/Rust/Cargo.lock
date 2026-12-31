@@ -5729,6 +5729,7 @@ dependencies = [
  "ou-runtime",
  "ou-sandbox",
  "ou-schema-ir",
+ "ou-security",
  "ou-sqlx",
  "ou-telemetry",
  "ou-tz",

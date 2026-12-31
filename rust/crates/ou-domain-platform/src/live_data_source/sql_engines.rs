@@ -1725,7 +1725,7 @@ mod tests {
             assert_eq!(chart["truncated"], json!(true), "{settings}");
 
             let refused = read("SELECT 1 SETTINGS readonly = 0", "Table").await.err();
-            let is_told = |refused: &String| refused.contains("Cannot modify 'readonly' setting");
+            let is_told = |refused: &String| refused.contains("SETTINGS clause is not allowed");
             assert!(
                 refused.as_ref().is_some_and(is_told),
                 "{settings}: {refused:?}"

@@ -217,7 +217,7 @@ Microsoft 365 テナントが Microsoft の米国政府向けクラウドのい�
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-GCC High と DoD では、アプリ登録と Azure Bot を Azure Government に作成します。ステップ 1 から 5 では、Azure Portal の代わりに [Azure Government Portal](https://portal.azure.us) を使います。それ以外は同じです。サーバーが使っているクラウドを確認するには、`curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` を実行します。クラウドとそのホストが表示されます。
+GCC High と DoD では、アプリ登録と Azure Bot を Azure Government に作成します。ステップ 1 から 5 では、Azure Portal の代わりに [Azure Government Portal](https://portal.azure.us) を使います。それ以外は同じです。サーバーが使っているクラウドを確認するには、マスター管理者としてサインインし、同じブラウザで `https://your-oneuptime-domain.com/api/microsoft-bot/test` を開きます。クラウドとそのホストが表示されます。
 
 どのクラウドも表さない値では、Microsoft Teams へのすべてのリクエストが `MICROSOFT_TEAMS_CLOUD` を名指しするエラーで止まるため、テナントのサインインが商用クラウドに送られることはありません。中国の 21Vianet が運営する Microsoft Teams はサポートされていません。
 
@@ -334,8 +334,10 @@ Teams で名前の付いていないグループチャットは、仕様どお�
 
 ### このデプロイのボット設定を確認する
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+マスター管理者としてサインインし、同じブラウザで次のアドレスを開きます。
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 これは OneUptime がローカルで確認できる内容を報告します。`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET`、`MICROSOFT_TEAMS_APP_TENANT_ID` が設定されているか、アカウントを接続するときにユーザーがサインインするテナント、このデプロイが想定しているメッセージングエンドポイント、そして最も役に立つ、Teams アプリパッケージに入っていなければならない **ボット ID** です。

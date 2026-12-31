@@ -549,14 +549,7 @@ pub(crate) fn is_allowed_sip_target_ip_strict(ip: IpAddr) -> bool {
 }
 
 fn is_allowed_sip_target_ip(ip: IpAddr) -> bool {
-    #[cfg(any(test, feature = "testkit"))]
-    {
-        ip.is_loopback() || is_allowed_sip_target_ip_strict(ip)
-    }
-    #[cfg(not(any(test, feature = "testkit")))]
-    {
-        is_allowed_sip_target_ip_strict(ip)
-    }
+    (ip.is_loopback() && crate::own_pbx::may_be_called()) || is_allowed_sip_target_ip_strict(ip)
 }
 
 fn validate_sip_target_hostname(host: &str) -> Result<(), GatewayError> {
@@ -568,23 +561,11 @@ fn validate_sip_target_hostname(host: &str) -> Result<(), GatewayError> {
     if bare.is_empty() {
         return Err(GatewayError::Message("SIP PBX host is empty.".to_string()));
     }
-    #[cfg(not(any(test, feature = "testkit")))]
-    if ou_http_kit::ssrf::is_forbidden_hostname(bare) {
+    let is_own_pbx = crate::own_pbx::is_this_host(bare) && crate::own_pbx::may_be_called();
+    if ou_http_kit::ssrf::is_forbidden_hostname(bare) && !is_own_pbx {
         return Err(GatewayError::Message(format!(
             "SIP target host '{bare}' is blocked by egress guard."
         )));
-    }
-    #[cfg(any(test, feature = "testkit"))]
-    {
-        let lower = bare.trim_end_matches('.').to_ascii_lowercase();
-        if ou_http_kit::ssrf::is_forbidden_hostname(bare)
-            && lower != "localhost"
-            && !lower.ends_with(".localhost")
-        {
-            return Err(GatewayError::Message(format!(
-                "SIP target host '{bare}' is blocked by egress guard."
-            )));
-        }
     }
     if let Ok(ip) = bare.parse::<IpAddr>() {
         if !is_allowed_sip_target_ip(ip) {

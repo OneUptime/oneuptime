@@ -123,7 +123,7 @@ A página de uma chave mostra o seu **Status**, a sua **Chave secreta** por trá
 
 | Para | Faça isto | O que os remetentes veem |
 | --- | --- | --- |
-| Parar uma chave na hora, podendo desfazer depois | Clique em **Editar: Chave de ingestão**, abra **Acesso e limites** e desative **Habilitado**. O status mostra **Disabled — telemetry refused**. | `422` até você reativá-la. Um gravador de Session Replay recebe `403` e para |
+| Parar uma chave na hora, podendo desfazer depois | Clique em **Editar: Chave de ingestão**, abra **Acesso e limites** e desative **Habilitado**. O status mostra **Desabilitado — telemetria recusada**. | `422` até você reativá-la. Um gravador de Session Replay recebe `403` e para |
 | Substituir um segredo vazado | Clique em **Redefinir chave secreta** e confirme. A chave mantém as configurações e recebe um novo segredo. | `401` até eles enviarem o novo segredo |
 | Parar uma chave de vez | Clique em **Excluir: Chave de ingestão** no fim da página dela. | `401` |
 

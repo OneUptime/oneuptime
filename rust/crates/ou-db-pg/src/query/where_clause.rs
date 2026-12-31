@@ -777,7 +777,7 @@ pub struct ScopedQueryBranch {
 /// Maximum nesting depth of related-record filter objects (`{ a: { b: { c: ... } } }`).
 pub const MAX_FILTER_RELATION_DEPTH: usize = 3;
 
-/// Maximum total nested relation `EXISTS` subqueries per compiled `WHERE` clause.
+/// Maximum total nested relation `EXISTS` subqueries per branch of a compiled `WHERE` clause.
 const MAX_FILTER_RELATION_SUBQUERIES: usize = 64;
 
 /// Options governing `WHERE` compilation.
@@ -842,6 +842,7 @@ pub fn compile_branches_where(
         let mut compiled = Vec::with_capacity(branches.len());
         for branch in branches {
             let opts = opts(branch);
+            binder.start_relation_count();
             let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
             compiled.push(format!("({frag})"));
         }

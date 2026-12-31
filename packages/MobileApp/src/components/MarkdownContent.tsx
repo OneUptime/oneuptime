@@ -33,7 +33,10 @@ export interface MarkdownContentProps {
   variant?: "primary" | "secondary";
 }
 
-const ALLOWED_EXTERNAL_SCHEME_REGEX: RegExp = /^(https?|mailto):/i;
+// Links that are for somebody: an email address, or a phone number.
+const RECIPIENT_SCHEME_REGEX: RegExp = /^(?:mailto|tel|sms):(.*)$/is;
+
+const ALLOWED_EXTERNAL_SCHEME_REGEX: RegExp = /^(https?|mailto|tel|sms):/i;
 
 function stripControlChars(value: string): string {
   let result: string = "";
@@ -50,9 +53,10 @@ function stripControlChars(value: string): string {
 
 /**
  * Validates that a Markdown link targets an explicitly allowed external URI
- * scheme (`https:`, `http:`, or `mailto:`). Blocks arbitrary custom schemes
- * (`oneuptime://`, `intent://`, `tel:`, `sms:`, `file:`, `javascript:`, `data:`)
- * from being dispatched to the OS via `Linking.openURL`.
+ * scheme (`https:`, `http:`, `mailto:`, `tel:`, or `sms:`; the last two open
+ * the phone's dialer and messages, and call or send nothing). Blocks arbitrary
+ * custom schemes (`oneuptime://`, `intent://`, `file:`, `javascript:`,
+ * `data:`) from being dispatched to the OS via `Linking.openURL`.
  */
 export function sanitizeExternalMarkdownUrl(rawHref: string): string | null {
   const cleaned: string = stripControlChars(rawHref).trim();
@@ -61,9 +65,11 @@ export function sanitizeExternalMarkdownUrl(rawHref: string): string | null {
     return null;
   }
 
-  if (cleaned.toLowerCase().startsWith("mailto:")) {
-    const recipient: string = cleaned.slice("mailto:".length).trim();
-    return recipient.length > 0 ? cleaned : null;
+  const recipient: string | undefined =
+    RECIPIENT_SCHEME_REGEX.exec(cleaned)?.[1];
+
+  if (recipient !== undefined) {
+    return recipient.trim() ? cleaned : null;
   }
 
   try {
@@ -117,7 +123,7 @@ class OneUptimeMarkdownRenderer extends Renderer implements RendererInterface {
     if (!safeHref) {
       Alert.alert(
         "Link not opened",
-        "Only web (http/https) and mailto links can be opened from Markdown content.",
+        "Only web (http/https), email, phone and SMS links can be opened from Markdown content.",
       );
       return;
     }

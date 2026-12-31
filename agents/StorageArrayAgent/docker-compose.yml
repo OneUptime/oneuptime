@@ -63,9 +63,9 @@ services:
       # purestorage.flasharray, purestorage.flashblade, dell.powerstore,
       # netapp.ontap or dell.powerscale.
       - STORAGE_SYSTEM=${STORAGE_SYSTEM:-purestorage.flasharray}
-      # Verifies the array's TLS certificate by default; set to "true" only if
-      # your array uses a self-signed certificate without a trusted CA.
-      - STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-false}
+      # Arrays ship a self-signed certificate, so the collector does not
+      # verify the native endpoint's certificate unless this is "false".
+      - STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-true}
       # The Go runtime's soft memory limit, the memory limiter's limit_mib:
       # the collector collects garbage harder as it nears it (mem_limit).
       - GOMEMLIMIT=512MiB
@@ -311,9 +311,9 @@ services:
       - NETAPP_ONTAP_ENDPOINT=${NETAPP_ONTAP_ENDPOINT}
       - NETAPP_ONTAP_USERNAME=${NETAPP_ONTAP_USERNAME}
       - NETAPP_ONTAP_PASSWORD=${NETAPP_ONTAP_PASSWORD}
-      # Verifies the cluster's TLS certificate by default; set to "true" only
-      # for a self-signed certificate (the same setting as the collector's).
-      - STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-false}
+      # Clusters ship a self-signed certificate, so Harvest does not verify
+      # it unless this is "false" (the same setting as the collector's).
+      - STORAGE_ARRAY_INSECURE_SKIP_VERIFY=${STORAGE_ARRAY_INSECURE_SKIP_VERIFY:-true}
     expose:
       - "12990"
     read_only: true

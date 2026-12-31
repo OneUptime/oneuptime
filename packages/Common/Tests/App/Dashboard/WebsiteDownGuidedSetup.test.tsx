@@ -4936,7 +4936,7 @@ describe("the records it makes, beside the steps (#10276)", () => {
     await renderSetup();
 
     expect(screen.getByTestId("guided-setup-who-help")).toHaveTextContent(
-      "Monitor status changed is off in your notification settings, so you are not emailed when it goes down.",
+      '"Monitor status changed" is off in your notification settings, so you are not emailed when it goes down.',
     );
     expect(screen.getByTestId("guided-setup-who-help")).not.toHaveTextContent(
       "so you are emailed",
@@ -4959,7 +4959,7 @@ describe("the records it makes, beside the steps (#10276)", () => {
     expect(
       screen.getByTestId("guided-setup-step-who_is_told-done-line"),
     ).toHaveTextContent(
-      "Monitor status changed is off in your notification settings, so you are not emailed.",
+      '"Monitor status changed" is off in your notification settings, so you are not emailed.',
     );
 
     // Re-open with a fresh run and click Turn on Monitor status changed: turns it on and updates copy.

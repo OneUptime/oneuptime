@@ -217,7 +217,7 @@ If your Microsoft 365 tenant is in one of Microsoft's US Government clouds, set 
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-For GCC High and DoD, create the app registration and the Azure Bot in Azure Government: in steps 1 to 5, use the [Azure Government portal](https://portal.azure.us) instead of the Azure portal. Everything else is the same. To check which cloud the server uses, run `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`: it names the cloud and its hosts.
+For GCC High and DoD, create the app registration and the Azure Bot in Azure Government: in steps 1 to 5, use the [Azure Government portal](https://portal.azure.us) instead of the Azure portal. Everything else is the same. To check which cloud the server uses, sign in as a master admin and open `https://your-oneuptime-domain.com/api/microsoft-bot/test` in the same browser: it names the cloud and its hosts.
 
 A value that names no cloud stops every Microsoft Teams request with an error that names `MICROSOFT_TEAMS_CLOUD`, so your tenant's sign-ins are never sent to the commercial cloud. Microsoft Teams operated by 21Vianet, in China, is not supported.
 
@@ -334,8 +334,10 @@ A group chat that has no name in Teams is listed by its members' names by design
 
 ### Checking this deployment's bot configuration
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Sign in as a master admin, and open this address in the same browser:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 This reports what OneUptime can see locally: whether `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` and `MICROSOFT_TEAMS_APP_TENANT_ID` are set, the tenant people sign in to when they connect their account, the messaging endpoint this deployment expects, and — most usefully — the **bot id** your Teams app package must carry.

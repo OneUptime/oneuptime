@@ -223,6 +223,7 @@ fn starts_answers_its_health_check_registers_and_stops_on_sigterm() -> TestResul
             "http://127.0.0.1:1/notification/incoming-call/voice".to_string(),
         ),
         ("SIP_LISTEN_PORT", sip_listen_port.to_string()),
+        ("SIP_INBOUND_ALLOWED_IPS", "127.0.0.1".to_string()),
     ])?;
 
     assert_eq!(
@@ -347,6 +348,7 @@ fn a_call_in_progress_is_not_cut_by_sigterm_and_no_new_one_is_taken() -> TestRes
         ("TTS_ENGINE", "synthetic".to_string()),
         ("SIP_LOCAL_IP", "127.0.0.1".to_string()),
         ("SIP_LISTEN_PORT", sip_port.to_string()),
+        ("SIP_INBOUND_ALLOWED_IPS", "127.0.0.1".to_string()),
         ("INCOMING_CALL_WEBHOOK_URL", webhook),
     ])?;
     while !gateway

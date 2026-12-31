@@ -285,7 +285,7 @@ describe("agents/StorageArrayAgent/install.sh", () => {
       NETAPP_ONTAP_PASSWORD: "''",
       POWERSCALE_ENDPOINT: "''",
       POWERSCALE_SNMP_COMMUNITY: "''",
-      STORAGE_ARRAY_INSECURE_SKIP_VERIFY: "false",
+      STORAGE_ARRAY_INSECURE_SKIP_VERIFY: "true",
       // Named after its directory, <scratch>/agent: not the default one.
       STORAGE_ARRAY_AGENT_CONTAINER_NAME:
         "'oneuptime-storage-array-agent-agent'",
@@ -511,7 +511,7 @@ describe("agents/StorageArrayAgent/install.sh", () => {
       NETAPP_ONTAP_PASSWORD: `'${ONTAP_PASSWORD}'`,
       POWERSCALE_ENDPOINT: "''",
       POWERSCALE_SNMP_COMMUNITY: "''",
-      STORAGE_ARRAY_INSECURE_SKIP_VERIFY: "false",
+      STORAGE_ARRAY_INSECURE_SKIP_VERIFY: "true",
       STORAGE_ARRAY_AGENT_CONTAINER_NAME:
         "'oneuptime-storage-array-agent-agent'",
     });
@@ -522,7 +522,7 @@ describe("agents/StorageArrayAgent/install.sh", () => {
     expect(run.output).not.toContain(ONTAP_PASSWORD);
     // Harvest talks TLS to the cluster, so the certificate question is asked.
     expect(run.output).toContain(
-      "TLS certificate verification is enabled by default for ONTAP clusters.",
+      "ONTAP clusters ship a self-signed certificate, which the agent cannot verify.",
     );
     expect(run.output).toContain(
       "If nothing shows up: curl -fsSL https://oneuptime.example.com/install/storage-array-agent/troubleshoot.sh",

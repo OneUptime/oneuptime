@@ -24,6 +24,7 @@ import StatusPageSubscriberUnsubscribe, {
 } from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Link from "Common/UI/Components/Link/Link";
+import PhoneNumberText from "Common/UI/Components/PhoneNumber/PhoneNumberText";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import React, {
@@ -263,11 +264,16 @@ const UnsubscribePage: FunctionComponent<ComponentProps> = (
          * The channel with its own colon, as the reader's language writes
          * it ("Adresse e-mail :", "电子邮件地址："), then the address. The
          * colon was English's, written beside the translated channel (#8483).
+         * The address reads the way it is written: a masked number's dots
+         * stood at its end on a Persian page.
          */}
         {details.contact ? (
           <>
             {t("subscribe.unsubscribe.channelWithColon", { channel: label })}{" "}
-            <span className="font-medium text-gray-900">{details.contact}</span>
+            <PhoneNumberText
+              phoneNumber={details.contact}
+              className="font-medium text-gray-900"
+            />
           </>
         ) : (
           label

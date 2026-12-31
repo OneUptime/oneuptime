@@ -1,6 +1,12 @@
-import { deleteSecureItem, getSecureItem, setSecureItem } from "./secureStore";
+import {
+  SECURE_ITEM_KEYS,
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+  type SecureItemKey,
+} from "./secureStore";
 
-const STORAGE_KEY: string = "com.oneuptime.oncall.tokens";
+const STORAGE_KEY: SecureItemKey = SECURE_ITEM_KEYS.TOKENS;
 
 export interface StoredTokens {
   accessToken: string;

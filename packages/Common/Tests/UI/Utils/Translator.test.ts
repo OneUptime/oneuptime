@@ -21,6 +21,7 @@ import {
   translateNamedAction,
   translationKey,
   Translator,
+  wordsAfterDrawnValue,
 } from "../../../UI/Utils/TranslateTemplate";
 import {
   getCodeInSentence,
@@ -1808,6 +1809,158 @@ describe("composedValue", () => {
     withPiecesOnly.translateTemplate(NEEDS, { permissions: value });
 
     expect(languages).toEqual(["de", "en"]);
+  });
+});
+
+/*
+ * A sentence that ends in a value which brings a full stop of its own - a
+ * shortened unit, a year, half a day on a 12-hour clock - ends with that
+ * one. With the sentence's after it a test page's result read "Ada Lovelace
+ * подтвердил по электронной почте через 14 сек.." (#21832).
+ */
+describe("a sentence that ends in a value with a full stop of its own", () => {
+  const ANSWERED: string = "Answered after {{time}}.";
+  const ANSWERED_THEN: string =
+    "Answered after {{time}}. Nobody else was paged.";
+  const QUOTED: string = "They wrote: “Back in {{time}}.”";
+  const AGO: string = "{{time}} ago";
+  const SECONDS: PluralTemplate = {
+    one: "{{count}} second",
+    other: "{{count}} seconds",
+  };
+  const ROWS_AFTER: PluralTemplate = {
+    one: "{{count}} row after {{time}}.",
+    other: "{{count}} rows after {{time}}.",
+  };
+
+  const russianAnswers: Translator = createTranslator(
+    lookupFrom({
+      [ANSWERED]: "Ответ получен через {{time}}.",
+      [ANSWERED_THEN]:
+        "Ответ получен через {{time}}. Больше никого не вызвали.",
+      [QUOTED]: "Написали: «Вернусь через {{time}}.»",
+      [AGO]: "{{time}} назад",
+      [SECONDS.other]: "{{count}} сек.",
+      [`${SECONDS.other}_one`]: "{{count}} сек.",
+      [ROWS_AFTER.other]: "Строк: {{count}}, через {{time}}.",
+      [`${ROWS_AFTER.other}_one`]: "Строк: {{count}}, через {{time}}.",
+    }),
+    "ru",
+    { drawsOnPage: true },
+  );
+  // As the page sets it, the figure held to its unit.
+  const seconds: string = russianAnswers.translatePlural(SECONDS, 14);
+  const IN_RUSSIAN: string = "14\u{00A0}сек";
+
+  test("the value brings its unit's full stop, and the sentence adds none", () => {
+    expect(seconds).toBe(`${IN_RUSSIAN}.`);
+    expect(russianAnswers.translateTemplate(ANSWERED, { time: seconds })).toBe(
+      `Ответ получен через ${IN_RUSSIAN}.`,
+    );
+    expect(
+      russianAnswers.translateTemplate(ANSWERED_THEN, { time: seconds }),
+    ).toBe(`Ответ получен через ${IN_RUSSIAN}. Больше никого не вызвали.`);
+    expect(russianAnswers.translateTemplate(QUOTED, { time: seconds })).toBe(
+      `Написали: «Вернусь через ${IN_RUSSIAN}.»`,
+    );
+    expect(
+      russianAnswers.translatePlural(ROWS_AFTER, 2, { time: seconds }),
+    ).toBe(`Строк: 2, через ${IN_RUSSIAN}.`);
+  });
+
+  test("a value the sentence composes does the same", () => {
+    expect(
+      russianAnswers.translateTemplate(ANSWERED, {
+        time: composedValue((translator: Translator): string => {
+          return translator.translatePlural(SECONDS, 14);
+        }),
+      }),
+    ).toBe(`Ответ получен через ${IN_RUSSIAN}.`);
+  });
+
+  test("in the middle of a sentence the value keeps it", () => {
+    expect(russianAnswers.translateTemplate(AGO, { time: seconds })).toBe(
+      `${IN_RUSSIAN}. назад`,
+    );
+  });
+
+  test("set apart in a sentence read right to left, the full stop is the sentence's, outside the value's marks", () => {
+    const persian: Translator = createTranslator(
+      lookupFrom({ [ANSWERED]: "پاسخ پس از {{time}}." }),
+      "fa",
+      { drawsOnPage: true },
+    );
+
+    expect(
+      persian.translateTemplate(
+        ANSWERED,
+        { time: "۹:۴۹ ق.ظ." },
+        { setsValuesApart: true },
+      ),
+    ).toBe(
+      `پاسخ پس از ${FIRST_STRONG_ISOLATE}۹:۴۹ ق.ظ${POP_DIRECTIONAL_ISOLATE}.`,
+    );
+  });
+
+  test("a sentence a page still has in English does the same; English that is stored keeps both", () => {
+    const untranslated: Translator = createTranslator(
+      lookupFrom({ [SECONDS.other]: "{{count}} сек." }),
+      "ru",
+      { drawsOnPage: true },
+    );
+
+    for (const setsValuesApart of [false, true]) {
+      expect(
+        untranslated.translateTemplate(
+          ANSWERED,
+          { time: "14 сек." },
+          { setsValuesApart },
+        ),
+      ).toBe("Answered after 14 сек.");
+    }
+
+    // The pages that read a stored line back look for it word for word.
+    expect(fillTemplate(ANSWERED, { time: "14 сек." })).toBe(
+      "Answered after 14 сек..",
+    );
+  });
+
+  test("no other dot is taken for the sentence's full stop, or for a value's", () => {
+    const plain: Translator = createTranslator(undefined, "en", {
+      drawsOnPage: true,
+    });
+
+    for (const [template, values, read] of [
+      // An ellipsis, and a dot between two values.
+      ["Checking {{host}}...", { host: "Acme Inc." }, "Checking Acme Inc...."],
+      ["{{host}}.{{domain}}", { host: "a.", domain: "b" }, "a..b"],
+      // A value that ends in dots, or in a number, not in an abbreviation.
+      ["It is in {{path}}.", { path: "../.." }, "It is in ../..."],
+      ["Waiting for {{name}}.", { name: "more..." }, "Waiting for more...."],
+      [
+        "It starts with {{prefix}}.",
+        { prefix: "10.0." },
+        "It starts with 10.0..",
+      ],
+      // Nothing after the value but another mark.
+      ["Is it {{name}}?", { name: "Acme Inc." }, "Is it Acme Inc.?"],
+    ] as Array<[string, Record<string, string>, string]>) {
+      expect({
+        template,
+        read: plain.translateTemplate(template, values),
+      }).toEqual({ template, read });
+    }
+  });
+
+  test("the words after a value drawn as an element go without their full stop", () => {
+    expect(wordsAfterDrawnValue(".", "5 мин.")).toBe("");
+    expect(wordsAfterDrawnValue(". Потом", "5 мин.")).toBe(" Потом");
+    expect(wordsAfterDrawnValue(`${POP_DIRECTIONAL_ISOLATE}.`, "۹ ق.ظ.")).toBe(
+      POP_DIRECTIONAL_ISOLATE,
+    );
+    expect(wordsAfterDrawnValue(".", "5 minutes")).toBe(".");
+    expect(wordsAfterDrawnValue(" назад.", "5 мин.")).toBe(" назад.");
+    expect(wordsAfterDrawnValue("...", "5 мин.")).toBe("...");
   });
 });
 

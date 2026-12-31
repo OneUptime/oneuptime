@@ -687,9 +687,10 @@ async fn an_update_is_checked_as_node_checks_it() -> TestResult {
         update(&harness, both, json!({ "content": "" }), &root).await?,
         2
     );
+    // A value nobody can read is not wiped by a blank one.
     assert_eq!(
         variable(&harness, &v.plain).await?.get("content"),
-        Some(&json!(""))
+        Some(&json!("value"))
     );
     assert_eq!(
         update(

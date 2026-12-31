@@ -217,7 +217,7 @@ Se il tuo tenant di Microsoft 365 è in uno dei cloud del governo degli Stati Un
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Per GCC High e DoD, crea la registrazione dell'app e l'Azure Bot in Azure Government: nei passaggi da 1 a 5, usa il [portale di Azure Government](https://portal.azure.us) invece del portale di Azure. Tutto il resto è uguale. Per verificare quale cloud usa il server, esegui `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`: indica il cloud e i suoi host.
+Per GCC High e DoD, crea la registrazione dell'app e l'Azure Bot in Azure Government: nei passaggi da 1 a 5, usa il [portale di Azure Government](https://portal.azure.us) invece del portale di Azure. Tutto il resto è uguale. Per verificare quale cloud usa il server, accedi come amministratore principale e apri `https://your-oneuptime-domain.com/api/microsoft-bot/test` nello stesso browser: indica il cloud e i suoi host.
 
 Un valore che non nomina alcun cloud ferma ogni richiesta di Microsoft Teams con un errore che nomina `MICROSOFT_TEAMS_CLOUD`, così gli accessi del tuo tenant non vengono mai inviati al cloud commerciale. Microsoft Teams gestito da 21Vianet, in Cina, non è supportato.
 
@@ -334,8 +334,10 @@ Una chat di gruppo senza nome in Teams viene elencata con i nomi dei suoi membri
 
 ### Verificare la configurazione del bot di questa istanza
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Accedi come amministratore principale e apri questo indirizzo nello stesso browser:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Riporta ciò che OneUptime può vedere localmente: se `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` e `MICROSOFT_TEAMS_APP_TENANT_ID` sono impostati, il tenant a cui le persone accedono quando collegano il proprio account, l'endpoint di messaggistica che questa istanza si aspetta e, cosa più utile, l'**ID bot** che il tuo pacchetto dell'app Teams deve contenere.

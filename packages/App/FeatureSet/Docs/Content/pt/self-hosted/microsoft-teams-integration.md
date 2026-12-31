@@ -217,7 +217,7 @@ Se o seu locatário do Microsoft 365 estiver em uma das nuvens do governo dos EU
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Para GCC High e DoD, crie o registro de app e o Azure Bot no Azure Government: nos passos 1 a 5, use o [portal do Azure Government](https://portal.azure.us) em vez do portal do Azure. Todo o resto é igual. Para conferir qual nuvem o servidor usa, execute `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`: ele informa a nuvem e os hosts dela.
+Para GCC High e DoD, crie o registro de app e o Azure Bot no Azure Government: nos passos 1 a 5, use o [portal do Azure Government](https://portal.azure.us) em vez do portal do Azure. Todo o resto é igual. Para conferir qual nuvem o servidor usa, entre como administrador mestre e abra `https://your-oneuptime-domain.com/api/microsoft-bot/test` no mesmo navegador: ele informa a nuvem e os hosts dela.
 
 Um valor que não nomeia nenhuma nuvem interrompe cada solicitação do Microsoft Teams com um erro que nomeia `MICROSOFT_TEAMS_CLOUD`, para que os logins do seu locatário nunca sejam enviados à nuvem comercial. O Microsoft Teams operado pela 21Vianet, na China, não é compatível.
 
@@ -334,8 +334,10 @@ Um chat em grupo que não tem nome no Teams aparece com os nomes dos membros, po
 
 ### Verificar a configuração do bot desta instância
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Entre como administrador mestre e abra este endereço no mesmo navegador:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Isso informa o que o OneUptime consegue ver localmente: se `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` e `MICROSOFT_TEAMS_APP_TENANT_ID` estão definidos, o locatário em que as pessoas entram ao conectar a conta, o endpoint de mensagens que esta instância espera e, o mais útil, o **ID do bot** que o seu pacote de app do Teams precisa levar.

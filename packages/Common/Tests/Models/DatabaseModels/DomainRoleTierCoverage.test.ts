@@ -249,6 +249,8 @@ const COLUMNS_NOT_READABLE_BY_THEIR_DOMAIN_ROLES: Array<string> = [
   "Monitor.incomingEmailSecretKey is missing MonitorViewer",
   "Monitor.incomingRequestSecretKey is missing MonitorViewer",
   "Monitor.serverMonitorSecretKey is missing MonitorViewer",
+  // The webhook's address: whoever has it can post there as OneUptime does.
+  "StatusPageSubscriber.subscriberWebhook is missing StatusPageViewer",
 ];
 
 type ModelNameFunction = (modelType: ModelType) => string;

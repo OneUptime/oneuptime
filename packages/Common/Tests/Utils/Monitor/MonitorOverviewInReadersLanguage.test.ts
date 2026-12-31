@@ -1204,8 +1204,8 @@ describe("the monitor overview in German", () => {
     expect(presentation.pulse.cadenceText).toBe("Alle 5\u00A0Minuten");
     expect(factOf(presentation, "latest-result")).toMatchObject({
       label: "Letztes Ergebnis",
-      // "Up" is drawn as the German network pages and docs draw it.
-      value: "Up · 120\u00A0ms · HTTP 200",
+      // The word of the German network pages, their map's legend and the docs.
+      value: "Aktiv · 120\u00A0ms · HTTP 200",
       secondary: "von London",
     });
     expect(factOf(presentation, "probes")).toMatchObject({

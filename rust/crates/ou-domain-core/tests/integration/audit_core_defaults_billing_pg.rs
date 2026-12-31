@@ -5926,7 +5926,7 @@ async fn project_hooks_create_checks_plan_gated_columns_against_new_project_plan
         ),
         (
             "SUBSCRIPTION_PLAN_ENTERPRISE",
-            "Enterprise,price_ent_m,price_ent_y,-1,-1,4,14",
+            "Enterprise,price_ent_m,price_ent_y,199,1990,4,14",
         ),
     ]);
     let provider = Arc::new(CountingCreateBillingProvider::default());

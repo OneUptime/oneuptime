@@ -260,6 +260,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  window.sessionStorage.clear();
   jest.useRealTimers();
   jest.restoreAllMocks();
   await i18n.changeLanguage("en");
@@ -314,6 +315,50 @@ describe("opened from an invitation the server can read", () => {
         data: { email: EMAIL, token: TOKEN },
       },
     ]);
+  });
+
+  test("after a reload, still joins the project; for another address, does not", async () => {
+    await renderPage();
+    cleanup();
+
+    // The page took the token out of the address.
+    link = { email: EMAIL, token: "" };
+    await renderPage();
+
+    expect(
+      screen.getByRole("heading", { level: 1, name: "Join Walk Co" }),
+    ).toBeInTheDocument();
+    cleanup();
+
+    link = { email: "ada@walk.example", token: "" };
+    await renderPage();
+
+    expect(asked).toHaveLength(2);
+    await setField("name", "Ada Walker");
+    expect(await signUp(english.register.submitButton)).not.toHaveProperty(
+      "registrationToken",
+    );
+  });
+
+  test("a sign-up after a reload carries the token, once", async () => {
+    await renderPage();
+    cleanup();
+    link = { email: EMAIL, token: "" };
+    await renderPage();
+
+    expect(
+      (await signUp(english.register.joinButton))["registrationToken"],
+    ).toBe(TOKEN);
+    expect(window.sessionStorage).toHaveLength(0);
+  });
+
+  test("a link opened later in the tab takes the place of the first", async () => {
+    await renderPage();
+    cleanup();
+    link = { email: EMAIL, token: "a-newer-token" };
+    await renderPage();
+
+    expect(asked[1]!.data).toEqual({ email: EMAIL, token: "a-newer-token" });
   });
 
   test("says which project invited them, and who", async () => {

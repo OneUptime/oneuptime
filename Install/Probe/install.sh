@@ -158,8 +158,8 @@ services:
     cap_add:
       - NET_RAW
       - NET_BIND_SERVICE
-    security_opt:
-      - no-new-privileges:true
+    # Not no-new-privileges: with it, Docker before 26 gives a user other than
+    # root neither capability, and the probe cannot ping.
     env_file:
       - ./.env
     environment:

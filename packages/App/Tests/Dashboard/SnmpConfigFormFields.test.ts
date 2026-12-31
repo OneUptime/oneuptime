@@ -1177,7 +1177,8 @@ describe("the discovery scan's SNMP step is the repeated editor, not the flat fi
     expect(block).toContain("field: { snmpConfigs: true, },");
     expect(block).toContain('stepId: "snmp",');
     expect(block).toContain("fieldType: FormFieldSchemaType.CustomComponent,");
-    expect(block).toContain("<SnmpConfigListEditor");
+    expect(block).toContain("getCustomElement: drawSnmpConfigList(false),");
+    expect(DISCOVERY_CODE).toContain("<SnmpConfigListEditor");
   });
 
   /*

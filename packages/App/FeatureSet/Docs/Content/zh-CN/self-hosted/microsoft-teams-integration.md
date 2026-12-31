@@ -217,7 +217,7 @@ OneUptime 重新运行后，**项目设置 > 工作区 > Microsoft Teams** 会�
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-对于 GCC High 和 DoD，请在 Azure Government 中创建应用注册和 Azure Bot：在第 1 到 5 步中，使用 [Azure Government 门户](https://portal.azure.us)代替 Azure 门户。其他步骤都相同。要查看服务器使用的是哪个云，请运行 `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`：它会给出该云及其主机。
+对于 GCC High 和 DoD，请在 Azure Government 中创建应用注册和 Azure Bot：在第 1 到 5 步中，使用 [Azure Government 门户](https://portal.azure.us)代替 Azure 门户。其他步骤都相同。要查看服务器使用的是哪个云，请以主管理员身份登录，并在同一浏览器中打开 `https://your-oneuptime-domain.com/api/microsoft-bot/test`：它会给出该云及其主机。
 
 不对应任何云的值会让每个 Microsoft Teams 请求都因一个指明 `MICROSOFT_TEAMS_CLOUD` 的错误而停止，因此你的租户的登录绝不会被发送到商业云。不支持由世纪互联（21Vianet）在中国运营的 Microsoft Teams。
 
@@ -334,8 +334,10 @@ Teams 不会可靠地把群聊名称发送给机器人，所以 OneUptime 从 Mi
 
 ### 检查此部署的机器人配置
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+以主管理员身份登录，并在同一浏览器中打开此地址：
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 它报告 OneUptime 在本地能看到的内容：`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 是否已设置、用户连接账号时登录的租户、此部署期望的消息传递端点，以及最有用的一项：你的 Teams 应用包必须带有的 **机器人 ID**。

@@ -237,7 +237,7 @@ const ColumnSelector: FunctionComponent<ColumnSelectorProps> = (
                             }}
                             disabled={isFirst}
                           >
-                            {translator.translateText("Up")}
+                            {translator.translateText("Up (move a column)")}
                           </button>
                           <button
                             type="button"
@@ -247,7 +247,7 @@ const ColumnSelector: FunctionComponent<ColumnSelectorProps> = (
                             }}
                             disabled={isLast}
                           >
-                            {translator.translateText("Down")}
+                            {translator.translateText("Down (move a column)")}
                           </button>
                           <button
                             type="button"

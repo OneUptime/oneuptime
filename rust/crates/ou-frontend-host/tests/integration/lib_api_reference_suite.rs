@@ -118,17 +118,11 @@ fn the_engine_says_what_it_documents() {
 fn models_are_documented_where_resources_ts_documents_them() -> TestResult {
     let self_hosted = ReferenceCatalog::from_schema_ir(false);
     let cloud = ReferenceCatalog::from_schema_ir(true);
-    for table in [
-        "Project",
-        "User",
-        "UserTotpAuth",
-        "UserTwoFactorBackupCode",
-        "UserWebAuthn",
-    ] {
+    for table in ["Project", "User", "UserTotpAuth", "UserWebAuthn"] {
         assert!(self_hosted.resources.iter().any(|r| r.table_name == table));
         assert!(!cloud.resources.iter().any(|r| r.table_name == table));
     }
-    assert_eq!(self_hosted.resources.len(), cloud.resources.len() + 5);
+    assert_eq!(self_hosted.resources.len(), cloud.resources.len() + 4);
 
     let monitor = cloud.find_resource("monitor").ok_or("no monitor")?;
     assert_eq!(
@@ -1027,7 +1021,7 @@ fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
     assert!(!en_entries
         .iter()
         .any(|entry| entry["slug"] == "master-admin-apis"));
-    assert_eq!(ko_entries.len(), en_entries.len() + 6);
+    assert_eq!(ko_entries.len(), en_entries.len() + 5);
     Ok(())
 }
 
