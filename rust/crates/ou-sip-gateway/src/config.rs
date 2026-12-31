@@ -245,6 +245,7 @@ async fn run_until(
 
     let mut inbound: Option<SipInboundServer> = None;
     if !settings.incoming_call_webhook_url.is_empty() {
+        crate::callbacks::let_oneuptime_be_called(&settings.incoming_call_webhook_url);
         let server = SipInboundServer::new(SipInboundServerConfig {
             listen_host: Some(settings.bind_host.clone()),
             listen_port: settings.sip_listen_port,

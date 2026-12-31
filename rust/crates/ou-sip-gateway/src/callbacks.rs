@@ -3,6 +3,7 @@
 //! `postSignedWebhook` in `SipInboundServer.ts`).
 
 use std::net::IpAddr;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
@@ -66,22 +67,32 @@ pub(crate) fn production_callback_ssrf_policy() -> SsrfPolicy {
     }
 }
 
+/// The host of `INCOMING_CALL_WEBHOOK_URL`: OneUptime, as whoever runs the gateway named it.
+static HOST_OF_ONEUPTIME: OnceLock<String> = OnceLock::new();
+
+/// Lets callbacks reach the host in `webhook_url`, which may be the gateway's own machine.
+pub(crate) fn let_oneuptime_be_called(webhook_url: &str) {
+    if let Some(host) = reqwest::Url::parse(webhook_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+    {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let _ = HOST_OF_ONEUPTIME.set(host.to_owned());
+    }
+}
+
 fn default_callback_ssrf_policy() -> SsrfPolicy {
-    #[cfg(any(test, feature = "testkit"))]
-    {
-        let mut policy = production_callback_ssrf_policy();
-        for entry in ["127.0.0.1", "::1", "localhost"] {
-            if let Some(parsed) = AllowlistEntry::parse(entry) {
-                policy.allowlist.push(parsed);
-            }
-        }
-        policy
+    let mut policy = production_callback_ssrf_policy();
+    let of_tests: &[&str] = if cfg!(any(test, feature = "testkit")) {
+        &["127.0.0.1", "::1", "localhost"]
+    } else {
+        &[]
+    };
+    let of_oneuptime = HOST_OF_ONEUPTIME.get().map(String::as_str);
+    for host in of_oneuptime.iter().chain(of_tests) {
+        policy.allowlist.extend(AllowlistEntry::parse(host));
     }
-    #[cfg(not(any(test, feature = "testkit")))]
-    {
-        let _ = AllowlistEntry::parse;
-        production_callback_ssrf_policy()
-    }
+    policy
 }
 
 /// Builds an HTTP client pinned to pre-validated IP addresses `approved` for `bare_host`
