@@ -85,6 +85,10 @@ import ModelAPI from "../../../../UI/Utils/ModelAPI/ModelAPI";
 import PermissionGate from "../../../../UI/Utils/PermissionGate";
 import { getProjectSmtpConfigFormFields } from "../../../../UI/Components/SmtpConfig/SmtpConfigFormFields";
 import { getExternalMcpServerFormFields } from "../../../../../App/FeatureSet/Dashboard/src/Components/ExternalMcpServer/ExternalMcpServerFormFields";
+import { getNetworkDeviceSnmpFormFields } from "../../../../../App/FeatureSet/Dashboard/src/Pages/NetworkDevice/SnmpConfigFormFields";
+import { getProjectLlmProviderFormFields } from "../../../../UI/Components/AI/LlmProviderFormFields";
+import { getOidcProviderFormFields } from "../../../../UI/Components/Sso/OidcProviderFormFields";
+import ProjectOIDC from "../../../../Models/DatabaseModels/ProjectOidc";
 import ThreatIntelFeed from "../../../../Models/DatabaseModels/ThreatIntelFeed";
 import { JSONObject } from "../../../../Types/JSON";
 import ObjectID from "../../../../Types/ObjectID";
@@ -379,6 +383,13 @@ describe("a form that lists its fields for the pages that use it", () => {
   test.each([
     { table: "ProjectSMTPConfig", fields: getProjectSmtpConfigFormFields() },
     { table: "ExternalMcpServer", fields: getExternalMcpServerFormFields() },
+    { table: "LlmProvider", fields: getProjectLlmProviderFormFields() },
+    { table: "NetworkDevice", fields: getNetworkDeviceSnmpFormFields() },
+    ...["ProjectOIDC", "DashboardOIDC", "FormOIDC", "StatusPageOIDC"].map(
+      (table: string) => {
+        return { table, fields: getOidcProviderFormFields<ProjectOIDC>() };
+      },
+    ),
   ])(
     "asks again for each credential of $table that is sent to its address, and for no other field",
     ({
@@ -406,8 +417,16 @@ describe("a form that lists its fields for the pages that use it", () => {
         }
       }
 
-      expect(credentials.length).toBeGreaterThan(1);
+      expect(credentials.length).toBeGreaterThan(0);
       expect(asksAgain).toEqual(credentials);
     },
   );
+
+  test("asks every kind of OIDC provider by one rule", () => {
+    for (const table of ["DashboardOIDC", "FormOIDC", "StatusPageOIDC"]) {
+      expect(SavedCredentials.getSetting(table)).toEqual(
+        SavedCredentials.getSetting("ProjectOIDC"),
+      );
+    }
+  });
 });

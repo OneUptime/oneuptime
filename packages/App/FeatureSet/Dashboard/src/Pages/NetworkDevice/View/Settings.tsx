@@ -84,11 +84,43 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
- * The "Ping only" checkbox on the SNMP step is not a column: it blanks the
+ * The "Ping only" checkbox on the SNMP step is not a column: it empties the
  * credential fields in the form on the way to a save. Kept out of the device
  * payload through overrideFieldKey, and ignored by the server.
  */
 export const PING_ONLY_FIELD_KEY: string = "pingOnly";
+
+const PING_ONLY_CLEARED_COLUMNS: Array<string> = [
+  "snmpCommunityString",
+  "snmpV3Username",
+  "snmpV3AuthKey",
+  "snmpV3PrivKey",
+];
+
+function isPingOnly(values: FormValues<NetworkDevice>): boolean {
+  return Boolean(
+    (values as unknown as Record<string, unknown>)[PING_ONLY_FIELD_KEY],
+  );
+}
+
+/*
+ * A device that is only pinged has no SNMP settings of its own: none is asked
+ * for, and one that is stored is removed, also for someone who may change the
+ * credentials and not read them.
+ */
+function withoutOnPingOnly(
+  field: ModelField<NetworkDevice>,
+): ModelField<NetworkDevice> {
+  return {
+    ...field,
+    showIf: (values: FormValues<NetworkDevice>): boolean => {
+      return !isPingOnly(values) && (!field.showIf || field.showIf(values));
+    },
+    ...(PING_ONLY_CLEARED_COLUMNS.includes(Object.keys(field.field || {})[0]!)
+      ? { doesBlankRemoveStoredValue: isPingOnly }
+      : {}),
+  };
+}
 
 const NetworkDeviceSettings: FunctionComponent<
   PageComponentProps
@@ -472,9 +504,9 @@ const NetworkDeviceSettings: FunctionComponent<
             /*
              * Not a column. "Ping only" is the clear way OFF SNMP: a v3 device
              * cannot otherwise be made ping-only without knowing that the
-             * username is what the probe keys on. Ticking it blanks the
-             * community string and the v3 username in the form, so the save
-             * carries the blanks and the next poll pings without walking.
+             * username is what the probe keys on. Ticking it takes the
+             * credentials out of the form, so the save removes them and the
+             * next poll pings without walking.
              */
             overrideField: {
               [PING_ONLY_FIELD_KEY]: true,
@@ -498,16 +530,20 @@ const NetworkDeviceSettings: FunctionComponent<
                 return;
               }
 
-              setNewFormValues({
+              const nextValues: Record<string, unknown> = {
                 ...currentFormValues,
-                snmpCommunityString: "",
-                snmpV3Username: "",
-                snmpV3AuthKey: "",
-                snmpV3PrivKey: "",
-              });
+              };
+
+              for (const column of PING_ONLY_CLEARED_COLUMNS) {
+                nextValues[column] = null;
+              }
+
+              setNewFormValues(nextValues as FormValues<NetworkDevice>);
             },
           } as ModelField<NetworkDevice>,
-          ...getNetworkDeviceSnmpFormFields({ stepId: "snmp" }),
+          ...getNetworkDeviceSnmpFormFields({ stepId: "snmp" }).map(
+            withoutOnPingOnly,
+          ),
         ]}
         modelDetailProps={{
           modelType: NetworkDevice,

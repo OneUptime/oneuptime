@@ -415,7 +415,7 @@ describe("the device Settings page", () => {
       });
     });
 
-    test("the Ping only box blanks the device's own credentials when ticked", async () => {
+    test("the Ping only box removes the device's own credentials when ticked", async () => {
       const cards: Map<string, CapturedCardProps> = await renderPage();
       const pingOnly: CapturedFormField = fieldFor(
         cards.get("Device Settings")!,
@@ -444,10 +444,10 @@ describe("the device Settings page", () => {
       );
 
       expect(next).not.toBeNull();
-      expect(next!["snmpCommunityString"]).toBe("");
-      expect(next!["snmpV3Username"]).toBe("");
-      expect(next!["snmpV3AuthKey"]).toBe("");
-      expect(next!["snmpV3PrivKey"]).toBe("");
+      expect(next!["snmpCommunityString"]).toBeNull();
+      expect(next!["snmpV3Username"]).toBeNull();
+      expect(next!["snmpV3AuthKey"]).toBeNull();
+      expect(next!["snmpV3PrivKey"]).toBeNull();
       // Everything else is left alone — the version in particular.
       expect(next!["snmpVersion"]).toBe("V3");
     });

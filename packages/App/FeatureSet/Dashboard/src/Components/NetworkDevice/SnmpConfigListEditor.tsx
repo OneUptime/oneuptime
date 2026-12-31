@@ -70,6 +70,12 @@ export interface ComponentProps {
   initialValue?: Array<DiscoveryScanSnmpConfig> | string | undefined;
   onChange?: ((value: Array<DiscoveryScanSnmpConfig>) => void) | undefined;
   error?: string | undefined;
+  /*
+   * An edit by someone who may change the stored list and not read it: the
+   * empty card is no answer until something is typed in it. Reported as one,
+   * it would replace the credentials that are stored.
+   */
+  isStoredListHidden?: boolean | undefined;
 }
 
 /*
@@ -158,6 +164,10 @@ const SnmpConfigListEditor: FunctionComponent<ComponentProps> = (
     useRef<boolean>(false);
 
   useEffect(() => {
+    if (props.isStoredListHidden) {
+      return;
+    }
+
     if (hasReportedInitialValue.current) {
       return;
     }

@@ -8,7 +8,9 @@ import SnmpSecurityLevel from "Common/Types/Monitor/SnmpMonitor/SnmpSecurityLeve
 import SnmpAuthProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpAuthProtocol";
 import SnmpPrivProtocol from "Common/Types/Monitor/SnmpMonitor/SnmpPrivProtocol";
 import { SnmpVersionUtil } from "Common/Types/Monitor/SnmpMonitor/SnmpVersion";
+import { askAgainAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import SavedCredentials from "Common/Utils/SavedCredentials";
 
 /*
  * SNMP connection + credential form fields, shared by every SNMP form so they
@@ -258,6 +260,11 @@ export const DEVICE_SNMP_PORT_DESCRIPTION: string = translationKey(
   "UDP port the agent listens on. Left at 161, the device is read on the port of the credential profile it uses, if any.",
 );
 
+// One rule for every form of a device, not one for each call.
+const ASK_FOR_DEVICE_CREDENTIAL_AGAIN: NonNullable<
+  Field<SnmpDeviceConfigModelFields>["drawWriteOnlyOnEdit"]
+> = askAgainAtAnotherAddress<SnmpDeviceConfigModelFields>("NetworkDevice");
+
 /*
  * The device forms' SNMP fields: the shared ones, with the v3 context after
  * the v3 keys and before the port. Only shown for v3, and optional: nearly
@@ -269,7 +276,18 @@ export function getNetworkDeviceSnmpFormFields(
   const shared: Fields<SnmpDeviceConfigModelFields> = getSnmpConfigFormFields({
     portDescription: DEVICE_SNMP_PORT_DESCRIPTION,
     ...options,
-  });
+  }).map(
+    (
+      field: Field<SnmpDeviceConfigModelFields>,
+    ): Field<SnmpDeviceConfigModelFields> => {
+      return SavedCredentials.isCredential(
+        "NetworkDevice",
+        Object.keys(field.field || {})[0] || "",
+      )
+        ? { ...field, drawWriteOnlyOnEdit: ASK_FOR_DEVICE_CREDENTIAL_AGAIN }
+        : field;
+    },
+  );
 
   const contextField: Field<SnmpDeviceConfigModelFields> = {
     field: {
