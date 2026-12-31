@@ -1579,13 +1579,12 @@ mod wave3f_pg_scim_unit_tests {
     }
 
     #[tokio::test]
-    async fn scim_hooks_strip_direct_oauth_client_secret_hash_writes_for_non_root() {
+    async fn scim_hooks_strip_direct_oauth_client_secret_hash_writes_for_non_root(
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let hooks = ScimBearerTokenHooks::new(Arc::new(RwLock::new("enc-secret".to_string())));
         let executor = Arc::new(ou_db_pg::InMemoryPgExecutor::new());
         let service = PgService::new(executor, ou_db_pg::PgServiceConfig::default());
-        let Some(table) = find_table(PROJECT_SCIM_TABLE) else {
-            return;
-        };
+        let table = find_table(PROJECT_SCIM_TABLE).ok_or("no SCIM table")?;
         let ctx = HookContext {
             service: &service,
             table,
@@ -1602,18 +1601,9 @@ mod wave3f_pg_scim_unit_tests {
             .unwrap_or_default(),
             user_props.clone(),
         );
-        let on_create = hooks.on_before_create(ctx, create_by).await;
-        assert!(on_create.is_ok());
-        if let Ok(on_create) = on_create {
-            assert!(!on_create
-                .create_by
-                .data
-                .contains_key("oauthClientSecretHash"));
-            assert!(!on_create
-                .create_by
-                .data
-                .contains_key("oauthPreviousClientSecretHash"));
-        }
+        let created = hooks.on_before_create(ctx, create_by).await?.create_by.data;
+        assert!(!created.contains_key("oauthClientSecretHash"));
+        assert!(!created.contains_key("oauthPreviousClientSecretHash"));
 
         let update_by = UpdateBy::by_id(
             Uuid::new_v4(),
@@ -1626,17 +1616,9 @@ mod wave3f_pg_scim_unit_tests {
             .unwrap_or_default(),
             user_props,
         );
-        let on_update = hooks.on_before_update(ctx, update_by).await;
-        assert!(on_update.is_ok());
-        if let Ok(on_update) = on_update {
-            assert!(!on_update
-                .update_by
-                .data
-                .contains_key("oauthClientSecretHash"));
-            assert!(!on_update
-                .update_by
-                .data
-                .contains_key("oauthPreviousClientSecretHash"));
-        }
+        let updated = hooks.on_before_update(ctx, update_by).await?.update_by.data;
+        assert!(!updated.contains_key("oauthClientSecretHash"));
+        assert!(!updated.contains_key("oauthPreviousClientSecretHash"));
+        Ok(())
     }
 }
