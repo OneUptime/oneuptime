@@ -856,7 +856,15 @@ impl RbacEngine {
                 op,
                 DatabaseRequestType::Update | DatabaseRequestType::Delete
             ) && Self::is_granted_only_as_current_user(table, DatabaseRequestType::Read, held);
-        if !writes_what_it_reads && !Self::is_granted_only_as_current_user(table, op, held) {
+        // Whatever roles they have in the projects read: an owner asks for their own here too.
+        let reads_what_is_theirs = op == DatabaseRequestType::Read
+            && !props.is_multi_tenant_request
+            && Self::reads_as_oneself(table, props)
+            && current_user_column(table.table_name).is_some();
+        if !writes_what_it_reads
+            && !reads_what_is_theirs
+            && !Self::is_granted_only_as_current_user(table, op, held)
+        {
             return Ok(());
         }
         let (column, user_id) = Self::current_user_scope(table, props, op)?;
