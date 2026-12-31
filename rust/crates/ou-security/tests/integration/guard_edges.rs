@@ -656,13 +656,15 @@ async fn a_cut_off_request_body_returns_400_with_connection_close() -> TestResul
     Ok(())
 }
 
+/// What is asked, the headers it arrives with, and whether it was sent for another site.
+type Asked<'a> = (&'a str, &'a [(&'a str, &'a str)], bool);
+
 /// A page of OneUptime works behind every proxy that people put in front of it, and a page of
 /// another site never does with the cookies of whoever is signed in.
 #[test]
 fn a_page_of_another_site_is_told_from_our_own_behind_every_kind_of_proxy() -> TestResult {
-    // The headers a browser's request arrives with, and whether it was sent for another site. The
-    // installation is set up with HOST=oneuptime.example.com.
-    let cases: [(&str, &[(&str, &str)], bool); 23] = [
+    // The installation is set up with HOST=oneuptime.example.com.
+    let cases: [Asked; 23] = [
         (
             "over HTTPS, straight or behind a proxy that keeps Host",
             &[
