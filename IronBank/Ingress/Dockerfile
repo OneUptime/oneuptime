@@ -27,7 +27,7 @@ ARG BASE_TAG=1.30.9
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/nginx:18.3.0 AS release
+FROM oneuptime/nginx:19.0.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
@@ -69,10 +69,10 @@ COPY --from=shipped /usr/src /usr/src
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c"
+LABEL org.opencontainers.image.revision="f8623dbfa367822f14e5190d7f86c935ebf183b0"
 
-ENV APP_VERSION=18.3.0
-ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
+ENV APP_VERSION=19.0.0
+ENV GIT_SHA=f8623dbfa367822f14e5190d7f86c935ebf183b0
 ENV IS_ENTERPRISE_EDITION=false
 
 WORKDIR /usr/src/app

@@ -10,7 +10,7 @@ name: "oneuptime/app"
 
 # The first tag is the release the Dockerfile copies.
 tags:
-  - "18.3.0"
+  - "19.0.0"
   - "latest"
 
 # The Iron Bank image the Dockerfile builds on: Debian 12 slim, whose glibc
@@ -27,7 +27,7 @@ labels:
   org.opencontainers.image.licenses: "Apache-2.0 AND LicenseRef-OneUptime-Enterprise"
   org.opencontainers.image.url: "https://oneuptime.com"
   org.opencontainers.image.vendor: "OneUptime"
-  org.opencontainers.image.version: "18.3.0"
+  org.opencontainers.image.version: "19.0.0"
   mil.dso.ironbank.image.keywords: "observability, monitoring, status page, incident management, on-call, logs, metrics, traces"
   # ee/ is under the OneUptime Enterprise License, not an open-source one.
   mil.dso.ironbank.image.type: "commercial"
@@ -37,8 +37,8 @@ labels:
 # Bank's pipeline pulls it and gives it the name in `tag`, which the
 # Dockerfile's release stage starts from.
 resources:
-  - tag: "oneuptime/app:enterprise-18.3.0"
-    url: "docker://docker.io/oneuptime/app@sha256:76d191a2a1d7dc58a327bddd86edcb2995e4bdb14364c4233144d3f5e8368417"
+  - tag: "oneuptime/app:enterprise-19.0.0"
+    url: "docker://docker.io/oneuptime/app@sha256:02c3cddf4d86b51ff3e7b73b0e0c9ab82f0baeffa3d9e4b2314238492079b877"
 
 # The engineers the onboarding request names, by their Platform One (Repo1)
 # usernames.
