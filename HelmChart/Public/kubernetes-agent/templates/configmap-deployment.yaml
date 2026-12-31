@@ -250,7 +250,7 @@ data:
               scheme: {{ include "kubernetes-agent.controlPlaneScheme" (dict "endpoints" .endpoints "setting" "controlPlane.scheduler.endpoints") }}
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ $skipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
               bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
               static_configs:
                 {{- range .endpoints }}
@@ -265,7 +265,7 @@ data:
               scheme: https
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ $skipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
                 {{- if not $skipVerify }}
                 # OpenShift's service CA signs the certificate, for the
                 # Service's name: every pod has the CA next to its token.
@@ -283,7 +283,7 @@ data:
               scheme: {{ include "kubernetes-agent.controlPlaneScheme" (dict "endpoints" .endpoints "setting" "controlPlane.controllerManager.endpoints") }}
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ $skipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
               bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
               static_configs:
                 {{- range .endpoints }}
@@ -297,7 +297,7 @@ data:
               scheme: https
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ $skipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
                 {{- if not $skipVerify }}
                 ca_file: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
                 server_name: kube-controller-manager.openshift-kube-controller-manager.svc

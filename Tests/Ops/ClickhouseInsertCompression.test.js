@@ -35,7 +35,7 @@ const CODEC_PASSED_THROUGH = "${CLICKHOUSE_INSERT_COMPRESSION:-}";
 
 const COMPOSE_FILES = [
   { file: "docker-compose.base.yml", anchor: "x-common-runtime-variables" },
-  { file: "compose.quickstart.yml", anchor: "x-common-env" },
+  { file: "compose.quickstart.yml", anchor: "x-app-env" },
 ];
 
 /*
