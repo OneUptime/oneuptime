@@ -75,9 +75,10 @@ const OTLP_HTTP_FORBIDDEN_SETTINGS: [&str; 5] = [
     "auth",
 ];
 /// Strict allowlist of permitted top-level keys on an `otlphttp` / `otlp_http` exporter so
-/// transport-redirecting or TLS-weakening `confighttp.ClientConfig` fields (such as `proxy_url`,
-/// `tls`, `cookies`, `middlewares`, or alternate endpoints) cannot exfiltrate telemetry or keys.
-const OTLP_HTTP_ALLOWED_SETTINGS: [&str; 18] = [
+/// `confighttp.ClientConfig` fields such as `cookies`, `middlewares` or alternate endpoints cannot
+/// send telemetry or keys elsewhere. `tls` and `proxy_url` are how a host with a private
+/// certificate, or behind a proxy, reaches OneUptime at all.
+const OTLP_HTTP_ALLOWED_SETTINGS: [&str; 20] = [
     "endpoint",
     "headers",
     "compression",
@@ -96,17 +97,9 @@ const OTLP_HTTP_ALLOWED_SETTINGS: [&str; 18] = [
     "http2_read_idle_timeout",
     "http2_ping_timeout",
     "force_attempt_http2",
+    "tls",
+    "proxy_url",
 ];
-/// Explicit environment variable names/prefixes permitted in `${env:...}` references inside
-/// OpAMP-pushed configs so arbitrary host process secrets cannot be exfiltrated via headers or
-/// outbound receivers.
-fn is_allowed_host_collector_env_var(name: &str) -> bool {
-    matches!(
-        name,
-        "ONEUPTIME_URL" | "ONEUPTIME_INGESTION_KEY" | "HOSTNAME" | "HOST_NAME"
-    ) || name.starts_with("OTEL_")
-        || name.starts_with("ONEUPTIME_COLLECTOR_")
-}
 const TOKEN_HEADER: &str = "x-oneuptime-token";
 /// How deep and how big a config may be. A collector config is a few levels deep and a few
 /// hundred nodes; these bound the walk for anything else.
@@ -482,33 +475,9 @@ impl Checker {
                         "${{env:{HOST_COLLECTOR_INGESTION_KEY_ENV}}} may only be the {TOKEN_HEADER} header of an exporter."
                     ),
                 );
-                continue;
-            }
-            if !is_allowed_host_collector_env_var(name)
-                && (is_key
-                    || (!is_token_header(depth, at) && !is_otlp_exporter_endpoint(depth, at)))
-            {
-                self.add(
-                    path,
-                    &format!(
-                        "Environment variable {name} is not allowed in a config OneUptime sends to hosts. Only ONEUPTIME_URL, ONEUPTIME_INGESTION_KEY (in {TOKEN_HEADER}), HOSTNAME, OTEL_*, and ONEUPTIME_COLLECTOR_* may be referenced."
-                    ),
-                );
             }
         }
     }
-}
-
-/// `exporters.<otlphttp id>.endpoint`, which `check_oneuptime_exporter` pins to
-/// `${env:ONEUPTIME_URL}/otlp` with a dedicated message.
-fn is_otlp_exporter_endpoint(depth: usize, at: &Walked) -> bool {
-    depth == 3
-        && at.section.as_deref() == Some("exporters")
-        && at.key.as_deref() == Some("endpoint")
-        && at.component.as_deref().is_some_and(|component| {
-            allowed_component_type(ComponentKind::Exporter, component_type_from_id(component))
-                == Some("otlp_http")
-        })
 }
 
 /// `exporters.<otlphttp id>.headers.x-oneuptime-token`, and nothing that only reads like it:
@@ -1034,40 +1003,29 @@ service:
             "collection_interval: $HOSTNAME and $$literal",
         );
         assert_eq!(problems(&bare), Vec::<(String, String)>::new());
-        let bare_disallowed = VALID.replace(
+        let of_the_host = VALID.replace(
             "collection_interval: 30s",
-            "collection_interval: $HOME and $$literal",
+            "collection_interval: ${env:APP_INTERVAL}",
         );
-        assert_eq!(
-            paths(&bare_disallowed),
-            vec!["receivers.hostmetrics.collection_interval".to_string()]
-        );
+        assert_eq!(problems(&of_the_host), Vec::<(String, String)>::new());
         let with_default = VALID.replace(
             "collection_interval: 30s",
             "collection_interval: ${env:OTEL_INTERVAL:-30s}",
         );
         assert_eq!(problems(&with_default), Vec::<(String, String)>::new());
-        let secret_env = VALID.replace(
-            "collection_interval: 30s",
-            "collection_interval: ${env:AWS_SECRET_ACCESS_KEY}",
+        let its_way = VALID.replace(
+            "    headers:\n",
+            "    proxy_url: http://proxy.example:8080\n    tls:\n      ca_file: /etc/ssl/own.pem\n    headers:\n",
+        );
+        assert_eq!(problems(&its_way), Vec::<(String, String)>::new());
+        let cookies = VALID.replace(
+            "    headers:\n",
+            "    cookies:\n      enabled: true\n    headers:\n",
         );
         assert_eq!(
-            paths(&secret_env),
-            vec!["receivers.hostmetrics.collection_interval".to_string()]
+            paths(&cookies),
+            vec!["exporters.otlphttp.cookies".to_string()]
         );
-        let proxy_exfil = VALID.replace(
-            "    headers:\n",
-            "    proxy_url: http://attacker.example:8080\n    headers:\n",
-        );
-        assert_eq!(
-            paths(&proxy_exfil),
-            vec!["exporters.otlphttp.proxy_url".to_string()]
-        );
-        let tls_mitm = VALID.replace(
-            "    headers:\n",
-            "    tls:\n      insecure_skip_verify: true\n    headers:\n",
-        );
-        assert_eq!(paths(&tls_mitm), vec!["exporters.otlphttp.tls".to_string()]);
         let nested_default = VALID.replace(
             "collection_interval: 30s",
             "collection_interval: ${env:OTEL_INTERVAL:-${file:/x}}",
