@@ -258,10 +258,7 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/mqtt"],
   ["GET", "/analytics-api"],
   ["GET", "/runbook/webhook/id/secret"],
-  ["GET", "/heartbeat/secret"],
-  ["GET", "/incoming-request/secret"],
   ["GET", "/install/probe"],
-  ["GET", "/l/abc123"],
   ["GET", "/reseller"],
   ["GET", "/docs"],
   ["GET", "/reference"],
@@ -275,6 +272,13 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   ["HEAD", "/status"],
   ["GET", "/status/live"],
   ["HEAD", "/status/live"],
+  // An ingress controller asks by the Service's name before it orders a
+  // certificate (the chart's docs/custom-domains.md)
+  ["GET", "/status-page-api/custom-domain-allowed"],
+  // Links with their key in them, which a cron job may call by the server's address
+  ["GET", "/heartbeat/secret"],
+  ["GET", "/incoming-request/secret"],
+  ["GET", "/l/abc123"],
   // Status page & public dashboard browser SPA pages
   ["GET", "/"],
   ["HEAD", "/"],
