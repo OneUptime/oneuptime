@@ -245,14 +245,7 @@ pub(crate) fn is_allowed_media_or_route_ip_strict(ip: std::net::IpAddr) -> bool 
 }
 
 pub(crate) fn is_allowed_media_or_route_ip(ip: std::net::IpAddr) -> bool {
-    #[cfg(any(test, feature = "testkit"))]
-    {
-        ip.is_loopback() || is_allowed_media_or_route_ip_strict(ip)
-    }
-    #[cfg(not(any(test, feature = "testkit")))]
-    {
-        is_allowed_media_or_route_ip_strict(ip)
-    }
+    (ip.is_loopback() && crate::own_pbx::may_be_called()) || is_allowed_media_or_route_ip_strict(ip)
 }
 
 /// The Contact of the gateway: where it takes what the other end asks for inside a call. One that

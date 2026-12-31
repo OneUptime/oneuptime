@@ -225,6 +225,24 @@ async fn run_until(
     // started: one that cannot be read is said so once, here.
     let _ = ou_http_kit::TrustRoots::of_process();
 
+    if settings
+        .default_sip
+        .as_ref()
+        .is_some_and(|sip| crate::own_pbx::is_this_host(&sip.pbx_host))
+    {
+        crate::own_pbx::let_this_host_be_called();
+    }
+    if settings.gateway_secret.is_none() {
+        tracing::error!(
+            "GATEWAY_SECRET is not set, so this gateway places no calls: anyone who reaches it could have it call. Set the same secret here and in OneUptime (SIP_VOICE_GATEWAY_SECRET with Docker Compose), and start it again."
+        );
+    }
+    if !settings.incoming_call_webhook_url.is_empty() && settings.allowed_ips.is_empty() {
+        tracing::error!(
+            "SIP_INBOUND_ALLOWED_IPS is empty, so this gateway takes no incoming calls. Set it to the addresses of your telephone system, with commas between them, and start it again."
+        );
+    }
+
     let mut inbound: Option<SipInboundServer> = None;
     if !settings.incoming_call_webhook_url.is_empty() {
         let server = SipInboundServer::new(SipInboundServerConfig {
