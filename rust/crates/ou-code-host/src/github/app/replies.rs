@@ -201,7 +201,9 @@ impl GitHubApp {
             })?;
         let status = response.status().as_u16();
         let headers = response.headers().clone();
-        let text = response.text().await.unwrap_or_default();
+        let text = super::read_bounded_response_text(response, super::GITHUB_MAX_RESPONSE_BYTES)
+            .await
+            .unwrap_or_default();
         Ok(Answered {
             status,
             body: serde_json::from_str(&text).unwrap_or(Value::Null),

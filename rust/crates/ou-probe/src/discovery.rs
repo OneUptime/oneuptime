@@ -546,7 +546,7 @@ impl DiscoveredHost {
 }
 
 /// One resolved SNMP credential set tried during a discovery sweep.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DiscoverySnmpConfig {
     pub id: String,
     pub label: String,
@@ -554,6 +554,19 @@ pub struct DiscoverySnmpConfig {
     pub community: String,
     pub port: u16,
     pub v3_auth: Option<SnmpV3PollAuth>,
+}
+
+impl std::fmt::Debug for DiscoverySnmpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscoverySnmpConfig")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("version", &self.version)
+            .field("community", &"[REDACTED]")
+            .field("port", &self.port)
+            .field("v3_auth", &self.v3_auth)
+            .finish()
+    }
 }
 
 fn parse_discovery_snmp_version(raw: Option<&str>) -> (SnmpVersion, &'static str) {

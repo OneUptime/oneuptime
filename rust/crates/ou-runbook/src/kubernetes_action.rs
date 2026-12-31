@@ -12,7 +12,7 @@
 //! one, PATCH and token included).
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
@@ -98,41 +98,41 @@ fn is_k8s_dns_subdomain(value: &str) -> bool {
 /// Cloud metadata hostnames refused on every Runner (global or self-hosted).
 fn is_cloud_metadata_host(host: &str) -> bool {
     let lower = host.trim().trim_end_matches('.').to_ascii_lowercase();
-    matches!(
+    if matches!(
         lower.as_str(),
-        "metadata.google.internal"
+        "metadata"
+            | "metadata.google.internal"
             | "metadata.goog"
             | "metadata.azure.internal"
             | "metadata.tencentyun.com"
             | "instance-data"
-    )
-}
-
-/// Cloud metadata, link-local, or unspecified IP addresses refused on every Runner.
-fn is_cloud_metadata_or_link_local(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => is_forbidden_v4_metadata(v4),
-        IpAddr::V6(v6) => {
-            if let Some(mapped) = v6.to_ipv4_mapped() {
-                return is_forbidden_v4_metadata(mapped);
-            }
-            let segs = v6.segments();
-            v6.is_unspecified()
-                // fe80::/10 link-local
-                || (segs[0] & 0xffc0) == 0xfe80
-                // AWS EC2 IPv6 IMDS (fd00:ec2::254)
-                || v6 == Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254)
-        }
+            | "instance-data.ec2.internal"
+    ) || lower.ends_with(".google.internal")
+    {
+        return true;
     }
+    // Delegate to ou-http-kit's canonical forbidden hostname list, allowing localhost/cluster-local
+    // on self-hosted runners (where global runners separately enforce full `SsrfPolicy::default()`).
+    let is_local_cluster_or_loopback = lower == "localhost"
+        || lower.ends_with(".localhost")
+        || lower == "kubernetes"
+        || lower.ends_with(".local")
+        || lower.ends_with(".internal")
+        || lower.ends_with(".svc")
+        || lower.ends_with(".svc.cluster.local");
+    !is_local_cluster_or_loopback && ou_http_kit::ssrf::is_forbidden_hostname(&lower)
 }
 
-fn is_forbidden_v4_metadata(v4: Ipv4Addr) -> bool {
-    let [a, b, c, d] = v4.octets();
-    a == 0
-        || (a == 169 && b == 254)
-        || (a == 100 && b == 100 && c == 100 && d == 200)
-        || (a == 168 && b == 63 && c == 129 && d == 16)
-        || (a == 192 && b == 0 && c == 0 && d == 192)
+/// Cloud metadata, link-local, unspecified, or IPv6-transition-encoded forbidden addresses refused
+/// on every Runner (including self-hosted runners, while still allowing loopback & private cluster
+/// IPs on self-hosted runners).
+fn is_cloud_metadata_or_link_local(ip: IpAddr) -> bool {
+    let canonical = ip.to_canonical();
+    if canonical.is_loopback() {
+        return false;
+    }
+    ou_http_kit::ssrf::classify_ip_with_k8s_host(ip, None)
+        == ou_http_kit::ssrf::AddressTier::Forbidden
 }
 
 /// Validates the credential's `apiServerUrl` before building any workload path.
@@ -559,7 +559,16 @@ mod tests {
             "https://169.254.169.254",
             "https://[fe80::1]:6443",
             "https://[fd00:ec2::254]",
+            "https://[fd00:ec2::253]",
+            "https://[fd20:ce::254]",
+            "https://[64:ff9b::169.254.169.254]",
+            "https://[2002:a9fe:a9fe::]",
+            "https://metadata",
             "https://metadata.google.internal",
+            "https://foo.google.internal",
+            "https://instance-data.ec2.internal",
+            "https://metadata.azure.internal",
+            "https://metadata.tencentyun.com",
             "https://100.100.100.200",
         ] {
             let cred = json!({ "apiServerUrl": url, "token": "tok" });

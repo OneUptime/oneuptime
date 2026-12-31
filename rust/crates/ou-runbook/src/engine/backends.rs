@@ -506,6 +506,9 @@ impl DefaultWorkerStepExecutor {
         let ips: Vec<IpAddr> = match (&self.fixed_ips, parsed.host()) {
             (Some(fixed), _) => fixed.clone(),
             (None, Some(url::Host::Domain(domain))) => {
+                if self.ssrf_policy.validate_hostname(domain).is_err() {
+                    return Err(redact(&self.refused_host_message(&parsed, &[])));
+                }
                 let port = parsed.port_or_known_default().unwrap_or(80);
                 tokio::net::lookup_host((domain, port))
                     .await
