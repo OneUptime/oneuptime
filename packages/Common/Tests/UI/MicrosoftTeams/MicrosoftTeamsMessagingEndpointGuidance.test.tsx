@@ -354,7 +354,8 @@ describe("Self-hosted docs: the bot configuration check", () => {
 
   test("documents the /api/microsoft-bot/test endpoint", () => {
     expect(section).toContain("/api/microsoft-bot/test");
-    expect(section).toContain("curl");
+    // It asks for a master admin, whom a browser signs in and curl does not.
+    expect(section).toContain("master admin");
   });
 
   test("says what it cannot tell you, so it is not mistaken for a green light", () => {

@@ -150,7 +150,9 @@ mod tests {
                 .body(Body::from(json!({ "data": { "title": "x" } }).to_string()))?;
             let response = app.clone().oneshot(request).await?;
             // Who it is comes after what it is: neither the cookie nor the key is a real one.
-            let is_refused_for_its_type = response.status() == StatusCode::BAD_REQUEST;
+            let answer = response.into_body().collect().await?.to_bytes();
+            let answer = String::from_utf8(answer.to_vec())?;
+            let is_refused_for_its_type = answer.contains("Content-Type must be");
             assert_eq!(!is_refused_for_its_type, is_read, "{kind} {credential:?}");
         }
         Ok(())
