@@ -394,6 +394,17 @@ impl ClickHouseHttpApi {
                 .await;
             self.readonly_probed = true;
         }
+        // The check lets a query set how it is read (`SETTINGS final = 1`), which `readonly=1`
+        // refuses. `readonly=2` still holds it to reading.
+        let sets_something = statement.to_ascii_lowercase().contains("settings");
+        if sets_something && self.readonly_mode == Some(1) {
+            self.readonly_mode = Some(2);
+            let answer = self
+                .query_with_fallback(statement, params, operation, false)
+                .await;
+            self.readonly_mode = Some(1);
+            return answer;
+        }
         self.query_with_fallback(statement, params, operation, false)
             .await
     }

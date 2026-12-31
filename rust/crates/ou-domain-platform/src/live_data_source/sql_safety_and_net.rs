@@ -10,11 +10,10 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_database_agent::statements::{
-    beyond_one_select, has_balanced_parens, has_clickhouse_inline_settings,
+    beyond_one_select, has_balanced_parens, is_forbidden_sql_call, sets_clickhouse_limits_inline,
     strip_sql_comments_and_literals_for_dialect,
     strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
-    CLICKHOUSE_FORBIDDEN_CALLS as FORBIDDEN_SQL_CALL_FUNCTIONS, FORBIDDEN_ORACLE_MEMBER_PACKAGES,
-    FORBIDDEN_SQL_FUNCTIONS_ALWAYS,
+    CLICKHOUSE_FORBIDDEN_CALLS as FORBIDDEN_SQL_CALL_FUNCTIONS,
 };
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
@@ -118,7 +117,7 @@ pub fn validate_read_only_sql_for_dialect(
                     .to_string(),
             );
         }
-        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
+        if is_forbidden_sql_call(&lower, &without_trailing_semi[end..]) {
             return Err(format!(
                 "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
             ));
@@ -147,10 +146,10 @@ pub fn validate_read_only_sql_for_dialect(
     // cannot bypass the denylist.
     let without_strings = strip_sql_comments_and_string_literals_for_dialect(sql, dialect)?;
     check_quoted_forbidden_calls(&without_strings)?;
-    if dialect == SqlReadOnlyDialect::ClickHouse && has_clickhouse_inline_settings(&without_strings)
+    if dialect == SqlReadOnlyDialect::ClickHouse && sets_clickhouse_limits_inline(&without_strings)
     {
         return Err(
-            "Inline SETTINGS clauses are not allowed in read-only ClickHouse data source queries."
+            "This inline SETTINGS clause is not allowed in read-only ClickHouse data source queries: it may set how the query is read, such as max_threads, final or join_use_nulls, and no limit."
                 .to_string(),
         );
     }
@@ -187,17 +186,14 @@ fn check_quoted_forbidden_calls(without_strings: &str) -> Result<(), String> {
             );
         }
         let called = is_followed_by_optional_quote_and_open_paren(without_strings, end);
-        let member_access = is_followed_by_optional_quote_and_dot(without_strings, end);
         if (lower.starts_with("xp_") || lower.starts_with("sp_")) && lower.len() > 3 && called {
             return Err(
                 "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
                     .to_string(),
             );
         }
-        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str())
-            && (called
-                || (member_access && FORBIDDEN_ORACLE_MEMBER_PACKAGES.contains(&lower.as_str())))
-        {
+        let after = without_strings[end..].trim_start();
+        if is_forbidden_sql_call(&lower, after.strip_prefix('"').unwrap_or(after)) {
             return Err(format!(
                 "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
             ));
@@ -222,12 +218,6 @@ fn is_followed_by_optional_quote_and_open_paren(stripped: &str, after_word: usiz
     let rest = stripped[after_word..].trim_start();
     let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
     rest.starts_with('(')
-}
-
-fn is_followed_by_optional_quote_and_dot(stripped: &str, after_word: usize) -> bool {
-    let rest = stripped[after_word..].trim_start();
-    let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
-    rest.starts_with('.')
 }
 
 fn extract_sql_words_with_spans(stripped: &str) -> Vec<(usize, usize, &str)> {

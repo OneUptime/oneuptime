@@ -80,6 +80,22 @@ impl SqlServerCatalog {
         }
     }
 
+    /// Runs a statement that begins or ends a transaction. As a batch: [`Self::run`] sends a call
+    /// of `sp_executesql`, which SQL Server fails when it leaves more transactions than it found.
+    async fn run_batch(&mut self, sql: &str) -> Result<(), EngineError> {
+        let Some(client) = self.client.as_mut() else {
+            return Err(EngineError::plain(SQL_SERVER_CONNECTION_CLOSED));
+        };
+        let fut = async { client.simple_query(sql).await?.into_results().await };
+        let told = match tokio::time::timeout(STATEMENT_TIMEOUT, fut).await {
+            Ok(Ok(_)) => return Ok(()),
+            Ok(Err(err)) => EngineError::plain(err.to_string()),
+            Err(_) => EngineError::plain("SQL Server statement timed out."),
+        };
+        self.client = None;
+        Err(told)
+    }
+
     async fn run(
         &mut self,
         sql: &str,
@@ -352,11 +368,11 @@ impl CatalogSession for SqlServerCatalog {
         // Defense in depth: wrap aggregate/custom-SQL execution in an explicit transaction
         // that is always rolled back (ApplicationIntent=ReadOnly alone is ignored on
         // standalone/primary SQL Server instances).
-        self.run("BEGIN TRANSACTION", &[]).await?;
+        self.run_batch("BEGIN TRANSACTION").await?;
         let outcome = self.run(sql, &bound).await;
         if self.client.is_some()
             && self
-                .run("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION", &[])
+                .run_batch("IF @@TRANCOUNT > 0 ROLLBACK TRANSACTION")
                 .await
                 .is_err()
         {
