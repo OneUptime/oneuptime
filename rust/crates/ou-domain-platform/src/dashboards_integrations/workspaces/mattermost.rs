@@ -82,7 +82,7 @@ fn consume_mattermost_dialog_jti(jti: &str) -> bool {
     true
 }
 
-/// Lets a form be sent once more: nothing came of it but words about its fields.
+/// Lets a form be sent once more: nothing came of it but words about what is wrong.
 fn give_back_mattermost_dialog_jti(jti: &str) {
     let mut guard = MATTERMOST_SEEN_DIALOG_JTIS.lock();
     let (set, order) = &mut *guard;
@@ -1591,8 +1591,8 @@ pub(in super::super) async fn mattermost_dialog(
     } else {
         json!({ "error": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })
     };
-    // Mattermost keeps the form open for whoever has to correct a field, to send it again.
-    if answer.get("errors").is_some() {
+    // Mattermost keeps the form open with what is wrong, in a field or elsewhere, to send it again.
+    if answer.get("errors").or(answer.get("error")).is_some() {
         give_back_mattermost_dialog_jti(&verified.jti);
     }
     Json(answer).into_response()
