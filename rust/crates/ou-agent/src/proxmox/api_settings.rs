@@ -43,10 +43,10 @@ impl CertificateCheck {
         let ca_file = env.get_non_empty(PVE_CA_FILE_ENV);
         let verify = env.get_non_empty(PVE_VERIFY_SSL_ENV).unwrap_or_default();
         let verify = verify.to_lowercase();
-        // A CA file is there to check against, whatever the switch says: the compose file turns
-        // that one off for the collector's exporter.
-        let is_on = ca_file.is_some()
-            || (!verify.is_empty() && !VERIFY_OFF_VALUES.contains(&verify.as_str()));
+        // Verify TLS by default (including when PVE_VERIFY_SSL is unset/empty or a CA file is
+        // provided). Only explicit opt-out values (`false`, `0`, `no`, `off`) disable verification
+        // when no CA file is configured.
+        let is_on = ca_file.is_some() || !VERIFY_OFF_VALUES.contains(&verify.as_str());
         Self { is_on, ca_file }
     }
 }

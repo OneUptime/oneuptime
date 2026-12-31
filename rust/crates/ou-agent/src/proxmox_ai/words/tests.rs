@@ -203,6 +203,10 @@ async fn a_certificate_that_is_not_trusted_never_ran_and_names_what_to_set() -> 
         ),
         (
             Vec::new(),
+            "Proxmox VE ships a self-signed certificate: set PVE_CA_FILE to the cluster's CA certificate (/etc/pve/pve-root-ca.pem on any node, mounted into the agent), or set PVE_VERIFY_SSL=false to skip verification (the collector's default).".to_string(),
+        ),
+        (
+            vec![("PVE_VERIFY_SSL", "false")],
             "Check that PVE_PORT is the API's HTTPS port (8006 by default).".to_string(),
         ),
     ] {

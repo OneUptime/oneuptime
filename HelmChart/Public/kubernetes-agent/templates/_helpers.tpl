@@ -272,10 +272,26 @@ false
 
 {{/*
 The node collector DaemonSet's service account (templates/daemonset.yaml).
+Gets its own ServiceAccount whenever OpenShift SCCs require isolation OR
+kubeletstats needs nodes/proxy (so the cluster-collector Deployment never
+inherits nodes/proxy).
 */}}
 {{- define "kubernetes-agent.nodeCollectorServiceAccountName" -}}
-{{- if eq (include "kubernetes-agent.nodeServiceAccounts" .) "true" -}}
+{{- if and .Values.serviceAccount.create (or (eq (include "kubernetes-agent.nodeServiceAccounts" .) "true") (eq (include "kubernetes-agent.kubeletPodsThroughNodesProxy" .) "true")) -}}
 {{- printf "%s-node-collector" (include "kubernetes-agent.fullname" .) -}}
+{{- else -}}
+{{- include "kubernetes-agent.serviceAccountName" . -}}
+{{- end -}}
+{{- end -}}
+
+{{/*
+The bundled cost Prometheus Deployment's service account
+(templates/prometheus-cost.yaml). Gets its own ServiceAccount when it reads
+cAdvisor through nodes/proxy, so no other workload shares that permission.
+*/}}
+{{- define "kubernetes-agent.costPrometheusServiceAccountName" -}}
+{{- if and .Values.serviceAccount.create (eq (include "kubernetes-agent.costPrometheusThroughNodesProxy" .) "true") -}}
+{{- printf "%s-cost-prometheus" (include "kubernetes-agent.fullname" .) -}}
 {{- else -}}
 {{- include "kubernetes-agent.serviceAccountName" . -}}
 {{- end -}}

@@ -536,7 +536,7 @@ if [ -n "$MODE" ]; then
   if [ "$MODE" = "native" ]; then
     case "$SKIP_VERIFY" in
       true|false) ;;
-      "") info "STORAGE_ARRAY_INSECURE_SKIP_VERIFY is empty — docker-compose.yml defaults it to true." ; SKIP_VERIFY="true" ;;
+      "") info "STORAGE_ARRAY_INSECURE_SKIP_VERIFY is empty — docker-compose.yml defaults it to false." ; SKIP_VERIFY="false" ;;
       *)  fail "STORAGE_ARRAY_INSECURE_SKIP_VERIFY='$SKIP_VERIFY' is not a boolean — the collector refuses to start."
           add_finding "Set STORAGE_ARRAY_INSECURE_SKIP_VERIFY to exactly true or false in $ENV_FILE and restart the agent."
           ARRAY_VERDICT="MISCONFIGURED" ;;

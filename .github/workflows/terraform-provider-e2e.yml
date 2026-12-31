@@ -389,7 +389,7 @@ jobs:
 
       - name: Cache Cargo registry & build artifacts
         if: ${{ inputs.provider_artifact == '' }}
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
 
@@ -536,7 +536,7 @@ jobs:
       # on a 4-core runner took 51 to 55m on 2026-12-25, and an attempt that is
       # stopped starts it again.
       - name: Start OneUptime services
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 90
           max_attempts: 3

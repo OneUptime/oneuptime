@@ -764,8 +764,8 @@ describe("agents/ProxmoxAgent/install.sh", () => {
       expect(readIfExists(path.join(dir, "curl-stdin.txt"))).toBe(
         `Authorization: PVEAPIToken=${TOKEN_ID}=${TOKEN_SECRET}\n`,
       );
-      // Proxmox's certificate is self-signed unless PVE_VERIFY_SSL says not.
-      expect(calls).toMatch(/ -k .*\/api2\/json\/cluster\/status/);
+      // TLS certificates are verified by default unless PVE_VERIFY_SSL disables it.
+      expect(calls).not.toMatch(/ -k .*\/api2\/json\/cluster\/status/);
     });
 
     test("a typed list replaces the offer, and is wrapped in square brackets", () => {
@@ -1545,7 +1545,7 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
         PVE_NODES: "[192.168.1.10,192.168.1.11]",
         PVE_API_TOKEN_ID: TOKEN_ID,
         PVE_API_TOKEN_SECRET: TOKEN_SECRET,
-        PVE_VERIFY_SSL: "false",
+        PVE_VERIFY_SSL: "true",
       });
       expect(
         serviceEnvironment(config, "oneuptime-proxmox-agent"),
@@ -1561,7 +1561,7 @@ describe("the .env the installers write, as the real Docker Compose reads it (re
       expect(serviceEnvironment(config, "pve-exporter")).toMatchObject({
         PVE_API_TOKEN_ID: TOKEN_ID,
         PVE_TOKEN_VALUE: TOKEN_SECRET,
-        PVE_VERIFY_SSL: "false",
+        PVE_VERIFY_SSL: "true",
       });
       expect(
         serviceEnvironment(config, "oneuptime-proxmox-ai-agent"),

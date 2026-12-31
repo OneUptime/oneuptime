@@ -1104,7 +1104,10 @@
                 },
                 "sslProtocols": {
                     "type": "string",
-                    "enum": ["TLSv1.2 TLSv1.3", "TLSv1.3"]
+                    "enum": [
+                        "TLSv1.2 TLSv1.3",
+                        "TLSv1.3"
+                    ]
                 },
                 "sslEcdhCurve": {
                     "type": "string"
@@ -13011,6 +13014,26 @@
                 }
             },
             "additionalProperties": false
+        },
+        "networkPolicy": {
+            "type": "object",
+            "description": "Opt-in Kubernetes NetworkPolicies isolating OneUptime datastores and internal backend services.",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Create NetworkPolicy resources restricting pod-to-pod ingress."
+                },
+                "extraIngressPeers": {
+                    "type": "array",
+                    "default": [],
+                    "description": "Additional NetworkPolicyPeer entries permitted to reach OneUptime pods.",
+                    "items": {
+                        "type": "object"
+                    }
+                }
+            }
         }
     },
     "additionalProperties": false

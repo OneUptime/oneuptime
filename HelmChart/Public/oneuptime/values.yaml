@@ -1116,14 +1116,14 @@ postgresql:
       log_min_duration_statement = 1000
       log_lock_waits = on
       log_temp_files = 10MB
-    # pg_hba.conf rules. These enable password auth (md5) from any host/IP.
+    # pg_hba.conf rules. These enable password auth (scram-sha-256) from any host/IP.
     # Tighten these for production to your pod/service/network CIDRs.
     hbaConfiguration: |-
       # Local connections (needed for initdb/entrypoint to create databases)
       local   all             all                                     trust
-      # Allow all IPv4 and IPv6 clients with md5 password auth
-      host    all             all             0.0.0.0/0               md5
-      host    all             all             ::/0                    md5
+      # Allow all IPv4 and IPv6 clients with scram-sha-256 password auth
+      host    all             all             0.0.0.0/0               scram-sha-256
+      host    all             all             ::/0                    scram-sha-256
 
 # =============================================================================
 # Operator-managed PostgreSQL (opt-in). A SEPARATE top-level object — NOT nested
@@ -5719,3 +5719,9 @@ altinity-clickhouse-operator:
     image:
       repository: alpine/kubectl
       tag: "1.37.3"
+
+# Opt-in Kubernetes NetworkPolicies isolating OneUptime datastores and internal
+# backend services so only release pods (and optional extraIngressPeers) can reach them.
+networkPolicy:
+  enabled: false
+  extraIngressPeers: []

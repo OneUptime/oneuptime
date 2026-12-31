@@ -158,7 +158,7 @@ spec:
         # upgraded with --reuse-values, a default its values do not hold.
         checksum/config: {{ include "kubernetes-agent.costPrometheusConfig" . | sha256sum | trunc 32 }}
     spec:
-      serviceAccountName: {{ include "kubernetes-agent.serviceAccountName" . }}
+      serviceAccountName: {{ include "kubernetes-agent.costPrometheusServiceAccountName" . }}
       # Linux nodes only — the image is linux-only, and Windows pools
       # (e.g. on AKS) are not tainted by default.
       nodeSelector:

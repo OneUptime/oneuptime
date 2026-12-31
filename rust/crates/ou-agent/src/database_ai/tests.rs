@@ -1473,6 +1473,7 @@ impl FakeMongo {
             ("DATABASE_ENDPOINT", &format!("127.0.0.1:{}", self.port)),
             ("DATABASE_USERNAME", MONGO_USER),
             ("DATABASE_PASSWORD", password),
+            ("DATABASE_TLS_INSECURE", "true"),
         ])
     }
 
@@ -1790,6 +1791,7 @@ async fn mongodb_scram_handles_empty_exchange_and_refuses_stalled_conversation()
         ("DATABASE_ENDPOINT", &format!("127.0.0.1:{ok_port}")),
         ("DATABASE_USERNAME", MONGO_USER),
         ("DATABASE_PASSWORD", MONGO_PASSWORD),
+        ("DATABASE_TLS_INSECURE", "true"),
     ]);
     let executor = DatabaseExecutor::new();
     let ping = executor.execute(&ok_env, &guarded("db ping", None)).await;
@@ -1802,6 +1804,7 @@ async fn mongodb_scram_handles_empty_exchange_and_refuses_stalled_conversation()
         ("DATABASE_ENDPOINT", &format!("127.0.0.1:{stall_port}")),
         ("DATABASE_USERNAME", MONGO_USER),
         ("DATABASE_PASSWORD", MONGO_PASSWORD),
+        ("DATABASE_TLS_INSECURE", "true"),
     ]);
     let stalled = executor
         .execute(&stall_env, &guarded("db ping", None))

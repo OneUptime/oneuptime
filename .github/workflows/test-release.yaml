@@ -127,9 +127,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -165,7 +163,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -218,9 +216,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -256,7 +252,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -308,9 +304,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -346,7 +340,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -404,9 +398,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -442,7 +434,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -494,9 +486,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -532,7 +522,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -584,9 +574,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -626,7 +614,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -680,9 +668,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -718,7 +704,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -770,9 +756,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -808,7 +792,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -855,8 +839,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -885,7 +868,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker
 
@@ -922,8 +905,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -952,7 +934,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker
 
@@ -999,9 +981,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1041,7 +1021,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Merge jobs only run `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -1108,7 +1088,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
 

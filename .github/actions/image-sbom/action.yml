@@ -30,7 +30,7 @@ runs:
   steps:
     - name: Install syft
       id: syft
-      uses: anchore/sbom-action/download-syft@v0
+      uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
       with:
         syft-version: v1.58.0
 

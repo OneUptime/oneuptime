@@ -516,9 +516,10 @@ describeWithHelm("the credentials set in the values", () => {
     // read each of the server's.
     expect(readers["gitHubApp.privateKey"]).toBeGreaterThanOrEqual(5);
     expect(readers["captcha.secretKey"]).toBeGreaterThanOrEqual(5);
-    // And the release's keys, the nginx gateway too.
+    // And the release's keys: home reads ONEUPTIME_SECRET only, test-server
+    // reads none, and nginx reads ONEUPTIME_SECRET + ENCRYPTION_SECRET.
     expect(readers.oneuptimeSecret).toBeGreaterThanOrEqual(7);
-    expect(readers.encryptionSecret).toBeGreaterThanOrEqual(7);
+    expect(readers.encryptionSecret).toBeGreaterThanOrEqual(6);
   });
 
   test("are not given to the nginx gateway, but the two it reads, from the Secret", () => {
@@ -636,7 +637,6 @@ describeWithHelm("the release's keys set in the values", () => {
         `Deployment/${RELEASE}-ingest`,
         `Deployment/${RELEASE}-home`,
         `Deployment/${RELEASE}-telemetry-writer`,
-        `Deployment/${RELEASE}-test-server`,
         `Deployment/${RELEASE}-nginx`,
         `Deployment/${RELEASE}-probe-one`,
         `Deployment/${RELEASE}-global-runner`,
@@ -661,7 +661,7 @@ describeWithHelm("the release's keys set in the values", () => {
     );
   });
 
-  test("restart the server's pods and the global Runner when globalRunner.key changes, and not the probe", () => {
+  test("restart the server's pods and the global Runner when globalRunner.key changes, and not home, nginx, test-server or the probe", () => {
     expect(
       restartedBy((values) => {
         setPath(values, "globalRunner.key", "another-global-runner-key");
@@ -671,10 +671,7 @@ describeWithHelm("the release's keys set in the values", () => {
         `Deployment/${RELEASE}-app`,
         `Deployment/${RELEASE}-worker`,
         `Deployment/${RELEASE}-ingest`,
-        `Deployment/${RELEASE}-home`,
         `Deployment/${RELEASE}-telemetry-writer`,
-        `Deployment/${RELEASE}-test-server`,
-        `Deployment/${RELEASE}-nginx`,
         `Deployment/${RELEASE}-global-runner`,
       ].sort(),
     );

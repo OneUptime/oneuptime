@@ -231,8 +231,7 @@ jobs:
           cat "$OUT/partner-center-configure.json"
       - name: Set up Docker Buildx
         if: needs.prepare.outputs[matrix.selected] == 'true' && matrix.marketplace == 'google-cloud'
-        uses: docker/setup-buildx-action@v3
-      # Everything but the last stage: that starts from Google's deployer image, which Google
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # serves only to a signed-in account, and a dry run signs in nowhere.
       - name: Build the Google deployer, without pushing it
         if: needs.prepare.outputs[matrix.selected] == 'true' && matrix.marketplace == 'google-cloud'
@@ -276,7 +275,7 @@ jobs:
           release-sha: ${{ needs.prepare.outputs.release_sha }}
           marketplace: aws
       - name: Sign in to AWS
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.MARKETPLACE_RELEASE_AWS_ROLE_ARN }}
           role-session-name: marketplace-release-${{ github.run_id }}
@@ -344,7 +343,7 @@ jobs:
           name: marketplace-aws-images
           path: ${{ runner.temp }}/aws
       - name: Sign in to AWS
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.MARKETPLACE_RELEASE_AWS_ROLE_ARN }}
           role-session-name: marketplace-release-${{ github.run_id }}
@@ -391,7 +390,7 @@ jobs:
           release-sha: ${{ needs.prepare.outputs.release_sha }}
           marketplace: aws-eks-addon
       - name: Sign in to AWS
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.MARKETPLACE_RELEASE_AWS_ROLE_ARN }}
           role-session-name: marketplace-release-${{ github.run_id }}
@@ -467,7 +466,7 @@ jobs:
           name: marketplace-aws-eks-addon-images
           path: ${{ runner.temp }}/aws-eks-addon
       - name: Sign in to AWS
-        uses: aws-actions/configure-aws-credentials@v4
+        uses: aws-actions/configure-aws-credentials@7474bc4690e29a8392af63c5b98e7449536d5c3a # v4
         with:
           role-to-assume: ${{ vars.MARKETPLACE_RELEASE_AWS_ROLE_ARN }}
           role-session-name: marketplace-release-${{ github.run_id }}
@@ -511,7 +510,7 @@ jobs:
           release-sha: ${{ needs.prepare.outputs.release_sha }}
           marketplace: azure
       - name: Sign in to Azure
-        uses: azure/login@v2
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.MARKETPLACE_RELEASE_AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.MARKETPLACE_RELEASE_AZURE_TENANT_ID }}
@@ -542,7 +541,7 @@ jobs:
       # (build.py, BUILT_IMAGES).
       - name: Set up Docker Buildx
         if: steps.shipped.outputs.shipped == 'false'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Copy the images
         if: steps.shipped.outputs.shipped == 'false'
         env:
@@ -592,7 +591,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
       - name: Sign in to Azure
-        uses: azure/login@v2
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.MARKETPLACE_RELEASE_AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.MARKETPLACE_RELEASE_AZURE_TENANT_ID }}
@@ -624,7 +623,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v4
       - name: Sign in to Azure
-        uses: azure/login@v2
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2
         with:
           client-id: ${{ vars.MARKETPLACE_RELEASE_AZURE_CLIENT_ID }}
           tenant-id: ${{ vars.MARKETPLACE_RELEASE_AZURE_TENANT_ID }}
@@ -662,7 +661,7 @@ jobs:
           marketplace: google-cloud
       - name: Sign in to Google Cloud
         id: google
-        uses: google-github-actions/auth@v2
+        uses: google-github-actions/auth@c200f3691d83b41bf9bbd8638997a462592937ed # v2
         with:
           workload_identity_provider: ${{ vars.MARKETPLACE_RELEASE_GOOGLE_WORKLOAD_IDENTITY_PROVIDER }}
           service_account: ${{ vars.MARKETPLACE_RELEASE_GOOGLE_SERVICE_ACCOUNT }}
@@ -695,8 +694,7 @@ jobs:
       # For the images mirror-images.sh builds rather than copies (build.py, BUILT_IMAGES), and the deployer.
       - name: Set up Docker Buildx
         if: steps.shipped.outputs.shipped == 'false'
-        uses: docker/setup-buildx-action@v3
-      # mirror-images.sh annotates each image with the listing's service and tags it with the
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # release's track too, as Google requires; built images (PostgreSQL without gosu, and Alpine
       # datastores upgraded with apk) are built FROM their source (build.py, BUILT_IMAGES).
       - name: Copy the images

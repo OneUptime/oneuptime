@@ -832,9 +832,15 @@ services:
     # counters and locks - across a restart of it, a reboot or an update, in an
     # append-only file in the valkey volume (at most a second of writes lost).
     # Off by default, as before: the jobs waiting to run are in PostgreSQL.
+    # Write requirepass to a mode-0600 config file inside the container instead
+    # of passing $$VALKEY_PASSWORD on argv so the credential never appears in
+    # container process listings (`/proc/<pid>/cmdline`).
     command: >-
-      sh -c 'exec valkey-server
-      --requirepass "$$VALKEY_PASSWORD"
+      sh -c 'umask 077;
+      conf="/tmp/valkey.conf";
+      : > "$$conf";
+      if [ -n "$$VALKEY_PASSWORD" ]; then escaped_pw=$$(printf "%s" "$$VALKEY_PASSWORD" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g"); printf "requirepass \"%s\"\n" "$$escaped_pw" > "$$conf"; fi;
+      exec valkey-server "$$conf"
       --save ""
       --appendonly "$${VALKEY_APPEND_ONLY:-no}"
       --appendfsync everysec
@@ -928,6 +934,10 @@ services:
     profiles:
       - sip-voice-gateway
     restart: always
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Once stopped it takes no new call, and lets those in progress go on for up
     # to a minute.
     stop_grace_period: 90s
@@ -1181,8 +1191,13 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # TestServer is a stateless HTTP test fixture that reads only PORT; keep
+    # runtime credentials and database/integration secrets out of its env.
     environment:
-      <<: *common-runtime-variables
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${TEST_SERVER_PORT}
@@ -1197,6 +1212,10 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 60s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       <<: [*common-runtime-variables, *settings-by-name]
       # stop_grace_period less 5 seconds, in milliseconds: the app's shutdown
@@ -1364,8 +1383,18 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Home serves marketing/blog pages and forwards reseller inquiries to app
+    # using ONEUPTIME_SECRET; keep DB/ClickHouse/Valkey/encryption/integration
+    # credentials out of this internet-facing service.
     environment:
-      <<: *common-runtime-variables
+      <<: *common-variables
+      ONEUPTIME_SECRET: ${ONEUPTIME_SECRET}
+      DISABLE_MCP_OAUTH: ${DISABLE_MCP_OAUTH:-false}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${HOME_PORT}
@@ -1547,6 +1576,9 @@ services:
       PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      # Server-side enforcement of private-network egress policy (mirrors probe-1).
+      PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
+      BILLING_ENABLED: ${BILLING_ENABLED:-false}
       # The probe's proxy, which its checks' browsers go through too.
       HTTP_PROXY_URL: ${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
@@ -1683,6 +1715,10 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
@@ -1806,8 +1842,29 @@ services:
       net.ipv4.ip_local_port_range: "1024 65535"
       net.ipv4.tcp_tw_reuse: "1"
       net.ipv4.tcp_fin_timeout: "15"
+    # Ingress reads only Postgres (for custom-domain/Let's Encrypt certs),
+    # ENCRYPTION_SECRET (to decrypt stored certs), and ONEUPTIME_SECRET (for
+    # app cert refresh). Keep ClickHouse/Valkey/integration/billing secrets out
+    # of the internet-facing edge proxy.
     environment:
-      <<: *common-runtime-variables
+      <<: *common-variables
+      ONEUPTIME_SECRET: ${ONEUPTIME_SECRET}
+      ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
+      ALLOW_ENCRYPTION_SECRET_MISMATCH: ${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}
+      ENCRYPTION_SECRET_PREVIOUS: ${ENCRYPTION_SECRET_PREVIOUS:-}
+      DATABASE_PORT: ${DATABASE_PORT}
+      DATABASE_USERNAME: ${DATABASE_USERNAME}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      DATABASE_NAME: ${DATABASE_NAME}
+      DATABASE_HOST: ${DATABASE_HOST}
+      DATABASE_SSL_CA: ${DATABASE_SSL_CA}
+      DATABASE_SSL_KEY: ${DATABASE_SSL_KEY}
+      DATABASE_SSL_CERT: ${DATABASE_SSL_CERT}
+      DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
+      DATABASE_SSL_ENABLED: ${DATABASE_SSL_ENABLED:-}
+      LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
+      CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
+      CUSTOM_DOMAIN_CERTIFICATE_EMAILS: ${CUSTOM_DOMAIN_CERTIFICATE_EMAILS:-}
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       # 80 when empty or unset, as the ports below publish it.

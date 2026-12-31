@@ -102,18 +102,21 @@ describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
     expect(valkey.command).toContain(
       '--maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"',
     );
-    expect(valkey.command).toContain('--requirepass "$$VALKEY_PASSWORD"');
+    expect(valkey.command).toContain("umask 077;");
+    expect(valkey.command).toContain("requirepass");
+    expect(valkey.command).not.toContain("--requirepass");
     expect(lowRam.services.valkey.environment.VALKEY_MAX_MEMORY).toBe("256mb");
   });
 
-  test("shell execution of valkey command honors container VALKEY_MAX_MEMORY=256mb over default 2gb", () => {
+  test("shell execution of valkey command honors container VALKEY_MAX_MEMORY=256mb over default 2gb and keeps password off argv", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-vk-cmd-"));
 
     try {
       const argsFile = path.join(tmpDir, "args.txt");
+      const confCopy = path.join(tmpDir, "valkey.conf.copy");
       fs.writeFileSync(
         path.join(tmpDir, "valkey-server"),
-        `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "$ARGS_FILE"\n`,
+        `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "$ARGS_FILE"\ncp "$1" "$CONF_COPY"\n`,
         { mode: 0o755 },
       );
 
@@ -127,6 +130,7 @@ describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
         env: {
           PATH: `${tmpDir}${path.delimiter}${process.env.PATH}`,
           ARGS_FILE: argsFile,
+          CONF_COPY: confCopy,
           VALKEY_PASSWORD: "secret-value",
           VALKEY_MAX_MEMORY: "256mb",
         },
@@ -134,14 +138,19 @@ describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
 
       expect(run.status).toBe(0);
       const argv = fs.readFileSync(argsFile, "utf8").trim().split("\n");
+      expect(argv[0]).toBe("/tmp/valkey.conf");
       const maxmemIdx = argv.indexOf("--maxmemory");
       expect(maxmemIdx).toBeGreaterThan(-1);
       expect(argv[maxmemIdx + 1]).toBe("256mb");
 
-      const passIdx = argv.indexOf("--requirepass");
-      expect(passIdx).toBeGreaterThan(-1);
-      expect(argv[passIdx + 1]).toBe("secret-value");
+      // Password must NOT appear in process argv; it is written into /tmp/valkey.conf.
+      expect(argv).not.toContain("--requirepass");
+      expect(argv).not.toContain("secret-value");
+      expect(fs.readFileSync(confCopy, "utf8").trim()).toBe(
+        'requirepass "secret-value"',
+      );
     } finally {
+      fs.rmSync("/tmp/valkey.conf", { force: true });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });

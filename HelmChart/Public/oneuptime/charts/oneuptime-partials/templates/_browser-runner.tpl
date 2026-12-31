@@ -188,6 +188,8 @@ probe that sets none of its own (#12973).
       value: {{ printf "%.0f" (float64 (default 268435456 $val.syntheticMonitorMaxDiskBytes)) | squote }}
     - name: PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED
       value: {{ default false $val.syntheticMonitorChromiumSandboxEnabled | squote }}
+    - name: PROBE_ALLOW_PRIVATE_NETWORK_MONITORS
+      value: {{ default false $val.allowPrivateNetworkMonitors | squote }}
     {{- with include "oneuptime.probe.proxyEnv" (dict "Probe" $val "Values" $root.Values "ExtraEnv" .ExtraEnv) }}{{ . | trim | nindent 4 }}{{- end }}
     {{- range (.ExtraEnv | default "[]" | fromYamlArray) }}
     {{- if has (toString .name) (list "HTTP_PROXY_URL" "HTTPS_PROXY_URL" "HTTP_PROXY" "HTTPS_PROXY" "NO_PROXY" "http_proxy" "https_proxy" "no_proxy") }}

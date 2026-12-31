@@ -108,7 +108,7 @@ async fn proxmox_api_executor_and_resource_dispatch_cover_all_branches() -> Test
     // followed, and an HTTP 500 error
     let (port, _) = serve_https(Router::new().fallback(proxmox_api)).await?;
     let host = format!("https://127.0.0.1:{port}");
-    let env = pve_env(&[("PVE_HOST", &host)]);
+    let env = pve_env(&[("PVE_HOST", &host), ("PVE_VERIFY_SSL", "false")]);
     for (command, printed) in [
         (
             "pvesh get /cluster/status --output-format json",

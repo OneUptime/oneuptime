@@ -169,6 +169,13 @@ export const VMWARE_AGENT_COMPOSE_FILE: string = `services:
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
     # several vCenters").
     container_name: \${VMWARE_AGENT_CONTAINER_NAME:-oneuptime-vmware-agent}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     # Uncomment (together with the syslog receivers and the logs pipeline
@@ -398,7 +405,7 @@ processors:
       # a newer one is out. The collector image docker-compose.yml pins, its
       # last number raised each time these files change on that collector.
       - key: oneuptime.agent.version
-        value: "0.167.2"
+        value: "0.167.3"
         action: upsert
       # Defensive: the native vcenter receiver does not synthesize
       # service.name / service.instance.id, but OTEL_RESOURCE_ATTRIBUTES

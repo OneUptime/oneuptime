@@ -18,6 +18,13 @@ services:
     # with the one-line custom image from README.md ("Shipping Proxmox
     # service logs") when you enable that pipeline.
     image: otel/opentelemetry-collector-contrib:0.167.0
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # The container's name, from .env: a second cluster's agent on this
     # machine, in a directory of its own, has names of its own, which
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
@@ -108,8 +115,9 @@ services:
       # line) to ask whether a node is part of the quorate cluster.
       - PVE_API_TOKEN_ID=${PVE_API_TOKEN_ID:-}
       - PVE_API_TOKEN_SECRET=${PVE_API_TOKEN_SECRET:-}
-      # Checks the nodes' certificates only when the exporter does.
-      - PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-false}
+      # Verifies Proxmox API TLS certificates by default; set to false only for
+      # self-signed certificates when no PVE_CA_FILE is mounted.
+      - PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-true}
     # Every $ is written $$ so Docker Compose leaves it to the shell.
     entrypoint: ["/bin/sh", "-c"]
     command:
@@ -117,9 +125,9 @@ services:
         set -f
         dir=/run/oneuptime/pve-api
         trap 'exit 0' TERM INT
-        insecure=-k
-        case "$$(printf '%s' "$${PVE_VERIFY_SSL:-false}" | tr 'A-Z' 'a-z')" in
-          true|1|yes|on) insecure="" ;;
+        insecure=""
+        case "$$(printf '%s' "$${PVE_VERIFY_SSL:-true}" | tr 'A-Z' 'a-z')" in
+          false|0|no|off) insecure=-k ;;
         esac
         nodes=$${PVE_NODES:-}
         nodes=$${nodes#\[}
@@ -232,7 +240,7 @@ services:
   # VE API token (Datacenter -> Permissions -> API Tokens) with the
   # PVEAuditor role.
   pve-exporter:
-    image: prompve/prometheus-pve-exporter:latest
+    image: prompve/prometheus-pve-exporter:3.12.0@sha256:e49466559449074596e762dd09c9a76c9be9b6a1ffacf7bc8ceb827169cb180e
     container_name: ${PROXMOX_PVE_EXPORTER_CONTAINER_NAME:-oneuptime-pve-exporter}
     profiles: ["pve-exporter"]
     init: true
@@ -256,9 +264,9 @@ services:
     environment:
       - PVE_API_TOKEN_ID=${PVE_API_TOKEN_ID}
       - PVE_TOKEN_VALUE=${PVE_API_TOKEN_SECRET}
-      # Proxmox VE ships a self-signed certificate by default, so SSL
-      # verification is off unless you opt in.
-      - PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-false}
+      # Verifies Proxmox API TLS certificates by default; set to false only when
+      # connecting to a self-signed Proxmox certificate without a trusted CA.
+      - PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-true}
     restart: unless-stopped
     logging:
       driver: json-file
@@ -308,9 +316,9 @@ services:
       - PVE_NODES=${PVE_NODES:-}
       # The API port when PVE_HOST names none (8006 when both are empty).
       - PVE_PORT=${PVE_PORT:-}
-      # Proxmox VE ships a self-signed certificate, so verification is off
-      # unless you set this to true or set PVE_CA_FILE (see volumes above).
-      - PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-false}
+      # Verifies Proxmox API TLS certificates by default; set to false only when
+      # connecting to a self-signed Proxmox certificate without PVE_CA_FILE.
+      - PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-true}
       - PVE_CA_FILE=${PVE_CA_FILE:-}
       # Investigations use the collector's read-only PVEAuditor token ...
       - PVE_API_TOKEN_ID=${PVE_API_TOKEN_ID:-}
