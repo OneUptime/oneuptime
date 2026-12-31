@@ -398,6 +398,71 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: {{ $rel }}-vllm-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-vllm
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.vllm.ports.http }}
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-telemetry-writer-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-telemetry-writer
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.telemetryWriter.ports.http }}
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: {{ $rel }}-ingress-public
   namespace: {{ $ns }}
   labels:

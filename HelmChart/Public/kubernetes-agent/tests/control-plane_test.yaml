@@ -36,7 +36,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - job_name: kube-apiserver\\n          scheme: https\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: true\\n(?:            # [^\\n]*\\n)*            ca_file: /var/run/secrets/kubernetes\\.io/serviceaccount/ca\\.crt\\n          bearer_token_file: /var/run/secrets/kubernetes\\.io/serviceaccount/token\\n          static_configs:\\n            - targets:\\n                - \"kubernetes\\.default\\.svc:443\"\\n(?: {0,8}\\S|\\n)"
+          pattern: "\\n        - job_name: kube-apiserver\\n          scheme: https\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: false\\n(?:            # [^\\n]*\\n)*            ca_file: /var/run/secrets/kubernetes\\.io/serviceaccount/ca\\.crt\\n          bearer_token_file: /var/run/secrets/kubernetes\\.io/serviceaccount/token\\n          static_configs:\\n            - targets:\\n                - \"kubernetes\\.default\\.svc:443\"\\n(?: {0,8}\\S|\\n)"
       # Nothing points at the pod's own loopback any more.
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]

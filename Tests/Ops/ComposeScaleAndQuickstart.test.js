@@ -661,18 +661,35 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
     ]) {
       expect(ingressCommand).not.toContain(forbidden);
     }
-    // The probe and the runner: their own keys, and the file of certificate authorities (#13117).
+    // The probe and the runner: separate per-agent secret volumes, plus the file of certificate authorities (#13117).
     expect(quickstart.services["probe-1"].volumes).toEqual([
-      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+      "probe-secrets:/run/oneuptime-probe-secrets:ro",
       "browser-runner-key:/run/oneuptime-browser-runner",
       quickstart["x-trusted-ca-certificates-file"],
     ]);
     expect(quickstart.services["global-runner"].volumes).toEqual([
-      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+      "runner-secrets:/run/oneuptime-runner-secrets:ro",
       quickstart["x-trusted-ca-certificates-file"],
     ]);
     expect(quickstart.services["global-runner"].cap_drop).toEqual(["ALL"]);
-    expect(quickstart.services["global-runner"].security_opt).toEqual([
+    expect(quickstart.services["global-runner"].cap_add).toEqual([
+      "SETUID",
+      "SETGID",
+      "KILL",
+    ]);
+    expect(quickstart.services["global-runner"].security_opt).toBeUndefined();
+    expect(quickstart.services.app.cap_drop).toEqual(["ALL"]);
+    expect(quickstart.services.app.security_opt).toEqual([
+      "no-new-privileges:true",
+    ]);
+    expect(quickstart.services.ingress.cap_drop).toEqual(["ALL"]);
+    expect(quickstart.services.ingress.cap_add).toEqual([
+      "CHOWN",
+      "DAC_OVERRIDE",
+      "SETUID",
+      "SETGID",
+    ]);
+    expect(quickstart.services.ingress.security_opt).toEqual([
       "no-new-privileges:true",
     ]);
 

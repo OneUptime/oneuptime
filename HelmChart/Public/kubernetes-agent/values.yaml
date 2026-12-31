@@ -487,10 +487,10 @@ controlPlane:
     # service account's token (the ClusterRole grants GET on /metrics).
     endpoints:
       - https://kubernetes.default.svc:443/metrics
-    # Set to false to check the API server's certificate against the
-    # cluster's CA (the service account's ca.crt), which signs the in-cluster
-    # address above.
-    insecureSkipVerify: true
+    # Verifies the API server's certificate against the cluster's CA
+    # (the service account's ca.crt), which signs the in-cluster address above.
+    # Set to true only for non-standard external API server endpoints without a trusted CA.
+    insecureSkipVerify: false
   scheduler:
     # Empty by default: the scheduler serves HTTPS on port 10259 of each
     # control-plane node and accepts the service account's token, but
