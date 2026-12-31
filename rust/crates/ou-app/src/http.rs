@@ -1834,6 +1834,7 @@ mod tests {
                 body_limit: 10 * 1024 * 1024,
                 body_limit_json_values: 500_000,
                 hsts: None,
+                host: None,
             },
         );
         let resp_small = raised_app
