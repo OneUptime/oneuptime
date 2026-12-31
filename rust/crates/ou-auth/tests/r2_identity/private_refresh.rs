@@ -12,7 +12,8 @@ use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use chrono::{Duration, Utc};
 use ou_auth::crypto_tokens::{cookie_names, JsonWebToken, PasswordHash};
 use ou_auth::router::{
-    IdentityStore, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
+    IdentityStore, PrivateResourceConfig, PrivateResourceDetails, PrivateResourceKind,
+    PrivateUserRecord,
 };
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use serde_json::{json, Map, Value};
@@ -244,25 +245,58 @@ async fn a_refused_private_refresh_takes_the_pages_cookies_away() -> TestResult 
 #[tokio::test]
 async fn a_visitor_with_the_master_password_is_answered_empty() -> TestResult {
     let app = app()?;
+    let kind = PrivateResourceKind::StatusPage;
+    app.store
+        .seed_private_resource_details(PrivateResourceDetails {
+            config: PrivateResourceConfig {
+                kind,
+                resource_id: PAGE.to_string(),
+                project_id: PAGE_PROJECT.to_string(),
+                require_sign_in: false,
+                allow_password_sign_in: false,
+                allow_magic_link_sign_in: false,
+                public_url: "https://pages.example.com/".to_string(),
+                name: "Acme".to_string(),
+            },
+            is_archived: false,
+            has_master_password: true,
+            ip_allowlist: Vec::new(),
+            logo_url: None,
+            smtp_config_id: None,
+        });
     let key = &app.state.config.token_signing_key;
-    let entered = |page: &str, kind: &str| -> Result<String, AuthError> {
+    let valid_pwv = ou_crypto::credential_version_tag(
+        key.active_key(),
+        "status-page-master-password-v1",
+        PAGE,
+        "seeded-master-password",
+    );
+    let entered = |page: &str, kind: &str, pwv: Option<&str>| -> Result<String, AuthError> {
         let mut payload = Map::new();
         payload.insert("statusPageId".to_string(), json!(page));
         payload.insert("type".to_string(), json!(kind));
+        if let Some(pwv) = pwv {
+            payload.insert("pwv".to_string(), json!(pwv));
+        }
         JsonWebToken::sign_json_payload(key, payload, 3600, None)
     };
     let cookie_name = cookie_names::status_page_master_password_cookie(PAGE);
     let cookie = |token: String| format!("{cookie_name}={token}");
-    let kind = PrivateResourceKind::StatusPage;
 
-    let master = cookie(entered(PAGE, "status-page-master-password")?);
+    let master = cookie(entered(
+        PAGE,
+        "status-page-master-password",
+        Some(&valid_pwv),
+    )?);
     let (status, cookies, answer) = refresh(&app, kind, PAGE, Some(&master), json!({})).await?;
     assert_eq!((status, answer), (StatusCode::OK, json!({})));
     assert_eq!(cookies.len(), 2, "{cookies:?}");
 
     let others = [
-        entered(OTHER_PAGE, "status-page-master-password")?,
-        entered(PAGE, "dashboard-master-password")?,
+        entered(OTHER_PAGE, "status-page-master-password", Some(&valid_pwv))?,
+        entered(PAGE, "dashboard-master-password", Some(&valid_pwv))?,
+        entered(PAGE, "status-page-master-password", None)?,
+        entered(PAGE, "status-page-master-password", Some("rotated-pwv"))?,
         "not-a-signed-payload".to_string(),
     ];
     for token in others {

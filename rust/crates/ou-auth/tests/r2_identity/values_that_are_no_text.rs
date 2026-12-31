@@ -63,6 +63,50 @@ async fn an_address_and_a_password_are_text() -> TestResult {
     let before = serde_json::to_value(app.account(ADA).await?)?;
     let right = json!({ "data": { "email": ADA, "password": password } });
     let linked = json!({ "data": { "magicLinkToken": TOKEN } });
+    let dummy_assertion = json!({
+        "id": "cred-1",
+        "rawId": "cred-1",
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": "e30",
+            "authenticatorData": "AA",
+            "signature": "AA"
+        }
+    });
+    // CBOR map `{ "authData": b"\x00" }` encoded as base64url without padding.
+    let dummy_registration = json!({
+        "id": "cred-1",
+        "rawId": "cred-1",
+        "type": "public-key",
+        "response": {
+            "clientDataJSON": "e30",
+            "attestationObject": "oWhhdXRoRGF0YUEA"
+        }
+    });
+    let with_step_fields = |path: &str, mut base: Value| -> Value {
+        if let Some(obj) = base.get_mut("data").and_then(Value::as_object_mut) {
+            match path {
+                "/api/identity/verify-totp-auth" => {
+                    obj.insert("code".to_string(), json!("123456"));
+                }
+                "/api/identity/verify-backup-code" => {
+                    obj.insert("backupCode".to_string(), json!("AAAA-BBBB"));
+                }
+                "/api/identity/verify-totp-enrolment" => {
+                    obj.insert("twoFactorAuthId".to_string(), json!(TOKEN));
+                    obj.insert("code".to_string(), json!("123456"));
+                }
+                "/api/identity/verify-webauthn-auth" => {
+                    obj.insert("credential".to_string(), dummy_assertion.clone());
+                }
+                "/api/identity/verify-security-key-enrolment" => {
+                    obj.insert("credential".to_string(), dummy_registration.clone());
+                }
+                _ => {}
+            }
+        }
+        base
+    };
     let second_steps = [
         "/api/identity/verify-totp-auth",
         "/api/identity/verify-backup-code",
@@ -73,11 +117,12 @@ async fn an_address_and_a_password_are_text() -> TestResult {
         "/api/identity/verify-security-key-enrolment",
     ];
     for path in second_steps.into_iter().chain(["/api/identity/login"]) {
+        let body = with_step_fields(path, right.clone());
         for (field, words) in [
             ("/data/email", "Email is required."),
             ("/data/password", "Password is required."),
         ] {
-            refuses(&app, path, &right, field, &no_text(), words).await?;
+            refuses(&app, path, &body, field, &no_text(), words).await?;
         }
     }
     // A second step may carry a sign-in link in place of both. `null` is no link at all.
@@ -86,16 +131,9 @@ async fn an_address_and_a_password_are_text() -> TestResult {
         .filter(|link| !link.is_null())
         .collect();
     for path in second_steps {
+        let body = with_step_fields(path, linked.clone());
         let field = "/data/magicLinkToken";
-        refuses(
-            &app,
-            path,
-            &linked,
-            field,
-            &links,
-            MAGIC_LINK_INVALID_MESSAGE,
-        )
-        .await?;
+        refuses(&app, path, &body, field, &links, MAGIC_LINK_INVALID_MESSAGE).await?;
     }
 
     let account = app.account(ADA).await?;

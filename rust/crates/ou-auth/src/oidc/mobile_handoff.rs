@@ -308,43 +308,6 @@ impl MobileSsoHandOff {
         Ok(sign_in)
     }
 
-    /// Builds a clamped mobile SSO error deep link (`oneuptime://sso-callback?error=...`).
-    /// Builds the legacy mobile deep link carrying session tokens directly
-    /// (`buildMobileSsoSuccessUrl` in `MobileSso.ts`), used ONLY when the mobile
-    /// app started with `?mobile=true` without PKCE hand-off parameters.
-    pub fn build_legacy_success_url(sign_in: &MobileSsoSignIn) -> String {
-        let mut qs = url::form_urlencoded::Serializer::new(String::new());
-        qs.append_pair("accessToken", &sign_in.access_token);
-        qs.append_pair("refreshToken", &sign_in.refresh_token);
-        qs.append_pair("refreshTokenExpiresAt", &sign_in.refresh_token_expires_at);
-        qs.append_pair("userId", &sign_in.user_id);
-        qs.append_pair("email", &sign_in.email);
-        qs.append_pair("name", &sign_in.name);
-        qs.append_pair(
-            "isMasterAdmin",
-            if sign_in.is_master_admin {
-                "true"
-            } else {
-                "false"
-            },
-        );
-        if let Some(global) = sign_in
-            .global_sso_token
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            qs.append_pair("globalSsoToken", global);
-        }
-        if let (Some(sso), Some(project_id)) = (
-            sign_in.sso_token.as_deref().filter(|s| !s.is_empty()),
-            sign_in.project_id.as_deref().filter(|s| !s.is_empty()),
-        ) {
-            qs.append_pair("ssoToken", sso);
-            qs.append_pair("projectId", project_id);
-        }
-        format!("{MOBILE_SSO_CALLBACK_URL}?{}", qs.finish())
-    }
-
     /// Builds `oneuptime://sso-callback?error=...&errorDescription=...` (clamped to 512 chars).
     pub fn build_error_url(error: &str, error_description: Option<&str>) -> String {
         let clamp = |s: &str| -> String { s.chars().take(512).collect() };

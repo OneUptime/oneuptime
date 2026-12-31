@@ -496,15 +496,10 @@ pub(super) async fn private_refresh_common(
     let cookie_protocol = meta.cookie_protocol;
     let cookies = request_cookies(headers);
     let words = PrivateRefreshWords::of(kind);
-    let refuse = |message: &str| {
-        let refusal =
-            private_refresh_refusal(state, kind, resource_id, &cookies, message, cookie_protocol);
-        Ok(refusal)
-    };
     let is_status_page = kind == PrivateResourceKind::StatusPage;
     let cookie_name = private_refresh_token_cookie(kind, resource_id);
     let Some(token) = cookies.get(&cookie_name).filter(|t| !t.is_empty()) else {
-        if is_status_page && has_master_password_access(state, resource_id, &cookies) {
+        if is_status_page && has_master_password_access(state, resource_id, &cookies).await {
             if let Some(details) = state
                 .store
                 .find_private_resource_details(kind, resource_id)
@@ -525,11 +520,19 @@ pub(super) async fn private_refresh_common(
                 }
             }
         }
-        return refuse(words.signed_out);
+        return Ok(private_refresh_refusal(
+            state,
+            kind,
+            resource_id,
+            &cookies,
+            words.signed_out,
+            cookie_protocol,
+        )
+        .await);
     };
     if let Err(err) = sign_in_resource(state, kind, resource_id, meta).await {
         let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
-        if is_status_page && has_master_password_access(state, resource_id, &cookies) {
+        if is_status_page && has_master_password_access(state, resource_id, &cookies).await {
             if let Some(details) = state
                 .store
                 .find_private_resource_details(kind, resource_id)
@@ -549,16 +552,40 @@ pub(super) async fn private_refresh_common(
     // dashboard or form looks only for one that has not.
     let found = store.find_live_private_session(kind, token).await?;
     let Some(session) = found.filter(|s| is_status_page || s.expires_at > now) else {
-        return refuse(words.expired);
+        return Ok(private_refresh_refusal(
+            state,
+            kind,
+            resource_id,
+            &cookies,
+            words.expired,
+            cookie_protocol,
+        )
+        .await);
     };
     let end = |reason: &'static str| store.end_private_session(kind, &session.id, reason);
     if session.resource_id != resource_id {
         end(words.mismatch_reason).await?;
-        return refuse(words.expired);
+        return Ok(private_refresh_refusal(
+            state,
+            kind,
+            resource_id,
+            &cookies,
+            words.expired,
+            cookie_protocol,
+        )
+        .await);
     }
     if session.expires_at <= now {
         end("Refresh token expired").await?;
-        return refuse(words.expired);
+        return Ok(private_refresh_refusal(
+            state,
+            kind,
+            resource_id,
+            &cookies,
+            words.expired,
+            cookie_protocol,
+        )
+        .await);
     }
     let user = store
         .find_private_user_by_id(kind, &session.user_id)
@@ -567,14 +594,30 @@ pub(super) async fn private_refresh_common(
     let user = user.filter(|u| is_status_page || u.resource_id == resource_id);
     let Some(user) = user else {
         end(words.user_gone_reason).await?;
-        return refuse(words.user_gone);
+        return Ok(private_refresh_refusal(
+            state,
+            kind,
+            resource_id,
+            &cookies,
+            words.user_gone,
+            cookie_protocol,
+        )
+        .await);
     };
     let client = private_session_client(headers, None, meta);
     let renewed = store
         .renew_private_session(kind, &session.id, token, &client)
         .await?;
     let Some(session) = renewed else {
-        return refuse(words.expired);
+        return Ok(private_refresh_refusal(
+            state,
+            kind,
+            resource_id,
+            &cookies,
+            words.expired,
+            cookie_protocol,
+        )
+        .await);
     };
     let refresh_ttl = (session.expires_at - Utc::now()).num_seconds().max(60);
     let (acc, out_cookies) = build_private_tokens_and_cookies(
@@ -639,7 +682,7 @@ impl PrivateRefreshWords {
 /// A private refresh refused with `message` (`endRefresh`): the page's
 /// session cookies taken away, and 401 - or, for a status page whose master
 /// password the visitor has entered, `{}` (`respondWithMasterPasswordAccess`).
-pub(super) fn private_refresh_refusal(
+pub(super) async fn private_refresh_refusal(
     state: &IdentityAppState,
     kind: PrivateResourceKind,
     resource_id: &str,
@@ -649,7 +692,7 @@ pub(super) fn private_refresh_refusal(
 ) -> Response {
     let removed = private_session_removal_cookies(kind, resource_id, cookie_protocol);
     let is_status_page = kind == PrivateResourceKind::StatusPage;
-    if is_status_page && has_master_password_access(state, resource_id, cookies) {
+    if is_status_page && has_master_password_access(state, resource_id, cookies).await {
         return json_with_cookies(StatusCode::OK, json!({}), &removed);
     }
     let refusal = AuthError::NotAuthenticated(message.to_string());
@@ -672,8 +715,9 @@ pub(super) fn private_session_removal_cookies(
 
 /// Whether a visitor has entered status page `status_page_id`'s master
 /// password (`hasValidMasterPasswordSession`): its cookie holds a signed
-/// payload for that page, of the master password's type.
-pub(super) fn has_master_password_access(
+/// payload for that page, of the master password's type, and bound to the
+/// currently stored master password hash via `pwv`.
+pub(super) async fn has_master_password_access(
     state: &IdentityAppState,
     status_page_id: &str,
     cookies: &BTreeMap<String, String>,
@@ -682,13 +726,33 @@ pub(super) fn has_master_password_access(
         status_page_id,
     ));
     let key = &state.config.token_signing_key;
-    let payload = cookie.and_then(|token| {
+    let Some(payload) = cookie.and_then(|token| {
         JsonWebToken::decode_json_payload(key, token, DecodeOptions::default()).ok()
-    });
-    payload.is_some_and(|payload| {
-        payload.get("statusPageId").and_then(Value::as_str) == Some(status_page_id)
-            && payload.get("type").and_then(Value::as_str) == Some(MASTER_PASSWORD_COOKIE_TYPE)
-    })
+    }) else {
+        return false;
+    };
+    if payload.get("statusPageId").and_then(Value::as_str) != Some(status_page_id)
+        || payload.get("type").and_then(Value::as_str) != Some(MASTER_PASSWORD_COOKIE_TYPE)
+    {
+        return false;
+    }
+    let Ok(Some(stored_hash)) = state
+        .store
+        .find_status_page_master_password_hash(status_page_id)
+        .await
+    else {
+        return false;
+    };
+    let expected_pwv = ou_crypto::credential_version_tag(
+        key.active_key(),
+        "status-page-master-password-v1",
+        status_page_id,
+        &stored_hash,
+    );
+    payload
+        .get("pwv")
+        .and_then(Value::as_str)
+        .is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv))
 }
 
 /// What a status page's master password cookie says it is

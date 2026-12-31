@@ -792,15 +792,16 @@ pub(super) async fn send_sso_sign_in_links_in_background(
 }
 
 /// Node's `Reseller.ts`: a reseller partner signs in with the username and
-/// password OneUptime staff set for it, and gets a token that names it, for a
-/// year, as `access`. Every wrong answer is the same refusal.
+/// password OneUptime staff set for it, and gets a short-lived token (1 hour)
+/// bound to its current credential hash, as `access`. Every wrong answer is the
+/// same refusal; legacy plaintext rows are upgraded to scrypt on login.
 pub(super) async fn handle_reseller_auth(
     State(state): State<Arc<IdentityAppState>>,
     Path(PathId(reseller_id)): Path<PathId>,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
     const REFUSED: &str = "Reseller not found or username and password is incorrect";
-    const RESELLER_TOKEN_LIFETIME_SECONDS: i64 = 365 * 24 * 60 * 60;
+    const RESELLER_TOKEN_LIFETIME_SECONDS: i64 = 60 * 60;
     let present = |key: &str| field_str(&body, key).filter(|s| !s.trim().is_empty());
     let username =
         present("username").ok_or_else(|| AuthError::BadData("Username not found".to_string()))?;
@@ -812,13 +813,41 @@ pub(super) async fn handle_reseller_auth(
         .await?
         .filter(|r| r.username == username && !r.password.is_empty())
         .ok_or_else(|| AuthError::BadData(REFUSED.to_string()))?;
-    if !PasswordHash::timing_safe_equal(password, &reseller.password) {
+    let (matched, needs_upgrade) = PasswordHash::verify_reseller_password(
+        password,
+        &reseller.password,
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    )?;
+    if !matched {
         return Err(AuthError::BadData(REFUSED.to_string()));
     }
+    let mut effective_password = reseller.password;
+    if needs_upgrade {
+        if let Ok(hashed) =
+            PasswordHash::hash_reseller_password(password, &state.config.encryption_secret)
+        {
+            if state
+                .store
+                .update_reseller_password(&reseller.id, &hashed)
+                .await
+                .is_ok()
+            {
+                effective_password = hashed;
+            }
+        }
+    }
+    let pwv = ou_crypto::credential_version_tag(
+        state.config.token_signing_key.active_key(),
+        "reseller-password-v1",
+        &reseller.id,
+        &effective_password,
+    );
     let token = JsonWebToken::sign_reseller_token(
         &state.config.token_signing_key,
         &ResellerClaims {
             reseller_id: reseller.id,
+            pwv: Some(pwv),
         },
         RESELLER_TOKEN_LIFETIME_SECONDS,
         None,
