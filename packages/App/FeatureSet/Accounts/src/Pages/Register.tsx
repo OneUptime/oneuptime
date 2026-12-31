@@ -177,6 +177,35 @@ const RegisterPage: () => JSX.Element = () => {
       : null;
   });
 
+  // Remove bearer setup/invitation tokens from the address bar once stashed in state.
+  React.useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      (!setupToken && !invitationLink?.token)
+    ) {
+      return;
+    }
+    try {
+      const currentUrl: globalThis.URL = new globalThis.URL(
+        window.location.href,
+      );
+      let changed: boolean = false;
+      for (const param of [SETUP_TOKEN_QUERY_PARAM, "token"]) {
+        if (currentUrl.searchParams.has(param)) {
+          currentUrl.searchParams.delete(param);
+          changed = true;
+        }
+      }
+      if (changed) {
+        const search: string = currentUrl.searchParams.toString();
+        const nextUrl: string = `${currentUrl.pathname}${search ? `?${search}` : ""}${currentUrl.hash}`;
+        window.history.replaceState(window.history.state, "", nextUrl);
+      }
+    } catch {
+      // History API unavailable; SensitiveUrlToken.ejs already suppressed analytics.
+    }
+  }, [setupToken, invitationLink]);
+
   const [invitation, setInvitation] = React.useState<SignUpInvitation | null>(
     null,
   );

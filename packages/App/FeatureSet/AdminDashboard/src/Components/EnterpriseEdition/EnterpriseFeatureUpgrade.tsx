@@ -57,7 +57,11 @@ const EnterpriseFeatureUpgrade: FunctionComponent<ComponentProps> = (
           buttonStyle={ButtonStyleType.NORMAL}
           icon={IconProp.Info}
           onClick={() => {
-            window.open(ENTERPRISE_OVERVIEW_URL, "_blank");
+            window.open(
+              ENTERPRISE_OVERVIEW_URL,
+              "_blank",
+              "noopener,noreferrer",
+            );
           }}
         />
       }
@@ -138,7 +142,11 @@ const EnterpriseFeatureUpgrade: FunctionComponent<ComponentProps> = (
             buttonStyle={ButtonStyleType.PRIMARY}
             icon={IconProp.Info}
             onClick={() => {
-              window.open(ENTERPRISE_OVERVIEW_URL, "_blank");
+              window.open(
+                ENTERPRISE_OVERVIEW_URL,
+                "_blank",
+                "noopener,noreferrer",
+              );
             }}
           />
           <Button
@@ -146,7 +154,7 @@ const EnterpriseFeatureUpgrade: FunctionComponent<ComponentProps> = (
             buttonStyle={ButtonStyleType.OUTLINE}
             icon={IconProp.Book}
             onClick={() => {
-              window.open(ENTERPRISE_DOCS_URL, "_blank");
+              window.open(ENTERPRISE_DOCS_URL, "_blank", "noopener,noreferrer");
             }}
           />
         </div>

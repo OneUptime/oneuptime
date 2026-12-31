@@ -8,6 +8,8 @@ export interface AndroidManifestDocument {
   };
 }
 
+export const DATA_EXTRACTION_RULES_XML: string;
+
 export function withBackupDisabledInManifest(
   androidManifest: AndroidManifestDocument,
 ): AndroidManifestDocument;

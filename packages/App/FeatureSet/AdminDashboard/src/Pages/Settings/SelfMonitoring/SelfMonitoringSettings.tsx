@@ -188,7 +188,7 @@ const HeartbeatCard: FunctionComponent<{
           icon: IconProp.Book,
           buttonStyle: ButtonStyleType.NORMAL,
           onClick: () => {
-            window.open(SELF_MONITORING_GUIDE, "_blank");
+            window.open(SELF_MONITORING_GUIDE, "_blank", "noopener,noreferrer");
           },
         },
       ]}

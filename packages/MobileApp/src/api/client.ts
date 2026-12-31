@@ -676,6 +676,38 @@ const fetchProjectPermissionSnapshot: (
   return response.data;
 };
 
+const SENSITIVE_REQUEST_HEADERS: ReadonlyArray<string> = [
+  "authorization",
+  "x-sso-tokens",
+  "x-global-sso-token",
+  "cookie",
+];
+
+function scrubHeadersObject(headers: unknown): void {
+  if (!headers || typeof headers !== "object") {
+    return;
+  }
+  const deleter: unknown = (headers as { delete?: unknown }).delete;
+  if (typeof deleter === "function") {
+    for (const name of SENSITIVE_REQUEST_HEADERS) {
+      (deleter as (key: string) => void).call(headers, name);
+    }
+    return;
+  }
+  const record: Record<string, unknown> = headers as Record<string, unknown>;
+  for (const key of Object.keys(record)) {
+    if (SENSITIVE_REQUEST_HEADERS.includes(key.toLowerCase())) {
+      delete record[key];
+    }
+  }
+}
+
+function scrubSensitiveErrorHeaders(error: AxiosError): AxiosError {
+  scrubHeadersObject(error.config?.headers);
+  scrubHeadersObject(error.response?.config?.headers);
+  return error;
+}
+
 // Response interceptor: normalize OneUptime serialized types then handle 401
 apiClient.interceptors.response.use(
   (response: AxiosResponse) => {
@@ -753,7 +785,7 @@ apiClient.interceptors.response.use(
       originalRequest._retry ||
       originalRequest.skipAuthRefresh
     ) {
-      return Promise.reject(error);
+      return Promise.reject(scrubSensitiveErrorHeaders(error));
     }
 
     /*
@@ -761,7 +793,7 @@ apiClient.interceptors.response.use(
      * A renewal now would rotate the refresh token the sign-out revokes.
      */
     if (areSessionRenewalsClosed()) {
-      return Promise.reject(error);
+      return Promise.reject(scrubSensitiveErrorHeaders(error));
     }
 
     if (isRefreshing) {
@@ -797,7 +829,7 @@ apiClient.interceptors.response.use(
              * whether it was the one that led or one of the ones that queued.
              */
             onRefreshFailed: (): void => {
-              reject(error);
+              reject(scrubSensitiveErrorHeaders(error));
             },
           });
         },
@@ -838,7 +870,7 @@ apiClient.interceptors.response.use(
         await endSession(getSessionEndReasonOfRefusal(failure));
       }
 
-      return Promise.reject(error);
+      return Promise.reject(scrubSensitiveErrorHeaders(error));
     } finally {
       endRenewal();
     }

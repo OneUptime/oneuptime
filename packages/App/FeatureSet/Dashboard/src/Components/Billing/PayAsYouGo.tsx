@@ -82,7 +82,7 @@ interface PayAsYouGoCardProps {
 }
 
 function openPricingPage(): void {
-  window.open(PRICING_PAGE_URL, "_blank");
+  window.open(PRICING_PAGE_URL, "_blank", "noopener,noreferrer");
 }
 
 /*
