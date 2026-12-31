@@ -64,7 +64,9 @@ sets, those suites say what to change here.
 - **Ingress.** It copies the nginx configuration, `run.sh` in `/usr/src` and
   the certificate sidecar, `oneuptime-ingress`, a static binary. Iron Bank's
   nginx image already has nginx 1.30's modules, `njs` included, so this adds
-  only `libxml2`, which `njs` links. `/usr/src` is copied from a `shipped`
+  only `libxml2`, which `njs` links, beside `bash` and `openssl`. It leaves out
+  the release's `curl`, which only Docker Compose's status check runs.
+  `/usr/src` is copied from a `shipped`
   stage: the release with its test directories (`/usr/src/Common/Tests`,
   `/usr/src/app/Tests`) removed, so that no layer of the image carries them.
   No image runs its tests, and one of Common's test fixtures (an SVG data URI
@@ -81,8 +83,8 @@ sets, those suites say what to change here.
   `/usr/local/bin/oneuptime-network-rights`, which starts the probe, `fping`,
   which the release builds from its source, and the release's CA certificates. It
   installs the Debian packages with what the release, which is on distroless,
-  starts and loads: the network tools (`iputils-ping`, `tcpdump`, `traceroute`)
-  and Kerberos (`libgssapi-krb5-2`) for SQL Server monitors that sign in with
+  starts and loads: the network tools (`iputils-ping`, `tcpdump`, `traceroute`),
+  `netbase`, whose `/etc/protocols` `fping` reads, and Kerberos (`libgssapi-krb5-2`) for SQL Server monitors that sign in with
   Windows Integrated Authentication. It has no browser and no ODBC driver:
   synthetic browser checks run in `oneuptime/browser-runner` (see below), and
   the probe reads SQL Server without one. `oneuptime-network-rights` keeps
