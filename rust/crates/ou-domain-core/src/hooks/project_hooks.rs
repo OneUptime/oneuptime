@@ -716,8 +716,7 @@ impl ModelHooks for ProjectHooks {
         )
         .await?;
 
-        if self.billing_enabled
-            && !update_by.props.is_root
+        if !update_by.props.is_root
             && !update_by.props.ignore_hooks
             && update_by.data.contains_key("paymentProviderPlanId")
         {

@@ -8,7 +8,7 @@ use ou_telemetry::decompress::{
     build_raw_zstd_frame, check_content_length_header, check_wire_length, decompress_payload,
     decompress_payload_with_limit, is_zlib_wrapped, parse_content_encoding, parse_single_encoding,
     validate_zstd_window, ContentEncoding, DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES,
-    MAX_OTLP_REQUEST_BYTES, MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG,
+    MAX_OTLP_REQUEST_BYTES, MAX_ZSTD_FRAMES, MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG,
     SUPPORTED_CONTENT_ENCODINGS,
 };
 
@@ -348,6 +348,34 @@ fn decompress_remaining_edge_cases() -> TestResult {
     let mut multi = build_raw_zstd_frame(b"hi", Some(12));
     multi.extend_from_slice(&[0x01, 0x02, 0x03, 0x04]);
     assert!(validate_zstd_window(&multi, MAX_ZSTD_WINDOW_BYTES).is_ok());
+
+    // 6. Concatenated empty zstd data frames and skippable frames exceeding MAX_ZSTD_FRAMES fail closed.
+    let empty_frame = build_raw_zstd_frame(b"", Some(12));
+    let mut too_many_data = Vec::new();
+    for _ in 0..=(MAX_ZSTD_FRAMES) {
+        too_many_data.extend_from_slice(&empty_frame);
+    }
+    assert!(matches!(
+        decompress_payload(&too_many_data, ContentEncoding::Zstd),
+        Err(DecompressError::InvalidStream(_))
+    ));
+
+    let mut skippable = Vec::new();
+    skippable.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+    skippable.extend_from_slice(&0u32.to_le_bytes());
+    let mut too_many_skippable = Vec::new();
+    for _ in 0..=(MAX_ZSTD_FRAMES) {
+        too_many_skippable.extend_from_slice(&skippable);
+    }
+    too_many_skippable.extend_from_slice(&empty_frame);
+    assert!(matches!(
+        validate_zstd_window(&too_many_skippable, MAX_ZSTD_WINDOW_BYTES),
+        Err(DecompressError::InvalidStream(_))
+    ));
+    assert!(matches!(
+        decompress_payload(&too_many_skippable, ContentEncoding::Zstd),
+        Err(DecompressError::InvalidStream(_))
+    ));
     // 6. Corrupt zstd payload after valid header -> InvalidStream
     let mut bad_zstd = 0xFD2F_B528u32.to_le_bytes().to_vec();
     bad_zstd.push(0x20); // single_segment=1, 1-byte FCS

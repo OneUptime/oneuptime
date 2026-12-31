@@ -216,19 +216,28 @@ async fn check_destination(data: &mut PgRow, stored: &PgRow) -> Result<(), DbErr
     let destination_type = given("destinationType").unwrap_or(stored_type);
     let storage = storage_of(destination_type)?;
     // What is stored for another storage is none of this one's.
-    let kept = |column: &str| stored.get(column).filter(|_| stored_type == storage.kind);
+    let same_storage = stored_type == storage.kind;
+    let kept = |column: &str| stored.get(column).filter(|_| same_storage);
     let provider = data.get("destinationProvider");
     let config = data.get("config").or_else(|| kept("config"));
+    let given_secrets = read_object(data.get("secrets"), "Credentials")?;
+    let stored_secrets = read_object(kept("secrets"), "Credentials")?;
     let destination = Destination::checked(
         storage,
         provider.or_else(|| kept("destinationProvider")),
         &read_object(config, "Configuration")?,
-        &merge_secrets(
-            storage,
-            read_object(kept("secrets"), "Credentials")?,
-            read_object(data.get("secrets"), "Credentials")?,
-        )?,
+        &merge_secrets(storage, stored_secrets, given_secrets.clone())?,
     )?;
+    if same_storage {
+        let was_at = read_object(kept("config"), "Configuration")?;
+        crate::saved_credentials::BACKUP_SETTING
+            .check_documents(
+                (&was_at, destination.config()),
+                (destination.secrets(), &given_secrets),
+                |key| destination.secret_title(key),
+            )
+            .map_err(DbError::BadData)?;
+    }
     destination.check_address_allowed().await?;
     destination.write_to(data);
     Ok(())

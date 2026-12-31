@@ -6751,7 +6751,10 @@
           "BillingMember",
           "BillingViewer"
         ],
-        "update": []
+        "update": [
+          "ProjectOwner",
+          "ManageProjectBilling"
+        ]
       },
       "billingAccessControl": null
     },

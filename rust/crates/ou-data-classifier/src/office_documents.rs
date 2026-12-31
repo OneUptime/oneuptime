@@ -604,7 +604,8 @@ fn list_sheets(zip: &mut ZipReader<'_>) -> Vec<(String, String)> {
         });
         walk_xml(&wb_xml, |event| {
             if let XmlEvent::Open { name: "sheet", tag } = event {
-                let sheet_name = get_xml_attribute(tag, "name").unwrap_or_default();
+                let raw_sheet_name = get_xml_attribute(tag, "name").unwrap_or_default();
+                let sheet_name = truncate_utf16(&raw_sheet_name, 256);
                 let rel_id = get_xml_attribute(tag, "r:id");
                 if let Some(part) = rel_id.and_then(|id| targets.get(&id)).cloned() {
                     if !sheet_name.is_empty() {
@@ -998,6 +999,30 @@ mod tests {
         let parsed = parse_sheet(&wide_sheet, &shared);
         assert_eq!(parsed.rows.len(), 1);
         assert_eq!(parsed.rows[0].len(), MAX_SHEET_COLUMNS);
+
+        // R5-SANDBOX-002: oversized sheet names in workbook.xml are truncated to <= 256 UTF-16 code units.
+        let huge_sheet_name = "S".repeat(4_096);
+        let long_name_wb = format!(
+            "<workbook><sheets><sheet name=\"{huge_sheet_name}\" r:id=\"rId1\"/></sheets></workbook>"
+        );
+        let long_name_zip = make_stored_zip(&[
+            ("xl/workbook.xml", long_name_wb.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", slash_rels),
+            ("xl/worksheets/sheet1.xml", sheet1),
+        ]);
+        let mut zip = ZipReader::open(&long_name_zip)?;
+        let table = read_workbook(&mut zip, |_| false)?;
+        assert!(!table.collector.fields().is_empty());
+        assert!(table
+            .collector
+            .fields()
+            .iter()
+            .all(|field| field.path.as_js().len() <= 1024));
+        assert!(table
+            .collector
+            .fields()
+            .iter()
+            .all(|field| !field.path.to_string().starts_with(&"S".repeat(300))));
         Ok(())
     }
 }

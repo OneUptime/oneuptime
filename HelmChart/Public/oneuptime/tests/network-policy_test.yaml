@@ -11,7 +11,7 @@ tests:
       networkPolicy.enabled: true
     asserts:
       - hasDocuments:
-          count: 11
+          count: 12
       - isKind:
           of: NetworkPolicy
         documentIndex: 0
@@ -161,12 +161,36 @@ tests:
         documentIndex: 9
       - equal:
           path: metadata.name
-          value: RELEASE-NAME-ingress-public
+          value: RELEASE-NAME-sip-voice-gateway-ingress
         documentIndex: 10
       - equal:
           path: spec.podSelector.matchLabels.app
-          value: RELEASE-NAME-nginx
+          value: RELEASE-NAME-sip-voice-gateway
         documentIndex: 10
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-app
+        documentIndex: 10
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-worker
+        documentIndex: 10
+      - contains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-critical-worker
+        documentIndex: 10
+      - notContains:
+          path: spec.ingress[0].from[0].podSelector.matchExpressions[0].values
+          content: RELEASE-NAME-global-runner
+        documentIndex: 10
+      - equal:
+          path: metadata.name
+          value: RELEASE-NAME-ingress-public
+        documentIndex: 11
+      - equal:
+          path: spec.podSelector.matchLabels.app
+          value: RELEASE-NAME-nginx
+        documentIndex: 11
   - it: appends extraIngressPeers to datastore policies
     set:
       networkPolicy.enabled: true

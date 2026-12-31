@@ -292,10 +292,9 @@ impl Rule {
                     NaiveDate::from_ymd_opt(year, month, 1),
                     first_of_next_month(year, month),
                 );
-                let named = month_days(year, month, &self.by_month_day);
                 positioned(&days, &self.by_day)
                     .into_iter()
-                    .filter(|day| is_any_day || named.contains(day))
+                    .filter(|day| is_any_day || self.matches_month_day(*day))
                     .collect()
             }
         }
@@ -339,10 +338,7 @@ impl Rule {
         }
         positioned(&of_year(), &self.by_day)
             .into_iter()
-            .filter(|day| {
-                self.by_month_day.is_empty()
-                    || month_days(day.year(), day.month(), &self.by_month_day).contains(day)
-            })
+            .filter(|day| self.matches_month_day(*day))
             .collect()
     }
 
@@ -508,6 +504,23 @@ impl Occurrences<'_> {
                 let year = i32::try_from(i64::from(start.year()).checked_add(step)?).ok()?;
                 if year > self.horizon.year() {
                     return None;
+                }
+                // Charge multi-month / full-year day scans before filtering/short-circuiting so
+                // rules that scan 365 days per year and filter to empty (or fail BYSETPOS) cannot
+                // exhaust CPU, while leaving single-month VTIMEZONE DST rules (e.g. BYMONTH=3;
+                // BYDAY=-1SU since 1601) at 1 step per year.
+                if (rule.by_month.is_empty()
+                    && (!rule.by_week.is_empty()
+                        || !rule.by_year_day.is_empty()
+                        || !rule.by_day.is_empty()))
+                    || rule.by_month.len() > 2
+                {
+                    let scan_cost = 45u64;
+                    self.periods_left
+                        .set(self.periods_left.get().saturating_sub(scan_cost));
+                    if self.periods_left.get() == 0 {
+                        return None;
+                    }
                 }
                 rule.days_of_year(year, start)
             }

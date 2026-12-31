@@ -128,14 +128,29 @@
             }
           }
 
+          var verificationToken = currentUrl.searchParams.get("verification-token");
+          if (verificationToken) {
+            try {
+              handoffWindow.sessionStorage.setItem(
+                "oneuptime-status-page-verification-token",
+                verificationToken,
+              );
+            } catch (_verificationStorageError) {
+              handoffWindow.__ONEUPTIME_STATUS_PAGE_VERIFICATION_TOKEN__ =
+                verificationToken;
+            }
+          }
+
           if (
             currentUrl.searchParams.has("loginCode") ||
             currentUrl.searchParams.has("token") ||
             currentUrl.searchParams.has("followUp") ||
-            currentUrl.searchParams.has("request")
+            currentUrl.searchParams.has("request") ||
+            currentUrl.searchParams.has("verification-token")
           ) {
             currentUrl.searchParams.delete("loginCode");
             currentUrl.searchParams.delete("token");
+            currentUrl.searchParams.delete("verification-token");
             if (
               currentUrl.searchParams.has("followUp") ||
               currentUrl.searchParams.has("request")

@@ -16,6 +16,14 @@ ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDS
 ssl_prefer_server_ciphers off;
 ssl_ecdh_curve ${NGINX_SSL_ECDH_CURVE};
 
+## Restrict dynamic custom-domain TLS SNI filenames to strict DNS-label
+## characters so raw client SNI (e.g. `../ServerCerts/<HOST>`) can never
+## traverse out of /etc/nginx/certs/StatusPageCerts/ or load other certs.
+map $ssl_server_name $oneuptime_custom_domain_sni {
+    default                              ".invalid";
+    "~*^[a-z0-9_-]+(\.[a-z0-9_-]+)*$"    $ssl_server_name;
+}
+
 ## Upstream connection pools for the app backend. The block below is kept only
 ## when NGINX_UPSTREAM_KEEPALIVE=true, which Docker Compose and the Helm chart
 ## set unless told otherwise (#12139); envsubst-on-templates.sh strips it
@@ -1313,8 +1321,8 @@ ${NGINX_IPV6_LISTEN_SSL_DEFAULT_DIRECTIVE}
     # custom-domain forms), controlled by the same NGINX_HTTP2 switch as HOST.
     http2  ${NGINX_HTTP2};
 
-    ssl_certificate /etc/nginx/certs/StatusPageCerts/$ssl_server_name.crt; 
-    ssl_certificate_key /etc/nginx/certs/StatusPageCerts/$ssl_server_name.key;
+    ssl_certificate /etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni.crt;
+    ssl_certificate_key /etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni.key;
     # Cache dynamically-loaded custom-domain certificates in memory (nginx
     # 1.27.4+) so TLS handshakes do not re-read PEM files from disk per request.
     ssl_certificate_cache max=2000 inactive=60s valid=5m;

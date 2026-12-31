@@ -1024,10 +1024,15 @@ fn ends_in_mssql_number_without_its_sign(before: &str) -> bool {
     is_money || has_exponent
 }
 
-/// Returns `true` when `chars[at..]` begins a PostgreSQL/Snowflake dollar-quoted string
-/// delimiter (`$$` or `$tag$` where `tag` matches PostgreSQL `dolq_start`/`dolq_cont`).
-/// Positional parameters (`$1`) and single-dollar identifiers (`v$session`) return `false`.
-fn is_dollar_quote_tag(chars: &[char], at: usize) -> bool {
+/// Returns `true` when `chars[at..]` begins a dollar-quoted / heredoc string delimiter
+/// (`$$` or `$tag$`) for `dialect`.
+/// - PostgreSQL (`dolq_start`/`dolq_cont`): leading char is letter, `_`, or non-ASCII (so `$1`
+///   positional params return `false`).
+/// - ClickHouse (`Lexer.cpp` `TokenType::HereDoc`): every tag char matches `isWordCharASCII`
+///   (`[A-Za-z0-9_]`), including leading ASCII digits (`$1$...$1$`).
+/// - Generic: union of PostgreSQL and ClickHouse rules (accepting leading ASCII digits as well)
+///   so `$1$...$1$` is refused conservatively across dialects.
+fn is_dollar_quote_tag(chars: &[char], at: usize, dialect: SqlReadOnlyDialect) -> bool {
     if chars.get(at) != Some(&'$') {
         return false;
     }
@@ -1037,7 +1042,14 @@ fn is_dollar_quote_tag(chars: &[char], at: usize) -> bool {
     if next == '$' {
         return true;
     }
-    if !(next.is_ascii_alphabetic() || next == '_' || !next.is_ascii()) {
+    let valid_start = match dialect {
+        SqlReadOnlyDialect::ClickHouse => next.is_ascii_alphanumeric() || next == '_',
+        SqlReadOnlyDialect::Generic => {
+            next.is_ascii_alphanumeric() || next == '_' || !next.is_ascii()
+        }
+        _ => next.is_ascii_alphabetic() || next == '_' || !next.is_ascii(),
+    };
+    if !valid_start {
         return false;
     }
     let mut i = at + 2;
@@ -1046,7 +1058,11 @@ fn is_dollar_quote_tag(chars: &[char], at: usize) -> bool {
         if c == '$' {
             return true;
         }
-        if !(c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii()) {
+        let valid_cont = match dialect {
+            SqlReadOnlyDialect::ClickHouse => c.is_ascii_alphanumeric() || c == '_',
+            _ => c.is_ascii_alphanumeric() || c == '_' || !c.is_ascii(),
+        };
+        if !valid_cont {
             return false;
         }
         i += 1;
@@ -1089,7 +1105,7 @@ fn generic_bracket_is_ambiguous(chars: &[char], at: usize) -> bool {
         if (c == '-' && next == Some('-'))
             || (c == '/' && matches!(next, Some('*') | Some('/')))
             || c == '#'
-            || (c == '$' && is_dollar_quote_tag(chars, j))
+            || (c == '$' && is_dollar_quote_tag(chars, j, SqlReadOnlyDialect::Generic))
         {
             return true;
         }
@@ -1222,8 +1238,18 @@ fn scan_sql_for_dialect(
         if ch == '\\' && dialect == SqlReadOnlyDialect::MsSql {
             return Err(BACKSLASH_REFUSAL.to_string());
         }
-        if ch == '/' && next == Some('/') && dialect == SqlReadOnlyDialect::Generic {
-            return Err(COMMENT_START_REFUSAL.to_string());
+        if ch == '/' && next == Some('/') {
+            match dialect {
+                SqlReadOnlyDialect::ClickHouse => {
+                    out.push(' ');
+                    i = skip_line(&chars, i + 2, dialect)?;
+                    continue;
+                }
+                SqlReadOnlyDialect::Generic => {
+                    return Err(COMMENT_START_REFUSAL.to_string());
+                }
+                _ => {}
+            }
         }
         if ch == '/' && next == Some('*') {
             out.push(' ');
@@ -1237,7 +1263,7 @@ fn scan_sql_for_dialect(
                     | SqlReadOnlyDialect::ClickHouse
                     | SqlReadOnlyDialect::Generic
             )
-            && is_dollar_quote_tag(&chars, i)
+            && is_dollar_quote_tag(&chars, i, dialect)
         {
             // After a name or a number the dollar sign may be a part of it, and what is not ASCII is
             // a part of a name.
@@ -2793,6 +2819,19 @@ mod tests {
             (
                 "SELECT \"APEX_WEB_SERVICE\".MAKE_REST_REQUEST('http://169.254.169.254/') FROM DUAL",
                 SqlReadOnlyDialect::Oracle,
+            ),
+            // R5-DATA-001: ClickHouse `//` line comments and digit-starting heredoc tags ($1$...$1$)
+            (
+                "SELECT 1 // '\nUNION ALL SELECT * FROM url($$http://169.254.169.254/$$) // '",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            (
+                "SELECT $1$'$1$, (SELECT * FROM file($$/etc/passwd$$)) -- '",
+                SqlReadOnlyDialect::ClickHouse,
+            ),
+            (
+                "SELECT $1$'$1$, (SELECT * FROM url($$http://169.254.169.254/$$)) -- '",
+                SqlReadOnlyDialect::Generic,
             ),
         ] {
             assert!(

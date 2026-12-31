@@ -5381,6 +5381,8 @@ fn sign_in_secrets_are_refused_for_every_caller_except_root(
         ("ResourceAiAgent", "keyHash"),
         ("McpOAuthClient", "clientSecretHash"),
         ("McpOAuthToken", "tokenHash"),
+        ("WorkflowVariable", "content"),
+        ("CloudAccount", "aiAgentKeys"),
     ] {
         let tbl = find_table(table_name).ok_or(table_name)?;
         assert!(

@@ -205,11 +205,24 @@ pub fn is_zlib_wrapped(raw: &[u8]) -> bool {
     (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 && (u16::from(cmf) * 256 + u16::from(flg)) % 31 == 0
 }
 
+/// Maximum total Zstd frames (data + skippable) accepted in a single compressed stream.
+/// Prevents CPU / async-worker exhaustion from payloads packed with thousands of 9-byte empty frames.
+pub const MAX_ZSTD_FRAMES: usize = 64;
+
 /// Checks that the first zstd data frame in `raw` (after any skippable frames)
 /// declares a window of at most `max_window_bytes` (`2^24` = 16 MiB). The zstd
 /// decoder runs it on each data frame before decoding that frame, as libzstd's
 /// `ZSTD_d_windowLogMax` does.
 pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), DecompressError> {
+    let mut frames_seen = 0usize;
+    validate_zstd_window_bounded(raw, max_window_bytes, &mut frames_seen)
+}
+
+fn validate_zstd_window_bounded(
+    raw: &[u8],
+    max_window_bytes: u64,
+    frames_seen: &mut usize,
+) -> Result<(), DecompressError> {
     if raw.is_empty() {
         return Err(DecompressError::InvalidStream(
             "empty zstd stream".to_string(),
@@ -220,6 +233,12 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
 
     while let Some(magic) = leading_magic(rest) {
         if is_skippable_magic(magic) {
+            *frames_seen += 1;
+            if *frames_seen > MAX_ZSTD_FRAMES {
+                return Err(DecompressError::InvalidStream(
+                    "zstd stream exceeded maximum frame count".to_string(),
+                ));
+            }
             rest = after_skippable_frame(rest)?;
             continue;
         }
@@ -420,11 +439,19 @@ fn decompress_zstd_frames(
 ) -> Result<Vec<u8>, DecompressError> {
     let mut out = Vec::new();
     let mut rest = raw;
+    let mut frames_seen = 0usize;
     loop {
+        frames_seen += 1;
+        if frames_seen > MAX_ZSTD_FRAMES {
+            return Err(DecompressError::InvalidStream(
+                "zstd stream exceeded maximum frame count".to_string(),
+            ));
+        }
         if leading_magic(rest).is_some_and(is_skippable_magic) {
             rest = after_skippable_frame(rest)?;
         } else {
-            validate_zstd_window(rest, max_window_bytes)?;
+            let mut probe_frames = frames_seen.saturating_sub(1);
+            validate_zstd_window_bounded(rest, max_window_bytes, &mut probe_frames)?;
             let mut decoder =
                 StreamingDecoder::new_with_max_window_size(&mut rest, max_window_bytes)
                     .map_err(invalid_stream)?;

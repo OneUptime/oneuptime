@@ -1788,5 +1788,38 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
       expect(response.ok).toBe(false);
       expect(proxy.isUntouched).toBe(true);
     });
+
+    test("clamps non-finite maxRedirects and timeout to safe defaults", async () => {
+      const proxy: LocalHttpServer = await serve({ name: "proxy" });
+      const proxied: PlaywrightCapabilityBroker = await brokerBehind(proxy);
+      const requestSpy: jest.SpyInstance = jest.spyOn(axios, "request");
+
+      const response: PlaywrightRpcResponse = await proxied.dispatch(
+        request(
+          "axiosRequest",
+          [
+            {
+              method: "get",
+              url: "http://service.example.test/health",
+              config: {
+                maxRedirects: "not-a-number",
+                timeout: Number.POSITIVE_INFINITY,
+              },
+            },
+          ],
+          proxied.getBootstrapCapabilities().runtime,
+        ),
+      );
+
+      expect(response.ok).toBe(true);
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      const passedConfig: { maxRedirects?: number; timeout?: number } =
+        requestSpy.mock.calls[0]?.[0] as {
+          maxRedirects?: number;
+          timeout?: number;
+        };
+      expect(passedConfig.maxRedirects).toBe(5);
+      expect(passedConfig.timeout).toBe(30_000);
+    });
   });
 });

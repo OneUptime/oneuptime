@@ -61,6 +61,38 @@ fn validate_shape(
             "{kind} data sources require a database host."
         )));
     }
+    if let Some(raw_url) = url
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|u| !u.is_empty())
+    {
+        if let Ok(parsed) = url::Url::parse(raw_url) {
+            if parsed.fragment().is_some() {
+                return Err(DbError::BadData(format!(
+                    "{kind} data source URL must not contain a URL fragment (#)."
+                )));
+            }
+            if kind != "REST API" && parsed.query().is_some() {
+                return Err(DbError::BadData(format!(
+                    "{kind} data source URL must not contain query parameters (?)."
+                )));
+            }
+        }
+    }
+    if let Some(raw_host) = database_host
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+    {
+        if raw_host.contains(['/', '?', '#', '@', '\\'])
+            || raw_host.chars().any(char::is_whitespace)
+        {
+            return Err(DbError::BadData(
+                "Database host must be a bare hostname or IP address without URL path, query, fragment, or userinfo."
+                    .to_string(),
+            ));
+        }
+    }
     Ok(())
 }
 

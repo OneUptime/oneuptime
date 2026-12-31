@@ -40,7 +40,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        - job_name: kube-scheduler\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: true\n          bearer_token_file: /var/run/secrets/kubernetes\.io/serviceaccount/token\n          kubernetes_sd_configs:\n            - role: endpointslice\n              namespaces:\n                names:\n                  - openshift-kube-scheduler\n          relabel_configs:\n            - source_labels: \[__meta_kubernetes_service_name\]\n              action: keep\n              regex: scheduler\n            - source_labels: \[__meta_kubernetes_endpointslice_port_name\]\n              action: keep\n              regex: https\n(?: {0,8}\S|\n)'
+          pattern: '\n        - job_name: kube-scheduler\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: false\n(?:            # [^\n]*\n)*            ca_file: /var/run/secrets/kubernetes\.io/serviceaccount/service-ca\.crt\n            server_name: scheduler\.openshift-kube-scheduler\.svc\n          bearer_token_file: /var/run/secrets/kubernetes\.io/serviceaccount/token\n          kubernetes_sd_configs:\n            - role: endpointslice\n              namespaces:\n                names:\n                  - openshift-kube-scheduler\n          relabel_configs:\n            - source_labels: \[__meta_kubernetes_service_name\]\n              action: keep\n              regex: scheduler\n            - source_labels: \[__meta_kubernetes_endpointslice_port_name\]\n              action: keep\n              regex: https\n(?: {0,8}\S|\n)'
 
   - it: finds each controller manager the same way
     template: templates/configmap-deployment.yaml
@@ -50,7 +50,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        - job_name: kube-controller-manager\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: true\n          bearer_token_file: /var/run/secrets/kubernetes\.io/serviceaccount/token\n          kubernetes_sd_configs:\n            - role: endpointslice\n              namespaces:\n                names:\n                  - openshift-kube-controller-manager\n          relabel_configs:\n            - source_labels: \[__meta_kubernetes_service_name\]\n              action: keep\n              regex: kube-controller-manager\n            - source_labels: \[__meta_kubernetes_endpointslice_port_name\]\n              action: keep\n              regex: https\n(?: {0,8}\S|\n)'
+          pattern: '\n        - job_name: kube-controller-manager\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: false\n            ca_file: /var/run/secrets/kubernetes\.io/serviceaccount/service-ca\.crt\n            server_name: kube-controller-manager\.openshift-kube-controller-manager\.svc\n          bearer_token_file: /var/run/secrets/kubernetes\.io/serviceaccount/token\n          kubernetes_sd_configs:\n            - role: endpointslice\n              namespaces:\n                names:\n                  - openshift-kube-controller-manager\n          relabel_configs:\n            - source_labels: \[__meta_kubernetes_service_name\]\n              action: keep\n              regex: kube-controller-manager\n            - source_labels: \[__meta_kubernetes_endpointslice_port_name\]\n              action: keep\n              regex: https\n(?: {0,8}\S|\n)'
 
   - it: does the same on openshift-restricted
     template: templates/configmap-deployment.yaml
@@ -76,22 +76,25 @@ tests:
           pattern: '\n        - job_name: kube-apiserver\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: false\n(?:            # [^\n]*\n)*            ca_file: /var/run/secrets/kubernetes\.io/serviceaccount/ca\.crt\n          bearer_token_file: /var/run/secrets/kubernetes\.io/serviceaccount/token\n          static_configs:\n            - targets:\n                - "kubernetes\.default\.svc:443"\n(?: {0,8}\S|\n)'
 
   # --- TLS -----------------------------------------------------------------------
-  - it: leaves the service CA out while certificates are not checked, as the file must exist for the collector to start
+  - it: leaves the service CA out when certificates are explicitly not checked, as the file must exist for the collector to start
     template: templates/configmap-deployment.yaml
     set:
       preset: openshift
       controlPlane.enabled: true
+      controlPlane.scheduler.insecureSkipVerify: true
+      controlPlane.controllerManager.insecureSkipVerify: true
     asserts:
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: 'service-ca\.crt|server_name'
 
-  - it: checks a scheduler's certificate against the service CA, as the Service's name, when asked
+  - it: checks a scheduler's certificate against the service CA, as the Service's name, independently per component
     template: templates/configmap-deployment.yaml
     set:
       preset: openshift
       controlPlane.enabled: true
       controlPlane.scheduler.insecureSkipVerify: false
+      controlPlane.controllerManager.insecureSkipVerify: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
@@ -135,7 +138,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        - job_name: etcd\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: true\n            ca_file: /etc/oneuptime/etcd-client-cert/ca\.crt\n            cert_file: /etc/oneuptime/etcd-client-cert/tls\.crt\n            key_file: /etc/oneuptime/etcd-client-cert/tls\.key\n          kubernetes_sd_configs:\n            - role: endpointslice\n              namespaces:\n                names:\n                  - openshift-etcd\n          relabel_configs:\n            - source_labels: \[__meta_kubernetes_service_name\]\n              action: keep\n              regex: etcd\n            - source_labels: \[__meta_kubernetes_endpointslice_port_name\]\n              action: keep\n              regex: etcd-metrics\n(?: {0,8}\S|\n)'
+          pattern: '\n        - job_name: etcd\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: false\n            ca_file: /etc/oneuptime/etcd-client-cert/ca\.crt\n            cert_file: /etc/oneuptime/etcd-client-cert/tls\.crt\n            key_file: /etc/oneuptime/etcd-client-cert/tls\.key\n          kubernetes_sd_configs:\n            - role: endpointslice\n              namespaces:\n                names:\n                  - openshift-etcd\n          relabel_configs:\n            - source_labels: \[__meta_kubernetes_service_name\]\n              action: keep\n              regex: etcd\n            - source_labels: \[__meta_kubernetes_endpointslice_port_name\]\n              action: keep\n              regex: etcd-metrics\n(?: {0,8}\S|\n)'
 
   - it: sends etcd no token, which only a certificate satisfies
     template: templates/configmap-deployment.yaml
@@ -154,11 +157,11 @@ tests:
       preset: openshift-restricted
       controlPlane.enabled: true
       controlPlane.etcd.clientCertSecret: etcd-client-cert
-      controlPlane.etcd.insecureSkipVerify: false
+      controlPlane.etcd.insecureSkipVerify: true
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        - job_name: etcd\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: false\n            ca_file: /etc/oneuptime/etcd-client-cert/ca\.crt\n'
+          pattern: '\n        - job_name: etcd\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: true\n            ca_file: /etc/oneuptime/etcd-client-cert/ca\.crt\n'
 
   - it: mounts the Secret where the job reads it
     template: templates/deployment.yaml
@@ -226,7 +229,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: '\n        - job_name: etcd\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: true\n(?:            # [^\n]*\n)*            ca_file: /etc/oneuptime/etcd-client-cert/ca\.crt\n            cert_file: /etc/oneuptime/etcd-client-cert/tls\.crt\n            key_file: /etc/oneuptime/etcd-client-cert/tls\.key\n          static_configs:\n            - targets:\n                - "10\.0\.0\.10:9979"\n(?: {0,8}\S|\n)'
+          pattern: '\n        - job_name: etcd\n          scheme: https\n          metrics_path: /metrics\n          tls_config:\n            insecure_skip_verify: false\n(?:            # [^\n]*\n)*            ca_file: /etc/oneuptime/etcd-client-cert/ca\.crt\n            cert_file: /etc/oneuptime/etcd-client-cert/tls\.crt\n            key_file: /etc/oneuptime/etcd-client-cert/tls\.key\n          static_configs:\n            - targets:\n                - "10\.0\.0\.10:9979"\n(?: {0,8}\S|\n)'
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
           pattern: 'openshift-etcd'

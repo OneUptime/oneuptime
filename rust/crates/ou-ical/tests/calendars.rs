@@ -1115,5 +1115,73 @@ fn recurrence_error_display_override_and_vtimezone_edge_cases() -> TestResult {
         res.is_ok() || matches!(res, Err(CalendarError::TooComplex)),
         "unexpected result: {res:?}"
     );
+
+    // R5-SANDBOX-001: deeply nested unrecognized TZID with thousands of '/' segments
+    // must be rejected in O(1) without O(N^2) IANA suffix scanning.
+    let deep_tzid = vec!["x"; 8_000].join("/");
+    let deep_tz_cal = calendar(&event(
+        "deep-tz",
+        "Deep TZ",
+        (
+            &format!(";TZID={deep_tzid}:20261103T090000"),
+            &format!(";TZID={deep_tzid}:20261103T100000"),
+        ),
+        &[],
+    ));
+    let tz_started = std::time::Instant::now();
+    let tz_res = read_events(
+        &deep_tz_cal,
+        utc("2026-10-15T10:20:00Z")?,
+        window()?,
+        &Limits::default(),
+    );
+    assert!(
+        tz_started.elapsed() < std::time::Duration::from_secs(2),
+        "deep TZID lookup took too long: {:?}",
+        tz_started.elapsed()
+    );
+    assert!(tz_res.is_ok(), "unexpected error: {tz_res:?}");
+
+    // R5-SANDBOX-003: pathological yearly rule with BYDAY/BYMONTHDAY=31/BYSETPOS=366
+    // must terminate promptly under step budgets.
+    let yearly_complex = calendar(&event(
+        "yearly-complex",
+        "Yearly Complex",
+        (":00010101T090000Z", ":00010101T100000Z"),
+        &["RRULE:FREQ=YEARLY;BYMONTHDAY=31;BYDAY=MO,TU,WE,TH,FR,SA,SU;BYSETPOS=366"],
+    ));
+    let yearly_started = std::time::Instant::now();
+    let yearly_res = read_events(
+        &yearly_complex,
+        utc("2026-10-15T10:20:00Z")?,
+        window()?,
+        &Limits::default(),
+    );
+    assert!(
+        yearly_started.elapsed() < std::time::Duration::from_secs(2),
+        "yearly complex rule took too long: {:?}",
+        yearly_started.elapsed()
+    );
+    assert!(
+        yearly_res.is_ok() || matches!(yearly_res, Err(CalendarError::TooComplex)),
+        "unexpected result: {yearly_res:?}"
+    );
+
+    // R5-SANDBOX-004: heavily folded multibyte property line stays linear and drops cleanly.
+    let mut folded = String::from(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:folded-mb\r\nDTSTART:20261103T090000Z\r\nDTEND:20261103T100000Z\r\nDESCRIPTION:",
+    );
+    for _ in 0..5_000 {
+        folded.push_str("\r\n 😀😀");
+    }
+    folded.push_str("\r\nSUMMARY:Folded OK\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n");
+    let fold_started = std::time::Instant::now();
+    let folded_res = read(&folded)?;
+    assert!(
+        fold_started.elapsed() < std::time::Duration::from_secs(2),
+        "folded multibyte line took too long: {:?}",
+        fold_started.elapsed()
+    );
+    assert_eq!(titles(&folded_res), ["Folded OK"]);
     Ok(())
 }

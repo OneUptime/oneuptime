@@ -434,6 +434,22 @@ pub(super) fn required_http_url(source: &DataSourceRecord, label: &str) -> Resul
     if trimmed.is_empty() {
         return Err(format!("{label} data sources require a URL."));
     }
+    let parsed = Url::parse(trimmed).map_err(|_| format!("{label} data source URL is invalid."))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!(
+            "{label} data source URL must use http:// or https://."
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(format!(
+            "{label} data source URL must not contain a URL fragment (#)."
+        ));
+    }
+    if label != "REST API" && parsed.query().is_some() {
+        return Err(format!(
+            "{label} data source URL must not contain query parameters (?)."
+        ));
+    }
     Ok(trimmed.to_string())
 }
 
@@ -462,6 +478,30 @@ where
     Err(unanswered.unwrap_or(sqlx::Error::PoolTimedOut))
 }
 
+pub(super) fn validate_bare_database_host(host: &str) -> Result<String, String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err("Database host is required.".to_string());
+    }
+    if trimmed.contains(['/', '?', '#', '@', '\\']) || trimmed.chars().any(char::is_whitespace) {
+        return Err(
+            "Database host must be a bare hostname or IP address without URL path, query, fragment, or userinfo."
+                .to_string(),
+        );
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if unbracketed.contains(':') && unbracketed.parse::<IpAddr>().is_err() {
+        return Err(
+            "Database host must not include a port or URL path; configure database port separately."
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
 pub(super) fn database_host_port(
     source: &DataSourceRecord,
     default_port: u16,
@@ -469,10 +509,8 @@ pub(super) fn database_host_port(
     if let Some(ref host) = source.database_host {
         let trimmed = host.trim();
         if !trimmed.is_empty() {
-            return Ok((
-                trimmed.to_string(),
-                source.database_port.unwrap_or(default_port),
-            ));
+            let clean = validate_bare_database_host(trimmed)?;
+            return Ok((clean, source.database_port.unwrap_or(default_port)));
         }
     }
     let ep = source.endpoint.trim();
@@ -496,10 +534,12 @@ pub(super) fn database_host_port(
     }
     if let Some((h, p)) = ep.rsplit_once(':') {
         if let Ok(port) = p.parse::<u16>() {
-            return Ok((h.trim_matches(['[', ']']).to_string(), port));
+            let clean = validate_bare_database_host(h.trim_matches(['[', ']']))?;
+            return Ok((clean, port));
         }
     }
-    Ok((ep.to_string(), source.database_port.unwrap_or(default_port)))
+    let clean = validate_bare_database_host(ep)?;
+    Ok((clean, source.database_port.unwrap_or(default_port)))
 }
 
 pub(super) fn build_auth_headers(source: &DataSourceRecord) -> Result<HeaderMap, String> {
@@ -570,7 +610,21 @@ pub(super) fn start_of_answer(source: &DataSourceRecord, body: &[u8], max_chars:
     truncate_chars(text.trim(), max_chars)
 }
 
-pub(super) fn build_url_with_query(base: &str, path: &str, params: &[(&str, String)]) -> String {
+pub(super) fn build_url_with_query(
+    base: &str,
+    path: &str,
+    params: &[(&str, String)],
+) -> Result<String, String> {
+    let parsed = Url::parse(base).map_err(|_| "Data source base URL is invalid.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Data source base URL must use http:// or https://.".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "Data source base URL must not contain query parameters (?) or fragments (#)."
+                .to_string(),
+        );
+    }
     let trimmed = base.trim_end_matches('/');
     let norm_path = if path.starts_with('/') {
         path.to_string()
@@ -578,9 +632,12 @@ pub(super) fn build_url_with_query(base: &str, path: &str, params: &[(&str, Stri
         format!("/{path}")
     };
     if params.is_empty() {
-        format!("{trimmed}{norm_path}")
+        Ok(format!("{trimmed}{norm_path}"))
     } else {
-        format!("{trimmed}{norm_path}?{}", encode_form_pairs(params))
+        Ok(format!(
+            "{trimmed}{norm_path}?{}",
+            encode_form_pairs(params)
+        ))
     }
 }
 
@@ -822,13 +879,16 @@ mod tests {
         assert_eq!(format_unix_seconds(start), start.timestamp().to_string());
         assert!(format_unix_seconds(end).ends_with(".250"));
         assert_eq!(
-            build_url_with_query("https://example.com/", "api/v1/query", &[]),
-            "https://example.com/api/v1/query"
+            build_url_with_query("https://example.com/", "api/v1/query", &[]).as_deref(),
+            Ok("https://example.com/api/v1/query")
         );
         assert_eq!(
-            build_url_with_query("https://example.com", "/q", &[("a", "1 2".to_string())]),
-            "https://example.com/q?a=1+2"
+            build_url_with_query("https://example.com", "/q", &[("a", "1 2".to_string())])
+                .as_deref(),
+            Ok("https://example.com/q?a=1+2")
         );
+        assert!(build_url_with_query("https://example.com/?x=1", "/q", &[]).is_err());
+        assert!(build_url_with_query("https://example.com/#frag", "/q", &[]).is_err());
     }
 
     /// `#17279`: a project reads why a data source, a feed or a blocklist was not reached. Where

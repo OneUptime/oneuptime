@@ -4,6 +4,7 @@ import SubscribeConfirmation, {
 import Page from "../../Components/Page/Page";
 import API from "../../Utils/API";
 import { STATUS_PAGE_API_URL } from "../../Utils/Config";
+import { readStatusPageVerificationToken } from "../../Utils/StatusPageRequestLinkStorage";
 import PageMap from "../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../Utils/RouteMap";
 import StatusPageUtil from "../../Utils/StatusPage";
@@ -81,8 +82,7 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
       statusPageSubscriberId = "";
     }
 
-    const token: string | null =
-      Navigation.getQueryStringByName("verification-token");
+    const token: string | null = readStatusPageVerificationToken();
 
     // A link with a part missing confirms nothing.
     if (!token || !statusPageSubscriberId) {

@@ -8,7 +8,7 @@ use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
 
 /// One request to sign with AWS Signature Version 4.
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct AwsSignInput<'a> {
     /// `POST`, `GET`...
     pub method: &'a str,
@@ -34,6 +34,25 @@ pub struct AwsSignInput<'a> {
     pub service: &'a str,
     /// When it is signed.
     pub now: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for AwsSignInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwsSignInput")
+            .field("method", &self.method)
+            .field("host", &self.host)
+            .field("path", &self.path)
+            .field("query_len", &self.query.len())
+            .field("headers_len", &self.headers.len())
+            .field("body_len", &self.body.len())
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .field("session_token", &self.session_token.map(|_| "[REDACTED]"))
+            .field("region", &self.region)
+            .field("service", &self.service)
+            .field("now", &self.now)
+            .finish()
+    }
 }
 
 /// AWS's `UriEncode`: every byte but the unreserved `A-Z a-z 0-9 - _ . ~` as `%XX`, which is
@@ -65,7 +84,7 @@ fn hmac_sha256(key: &[u8], data: &[u8]) -> lc_hmac::Tag {
 /// Use this when the caller already has a URI-encoded canonical path, canonical
 /// query string, and pre-hashed SHA-256 payload digest (for example S3 uploads
 /// with `x-amz-content-sha256` or `UNSIGNED-PAYLOAD`).
-#[derive(Debug, Clone, Copy)]
+#[derive(Clone, Copy)]
 pub struct AwsCanonicalSignInput<'a> {
     /// `POST`, `PUT`, `GET`...
     pub method: &'a str,
@@ -92,6 +111,25 @@ pub struct AwsCanonicalSignInput<'a> {
     pub service: &'a str,
     /// When it is signed.
     pub now: DateTime<Utc>,
+}
+
+impl std::fmt::Debug for AwsCanonicalSignInput<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AwsCanonicalSignInput")
+            .field("method", &self.method)
+            .field("host", &self.host)
+            .field("canonical_uri", &self.canonical_uri)
+            .field("canonical_query_len", &self.canonical_query.len())
+            .field("headers_len", &self.headers.len())
+            .field("payload_sha256", &self.payload_sha256)
+            .field("access_key_id", &self.access_key_id)
+            .field("secret_access_key", &"[REDACTED]")
+            .field("session_token", &self.session_token.map(|_| "[REDACTED]"))
+            .field("region", &self.region)
+            .field("service", &self.service)
+            .field("now", &self.now)
+            .finish()
+    }
 }
 
 /// The SigV4 timestamp (`x-amz-date`) and `Authorization` header value.
@@ -459,6 +497,54 @@ mod tests {
             Some(canonical_sig.authorization.as_str()),
             header_value(&raw_headers, "authorization")
         );
+        Ok(())
+    }
+
+    #[test]
+    fn debug_formatting_redacts_secret_access_key_and_session_token() -> Result<(), &'static str> {
+        let now = Utc
+            .with_ymd_and_hms(2026, 4, 15, 10, 20, 30)
+            .single()
+            .ok_or("time")?;
+        let raw_input = AwsSignInput {
+            method: "GET",
+            host: "iam.amazonaws.com",
+            path: "/",
+            query: &[],
+            headers: &[],
+            body: b"",
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "SUPER_SECRET_AWS_KEY_999",
+            session_token: Some("SUPER_SECRET_SESSION_TOKEN_999"),
+            region: "us-east-1",
+            service: "iam",
+            now,
+        };
+        let canonical_input = AwsCanonicalSignInput {
+            method: "GET",
+            host: "iam.amazonaws.com",
+            canonical_uri: "/",
+            canonical_query: "",
+            headers: &[],
+            payload_sha256: "e3b0c44298fc1c149afbf4c8996fb924",
+            access_key_id: "AKIDEXAMPLE",
+            secret_access_key: "SUPER_SECRET_AWS_KEY_999",
+            session_token: Some("SUPER_SECRET_SESSION_TOKEN_999"),
+            region: "us-east-1",
+            service: "iam",
+            now,
+        };
+        for formatted in [format!("{raw_input:?}"), format!("{canonical_input:?}")] {
+            assert!(
+                !formatted.contains("SUPER_SECRET_AWS_KEY_999"),
+                "{formatted}"
+            );
+            assert!(
+                !formatted.contains("SUPER_SECRET_SESSION_TOKEN_999"),
+                "{formatted}"
+            );
+            assert!(formatted.contains("[REDACTED]"), "{formatted}");
+        }
         Ok(())
     }
 }

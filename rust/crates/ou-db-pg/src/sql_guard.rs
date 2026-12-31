@@ -200,7 +200,7 @@ pub fn scan_postgres_sql(sql: &str, handling: PgSqlLiteralHandling) -> Result<St
             if depth > 0 {
                 return Err("Unterminated block comment in SQL statement.".to_string());
             }
-        } else if matches!(current, '\'' | '"' | '`') {
+        } else if matches!(current, '\'' | '"') {
             if current == '"' && is_unicode_ident_prefix(&chars, index) {
                 return Err(
                     "PostgreSQL Unicode-escaped identifiers (U&\"...\") are not allowed in read-only SQL queries."
@@ -215,14 +215,7 @@ pub fn scan_postgres_sql(sql: &str, handling: PgSqlLiteralHandling) -> Result<St
                 PgSqlLiteralHandling::BlankStrings => current == '\'',
                 PgSqlLiteralHandling::BlankAll => true,
             };
-            let quote_start = index;
             index = scan_quoted(&chars, &mut out, index, current, is_escape, blank)?;
-            if current == '`' && chars[quote_start + 1..index.saturating_sub(1)].contains(&'\\') {
-                return Err(
-                    "Backslash escapes inside backtick identifiers are not allowed in read-only SQL queries."
-                        .to_string(),
-                );
-            }
             escape_cont = if is_escape {
                 EscapeContinuation::AfterEscapeString
             } else {
@@ -455,6 +448,16 @@ mod tests {
         // Positional parameters beginning with an ASCII digit are never dollar-quote tags.
         let param = strip_postgres_literals_and_comments("SELECT $1 + $2")?;
         assert!(param.contains("$1") && param.contains("$2"), "{param}");
+
+        // R5-AUTH-001: backtick is an operator in PostgreSQL, NEVER a quote delimiter,
+        // so `/*`*/` must still be stripped as a block comment and never desync scanning.
+        let backtick_attack =
+            "DROP OPERATOR IF EXISTS ` (int, int); /*`*/ DO $$ BEGIN PERFORM 1; END $$;";
+        let kept = strip_postgres_comments_keeping_literals(backtick_attack)?;
+        assert!(
+            !kept.contains("/*") && kept.contains("DO $$"),
+            "backtick must not protect block comment from stripping: {kept}"
+        );
         Ok(())
     }
 }
