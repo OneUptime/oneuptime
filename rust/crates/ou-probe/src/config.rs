@@ -1290,10 +1290,10 @@ impl ProbeConfig {
         self.register_probe_key.is_some() || self.billing_enabled
     }
 
-    /// Returns `true` when this probe is an auto-registered global probe on a
-    /// billing-enabled multi-tenant cloud instance.
+    /// Returns `true` when this probe runs on a billing-enabled multi-tenant cloud
+    /// instance, failing closed even if registered manually without `REGISTER_PROBE_KEY`.
     pub fn is_multi_tenant_global_probe(&self) -> bool {
-        self.register_probe_key.is_some() && self.billing_enabled
+        self.billing_enabled
     }
 
     /// Returns the refusal hint appended when a monitor targets a private network

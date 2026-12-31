@@ -32,6 +32,7 @@ pub use validation::{
     MAX_STDIO_WORKDIR_CHARS,
 };
 
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -116,6 +117,22 @@ impl McpSignIn for ProxySignIn {
     }
 }
 
+fn oauth_cache_key(server_id: &str, oauth: &mcp_proxy::OAuthClient) -> String {
+    let mut hasher = Sha256::new();
+    for field in [
+        server_id,
+        oauth.token_url.as_str(),
+        oauth.client_id.as_str(),
+        oauth.client_secret.as_str(),
+        oauth.scope.as_deref().unwrap_or(""),
+        oauth.audience.as_deref().unwrap_or(""),
+    ] {
+        hasher.update((field.len() as u64).to_be_bytes());
+        hasher.update(field.as_bytes());
+    }
+    format!("runner-mcp-proxy:{:x}", hasher.finalize())
+}
+
 /// Runs one proxied `request` against the HTTP MCP server `target` (Streamable HTTP with
 /// fallback to legacy HTTP+SSE), signing in with `credentials`, within `timeout_ms`. Any access
 /// token acquired via OAuth is appended to `secrets` for envelope redaction.
@@ -140,10 +157,7 @@ pub(crate) async fn run(
                     scope: oauth.scope.clone(),
                     audience: oauth.audience.clone(),
                 },
-                format!(
-                    "runner-mcp-proxy:{}:{}:{}",
-                    request.server_id, oauth.token_url, oauth.client_id
-                ),
+                oauth_cache_key(&request.server_id, oauth),
             )
         }),
         timeout,

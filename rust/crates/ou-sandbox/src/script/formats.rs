@@ -153,9 +153,12 @@ fn refused(error: ou_intl::Error) -> Failure {
     Refusal::of(kind, error.message).into()
 }
 
+/// Maximum JSON byte length accepted for `Intl` locales/options payloads.
+const MAX_INTL_JSON_BYTES: usize = 256 * 1024;
+
 /// Locales or options in JSON; nothing stands for `undefined`.
 fn read(json: &str) -> Value {
-    if json.is_empty() {
+    if json.is_empty() || json.len() > MAX_INTL_JSON_BYTES {
         return Value::Undefined;
     }
     js_json::parse(json).map_or(Value::Undefined, plain)

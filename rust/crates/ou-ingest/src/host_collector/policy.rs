@@ -419,6 +419,12 @@ impl Checker {
     /// a file. Exporter headers are where the key may be.
     fn visit(&mut self, node: &Node, path: &str, depth: usize, at: &Walked) {
         if let Some(key) = &at.key {
+            if key == "<<" {
+                self.add(
+                    path,
+                    "YAML merge keys (<<) are not supported. Write the settings out in full.",
+                );
+            }
             self.check_text(key, path, depth, at, true);
             let is_component_setting = depth >= 3
                 && at
@@ -430,6 +436,25 @@ impl Checker {
                     path,
                     "Settings that read a file and send its contents are not allowed in a config OneUptime sends to hosts.",
                 );
+            }
+            // Enforce per-component forbidden settings (such as `journalctl_path`) recursively
+            // at any depth within the component subtree, not just top-level keys.
+            if depth >= 4 {
+                if let (Some(kind), Some(component)) = (
+                    at.section.as_deref().and_then(ComponentKind::from_section),
+                    at.component.as_deref(),
+                ) {
+                    if let Some(allowed) =
+                        allowed_component_type(kind, component_type_from_id(component))
+                    {
+                        if forbidden_component_settings(allowed).contains(&key.as_str()) {
+                            self.add(
+                                path,
+                                "This setting is not allowed in a config OneUptime sends to hosts.",
+                            );
+                        }
+                    }
+                }
             }
         }
         if let Some(text) = node.as_str() {

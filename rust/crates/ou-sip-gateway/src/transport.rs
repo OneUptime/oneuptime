@@ -123,15 +123,36 @@ fn socket_port(port: f64, udp: bool) -> Result<u16, GatewayError> {
     )))
 }
 
-/// The IPv4 address `host` names: itself, or the first IPv4 address it resolves to.
+/// The IPv4 address `host` names: itself, or the first IPv4 address it resolves to,
+/// after verifying every resolved address against the SIP egress guard.
 pub(crate) async fn resolve_host_ipv4(host: &str, port: u16) -> Result<SocketAddr, GatewayError> {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        if !is_allowed_sip_target_ip(IpAddr::V4(ip)) {
+            return Err(GatewayError::Message(format!(
+                "SIP target address '{ip}' is blocked by egress guard."
+            )));
+        }
         return Ok(SocketAddr::from((ip, port)));
     }
-    let mut addresses = tokio::net::lookup_host((host, port))
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))?;
+        .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(GatewayError::Message(format!(
+            "getaddrinfo ENOTFOUND {host}"
+        )));
+    }
+    if addresses
+        .iter()
+        .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+    {
+        return Err(GatewayError::Message(format!(
+            "SIP target host '{host}' resolved to an address blocked by egress guard."
+        )));
+    }
     addresses
+        .into_iter()
         .find(SocketAddr::is_ipv4)
         .ok_or_else(|| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))
 }
@@ -593,15 +614,23 @@ pub async fn open_sip_transport(
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
             .unwrap_or(config.pbx_host.trim());
-        let resolved_host = if let Ok(ip) = bare.parse::<IpAddr>() {
+        let resolved_addr = if let Ok(ip) = bare.parse::<IpAddr>() {
             if !is_allowed_sip_target_ip(ip) {
                 return Err(GatewayError::Message(format!(
                     "SIP target address '{ip}' is blocked by egress guard."
                 )));
             }
-            ip.to_string()
-        } else if let Ok(addrs) = tokio::net::lookup_host((bare, udp_port)).await {
-            let addrs: Vec<SocketAddr> = addrs.collect();
+            SocketAddr::new(ip, udp_port)
+        } else {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((bare, udp_port))
+                .await
+                .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {bare}")))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(GatewayError::Message(format!(
+                    "getaddrinfo ENOTFOUND {bare}"
+                )));
+            }
             if addrs
                 .iter()
                 .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
@@ -611,12 +640,14 @@ pub async fn open_sip_transport(
                 )));
             }
             addrs
-                .first()
-                .map_or_else(|| config.pbx_host.clone(), |addr| addr.ip().to_string())
-        } else {
-            config.pbx_host.clone()
+                .iter()
+                .copied()
+                .find(SocketAddr::is_ipv4)
+                .or_else(|| addrs.first().copied())
+                .ok_or_else(|| GatewayError::Message(format!("getaddrinfo ENOTFOUND {bare}")))?
         };
-        let bind_ip = if resolved_host == "127.0.0.1" {
+        let resolved_host = resolved_addr.ip().to_string();
+        let bind_ip = if resolved_addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) {
             Ipv4Addr::LOCALHOST
         } else {
             Ipv4Addr::UNSPECIFIED
@@ -650,6 +681,8 @@ pub async fn open_sip_transport(
                 }
             }
         });
+        let peer = OnceLock::new();
+        let _ = peer.set(resolved_addr);
         return Ok(SipTransport {
             local_address: advertised,
             local_port: local.port(),
@@ -659,7 +692,7 @@ pub async fn open_sip_transport(
                 host: resolved_host,
                 port: config.pbx_port,
             },
-            peer: OnceLock::new(),
+            peer,
             tcp_address: None,
             messages,
             reader,
