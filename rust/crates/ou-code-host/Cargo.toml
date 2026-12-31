@@ -42,7 +42,7 @@ ou-db-pg = { workspace = true, optional = true }
 # pinned requests a Git server a person named is reached with.
 ou-http-kit = { workspace = true, features = ["openssl"], optional = true }
 # What a Git server said, cleaned before it is shown or kept.
-ou-log-redaction = { version = "19.0.0", path = "../ou-log-redaction", optional = true }
+ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction", optional = true }
 ou-markdown.workspace = true
 ou-schema-ir = { workspace = true, optional = true }
 ou-wire.workspace = true

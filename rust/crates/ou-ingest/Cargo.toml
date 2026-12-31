@@ -30,11 +30,11 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
-ou-domain-core = { version = "19.0.0", path = "../ou-domain-core" }
+ou-domain-core = { version = "19.1.0", path = "../ou-domain-core" }
 ou-dsym.workspace = true
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
-ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
 ou-runtime.workspace = true
 ou-security.workspace = true
@@ -64,9 +64,9 @@ yaml-rust2.workspace = true
 bytes.workspace = true
 futures.workspace = true
 # What a test seeds and reads to see that a resource it makes took its project's rules.
-ou-domain-core = { version = "19.0.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-domain-core = { version = "19.1.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-ingest = { path = ".", features = ["testkit"] }
-ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-billing.workspace = true
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
@@ -78,7 +78,7 @@ ou-runtime = { workspace = true, features = ["testing"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
 # The worker runtime's metrics router is served beside the ingest's.
-ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
 sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio-tungstenite.workspace = true

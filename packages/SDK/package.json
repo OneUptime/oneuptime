@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/sdk",
-  "version": "19.0.0",
+  "version": "19.1.0",
   "description": "OneUptime SDK - typed models of every OneUptime resource, and a client for its API and live updates",
   "repository": {
     "type": "git",

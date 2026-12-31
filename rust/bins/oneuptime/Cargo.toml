@@ -21,7 +21,7 @@ clap.workspace = true
 http.workspace = true
 hyper.workspace = true
 hyper-util = { workspace = true, features = ["service"] }
-ou-app = { version = "19.0.0", path = "../../crates/ou-app" }
+ou-app = { version = "19.1.0", path = "../../crates/ou-app" }
 ou-cache.workspace = true
 ou-codegen.workspace = true
 ou-config.workspace = true
@@ -30,7 +30,7 @@ ou-db-pg.workspace = true
 ou-home.workspace = true
 ou-http-kit.workspace = true
 ou-jobs.workspace = true
-ou-notifications = { version = "19.0.0", path = "../../crates/ou-notifications" }
+ou-notifications = { version = "19.1.0", path = "../../crates/ou-notifications" }
 ou-ops.workspace = true
 ou-oracle-reader.workspace = true
 ou-probe.workspace = true

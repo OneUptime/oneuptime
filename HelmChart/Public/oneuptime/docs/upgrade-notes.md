@@ -85,7 +85,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
 
 ## Upgrade notes
 
-- **Unreleased (after 19.0.0)** — **The scheduled doctor sees your cluster
+- **19.1.0** — **The scheduled doctor sees your cluster
   again, so OneUptime Health may list findings on the first day.** Since 18.5.0
   the chart's doctor CronJob has never reached the Kubernetes API from inside
   its pod: every run ended as `Complete`, and "Seen from the cluster" had
@@ -96,12 +96,12 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   fails, and OneUptime Health lists why, and what the doctor needs. There is
   nothing to do for the upgrade. See
   [The scheduled doctor](troubleshooting.md#the-scheduled-doctor).
-- **Unreleased (after 19.0.0)** — **The heartbeat's URL is kept in a Secret.**
+- **19.1.0** — **The heartbeat's URL is kept in a Secret.**
   `selfMonitoring.heartbeatUrl` holds the key of the monitor it calls, and
   whoever could read OneUptime's Deployments could read it there. The chart now
   keeps it in the Secret `<release>-integrations`, with nothing to set, or reads
   it from a Secret of yours. See [Heartbeat](configuration.md#heartbeat).
-- **Unreleased (after 19.0.0)** — **The chart's containers run with the least
+- **19.1.0** — **The chart's containers run with the least
   rights, with nothing to set.** OneUptime's services, nginx, PgBouncer and
   Valkey run as a user of their own, never as root, with no capabilities, no
   privilege escalation, the `RuntimeDefault` seccomp profile and no token for
@@ -118,7 +118,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   `platform.preset: openshift`, and `platform.preset: none` brings back the pods
   of earlier releases. See
   [What each container may do](configuration.md#what-each-container-may-do).
-- **Unreleased (after 19.0.0)** — **The probe runs without raw sockets.** Its
+- **19.1.0** — **The probe runs without raw sockets.** Its
   container no longer adds the `NET_RAW` capability, so a namespace that enforces
   Pod Security `baseline` takes every pod of the chart. Every monitor and network
   scan works as before. Under `platform.preset: restricted` the chart now refuses a
@@ -126,14 +126,14 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
   names the value: Kubernetes took no pod with it. New: a probe can run in a
   namespace or a cluster of its own (`probes.<key>.oneuptimeUrl`). See
   [A probe in a namespace of its own](configuration.md#a-probe-in-a-namespace-of-its-own).
-- **Unreleased (after 19.0.0)** — **The probe's image has only the programs the
+- **19.1.0** — **The probe's image has only the programs the
   probe starts.** It no longer has a shell, a package manager, `dig`, `nslookup`,
   `kinit` or `klist`, so your vulnerability scanner stops listing what these
   bring. Every check works as before. There is something to do only if you run
   commands in a probe's pod: `oneuptime lookup` takes the place of `nslookup`, and
   `kubectl debug` gives you a shell. See
   [Test from inside the probe](https://oneuptime.com/docs/probe/custom-probe#test-from-inside-the-probe).
-- **Unreleased (after 19.0.0)** — **Synthetic monitors run in newer browsers.**
+- **19.1.0** — **Synthetic monitors run in newer browsers.**
   They get Chromium 161 and Firefox 162, with the security fixes since
   September, and Playwright 1.66 instead of 1.63. Your scripts go on as they
   are, unless one relies on something Playwright does differently now:
@@ -145,7 +145,7 @@ the rest: why, Docker Compose's steps, and what changes for everyone.
     send to that address: none of `example.com` alone for `app.example.com`, and
     none of `/api` for `/apiv2`.
   - `ariaSnapshot()` marks a required field with `[required]`.
-- **Unreleased (after 19.0.0)** — **ClickHouse moves to 26.8, a version with
+- **19.1.0** — **ClickHouse moves to 26.8, a version with
   long-term support.** The chart's own ClickHouse, the Altinity operator's and
   ClickHouse Keeper run `26.8.80.15`, where they ran `26.7.38.18`: ClickHouse
   fixes 26.8 for a year, and stopped fixing 26.7 in October. There is nothing
