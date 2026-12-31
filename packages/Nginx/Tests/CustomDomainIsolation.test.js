@@ -272,6 +272,8 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   ["HEAD", "/status"],
   ["GET", "/status/live"],
   ["HEAD", "/status/live"],
+  ["GET", "/status/ready"],
+  ["HEAD", "/status/ready"],
   // An ingress controller asks by the Service's name before it orders a
   // certificate (the chart's docs/custom-domains.md)
   ["GET", "/status-page-api/custom-domain-allowed"],
