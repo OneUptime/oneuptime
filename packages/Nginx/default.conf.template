@@ -325,8 +325,9 @@ map "$request_method:$uri" $oneuptime_custom_domain_blocked {
 
     # Load balancers ask for a server's health by its address, not by a name of
     # ours, so it lands here: the two paths that the installation docs give them
-    # answer whatever the host name. The rest of /status is blocked below.
-    "~*^(GET|HEAD):/status(/live)?$"                            0;
+    # answer whatever the host name, and so does /status/ready, which balancers
+    # were pointed at as well. The rest of /status is blocked below.
+    "~*^(GET|HEAD):/status(/(live|ready))?$"                    0;
 
     # Block GET/HEAD control-plane routes that are never custom-domain pages.
     # Bare GET /sso is a StatusPage SPA route; /sso/<project>/<id> is project SAML.

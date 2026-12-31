@@ -1037,9 +1037,9 @@ describeRuntime("npm start's status check, against the real ingress", () => {
        */
       const before = requestsSeen().length;
 
-      expect(await postTo(origin, "/status-page-api/size-check", bytes)).toBe(
-        413,
-      );
+      expect(
+        await postTo(origin, "/status-page-api/overview/size-check", bytes),
+      ).toBe(413);
       expect(requestsSeen().slice(before)).toEqual([]);
     },
   );
@@ -1138,12 +1138,12 @@ describeRuntime("npm start's status check, against the real ingress", () => {
         expect(result.output).toContain(
           `✅ App (HTTPS) endpoint is up (https://${HOST}:${port}/status/ready at ${checkedAt})`,
         );
-        // One request over HTTPS, handed on by the primary server under its own name.
+        // One request over HTTPS, handed on by the primary server under the name asked for.
         expect(overHttps(result.seen)).toEqual([
           {
             method: "GET",
             path: "/status/ready",
-            host: "localhost",
+            host: HOST,
             proto: "https",
             bytes: 0,
             status: 200,
