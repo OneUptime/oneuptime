@@ -55,6 +55,53 @@ impl SeenDeliveries {
         is_first_here && is_first_anywhere
     }
 
+    /// Whether nothing else came under `key` before: this is the first delivery, or `content` is
+    /// what the first one had, which its sender may send again.
+    pub(super) async fn is_first_or_same(
+        &self,
+        cache: Option<&dyn CacheBackend>,
+        key: &str,
+        content: &str,
+        kept_for: Duration,
+    ) -> bool {
+        let of_content = format!("{key}:{content}");
+        if self.take(key, kept_for) {
+            self.take(&of_content, kept_for);
+        } else if !self.is_taken(&of_content) {
+            return false;
+        }
+        let Some(valkey) = cache.and_then(CacheBackend::as_valkey) else {
+            return true;
+        };
+        let asked = async {
+            if valkey
+                .set_if_absent(key, content.to_owned(), kept_for)
+                .await?
+            {
+                return Ok(true);
+            }
+            let first = valkey.get(key).await?;
+            Ok::<_, ou_cache::CacheError>(first.is_none_or(|first| first == content))
+        };
+        match tokio::time::timeout(VALKEY_ANSWERS_WITHIN, asked).await {
+            Ok(Ok(is_ours)) => is_ours,
+            Ok(Err(_)) | Err(_) => {
+                tracing::warn!(
+                    "Valkey could not say whether a webhook came before: another server may have taken it"
+                );
+                true
+            }
+        }
+    }
+
+    fn is_taken(&self, key: &str) -> bool {
+        let now = Instant::now();
+        let taken = self.taken.lock();
+        taken
+            .get(key)
+            .is_some_and(|forgotten_at| now < *forgotten_at)
+    }
+
     /// Lets the next delivery under `key` be a first one again: what this one asked for was not
     /// done.
     pub(super) async fn forget(&self, cache: Option<&dyn CacheBackend>, key: &str) {
@@ -138,6 +185,19 @@ mod tests {
         seen.forget(None, "b").await;
         assert!(seen.is_first(None, "b", minute).await);
         assert!(!seen.is_first(None, "a", minute).await);
+    }
+
+    #[tokio::test]
+    async fn a_delivery_may_come_again_as_it_was_and_not_with_other_content() {
+        let seen = SeenDeliveries::default();
+        let minute = Duration::from_secs(60);
+        for (content, is_taken) in [("a", true), ("b", false), ("a", true), ("b", false)] {
+            assert_eq!(
+                seen.is_first_or_same(None, "key", content, minute).await,
+                is_taken,
+                "{content}"
+            );
+        }
     }
 
     #[tokio::test]
