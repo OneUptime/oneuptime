@@ -213,6 +213,7 @@ pub const MAX_ZSTD_FRAMES: usize = 64;
 /// declares a window of at most `max_window_bytes` (`2^24` = 16 MiB). The zstd
 /// decoder runs it on each data frame before decoding that frame, as libzstd's
 /// `ZSTD_d_windowLogMax` does.
+#[cfg(any(test, feature = "testkit"))]
 pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), DecompressError> {
     let mut frames_seen = 0usize;
     validate_zstd_window_bounded(raw, max_window_bytes, &mut frames_seen)

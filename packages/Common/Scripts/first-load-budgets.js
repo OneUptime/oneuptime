@@ -237,13 +237,19 @@ const PAGES = [
     // 2026-12-03: 729,789 bytes (712.7 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 6,570 bytes less; plain http's gzip counts 882,377, 7,736 less. The ceiling lowered to about 2% above it.
     // 2026-12-04: 718,430 bytes (701.6 KiB), PermissionHelper's table in a module of its own, which only a page that shows a permission's title loads (#12645): 12,403 bytes less; plain http's gzip counts 863,921, 19,729 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 681,860 bytes (665.9 KiB) in 119 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,849 bytes and 2 files less; plain http's gzip counts 820,023, 57,182 less. The ceiling lowered to about 2% above it.
+    // 2026-12-31: 687,338 bytes (671.2 KiB) in 123 files, 701,020 (684.6 KiB) before the code of forms' requests and of service hours, which most pages have none of, loaded only where there is one.
     ceiling: 680 * KIB,
     /*
      * PermissionHelper's table, which a status page shows nothing of: some
      * 12 KiB, under the ceiling's 2%, were a module of its first load to
-     * import it again (#12645).
+     * import it again (#12645). Nor the hours of a page that has no service
+     * hours, or what follows a form's request up.
      */
-    leavesOut: ["Common/Types/PermissionHelper.ts"],
+    leavesOut: [
+      "Common/Types/PermissionHelper.ts",
+      "Common/Types/OnCallDutyPolicy/WorkingHours.ts",
+      "Common/Types/Form/FormFollowUp.ts",
+    ],
   },
   {
     frontend: "PublicDashboard",

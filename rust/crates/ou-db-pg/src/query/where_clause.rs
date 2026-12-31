@@ -775,7 +775,7 @@ pub struct ScopedQueryBranch {
 }
 
 /// Maximum nesting depth of related-record filter objects (`{ a: { b: { c: ... } } }`).
-pub const MAX_FILTER_RELATION_DEPTH: usize = 3;
+pub(crate) const MAX_FILTER_RELATION_DEPTH: usize = 3;
 
 /// Maximum total nested relation `EXISTS` subqueries per branch of a compiled `WHERE` clause.
 const MAX_FILTER_RELATION_SUBQUERIES: usize = 64;

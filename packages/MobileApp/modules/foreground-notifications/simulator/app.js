@@ -8,6 +8,8 @@ import "../../../src/notifications/setup";
  * itself, by src/notifications/setup.ts.
  */
 const BUSY_MS = 12 * 1000;
+// Tells this start of the app from another one.
+const START = String(Date.now());
 
 function titleOf(notification) {
   return notification.request.content.title;
@@ -16,7 +18,7 @@ function titleOf(notification) {
 function tell(what, details) {
   return fetch(`http://localhost:8228/${what}`, {
     method: "POST",
-    body: JSON.stringify(details ?? null),
+    body: JSON.stringify({ start: START, ...details }),
   });
 }
 

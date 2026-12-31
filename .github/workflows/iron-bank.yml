@@ -249,8 +249,17 @@ jobs:
           CONTAINER="$(docker create "$IMAGE")"
           docker export "$CONTAINER" | sudo tar -x -C "$ROOTFS" --exclude='dev/*'
           docker rm "$CONTAINER" > /dev/null
-          docker run --rm -v "$ROOTFS:/scan:ro" --entrypoint clamscan "$CLAMAV" \
-            --recursive --infected --max-filesize=500M --max-scansize=1000M /scan
+          # The image's virus database is as old as the image. A signature that
+          # ClamAV has withdrawn since (Unix.Trojan.VoidLink-10059283-0, which a
+          # word of a list, an HTTP header and a Kubernetes path matched) fails
+          # here for nothing, and a new one is missed.
+          docker run --rm -v "$ROOTFS:/scan:ro" --entrypoint sh "$CLAMAV" -c '
+            for attempt in 1 2 3 4; do
+              freshclam --stdout && break
+              [ "$attempt" = 4 ] && echo "ClamAV'"'"'s database could not be updated." && exit 2
+              sleep $((attempt * 15))
+            done
+            clamscan --recursive --infected --max-filesize=500M --max-scansize=1000M /scan'
 
       - name: Sort the findings
         if: steps.registry1.outputs.available == 'true'

@@ -147,12 +147,12 @@ jobs:
           case "${RUNNER_ARCH}" in
             X64)
               arch=amd64
-              helm_sha="ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd"
+              helm_sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea"
               kubectl_sha="ab209d0c5134b61486a0486585604a616a5bb2fc07df46d304b3c95817b2d79f"
               ;;
             ARM64)
               arch=arm64
-              helm_sha="7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e"
+              helm_sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d"
               kubectl_sha="6c2c91e760efbf3fa111a5f0b99ba8975fb1c58bb3974eca88b6134bcf3717e2"
               ;;
             *)
@@ -161,7 +161,7 @@ jobs:
               ;;
           esac
           if ! command -v helm >/dev/null; then
-            curl -fsSL --retry 5 -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.17.3-linux-${arch}.tar.gz"
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.22.1-linux-${arch}.tar.gz"
             echo "${helm_sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
             tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
             sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm

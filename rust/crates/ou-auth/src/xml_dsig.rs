@@ -952,6 +952,7 @@ impl XmlDsigAlgorithmPolicy {
 /// using the default policy (SHA-256 and up).
 ///
 /// Returns every verified `<ds:Reference>` (its `target_node_id` and exact canonical signed XML bytes).
+#[cfg(any(test, feature = "testing"))]
 pub fn verify_xml_signature(
     doc_root: &XmlElement,
     signature_elem: &XmlElement,
@@ -1096,6 +1097,7 @@ pub fn verify_xml_signature_with_policy(
 
 /// Verifies a raw signature over `message` against `pub_key` and an XML-DSig `Algorithm` URI
 /// using the default policy (rejecting SHA-1).
+#[cfg(any(test, feature = "testing"))]
 pub fn verify_signature_bytes(
     pub_key: &CertPublicKey,
     alg_uri: &str,

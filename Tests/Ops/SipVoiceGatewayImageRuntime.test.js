@@ -282,6 +282,10 @@ describeRuntime("the SIP Voice Gateway image", () => {
       "BIND_HOST=127.0.0.1",
       "-e",
       `GATEWAY_SECRET=${secret}`,
+      // The stand-in is on this machine, which the gateway calls only where
+      // its settings name it as the telephone system's.
+      "-e",
+      "SIP_PBX_HOST=127.0.0.1",
       IMAGE,
     ]);
     expect(started.stderr).toBe("");

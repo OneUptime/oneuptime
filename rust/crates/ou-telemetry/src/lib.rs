@@ -149,12 +149,12 @@ pub use decode_budget::{
     DEFAULT_TELEMETRY_DECODE_MAX_INFLIGHT_BYTES, TELEMETRY_DECODE_MAX_INFLIGHT_BYTES_ENV,
 };
 #[cfg(any(test, feature = "testkit"))]
-pub use decompress::{build_raw_zstd_frame, decompress_payload};
+pub use decompress::{build_raw_zstd_frame, decompress_payload, validate_zstd_window};
 pub use decompress::{
     check_content_length_header, check_wire_length, decompress_payload_with_limit, is_zlib_wrapped,
-    parse_content_encoding, parse_single_encoding, validate_zstd_window, ContentEncoding,
-    DecompressError, MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES,
-    MAX_ZSTD_WINDOW_BYTES, MAX_ZSTD_WINDOW_LOG, SUPPORTED_CONTENT_ENCODINGS,
+    parse_content_encoding, parse_single_encoding, ContentEncoding, DecompressError,
+    MAX_DECOMPRESSED_OTLP_BODY_BYTES, MAX_OTLP_REQUEST_BYTES, MAX_ZSTD_WINDOW_BYTES,
+    MAX_ZSTD_WINDOW_LOG, SUPPORTED_CONTENT_ENCODINGS,
 };
 #[cfg(any(test, feature = "testkit"))]
 pub use exception::extract_exception_from_log;

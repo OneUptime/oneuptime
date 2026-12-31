@@ -153,7 +153,7 @@
     "engine.io-client": {
       "ws": "^8.23.0"
     },
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "test-exclude": {
       ".": "^7.0.2",
       "minimatch": "^11.0.25"
