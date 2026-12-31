@@ -276,13 +276,13 @@ function renderPreview(): void {
   );
 }
 
-// To the whole second, as the calendar draws its blocks.
+// To the whole minute: a block that ends at second 59 is drawn to the next one.
 function hoursFromNow(hours: number): Date {
   const at: Date = OneUptimeDate.addRemoveHours(
     OneUptimeDate.getCurrentDate(),
     hours,
   );
-  return new Date(Math.floor(at.getTime() / 1000) * 1000);
+  return new Date(Math.floor(at.getTime() / 60000) * 60000);
 }
 
 async function findSkipBlock(): Promise<HTMLElement> {
