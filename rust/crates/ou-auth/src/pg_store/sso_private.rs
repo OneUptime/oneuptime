@@ -1414,17 +1414,21 @@ impl PgIdentityStore {
         let renewed = self.successor(refresh_token);
         let sql = format!(
             r#"UPDATE "{sessions}" s SET "refreshToken" = $1,
-               "refreshTokenExpiresAt" = LEAST($2, s."createdAt" + (
+               "refreshTokenExpiresAt" = CASE WHEN s."refreshToken" = $10 THEN LEAST($2, s."createdAt" + (
                    SELECT {length} FROM "{resource}" r WHERE r."_id" = s."{owner}"
-               )),
+               )) ELSE s."refreshTokenExpiresAt" END,
                "ipAddress" = COALESCE($4, s."ipAddress"),
                "userAgent" = COALESCE($5, s."userAgent"),
                "deviceName" = COALESCE($6, s."deviceName"),
                "deviceType" = COALESCE($7, s."deviceType"),
                "deviceOS" = COALESCE($8, s."deviceOS"),
                "deviceBrowser" = COALESCE($9, s."deviceBrowser"),
-               "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $3::uuid AND "refreshToken" IN ($1, $10)
+               "lastActiveAt" = now(),
+               "updatedAt" = CASE WHEN s."refreshToken" = $10 THEN now() ELSE s."updatedAt" END,
+               "version" = "version" + 1
+               WHERE "_id" = $3::uuid
+               AND (s."refreshToken" = $10
+                    OR (s."refreshToken" = $1 AND s."updatedAt" > now() - make_interval(hours => $11)))
                AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
                "createdAt", "refreshTokenExpiresAt", "isRevoked",
@@ -1443,6 +1447,7 @@ impl PgIdentityStore {
             .bind(session_id);
         let row = bind_client(query, client)
             .bind(self.hash(refresh_token))
+            .bind(REPLACED_REFRESH_TOKEN_HOURS)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;

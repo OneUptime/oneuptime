@@ -117,6 +117,7 @@ struct ConsolePatterns {
     server_functions: Regex,
     clickhouse_settings: Regex,
     clickhouse_external_functions: Regex,
+    clickhouse_external_ddl: Regex,
     valkey_token: Regex,
 }
 
@@ -128,29 +129,27 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
             "COPY to/from a server file",
         ),
         (r"(?i)(?:^|;)\s*do\b", "DO"),
+        (r"(?i)\bload\b", "LOAD"),
         (
-            r"(?i)\bcreate\s+(?:or\s+replace\s+)?(?:function|procedure)\b",
-            "CREATE FUNCTION/PROCEDURE",
+            r"(?i)\bcreate\s+(?:or\s+replace\s+)?(?:function|procedure|operator|aggregate|cast|language|event\s+trigger|foreign\s+(?:data\s+wrapper|server|table))\b",
+            "CREATE FUNCTION/PROCEDURE/OPERATOR/FOREIGN",
         ),
         (r"(?i)\bcreate\s+extension\b", "CREATE EXTENSION"),
         (r"(?i)\balter\s+system\b", "ALTER SYSTEM"),
-        (r#"(?i)\blo_export"?\s*\("#, "lo_export"),
-        (r#"(?i)\blo_import"?\s*\("#, "lo_import"),
-        (r#"(?i)\blo_get"?\s*\("#, "lo_get"),
-        (r#"(?i)\blo_put"?\s*\("#, "lo_put"),
-        (r#"(?i)\blo_from_bytea"?\s*\("#, "lo_from_bytea"),
-        (r#"(?i)\blo_unlink"?\s*\("#, "lo_unlink"),
-        (r#"(?i)\bpg_read_file"?\s*\("#, "pg_read_file"),
-        (r#"(?i)\bpg_read_binary_file"?\s*\("#, "pg_read_binary_file"),
-        (r#"(?i)\bpg_ls_\w*dir"?\s*\("#, "pg_ls_*dir"),
-        (r#"(?i)\bpg_stat_file"?\s*\("#, "pg_stat_file"),
-        (
-            r#"(?i)\bpg_file_(?:write|unlink|rename)"?\s*\("#,
-            "pg_file_*",
-        ),
-        (r#"(?i)\bdblink\w*"?\s*\("#, "dblink"),
-        (r#"(?i)\bquery_to_xml\w*"?\s*\("#, "query_to_xml"),
-        (r#"(?i)\bcursor_to_xml\w*"?\s*\("#, "cursor_to_xml"),
+        (r"(?i)\blo_export\b", "lo_export"),
+        (r"(?i)\blo_import\b", "lo_import"),
+        (r"(?i)\blo_get\b", "lo_get"),
+        (r"(?i)\blo_put\b", "lo_put"),
+        (r"(?i)\blo_from_bytea\b", "lo_from_bytea"),
+        (r"(?i)\blo_unlink\b", "lo_unlink"),
+        (r"(?i)\bpg_read_file\b", "pg_read_file"),
+        (r"(?i)\bpg_read_binary_file\b", "pg_read_binary_file"),
+        (r"(?i)\bpg_ls_\w*dir\b", "pg_ls_*dir"),
+        (r"(?i)\bpg_stat_file\b", "pg_stat_file"),
+        (r"(?i)\bpg_file_(?:write|unlink|rename)\b", "pg_file_*"),
+        (r"(?i)\bdblink\w*\b", "dblink"),
+        (r"(?i)\bquery_to_xml\w*\b", "query_to_xml"),
+        (r"(?i)\bcursor_to_xml\w*\b", "cursor_to_xml"),
     ];
     let mut compiled = Vec::with_capacity(blocked.len());
     for (pattern, label) in blocked {
@@ -168,7 +167,11 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         .ok()?,
         clickhouse_settings: Regex::new(r"(?i)\bsettings\b").ok()?,
         clickhouse_external_functions: Regex::new(
-            r#"(?i)\b(url|s3|s3cluster|gcs|hdfs|azureblobstorage|remote|remotesecure|postgresql|mysql|file|jdbc|odbc|input|executable)["`]?\s*\("#,
+            r#"(?i)\b(url|urlcluster|s3|s3cluster|s3queue|gcs|hdfs|hdfscluster|azureblobstorage|azureblobstoragecluster|azurequeue|cosn|oss|remote|remotesecure|cluster|clusterallreplicas|postgresql|mysql|mongodb|redis|file|filecluster|sqlite|jdbc|odbc|input|executable|executablepool|iceberg\w*|deltalake\w*|hudi\w*|hive\w*|paimon\w*|arrowflight|ytsaurus|meilisearch)["`]?\s*\("#,
+        )
+        .ok()?,
+        clickhouse_external_ddl: Regex::new(
+            r#"(?i)\bcreate\s+(?:or\s+replace\s+)?dictionary\b|\bengine\s*=\s*["`]?(?:url|s3|s3queue|gcs|hdfs|azureblobstorage|azurequeue|cosn|oss|file|mysql|postgresql|mongodb|redis|sqlite|jdbc|odbc|executable|executablepool|distributed|externaldistributed|iceberg\w*|deltalake\w*|hudi\w*|hive\w*|paimon\w*|arrowflight|ytsaurus|meilisearch)\b"#,
         )
         .ok()?,
         valkey_token: Regex::new(r#""((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|(\S+)"#).ok()?,
@@ -724,16 +727,20 @@ fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<Str
 /// that could perform SSRF or host file reads from the ClickHouse server.
 pub fn assert_clickhouse_statement_allowed(sql: &str) -> Result<(), String> {
     let without_strings = strip_clickhouse_sql(sql, false)?;
-    if let Some(found) = patterns()?
-        .clickhouse_external_functions
-        .find(&without_strings)
-    {
+    let pats = patterns()?;
+    if let Some(found) = pats.clickhouse_external_functions.find(&without_strings) {
         let name: String = without_strings[found.range()]
             .trim_end_matches(['(', '"', '`', ' ', '\t', '\n', '\r'])
             .to_lowercase();
         return Err(format!(
             "{name}() is blocked in the query console because it can access external URLs, remote hosts, or server files from ClickHouse."
         ));
+    }
+    if pats.clickhouse_external_ddl.is_match(&without_strings) {
+        return Err(
+            "External ClickHouse dictionaries and table engines are blocked in the query console because they can access external URLs, remote hosts, or server files."
+                .to_string(),
+        );
     }
     Ok(())
 }
@@ -1475,6 +1482,11 @@ mod tests {
             "SELECT lo_put(1, 0, E'\\x00')",
             "SELECT lo_from_bytea(0, E'\\x00')",
             "SELECT lo_unlink(1)",
+            "LOAD '/tmp/evil.so'",
+            "CREATE OPERATOR === (RIGHTARG = text, FUNCTION = pg_catalog.pg_read_file)",
+            "CREATE AGGREGATE evil_agg(text) (SFUNC = pg_catalog.pg_read_file, STYPE = text)",
+            "CREATE FOREIGN DATA WRAPPER evil_fdw",
+            "CREATE EVENT TRIGGER evil_evt ON ddl_command_start EXECUTE FUNCTION f()",
         ] {
             assert!(
                 assert_postgres_statement_allowed(blocked).is_err(),
@@ -1665,6 +1677,21 @@ mod tests {
             "SELECT * FROM odbc('ds', 't')",
             "SELECT * FROM input('a Int32')",
             "SELECT * FROM executable('cat', 'TabSeparated', 'a String')",
+            "SELECT * FROM executablePool('cat', 'TabSeparated', 'a String')",
+            "SELECT * FROM urlCluster('oneuptime', 'http://169.254.169.254/', 'RawBLOB')",
+            "SELECT * FROM fileCluster('oneuptime', '/etc/passwd')",
+            "SELECT * FROM cluster('oneuptime', system.one)",
+            "SELECT * FROM clusterAllReplicas('oneuptime', system.one)",
+            "SELECT * FROM redis('127.0.0.1:6379', 'k')",
+            "SELECT * FROM mongodb('127.0.0.1:27017', 'db', 'c', 'u', 'p')",
+            "SELECT * FROM sqlite('/tmp/a.db', 't')",
+            "SELECT * FROM icebergS3('https://bucket/t')",
+            "SELECT * FROM deltaLake('https://bucket/t')",
+            "SELECT * FROM hudi('https://bucket/t')",
+            "SELECT * FROM s3Queue('https://bucket/t')",
+            "CREATE DICTIONARY evil_dict (k UInt64) PRIMARY KEY k SOURCE(HTTP(URL 'http://169.254.169.254/')) LAYOUT(FLAT()) LIFETIME(0)",
+            "CREATE TABLE evil_t (s String) ENGINE = URL('http://169.254.169.254/', RawBLOB)",
+            "CREATE TABLE evil_f (s String) ENGINE = File(TabSeparated)",
         ] {
             assert!(
                 assert_clickhouse_statement_allowed(blocked)

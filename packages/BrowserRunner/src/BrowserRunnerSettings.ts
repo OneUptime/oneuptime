@@ -41,6 +41,7 @@ export interface BrowserRunnerSettings {
   maxScreenshotBytesPerCheck: number;
   maxScriptTimeoutInMs: number;
   chromiumSandboxEnabled: boolean;
+  allowPrivateNetworkMonitors: boolean;
   httpProxyUrl: string | null;
   httpsProxyUrl: string | null;
   noProxy: Array<string>;
@@ -106,6 +107,11 @@ export function readBrowserRunnerSettings(
       false,
       { env },
     ),
+    allowPrivateNetworkMonitors:
+      !parseBooleanEnvVar("BILLING_ENABLED", false, { env }) &&
+      parseBooleanEnvVar("PROBE_ALLOW_PRIVATE_NETWORK_MONITORS", false, {
+        env,
+      }),
     httpProxyUrl:
       env["HTTP_PROXY_URL"] || env["http_proxy"] || env["HTTP_PROXY"] || null,
     httpsProxyUrl:

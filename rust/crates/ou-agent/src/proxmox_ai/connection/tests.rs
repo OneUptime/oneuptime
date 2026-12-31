@@ -190,7 +190,7 @@ fn a_token_is_checked_before_it_goes_into_a_header_and_never_shown() -> Result<(
 #[test]
 fn the_certificate_is_checked_when_it_is_asked_for_or_there_is_a_ca_file() -> Result<(), String> {
     for (written, is_checked) in [
-        ("", false),
+        ("", true),
         ("false", false),
         ("0", false),
         ("No", false),

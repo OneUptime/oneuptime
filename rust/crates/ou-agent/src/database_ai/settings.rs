@@ -223,8 +223,8 @@ pub fn resolve_database_settings(env: &EnvSource) -> Result<DatabaseSettings, St
         return Err(format!("{username_variable} is set but {password_variable} is empty. {server_name} needs both for a user login (or neither for a server without authentication{requirepass})."));
     }
 
-    // TLS, exactly as the collector reads its two switches.
-    let insecure = read_switch(env, DATABASE_TLS_INSECURE_ENV, true)?;
+    // TLS: verify certificates by default unless DATABASE_TLS_INSECURE=true explicitly opts out.
+    let insecure = read_switch(env, DATABASE_TLS_INSECURE_ENV, false)?;
     let skip_verify = read_switch(env, DATABASE_TLS_INSECURE_SKIP_VERIFY_ENV, false)?;
     let tls = if insecure {
         DatabaseTlsMode::Off
@@ -317,7 +317,7 @@ mod tests {
         assert_eq!(own.username, "");
         assert_eq!(own.password, "own$$secret");
         assert!(own.is_agent_login);
-        assert_eq!(own.tls, DatabaseTlsMode::Off);
+        assert_eq!(own.tls, DatabaseTlsMode::Verify);
         assert_eq!(own.database.as_deref(), Some("0"));
         Ok(())
     }

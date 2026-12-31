@@ -1276,15 +1276,21 @@ pub(super) async fn handle_verify_email(
     let read = user.clone();
     user.is_email_verified = true;
     state.store.update_user(&read, &user).await?;
-    state
-        .mailer
-        .send(AccountMail {
-            kind: AccountMailKind::EmailVerified,
-            to: user.email.clone(),
-            subject: "Email Verified.".to_string(),
-            link: None,
-        })
+    let _ = state
+        .store
+        .delete_email_verification_token(&link.token)
         .await;
+    if !read.is_email_verified {
+        state
+            .mailer
+            .send(AccountMail {
+                kind: AccountMailKind::EmailVerified,
+                to: user.email.clone(),
+                subject: "Email Verified.".to_string(),
+                link: None,
+            })
+            .await;
+    }
     let answer = json!({ "_miscData": { "email": user.email } });
     Ok((StatusCode::OK, Json(answer)).into_response())
 }

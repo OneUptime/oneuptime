@@ -253,6 +253,37 @@ describe("StatusPageLivePreviewSanitizer", () => {
     // Escaped `\68tml` selector is decoded and mapped to `.preview-scope`.
     expect(scoped).toContain(".preview-scope { font-size: 16px; }");
   });
+
+  test("blocks inline style attributes, comment/backslash smuggling, non-whitespace url() prefixes, and at-rule prelude breakouts", () => {
+    const htmlWithStyle: string =
+      '<div style="background:url(https://evil.example/leak);position:fixed;inset:0">Preview</div>';
+    const cleanHtml: string = sanitizePreviewHtml(htmlWithStyle);
+    expect(cleanHtml).not.toContain("style=");
+    expect(cleanHtml).not.toContain("evil.example");
+    expect(cleanHtml).toContain("Preview");
+
+    const hostileCss: string = [
+      ".a { background: url\\2f *x*\\2f (https://evil.example/c1); color: #111; }",
+      ".b { background: 0px+url(https://evil.example/c2); color: #222; }",
+      ".c { background: \\5c 75rl(https://evil.example/c3); color: #333; }",
+      ".sel\\2f *break*\\2f { color: red; }",
+      "@media (min-width: 1px) \\7b body { display: none; }",
+      "@media (min-width: 1px) /* { .x { color: red; } }",
+    ].join("\n");
+
+    const scoped: string = scopePreviewCss({
+      rawCss: hostileCss,
+      scopeClass: "preview-scope",
+      darkClass: "preview-dark",
+    });
+
+    expect(scoped).not.toContain("evil.example");
+    expect(scoped).not.toContain("display: none");
+    expect(scoped).not.toContain("color: red");
+    expect(scoped).toContain(".preview-scope .a { color: #111; }");
+    expect(scoped).toContain(".preview-scope .b { color: #222; }");
+    expect(scoped).toContain(".preview-scope .c { color: #333; }");
+  });
 });
 
 describe("StatusPageLivePreviewModel", () => {

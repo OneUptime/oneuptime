@@ -52,12 +52,35 @@ use ou_notifications::workspace_refusal::describe_mattermost_refusal;
 use ou_notifications::PressedAt;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
+use parking_lot::Mutex as SyncMutex;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
+
+const MATTERMOST_SEEN_DIALOG_JTI_CAP: usize = 5_000;
+
+static MATTERMOST_SEEN_DIALOG_JTIS: LazyLock<SyncMutex<(HashSet<String>, VecDeque<String>)>> =
+    LazyLock::new(|| SyncMutex::new((HashSet::new(), VecDeque::new())));
+
+fn consume_mattermost_dialog_jti(jti: &str) -> bool {
+    let mut guard = MATTERMOST_SEEN_DIALOG_JTIS.lock();
+    let (set, order) = &mut *guard;
+    if set.contains(jti) {
+        return false;
+    }
+    if order.len() >= MATTERMOST_SEEN_DIALOG_JTI_CAP {
+        if let Some(oldest) = order.pop_front() {
+            set.remove(&oldest);
+        }
+    }
+    let owned = jti.to_owned();
+    set.insert(owned.clone());
+    order.push_back(owned);
+    true
+}
 
 const MATTERMOST_NOT_CONNECTED_MESSAGE: &str =
     "Mattermost is not connected to this project. A Project Admin connects it under Project Settings → Workspace → Mattermost.";
@@ -1323,7 +1346,12 @@ async fn open_dialog(
         .filter(|trigger_id| !trigger_id.is_empty())
         .ok_or("Mattermost did not include a trigger ID to open the form.")?;
     let (server_url, access_token) = mattermost_connection_of(state, pool, project_id).await?;
-    let signed = encode_mattermost_dialog_state(&state.config.token_signing_key, sends);
+    let opening_user = mattermost_user_of(payload);
+    if opening_user.is_empty() {
+        return Err("Mattermost did not include a user ID to open the form.".to_owned());
+    }
+    let signed =
+        encode_mattermost_dialog_state(&state.config.token_signing_key, sends, opening_user);
     dialog["state"] = json!(signed.map_err(|error| {
         tracing::error!(
             error,
@@ -1532,14 +1560,19 @@ pub(in super::super) async fn mattermost_dialog(
         return Json(json!({})).into_response();
     }
     let text = |key: &str| payload.get(key).and_then(Value::as_str);
-    let Some(press) = verify_mattermost_dialog_state(
+    let Some(verified) = verify_mattermost_dialog_state(
         &state.config.token_signing_key,
         text("state"),
         text("team_id"),
         text("channel_id"),
+        text("user_id"),
     ) else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
+    if !consume_mattermost_dialog_jti(&verified.jti) {
+        return MATTERMOST_DIALOG.unavailable_response();
+    }
+    let press = verified.action;
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_DIALOG.unavailable_response();
     };

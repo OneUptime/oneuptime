@@ -11,6 +11,13 @@ services:
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
     # several clouds"). Its exporters and AI agent are named beside it.
     container_name: ${OPENSTACK_AGENT_CONTAINER_NAME:-oneuptime-openstack-agent}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment:

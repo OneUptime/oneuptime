@@ -65,9 +65,9 @@ data:
     listen_addr = 0.0.0.0
     listen_port = {{ .Values.pgbouncer.service.port | int }}
     unix_socket_dir = /tmp
-    # The app -> pgbouncer hop is in-cluster; authenticate it against the
-    # userlist materialized at startup from the backend credentials.
-    auth_type = plain
+    # Authenticate clients with SCRAM-SHA-256 against the userlist materialized
+    # at startup from the backend credentials.
+    auth_type = scram-sha-256
     auth_file = /tmp/userlist.txt
     pool_mode = {{ .Values.pgbouncer.poolMode }}
     max_client_conn = {{ .Values.pgbouncer.maxClientConn | int }}
@@ -172,10 +172,12 @@ spec:
           - -c
           - |
             set -eu
-            # Materialize the userlist from the injected backend credentials.
+            # Materialize the userlist from the injected backend credentials,
+            # escaping any double-quote characters per PgBouncer userlist syntax.
             # Kept out of the read-only ConfigMap mount and off any image layer.
             umask 077
-            printf '"%s" "%s"\n' "$PGB_DB_USER" "$PGB_DB_PASSWORD" > /tmp/userlist.txt
+            esc() { printf '%s' "$1" | sed 's/"/""/g'; }
+            printf '"%s" "%s"\n' "$(esc "$PGB_DB_USER")" "$(esc "$PGB_DB_PASSWORD")" > /tmp/userlist.txt
             exec pgbouncer /etc/pgbouncer/pgbouncer.ini
         env:
         - name: PGB_DB_USER

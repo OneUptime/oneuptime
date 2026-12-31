@@ -140,7 +140,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-home-cache-strict-match: true
 
@@ -149,7 +149,7 @@ jobs:
 
       - name: Install grype
         id: grype
-        uses: anchore/scan-action/download-grype@v7
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
         with:
           grype-version: v0.124.0
 

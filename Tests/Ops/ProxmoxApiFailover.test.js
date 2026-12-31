@@ -327,7 +327,7 @@ describe("agents/ProxmoxAgent/docker-compose.yml, the pve-api-failover service",
       "PVE_NODES=${PVE_NODES:-[${PVE_HOST:-localhost}]}",
       "PVE_API_TOKEN_ID=${PVE_API_TOKEN_ID:-}",
       "PVE_API_TOKEN_SECRET=${PVE_API_TOKEN_SECRET:-}",
-      "PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-false}",
+      "PVE_VERIFY_SSL=${PVE_VERIFY_SSL:-true}",
     ]);
     // The same defaults the collector's node scrape uses.
     expect(COLLECTOR.environment).toContain(
@@ -542,9 +542,9 @@ describe("pve-api-failover's script, run against a stand-in cluster", () => {
     }
   });
 
-  test("checks the nodes' certificates only when the exporter does (PVE_VERIFY_SSL), and says when one fails", () => {
-    const insecure = runFailover({ env: CLUSTER, nodes: ALL_UP });
-    expect(insecure.curlCalls[0].split(" ")).toContain("-k");
+  test("verifies the nodes' certificates by default (PVE_VERIFY_SSL), allows explicit opt-out, and says when one fails", () => {
+    const defaultVerified = runFailover({ env: CLUSTER, nodes: ALL_UP });
+    expect(defaultVerified.curlCalls[0].split(" ")).not.toContain("-k");
 
     for (const on of ["true", "TRUE", "1", "yes", "on"]) {
       const verified = runFailover({
@@ -558,11 +558,13 @@ describe("pve-api-failover's script, run against a stand-in cluster", () => {
       );
     }
 
-    const off = runFailover({
-      env: { ...CLUSTER, PVE_VERIFY_SSL: "false" },
-      nodes: ALL_UP,
-    });
-    expect(off.curlCalls[0].split(" ")).toContain("-k");
+    for (const disabled of ["false", "FALSE", "0", "no", "off"]) {
+      const off = runFailover({
+        env: { ...CLUSTER, PVE_VERIFY_SSL: disabled },
+        nodes: ALL_UP,
+      });
+      expect(off.curlCalls[0].split(" ")).toContain("-k");
+    }
   });
 
   test("reads the node list as the collector does: brackets, spaces, quotes and repeats; ports and IPv6 in the address; nothing else", () => {
@@ -586,7 +588,9 @@ describe("pve-api-failover's script, run against a stand-in cluster", () => {
     expect(run.lines).toContain(
       'Skipping "bad/host": not a host name or address.',
     );
-    expect(run.lines).toContain('Skipping "$(touch": not a host name or address.');
+    expect(run.lines).toContain(
+      'Skipping "$(touch": not a host name or address.',
+    );
     expect(urlsOf(run)).toEqual([
       "https://pve1.lab:8443/api2/json/version",
       "https://[fd00::2]:8006/api2/json/version",

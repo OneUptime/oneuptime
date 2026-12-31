@@ -2998,11 +2998,24 @@ test("the status page micro-cache serves a stale answer on errors only, never wh
     ]);
   }
 
-  // The same in each server block, so one tried in a real nginx is all three.
+  // The plain-HTTP custom-domain status page server redirects to HTTPS when
+  // billing is enabled (matching its sibling /status-page-api locations), while
+  // the HTTPS and primary server blocks do not. Aside from that HTTP-only
+  // redirect, all three micro-cache location blocks stay identical.
+  const HTTP_BILLING_REDIRECT_PATTERN =
+    /\n\s*if \(\$billing_enabled = true\) \{\n\s*return 301 https:\/\/\$host\$request_uri;\n\s*\}\n/;
+  assert.match(locations[0].body, HTTP_BILLING_REDIRECT_PATTERN);
+  assert.doesNotMatch(locations[1].body, HTTP_BILLING_REDIRECT_PATTERN);
+  assert.doesNotMatch(locations[2].body, HTTP_BILLING_REDIRECT_PATTERN);
+
   assert.equal(
     new Set(
       locations.map((location) => {
-        return `${location.spec}\n${location.body}`;
+        const normalizedBody = location.body.replace(
+          HTTP_BILLING_REDIRECT_PATTERN,
+          "\n",
+        );
+        return `${location.spec}\n${normalizedBody}`;
       }),
     ).size,
     1,

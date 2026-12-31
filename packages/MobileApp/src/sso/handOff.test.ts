@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import { createHash } from "node:crypto";
 import { fetchServerHandsBackSsoCodes } from "../api/sso";
 import { parseQueryString } from "./callbackUrl";
@@ -62,7 +63,7 @@ function capability(): jest.Mock {
 
 async function stored(): Promise<PendingSsoHandOff> {
   return JSON.parse(
-    (await AsyncStorage.getItem(STORAGE_KEY)) as string,
+    (await SecureStore.getItemAsync(STORAGE_KEY)) as string,
   ) as PendingSsoHandOff;
 }
 
@@ -98,6 +99,8 @@ describe("Starting a sign-in's hand-off", () => {
 
     // The verifier is the one thing the server is never sent.
     expect(JSON.stringify(request)).not.toContain(kept.codeVerifier);
+    // The PKCE verifier is kept in SecureStore, never plaintext AsyncStorage.
+    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
   test("keeps which server it started on, and what that server said", async () => {
@@ -169,7 +172,7 @@ describe("The address a sign-in opens with", () => {
     await expect(
       beginSsoHandOff("https://status.acme.com/dashboard"),
     ).rejects.toThrow();
-    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(STORAGE_KEY)).toBeNull();
   });
 });
 
@@ -199,7 +202,7 @@ describe("The sign-in the app waits for", () => {
 
     try {
       expect(await readPendingSsoHandOff()).toBeNull();
-      expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
+      expect(await SecureStore.getItemAsync(STORAGE_KEY)).toBeNull();
     } finally {
       later.mockRestore();
     }
@@ -211,7 +214,7 @@ describe("The sign-in the app waits for", () => {
       "{}",
       JSON.stringify({ state: "short", codeVerifier: "short" }),
     ]) {
-      await AsyncStorage.setItem(STORAGE_KEY, value);
+      await SecureStore.setItemAsync(STORAGE_KEY, value);
       forgetCachedSsoHandOffForTesting();
 
       expect(await readPendingSsoHandOff()).toBeNull();
@@ -227,6 +230,6 @@ describe("The sign-in the app waits for", () => {
 
     expect(getCachedPendingSsoHandOff()).toBeNull();
     expect(await readPendingSsoHandOff()).toBeNull();
-    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(STORAGE_KEY)).toBeNull();
   });
 });

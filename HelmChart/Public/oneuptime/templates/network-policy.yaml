@@ -1,0 +1,57 @@
+{{- if (.Values.networkPolicy).enabled }}
+# =============================================================================
+# Opt-in Kubernetes NetworkPolicies isolating OneUptime datastores (PostgreSQL,
+# PgBouncer, ClickHouse, Valkey) and internal backend services so only expected
+# OneUptime pods in this release namespace can reach them.
+# =============================================================================
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-datastores-ingress
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/part-of: oneuptime
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+    {{- with (.Values.networkPolicy).extraIngressPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-ingress-public
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ .Release.Name }}-nginx
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 7849
+        - protocol: TCP
+          port: 7850
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 7851
+{{- end }}

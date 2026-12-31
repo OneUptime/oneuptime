@@ -2394,7 +2394,9 @@ notes and OneUptime Health say so where it hides the level these values give
 {{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.globalLlmProvider" $ }}
 {{- end }}
+{{- if not $.WithoutGlobalRunner }}
 {{- include "oneuptime.env.globalRunner" $ }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -3861,6 +3863,7 @@ project's owners about its custom domains' certificates (#12983).
   value: {{ include "oneuptime.envValue" $previousEncryptionSecretFile }}
 {{- end }}
 
+{{- if not $.WithoutNonPostgresDatastores }}
 {{- /*
   A new server's first account, its admin (#1358, #12837): only a sign-up
   that holds the setup token (setup-token in <release>-secrets, or the
@@ -4194,6 +4197,7 @@ project's owners about its custom domains' certificates (#12983).
 {{- end }}
 
 # Postgres configuration
+{{- end }}
 {{- /* enabled: whether OneUptime connects to CloudNativePG, which it does not while migrateFrom moves the data there before the cutover (oneuptime.postgres.onCnpg). */}}
 {{- $cnpg := set (deepCopy $.Values.postgresOperator.cnpg) "enabled" (eq (include "oneuptime.postgres.onCnpg" $) "true") }}
 {{- $pgbouncerEnabled := eq (include "oneuptime.pgbouncer.enabled" (dict "Values" $.Values)) "true" }}
@@ -5024,12 +5028,16 @@ spec:
           {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.ContainerSecurityContext "Pod" $.PodSecurityContext "User" "node" "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
+            {{- if not $.NoRuntimeSecrets }}
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- end }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.TerminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "ExtraEnv" $.ExtraEnv) | nindent 12 }}
+            {{- if not $.NoRuntimeSecrets }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
             {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- if $.Env }}
             {{- range $key, $val := $.Env }}

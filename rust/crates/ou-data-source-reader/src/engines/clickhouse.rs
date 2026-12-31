@@ -317,8 +317,10 @@ fn with_json_format(statement: &str) -> String {
 pub struct ClickHouseHttpApi {
     connection: ClickHouseConnection,
     retry: DataSourceHttpRetry,
-    /// When the user profile has `readonly=1`, skip `readonly=2` and `max_execution_time`.
-    skip_settings: bool,
+    /// `Some(1)` tries `readonly=1` first (blocking inline `SETTINGS` inside queries),
+    /// falling back to `Some(2)` if the ClickHouse profile already forces `readonly=2`,
+    /// or `None` if the profile forbids setting `readonly`/`max_execution_time`.
+    readonly_mode: Option<u8>,
 }
 
 impl ClickHouseHttpApi {
@@ -326,7 +328,7 @@ impl ClickHouseHttpApi {
         Self {
             connection,
             retry: DataSourceHttpRetry::new(transport, classify_clickhouse_answer, "ClickHouse"),
-            skip_settings: false,
+            readonly_mode: Some(1),
         }
     }
 
@@ -368,16 +370,18 @@ impl ClickHouseHttpApi {
         params: &[String],
         operation: &str,
     ) -> Result<Vec<Map<String, Value>>, EngineError> {
-        let first = self
-            .execute_once(statement, params, operation, !self.skip_settings)
-            .await;
-        match first {
-            Ok(rows) => Ok(rows),
-            Err(err) if !self.skip_settings && is_readonly_refusal(&err.message) => {
-                self.skip_settings = true;
-                self.execute_once(statement, params, operation, false).await
+        loop {
+            let mode = self.readonly_mode;
+            match self.execute_once(statement, params, operation, mode).await {
+                Ok(rows) => return Ok(rows),
+                Err(err) if mode.is_some() && is_readonly_refusal(&err.message) => {
+                    self.readonly_mode = match mode {
+                        Some(1) => Some(2),
+                        _ => None,
+                    };
+                }
+                Err(err) => return Err(err),
             }
-            Err(err) => Err(err),
         }
     }
 
@@ -386,11 +390,11 @@ impl ClickHouseHttpApi {
         statement: &str,
         params: &[String],
         operation: &str,
-        include_settings: bool,
+        readonly_mode: Option<u8>,
     ) -> Result<Vec<Map<String, Value>>, EngineError> {
         let mut query_pairs: Vec<(String, String)> = Vec::new();
-        if include_settings {
-            query_pairs.push(("readonly".to_string(), "2".to_string()));
+        if let Some(readonly) = readonly_mode {
+            query_pairs.push(("readonly".to_string(), readonly.to_string()));
             query_pairs.push((
                 "max_execution_time".to_string(),
                 CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS.to_string(),
@@ -1264,9 +1268,9 @@ mod tests {
         assert_eq!(view_edges.len(), 1);
         assert_eq!(view_edges[0].upstream_database.as_deref(), Some("raw"));
 
-        // ClickHouseHttpApi: readonly=1 fallback retry, non-JSON error, HTTP error with query-id, transport error.
+        // ClickHouseHttpApi: readonly=1 -> readonly=2 -> no-settings fallback retry, non-JSON error, HTTP error with query-id, transport error.
         let ch_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, before| {
-            if req.url.contains("readonly=2") && before == 0 {
+            if (req.url.contains("readonly=1") || req.url.contains("readonly=2")) && before < 2 {
                 Ok(HttpResponse::new(
                     403,
                     "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode. (READONLY)",

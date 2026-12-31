@@ -99,7 +99,7 @@ setup_nodejs() {
         if [[ "$OSTYPE" == "darwin"* ]]; then
             brew install nodejs
         else
-            curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v${NVM_VERSION}/install.sh | bash
+            curl -fsSL "https://raw.githubusercontent.com/nvm-sh/nvm/v${NVM_VERSION}/install.sh" | bash
             export NVM_DIR="$([ -z "${XDG_CONFIG_HOME-}" ] && printf %s "${HOME}/.nvm" || printf %s "${XDG_CONFIG_HOME}/nvm")"
             # shellcheck disable=SC1090
             [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
@@ -122,7 +122,7 @@ setup_nodejs() {
 setup_docker() {
     if ! command_exists docker; then
         print_info "Installing Docker..."
-        sudo curl -sSL https://get.docker.com/ | sh
+        sudo curl -fsSL https://get.docker.com/ | sh
         sudo usermod -aG docker "${USER}"
     fi
 
@@ -137,9 +137,17 @@ setup_docker() {
     if ! command_exists docker-compose && ! docker compose version >/dev/null 2>&1; then
         print_info "Installing Docker Compose..."
         mkdir -p /usr/local/lib/docker/cli-plugins
-        sudo curl -SL "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-$(uname -s)-$(uname -m)" \
-            -o /usr/local/lib/docker/cli-plugins/docker-compose
-        sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+        local COMPOSE_TMP
+        COMPOSE_TMP=$(mktemp)
+        if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-$(uname -s)-$(uname -m)" \
+            -o "$COMPOSE_TMP"; then
+            rm -f "$COMPOSE_TMP"
+            print_error "Failed to download docker-compose v${DOCKER_COMPOSE_VERSION}."
+            return 1
+        fi
+        sudo install -m 755 "$COMPOSE_TMP" /usr/local/lib/docker/cli-plugins/docker-compose
+        rm -f "$COMPOSE_TMP"
     fi
 }
 
@@ -176,6 +184,25 @@ setup_gomplate() {
             rm -f "$GOMPLATE_TMP"
             print_error "Downloaded gomplate is not a valid binary (got an error page?)."
             return 1
+        fi
+        # Verify pinned SHA-256 digest (matching .github/actions/setup-gomplate/action.yml).
+        local EXPECTED_SHA256=""
+        case "$(uname -s)-$ARCHITECTURE" in
+            "Linux-amd64") EXPECTED_SHA256="edd7e578094a08e97552d002e84cce576b4df61bb6e29724c2026dc9c9afbc38" ;;
+            "Linux-arm64") EXPECTED_SHA256="d1fff4b99629fe9186c5ec2ecb1307a3370a1101343b457ef19ae947f2def480" ;;
+        esac
+        if [ -n "$EXPECTED_SHA256" ]; then
+            local ACTUAL_SHA256
+            if command_exists sha256sum; then
+                ACTUAL_SHA256=$(sha256sum "$GOMPLATE_TMP" | awk '{print $1}')
+            else
+                ACTUAL_SHA256=$(shasum -a 256 "$GOMPLATE_TMP" | awk '{print $1}')
+            fi
+            if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+                rm -f "$GOMPLATE_TMP"
+                print_error "gomplate SHA-256 mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})."
+                return 1
+            fi
         fi
         sudo install -m 755 "$GOMPLATE_TMP" /usr/local/bin/gomplate
         rm -f "$GOMPLATE_TMP"

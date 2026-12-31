@@ -2122,8 +2122,9 @@ mod tests {
             Some(TEAM),
         )]);
         assert_eq!(owned_only_team_ids(table("Label")?, &labels, update), None);
-        // A create every caller may make - a status page's subscriber, which Public creates -
-        // is not limited to what its maker owns.
+        // StatusPageSubscriber no longer grants Public create on the generic BaseAPI
+        // (public subscriptions go through the verified subscribe route), so an owned-scoped
+        // CreateStatusPageSubscriber grant stays scoped to the caller's team.
         let subscribes = caller_with(vec![team_row(
             "CreateStatusPageSubscriber",
             PermissionScope::Owned,
@@ -2131,7 +2132,20 @@ mod tests {
         )]);
         let subscribers = table("StatusPageSubscriber")?;
         let create = DatabaseRequestType::Create;
-        assert_eq!(owned_only_team_ids(subscribers, &subscribes, create), None);
+        assert_eq!(
+            owned_only_team_ids(subscribers, &subscribes, create),
+            Some(vec![uuid(TEAM)?])
+        );
+        // A permission set that includes Public is never narrowed to owned teams.
+        assert_eq!(
+            owned_only_team_ids_for_permissions(
+                subscribers,
+                &subscribes,
+                create,
+                &["Public", "CreateStatusPageSubscriber"],
+            ),
+            None
+        );
         Ok(())
     }
 

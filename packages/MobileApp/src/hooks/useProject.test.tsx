@@ -8,6 +8,7 @@ import {
 import { describe, expect, test, beforeEach } from "@jest/globals";
 import { ProjectProvider, useProject, useActiveProject } from "./useProject";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import { setServerUrl } from "../storage/serverUrl";
 import { clearTokens } from "../storage/keychain";
 import { fetchProjects } from "../api/projects";
@@ -190,11 +191,13 @@ describe("A single remembered project", () => {
       refreshToken: "refresh",
       refreshTokenExpiresAt: "2099-01-01",
     });
-    await AsyncStorage.setItem("com.oneuptime.oncall.tokens", storedTokens);
+    await SecureStore.setItemAsync("com.oneuptime.oncall.tokens", storedTokens);
     const tokenRead: Deferred<string | null> = createDeferred<string | null>();
-    const getItemMock: jest.MockedFunction<typeof AsyncStorage.getItem> =
-      AsyncStorage.getItem as jest.MockedFunction<typeof AsyncStorage.getItem>;
-    const originalGet: typeof AsyncStorage.getItem =
+    const getItemMock: jest.MockedFunction<typeof SecureStore.getItemAsync> =
+      SecureStore.getItemAsync as jest.MockedFunction<
+        typeof SecureStore.getItemAsync
+      >;
+    const originalGet: typeof SecureStore.getItemAsync =
       getItemMock.getMockImplementation()!;
     getItemMock.mockImplementation((key: string) => {
       return key === "com.oneuptime.oncall.tokens"

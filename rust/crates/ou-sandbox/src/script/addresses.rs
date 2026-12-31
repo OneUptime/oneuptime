@@ -1,8 +1,14 @@
 //! `URL` and `URLSearchParams`, as the URL standard has them.
 
 use crate::error::SandboxError;
+use crate::host::MemoryTracker;
 use ou_config::js_json::{self, JsObject, JsValue};
 use url::{form_urlencoded, quirks, Url};
+
+/// Maximum query pairs materialized by `URLSearchParams` in one host call.
+const MAX_QUERY_PAIRS: usize = 65_536;
+/// Maximum serialized JSON bytes for `URLSearchParams` pairs in one host call.
+const MAX_QUERY_JSON_BYTES: usize = 16 * 1024 * 1024;
 
 /// The parts of the address `text`, in JSON. `base` is empty, or a `b` and the address that `text`
 /// starts from.
@@ -61,11 +67,40 @@ fn parts_of(url: &Url) -> String {
     js_json::stringify(&JsObject::from(parts).into())
 }
 
-/// The names and values of a query, in JSON.
-pub(super) fn pairs_of(query: &[u8]) -> String {
-    let pairs = form_urlencoded::parse(query)
-        .map(|(name, value)| JsValue::Array(vec![JsValue::from(&*name), JsValue::from(&*value)]));
-    js_json::stringify(&JsValue::Array(pairs.collect()))
+/// The names and values of a query, in JSON, streamed with incremental memory accounting.
+pub(super) fn pairs_of(query: &[u8], memory: &MemoryTracker) -> Result<String, SandboxError> {
+    let mut out = String::from("[");
+    let mut count = 0usize;
+    let mut checked = 0usize;
+    for (name, value) in form_urlencoded::parse(query) {
+        count += 1;
+        if count > MAX_QUERY_PAIRS {
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: MAX_QUERY_JSON_BYTES,
+                attempted_bytes: out.len().saturating_add(1),
+            });
+        }
+        if count > 1 {
+            out.push(',');
+        }
+        out.push('[');
+        out.push_str(&js_json::stringify(&JsValue::from(&*name)));
+        out.push(',');
+        out.push_str(&js_json::stringify(&JsValue::from(&*value)));
+        out.push(']');
+        if out.len() > MAX_QUERY_JSON_BYTES {
+            return Err(SandboxError::MemoryLimitExceeded {
+                limit_bytes: MAX_QUERY_JSON_BYTES,
+                attempted_bytes: out.len(),
+            });
+        }
+        if out.len() > checked {
+            checked = (2 * out.len()).max(64 * 1024);
+            memory.ensure_room(checked)?;
+        }
+    }
+    out.push(']');
+    Ok(out)
 }
 
 /// The query of names and values in JSON.

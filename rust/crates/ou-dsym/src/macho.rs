@@ -254,6 +254,9 @@ fn read_universal_file(
     }
 
     let mut files = Vec::new();
+    let mut slice_ranges: Vec<(u64, u64)> = Vec::with_capacity(count);
+    let mut total_symbol_bytes: usize = 0;
+    const MAX_UNIVERSAL_SYMBOL_BYTES: usize = 64 * 1024 * 1024;
     for index in 0..count {
         let entry = (FAT_HEADER_SIZE + index * entry_size) as u64;
         let architecture =
@@ -276,6 +279,16 @@ fn read_universal_file(
                 "{binary_name} is truncated: its {architecture} slice runs past the end of the file."
             ));
         };
+        let end_u64 = offset.saturating_add(size);
+        if slice_ranges
+            .iter()
+            .any(|&(prev_start, prev_end)| offset < prev_end && prev_start < end_u64)
+        {
+            return Err(format!(
+                "{binary_name} is corrupt: its {architecture} slice overlaps another architecture slice."
+            ));
+        }
+        slice_ranges.push((offset, end_u64));
         if !is_thin_mach_o(slice_bytes) {
             return Err(format!(
                 "{binary_name} is corrupt: its {architecture} slice is not a Mach-O file."
@@ -286,7 +299,20 @@ fn read_universal_file(
             label: format!("{binary_name} ({architecture})"),
             whole: "its slice",
         };
-        files.extend(read_slice(&slice, binary_name)?);
+        if let Some(parsed) = read_slice(&slice, binary_name)? {
+            let slice_sym_bytes: usize = parsed
+                .symbols
+                .iter()
+                .map(|s| s.name.len().saturating_add(24))
+                .sum();
+            total_symbol_bytes = total_symbol_bytes.saturating_add(slice_sym_bytes);
+            if total_symbol_bytes > MAX_UNIVERSAL_SYMBOL_BYTES {
+                return Err(format!(
+                    "{binary_name} is corrupt: its decoded symbol names exceed the maximum allowed size."
+                ));
+            }
+            files.push(parsed);
+        }
     }
     Ok(files)
 }
@@ -637,14 +663,21 @@ struct SymbolNames<'a, 'b> {
     cache: HashMap<u32, String>,
 }
 
+/// Absolute ceiling on cumulative symbol name bytes decoded for a single Mach-O slice (64 MiB).
+const MAX_SLICE_DECODED_SYMBOL_BYTES: u64 = 64 * 1024 * 1024;
+
 impl<'a, 'b> SymbolNames<'a, 'b> {
     fn new(slice: &'a Slice<'b>, table: SymbolTable) -> Self {
         let strings_offset = u64::from(table.strings_offset);
+        let budget = (u64::from(table.strings_size)
+            .saturating_mul(2)
+            .saturating_add(MAX_NAME_BYTES))
+        .min(MAX_SLICE_DECODED_SYMBOL_BYTES);
         Self {
             slice,
             strings_offset,
             strings_end: strings_offset + u64::from(table.strings_size),
-            budget: u64::from(table.strings_size) * 2 + MAX_NAME_BYTES,
+            budget,
             bytes_read: 0,
             cache: HashMap::new(),
         }
@@ -652,6 +685,12 @@ impl<'a, 'b> SymbolNames<'a, 'b> {
 
     fn read(&mut self, string_index: u32) -> Result<String, String> {
         if let Some(name) = self.cache.get(&string_index) {
+            self.bytes_read = self.bytes_read.saturating_add(name.len() as u64);
+            if self.bytes_read > self.budget {
+                return Err(self
+                    .slice
+                    .corrupt("its symbols' names add up to more than twice its string table"));
+            }
             return Ok(name.clone());
         }
         let bytes = self.slice.bytes;
@@ -665,7 +704,7 @@ impl<'a, 'b> SymbolNames<'a, 'b> {
             end += 1;
         }
 
-        self.bytes_read += end - start;
+        self.bytes_read = self.bytes_read.saturating_add(end - start);
         if self.bytes_read > self.budget {
             return Err(self
                 .slice

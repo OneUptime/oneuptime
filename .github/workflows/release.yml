@@ -282,7 +282,17 @@ jobs:
     steps:
 
       - name: Install Helm
-        run: curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: |
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in
+            X64) arch=amd64; sha="ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd" ;;
+            ARM64) arch=arm64; sha="7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e" ;;
+            *) echo "Unsupported arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.17.3-linux-${arch}.tar.gz"
+          echo "${sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
 
       - uses: actions/checkout@v4
         with:
@@ -369,23 +379,36 @@ jobs:
     steps:
 
       - name: Install Helm
-        run: curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: |
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in
+            X64) arch=amd64; sha="ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd" ;;
+            ARM64) arch=arm64; sha="7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e" ;;
+            *) echo "Unsupported arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.17.3-linux-${arch}.tar.gz"
+          echo "${sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
 
       - uses: actions/checkout@v4
         with:
           sparse-checkout: HelmChart/Public
 
       - name:  Build and Package Helm chart
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          HELM_CHART_GITHUB_REPO_DEPLOY_KEY: ${{ secrets.HELM_CHART_GITHUB_REPO_DEPLOY_KEY }}
         run: |
           cd ..
-          echo '${{ secrets.GPG_PRIVATE_KEY }}' > private.key
+          (umask 077 && printf '%s\n' "$GPG_PRIVATE_KEY" > private.key)
           gpg --import private.key || true
-          rm private.key
+          rm -f private.key
           echo "GPG key imported successfully"
           gpg --export-secret-keys >~/.gnupg/secring.gpg
           echo "GPG key exported successfully"
           eval `ssh-agent -s`
-          ssh-add - <<< '${{ secrets.HELM_CHART_GITHUB_REPO_DEPLOY_KEY }}'
+          ssh-add - <<< "$HELM_CHART_GITHUB_REPO_DEPLOY_KEY"
           git clone git@github.com:OneUptime/helm-chart.git
           # The charts of this version the repository lacks: the only ones
           # packaged and copied (see the job). One it has stays as it is,
@@ -555,9 +578,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -608,9 +629,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -667,9 +686,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -728,7 +745,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # This job only runs `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -778,9 +795,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -831,9 +846,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -884,9 +897,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -943,9 +954,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -996,9 +1005,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1056,9 +1063,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1114,9 +1119,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1168,8 +1171,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -1212,8 +1214,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
         run: |
           echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
@@ -1272,9 +1273,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1325,9 +1324,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1386,7 +1383,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # This job only runs `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -1467,7 +1464,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker
 
@@ -1585,7 +1582,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-home-cache-strict-match: true
           cache-read-only: false
@@ -1595,7 +1592,7 @@ jobs:
 
       - name: Install grype
         id: grype
-        uses: anchore/scan-action/download-grype@v7
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
         with:
           grype-version: v0.124.0
 
@@ -1684,7 +1681,7 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
 
@@ -2238,7 +2235,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # This job only runs `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -2361,7 +2358,7 @@ jobs:
             .github/workflows
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Only `docker buildx imagetools inspect` runs here, as in
           # push-release-tags: no buildkit container to boot.
@@ -3612,7 +3609,7 @@ jobs:
         id: draft_release_1
         if: steps.published.outputs.published != 'true'
         continue-on-error: true
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: "${{needs.read-version.outputs.major_minor}}"
           commit: ${{ github.sha }}
@@ -3631,7 +3628,7 @@ jobs:
         id: draft_release_2
         if: steps.draft_release_1.outcome == 'failure'
         continue-on-error: true
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: "${{needs.read-version.outputs.major_minor}}"
           commit: ${{ github.sha }}
@@ -3649,7 +3646,7 @@ jobs:
       - name: Create draft release (final attempt)
         id: draft_release_3
         if: steps.draft_release_1.outcome == 'failure' && steps.draft_release_2.outcome == 'failure'
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: "${{needs.read-version.outputs.major_minor}}"
           commit: ${{ github.sha }}
@@ -3748,7 +3745,7 @@ jobs:
           echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
 
       - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
         with:
           syft-version: v1.58.0
 
@@ -3815,7 +3812,7 @@ jobs:
 
       - name: Install grype
         id: grype
-        uses: anchore/scan-action/download-grype@v7
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
         with:
           grype-version: v0.124.0
 
@@ -3856,7 +3853,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Keep the mobile app's Gradle home cache isolated from other Gradle
           # projects in the monorepo (such as agents/AndroidAgent) and let
@@ -4068,7 +4065,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Keep the Android agent's Gradle home cache isolated from other
           # Gradle projects in the monorepo (such as packages/MobileApp) and
@@ -5332,7 +5329,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         if: steps.secrets.outputs.publish == 'true'
         with:
           gradle-home-cache-strict-match: true
@@ -5421,7 +5418,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Keep the mobile app's Gradle home cache isolated from other Gradle
           # projects in the monorepo (such as agents/AndroidAgent) and let
@@ -5468,7 +5465,7 @@ jobs:
           retention-days: 90
 
       - name: Upload AAB to Google Play Store
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.oneuptime.oncall

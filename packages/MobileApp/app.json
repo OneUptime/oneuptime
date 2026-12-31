@@ -82,6 +82,7 @@
           }
         }
       ],
+      "./plugins/withBackupDisabled",
       "./plugins/withFoldableContinuity",
       "./plugins/withOptionalHardwareFeatures",
       "./plugins/withPageSizeSafeLibraries"

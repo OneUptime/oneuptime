@@ -560,6 +560,7 @@ tests:
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.remediation.enabled: true
+      aiAgent.remediation.nodeOperations: true
     asserts:
       - hasDocuments:
           count: 8
@@ -742,6 +743,33 @@ tests:
               name: oneuptime-agent-kubernetes-agent-ai-agent
               namespace: oneuptime
 
+  - it: keeps node operations off by default when remediation is enabled without explicit opt-in
+    set:
+      aiAgent.enabled: true
+      clusterName: prod-us
+      oneuptime.url: https://oneuptime.example.com
+      oneuptime.apiKey: key-123
+      aiAgent.remediation.enabled: true
+    asserts:
+      # SA, read role + binding, remediation role + binding, Deployment — no node role or binding.
+      - hasDocuments:
+          count: 6
+      - documentIndex: 5
+        isKind:
+          of: Deployment
+      - documentIndex: 5
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_KUBECTL_ALLOW_WRITES
+            value: "true"
+      - documentIndex: 5
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS
+            value: "false"
+
   - it: binds the remediation role only in the listed namespaces, never cluster-wide, and tells the agent the list
     set:
       aiAgent.enabled: true
@@ -749,6 +777,7 @@ tests:
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
       aiAgent.remediation.enabled: true
+      aiAgent.remediation.nodeOperations: true
       aiAgent.remediation.namespaces:
         - prod
         - web
@@ -867,7 +896,7 @@ tests:
       aiAgent.remediation.namespaces: []
     asserts:
       - hasDocuments:
-          count: 8
+          count: 6
       - documentIndex: 4
         isKind:
           of: ClusterRoleBinding
@@ -875,7 +904,7 @@ tests:
         equal:
           path: roleRef.name
           value: oneuptime-agent-kubernetes-agent-ai-agent-remediation
-      - documentIndex: 7
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -915,7 +944,7 @@ tests:
     asserts:
       # Two RoleBindings with one name in one namespace would fail the apply.
       - hasDocuments:
-          count: 8
+          count: 6
       - documentIndex: 4
         isKind:
           of: RoleBinding
@@ -923,7 +952,7 @@ tests:
         equal:
           path: metadata.namespace
           value: prod
-      - documentIndex: 7
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -1386,6 +1415,7 @@ tests:
       oneuptime.apiKey: key-123
       fullnameOverride: agent-x
       aiAgent.remediation.enabled: true
+      aiAgent.remediation.nodeOperations: true
       aiAgent.remediation.namespaces:
         - web
     asserts:
@@ -2123,7 +2153,7 @@ tests:
             - *readMetrics
             - *accessReviews
 
-  - it: renders the documented --set aiAgent.remediation.enabled=true on a release from a chart before aiAccess, cluster-wide with node operations on
+  - it: renders the documented --set aiAgent.remediation.enabled=true on a release from a chart before aiAccess, cluster-wide with node operations off by default
     values:
       - values/pre-ai-set-remediation.yaml
     set:
@@ -2131,11 +2161,10 @@ tests:
       oneuptime.url: https://oneuptime.example.com
       oneuptime.apiKey: key-123
     asserts:
-      # No namespaces and no nodeOperations key: the same eight documents a
-      # fresh `--set aiAgent.remediation.enabled=true` renders, and the same
-      # image and resources.
+      # No namespaces and no nodeOperations key: six documents (node operations
+      # require explicit opt-in), with the new image and resources.
       - hasDocuments:
-          count: 8
+          count: 6
       - documentIndex: 3
         equal:
           path: rules
@@ -2145,22 +2174,18 @@ tests:
           of: ClusterRoleBinding
       - documentIndex: 5
         equal:
-          path: rules
-          value: *nodeRules
-      - documentIndex: 7
-        equal:
           path: spec.template.spec.containers[0].image
           value: oneuptime/agent:release
-      - documentIndex: 7
+      - documentIndex: 5
         equal:
           path: spec.template.spec.containers[0].resources.limits.memory
           value: 128Mi
-      - documentIndex: 7
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS
-            value: "true"
+            value: "false"
 
   - it: comes up on, read-only, with the NEW image on a 14.0.x release that stored aiAccess.enabled=false and the Runner image
     values:
@@ -2716,9 +2741,10 @@ tests:
       oneuptime.apiKey: key-123
       aiAgent.fixes: ask-for-approval
     asserts:
-      # The same eight documents as aiAgent.remediation.enabled=true.
+      # The same six documents as aiAgent.remediation.enabled=true (node
+      # operations stay off unless explicitly opted in).
       - hasDocuments:
-          count: 8
+          count: 6
       - documentIndex: 3
         equal:
           path: metadata.name
@@ -2730,25 +2756,31 @@ tests:
         equal:
           path: roleRef.name
           value: oneuptime-agent-kubernetes-agent-ai-agent-remediation
-      - documentIndex: 7
+      - documentIndex: 5
         isKind:
           of: Deployment
-      - documentIndex: 7
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ONEUPTIME_KUBECTL_ALLOW_WRITES
             value: "true"
+      - documentIndex: 5
+        contains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: ONEUPTIME_KUBECTL_ALLOW_NODE_OPERATIONS
+            value: "false"
       # Investigation is named too, at its default, so the pod says exactly
       # what the agent reports.
-      - documentIndex: 7
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:
             name: ONEUPTIME_AI_INVESTIGATION
             value: "true"
           count: 1
-      - documentIndex: 7
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:
@@ -2897,8 +2929,8 @@ tests:
       aiAgent.remediation.enabled: true
     asserts:
       - hasDocuments:
-          count: 8
-      - documentIndex: 7
+          count: 6
+      - documentIndex: 5
         contains:
           path: spec.template.spec.containers[0].env
           content:

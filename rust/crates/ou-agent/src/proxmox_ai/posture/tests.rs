@@ -48,7 +48,7 @@ async fn the_look_says_which_version_answers_and_how_the_cluster_is() -> TestRes
         ("tokenId", json!(TOKEN_ID)),
         ("tokenSource", json!("PVE_API_TOKEN_ID")),
         ("agentTokenConfigured", json!(false)),
-        ("tlsVerified", json!(false)),
+        ("tlsVerified", json!(true)),
         ("nodes", json!(3)),
         ("onlineNodes", json!(2)),
         ("quorate", json!(true)),

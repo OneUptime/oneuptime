@@ -72,7 +72,8 @@ pub use alt_callbacks::{
     map_sinch_sms_status, map_sip_voice_gateway_outcome, map_telnyx_call_status,
     map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
     parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
-    provider_kind_db_name, verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
+    provider_kind_db_name, verify_sinch_voice_callback_signature,
+    verify_sinch_voice_callback_signature_at, verify_telnyx_webhook_signature,
     verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
 };
 pub use incoming_call::{

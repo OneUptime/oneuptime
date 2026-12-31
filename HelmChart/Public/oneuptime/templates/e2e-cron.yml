@@ -38,7 +38,7 @@ spec:
             env:
               {{- /* The merged extraEnv, so env.common leaves out a LOG_LEVEL it sets (#13019). Given Root, each list starts from ssl.trustedCaBundle's entry (templates/_trusted-ca.tpl). */}}
               {{- $e2eExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.cronJobs.e2e.extraEnv "Root" $) }}
-              {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "ExtraEnv" $e2eExtraEnv) | nindent 14 }}
+              {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true "WithoutGlobalRunner" true "ExtraEnv" $e2eExtraEnv) | nindent 14 }}
               - name: E2E_TEST_IS_USER_REGISTERED
                 value: {{ $.Values.cronJobs.e2e.isUserRegistered | quote }}
               - name: E2E_TEST_REGISTERED_USER_EMAIL

@@ -5,6 +5,7 @@ import axios, {
   type InternalAxiosRequestConfig,
 } from "axios";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import { AppState } from "react-native";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 import {
@@ -1182,13 +1183,13 @@ describe("signing out while the session is renewed", () => {
   test("a sign-out whose tokens could not be removed from storage leaves nothing to bring the session back: no request renews it", async () => {
     captureRevokes(false);
 
-    const removeItem: jest.SpyInstance = jest
-      .spyOn(AsyncStorage, "removeItem")
+    const deleteItem: jest.SpyInstance = jest
+      .spyOn(SecureStore, "deleteItemAsync")
       .mockRejectedValueOnce(new Error("Storage refused"));
 
     await logout();
 
-    expect(removeItem).toHaveBeenCalled();
+    expect(deleteItem).toHaveBeenCalled();
 
     // The old tokens are still in storage, and a read puts them back in use...
     expect((await getTokens())?.refreshToken).toBe("refresh-at-sign-in");
@@ -1260,6 +1261,9 @@ describe("a renewal that lands after the tokens changed", () => {
     await waitForSessionRenewal();
 
     expect(await getTokens()).toBeNull();
+    expect(
+      await SecureStore.getItemAsync("com.oneuptime.oncall.tokens"),
+    ).toBeNull();
     expect(
       await AsyncStorage.getItem("com.oneuptime.oncall.tokens"),
     ).toBeNull();

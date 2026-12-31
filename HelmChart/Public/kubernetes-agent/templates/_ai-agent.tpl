@@ -33,7 +33,7 @@ never revoke it.
                       is off.
   allowNodeOperations allowWrites AND (aiAgent.remediation.nodeOperations when
                       it is a bool, else aiAccess.remediation.nodeOperations
-                      when it is a bool, else true). Sprig's `default` treats
+                      when it is a bool, else false). Sprig's `default` treats
                       an explicit false as empty, so kinds are tested instead.
   writeNamespaces     aiAgent.remediation.namespaces when the key is present
                       (an empty list means cluster-wide), else
@@ -137,7 +137,7 @@ chart (collector included) over a namespace list no RoleBinding will use.
 {{- $fixes = ternary "ask-for-approval" "off" $allowWrites -}}
 {{- end }}
 {{- $aiSettingsConfigured := or $investigationSet $fixesSet -}}
-{{- $nodeOperations := true -}}
+{{- $nodeOperations := false -}}
 {{- if kindIs "bool" $legacyRemediation.nodeOperations }}
 {{- $nodeOperations = $legacyRemediation.nodeOperations -}}
 {{- end }}

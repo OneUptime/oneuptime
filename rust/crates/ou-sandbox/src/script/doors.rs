@@ -115,6 +115,9 @@ pub(super) struct Doors {
     formats: Formats,
 }
 
+/// Maximum JSON byte length accepted for metric attributes before deserializing.
+const MAX_METRIC_ATTRIBUTE_BYTES: usize = 64 * 1024;
+
 impl Doors {
     pub(super) fn new(host: Arc<HostRuntime>, waiting: Arc<Mutex<Waiting>>) -> Self {
         Self {
@@ -125,9 +128,14 @@ impl Doors {
     }
 
     fn metric(&self, given: Given<'_>) {
-        let attributes = match js_json::from_str(&given.text(2)) {
-            Ok(Value::Object(attributes)) => Some(attributes),
-            _ => None,
+        let raw_attrs = given.bytes(2);
+        let attributes = if raw_attrs.len() <= MAX_METRIC_ATTRIBUTE_BYTES {
+            match js_json::from_str(&given.text(2)) {
+                Ok(Value::Object(attributes)) => Some(attributes),
+                _ => None,
+            }
+        } else {
+            None
         };
         self.host
             .record_metric(&given.text(0), given.number(1), attributes);
@@ -212,7 +220,7 @@ impl Host for Doors {
                 &given.text(1),
                 &given.text(2),
             )?),
-            "query" => text(addresses::pairs_of(given.bytes(0))),
+            "query" => text(addresses::pairs_of(given.bytes(0), &self.host.memory)?),
             "query of" => text(addresses::query_of(&given.text(0))),
             "no room" => {
                 self.host.memory.ensure_room(ENGINE_BYTES)?;

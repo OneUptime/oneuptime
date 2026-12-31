@@ -160,7 +160,7 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     subscriberEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberPhone: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberWebhook: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    subscriberWebhook: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "ReadStatusPageSubscriber"], update: TABLE_UPDATE } },
     subscriptionConfirmationToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, serverOwned: "always", access: { create: TABLE_CREATE } },
     unsubscribedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },

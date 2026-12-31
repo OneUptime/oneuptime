@@ -56,6 +56,70 @@ fn redact_hashed_value(value: Value) -> Value {
     }
 }
 
+/// Recursively redacts hashed non-`shownOnce` columns on `value` for CSV export,
+/// including nested `Entity` and `EntityArray` relation payloads up to `MAX_RELATION_DEPTH`.
+pub(crate) fn redact_hashed_value_for_column(
+    table: &PgTableDescriptor,
+    key: &str,
+    value: &Value,
+) -> Value {
+    redact_hashed_for_column_depth(table, key, value, 0)
+}
+
+fn redact_hashed_row_depth(
+    table: &PgTableDescriptor,
+    row: &Map<String, Value>,
+    depth: usize,
+) -> Value {
+    let mut out = Map::with_capacity(row.len());
+    for (k, v) in row {
+        out.insert(
+            k.clone(),
+            redact_hashed_for_column_depth(table, k, v, depth),
+        );
+    }
+    Value::Object(out)
+}
+
+fn redact_hashed_for_column_depth(
+    table: &PgTableDescriptor,
+    key: &str,
+    value: &Value,
+    depth: usize,
+) -> Value {
+    if value.is_null() {
+        return Value::Null;
+    }
+    if is_redacted_hashed_column(table, key) {
+        return redact_hashed_value(value.clone());
+    }
+    if depth < MAX_RELATION_DEPTH {
+        if let Some(rel) = table.relations().iter().find(|r| r.property_name == key) {
+            if let Some(target) = find_pg_table(rel.target_table) {
+                match value {
+                    Value::Object(child) if !map_is_already_typed_envelope(child) => {
+                        return redact_hashed_row_depth(target, child, depth + 1);
+                    }
+                    Value::Array(items) => {
+                        let redacted_items = items
+                            .iter()
+                            .map(|item| match item {
+                                Value::Object(child) if !map_is_already_typed_envelope(child) => {
+                                    redact_hashed_row_depth(target, child, depth + 1)
+                                }
+                                other => other.clone(),
+                            })
+                            .collect();
+                        return Value::Array(redacted_items);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    value.clone()
+}
+
 /// Encodes a single `PgRow` for HTTP JSON responses (`create`, `get-list`,
 /// `get-item`), wrapping typed scalar columns and nested relation rows in
 /// their OneUptime `{ "_type": ..., "value": ... }` envelopes.

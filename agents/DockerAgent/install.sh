@@ -146,6 +146,10 @@ docker run -d \
     --name oneuptime-docker-agent \
     --user 0:0 \
     --restart unless-stopped \
+    --read-only \
+    --tmpfs /tmp \
+    --cap-drop=ALL \
+    --security-opt=no-new-privileges:true \
     --memory 640m \
     -v /var/run/docker.sock:/var/run/docker.sock:ro \
     -v /var/lib/docker/containers:/var/lib/docker/containers:ro \
@@ -190,6 +194,8 @@ install_ai_agent() {
         --restart unless-stopped \
         --read-only \
         --tmpfs /tmp \
+        --cap-drop=ALL \
+        --security-opt=no-new-privileges:true \
         -v /var/run/docker.sock:/var/run/docker.sock:ro \
         -e ONEUPTIME_URL="$ONEUPTIME_URL" \
         -e ONEUPTIME_INGESTION_KEY \

@@ -336,7 +336,7 @@ tests:
 
   - it: refuses externalClickhouse.password with externalClickhouse.existingSecret.name
     templates:
-      - templates/nginx.yaml
+      - templates/migrate-job.yaml
     set:
       clickhouse.enabled: false
       externalClickhouse.host: clickhouse.example.com
@@ -348,7 +348,7 @@ tests:
 
   - it: refuses externalValkey.password with externalValkey.existingSecret.name
     templates:
-      - templates/nginx.yaml
+      - templates/migrate-job.yaml
     set:
       valkey.enabled: false
       externalValkey.host: cache.example.com

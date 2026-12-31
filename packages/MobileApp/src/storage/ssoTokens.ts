@@ -1,4 +1,4 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import { deleteSecureItem, getSecureItem, setSecureItem } from "./secureStore";
 import { isJwtExpired } from "../utils/jwt";
 
 const STORAGE_KEY: string = "oneuptime_sso_tokens";
@@ -23,7 +23,7 @@ export async function storeSsoToken(
   const tokens: Record<string, string> = await getSsoTokens();
   tokens[projectId] = token;
   cachedSsoTokens = tokens;
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+  await setSecureItem(STORAGE_KEY, JSON.stringify(tokens));
 }
 
 /**
@@ -33,7 +33,7 @@ export async function storeSsoToken(
  */
 export async function storeGlobalSsoToken(token: string): Promise<void> {
   cachedGlobalSsoToken = token;
-  await AsyncStorage.setItem(GLOBAL_STORAGE_KEY, token);
+  await setSecureItem(GLOBAL_STORAGE_KEY, token);
 }
 
 /*
@@ -45,7 +45,7 @@ export async function storeGlobalSsoToken(token: string): Promise<void> {
  */
 
 export async function getSsoTokens(): Promise<Record<string, string>> {
-  const value: string | null = await AsyncStorage.getItem(STORAGE_KEY);
+  const value: string | null = await getSecureItem(STORAGE_KEY);
 
   if (!value) {
     cachedSsoTokens = {};
@@ -83,20 +83,20 @@ export async function getSsoTokens(): Promise<Record<string, string>> {
 
   // Write back only when something actually lapsed, to keep reads cheap.
   if (evictedAny) {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(live));
+    await setSecureItem(STORAGE_KEY, JSON.stringify(live));
   }
 
   return live;
 }
 
 export async function getGlobalSsoToken(): Promise<string | null> {
-  const value: string | null = await AsyncStorage.getItem(GLOBAL_STORAGE_KEY);
+  const value: string | null = await getSecureItem(GLOBAL_STORAGE_KEY);
 
   if (!value || isJwtExpired(value)) {
     cachedGlobalSsoToken = null;
 
     if (value) {
-      await AsyncStorage.removeItem(GLOBAL_STORAGE_KEY);
+      await deleteSecureItem(GLOBAL_STORAGE_KEY);
     }
 
     return null;
@@ -110,12 +110,12 @@ export async function removeSsoToken(projectId: string): Promise<void> {
   const tokens: Record<string, string> = await getSsoTokens();
   delete tokens[projectId];
   cachedSsoTokens = tokens;
-  await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+  await setSecureItem(STORAGE_KEY, JSON.stringify(tokens));
 }
 
 export async function removeGlobalSsoToken(): Promise<void> {
   cachedGlobalSsoToken = null;
-  await AsyncStorage.removeItem(GLOBAL_STORAGE_KEY);
+  await deleteSecureItem(GLOBAL_STORAGE_KEY);
 }
 
 export async function clearAllSsoTokens(): Promise<void> {
@@ -123,8 +123,8 @@ export async function clearAllSsoTokens(): Promise<void> {
   cachedGlobalSsoToken = null;
   // Attempt both removals even when one storage key cannot be deleted.
   try {
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    await deleteSecureItem(STORAGE_KEY);
   } finally {
-    await AsyncStorage.removeItem(GLOBAL_STORAGE_KEY);
+    await deleteSecureItem(GLOBAL_STORAGE_KEY);
   }
 }

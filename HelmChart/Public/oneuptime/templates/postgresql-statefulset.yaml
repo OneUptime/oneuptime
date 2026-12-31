@@ -136,7 +136,7 @@ spec:
         - name: PGDATA
           value: "/var/lib/postgresql/data/data"
         - name: POSTGRES_INITDB_ARGS
-          value: "--auth-host=md5"
+          value: "--auth-host=scram-sha-256"
         {{- $pgSp := (.Values.postgresql.primary).startupProbe | default dict }}
         {{- if ne $pgSp.enabled false }}
         startupProbe:

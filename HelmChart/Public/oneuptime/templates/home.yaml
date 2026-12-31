@@ -110,11 +110,16 @@ spec:
           {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.home.containerSecurityContext "Pod" $.Values.home.podSecurityContext "User" "node" "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "ExtraEnv" $homeExtraEnv) | nindent 12 }}
+            {{- /* Least-privilege env: Home serves marketing/blog pages and reseller inquiries via ONEUPTIME_SECRET; it never reads DB/ClickHouse/Valkey/encryption/integration/runner secrets. */}}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true "WithoutGlobalRunner" true "ExtraEnv" $homeExtraEnv) | nindent 12 }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name "home")) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "ExtraEnv" $homeExtraEnv) | nindent 12 }}
+            {{- include "oneuptime.env.oneuptimeSecret" (dict "Values" $.Values "Release" $.Release) | nindent 12 }}
+            - name: DISABLE_MCP_OAUTH
+              value: {{ dig "disabled" false ($.Values.mcpOAuth | default dict) | squote }}
+            - name: TRUSTED_PROXY_HOPS
+              value: {{ include "oneuptime.trustedProxyHops" (dict "Values" $.Values "Release" $.Release) | squote }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
-            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret")) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
             - name: PORT

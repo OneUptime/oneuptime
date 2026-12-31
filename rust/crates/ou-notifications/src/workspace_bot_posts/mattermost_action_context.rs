@@ -8,11 +8,17 @@
 
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine as _;
+use chrono::Utc;
 use ou_crypto::{constant_time_eq_bytes, derive_purpose_key, hmac_sha256_bytes};
 use serde_json::{json, Map, Value};
+use uuid::Uuid;
 
 const CONTEXT_VERSION: u64 = 1;
+const DIALOG_STATE_VERSION: u64 = 2;
 const SIGNING_KEY_LABEL: &str = "mattermost-integration-action-context";
+const DIALOG_SIGNING_KEY_LABEL: &str = "mattermost-integration-dialog-state";
+/// Lifetime of a signed Mattermost interactive dialog state token (15 minutes).
+pub const MATTERMOST_DIALOG_STATE_TTL_SECS: i64 = 15 * 60;
 /// Maximum actions carried in one signed Mattermost action context (`MAX_ACTIONS_PER_CONTEXT`).
 pub const MAX_MATTERMOST_ACTIONS_PER_CONTEXT: usize = 25;
 const MAX_ACTION_ID_LENGTH: usize = 100;
@@ -217,42 +223,197 @@ pub fn verify_mattermost_action_press(
     })
 }
 
-/// Encodes a signed Mattermost interactive dialog `state` string
-/// (`MattermostActionContext.toDialogState`).
+fn sign_dialog_state(
+    token_signing_key: &str,
+    action: &MattermostPressedAction,
+    user_id: &str,
+    exp: i64,
+    jti: &str,
+) -> String {
+    let mut fields = vec![
+        json!(DIALOG_STATE_VERSION),
+        json!(action.team_id),
+        json!(action.action_id),
+        json!(action.value),
+        json!(user_id),
+        json!(exp),
+        json!(jti),
+    ];
+    if let Some(ch) = action.channel_id.as_deref() {
+        fields.push(json!(ch));
+    }
+    let payload = Value::Array(fields).to_string();
+    let derived = derive_purpose_key(token_signing_key, DIALOG_SIGNING_KEY_LABEL);
+    let mac = hmac_sha256_bytes(&derived, payload.as_bytes());
+    URL_SAFE_NO_PAD.encode(mac)
+}
+
+/// Verified Mattermost interactive dialog state bound to the opening user, expiry, and nonce.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedMattermostDialogState {
+    /// Verified action from the button press that opened the dialog.
+    pub action: MattermostPressedAction,
+    /// Opening Mattermost user ID bound to the dialog state.
+    pub user_id: String,
+    /// Unix epoch expiry timestamp (seconds).
+    pub exp: i64,
+    /// Single-use dialog state nonce (`jti`).
+    pub jti: String,
+}
+
+/// Encodes a signed Mattermost interactive dialog `state` string bound to the opening
+/// Mattermost `user_id`, an explicit expiration timestamp, and a unique nonce (`jti`),
+/// signed with a dedicated purpose key so button/menu contexts cannot be substituted.
 pub fn encode_mattermost_dialog_state(
     token_signing_key: &str,
     action: &MattermostPressedAction,
+    user_id: &str,
 ) -> Result<String, &'static str> {
-    let context = sign_mattermost_action_context(
-        token_signing_key,
-        &MattermostSignedActions {
-            team_id: action.team_id.clone(),
-            channel_id: action.channel_id.clone(),
-            actions: vec![MattermostAction {
-                action_id: action.action_id.clone(),
-                value: action.value.clone(),
-            }],
-        },
-    )?;
-    Ok(URL_SAFE_NO_PAD.encode(context.to_string().as_bytes()))
+    encode_mattermost_dialog_state_at(token_signing_key, action, user_id, Utc::now().timestamp())
 }
 
-/// Verifies a signed Mattermost interactive dialog `state` string
-/// (`MattermostActionContext.readDialogState`).
+/// Like [`encode_mattermost_dialog_state`], with an explicit current timestamp for deterministic tests.
+pub fn encode_mattermost_dialog_state_at(
+    token_signing_key: &str,
+    action: &MattermostPressedAction,
+    user_id: &str,
+    now_epoch_secs: i64,
+) -> Result<String, &'static str> {
+    if token_signing_key.is_empty() {
+        return Err("Token signing key is empty.");
+    }
+    validate_actions(&[MattermostAction {
+        action_id: action.action_id.clone(),
+        value: action.value.clone(),
+    }])?;
+    if !is_valid_mattermost_id(&action.team_id) {
+        return Err("Invalid Mattermost team ID.");
+    }
+    if let Some(ch) = action.channel_id.as_deref() {
+        if !is_valid_mattermost_id(ch) {
+            return Err("Invalid Mattermost channel ID.");
+        }
+    }
+    let user_id = user_id.trim();
+    if user_id.is_empty() || !is_valid_mattermost_id(user_id) {
+        return Err("Invalid Mattermost user ID.");
+    }
+    let exp = now_epoch_secs.saturating_add(MATTERMOST_DIALOG_STATE_TTL_SECS);
+    let jti = Uuid::new_v4().simple().to_string();
+    let sig = sign_dialog_state(token_signing_key, action, user_id, exp, &jti);
+    let mut obj = Map::new();
+    obj.insert("v".to_owned(), json!(DIALOG_STATE_VERSION));
+    obj.insert("teamId".to_owned(), json!(action.team_id));
+    if let Some(ch) = action.channel_id.as_deref() {
+        obj.insert("channelId".to_owned(), json!(ch));
+    }
+    obj.insert("actionId".to_owned(), json!(action.action_id));
+    obj.insert("value".to_owned(), json!(action.value));
+    obj.insert("userId".to_owned(), json!(user_id));
+    obj.insert("exp".to_owned(), json!(exp));
+    obj.insert("jti".to_owned(), json!(jti));
+    obj.insert("signature".to_owned(), json!(sig));
+    Ok(URL_SAFE_NO_PAD.encode(Value::Object(obj).to_string().as_bytes()))
+}
+
+/// Verifies a signed Mattermost interactive dialog `state` string against `token_signing_key`,
+/// `team_id`, `channel_id`, submitting `user_id`, and current time.
 pub fn verify_mattermost_dialog_state(
     token_signing_key: &str,
     state: Option<&str>,
     team_id: Option<&str>,
     channel_id: Option<&str>,
-) -> Option<MattermostPressedAction> {
+    user_id: Option<&str>,
+) -> Option<VerifiedMattermostDialogState> {
+    verify_mattermost_dialog_state_at(
+        token_signing_key,
+        state,
+        team_id,
+        channel_id,
+        user_id,
+        Utc::now().timestamp(),
+    )
+}
+
+/// Like [`verify_mattermost_dialog_state`], with an explicit current timestamp for deterministic tests.
+pub fn verify_mattermost_dialog_state_at(
+    token_signing_key: &str,
+    state: Option<&str>,
+    team_id: Option<&str>,
+    channel_id: Option<&str>,
+    user_id: Option<&str>,
+    now_epoch_secs: i64,
+) -> Option<VerifiedMattermostDialogState> {
+    if token_signing_key.is_empty() {
+        return None;
+    }
     let raw = state.filter(|s| !s.is_empty())?;
     let decoded = URL_SAFE_NO_PAD.decode(raw).ok()?;
     let context: Value = serde_json::from_slice(&decoded).ok()?;
-    let actions = context.get("actions").and_then(Value::as_array)?;
-    if actions.len() != 1 {
+    let obj = context.as_object()?;
+    if obj.get("v").and_then(Value::as_u64) != Some(DIALOG_STATE_VERSION) {
         return None;
     }
-    verify_mattermost_action_press(token_signing_key, Some(&context), team_id, channel_id)
+    let signed_team_id = obj.get("teamId").and_then(Value::as_str)?;
+    if !is_valid_mattermost_id(signed_team_id) {
+        return None;
+    }
+    let signed_channel_id = match obj.get("channelId") {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let s = v.as_str()?;
+            if !is_valid_mattermost_id(s) {
+                return None;
+            }
+            Some(s.to_owned())
+        }
+    };
+    let action_id = obj.get("actionId").and_then(Value::as_str)?;
+    let value = obj.get("value").and_then(Value::as_str)?;
+    let signed_user_id = obj.get("userId").and_then(Value::as_str)?;
+    let exp = obj.get("exp").and_then(Value::as_i64)?;
+    let jti = obj.get("jti").and_then(Value::as_str)?;
+    let signature = obj.get("signature").and_then(Value::as_str)?;
+    if !is_valid_mattermost_id(signed_user_id) || jti.is_empty() || jti.len() > 64 {
+        return None;
+    }
+    if now_epoch_secs > exp {
+        return None;
+    }
+    let action = MattermostPressedAction {
+        team_id: signed_team_id.to_owned(),
+        channel_id: signed_channel_id,
+        action_id: action_id.to_owned(),
+        value: value.to_owned(),
+    };
+    if validate_actions(&[MattermostAction {
+        action_id: action.action_id.clone(),
+        value: action.value.clone(),
+    }])
+    .is_err()
+    {
+        return None;
+    }
+    let expected = sign_dialog_state(token_signing_key, &action, signed_user_id, exp, jti);
+    if !constant_time_eq_bytes(expected.as_bytes(), signature.as_bytes()) {
+        return None;
+    }
+    if let Some(ref signed_ch) = action.channel_id {
+        if Some(signed_ch.as_str()) != channel_id {
+            return None;
+        }
+    } else if Some(action.team_id.as_str()) != team_id {
+        return None;
+    }
+    if user_id.map(str::trim) != Some(signed_user_id) {
+        return None;
+    }
+    Some(VerifiedMattermostDialogState {
+        action,
+        user_id: signed_user_id.to_owned(),
+        exp,
+        jti: jti.to_owned(),
+    })
 }
 
 #[cfg(test)]
@@ -319,21 +480,78 @@ mod tests {
         )
         .is_none());
 
-        // Dialog state round-trip
+        // Dialog state round-trip: bound to opening user_id, expiry, and dedicated signing key.
         let action = MattermostPressedAction {
             team_id: TEAM.to_owned(),
             channel_id: None,
             action_id: "SubmitIncidentNote".to_owned(),
             value: "inc-1".to_owned(),
         };
-        let state = encode_mattermost_dialog_state(KEY, &action)?;
+        let opening_user = "user1234567890abcdefghijkl";
+        let other_user = "other234567890abcdefghijkl";
+        let now = 1_700_000_000;
+        let state = encode_mattermost_dialog_state_at(KEY, &action, opening_user, now)?;
+        let verified = verify_mattermost_dialog_state_at(
+            KEY,
+            Some(&state),
+            Some(TEAM),
+            None,
+            Some(opening_user),
+            now + 60,
+        );
+        assert_eq!(verified.as_ref().map(|v| &v.action), Some(&action));
         assert_eq!(
-            verify_mattermost_dialog_state(KEY, Some(&state), Some(TEAM), None),
-            Some(action)
+            verified.as_ref().map(|v| v.user_id.as_str()),
+            Some(opening_user)
         );
-        assert!(
-            verify_mattermost_dialog_state(KEY, Some(&state), Some(OTHER_TEAM), None).is_none()
-        );
+        // Wrong team, wrong user, missing user, expired token, or button-context substitution is rejected.
+        assert!(verify_mattermost_dialog_state_at(
+            KEY,
+            Some(&state),
+            Some(OTHER_TEAM),
+            None,
+            Some(opening_user),
+            now + 60
+        )
+        .is_none());
+        assert!(verify_mattermost_dialog_state_at(
+            KEY,
+            Some(&state),
+            Some(TEAM),
+            None,
+            Some(other_user),
+            now + 60
+        )
+        .is_none());
+        assert!(verify_mattermost_dialog_state_at(
+            KEY,
+            Some(&state),
+            Some(TEAM),
+            None,
+            None,
+            now + 60
+        )
+        .is_none());
+        assert!(verify_mattermost_dialog_state_at(
+            KEY,
+            Some(&state),
+            Some(TEAM),
+            None,
+            Some(opening_user),
+            now + MATTERMOST_DIALOG_STATE_TTL_SECS + 1
+        )
+        .is_none());
+        // A button action context cannot be re-encoded and submitted as a dialog state.
+        let button_as_state = URL_SAFE_NO_PAD.encode(ctx.to_string().as_bytes());
+        assert!(verify_mattermost_dialog_state_at(
+            KEY,
+            Some(&button_as_state),
+            Some(TEAM),
+            None,
+            Some(opening_user),
+            now + 60
+        )
+        .is_none());
         Ok(())
     }
 }

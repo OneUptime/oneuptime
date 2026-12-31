@@ -134,26 +134,64 @@ tests:
               - /metrics/cadvisor
             verbs: ["get"]
 
-  - it: grants nodes/proxy, GET only, while the cluster is older than 1.36, and says why
+  - it: grants nodes/proxy, GET only, in a dedicated ClusterRole bound only to the node collector while the cluster is older than 1.36, and says why
     template: templates/rbac.yaml
     capabilities:
       majorVersion: 1
       minorVersion: 35
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
-      - contains:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-nodes-proxy
+        documentIndex: 4
+      - equal:
           path: rules
-          content:
-            apiGroups: [""]
-            resources: [nodes/proxy]
-            verbs: ["get"]
-          count: 1
+          value:
+            - apiGroups: [""]
+              resources: [nodes/proxy]
+              verbs: ["get"]
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods
-      # nodes/pods too: a kubelet from 1.33 checks it before nodes/proxy.
+        documentIndex: 4
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 5
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-nodes-proxy
+        documentIndex: 5
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: oneuptime-agent-kubernetes-agent-node-collector
+              namespace: oneuptime
+        documentIndex: 5
+
+  - it: never grants nodes/proxy in the base ClusterRole even when the cluster is older than 1.36
+    template: templates/rbac.yaml
+    capabilities:
+      majorVersion: 1
+      minorVersion: 35
+    asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 2
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent
+        documentIndex: 2
+      - notContains:
+          path: rules
+          content:
+            resources: [nodes/proxy]
+          any: true
+        documentIndex: 2
       - contains:
           path: rules
           content:
@@ -163,44 +201,49 @@ tests:
               - nodes/metrics
               - nodes/pods
             verbs: ["get"]
+        documentIndex: 2
       - notContains:
           path: rules[0].resources
           content: nodes/proxy
+        documentIndex: 2
 
   - it: grants it on 1.33, whose control plane may still run 1.30 kubelets
     template: templates/rbac.yaml
     capabilities:
       majorVersion: 1
       minorVersion: 33
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
       - contains:
           path: rules
           content:
             apiGroups: [""]
             resources: [nodes/proxy]
             verbs: ["get"]
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods
+        documentIndex: 4
 
   - it: grants it on 1.32, whose kubelets read their pod list only for nodes/proxy
     template: templates/rbac.yaml
     capabilities:
       majorVersion: 1
       minorVersion: 32
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
       - contains:
           path: rules
           content:
             apiGroups: [""]
             resources: [nodes/proxy]
             verbs: ["get"]
+        documentIndex: 4
 
   - it: grants none with kubeletstats.nodesProxy false, once every node runs 1.33 or later
     template: templates/rbac.yaml
@@ -228,19 +271,21 @@ tests:
       minorVersion: 37
     set:
       kubeletstats.nodesProxy: true
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
       - contains:
           path: rules
           content:
             apiGroups: [""]
             resources: [nodes/proxy]
             verbs: ["get"]
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods
+        documentIndex: 4
 
   - it: reads the setting as a string too, as --set-string writes it
     template: templates/rbac.yaml
@@ -287,7 +332,7 @@ tests:
       - notExists:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
 
-  - it: grants it for the cost Prometheus on eks-fargate with cost monitoring on, and says so
+  - it: grants it for the cost Prometheus on eks-fargate with cost monitoring on, bound only to cost-prometheus, and says so
     template: templates/rbac.yaml
     capabilities:
       majorVersion: 1
@@ -295,21 +340,33 @@ tests:
     set:
       preset: eks-fargate
       cost.enabled: true
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
       - contains:
           path: rules
           content:
             apiGroups: [""]
             resources: [nodes/proxy]
             verbs: ["get"]
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: cost-prometheus
+        documentIndex: 4
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 5
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: oneuptime-agent-kubernetes-agent-cost-prometheus
+              namespace: oneuptime
+        documentIndex: 5
 
-  - it: names both reasons in one grant when both need it
+  - it: names both reasons in one grant when both need it, bound to node-collector and cost-prometheus only
     template: templates/rbac.yaml
     capabilities:
       majorVersion: 1
@@ -317,10 +374,10 @@ tests:
     set:
       cost.enabled: true
       cost.prometheus.nodesProxy: true
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 5
       - contains:
           path: rules
           content:
@@ -328,9 +385,24 @@ tests:
             resources: [nodes/proxy]
             verbs: ["get"]
           count: 1
+        documentIndex: 5
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods.cost-prometheus
+        documentIndex: 5
+      - isKind:
+          of: ClusterRoleBinding
+        documentIndex: 6
+      - equal:
+          path: subjects
+          value:
+            - kind: ServiceAccount
+              name: oneuptime-agent-kubernetes-agent-node-collector
+              namespace: oneuptime
+            - kind: ServiceAccount
+              name: oneuptime-agent-kubernetes-agent-cost-prometheus
+              namespace: oneuptime
+        documentIndex: 6
 
   - it: grants none for a cost Prometheus the chart does not run
     template: templates/rbac.yaml
@@ -403,13 +475,14 @@ tests:
       minorVersion: 34
     values:
       - values/reuse-values-14.0.10.yaml
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods
+        documentIndex: 4
 
   # --- The cost Prometheus's cAdvisor scrape -------------------------------------
   - it: reads each node's kubelet for cAdvisor, with the service account's token

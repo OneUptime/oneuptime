@@ -25,6 +25,10 @@ pub(crate) fn is_never_selectable_by_api(
     if col.is_kept_as_a_hash()
         || col.shown_once
         || matches!(col.name, "passwordSalt" | "masterPasswordSalt")
+        || matches!(
+            (table.table_name, col.name),
+            ("UserTotpAuth", "twoFactorSecret" | "twoFactorOtpUrl")
+        )
     {
         return true;
     }

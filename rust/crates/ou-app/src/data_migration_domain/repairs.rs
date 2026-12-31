@@ -55,6 +55,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         // When this ran starts a day's wait, in which an older server may still write a run's email
         // as it came. Then `CredentialsAtRest:EncryptInPlace` encrypts them.
         "Repair:EmailsOfWorkflowRunsAreEncrypted" => Some(Ok(())),
+        // Same settle-period marker before `CredentialsAtRest:EncryptInPlace` encrypts existing
+        // plaintext `UserTotpAuth.twoFactorSecret` / `twoFactorOtpUrl` rows in place.
+        "Repair:UserTotpSecretsAreEncrypted" => Some(Ok(())),
         "Repair:SnmpTrapsFiledUnderTheirServices" => {
             Some(file_snmp_traps_under_their_services(deps).await)
         }

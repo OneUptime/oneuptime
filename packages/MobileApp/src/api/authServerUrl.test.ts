@@ -1,5 +1,6 @@
 import axios from "axios";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import {
   clearTokens,
   getCachedAccessToken,
@@ -435,6 +436,7 @@ describe("logout", () => {
 
     await logout();
 
+    expect(await SecureStore.getItemAsync(TOKEN_STORAGE_KEY)).toBeNull();
     expect(await AsyncStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
   });
 
@@ -468,7 +470,7 @@ describe("logout", () => {
     await storeSession();
 
     (
-      AsyncStorage.removeItem as unknown as jest.SpyInstance
+      SecureStore.deleteItemAsync as unknown as jest.SpyInstance
     ).mockRejectedValueOnce(new Error("storage unavailable") as never);
 
     await expect(logout()).resolves.toBeUndefined();
@@ -497,10 +499,11 @@ describe("logout", () => {
      * code path that can get rid of it. Leaving it behind would keep an
      * unreadable session on the device permanently.
      */
-    await AsyncStorage.setItem(TOKEN_STORAGE_KEY, "{not-json");
+    await SecureStore.setItemAsync(TOKEN_STORAGE_KEY, "{not-json");
 
     await expect(logout()).resolves.toBeUndefined();
 
+    expect(await SecureStore.getItemAsync(TOKEN_STORAGE_KEY)).toBeNull();
     expect(await AsyncStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
     expect(await getTokens()).toBeNull();
   });
@@ -658,6 +661,7 @@ describe("logout revokes the session at the server", () => {
     expect(clientPostSpy()).toHaveBeenCalledTimes(1);
     expect(await getTokens()).toBeNull();
     expect(getCachedAccessToken()).toBeNull();
+    expect(await SecureStore.getItemAsync(TOKEN_STORAGE_KEY)).toBeNull();
     expect(await AsyncStorage.getItem(TOKEN_STORAGE_KEY)).toBeNull();
   });
 });

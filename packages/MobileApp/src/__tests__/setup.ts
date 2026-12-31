@@ -123,6 +123,24 @@ jest.mock("expo-constants", () => {
   };
 });
 
+jest.mock("expo-secure-store", () => {
+  const store: Map<string, string> = new Map<string, string>();
+
+  return {
+    AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 2,
+    getItemAsync: jest.fn(async (key: string) => {
+      return store.has(key) ? store.get(key) : null;
+    }),
+    setItemAsync: jest.fn(async (key: string, value: string) => {
+      store.set(key, value);
+    }),
+    deleteItemAsync: jest.fn(async (key: string) => {
+      store.delete(key);
+    }),
+    __store: store,
+  };
+});
+
 jest.mock("@react-native-async-storage/async-storage", () => {
   const store: Map<string, string> = new Map<string, string>();
 
@@ -155,6 +173,10 @@ jest.mock("@react-native-async-storage/async-storage", () => {
  * for every test after their first.
  */
 beforeEach(() => {
+  const secureStoreMock: { __store?: Map<string, string> } =
+    jest.requireMock("expo-secure-store");
+  secureStoreMock.__store?.clear();
+
   jest.spyOn(console, "info").mockImplementation((): void => {
     return undefined;
   });

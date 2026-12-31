@@ -1275,7 +1275,15 @@ fn is_foreign_cookie_websocket_upgrade(headers: &HeaderMap, uri: &http::Uri) -> 
                         && (name == "user-token"
                             || name == "user-refresh-token"
                             || name == "global-sso-token"
+                            || name == "oneuptime-passkey-login"
                             || name.starts_with("sso-")
+                            || name.starts_with("user-token-")
+                            || name.starts_with("user-refresh-token-")
+                            || name.starts_with("status-page-master-password-")
+                            || name.starts_with("dashboard-private-user-token-")
+                            || name.starts_with("dashboard-private-user-refresh-token-")
+                            || name.starts_with("form-private-user-token-")
+                            || name.starts_with("form-private-user-refresh-token-")
                             || name.starts_with("status-page-user-token-")
                             || name.starts_with("public-dashboard-user-token-")
                             || name.starts_with("form-user-token-"))

@@ -764,17 +764,17 @@ fi
 # Only a config whose collector talks TLS to the array itself asks (an
 # exporter does not verify the array's certificate).
 if [ -z "$STORAGE_ARRAY_INSECURE_SKIP_VERIFY" ] && [ "$TLS_TO_ARRAY" = "yes" ]; then
-    echo "${ARRAY_NOUN}s ship a self-signed certificate, which the agent cannot verify."
-    read -rp "Verify the array's certificate anyway (it is signed by a CA you trust)? [y/N]: " VERIFY_TLS
-    if [[ "$VERIFY_TLS" =~ ^[Yy] ]]; then
-        STORAGE_ARRAY_INSECURE_SKIP_VERIFY="false"
+    echo "TLS certificate verification is enabled by default for ${ARRAY_NOUN}s."
+    read -rp "Verify the ${ARRAY_NOUN}'s TLS certificate? [Y/n]: " VERIFY_TLS
+    if [[ "$VERIFY_TLS" =~ ^[Nn] ]]; then
+        STORAGE_ARRAY_INSECURE_SKIP_VERIFY="true"
     fi
 fi
-# Verification stays off unless the value is exactly "false".
-if [ "$(printf '%s' "$STORAGE_ARRAY_INSECURE_SKIP_VERIFY" | tr '[:upper:]' '[:lower:]')" = "false" ]; then
-    STORAGE_ARRAY_INSECURE_SKIP_VERIFY="false"
-else
+# Verification stays on unless the value is explicitly "true".
+if [ "$(printf '%s' "$STORAGE_ARRAY_INSECURE_SKIP_VERIFY" | tr '[:upper:]' '[:lower:]')" = "true" ]; then
     STORAGE_ARRAY_INSECURE_SKIP_VERIFY="true"
+else
+    STORAGE_ARRAY_INSECURE_SKIP_VERIFY="false"
 fi
 
 # The agent's container name (see "The agent's container name" above): the

@@ -10,8 +10,10 @@ use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
 use ou_database_agent::statements::{
-    beyond_one_select, has_balanced_parens, strip_sql_comments_and_literals_for_dialect,
+    beyond_one_select, has_balanced_parens, has_clickhouse_inline_settings,
+    strip_sql_comments_and_literals_for_dialect,
     strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
+    CLICKHOUSE_FORBIDDEN_CALLS as FORBIDDEN_SQL_CALL_FUNCTIONS, FORBIDDEN_SQL_FUNCTIONS_ALWAYS,
 };
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
@@ -25,63 +27,6 @@ use url::Url;
 // ============================================================================
 // SqlQueryGuard (Port of Node's SqlQueryGuard.ts)
 // ============================================================================
-
-const FORBIDDEN_SQL_FUNCTIONS_ALWAYS: &[&str] = &[
-    "pg_read_file",
-    "pg_read_binary_file",
-    "pg_ls_dir",
-    "pg_stat_file",
-    "pg_ls_logdir",
-    "pg_ls_waldir",
-    "pg_ls_archive_statusdir",
-    "pg_ls_tmpdir",
-    "pg_ls_logicalsnapdir",
-    "pg_ls_logicalmapdir",
-    "pg_ls_replslotdir",
-    "pg_file_write",
-    "pg_file_unlink",
-    "pg_file_rename",
-    "pg_terminate_backend",
-    "pg_cancel_backend",
-    "pg_reload_conf",
-    "pg_rotate_logfile",
-    "set_config",
-    "query_to_xml",
-    "query_to_xmlschema",
-    "query_to_xml_and_xmlschema",
-    "cursor_to_xml",
-    "cursor_to_xmlschema",
-    "lo_import",
-    "lo_export",
-    "lo_get",
-    "lo_put",
-    "lo_from_bytea",
-    "lo_unlink",
-    "dblink",
-    "dblink_exec",
-    "dblink_connect",
-    "dblink_connect_u",
-    "dblink_send_query",
-    "load_file",
-];
-
-const FORBIDDEN_SQL_CALL_FUNCTIONS: &[&str] = &[
-    "url",
-    "remote",
-    "remotesecure",
-    "s3",
-    "s3cluster",
-    "gcs",
-    "hdfs",
-    "azureblobstorage",
-    "file",
-    "mysql",
-    "postgresql",
-    "jdbc",
-    "odbc",
-    "input",
-    "executable",
-];
 
 const NOT_SINGLE_STATEMENT: &str = "Only a single SQL statement is allowed per query.";
 
@@ -166,6 +111,12 @@ pub fn validate_read_only_sql_for_dialect(
                     .to_string(),
             );
         }
+        if lower == "system" && without_trailing_semi[end..].starts_with('$') {
+            return Err(
+                "Query contains a Snowflake SYSTEM$ function that is not allowed in read-only data source queries."
+                    .to_string(),
+            );
+        }
         if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
             return Err(format!(
                 "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
@@ -189,11 +140,19 @@ pub fn validate_read_only_sql_for_dialect(
     }
 
     // Scan across ALL dialects with comments and string literals blanked but
-    // quoted identifiers (`"..."` / `` `...` ``) unquoted and preserved so quoted
-    // built-in/table function calls such as `` `url`(...) ``, `"file"(...)`,
-    // `` `load_file`(...) ``, or `"pg_read_file"(...)` cannot bypass the denylist.
+    // quoted identifiers (`"..."` / `` `...` `` / MSSQL `[...]`) unquoted and preserved so
+    // quoted built-in/table function calls such as `` `url`(...) ``, `"file"(...)`,
+    // `` `load_file`(...) ``, `sys.[fn_get_audit_file](...)`, or `"pg_read_file"(...)`
+    // cannot bypass the denylist.
     let without_strings = strip_sql_comments_and_string_literals_for_dialect(sql, dialect)?;
     check_quoted_forbidden_calls(&without_strings)?;
+    if dialect == SqlReadOnlyDialect::ClickHouse && has_clickhouse_inline_settings(&without_strings)
+    {
+        return Err(
+            "Inline SETTINGS clauses are not allowed in read-only ClickHouse data source queries."
+                .to_string(),
+        );
+    }
 
     // For PostgreSQL (and conservative Generic mode), also verify with the shared
     // PostgreSQL lexical scanner in `ou_db_pg::sql_guard`:
@@ -219,22 +178,43 @@ pub fn validate_read_only_sql_for_dialect(
 
 fn check_quoted_forbidden_calls(without_strings: &str) -> Result<(), String> {
     for &(_, end, word) in &extract_sql_words_with_spans(without_strings) {
-        if !is_followed_by_optional_quote_and_open_paren(without_strings, end) {
-            continue;
-        }
         let lower = word.to_ascii_lowercase();
-        if lower.starts_with("xp_") || lower.starts_with("sp_") {
+        if lower == "system" && without_strings[end..].starts_with('$') {
+            return Err(
+                "Query contains a Snowflake SYSTEM$ function that is not allowed in read-only data source queries."
+                    .to_string(),
+            );
+        }
+        let called = is_followed_by_optional_quote_and_open_paren(without_strings, end);
+        let member_access = is_followed_by_optional_quote_and_dot(without_strings, end);
+        if (lower.starts_with("xp_") || lower.starts_with("sp_")) && lower.len() > 3 && called {
             return Err(
                 "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
                     .to_string(),
             );
         }
-        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
+        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str())
+            && (called
+                || (member_access
+                    && matches!(
+                        lower.as_str(),
+                        "utl_http"
+                            | "httpuritype"
+                            | "utl_inaddr"
+                            | "utl_tcp"
+                            | "utl_smtp"
+                            | "utl_file"
+                            | "dbms_ldap"
+                            | "dbms_xmlgen"
+                            | "dbms_sql"
+                            | "xmltype"
+                    )))
+        {
             return Err(format!(
                 "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
             ));
         }
-        if FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
+        if called && FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
             return Err(format!(
                 "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
             ));
@@ -254,6 +234,12 @@ fn is_followed_by_optional_quote_and_open_paren(stripped: &str, after_word: usiz
     let rest = stripped[after_word..].trim_start();
     let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
     rest.starts_with('(')
+}
+
+fn is_followed_by_optional_quote_and_dot(stripped: &str, after_word: usize) -> bool {
+    let rest = stripped[after_word..].trim_start();
+    let rest = rest.strip_prefix('"').unwrap_or(rest).trim_start();
+    rest.starts_with('.')
 }
 
 fn extract_sql_words_with_spans(stripped: &str) -> Vec<(usize, usize, &str)> {
@@ -745,6 +731,42 @@ mod tests {
             (
                 SqlReadOnlyDialect::Postgres,
                 "SELECT set_config('log_statement', 'none', false)",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                r"SELECT * FROM `u\x72l`('http://169.254.169.254/', 'RawBLOB')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                r"SELECT * FROM `url\`('http://169.254.169.254/')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT 1 SETTINGS `readonly` = 0",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT * FROM icebergS3('http://169.254.169.254/x')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT * FROM executable('id', TabSeparated, 'x String')",
+            ),
+            (
+                SqlReadOnlyDialect::MsSql,
+                r"SELECT * FROM sys.[fn_get_audit_file]('\\169.254.169.254\share\a', NULL, NULL)",
+            ),
+            (
+                SqlReadOnlyDialect::Oracle,
+                r#"SELECT "UTL_HTTP"."REQUEST"('http://169.254.169.254/') FROM dual"#,
+            ),
+            (
+                SqlReadOnlyDialect::Generic,
+                "SELECT SYSTEM$ALLOWLIST()",
+            ),
+            (
+                SqlReadOnlyDialect::Generic,
+                "SELECT http_request('http://169.254.169.254/')",
             ),
         ] {
             assert!(

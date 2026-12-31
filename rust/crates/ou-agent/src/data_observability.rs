@@ -308,7 +308,7 @@ pub fn resolve_data_observability_settings(env: &EnvSource) -> DataObservability
         Ok(endpoint) => endpoint,
         Err(problem) => return off(setting, problem),
     };
-    let insecure = match read_switch(env, DATABASE_TLS_INSECURE_ENV, true) {
+    let insecure = match read_switch(env, DATABASE_TLS_INSECURE_ENV, false) {
         Ok(value) => value,
         Err(problem) => return off(setting, problem),
     };
@@ -471,7 +471,7 @@ mod tests {
         assert_eq!((reader.host.as_str(), reader.port), ("db.internal", 3306));
         assert_eq!(reader.catalog_login.password, "pa$word");
         assert_eq!(reader.checks_login, reader.catalog_login);
-        assert_eq!(reader.tls, DatabaseTlsMode::Off);
+        assert_eq!(reader.tls, DatabaseTlsMode::Verify);
         assert!(reader.runs_custom_sql);
     }
 

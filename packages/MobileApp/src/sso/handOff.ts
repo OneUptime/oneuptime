@@ -32,9 +32,13 @@
  * started with a link that carries the session.
  */
 
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import { fetchServerHandsBackSsoCodes } from "../api/sso";
+import {
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+} from "../storage/secureStore";
 
 /*
  * Deliberately a literal here and in the tests: the on-disk contract
@@ -160,7 +164,7 @@ export async function startSsoHandOff(data: {
   cachedHandOff = handOff;
 
   try {
-    await AsyncStorage.setItem(
+    await setSecureItem(
       PENDING_SSO_HAND_OFF_STORAGE_KEY,
       JSON.stringify(handOff),
     );
@@ -226,7 +230,7 @@ export async function readPendingSsoHandOff(): Promise<PendingSsoHandOff | null>
   let raw: string | null = null;
 
   try {
-    raw = await AsyncStorage.getItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
+    raw = await getSecureItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
   } catch {
     return getCachedPendingSsoHandOff();
   }
@@ -256,7 +260,7 @@ export async function clearPendingSsoHandOff(): Promise<void> {
   cachedHandOff = null;
 
   try {
-    await AsyncStorage.removeItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
+    await deleteSecureItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
   } catch {
     // Expires on its own, and is no use to anybody without the server's code.
   }

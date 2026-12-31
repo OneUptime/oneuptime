@@ -193,6 +193,10 @@ podman run -d \
     --name oneuptime-podman-agent \
     --user 0:0 \
     --restart unless-stopped \
+    --read-only \
+    --tmpfs /tmp \
+    --cap-drop=ALL \
+    --security-opt=no-new-privileges:true \
     --memory 640m \
     -v "$PODMAN_SOCKET":/run/podman/podman.sock:ro \
     -v "$PODMAN_STORAGE":/var/lib/containers/storage:ro \
@@ -237,6 +241,8 @@ install_ai_agent() {
         --restart unless-stopped \
         --read-only \
         --tmpfs /tmp \
+        --cap-drop=ALL \
+        --security-opt=no-new-privileges:true \
         -v "$PODMAN_SOCKET":/run/podman/podman.sock:ro \
         -e ONEUPTIME_URL="$ONEUPTIME_URL" \
         -e ONEUPTIME_INGESTION_KEY \

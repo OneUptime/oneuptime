@@ -621,6 +621,11 @@ async fn send_pinned(
         let _ = ServerName::try_from(sni)
             .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
         if tls::IS_NAMED_BY_THE_URL {
+            if proxy.is_some() && !sni.eq_ignore_ascii_case(&host) {
+                return Err(not_sent(format!(
+                    "Custom TLS servername '{sni}' cannot differ from validated target host '{host}' when routing through an outbound proxy."
+                )));
+            }
             if !headers.contains_key(http::header::HOST) {
                 let orig_authority = match validated_url.port() {
                     Some(explicit_port) => format!("{raw_host}:{explicit_port}"),

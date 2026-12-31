@@ -85,14 +85,14 @@ jobs:
           working-directory: packages/Home
       - name: Compile Home
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
           command: cd packages/Home && npm run compile && npm run dep-check
       - name: Compile Common
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -114,7 +114,7 @@ jobs:
           working-directory: packages/MobileApp
       - name: Compile MobileApp
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -154,7 +154,7 @@ jobs:
           working-directory: packages/App
       - name: Compile App
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -166,7 +166,7 @@ jobs:
           working-directory: packages/TestServer
       - name: Compile Test Server
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -182,7 +182,7 @@ jobs:
           working-directory: packages/SDK
       - name: Compile SDK
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -199,7 +199,7 @@ jobs:
           args: --ignore-scripts
       - name: Compile E2E
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -220,7 +220,7 @@ jobs:
           working-directory: packages/BrowserRunner
       - name: Compile BrowserRunner
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -256,7 +256,7 @@ jobs:
           working-directory: packages/App/FeatureSet/Dashboard
       - name: Compile Dashboard
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -268,7 +268,7 @@ jobs:
           working-directory: packages/App/FeatureSet/AdminDashboard
       - name: Compile Admin Dashboard
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -284,7 +284,7 @@ jobs:
           working-directory: packages/App/FeatureSet/PublicDashboard
       - name: Compile Public Dashboard
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -296,7 +296,7 @@ jobs:
           working-directory: packages/App/FeatureSet/StatusPage
       - name: Compile Status Page
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -308,7 +308,7 @@ jobs:
           working-directory: packages/App/FeatureSet/Accounts
       - name: Compile Accounts
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3
@@ -360,7 +360,7 @@ jobs:
           working-directory: packages/App/FeatureSet/BrowserRecorder
       - name: Compile Browser Recorder
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 15
           max_attempts: 3
@@ -375,7 +375,7 @@ jobs:
           working-directory: packages/App/FeatureSet/MobileRecorder
       - name: Compile Mobile Recorder
         if: ${{ !cancelled() }}
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 15
           max_attempts: 3
@@ -421,7 +421,7 @@ jobs:
           command: ci
           args: --ignore-scripts
       - name: Compile ee
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 30
           max_attempts: 3

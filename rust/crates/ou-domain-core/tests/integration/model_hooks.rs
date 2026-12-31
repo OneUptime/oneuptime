@@ -1050,6 +1050,11 @@ async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() 
         save(&billed, plan).await?,
         refusal(DIRECT_PLAN_UPDATE_REFUSED_MESSAGE)
     );
+    let clear_plan = json!({ "paymentProviderPlanId": null });
+    assert_eq!(
+        save(&billed, clear_plan).await?,
+        refusal(DIRECT_PLAN_UPDATE_REFUSED_MESSAGE)
+    );
 
     let both_on = json!({
         "enableAutoRechargeSmsOrCallBalance": true,

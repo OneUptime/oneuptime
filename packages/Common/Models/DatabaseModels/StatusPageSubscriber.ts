@@ -296,10 +296,8 @@ export default class StatusPageSubscriber extends BaseModel {
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
       Permission.ProjectMember,
-      Permission.Viewer,
       Permission.StatusPageAdmin,
       Permission.StatusPageMember,
-      Permission.StatusPageViewer,
       Permission.ReadStatusPageSubscriber,
     ],
     update: [

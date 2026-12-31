@@ -453,11 +453,15 @@ impl IdentityStore for InMemoryIdentityStore {
         let renewed = successor_of_refresh_token(refresh_token, WORKED_OUT_WITH);
         let mut inner = self.inner.write();
         let live = inner.sessions.get_mut(session_id).filter(|s| {
-            !s.is_revoked && (s.refresh_token == refresh_token || s.refresh_token == renewed)
+            !s.is_revoked
+                && names_session(refresh_token, &s.refresh_token, s.refresh_token_expires_at)
         });
         Ok(live.map(|session| {
+            let is_rotation = session.refresh_token == refresh_token;
             session.refresh_token = renewed;
-            session.refresh_token_expires_at = Utc::now() + ChronoDuration::days(30);
+            if is_rotation {
+                session.refresh_token_expires_at = Utc::now() + ChronoDuration::days(30);
+            }
             session.last_active_at = renewal.last_active_at;
             if let Some(user_agent) = &renewal.user_agent {
                 session.user_agent = Some(user_agent.clone());
@@ -1641,11 +1645,14 @@ impl IdentityStore for InMemoryIdentityStore {
         let live = inner.private_sessions.get_mut(session_id).filter(|s| {
             s.kind == kind
                 && !s.is_revoked
-                && (s.refresh_token == refresh_token || s.refresh_token == renewed)
+                && names_session(refresh_token, &s.refresh_token, s.expires_at)
         });
         Ok(live.map(|session| {
+            let is_rotation = session.refresh_token == refresh_token;
             session.refresh_token = renewed;
-            session.expires_at = Utc::now() + ChronoDuration::days(30);
+            if is_rotation {
+                session.expires_at = Utc::now() + ChronoDuration::days(30);
+            }
             session.clone()
         }))
     }

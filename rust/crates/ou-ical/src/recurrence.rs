@@ -109,7 +109,11 @@ impl Rule {
                 "BYMINUTE" => rule.by_minute = numbers(value, 0, 59)?,
                 "BYHOUR" => rule.by_hour = numbers(value, 0, 23)?,
                 "BYDAY" => {
-                    rule.by_day = value.split(',').map(parse_by_day).collect::<Option<_>>()?;
+                    let mut parsed: Vec<ByDay> =
+                        value.split(',').map(parse_by_day).collect::<Option<_>>()?;
+                    parsed.sort_unstable_by_key(|b| (b.weekday.num_days_from_monday(), b.position));
+                    parsed.dedup();
+                    rule.by_day = parsed;
                 }
                 "BYMONTHDAY" => rule.by_month_day = positions(value, 31)?,
                 "BYYEARDAY" => rule.by_year_day = positions(value, 366)?,
@@ -611,18 +615,17 @@ fn month_days(year: i32, month: u32, positions: &[i32]) -> Vec<NaiveDate> {
 
 /// Of `days`, a month's or a year's, the weekdays a BYDAY part names.
 fn positioned(days: &[NaiveDate], by_day: &[ByDay]) -> Vec<NaiveDate> {
+    let mut by_weekday: [Vec<NaiveDate>; 7] = Default::default();
+    for &day in days {
+        by_weekday[day.weekday().num_days_from_monday() as usize].push(day);
+    }
     let mut named = Vec::new();
     for by in by_day {
-        let of_weekday = || {
-            days.iter()
-                .copied()
-                .filter(|day| day.weekday() == by.weekday)
-        };
+        let bucket = &by_weekday[by.weekday.num_days_from_monday() as usize];
         if by.position == 0 {
-            named.extend(of_weekday());
+            named.extend_from_slice(bucket);
         } else {
-            let all: Vec<NaiveDate> = of_weekday().collect();
-            named.extend(at_position(&all, by.position));
+            named.extend(at_position(bucket, by.position));
         }
     }
     named.sort_unstable();

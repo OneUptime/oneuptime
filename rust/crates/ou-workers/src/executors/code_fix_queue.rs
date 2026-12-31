@@ -809,16 +809,18 @@ pub async fn fail_orphaned_queued_runs(
 /// a pull request - or a pull request of another turn of its task.
 async fn may_have_written(
     pool: &PgPool,
+    project_id: Uuid,
     run_id: Uuid,
     code_task_id: Option<Uuid>,
 ) -> Result<bool, sqlx::Error> {
     let recorded: bool = sqlx::query_scalar(
         r#"SELECT EXISTS (
                SELECT 1 FROM "AIAgentTaskPullRequest"
-               WHERE "aiRunId" = $1 AND "deletedAt" IS NULL
+               WHERE "aiRunId" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
            )"#,
     )
     .bind(run_id)
+    .bind(project_id)
     .fetch_one(pool)
     .await?;
     if recorded {
@@ -832,6 +834,7 @@ async fn may_have_written(
         r#"SELECT EXISTS (
                SELECT 1 FROM "AIRunEvent"
                WHERE "aiRunId" = $1
+                 AND "projectId" = $3
                  AND "deletedAt" IS NULL
                  AND (
                      ("eventType" = 'ProgressLog'
@@ -842,6 +845,7 @@ async fn may_have_written(
     )
     .bind(run_id)
     .bind(&markers)
+    .bind(project_id)
     .fetch_one(pool)
     .await?;
     if wrote {
@@ -852,12 +856,16 @@ async fn may_have_written(
         r#"SELECT EXISTS (
                SELECT 1
                FROM "AIAgentTaskPullRequest" AS "pullRequest"
-               JOIN "AIRun" AS "turn" ON "turn"."_id" = "pullRequest"."aiRunId"
+               JOIN "AIRun" AS "turn"
+                 ON "turn"."_id" = "pullRequest"."aiRunId"
+                AND "turn"."projectId" = "pullRequest"."projectId"
                WHERE "pullRequest"."deletedAt" IS NULL
+                 AND "pullRequest"."projectId" = $2
                  AND COALESCE("turn"."codeTaskId", "turn"."_id") = $1
            )"#,
     )
     .bind(task_id)
+    .bind(project_id)
     .fetch_one(pool)
     .await
 }
@@ -898,7 +906,7 @@ pub async fn settle_stale_runs(
         let retries_done = i64::from(row.try_get::<i32, _>("autoRetryCount").map_err(failed)?);
 
         if may_try_again(retries_done)
-            && !may_have_written(pool, run_id, code_task_id)
+            && !may_have_written(pool, project_id, run_id, code_task_id)
                 .await
                 .map_err(failed)?
         {

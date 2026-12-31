@@ -15,6 +15,13 @@ services:
     # packages/Common/Tests/App/Dashboard/AgentFilesVersion.test.ts fails
     # until the version moves with the files.
     image: otel/opentelemetry-collector-contrib:0.167.0
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Deliberately no container_name: one agent monitors ONE database, so a
     # machine watching several databases runs several copies of this file
     # in several directories, and Compose names each container after its
@@ -72,18 +79,18 @@ services:
       # $ is written as $$ (install.sh does this for you).
       - DATABASE_USERNAME=${DATABASE_USERNAME:-}
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-}
-      # true connects without TLS; false turns TLS on. Set
-      # DATABASE_TLS_INSECURE_SKIP_VERIFY=true as well to accept a
-      # certificate the collector image does not trust.
-      - DATABASE_TLS_INSECURE=${DATABASE_TLS_INSECURE:-true}
+      # false turns TLS on (the default); set true only for plaintext connections
+      # on a trusted private network. Set DATABASE_TLS_INSECURE_SKIP_VERIFY=true
+      # to accept a certificate the collector image does not trust.
+      - DATABASE_TLS_INSECURE=${DATABASE_TLS_INSECURE:-false}
       - DATABASE_TLS_INSECURE_SKIP_VERIFY=${DATABASE_TLS_INSECURE_SKIP_VERIFY:-false}
       # The same two switches as a libpq sslmode - disable, require or
       # verify-full - for the PostgreSQL config's SQL checks (install.sh
       # works it out from them).
-      - DATABASE_TLS_SSLMODE=${DATABASE_TLS_SSLMODE:-disable}
+      - DATABASE_TLS_SSLMODE=${DATABASE_TLS_SSLMODE:-verify-full}
       # And as the MySQL driver's tls - false, skip-verify or true - for the
       # MySQL config's readings of Galera.
-      - DATABASE_TLS_MYSQL=${DATABASE_TLS_MYSQL:-false}
+      - DATABASE_TLS_MYSQL=${DATABASE_TLS_MYSQL:-true}
       # How often the database is queried for its statistics.
       - DATABASE_COLLECTION_INTERVAL=${DATABASE_COLLECTION_INTERVAL:-30s}
       # true ships query samples and top queries (PostgreSQL, MySQL,
@@ -163,7 +170,7 @@ services:
       - DATABASE_ENDPOINT_PORT=${DATABASE_ENDPOINT_PORT:-}
       - DATABASE_USERNAME=${DATABASE_USERNAME:-}
       - DATABASE_PASSWORD=${DATABASE_PASSWORD:-}
-      - DATABASE_TLS_INSECURE=${DATABASE_TLS_INSECURE:-true}
+      - DATABASE_TLS_INSECURE=${DATABASE_TLS_INSECURE:-false}
       - DATABASE_TLS_INSECURE_SKIP_VERIFY=${DATABASE_TLS_INSECURE_SKIP_VERIFY:-false}
       # Optional: a login of the AI agent's own, used instead of the
       # collector's when set — one that may cancel queries and end sessions,

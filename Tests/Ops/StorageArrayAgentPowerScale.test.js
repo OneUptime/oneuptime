@@ -550,7 +550,7 @@ describe("install.sh for a PowerScale cluster", () => {
       POWERSCALE_NODE_3: "'10.20.0.13'",
       // An IPv6 address in brackets, as udp://[...]:161 needs it.
       POWERSCALE_NODE_4: "'[fd00::14]'",
-      STORAGE_ARRAY_INSECURE_SKIP_VERIFY: "true",
+      STORAGE_ARRAY_INSECURE_SKIP_VERIFY: "false",
       // Named after its directory, <scratch>/agent, as every second array's agent is (#11168).
       STORAGE_ARRAY_AGENT_CONTAINER_NAME:
         "'oneuptime-storage-array-agent-agent'",

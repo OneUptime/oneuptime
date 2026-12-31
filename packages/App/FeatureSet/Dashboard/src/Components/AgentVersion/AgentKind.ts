@@ -188,7 +188,7 @@ export const DOCKER_SWARM_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * AgentKind.test.ts and AgentFilesVersion.test.ts fail when the agent's
  * files move on without this.
  */
-export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.2";
+export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.3";
 
 /*
  * The version the Database agent reports: the oneuptime.agent.version every
@@ -212,7 +212,7 @@ export const DOCKER_SWARM_AGENT_VERSION: string = "0.167.2";
  * upgrade. AgentKind.test.ts and AgentFilesVersion.test.ts fail when the
  * agent's files move on without this.
  */
-export const DATABASE_AGENT_VERSION: string = "0.167.1";
+export const DATABASE_AGENT_VERSION: string = "0.167.2";
 
 // The collector the Database agent runs: the image its docker-compose.yml pins.
 export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
@@ -238,7 +238,7 @@ export const DATABASE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * again at the collector's (#14681), and 0.167.1 moves batching from the
  * deprecated batch processor into the exporter's sending_queue (#18802).
  */
-export const PROXMOX_AGENT_VERSION: string = "0.167.1";
+export const PROXMOX_AGENT_VERSION: string = "0.167.2";
 
 /*
  * The collector the Proxmox agent runs: the image its docker-compose.yml
@@ -269,17 +269,17 @@ export const PROXMOX_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * and 0.167.1 moves batching from the deprecated batch processor into the
  * exporter's sending_queue (#18802).
  */
-export const OPENSTACK_AGENT_VERSION: string = "0.167.1";
+export const OPENSTACK_AGENT_VERSION: string = "0.167.2";
 // The collector the OpenStack agent runs: the image its docker-compose.yml pins.
 export const OPENSTACK_AGENT_COLLECTOR_VERSION: string = "0.167.0";
-export const CEPH_AGENT_VERSION: string = "0.167.1";
+export const CEPH_AGENT_VERSION: string = "0.167.2";
 // The collector the Ceph agent runs: the image its docker-compose.yml pins.
 export const CEPH_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
  * 0.167.2: how many alarms vCenter has triggered on each host and datastore
  * (#21623).
  */
-export const VMWARE_AGENT_VERSION: string = "0.167.2";
+export const VMWARE_AGENT_VERSION: string = "0.167.3";
 // The collector the VMware agent runs: the image its docker-compose.yml pins.
 export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
@@ -298,7 +298,7 @@ export const VMWARE_AGENT_COLLECTOR_VERSION: string = "0.167.0";
  * it again at the collector's (#14681), and 0.167.1 moves batching from the
  * deprecated batch processor into the exporter's sending_queue (#18802).
  */
-export const STORAGE_ARRAY_AGENT_VERSION: string = "0.167.1";
+export const STORAGE_ARRAY_AGENT_VERSION: string = "0.167.2";
 // The collector the Storage Array agent runs: the image its docker-compose.yml pins.
 export const STORAGE_ARRAY_AGENT_COLLECTOR_VERSION: string = "0.167.0";
 /*
