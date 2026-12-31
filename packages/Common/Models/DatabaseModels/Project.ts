@@ -235,7 +235,7 @@ export default class Project extends TenantModel {
       Permission.BillingMember,
       Permission.BillingViewer,
     ],
-    update: [Permission.ProjectOwner, Permission.ManageProjectBilling],
+    update: [],
   })
   @TableColumn({ type: TableColumnType.ShortText })
   public paymentProviderPlanId?: string = undefined;

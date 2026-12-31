@@ -283,7 +283,15 @@ impl SameOriginRequest {
                 if name == "user-token"
                     || name == "user-refresh-token"
                     || name == "global-sso-token"
+                    || name == "oneuptime-passkey-login"
                     || name.starts_with("sso-")
+                    || name.starts_with("user-token-")
+                    || name.starts_with("user-refresh-token-")
+                    || name.starts_with("status-page-master-password-")
+                    || name.starts_with("dashboard-private-user-token-")
+                    || name.starts_with("dashboard-private-user-refresh-token-")
+                    || name.starts_with("form-private-user-token-")
+                    || name.starts_with("form-private-user-refresh-token-")
                     || name.starts_with("status-page-user-token-")
                     || name.starts_with("public-dashboard-user-token-")
                     || name.starts_with("form-user-token-")
@@ -356,11 +364,15 @@ impl SameOriginRequest {
         if is_ingest_request_path(&lower) {
             return true;
         }
-        const EXEMPT_PREFIXES: [&str; 44] = [
+        const EXEMPT_PREFIXES: &[&str] = &[
+            // Root-mounted SAML ACS/SLO & OIDC IdP callbacks
             "/idp-login",
             "/idp-logout",
             "/global-idp-login",
             "/global-idp-logout",
+            "/status-page-idp-login",
+            "/dashboard-idp-login",
+            "/form-idp-login",
             "/sso/",
             "/global-sso/",
             "/status-page-sso/",
@@ -371,12 +383,56 @@ impl SameOriginRequest {
             "/status-page-oidc-callback",
             "/dashboard-oidc-callback",
             "/form-oidc-callback",
-            "/api/identity/",
-            "/identity/",
+            // Identity-mounted SAML ACS/SLO & OIDC IdP callbacks (never blanket `/identity/`
+            // or `/api/identity/`, which also host authenticated session & MFA endpoints).
+            "/identity/idp-login",
+            "/identity/idp-logout",
+            "/identity/global-idp-login",
+            "/identity/global-idp-logout",
+            "/identity/status-page-idp-login",
+            "/identity/dashboard-idp-login",
+            "/identity/form-idp-login",
+            "/identity/oidc-callback",
+            "/identity/global-oidc-callback",
+            "/identity/status-page-oidc-callback",
+            "/identity/dashboard-oidc-callback",
+            "/identity/form-oidc-callback",
+            "/api/identity/idp-login",
+            "/api/identity/idp-logout",
+            "/api/identity/global-idp-login",
+            "/api/identity/global-idp-logout",
+            "/api/identity/status-page-idp-login",
+            "/api/identity/dashboard-idp-login",
+            "/api/identity/form-idp-login",
+            "/api/identity/oidc-callback",
+            "/api/identity/global-oidc-callback",
+            "/api/identity/status-page-oidc-callback",
+            "/api/identity/dashboard-oidc-callback",
+            "/api/identity/form-oidc-callback",
+            // Notification provider webhooks (never `/sms/test`, `/call/test`,
+            // `/call-sms-config/delivery-callback-url`, or `/telegram/connect`).
             "/api/notification/twilio",
             "/api/notification/slack",
-            "/api/notification/sms",
-            "/api/notification/call",
+            "/api/notification/email/events/",
+            "/api/notification/sms/status-callback/",
+            "/api/notification/sms/aws-status-callback/",
+            "/api/notification/sms/telnyx-status-callback/",
+            "/api/notification/sms/vonage-status-callback/",
+            "/api/notification/sms/plivo-status-callback/",
+            "/api/notification/sms/azure-acs-events/",
+            "/api/notification/sms/sinch-status-callback/",
+            "/api/notification/call/status-callback/",
+            "/api/notification/call/amd-callback/",
+            "/api/notification/call/telnyx-status-callback/",
+            "/api/notification/call/vonage-status-callback/",
+            "/api/notification/call/plivo-answer/",
+            "/api/notification/call/plivo-status-callback/",
+            "/api/notification/call/azure-acs-events/",
+            "/api/notification/call/sinch-voice-callback",
+            "/api/notification/call/pressed-key/",
+            "/api/notification/call/sip-status-callback/",
+            "/api/notification/call-and-sms-gateway/status-callback/",
+            "/api/notification/incoming-call/",
             "/api/notification/whatsapp/webhook",
             "/api/notification/telegram/webhook",
             "/api/notification/sendgrid",
@@ -389,11 +445,17 @@ impl SameOriginRequest {
             "/api/github/",
             "/api/code-host/",
             "/api/billing/webhook",
-            "/api/marketplace/",
+            // Marketplace provider webhooks & signup redirects (never `/api/marketplace/purchase/*`).
+            "/api/marketplace/aws/",
+            "/api/marketplace/azure/",
+            "/api/marketplace/google-cloud/",
+            "/api/marketplace/vercel/",
             "/api/huntress/",
-            "/api/matrix/",
-            "/api/mattermost/",
-            "/api/zoom/",
+            // Workspace incoming webhook callbacks (never `/connect`, `/teams`, `/test`, `/sign-in-link`).
+            "/api/matrix/appservice/",
+            "/api/mattermost/interactive",
+            "/api/mattermost/dialog",
+            "/api/video-call-oauth/zoom/events",
             "/workflow/trigger",
             "/workflow/webhook",
             "/workflow/huntress",
@@ -617,6 +679,94 @@ impl StatusPageContentSecurityPolicy {
             headers.insert(
                 header::CONTENT_SECURITY_POLICY,
                 HeaderValue::from_static(STATUS_PAGE_FALLBACK_CSP),
+            );
+        }
+    }
+}
+
+#[cfg(test)]
+mod round2_csrf_tests {
+    use super::*;
+
+    #[test]
+    fn recognizes_real_private_user_session_cookie_prefixes() {
+        for cookie in [
+            "user-token=abc",
+            "user-refresh-token=abc",
+            "global-sso-token=abc",
+            "oneuptime-passkey-login=abc",
+            "sso-proj1=abc",
+            "user-token-sp1=abc",
+            "user-refresh-token-sp1=abc",
+            "status-page-master-password-sp1=abc",
+            "dashboard-private-user-token-d1=abc",
+            "dashboard-private-user-refresh-token-d1=abc",
+            "form-private-user-token-f1=abc",
+            "form-private-user-refresh-token-f1=abc",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert(header::COOKIE, HeaderValue::from_static(cookie));
+            assert!(
+                SameOriginRequest::has_browser_session_cookie(&h),
+                "must detect session cookie: {cookie}"
+            );
+        }
+        let mut benign = HeaderMap::new();
+        benign.insert(header::COOKIE, HeaderValue::from_static("theme=dark"));
+        assert!(!SameOriginRequest::has_browser_session_cookie(&benign));
+    }
+
+    #[test]
+    fn narrows_csrf_exemptions_away_from_authenticated_management_routes() {
+        for must_protect in [
+            "/identity/logout",
+            "/api/identity/logout",
+            "/api/identity/sessions/revoke-others",
+            "/api/identity/sessions/123/revoke",
+            "/api/identity/refresh-token",
+            "/api/identity/verify-totp-auth",
+            "/api/matrix/connect",
+            "/api/matrix/test",
+            "/api/matrix/sign-in-link",
+            "/api/mattermost/connect",
+            "/api/mattermost/teams",
+            "/api/mattermost/channels/test",
+            "/api/mattermost/sign-in-link",
+            "/api/notification/sms/test",
+            "/api/notification/call/test",
+            "/api/notification/call-sms-config/delivery-callback-url",
+            "/api/notification/telegram/connect",
+            "/api/marketplace/purchase/complete",
+            "/api/marketplace/purchase/details",
+            "/api/marketplace/purchase/dismiss",
+        ] {
+            assert!(
+                !SameOriginRequest::is_cross_origin_post_exempt(must_protect),
+                "authenticated route must NOT be CSRF-exempt: {must_protect}"
+            );
+        }
+        for must_exempt in [
+            "/idp-login/proj/prov",
+            "/api/identity/idp-login/proj/prov",
+            "/identity/global-idp-logout/prov",
+            "/api/identity/status-page-idp-login/sp/prov",
+            "/api/matrix/appservice/proj/_matrix/app/v1/transactions/1",
+            "/api/mattermost/interactive",
+            "/api/mattermost/dialog",
+            "/api/notification/sms/status-callback/id/tok",
+            "/api/notification/call/sinch-voice-callback",
+            "/api/notification/call-and-sms-gateway/status-callback/sms/id/tok",
+            "/api/notification/incoming-call/voice",
+            "/api/notification/telegram/webhook",
+            "/api/marketplace/aws/events",
+            "/api/marketplace/azure/webhook",
+            "/api/marketplace/google-cloud/events",
+            "/api/marketplace/vercel/webhook",
+            "/api/video-call-oauth/zoom/events",
+        ] {
+            assert!(
+                SameOriginRequest::is_cross_origin_post_exempt(must_exempt),
+                "external webhook/IdP route must remain CSRF-exempt: {must_exempt}"
             );
         }
     }

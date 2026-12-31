@@ -14,6 +14,7 @@ pub type JsonReferenceReader = fn(&Value) -> Vec<ProjectScopedReference>;
 /// The reader of the JSON column `column` of `table`, if its value names records.
 pub fn json_reference_reader(table: &str, column: &str) -> Option<JsonReferenceReader> {
     match (table, column) {
+        ("AIAgentTaskPullRequest", "aiRunId") => Some(ai_run_id_reference),
         ("CloudCostGroup", "rules") | ("CloudBudget", "filterRules") => {
             Some(cloud_cost_rule_references)
         }
@@ -444,6 +445,16 @@ fn playbook_step_references(value: &Value) -> Vec<ProjectScopedReference> {
     references
 }
 
+/// `AIAgentTaskPullRequest.aiRunId`: plain UUID column linking a PR record to an `AIRun`.
+/// Enforces that callers cannot associate a PR with another tenant's AI run.
+fn ai_run_id_reference(value: &Value) -> Vec<ProjectScopedReference> {
+    resolve_reference_id(value)
+        .filter(|id| is_uuid(id))
+        .map(|id| ProjectScopedReference::new("AI Run", id, "AIRun"))
+        .into_iter()
+        .collect()
+}
+
 /// `SecurityPlaybookService.getDetectionRuleReferences`: each detection rule a playbook is held
 /// to (`readIdList`).
 fn detection_rule_references(value: &Value) -> Vec<ProjectScopedReference> {
@@ -694,6 +705,24 @@ mod tests {
         );
         let text = Value::String(rules.to_string());
         assert_eq!(read("SecurityPlaybook", "detectionRuleIds", &text).len(), 2);
+    }
+
+    #[test]
+    fn ai_agent_task_pull_request_ai_run_id_names_ai_run() {
+        assert_eq!(
+            named(&read("AIAgentTaskPullRequest", "aiRunId", &json!(A))),
+            vec![("AI Run", A, "AIRun", true)]
+        );
+        assert_eq!(
+            named(&read(
+                "AIAgentTaskPullRequest",
+                "aiRunId",
+                &json!({"_id": B})
+            )),
+            vec![("AI Run", B, "AIRun", true)]
+        );
+        assert!(read("AIAgentTaskPullRequest", "aiRunId", &Value::Null).is_empty());
+        assert!(read("AIAgentTaskPullRequest", "aiRunId", &json!("not-a-uuid")).is_empty());
     }
 
     #[test]

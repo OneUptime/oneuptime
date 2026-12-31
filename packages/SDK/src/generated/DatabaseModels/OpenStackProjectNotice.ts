@@ -131,7 +131,7 @@ export const OpenStackProjectNoticeDescriptor: DatabaseModelDescriptor<
     statusPageRows: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
-    webhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    webhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "SettingsAdmin", "SettingsMember", "ReadOpenStackCloud", "OpenStackAdmin", "OpenStackMember"], update: TABLE_UPDATE } },
   },
   relations: {
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },

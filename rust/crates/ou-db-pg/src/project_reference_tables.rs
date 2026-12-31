@@ -90,7 +90,7 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
             },
         ],
         checked_by_service: &[],
-        json_columns: &[],
+        json_columns: &["aiRunId"],
     },
     ProjectReferenceTable {
         table: "AIPostmortemRule",

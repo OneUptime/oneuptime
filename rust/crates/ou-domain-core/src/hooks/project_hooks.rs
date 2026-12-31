@@ -719,10 +719,7 @@ impl ModelHooks for ProjectHooks {
         if self.billing_enabled
             && !update_by.props.is_root
             && !update_by.props.ignore_hooks
-            && update_by
-                .data
-                .get("paymentProviderPlanId")
-                .is_some_and(|v| !v.is_null())
+            && update_by.data.contains_key("paymentProviderPlanId")
         {
             return Err(DbError::BadData(
                 DIRECT_PLAN_UPDATE_REFUSED_MESSAGE.to_string(),

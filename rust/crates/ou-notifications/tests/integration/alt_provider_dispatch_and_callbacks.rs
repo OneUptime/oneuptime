@@ -712,6 +712,7 @@ async fn live_pg_all_13_authenticated_callbacks() -> TestResult {
         })
         .await?;
     let sinch_ace_body = r#"{"event":"ace","callid":"sinch-cid-42"}"#;
+    let now_ts = chrono::Utc::now().to_rfc3339();
     let (ace_auth, ace_ts) = sign_sinch_voice_request(
         "POST",
         "/call/sinch-voice-callback",
@@ -719,7 +720,7 @@ async fn live_pg_all_13_authenticated_callbacks() -> TestResult {
         "application/json",
         "sinch-app-key",
         &sinch_app_secret,
-        "2026-12-15T00:00:00.000Z",
+        &now_ts,
     )?;
     let ace_resp = send(
         &app,
@@ -746,7 +747,7 @@ async fn live_pg_all_13_authenticated_callbacks() -> TestResult {
         "application/json",
         "sinch-app-key",
         &sinch_app_secret,
-        "2026-12-15T00:00:05.000Z",
+        &now_ts,
     )?;
     let dice_resp = send(
         &app,
@@ -970,21 +971,26 @@ async fn live_pg_a_projects_provider_secret_reports_only_on_its_own_projects_mes
     let dice = r#"{"event":"dice","callid":"sinch-cid-beta","result":"BUSY"}"#;
     let alpha_app = ("sinch-key-alpha", sinch_secret_alpha.as_str());
     let beta_app = ("sinch-key-beta", sinch_secret_beta.as_str());
-    let heard = sinch_voice(&app, ace, alpha_app, "2026-12-15T00:00:00.000Z").await?;
+    let fresh_ts = chrono::Utc::now().to_rfc3339();
+    let heard = sinch_voice(&app, ace, alpha_app, &fresh_ts).await?;
     assert_eq!(heard.status, StatusCode::FORBIDDEN);
     assert!(!heard.text().contains("database is down"));
-    let ended = sinch_voice(&app, dice, alpha_app, "2026-12-15T00:00:01.000Z").await?;
+    let ended = sinch_voice(&app, dice, alpha_app, &fresh_ts).await?;
     assert_eq!(ended.status, StatusCode::FORBIDDEN);
     assert_eq!(read_call_status(&pool, &call).await?, "Calling");
-    let heard = sinch_voice(&app, ace, beta_app, "2026-12-15T00:00:02.000Z").await?;
+    let heard = sinch_voice(&app, ace, beta_app, &fresh_ts).await?;
     assert_eq!(heard.status, StatusCode::OK);
     assert_eq!(
         heard.json()?["instructions"][0]["text"],
         "Beta's database is down."
     );
-    let ended = sinch_voice(&app, dice, beta_app, "2026-12-15T00:00:03.000Z").await?;
+    let ended = sinch_voice(&app, dice, beta_app, &fresh_ts).await?;
     assert_eq!(ended.status, StatusCode::OK);
     assert_eq!(read_call_status(&pool, &call).await?, "Busy");
+    // Once the call is in a terminal state ("Busy"), replaying ACE must not return call words.
+    let after_end = sinch_voice(&app, ace, beta_app, &fresh_ts).await?;
+    assert_eq!(after_end.status, StatusCode::OK);
+    assert!(!after_end.text().contains("Beta's database is down."));
     Ok(())
 }
 

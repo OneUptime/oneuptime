@@ -496,11 +496,7 @@ pub(super) async fn handle_create(
     data.remove("id");
 
     let told_of_it = state.tells_of_writes(&props).then(|| props.clone());
-    let answer_for_caller = if props.reads_everything() {
-        answer_of_create_to_administrator
-    } else {
-        answer_of_create
-    };
+    let answer_props = props.clone();
     let mut create_by = CreateBy::new(data, props);
     create_by.fields_left_out = initial_left_out;
     // What the request sends beside the record, never what a hook keeps between its stages.
@@ -528,7 +524,12 @@ pub(super) async fn handle_create(
                 let created = Written::Created(&res.record);
                 extra_headers.extend(state.write_warning(table, created, props).await);
             }
-            let wire_record = encode_row_for_wire(table, answer_for_caller(table, res.record));
+            let answered = if answer_props.reads_everything() {
+                answer_of_create_to_administrator(table, res.record)
+            } else {
+                answer_of_create_for_caller(table, res.record, &answer_props)
+            };
+            let wire_record = encode_row_for_wire(table, answered);
             json_response(
                 StatusCode::OK,
                 AsSent(&Value::Object(wire_record)),
@@ -1434,26 +1435,9 @@ fn render_rows_as_csv_with_columns(
     for row in rows {
         let cells = columns.iter().map(|column| {
             let value = row.get(*column);
-            if table.is_some_and(|t| crate::wire_response::is_redacted_hashed_column(t, column)) {
-                let redacted = match value {
-                    Some(Value::String(text)) if !text.is_empty() => Some(Value::String(
-                        crate::wire_response::REDACTED_HASHED_SENTINEL.to_string(),
-                    )),
-                    Some(Value::Object(map))
-                        if map
-                            .get("value")
-                            .and_then(Value::as_str)
-                            .is_some_and(|text| !text.is_empty()) =>
-                    {
-                        Some(Value::String(
-                            crate::wire_response::REDACTED_HASHED_SENTINEL.to_string(),
-                        ))
-                    }
-                    _ => None,
-                };
-                if redacted.is_some() {
-                    return csv_cell(redacted.as_ref());
-                }
+            if let (Some(t), Some(val)) = (table, value) {
+                let redacted = crate::wire_response::redact_hashed_value_for_column(t, column, val);
+                return csv_cell(Some(&redacted));
             }
             csv_cell(value)
         });

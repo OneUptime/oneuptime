@@ -1361,10 +1361,8 @@
           "ProjectOwner",
           "ProjectAdmin",
           "ProjectMember",
-          "Viewer",
           "StatusPageAdmin",
           "StatusPageMember",
-          "StatusPageViewer",
           "ReadStatusPageSubscriber"
         ],
         "update": [

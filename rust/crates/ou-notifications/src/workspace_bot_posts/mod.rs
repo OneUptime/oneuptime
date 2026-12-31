@@ -32,9 +32,10 @@ mod tests;
 
 pub use channels::{ChannelRefused, ChannelTopic, MessageNotUpdated, MessagePlace, NewChannel};
 pub use mattermost_action_context::{
-    encode_mattermost_dialog_state, is_valid_mattermost_id, sign_mattermost_action_context,
-    verify_mattermost_action_press, verify_mattermost_dialog_state, MattermostAction,
-    MattermostPressedAction, MattermostSignedActions, MAX_MATTERMOST_ACTIONS_PER_CONTEXT,
+    encode_mattermost_dialog_state, encode_mattermost_dialog_state_at, is_valid_mattermost_id,
+    sign_mattermost_action_context, verify_mattermost_action_press, verify_mattermost_dialog_state,
+    verify_mattermost_dialog_state_at, MattermostAction, MattermostPressedAction,
+    MattermostSignedActions, VerifiedMattermostDialogState, MAX_MATTERMOST_ACTIONS_PER_CONTEXT,
 };
 use mattermost_channels::{find_channel, post_in_channel, teams_of_bot};
 pub use mattermost_channels::{MattermostBot, MattermostChannel};

@@ -254,6 +254,55 @@ pub fn answer_of_create(
     created_record_with(table, record, |_| false, false)
 }
 
+/// The same as [`answer_of_create`], narrowed to the columns and relations the caller's own
+/// permissions allow them to read when creating a tenant-scoped record. Prevents create-only roles
+/// (for example `CreateProjectWorkflow` without read rights on `webhookSecretKey`) from receiving
+/// readable-by-others secrets in the create response.
+pub fn answer_of_create_for_caller(
+    table: &PgTableDescriptor,
+    mut record: Map<String, Value>,
+    props: &InteractionProps,
+) -> Map<String, Value> {
+    if props.reads_everything() {
+        return answer_of_create_to_administrator(table, record);
+    }
+    let Some(project_id) = props.normalized_tenant_id() else {
+        return answer_of_create(table, record);
+    };
+    if table.tenant_column.is_none() {
+        return answer_of_create(table, record);
+    }
+    let held = RbacEngine::held_permissions_for(props, Some(&project_id));
+    let read = DatabaseRequestType::Read;
+    let is_read = |column: &PgColumnDescriptor| {
+        if is_excluded_for_read_with_props(column.name, props) {
+            return !effective_column_permissions(table, column, read).is_empty();
+        }
+        let readers = effective_column_permissions(table, column, read);
+        !readers.is_empty() && held.reads_column(table, &readers)
+    };
+    record.retain(
+        |name, _| match (find_column(table, name), find_relation(table, name)) {
+            (Some(column), _) => {
+                let answered_once = column.shown_once
+                    || ANSWERED_ONCE_BY_A_CREATE.contains(&(table.table_name, column.name));
+                name == "_id" || answered_once || is_read(column)
+            }
+            (None, Some(relation)) => {
+                let readers = effective_relation_permissions(table, relation, read);
+                !readers.is_empty() && held.reads_column(table, &readers)
+            }
+            (None, None) => true,
+        },
+    );
+    for column in table.columns() {
+        if !record.contains_key(column.name) && is_read(column) {
+            record.insert(column.name.to_string(), Value::Null);
+        }
+    }
+    record
+}
+
 /// The same for an administrator of the installation, who may read what no permission reads: also
 /// with its switches, such as whether a probe is a global one, and with what a record holds that
 /// only administrators create (a global SSO provider, a reseller's plan). Never with a secret,

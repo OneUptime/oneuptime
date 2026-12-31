@@ -5,7 +5,9 @@ use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use hmac::{Hmac, Mac};
 use ou_http_kit::sign_oneuptime_webhook;
-use ou_notifications::router::verify_sinch_voice_callback_signature;
+use ou_notifications::router::{
+    verify_sinch_voice_callback_signature, verify_sinch_voice_callback_signature_at,
+};
 use ou_notifications::{
     verify_gateway_status_callback, verify_plivo_v3_signature, with_twilio_callback_retry_fragment,
 };
@@ -179,8 +181,9 @@ fn plivo_v3_trims_and_needs_a_token_nonce_signature_and_url() -> TestResult {
 #[test]
 fn a_callback_signed_as_sinch_signs_it_is_taken() {
     let body = r#"{"event":"ace","callid":"822aa4b7-05b4-4d83-87c7-1f835ee0b6f6_257","timestamp":"2014-09-24T10:59:41Z","version":1}"#;
-    let is_sinch_s = |body: &str, authorization: &str| {
-        verify_sinch_voice_callback_signature(
+    let doc_epoch: i64 = 1_411_556_381; // 2014-09-24T10:59:41Z
+    let is_sinch_s = |body: &str, authorization: &str, now: i64| {
+        verify_sinch_voice_callback_signature_at(
             "POST",
             "/sinch/callback/ace",
             body,
@@ -189,15 +192,49 @@ fn a_callback_signed_as_sinch_signs_it_is_taken() {
             Some(authorization),
             "669E367E-6BBA-48AB-AF15-266871C28135",
             "BeIukql3pTKJ8RGL5zo0DA==",
+            now,
         )
     };
     let signed =
         "669E367E-6BBA-48AB-AF15-266871C28135:Tg6fMyo8mj9pYfWQ9ssbx3Tc1BNC87IEygAfLbJqZb4=";
-    assert!(is_sinch_s(body, &format!("application {signed}")));
-    assert!(is_sinch_s(body, &format!("Application {signed}")));
-    assert!(!is_sinch_s(body, &format!("Bearer {signed}")));
-    assert!(!is_sinch_s(body, signed));
-    assert!(!is_sinch_s("{}", &format!("application {signed}")));
+    assert!(is_sinch_s(
+        body,
+        &format!("application {signed}"),
+        doc_epoch
+    ));
+    assert!(is_sinch_s(
+        body,
+        &format!("Application {signed}"),
+        doc_epoch + 120
+    ));
+    // Replayed/stale timestamps outside the 5-minute skew window are rejected.
+    assert!(!is_sinch_s(
+        body,
+        &format!("application {signed}"),
+        doc_epoch + 301
+    ));
+    assert!(!is_sinch_s(
+        body,
+        &format!("application {signed}"),
+        doc_epoch - 301
+    ));
+    assert!(!verify_sinch_voice_callback_signature(
+        "POST",
+        "/sinch/callback/ace",
+        body,
+        "application/json",
+        Some("2014-09-24T10:59:41Z"),
+        Some(&format!("application {signed}")),
+        "669E367E-6BBA-48AB-AF15-266871C28135",
+        "BeIukql3pTKJ8RGL5zo0DA==",
+    ));
+    assert!(!is_sinch_s(body, &format!("Bearer {signed}"), doc_epoch));
+    assert!(!is_sinch_s(body, signed, doc_epoch));
+    assert!(!is_sinch_s(
+        "{}",
+        &format!("application {signed}"),
+        doc_epoch
+    ));
 }
 
 #[test]

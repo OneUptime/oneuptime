@@ -39,6 +39,15 @@ const readPermissions: Array<Permission> = [
   Permission.ReadOpenStackCloud,
 ];
 
+const webhookReadPermissions: Array<Permission> = [
+  Permission.ProjectOwner,
+  Permission.ProjectAdmin,
+  Permission.ProjectMember,
+  Permission.SettingsAdmin,
+  Permission.SettingsMember,
+  Permission.ReadOpenStackCloud,
+];
+
 const createPermissions: Array<Permission> = [
   Permission.ProjectOwner,
   Permission.ProjectAdmin,
@@ -178,7 +187,7 @@ export default class OpenStackProjectNotice extends BaseModel {
 
   @ColumnAccessControl({
     create: createPermissions,
-    read: readPermissions,
+    read: webhookReadPermissions,
     update: updatePermissions,
   })
   /*

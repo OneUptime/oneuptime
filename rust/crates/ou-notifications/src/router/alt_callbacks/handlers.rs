@@ -1188,18 +1188,20 @@ pub async fn handle_sinch_voice_callback(
             if !may_report_on(&signed_by, log.project_id.as_deref()) {
                 return refused();
             }
-            if let Some(call_data) = call_words(&state, store.as_ref(), &log.id).await {
-                if let Some(msg) = extract_spoken_message(&call_data) {
-                    spoken = msg;
-                }
-                let lang = call_data.get("language").and_then(Value::as_str);
-                if let Some(steps) = call_data.get("steps").and_then(|v| {
-                    serde_json::from_value::<Vec<crate::voice_sms::TwimlStep>>(v.clone()).ok()
-                }) {
-                    if let Some(gather) = AlternativeCallGather::of(&steps) {
-                        dtmf_svaml = Some(crate::voice_sms::build_sinch_ace_dtmf_svaml(
-                            &spoken, lang, &gather,
-                        ));
+            if super::is_call_status_before_outcome(log.status.as_deref()) {
+                if let Some(call_data) = call_words(&state, store.as_ref(), &log.id).await {
+                    if let Some(msg) = extract_spoken_message(&call_data) {
+                        spoken = msg;
+                    }
+                    let lang = call_data.get("language").and_then(Value::as_str);
+                    if let Some(steps) = call_data.get("steps").and_then(|v| {
+                        serde_json::from_value::<Vec<crate::voice_sms::TwimlStep>>(v.clone()).ok()
+                    }) {
+                        if let Some(gather) = AlternativeCallGather::of(&steps) {
+                            dtmf_svaml = Some(crate::voice_sms::build_sinch_ace_dtmf_svaml(
+                                &spoken, lang, &gather,
+                            ));
+                        }
                     }
                 }
             }

@@ -697,12 +697,14 @@ impl IdentityStore for PgIdentityStore {
         refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
-        // `renewSessionWithNewRefreshToken`: the token that follows, live for
-        // the idle window from now, with the activity the renewal decided, in
-        // one conditional update.
+        // `renewSessionWithNewRefreshToken`: rotate the current token (`$12`) to its successor
+        // (`$1`) and advance expiry/`updatedAt`. A grace-window retry of the superseded token
+        // (where the DB already holds `$1`) returns the successor without resetting `updatedAt`
+        // or extending `refreshTokenExpiresAt`, preventing unbounded sliding-window replay.
         let renewed = self.successor(refresh_token);
         let sql = format!(
-            r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
+            r#"UPDATE "UserSession" SET "refreshToken" = $1,
+               "refreshTokenExpiresAt" = CASE WHEN "refreshToken" = $12 THEN $2 ELSE "refreshTokenExpiresAt" END,
                "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
                "ipAddress" = COALESCE($5, "ipAddress"),
                "deviceName" = COALESCE($6, "deviceName"),
@@ -711,8 +713,11 @@ impl IdentityStore for PgIdentityStore {
                "deviceBrowser" = COALESCE($9, "deviceBrowser"),
                "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
                    || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
-               "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $11::uuid AND "refreshToken" IN ($1, $12)
+               "updatedAt" = CASE WHEN "refreshToken" = $12 THEN now() ELSE "updatedAt" END,
+               "version" = "version" + 1
+               WHERE "_id" = $11::uuid
+               AND ("refreshToken" = $12
+                    OR ("refreshToken" = $1 AND "updatedAt" > now() - make_interval(hours => $13)))
                AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
@@ -744,6 +749,7 @@ impl IdentityStore for PgIdentityStore {
             .bind(renewal.reports_activity_while_in_use)
             .bind(session_id)
             .bind(self.hash(refresh_token))
+            .bind(REPLACED_REFRESH_TOKEN_HOURS)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
@@ -1056,7 +1062,12 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         rows.iter()
-            .map(totp_of)
+            .map(|row| {
+                let mut rec = totp_of(row)?;
+                rec.secret = self.decrypt(rec.secret);
+                rec.otp_url = self.decrypt(rec.otp_url);
+                Ok(rec)
+            })
             .collect::<Result<_, _>>()
             .map_err(failed)
     }
@@ -1071,10 +1082,11 @@ impl IdentityStore for PgIdentityStore {
                 "An authenticator's IDs must be UUIDs.".to_string(),
             ));
         };
-        let otp_url = if authenticator.is_verified {
-            ""
+        let encrypted_secret = self.encrypt(&authenticator.secret);
+        let encrypted_otp_url = if authenticator.is_verified || authenticator.otp_url.is_empty() {
+            String::new()
         } else {
-            authenticator.otp_url.as_str()
+            self.encrypt(&authenticator.otp_url)
         };
         sqlx::query(
             r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
@@ -1089,8 +1101,8 @@ impl IdentityStore for PgIdentityStore {
         .bind(id)
         .bind(user)
         .bind(&authenticator.name)
-        .bind(&authenticator.secret)
-        .bind(otp_url)
+        .bind(&encrypted_secret)
+        .bind(&encrypted_otp_url)
         .bind(authenticator.is_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)
