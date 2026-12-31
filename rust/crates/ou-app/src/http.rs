@@ -2186,7 +2186,9 @@ mod tests {
         const OURS: (&str, &str) = ("sec-fetch-site", "same-origin");
         const SIBLING: (&str, &str) = ("sec-fetch-site", "same-site");
         const SOCKET: (&str, &str) = ("upgrade", "websocket");
-        let cases: [(&str, &str, &[(&str, &str)], StatusCode); 12] = [
+        // What is asked, of which route, with which headers, and what the answer is.
+        type Asked<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], StatusCode);
+        let cases: [Asked; 12] = [
             (
                 "our page behind a proxy that writes its own Host",
                 LIST,
