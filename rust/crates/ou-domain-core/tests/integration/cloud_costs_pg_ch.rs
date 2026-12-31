@@ -1995,7 +1995,12 @@ async fn azure_subscriptions_are_read_from_cost_management_at_the_pace_it_allows
     );
     let (_, read_b) = w.account("azure", SUBSCRIPTION_B).await?;
     assert_eq!(read_b["state"], "reading", "{read_b}");
-    assert!(close(&read_b["monthToDate"], 8.0), "{read_b}");
+    // On a month's last day, thirteen hours on is the next month.
+    let month_of_the_cost = match day_of(later.date_naive())[..7] == day_of(today)[..7] {
+        true => "monthToDate",
+        false => "lastMonth",
+    };
+    assert!(close(&read_b[month_of_the_cost], 8.0), "{read_b}");
     assert!(
         second.state.get("costsPending").is_none(),
         "{}",
