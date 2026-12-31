@@ -463,6 +463,52 @@ spec:
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
+  name: {{ $rel }}-sip-voice-gateway-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-sip-voice-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ int (default 3500 (.Values.sipVoiceGateway | default dict).port) }}
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- $sipInbound := ((.Values.sipVoiceGateway | default dict).inbound | default dict) }}
+    {{- if $sipInbound.enabled }}
+    {{- $sipInboundPort := int (default 5060 $sipInbound.listenPort) }}
+    {{- $sipInboundTransport := default "both" $sipInbound.transport }}
+    - ports:
+        {{- if or (eq $sipInboundTransport "udp") (eq $sipInboundTransport "both") }}
+        - protocol: UDP
+          port: {{ $sipInboundPort }}
+        {{- end }}
+        {{- if or (eq $sipInboundTransport "tcp") (eq $sipInboundTransport "both") }}
+        - protocol: TCP
+          port: {{ $sipInboundPort }}
+        {{- end }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
   name: {{ $rel }}-ingress-public
   namespace: {{ $ns }}
   labels:

@@ -493,7 +493,7 @@ async function logsOfEveryAddress(port, mayBeSent) {
         {
           editRendered: (config) => {
             return config.replaceAll(
-              "/etc/nginx/certs/StatusPageCerts/$ssl_server_name",
+              "/etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni",
               certificates.good.certificate.replace(/\.crt$/, ""),
             );
           },

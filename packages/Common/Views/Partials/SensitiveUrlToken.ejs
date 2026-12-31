@@ -126,7 +126,8 @@
             "signature",
             "followup",
             "setup_intent_client_secret",
-            "connect"
+            "connect",
+            "verification-token"
         ];
 
         function segmentsOf(pathname) {
@@ -259,5 +260,8 @@
         }
 
         win.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__ = pending;
+        if (pending) {
+            win.oneUptimeProductAnalyticsDisabled = true;
+        }
     })(window);
 </script>

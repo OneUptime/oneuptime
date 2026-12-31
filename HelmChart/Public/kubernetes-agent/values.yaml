@@ -461,7 +461,7 @@ controlPlane:
     #   - over HTTPS on its client port (2379), which asks for a client
     #     certificate: see clientCertSecret.
     endpoints: []
-    insecureSkipVerify: true
+    insecureSkipVerify: false
     # The name of a Secret in the release's namespace that holds the client
     # certificate etcd asks for over HTTPS: `ca.crt`, `tls.crt` and
     # `tls.key`. It is mounted read-only into the cluster collector, and the
@@ -498,17 +498,18 @@ controlPlane:
     # can reach, then list the nodes, e.g. https://10.0.0.10:10259/metrics.
     # On the OpenShift presets, leave it empty: see above.
     endpoints: []
-    # Set to false, on the OpenShift presets, to check each replica's
-    # certificate against OpenShift's service CA (service-ca.crt beside the
-    # service account's token), as the Service's name.
-    insecureSkipVerify: true
+    # On OpenShift presets, null defaults to false so each replica's
+    # certificate is verified against OpenShift's service CA (service-ca.crt
+    # beside the service account's token) using the Service's name.
+    # For explicit static IP endpoints without a trusted CA, null defaults to true.
+    insecureSkipVerify: null
   controllerManager:
     # Empty by default, for the same reason: port 10257, e.g.
     # https://10.0.0.10:10257/metrics.
     # On the OpenShift presets, leave it empty: see above.
     endpoints: []
     # As for the scheduler.
-    insecureSkipVerify: true
+    insecureSkipVerify: null
 
 # Pod log collection.
 #

@@ -950,10 +950,18 @@ services:
 
         cp /run/oneuptime-secrets/REGISTER_PROBE_KEY /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
         ensure_secret /run/oneuptime-probe-secrets GLOBAL_PROBE_1_KEY "$${GLOBAL_PROBE_1_KEY:-}"
-        chmod 644 /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY
+        chown -R 65532:65532 /run/oneuptime-probe-secrets
+        chmod 700 /run/oneuptime-probe-secrets
+        chmod 600 /run/oneuptime-probe-secrets/REGISTER_PROBE_KEY /run/oneuptime-probe-secrets/GLOBAL_PROBE_1_KEY
 
         cp /run/oneuptime-secrets/GLOBAL_RUNNER_KEY /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
-        chmod 644 /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
+        chown -R 1000:1000 /run/oneuptime-runner-secrets
+        chmod 700 /run/oneuptime-runner-secrets
+        chmod 600 /run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY
+
+        chown -R 1000:1000 /run/oneuptime-secrets
+        chmod 700 /run/oneuptime-secrets
+        chmod 600 /run/oneuptime-secrets/*
     logging: *default-logging
 
   # >>> Services written by Scripts/Install/GenerateQuickstart.js from the full install's: do not change by hand.

@@ -293,6 +293,8 @@ describe("Status Page custom code never runs beside a link's credential", () => 
     "/unsubscribe",
     "/reset-password/a-reset-token",
     "/reset-password",
+    "/confirm-subscription/22222222-2222-4222-8222-222222222222",
+    "/status-page/11111111-1111-4111-8111-111111111111/confirm-subscription/22222222-2222-4222-8222-222222222222",
   ];
 
   test.each(CREDENTIAL_PAGES)(
@@ -318,7 +320,6 @@ describe("Status Page custom code never runs beside a link's credential", () => 
     "/scheduled-events",
     "/subscribe/email",
     "/subscribe/sms",
-    "/confirm-subscription/22222222-2222-4222-8222-222222222222",
   ])(
     "custom header and footer HTML are shown on %s where the server allows them",
     (pathname: string) => {

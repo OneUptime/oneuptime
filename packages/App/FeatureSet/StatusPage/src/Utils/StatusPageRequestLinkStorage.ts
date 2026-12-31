@@ -6,6 +6,98 @@ export const PENDING_HEAD_LINK_STORAGE_KEY: string =
   "oneuptime-status-page-pending-request-link";
 export const FOLLOW_UP_ACTIVE_WINDOW_FLAG: string =
   "__ONEUPTIME_STATUS_PAGE_FOLLOW_UP_ACTIVE__";
+export const STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY: string =
+  "oneuptime-status-page-verification-token";
+const VERIFICATION_TOKEN_WINDOW_KEY: string =
+  "__ONEUPTIME_STATUS_PAGE_VERIFICATION_TOKEN__";
+
+export const isConfirmSubscriptionRoute: (pathname: string) => boolean = (
+  pathname: string,
+): boolean => {
+  const segments: Array<string> = String(pathname || "")
+    .split("/")
+    .filter((segment: string): boolean => {
+      return segment.length > 0;
+    });
+  return segments.includes("confirm-subscription");
+};
+
+export const clearStatusPageVerificationToken: () => void = (): void => {
+  try {
+    if (typeof window !== "undefined") {
+      delete (window as unknown as Record<string, unknown>)[
+        VERIFICATION_TOKEN_WINDOW_KEY
+      ];
+    }
+    if (typeof window !== "undefined" && window.sessionStorage) {
+      window.sessionStorage.removeItem(
+        STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY,
+      );
+    }
+  } catch {
+    // Ignore blocked storage.
+  }
+};
+
+export const readStatusPageVerificationToken: () => string | null = ():
+  | string
+  | null => {
+  if (typeof window === "undefined") {
+    return null;
+  }
+
+  let token: string | null = null;
+  try {
+    if (window.sessionStorage) {
+      token = window.sessionStorage.getItem(
+        STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY,
+      );
+      window.sessionStorage.removeItem(
+        STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY,
+      );
+    }
+  } catch {
+    // Fall through to in-memory handoff.
+  }
+
+  if (!token) {
+    const winRecord: Record<string, unknown> = window as unknown as Record<
+      string,
+      unknown
+    >;
+    const mem: unknown = winRecord[VERIFICATION_TOKEN_WINDOW_KEY];
+    delete winRecord[VERIFICATION_TOKEN_WINDOW_KEY];
+    if (typeof mem === "string" && mem.length > 0) {
+      token = mem;
+    }
+  }
+
+  if (!token) {
+    try {
+      const currentUrl: globalThis.URL = new globalThis.URL(
+        window.location.href,
+      );
+      const fromQuery: string | null =
+        currentUrl.searchParams.get("verification-token");
+      if (fromQuery) {
+        token = fromQuery;
+        currentUrl.searchParams.delete("verification-token");
+        const queryString: string = currentUrl.searchParams.toString();
+        window.history.replaceState(
+          window.history.state,
+          "",
+          currentUrl.pathname +
+            (queryString ? `?${queryString}` : "") +
+            currentUrl.hash,
+        );
+      }
+    } catch {
+      // Ignore URL/history errors.
+    }
+  }
+
+  return token && token.length > 0 ? token : null;
+};
 
 const isPlainObject: (value: unknown) => value is Record<string, unknown> = (
   value: unknown,

@@ -67,6 +67,8 @@ const VISITOR_WIDE_NAMES: Record<string, string> = {
     "the single sign-on code the public dashboard's first script hands the app, in this tab's session storage, taken at once",
   PENDING_HEAD_LINK_STORAGE_KEY:
     "the form follow-up link the status page's first script stashes from the address bar in this tab's session storage, taken at once",
+  STATUS_PAGE_VERIFICATION_TOKEN_STORAGE_KEY:
+    "the subscription verification token the status page's first script stashes from the address bar in this tab's session storage, taken at once",
   statusPageRequestDeepLinkKey:
     "only read or removed while scanning or scrubbing every page-scoped oneuptime-status-page-request:<statusPageId> entry in this tab before custom code runs",
   MASTER_PASSWORD_VALIDATED_STORAGE_KEY:

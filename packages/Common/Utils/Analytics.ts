@@ -24,6 +24,7 @@ export { COOKIE_CONSENT_STORAGE_KEY };
  */
 interface MeasurementWindow {
   oneUptimeProductAnalyticsDisabled?: boolean | undefined;
+  __ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__?: boolean | undefined;
   oneUptimeConsent?: { state: () => string } | undefined;
   oneUptimeGoogleTagMode?: string | undefined;
   dataLayer?: Array<JSONObject> | undefined;
@@ -196,7 +197,10 @@ export default class Analytics {
       return true;
     }
 
-    if (page.oneUptimeProductAnalyticsDisabled === true) {
+    if (
+      page.oneUptimeProductAnalyticsDisabled === true ||
+      page.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__ === true
+    ) {
       return false;
     }
 
@@ -227,7 +231,11 @@ export default class Analytics {
   public static isSessionRecordingAllowed(): boolean {
     const page: MeasurementWindow | null = measurementWindow();
 
-    if (!page || page.oneUptimeProductAnalyticsDisabled === true) {
+    if (
+      !page ||
+      page.oneUptimeProductAnalyticsDisabled === true ||
+      page.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__ === true
+    ) {
       return false;
     }
 
