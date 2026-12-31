@@ -391,6 +391,7 @@ pub struct VerifiedSamlResponse {
 ///
 /// Callers MUST also invoke `SamlAssertionOneTimeUse::claim` (Rule 13) before creating
 /// any user or session!
+#[cfg(any(test, feature = "testing"))]
 pub fn verify_saml_response(
     saml_response_xml: &str,
     certificate_pem: &str,

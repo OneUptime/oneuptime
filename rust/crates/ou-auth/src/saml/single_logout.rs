@@ -696,6 +696,7 @@ impl SamlSingleLogout {
     /// not looked at), an enveloped XML signature on the message for
     /// HTTP-POST - from the provider's identity provider to this provider,
     /// and saying what a request or a confirmation must.
+    #[cfg(any(test, feature = "testing"))]
     #[allow(clippy::too_many_arguments)]
     pub fn verify_received_message(
         message: &ReceivedLogoutMessage,

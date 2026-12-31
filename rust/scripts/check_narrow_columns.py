@@ -77,13 +77,25 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "DataStoreFinding.sampleRecords",
         ),
     },
+    "the route lets in only who may change it, and shows where it goes before it is turned on": {
+        "rust/crates/ou-domain-core/src/network_inventory/openstack_notices.rs": (
+            "OpenStackProjectNotice.webhookUrl",
+        ),
+    },
     "it is of the person who asks: what they had run just now, how far their own set-up is": {
+        # A subscriber's own, asked for with the link they were sent; else it is only sent to.
+        "rust/crates/ou-domain-platform/src/pg_subscribers.rs": (
+            "StatusPageSubscriber.subscriberWebhook",
+        ),
         "rust/crates/ou-domain-core/src/network_inventory/ai_access.rs": ("RunnerJob.output",),
         "rust/crates/ou-domain-core/src/projects/companion.rs": (
             "TeamMember.invitationAcceptedAt",
         ),
     },
     "it signs in, asks or sends with it, and answers nobody with it": {
+        "rust/crates/ou-workers/src/executors/status_page_subscribers/delivery.rs": (
+            "StatusPageSubscriber.subscriberWebhook",
+        ),
         "ee/Rust/ou-ee/src/pg_scim.rs": ("ProjectSCIM.*", "StatusPageSCIM.*"),
         "rust/crates/ou-ai/src/code_fix/ci_repair.rs": ("CodeRepository.*",),
         "rust/crates/ou-ai/src/code_fix/fix_production/verifier.rs": ("CodeRepository.*",),
@@ -147,6 +159,9 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "rust/crates/ou-runbook/src/pg_store/runners_and_jobs.rs": ("Runner.key", "RunnerJob.*"),
     },
     "it decides or reckons by it, or keeps it, and what it tells does not hold it": {
+        "rust/crates/ou-model-hooks/src/resource_defaults/subscriber_contacts.rs": (
+            "StatusPageSubscriber.subscriberWebhook",
+        ),
         "ee/Rust/ou-ee/src/cloud_marketplace_usage.rs": ("TelemetryUsageBilling.totalCostInUSD",),
         "ee/Rust/ou-ee/src/pg_billing/store_core.rs": (
             "BillingInvoice.downloadableLink",
