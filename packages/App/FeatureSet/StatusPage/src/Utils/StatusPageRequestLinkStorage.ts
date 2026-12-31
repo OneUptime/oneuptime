@@ -1,4 +1,4 @@
-import { STATUS_PAGE_FORM_FOLLOW_UP_PARAMETER } from "Common/Types/StatusPage/StatusPageForms";
+import { FORM_FOLLOW_UP_PARAMETER } from "Common/Types/Form/FormFollowUpParameter";
 
 export const DEEP_LINK_STORAGE_PREFIX: string =
   "oneuptime-status-page-request:";
@@ -147,7 +147,7 @@ export const hasPendingStatusPageRequestFollowUp: () => boolean =
         const address: globalThis.URL = new globalThis.URL(
           window.location.href,
         );
-        if (address.searchParams.has(STATUS_PAGE_FORM_FOLLOW_UP_PARAMETER)) {
+        if (address.searchParams.has(FORM_FOLLOW_UP_PARAMETER)) {
           return true;
         }
       }

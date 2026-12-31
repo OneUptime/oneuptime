@@ -65,7 +65,7 @@ export type { PublicFormSubmissionFollowUp };
  */
 
 // The address parameters the form's page is opened with (see above).
-export const FORM_FOLLOW_UP_PARAMETER: string = "followUp";
+export { FORM_FOLLOW_UP_PARAMETER } from "./FormFollowUpParameter";
 export const FORM_REQUEST_PARAMETER: string = "request";
 export const FORM_MY_REQUESTS_PARAMETER: string = "myRequests";
 

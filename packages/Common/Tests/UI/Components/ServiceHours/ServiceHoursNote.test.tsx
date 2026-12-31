@@ -14,6 +14,7 @@ import WorkingHours from "../../../../Types/OnCallDutyPolicy/WorkingHours";
 import ServiceHoursNote, {
   SERVICE_HOURS_NOTE_TEST_ID,
 } from "../../../../UI/Components/ServiceHours/ServiceHoursNote";
+import LazyServiceHoursNote from "../../../../UI/Components/ServiceHours/LazyServiceHoursNote";
 import { ServiceHoursOfRecord } from "../../../../Utils/ServiceHours";
 
 /*
@@ -90,6 +91,35 @@ describe("ServiceHoursNote", () => {
       </>,
     );
 
+    expect(container).toBeEmptyDOMElement();
+  });
+});
+
+describe("LazyServiceHoursNote, on a public status page", () => {
+  test("keeps the note's line free until it arrives, then says the hours", async () => {
+    const { container } = render(
+      <LazyServiceHoursNote record={OFFICE} className="mt-2" />,
+    );
+    expect(container.querySelector("[aria-hidden='true']")).toHaveClass(
+      "h-4",
+      "mt-2",
+    );
+
+    const note: HTMLElement = await screen.findByTestId(
+      SERVICE_HOURS_NOTE_TEST_ID,
+    );
+    expect(plain(note.textContent)).toBe(SENTENCE);
+    expect(note).toHaveClass("mt-2");
+    expect(container.querySelector("[aria-hidden='true']")).toBeNull();
+  });
+
+  test.each([
+    ["no record", null],
+    ["a page measured around the clock", { serviceHours: null }],
+  ])("draws nothing for %s", (_name: string, record: unknown) => {
+    const { container } = render(
+      <LazyServiceHoursNote record={record as ServiceHoursOfRecord | null} />,
+    );
     expect(container).toBeEmptyDOMElement();
   });
 });

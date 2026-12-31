@@ -101,7 +101,7 @@ import parseGridAxisValues from "Common/Utils/StatusPage/GridAxisValues";
 import StatusPageGroupNestingLayoutUtil, {
   StatusPageGroupRollupKind,
 } from "Common/Utils/StatusPage/GroupNestingLayout";
-import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/LazyServiceHoursNote";
 import { translationKey } from "Common/Types/Translator";
 import { ServiceHoursOfRecord } from "Common/Utils/ServiceHours";
 import ResourceGroupSection from "Common/UI/Components/StatusPage/ResourceGroupSection";

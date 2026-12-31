@@ -1475,7 +1475,12 @@ describe("the pages' ceilings", () => {
     }
     expect(statusPage?.ceiling).toBe(ceiling * 1024);
     // Under that 2%, the table could come back unnoticed: the run fails on it instead.
-    expect(statusPage?.leavesOut).toEqual(["Common/Types/PermissionHelper.ts"]);
+    expect(statusPage?.leavesOut).toEqual([
+      "Common/Types/PermissionHelper.ts",
+      // What reads service hours and forms' requests, which most pages have none of.
+      "Common/Types/OnCallDutyPolicy/WorkingHours.ts",
+      "Common/Types/Form/FormFollowUp.ts",
+    ]);
     // Only a public dashboard leaves it out too (#22197): every other page loads the permission gate, which names permissions by their titles.
     expect(
       Budgets.PAGES.filter((page: Page): boolean => {
