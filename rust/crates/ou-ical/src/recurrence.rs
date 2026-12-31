@@ -60,9 +60,9 @@ pub(crate) struct Rule {
     count: Option<u64>,
     /// The last moment an occurrence may be at.
     pub(crate) until: Option<Time>,
-    by_second: Vec<i32>,
-    by_minute: Vec<i32>,
-    by_hour: Vec<i32>,
+    pub(crate) by_second: Vec<i32>,
+    pub(crate) by_minute: Vec<i32>,
+    pub(crate) by_hour: Vec<i32>,
     by_day: Vec<ByDay>,
     by_month_day: Vec<i32>,
     by_year_day: Vec<i32>,
@@ -179,6 +179,22 @@ impl Rule {
         horizon: NaiveDateTime,
         periods_left: &'r Cell<u64>,
     ) -> Occurrences<'r> {
+        let (cached_times_of_day, cached_subhour_offsets, exceeds_time_cap) = if is_date {
+            (Some(vec![Span::zero()]), None, false)
+        } else if matches!(
+            self.frequency,
+            Frequency::Hourly | Frequency::Minutely | Frequency::Secondly
+        ) {
+            match self.subhour_offsets(start) {
+                Some(offsets) => (None, Some(offsets), false),
+                None => (None, None, true),
+            }
+        } else {
+            match self.times_of_day(start, None) {
+                Some(times) => (Some(times), None, false),
+                None => (None, None, true),
+            }
+        };
         Occurrences {
             rule: self,
             start,
@@ -188,6 +204,9 @@ impl Rule {
             period: 0,
             found: VecDeque::new(),
             given: 0,
+            cached_times_of_day,
+            cached_subhour_offsets,
+            exceeds_time_cap,
         }
     }
 
@@ -296,15 +315,43 @@ impl Rule {
             .collect()
     }
 
+    /// The minute/second offsets within an hour, bounded by `MAX_TIMES_OF_DAY` before allocation.
+    fn subhour_offsets(&self, start: NaiveDateTime) -> Option<Vec<Span>> {
+        let minutes = or_start(&self.by_minute, start.minute());
+        let seconds = or_start(&self.by_second, start.second());
+        let count = minutes.len().saturating_mul(seconds.len());
+        if count > MAX_TIMES_OF_DAY {
+            return None;
+        }
+        let mut offsets = Vec::with_capacity(count);
+        for minute in &minutes {
+            for second in &seconds {
+                offsets.push(Span::seconds(minute * 60 + second));
+            }
+        }
+        offsets.sort_unstable();
+        offsets.dedup();
+        Some(offsets)
+    }
+
     /// The times of a day it happens at, in their order; every hour named, or the one given.
-    fn times_of_day(&self, start: NaiveDateTime, hour: Option<u32>) -> Vec<Span> {
+    /// Returns `None` if `hours x minutes x seconds` exceeds `MAX_TIMES_OF_DAY` (checked before
+    /// allocation).
+    fn times_of_day(&self, start: NaiveDateTime, hour: Option<u32>) -> Option<Vec<Span>> {
         let hours = match hour {
             Some(hour) => vec![i64::from(hour)],
             None => or_start(&self.by_hour, start.hour()),
         };
         let minutes = or_start(&self.by_minute, start.minute());
         let seconds = or_start(&self.by_second, start.second());
-        let mut times = Vec::with_capacity(hours.len() * minutes.len() * seconds.len());
+        let count = hours
+            .len()
+            .saturating_mul(minutes.len())
+            .saturating_mul(seconds.len());
+        if count > MAX_TIMES_OF_DAY {
+            return None;
+        }
+        let mut times = Vec::with_capacity(count);
         for hour in &hours {
             for minute in &minutes {
                 for second in &seconds {
@@ -314,7 +361,7 @@ impl Rule {
         }
         times.sort_unstable();
         times.dedup();
-        times
+        Some(times)
     }
 
     /// Of a period's `times`, in their order, the ones BYSETPOS names - every one without it.
@@ -333,6 +380,12 @@ impl Rule {
     }
 }
 
+/// Hard ceiling on per-day `BYHOUR x BYMINUTE x BYSECOND` expansion so crafted sub-day rules
+/// cannot allocate and sort tens of thousands of entries per period.
+const MAX_TIMES_OF_DAY: usize = 1_000;
+/// Hard ceiling on per-period `days x times` Cartesian candidates before allocating datetimes.
+const MAX_PERIOD_CANDIDATES: usize = 10_000;
+
 /// The times a rule gives an event, in their order ([`Rule::occurrences`]).
 #[derive(Debug)]
 pub(crate) struct Occurrences<'r> {
@@ -347,18 +400,27 @@ pub(crate) struct Occurrences<'r> {
     period: i64,
     found: VecDeque<NaiveDateTime>,
     given: u64,
+    /// Precomputed times of day for non-hourly rules (avoids per-period alloc + sort).
+    cached_times_of_day: Option<Vec<Span>>,
+    /// Precomputed minute/second offsets for hourly rules.
+    cached_subhour_offsets: Option<Vec<Span>>,
+    /// Set when the rule's `BYHOUR x BYMINUTE x BYSECOND` exceeds `MAX_TIMES_OF_DAY`.
+    exceeds_time_cap: bool,
 }
 
 impl Occurrences<'_> {
     /// The times of the next period; `None` once it is past the horizon. The first time of the
     /// first period is one whatever limits the rest, if it is not before the event's start.
     fn next_period(&mut self) -> Option<Vec<NaiveDateTime>> {
+        if self.exceeds_time_cap {
+            return None;
+        }
         let period = self.period;
         self.period = self.period.checked_add(1)?;
-        let mut times = self.times_of_period(self.rule, period)?;
+        let mut times = self.times_of_period(self.rule, period, true)?;
         let unlimited = self.rule.without_limits().filter(|_| period == 0);
         let first = unlimited
-            .and_then(|rule| self.times_of_period(&rule, period)?.first().copied())
+            .and_then(|rule| self.times_of_period(&rule, period, false)?.first().copied())
             .filter(|first| *first >= self.start && !times.contains(first));
         if let Some(first) = first {
             times.push(first);
@@ -368,7 +430,12 @@ impl Occurrences<'_> {
     }
 
     /// The times `rule` gives in its period number `period`; `None` for one past the horizon.
-    fn times_of_period(&self, rule: &Rule, period: i64) -> Option<Vec<NaiveDateTime>> {
+    fn times_of_period(
+        &self,
+        rule: &Rule,
+        period: i64,
+        use_cached_times: bool,
+    ) -> Option<Vec<NaiveDateTime>> {
         let start = self.start.date();
         let step = rule.interval.checked_mul(period)?;
         let mut hour = None;
@@ -442,17 +509,41 @@ impl Occurrences<'_> {
                     .collect()
             }
         };
-        let times = if self.is_date {
-            vec![Span::zero()]
+        // Short-circuit empty-day periods immediately before touching time-of-day expansion so
+        // unsatisfiable date filters (e.g. Feb 30) never perform per-period time expansion.
+        if days.is_empty() {
+            return Some(Vec::new());
+        }
+        let owned_times: Vec<Span>;
+        let times: &[Span] = if self.is_date {
+            static ZERO: [Span; 1] = [Span::zero()];
+            &ZERO
+        } else if use_cached_times {
+            if let Some(cached) = self.cached_times_of_day.as_deref() {
+                cached
+            } else if let (Some(h), Some(subhour)) = (hour, self.cached_subhour_offsets.as_deref())
+            {
+                let hour_offset = Span::hours(i64::from(h));
+                owned_times = subhour.iter().map(|offset| hour_offset + *offset).collect();
+                &owned_times
+            } else {
+                owned_times = rule.times_of_day(self.start, hour)?;
+                &owned_times
+            }
         } else {
-            rule.times_of_day(self.start, hour)
+            owned_times = rule.times_of_day(self.start, hour)?;
+            &owned_times
         };
-        // Cap the per-period days x times Cartesian expansion before allocation so a crafted
-        // FREQ=YEARLY + BYMONTH + BYMONTHDAY + BYHOUR + BYMINUTE + BYSECOND rule cannot allocate
-        // hundreds of megabytes in a single period before occurrence/step budgets are checked.
-        const MAX_PERIOD_CANDIDATES: usize = 10_000;
-        if days.len().saturating_mul(times.len()) > MAX_PERIOD_CANDIDATES {
+        let candidates = days.len().saturating_mul(times.len());
+        if candidates > MAX_PERIOD_CANDIDATES {
             return None;
+        }
+        // Charge large per-period candidate expansions (e.g. BYSETPOS=1 over hundreds of
+        // candidates per period) against the shared calendar period budget so CPU stays bounded.
+        let extra_work = (candidates.saturating_sub(1) / 8) as u64;
+        if extra_work > 0 {
+            self.periods_left
+                .set(self.periods_left.get().saturating_sub(extra_work));
         }
         let mut found: Vec<NaiveDateTime> = days
             .iter()
@@ -865,6 +956,24 @@ mod tests {
         let periods = Cell::new(100);
         // Must terminate immediately without allocating millions of candidates.
         assert_eq!(rule.occurrences(start, false, far, &periods).count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn unsatisfiable_date_with_full_time_expansion_terminates_immediately() -> Result<(), String> {
+        let hours = (0..24).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let mins = (0..60).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let secs = (0..61).map(|n| n.to_string()).collect::<Vec<_>>().join(",");
+        let text = format!(
+            "FREQ=DAILY;BYMONTH=2;BYMONTHDAY=30;BYHOUR={hours};BYMINUTE={mins};BYSECOND={secs}"
+        );
+        let rule = Rule::parse(&text).ok_or("no rule")?;
+        let start = wall("00010101T000000").ok_or("no start")?;
+        let far = wall("20300101T000000").ok_or("no horizon")?;
+        let periods = Cell::new(2_000_000);
+        // Must short-circuit on the very first step without burning periods or allocating 87,840 spans.
+        assert_eq!(rule.occurrences(start, false, far, &periods).count(), 0);
+        assert_eq!(periods.get(), 1_999_999);
         Ok(())
     }
 }

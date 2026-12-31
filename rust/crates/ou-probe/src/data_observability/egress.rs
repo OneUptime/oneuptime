@@ -66,7 +66,7 @@ fn is_ip_allowed(ip: IpAddr, policy: &SsrfPolicy) -> bool {
 }
 
 /// The hosts that a policy lets the probe connect to.
-pub(super) struct AllowedHosts<'a>(pub(super) &'a SsrfPolicy);
+pub(crate) struct AllowedHosts<'a>(pub(crate) &'a SsrfPolicy);
 
 #[async_trait]
 impl Hosts for AllowedHosts<'_> {
@@ -78,7 +78,7 @@ impl Hosts for AllowedHosts<'_> {
 /// Validates `host` against `policy`, resolves DNS if needed, rejects any forbidden or
 /// disallowed IP address (including cloud IMDS / link-local), and returns deduplicated
 /// IPv4-first pinned IP addresses so callers never suffer TOCTOU DNS rebinding.
-pub(super) async fn resolve_and_pin_host(
+pub(crate) async fn resolve_and_pin_host(
     host: &str,
     port: u16,
     policy: &SsrfPolicy,

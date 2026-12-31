@@ -146,10 +146,10 @@ pub struct MongoCheckStatement {
     pub empty_value: Option<f64>,
 }
 
-/// Parses and validates a planned MongoDB check statement (`readMongoCheckStatement`) using
-/// server security rules.
+/// Parses and validates a planned MongoDB check statement (`readMongoCheckStatement`),
+/// rejecting both write/JavaScript stages and server-wide administrative/blocking stages.
 pub fn read_mongo_check_statement(sql: &str) -> Result<MongoCheckStatement, EngineError> {
-    parse_mongo_check_statement(sql, false)
+    parse_mongo_check_statement(sql, true)
 }
 
 /// Parses and validates a planned MongoDB check statement using probe security rules (also
@@ -1100,6 +1100,14 @@ mod tests {
         let lookup_stmt = r#"{"database":"shop","collection":"orders","pipeline":[{"$lookup":{"from":"users","localField":"userId","foreignField":"_id","as":"u"}}]}"#;
         assert!(read_mongo_check_statement(lookup_stmt).is_ok());
         assert!(read_mongo_check_statement_for_probe(lookup_stmt).is_ok());
+        assert!(read_mongo_check_statement(
+            r#"{"database":"shop","collection":"orders","pipeline":[{"$currentOp":{}}]}"#,
+        )
+        .is_err());
+        assert!(read_mongo_check_statement(
+            r#"{"database":"shop","collection":"orders","pipeline":[{"$changeStream":{}}]}"#,
+        )
+        .is_err());
         assert!(read_mongo_check_statement_for_probe(
             r#"{"database":"shop","collection":"orders","pipeline":[{"$currentOp":{}}]}"#,
         )

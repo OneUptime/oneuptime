@@ -68,7 +68,7 @@ pub enum ProxySettingError {
 }
 
 /// The outbound proxies the settings name, and what is reached without them.
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub struct ProxyConfig {
     /// `HTTP_PROXY`: the proxy of `http:` requests.
     pub http_proxy: Option<String>,
@@ -82,6 +82,40 @@ pub struct ProxyConfig {
     pub no_proxy: Vec<String>,
     /// OneUptime's own services.
     pub own_services: OwnServices,
+}
+
+fn redact_proxy_url_for_debug(raw: &Option<String>) -> Option<String> {
+    raw.as_deref().map(|value| match Url::parse(value) {
+        Ok(mut parsed)
+            if matches!(parsed.scheme(), "http" | "https" | "socks5" | "socks5h")
+                && parsed.host_str().is_some() =>
+        {
+            if !parsed.username().is_empty() || parsed.password().is_some() {
+                let _ = parsed.set_username("redacted");
+                let _ = parsed.set_password(Some("redacted"));
+            }
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        }
+        _ => "<redacted>".to_string(),
+    })
+}
+
+impl std::fmt::Debug for ProxyConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProxyConfig")
+            .field("http_proxy", &redact_proxy_url_for_debug(&self.http_proxy))
+            .field("http_proxy_in_capitals", &self.http_proxy_in_capitals)
+            .field(
+                "https_proxy",
+                &redact_proxy_url_for_debug(&self.https_proxy),
+            )
+            .field("all_proxy", &redact_proxy_url_for_debug(&self.all_proxy))
+            .field("no_proxy", &self.no_proxy)
+            .field("own_services", &self.own_services)
+            .finish()
+    }
 }
 
 /// OneUptime's own services, as the settings name them (`OwnServiceHosts.read`).
@@ -291,6 +325,7 @@ impl ProxyConfig {
 
     /// `builder`, its client sending each request where `way` says, asked for every connection.
     fn lead(self, builder: ClientBuilder, way: Way) -> ClientBuilder {
+        let builder = builder.no_proxy();
         let set = [&self.http_proxy, &self.https_proxy, &self.all_proxy];
         if set.iter().all(|proxy| proxy.is_none()) {
             return builder;
@@ -665,5 +700,21 @@ mod tests {
             assert!(refused.is::<SsrfError>(), "{refused}");
         }
         Ok(())
+    }
+
+    #[test]
+    fn proxy_config_debug_redacts_credentials() {
+        let proxies = ProxyConfig {
+            http_proxy: Some("http://alice:super-secret-pass@proxy.internal:3128".to_string()),
+            https_proxy: Some("https://bob:another-secret@proxy.internal:3129".to_string()),
+            all_proxy: Some("not-a-valid-url:secret-token".to_string()),
+            ..ProxyConfig::default()
+        };
+        let rendered = format!("{proxies:?}");
+        assert!(!rendered.contains("super-secret-pass"), "{rendered}");
+        assert!(!rendered.contains("another-secret"), "{rendered}");
+        assert!(!rendered.contains("secret-token"), "{rendered}");
+        assert!(rendered.contains("proxy.internal:3128"), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
     }
 }
