@@ -1737,8 +1737,9 @@ then `npm run i18n:validate` from the root.
   [SetupGuideDocumentationInLocale](../../packages/Common/Tests/App/Dashboard/SetupGuideDocumentationInLocale.test.ts)
   and
   [DocumentationPagesInEveryLanguage](../../packages/Common/Tests/App/Dashboard/DocumentationPagesInEveryLanguage.test.ts).
-- **A phone number is never printed as it is.** On a page that reads right to left its "+" would go after
-  its digits; print it so it keeps its own direction. Enforced by
+- **A phone number is never printed as it is, and neither is a masked address.** On a page that reads
+  right to left a number's "+" would go after its digits, and the dots of `•••mple` to its other end
+  (`mple•••`); print it so it keeps its own direction. Enforced by
   [PhoneNumberTextGuard](../../packages/Common/Tests/UI/PhoneNumberTextGuard.test.ts).
 - **A right-to-left page reads right to left.** Use start and end, never an inline left or right; a
   canvas's panels are mirrored once, by the page; a name in a table reads the way its words do; a

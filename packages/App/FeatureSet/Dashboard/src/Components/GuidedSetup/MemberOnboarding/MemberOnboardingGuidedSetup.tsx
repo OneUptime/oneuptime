@@ -115,6 +115,7 @@ import {
   OnCallTestPageResult,
   OnCallTestPageStatus,
 } from "Common/Types/OnCallDutyPolicy/OnCallTestPage";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import { ProjectCanSendAnswer } from "Common/Types/ServerSending/ProjectCanSend";
 import {
   ServerChannelStatus,
@@ -624,9 +625,13 @@ const MemberOnboardingGuidedSetup: FunctionComponent = (): ReactElement => {
           translator,
         );
 
-        return method.maskedIdentifier
-          ? `${channel} · ${method.maskedIdentifier}`
-          : channel;
+        // Set apart: a Persian line puts its dots last ("mple•••").
+        const address: string = phoneNumberInLine(
+          method.maskedIdentifier,
+          translator.language,
+        );
+
+        return address ? `${channel} · ${address}` : channel;
       }),
     );
   };

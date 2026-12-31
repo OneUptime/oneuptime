@@ -19,6 +19,7 @@ import {
   TopologyLeafBlock,
 } from "../NetworkDevice/TopologyLayout";
 import { TopologyPoint } from "../NetworkDevice/TopologyGraphUtil";
+import { withSentenceDigits } from "../ResourcePart/SentenceDigits";
 import {
   TOPOLOGY_DRAWING_STYLE,
   TOPOLOGY_VIEW_HEIGHT,
@@ -2980,7 +2981,8 @@ const NetworkDeviceGraph: FunctionComponent<ComponentProps> = (
                 {entry.labelTemplate
                   ? translator.translateTemplate(
                       entry.labelTemplate.template,
-                      entry.labelTemplate.values,
+                      // The threshold in the reader's digits: "۸۰".
+                      withSentenceDigits(entry.labelTemplate.values),
                     )
                   : translator.translateText(entry.label)}
               </span>

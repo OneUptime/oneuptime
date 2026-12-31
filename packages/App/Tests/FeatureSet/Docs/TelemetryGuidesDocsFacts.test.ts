@@ -157,6 +157,13 @@ describe.each(DOCS_LANGUAGES)(
       expect(text).not.toContain(bold(language, "Advanced"));
     });
 
+    // Eleven pages quoted it in English while the key's page drew it so (#21832).
+    test("a key that is turned off reads the status its own page draws", () => {
+      expect(readPage(language, "telemetry/ingestion-keys")).toContain(
+        bold(language, "Disabled — telemetry refused"),
+      );
+    });
+
     test("a profile's samples are a count", () => {
       const unitOf: (type: string) => string = (type: string): string => {
         return lineOf(

@@ -123,7 +123,7 @@ En nøgles side viser dens **Status**, dens **Hemmelig nøgle** bag **Klik for a
 
 | For at | Gør dette | Hvad afsendere ser |
 | --- | --- | --- |
-| Stoppe en nøgle med det samme og kunne fortryde det senere | Klik på **Rediger Indtagelsesnøgle**, åbn **Adgang og grænser**, og slå **Aktiveret** fra. Statussen viser **Disabled — telemetry refused**. | `422`, indtil du slår den til igen. En Session Replay-optager får `403` og stopper |
+| Stoppe en nøgle med det samme og kunne fortryde det senere | Klik på **Rediger Indtagelsesnøgle**, åbn **Adgang og grænser**, og slå **Aktiveret** fra. Statussen viser **Deaktiveret — telemetri afvises**. | `422`, indtil du slår den til igen. En Session Replay-optager får `403` og stopper |
 | Erstatte en lækket hemmelighed | Klik på **Nulstil hemmelig nøgle**, og bekræft. Nøglen beholder sine indstillinger og får en ny hemmelighed. | `401`, indtil de sender den nye hemmelighed |
 | Stoppe en nøgle for altid | Klik på **Slet Indtagelsesnøgle** nederst på dens side. | `401` |
 

@@ -1371,12 +1371,10 @@ const UserViewNotificationMethods: FunctionComponent<
           description={translator.translateTemplate(
             "Replaces {{identifier}} and keeps {{name}}'s existing notification rules pointing at the new value. {{name}} is emailed about this change.",
             {
-              identifier: isPhoneNumberChannel(methodToReplace.methodType)
-                ? phoneNumberInLine(
-                    methodToReplace.maskedIdentifier,
-                    translator.language,
-                  )
-                : methodToReplace.maskedIdentifier,
+              identifier: phoneNumberInLine(
+                methodToReplace.maskedIdentifier,
+                translator.language,
+              ),
               name: firstName,
             },
           )}
@@ -1461,12 +1459,10 @@ const UserViewNotificationMethods: FunctionComponent<
           description={translator.translateTemplate(
             "We will send a new verification code to {{identifier}}. Only {{name}} can read it and enter it.",
             {
-              identifier: isPhoneNumberChannel(resendMethod.methodType)
-                ? phoneNumberInLine(
-                    resendMethod.maskedIdentifier,
-                    translator.language,
-                  )
-                : resendMethod.maskedIdentifier,
+              identifier: phoneNumberInLine(
+                resendMethod.maskedIdentifier,
+                translator.language,
+              ),
               name: firstName,
             },
           )}

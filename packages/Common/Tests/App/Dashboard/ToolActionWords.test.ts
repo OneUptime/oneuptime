@@ -174,6 +174,46 @@ describe("the line under it", () => {
     expect(line[1]!.separatorBefore).toBe("");
   });
 
+  /*
+   * The two lines that name the notification setting "Monitor status
+   * changed" had no quotation marks around it (#21832). A plan saved with
+   * one is still the module's: the whole of its card stays in the reader's
+   * language, and the line reads as it is said now.
+   */
+  test.each([
+    [
+      "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+      AI_ACTION_LINES.monitorOwnerEmailOff,
+    ],
+    [
+      "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.",
+      AI_ACTION_LINES.monitorOwnerEmailTurnedOn,
+    ],
+  ])(
+    "reads a line saved before it was reworded as it is said now: %s",
+    (saved: string, now: string) => {
+      const plan: AIChatToolAction = action({
+        words: {
+          ...WORDS,
+          description: [...(WORDS.description || []), { template: saved }],
+        },
+      });
+      const line: Array<DrawnActionSentence> = getToolActionDescription(
+        plan,
+        german,
+      );
+
+      expect(line).toHaveLength(3);
+      expect(line[2]!.text).toBe(german.translateText(now));
+      expect(line[2]!.text).toContain("„Überwachungsstatus geändert“");
+      expect(getToolActionTitle(plan, german)).toEqual(
+        getToolActionTitle(action(), german),
+      );
+      // The saved action itself is left as it is.
+      expect(plan.words!.description![2]).toEqual({ template: saved });
+    },
+  );
+
   test("is the stored English for an action saved before its words, and nothing for one with no line", () => {
     expect(getToolActionDescription(legacy(), german)).toEqual([
       {

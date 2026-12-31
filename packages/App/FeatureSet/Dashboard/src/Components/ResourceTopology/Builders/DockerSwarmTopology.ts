@@ -1,4 +1,5 @@
 import DockerSwarmResource from "Common/Models/DatabaseModels/DockerSwarmResource";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
 import PageMap from "../../../Utils/PageMap";
 import {
@@ -164,7 +165,7 @@ function assessService(row: DockerSwarmResource, now: Date): Assessment {
     const have: number = running ?? 0;
     facts.push({
       label: translationKey("Replicas"),
-      value: `${have}/${desired}`,
+      value: `${formatReaderCount(have)}/${formatReaderCount(desired)}`,
       tone: have === 0 ? "critical" : have < desired ? "warning" : undefined,
     });
   }

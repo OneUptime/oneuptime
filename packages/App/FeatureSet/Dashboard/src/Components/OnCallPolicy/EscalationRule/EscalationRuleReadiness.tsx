@@ -6,6 +6,7 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import { APP_API_URL } from "Common/UI/Config";
 import Button, {
   ButtonSize,
@@ -1391,7 +1392,10 @@ const getMethodSummary: (
             return `${NotificationMethodUtil.getMethodName(
               translator,
               method.methodType,
-            )} ${method.maskedIdentifier}`.trim();
+            )} ${phoneNumberInLine(
+              method.maskedIdentifier,
+              translator.language,
+            )}`.trim();
           }),
         ),
       })}

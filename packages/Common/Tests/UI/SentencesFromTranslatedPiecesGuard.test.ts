@@ -1916,7 +1916,7 @@ const LINK_ELEMENTS: ReadonlySet<string> = new Set<string>([
  * sentence holds, as {name} is (#8483).
  */
 const VALUE_COMPONENT: RegExp =
-  /^(Pill|ColorPill|BreakableName|IsolatedText|ReadAsWritten|[A-Z][A-Za-z0-9]*Element)$/;
+  /^(Pill|ColorPill|BreakableName|IsolatedText|PhoneNumberText|ReadAsWritten|[A-Z][A-Za-z0-9]*Element)$/;
 
 // What an element is named in JSX: <span>, <Link>, <Icons.Close> is Close.
 const jsxTagNameOf: (

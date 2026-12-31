@@ -9,6 +9,7 @@ import ListResult from "Common/Types/BaseDatabase/ListResult";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import OneUptimeDate from "Common/Types/Date";
 import ObjectID from "Common/Types/ObjectID";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import StatusPageSubscriberUnsubscribe, {
   StatusPageSubscriberContact,
 } from "Common/Types/StatusPage/StatusPageSubscriberUnsubscribe";
@@ -16,7 +17,9 @@ import Alert, { AlertType } from "Common/UI/Components/Alerts/Alert";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslateValue from "Common/UI/Utils/Translation";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
   Fragment,
   FunctionComponent,
@@ -63,6 +66,7 @@ const TeamAddedSubscribersUnsubscribedNotice: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
   const { translateString } = useTranslateValue();
+  const translator: Translator = useTranslator();
   const translate: (text: string) => string = (text: string): string => {
     return translateString(text) || text;
   };
@@ -152,7 +156,10 @@ const TeamAddedSubscribersUnsubscribedNotice: FunctionComponent<
                       SubscriberUnsubscribeCopy.recentlyUnsubscribedItem,
                     ),
                     {
-                      contact: item.contact,
+                      contact: phoneNumberInLine(
+                        item.contact,
+                        translator.language,
+                      ),
                       date: OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
                         item.unsubscribedAt,
                       ),

@@ -973,8 +973,8 @@ describe("MonitorProbesCard in the reader's language", () => {
       "Getrennt",
       "Verspätet",
       "Noch kein Ergebnis",
-      // "Up" is drawn as the German network pages and docs draw it.
-      "Up · 119\u00A0ms",
+      // The word of the German network pages, their map's legend and the docs.
+      "Aktiv · 119\u00A0ms",
       "Gemeldet",
       "Für diesen Monitor ausgeschaltet",
     ]);
@@ -1244,7 +1244,7 @@ describe("getProbeHealthText and getProbeAgreementText write in the translator's
 
     expect(
       getProbeHealthText(row(MonitorOverviewProbeHealth.Up, 2410.4), german),
-    ).toBe("Up · 2.410\u00A0ms");
+    ).toBe("Aktiv · 2.410\u00A0ms");
     expect(
       getProbeHealthText(row(MonitorOverviewProbeHealth.Late, 2410.4), german),
     ).toBe("Verspätet");

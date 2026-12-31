@@ -7,13 +7,18 @@ import ObjectID from "Common/Types/ObjectID";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { ModelField } from "Common/UI/Components/Forms/ModelForm";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
+import IsolatedText from "Common/UI/Components/IsolatedText/IsolatedText";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { ModalType } from "Common/UI/Components/ModelTable/BaseModelTable";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
 import Navigation from "Common/UI/Utils/Navigation";
+import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import useTranslator from "Common/UI/Utils/UseTranslator";
 import TelemetryIngestionKey from "Common/Models/DatabaseModels/TelemetryIngestionKey";
-import TelemetryIngestionKeyType from "Common/Types/Telemetry/TelemetryIngestionKeyType";
+import TelemetryIngestionKeyType, {
+  readTelemetryIngestionKeyType,
+} from "Common/Types/Telemetry/TelemetryIngestionKeyType";
 import { TelemetryPayAsYouGoCard } from "../../Components/Billing/PayAsYouGo";
 import WhichKeyDoINeedCard from "../../Components/Settings/WhichKeyDoINeedCard";
 import {
@@ -47,6 +52,17 @@ const getIngestionKeyRoute: GetIngestionKeyRouteFunction = (
 const TelemetryIngestionKeys: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  // "Server", "Browser" or "Mobile" in the reader's language, as the key's own page names it.
+  const getKeyTypeName: (item: TelemetryIngestionKey) => string = (
+    item: TelemetryIngestionKey,
+  ): string => {
+    return translator.translateTerm(
+      readTelemetryIngestionKeyType(item.keyType),
+    );
+  };
+
   /*
    * The create form every door onto a new key shares
    * (Components/Telemetry/IngestionKeyForm): a name already filled in -
@@ -165,7 +181,18 @@ const TelemetryIngestionKeys: FunctionComponent<
               keyType: true,
             },
             title: "Type",
-            type: FieldType.Text,
+            type: FieldType.Element,
+            getElement: (item: TelemetryIngestionKey): ReactElement => {
+              return <IsolatedText text={getKeyTypeName(item)} />;
+            },
+            getLineText: getKeyTypeName,
+            /*
+             * The stored word, as the API writes it: a key from before keys
+             * had a type is a Server key, in the file as in the list.
+             */
+            getExportValue: (item: TelemetryIngestionKey): string => {
+              return readTelemetryIngestionKeyType(item.keyType);
+            },
           },
           {
             field: {

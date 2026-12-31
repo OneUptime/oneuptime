@@ -1,4 +1,5 @@
 import OpenStackResource from "Common/Models/DatabaseModels/OpenStackResource";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import { JSONObject } from "Common/Types/JSON";
 import {
   getOpenStackShortHostName,
@@ -489,7 +490,10 @@ export function buildOpenStackTopology(
       });
     }
     if (held !== null) {
-      facts.push({ label: translationKey("Instances"), value: `${held}` });
+      facts.push({
+        label: translationKey("Instances"),
+        value: formatReaderCount(held),
+      });
     }
 
     nodes.push({

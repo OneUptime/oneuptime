@@ -16,6 +16,7 @@ import URL from "Common/Types/API/URL";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import { getReadingDirection } from "Common/Types/ReadingDirection";
 import { ServerExtendedSendingChannel } from "Common/Types/ServerSending/ServerSendingStatus";
 import {
@@ -413,10 +414,15 @@ const SettingsWhatsApp: FunctionComponent = (): ReactElement => {
   const formatIdentityToastLabel: (
     identity: VerifiedWhatsAppIdentity,
   ) => string = (identity: VerifiedWhatsAppIdentity): string => {
-    if (identity.verifiedName && identity.displayPhoneNumber) {
-      return `${identity.verifiedName} (${identity.displayPhoneNumber})`;
+    const numberInLine: string = phoneNumberInLine(
+      identity.displayPhoneNumber,
+      translator.language,
+    );
+
+    if (identity.verifiedName && numberInLine) {
+      return `${identity.verifiedName} (${numberInLine})`;
     }
-    return identity.verifiedName || identity.displayPhoneNumber || identity.id;
+    return identity.verifiedName || numberInLine || identity.id;
   };
 
   const handleQuickConnect: () => Promise<void> = async (): Promise<void> => {

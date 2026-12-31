@@ -564,7 +564,7 @@
     "ingestion-key-server": {
       "da": {
         "width": 940,
-        "height": 1007
+        "height": 1030
       },
       "de": {
         "width": 940,
@@ -592,7 +592,7 @@
       },
       "it": {
         "width": 940,
-        "height": 1030
+        "height": 1053
       },
       "ja": {
         "width": 940,
@@ -604,23 +604,23 @@
       },
       "nl": {
         "width": 940,
-        "height": 1030
+        "height": 1053
       },
       "no": {
         "width": 940,
-        "height": 1030
+        "height": 1053
       },
       "pt": {
         "width": 940,
-        "height": 1030
+        "height": 1053
       },
       "ru": {
         "width": 940,
-        "height": 1030
+        "height": 1053
       },
       "sv": {
         "width": 940,
-        "height": 1030
+        "height": 1053
       },
       "zh-CN": {
         "width": 940,
@@ -654,7 +654,7 @@
       },
       "fr": {
         "width": 940,
-        "height": 502
+        "height": 518
       },
       "hi": {
         "width": 940,
@@ -690,7 +690,7 @@
       },
       "sv": {
         "width": 940,
-        "height": 502
+        "height": 518
       },
       "zh-CN": {
         "width": 940,
@@ -1774,7 +1774,7 @@
       },
       "fr": {
         "width": 784,
-        "height": 714
+        "height": 734
       },
       "hi": {
         "width": 784,

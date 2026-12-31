@@ -25,9 +25,8 @@ import {
  * A few stay as English writes them, on purpose and only these: RTT and
  * the DNS label are abbreviations every language keeps; "Hop" is the word
  * German, Danish, Dutch and Italian network people use; "Host" is German,
- * Spanish, Italian, Dutch and Portuguese; German says "Up". Any other key
- * a language leaves in English - by the same-as-English list or not -
- * fails here.
+ * Spanish, Italian, Dutch and Portuguese. Any other key a language leaves in
+ * English - by the same-as-English list or not - fails here.
  */
 
 const REPOSITORY: string = path.resolve(__dirname, "../../../../..");
@@ -54,7 +53,6 @@ const KEPT_AS_ENGLISH: Record<string, ReadonlyArray<string>> = {
   "DNS:": DASHBOARD_LANGUAGES,
   Hop: ["de", "da", "nl", "it"],
   Host: ["de", "es", "it", "nl", "pt"],
-  Up: ["de"],
 };
 
 // The keys one source file looks up: each text, and a plural's "one" form.
@@ -173,7 +171,7 @@ describe("the Probes and Network Path cards in every language", () => {
     expect(notWorded(CARD_KEYS)).toEqual([]);
   });
 
-  test("only the abbreviations, Hop, Host and German's Up read as English writes them", () => {
+  test("only the abbreviations, Hop and Host read as English writes them", () => {
     const unexpected: Array<string> = writtenAsEnglish(CARD_KEYS).filter(
       (pair: string): boolean => {
         return !isKeptOnPurpose(pair);
