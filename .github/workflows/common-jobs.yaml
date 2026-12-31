@@ -42,11 +42,11 @@ jobs:
         run: |
           set -euo pipefail
           case "${RUNNER_ARCH}" in
-            X64) arch=amd64; sha="ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd" ;;
-            ARM64) arch=arm64; sha="7944e3defd386c76fd92d9e6fec5c2d65a323f6fadc19bfb5e704e3eee10348e" ;;
+            X64) arch=amd64; sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea" ;;
+            ARM64) arch=arm64; sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d" ;;
             *) echo "Unsupported arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
           esac
-          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.17.3-linux-${arch}.tar.gz"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.22.1-linux-${arch}.tar.gz"
           echo "${sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
           sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
