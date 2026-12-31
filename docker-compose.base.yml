@@ -936,8 +936,10 @@ services:
     restart: always
     cap_drop:
       - ALL
+    # Spelled with "=" here and below. Compose before 5.6 refuses a list with
+    # the same item twice, and an override file often has the one with ":".
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # Once stopped it takes no new call, and lets those in progress go on for up
     # to a minute.
     stop_grace_period: 90s
@@ -1194,7 +1196,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # TestServer is a stateless HTTP test fixture that reads only PORT; keep
     # runtime credentials and database/integration secrets out of its env.
     environment:
@@ -1215,7 +1217,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     environment:
       <<: [*common-runtime-variables, *settings-by-name]
       # stop_grace_period less 5 seconds, in milliseconds: the app's shutdown
@@ -1386,7 +1388,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # Home serves marketing/blog pages and forwards reseller inquiries to app
     # using ONEUPTIME_SECRET; keep DB/ClickHouse/Valkey/encryption/integration
     # credentials out of this internet-facing service.
@@ -1565,7 +1567,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
       - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       BIND_HOST: 127.0.0.1
@@ -1843,7 +1845,7 @@ services:
       - SETUID
       - SETGID
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     networks:
       - oneuptime
     # nginx reuses its connections to the app (NGINX_UPSTREAM_KEEPALIVE below).
