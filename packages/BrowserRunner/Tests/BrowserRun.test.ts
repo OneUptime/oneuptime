@@ -409,6 +409,47 @@ describe("BrowserRun", () => {
     });
   });
 
+  test("reaches private networks when the probe asks, and says it is the runner that refuses", async () => {
+    const policyOf: (
+      env: NodeJS.ProcessEnv,
+      allowPrivateNetworks: boolean,
+    ) => Promise<SyntheticMonitorWorkerConfig["egressPolicy"]> = async (
+      env: NodeJS.ProcessEnv,
+      allowPrivateNetworks: boolean,
+    ): Promise<SyntheticMonitorWorkerConfig["egressPolicy"]> => {
+      const worker: FakeWorkerRunner = new FakeWorkerRunner([ran({})]);
+      await new BrowserRun({
+        settings: readBrowserRunnerSettings(env, null),
+        workerRunner: worker,
+        executableFor: (): string => {
+          return "/browsers/chrome";
+        },
+      }).run(
+        request({
+          allowPrivateNetworks,
+          privateNetworkHint: " Ask the probe.",
+        }),
+      );
+      return worker.runs[0]!.payload.egressPolicy;
+    };
+
+    expect(await policyOf({}, true)).toMatchObject({
+      allowPrivateNetworkAddresses: true,
+    });
+    expect(await policyOf({}, false)).toEqual({
+      allowPrivateNetworkAddresses: false,
+      privateNetworkHint: " Ask the probe.",
+    });
+    expect(
+      await policyOf({ PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: "false" }, true),
+    ).toEqual({
+      allowPrivateNetworkAddresses: false,
+      privateNetworkHint: expect.stringContaining(
+        "On the browser runner, set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true",
+      ),
+    });
+  });
+
   test("keeps the screenshots the probe gives the run, or its own limit when it names none", async () => {
     const worker: FakeWorkerRunner = new FakeWorkerRunner([ran({}), ran({})]);
     const run: BrowserRun = new BrowserRun({

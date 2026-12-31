@@ -91,6 +91,10 @@ export interface WorkerRunner {
 const DEFAULT_PRIVATE_NETWORK_HINT: string =
   " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it.";
 
+// The probe allows it, and this runner is set not to.
+const RUNNER_REFUSES_PRIVATE_NETWORKS_HINT: string =
+  " The probe allows it, but its browser runner does not. On the browser runner, set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true, or remove it, and leave BILLING_ENABLED unset.";
+
 function isWholeNumberIn(value: unknown, min: number, max: number): boolean {
   return (
     typeof value === "number" &&
@@ -417,7 +421,10 @@ export default class BrowserRun {
             request.allowPrivateNetworks &&
             this.settings.allowPrivateNetworkMonitors,
           privateNetworkHint:
-            request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
+            request.allowPrivateNetworks &&
+            !this.settings.allowPrivateNetworkMonitors
+              ? RUNNER_REFUSES_PRIVATE_NETWORKS_HINT
+              : request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
         },
         args: {},
         ...(request.totpSecrets ? { totpSecrets: request.totpSecrets } : {}),

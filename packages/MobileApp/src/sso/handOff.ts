@@ -35,17 +35,19 @@
 import * as Crypto from "expo-crypto";
 import { fetchServerHandsBackSsoCodes } from "../api/sso";
 import {
+  SECURE_ITEM_KEYS,
   deleteSecureItem,
   getSecureItem,
   setSecureItem,
+  type SecureItemKey,
 } from "../storage/secureStore";
 
 /*
  * Deliberately a literal here and in the tests: the on-disk contract
  * between one build and the next.
  */
-export const PENDING_SSO_HAND_OFF_STORAGE_KEY: string =
-  "oneuptime_sso_hand_off";
+export const PENDING_SSO_HAND_OFF_STORAGE_KEY: SecureItemKey =
+  SECURE_ITEM_KEYS.SSO_HAND_OFF;
 
 // As long as the server keeps a sign-in's start (MOBILE_SSO_FLOW_TTL_SECONDS).
 export const SSO_HAND_OFF_TTL_MS: number = 15 * 60 * 1000;

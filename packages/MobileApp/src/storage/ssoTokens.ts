@@ -1,8 +1,14 @@
-import { deleteSecureItem, getSecureItem, setSecureItem } from "./secureStore";
+import {
+  SECURE_ITEM_KEYS,
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+  type SecureItemKey,
+} from "./secureStore";
 import { isJwtExpired } from "../utils/jwt";
 
-const STORAGE_KEY: string = "oneuptime_sso_tokens";
-const GLOBAL_STORAGE_KEY: string = "oneuptime_global_sso_token";
+const STORAGE_KEY: SecureItemKey = SECURE_ITEM_KEYS.SSO_TOKENS;
+const GLOBAL_STORAGE_KEY: SecureItemKey = SECURE_ITEM_KEYS.GLOBAL_SSO_TOKEN;
 
 // In-memory cache for fast synchronous access by the API client interceptor
 let cachedSsoTokens: Record<string, string> = {};

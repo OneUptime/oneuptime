@@ -7,6 +7,7 @@ import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import { FormStep } from "../Forms/Types/FormStep";
 import FormValues from "../Forms/Types/FormValues";
 import { getAdvancedFormSection } from "../Forms/Utils/AdvancedFormSection";
+import { askAgainAtAnotherAddress } from "../Forms/Utils/SavedCredentialField";
 import { joinSentences } from "../DeleteConfirmation/DeleteConsequences";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
@@ -263,6 +264,8 @@ function getLlmProviderMainFields(): Array<Field<LlmProvider>> {
        * stored: it is asked for again only of a new provider.
        */
       doNotRequireWhenEditing: true,
+      // At another Base URL a stored key is not kept.
+      drawWriteOnlyOnEdit: askAgainAtAnotherAddress<LlmProvider>("LlmProvider"),
       hideColumnDescription: true,
       disableSpellCheck: true,
       dataTestId: "llm-provider-api-key",

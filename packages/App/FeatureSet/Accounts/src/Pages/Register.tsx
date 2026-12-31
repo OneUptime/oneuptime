@@ -2,6 +2,7 @@ import { SIGNUP_API_URL } from "../Utils/ApiPaths";
 import AuthPageSkeleton from "Common/UI/Components/AuthPage/AuthPageSkeleton";
 import { fetchIsAwaitingFirstAccount } from "../Utils/FirstAccount";
 import { isInvitedSignUp } from "../Utils/InvitedSignUp";
+import { forgetLinkTokens, keepLinkTokens } from "../Utils/LinkTokens";
 import VerifyEmailPending from "../Components/VerifyEmailPending/VerifyEmailPending";
 import FirstAdminSetupLink from "../Components/FirstAdminSetupLink/FirstAdminSetupLink";
 import InvitedSignUpHeader from "../Components/InvitedSignUpHeader/InvitedSignUpHeader";
@@ -80,6 +81,15 @@ const LoginWithSsoPage: React.LazyExoticComponent<
   return import("./LoginWithSSO");
 });
 
+// The tokens of a sign-up link, and the address its invitation is for.
+interface SignUpLinkTokens {
+  email: string | null;
+  token: string | null;
+  setup: string | null;
+}
+
+const SIGN_UP_LINK: string = "sign-up";
+
 const RegisterPage: () => JSX.Element = () => {
   const { t } = useTranslation();
   const translator: Translator = useTranslator();
@@ -143,6 +153,31 @@ const RegisterPage: () => JSX.Element = () => {
     React.useState<boolean>(!BILLING_ENABLED);
 
   /*
+   * The tokens of the link the page was opened with, which leave the address
+   * below: a reload has them from the tab (Utils/LinkTokens). An invitation's
+   * is for the address it was sent to, and for no other.
+   */
+  const [linkTokens] = React.useState<SignUpLinkTokens>(
+    (): SignUpLinkTokens => {
+      const email: string | null = Navigation.getQueryStringByName("email");
+      const token: string | null = Navigation.getQueryStringByName("token");
+      const setup: string | null =
+        Navigation.getQueryStringByName(SETUP_TOKEN_QUERY_PARAM)?.trim() ||
+        null;
+      const kept: SignUpLinkTokens | null = keepLinkTokens<SignUpLinkTokens>(
+        SIGN_UP_LINK,
+        token || setup ? { email, token, setup } : null,
+      );
+
+      return {
+        email,
+        token: kept?.email === email ? kept.token : null,
+        setup: kept?.setup || null,
+      };
+    },
+  );
+
+  /*
    * The setup token of the setup link the page was opened with
    * (/accounts/register?setup=..., Common/Types/Accounts/FirstAdminSetup):
    * only with it does a self-hosted server that has no account yet create
@@ -150,11 +185,7 @@ const RegisterPage: () => JSX.Element = () => {
    * page says where the link is instead of drawing a form it would refuse.
    * A server that has accounts ignores it.
    */
-  const [setupToken] = React.useState<string | null>(() => {
-    return (
-      Navigation.getQueryStringByName(SETUP_TOKEN_QUERY_PARAM)?.trim() || null
-    );
-  });
+  const setupToken: string | null = linkTokens.setup;
 
   /*
    * The invitation this sign-up link is for (#7471, Utils/SignUpInvitation):
@@ -169,26 +200,16 @@ const RegisterPage: () => JSX.Element = () => {
     email: string;
     token: string;
   } | null>(() => {
-    const email: string | null = Navigation.getQueryStringByName("email");
-    const token: string | null = Navigation.getQueryStringByName("token");
+    const { email, token }: SignUpLinkTokens = linkTokens;
 
     return isInvitedSignUp({ email, token })
       ? { email: email!.trim(), token: token!.trim() }
       : null;
   });
 
-  const [initialRegistrationToken] = React.useState<string | null>(
-    (): string | null => {
-      return Navigation.getQueryStringByName("token");
-    },
-  );
-
-  // Remove bearer setup/invitation tokens from the address bar once stashed in state.
+  // Remove bearer setup/invitation tokens from the address bar once kept.
   React.useEffect(() => {
-    if (
-      typeof window === "undefined" ||
-      (!setupToken && !invitationLink?.token && !initialRegistrationToken)
-    ) {
+    if (typeof window === "undefined" || (!setupToken && !linkTokens.token)) {
       return;
     }
     try {
@@ -210,7 +231,7 @@ const RegisterPage: () => JSX.Element = () => {
     } catch {
       // History API unavailable; SensitiveUrlToken.ejs already suppressed analytics.
     }
-  }, [setupToken, invitationLink, initialRegistrationToken]);
+  }, [setupToken, linkTokens]);
 
   const [invitation, setInvitation] = React.useState<SignUpInvitation | null>(
     null,
@@ -739,16 +760,11 @@ const RegisterPage: () => JSX.Element = () => {
               }
 
               /*
-               * Carried straight through from the invitation link. Read here
-               * rather than held in state so a token that arrives with the URL
-               * cannot be lost to a stale closure, and passed as a miscDataProp
+               * Carried straight through from the link, and passed as a miscDataProp
                * rather than a User field because it authorizes the request --
                * it is not part of the account being created.
                */
-              const registrationToken: string | null =
-                initialRegistrationToken ||
-                invitationLink?.token ||
-                Navigation.getQueryStringByName("token");
+              const registrationToken: string | null = linkTokens.token;
 
               if (registrationToken) {
                 miscDataProps["registrationToken"] = registrationToken;
@@ -839,6 +855,9 @@ const RegisterPage: () => JSX.Element = () => {
               }
             }}
             onSuccess={(value: User, miscData: JSONObject | undefined) => {
+              // The link has done its work.
+              forgetLinkTokens(SIGN_UP_LINK);
+
               /*
                * No account was created or claimed: a link went to the address
                * instead. There is no session to start, and nothing here counts
