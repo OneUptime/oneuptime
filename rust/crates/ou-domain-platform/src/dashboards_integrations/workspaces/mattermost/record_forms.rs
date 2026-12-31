@@ -64,8 +64,8 @@ pub(super) async fn sent(
     payload: &Value,
     pressed: &MattermostPressedAction,
     form: MattermostForm,
-) -> Response {
-    let answer = match submit(state, pool, payload, pressed, form).await {
+) -> Value {
+    match submit(state, pool, payload, pressed, form).await {
         Ok((_, MattermostSent::Wrong(errors))) => json!({ "errors": errors }),
         Ok((_, MattermostSent::NotDone(why))) => json!({ "error": why }),
         Ok((project_id, MattermostSent::Done(told))) => {
@@ -80,8 +80,7 @@ pub(super) async fn sent(
         Err(refusal) => {
             json!({ "error": refusal.text(ChatWorkspace::Mattermost(&pressed.team_id)) })
         }
-    };
-    Json(answer).into_response()
+    }
 }
 
 /// What the form came to, and the project of its record.
