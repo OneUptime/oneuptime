@@ -64,9 +64,15 @@ const server = http.createServer((request, response) => {
   });
 });
 
-function hear(what) {
+// What the app says next. On a slow Mac, a start that is over can still have
+// something to say: `notOf` names the one that is not meant.
+function hear(what, notOf) {
   return new Promise((resolve, reject) => {
-    listeners.set(what, resolve);
+    listeners.set(what, (said) => {
+      if (said.start !== notOf) {
+        resolve(said);
+      }
+    });
     setTimeout(() => {
       reject(new Error(`The app has not said "${what}".`));
     }, PATIENCE_MS).unref();
@@ -108,11 +114,11 @@ async function main() {
   // The first start gets it the permission to notify. The second is looked at.
   const isAllowed = hear("busy");
   simctl(["launch", iPhone, APP_ID]);
-  await isAllowed;
+  const { start: firstStart } = await isAllowed;
   simctl(["terminate", iPhone, APP_ID]);
 
-  const isBusy = hear("busy");
-  const isDone = hear("done");
+  const isBusy = hear("busy", firstStart);
+  const isDone = hear("done", firstStart);
   simctl(["launch", iPhone, APP_ID]);
   const whileOpening = sendPages(iPhone, "the app opens");
   await isBusy;
