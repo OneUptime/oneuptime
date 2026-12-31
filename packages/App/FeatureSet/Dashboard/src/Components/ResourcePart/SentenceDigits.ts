@@ -7,6 +7,7 @@ import {
 import {
   ReaderFigureOptions,
   formatReaderFigure,
+  isEnglishDateLanguage,
   writeFigureInLanguage,
 } from "Common/Types/DateLanguage";
 
@@ -28,7 +29,8 @@ import {
  * address, Kubernetes' own word) is drawn as written. So a rule never hands
  * a version as a bare "1.29": it would read as a figure, "۱٫۲۹".
  */
-const WHOLE_NUMBER: RegExp = /^\d{1,15}$/;
+// A signal's "-105" too: a plain whole number under zero.
+const WHOLE_NUMBER: RegExp = /^-?\d{1,15}$/;
 const FIGURE: RegExp = /^\d{1,15}(?:\.(\d{1,6}))?(%?)$/;
 const STORAGE_SIZE: RegExp =
   /^\d{1,15}(?:\.\d{1,6})?\u00A0(?:B|KiB|MiB|GiB|TiB|PiB|EiB)$/;
@@ -91,6 +93,36 @@ export function figureInSentence(
   return composedValue((sentence: Translator): string => {
     return formatReaderFigure(value, {
       ...options,
+      language: sentence.language,
+    });
+  });
+}
+
+/*
+ * A percentage in a sentence, with the sentence's language's own percent
+ * sign: "80 %" in German, "۸۰٪" in Persian - never the language's digits
+ * before an English "%". English reads as it always has, its thousands
+ * grouped: "80%", "1,600%". A change says which way it went: "+20%",
+ * "−20%".
+ */
+export function percentInSentence(
+  value: number,
+  options?: { showsSign?: boolean | undefined },
+): ComposedValue {
+  return composedValue((sentence: Translator): string => {
+    const showsSign: boolean = Boolean(options?.showsSign);
+
+    if (isEnglishDateLanguage(sentence.language)) {
+      return showsSign
+        ? `${value > 0 ? "+" : "−"}${sentence.formatNumber(Math.abs(value))}%`
+        : `${sentence.formatNumber(value)}%`;
+    }
+
+    return formatReaderFigure(value, {
+      decimals: 3,
+      dropTrailingZeros: true,
+      isPercent: true,
+      showsSign: showsSign,
       language: sentence.language,
     });
   });

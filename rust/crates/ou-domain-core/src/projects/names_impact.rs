@@ -788,15 +788,17 @@ pub(super) async fn record_open_source_deployment_pg(
     };
 
     if let Some(id) = existing {
+        // Preserve already-recorded contact metadata on existing rows so unauthenticated callers
+        // cannot overwrite another installation's registered contact details.
         sqlx::query(
             r#"UPDATE "OpenSourceDeployment"
                SET "oneuptimeVersion" = $1,
                    "lastSeenAt" = now(),
                    "updatedAt" = now(),
-                   email = COALESCE(NULLIF($2, ''), email),
-                   name = COALESCE(NULLIF($3, ''), name),
-                   "companyName" = COALESCE(NULLIF($4, ''), "companyName"),
-                   "companyPhoneNumber" = COALESCE(NULLIF($5, ''), "companyPhoneNumber")
+                   email = COALESCE(NULLIF(email, ''), NULLIF($2, '')),
+                   name = COALESCE(NULLIF(name, ''), NULLIF($3, '')),
+                   "companyName" = COALESCE(NULLIF("companyName", ''), NULLIF($4, '')),
+                   "companyPhoneNumber" = COALESCE(NULLIF("companyPhoneNumber", ''), NULLIF($5, ''))
                WHERE "_id" = $6 AND "deletedAt" IS NULL"#,
         )
         .bind(&ver)
@@ -841,11 +843,66 @@ pub(super) async fn record_open_source_deployment_pg(
     Ok(())
 }
 
+/// Per-IP rate limit for unauthenticated `/open-source-deployment/{register,check-in}` calls
+/// (20 requests per 15-minute window per client IP, bounded memory).
+const OSS_DEPLOYMENT_RATE_LIMIT_MAX: u32 = 20;
+const OSS_DEPLOYMENT_RATE_LIMIT_WINDOW: std::time::Duration =
+    std::time::Duration::from_secs(15 * 60);
+const OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS: usize = 4096;
+
+static OSS_DEPLOYMENT_RATE_LIMITS: std::sync::LazyLock<
+    parking_lot::Mutex<std::collections::HashMap<String, (std::time::Instant, u32)>>,
+> = std::sync::LazyLock::new(|| parking_lot::Mutex::new(std::collections::HashMap::new()));
+
+/// Bounded in-flight concurrency semaphore for outbound `OPEN_SOURCE_DEPLOYMENT_WEBHOOK_URL` calls.
+static OSS_DEPLOYMENT_WEBHOOK_PERMITS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
+    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
+
+fn check_oss_deployment_rate_limit(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    peer: Option<std::net::IpAddr>,
+) -> Result<(), DomainError> {
+    let key = crate::client_ip(state, headers, peer);
+    let now = std::time::Instant::now();
+    let mut map = OSS_DEPLOYMENT_RATE_LIMITS.lock();
+    if map.len() >= OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS {
+        map.retain(|_, (started, _)| {
+            now.saturating_duration_since(*started) < OSS_DEPLOYMENT_RATE_LIMIT_WINDOW
+        });
+        if map.len() >= OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS {
+            // Evict only the oldest quarter of buckets so active attackers cannot reset limits.
+            let mut by_age: Vec<(String, std::time::Instant)> =
+                map.iter().map(|(k, (s, _))| (k.clone(), *s)).collect();
+            by_age.sort_unstable_by_key(|(_, started)| *started);
+            let evict_count = (OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS / 4).max(1);
+            for (oldest_key, _) in by_age.into_iter().take(evict_count) {
+                map.remove(&oldest_key);
+            }
+        }
+    }
+    let entry = map.entry(key).or_insert((now, 0));
+    if now.saturating_duration_since(entry.0) >= OSS_DEPLOYMENT_RATE_LIMIT_WINDOW {
+        *entry = (now, 1);
+        return Ok(());
+    }
+    if entry.1 >= OSS_DEPLOYMENT_RATE_LIMIT_MAX {
+        return Err(DomainError::TooManyRequests(
+            "Too many open-source deployment requests. Please try again later.".to_string(),
+        ));
+    }
+    entry.1 += 1;
+    Ok(())
+}
+
 /// `POST /open-source-deployment/register` (`OpenSourceDeploymentAPI.ts`, #14411).
 pub(super) async fn register_open_source_deployment(
     State(state): State<Arc<CoreDomainState>>,
+    crate::ClientPeer(peer): crate::ClientPeer,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
+    check_oss_deployment_rate_limit(&state, &headers, peer)?;
     let payload = parse_json_object(&body).unwrap_or_default();
     let str_field = |k: &str| {
         payload
@@ -877,40 +934,49 @@ pub(super) async fn register_open_source_deployment(
         .await?;
     }
     if let Some(webhook_url) = state.config.open_source_deployment_webhook_url.clone() {
-        let payload = json!({
-            "email": email,
-            "name": name.unwrap_or_default(),
-            "companyName": company_name.unwrap_or_default(),
-            "companyPhoneNumber": company_phone.unwrap_or_default(),
-            "oneuptimeVersion": version,
-            "instanceUrl": instance_url,
-        });
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            ou_runtime::requests::spawn_on(&handle, async move {
-                let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                    .timeout(std::time::Duration::from_secs(15))
-                    .build()
-                    .unwrap_or_else(|_| {
-                        ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-                            .build()
-                            .unwrap_or_default()
-                    });
-                match http.post(&webhook_url).json(&payload).send().await {
-                    Ok(resp) if !resp.status().is_success() => {
-                        tracing::error!(
-                            status = resp.status().as_u16(),
-                            "OpenSourceDeployment webhook delivery returned non-2xx"
-                        );
-                    }
-                    Err(err) => {
-                        tracing::error!(
-                            error = %err.without_url(),
-                            "OpenSourceDeployment webhook delivery failed"
-                        );
-                    }
-                    Ok(_) => {}
-                }
+        if let Ok(permit) = Arc::clone(&OSS_DEPLOYMENT_WEBHOOK_PERMITS).try_acquire_owned() {
+            let payload = json!({
+                "email": email,
+                "name": name.unwrap_or_default(),
+                "companyName": company_name.unwrap_or_default(),
+                "companyPhoneNumber": company_phone.unwrap_or_default(),
+                "oneuptimeVersion": version,
+                "instanceUrl": instance_url,
             });
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                ou_runtime::requests::spawn_on(&handle, async move {
+                    let _permit = permit;
+                    let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                        .redirect(reqwest::redirect::Policy::none())
+                        .timeout(std::time::Duration::from_secs(15))
+                        .build()
+                        .unwrap_or_else(|_| {
+                            ou_http_kit::trusting_process_roots(reqwest::Client::builder())
+                                .redirect(reqwest::redirect::Policy::none())
+                                .build()
+                                .unwrap_or_default()
+                        });
+                    match http.post(&webhook_url).json(&payload).send().await {
+                        Ok(resp) if !resp.status().is_success() => {
+                            tracing::error!(
+                                status = resp.status().as_u16(),
+                                "OpenSourceDeployment webhook delivery returned non-2xx"
+                            );
+                        }
+                        Err(err) => {
+                            tracing::error!(
+                                error = %err.without_url(),
+                                "OpenSourceDeployment webhook delivery failed"
+                            );
+                        }
+                        Ok(_) => {}
+                    }
+                });
+            }
+        } else {
+            tracing::warn!(
+                "Skipping OpenSourceDeployment webhook dispatch: concurrent delivery cap reached"
+            );
         }
     }
     Ok(no_cache_json(json!({})))
@@ -919,8 +985,11 @@ pub(super) async fn register_open_source_deployment(
 /// `POST /open-source-deployment/check-in` (`OpenSourceDeploymentAPI.ts`, #14411).
 pub(super) async fn check_in_open_source_deployment(
     State(state): State<Arc<CoreDomainState>>,
+    crate::ClientPeer(peer): crate::ClientPeer,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
+    check_oss_deployment_rate_limit(&state, &headers, peer)?;
     let payload = parse_json_object(&body).unwrap_or_default();
     let instance_url = payload
         .get("instanceUrl")
@@ -1007,5 +1076,40 @@ mod tests {
         assert_eq!(body["takenBy"], Value::Null);
         assert_eq!(body["isTakenByUnreadable"], json!(false));
         Ok(())
+    }
+
+    #[test]
+    fn open_source_deployment_rate_limit_throttles_excessive_requests_per_ip() {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("oss-rate-limit-secret"));
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth as Arc<dyn AuthResolver>,
+            store as Arc<dyn CoreStore>,
+        );
+        let peer = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)));
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_static("198.51.100.1, 203.0.113.77"),
+        );
+        for _ in 0..OSS_DEPLOYMENT_RATE_LIMIT_MAX {
+            assert!(check_oss_deployment_rate_limit(&state, &headers, peer).is_ok());
+        }
+        assert!(matches!(
+            check_oss_deployment_rate_limit(&state, &headers, peer),
+            Err(DomainError::TooManyRequests(_))
+        ));
+        // Spoofing a different leftmost X-Forwarded-For behind the trusted proxy hop must not
+        // bypass the rate limit for the real client IP (203.0.113.77).
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_static("198.51.100.99, 203.0.113.77"),
+        );
+        assert!(matches!(
+            check_oss_deployment_rate_limit(&state, &spoofed, peer),
+            Err(DomainError::TooManyRequests(_))
+        ));
     }
 }

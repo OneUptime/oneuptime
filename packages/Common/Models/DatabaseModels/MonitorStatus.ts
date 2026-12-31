@@ -24,6 +24,38 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 
+/*
+ * Who reads what a status is: its name and color, what it counts as, its
+ * place in the list, and whether, when and by whom it was archived.
+ */
+const SHOWN_STATUS_READERS: Array<Permission> = [
+  Permission.ProjectOwner,
+  Permission.ProjectAdmin,
+  Permission.ProjectMember,
+  Permission.Viewer,
+  Permission.MonitorAdmin,
+  Permission.MonitorMember,
+  Permission.MonitorViewer,
+  Permission.ReadProjectMonitorStatus,
+];
+
+/*
+ * Every member of the project reads what a status is called, its color and
+ * its place in the list, as they read the project's labels: many products
+ * show a status or have one picked - a network site is in one (#22103), a
+ * status page counts some as downtime, an incident gives one to its
+ * monitors. Whether it is archived is read with them, because a picker
+ * leaves an archived one out.
+ *
+ * That is why no other product's role is on the lists of this model: a team
+ * that blocks a permission of a list loses the whole list, so a block on
+ * Network Viewer took the statuses away from the monitors' own pages.
+ */
+const STATUS_NAME_READERS: Array<Permission> = [
+  ...SHOWN_STATUS_READERS,
+  Permission.ProjectUser,
+];
+
 @TableBillingAccessControl({
   create: PlanType.Growth,
   read: PlanType.Free,
@@ -41,16 +73,7 @@ import Permission from "../../Types/Permission";
     Permission.MonitorAdmin,
     Permission.CreateProjectMonitorStatus,
   ],
-  read: [
-    Permission.ProjectOwner,
-    Permission.ProjectAdmin,
-    Permission.ProjectMember,
-    Permission.Viewer,
-    Permission.MonitorAdmin,
-    Permission.MonitorMember,
-    Permission.MonitorViewer,
-    Permission.ReadProjectMonitorStatus,
-  ],
+  read: STATUS_NAME_READERS,
   delete: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
@@ -117,16 +140,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: STATUS_NAME_READERS,
     update: [],
   })
   @TableColumn({
@@ -146,16 +160,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: STATUS_NAME_READERS,
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -295,16 +300,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: STATUS_NAME_READERS,
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -330,16 +326,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: SHOWN_STATUS_READERS,
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -365,16 +352,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: SHOWN_STATUS_READERS,
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -400,16 +378,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: STATUS_NAME_READERS,
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -441,16 +410,7 @@ export default class MonitorStatus extends BaseModel {
       Permission.MonitorAdmin,
       Permission.CreateProjectMonitorStatus,
     ],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: STATUS_NAME_READERS,
     update: [
       Permission.ProjectOwner,
       Permission.ProjectAdmin,
@@ -478,16 +438,7 @@ export default class MonitorStatus extends BaseModel {
    */
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: SHOWN_STATUS_READERS,
     update: [],
   })
   @TableColumn({
@@ -501,16 +452,7 @@ export default class MonitorStatus extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: SHOWN_STATUS_READERS,
     update: [],
   })
   @TableColumn({
@@ -525,16 +467,7 @@ export default class MonitorStatus extends BaseModel {
 
   @ColumnAccessControl({
     create: [],
-    read: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.ProjectMember,
-      Permission.Viewer,
-      Permission.MonitorAdmin,
-      Permission.MonitorMember,
-      Permission.MonitorViewer,
-      Permission.ReadProjectMonitorStatus,
-    ],
+    read: SHOWN_STATUS_READERS,
     update: [],
   })
   @TableColumn({

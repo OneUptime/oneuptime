@@ -19,7 +19,7 @@ Une base de données déjà connectée pour Sécurité des données est elle aus
 
 ## Bases de données que vous pourriez connecter
 
-**Bases de données que vous pourriez connecter**, sous **Bases de données**, liste ce que votre projet connaît déjà et que personne n'a connecté : les bases de données avec lesquelles vos traces communiquent, celles de vos comptes cloud, et celles que Database Monitoring surveille. **Connecter** démarre le formulaire à partir de ce que l'on sait de chacune, avec une chaîne de connexion à renseigner. **Masquer** l'empêche de revenir. Rien n'est lu tant que vous ne la connectez pas.
+**Bases de données que vous pourriez connecter**, sous **Bases de données**, liste ce que votre projet connaît déjà et que personne n'a connecté : les bases de données avec lesquelles vos traces communiquent, celles de vos comptes cloud, et celles que Database Monitoring surveille. **Connecter** démarre le formulaire à partir de ce que l'on sait de chacune, avec une chaîne de connexion à renseigner. **Ignorer** l'empêche de revenir. Rien n'est lu tant que vous ne la connectez pas.
 
 ## Via un Database Agent
 
@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Nécessite PostgreSQL 10 ou une version ultérieure. La chaîne de connexion : `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime lit `pg_class`, `pg_stat_user_tables` et `pg_attribute` : une table a changé quand ses compteurs d'insertions, de mises à jour ou de suppressions ont bougé, et a été lue quand ses compteurs de parcours ont bougé.
-@tab MySQL and MariaDB
+@tab MySQL et MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

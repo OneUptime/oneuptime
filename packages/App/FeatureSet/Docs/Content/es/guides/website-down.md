@@ -26,7 +26,7 @@ La dirección se comprueba desde la propia sonda de tu servidor, así que debe s
 :::steps
 ### Abrir la configuración guiada
 
-![Inicio pregunta «¿Qué quieres hacer primero?», con «Saber cuándo cae mi sitio web o mi API» marcado](screen:home-goal-website)
+![El objetivo «Saber cuándo cae mi sitio web o mi API» en Inicio, marcado](screen:home-goal-website)
 
 La página **Inicio** de un proyecto nuevo empieza preguntando **¿Qué quieres hacer primero?**: marca **Saber cuándo cae mi sitio web o mi API** y haz clic en **Continuar**. Después haz clic en **Crea tu primer monitor**, en la lista **Te damos la bienvenida a OneUptime 👋**. Si la lista no lo muestra, pulsa `Ctrl+K` (`Cmd+K` en un Mac), escribe `website down` y elige **Saber cuándo cae mi sitio web o mi API**. **Monitores** también la ofrece: **Configuración guiada** en la lista vacía y en **Cómo funciona**, y una línea en **Crear monitor** en cuanto eliges **Sitio web** o **API**. O haz clic en **Mejor descríbelo**: Preguntar a la IA se abre con la tarea escrita en su cuadro, lista para enviar.
 
@@ -46,7 +46,7 @@ En **¿A quién hay que avisar?**, lo que ves depende del proyecto:
 
 - Si aún no hay ninguna política de guardia ni ninguna regla de guardia, ya estás en **A quién se avisa**. Haz clic en **Añadir miembros del equipo** para incluir a personas que ya están en el proyecto y, después, en **Guardar y continuar**. Esto crea la **Política de guardia predeterminada**, que avisa a todos con cada nuevo incidente y cada nueva alerta del proyecto. A cada persona se le avisa como dice su **Cómo contactarme**: el enlace abre el tuyo en una pestaña nueva.
 - Si ya hay una política o una regla de guardia, las propias reglas del proyecto deciden a quién se avisa: haz clic en **Continuar**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Si eres miembro, no puedes configurar los avisos, pero el monitor es tuyo. El correo de **Estado del monitor cambiado** está desactivado de forma predeterminada: si lo está para ti, el paso te lo dice y te ofrece activarlo ahí mismo, antes de que hagas clic en **Continuar**; si lo dejas desactivado, no recibes ningún correo cuando cambia el estado del monitor.
 
 ### Enviarte una prueba
 

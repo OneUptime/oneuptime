@@ -157,8 +157,10 @@ async fn oncall_api_routes_cover_current_policies_overrides_test_pages_ladders_h
                 override_user_id: owner.clone(),
                 route_alerts_to_user_id: Some(member.clone()),
                 on_call_duty_policy_id: Some(pol_id.clone()),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(3),
+                cover_is_no_member: false,
             },
         })
         .await;
@@ -614,10 +616,23 @@ async fn oncall_api_owned_scope_add_access_keypad_and_error_edges() {
     let pol_owned = Uuid::new_v4().to_string();
     let pol_other = Uuid::new_v4().to_string();
     let pol_missing = Uuid::new_v4().to_string();
+    let sched_owned = Uuid::new_v4().to_string();
+    let sched_other = Uuid::new_v4().to_string();
 
     let inc_store = Arc::new(InMemoryIncidentsStore::default());
     let oncall_store = Arc::new(InMemoryOnCallStore::default());
     oncall_store.set_accepted_project_members(&proj, &[&user]);
+    for (id, owner) in [(&sched_owned, &team_owned), (&sched_other, &team_other)] {
+        let _ = oncall_store
+            .upsert_schedule(OnCallScheduleRecord {
+                id: id.clone(),
+                project_id: proj.clone(),
+                name: "Rota".to_string(),
+                owner_team_ids: vec![owner.clone()],
+                ..OnCallScheduleRecord::default()
+            })
+            .await;
+    }
     let _ = oncall_store
         .upsert_team(TeamRecord {
             id: team_owned.clone(),
@@ -703,7 +718,11 @@ async fn oncall_api_owned_scope_add_access_keypad_and_error_edges() {
         .header("authorization", format!("Bearer {tok}"))
         .header("content-type", "application/json")
         .body(Body::from(
-            json!({"onCallDutyPolicyIds": [pol_owned, pol_other, pol_missing]}).to_string(),
+            json!({
+                "onCallDutyPolicyIds": [pol_owned, pol_other, pol_missing],
+                "onCallDutyPolicyScheduleIds": [sched_other, sched_owned, pol_owned],
+            })
+            .to_string(),
         ))
     else {
         return;
@@ -725,6 +744,7 @@ async fn oncall_api_owned_scope_add_access_keypad_and_error_edges() {
         .unwrap_or_default();
     assert_eq!(allowed.len(), 1);
     assert_eq!(allowed[0].as_str(), Some(pol_owned.as_str()));
+    assert_eq!(v["onCallDutyPolicyScheduleIds"], json!([sched_owned]));
 
     // Missing holiday calendar / invalid test-page policy / missing result
     for (method, uri, body) in [
@@ -1189,6 +1209,9 @@ async fn wave10_oncall_api_validation_billing_test_page_and_ladder_edges() {
     for bad in [
         json!({"onCallDutyPolicyIds": "not-array"}),
         json!({"onCallDutyPolicyIds": too_many}),
+        json!({"onCallDutyPolicyScheduleIds": "not-array"}),
+        json!({"onCallDutyPolicyScheduleIds": [1]}),
+        json!({"onCallDutyPolicyScheduleIds": too_many}),
     ] {
         let (st, _) = send(
             Method::POST,

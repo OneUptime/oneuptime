@@ -18,6 +18,7 @@ import DashboardBoardLayoutUtil, {
   DASHBOARD_STACKED_CHART_MIN_HEIGHT_IN_PX,
 } from "Common/Utils/Dashboard/DashboardBoardLayout";
 import { DashboardWidgetSortColumns } from "Common/Types/Dashboard/DashboardWidgetSort";
+import DataSourceTableResult from "Common/Types/DataSource/DataSourceTableResult";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
@@ -42,6 +43,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import { isDashboardComponentType } from "Common/Types/Dashboard/DashboardComponentType";
 import { getWidgetTypeBadgeText } from "../Toolbar/WidgetCatalog";
+import { EmptyWidgetQuery } from "../Utils/UseWhyWidgetIsEmpty";
 import ContainedErrorBoundary from "Common/UI/Components/ContainedErrorBoundary/ContainedErrorBoundary";
 
 /*
@@ -272,8 +274,22 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
   const [previewSortColumns, setPreviewSortColumns] =
     useState<DashboardWidgetSortColumns | null>(null);
 
+  /*
+   * What a Data Source table's query returned, as its preview reports it,
+   * for its Columns setting (issue #22006).
+   */
+  const [previewTableResult, setPreviewTableResult] =
+    useState<DataSourceTableResult | null>(null);
+
+  // Its queries that came back empty, for the note under each (issue #22007).
+  const [previewEmptyQueries, setPreviewEmptyQueries] = useState<
+    ReadonlyArray<EmptyWidgetQuery>
+  >([]);
+
   useEffect(() => {
     setPreviewSortColumns(null);
+    setPreviewTableResult(null);
+    setPreviewEmptyQueries([]);
   }, [props.componentId.toString()]);
 
   /*
@@ -519,6 +535,8 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                       isDashboardTimeRangeZoomed={previewZoom.isZoomed}
                       onWidgetSortChange={setPreviewWidgetSort}
                       onWidgetSortColumnsChange={setPreviewSortColumns}
+                      onWidgetTableResultChange={setPreviewTableResult}
+                      onWidgetEmptyQueriesChange={setPreviewEmptyQueries}
                       dndActiveMode={null}
                       isAnyGestureActive={false}
                       onMovePointerDown={() => {}}
@@ -565,6 +583,8 @@ const ComponentSettingsModal: FunctionComponent<ComponentProps> = (
                   }}
                   metrics={props.metrics}
                   widgetSortColumns={previewSortColumns}
+                  widgetTableResult={previewTableResult}
+                  widgetEmptyQueries={previewEmptyQueries}
                 />
               </ContainedErrorBoundary>
             ) : (

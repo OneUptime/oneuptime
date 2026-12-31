@@ -1,3 +1,4 @@
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 import AdminModelAPI from "@oneuptime/admin-dashboard/Utils/ModelAPI";
 import EmptyFigure from "Common/UI/Components/EmptyFigure/EmptyFigure";
 import PageMap from "@oneuptime/admin-dashboard/Utils/PageMap";
@@ -86,7 +87,7 @@ const StatTile: FunctionComponent<StatTileProps> = (
           {props.value === null ? (
             <EmptyFigure />
           ) : (
-            props.value.toLocaleString()
+            formatReaderNumber(props.value)
           )}
         </div>
       </div>

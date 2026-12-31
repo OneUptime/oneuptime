@@ -5,6 +5,7 @@ import {
   MapUnplacedSiteView,
   SiteChildView,
   SiteLinkView,
+  SiteUnitStats,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
 import {
   ALL_SITE_HEALTH_FILTER_MODES,
@@ -24,7 +25,10 @@ import {
   siteHealthState,
   summarizeSiteHealth,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealthFilter";
-import { unitRollupTone } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteMapViewModel";
+import {
+  healthOfUnits,
+  unitHealthCounts,
+} from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealth";
 
 /*
  * Issue #3261, the site-and-unit half.
@@ -36,6 +40,20 @@ import { unitRollupTone } from "../../FeatureSet/Dashboard/src/Components/Networ
  * the filter, because that region is precisely what somebody is looking
  * for and is exactly what a green dot hides.
  */
+
+// How many units there are and how; the rest of them have no status yet.
+function units(
+  totalUnits: number,
+  some: Partial<SiteUnitStats> = {},
+): SiteUnitStats {
+  return {
+    totalUnits: totalUnits,
+    operationalUnits: 0,
+    degradedUnits: 0,
+    offlineUnits: 0,
+    ...some,
+  };
+}
 
 type MakeChildFunction = (
   id: string,
@@ -55,7 +73,8 @@ const makeChild: MakeChildFunction = (
     childSiteCount: 0,
     deviceCount: 0,
     deviceStats: emptyDeviceHealthCounts(),
-    unitStats: { totalUnits: 0, operationalUnits: 0 },
+    monitorStats: emptyDeviceHealthCounts(),
+    unitStats: units(0),
     uptimePercent: null,
     dailyUptimePercent: null,
     isUnderMaintenance: false,
@@ -81,13 +100,15 @@ const makeMarker: MakeMarkerFunction = (
     longitude: 20,
     statusPriority: 1,
     isOperational: null,
+    isOffline: null,
     parentBreadcrumb: "",
     isContainer: true,
     isDerivedLocation: false,
     locatedDescendantCount: 0,
     unlocatedDescendantCount: 0,
-    totalUnits: 0,
-    operationalUnits: 0,
+    ...units(0),
+    deviceStats: emptyDeviceHealthCounts(),
+    monitorStats: emptyDeviceHealthCounts(),
     childSiteCount: 0,
     ...overrides,
   };
@@ -119,7 +140,7 @@ describe("siteHealthState — the unit rollup", () => {
       siteHealthState(
         makeChild("region", {
           currentMonitorStatus: OPERATIONAL_STATUS,
-          unitStats: { totalUnits: 200, operationalUnits: 199 },
+          unitStats: units(200, { operationalUnits: 199, offlineUnits: 1 }),
         }),
       ),
     ).toBe("attention");
@@ -129,7 +150,7 @@ describe("siteHealthState — the unit rollup", () => {
     expect(
       siteHealthState(
         makeChild("region", {
-          unitStats: { totalUnits: 200, operationalUnits: 200 },
+          unitStats: units(200, { operationalUnits: 200 }),
         }),
       ),
     ).toBe("operational");
@@ -139,23 +160,53 @@ describe("siteHealthState — the unit rollup", () => {
     expect(
       siteHealthState(
         makeChild("region", {
-          unitStats: { totalUnits: 12, operationalUnits: 0 },
+          unitStats: units(12, { offlineUnits: 12 }),
         }),
       ),
     ).toBe("attention");
   });
 
+  test("one degraded unit needs attention too", () => {
+    expect(
+      siteHealthState(
+        makeChild("region", {
+          unitStats: units(200, { operationalUnits: 199, degradedUnits: 1 }),
+        }),
+      ),
+    ).toBe("attention");
+  });
+
+  // #22003: a region with new units in it filled the "needs attention" view.
+  test("units nothing has polled yet are no reason for attention", () => {
+    expect(
+      siteHealthState(
+        makeChild("region", {
+          currentMonitorStatus: OPERATIONAL_STATUS,
+          unitStats: units(40, { operationalUnits: 4 }),
+        }),
+      ),
+    ).toBe("operational");
+    expect(
+      siteHealthState(
+        makeChild("region", { unitStats: units(40, { operationalUnits: 4 }) }),
+      ),
+    ).toBe("operational");
+    expect(siteHealthState(makeChild("region", { unitStats: units(40) }))).toBe(
+      "unknown",
+    );
+  });
+
   test("the rollup verdict is exactly SiteCard's and the map marker's", () => {
     /*
-     * Read from unitRollupTone rather than re-derived here, so a card
-     * reading "3 of 200 units down" can never sit under a filter that
-     * disagrees about whether that is a problem.
+     * Read from SiteHealth rather than re-derived here, so a card reading
+     * "3 of 200 units offline" can never sit under a filter that disagrees
+     * about whether that is a problem.
      */
-    const rollup: { totalUnits: number; operationalUnits: number } = {
-      totalUnits: 200,
+    const rollup: SiteUnitStats = units(200, {
       operationalUnits: 197,
-    };
-    expect(unitRollupTone(rollup)).toBe("warn");
+      offlineUnits: 3,
+    });
+    expect(healthOfUnits(unitHealthCounts(rollup))).toBe("degraded");
     expect(siteHealthState(makeChild("region", { unitStats: rollup }))).toBe(
       "attention",
     );
@@ -166,7 +217,7 @@ describe("siteHealthState — the unit rollup", () => {
       siteHealthState(
         makeChild("unit", {
           isUnitLevel: true,
-          unitStats: { totalUnits: 0, operationalUnits: 0 },
+          unitStats: units(0),
           currentMonitorStatus: OFFLINE_STATUS,
         }),
       ),
@@ -200,7 +251,7 @@ describe("siteHealthState — the site's own status", () => {
       siteHealthState(
         makeChild("region", {
           currentMonitorStatus: OFFLINE_STATUS,
-          unitStats: { totalUnits: 10, operationalUnits: 10 },
+          unitStats: units(10, { operationalUnits: 10 }),
         }),
       ),
     ).toBe("attention");
@@ -241,6 +292,7 @@ describe("siteHealthState — map markers speak the same shape", () => {
           isOperational: true,
           totalUnits: 40,
           operationalUnits: 38,
+          offlineUnits: 2,
         }),
       ),
     ).toBe("attention");
@@ -289,13 +341,13 @@ describe("mode helpers", () => {
 describe("summarizeSiteHealth", () => {
   const sites: Array<SiteChildView> = [
     makeChild("down-region", {
-      unitStats: { totalUnits: 10, operationalUnits: 3 },
+      unitStats: units(10, { operationalUnits: 3, offlineUnits: 7 }),
     }),
     makeChild("wobbly-region", {
-      unitStats: { totalUnits: 100, operationalUnits: 99 },
+      unitStats: units(100, { operationalUnits: 99, offlineUnits: 1 }),
     }),
     makeChild("clean-region", {
-      unitStats: { totalUnits: 100, operationalUnits: 100 },
+      unitStats: units(100, { operationalUnits: 100 }),
     }),
     makeChild("offline-unit", {
       isUnitLevel: true,

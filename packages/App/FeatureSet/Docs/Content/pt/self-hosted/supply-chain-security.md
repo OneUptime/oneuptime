@@ -77,6 +77,8 @@ grype sbom:app-14.0.102-linux-amd64.cdx.json
 
 As correções de segurança chegam em versões novas. O OneUptime publica os avisos dele no [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), e a [verificação de atualizações](/docs/self-hosted/update-checks) avisa os seus administradores mestres quando algum afeta a versão que você executa.
 
+Uma análise da imagem `oneuptime/browser-runner` também pode listar vulnerabilidades que um Firefox ou Chromium mais novo corrige. Os [monitores sintéticos](/docs/monitor/synthetic-monitor) são executados nesses navegadores, que vêm com o Playwright: o OneUptime só pode entregar um mais novo quando o Playwright o tem, muitas vezes semanas depois que a Mozilla ou o Google lançam o deles, e então faz isso na próxima versão. Os navegadores abrem apenas o que os seus próprios monitores sintéticos visitam. No Kubernetes, uma sonda sem monitores sintéticos pode dispensar a imagem: defina `probes.<name>.browserRunner.enabled` como `false` nos seus valores do Helm.
+
 ## Verificar um pacote depois de levá-lo para a rede isolada
 
 O `air-gap.sh push` verifica cada arquivo de um pacote com o `SHA256SUMS` dele antes de enviar qualquer coisa, então um arquivo alterado no caminho é detectado. Para verificar manualmente:

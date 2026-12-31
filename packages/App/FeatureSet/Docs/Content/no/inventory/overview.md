@@ -5,6 +5,7 @@ Inventaret er én liste over alt OneUptime vet om miljøet ditt: tjenester, vert
 :::cards
 - [Slik kommer elementer inn i inventaret](#slik-kommer-elementer-inn-i-inventaret): Oppdaget, speilet eller lagt til av deg.
 - [Finn frem](#finn-frem): Inventarets sider og hvert elements egne sider.
+- [Se alle agenter i én liste](#se-alle-agenter-i-én-liste): Hva som ikke lenger sender noe, hva som er utdatert, og hvordan du får beskjed.
 - [Importer enheter fra Esper](#importer-enheter-fra-esper): Alle Android- og Apple-enheter Esper-leieren din registrerer, holdt oppdatert.
 - [Importer enheter fra Microsoft Intune](#importer-enheter-fra-microsoft-intune): Alle Windows-PC-er, Mac-er, iPhone-, iPad- og Android-enheter som Intune administrerer, holdt oppdatert.
 - [Importer enheter fra Workspace ONE UEM](#importer-enheter-fra-workspace-one-uem): Alle telefoner, nettbrett og datamaskiner som Workspace ONE administrerer, holdt oppdatert.
@@ -19,10 +20,10 @@ OneUptime følger allerede med på miljøet ditt for å overvåke det, så katal
 
 ```mermaid title="Tre veier inn i én liste"
 flowchart TB
-    T["Telemetrien<br/>din"] -->|"Discovered"| I["Inventar: ett element<br/>per ting, med en<br/>stabil identitetsnøkkel"]
+    T["Telemetrien<br/>din"] -->|"Oppdaget"| I["Inventar: ett element<br/>per ting, med en<br/>stabil identitetsnøkkel"]
     R["OneUptimes<br/>pollere"] -->|"Speilet hvert<br/>15. minutt"| I
     Y["Ting uten<br/>telemetri"] -->|"Lagt til av deg"| I
-    I --> L["All Items, Topologi<br/>og elementsidene"]
+    I --> L["Alle elementer, Topologi<br/>og elementsidene"]
     I --> X["Egendefinerte felt,<br/>CSV-eksporten og API-et"]
 ```
 
@@ -62,7 +63,7 @@ En relasjon OneUptime har oppdaget, fjernes når den ikke er sett igjen på 30 d
 | --- | --- |
 | **Oversikt** | Hvor mange elementer du har, hva de er, hvor mange som har blitt stille, og hva som sist ble lagt til. |
 | **Alle elementer** | Alle elementer. Søk etter navn, beskrivelse eller identitetsnøkkel, avgrens listen etter type, kilde, status, hvor et element befinner seg, eller egendefinert felt, og legg til et element manuelt. |
-| **Flåte** | Hver tilkoblet agent, collector, egendefinert sonde, Runner og sky-, sikkerhets- eller datatilkobling i én visning, med helse, versjonsstatus og rask veiledning for oppgradering eller feilsøking. |
+| **Flåte** | Hver agent, collector, egendefinert sonde, Runner og tilkobling du har satt opp, med status og versjon: [Se alle agenter i én liste](#se-alle-agenter-i-én-liste). |
 | **Administrerte enheter** | MDM-tilkoblingene dine – Esper, Microsoft Intune, Workspace ONE UEM og SOTI MobiControl – og alle enhetene de importerer, med status, gruppe, modell og operativsystem. |
 | **Topologi** | Hvordan elementene henger sammen: tjenester, hva de kaller, og vertene, podene og enhetene de kjører på. |
 | **Blitt stille** | Elementene det ikke er hørt fra på mer enn et døgn: oppdagede elementer som ikke har sendt telemetri, og enheter som har sluttet å sjekke inn hos MDM-en sin. |
@@ -104,6 +105,35 @@ De samme opplysningene er kolonner i listen **Alle elementer**, skjult til du sl
 ### Tilkoblinger
 
 Et elements side **Tilkoblinger** viser naboene i begge retninger, gruppert i **Kall**, **Kalt av**, **Kjører på** og **Relatert**. Hver gruppe viser totalen sin (en gruppe med mer enn 100 000 tilkoblinger viser «100 000+»), og **Vis mer** blar gjennom resten, slik at en travel klynge, et travelt navnerom eller en travel node viser hver tilkobling i stedet for bare de første. Siden er ikke begrenset til et tidsrom: den tar med relasjoner som er lagt til manuelt via API-et, og naboer som er arkivert. En nabo som ikke lenger er i inventaret, vises med nøkkelen sin.
+
+## Se alle agenter i én liste
+
+**Flåte** viser alt du har installert eller koblet til for at data skal nå OneUptime: agenter og collectorer, det en sonde leser uten agent, egendefinerte sonder, Runnere, AI-agenter og sky-, sikkerhets- og datatilkoblinger. Det som krever handling, står først: det som har sluttet å sende, og det som melder en feil. En server med to agenter, for eksempel verts-collectoren og Docker-agenten, har en rad for hver, fordi hver av dem kan stoppe for seg.
+
+- **Finn én blant tusenvis.** Avgrens listen etter status og type, eller søk etter navn, type eller versjon. Sidens adresse husker hva du valgte, så du kan lagre den som bokmerke eller sende den til noen.
+- **Hold versjonene oppdatert.** **Oppdatering tilgjengelig** viser det som kjører en eldre versjon enn den nyeste OneUptime kjenner. **Oppgrader** viser trinnene, og du utfører dem der agenten kjører.
+- **Finn ut hvorfor en er stille.** **Feilsøk** viser når den sist ble sett, den siste feilen og hva du bør sjekke.
+
+### Få beskjed når en agent slutter å sende
+
+Én monitor er nok for alle agenter av et slag. For vertene dine:
+
+1. Åpne en hvilken som helst vert under **Produkter → Infrastruktur → Verter**, og gå til **Anbefalinger**.
+2. Velg **Flåtedekkende (Alle verter)**, så én monitor dekker hver vert, også dem du legger til senere.
+3. Velg **Host Stopped Reporting**, velg hvem som skal varsles, og opprett den.
+
+Hver vert som ikke sender noe på 10 minutter, åpner da sin egen hendelse eller sitt eget varsel, som løses når dataene er tilbake. Det samme virker for Kubernetes-, Proxmox-, Ceph- og Docker Swarm-klynger, Docker- og Podman-verter, vCentere, OpenStack-skyer, lagringsarrayer, XCP-ng-pooler (**Pool Disconnected**) og databaser (**Engine Metrics Stopped**).
+
+Resten overvåkes på andre måter:
+
+| Hva som har stoppet | Hvem som får beskjed |
+| --- | --- |
+| En egendefinert sonde | Eierne, etter omtrent 3 minutter, og igjen når den er tilbake. For å bli varslet som ved ethvert avbrudd legger du til en [sondestatusmonitor](/docs/monitor/probe-status-monitor). |
+| En Runner | Eierne, etter 5 minutter, og igjen når den er tilbake. |
+| Infrastrukturagenten | Den som [server- / VM-monitoren](/docs/monitor/server-monitor) varsler, etter 3 minutter. |
+| En sky-, sikkerhets- eller datatilkobling | Ingen. Flåte viser den først, og [Oppsettets helse](/docs/introduction/home#oppsettets-helse) har den på listen. |
+
+En sonde eller en Runner uten eiere varsler Prosjekteierne.
 
 ## Importer enheter fra Esper
 

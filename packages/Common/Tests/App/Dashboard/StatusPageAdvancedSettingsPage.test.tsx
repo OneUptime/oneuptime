@@ -39,12 +39,13 @@ import React, { ReactElement } from "react";
  * (StatusPageFormsCard.test.tsx) draws it over stand-ins for those reads;
  * here it is recorded like the rest, so the page sends nothing.
  *
- * Hiding the Powered by OneUptime line - an Enterprise feature few pages
- * use - waits folded under More settings, between what the page shows and
- * the export: "Please audit the entire project for advanced features just
- * like these and move them to More as well" - the maintainer. Folded, the
- * header names it, and says "Off" while the line is hidden; a link to
- * #powered-by-oneuptime opens it there.
+ * What few pages use waits folded under More settings, between what the page
+ * shows and the export: "Please audit the entire project for advanced
+ * features just like these and move them to More as well" - the maintainer.
+ * That is measuring the page's uptime during service hours (#1599), and
+ * hiding the Powered by OneUptime line, an Enterprise feature. Folded, the
+ * header names both, with the hours, and says "Off" while the line is
+ * hidden; a link to #service-hours or #powered-by-oneuptime opens it there.
  */
 
 type Recorded = { name: string; props: Record<string, unknown> };
@@ -104,6 +105,20 @@ jest.mock(
   },
 );
 
+// The hours the page's uptime is measured over, folded there too (#1599).
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/ServiceHours/ServiceHoursCard",
+  () => {
+    return {
+      ...(jest.requireActual(
+        "../../../../App/FeatureSet/Dashboard/src/Components/ServiceHours/ServiceHoursCard",
+      ) as Record<string, unknown>),
+      __esModule: true,
+      default: mockRecorder("service-hours"),
+    };
+  },
+);
+
 jest.mock("../../../UI/Components/ImportExport/ExportModelCard", () => {
   return { __esModule: true, default: mockRecorder("export") };
 });
@@ -122,6 +137,7 @@ jest.mock("../../../UI/Components/ModelDetail/CardModelDetail", () => {
 import StatusPageSettings, {
   STATUS_PAGE_SETTINGS_MORE_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/View/StatusPageSettings";
+import { SERVICE_HOURS_TITLE } from "../../../../App/FeatureSet/Dashboard/src/Components/ServiceHours/ServiceHoursFormFields";
 import StatusPagePoweredByCopy, {
   STATUS_PAGE_POWERED_BY_PLACE,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/StatusPage/StatusPagePoweredByCopy";
@@ -133,9 +149,12 @@ import { STATUS_PAGE_ARCHIVE_COPY } from "../../../../App/FeatureSet/Dashboard/s
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import StatusPage from "../../../Models/DatabaseModels/StatusPage";
 import Route from "../../../Types/API/Route";
+import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import Navigation from "../../../UI/Utils/Navigation";
 import ProjectUtil from "../../../UI/Utils/Project";
+import { ServiceHoursOfRecord } from "../../../Utils/ServiceHours";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const STATUS_PAGE_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -182,10 +201,9 @@ describe("Advanced Settings", () => {
   /*
    * The forms come right after what the page shows: attaching one adds to
    * the page its visitors see (a Requests tab), as the card above does, so
-   * it comes before the folded Powered by line and what is done to the page
-   * as a whole.
+   * it comes before what is folded and what is done to the page as a whole.
    */
-  test("is what the page shows, the forms its visitors submit requests through, the Powered by line, its export, then Archive, in that order", async () => {
+  test("is what the page shows, the forms its visitors submit requests through, its service hours, the Powered by line, its export, then Archive, in that order", async () => {
     await renderPage();
 
     expect(
@@ -194,7 +212,14 @@ describe("Advanced Settings", () => {
         .map((element: HTMLElement): string | null => {
           return element.getAttribute("data-card");
         }),
-    ).toEqual(["display-settings", "forms", "powered-by", "export", "archive"]);
+    ).toEqual([
+      "display-settings",
+      "forms",
+      "service-hours",
+      "powered-by",
+      "export",
+      "archive",
+    ]);
   });
 
   test("the What your status page shows card is for this status page", async () => {
@@ -211,6 +236,15 @@ describe("Advanced Settings", () => {
     expect((propsOf("forms")["statusPageId"] as ObjectID).toString()).toBe(
       STATUS_PAGE_ID,
     );
+  });
+
+  test("the Service Hours card, under it, is this status page's", async () => {
+    await renderPage();
+
+    const props: Record<string, unknown> = propsOf("service-hours");
+
+    expect(props["modelType"]).toBe(StatusPage);
+    expect((props["modelId"] as ObjectID).toString()).toBe(STATUS_PAGE_ID);
   });
 
   test("the Powered by OneUptime card, under it, is for this status page", async () => {
@@ -257,11 +291,13 @@ describe("Advanced Settings", () => {
 
   /*
    * The overall uptime % and the downtime statuses are rows of the card's
-   * uptime row (its own suite draws them): no card here opens a dialog, so
-   * no card holds a column the project's plan may not change beside one it
-   * may.
+   * uptime row (its own suite draws them): what the page shows has no card
+   * with a dialog, so no card holds a column the project's plan may not
+   * change beside one it may. The folded service hours have one
+   * (ServiceHoursCard.test.tsx): their days, times and zone are only right
+   * together, so they are changed, checked and saved as one.
    */
-  test("has no card with an Edit dialog", async () => {
+  test("has no card with an Edit dialog of its own", async () => {
     await renderPage();
 
     expect(
@@ -287,7 +323,7 @@ describe("Advanced Settings", () => {
   });
 });
 
-describe("the Powered by OneUptime line, under More settings", () => {
+describe("the service hours and the Powered by OneUptime line, under More settings", () => {
   function fold(): HTMLElement {
     return screen.getByTestId(STATUS_PAGE_SETTINGS_MORE_TEST_ID);
   }
@@ -307,6 +343,17 @@ describe("the Powered by OneUptime line, under More settings", () => {
     });
   }
 
+  // What the Service Hours card reads, handed to the page as it would.
+  async function readHours(record: ServiceHoursOfRecord): Promise<void> {
+    const onRead: (record: ServiceHoursOfRecord) => void = propsOf(
+      "service-hours",
+    )["onRead"] as (record: ServiceHoursOfRecord) => void;
+
+    await act(async () => {
+      onRead(record);
+    });
+  }
+
   function cardsIn(container: HTMLElement): Array<string | null> {
     return within(container)
       .getAllByTestId("recorded-card")
@@ -319,23 +366,26 @@ describe("the Powered by OneUptime line, under More settings", () => {
     window.history.replaceState(null, "", "#");
   });
 
-  test("holds the Powered by card alone: what the page shows, its forms, the export and Archive stay outside", async () => {
+  test("holds those two cards alone: what the page shows, its forms, the export and Archive stay outside", async () => {
     await renderPage();
 
-    expect(cardsIn(fold())).toEqual(["powered-by"]);
+    expect(cardsIn(fold())).toEqual(["service-hours", "powered-by"]);
     expect(fold()).not.toHaveTextContent("display-settings");
   });
 
   /*
-   * Open, the header is its title alone: the one card under it says what it
+   * Open, the header is its title alone: each card under it says what it
    * is ("Whether the footer of this status page says Powered by
    * OneUptime."), so a line of the fold's own would say it twice.
    */
-  test("is folded, names the card it holds, and once open lets the card speak for itself", async () => {
+  test("is folded, names the cards it holds, and once open lets each speak for itself", async () => {
     await renderPage();
 
     expect(header()).toHaveAttribute("aria-expanded", "false");
-    expect(listedNames(header())).toEqual([StatusPagePoweredByCopy.cardTitle]);
+    expect(listedNames(header())).toEqual([
+      SERVICE_HOURS_TITLE,
+      StatusPagePoweredByCopy.cardTitle,
+    ]);
     expect(setChips(fold())).toEqual([]);
 
     fireEvent.click(header());
@@ -347,6 +397,31 @@ describe("the Powered by OneUptime line, under More settings", () => {
     ).toBeNull();
     // The title sits level with the icon beside it.
     expect(header().className).toContain("items-center");
+  });
+
+  test("a page measured during service hours says which, folded: Service Hours: Mon–Fri 09:00–17:00", async () => {
+    jest
+      .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
+      .mockReturnValue(false);
+
+    await renderPage();
+    await readHours({
+      serviceHours: WorkingHours.getDefaultHours({ timezone: "Europe/London" }),
+      serviceHoursTimezone: "Europe/London",
+    });
+
+    expect(
+      setChips(fold()).map((chip: string): string => {
+        // The marks that keep a range on one line.
+        return chip.replace(/\u2060/g, "");
+      }),
+    ).toEqual(["Service Hours: Mon–Fri 09:00–17:00"]);
+    expect(header()).toHaveAttribute("aria-expanded", "false");
+
+    // Around the clock again: no longer marked.
+    await readHours({ serviceHours: null });
+
+    expect(setChips(fold())).toEqual([]);
   });
 
   test("the shell is handed a way to say whether visitors see the line", async () => {
@@ -378,14 +453,17 @@ describe("the Powered by OneUptime line, under More settings", () => {
     expect(setChips(fold())).toEqual([]);
   });
 
-  test("opened at #powered-by-oneuptime, it opens there", async () => {
+  test("opened at #service-hours or #powered-by-oneuptime, it opens there", async () => {
     expect(STATUS_PAGE_POWERED_BY_PLACE).toBe("powered-by-oneuptime");
 
-    window.history.replaceState(null, "", `#${STATUS_PAGE_POWERED_BY_PLACE}`);
+    for (const place of ["service-hours", STATUS_PAGE_POWERED_BY_PLACE]) {
+      window.history.replaceState(null, "", `#${place}`);
 
-    await renderPage();
+      await renderPage();
 
-    expect(header()).toHaveAttribute("aria-expanded", "true");
+      expect(header()).toHaveAttribute("aria-expanded", "true");
+      cleanup();
+    }
   });
 
   test("opened at any other place, it stays folded", async () => {

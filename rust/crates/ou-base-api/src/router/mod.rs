@@ -22,7 +22,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::Router;
 use ou_auth::request_origin::{RequestOrigin, RequestOriginReader};
-use ou_db_pg::rbac::{answer_of_create, answer_of_create_to_administrator};
+use ou_db_pg::rbac::{answer_of_create_for_caller, answer_of_create_to_administrator};
 use ou_db_pg::table_permission::refused_column;
 use ou_db_pg::{
     can_show_markdown_files, is_retired_column, list_order_spec, parse_list_changes, validate_uuid,
@@ -257,13 +257,17 @@ pub struct MountedRouteSummary {
 
 /// The tables with a CRUD path that no route serves, as Node served none: their rows are
 /// OneUptime's own to write and to end - the sessions people and private pages' readers are
-/// signed in with, which Identity lists and ends, and the links that open a license.
-pub const TABLES_WITHOUT_ROUTES: [&str; 5] = [
+/// signed in with, one-time email verification tokens and 2FA backup codes, and the links
+/// that open a license.
+pub const TABLES_WITHOUT_ROUTES: [&str; 8] = [
+    "AcmeChallenge",
     "DashboardPrivateUserSession",
+    "EmailVerificationToken",
     "EnterpriseLicenseAccessLink",
     "FormPrivateUserSession",
     "StatusPagePrivateUserSession",
     "UserSession",
+    "UserTwoFactorBackupCode",
 ];
 
 /// Generic `BaseAPI` router factory mounting all CRUD endpoints from `ou-schema-ir`.

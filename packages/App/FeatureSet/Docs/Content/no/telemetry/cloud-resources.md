@@ -507,7 +507,7 @@ Hver ressurs vises med ARN-en sin der målingene navngir den fullt ut; der de ik
 | Navnerom | Identifisert av | Vises som | Ressurstype | Modell |
 | --- | --- | --- | --- | --- |
 | `AWS/EC2` | `InstanceId` | EC2 Instance | `AWS::EC2::Instance` | IaaS |
-| `AWS/EC2` | `AutoScalingGroupName` (without `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
+| `AWS/EC2` | `AutoScalingGroupName` (uten `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/AutoScaling` | `AutoScalingGroupName` | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/EBS` | `VolumeId` | EBS Volume | `AWS::EC2::Volume` | IaaS |
 | `AWS/ELB` | `LoadBalancerName` | Classic Load Balancer | `AWS::ElasticLoadBalancing::LoadBalancer` | IaaS |
@@ -519,29 +519,29 @@ Hver ressurs vises med ARN-en sin der målingene navngir den fullt ut; der de ik
 | `AWS/VPN` | `VpnId` | Site-to-Site VPN Connection | `AWS::EC2::VPNConnection` | IaaS |
 | `AWS/DX` | `ConnectionId` | Direct Connect Connection | `AWS::DirectConnect::Connection` | IaaS |
 | `AWS/CloudFront` | `DistributionId` | CloudFront Distribution | `AWS::CloudFront::Distribution` | IaaS |
-| `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
+| `AWS/GlobalAccelerator` | `Accelerator` (uten `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` med `Rule` `ALL` (uten `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
 | `AWS/ECS` | `ClusterName` + `ServiceName` | ECS Service | `AWS::ECS::Service` | PaaS |
-| `AWS/ECS` | `ClusterName` (without `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
+| `AWS/ECS` | `ClusterName` (uten `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
 | `AWS/AppRunner` | `ServiceName` | App Runner Service | `AWS::AppRunner::Service` | PaaS |
 | `AWS/ElasticBeanstalk` | `EnvironmentName` | Elastic Beanstalk Environment | `AWS::ElasticBeanstalk::Environment` | PaaS |
 | `AWS/Lambda` | `FunctionName` | Lambda Function | `AWS::Lambda::Function` | PaaS |
 | `AWS/States` | `StateMachineArn` | Step Functions State Machine | `AWS::StepFunctions::StateMachine` | PaaS |
 | `AWS/RDS` | `DBInstanceIdentifier` | RDS DB Instance | `AWS::RDS::DBInstance` | PaaS |
-| `AWS/RDS` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
+| `AWS/RDS` | `DBClusterIdentifier` (uten `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
 | `AWS/DocDB` | `DBInstanceIdentifier` | DocumentDB Instance | `AWS::DocDB::DBInstance` | PaaS |
-| `AWS/DocDB` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
+| `AWS/DocDB` | `DBClusterIdentifier` (uten `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
 | `AWS/Neptune` | `DBInstanceIdentifier` | Neptune Instance | `AWS::Neptune::DBInstance` | PaaS |
-| `AWS/Neptune` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
+| `AWS/Neptune` | `DBClusterIdentifier` (uten `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
 | `AWS/DynamoDB` | `TableName` | DynamoDB Table | `AWS::DynamoDB::Table` | PaaS |
 | `AWS/ElastiCache` | `CacheClusterId` | ElastiCache Cluster | `AWS::ElastiCache::CacheCluster` | PaaS |
-| `AWS/ElastiCache` | `ReplicationGroupId` (without `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
-| `AWS/ElastiCache` | `clusterId` (without `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
+| `AWS/ElastiCache` | `ReplicationGroupId` (uten `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
+| `AWS/ElastiCache` | `clusterId` (uten `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
 | `AWS/MemoryDB` | `ClusterName` | MemoryDB Cluster | `AWS::MemoryDB::Cluster` | PaaS |
 | `AWS/Redshift` | `ClusterIdentifier` | Redshift Cluster | `AWS::Redshift::Cluster` | PaaS |
 | `AWS/ES` | `DomainName` | OpenSearch Domain | `AWS::OpenSearchService::Domain` | PaaS |
@@ -552,10 +552,10 @@ Hver ressurs vises med ARN-en sin der målingene navngir den fullt ut; der de ik
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
-| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `Glue` | `JobName` med `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
 | `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
-| `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
+| `AWS/ApiGateway` | `ApiId` (uten `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
 | `AWS/CertificateManager` | `CertificateArn` | ACM Certificate | `AWS::CertificateManager::Certificate` | PaaS |
 | `AWS/KMS` | `KeyId` | KMS Key | `AWS::KMS::Key` | PaaS |
@@ -609,16 +609,16 @@ stateDiagram-v2
     state "Rapporterer" as Reporting
     state "Rapporterer ikke" as NotReporting
     state "Arkivert" as Archived
-    [*] --> Reporting: første metrikk
-    Reporting --> NotReporting: en time<br/>uten metrikk
-    NotReporting --> Reporting: neste metrikk
-    NotReporting --> Archived: 7 dager<br/>uten metrikk
+    [*] --> Reporting: første måling
+    Reporting --> NotReporting: en time<br/>uten måling
+    NotReporting --> Reporting: neste måling
+    NotReporting --> Archived: 7 dager<br/>uten måling
     Archived --> Reporting: rapporterer igjen
 ```
 
 - **Rapporterer** betyr at leverandøren har sendt en måling om ressursen den siste timen; etter en time uten står det **Rapporterer ikke**. Noen ressurser er stille av natur, for eksempel et Key Vault ingen har kalt, eller en bøtte der CloudWatch publiserer lagringsmålingene én gang i døgnet, og de kommer tilbake med neste datapunkt.
 - En ressurs som **ikke sender noen måling på 7 dager**, arkiveres automatisk: en instans som en Auto Scaling-gruppe har erstattet, et slettet volum, en bøtte som er borte. Den beholder etikettene, eierne og historikken sin under **Sky → Avansert → Arkivert**, og gjenopprettes av seg selv så snart den rapporterer igjen. En ressurs du arkiverer selv, forblir arkivert; en du gjenoppretter mens den er stille, blir stående i listen til den rapporterer.
-- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
+- Det som ikke kan leses, regnes ikke som borte. De 7 dagene teller så lenge ressursens [tilkoblede konto](/docs/telemetry/cloud-accounts) leses, eller så lenge collectoren din sender målinger om andre ressurser i den samme kontoen; inntil da blir ressursen stående i listen som **Rapporterer ikke**.
 - Det hjelper ikke å slette en ressurs som leverandøren fortsatt rapporterer: den oppdages på nytt fra de neste målingene. Arkiver den i stedet.
 - Oppdagelsen slutter å opprette ressurser når et prosjekt har **5 000** levende (ikke arkiverte), og logger en advarsel; arkiverte ressurser teller ikke.
 

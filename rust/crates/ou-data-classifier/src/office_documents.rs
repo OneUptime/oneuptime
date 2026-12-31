@@ -466,11 +466,18 @@ fn dimension_last_row(range: &str) -> usize {
     }
 }
 
+/// Maximum distinct columns retained per worksheet row (matches CSV/FieldCollector limits).
+const MAX_SHEET_COLUMNS: usize = 500;
+/// Maximum cumulative materialized cell bytes across a single worksheet before stopping collection
+/// (prevents OOM amplification from thousands of shared-string references).
+const MAX_SHEET_CELL_BYTES: usize = 16 * 1024 * 1024;
+
 /// Parses a single Excel worksheet XML (`parseSheet`).
 pub fn parse_sheet(xml: &str, shared_strings: &[String]) -> SheetRows {
     let mut rows: Vec<BTreeMap<String, String>> = Vec::new();
     let mut total_rows = 0usize;
     let mut declared_last_row = 0usize;
+    let mut collected_bytes = 0usize;
     let mut row: Option<BTreeMap<String, String>> = None;
     let mut column = String::new();
     let mut previous_column = 0usize;
@@ -488,7 +495,9 @@ pub fn parse_sheet(xml: &str, shared_strings: &[String]) -> SheetRows {
             }
             "row" => {
                 total_rows += 1;
-                row = if rows.len() < MAX_SHEET_ROWS_COLLECTED {
+                row = if rows.len() < MAX_SHEET_ROWS_COLLECTED
+                    && collected_bytes < MAX_SHEET_CELL_BYTES
+                {
                     Some(BTreeMap::new())
                 } else {
                     None
@@ -518,29 +527,32 @@ pub fn parse_sheet(xml: &str, shared_strings: &[String]) -> SheetRows {
             "is" => in_inline_string = false,
             "c" => {
                 if let Some(row_map) = row.as_mut() {
-                    let raw = value.concat();
-                    let text = match cell_type.as_str() {
-                        "s" => raw
-                            .trim()
-                            .parse::<usize>()
-                            .ok()
-                            .and_then(|idx| shared_strings.get(idx))
-                            .cloned()
-                            .unwrap_or_default(),
-                        "b" => {
-                            if raw == "1" {
-                                "TRUE".to_string()
-                            } else {
-                                "FALSE".to_string()
+                    if row_map.len() < MAX_SHEET_COLUMNS && collected_bytes < MAX_SHEET_CELL_BYTES {
+                        let raw = value.concat();
+                        let text: &str = match cell_type.as_str() {
+                            "s" => raw
+                                .trim()
+                                .parse::<usize>()
+                                .ok()
+                                .and_then(|idx| shared_strings.get(idx))
+                                .map(String::as_str)
+                                .unwrap_or_default(),
+                            "b" => {
+                                if raw == "1" {
+                                    "TRUE"
+                                } else {
+                                    "FALSE"
+                                }
                             }
+                            _ => raw.as_str(),
+                        };
+                        if !text.is_empty() {
+                            let truncated = truncate_utf16(text, MAX_FIELD_VALUE_LENGTH);
+                            collected_bytes = collected_bytes
+                                .saturating_add(column.len())
+                                .saturating_add(truncated.len());
+                            row_map.insert(column.clone(), truncated);
                         }
-                        _ => raw,
-                    };
-                    if !text.is_empty() {
-                        row_map.insert(
-                            column.clone(),
-                            truncate_utf16(&text, MAX_FIELD_VALUE_LENGTH),
-                        );
                     }
                 }
             }
@@ -592,7 +604,8 @@ fn list_sheets(zip: &mut ZipReader<'_>) -> Vec<(String, String)> {
         });
         walk_xml(&wb_xml, |event| {
             if let XmlEvent::Open { name: "sheet", tag } = event {
-                let sheet_name = get_xml_attribute(tag, "name").unwrap_or_default();
+                let raw_sheet_name = get_xml_attribute(tag, "name").unwrap_or_default();
+                let sheet_name = truncate_utf16(&raw_sheet_name, 256);
                 let rel_id = get_xml_attribute(tag, "r:id");
                 if let Some(part) = rel_id.and_then(|id| targets.get(&id)).cloned() {
                     if !sheet_name.is_empty() {
@@ -970,6 +983,46 @@ mod tests {
         let table = read_workbook(&mut zip, |_| false)?;
         assert!(table.warnings.iter().any(|w| w.contains("shared strings")));
         assert!(table.warnings.iter().any(|w| w.contains("The sheet")));
+
+        // R4-SANDBOX-003: parse_sheet bounds columns per row to MAX_SHEET_COLUMNS and avoids
+        // unbounded shared-string cloning amplification.
+        let mut wide_sheet = String::from("<worksheet><sheetData><row r=\"1\">");
+        for col_idx in 0..(MAX_SHEET_COLUMNS + 50) {
+            // Simple unique column labels like C0..C549 (letters only: A + col letters)
+            let a = (b'A' + ((col_idx / 676) % 26) as u8) as char;
+            let b = (b'A' + ((col_idx / 26) % 26) as u8) as char;
+            let c = (b'A' + (col_idx % 26) as u8) as char;
+            wide_sheet.push_str(&format!("<c r=\"{a}{b}{c}1\" t=\"s\"><v>0</v></c>"));
+        }
+        wide_sheet.push_str("</row></sheetData></worksheet>");
+        let shared = vec!["X".repeat(2048)];
+        let parsed = parse_sheet(&wide_sheet, &shared);
+        assert_eq!(parsed.rows.len(), 1);
+        assert_eq!(parsed.rows[0].len(), MAX_SHEET_COLUMNS);
+
+        // R5-SANDBOX-002: oversized sheet names in workbook.xml are truncated to <= 256 UTF-16 code units.
+        let huge_sheet_name = "S".repeat(4_096);
+        let long_name_wb = format!(
+            "<workbook><sheets><sheet name=\"{huge_sheet_name}\" r:id=\"rId1\"/></sheets></workbook>"
+        );
+        let long_name_zip = make_stored_zip(&[
+            ("xl/workbook.xml", long_name_wb.as_bytes()),
+            ("xl/_rels/workbook.xml.rels", slash_rels),
+            ("xl/worksheets/sheet1.xml", sheet1),
+        ]);
+        let mut zip = ZipReader::open(&long_name_zip)?;
+        let table = read_workbook(&mut zip, |_| false)?;
+        assert!(!table.collector.fields().is_empty());
+        assert!(table
+            .collector
+            .fields()
+            .iter()
+            .all(|field| field.path.as_js().len() <= 1024));
+        assert!(table
+            .collector
+            .fields()
+            .iter()
+            .all(|field| !field.path.to_string().starts_with(&"S".repeat(300))));
         Ok(())
     }
 }

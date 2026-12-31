@@ -893,13 +893,28 @@ describe("Advanced Settings", () => {
   /*
    * What the page shows is one card of its own now ("What your status page
    * shows", drawn for real here), the overall uptime % and the downtime
-   * statuses included: no detail card with an Edit dialog is left on the
-   * page, and nothing on it is about subscribers.
+   * statuses included. The hours its uptime is measured in are the only
+   * detail card with an Edit dialog (#1599), folded under More settings, and
+   * nothing on the page is about subscribers.
    */
   test("no card shows or edits Show Subscriber Page or a subscriber channel", async () => {
     await renderPage(<StatusPageSettings {...PAGE_PROPS} />);
 
-    expect(recordedDetailCards).toEqual([]);
+    expect(
+      Array.from(
+        new Set(
+          recordedDetailCards.flatMap(
+            (card: Record<string, unknown>): Array<string> => {
+              return columnsOfCard(card);
+            },
+          ),
+        ),
+      ).sort(),
+    ).toEqual([
+      "serviceHours",
+      "serviceHoursHolidayCalendar",
+      "serviceHoursTimezone",
+    ]);
 
     await waitFor(() => {
       expect(

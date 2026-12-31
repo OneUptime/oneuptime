@@ -40,7 +40,7 @@ flowchart TB
 
 ## Sådan sendes Runner-trin ud
 
-JavaScript-, Bash-, SSH- og kubectl-trin **kører aldrig på OneUptime Worker**. De sendes som jobs til en bestemt [runbook-agent](/docs/runbooks/agents): en lille proces, du installerer på en vært i din egen infrastruktur. Et trin, der ikke vælger nogen, går til [projektets standard-Runner](/docs/runbooks/agents#projektets-standard-runner), hvis det har en; ellers går et JavaScript-trin til de [globale Runnere](/docs/runbooks/agents#globale-runnere), som OneUptime kører for alle projekter.
+JavaScript-, Bash-, SSH- og kubectl-trin **kører aldrig på OneUptime Worker**. De sendes som jobs til en bestemt [Runner](/docs/runbooks/agents): en lille proces, du installerer på en vært i din egen infrastruktur. Et trin, der ikke vælger nogen, går til [projektets standard-Runner](/docs/runbooks/agents#projektets-standard-runner), hvis det har en; ellers går et JavaScript-trin til de [globale Runnere](/docs/runbooks/agents#globale-runnere), som OneUptime kører for alle projekter.
 
 Udsendelsesmodellen:
 
@@ -125,7 +125,7 @@ Jobbet for en udførelse i kø kan gå tabt, før en Worker tager det, f.eks. hv
 ## Næste skridt
 
 :::cards
-- [Runbook-agenter](/docs/runbooks/agents): Installer, drift og fejlfind Runners.
+- [Runnere](/docs/runbooks/agents): Installer, drift og fejlfind Runners.
 - [Runbook-variabler](/docs/runbooks/variables): De værdier og hemmeligheder, trin bruger, og de Runnere, der modtager dem.
 - [Brugere, teams og tilladelser](/docs/permissions/index): Hvordan roller, etiketter og teams afgør, hvem der kører hvad.
 :::

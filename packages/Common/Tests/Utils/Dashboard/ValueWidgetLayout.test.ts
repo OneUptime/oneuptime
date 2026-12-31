@@ -1,8 +1,13 @@
 import {
   getValueContentBox,
+  getValueTileSidePaddingInPx,
   getValueWidgetLayout,
   getValueWidthInFontUnits,
+  getWordsWidthInFontUnits,
+  hasRoomForNumber,
   MAX_VALUE_FONT_SIZE_IN_PX,
+  MIN_NARROW_VALUE_FONT_SIZE_IN_PX,
+  MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX,
   MIN_VALUE_FONT_SIZE_IN_PX,
   ValueContentBox,
   ValueWidgetLayout,
@@ -40,6 +45,7 @@ interface LayoutInput {
   hasSparklineData: boolean;
   valueText: string;
   unitText: string;
+  isWords?: boolean | undefined;
 }
 
 type MakeInputFunction = (overrides?: Partial<LayoutInput>) => LayoutInput;
@@ -145,12 +151,52 @@ describe("ValueWidgetLayout", () => {
 
     it("floors at zero rather than returning a negative box", () => {
       const box: ValueContentBox = getValueContentBox({
-        widthInPx: 10,
+        widthInPx: 4,
         heightInPx: 4,
       });
 
       expect(box.widthInPx).toBe(0);
       expect(box.heightInPx).toBe(0);
+    });
+
+    /*
+     * A tile one column wide, beside the side menu: 38px in a 1024px window,
+     * 60 in a 1280px one. 26 of them were its frame (issue #22194).
+     */
+    it("leaves a narrower tile less at its sides, and as much above and below", () => {
+      expect(getValueTileSidePaddingInPx(300)).toBe(12);
+      expect(getValueTileSidePaddingInPx(120)).toBe(12);
+      expect(getValueTileSidePaddingInPx(80)).toBe(7);
+      expect(getValueTileSidePaddingInPx(40)).toBe(2);
+      expect(getValueTileSidePaddingInPx(38)).toBe(2);
+      expect(getValueTileSidePaddingInPx(0)).toBe(2);
+
+      for (const isEditMode of [false, true]) {
+        expect(
+          getValueContentBox({ widthInPx: 38, heightInPx: 70, isEditMode }),
+        ).toEqual({
+          widthInPx: 38 - 2 - 2 * 2,
+          heightInPx:
+            70 -
+            (isEditMode
+              ? CHROME_VERTICAL_EDIT_MODE_IN_PX
+              : CHROME_VERTICAL_IN_PX),
+        });
+      }
+    });
+
+    it("never takes more of a wider tile: dragged wider, the number only gains room", () => {
+      let previousInPx: number = 0;
+
+      for (let widthInPx: number = 0; widthInPx <= 200; widthInPx++) {
+        const box: ValueContentBox = getValueContentBox({
+          widthInPx,
+          heightInPx: 70,
+        });
+
+        expect(box.widthInPx).toBeGreaterThanOrEqual(previousInPx);
+        previousInPx = box.widthInPx;
+      }
     });
   });
 
@@ -755,6 +801,163 @@ describe("ValueWidgetLayout", () => {
     });
   });
 
+  describe("a tile one column wide (issue #22008)", () => {
+    // A laptop's column, and four of its rows: 59px less the card is 48px.
+    const oneColumn: LayoutInput = makeInput({
+      widthInPx: 59,
+      heightInPx: 310,
+    });
+
+    it("leaves out the trend, which it cut the last figure off, and keeps the number and its line", () => {
+      const layout: ValueWidgetLayout = getValueWidgetLayout(oneColumn);
+
+      expect(layout.showStatusRow).toBe(false);
+      expect(layout.showTitle).toBe(true);
+      expect(layout.showSparkline).toBe(true);
+      expect(renderedStackHeightInPx(layout)).toBeCloseTo(
+        layout.contentHeightInPx,
+        3,
+      );
+    });
+
+    it("has room for it from two columns on, and from one on a wide screen", () => {
+      for (const widthInPx of [129, 90]) {
+        expect(
+          getValueWidgetLayout({ ...oneColumn, widthInPx }).showStatusRow,
+        ).toBe(true);
+      }
+    });
+
+    it("shows it whole or not at all, German's as well", () => {
+      // "↓ 32,6 %" at 12px, as Chromium draws it: 62px.
+      const GERMAN_TREND_IN_FONT_UNITS: number = 62 / 12;
+      let shown: number = 0;
+
+      for (let widthInPx: number = 30; widthInPx <= 130; widthInPx++) {
+        for (const heightInPx of [70, 150, 310]) {
+          const layout: ValueWidgetLayout = getValueWidgetLayout({
+            ...oneColumn,
+            widthInPx,
+            heightInPx,
+          });
+
+          if (layout.showStatusRow) {
+            shown++;
+            expect(
+              layout.statusFontSizeInPx * GERMAN_TREND_IN_FONT_UNITS,
+            ).toBeLessThanOrEqual(layout.contentWidthInPx);
+          }
+        }
+      }
+
+      expect(shown).toBeGreaterThan(50);
+    });
+  });
+
+  /*
+   * What "54.9" and the like take in Inter's bold at the value line's letter
+   * spacing, in multiples of the font size, as Chromium measures them. Written
+   * out here, so that a sizer that thinks a number narrower than it is fails.
+   */
+  const MEASURED_NUMBERS: ReadonlyArray<[text: string, widthRatio: number]> = [
+    ["0", 0.62],
+    ["44", 1.23],
+    ["100", 1.86],
+    ["54.9", 2.09],
+    ["99.95", 2.71],
+    ["12.3K", 2.78],
+    ["1.23M", 2.99],
+    ["100.00", 3.34],
+    ["-123K", 3.16],
+    ["12.35K", 3.4],
+    ["-12.35K", 4.01],
+    ["1,2 Mio.", 3.66],
+    ["۵۴٫۹", 2.45],
+  ];
+
+  describe("a number on a tile one column wide (issue #22194)", () => {
+    // Beside the side menu, in windows from 1024 to 1920px wide.
+    const COLUMNS_IN_PX: Array<number> = [
+      38.33, 43, 48.83, 53, 59.67, 66.3, 73, 86.6, 113,
+    ];
+
+    it("is whole wherever the tile has room for it, and never smaller than 11px", () => {
+      let checked: number = 0;
+
+      for (const widthInPx of COLUMNS_IN_PX) {
+        for (const isEditMode of [false, true]) {
+          for (const [valueText, widthRatio] of MEASURED_NUMBERS) {
+            if (!hasRoomForNumber({ widthInPx, valueText })) {
+              continue;
+            }
+
+            const layout: ValueWidgetLayout = getValueWidgetLayout(
+              makeInput({
+                widthInPx,
+                heightInPx: 70,
+                isEditMode,
+                valueText,
+                unitText: "",
+              }),
+            );
+
+            expect([
+              widthInPx,
+              valueText,
+              layout.valueFontSizeInPx * widthRatio <=
+                layout.contentWidthInPx + EPSILON,
+              layout.valueFontSizeInPx >= 11,
+            ]).toEqual([widthInPx, valueText, true, true]);
+            checked++;
+          }
+        }
+      }
+
+      expect(checked).toBeGreaterThan(150);
+    });
+
+    it("has room for the numbers a tile mostly shows, in the narrowest column there is", () => {
+      for (const valueText of ["0", "44", "100", "54.9", "99.95", "12.3K"]) {
+        expect([
+          valueText,
+          hasRoomForNumber({ widthInPx: 38.33, valueText }),
+        ]).toEqual([valueText, true]);
+      }
+    });
+
+    it("knows the ones it has no room for, so that they are written shorter", () => {
+      for (const valueText of ["100.00", "12.35K", "-12.35K", "1,2 Mio."]) {
+        expect([
+          valueText,
+          hasRoomForNumber({ widthInPx: 38.33, valueText }),
+          hasRoomForNumber({ widthInPx: 73, valueText }),
+        ]).toEqual([valueText, false, true]);
+      }
+    });
+
+    it("is as big as it was on every tile that has the whole frame", () => {
+      // As big as it gets, as the default 3 by 1 at 1280px has it, and as wide as its tile.
+      for (const [widthInPx, heightInPx, valueText, fontSizeInPx] of [
+        [340, 200, "54.9", 96],
+        [199, 70, "54.9", 20.4],
+        [120, 150, "12.35K", 23.1],
+      ] as Array<[number, number, string, number]>) {
+        expect(
+          getValueWidgetLayout(
+            makeInput({
+              widthInPx,
+              heightInPx,
+              valueText,
+              unitText: "",
+              hasTrend: false,
+              hasSparklineData: false,
+            }),
+          ).valueFontSizeInPx,
+        ).toBeCloseTo(fontSizeInPx, 1);
+      }
+    });
+  });
+
   describe("the status slot is hover-proof", () => {
     /*
      * The trend arrow and the hovered point's timestamp share one slot. Its
@@ -877,6 +1080,20 @@ describe("ValueWidgetLayout", () => {
       );
     });
 
+    it("is dropped long before the digits get smaller than they have to be", () => {
+      for (let widthInPx: number = 30; widthInPx <= 130; widthInPx++) {
+        const layout: ValueWidgetLayout = getValueWidgetLayout(
+          makeInput({ widthInPx, valueText: "99.95", unitText: "%" }),
+        );
+
+        if (layout.showUnit) {
+          expect(layout.valueFontSizeInPx).toBeGreaterThanOrEqual(
+            MIN_VALUE_FONT_SIZE_IN_PX,
+          );
+        }
+      }
+    });
+
     it("is kept when HEIGHT is the binding constraint, since dropping it recovers nothing", () => {
       const layout: ValueWidgetLayout = getValueWidgetLayout(
         makeInput({ widthInPx: 800, heightInPx: 60 }),
@@ -921,8 +1138,15 @@ describe("ValueWidgetLayout", () => {
           );
 
           expect(layout.valueFontSizeInPx).toBeGreaterThanOrEqual(
-            MIN_VALUE_FONT_SIZE_IN_PX,
+            MIN_NARROW_VALUE_FONT_SIZE_IN_PX,
           );
+
+          // Under 14px only where 14 would cut the number.
+          if (widthInPx >= 60) {
+            expect(layout.valueFontSizeInPx).toBeGreaterThanOrEqual(
+              MIN_VALUE_FONT_SIZE_IN_PX,
+            );
+          }
         }
       }
     });
@@ -1095,6 +1319,190 @@ describe("ValueWidgetLayout", () => {
           expect(layout.sparklineHeightInPx).toBeLessThanOrEqual(
             layout.sparklineRowHeightInPx,
           );
+        }
+      }
+    });
+  });
+
+  /*
+   * Issue #16498: a value mapping's words, or the status of the monitor the
+   * widget follows, stand in the number's place, with the number small beside
+   * them. Words are not as wide as digits: cut by the digits' width, "DOWN"
+   * ran past its tile and "Operational" stood at half the size it could have.
+   */
+  describe("words in the number's place", () => {
+    const WORDS: Array<string> = [
+      "OK",
+      "DOWN",
+      "Unknown",
+      "Not Operational",
+      "Wartungsfenster geplant",
+      "در حال نگهداری",
+      "停止しています",
+      "MMMMWWWW",
+    ];
+
+    it("are as wide as their letters, not as many digits", () => {
+      const width: (words: string) => number = getWordsWidthInFontUnits;
+
+      expect(width("")).toBe(0);
+      expect(width("DOWN")).toBeGreaterThan(width("down"));
+      expect(width("WWW")).toBeGreaterThan(width("NNN"));
+      expect(width("NNN")).toBeGreaterThan(width("nnn"));
+      expect(width("nnn")).toBeGreaterThan(width("iii"));
+      // Each a full square: a CJK character, and an emoji, counted once.
+      expect(width("停止")).toBeGreaterThan(width("nn"));
+      expect(width("🔥")).toBe(width("停"));
+      // The number that stays beside them is as wide as a unit is.
+      expect(
+        getValueWidthInFontUnits({
+          valueText: "DOWN",
+          unitText: "101",
+          isWords: true,
+        }) - width("DOWN"),
+      ).toBeCloseTo(
+        getValueWidthInFontUnits({ valueText: "", unitText: "101" }),
+        6,
+      );
+    });
+
+    it("get smaller before they are cut short, on every tile", () => {
+      for (const totalWidthInPx of DASHBOARD_WIDTHS_IN_PX) {
+        for (let widthInUnits: number = 1; widthInUnits <= 6; widthInUnits++) {
+          for (
+            let heightInUnits: number = 1;
+            heightInUnits <= 3;
+            heightInUnits++
+          ) {
+            for (const valueText of WORDS) {
+              for (const unitText of ["", "101", "82.40 %"]) {
+                const layout: ValueWidgetLayout = getValueWidgetLayout(
+                  makeInput({
+                    ...tilePx(widthInUnits, heightInUnits, totalWidthInPx),
+                    valueText,
+                    unitText,
+                    isWords: true,
+                  }),
+                );
+
+                if (
+                  layout.valueFontSizeInPx <= MIN_NARROW_VALUE_FONT_SIZE_IN_PX
+                ) {
+                  // Read whole under the pointer, as a number that is cut is.
+                  continue;
+                }
+
+                // The number beside them is drawn at a size of its own.
+                const besideInPx: number = layout.showUnit
+                  ? (getValueWidthInFontUnits({ valueText: "", unitText }) /
+                      VALUE_UNIT_FONT_SCALE) *
+                    layout.unitFontSizeInPx
+                  : 0;
+
+                expect(
+                  getWordsWidthInFontUnits(valueText) *
+                    layout.valueFontSizeInPx +
+                    besideInPx,
+                ).toBeLessThanOrEqual(
+                  layout.contentWidthInPx - HORIZONTAL_PADDING_IN_PX + EPSILON,
+                );
+              }
+            }
+          }
+        }
+      }
+    });
+
+    it("get as small as a number may, and no smaller", () => {
+      const tile: { widthInPx: number; heightInPx: number } = {
+        widthInPx: 38,
+        heightInPx: 70,
+      };
+
+      for (const input of [
+        { valueText: "UNKNOWN", isWords: true },
+        { valueText: "1234567", isWords: false },
+      ]) {
+        expect(
+          getValueWidgetLayout(makeInput({ ...tile, unitText: "", ...input }))
+            .valueFontSizeInPx,
+        ).toBe(MIN_NARROW_VALUE_FONT_SIZE_IN_PX);
+      }
+    });
+
+    it("say DOWN whole in the narrowest column there is", () => {
+      // Inter's bold capitals, measured at 10px in Chromium: 32.3px.
+      const DOWN_WIDTH_IN_FONT_UNITS: number = 3.23;
+      const layout: ValueWidgetLayout = getValueWidgetLayout(
+        makeInput({
+          widthInPx: 38.33,
+          heightInPx: 70,
+          valueText: "DOWN",
+          unitText: "",
+          isWords: true,
+        }),
+      );
+
+      expect(
+        layout.valueFontSizeInPx * DOWN_WIDTH_IN_FONT_UNITS,
+      ).toBeLessThanOrEqual(layout.contentWidthInPx + 0.05);
+    });
+
+    it("leave the number beside them a size that is read, or stand alone", () => {
+      let narrowest: number = Number.POSITIVE_INFINITY;
+
+      for (let widthInPx: number = 60; widthInPx <= 700; widthInPx += 5) {
+        const layout: ValueWidgetLayout = getValueWidgetLayout(
+          makeInput({
+            widthInPx,
+            valueText: "Not Operational",
+            unitText: "82.40 %",
+            isWords: true,
+          }),
+        );
+
+        expect(layout.unitFontSizeInPx).toBeGreaterThanOrEqual(
+          MIN_VALUE_BESIDE_WORDS_FONT_SIZE_IN_PX,
+        );
+
+        if (layout.showUnit) {
+          narrowest = Math.min(narrowest, widthInPx);
+          expect(layout.valueFontSizeInPx).toBeGreaterThanOrEqual(
+            MIN_VALUE_FONT_SIZE_IN_PX,
+          );
+        } else {
+          // Once there is room for it, it stays on every wider tile.
+          expect(widthInPx).toBeLessThan(narrowest);
+        }
+      }
+
+      expect(narrowest).toBeLessThan(700);
+    });
+
+    it("change nothing else about the tile: it moves no row when it turns to words", () => {
+      for (const widthInPx of [59, 130, 199, 309, 640]) {
+        for (const heightInPx of [70, 150, 230, 400]) {
+          for (const isEditMode of [false, true]) {
+            const input: LayoutInput = makeInput({
+              widthInPx,
+              heightInPx,
+              isEditMode,
+            });
+            const figure: ValueWidgetLayout = getValueWidgetLayout(input);
+            const words: ValueWidgetLayout = getValueWidgetLayout({
+              ...input,
+              valueText: "Not Operational",
+              unitText: "23.5 °C",
+              isWords: true,
+            });
+
+            expect({
+              ...words,
+              showUnit: figure.showUnit,
+              valueFontSizeInPx: figure.valueFontSizeInPx,
+              unitFontSizeInPx: figure.unitFontSizeInPx,
+            }).toEqual(figure);
+          }
         }
       }
     });

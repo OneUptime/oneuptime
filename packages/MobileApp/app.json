@@ -56,7 +56,9 @@
       [
         "expo-notifications",
         {
+          "icon": "./assets/notification-icon.png",
           "color": "#58A6FF",
+          "defaultChannel": "oncall_alarm",
           "sounds": [
             "./assets/sounds/oneuptime_klaxon.wav",
             "./assets/sounds/oneuptime_siren.wav",
@@ -80,6 +82,7 @@
           }
         }
       ],
+      "./plugins/withBackupDisabled",
       "./plugins/withFoldableContinuity",
       "./plugins/withOptionalHardwareFeatures",
       "./plugins/withPageSizeSafeLibraries"

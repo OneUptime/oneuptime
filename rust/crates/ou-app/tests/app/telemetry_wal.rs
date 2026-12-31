@@ -19,10 +19,8 @@ use tokio::task::JoinHandle;
 const LOGS: &str = "LogItemV3";
 
 /// A ClickHouse that does not answer: nothing listens at its address.
-async fn away() -> TestResult<ClickHouseClient> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let address = listener.local_addr()?;
-    drop(listener);
+fn away() -> TestResult<ClickHouseClient> {
+    let address = ou_runtime::testing::address_of_its_own()?;
     Ok(ClickHouseClient::new(ClickHouseConfig::new(format!(
         "http://{address}"
     )))?)
@@ -128,7 +126,7 @@ async fn rows_a_stopped_server_left_in_its_log_reach_clickhouse_when_a_new_one_s
     let volume = tempfile::tempdir()?;
     let project = uuid::Uuid::new_v4().to_string();
 
-    let stopped = Server::start(volume.path(), away().await?)?;
+    let stopped = Server::start(volume.path(), away()?)?;
     stopped
         .accept(&project, &["accepted while ClickHouse was away"])
         .await?;
@@ -161,9 +159,9 @@ async fn a_server_that_starts_takes_over_the_logs_no_running_server_holds() -> T
 
     // Three replicas share the volume, each in a directory of its own, while ClickHouse is away.
     let replicas = [
-        Server::start(volume.path(), away().await?)?,
-        Server::start(volume.path(), away().await?)?,
-        Server::start(volume.path(), away().await?)?,
+        Server::start(volume.path(), away()?)?,
+        Server::start(volume.path(), away()?)?,
+        Server::start(volume.path(), away()?)?,
     ];
     let dirs: Vec<_> = replicas
         .iter()

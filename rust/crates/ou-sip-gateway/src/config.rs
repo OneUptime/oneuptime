@@ -225,8 +225,27 @@ async fn run_until(
     // started: one that cannot be read is said so once, here.
     let _ = ou_http_kit::TrustRoots::of_process();
 
+    if settings
+        .default_sip
+        .as_ref()
+        .is_some_and(|sip| crate::own_pbx::is_this_host(&sip.pbx_host))
+    {
+        crate::own_pbx::let_this_host_be_called();
+    }
+    if settings.gateway_secret.is_none() {
+        tracing::error!(
+            "GATEWAY_SECRET is not set, so this gateway places no calls: anyone who reaches it could have it call. Set the same secret here and in OneUptime (SIP_VOICE_GATEWAY_SECRET with Docker Compose), and start it again."
+        );
+    }
+    if !settings.incoming_call_webhook_url.is_empty() && settings.allowed_ips.is_empty() {
+        tracing::error!(
+            "SIP_INBOUND_ALLOWED_IPS is empty, so this gateway takes no incoming calls. Set it to the addresses of your telephone system, with commas between them, and start it again."
+        );
+    }
+
     let mut inbound: Option<SipInboundServer> = None;
     if !settings.incoming_call_webhook_url.is_empty() {
+        crate::callbacks::let_oneuptime_be_called(&settings.incoming_call_webhook_url);
         let server = SipInboundServer::new(SipInboundServerConfig {
             listen_host: Some(settings.bind_host.clone()),
             listen_port: settings.sip_listen_port,
@@ -459,16 +478,10 @@ mod tests {
     #[tokio::test]
     async fn run_until_starts_and_cleanly_shuts_down_control_inbound_and_registrar(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        // Bind and drop ephemeral listeners for control API, inbound SIP, and closed PBX.
-        let closed_pbx = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let pbx_port = closed_pbx.local_addr()?.port().to_string();
-        drop(closed_pbx);
-        let control_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let control_port_str = control_probe.local_addr()?.port().to_string();
-        drop(control_probe);
-        let sip_probe = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let sip_listen_port_str = sip_probe.local_addr()?.port().to_string();
-        drop(sip_probe);
+        // Ports for the control API and for inbound SIP, and one where no PBX listens.
+        let pbx_port = ou_runtime::testing::port_of_its_own()?.to_string();
+        let control_port_str = ou_runtime::testing::port_of_its_own()?.to_string();
+        let sip_listen_port_str = ou_runtime::testing::port_of_its_own()?.to_string();
 
         let cfg = env(&[
             ("PORT", &control_port_str),

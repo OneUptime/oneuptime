@@ -1,6 +1,7 @@
 //! Core authentication, sign-up, invitations, password reset, magic link, and email verification handlers.
 
 use super::*;
+use crate::second_step::SSO_MANAGED_SIGN_IN_MESSAGE;
 
 // ============================================================================
 // 1. Core Auth, Account Lifecycle, 2FA & Passkey Handlers
@@ -506,8 +507,11 @@ pub(super) fn extract_sign_up_profile(data: &Value) -> SignUpProfile {
     }
 }
 
-/// Best-effort completion email sent when sign-up is turned off and an invited
-/// person types their address into the sign-up form (`refuseWhileSignUpIsOff`).
+/// Best-effort completion email sent when sign-up is turned off and somebody
+/// who is in a team, or invited to one, types their address into the sign-up
+/// form before they have an account of their own (`refuseWhileSignUpIsOff`).
+/// They may have joined already: a master admin can accept an invitation for
+/// them, and a server can add people without one (#14611).
 pub(super) async fn refuse_while_sign_up_is_off_notify(
     state: &IdentityAppState,
     client: &str,
@@ -519,7 +523,7 @@ pub(super) async fn refuse_while_sign_up_is_off_notify(
     if !account.password_hash.is_empty() {
         return;
     }
-    let Ok(true) = state.store.has_pending_team_invitation(&account.id).await else {
+    let Ok(true) = state.store.has_any_membership(&account.id).await else {
         return;
     };
     if state
@@ -1081,6 +1085,12 @@ pub(super) async fn handle_reset_password(
     if !is_link_live(user.reset_password_expires_at) {
         return Err(AuthError::BadData(RESET_LINK_EXPIRED_MESSAGE.to_string()));
     }
+    if user.is_blocked {
+        return Err(AuthError::BadData(USER_BLOCKED_MESSAGE.to_string()));
+    }
+    if state.store.is_user_managed_by_sso(&user).await? {
+        return Err(AuthError::BadData(SSO_MANAGED_SIGN_IN_MESSAGE.to_string()));
+    }
     if let Some(refusal) = password_validation_error(password) {
         return Err(AuthError::BadData(refusal.to_string()));
     }
@@ -1102,10 +1112,13 @@ pub(super) async fn handle_reset_password(
         language: None,
     });
     let job = told.as_ref().and_then(|mail| state.mailer.job_of(mail));
-    state
+    let consumed = state
         .store
         .set_password_and_tell(&read, &user, job.as_ref())
         .await?;
+    if !consumed {
+        return Err(AuthError::BadData(RESET_LINK_INVALID_MESSAGE.to_string()));
+    }
     // Whoever held the old password entered the wrong codes after it.
     state.wrong_codes.forget(&user.id).await;
     // Match Node's `UserService.onUpdateSuccess`: tell the owner when an existing
@@ -1273,15 +1286,21 @@ pub(super) async fn handle_verify_email(
     let read = user.clone();
     user.is_email_verified = true;
     state.store.update_user(&read, &user).await?;
-    state
-        .mailer
-        .send(AccountMail {
-            kind: AccountMailKind::EmailVerified,
-            to: user.email.clone(),
-            subject: "Email Verified.".to_string(),
-            link: None,
-        })
+    let _ = state
+        .store
+        .delete_email_verification_token(&link.token)
         .await;
+    if !read.is_email_verified {
+        state
+            .mailer
+            .send(AccountMail {
+                kind: AccountMailKind::EmailVerified,
+                to: user.email.clone(),
+                subject: "Email Verified.".to_string(),
+                link: None,
+            })
+            .await;
+    }
     let answer = json!({ "_miscData": { "email": user.email } });
     Ok((StatusCode::OK, Json(answer)).into_response())
 }

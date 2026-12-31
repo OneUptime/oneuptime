@@ -143,8 +143,8 @@ El mensaje dice, por ejemplo, "This Bash step has no Runner. Bash steps run on a
 El mensaje empieza por "This step names variables it cannot use, so it was not run:" y dice, para cada variable, qué falla y dónde corregirlo: no hay ninguna variable con ese nombre, el secreto no tiene valor o el Runner del paso no puede usarlo. Crea la variable o corrige su nombre en el paso, o deja que el Runner use el secreto, y vuelve a ejecutar el runbook. Consulta [Variables de runbook](/docs/runbooks/variables).
 :::
 
-:::details Un paso falló porque ningún agente de runbook lo tomó
-El mensaje dice "No runbook agent picked up this step before the wait window expired." El Runner del paso no reclamó el trabajo dentro de su tiempo de espera de reclamación. Comprueba en **Runbooks → Agentes de runbook** que el Runner está **Conectado** y que **Ejecuta runbooks** está activado. Consulta [Agentes de runbook](/docs/runbooks/agents#solución-de-problemas). Un paso en un Runner global dice en cambio "No global Runner picked up this step before the wait window expired.": vuelve a ejecutar el runbook, sube el tiempo de espera de reclamación del paso o elige uno de tus propios Runners.
+:::details Un paso falló porque ningún Runner lo tomó
+El mensaje dice "No Runner picked up this step before the wait window expired." El Runner del paso no reclamó el trabajo dentro de su tiempo de espera de reclamación. Comprueba en **Runbooks → Runners** que el Runner está **Conectado** y que **Ejecuta runbooks** está activado. Consulta [Runners](/docs/runbooks/agents#solución-de-problemas). Un paso en un Runner global dice en cambio "No global Runner picked up this step before the wait window expired.": vuelve a ejecutar el runbook, sube el tiempo de espera de reclamación del paso o elige uno de tus propios Runners.
 :::
 
 :::details La ejecución lleva horas esperando
@@ -160,5 +160,5 @@ El Worker de OneUptime que ejecutaba el paso se reinició o dejó de responder, 
 :::cards
 - [Crear un runbook](/docs/runbooks/authoring): Añadir pasos Manual y aprobaciones donde deba decidir una persona.
 - [Reglas de runbook](/docs/runbooks/rules): Iniciar ejecuciones automáticamente en los incidentes nuevos.
-- [Agentes de runbook](/docs/runbooks/agents): Mantener conectados los Runners que necesitan tus pasos.
+- [Runners](/docs/runbooks/agents): Mantener conectados los Runners que necesitan tus pasos.
 :::

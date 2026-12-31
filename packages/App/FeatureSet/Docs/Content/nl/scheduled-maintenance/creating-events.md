@@ -70,7 +70,7 @@ Er wordt niets verstuurd tot je een statuspagina kiest: een gebeurtenis die op g
 
 Twee dingen vullen het formulier onderweg voor je in:
 
-- **Gekoppelde resources.** Wanneer je een monitor kiest, worden de hosts, clusters, services en andere resources waaraan hij gekoppeld is toegevoegd onder **Andere getroffen resources**, en een regel onder het veld noemt ze. Verwijder wat je niet wilt. Cloudresources worden ook toegevoegd: zolang de gebeurtenis loopt, openen hun monitors geen incident of waarschuwing.
+- **Gekoppelde resources.** Wanneer je een monitor kiest, worden de hosts, clusters, services en andere resources waaraan hij gekoppeld is toegevoegd onder **Andere getroffen resources**, en een regel onder het veld noemt ze. Verwijder wat je niet wilt. Cloudresources worden ook toegevoegd: zolang de gebeurtenis loopt, openen hun monitoren geen incident of waarschuwing.
 - **Voorgestelde statuspagina's.** Onder **Gebeurtenis weergeven op deze statuspagina's** worden de pagina's voorgesteld die je monitoren tonen: klik op de naam van een pagina om haar toe te voegen, of op **Alles toevoegen**. Er wordt niets voor je gekozen. Zie [Onderhoudsgebeurtenissen](/docs/status-pages/subscribers#onderhoudsgebeurtenissen).
 
 ## Beginnen vanaf een resource of een sjabloon
@@ -127,7 +127,7 @@ Alles uit het formulier kun je op de pagina's van de gebeurtenis wijzigen, behal
 - **Openbare notities** zijn updates voor je klanten: ze verschijnen op de statuspagina's van de gebeurtenis, en elk ervan kan hun abonnees informeren met **Abonnees van de statuspagina een melding sturen**.
 - **Privénotities** kan alleen lezen wie de gebeurtenis kan zien.
 
-Schrijf er een op de pagina **Openbare notities** of **Privénotities** van de gebeurtenis, of via het menu **Acties** van de **Feed van gepland onderhoud** met **Openbare notitie toevoegen** of **Privénotitie toevoegen**. Hetzelfde menu start een runbook met **Runbook uitvoeren**. Een notitiesjabloon vult tekst in die je team vaak schrijft: zie [Onderhoudsregels en instellingen](/docs/scheduled-maintenance/settings#notitiesjablonen).
+Schrijf er een op de pagina **Openbare notities** of **Privénotities** van de gebeurtenis, of boven aan de **Feed van gepland onderhoud**; een notitie waaraan je begint, blijft bewaard tot je haar plaatst. **Runbook uitvoeren** op dezelfde kaart start een runbook. Een notitiesjabloon vult tekst in die je team vaak schrijft: zie [Onderhoudsregels en instellingen](/docs/scheduled-maintenance/settings#notitiesjablonen).
 
 ## Gebeurtenissen vanuit code maken
 

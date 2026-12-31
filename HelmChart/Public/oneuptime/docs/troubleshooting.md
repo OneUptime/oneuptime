@@ -56,8 +56,9 @@ The chart's doctor CronJob (`<release>-doctor`) looks every 15 minutes: it
 runs the diagnostic script below with `--scheduled`, and tells OneUptime what
 it found. **Admin > OneUptime Health** lists it under "Seen from the cluster",
 with when the last report came, and master admins are told of a new finding
-to fix once, not at every report. When no report has come for twice the
-schedule, OneUptime Health says so.
+to fix once, not at every report. Under it is each check the doctor could not
+make, with why and what to do. When no report has come for twice the schedule,
+OneUptime Health says so.
 
 Its Role reads the pods, events, Jobs, Deployments, ReplicaSets,
 PersistentVolumeClaims and HorizontalPodAutoscalers of the release's
@@ -65,6 +66,17 @@ namespace, and nothing else: no Secret, no `exec`, no pod log, and nothing it
 may change. So it leaves out what needs those (the databases, how full their
 volumes are, the logs), which OneUptime checks itself, and no finding it
 reports quotes what a container wrote.
+
+A run that could not do its work ends as `Failed`, and its log says why. When
+the doctor could not ask Kubernetes about OneUptime's pods, it checked nothing,
+and OneUptime Health lists that under "Seen from the cluster" as something to
+fix: its pod needs a way to the Kubernetes API server, which a NetworkPolicy or
+a service mesh may block, and its ServiceAccount, Role and RoleBinding, which
+`helm upgrade` puts back. When OneUptime did not answer, nobody could be told,
+so only the Job shows it. While OneUptime is being installed or upgraded, a run
+that finds it not ready yet ends without an error, and the next run checks
+again; an upgrade that stands still for ten minutes is a failure once more. A
+failed Job goes by itself a day later.
 
 ```yaml
 doctor:

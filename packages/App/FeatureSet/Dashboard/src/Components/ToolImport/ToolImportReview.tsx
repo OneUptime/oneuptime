@@ -24,6 +24,7 @@ import {
   TOOL_IMPORT_KIND_DESCRIPTIONS,
   TOOL_IMPORT_KIND_TERMS,
   TOOL_IMPORT_KIND_TITLES,
+  TOOL_IMPORT_PEOPLE_JOIN_DESCRIPTION,
   TOOL_IMPORT_PLURALS,
 } from "./ToolImportText";
 import Color from "Common/Types/Color";
@@ -51,6 +52,7 @@ import Dropdown, {
   DropdownValue,
 } from "Common/UI/Components/Dropdown/Dropdown";
 import Icon from "Common/UI/Components/Icon/Icon";
+import { useJoinsWithoutInvitation } from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import API from "Common/UI/Utils/API/API";
 import {
@@ -315,6 +317,7 @@ const ToolImportReviewSection: FunctionComponent<SectionProps> = (
   const [shownCount, setShownCount] = useState<number>(
     TOOL_IMPORT_SECTION_PAGE_SIZE,
   );
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
   const section: ToolImportPlanSection = props.section;
   const selectableCount: number = section.selectableKeys.length;
   const tickedCount: number = countTickedKeys(
@@ -372,7 +375,10 @@ const ToolImportReviewSection: FunctionComponent<SectionProps> = (
           </div>
           <p className="mt-0.5 text-sm text-gray-500">
             {translator.translateText(
-              TOOL_IMPORT_KIND_DESCRIPTIONS[section.kind],
+              section.kind === ToolImportResourceKind.Person &&
+                joinsWithoutInvitation
+                ? TOOL_IMPORT_PEOPLE_JOIN_DESCRIPTION
+                : TOOL_IMPORT_KIND_DESCRIPTIONS[section.kind],
             )}
           </p>
         </div>

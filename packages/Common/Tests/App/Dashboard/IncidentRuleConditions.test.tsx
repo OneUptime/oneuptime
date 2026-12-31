@@ -163,6 +163,7 @@ const CRITERIA_IN_ORDER: Array<string> = [
   "Incident Severities",
   "Incident Labels",
   "Monitor Labels",
+  "Monitor Type",
   "Incident Title",
   "Incident Description",
   "Monitor Name",

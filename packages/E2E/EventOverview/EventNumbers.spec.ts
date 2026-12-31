@@ -28,11 +28,13 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * without prefixes (#1042), as a new project (INC-1042), with long prefixes
  * of the project's own (CHECKOUT-INC-1042), a record numbered before numbers
  * carried their prefix (bare: #1042) and one with no number at all (none).
- * The number is never cut, and never breaks a word of the title; a long
- * title (?title=sentence) gives way instead - one line from 640px, two on
- * a phone - at 1280, 1024, 768, 390 and 320 pixels, in the dark theme, in
- * German and in Persian read right to left (?dir=auto). On a phone the
- * trail's crumb for the record is its number alone.
+ * The number is never cut, and never breaks a word of the title. The
+ * heading is the one place on the page that names the record (#22021), so a
+ * long title (?title=sentence) is whole too, in as many lines as it needs:
+ * a column beside the number from 640px, and running on after it on a phone
+ * - at 1280, 1024, 768, 390 and 320 pixels, in the dark theme, in German and
+ * in Persian read right to left (?dir=auto). On a phone the trail's crumb
+ * for the record is its number alone.
  *
  * The clock is pinned and the network fenced; afterEach fails a test on an
  * uncaught page error or on anything the fixture does not model.
@@ -264,6 +266,11 @@ async function open(
     }),
     "Inter loaded",
   ).toBeGreaterThan(0);
+}
+
+// The browser's tab: the event, then what holds it, the nearest first.
+function tabOf(kind: EventKind, event: string): string {
+  return [event, ...kind.trail.slice(1).reverse(), "OneUptime"].join(" | ");
 }
 
 function heading(page: Page): Locator {
@@ -499,8 +506,8 @@ test.describe("each kind of event is headed by its number, then its title", () =
       await expect(headingName(page)).toHaveText(kind.title);
       // The kind is said once, by the trail: "Incident -" is gone.
       await expect(heading(page)).not.toContainText(`${kind.kindTitle} -`);
-      // The whole of it under the pointer.
-      await expect(heading(page)).toHaveAttribute("title", named);
+      // Whole on the page: nothing of it waits under the pointer.
+      await expect(heading(page)).not.toHaveAttribute("title");
 
       // The number is read first, and drawn first.
       const [number, name] = (await boxesOf([
@@ -516,14 +523,16 @@ test.describe("each kind of event is headed by its number, then its title", () =
       await expect(crumbNumber(page)).toHaveText(kind.numbers.prefixed);
 
       // And so does the browser tab.
-      await expect(page).toHaveTitle(
-        `OneUptime | ${kind.trail.join(" - ")} - ${named}`,
-      );
+      await expect(page).toHaveTitle(tabOf(kind, named));
 
-      // The header card under it says the same number.
-      await expect(page.getByTestId("event-header-number")).toHaveText(
-        kind.numbers.prefixed,
-      );
+      /*
+       * The header card under it says neither again: it says where the
+       * event stands, not which one it is.
+       */
+      const card: Locator = page.getByTestId("event-header");
+      await expect(card).toBeVisible();
+      await expect(card.getByText(kind.numbers.prefixed)).toHaveCount(0);
+      await expect(card.getByText(kind.title)).toHaveCount(0);
 
       await screenshotHeader(page, `${kind.name}-prefixed-1280`);
     });
@@ -543,9 +552,7 @@ test.describe("each kind of event is headed by its number, then its title", () =
         kind.numbers.default,
       );
       expect(await trailTexts(page), kind.name).toEqual([...kind.trail, named]);
-      await expect(page, kind.name).toHaveTitle(
-        `OneUptime | ${kind.trail.join(" - ")} - ${named}`,
-      );
+      await expect(page, kind.name).toHaveTitle(tabOf(kind, named));
     }
   });
 
@@ -616,9 +623,7 @@ test.describe("each kind of event is headed by its number, then its title", () =
         ...kind.trail,
         kind.title,
       ]);
-      await expect(page, kind.name).toHaveTitle(
-        `OneUptime | ${kind.trail.join(" - ")} - ${kind.title}`,
-      );
+      await expect(page, kind.name).toHaveTitle(tabOf(kind, kind.title));
     }
   });
 });
@@ -643,10 +648,10 @@ test.describe("two events with one title", () => {
     await expect(headingName(page)).toHaveText(INCIDENT.title);
 
     expect(first).toBe(
-      "OneUptime | Project - Incidents - INC-1042 Checkout API p95 latency above 2s",
+      "INC-1042 Checkout API p95 latency above 2s | Incidents | OneUptime",
     );
     expect(await page.title()).toBe(
-      "OneUptime | Project - Incidents - #1017 Checkout API p95 latency above 2s",
+      "#1017 Checkout API p95 latency above 2s | Incidents | OneUptime",
     );
     expect(await trailTexts(page)).toEqual([
       "Project",
@@ -656,84 +661,80 @@ test.describe("two events with one title", () => {
   });
 });
 
-test.describe("a long title gives way; the number never does", () => {
-  test("at 1280px the heading is one line: the number whole, the title cut short at its end", async ({
-    page,
-  }: {
-    page: Page;
-  }) => {
-    for (const kind of EVENT_KINDS) {
-      await open(page, kind.path, { numbers: "prefixed", title: "sentence" });
-      const at: string = `${kind.name} 1280px`;
-
-      expect(await headingLines(page), `${at}: one line`).toBe(1);
-      expect(
-        await isDrawnWhole(headingNumber(page), heading(page)),
-        `${at}: the number whole`,
-      ).toBe(true);
-      expect(await cutsItself(headingNumber(page)), `${at}: number`).toBe(
-        false,
-      );
-      expect(await cutsItself(headingName(page)), `${at}: title cut`).toBe(
-        true,
-      );
-      // Cut at its end: it still starts right after the number.
-      const [number, name, line] = (await boxesOf([
-        headingNumber(page),
-        headingName(page),
-        heading(page),
-      ])) as [Box, Box, Box];
-      expect(name.x - number.right, `${at}: one space between`).toBeLessThan(
-        10,
-      );
-      // The title reaches the heading's end, and no further.
-      expect(
-        Math.abs(name.right - line.right),
-        `${at}: title to the end of the line`,
-      ).toBeLessThanOrEqual(1);
-      await expect(heading(page), at).toHaveAttribute(
-        "title",
-        `${kind.numbers.prefixed} ${kind.sentenceTitle}`,
-      );
-
-      // The crumb: its number whole, its name cut short.
-      expect(
-        await isDrawnWhole(
-          crumbNumber(page),
-          page.getByTestId("breadcrumb-record-name"),
-        ),
-        `${at}: the crumb's number whole`,
-      ).toBe(true);
-      await expectNoSidewaysScroll(page, {
-        message: `${at}: no sideways scroll`,
-      });
-    }
-
-    await screenshotHeader(page, "sentence-title-1280");
-  });
-
-  for (const width of [1024, 768]) {
-    test(`beside the side menu at ${width}px: one line, the number whole`, async ({
+test.describe("a long title is whole, in as many lines as it needs, and the number never breaks", () => {
+  for (const { width, kinds } of [
+    { width: 1280, kinds: EVENT_KINDS },
+    { width: 1024, kinds: [INCIDENT] },
+    { width: 768, kinds: [INCIDENT] },
+  ]) {
+    test(`at ${width}px the title is a column beside the number, whole`, async ({
       page,
     }: {
       page: Page;
     }) => {
-      await open(page, INCIDENT.path, {
-        width,
-        numbers: "custom",
-        title: "sentence",
-      });
+      for (const kind of kinds) {
+        await open(page, kind.path, {
+          width,
+          numbers: width === 1280 ? "prefixed" : "custom",
+          title: "sentence",
+        });
+        const at: string = `${kind.name} ${width}px`;
 
-      expect(await headingLines(page)).toBe(1);
-      expect(await isDrawnWhole(headingNumber(page), heading(page))).toBe(true);
-      expect(await cutsItself(headingName(page))).toBe(true);
-      await expectNoSidewaysScroll(page);
+        expect(
+          await headingLines(page),
+          `${at}: more than one line`,
+        ).toBeGreaterThan(1);
+        expect(
+          await isDrawnWhole(headingNumber(page), heading(page)),
+          `${at}: the number whole`,
+        ).toBe(true);
+        for (const part of [
+          heading(page),
+          headingNumber(page),
+          headingName(page),
+        ]) {
+          expect(await cutsItself(part), `${at}: nothing is cut`).toBe(false);
+        }
+
+        const [number, name, line] = (await boxesOf([
+          headingNumber(page),
+          headingName(page),
+          heading(page),
+        ])) as [Box, Box, Box];
+        // The title starts right after the number, on the first line.
+        expect(name.x - number.right, `${at}: one space between`).toBeLessThan(
+          10,
+        );
+        expect(
+          Math.abs(name.y - number.y),
+          `${at}: level with the number`,
+        ).toBeLessThan(HEADING_LINE_HEIGHT / 2);
+        // Its next lines start where its first does, never under the number.
+        expect(name.x, `${at}: a column of its own`).toBeGreaterThanOrEqual(
+          number.right,
+        );
+        expect(name.right, `${at}: inside the heading`).toBeLessThanOrEqual(
+          line.right + 1,
+        );
+
+        // The crumb: its number whole, its name cut short.
+        expect(
+          await isDrawnWhole(
+            crumbNumber(page),
+            page.getByTestId("breadcrumb-record-name"),
+          ),
+          `${at}: the crumb's number whole`,
+        ).toBe(true);
+        await expectNoSidewaysScroll(page, {
+          message: `${at}: no sideways scroll`,
+        });
+      }
 
       await screenshotHeader(page, `sentence-title-${width}`);
     });
   }
 
-  test("on a 390px phone the number starts the heading and the title runs on after it, two lines at most", async ({
+  test("on a 390px phone the number starts the heading and the title runs on after it, to its end", async ({
     page,
   }: {
     page: Page;
@@ -746,9 +747,9 @@ test.describe("a long title gives way; the number never does", () => {
       });
       const at: string = `${kind.name} 390px`;
 
-      expect(await headingLines(page), `${at}: two lines`).toBe(2);
-      // The title is longer than two lines: it is clamped.
-      expect(await cutsItself(heading(page)), `${at}: clamped`).toBe(true);
+      // A phone has no pointer to read the rest under: it is all there.
+      expect(await headingLines(page), `${at}: its lines`).toBeGreaterThan(2);
+      expect(await cutsItself(heading(page)), `${at}: whole`).toBe(false);
 
       const [box, number] = (await boxesOf([
         heading(page),
@@ -890,7 +891,8 @@ test.describe("a long title gives way; the number never does", () => {
       headingNumber(page),
     ])) as [Box, Box];
 
-    expect(await headingLines(page), "two lines").toBe(2);
+    // The number, then the title in as many lines as it needs.
+    expect(await headingLines(page), "three lines").toBe(3);
     expect(Math.abs(number.x - box.x), "number at the start").toBeLessThan(1);
     expect(number.y - box.y, "number on the first line").toBeLessThan(
       HEADING_LINE_HEIGHT / 2,
@@ -1004,7 +1006,7 @@ test.describe("in the dark theme and in other languages", () => {
       "INC-1042 Checkout API p95 latency above 2s",
     ]);
     await expect(page).toHaveTitle(
-      "OneUptime | Projekt - Vorfälle - INC-1042 Checkout API p95 latency above 2s",
+      "INC-1042 Checkout API p95 latency above 2s | Vorfälle | OneUptime",
     );
 
     await screenshotHeader(page, "de-1280");
@@ -1063,15 +1065,16 @@ test.describe("in the dark theme and in other languages", () => {
       await expect(headingNumber(page)).toHaveText("INC-1042");
 
       if (width === 1280) {
-        // One line, the title on the number's left, cut at its own end.
-        expect(await headingLines(page)).toBe(1);
+        /*
+         * The title is a column on the number's left, whole, and each of
+         * its lines reads from its own start, on the left.
+         */
         expect(name.right).toBeLessThanOrEqual(number.x + 0.5);
-        expect(number.x - name.right).toBeLessThan(10);
-        expect(await cutsItself(headingName(page))).toBe(true);
-        // Its first words are on screen: the cut is at the far end.
-        expect(firstWordFrame.x).toBeGreaterThanOrEqual(box.x - 0.5);
+        expect(await cutsItself(headingName(page))).toBe(false);
+        expect(Math.abs(firstWordFrame.x - name.x)).toBeLessThanOrEqual(1);
+        expect(firstWordFrame.y - box.y).toBeLessThan(HEADING_LINE_HEIGHT / 2);
       } else {
-        expect(await headingLines(page)).toBe(2);
+        expect(await cutsItself(heading(page))).toBe(false);
         expect(number.y - box.y).toBeLessThan(HEADING_LINE_HEIGHT / 2);
       }
 
@@ -1095,7 +1098,7 @@ test.describe("in the dark theme and in other languages", () => {
       ).toBe(true);
 
       await expect(page).toHaveTitle(
-        `OneUptime | پروژه - حوادث - INC-1042 ${INCIDENT.sentenceTitle}`,
+        `INC-1042 ${INCIDENT.sentenceTitle} | \u2068حوادث\u2069 | OneUptime`,
       );
       await expectNoSidewaysScroll(page);
 

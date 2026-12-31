@@ -39,6 +39,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { formatSlaCountdown } from "./SlaCountdown";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 interface SlaTimerProps {
   deadline: Date | undefined;
@@ -72,7 +73,7 @@ const SlaTimer: FunctionComponent<SlaTimerProps> = (
 
   if (!props.deadline) {
     return (
-      <div className="text-gray-400 text-sm">
+      <div className="text-gray-500 text-sm">
         <TranslatedSentence
           template="{{label}}: Not configured"
           slots={{
@@ -244,7 +245,7 @@ const NoteReminderTimer: FunctionComponent<NoteReminderTimerProps> = (
 
   if (!props.intervalMinutes) {
     return (
-      <div className="text-gray-400 text-sm">
+      <div className="text-gray-500 text-sm">
         <TranslatedSentence
           template="{{label}}: Not configured"
           slots={{
@@ -532,7 +533,11 @@ const SlaCard: FunctionComponent<SlaCardProps> = (
                 {translator.translateText("At-Risk Threshold:")}
               </span>
               <div className="font-medium">
-                {rule.atRiskThresholdInPercentage}%
+                {formatReaderFigure(rule.atRiskThresholdInPercentage, {
+                  decimals: 2,
+                  dropTrailingZeros: true,
+                  isPercent: true,
+                })}
               </div>
             </div>
           )}

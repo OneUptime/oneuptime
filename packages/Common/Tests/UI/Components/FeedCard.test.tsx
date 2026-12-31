@@ -54,6 +54,7 @@ interface HarnessProps {
   onSetOptions: (options: FeedOptions) => void;
   onRefresh: () => Promise<void>;
   withActions?: boolean | undefined;
+  composer?: React.ReactElement | null | undefined;
 }
 
 const Harness: React.FunctionComponent<HarnessProps> = (
@@ -79,14 +80,21 @@ const Harness: React.FunctionComponent<HarnessProps> = (
         },
       }}
       onRefresh={props.onRefresh}
+      composer={props.composer}
       actions={
         props.withActions ? (
           <FeedActionsMenu key="actions">
             {[
               <MoreMenuItem
-                key="note"
-                text="Add Private Note"
-                icon={IconProp.Lock}
+                key="runbook"
+                text="Execute Runbook"
+                icon={IconProp.Play}
+                onClick={() => {}}
+              />,
+              <MoreMenuItem
+                key="policy"
+                text="Execute On-Call Policy"
+                icon={IconProp.Call}
                 onClick={() => {}}
               />,
             ]}
@@ -104,8 +112,12 @@ interface Rendered {
   onRefresh: RefreshMock;
 }
 
-const renderCard: (withActions?: boolean) => Rendered = (
+const renderCard: (
+  withActions?: boolean,
+  composer?: React.ReactElement | null,
+) => Rendered = (
   withActions: boolean = false,
+  composer?: React.ReactElement | null,
 ): Rendered => {
   const onSetOptions: SetOptionsMock =
     jest.fn<(options: FeedOptions) => void>();
@@ -118,6 +130,7 @@ const renderCard: (withActions?: boolean) => Rendered = (
       onSetOptions={onSetOptions}
       onRefresh={onRefresh}
       withActions={withActions}
+      composer={composer}
     />,
   );
 
@@ -222,6 +235,42 @@ describe("FeedCard", () => {
 
       expect(screen.getByTestId("feed-body")).toHaveTextContent(/^DESC\|$/);
       expect(screen.queryByTestId("feed-filter-summary")).toBeNull();
+    });
+  });
+
+  describe("where a note is written", () => {
+    const COMPOSER: React.ReactElement = (
+      <div data-testid="composer">Write a private note…</div>
+    );
+
+    test("is first in the body, above the filter box and the feed", () => {
+      renderCard(true, COMPOSER);
+      applyEventTypes(["Public Note"]);
+
+      const inOrder: Array<HTMLElement> = [
+        screen.getByTestId("composer"),
+        screen.getByTestId("feed-filter-summary"),
+        screen.getByTestId("feed-body"),
+      ];
+
+      for (let index: number = 1; index < inOrder.length; index++) {
+        expect(
+          inOrder[index - 1]!.compareDocumentPosition(inOrder[index]!) &
+            Node.DOCUMENT_POSITION_FOLLOWING,
+        ).toBeTruthy();
+      }
+    });
+
+    test("leaves no gap where nobody can write one", () => {
+      renderCard();
+      const bodyWithout: number =
+        screen.getByTestId("feed-body").parentElement!.children.length;
+      cleanup();
+
+      renderCard(false, null);
+      expect(
+        screen.getByTestId("feed-body").parentElement!.children,
+      ).toHaveLength(bodyWithout);
     });
   });
 

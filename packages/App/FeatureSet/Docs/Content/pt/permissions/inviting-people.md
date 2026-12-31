@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **A equipe decide o que a pessoa pode fazer.** Ninguém tem permissões próprias: uma pessoa pode fazer o que as equipes de que participa permitem. Veja [Usuários, equipes e permissões](/docs/permissions/index).
-- **Nada é concedido até a pessoa aceitar.** Um convite pendente aparece como **Convite enviado** e não dá acesso ao projeto.
+- **Nada é concedido até a pessoa aceitar.** Um convite pendente aparece como **Convite enviado** e não dá acesso ao projeto. Em um servidor auto-hospedado, um administrador mestre pode [fazer as pessoas entrarem sem convite](#adicionar-pessoas-sem-convite).
 - **Uma aceitação vale para o projeto todo.** Aceitar um convite aceita todos os outros convites que a pessoa tem para o mesmo projeto. Um membro que você adiciona depois a outra equipe já entra nela, sem nada para aceitar.
 
 ## Antes de começar
@@ -75,6 +75,30 @@ Quem entra, ou se cadastra de outro jeito, aceita em um de dois lugares:
 | Já em outro projeto | O convite pendente no sino no canto superior direito, que abre **Convites do projeto** | **Aceitar**, ou **Rejeitar** |
 
 Ao aceitar, a pessoa entra no projeto na hora, com as permissões da equipe dela e a configuração de notificações com que todo membro começa: veja [Com o que você começa](/docs/notifications/index#com-o-que-você-começa). Recusar exclui o convite, então entrar depois exige um novo.
+
+## Adicionar pessoas sem convite
+
+Em um servidor auto-hospedado usado por uma só organização, um administrador mestre pode fazer todos entrarem na hora: quem é adicionado a uma equipe já está nela, em todos os projetos, sem nenhum convite para aceitar. Isso fica desativado até um administrador mestre ativar, e o OneUptime Cloud não tem essa opção.
+
+:::steps
+### Abrir as configurações de login
+
+No Admin Dashboard, vá para **Configurações → Autenticação**.
+
+### Ativar a opção
+
+Ative **Adicionar pessoas às equipes sem convite** e clique em **Adicionar sem convite**. Antes, o OneUptime pede que você [confirme que é você](/docs/introduction/your-account#confirmar-que-é-você): nenhuma chave de API pode ativar a opção.
+:::
+
+A partir daí, ela vale para todas as pessoas adicionadas a uma equipe, no painel, pela API, com o Terraform ou pelo Pergunte à IA:
+
+- **Elas entram na hora.** Aparecem como **Membro**, e um e-mail diz a qual projeto foram adicionadas. Quem é adicionado a várias equipes de um projeto em uma hora recebe um só e-mail.
+- **Elas ainda não precisam de uma conta.** O OneUptime cria uma para o endereço e envia a ele o link para terminar de criá-la, mesmo com o cadastro desativado. Só quem consegue ler os e-mails desse endereço pode usar a conta.
+- **Todo o resto continua valendo.** Você só pode adicionar pessoas a uma equipe cujas permissões você mesmo tem, e um projeto que exige SSO continua pedindo o SSO antes de deixá-las entrar.
+- **Convites já enviados continuam esperando.** A pessoa os aceita como antes. Eles também são aceitos quando você a adiciona a outra equipe do projeto.
+
+> [!WARNING]
+> Deixe a opção desativada se o servidor hospeda mais de uma organização. Caso contrário, qualquer pessoa que pode adicionar pessoas a uma equipe poderia trazer qualquer conta do servidor para o próprio projeto sem perguntar ao dono da conta. O projeto vê o nome e a foto dessa pessoa, e as regras de login dele, como exigir SSO, passam a valer para ela.
 
 ## Ver quem está no projeto
 

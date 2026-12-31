@@ -82,21 +82,21 @@ Ook wel: **Bereikbaarheidsdienst**, **On-Call Duty Policy**, **Piket**, `OnCallD
 
 ### Escalatieregel
 
-Eén niveau van een bereikbaarheidsbeleid: wie wordt opgeroepen, en hoe lang er wordt gewacht tot iemand bevestigt voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een bereikbaarheidsschema oproepen.
+Eén niveau van een bereikbaarheidsbeleid: wie wordt opgeroepen, en hoe lang er wordt gewacht tot iemand bevestigt voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een bereikbaarheidsrooster oproepen.
 
 Zie [Escalatieregels](/docs/on-call/escalation-rules).
 
-### Bereikbaarheidsschema
+### Bereikbaarheidsrooster
 
-Wie er op elk moment dienst heeft: mensen wisselen elkaar af, en ieder draagt over aan de volgende. Een escalatieregel die een schema oproept, roept degene op die daarin dienst heeft.
+Wie er op elk moment dienst heeft: mensen wisselen elkaar af, en ieder draagt over aan de volgende. Een escalatieregel die een rooster oproept, roept degene op die daarin dienst heeft.
 
-Ook wel: **Rotation**, **Schema van bereikbaarheidsbeleid**. Zie [Bereikbaarheidsschema's](/docs/on-call/schedules).
+Ook wel: **Rotation**, **Rooster van bereikbaarheidsbeleid**. Zie [Bereikbaarheidsroosters](/docs/on-call/schedules).
 
 ### Laag
 
-Eén rotatie binnen een bereikbaarheidsschema: wie elkaar afwisselen, hoe vaak de dienst wordt overgedragen en welke uren de laag dekt. De hoogste laag waarin iemand dienst heeft, roept op, dus de hoofdrotatie komt bovenaan en de reservedekking eronder.
+Eén rotatie binnen een bereikbaarheidsrooster: wie elkaar afwisselen, hoe vaak de dienst wordt overgedragen en welke uren de laag dekt. De hoogste laag waarin iemand dienst heeft, roept op, dus de hoofdrotatie komt bovenaan en de reservedekking eronder.
 
-Zie [Bereikbaarheidsschema's](/docs/on-call/schedules#lagen).
+Zie [Bereikbaarheidsroosters](/docs/on-call/schedules#lagen).
 
 ### Meldingsmethode
 
@@ -231,6 +231,12 @@ Ook wel: **Serviceniveaudoelstelling**. Zie [SLO's – Overzicht](/docs/slo/intr
 De downtime die het doel van een SLO toestaat: bij 99,9% over 30 dagen is dat 43 minuten en 12 seconden. Met ruim genoeg over kunt u risico's nemen; met weinig over remt u af en investeert u in stabiliteit.
 
 Zie [Foutbudgetten](/docs/slo/error-budget).
+
+### Servicetijden
+
+De uren waarin u uw klanten belooft dat een service werkt. Een SLO of een statuspagina met servicetijden wordt alleen daarover gemeten, terwijl controles, incidenten en waarschuwingen de klok rond doorgaan.
+
+Ook wel: **Kantooruren**, **Openingstijden**. Zie [SLO's – Overzicht](/docs/slo/introduction#servicetijden).
 
 ## Aan een probleem werken
 

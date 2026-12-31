@@ -319,21 +319,6 @@ export default class AcknowledgedStateUtil {
     return acknowledgements;
   }
 
-  /*
-   * When a record was first acknowledged, by its timeline: undefined when it
-   * never was. What every "time to acknowledge" counts to.
-   */
-  public static getFirstAcknowledgedAt(
-    data: StateArgs & {
-      timeline: Array<ResolvedStateTimelineRow>;
-    },
-  ): Date | undefined {
-    const first: ResolvedStateTimelineRow | undefined =
-      this.getAcknowledgementRows(data)[0];
-
-    return first?.startsAt || undefined;
-  }
-
   private static isRowAcknowledged(
     list: AcknowledgedStateList,
     rows: Array<StateListRow>,

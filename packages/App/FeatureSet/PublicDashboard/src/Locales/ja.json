@@ -168,5 +168,6 @@
   "No options available": "利用できるオプションはありません",
   "Search values": "値を検索",
   "{{count}} selected": "{{count}} 件選択",
-  "{{count}} selected_one": "{{count}} 件選択"
+  "{{count}} selected_one": "{{count}} 件選択",
+  "Powered by {{product}}": "{{product}} によって提供"
 }

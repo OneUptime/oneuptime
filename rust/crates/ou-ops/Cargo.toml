@@ -31,7 +31,7 @@ object_store.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-http-kit.workspace = true
-ou-log-redaction = { version = "19.0.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
 ou-schema-ir.workspace = true
 rand.workspace = true
 reqwest = { workspace = true, features = ["stream"] }
@@ -52,5 +52,6 @@ ou-ops = { path = ".", features = ["testkit"] }
 ou-testkit.workspace = true
 rcgen.workspace = true
 regex-automata.workspace = true
+sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio-rustls.workspace = true

@@ -185,9 +185,9 @@ import {
   SERVER_EMAIL_COPY,
   ServerEmail,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
 import {
   getInvitationLinkDescription,
-  INVITATION_LINK_COPY,
   INVITATION_LINK_ROUTE,
   InvitationLink,
 } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
@@ -217,6 +217,7 @@ import PermissionScope from "../../../Types/Database/AccessControl/PermissionSco
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import Permission, { UserPermission } from "../../../Types/Permission";
 import { SERVER_EMAIL_NOT_SET_UP_MESSAGE } from "../../../Types/ServerSending/ServerSendingWords";
 import {
@@ -310,6 +311,7 @@ beforeEach(() => {
   mockIsMasterAdmin = false;
   mockCanSendEmail = true;
   capturedTableProps = null;
+  standInForGlobalConfig();
   // A Project Member reads the project's Email Logs, as Notification Logs > Email does.
   holding([Permission.ProjectMember]);
 

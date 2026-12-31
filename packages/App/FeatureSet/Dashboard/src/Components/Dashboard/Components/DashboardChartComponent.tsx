@@ -48,11 +48,15 @@ import {
   withAverageWhenNotAggregated,
 } from "./MetricWidgetQuery";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardMetricChartHeading from "./DashboardMetricChartHeading";
 import RetiredCloudMetricNotice from "../../Metrics/RetiredCloudMetricNotice";
 import InvestigationDrawer from "../../Telemetry/LazyInvestigationDrawer";
 import useEventTimeReferenceLines, {
   EventTimeReferenceLines,
 } from "../../Metrics/Utils/UseEventTimeReferenceLines";
+import useFollowedMonitorStatus, {
+  FollowedMonitor,
+} from "../Utils/UseFollowedMonitorStatus";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -520,6 +524,13 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
       opensEvents: !isPreview,
     });
 
+  // The monitor it follows, if any (issue #16498).
+  const followedMonitor: FollowedMonitor = useFollowedMonitorStatus({
+    monitorId: props.component.arguments.statusMonitorId,
+    componentId: props.componentId,
+    refreshTick: props.refreshTick,
+  });
+
   /*
    * The setup prompt outranks the loading skeleton and the error, as on
    * the Value and Gauge widgets: there is nothing to load, and nothing
@@ -589,35 +600,18 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
         transition: "opacity 0.2s ease-in-out",
       }}
     >
-      {(props.component.arguments.chartTitle ||
-        props.component.arguments.chartDescription ||
-        showOpenInExplorer) && (
-        <div className="px-1 pt-0 pb-1 mb-0.5 border-b border-gray-100 flex-shrink-0 flex items-center justify-between gap-2">
-          <div className="min-w-0 flex-1">
-            {props.component.arguments.chartTitle && (
-              <h3
-                className="truncate text-sm font-semibold text-gray-800 tracking-tight"
-                title={props.component.arguments.chartTitle}
-              >
-                {props.component.arguments.chartTitle}
-              </h3>
-            )}
-            {props.component.arguments.chartDescription && (
-              <p
-                className="mt-0.5 truncate text-xs text-gray-500"
-                title={props.component.arguments.chartDescription}
-              >
-                {props.component.arguments.chartDescription}
-              </p>
-            )}
-          </div>
-          {/*
-           * Icon-only controls: text-gray-500 idle (>= 3:1 contrast on the
-           * white widget surface per WCAG 1.4.11 — gray-300/400 fail),
-           * aria-label for the accessible name, and the focus-visible
-           * ring shared by the branch's other icon-only buttons.
-           */}
-          {showOpenInExplorer && (
+      {/*
+       * Icon-only controls: text-gray-500 idle (>= 3:1 contrast on the
+       * white widget surface per WCAG 1.4.11 — gray-300/400 fail),
+       * aria-label for the accessible name, and the focus-visible
+       * ring shared by the branch's other icon-only buttons.
+       */}
+      <DashboardMetricChartHeading
+        title={props.component.arguments.chartTitle}
+        description={props.component.arguments.chartDescription}
+        followedMonitor={followedMonitor}
+        actions={
+          showOpenInExplorer ? (
             <div className="flex flex-shrink-0 items-center gap-0.5">
               {/*
                * Investigate lives in the header, not in the zoom pill: a
@@ -656,9 +650,9 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
                 <Icon icon={IconProp.ExternalLink} className="h-3.5 w-3.5" />
               </button>
             </div>
-          )}
-        </div>
-      )}
+          ) : undefined
+        }
+      />
       {/*
        * While a query is drawn from its fallback, why - and where the fix
        * is - in one short line under the title. The fallback's own legend
@@ -789,6 +783,10 @@ const DashboardChartComponentElement: FunctionComponent<ComponentProps> = (
           metricViewData={chartMetricViewData}
           hideCard={true}
           isCompact={true}
+          widgetHeightInPx={props.dashboardComponentHeightInPx}
+          widgetWidthInPx={props.dashboardComponentWidthInPx}
+          isTitledByWidget={Boolean(props.component.arguments.chartTitle)}
+          areUnitsTyped={true}
           topNOverrideScope={topNOverrideScope}
           enableSeriesActions={enableSeriesActions}
           enableExemplarActions={!isPreview}

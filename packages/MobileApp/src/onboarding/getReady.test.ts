@@ -98,9 +98,10 @@ describe("the steps", () => {
 });
 
 describe("each step's state", () => {
-  test("notifications: allowed is done, refused for good is off in the phone's settings, not asked is to do", () => {
+  test("notifications: allowed is done, once there is a push app where the phone needs one; refused for good is off in the phone's settings, not asked is to do", () => {
     const cases: Array<[NotificationPermissionState, GetReadyStepState]> = [
       [NotificationPermissionState.Granted, GetReadyStepState.Done],
+      [NotificationPermissionState.NoPushApp, GetReadyStepState.ToDo],
       [
         NotificationPermissionState.Denied,
         GetReadyStepState.OffInPhoneSettings,
@@ -146,6 +147,15 @@ describe("each step's state", () => {
         isChecking: false,
         isSupported: true,
         isEnabled: false,
+        isOffInPhoneSettings: true,
+      }),
+    ).toBe(GetReadyStepState.OffInPhoneSettings);
+    // On, and the phone would keep a page silent (a Samsung on Mute): not done.
+    expect(
+      critical({
+        isChecking: false,
+        isSupported: true,
+        isEnabled: true,
         isOffInPhoneSettings: true,
       }),
     ).toBe(GetReadyStepState.OffInPhoneSettings);

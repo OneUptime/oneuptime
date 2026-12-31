@@ -336,6 +336,7 @@ export default class CloudConnection extends BaseModel {
     title: "Stream Key Hashes",
     description:
       "SHA-256 of the stream key Firehose or Pub/Sub sends, and of the key it replaced while that one works. Server only; never readable.",
+    secret: true,
   })
   public streamKeyHashes?: JSONObject = undefined;
 

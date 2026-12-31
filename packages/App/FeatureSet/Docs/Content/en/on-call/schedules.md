@@ -95,20 +95,20 @@ Each person has a colour of their own, so you can follow them at a glance: on ev
 
 ## When someone is away
 
-When someone goes on holiday, skip them until they are back. On the schedule's **Layers** page, expand a layer and click **Skip until…** beside their name. It opens the form for time away with them under **Who is away?**, **Next person in the rotation** under **Who covers?** and **Starts** at now: set **Ends** to when they are back, and save it. If they already have time away then, the form says so beside the times as you pick them, with **Edit that override** to change that one instead.
+When someone goes on holiday, skip them until they are back. On the schedule's **Layers** page, expand a layer and click **Skip until…** beside their name. It opens the form for time away with them under **Who is away?**, **Next person in the rotation** under **Who covers?** and **Starts** at now: set **Ends** to when they are back, and save it. **Applies to** says where they are skipped: it starts on **This schedule**. Pick **All policies** for someone who is away altogether, or one policy that uses the schedule. If they already have time away then, the form says so beside the times as you pick them, with **Edit that override** to change that one instead.
 
 While they are away:
 
-- Each of their turns goes to the next person in the layer who is not away, in every schedule they are in. Nobody else's turns move, and theirs are theirs again once they are back.
+- Each of their turns goes to the next person in the layer who is not away: on this schedule, or with **All policies** in every schedule they are in. Nobody else's turns move, and theirs are theirs again once they are back.
 - If everyone in a layer is away, the layer has nobody on call and the layers below it take over. The layer says **Everyone in this layer is away right now**.
-- Escalation rules that page them directly, or through a team, skip them. The policy's run says they are away, and until when.
-- Their row in the layer says until when they are away, and the final schedule and the **Schedule Timeline** show who has each of their turns.
+- With **All policies**, escalation rules that page them directly, or through a team, skip them too. The policy's run says they are away, and until when.
+- Their row in the layer says until when they are away, and the final schedule and the **Schedule Timeline** show who has each of their turns. In the final schedule's calendar, each of those turns is marked **⇄** and names both people: who is on call, and whose turn it is.
 
-Pick someone under **Who covers?** instead, and that person gets all of their pages, from every schedule and every policy, rather than the rotation taking their turns.
+Pick someone under **Who covers?** instead, and that person takes their turns rather than the rotation: on this schedule, or with **All policies** all of their pages, from every schedule and every policy.
 
-Time away added this way applies to every on-call policy, so it takes the override permission over the whole project. If your team's role is limited to its own policies or to some labels, it goes instead on the policies of this schedule you may cover, one override on each, listed on each policy's own **User Overrides** page; with several, you tick them under **On-call policies**. **Skip until…** is locked and says why only where you may cover none of them. It is listed under **On-Call** > **Schedules** > **User Overrides**, and with the schedule's user overrides on its **Layers** page, where **End Now** brings them back early. To skip someone in one policy only, add the override on that policy's **User Overrides** page and leave **Who covers?** as it is. See [User Overrides](/docs/on-call/user-overrides).
+Time away added this way is listed on the schedule's **Overrides** page, with every other override that changes who is on call here and what else each one changes, and with the schedule's user overrides on its **Layers** page. On either, **End Now** brings them back early. If your team's role is limited to what it owns or to some labels, **Applies to** offers only what you may cover; where that is several policies and not the schedule, you tick them under **On-call policies**, one override on each. **Skip until…** is locked and says why only where you may cover none of them. See [User Overrides](/docs/on-call/user-overrides).
 
-With the API, a user override (`/api/on-call-duty-policy-user-override`) created without `routeAlertsToUserId` skips the person in `overrideUserId` from `startsAt` to `endsAt`.
+With the API, a user override (`/api/on-call-duty-policy-user-override`) created without `routeAlertsToUserId` skips the person in `overrideUserId` from `startsAt` to `endsAt`, on the schedule in `onCallDutyPolicyScheduleId`, or everywhere without one.
 
 A schedule's **Overview** has a **Used by** card: the on-call policies whose escalation rules page whoever is on call, with the rules that do. When none does, it says so and links to the on-call policies. Deleting the schedule, on its page or from the list, says first which policies page it. Policies you may not open are counted, not named. A schedule that has the same name as another schedule, from before names had to differ, is marked **Same name as another schedule** on the **On-Call Schedules** list, which says how many there are: compare their layers, then rename one with **Rename** on its row.
 
@@ -131,7 +131,7 @@ On each holiday, from the start of the day to its end on the schedule's clock, n
 - Someone who joins the layer later is off on the holidays at once, with nothing to add for them.
 - The layer's card names the calendar, and the layer, the final schedule, the **Schedule Timeline** and the calendar feeds leave the holidays out.
 
-For example, a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December. An on-call rule that pages only during working hours can leave the same holidays out: see [Alert Rules & Settings](/docs/alerts/settings) and [Incident Settings & Automation](/docs/incidents/settings).
+For example, a layer on call Monday to Friday from 08:00 to 16:00 in Europe/Copenhagen, off on a calendar with 25 December in it, has nobody on call on Friday 25 December 2026, and is on call again from 08:00 on Monday 28 December. An on-call rule that pages only during working hours can leave the same holidays out: see [Alert Rules & Settings](/docs/alerts/settings) and [Incident Settings & Automation](/docs/incidents/settings). So can the [service hours](/docs/slo/introduction#service-hours) of an SLO or a status page.
 
 ## On-call hours
 

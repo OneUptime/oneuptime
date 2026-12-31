@@ -12,11 +12,12 @@ use std::sync::Arc;
 
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{
-    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_TYPE, EXPIRES, PRAGMA, RETRY_AFTER,
-    STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
+    CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, EXPIRES, PRAGMA,
+    REFERRER_POLICY, RETRY_AFTER, STRICT_TRANSPORT_SECURITY, UPGRADE, X_CONTENT_TYPE_OPTIONS,
+    X_FRAME_OPTIONS,
 };
 use axum::http::uri::PathAndQuery;
-use axum::http::{HeaderValue, StatusCode, Uri};
+use axum::http::{HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
@@ -26,7 +27,7 @@ use ou_frontend_host::ingress::{resolve_request_id, HEADER_X_REQUEST_ID};
 use ou_ingest::wire::ReplacedRequestId;
 use ou_security::http_guards::{
     is_ingest_request_path, request_body_limit_for_path, request_body_too_large_response,
-    CorsConfig, GzipRequestBody, RequestBodyLimit,
+    CorsConfig, GzipRequestBody, RequestBodyLimit, SameOriginRequest,
 };
 use ou_telemetry::decode_budget::{
     TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
@@ -63,6 +64,9 @@ pub struct HttpSettings {
     /// The installation's own host name, when it is served over HTTPS and
     /// is a name a browser may be pinned to; and the `max-age` it is pinned for.
     pub hsts: Option<(String, u64)>,
+    /// The installation's own host name (`HOST`): a page there is ours, whatever `Host` a proxy
+    /// in front writes.
+    pub host: Option<String>,
 }
 
 impl HttpSettings {
@@ -78,6 +82,7 @@ impl HttpSettings {
             body_limit: ordinary.bytes,
             body_limit_json_values: ordinary.values,
             hsts,
+            host: hostname_of(&config.host),
         }
     }
 
@@ -191,6 +196,10 @@ pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
     let settings = Arc::new(settings.clone());
     let router = refusals::are_said_in_words(whole_numbers::are_read_by(router));
     let inner = router
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&settings),
+            cookie_csrf_guard,
+        ))
         .layer(middleware::from_fn_with_state(bodies, request_body_limit))
         .layer(middleware::from_fn(no_store_by_default))
         .layer(middleware::from_fn_with_state(settings, default_headers))
@@ -1087,17 +1096,121 @@ async fn request_id(mut request: Request, next: Next) -> Response {
     response
 }
 
+fn is_queue_inspector_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    lower == "/worker/inspect/queue" || lower.starts_with("/worker/inspect/queue/")
+}
+
 async fn cors(request: Request, next: Next) -> Response {
+    if is_queue_inspector_path(request.uri().path()) {
+        return next.run(request).await;
+    }
     CorsConfig::default().handle(request, next).await
 }
 
-/// `X-Content-Type-Options: nosniff` on every answer, and HSTS on an HTTPS
-/// installation's own address.
+/// Whether `request` opens a WebSocket. That is a GET which browsers sign with their cookies and
+/// send for the page of any site, without asking the server first.
+fn opens_a_web_socket(request: &Request) -> bool {
+    request
+        .headers()
+        .get(UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|protocol| protocol.trim().eq_ignore_ascii_case("websocket"))
+        })
+}
+
+/// Refuses what a page of another site has a browser do with the cookies of the person who is
+/// signed in there: every request that changes something, and every WebSocket, on every route
+/// behind [`wrap`]. What other sites do send (SAML and OIDC sign-ins, webhooks, telemetry, forms
+/// and subscriptions of status pages) and what carries a key of its own is let through.
+async fn cookie_csrf_guard(
+    State(settings): State<Arc<HttpSettings>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let only_reads = matches!(
+        *request.method(),
+        Method::GET | Method::HEAD | Method::OPTIONS
+    ) && !opens_a_web_socket(&request);
+    if only_reads || SameOriginRequest::is_cross_origin_post_exempt(request.uri().path()) {
+        return next.run(request).await;
+    }
+    let headers = request.headers();
+    if SameOriginRequest::is_cookie_authenticated_browser_request(headers)
+        && SameOriginRequest::is_sent_for_another_site(
+            headers,
+            request.uri(),
+            settings.host.as_deref(),
+        )
+    {
+        let err = build_error_response(
+            ExceptionCode::NotAuthorizedException,
+            "Cross-origin state-changing requests authenticated by cookies are not allowed.",
+            ErrorField::Error,
+            None,
+            None,
+            None,
+        );
+        return (StatusCode::FORBIDDEN, Json(err.body)).into_response();
+    }
+    next.run(request).await
+}
+
+/// Paths that must never be framed (clickjacking defense even when fronted directly
+/// without bundled Nginx, leaving embeddable `/status-page`, `/public-dashboard`,
+/// and `/form` routes untouched).
+fn is_non_embeddable_path(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    const PREFIXES: [&str; 8] = [
+        "/accounts",
+        "/dashboard",
+        "/admin",
+        "/reference",
+        "/docs",
+        "/api-reference",
+        "/api/user-notification-log-timeline/",
+        "/worker/inspect/queue",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        if prefix.ends_with('/') {
+            lower.starts_with(prefix)
+        } else {
+            lower == *prefix || lower.starts_with(&format!("{prefix}/"))
+        }
+    })
+}
+
+fn prefers_no_referrer(path: &str) -> bool {
+    let lower = path.to_ascii_lowercase();
+    const PREFIXES: [&str; 5] = [
+        "/accounts",
+        "/dashboard",
+        "/admin",
+        "/worker/inspect/queue",
+        "/api/user-notification-log-timeline/",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        if prefix.ends_with('/') {
+            lower.starts_with(prefix)
+        } else {
+            lower == *prefix || lower.starts_with(&format!("{prefix}/"))
+        }
+    })
+}
+
+/// `X-Content-Type-Options: nosniff`, `Referrer-Policy`, clickjacking protection on
+/// non-embeddable routes, and HSTS on an HTTPS installation's own address.
 async fn default_headers(
     State(settings): State<Arc<HttpSettings>>,
     request: Request,
     next: Next,
 ) -> Response {
+    let path = request.uri().path().to_string();
+    let non_embeddable = is_non_embeddable_path(&path);
+    let no_referrer = prefers_no_referrer(&path);
     let pinned = settings.hsts.as_ref().and_then(|(host, max_age)| {
         let requested = request
             .headers()
@@ -1109,6 +1222,27 @@ async fn default_headers(
     let mut response = next.run(request).await;
     let headers = response.headers_mut();
     headers.insert(X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    if !headers.contains_key(REFERRER_POLICY) {
+        headers.insert(
+            REFERRER_POLICY,
+            HeaderValue::from_static(if no_referrer {
+                "no-referrer"
+            } else {
+                "strict-origin-when-cross-origin"
+            }),
+        );
+    }
+    if non_embeddable {
+        if !headers.contains_key(X_FRAME_OPTIONS) {
+            headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+        }
+        if !headers.contains_key(CONTENT_SECURITY_POLICY) {
+            headers.insert(
+                CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static("frame-ancestors 'none'"),
+            );
+        }
+    }
     if let Some(value) = pinned.and_then(|value| HeaderValue::from_str(&value).ok()) {
         headers.insert(STRICT_TRANSPORT_SECURITY, value);
     }
@@ -1206,6 +1340,7 @@ mod tests {
             body_limit: DEFAULT_REQUEST_BODY_BYTES,
             body_limit_json_values: DEFAULT_REQUEST_BODY_JSON_VALUES,
             hsts: None,
+            host: Some("oneuptime.example.com".to_string()),
         }
     }
 
@@ -1699,6 +1834,7 @@ mod tests {
                 body_limit: 10 * 1024 * 1024,
                 body_limit_json_values: 500_000,
                 hsts: None,
+                host: None,
             },
         );
         let resp_small = raised_app
@@ -2019,6 +2155,260 @@ mod tests {
                 "{sent_uri}"
             );
         }
+        Ok(())
+    }
+
+    /// What a signed-in person's browser may do with its cookies: all that OneUptime's own pages ask
+    /// of it, behind any proxy, and nothing that changes something, or listens, for another site's.
+    #[tokio::test]
+    async fn the_cookies_of_who_is_signed_in_work_for_our_own_pages_alone() -> TestResult {
+        async fn echo(Json(body): Json<Value>) -> Json<Value> {
+            Json(body)
+        }
+        let routes = Router::new()
+            .route("/api/incident/get-list", post(echo))
+            .route(
+                "/api/user-notification-log-timeline/acknowledge/{id}",
+                post(echo),
+            )
+            .route(
+                "/realtime/socket",
+                axum::routing::get(|| async { "listening" }),
+            );
+        let app = wrap(routes, &default_settings());
+
+        const LIST: &str = "POST /api/incident/get-list";
+        const ACKNOWLEDGE: &str = "POST /api/user-notification-log-timeline/acknowledge/1";
+        const LISTEN: &str = "GET /realtime/socket";
+        const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
+        const JSON: (&str, &str) = ("content-type", "application/json");
+        const SIGNED_IN: (&str, &str) = ("cookie", "theme=dark; user-token=a.session.token");
+        const OURS: (&str, &str) = ("sec-fetch-site", "same-origin");
+        const SIBLING: (&str, &str) = ("sec-fetch-site", "same-site");
+        const SOCKET: (&str, &str) = ("upgrade", "websocket");
+        // What is asked, of which route, with which headers, and what the answer is.
+        type Asked<'a> = (&'a str, &'a str, &'a [(&'a str, &'a str)], StatusCode);
+        let cases: [Asked; 12] = [
+            (
+                "our page behind a proxy that writes its own Host",
+                LIST,
+                &[JSON, SIGNED_IN, OURS, ("host", "localhost")],
+                StatusCode::OK,
+            ),
+            (
+                "our page over plain HTTP behind such a proxy, where browsers say nothing",
+                LIST,
+                &[
+                    JSON,
+                    SIGNED_IN,
+                    ("host", "backend.internal"),
+                    ("origin", "http://oneuptime.example.com"),
+                ],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's page",
+                LIST,
+                &[JSON, SIGNED_IN, SIBLING],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a sibling site's page, with nobody signed in",
+                LIST,
+                &[JSON, SIBLING],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's page with a key of its own",
+                LIST,
+                &[JSON, SIGNED_IN, SIBLING, ("apikey", "a-key")],
+                StatusCode::OK,
+            ),
+            (
+                "the button on the page behind an email's link, which hides where it is",
+                ACKNOWLEDGE,
+                &[FORM, SIGNED_IN, OURS, ("origin", "null")],
+                StatusCode::OK,
+            ),
+            (
+                "that button over plain HTTP",
+                ACKNOWLEDGE,
+                &[FORM, SIGNED_IN, ("origin", "null")],
+                StatusCode::OK,
+            ),
+            (
+                "our page's socket",
+                LISTEN,
+                &[SOCKET, SIGNED_IN, OURS, ("host", "localhost")],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's socket",
+                LISTEN,
+                &[SOCKET, SIGNED_IN, SIBLING],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a sibling site's socket, in a browser that does not say so",
+                LISTEN,
+                &[
+                    ("upgrade", "h2c, WebSocket"),
+                    SIGNED_IN,
+                    ("origin", "https://status.example.com"),
+                ],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a sibling site's socket, with nobody signed in",
+                LISTEN,
+                &[SOCKET, SIBLING],
+                StatusCode::OK,
+            ),
+            (
+                "a link on a sibling site",
+                LISTEN,
+                &[SIGNED_IN, SIBLING],
+                StatusCode::OK,
+            ),
+        ];
+
+        for (what, asked, sent, expected) in cases {
+            let (method, path) = asked.split_once(' ').ok_or("no path")?;
+            let mut request = HttpRequest::builder().method(method).uri(path);
+            if !sent.iter().any(|(name, _)| *name == "host") {
+                request = request.header("host", "oneuptime.example.com");
+            }
+            for (name, value) in sent {
+                request = request.header(*name, *value);
+            }
+            let body = if sent.contains(&FORM) {
+                Body::from("token=a.link.token")
+            } else {
+                Body::from(r#"{"token":"a.link.token"}"#)
+            };
+            let response = app.clone().oneshot(request.body(body)?).await?;
+            assert_eq!(response.status(), expected, "{what}");
+            if method == "POST" && expected == StatusCode::OK {
+                let read: Value = serde_json::from_slice(&read_body(response).await?)?;
+                assert_eq!(read, json!({ "token": "a.link.token" }), "{what}");
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cookie_csrf_guard_blocks_same_site_and_form_csrf_and_sets_security_headers(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        async fn ok_json(Json(v): Json<Value>) -> Json<Value> {
+            Json(v)
+        }
+        async fn ok_text() -> &'static str {
+            "ok"
+        }
+
+        let routes = Router::new()
+            .route("/api/admin/email/send-to-all-users", post(ok_json))
+            .route("/idp-login/proj/provider", post(ok_text))
+            .route("/dashboard/123", axum::routing::get(ok_text))
+            .route("/status-page/123", axum::routing::get(ok_text))
+            .route(
+                "/worker/inspect/queue/sec/api/queues",
+                axum::routing::get(ok_text),
+            );
+        let app = wrap(routes, &default_settings());
+
+        // 1. Sibling subdomain same-site POST with user-token cookie is blocked with 403.
+        let req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/api/admin/email/send-to-all-users")
+            .header("host", "oneuptime.example.com")
+            .header("origin", "https://status.example.com")
+            .header("sec-fetch-site", "same-site")
+            .header("cookie", "user-token=sess-jwt")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"subject":"hi"}"#))?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+
+        // 2. Same-origin HTML form-encoded POST with user-token cookie is NOT rewritten to JSON (415/400).
+        let req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/api/admin/email/send-to-all-users")
+            .header("host", "oneuptime.example.com")
+            .header("origin", "https://oneuptime.example.com")
+            .header("sec-fetch-site", "same-origin")
+            .header("cookie", "user-token=sess-jwt")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("subject=hi"))?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_ne!(resp.status(), StatusCode::OK);
+
+        // 3. Same-origin JSON POST with user-token cookie succeeds.
+        let req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/api/admin/email/send-to-all-users")
+            .header("host", "oneuptime.example.com")
+            .header("origin", "https://oneuptime.example.com")
+            .header("sec-fetch-site", "same-origin")
+            .header("cookie", "user-token=sess-jwt")
+            .header(CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"subject":"hi"}"#))?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 4. Cross-origin SAML ACS POST remains exempted even if browser carries user-token cookie.
+        let req = HttpRequest::builder()
+            .method(Method::POST)
+            .uri("/idp-login/proj/provider")
+            .header("host", "oneuptime.example.com")
+            .header("origin", "https://idp.okta.com")
+            .header("sec-fetch-site", "cross-site")
+            .header("cookie", "user-token=sess-jwt")
+            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+            .body(Body::from("SAMLResponse=abc"))?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(resp.status(), StatusCode::OK);
+
+        // 5. Security headers: /dashboard gets X-Frame-Options: DENY, frame-ancestors 'none', Referrer-Policy: no-referrer.
+        let req = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/dashboard/123")
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(req).await?;
+        assert_eq!(
+            resp.headers()
+                .get(X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(CONTENT_SECURITY_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("frame-ancestors 'none'")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+
+        // 6. Embeddable /status-page does NOT get forced X-Frame-Options: DENY.
+        let req = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/status-page/123")
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(req).await?;
+        assert!(resp.headers().get(X_FRAME_OPTIONS).is_none());
+
+        // 7. Queue inspector API does NOT receive wildcard Access-Control-Allow-Origin: *.
+        let req = HttpRequest::builder()
+            .method(Method::GET)
+            .uri("/worker/inspect/queue/sec/api/queues")
+            .body(Body::empty())?;
+        let resp = app.clone().oneshot(req).await?;
+        assert!(resp.headers().get("access-control-allow-origin").is_none());
         Ok(())
     }
 }

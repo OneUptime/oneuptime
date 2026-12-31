@@ -3,9 +3,25 @@
 use super::*;
 use ou_config::{each_once, js_json};
 use ou_db_pg::PgRow;
+use ou_security::http_guards::SameOriginRequest;
 use ou_security::request_body::BodyRefusal;
 use ou_wire::{keys_as_written, WireError};
 use std::cell::Cell;
+
+/// Refuses a write that a browser signs with its cookies and whose body is of a type that a page of
+/// any site may have it send unasked (`text/plain`, a form). Where the page is from is looked at
+/// before, for every route (`ou_app::http::cookie_csrf_guard`).
+fn check_cookie_write_csrf(headers: &HeaderMap, raw_body: &Bytes) -> Result<(), DbError> {
+    if !raw_body.is_empty()
+        && SameOriginRequest::is_csrf_simple_content_type(headers)
+        && SameOriginRequest::is_cookie_authenticated_browser_request(headers)
+    {
+        return Err(DbError::BadData(
+            "Request Content-Type must be application/json.".to_string(),
+        ));
+    }
+    Ok(())
+}
 
 // ============================================================================
 // HTTP Handlers & Wire Helpers
@@ -278,19 +294,42 @@ async fn reader_of(
     query_params: HashMap<String, String>,
     body: Map<String, Value>,
 ) -> Result<InteractionProps, AuthRefusal> {
+    let headers_for_standing = headers.clone();
     let mut props = auth_for(state, headers, query_params, Some(body)).await?;
+    if props.tenant_id.is_none()
+        && !props.is_multi_tenant_request
+        && !props.is_master_admin
+        && ou_db_pg::RbacEngine::reads_as_oneself(table, &props)
+    {
+        if let (Some(user_id), Some(project_ids)) = (
+            props.user_id.clone(),
+            props
+                .user_global_access_permission
+                .as_ref()
+                .map(|g| g.project_ids.clone()),
+        ) {
+            crate::auth::populate_across_projects_access(
+                state.auth_resolver.as_ref(),
+                &user_id,
+                props.is_master_admin,
+                &project_ids,
+                &headers_for_standing,
+                &mut props,
+            )
+            .await
+            .map_err(AuthRefusal::by_middleware)?;
+        }
+    }
     let is_held = props.tenant_id.is_none()
         && !props.is_master_admin
         && (state.service.rbac()).is_held_to_a_plan(table, DatabaseRequestType::Read);
     let mut projects = Vec::new();
     if is_held {
         let mut seen = std::collections::HashSet::new();
-        let global_projects = props
-            .user_global_access_permission
-            .as_ref()
-            .into_iter()
-            .flat_map(|caller| caller.project_ids.iter());
-        for project in global_projects.chain(props.user_tenant_access_permission.keys()) {
+        for (project, access) in &props.user_tenant_access_permission {
+            if access.is_sso_sign_in_awaited {
+                continue;
+            }
             let normalized = project.trim().to_ascii_lowercase();
             if !normalized.is_empty() && seen.insert(normalized.clone()) {
                 projects.push(normalized);
@@ -421,6 +460,9 @@ pub(super) async fn handle_create(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let body = match parse_record_body(table, &raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -468,11 +510,7 @@ pub(super) async fn handle_create(
     data.remove("id");
 
     let told_of_it = state.tells_of_writes(&props).then(|| props.clone());
-    let answer_for_caller = if props.reads_everything() {
-        answer_of_create_to_administrator
-    } else {
-        answer_of_create
-    };
+    let answer_props = props.clone();
     let mut create_by = CreateBy::new(data, props);
     create_by.fields_left_out = initial_left_out;
     // What the request sends beside the record, never what a hook keeps between its stages.
@@ -500,7 +538,12 @@ pub(super) async fn handle_create(
                 let created = Written::Created(&res.record);
                 extra_headers.extend(state.write_warning(table, created, props).await);
             }
-            let wire_record = encode_row_for_wire(table, answer_for_caller(table, res.record));
+            let answered = if answer_props.reads_everything() {
+                answer_of_create_to_administrator(table, res.record)
+            } else {
+                answer_of_create_for_caller(table, res.record, &answer_props)
+            };
+            let wire_record = encode_row_for_wire(table, answered);
             json_response(
                 StatusCode::OK,
                 AsSent(&Value::Object(wire_record)),
@@ -792,6 +835,9 @@ pub(super) async fn handle_update_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -883,6 +929,9 @@ pub(super) async fn handle_delete_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let id = match parse_route_id(table, &id_param) {
         Ok(u) => u,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1042,6 +1091,9 @@ pub(super) async fn handle_move_item(
     raw_body: Bytes,
 ) -> Response {
     let req_id = extract_request_id(&headers);
+    if let Err(e) = check_cookie_write_csrf(&headers, &raw_body) {
+        return error_response(&e, req_id.as_deref());
+    }
     let body = match parse_sanitized_body(&raw_body) {
         Ok(b) => b,
         Err(e) => return error_response(&e, req_id.as_deref()),
@@ -1353,7 +1405,7 @@ pub fn render_rows_as_csv(rows: &[Map<String, Value>]) -> String {
         return String::new();
     };
     let columns: Vec<&str> = first.keys().map(String::as_str).collect();
-    render_rows_as_csv_with_columns(&columns, rows)
+    render_rows_as_csv_with_columns(None, &columns, rows)
 }
 
 /// Like [`render_rows_as_csv`], ordering columns by `table.field_order()` with `_id` first
@@ -1381,17 +1433,28 @@ pub fn render_rows_as_csv_for_table(
             columns.push(key_str);
         }
     }
-    render_rows_as_csv_with_columns(&columns, rows)
+    render_rows_as_csv_with_columns(Some(table), &columns, rows)
 }
 
-fn render_rows_as_csv_with_columns(columns: &[&str], rows: &[Map<String, Value>]) -> String {
+fn render_rows_as_csv_with_columns(
+    table: Option<&PgTableDescriptor>,
+    columns: &[&str],
+    rows: &[Map<String, Value>],
+) -> String {
     if columns.is_empty() {
         return String::new();
     }
     let names: Vec<String> = columns.iter().map(|column| csv_quoted(column)).collect();
     let mut csv = names.join(",");
     for row in rows {
-        let cells = columns.iter().map(|column| csv_cell(row.get(*column)));
+        let cells = columns.iter().map(|column| {
+            let value = row.get(*column);
+            if let (Some(t), Some(val)) = (table, value) {
+                let redacted = crate::wire_response::redact_hashed_value_for_column(t, column, val);
+                return csv_cell(Some(&redacted));
+            }
+            csv_cell(value)
+        });
         let cells: Vec<Option<String>> = cells.collect();
         if cells.iter().all(Option::is_none) {
             continue;

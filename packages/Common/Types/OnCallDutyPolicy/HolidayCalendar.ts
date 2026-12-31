@@ -7,7 +7,7 @@ import moment from "moment-timezone";
  * A project keeps its holidays in holiday calendars (HolidayCalendar) - the
  * days its people do not work: "Denmark", "US office". A calendar holds
  * holidays typed in by hand, and those of an iCalendar (.ics) link it follows,
- * read once a day (HolidayCalendarRefresher). Two things read them:
+ * read once a day (HolidayCalendarRefresher). Three things read them:
  *
  *   - a schedule layer that is off on holidays (its holidayCalendarId): on
  *     those days the layer covers nobody, and the layers below it take over.
@@ -17,6 +17,9 @@ import moment from "moment-timezone";
  *   - an on-call rule that pages only during working hours
  *     (workingHoursHolidayCalendarId): a holiday is outside working hours, so
  *     a page held for them waits for the first working hours after it.
+ *   - a service level objective or a status page measured during service hours
+ *     (serviceHoursHolidayCalendarId, #1599): a holiday is outside them, so
+ *     nothing on it counts, for or against the uptime.
  *
  * A holiday is days, not times: from the first day it covers to the last,
  * "YYYY-MM-DD". Its days are read on the clock of whatever reads it - the

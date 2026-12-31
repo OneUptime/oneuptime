@@ -257,7 +257,7 @@ describe("createAlertNote", () => {
 
   test("lets a failed create reach the caller so the screen can own up to it", async () => {
     /*
-     * The detail screen catches this to say "Failed to add note" and leave the
+     * The detail screen catches this to say why the note was not added and leave the
      * composer open. A wrapper that swallowed the rejection would close the
      * modal and discard the text on a note the server never stored.
      */

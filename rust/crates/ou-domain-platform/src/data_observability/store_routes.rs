@@ -8,10 +8,10 @@
 //! the server has switched Data Observability off, and a read is not.
 
 use crate::caller_guard::{CallerGuard, STORE_UNAVAILABLE};
-use crate::dashboards_integrations::count_data_observability_attention;
 use crate::data_observability::alert_explanation::{assert_can_read_alert, read_alert_explanation};
 use crate::data_observability::alert_feedback::{record_feedback, AlertFeedback};
 use crate::data_observability::attention::health_of_checks;
+use crate::data_observability::attention::needs_someone::NeedsSomeone;
 use crate::data_observability::check_ingest::IngestStore;
 use crate::data_observability::circuit_breaker::{
     switched_off_answer, CircuitBreaker, CircuitBreakerRequest,
@@ -20,6 +20,7 @@ use crate::data_observability::collection::{
     queue_collections, DueStoreCollection, OBJECT_STORE_KINDS,
 };
 use crate::data_observability::database_agent_state::list_database_agents;
+use crate::data_observability::issue_dismissals::{dismiss, issues_named, restore};
 use crate::data_observability::metric_rows::{ClickHouseMetricRowsWriter, MetricRowsWriter};
 use crate::data_observability::overview::{issues, overview, quality, IssuesRequest};
 use crate::data_observability::product_badge::render_data_product_badge;
@@ -483,17 +484,9 @@ route!(
     attention_count,
     DO_READ,
     |call| {
-        // Refused for a caller who may not read one of the three at all.
-        call.scope()?;
-        let count = count_data_observability_attention(
-            &call.service,
-            &call.project_id.to_string(),
-            &call.props,
-            &call.principal,
-            call.now,
-        )
-        .await?;
-        Ok(json!({ "count": count }))
+        let scope = call.scope()?;
+        let needs = NeedsSomeone::of(&call.service, &call.pool, &scope, call.now).await?;
+        Ok(json!({ "count": needs.count().await? }))
     }
 );
 
@@ -505,7 +498,8 @@ route!(
 );
 
 route!(
-    /// `POST /data-observability/issues`: a page of what needs someone, worst first, filtered.
+    /// `POST /data-observability/issues`: a page of what needs someone, or of what somebody
+    /// dismissed, worst first, filtered.
     list_issues,
     DO_READ,
     |call| {
@@ -519,6 +513,27 @@ route!(
             call.now,
         )
         .await
+    }
+);
+
+route!(
+    /// `POST /data-observability/issues/dismiss`: hides the issues named, each while the same
+    /// problem goes on.
+    dismiss_issues,
+    DO_OPERATE,
+    |call| {
+        let issues = issues_named(&call.body)?;
+        dismiss(&call.service, &call.pool, &call.scope()?, &issues, call.now).await
+    }
+);
+
+route!(
+    /// `POST /data-observability/issues/restore`: shows the issues named again.
+    restore_issues,
+    DO_OPERATE,
+    |call| {
+        let issues = issues_named(&call.body)?;
+        restore(&call.service, &call.pool, &call.scope()?, &issues, call.now).await
     }
 );
 
@@ -1139,6 +1154,8 @@ pub fn routes() -> Router<SharedState> {
         )
         .route("/data-observability/overview", post(read_overview))
         .route("/data-observability/issues", post(list_issues))
+        .route("/data-observability/issues/dismiss", post(dismiss_issues))
+        .route("/data-observability/issues/restore", post(restore_issues))
         .route("/data-observability/quality", post(read_quality))
         .route("/data-observability/checks/health", post(read_check_health))
         .route(

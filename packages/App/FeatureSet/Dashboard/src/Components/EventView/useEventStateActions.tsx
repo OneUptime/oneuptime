@@ -47,6 +47,7 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import { recordNameInSentence } from "Common/Utils/DefaultRecordNames";
+import StateLabelsUtil, { RecordLabels } from "Common/Utils/StateLabels";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { ReactElement, useRef, useState } from "react";
 import {
@@ -66,6 +67,7 @@ import {
   EventStateKindDefinition,
   EventStateQuickMove,
   MARK_AS_STATE,
+  QUICK_MOVE_ICONS,
   QUICK_MOVE_RESULT_LABELS,
   ROW_CHANGE_STATE_DESCRIPTION,
 } from "./EventStateKinds";
@@ -73,9 +75,11 @@ import {
   EventStateLike,
   getMoveRefusal,
   getQuickMoveTarget,
+  getRowLabels,
   getRowStateId,
   getStateId,
   getStatesToOffer,
+  getStatesToOfferSelection,
   isQuickMoveOffered,
 } from "./EventStateMoves";
 import { STATE_CHANGE_NOTE_TITLES } from "./StateChangeFormFields";
@@ -92,7 +96,10 @@ import useNoteTemplates from "./useNoteTemplates";
  *     and Mark as Ended (scheduled maintenance), offered on a row only when
  *     it can make that move now - the state timeline's own rule
  *     (EventStateMoves);
- *   - Change State, to any state the row may move into next;
+ *   - Change State, to any state the row may move into next - of the ones
+ *     for its labels, where a state is only for some (Common/Utils/
+ *     StateLabels) - and, for the selected rows, to any state that is for at
+ *     least one of them;
  *   - every one asks first, as the record's page does: the same words, the
  *     same "Notify Status Page Subscribers" where the record reaches a
  *     status page, the same note folded under "Add a public note" / "Add a
@@ -102,17 +109,18 @@ import useNoteTemplates from "./useNoteTemplates";
  *     through the API as one row's move is - several records at once (the
  *     kind's bulkConcurrency), their states read a window at a time just
  *     before (BulkReadAhead: one list request per window, not one read per
- *     record): one that is there already, or past it, is left alone and
- *     listed with why ("Already acknowledged."), one the server refuses is
- *     listed in its words;
+ *     record): one that is there already, or past it, or that has none of
+ *     the labels the state is for, is left alone and listed with why
+ *     ("Already acknowledged."), one the server refuses is listed in its
+ *     words;
  *   - someone who may not move the kind sees the actions locked, saying so
  *     for the row or for the selection ("You do not have permission to
  *     change this incident's state.", "... the state of these incidents."),
  *     with the permission it takes.
  *
  * The list hands it the project's states as it read them (their places,
- * archive switches and built-in flags) and reads each row's current state
- * with its _id.
+ * archive switches, built-in flags and labels) and reads each row's current
+ * state and labels with their _id.
  */
 
 export interface EventStateActionsConfig<T extends BaseModel> {
@@ -173,13 +181,6 @@ export const getEventStateActionLock: (
   return !gate.isAllowed && gate.disabledReason
     ? { disabled: true, tooltip: gate.disabledReason }
     : {};
-};
-
-const QUICK_MOVE_ICONS: Record<EventStateQuickMove, IconProp> = {
-  [EventStateQuickMove.Acknowledge]: IconProp.Check,
-  [EventStateQuickMove.Resolve]: IconProp.CheckCircle,
-  [EventStateQuickMove.Start]: IconProp.Clock,
-  [EventStateQuickMove.End]: IconProp.CheckCircle,
 };
 
 function useEventStateActions<T extends BaseModel>(
@@ -297,7 +298,10 @@ function useEventStateActions<T extends BaseModel>(
     );
   };
 
-  // What a move reads of a record first: the state it is in now.
+  /*
+   * What a move reads of a record first: the state it is in now and, where a
+   * state of the project is only for some labels, its own.
+   */
   const currentSelect: Record<string, unknown> = {
     _id: true,
     [definition.currentStateColumn]: {
@@ -306,6 +310,9 @@ function useEventStateActions<T extends BaseModel>(
       order: true,
     },
     ...(definition.hasPerEventPrivacy ? { isPrivate: true } : {}),
+    ...(StateLabelsUtil.isAnyOnlyForLabels(states)
+      ? { labels: { _id: true } }
+      : {}),
   };
 
   // One record's state, read alone: a row's move.
@@ -405,6 +412,7 @@ function useEventStateActions<T extends BaseModel>(
       move: data.move,
       currentStateId: getRowStateId({ definition: definition, item: fetched }),
       targetStateId: data.targetStateId,
+      labels: getRowLabels(fetched),
     });
 
     if (refusal) {
@@ -820,6 +828,7 @@ function useEventStateActions<T extends BaseModel>(
           definition: definition,
           states: states,
           currentStateId: getRowStateId({ definition: definition, item: item }),
+          labels: getRowLabels(item),
         }).length > 0
       );
     },
@@ -944,9 +953,13 @@ function useEventStateActions<T extends BaseModel>(
               definition: definition,
               item: firstItem,
             }),
+            labels: getRowLabels(firstItem),
           })
-        : states.filter((state: EventStateLike): boolean => {
-            return state.isArchived !== true;
+        : getStatesToOfferSelection({
+            states: states,
+            labels: dialog.items.map((item: T): RecordLabels => {
+              return getRowLabels(item);
+            }),
           });
 
     const noteModelType: { new (): BaseModel } =

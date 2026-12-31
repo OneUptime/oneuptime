@@ -283,6 +283,7 @@ impl OwnTelemetry {
         // sends its own.
         let client = match ou_http_kit::trusting_process_roots(reqwest::Client::builder())
             .no_proxy()
+            .redirect(reqwest::redirect::Policy::none())
             .build()
         {
             Ok(client) => client,

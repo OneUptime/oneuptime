@@ -647,6 +647,51 @@ impl PgIdentityStore {
         row.as_ref().map(read).transpose().map_err(failed)
     }
 
+    pub(super) async fn pg_update_reseller_password(
+        &self,
+        reseller_id: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        sqlx::query(
+            r#"UPDATE "Reseller"
+               SET "password" = $2, "updatedAt" = now(), "version" = "version" + 1
+               WHERE "resellerId" = $1 AND "deletedAt" IS NULL"#,
+        )
+        .bind(reseller_id)
+        .bind(new_password)
+        .execute(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(())
+    }
+
+    pub(super) async fn pg_find_status_page_master_password_hash(
+        &self,
+        status_page_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        let Some(id) = id_of(status_page_id) else {
+            return Ok(None);
+        };
+        let hash: Option<Option<String>> = sqlx::query_scalar(
+            r#"SELECT CASE WHEN sp."enableMasterPassword" THEN NULLIF(sp."masterPassword", '') ELSE NULL END
+               FROM "StatusPage" sp
+               WHERE sp."_id" = $1
+                 AND sp."deletedAt" IS NULL
+                 AND sp."isArchived" = false
+                 AND EXISTS (
+                     SELECT 1 FROM "Project" p
+                     WHERE p."_id" = sp."projectId"
+                       AND p."deletedAt" IS NULL
+                       AND COALESCE(p."isBlocked", false) = false
+                 )"#,
+        )
+        .bind(id)
+        .fetch_optional(&self.pool)
+        .await
+        .map_err(failed)?;
+        Ok(hash.flatten())
+    }
+
     pub(super) async fn pg_find_private_resource(
         &self,
         kind: PrivateResourceKind,
@@ -1414,17 +1459,21 @@ impl PgIdentityStore {
         let renewed = self.successor(refresh_token);
         let sql = format!(
             r#"UPDATE "{sessions}" s SET "refreshToken" = $1,
-               "refreshTokenExpiresAt" = LEAST($2, s."createdAt" + (
+               "refreshTokenExpiresAt" = CASE WHEN s."refreshToken" = $10 THEN LEAST($2, s."createdAt" + (
                    SELECT {length} FROM "{resource}" r WHERE r."_id" = s."{owner}"
-               )),
-               "ipAddress" = COALESCE($4, s."ipAddress"),
-               "userAgent" = COALESCE($5, s."userAgent"),
-               "deviceName" = COALESCE($6, s."deviceName"),
-               "deviceType" = COALESCE($7, s."deviceType"),
-               "deviceOS" = COALESCE($8, s."deviceOS"),
-               "deviceBrowser" = COALESCE($9, s."deviceBrowser"),
-               "lastActiveAt" = now(), "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $3::uuid AND "refreshToken" IN ($1, $10)
+               )) ELSE s."refreshTokenExpiresAt" END,
+               "ipAddress" = CASE WHEN s."refreshToken" = $10 THEN COALESCE($4, s."ipAddress") ELSE s."ipAddress" END,
+               "userAgent" = CASE WHEN s."refreshToken" = $10 THEN COALESCE($5, s."userAgent") ELSE s."userAgent" END,
+               "deviceName" = CASE WHEN s."refreshToken" = $10 THEN COALESCE($6, s."deviceName") ELSE s."deviceName" END,
+               "deviceType" = CASE WHEN s."refreshToken" = $10 THEN COALESCE($7, s."deviceType") ELSE s."deviceType" END,
+               "deviceOS" = CASE WHEN s."refreshToken" = $10 THEN COALESCE($8, s."deviceOS") ELSE s."deviceOS" END,
+               "deviceBrowser" = CASE WHEN s."refreshToken" = $10 THEN COALESCE($9, s."deviceBrowser") ELSE s."deviceBrowser" END,
+               "lastActiveAt" = CASE WHEN s."refreshToken" = $10 THEN now() ELSE s."lastActiveAt" END,
+               "updatedAt" = CASE WHEN s."refreshToken" = $10 THEN now() ELSE s."updatedAt" END,
+               "version" = CASE WHEN s."refreshToken" = $10 THEN "version" + 1 ELSE "version" END
+               WHERE "_id" = $3::uuid
+               AND (s."refreshToken" = $10
+                    OR (s."refreshToken" = $1 AND s."updatedAt" > now() - make_interval(hours => $11)))
                AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING "_id", "{owner}" AS "resourceId", "{session_user}" AS "userId",
                "createdAt", "refreshTokenExpiresAt", "isRevoked",
@@ -1443,6 +1492,7 @@ impl PgIdentityStore {
             .bind(session_id);
         let row = bind_client(query, client)
             .bind(self.hash(refresh_token))
+            .bind(REPLACED_REFRESH_TOKEN_HOURS)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;

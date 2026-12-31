@@ -1,3 +1,4 @@
+import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "Common/Types/Dashboard/DashboardLanguage";
 import { startVisitorTranslation } from "Common/UI/Utils/VisitorLanguage";
 
 import en from "../Locales/en.json";
@@ -19,14 +20,13 @@ import hi from "../Locales/hi.json";
 import fa from "../Locales/fa.json";
 import ar from "../Locales/ar.json";
 
-export const PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY: string =
-  "public-dashboard-language";
-
 /*
  * A public dashboard's words in its visitor's language - the visitor's own
  * pick when they chose one in the toolbar switcher, else the browser's
  * language (Common/UI/Utils/VisitorLanguage). Its locale files hold the
  * toolbar, error screens, sign-in screens, and chunk-load recovery copy.
+ * The widgets' words are the Dashboard's, and load with the board
+ * (WidgetWords.ts).
  */
 export const PUBLIC_DASHBOARD_LANGUAGE: string = startVisitorTranslation(
   {

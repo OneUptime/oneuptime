@@ -33,6 +33,7 @@ import {
   CLOUD_HEALTH_FILTER_OPTIONS,
   CLOUD_RESOURCES_TABLE_ID,
 } from "../../Components/Cloud/CloudResourceAttention";
+import CloudResourceFoundAddress from "../../Components/Cloud/CloudResourceFoundAddress";
 import { getCloudProviderOptions } from "../../Components/Cloud/CloudProviderOptions";
 import { getCloudResourceTypeOptions } from "../../Components/Cloud/CloudResourceTypeOptions";
 import OneUptimeDate from "Common/Types/Date";
@@ -224,8 +225,10 @@ const CloudMonitoredResources: FunctionComponent<
         showRefreshButton={true}
         showViewIdButton={true}
         name="Cloud Resources"
-        searchableFields={["name", "description"]}
+        searchableFields={["name", "description", "cloudEndpoints"]}
+        searchPlaceholder="Search by name, description or address"
         selectMoreFields={{
+          cloudEndpoints: true,
           cloudResourceType: true,
           cloudProvider: true,
           cloudRegion: true,
@@ -344,6 +347,10 @@ const CloudMonitoredResources: FunctionComponent<
                       {typeLabel}
                     </div>
                   )}
+                  <CloudResourceFoundAddress
+                    name={name}
+                    endpoints={item.cloudEndpoints}
+                  />
                 </div>
               );
             },

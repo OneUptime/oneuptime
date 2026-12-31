@@ -117,6 +117,43 @@ describe("a public dashboard's first load", () => {
   });
 
   /*
+   * The board draws what somebody who edits it sees - each widget's type on
+   * its frame, an empty board's first widgets to pick - but the page that
+   * lets them edit hands it to the board (DashboardView), so a visitor's
+   * page has none of it. A form came with the client that reads metrics,
+   * for a single value, and brought the table of every permission; a list
+   * widget's columns, with the frame's context of which widget is drawn
+   * (#22197).
+   */
+  test.each([
+    [
+      "the catalog of widgets",
+      `${DASHBOARD}/Dashboard/Toolbar/WidgetCatalog.ts`,
+    ],
+    [
+      "the widgets' pictures",
+      `${DASHBOARD}/Dashboard/Toolbar/WidgetVisualPreview.tsx`,
+    ],
+    [
+      "an empty board's first widgets to pick",
+      `${DASHBOARD}/Dashboard/Canvas/BlankCanvasStarterWidgets.tsx`,
+    ],
+    [
+      "the columns of a list widget",
+      `${DASHBOARD}/Dashboard/Components/DashboardWidgetColumns.tsx`,
+    ],
+    ["the form of a record", "UI/Components/Forms/ModelForm.tsx"],
+    ["every form", "UI/Components/Forms/BasicForm.tsx"],
+    [
+      "the gate that says a permission is missing",
+      "UI/Utils/PermissionGate.ts",
+    ],
+    ["the table of every permission", "Types/PermissionHelper.ts"],
+  ])("leaves out %s", (_name: string, file: string) => {
+    expect(inputsUnder(built!.firstLoad, file)).toEqual([]);
+  });
+
+  /*
    * A Monitor List widget's rows say "No results yet" of a monitor whose
    * first check is overdue (MonitorRowStatus), by a rule that reads the
    * monitor's schedule and its type's family. With all widgets code-split via

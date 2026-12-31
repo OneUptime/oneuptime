@@ -1,10 +1,10 @@
 import HandOffTimes from "./HandOffTimes";
+import OverrideScopePill from "./OverrideScopePill";
 import { SECTION_LABEL_CLASS_NAME } from "./FinalScheduleSummary";
 import { formatHandOffInstant } from "./LayerSummary";
 import PersonColors, { getUserInitials } from "./LayerUserColors";
 import { usePersonColors } from "./PersonColorScope";
 import {
-  OverrideScopeKind,
   OverrideSummaryRow,
   OverrideUserDisplayInfo,
   getUserDisplayName,
@@ -31,10 +31,16 @@ import UserOverrideEndNowModal, {
 import UserOverrideOverlapsMark, {
   getUserOverrideOverlapsText,
 } from "../UserOverrides/UserOverrideOverlapsMark";
+import {
+  ProjectMembershipAnswer,
+  ProjectMembershipStatus,
+} from "../../../Utils/ProjectMembershipLoader";
+import useProjectMembership from "../../../Utils/UseProjectMembership";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import OneUptimeDate from "Common/Types/Date";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
+import { UserOverrideScope } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import Button, {
   ButtonSize,
   ButtonStyleType,
@@ -47,7 +53,7 @@ import PermissionGate, {
   PermissionGateResult,
 } from "Common/UI/Utils/PermissionGate";
 import React, { FunctionComponent, ReactElement, useState } from "react";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
@@ -60,8 +66,9 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
  * the override. That leaves the reader of a correct calendar unable to tell a
  * substitution from an ordinary rotation, which is the complaint this card
  * answers: it names the person who is away, the person covering - who their
- * alerts now reach - the window, and whether the swap applies everywhere or
- * to one policy. "Away" and "Covering" are the words the Add User Override
+ * alerts now reach - the window, and whether the swap applies to this
+ * schedule, to one policy or everywhere. "Away" and "Covering" are the words
+ * the Add User Override
  * form asks with ("Who is away?", "Who covers?"). An override that names
  * nobody to cover says the rotation covers: "Next person in the rotation",
  * with the rotation's icon where a person's initials would be.
@@ -110,6 +117,42 @@ export const MAX_SHOWN_OVERRIDE_ROWS: number = 4;
  */
 export const OVERRIDE_PARTY_CAPTION_CLASS_NAME: string = "text-xs font-medium";
 
+/*
+ * Under the name of a cover whom nothing pages, in place of "Covering": the
+ * person away has the shifts in the calendar below then (#22214). The words
+ * that ProjectUserElement marks them with elsewhere.
+ */
+const NOT_A_MEMBER_CAPTIONS: Partial<Record<ProjectMembershipStatus, string>> =
+  {
+    [ProjectMembershipStatus.Invited]: translationKey(
+      "Invitation not accepted yet",
+    ),
+    [ProjectMembershipStatus.NotMember]: translationKey("No longer a member"),
+  };
+
+const CoverCaption: FunctionComponent<{ userId: string }> = (props: {
+  userId: string;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+  const membership: ProjectMembershipAnswer = useProjectMembership(
+    props.userId,
+  );
+  const notAMember: string | undefined = membership
+    ? NOT_A_MEMBER_CAPTIONS[membership]
+    : undefined;
+
+  return (
+    <div
+      data-testid="active-override-cover-caption"
+      className={`${OVERRIDE_PARTY_CAPTION_CLASS_NAME} ${
+        notAMember ? "text-amber-700" : "text-indigo-600"
+      }`}
+    >
+      {translator.translateText(notAMember || "Covering")}
+    </div>
+  );
+};
+
 const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement | null => {
@@ -126,20 +169,21 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
    * For a reader who manages the user overrides of their own team's people
    * only (issue #9733): an override naming somebody outside those teams
    * locks its Edit and End Now, saying why (UserOverrideTeamLimit). Global
-   * overrides and a policy's are reached by different grants.
+   * overrides, and those of one schedule or one policy, are reached by
+   * different grants.
    */
   const globalTeamLimit: UserOverrideTeamLimit | null =
     getUserOverrideTeamLimit({ action: ModelAction.Update, isGlobal: true });
-  const policyTeamLimit: UserOverrideTeamLimit | null =
+  const scopedTeamLimit: UserOverrideTeamLimit | null =
     getUserOverrideTeamLimit({ action: ModelAction.Update, isGlobal: false });
 
   const teamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
     teamIds:
-      props.rows.length > 0 && (globalTeamLimit || policyTeamLimit)
+      props.rows.length > 0 && (globalTeamLimit || scopedTeamLimit)
         ? Array.from(
             new Set<string>([
               ...(globalTeamLimit?.teamIds || []),
-              ...(policyTeamLimit?.teamIds || []),
+              ...(scopedTeamLimit?.teamIds || []),
             ]),
           ).sort()
         : null,
@@ -167,13 +211,13 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
       return editGate.disabledReason || null;
     }
 
+    const isGlobal: boolean = row.scope.kind === UserOverrideScope.Global;
+
     return (
-      (row.onCallDutyPolicyId
-        ? null
-        : getGlobalUserOverrideLock(ModelAction.Update)) ||
+      (isGlobal ? getGlobalUserOverrideLock(ModelAction.Update) : null) ||
       getUserOverrideTeamLock({
         action: ModelAction.Update,
-        limit: row.onCallDutyPolicyId ? policyTeamLimit : globalTeamLimit,
+        limit: isGlobal ? globalTeamLimit : scopedTeamLimit,
         memberIds: teamPeople.memberIds,
         people: {
           awayUserId: row.originalUserId,
@@ -246,6 +290,8 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
             setEditing({
               id: row.overrideId,
               onCallDutyPolicyId: row.onCallDutyPolicyId || null,
+              onCallDutyPolicyScheduleId:
+                row.onCallDutyPolicyScheduleId || null,
               startsAt: row.startsAt,
               endsAt: row.endsAt,
               awayName: row.originalName,
@@ -334,13 +380,11 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
   const getParty: (data: {
     userId: string;
     name: string;
-    caption: string;
-    captionClassName: string;
+    caption: ReactElement;
   }) => ReactElement = (data: {
     userId: string;
     name: string;
-    caption: string;
-    captionClassName: string;
+    caption: ReactElement;
   }): ReactElement => {
     return (
       <div className="flex min-w-0 items-center gap-2">
@@ -349,11 +393,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           <div className="truncate text-sm font-semibold text-gray-900">
             {data.name}
           </div>
-          <div
-            className={`${OVERRIDE_PARTY_CAPTION_CLASS_NAME} ${data.captionClassName}`}
-          >
-            {translator.translateText(data.caption)}
-          </div>
+          {data.caption}
         </div>
       </div>
     );
@@ -372,8 +412,13 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           {getParty({
             userId: row.originalUserId,
             name: row.originalName,
-            caption: "Away",
-            captionClassName: "text-gray-500",
+            caption: (
+              <div
+                className={`${OVERRIDE_PARTY_CAPTION_CLASS_NAME} text-gray-500`}
+              >
+                {translator.translateText("Away")}
+              </div>
+            ),
           })}
 
           <Icon
@@ -385,8 +430,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           {getParty({
             userId: row.substituteUserId,
             name: row.substituteName,
-            caption: "Covering",
-            captionClassName: "text-indigo-600",
+            caption: <CoverCaption userId={row.substituteUserId} />,
           })}
 
           {row.isActiveNow && (
@@ -408,30 +452,7 @@ const ActiveOverridesCard: FunctionComponent<ComponentProps> = (
           <span className="text-gray-300">
             <InlineSeparator markOnly />
           </span>
-          {/*
-           * The scope pill is the answer to "will this cover the page I care
-           * about". A global override is the wide, reassuring case and is drawn
-           * neutrally; a policy-scoped one is the narrow, surprising case and is
-           * drawn in amber, because a reader who assumes it is global will be
-           * paged by every OTHER policy that escalates here.
-           */}
-          <Pill
-            text={row.scope.label}
-            isUserContent={true}
-            tone={
-              row.scope.kind === OverrideScopeKind.Global
-                ? PillTone.Neutral
-                : PillTone.Warning
-            }
-            icon={
-              row.scope.kind === OverrideScopeKind.Global
-                ? IconProp.Globe
-                : IconProp.Alert
-            }
-            tooltip={row.scope.detail}
-            isTooltipUserContent={true}
-            dataTestId="override-scope-pill"
-          />
+          <OverrideScopePill scope={row.scope} />
           {getOverlapsMark(row)}
           {getEditButton(row)}
         </div>

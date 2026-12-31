@@ -11,8 +11,9 @@ This check takes the columns that some readers of their table may not read from 
 out, and fails for a place that `READ_AS_THE_SERVER` does not name with why nobody is told more
 than they may read.
 
-It leaves out the columns that nobody may read, which are the server's own, and the tables of
-`READ_TO_DECIDE`. It reads SQL alone: what the record service reads as the server it does not see.
+It leaves out the columns that nobody may read, which are the server's own, the tables of
+`READ_TO_DECIDE` and `COLUMNS_LEFT_OUT`. It reads SQL alone: what the record service reads as the
+server it does not see.
 
 Modes:
   (none)        Checks the `src` of every crate in `rust/`, and in `ee/Rust/` where it is there.
@@ -43,6 +44,13 @@ SCHEMA = "rust/schema-ir"
 # what a plan holds, whether somebody is blocked.
 READ_TO_DECIDE: FrozenSet[str] = frozenset({"Project", "Reseller", "User"})
 
+# Two columns of a table whose others are checked: what a monitor status counts as. Most statements
+# decide with it what is down. The others answer it beside a monitor, a device or a site, and
+# whoever may read one of those reads both columns through it (`canReadOnRelationQuery`).
+COLUMNS_LEFT_OUT: FrozenSet[str] = frozenset(
+    {"MonitorStatus.isOfflineState", "MonitorStatus.isOperationalState"}
+)
+
 # Where a statement hands out a column that some readers of its table may not read, by why nobody
 # is told more than they may read. `Table.*` stands for every such column of the table.
 READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
@@ -69,13 +77,25 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
             "DataStoreFinding.sampleRecords",
         ),
     },
+    "the route lets in only who may change it, and shows where it goes before it is turned on": {
+        "rust/crates/ou-domain-core/src/network_inventory/openstack_notices.rs": (
+            "OpenStackProjectNotice.webhookUrl",
+        ),
+    },
     "it is of the person who asks: what they had run just now, how far their own set-up is": {
+        # A subscriber's own, asked for with the link they were sent; else it is only sent to.
+        "rust/crates/ou-domain-platform/src/pg_subscribers.rs": (
+            "StatusPageSubscriber.subscriberWebhook",
+        ),
         "rust/crates/ou-domain-core/src/network_inventory/ai_access.rs": ("RunnerJob.output",),
         "rust/crates/ou-domain-core/src/projects/companion.rs": (
             "TeamMember.invitationAcceptedAt",
         ),
     },
     "it signs in, asks or sends with it, and answers nobody with it": {
+        "rust/crates/ou-workers/src/executors/status_page_subscribers/delivery.rs": (
+            "StatusPageSubscriber.subscriberWebhook",
+        ),
         "ee/Rust/ou-ee/src/pg_scim.rs": ("ProjectSCIM.*", "StatusPageSCIM.*"),
         "rust/crates/ou-ai/src/code_fix/ci_repair.rs": ("CodeRepository.*",),
         "rust/crates/ou-ai/src/code_fix/fix_production/verifier.rs": ("CodeRepository.*",),
@@ -139,6 +159,9 @@ READ_AS_THE_SERVER: Dict[str, Dict[str, Tuple[str, ...]]] = {
         "rust/crates/ou-runbook/src/pg_store/runners_and_jobs.rs": ("Runner.key", "RunnerJob.*"),
     },
     "it decides or reckons by it, or keeps it, and what it tells does not hold it": {
+        "rust/crates/ou-model-hooks/src/resource_defaults/subscriber_contacts.rs": (
+            "StatusPageSubscriber.subscriberWebhook",
+        ),
         "ee/Rust/ou-ee/src/cloud_marketplace_usage.rs": ("TelemetryUsageBilling.totalCostInUSD",),
         "ee/Rust/ou-ee/src/pg_billing/store_core.rs": (
             "BillingInvoice.downloadableLink",
@@ -267,8 +290,9 @@ def read_schema(path: pathlib.Path) -> Schema:
         for column in model["columns"] + model["relations"]:
             name = column.get("name") or column.get("propertyName")
             read_by = set((column.get("accessControl") or {}).get("read") or [])
-            if read_by and readers - read_by:
-                narrow["{}.{}".format(table, name)] = sorted(readers - read_by)
+            column_of_table = "{}.{}".format(table, name)
+            if read_by and readers - read_by and column_of_table not in COLUMNS_LEFT_OUT:
+                narrow[column_of_table] = sorted(readers - read_by)
     return Schema({model["tableName"] for model in models}, narrow)
 
 

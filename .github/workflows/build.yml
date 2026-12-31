@@ -61,7 +61,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall 
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -82,7 +82,7 @@ jobs:
 
       # build image for home service (compiles Rust oneuptime-home, matching docker-build-app's timeout)
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 90
           max_attempts: 3
@@ -110,7 +110,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall 
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -135,14 +135,14 @@ jobs:
       # --target community is the Community Edition and --target enterprise is
       # the same build plus ee/Rust and rebuilt Enterprise UI bundles.
       - name: build the Community Edition image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 90
           max_attempts: 3
           command: docker build --no-cache --target community -t oneuptime-app:community -f ./rust/Dockerfile.app .
 
       - name: build the Enterprise Edition image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 90
           max_attempts: 3
@@ -206,7 +206,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall 
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -226,7 +226,7 @@ jobs:
         
       # build image for accounts service
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -246,7 +246,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -269,7 +269,7 @@ jobs:
 
       # build Rust probe image
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 90
           max_attempts: 3
@@ -318,7 +318,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -330,7 +330,7 @@ jobs:
         run: bash ./Scripts/GHA/warm_base_images.sh ./packages/BrowserRunner/Dockerfile
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -371,7 +371,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -390,7 +390,7 @@ jobs:
 
       # build Rust runner image (oneuptime-runner + pinned kubectl)
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -445,7 +445,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -458,7 +458,7 @@ jobs:
         run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.sip-voice-gateway
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -501,10 +501,11 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.oneuptime-agent
+        # Node.js's image too, in which the test below stands in for the cluster.
+        run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.oneuptime-agent --image public.ecr.aws/docker/library/node:26-alpine3.24
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -516,6 +517,20 @@ jobs:
         with:
           image: oneuptime-agent:ci
           name: agent
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start the image as the Kubernetes agent's chart does
+        run: cd Tests/Ops && RUN_AGENT_IMAGE_RUNTIME_TESTS=1 AGENT_IMAGE=oneuptime-agent:ci npx jest --config ./jest.config.json AgentImageRuntime
 
   docker-build-resource-ai-agent:
     runs-on: ubuntu-latest
@@ -529,7 +544,7 @@ jobs:
         run: bash ./Scripts/GHA/warm_base_images.sh ./rust/Dockerfile.resource-ai-agent
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -542,6 +557,11 @@ jobs:
           image: oneuptime-resource-ai-agent:ci
           name: resource-ai-agent
 
+  # The test server's image (packages/TestServer/Dockerfile.tpl) and the one
+  # `helm test` runs (Tests/Dockerfile.tpl): node on plain Alpine, without npm
+  # or packages. Both are started as they ship
+  # (Tests/Ops/TestImagesRuntime.test.js), so a library node lacks there fails
+  # here rather than in somebody's cluster.
   docker-build-test-server:
     runs-on: ubuntu-latest
     env:
@@ -556,7 +576,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -571,15 +591,42 @@ jobs:
       # into the local store first, from Docker Hub if ECR will not serve them;
       # BuildKit then resolves FROM locally and never asks ECR about it.
       - name: Warm base images
-        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/TestServer/Dockerfile
+        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/TestServer/Dockerfile ./Tests/Dockerfile
 
-      # build image for mail service
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
-          command: docker build --no-cache -f ./packages/TestServer/Dockerfile .
+          command: docker build --no-cache -t oneuptime-test-server:ci -f ./packages/TestServer/Dockerfile .
+
+      - name: build the image helm test runs
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
+        with:
+          timeout_minutes: 15
+          max_attempts: 3
+          command: docker build --no-cache -t oneuptime-test:ci -f ./Tests/Dockerfile .
+
+      - name: SBOM for the vulnerability gate
+        if: env.VULNERABILITY_GATE == 'true'
+        uses: ./.github/actions/image-sbom
+        with:
+          image: oneuptime-test:ci
+          name: test
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: 'Tests/Ops/package-lock.json'
+
+      - name: Install Ops test dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: Tests/Ops
+
+      - name: start both images
+        run: cd Tests/Ops && RUN_TEST_IMAGES_RUNTIME_TESTS=1 TEST_IMAGE=oneuptime-test:ci TEST_SERVER_IMAGE=oneuptime-test-server:ci npx jest --config ./jest.config.json TestImagesRuntime
 
   # The ingress image (packages/Nginx), built whole for the Vulnerability gate
   # alone (see the top): Nginx Test builds only its test stage
@@ -604,7 +651,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -616,7 +663,7 @@ jobs:
         run: bash ./Scripts/GHA/warm_base_images.sh ./packages/Nginx/Dockerfile
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 45
           max_attempts: 3
@@ -670,7 +717,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -682,7 +729,7 @@ jobs:
         run: bash ./Scripts/GHA/warm_base_images.sh ./agents/DockerAgent/Dockerfile
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 20
           max_attempts: 3
@@ -714,7 +761,7 @@ jobs:
         uses: ./.github/actions/setup-gomplate
 
       - name: Preinstall
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 10
           max_attempts: 3
@@ -726,7 +773,7 @@ jobs:
         run: bash ./Scripts/GHA/warm_base_images.sh ./agents/PodmanAgent/Dockerfile
 
       - name: build docker image
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 20
           max_attempts: 3
@@ -756,6 +803,7 @@ jobs:
       - docker-build-sip-voice-gateway
       - docker-build-agent
       - docker-build-resource-ai-agent
+      - docker-build-test-server
       - docker-build-nginx
       - docker-build-docker-agent
       - docker-build-podman-agent
@@ -779,7 +827,9 @@ jobs:
       # The Grype the release's scan-sbom-vulnerabilities job uses.
       - name: Install grype
         id: grype
-        uses: anchore/scan-action/download-grype@v7
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+        with:
+          grype-version: v0.124.0
 
       # Its summary counts every vulnerability, fixed or not: the gate's own,
       # next, is the one that says what fails it, so this one is not shown.

@@ -60,7 +60,7 @@ Allez dans **Incidents** > **Espace de travail** > **Mattermost** et créez une 
 
 Le jeton d'accès du bot n'est conservé que sur le serveur OneUptime, chiffré avec les autres secrets du projet, et n'est plus jamais affiché. L'adresse du serveur, les équipes et le nom d'utilisateur du bot sont visibles par tous dans le projet, sur la page des paramètres Mattermost.
 
-Un projet est connecté à un seul serveur Mattermost. Pour le déplacer vers un autre serveur, déconnectez-le d'abord : **Paramètres du projet** > **Espace de travail** > **Mattermost**, puis **⋯** > **Déconnecter Mattermost**. La déconnexion déconnecte aussi le compte Mattermost de chaque membre, et supprime ses méthodes de notification Mattermost et les règles d'astreinte qui les utilisent. Vos règles de notification et vos résumés sont conservés pour quand vous vous reconnectez.
+Un projet est connecté à un seul serveur Mattermost. Pour le déplacer vers un autre serveur, déconnectez-le d'abord : **Paramètres du projet** > **Espace de travail** > **Mattermost**, puis **⋯** > **Déconnecter Mattermost**. La déconnexion déconnecte aussi le compte Mattermost de chaque membre, et supprime ses méthodes de notification Mattermost et les étapes de « Comment me joindre » qui les utilisent. Vos règles de notification et vos résumés sont conservés pour quand vous vous reconnectez.
 
 ## Plus d'une équipe
 
@@ -109,6 +109,8 @@ Une règle de notification dit quels événements sont publiés dans Mattermost,
 Un canal qu'une règle crée porte le nom de son enregistrement : l'incident INC-42 reçoit `inc-42`. Mattermost accepte les lettres minuscules, les chiffres, `-` et `_`, jusqu'à 64 caractères, en commençant et en finissant par une lettre ou un chiffre, et le formulaire de la règle montre le nom pendant que vous tapez. Si un canal porte déjà ce nom, par exemple un canal archivé, OneUptime ajoute `-2`, `-3` et ainsi de suite. Un incident, une alerte ou un épisode privé reçoit un canal privé.
 
 Un canal qu'une règle crée pour un incident, une alerte, un épisode ou un événement de maintenance indique dans son en-tête où en est l'enregistrement, comme un canal Slack l'indique dans son sujet : voir [Sujets de canal](/docs/workspace-connections/slack#sujets-de-canal). Mattermost signale dans le canal chaque changement de l'en-tête. Pour laisser l'en-tête aux personnes, désactivez **Tenir à jour l'en-tête du canal** sous **Plus de champs** à l'étape **Destination** de la règle.
+
+Le message qui annonce un enregistrement contient toute sa description. Pour que les longues n'arrivent pas dans un canal, choisissez **Premières lignes** ou **Aucune description** sous **Description dans les messages** dans la règle : voir [Descriptions dans les messages](/docs/workspace-connections/slack#descriptions-dans-les-messages).
 
 Pour publier dans un canal existant, saisissez son nom tel qu'il apparaît dans son adresse, par exemple `incidents` pour `chat.example.com/team/channels/incidents`, ou son nom d'affichage. OneUptime rejoint de lui-même un canal public la première fois qu'il y publie. Ajoutez le bot à un canal privé dans Mattermost avant qu'une règle n'y publie. Quand le bot fait partie de plus d'une équipe, une règle choisit aussi l'équipe où se trouvent ses canaux : voir [Plus d'une équipe](#plus-dune-équipe).
 

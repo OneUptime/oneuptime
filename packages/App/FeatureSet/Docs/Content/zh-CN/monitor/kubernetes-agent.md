@@ -35,7 +35,7 @@ flowchart LR
 | 节点采集器 | DaemonSet | 来自 `/var/log/pods` 的 Pod 日志、kubelet 指标，以及开启后的 cAdvisor 指标和节点的操作系统指标。 | 是 |
 | eBPF 插桩(OBI) | DaemonSet | 来自每个 Pod 的 HTTP、gRPC、SQL 和 Redis 追踪与请求指标，以及服务地图。 | 否 |
 | Kubernetes AI 代理 | Deployment | 让 OneUptime AI 在调查此集群上的事件或警报时运行只读的 `kubectl`。 | 否 |
-| 成本引擎和轮询器 | Deployments | 每个命名空间和工作负载的成本：OpenCost、它所需的小型 Prometheus，以及发送它们计算结果的成本代理。 | 是，但 `gke-autopilot` 和 `eks-fargate` 预设除外 |
+| 成本引擎和轮询器 | Deployments | 每个命名空间和工作负载的成本：OpenCost、它所需的小型 Prometheus，以及发送它们计算结果的成本代理。 | 否（开启后运行，但 `gke-autopilot` 和 `eks-fargate` 预设除外） |
 | 日志跟随器 | Deployment | 在节点采集器无法读取的地方，通过 Kubernetes API 获取 Pod 日志。 | 在 `gke-autopilot`、`eks-fargate` 和 `openshift-restricted` 预设中 |
 | eBPF 性能分析器 | DaemonSet | 每个进程的持续 CPU 火焰图。 | 否 |
 | kube-state-metrics | Deployment | Pod 阶段、容器等待原因和资源配额。 | 否 |

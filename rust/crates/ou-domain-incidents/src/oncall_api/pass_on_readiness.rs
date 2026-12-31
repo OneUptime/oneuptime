@@ -456,9 +456,6 @@ pub(super) async fn readiness_policy(
     let pid = parse_uuid(&policy_id, "Invalid policy ID.")?;
     let (limit, skip) = parse_readiness_page_params(&q)?;
     let refresh = parse_readiness_refresh(&q);
-    if refresh {
-        state.clear_readiness_cache(Some(&project_id));
-    }
     let no_such_policy = || DomainError::NotFound("On-call duty policy not found.".to_string());
     let pol = state
         .oncall_store
@@ -470,6 +467,9 @@ pub(super) async fn readiness_policy(
     let (reach, _) = CallerReach::of(&state, &props, &project_id, Vec::new()).await?;
     if reach.policies_read(once(&pol.id)).await?.is_empty() {
         return Err(no_such_policy());
+    }
+    if refresh {
+        state.clear_readiness_cache(Some(&project_id));
     }
 
     let now = state.clock.now();
@@ -502,22 +502,46 @@ pub(super) async fn readiness_project(
     let (project_id, _) = assert_authenticated_project_member(&props)?;
     let (limit, skip) = parse_readiness_page_params(&q)?;
     let refresh = parse_readiness_refresh(&q);
-    if refresh {
+    if !super::schedules::ONCALL_POLICY_READ.is_held(&props, &project_id) {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read On-Call Duty Policy.".to_string(),
+        ));
+    }
+
+    let store = state.oncall_store.as_ref();
+    let all_policies = store.list_policies_in_service(&project_id).await?;
+    let (reach, _) = CallerReach::of(&state, &props, &project_id, Vec::new()).await?;
+    let readable = reach
+        .policies_read(all_policies.iter().map(|p| &p.id))
+        .await?;
+    let is_unscoped = readable.len() == all_policies.len();
+
+    if refresh && is_unscoped {
         state.clear_readiness_cache(Some(&project_id));
     }
 
     let now = state.clock.now();
-    let cache_key = format!("{}:project:{}:{}", project_id.to_lowercase(), limit, skip);
-    if !refresh {
-        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
-            return Ok(json_no_cache(&cached));
+    if is_unscoped {
+        let cache_key = format!("{}:project:{}:{}", project_id.to_lowercase(), limit, skip);
+        if !refresh {
+            if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+                return Ok(json_no_cache(&cached));
+            }
         }
+        let summary = readiness::summary(store, &project_id, None, now).await?;
+        let page = serialize_readiness_page(&summary, limit, skip);
+        put_cached_readiness(&state, cache_key, now, page.clone());
+        return Ok(json_no_cache(&page));
     }
 
-    let store = state.oncall_store.as_ref();
-    let summary = readiness::summary(store, &project_id, None, now).await?;
+    let readable_ids: Vec<String> = all_policies
+        .into_iter()
+        .filter(|p| readable.contains(&p.id.to_lowercase()))
+        .map(|p| p.id)
+        .collect();
+    let summary =
+        readiness::summary_for_policies(store, &project_id, &readable_ids, None, now).await?;
     let page = serialize_readiness_page(&summary, limit, skip);
-    put_cached_readiness(&state, cache_key, now, page.clone());
     Ok(json_no_cache(&page))
 }
 
@@ -528,26 +552,58 @@ pub(super) async fn readiness_user(
     headers: HeaderMap,
 ) -> Result<Response, DomainError> {
     let props = resolve_auth(&state, &headers).await?;
-    let (project_id, _) = assert_authenticated_project_member(&props)?;
+    let (project_id, caller_id) = assert_authenticated_project_member(&props)?;
     let uid = parse_uuid(&user_id, "Invalid user ID.")?;
     let refresh = parse_readiness_refresh(&q);
-    if refresh {
+    let is_self = caller_id.eq_ignore_ascii_case(&uid);
+    let can_read_policies = super::schedules::ONCALL_POLICY_READ.is_held(&props, &project_id);
+    if !is_self && !can_read_policies {
+        return Err(DomainError::NotAuthorized(
+            "You do not have permission to read On-Call Duty Policy.".to_string(),
+        ));
+    }
+
+    let store = state.oncall_store.as_ref();
+    let all_policies = store.list_policies_in_service(&project_id).await?;
+    let readable = if can_read_policies {
+        let (reach, _) = CallerReach::of(&state, &props, &project_id, Vec::new()).await?;
+        reach
+            .policies_read(all_policies.iter().map(|p| &p.id))
+            .await?
+    } else {
+        BTreeSet::new()
+    };
+    let is_unscoped = can_read_policies && readable.len() == all_policies.len();
+
+    if refresh && is_unscoped {
         state.clear_readiness_cache(Some(&project_id));
     }
 
     let now = state.clock.now();
-    let cache_key = format!("{}:user:{}", project_id.to_lowercase(), uid.to_lowercase());
-    if !refresh {
-        if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
-            return Ok(json_no_cache(&cached));
+    if is_unscoped {
+        let cache_key = format!("{}:user:{}", project_id.to_lowercase(), uid.to_lowercase());
+        if !refresh {
+            if let Some(cached) = get_cached_readiness(&state, &cache_key, now) {
+                return Ok(json_no_cache(&cached));
+            }
         }
+        let person = readiness::of_member(store, &project_id, &uid, now)
+            .await?
+            .ok_or_else(|| {
+                DomainError::BadData("User is not a member of this project".to_string())
+            })?;
+        let val = json!(person);
+        put_cached_readiness(&state, cache_key, now, val.clone());
+        return Ok(json_no_cache(&val));
     }
 
-    let store = state.oncall_store.as_ref();
-    let person = readiness::of_member(store, &project_id, &uid, now)
+    let readable_ids: Vec<String> = all_policies
+        .into_iter()
+        .filter(|p| readable.contains(&p.id.to_lowercase()))
+        .map(|p| p.id)
+        .collect();
+    let person = readiness::of_member_for_policies(store, &project_id, &uid, &readable_ids, now)
         .await?
         .ok_or_else(|| DomainError::BadData("User is not a member of this project".to_string()))?;
-    let val = json!(person);
-    put_cached_readiness(&state, cache_key, now, val.clone());
-    Ok(json_no_cache(&val))
+    Ok(json_no_cache(&json!(person)))
 }

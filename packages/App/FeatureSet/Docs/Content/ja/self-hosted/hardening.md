@@ -5,7 +5,7 @@
 OneUptime 用の DISA STIG はありません。このガイドは、STIG と SRG の審査が Kubernetes 上のアプリケーションに一般的に求めることに従い、要件を満たすのが OneUptime ではなく自分のプラットフォームである場合はそう示します。認可に何が必要かは、審査担当者が判断します。
 
 :::cards
-- [最小権限](#コンテナーを最小権限で動かす): セキュリティコンテキストと、どのコンテナーがなぜ root で動くか。
+- [最小権限](#コンテナーを最小権限で動かす): 各コンテナーにできること、そしてどのコンテナーがなぜより多くのことをできるか。
 - [ネットワーク](#トラフィックを境界の内側に保つ): 自ら外部へ接続しないことと、ネットワークポリシー。
 - [ID 管理](#サインインする人を管理する): 全員のシングルサインオン、二要素認証、セッションの制限。
 - [FIPS 140](#暗号と-fips-140): OneUptime のイメージが使うものと、検証済みモジュールを置く場所。
@@ -13,36 +13,32 @@ OneUptime 用の DISA STIG はありません。このガイドは、STIG と SR
 
 ## コンテナーを最小権限で動かす
 
-App、ワーカー、テレメトリライターは UID 1000 で、プローブは UID 65532 で動きます。それを Kubernetes に伝え、使うことのないものを取り除きます:
+Helm チャートは、何も設定しなくても、各コンテナーに必要なものだけを与えます。OneUptime のサービスは UID 1000 で、Ingress ゲートウェイは nginx 自身のユーザーで、プローブは UID 65532 で動きます。いずれも root では動かず、動作中に権限を増やすことも、Kubernetes API のトークンを持つこともありません。seccomp プロファイル `RuntimeDefault` のもとで、書き込みのできないルートファイルシステム上で動きます。Pod Security `baseline` を強制する名前空間は、チャートのすべてのポッドを受け入れます。
+
+いくつかのコンテナーは、意図的により多くのものを保持します:
+
+| コンテナー | 保持するもの | 理由 |
+| --- | --- | --- |
+| PostgreSQL と ClickHouse | root で起動し、その後自身のユーザーに切り替わります。 | インストールにすでにあるデータをそのユーザーに渡すためです。 |
+| グローバル Runner | ユーザーを切り替える権利 | 各ステップをそれぞれのユーザーで実行するためです。 |
+
+Pod Security の `restricted` を強制する名前空間が求めるように、これらも取り除くには、値を一つ設定します。その場合、各ステップは Runner 自身のユーザーで動きます:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-`worker` と `telemetryWriter` を動かす場合は、その下にも同じものを設定します。各サービスは独自の `podSecurityContext` と `containerSecurityContext` を受け取ります。最上位のものは、何も設定していないすべてのサービスに適用されます。まずステージングのクラスターで、自分の admission ポリシーとともに設定を試してください。
+OpenShift では `openshift` を、GKE Autopilot では `gke-autopilot` を設定します。すべてのコンテナーとそのユーザーは[各コンテナーにできること](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)に一覧があります。サービス自身の `podSecurityContext` や `containerSecurityContext` に設定したものは、チャートの値より優先されます。
 
-一つのコンテナーは、意図的に root で起動します:
-
-| コンテナー | 理由 | 何がそれを制限するか |
-| --- | --- | --- |
-| Ingress ゲートウェイ (nginx) | インストールを提供する唯一の入り口です。 | 自分のネットワークポリシーと、その名前空間に適用する Kubernetes の Pod Security レベル。 |
+チャートは意図的に CPU の上限を設定しません。上限に達したコンテナーは、ノードが空いていても 0.1 秒ごとの残りの時間は止められ、応答中のリクエストはすべて待たされます。自分のポリシーが上限を求める場合は、`<service>.resources.limits.cpu` を設定してください。
 
 ## トラフィックを境界の内側に保つ
 
 - **自ら外部へ接続しない。** [エアギャップ環境へのインストール](/docs/installation/air-gapped#自分のレジストリからインストールする) の値を使うと、誰かが連携を設定するまで、OneUptime はネットワークの外へ接続しません。各接続は [ネットワークの外への接続](/docs/self-hosted/architecture#ネットワークの外への接続) に一覧があります。
 - **ネットワークポリシー。** チャートは `NetworkPolicy` を作成しません。自分で書いてください: 受信トラフィックは ingress ゲートウェイへのものだけを許可し、サービス同士、データベース、DNS への到達を許可して、それ以外の送信はすべて拒否します。その後、メールサーバーなど、設定する各連携の送信を許可します。
 - **プライベートアドレス。** モニター、Webhook、ワークフローがネットワーク内のどこに到達してよいかを決めます。[プライベートネットワークへのアクセス](/docs/self-hosted/private-network-access) を参照してください。
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- エアギャップ環境でのマルウェアスキャン: 同梱の ClamAV (`clamav.enabled: true` または `COMPOSE_PROFILES=clamav`) を使う場合は、ClamAV が `database.clamav.net` に決して接続しないようにします。`clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) に社内の CVD シグネチャミラーを設定するか (社内 CA の HTTPS ミラーなら `ssl.trustedCaBundle` または `TRUSTED_CA_CERTIFICATES_FILE` も設定します)、`clamav.existingSignaturesPvc` にシグネチャをあらかじめ入れて `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) を設定してください。
 
 ## 転送中のトラフィックを暗号化する
 
@@ -67,6 +63,7 @@ app:
 - **マスター管理者の二要素。** **Admin Dashboard > 設定 > 認証** で **すべてのマスター管理者に2要素認証を必須にする** をオンにすると、パスワードやメールで送られたリンクでサインインするマスター管理者は全員、二つ目のステップも求められます。後からマスター管理者になった人も同じです。オンにすると、二つ目の要素を持たないマスター管理者はサインアウトされ (オンにしたセッションを除く)、各自が次回のサインイン時に認証アプリかセキュリティキーを設定します。オンの間、マスター管理者は自分の二要素認証をオフにできません。シングルサインオンでアカウントが作られたマスター管理者は除外されます: その ID プロバイダーが二つ目の要素を求めるためです。メールで送られたリンクでサインインするときだけは、二つ目のステップも求められます。
 - **アカウント。** [SCIM](/docs/identity/scim) (Enterprise Edition) で ID プロバイダーからアカウントを作成、削除すると、組織を離れた人はアカウントの削除とともにアクセスを失います。
 - **招待の候補。** 招待するアドレスを入力すると、OneUptime はそのプロジェクト自身のメンバーを候補に表示し、サーバー上のすべてのアカウントはマスター管理者にだけ表示します。サーバーが複数の組織をホストしている場合は、**Admin Dashboard > 設定 > 認証** の **このサーバーのすべてのアカウントを候補に表示** をオフのままにしてください: オンにすると、プロジェクトに人を招待できる誰にでも、サーバー上のすべてのアカウントの名前とメールアドレスが表示されます。
+- **招待なしの参加。** チームに追加された人は、まず招待を承諾します。サーバーが複数の組織をホストしている場合は、**Admin Dashboard > 設定 > 認証** の **招待なしでメンバーをチームに追加する** をオフのままにしてください: オンにすると、チームに人を追加できる誰もが、サーバー上のどのアカウントでも、持ち主に尋ねることなく自分のプロジェクトに入れられます。[招待なしでメンバーを追加する](/docs/permissions/inviting-people#招待なしでメンバーを追加する) を参照してください。
 - **セッション。** [セッションの長さ](/docs/self-hosted/session-length) (Enterprise Edition) で、サインインが続く時間と、使われないまま置いておける時間を制限します。
 - **最小権限。** 各ユーザー、チーム、API キーには必要な権限だけを与え、各 API キーには有効期限を設定します。[権限](/docs/permissions/index) を参照してください。
 
@@ -188,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 キーのコピーはバックアップと一緒に保管してください: `npm run backup` はデータベースを保存し、復元したデータベースには同じ `ENCRYPTION_SECRET` が必要です。
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+ファイルに保管しているキーを、古いキーを `config.env` に戻さずにローテーションするには、古いキーを二つ目のシークレットファイルにコピーし、それをアプリ用にマウントして、ローテーションの実行中は `config.env` の `ENCRYPTION_SECRET_PREVIOUS_FILE` にそのパスを設定します。
 
 `VAPID_PRIVATE_KEY`、`LETS_ENCRYPT_ACCOUNT_KEY`、`GLOBAL_TWILIO_AUTH_TOKEN`、`GLOBAL_EMAIL_` のシークレットも、ingress を除いて同じように移せます: これらを読むのはアプリだけです。`ONEUPTIME_SECRET`、`REGISTER_PROBE_KEY`、`CLICKHOUSE_PASSWORD`、`VALKEY_PASSWORD` は `config.env` に残してください: ingress、プローブ、そして Docker Compose が動かす ClickHouse と Valkey も、そこからそれらを読み取ります。
 
@@ -217,7 +214,7 @@ extraEnv:
 
 最上位の `extraVolumes`、`extraVolumeMounts`、`extraEnv` は、これらのシークレットを読むすべてのサービスに届くため、どのサービスも同じキーを読み取ります。チャートは引き続きその Secret から `ENCRYPTION_SECRET` を設定しますが、ファイルが優先され、各ポッドのログは起動時にそのファイルを示します。
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+シークレットストアからマウントしたキーを、古いキーを Kubernetes Secret にコピーせずにローテーションするには、古いキーを二つ目のファイル (`/mnt/secrets/encryption-secret-previous` など) としてマウントし、`encryptionSecretRotation.previousSecret.file` にそのパスを設定します。チャートは、すべてのポッドとローテーションの Job に `ENCRYPTION_SECRET_PREVIOUS_FILE` を設定します。
 
 `ONEUPTIME_SECRET_FILE` を使うと、`helm test`、doctor CronJob、CloudNativePG のバックアップレポートも同じファイルからクラスターキーを読むため、チャートはそのファイルを含むボリュームをそれらのポッドにもマウントします。2 つの CronJob はそれぞれ専用のサービスアカウント `<release>-doctor` と `<release>-postgresql-cnpg-backup-report` で動きます。サービスアカウントを名前で許可するストアでは、これらも許可してください。
 
@@ -307,7 +304,7 @@ FIPS 140 検証済みの暗号が必要な場合:
 OneUptime の nginx イングレスが TLS を終端する場合（独自ドメインのステータスページ、または `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` を使用したインストール先アドレス）、デフォルトで `TLSv1.2 TLSv1.3` を使用し、従来の ECDHE フォールバックよりも耐量子ハイブリッド ML-KEM 鍵交換グループを優先します。
 
 - **デフォルトのハイブリッドグループ:** `X25519MLKEM768`、`SecP256r1MLKEM768`、および `SecP384r1MLKEM1024`（NIST FIPS 203 ML-KEM と従来の X25519 / NIST P-256 / P-384 の組み合わせ）。ハイブリッドグループを通知しないクライアントには `X25519`、`prime256v1`、`secp384r1`、`secp521r1` へ自動的にフォールバックします。
-- **TLS 1.3 専用またはカスタムグループ:** TLS 1.2 を無効にするには `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm では `nginx.sslProtocols: "TLSv1.3"`）を設定し、OpenSSL グループ一覧をカスタマイズするには `NGINX_SSL_ECDH_CURVE`（Helm では `nginx.sslEcdhCurve`）を上書きします。非推奨プロトコル（`TLSv1`、`TLSv1.1`、`SSLv3`）は決して受け入れられません。 The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **TLS 1.3 専用またはカスタムグループ:** TLS 1.2 を無効にするには `NGINX_SSL_PROTOCOLS="TLSv1.3"`（Helm では `nginx.sslProtocols: "TLSv1.3"`）を設定し、OpenSSL グループ一覧をカスタマイズするには `NGINX_SSL_ECDH_CURVE`（Helm では `nginx.sslEcdhCurve`）を上書きします。非推奨プロトコル（`TLSv1`、`TLSv1.1`、`SSLv3`）は決して受け入れられません。イングレスが提示するのは、nginx がリンクしている OpenSSL が知っているグループだけで、指定した順に提示します。OpenSSL 3.5 より前での ML-KEM グループや入力ミスなど、除外したグループの名前はログに示されます。知っているグループが一つもない場合は、OpenSSL 自身が選ぶ `auto` を提示します。
 - **可観測性と検証:** イングレスのアクセスログの各 HTTPS 行に `tls_proto`、`tls_cipher`、および `tls_group`（`$ssl_curve`）が記録されるため、ハイブリッド ML-KEM と従来の ECDHE の交渉割合を監査できます。OpenSSL 3.5 以降で稼働中のエンドポイントを検証することもできます。
 
 ```bash
@@ -320,7 +317,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 
 | 要件 | 満たす場所 |
 | --- | --- |
-| コンテナーが root なし、権限昇格なし、ケーパビリティを削除して動く | 上記の `app`、`worker`、`telemetryWriter` のセキュリティコンテキスト、プローブの既定値 |
+| コンテナーが root なし、権限昇格なし、ケーパビリティを削除して動く | Helm チャートの既定値。データベースとグローバル Runner には `platform.preset: restricted` |
 | 不要な送信接続がない | エアギャップ環境向けの値と、自分のネットワークポリシー |
 | 暗号化された通信 | ロードバランサーや ingress での TLS |
 | 一元化されたサインイン、多要素認証 | **サインインに SSO を必須にする** を使った SSO、ID プロバイダーの認証要素 |

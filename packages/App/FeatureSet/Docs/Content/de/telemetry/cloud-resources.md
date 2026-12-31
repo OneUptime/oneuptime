@@ -507,7 +507,7 @@ Jede Ressource wird mit ihrem ARN angezeigt, wo ihre Metriken ihn vollständig n
 | Namespace | Identifiziert durch | Angezeigt als | Ressourcentyp | Modell |
 | --- | --- | --- | --- | --- |
 | `AWS/EC2` | `InstanceId` | EC2 Instance | `AWS::EC2::Instance` | IaaS |
-| `AWS/EC2` | `AutoScalingGroupName` (without `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
+| `AWS/EC2` | `AutoScalingGroupName` (ohne `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/AutoScaling` | `AutoScalingGroupName` | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/EBS` | `VolumeId` | EBS Volume | `AWS::EC2::Volume` | IaaS |
 | `AWS/ELB` | `LoadBalancerName` | Classic Load Balancer | `AWS::ElasticLoadBalancing::LoadBalancer` | IaaS |
@@ -519,29 +519,29 @@ Jede Ressource wird mit ihrem ARN angezeigt, wo ihre Metriken ihn vollständig n
 | `AWS/VPN` | `VpnId` | Site-to-Site VPN Connection | `AWS::EC2::VPNConnection` | IaaS |
 | `AWS/DX` | `ConnectionId` | Direct Connect Connection | `AWS::DirectConnect::Connection` | IaaS |
 | `AWS/CloudFront` | `DistributionId` | CloudFront Distribution | `AWS::CloudFront::Distribution` | IaaS |
-| `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
+| `AWS/GlobalAccelerator` | `Accelerator` (ohne `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` mit `Rule` `ALL` (ohne `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
 | `AWS/ECS` | `ClusterName` + `ServiceName` | ECS Service | `AWS::ECS::Service` | PaaS |
-| `AWS/ECS` | `ClusterName` (without `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
+| `AWS/ECS` | `ClusterName` (ohne `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
 | `AWS/AppRunner` | `ServiceName` | App Runner Service | `AWS::AppRunner::Service` | PaaS |
 | `AWS/ElasticBeanstalk` | `EnvironmentName` | Elastic Beanstalk Environment | `AWS::ElasticBeanstalk::Environment` | PaaS |
 | `AWS/Lambda` | `FunctionName` | Lambda Function | `AWS::Lambda::Function` | PaaS |
 | `AWS/States` | `StateMachineArn` | Step Functions State Machine | `AWS::StepFunctions::StateMachine` | PaaS |
 | `AWS/RDS` | `DBInstanceIdentifier` | RDS DB Instance | `AWS::RDS::DBInstance` | PaaS |
-| `AWS/RDS` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
+| `AWS/RDS` | `DBClusterIdentifier` (ohne `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
 | `AWS/DocDB` | `DBInstanceIdentifier` | DocumentDB Instance | `AWS::DocDB::DBInstance` | PaaS |
-| `AWS/DocDB` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
+| `AWS/DocDB` | `DBClusterIdentifier` (ohne `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
 | `AWS/Neptune` | `DBInstanceIdentifier` | Neptune Instance | `AWS::Neptune::DBInstance` | PaaS |
-| `AWS/Neptune` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
+| `AWS/Neptune` | `DBClusterIdentifier` (ohne `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
 | `AWS/DynamoDB` | `TableName` | DynamoDB Table | `AWS::DynamoDB::Table` | PaaS |
 | `AWS/ElastiCache` | `CacheClusterId` | ElastiCache Cluster | `AWS::ElastiCache::CacheCluster` | PaaS |
-| `AWS/ElastiCache` | `ReplicationGroupId` (without `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
-| `AWS/ElastiCache` | `clusterId` (without `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
+| `AWS/ElastiCache` | `ReplicationGroupId` (ohne `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
+| `AWS/ElastiCache` | `clusterId` (ohne `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
 | `AWS/MemoryDB` | `ClusterName` | MemoryDB Cluster | `AWS::MemoryDB::Cluster` | PaaS |
 | `AWS/Redshift` | `ClusterIdentifier` | Redshift Cluster | `AWS::Redshift::Cluster` | PaaS |
 | `AWS/ES` | `DomainName` | OpenSearch Domain | `AWS::OpenSearchService::Domain` | PaaS |
@@ -552,10 +552,10 @@ Jede Ressource wird mit ihrem ARN angezeigt, wo ihre Metriken ihn vollständig n
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
-| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `Glue` | `JobName` mit `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
 | `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
-| `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
+| `AWS/ApiGateway` | `ApiId` (ohne `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
 | `AWS/CertificateManager` | `CertificateArn` | ACM Certificate | `AWS::CertificateManager::Certificate` | PaaS |
 | `AWS/KMS` | `KeyId` | KMS Key | `AWS::KMS::Key` | PaaS |
@@ -618,7 +618,7 @@ stateDiagram-v2
 
 - **Meldet** bedeutet, dass der Anbieter in der letzten Stunde eine Metrik über die Ressource gesendet hat; nach einer Stunde ohne eine zeigt sie **Meldet nicht**. Manche Ressourcen sind von Natur aus ruhig, etwa ein Key Vault, den niemand aufgerufen hat, oder ein Bucket, dessen Speichermetriken CloudWatch einmal am Tag veröffentlicht, und kommen mit ihrem nächsten Datenpunkt zurück.
 - Eine Ressource, die **7 Tage lang keine Metrik** sendet, wird automatisch archiviert: eine Instanz, die eine Auto-Scaling-Gruppe ersetzt hat, ein gelöschter Datenträger, ein Bucket, den es nicht mehr gibt. Sie behält ihre Beschriftungen, Eigentümer und ihren Verlauf unter **Cloud → Erweitert → Archiviert** und wird von selbst wiederhergestellt, sobald sie wieder meldet. Eine Ressource, die Sie selbst archivieren, bleibt archiviert; eine, die Sie wiederherstellen, während sie still ist, bleibt in der Liste, bis sie meldet.
-- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
+- Was nicht gelesen werden kann, gilt nicht als verschwunden. Die 7 Tage zählen, solange das [verbundene Konto](/docs/telemetry/cloud-accounts) der Ressource gelesen wird oder solange Ihr Collector Metriken anderer Ressourcen im selben Konto sendet; bis dahin bleibt die Ressource als **Meldet nicht** in der Liste.
 - Eine Ressource zu löschen, die der Anbieter weiterhin meldet, hält nicht: Sie wird aus ihren nächsten Metriken erneut erkannt. Archivieren Sie sie stattdessen.
 - Die Erkennung legt keine Ressourcen mehr an, wenn ein Projekt **5.000** aktive (nicht archivierte) hält, und protokolliert eine Warnung; archivierte Ressourcen zählen nicht.
 

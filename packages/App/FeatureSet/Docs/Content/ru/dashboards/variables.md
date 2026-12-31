@@ -105,7 +105,7 @@ Custom List предлагает значения, которые вы ввел�
 
 Ссылка страницы несёт выбор каждой переменной в виде `?var-<name>=<value>`, несколько значений — через запятую, поэтому скопированная ссылка открывается с тем же выбором, включая явное **Все**. Ссылка вроде этой открывается на сервисе payments:
 
-```text title="A dashboard link with a variable"
+```text title="Ссылка на панель с переменной"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

@@ -1,11 +1,9 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
-import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import SloMultiMonitorMode from "Common/Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "Common/Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
-import { getNumberLocale } from "Common/Types/DateLanguage";
 import { createTranslator, Translator } from "Common/Types/Translator";
 import WorkspaceNotificationSummaryType from "Common/Types/Workspace/NotificationSummary/WorkspaceNotificationSummaryType";
 import {
@@ -15,39 +13,28 @@ import {
   WEBAUTHN_REGISTRATION_CANCELED,
   WEBAUTHN_REGISTRATION_FAILED,
 } from "Common/UI/Utils/WebAuthn";
-import { formatDurationCompact } from "Common/Utils/Slo/SloDuration";
 import { SLO_EVALUATION_CADENCE_MINUTES } from "Common/Utils/Slo/SloEvaluation";
 import {
   getSloBudgetRunway,
   SloBudgetRunwayKind,
 } from "Common/Utils/Slo/SloProjection";
 import {
-  getSliTypeText,
-  getSloAtRiskText,
   getSloBudgetRemainingText,
-  getSloDowntimeStatusesText,
   getSloHeadline,
-  getSloMonitorCountText,
-  getSloMultiMonitorModeText,
-  getSloWindowPhrase,
-  getSloWindowText,
   SloHeadlineData,
-  SloWindowTextData,
 } from "Common/Utils/Slo/SloOverviewText";
 import {
   getSloMetricCategories,
   SloMetricCategory,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloMetricsQueryConfig";
 import {
-  getSloAllowedDowntimeTextInLanguage,
-  getSloAtRiskTextInLanguage,
   getSloEvaluationCadenceText,
   getSloHeadlineInLanguage,
   getSloMonitorCountInLanguage,
   getSloWindowPhraseInLanguage,
   getSloWindowTextInLanguage,
   SLO_OVERVIEW_FIXED_TEXTS,
-  sloMonitorCountValue,
+  SloWindowTextData,
   sloWindowPhraseValue,
 } from "../../FeatureSet/Dashboard/src/Components/Slo/SloOverviewTextInLanguage";
 import {
@@ -76,8 +63,7 @@ import {
  * `${typeLabel} Summary - Slack`, "12 sites need a look"), which only
  * English reads. Each now looks its sentence up whole and counts the way
  * the reader's language counts. Without a translator each still reads, word
- * for word, as the English it replaced - so the worker's feed and every
- * English page are unchanged.
+ * for word, as the English it replaced, so every English page is unchanged.
  */
 
 const LOCALES: string = path.resolve(
@@ -110,19 +96,46 @@ const NOTHING_WORDED: Translator = createTranslator((): undefined => {
   return undefined;
 }, "de");
 
-const WINDOWS: Array<SloWindowTextData> = [
-  { windowType: SloWindowType.Rolling, windowDays: 30 },
-  { windowType: SloWindowType.Rolling, windowDays: 1 },
-  { windowType: SloWindowType.Rolling, windowDays: 7 },
-  { windowType: SloWindowType.Rolling, windowDays: 0 },
-  { windowType: SloWindowType.Rolling, windowDays: -3 },
-  { windowType: SloWindowType.Rolling, windowDays: null },
-  { windowType: SloWindowType.Rolling, windowDays: Number.NaN },
-  { windowType: SloWindowType.Rolling },
-  {},
-  { windowType: SloWindowType.CalendarMonth, timezone: "Europe/Berlin" },
-  { windowType: SloWindowType.CalendarMonth, timezone: null },
-  { windowType: SloWindowType.CalendarMonth },
+// A window, its chip and the end of a sentence about it, in English.
+const WINDOWS: Array<[SloWindowTextData, string, string]> = [
+  [
+    { windowType: SloWindowType.Rolling, windowDays: 30 },
+    "Rolling 30\u00A0days",
+    "the last 30\u00A0days",
+  ],
+  [
+    { windowType: SloWindowType.Rolling, windowDays: 1 },
+    "Rolling 1\u00A0day",
+    "the last 1\u00A0day",
+  ],
+  [{ windowDays: 7 }, "Rolling 7\u00A0days", "the last 7\u00A0days"],
+  // A length that is missing or cannot be one reads as the default, 30 days.
+  ...[0, -3, null, undefined, Number.NaN].map(
+    (
+      windowDays: number | null | undefined,
+    ): [SloWindowTextData, string, string] => {
+      return [
+        { windowType: SloWindowType.Rolling, windowDays: windowDays },
+        "Rolling 30\u00A0days",
+        "the last 30\u00A0days",
+      ];
+    },
+  ),
+  [
+    { windowType: SloWindowType.CalendarMonth, timezone: "Europe/Berlin" },
+    "Calendar month (Europe/Berlin)",
+    "this calendar month (Europe/Berlin)",
+  ],
+  // UTC without a timezone, and days left over from a rolling window say nothing.
+  [
+    {
+      windowType: SloWindowType.CalendarMonth,
+      timezone: null,
+      windowDays: 7,
+    },
+    "Calendar month (UTC)",
+    "this calendar month (UTC)",
+  ],
 ];
 
 // Every input getSloHeadline tells apart.
@@ -147,6 +160,14 @@ function everyHeadlineInput(): Array<SloHeadlineData> {
     }
   }
 
+  // It waits for its service hours, not for a first check (#1599).
+  inputs.push({
+    sloStatus: SloStatus.Waiting,
+    isWaitingForServiceHours: true,
+    lastEvaluatedAt: new Date(),
+    monitorCount: 3,
+  });
+
   // A status the type does not list yet.
   inputs.push({
     sloStatus: "Some Future Status" as SloStatus,
@@ -156,35 +177,21 @@ function everyHeadlineInput(): Array<SloHeadlineData> {
   return inputs;
 }
 
-describe("the SLO overview's words without a translator read as SloOverviewText's English", () => {
+describe("the SLO overview's words without a translator read in English", () => {
   test("the window: a chip and the end of a sentence", () => {
-    for (const window of WINDOWS) {
-      expect(getSloWindowTextInLanguage(window)).toBe(getSloWindowText(window));
-      expect(getSloWindowPhraseInLanguage(window)).toBe(
-        getSloWindowPhrase(window),
-      );
+    for (const [window, chip, phrase] of WINDOWS) {
+      expect(getSloWindowTextInLanguage(window)).toBe(chip);
+      expect(getSloWindowPhraseInLanguage(window)).toBe(phrase);
     }
-
-    expect(
-      getSloWindowTextInLanguage({
-        windowType: SloWindowType.Rolling,
-        windowDays: 1,
-      }),
-    ).toBe("Rolling 1\u00A0day");
-    expect(
-      getSloWindowPhraseInLanguage({
-        windowType: SloWindowType.CalendarMonth,
-      }),
-    ).toBe("this calendar month (UTC)");
   });
 
   test("the monitor count, from none to many", () => {
-    for (const count of [0, -1, Number.NaN, Infinity, 1, 2, 12, 999]) {
-      expect(getSloMonitorCountInLanguage(count)).toBe(
-        getSloMonitorCountText(count),
-      );
+    for (const none of [0, -1, Number.NaN, Infinity]) {
+      expect(getSloMonitorCountInLanguage(none)).toBe("No monitors");
     }
 
+    expect(getSloMonitorCountInLanguage(1)).toBe("1 monitor");
+    expect(getSloMonitorCountInLanguage(12)).toBe("12 monitors");
     // A count is written the reader's way, grouped as every other count is.
     expect(getSloMonitorCountInLanguage(1000)).toBe("1,000 monitors");
   });
@@ -193,47 +200,6 @@ describe("the SLO overview's words without a translator read as SloOverviewText'
     for (const input of everyHeadlineInput()) {
       expect(getSloHeadlineInLanguage(input)).toBe(getSloHeadline(input));
     }
-  });
-
-  test("the at-risk threshold, with its default", () => {
-    for (const threshold of [20, 12.5, 0, 100, null, undefined, Number.NaN]) {
-      expect(getSloAtRiskTextInLanguage(threshold)).toBe(
-        getSloAtRiskText(threshold),
-      );
-    }
-  });
-
-  test("the downtime the target allows, in the compact English duration", () => {
-    expect(
-      getSloAllowedDowntimeTextInLanguage({
-        seconds: 2592,
-        windowType: SloWindowType.Rolling,
-        windowDays: 30,
-      }),
-    ).toBe(
-      `${formatDurationCompact(2592)} of downtime allowed per rolling 30\u00A0days`,
-    );
-    expect(
-      getSloAllowedDowntimeTextInLanguage({
-        seconds: 86,
-        windowType: SloWindowType.Rolling,
-        windowDays: 1,
-      }),
-    ).toBe(
-      `${formatDurationCompact(86)} of downtime allowed per rolling 1\u00A0day`,
-    );
-    expect(
-      getSloAllowedDowntimeTextInLanguage({
-        seconds: 2678,
-        windowType: SloWindowType.CalendarMonth,
-      }),
-    ).toBe(
-      `${formatDurationCompact(2678)} of downtime allowed this calendar month`,
-    );
-    // No window days: the column's default, 30.
-    expect(getSloAllowedDowntimeTextInLanguage({ seconds: 60 })).toBe(
-      `${formatDurationCompact(60)} of downtime allowed per rolling 30\u00A0days`,
-    );
   });
 
   test("the evaluation cadence: the worker's, counted", () => {
@@ -265,17 +231,6 @@ describe("every fixed answer of SloOverviewText is a key the overview looks up",
     for (const input of everyHeadlineInput()) {
       answers.add(getSloHeadline(input));
     }
-
-    for (const mode of [...Object.values(SloMultiMonitorMode), undefined]) {
-      answers.add(getSloMultiMonitorModeText(mode).title);
-      answers.add(getSloMultiMonitorModeText(mode).description);
-    }
-
-    for (const sliType of [...Object.values(SliType), undefined]) {
-      answers.add(getSliTypeText(sliType));
-    }
-
-    answers.add(getSloDowntimeStatusesText([]));
 
     // The KPI strip's budget headline, past the percentages.
     for (const percentage of [-5, 0]) {
@@ -407,45 +362,6 @@ describe("the SLO overview's words in the reader's language", () => {
     ).toBe("ضمن ميزانية الأخطاء");
   });
 
-  test("the at-risk threshold and the downtime the target allows", () => {
-    // The threshold is written the language's way (#6695): "20 %" in German.
-    expect(getSloAtRiskTextInLanguage(20, DE)).toBe(
-      `Wenn 20${String.fromCharCode(0xa0)}% oder weniger des Fehlerbudgets übrig sind`,
-    );
-    expect(getSloAtRiskTextInLanguage(12.5, DE)).toContain("12,5");
-
-    const arabic: string = getSloAtRiskTextInLanguage(20, AR);
-
-    expect(arabic).toBe(
-      `عندما يتبقى ${new Intl.NumberFormat(getNumberLocale("ar"), {
-        style: "percent",
-        maximumFractionDigits: 3,
-      }).format(0.2)} أو أقل من ميزانية الأخطاء`,
-    );
-    // On screen, past Intl's direction marks: Latin digits, the sign after.
-    expect(arabic.split(String.fromCharCode(0x200e)).join("")).toBe(
-      "عندما يتبقى 20% أو أقل من ميزانية الأخطاء",
-    );
-
-    const german: string = getSloAllowedDowntimeTextInLanguage(
-      { seconds: 2592, windowType: SloWindowType.Rolling, windowDays: 30 },
-      DE,
-    );
-
-    expect(german).toMatch(
-      /^.+ Ausfallzeit erlaubt pro rollierenden 30\u00A0Tagen$/,
-    );
-    // The duration is German too: never the English "43m 12s".
-    expect(german).not.toContain(formatDurationCompact(2592));
-
-    expect(
-      getSloAllowedDowntimeTextInLanguage(
-        { seconds: 2678, windowType: SloWindowType.CalendarMonth },
-        AR,
-      ),
-    ).toMatch(/^وقت التوقف المسموح به هذا الشهر التقويمي: .+$/);
-  });
-
   test("the evaluation cadence and the metrics page's burn category", () => {
     expect(getSloEvaluationCadenceText(DE)).toBe(
       `Läuft alle ${SLO_EVALUATION_CADENCE_MINUTES}\u00A0Minuten`,
@@ -489,16 +405,6 @@ describe("the SLO overview's words in the reader's language", () => {
     ).toBe(
       "Error budget left over the last 30 days, with the at-risk and exhausted lines this SLO is judged against.",
     );
-    expect(
-      NOTHING_WORDED.translateTemplate("View all {{monitors}}", {
-        monitors: sloMonitorCountValue(3),
-      }),
-    ).toBe("View all 3 monitors");
-    expect(
-      DE.translateTemplate("View all {{monitors}}", {
-        monitors: sloMonitorCountValue(3),
-      }),
-    ).toContain("3 Monitore");
   });
 });
 

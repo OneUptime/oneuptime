@@ -102,18 +102,21 @@ describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
     expect(valkey.command).toContain(
       '--maxmemory "$${VALKEY_MAX_MEMORY:-2gb}"',
     );
-    expect(valkey.command).toContain('--requirepass "$$VALKEY_PASSWORD"');
+    expect(valkey.command).toContain("umask 077;");
+    expect(valkey.command).toContain("requirepass");
+    expect(valkey.command).not.toContain("--requirepass");
     expect(lowRam.services.valkey.environment.VALKEY_MAX_MEMORY).toBe("256mb");
   });
 
-  test("shell execution of valkey command honors container VALKEY_MAX_MEMORY=256mb over default 2gb", () => {
+  test("shell execution of valkey command honors container VALKEY_MAX_MEMORY=256mb over default 2gb and keeps password off argv", () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oneuptime-vk-cmd-"));
 
     try {
       const argsFile = path.join(tmpDir, "args.txt");
+      const confCopy = path.join(tmpDir, "valkey.conf.copy");
       fs.writeFileSync(
         path.join(tmpDir, "valkey-server"),
-        `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "$ARGS_FILE"\n`,
+        `#!/bin/sh\nfor a in "$@"; do printf '%s\\n' "$a"; done > "$ARGS_FILE"\ncp "$1" "$CONF_COPY"\n`,
         { mode: 0o755 },
       );
 
@@ -127,6 +130,7 @@ describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
         env: {
           PATH: `${tmpDir}${path.delimiter}${process.env.PATH}`,
           ARGS_FILE: argsFile,
+          CONF_COPY: confCopy,
           VALKEY_PASSWORD: "secret-value",
           VALKEY_MAX_MEMORY: "256mb",
         },
@@ -134,14 +138,19 @@ describe("1. Low-RAM Valkey OOM fix & REDISCLI_AUTH healthcheck", () => {
 
       expect(run.status).toBe(0);
       const argv = fs.readFileSync(argsFile, "utf8").trim().split("\n");
+      expect(argv[0]).toBe("/tmp/valkey.conf");
       const maxmemIdx = argv.indexOf("--maxmemory");
       expect(maxmemIdx).toBeGreaterThan(-1);
       expect(argv[maxmemIdx + 1]).toBe("256mb");
 
-      const passIdx = argv.indexOf("--requirepass");
-      expect(passIdx).toBeGreaterThan(-1);
-      expect(argv[passIdx + 1]).toBe("secret-value");
+      // Password must NOT appear in process argv; it is written into /tmp/valkey.conf.
+      expect(argv).not.toContain("--requirepass");
+      expect(argv).not.toContain("secret-value");
+      expect(fs.readFileSync(confCopy, "utf8").trim()).toBe(
+        'requirepass "secret-value"',
+      );
     } finally {
+      fs.rmSync("/tmp/valkey.conf", { force: true });
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
@@ -624,21 +633,64 @@ describe("5 & 6. Scale profiles and standalone quickstart structure", () => {
       );
     }
 
-    // Secrets are auto-generated and least-privilege split between server and agent volumes.
+    // Secrets are auto-generated and split into least-privilege per-service volumes.
     expect(quickstart.services["init-secrets"]).toBeDefined();
     expect(quickstart.services["init-secrets"].restart).toBe("no");
     expect(
       quickstart.services.postgres.environment.POSTGRES_PASSWORD_FILE,
     ).toBe("/run/oneuptime-secrets/DATABASE_PASSWORD");
-    // The probe and the runner: their own keys, and the file of certificate authorities (#13117).
+    expect(quickstart.services.postgres.volumes).toContain(
+      "postgres-secrets:/run/oneuptime-secrets:ro",
+    );
+    expect(quickstart.services.clickhouse.volumes).toContain(
+      "clickhouse-secrets:/run/oneuptime-secrets:ro",
+    );
+    expect(quickstart.services.valkey.volumes).toContain(
+      "valkey-secrets:/run/oneuptime-secrets:ro",
+    );
+    expect(quickstart.services.ingress.volumes).toContain(
+      "ingress-secrets:/run/oneuptime-secrets:ro",
+    );
+    const ingressCommand = quickstart.services.ingress.command.join(" ");
+    for (const forbidden of [
+      "CLICKHOUSE_PASSWORD",
+      "VALKEY_PASSWORD",
+      "REDIS_PASSWORD",
+      "REGISTER_PROBE_KEY",
+      "GLOBAL_RUNNER_KEY",
+    ]) {
+      expect(ingressCommand).not.toContain(forbidden);
+    }
+    // The probe and the runner: separate per-agent secret volumes, plus the file of certificate authorities (#13117).
     expect(quickstart.services["probe-1"].volumes).toEqual([
       "agent-secrets:/run/oneuptime-agent-secrets:ro",
       "browser-runner-key:/run/oneuptime-browser-runner",
       quickstart["x-trusted-ca-certificates-file"],
     ]);
     expect(quickstart.services["global-runner"].volumes).toEqual([
-      "agent-secrets:/run/oneuptime-agent-secrets:ro",
+      "runner-secrets:/run/oneuptime-runner-secrets:ro",
       quickstart["x-trusted-ca-certificates-file"],
+    ]);
+    expect(quickstart.services["global-runner"].cap_drop).toEqual(["ALL"]);
+    expect(quickstart.services["global-runner"].cap_add).toEqual([
+      "SETUID",
+      "SETGID",
+      "KILL",
+    ]);
+    expect(quickstart.services["global-runner"].security_opt).toBeUndefined();
+    expect(quickstart.services.app.cap_drop).toEqual(["ALL"]);
+    expect(quickstart.services.app.security_opt).toEqual([
+      "no-new-privileges:true",
+    ]);
+    expect(quickstart.services.ingress.cap_drop).toEqual(["ALL"]);
+    expect(quickstart.services.ingress.cap_add).toEqual([
+      "CHOWN",
+      "DAC_OVERRIDE",
+      "SETUID",
+      "SETGID",
+    ]);
+    expect(quickstart.services.ingress.security_opt).toEqual([
+      "no-new-privileges:true",
     ]);
 
     // No datastore ports published; all services define stop_grace_period and healthchecks.
@@ -810,6 +862,7 @@ describeWithCompose(
           "clickhouse_distributed_insert_tuning",
           "clickhouse_logger",
           "clickhouse_memory_and_concurrency",
+          "clickhouse_shutdown",
           "clickhouse_system_log_ttl",
         ]);
       } finally {

@@ -28,7 +28,7 @@ flowchart TB
 1. En ny incident, ett nytt larm eller en ny episod kör sina jourpolicyer direkt: de som valts på den och de som dess jourregler lägger till. Varje policy körs för sig. En jourregel inställd på **Endast under arbetstid** låter de policyer den lägger till vänta tills arbetstiden börjar.
 2. En policys första eskaleringsregel larmar direkt: den som har jour i dess scheman just nu, varje medlem i dess team och personerna den nämner.
 3. Om någon av dem är borta skickar en användaråsidosättning utlarmningen till personen som täcker upp för hen, eller hoppar över hen.
-4. Varje person nås via sina personliga jourregler: vilken av hens metoder som provas, och efter hur lång tid. En utlarmning utan regel når ändå personen på de metoder hen har verifierat.
+4. Varje person nås så som hens ”Så når man mig” säger: vilken av hens metoder som provas, och efter hur lång tid. En utlarmning utan regel når ändå personen på de metoder hen har verifierat.
 5. Om ingen bekräftar innan regelns väntetid har gått ut larmar nästa regel. Efter den sista börjar policyn om ifall den upprepas, och annars slutar den.
 
 Att bekräfta eller lösa incidenten, larmet eller episoden stoppar varje policy som fortfarande larmar för den. OneUptime för körande policyer ett steg vidare varje minut och registrerar varje körning, regel för regel, i **Exekveringsloggar**.
@@ -51,7 +51,7 @@ Orden som används i hela OneUptime finns samlade på sidan [Ordlista](/docs/int
 | Så når man mig | Hur en person nås: vilken metod, och efter hur lång tid | [Så når man mig](/docs/notifications/on-call-rules) |
 | Policy för inkommande samtal | Ett telefonnummer som ringer till den som har jour | [Policy för inkommande samtal](/docs/on-call/incoming-call-policy) |
 
-Policyer, eskaleringsregler, scheman och åsidosättningar hör till projektet, under **Jour**. Aviseringsmetoder och personliga jourregler hör till varje person, under **Användarinställningar**: en administratör kan titta på någons inställningar, men bara personen själv kan verifiera sin telefon eller e-post. Se [Så når OneUptime dig](/docs/notifications/index).
+Policyer, eskaleringsregler, scheman och åsidosättningar hör till projektet, under **Jour**. Aviseringsmetoder och ”Så når man mig” hör till varje person, under **Användarinställningar**: en administratör kan titta på någons inställningar, men bara personen själv kan verifiera sin telefon eller e-post. Se [Så når OneUptime dig](/docs/notifications/index).
 
 ## Konfigurera jour
 
@@ -91,12 +91,12 @@ Ett projekts första policy kan göra det redan när den skapas: låt **Utlös d
 | **Avancerad** | **Exekveringsloggar** och **Arkiverade policyer** |
 | **Rapporter** | **Användarens jourtid**: hur länge varje person hade jour |
 | **Arbetsyta** | **Slack**, **Microsoft Teams**, **Mattermost** och **Matrix**: regler som publicerar jourhändelser i en kanal |
-| **Inställningar** | **Anpassade fält**, **Etikettregler** och **Ägarregler** |
+| **Inställningar** | **Anpassade fält**, **Etikettregler**, **Ägarregler** och **Sms- och samtalsgränser**: hur många sms och samtal en larmstorm skickar till en person |
 | **Utvecklare** | **Terraform**, **Crossplane**, **API**, **CLI** och **AI-assistenter**: jour konfigurerad från kod |
 
 **Policyer** och **Scheman** är öppna; de andra avsnitten börjar ihopfällda, och ett avsnitt öppnas av sig självt när du är på någon av dess sidor. **Arbetsyta** visar chattverktygen som projektet har anslutit, eller **Anslut en arbetsyta** när det inte har några.
 
-När du har jour för en policy visar klockan uppe till höger det. Klicka på den för att öppna **Mina jourpolicyer**: varje policy du har jour för, i alla dina projekt, och om du är nämnd direkt, via ett team eller via ett schema.
+Medan du har jour för en policy, i vilket som helst av dina projekt, står det **Har jour** i det övre fältet. På en liten skärm är det en grön telefonlur. Klicka på den för att öppna **Mina jourpolicyer**: varje policy du har jour för, i alla dina projekt, och om du är nämnd direkt, via ett team eller via ett schema.
 
 ## Felsökning
 
@@ -109,7 +109,7 @@ När du har jour för en policy visar klockan uppe till höger det. Klicka på d
 :::
 
 :::details En person på semester larmas fortfarande
-Lägg till en användaråsidosättning med personen under **Vem är borta?**. En under **Jour → Scheman → Användaråsidosättningar** gäller för varje policy; en på en policys egen sida **Användaråsidosättningar** gäller bara för den policyn. Se [Användaråsidosättningar](/docs/on-call/user-overrides).
+Lägg till en användaråsidosättning med personen under **Vem är borta?**. En på ett schemas sida **Åsidosättningar** gäller bara för det schemat; en under **Jour → Scheman → Användaråsidosättningar** gäller för varje policy; en på en policys egen sida **Användaråsidosättningar** gäller bara för den policyn. Se [Användaråsidosättningar](/docs/on-call/user-overrides).
 :::
 
 ## Nästa steg

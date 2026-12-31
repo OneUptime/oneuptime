@@ -55,13 +55,13 @@ flowchart TB
 
 預留位置是以雙大括號括起來的變數名稱。建立事件時，OneUptime 會把它取代為變數的值，周圍的文字則保持你寫的樣子。
 
-```text title="Title template"
+```text title="標題範本"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 如果監測器名為 `Checkout API`，回應狀態碼為 `502`，回應耗時 `842` 毫秒，那麼事件的標題為：
 
-```text title="Title as created"
+```text title="產生的標題"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` 會把直到 `{{/each}}` 的文字，針對 `path` 處清單中的每一項各重複一次：
 
-```text title="Loop syntax"
+```text title="迴圈語法"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 例如，一個接收以下警示通知的 [傳入請求監測器](/docs/monitor/incoming-request-monitor)：
 
-```json title="Request body"
+```json title="請求內文"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 如果它的描述範本是：
 
-```text title="Description template"
+```text title="描述範本"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 就會建立一個描述如下的事件。每個項目都保留其前後的換行，因此各項目之間會有一個空行，而描述仍顯示為一份清單：
 
-```text title="Description as created"
+```text title="產生的描述"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 `screenshots` 中的每一項都是指令碼擷取的一張螢幕截圖，位於指令碼為它取的名稱之下(`screenshots["login-page"] = await page.screenshot()`)，以 base64 文字形式保存。若要在事件或警示的描述或補救備註中顯示它，請把它包在一張圖片裡：
 
-```text title="Description template"
+```text title="描述範本"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 若要顯示每次失敗執行的螢幕截圖，請把圖片放進迴圈中。這裡指令碼把每張螢幕截圖儲存為 `screenshots["failure"]`：
 
-```text title="Description template"
+```text title="描述範本"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs、Traces、安全事件、AI / LLM 和 SQL 查詢 監測器沒有自己的�
 
 ### 緩慢的 API
 
-```text title="Title"
+```text title="標題"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="描述"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### 即將到期的憑證
 
-```text title="Title"
+```text title="標題"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### 空間即將用盡的伺服器
 
-```text title="Description"
+```text title="描述"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### 失敗的 Ping、IP 或連接埠檢查
 
-```text title="Description"
+```text title="描述"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### 合成監測器的每次執行
 
-```text title="Description"
+```text title="描述"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### 自訂程式碼檢查
 
-```text title="Description"
+```text title="描述"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 這些範例假設設備有 SNMP 認證資訊：在僅支援 ping 的設備上，除 `{{isOnline}}` 外的所有內容都會原樣保留。
 
-```text title="Title"
+```text title="標題"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="描述"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### 服務中的例外
 
-```text title="Title"
+```text title="標題"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="描述"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertmanager 或 Grafana 警示
 
-```text title="Title"
+```text title="標題"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="描述"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

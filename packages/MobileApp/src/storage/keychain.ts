@@ -1,6 +1,12 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  SECURE_ITEM_KEYS,
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+  type SecureItemKey,
+} from "./secureStore";
 
-const STORAGE_KEY: string = "com.oneuptime.oncall.tokens";
+const STORAGE_KEY: SecureItemKey = SECURE_ITEM_KEYS.TOKENS;
 
 export interface StoredTokens {
   accessToken: string;
@@ -55,7 +61,7 @@ function writeTokens(tokens: StoredTokens): Promise<void> {
   tokenRevision++;
   cachedAccessToken = tokens.accessToken;
   return queueTokenMutation(async (): Promise<void> => {
-    await AsyncStorage.setItem(STORAGE_KEY, JSON.stringify(tokens));
+    await setSecureItem(STORAGE_KEY, JSON.stringify(tokens));
   });
 }
 
@@ -96,7 +102,7 @@ export async function storeRenewedTokens(
 export async function getTokens(): Promise<StoredTokens | null> {
   const readRevision: number = tokenRevision;
   await tokenMutations;
-  const value: string | null = await AsyncStorage.getItem(STORAGE_KEY);
+  const value: string | null = await getSecureItem(STORAGE_KEY);
 
   if (!value) {
     if (readRevision === tokenRevision) {
@@ -123,7 +129,7 @@ export async function clearTokens(): Promise<void> {
   tokenRevision++;
   cachedAccessToken = null;
   await queueTokenMutation(async (): Promise<void> => {
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    await deleteSecureItem(STORAGE_KEY);
   });
 }
 

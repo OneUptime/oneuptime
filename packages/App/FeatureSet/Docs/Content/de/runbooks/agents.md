@@ -1,6 +1,6 @@
-# Runners
+# Runner
 
-Ein **Runner**, auch Runbook-Agent genannt, ist ein kleiner, selbst gehosteter Prozess, der die JavaScript-, Bash-, SSH- und kubectl-Schritte Ihrer Runbooks **in Ihrer eigenen Infrastruktur** ausführt. Der OneUptime Worker führt Ihre Skripte nie aus: Er reiht sie ein, und der Runner, den die Autorin oder der Autor des Schritts gewählt hat, übernimmt jedes, führt es aus und meldet das Ergebnis zurück. Diese Seite richtet sich an alle, die Runner installieren und betreiben. Ein Schritt, der keinen Runner wählt, läuft auf dem [Standard-Runner des Projekts](#der-standard-runner-des-projekts), wenn Sie einen festgelegt haben; ein JavaScript-Schritt läuft sonst auf einem [globalen Runner](#globale-runner), einem, den OneUptime für jedes Projekt betreibt.
+Ein **Runner**, früher Runbook-Agent genannt, ist ein kleiner, selbst gehosteter Prozess, der die JavaScript-, Bash-, SSH- und kubectl-Schritte Ihrer Runbooks **in Ihrer eigenen Infrastruktur** ausführt. Der OneUptime Worker führt Ihre Skripte nie aus: Er reiht sie ein, und der Runner, den die Autorin oder der Autor des Schritts gewählt hat, übernimmt jedes, führt es aus und meldet das Ergebnis zurück. Diese Seite richtet sich an alle, die Runner installieren und betreiben. Ein Schritt, der keinen Runner wählt, läuft auf dem [Standard-Runner des Projekts](#der-standard-runner-des-projekts), wenn Sie einen festgelegt haben; ein JavaScript-Schritt läuft sonst auf einem [globalen Runner](#globale-runner), einem, den OneUptime für jedes Projekt betreibt.
 
 :::cards
 - [Einen Runner installieren](#einen-runner-installieren): Vom Dashboard zu einem verbundenen Container, in fünf Schritten.
@@ -53,7 +53,7 @@ Mit Runnern laufen diese Schritte auf einem Host, den Sie kontrollieren, und Sie
 
 ## Globale Runner
 
-Globale Runner sind die Runner, die OneUptime für jedes Projekt betreibt. Ein JavaScript-Schritt, der keinen eigenen Runner wählt, läuft auf einem davon, sofern das Projekt keinen [Standard-Runner](#der-standard-runner-des-projekts) hat, sodass Sie ihn schreiben können, bevor Sie irgendetwas installieren. **Runbooks → Runbook-Agents** listet sie unter **Globale Runner** auf, über Ihren eigenen Runnern, und die Dropdown-Liste **Runner** eines JavaScript-Schritts bietet **Globaler Runner** zuerst an, oder direkt nach dem Standard-Runner des Projekts. Die Dropdown-Liste eines Bash-, SSH- oder kubectl-Schritts zeigt ihn zuletzt, ausgegraut, mit **Führt nur JavaScript-Schritte aus.** Diese Schritte laufen auf einem eigenen Runner in Ihrem Netzwerk, nie auf einem, den sich alle Projekte teilen.
+Globale Runner sind die Runner, die OneUptime für jedes Projekt betreibt. Ein JavaScript-Schritt, der keinen eigenen Runner wählt, läuft auf einem davon, sofern das Projekt keinen [Standard-Runner](#der-standard-runner-des-projekts) hat, sodass Sie ihn schreiben können, bevor Sie irgendetwas installieren. **Runbooks → Runner** listet sie unter **Globale Runner** auf, über Ihren eigenen Runnern, und die Dropdown-Liste **Runner** eines JavaScript-Schritts bietet **Globaler Runner** zuerst an, oder direkt nach dem Standard-Runner des Projekts. Die Dropdown-Liste eines Bash-, SSH- oder kubectl-Schritts zeigt ihn zuletzt, ausgegraut, mit **Führt nur JavaScript-Schritte aus.** Diese Schritte laufen auf einem eigenen Runner in Ihrem Netzwerk, nie auf einem, den sich alle Projekte teilen.
 
 | | Globaler Runner | Ihr eigener Runner |
 | --- | --- | --- |
@@ -77,7 +77,7 @@ Ein globaler Runner, der älter als 14.0.94 ist oder mit `ONEUPTIME_RUNNER_ENABL
 
 Ein Master-Admin kann einen globalen Runner ganz von Codekorrekturen fernhalten: Sein Schalter **Führt KI-Codekorrekturen aus** unter **Weitere Felder** auf der Seite **Globale Runner** im Admin-Dashboard ist standardmäßig an. Ausgeschaltet gewährt OneUptime diesem Runner keine Codekorrektur und gibt ihm kein Token eines Repositorys, sodass er nur JavaScript-Schritte ausführt. In der OneUptime Cloud arbeiten globale Runner nur in GitHub- und GitLab-Repositories, mit dem für jede Korrektur erstellten Token: Ein Forgejo-, Gitea- oder Git-Repository wird mit dem eigenen Token seiner Verbindung erreicht, daher laufen seine Codekorrekturen auf einem Ihrer eigenen Runner, und ebenso die eines GitLab-Repositorys, wenn GitLab OneUptime dieses Token nicht erstellen lässt. GitLab erstellt eines nur für das Token von jemandem mit der Rolle Maintainer und dem Scope `api`, auf selbst verwaltetem GitLab oder GitLab.com Premium oder Ultimate. Eine selbst gehostete Installation, die mehrere Mandanten bedient, deren Code getrennt bleiben muss, kann dieselbe Regel mit `GLOBAL_RUNNERS_CODE_FIX_GITHUB_ONLY=true` einschalten; eine Installation mit nur einem Mandanten bleibt unverändert.
 
-Wählen Sie einen Ihrer eigenen Runner für einen Schritt, der Ihr Netzwerk erreichen muss, oder um den Schritt auf Hosts zu halten, die Sie kontrollieren. Um jeden Schritt auf Ihren eigenen Runnern zu halten, schalten Sie **Globale Runner nutzen** unten auf **Runbooks → Runbook-Agents** aus. Ein JavaScript-Schritt, der keinen Runner wählt, läuft dann auf dem Standard-Runner des Projekts oder schlägt, wenn keiner festgelegt ist, mit einer Meldung fehl, bis er einen Ihrer Runner wählt; ein Schritt, der einen Ihrer Runner wählt, behält ihn in jedem Fall. Ein Code-Repository, das in seinen Einstellungen in Code keinen Runner auswählt, arbeitet ebenfalls auf dem Standard-Runner des Projekts oder, wenn keiner festgelegt ist, auf einem globalen Runner und braucht einen Ihrer Runner, solange der Schalter aus ist; siehe [Code](/docs/ai/ai-agent#den-runner-des-repositorys-auswählen).
+Wählen Sie einen Ihrer eigenen Runner für einen Schritt, der Ihr Netzwerk erreichen muss, oder um den Schritt auf Hosts zu halten, die Sie kontrollieren. Um jeden Schritt auf Ihren eigenen Runnern zu halten, schalten Sie **Globale Runner nutzen** unten auf **Runbooks → Runner** aus. Ein JavaScript-Schritt, der keinen Runner wählt, läuft dann auf dem Standard-Runner des Projekts oder schlägt, wenn keiner festgelegt ist, mit einer Meldung fehl, bis er einen Ihrer Runner wählt; ein Schritt, der einen Ihrer Runner wählt, behält ihn in jedem Fall. Ein Code-Repository, das in seinen Einstellungen in Code keinen Runner auswählt, arbeitet ebenfalls auf dem Standard-Runner des Projekts oder, wenn keiner festgelegt ist, auf einem globalen Runner und braucht einen Ihrer Runner, solange der Schalter aus ist; siehe [Code](/docs/ai/ai-agent#den-runner-des-repositorys-auswählen).
 
 ### Woher globale Runner kommen
 
@@ -85,7 +85,7 @@ In OneUptime Cloud betreibt OneUptime sie. Eine selbst gehostete Installation be
 
 Ein Master-Admin kann weitere hinzufügen, um Schritte und Codekorrekturen von anderen Hosts aus auszuführen: Öffnen Sie im Admin-Dashboard **Einstellungen**, dann **Globale Runner**, legen Sie einen an und führen Sie den Befehl, den sein **ID und Schlüssel anzeigen** liefert, auf einem Host aus, der das Internet erreicht. Behalten Sie die Standardeinstellungen dieses Containers bei: Ein Container, der mit `no-new-privileges` oder ohne die Capabilities `SETUID` und `SETGID` gestartet wird, kann nicht jeden Schritt als eigenen Benutzer ausführen; seine Schritte laufen dann als Benutzer des Runners, weiterhin jeder in einem eigenen Prozess, und sein Log sagt das.
 
-Um den mitgelieferten auszuschalten, setzen Sie `GLOBAL_RUNNER_REPLICAS=0` in der `config.env` von Docker Compose oder `globalRunner.enabled` auf `false` im Helm-Chart. Ganz ohne globalen Runner listet **Runbooks → Runbook-Agents** nur Ihre eigenen Runner auf, und jeder JavaScript-Schritt und jedes Code-Repository wählt einen davon.
+Um den mitgelieferten auszuschalten, setzen Sie `GLOBAL_RUNNER_REPLICAS=0` in der `config.env` von Docker Compose oder `globalRunner.enabled` auf `false` im Helm-Chart. Ganz ohne globalen Runner listet **Runbooks → Runner** nur Ihre eigenen Runner auf, und jeder JavaScript-Schritt und jedes Code-Repository wählt einen davon.
 
 ### Wenn ein globaler Runner keinen Heartbeat mehr sendet
 
@@ -108,9 +108,9 @@ Die Seite **Globale Runner** nennt außerdem unter dem Status jedes Runners sein
 
 ## Einen Runner installieren
 
-### 1. Den Agenten-Datensatz anlegen
+### 1. Den Runner anlegen
 
-Gehen Sie zu **Runbooks → Runbook-Agents** und legen Sie einen neuen Agenten an. Klicken Sie auf **Runner erstellen** und füllen Sie seine Felder aus, alle auf einer Seite:
+Gehen Sie zu **Runbooks → Runner** und legen Sie einen neuen Runner an. Klicken Sie auf **Runner erstellen** und füllen Sie seine Felder aus, alle auf einer Seite:
 
 | Feld | Wo | Hinweise |
 | --- | --- | --- |
@@ -123,9 +123,9 @@ Ein Runner übernimmt eine Änderung seiner Fähigkeiten beim nächsten Heartbea
 
 ### 2. Den Installationsbefehl kopieren
 
-Klicken Sie in der Zeile des Runners auf **Einrichtungsanweisungen anzeigen**. Der Dialog **Einrichtung des Runbook-Agenten** zeigt einen `docker run`-Befehl, in dem ID und Schlüssel dieses Runners bereits eingetragen sind. Derselbe Befehl steht auf der eigenen Seite des Runners unter **Einrichtungsanweisungen**.
+Klicken Sie in der Zeile des Runners auf **Einrichtungsanweisungen anzeigen**. Der Dialog **Einrichtung des Runners** zeigt einen `docker run`-Befehl, in dem ID und Schlüssel dieses Runners bereits eingetragen sind. Derselbe Befehl steht auf der eigenen Seite des Runners unter **Einrichtungsanweisungen**.
 
-Nur ein Projektinhaber, Projektadministrator oder Runbook-Administrator kann den Schlüssel lesen. Alle anderen sehen statt des Befehls „Sie haben keine Berechtigung, den Schlüssel dieses Runbook-Agenten anzuzeigen“.
+Nur ein Projektinhaber, Projektadministrator oder Runbook-Administrator kann den Schlüssel lesen. Alle anderen sehen statt des Befehls „Sie haben keine Berechtigung, den Schlüssel dieses Runners anzuzeigen“.
 
 ### 3. Ihn auf einem Host in Ihrer Infrastruktur ausführen
 
@@ -152,13 +152,13 @@ ONEUPTIME_URL=https://oneuptime.yourdomain.com \
   bash install.sh
 ```
 
-### 4. Prüfen, dass der Agent verbunden ist
+### 4. Prüfen, dass der Runner verbunden ist
 
-Gehen Sie zurück zu **Runbooks → Runbook-Agents**. Innerhalb einer Minute nach dem Start des Containers sollte der **Status** des Runners **Verbunden** lauten, mit einem frischen **Zuletzt gesehen**. Auf der eigenen Seite des Runners zeigt die Karte **Runbook-Agent-Status** seine **Runbook-Agent-Version** und seinen **Host**. Bleibt er bei **Nie verbunden** oder **Getrennt**, siehe [Fehlerbehebung](#fehlerbehebung).
+Gehen Sie zurück zu **Runbooks → Runner**. Innerhalb einer Minute nach dem Start des Containers sollte der **Status** des Runners **Verbunden** lauten, mit einem frischen **Zuletzt gesehen**. Auf der eigenen Seite des Runners zeigt die Karte **Runner-Status** seine **Runner-Version** und seinen **Host**. Bleibt er bei **Nie verbunden** oder **Getrennt**, siehe [Fehlerbehebung](#fehlerbehebung).
 
-### 5. Den Agenten aktuell halten
+### 5. Den Runner aktuell halten
 
-Läuft ein Agent mit einer älteren Version als Ihr OneUptime, erscheint auf seiner Seite neben seiner **Runbook-Agent-Version** ein Warnzeichen. Wählen Sie es aus, um zu sehen, wie Sie aktualisieren: das neue Image ziehen und den Container entfernen, dann den Installationsbefehl aus Schritt 2 erneut ausführen. Einen Agenten, den das Kubernetes-Agent-Chart installiert hat, aktualisieren Sie stattdessen mit dem Chart.
+Läuft ein Runner mit einer älteren Version als Ihr OneUptime, erscheint auf seiner Seite neben seiner **Runner-Version** ein Warnzeichen. Wählen Sie es aus, um zu sehen, wie Sie aktualisieren: das neue Image ziehen und den Container entfernen, dann den Installationsbefehl aus Schritt 2 erneut ausführen. Einen Runner, den das Kubernetes-Agent-Chart installiert hat, aktualisieren Sie stattdessen mit dem Chart.
 
 ```bash
 docker pull oneuptime/runner:{{RUNNER_IMAGE_TAG}}
@@ -174,7 +174,7 @@ Fügen Sie in den **Schritte** Ihres Runbooks einen JavaScript-, Bash-, SSH- ode
 
 ### Den Runner wählen
 
-Öffnen Sie **Weitere Felder** des Schritts: Seine Dropdown-Liste **Runner** zeigt jeden Runner im Projekt und ob er verbunden ist, und die eingeklappte Zeile nennt den Runner, auf dem der Schritt läuft. Hat das Projekt noch keinen, sagt der Schritt das und verweist Sie auf **Runbooks › Runners**. Die erste Wahl ist das, worauf ein Schritt läuft, der keinen Runner wählt: der [Standard-Runner des Projekts](#der-standard-runner-des-projekts), markiert mit **Projektstandard**, oder sonst, für einen JavaScript-Schritt, **Globaler Runner**.
+Öffnen Sie **Weitere Felder** des Schritts: Seine Dropdown-Liste **Runner** zeigt jeden Runner im Projekt und ob er verbunden ist, und die eingeklappte Zeile nennt den Runner, auf dem der Schritt läuft. Hat das Projekt noch keinen, sagt der Schritt das und verweist Sie auf **Runbooks › Runner**. Die erste Wahl ist das, worauf ein Schritt läuft, der keinen Runner wählt: der [Standard-Runner des Projekts](#der-standard-runner-des-projekts), markiert mit **Projektstandard**, oder sonst, für einen JavaScript-Schritt, **Globaler Runner**.
 
 ### Die Schritte speichern
 
@@ -189,7 +189,7 @@ Brauchen Sie mehr als einen Runner? Erstellen Sie sie und richten Sie jeden Schr
 
 Ein Projekt kann einen seiner eigenen Runner zu seinem Standard machen, so wie es eine Twilio-Konfiguration zu seinem Standard macht. Jeder Runbook-Schritt, der keinen Runner wählt, läuft dann auf ihm: Bash-, SSH- und kubectl-Schritte, und JavaScript-Schritte, die sonst auf einem globalen Runner laufen würden. Ebenso die KI in jedem Code-Repository, das in seinen Einstellungen in Code keinen Runner wählt.
 
-Um einen Runner zum Standard zu machen, gehen Sie zu **Runbooks → Runbook-Agents**, öffnen das Menü **⋯** in der Zeile des Runners, klicken auf **Als Projektstandard festlegen** und bestätigen mit **Zum Projektstandard machen**. Oder öffnen Sie den Runner und schalten Sie auf seiner Karte **Projektstandard** den Schalter **Als Projektstandard nutzen** ein. Die Liste markiert den Standard mit **Projektstandard**, neben seinem Namen, und ebenso die Dropdown-Liste **Runner** eines Schritts, bei ihrer ersten Wahl. Ein Projekt hat einen Standard-Runner: Wird ein anderer Runner zum Standard gemacht, ersetzt er ihn. **Nicht mehr als Projektstandard nutzen**, im selben Menü, oder der Schalter auf der Seite des Runners beendet seine Nutzung.
+Um einen Runner zum Standard zu machen, gehen Sie zu **Runbooks → Runner**, öffnen das Menü **⋯** in der Zeile des Runners, klicken auf **Als Projektstandard festlegen** und bestätigen mit **Zum Projektstandard machen**. Oder öffnen Sie den Runner und schalten Sie auf seiner Karte **Projektstandard** den Schalter **Als Projektstandard nutzen** ein. Die Liste markiert den Standard mit **Projektstandard**, neben seinem Namen, und ebenso die Dropdown-Liste **Runner** eines Schritts, bei ihrer ersten Wahl. Ein Projekt hat einen Standard-Runner: Wird ein anderer Runner zum Standard gemacht, ersetzt er ihn. **Nicht mehr als Projektstandard nutzen**, im selben Menü, oder der Schalter auf der Seite des Runners beendet seine Nutzung.
 
 Wo ein Schritt läuft, der keinen Runner wählt:
 
@@ -254,9 +254,9 @@ Eine Runbook-Ausführung läuft von Anfang bis Ende auf einem Worker, daher kann
 
 Das Einzige, was sich so nicht sagen lässt, ist, wie weit ein Skript kam, bevor der Worker verschwand. Ein Schritt, der mitten im Lauf war, wird als fehlgeschlagen gemeldet, mit dem Hinweis, dass er möglicherweise teilweise gelaufen ist: Prüfen Sie das Zielsystem, bevor Sie das Runbook erneut ausführen.
 
-### Kein Agent online
+### Kein Runner online
 
-Ist der gewählte Runner offline, wenn der Schritt läuft, wartet der Job als `Pending`, bis das Übernahme-Timeout abgelaufen ist, und dann schlägt der Schritt fehl mit "No runbook agent picked up this step before the wait window expired." Auf der Seite **Runbook-Agents** prüfen Sie die Abdeckung, bevor Sie ein Runbook im Ernstfall ausführen. Ein Schritt auf einem globalen Runner schlägt stattdessen fehl mit "No global Runner picked up this step before the wait window expired."
+Ist der gewählte Runner offline, wenn der Schritt läuft, wartet der Job als `Pending`, bis das Übernahme-Timeout abgelaufen ist, und dann schlägt der Schritt fehl mit "No Runner picked up this step before the wait window expired." Auf der Seite **Runner** prüfen Sie die Abdeckung, bevor Sie ein Runbook im Ernstfall ausführen. Ein Schritt auf einem globalen Runner schlägt stattdessen fehl mit "No global Runner picked up this step before the wait window expired."
 
 Damit Sie davon erfahren, bevor ein Runbook es tut, werden die Eigentümer eines Runners, die auf seiner Seite stehen, einmal benachrichtigt, wenn er offline geht, nach 5 Minuten ohne Heartbeat, und einmal, wenn er zurück ist. Ein Runner ohne Eigentümer benachrichtigt die Projektinhaber. Jede Person wählt mit **Runner-Status geändert** unter **Benutzereinstellungen → Benachrichtigungseinstellungen**, wie sie davon erfährt: Anfangs ist es per E-Mail eingeschaltet.
 
@@ -289,14 +289,14 @@ Der Runner liest diese beim Start:
 | `ONEUPTIME_RUNNER_ENABLE_CODE_FIXES` | nein | — | Auf `false` setzen, damit dieser Runner keine KI-Codekorrekturen mehr übernimmt, auch nicht für ein Code-Repository, das ihn auswählt. Das Repository sagt dann, dass dieser Runner keine übernimmt. |
 | `ONEUPTIME_RUNNER_ENABLE_AI_COMMANDS` | nein | — | Auf `false` setzen, damit dieser Runner keine KI-Behebungsbefehle mehr ausführt, egal was das Dashboard sagt. |
 
-## Einen Agenten-Schlüssel rotieren
+## Den Schlüssel eines Runners rotieren
 
 Wenn ein Schlüssel nach außen gelangt, setzen Sie ihn zurück. Der alte Schlüssel funktioniert sofort nicht mehr.
 
 :::steps
 ### Den Schlüssel zurücksetzen
 
-Öffnen Sie den Runner unter **Runbooks → Runbook-Agents**, klicken Sie auf **Runbook-Agent-Schlüssel zurücksetzen** und bestätigen Sie. Der Runner verbindet sich nicht mehr, bis er den neuen Schlüssel hat.
+Öffnen Sie den Runner unter **Runbooks → Runner**, klicken Sie auf **Runner-Schlüssel zurücksetzen** und bestätigen Sie. Der Runner verbindet sich nicht mehr, bis er den neuen Schlüssel hat.
 
 ### Den Container mit dem neuen Schlüssel starten
 
@@ -308,14 +308,14 @@ docker rm -f oneuptime-runner
 
 ### Prüfen, dass er sich wieder verbindet
 
-Unter **Runbooks → Runbook-Agents** wechselt der **Status** des Runners innerhalb einer Minute zurück auf **Verbunden**.
+Unter **Runbooks → Runner** wechselt der **Status** des Runners innerhalb einer Minute zurück auf **Verbunden**.
 :::
 
 ## Berechtigungen
 
-Die Verwaltung von Agenten liegt in der vorhandenen Berechtigungsgruppe Runbooks:
+Die Verwaltung von Runnern liegt in der vorhandenen Berechtigungsgruppe Runbooks:
 
-- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — Agenten-Datensätze verwalten.
+- `CreateRunner`, `EditRunner`, `DeleteRunner`, `ReadRunner` — Runner verwalten.
 - `RunbookAdmin`, `RunbookMember`, `RunbookViewer` (Rollen) — `RunbookAdmin` baut Runbooks, ihre Regeln und die Runner, auf denen sie laufen, und führt sie aus. `RunbookMember` öffnet Runbooks und ihre Läufe und führt sie aus — es startet einen Lauf, schließt seine Schritte ab oder überspringt sie und bricht ihn ab —, erstellt, ändert und löscht aber kein Runbook und keinen Runner. `RunbookViewer` liest Runbooks und ihre Läufe und führt nichts aus. `RunbookAdmin` bündelt alle granularen Berechtigungen oben.
 - Globale Runner gehören zu keinem Projekt: Nur ein Master-Admin fügt einen hinzu, ändert oder entfernt ihn, im Admin-Dashboard. Jeder, der die Runner eines Projekts lesen darf, sieht sie, und **Globale Runner nutzen** auszuschalten erfordert die Berechtigung, das Projekt zu bearbeiten.
 
@@ -323,7 +323,7 @@ Ein Runbook auszulösen (und damit seine Schritte an Runner zu verteilen), erfor
 
 Den Schlüssel eines Runners können nur Projektinhaber, Projektadministratoren und Runbook-Administratoren lesen.
 
-## Agenten-API
+## Die API des Runners
 
 Für Interessierte: Der Runner nutzt diese Endpunkte, eingehängt unter `/runner-ingest`. Der Pfad aus der Zeit vor der Zusammenführung, `/runbook-agent-ingest`, wird für Agenten, die noch nicht neu bereitgestellt wurden, weiterhin bedient, sodass ein Server-Upgrade sie nicht bricht. Sie werden über die ID und den Schlüssel des Runners im JSON-Body (`agentId` und `agentKey`) oder in den Headern `x-agent-id` und `x-agent-key` authentifiziert.
 
@@ -335,7 +335,7 @@ Für Interessierte: Der Runner nutzt diese Endpunkte, eingehängt unter `/runner
 | `POST /job/:jobId/result` | Das Endergebnis einreichen. Wird ignoriert, wenn das Lease bereits weitergegangen ist. |
 | `POST /disconnect` | Sich bei einem sauberen Herunterfahren abmelden. |
 
-Sie sollten diese nicht von Hand aufrufen müssen: Der Runner-Container tut es. Sie sind hier dokumentiert, damit Sie einen eigenen Agenten bauen können, falls Sie eine Einschränkung haben, zu der unserer nicht passt.
+Sie sollten diese nicht von Hand aufrufen müssen: Der Runner-Container tut es. Sie sind hier dokumentiert, damit Sie einen eigenen Runner bauen können, falls Sie eine Einschränkung haben, zu der unserer nicht passt.
 
 ## Fehlerbehebung
 
@@ -347,11 +347,11 @@ Sie sollten diese nicht von Hand aufrufen müssen: Der Runner-Container tut es. 
 **Nie verbunden** bedeutet, dass der Runner sich nie gemeldet hat. **Getrennt** bedeutet, dass er es getan hat, aber nicht in den letzten 5 Minuten.
 :::
 
-:::details Schritte schlagen fehl mit "No runbook agent picked up this step before the wait window expired."
+:::details Schritte schlagen fehl mit "No Runner picked up this step before the wait window expired."
 Der Runner des Schritts hat den Job nicht innerhalb seines Übernahme-Timeouts übernommen. Prüfen Sie, dass der Runner **Verbunden** ist, dass **Führt Runbooks aus** für ihn an ist und dass er nicht mit einem langen Schritt beschäftigt ist: Er führt einen Job nach dem anderen aus, außer Sie erhöhen `ONEUPTIME_RUNNER_CONCURRENCY`. Ein Übernahme-Timeout, das kürzer als das Abfrageintervall ist, schlägt genauso fehl.
 :::
 
-:::details Schritte schlagen fehl mit "The runbook agent stopped responding while this step was running."
+:::details Schritte schlagen fehl mit "The Runner stopped responding while this step was running."
 Der Runner hat den Job übernommen und dann aufgehört, sein Lease zu erneuern: Er ist abgestürzt, wurde neu gestartet oder hat sein Netz verloren. Prüfen Sie, dass er online ist, und prüfen Sie dann das Zielsystem, bevor Sie das Runbook erneut ausführen.
 :::
 
@@ -364,7 +364,7 @@ Der Schritt nennt eine geheime Variable, die seinem Runner die Nutzung nicht erl
 :::
 
 :::details Ein kubectl-Schritt schlägt fehl, weil sein Runner zu alt ist
-Der Schritt ist fehlgeschlagen mit "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." Ein Runner, der älter ist als kubectl-Skripte, kann keines ausführen. Ein Kubernetes-Schritt, der beim Upgrade in ein kubectl-Skript überführt wurde, läuft darauf weiterhin als die Aktion, als die er geschrieben wurde, bis sein Skript oder seine kubeconfig geändert wird. Aktualisieren Sie den Runner, wie [Den Agenten aktuell halten](#5-den-agenten-aktuell-halten) zeigt, und führen Sie das Runbook dann erneut aus.
+Der Schritt ist fehlgeschlagen mit "This kubectl step runs a script, and this Runner is too old to run one, so it was not run." Ein Runner, der älter ist als kubectl-Skripte, kann keines ausführen. Ein Kubernetes-Schritt, der beim Upgrade in ein kubectl-Skript überführt wurde, läuft darauf weiterhin als die Aktion, als die er geschrieben wurde, bis sein Skript oder seine kubeconfig geändert wird. Aktualisieren Sie den Runner, wie [Den Runner aktuell halten](#5-den-runner-aktuell-halten) zeigt, und führen Sie das Runbook dann erneut aus.
 :::
 
 ## Nächste Schritte

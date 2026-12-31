@@ -316,7 +316,7 @@ describe("The marked renderer migration", () => {
     await render(
       <MarkdownContent
         content={
-          "[![runbook diagram](https://example.com/runbook.png)](oneuptime://missing)"
+          "[![runbook diagram](https://example.com/runbook.png)](https://example.com/runbook)"
         }
       />,
     );
@@ -653,4 +653,59 @@ describe("A link to a security case", () => {
     });
     expect(mockOpenCase).not.toHaveBeenCalled();
   });
+});
+
+describe("URI scheme allowlist for external Markdown links", () => {
+  test("blocks unsafe URI schemes and does not invoke Linking.openURL", async () => {
+    const alert: jest.SpyInstance = jest
+      .spyOn(Alert, "alert")
+      .mockImplementation((): void => {});
+
+    for (const [label, href] of [
+      ["pair link", "oneuptime://connect?server=https://evil.example"],
+      ["android intent", "intent://evil/#Intent;scheme=https;end"],
+      ["no number", "tel:"],
+      ["local file", "file:///etc/passwd"],
+      ["script url", "javascript:alert(1)"],
+      ["data url", "data:text/html,<script>alert(1)</script>"],
+    ]) {
+      mockOpenUrl.mockClear();
+      alert.mockClear();
+
+      const view: Awaited<ReturnType<typeof render>> = await render(
+        <MarkdownContent content={`Click [${label}](${href})`} />,
+      );
+
+      await fireEvent.press(screen.getByText(label));
+
+      expect(mockOpenUrl).not.toHaveBeenCalled();
+      expect(alert).toHaveBeenCalledWith(
+        "Link not opened",
+        expect.stringContaining("http/https"),
+      );
+      await view.unmount();
+    }
+  });
+
+  test("allows mailto and http/https links", async () => {
+    await render(
+      <MarkdownContent content="Contact [on-call](mailto:oncall@example.com)." />,
+    );
+
+    await fireEvent.press(screen.getByText("on-call"));
+
+    expect(mockOpenUrl).toHaveBeenCalledWith("mailto:oncall@example.com");
+  });
+
+  test.each(["tel:+15551234567", "sms:+15551234567"])(
+    "opens %s, so a responder reaches the person a runbook names",
+    async (href: string) => {
+      mockOpenUrl.mockClear();
+      await render(<MarkdownContent content={`Reach [on-call](${href}).`} />);
+
+      await fireEvent.press(screen.getByText("on-call"));
+
+      expect(mockOpenUrl).toHaveBeenCalledWith(href);
+    },
+  );
 });

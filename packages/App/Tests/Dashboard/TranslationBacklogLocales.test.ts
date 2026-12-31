@@ -467,7 +467,6 @@ const BACKLOG_WORDS: Readonly<Record<string, ReadonlyArray<string>>> = {
   "Charts and stat tiles": [
     "In",
     "Out",
-    "{{stateName}} in",
     "Not yet {{stateName}}",
     "Create Twilio Config",
     "Disk %",
@@ -724,8 +723,9 @@ describe("German says Gemeldet for Declared", () => {
 
 describe("Japanese Dismiss", () => {
   /*
-   * 非表示 (Hide): it sets a suggestion aside and closes an error banner.
-   * 却下 (Reject) read wrong on the banners (TranslatedLabelsReadRight).
+   * 非表示 (Hide): it puts a notice away and closes an error banner.
+   * 却下 (Reject) read wrong on the banners (TranslatedLabelsReadRight), and
+   * is what turning a suggestion down says (DismissWordsInEveryLanguage).
    */
   test("reads 非表示, to put something away, never 閉じる (Close)", () => {
     expect(valueOf("ja", "Dismiss")).toBe("非表示");

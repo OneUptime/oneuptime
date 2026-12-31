@@ -19,6 +19,13 @@ services:
     # and keeps (see README.md, "Monitoring several arrays"). Leave this
     # line as it is: an upgrade replaces this file, never .env.
     container_name: ${STORAGE_ARRAY_AGENT_CONTAINER_NAME:-oneuptime-storage-array-agent}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       # Which shipped config runs, chosen by STORAGE_ARRAY_COLLECTOR_CONFIG
       # in .env (install.sh sets it, together with COMPOSE_PROFILES):

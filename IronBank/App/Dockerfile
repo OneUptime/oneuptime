@@ -8,8 +8,9 @@
 # of a OneUptime release (rust/Dockerfile.app, --target enterprise), and this
 # copies its compiled `oneuptime` and `oneuptime-healthcheck` binaries, the
 # bundled PostgreSQL client tools, and `/usr/src` (pre-rendered frontends,
-# docs, and agent installers) onto Iron Bank's Debian 12 slim base image. Both
-# use Debian 12 (glibc), with zero Node.js, npm, or TypeScript at runtime.
+# docs, and agent installers) onto Iron Bank's Debian 12 slim base image. The
+# binaries and the tools are Debian 12's builds (glibc), whatever Debian the
+# release's own base is, with zero Node.js, npm, or TypeScript at runtime.
 #
 # The Enterprise Edition is the only edition on Iron Bank. Production use of it
 # needs an Enterprise license (ee/LICENSE). Without one it runs a 14-day
@@ -32,7 +33,7 @@ ARG BASE_TAG=12-slim
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/app:enterprise-18.3.0 AS release
+FROM oneuptime/app:enterprise-19.0.0 AS release
 
 FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 
@@ -68,11 +69,11 @@ COPY --from=release /usr/src /usr/src
 # com.oneuptime.edition.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c"
+LABEL org.opencontainers.image.revision="f8623dbfa367822f14e5190d7f86c935ebf183b0"
 LABEL com.oneuptime.edition="enterprise"
 
-ENV APP_VERSION=18.3.0
-ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
+ENV APP_VERSION=19.0.0
+ENV GIT_SHA=f8623dbfa367822f14e5190d7f86c935ebf183b0
 ENV ONEUPTIME_FILES_ROOT=/usr/src
 ENV PORT=3002
 ENV APP_ROLE=all

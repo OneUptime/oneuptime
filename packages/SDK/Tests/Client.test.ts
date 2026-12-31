@@ -581,4 +581,74 @@ describe("OneUptimeClient.request", () => {
     expect(error.name).toBe("OneUptimeSdkError");
     expect(error.message).toBe("No fetch.");
   });
+
+  test("rejects non-http(s) base URLs, origin-escaping request paths, and path-traversal IDs", async () => {
+    const { fetch, sent } = fakeFetch([]);
+
+    expect(() => {
+      return new OneUptimeClient({ url: "javascript:alert(1)", fetch: fetch });
+    }).toThrow(OneUptimeSdkError);
+
+    expect(() => {
+      return new OneUptimeClient({ url: "not a url", fetch: fetch });
+    }).toThrow(OneUptimeSdkError);
+
+    const client: OneUptimeClient = new OneUptimeClient({
+      url: URL,
+      apiKey: API_KEY,
+      projectId: PROJECT_ID,
+      fetch: fetch,
+    });
+
+    await expect(
+      client.request({ method: "GET", path: "@attacker.example/steal" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    await expect(
+      client.request({ method: "GET", path: "//attacker.example/steal" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    await expect(
+      client.request({ method: "GET", path: "/\\attacker.example/steal" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    await expect(
+      client.request({ method: "GET", path: "/\t/attacker.example/steal" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    await expect(
+      client.request({ method: "GET", path: "/api/\u007f" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    const savedUrl: unknown = (globalThis as { URL?: unknown }).URL;
+    try {
+      (globalThis as { URL?: unknown }).URL = undefined;
+      expect(() => {
+        return new OneUptimeClient({ url: URL, fetch: fetch });
+      }).not.toThrow();
+      expect(() => {
+        return new OneUptimeClient({
+          url: "javascript:alert(1)",
+          fetch: fetch,
+        });
+      }).toThrow(OneUptimeSdkError);
+    } finally {
+      (globalThis as { URL?: unknown }).URL = savedUrl;
+    }
+
+    const model: ModelClient<
+      Incident,
+      keyof typeof IncidentDescriptor.columns & string,
+      keyof typeof IncidentDescriptor.relations & string
+    > = client.model(IncidentDescriptor);
+
+    await expect(model.getItem(".")).rejects.toThrow(OneUptimeSdkError);
+    await expect(model.update("..", { title: "x" })).rejects.toThrow(
+      OneUptimeSdkError,
+    );
+    await expect(model.delete("")).rejects.toThrow(OneUptimeSdkError);
+    await expect(model.delete("   ")).rejects.toThrow(OneUptimeSdkError);
+
+    expect(sent).toHaveLength(0);
+  });
 });

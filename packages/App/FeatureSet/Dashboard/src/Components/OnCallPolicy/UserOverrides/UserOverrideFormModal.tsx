@@ -41,6 +41,9 @@ import UserOverrideEdit, {
   UserOverrideSavedTimes,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideEdit";
 import { UserOverrideTimes } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
+import UserOverrideUtil, {
+  UserOverrideScope,
+} from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
 import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import { translateCreateAction } from "Common/UI/Components/ModelTable/BaseModelTable";
@@ -65,8 +68,10 @@ import React, {
  * ADD OR EDIT ONE USER OVERRIDE (issues #7630, #7631).
  *
  * The one dialog for an override's four rows (UserOverrideForm): Add User
- * Override on a policy's User Overrides page or on the global one, and Edit
- * on each of their rows and on a schedule's active overrides card.
+ * Override on a policy's User Overrides page or on the global one - and,
+ * with a choice of where it applies above the rows, from a schedule
+ * (ScheduleOverrideFormModal) - and Edit on each of their rows and on a
+ * schedule's active overrides card.
  *
  *   - Adding, it asks the four, with you away and starting now - or on the
  *     window a "Get cover" link asked for.
@@ -80,14 +85,15 @@ import React, {
  * Notice): another override of the same person in the same scope keeps it
  * from being saved - the form says to change the times, and is not sent -
  * and "Edit that override" opens that one instead, in this dialog's place
- * (onEditOverride). One of the other scope is allowed, and said plainly.
+ * (onEditOverride). One of another scope is allowed, and said plainly.
  */
 
 // The override an Edit dialog opens on, as the list it was opened from read it.
 export interface UserOverrideEditTarget {
   id: string;
-  // Its policy, or null for a global override.
+  // The one policy or the one schedule it is for; both null for a global override.
   onCallDutyPolicyId: string | null;
+  onCallDutyPolicyScheduleId: string | null;
   startsAt: Date;
   endsAt: Date;
   /*
@@ -118,6 +124,8 @@ export const toUserOverrideEditTarget: (
   return {
     id: id,
     onCallDutyPolicyId: override.onCallDutyPolicyId?.toString() || null,
+    onCallDutyPolicyScheduleId:
+      override.onCallDutyPolicyScheduleId?.toString() || null,
     startsAt: OneUptimeDate.fromString(override.startsAt),
     endsAt: OneUptimeDate.fromString(override.endsAt),
     awayName: endNow?.awayName,
@@ -128,8 +136,12 @@ export const toUserOverrideEditTarget: (
 export interface ComponentProps {
   // Editing this override; adding one when left out.
   overrideToEdit?: UserOverrideEditTarget | undefined;
-  // Where an added override goes: this policy, or every policy when left out.
+  /*
+   * Where an added override goes: this one policy, or this one schedule -
+   * every policy when both are left out.
+   */
   onCallDutyPolicyId?: ObjectID | undefined;
+  onCallDutyPolicyScheduleId?: ObjectID | undefined;
   // What an Add starts on instead of now: a Get cover link's window.
   initialTimes?: { startsAt: Date; endsAt: Date } | undefined;
   /*
@@ -151,8 +163,8 @@ export interface ComponentProps {
    */
   timezone?: string | undefined;
   /*
-   * Optional element drawn above the form fields (for example, the Scope
-   * selector when creating an override from a schedule's Overrides tab).
+   * Drawn above the form's rows: the choice of where it applies, for one
+   * added from a schedule (ScheduleOverrideFormModal).
    */
   beforeFormElement?: ReactElement | undefined;
 }
@@ -184,11 +196,17 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
     ? {
         id: editTarget.id,
         onCallDutyPolicyId: editTarget.onCallDutyPolicyId,
+        onCallDutyPolicyScheduleId: editTarget.onCallDutyPolicyScheduleId,
         saved: saved,
       }
     : {
         onCallDutyPolicyId: props.onCallDutyPolicyId?.toString() || null,
+        onCallDutyPolicyScheduleId:
+          props.onCallDutyPolicyScheduleId?.toString() || null,
       };
+
+  // One schedule, one policy or every policy: what the form's words depend on.
+  const scope: UserOverrideScope = UserOverrideUtil.getScope(target);
 
   /*
    * For a reader who manages the user overrides of their own team's people
@@ -198,7 +216,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
    */
   const teamLimit: UserOverrideTeamLimit | null = getUserOverrideTeamLimit({
     action: editTarget ? ModelAction.Update : ModelAction.Create,
-    isGlobal: !target.onCallDutyPolicyId,
+    isGlobal: scope === UserOverrideScope.Global,
   });
 
   const teamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
@@ -273,6 +291,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       return getUserOverrideFormFields<OnCallDutyPolicyUserOverride>({
         currentUserId: currentUserId,
         awayUserId: props.initialAwayUserId,
+        scope: scope,
         editing: saved ? { saved: saved, now: openedAt } : undefined,
         teamLimit: formTeamLimit,
         isKnownOverlap: (values: unknown): boolean => {
@@ -331,6 +350,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
       props.initialAwayUserId,
       editTarget?.id,
       props.onCallDutyPolicyId?.toString(),
+      props.onCallDutyPolicyScheduleId?.toString(),
       teamLimitSignature,
     ]);
 
@@ -395,6 +415,7 @@ const UserOverrideFormModal: FunctionComponent<ComponentProps> = (
         return prepareUserOverrideForCreate(item, {
           projectId: ProjectUtil.getCurrentProjectId()!,
           onCallDutyPolicyId: props.onCallDutyPolicyId,
+          onCallDutyPolicyScheduleId: props.onCallDutyPolicyScheduleId,
         });
       }}
       onBeforeUpdate={async (

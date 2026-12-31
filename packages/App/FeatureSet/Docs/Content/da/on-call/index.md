@@ -28,7 +28,7 @@ flowchart TB
 1. En ny hændelse, advarsel eller episode kører straks sine vagtpolitikker: dem, der er valgt på den, og dem, dens vagtregler tilføjer. Hver politik kører for sig. En vagtregel sat til **Kun i arbejdstiden** lader de politikker, den tilføjer, vente, til arbejdstiden begynder.
 2. En politiks første eskaleringsregel tilkalder med det samme: den, der har vagt i dens vagtplaner lige nu, hvert medlem af dens teams og de personer, den nævner.
 3. Er en af dem fraværende, sender en brugertilsidesættelse tilkaldet til den person, der dækker for dem, eller springer dem over.
-4. Hver person nås via sine personlige vagtregler: hvilken af deres metoder der prøves, og efter hvor lang tid. Et tilkald uden regel når dem alligevel på de metoder, de har bekræftet.
+4. Hver person nås, som deres »Sådan når man mig« siger: hvilken af deres metoder der prøves, og efter hvor lang tid. Et tilkald uden regel når dem alligevel på de metoder, de har bekræftet.
 5. Kvitterer ingen, før reglens ventetid er gået, tilkalder den næste regel. Efter den sidste starter politikken forfra, hvis den gentages, og ellers stopper den.
 
 At kvittere for eller løse hændelsen, advarslen eller episoden stopper alle politikker, der stadig tilkalder for den. OneUptime fører kørende politikker et skridt videre hvert minut og registrerer hver kørsel, regel for regel, i **Udførelseslogs**.
@@ -51,7 +51,7 @@ Se [Ordliste](/docs/introduction/glossary) for de ord, der bruges på tværs af 
 | Sådan når man mig | Hvordan én person nås: hvilken metode, og efter hvor lang tid | [Sådan når man mig](/docs/notifications/on-call-rules) |
 | Politik for indgående opkald | Et telefonnummer, der ringer til den, der har vagt | [Politik for indgående opkald](/docs/on-call/incoming-call-policy) |
 
-Politikker, eskaleringsregler, vagtplaner og tilsidesættelser hører til projektet, under **Vagt**. Notifikationsmetoder og personlige vagtregler hører til hver person, under **Brugerindstillinger**: en administrator kan se nogens opsætning, men kun personen selv kan bekræfte sin telefon eller e-mail. Se [Sådan når OneUptime dig](/docs/notifications/index).
+Politikker, eskaleringsregler, vagtplaner og tilsidesættelser hører til projektet, under **Vagt**. Notifikationsmetoder og »Sådan når man mig« hører til hver person, under **Brugerindstillinger**: en administrator kan se nogens opsætning, men kun personen selv kan bekræfte sin telefon eller e-mail. Se [Sådan når OneUptime dig](/docs/notifications/index).
 
 ## Opsæt vagt
 
@@ -87,16 +87,16 @@ Et projekts første politik kan gøre det allerede, når den oprettes: lad **Udl
 | Sektion | Sider |
 | --- | --- |
 | **Politikker** | **Vagtpolitikker**, **Parathed**: hvem dine politikker faktisk kan nå, og **Indgående opkaldspolitikker**: et telefonnummer, der ringer til den, der har vagt |
-| **Tidsplaner** | **Vagtplaner**, **Tidslinje for vagtplaner**, **Brugertilsidesættelser**: hvem der dækker for nogen, mens de er fraværende, **Helligdagskalendere**: helligdage registreret én gang for de lag og arbejdstider, der springer dem over, og **Kalenderfeeds** |
+| **Vagtplaner** | **Vagtplaner**, **Tidslinje for vagtplaner**, **Brugertilsidesættelser**: hvem der dækker for nogen, mens de er fraværende, **Helligdagskalendere**: helligdage registreret én gang for de lag og arbejdstider, der springer dem over, og **Kalenderfeeds** |
 | **Avanceret** | **Udførelseslogs** og **Arkiverede politikker** |
 | **Rapporter** | **Brugerens vagttid**: hvor længe hver person havde vagt |
 | **Arbejdsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: regler, der sender vagthændelser til en kanal |
-| **Indstillinger** | **Brugerdefinerede felter**, **Etiketregler** og **Ejerregler** |
+| **Indstillinger** | **Brugerdefinerede felter**, **Etiketregler**, **Ejerregler** og **Sms- og opkaldsgrænser**: hvor mange sms'er og opkald en storm af advarsler sender til én person |
 | **Udvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: vagt sat op fra kode |
 
-**Politikker** og **Tidsplaner** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** viser de chatværktøjer, projektet har forbundet, eller **Forbind et arbejdsområde**, når det ikke har nogen.
+**Politikker** og **Vagtplaner** er åbne; de andre sektioner starter foldet sammen, og en sektion åbner af sig selv, når du er på en af dens sider. **Arbejdsområde** viser de chatværktøjer, projektet har forbundet, eller **Forbind et arbejdsområde**, når det ikke har nogen.
 
-Når du har vagt for en politik, viser klokken øverst til højre det. Klik på den for at åbne **Mine vagtpolitikker**: alle politikker, du har vagt for, i alle dine projekter, og om du er nævnt direkte, via et team eller via en vagtplan.
+Mens du har vagt for en politik, i et hvilket som helst af dine projekter, står der **På vagt** i topbjælken. På en lille skærm er det et grønt telefonrør. Klik på det for at åbne **Mine vagtpolitikker**: alle politikker, du har vagt for, i alle dine projekter, og om du er nævnt direkte, via et team eller via en vagtplan.
 
 ## Fejlfinding
 
@@ -109,7 +109,7 @@ Når du har vagt for en politik, viser klokken øverst til højre det. Klik på 
 :::
 
 :::details En person på ferie bliver stadig tilkaldt
-Tilføj en brugertilsidesættelse med personen under **Hvem er fraværende?**. En under **Vagt → Tidsplaner → Brugertilsidesættelser** gælder for alle politikker; en på en politiks egen side **Brugertilsidesættelser** gælder kun for den politik. Se [Brugertilsidesættelser](/docs/on-call/user-overrides).
+Tilføj en brugertilsidesættelse med personen under **Hvem er fraværende?**. En på en vagtplans side **Tilsidesættelser** gælder kun for den vagtplan; en under **Vagt → Vagtplaner → Brugertilsidesættelser** gælder for alle politikker; en på en politiks egen side **Brugertilsidesættelser** gælder kun for den politik. Se [Brugertilsidesættelser](/docs/on-call/user-overrides).
 :::
 
 ## Næste trin

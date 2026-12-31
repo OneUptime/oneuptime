@@ -442,8 +442,8 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
             {translator.translateTemplate(
               "Showing {{matchCount}} of {{totalCount}} {{siteType}} at this level",
               {
-                matchCount: props.localMatchCount,
-                totalCount: props.localTotalCount,
+                matchCount: translator.formatNumber(props.localMatchCount),
+                totalCount: translator.formatNumber(props.localTotalCount),
                 siteType: (props.localTotalCount === 1
                   ? props.childTypeLabel
                   : pluralizeSiteType(props.childTypeLabel)
@@ -551,7 +551,7 @@ const SiteSearchBox: FunctionComponent<ComponentProps> = (
                            */
                           <span
                             className="h-1.5 w-1.5 flex-shrink-0 rounded-full border border-gray-400"
-                            title={translator.translateText("Not reporting")}
+                            title={translator.translateText("No status yet")}
                           />
                         )}
                         <span className="truncate text-sm font-medium text-gray-900">

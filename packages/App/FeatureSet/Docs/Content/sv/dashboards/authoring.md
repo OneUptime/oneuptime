@@ -47,7 +47,7 @@ Varje infrastrukturmall visar bara sin egen sorts resurs, genom sin variabels [R
 
 ## Redigera och spara
 
-En instrumentpanel öppnas i visningsläge, för läsning. För att ändra den öppnar du **⋯**-menyn i dess verktygsfält och väljer **Redigera instrumentpanel**. Verktygsfältet visar **Redigerar** bredvid namnet och byter ut tidsintervallet och de andra kontrollerna mot **Lägg till widget**, **Variabler**, **Avbryt** och **Spara ändringar**, med en rad under dem för instrumentpanelens **Standardtidsintervall** och **Standard för automatisk uppdatering**.
+En instrumentpanel öppnas i visningsläge, för läsning. För att ändra den öppnar du **⋯**-menyn i dess verktygsfält och väljer **Redigera instrumentpanel**. Verktygsfältet visar **Redigerar** bredvid namnet och byter ut tidsintervallet och de andra kontrollerna mot **Lägg till widget**, **Variabler**, **Avbryt** och **Spara ändringar**, med en rad under dem för instrumentpanelens **Standardtidsintervall**, **Standard för automatisk uppdatering** och **Radhöjd**.
 
 ```mermaid title="Från att läsa en instrumentpanel till att ändra den, och tillbaka"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Dina ändringar är bara dina tills du sparar dem. Inget sparas medan du redigerar, så andra ser fortfarande instrumentpanelen som den var. Så fort du ändrar något visar verktygsfältet **Osparade ändringar** där det stod **Redigerar**.
 
-- **Spara ändringar** sparar widgetarna, deras placeringar och storlekar, variablerna samt standardtidsintervallet och standarden för automatisk uppdatering, allt på en gång, och går tillbaka till visningsläge. Om sparandet nekas, till exempel för att du har förlorat behörigheten under tiden, stannar du i redigeringsläge med dina ändringar, och orsaken visas ovanför rutnätet.
+- **Spara ändringar** sparar widgetarna, deras placeringar och storlekar, variablerna, standardtidsintervallet, standarden för automatisk uppdatering och radhöjden, allt på en gång, och går tillbaka till visningsläge. Om sparandet nekas, till exempel för att du har förlorat behörigheten under tiden, stannar du i redigeringsläge med dina ändringar, och orsaken visas ovanför rutnätet.
 - **Avbryt** går tillbaka till visningsläge. Om du har ändrat något frågar den först, eftersom den kastar dina ändringar: **Kasta ändringar** går tillbaka till instrumentpanelen som den sparades, och **Fortsätt redigera** tar dig tillbaka till ditt arbete.
 
 Att lämna instrumentpanelen med osparade ändringar frågar också först. En länk i sidomenyn, brödsmulorna eller det övre fältet, eller webbläsarens bakåt- och framåtknappar, öppnar **Lämna utan att spara?** med tre val: **Spara ändringar** sparar instrumentpanelen och går sedan vidare till sidan du var på väg till, **Fortsätt redigera** stannar på instrumentpanelen med dina ändringar, och **Kasta ändringar** går vidare utan att spara. Avvisas sparandet stannar du på instrumentpanelen, och frågan säger varför. Stänger eller laddar du om fliken frågar webbläsaren med sin egen dialogruta. En instrumentpanel som du öppnade för redigering och inte ändrade frågar ingenting, och inte heller en som du just har sparat.
@@ -93,9 +93,11 @@ Dra widgeten för att flytta den, och dra i dess kanter eller hörn för att än
 
 Arbetsytan är ett rutnät som är tolv kolumner brett. Widgetar fäster mot det, och sidan växer nedåt när du lägger till rader. Medan du drar en widget visar en streckad kontur var den kommer att hamna, med dess kolumn och rad; medan du ändrar storlek på en visar konturen dess storlek i rutnätsenheter. Widgetar som är i vägen flyttar på sig, så två widgetar överlappar aldrig.
 
-Varje sorts widget har en minsta storlek, så att det den ritar förblir läsbart: ett diagram är minst sex kolumner brett och tre rader högt, medan ett enda tal får plats i en cell.
+Varje sorts widget har en minsta storlek, så att det den ritar förblir läsbart: ett diagram, en lista eller en tabell behöver tre kolumner och två rader, medan ett enda tal får plats i en cell. I en liten widget kommer det den är till för först: ett diagram utelämnar sin sökning och sortering, och en lista eller en tabell rullas inne i widgeten.
 
 Rutnätet är lika brett som skärmen. På en smalare skärm blir dess kolumner smalare och dess rader behåller sin höjd. På en telefon visas widgetarna under varandra, var och en lika bred som skärmen, i den ordning de står i rutnätet: rad för rad uppifrån och, inom en rad, från vänster till höger. Ett diagram ritas högre där, så att dess kurva får plats. När du redigerar på en telefon ser du rutnätet, som går att rulla i sidled.
+
+På en bredare skärm växer raderna med kolumnerna, så varje widget ritas större. Vill du i stället se fler rader på en gång där, ställer du **Radhöjd** på **Kompakt** medan du redigerar: en rad är då lika låg på alla skärmar som på en bärbar dator, för alla som öppnar instrumentpanelen och även på dess offentliga sida. Med **Standard**, som varje instrumentpanel har tills du ändrar det, växer raderna med skärmen.
 
 För att ändra en widget senare klickar du på den medan du redigerar. Dess inställningar öppnas igen, med två knappar till längst ned:
 
@@ -114,9 +116,9 @@ Tidsintervallväljaren, variablerna och den automatiska uppdateringen visas så 
 
 ### Instrumentpanelens standarder
 
-Medan du redigerar instrumentpanelen anger raden under verktygsfältets knappar vad alla öppnar den med: **Standardtidsintervall**, en förinställning från de senaste 5 minuterna till de senaste 3 månaderna, och **Standard för automatisk uppdatering**. **Spara ändringar** sparar dem med resten av instrumentpanelen, för ditt team och för besökarna på dess offentliga länk. En egen start och ett eget slut kan inte vara en standard: instrumentpanelen skulle stå kvar på det ögonblicket för alltid. Raden visas så snart instrumentpanelen har en widget.
+Medan du redigerar instrumentpanelen anger raden under verktygsfältets knappar vad alla öppnar den med: **Standardtidsintervall**, en förinställning från de senaste 5 minuterna till de senaste 3 månaderna, **Standard för automatisk uppdatering** och [**Radhöjd**](#widgetar-i-rutnätet). **Spara ändringar** sparar dem med resten av instrumentpanelen, för ditt team och för besökarna på dess offentliga länk. En egen start och ett eget slut kan inte vara en standard: instrumentpanelen skulle stå kvar på det ögonblicket för alltid. Raden visas så snart instrumentpanelen har en widget.
 
-Instrumentpaneler som sparades före de här inställningarna öppnas på den senaste timmen, med den automatiska uppdatering de hade. Via API:et och Terraform ligger båda i instrumentpanelens `dashboardViewConfig`: `timeRange`, en förinställning stavad som i API-referensen, till exempel `Past 1 Day`, och `refreshInterval`, till exempel `1m`. Alla andra värden avvisas.
+Instrumentpaneler som sparades före de här inställningarna öppnas på den senaste timmen, med den automatiska uppdatering de hade och rader i standardhöjd. Via API:et och Terraform ligger alla tre i instrumentpanelens `dashboardViewConfig`: `timeRange`, en förinställning stavad som i API-referensen, till exempel `Past 1 Day`, `refreshInterval`, till exempel `1m`, och `rowHeight`, som är `Standard` eller `Compact`. Alla andra värden avvisas.
 
 ### Dina egna val
 

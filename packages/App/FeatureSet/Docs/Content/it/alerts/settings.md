@@ -69,6 +69,7 @@ Le condizioni di una regola decidono su quali avvisi agisce, e si leggono come f
 | Condizione                                                    | Confronta con                                                                                                  |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitor**, **Gravità degli avvisi**, **Etichette dell'avviso**, **Etichette del monitor** | **Ha uno qualsiasi di**, **Ha tutti i** o **Non ha nessuno di**, rispetto ai valori che scegliete.     |
+| **Tipo di monitor**, nelle regole delle etichette, del proprietario, di privacy e di raggruppamento | **Uguale a** o **Diverso da**, rispetto al tipo che scegliete. |
 | **Titolo dell'avviso**, **Descrizione dell'avviso**, **Nome del monitor**, **Descrizione del monitor** | **Contiene**, **Non contiene**, **Uguale a**, **Diverso da**, **Inizia con**, **Termina con**, senza distinguere maiuscole e minuscole, oppure **Corrisponde al pattern** e **Non corrisponde al pattern**, per un'espressione regolare o un carattere jolly `*`. |
 
 Con due o più condizioni, scegliete **Soddisfa tutte**, dove ognuna deve valere, oppure **Soddisfa almeno una**, dove ne basta una. Le regole degli episodi corrispondono invece a gravità, etichette, titolo e descrizione di un episodio.

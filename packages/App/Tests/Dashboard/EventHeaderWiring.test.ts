@@ -198,23 +198,25 @@ describe("the placeholders", () => {
   test.each([
     [
       "Components/Incident/ChangeState.tsx",
-      '<EventHeaderSkeletontestId="incident-state-placeholder"loadingText="Loadingincidentstatus"buttonCount={2}factCount={4}/>',
+      '<EventHeaderSkeletontestId="incident-state-placeholder"loadingText="Loadingincidentstatus"buttonCount={2}quietActionCount={1}factCount={2}/>',
     ],
     [
       "Components/Alert/ChangeState.tsx",
-      '<EventHeaderSkeletontestId="alert-state-placeholder"loadingText="Loadingalertstatus"buttonCount={3}factCount={4}/>',
+      // Declare Incident and Add Note, quiet, after the buttons.
+      '<EventHeaderSkeletontestId="alert-state-placeholder"loadingText="Loadingalertstatus"buttonCount={2}quietActionCount={2}factCount={2}/>',
     ],
     [
       "Components/ScheduledMaintenance/ChangeState.tsx",
-      '<EventHeaderSkeletontestId="scheduled-maintenance-state-loading"loadingText={SCHEDULED_MAINTENANCE_STATE_LOADING_TEXT}buttonCount={2}factCount={4}/>',
+      '<EventHeaderSkeletontestId="scheduled-maintenance-state-loading"loadingText={SCHEDULED_MAINTENANCE_STATE_LOADING_TEXT}buttonCount={2}quietActionCount={1}factCount={3}/>',
     ],
     [
       "Components/EpisodeView/EpisodeHeader.tsx",
-      '<EventHeaderSkeletontestId="episode-header-skeleton"loadingText={props.loadingText||"Loadingepisode"}buttonCount={2}factCount={5}/>',
+      '<EventHeaderSkeletontestId="episode-header-skeleton"loadingText={props.loadingText||"Loadingepisode"}buttonCount={2}quietActionCount={1}factCount={3}/>',
     ],
     [
       "Components/EventView/EventOverviewSkeleton.tsx",
-      '<EventHeaderSkeletontestId="event-overview-skeleton-hero"/>',
+      // A monitor's and an SLO's page, which have figures, open on a headline.
+      '<EventHeaderSkeletontestId="event-overview-skeleton-hero"hasHeadline={Boolean(props.statCount)}/>',
     ],
   ])("%s draws the header's own placeholder", (file: string, usage: string) => {
     expect(readCode(file)).toContain(usage);
@@ -286,7 +288,7 @@ describe("each kind keeps its own facts", () => {
     );
   });
 
-  test("a scheduled maintenance event names its owners, its status pages, each a link, and who created it", () => {
+  test("a scheduled maintenance event says when it is planned for, and names its owners and its status pages, each a link", () => {
     const page: string = readCode(
       "Pages/ScheduledMaintenanceEvents/View/Index.tsx",
     );
@@ -302,18 +304,48 @@ describe("each kind keeps its own facts", () => {
       '<EventFactLinksdataTestId="event-status-page-links"',
     );
     expect(page).toContain("RouteMap[PageMap.STATUS_PAGE_VIEW]asRoute");
-    expect(page).toContain("value:<PersonFactValuename={createdByName}/>,");
-    // Its window stays in the stat bar under the header.
-    expect(page).toContain("<ScheduledMaintenanceWindowStats");
+    // When it is planned for, first of them (#22021).
+    expect(page.indexOf("<PlannedWindowFactstartsAt={eventStartsAt}")).not.toBe(
+      -1,
+    );
+    expect(page.indexOf("<PlannedWindowFact")).toBeLessThan(
+      page.indexOf("heroFacts.push(ownersFact);"),
+    );
+    // Who created it stands under its first state, in the header's strip.
+    expect(page).toContain(
+      "openedBy={{user:scheduledMaintenance?.createdByUser}}",
+    );
+    expect(page).not.toContain('label:"Createdby"');
   });
+
+  /*
+   * One strip of states, with the times of each, in place of a card of times
+   * under the header (#22021).
+   */
+  test.each([
+    "Components/Incident/ChangeState.tsx",
+    "Components/Alert/ChangeState.tsx",
+    "Components/IncidentEpisode/ChangeState.tsx",
+    "Components/AlertEpisode/ChangeState.tsx",
+    "Components/ScheduledMaintenance/ChangeState.tsx",
+  ])(
+    "%s hands the strip the record's timeline and who opened it",
+    (file: string) => {
+      expect(readCode(file)).toMatch(
+        /progress=\{\{entries:(?:state|timeline)Entries,.*?openedBy:(?:props\.openedBy|\{user:)/,
+      );
+    },
+  );
 });
 
 describe("the header's menus", () => {
   test("are drawn over the page: the header is a size container, which a menu inside it could not leave", () => {
     const panel: string = readCode("Components/EventView/EventStatusPanel.tsx");
 
-    // Open channel's menu, and the ⋯ of the other states.
-    expect(countOf(panel, "<MoreMenutext=")).toBe(2);
+    // Open channel's menu, and the other states' on the main button.
+    expect(countOf(panel, "<MoreMenu")).toBe(
+      2 + countOf(panel, "<MoreMenuItem") + countOf(panel, "<MoreMenuSection"),
+    );
     expect(countOf(panel, "isMenuPortaled={true}")).toBe(2);
   });
 });

@@ -127,7 +127,7 @@ async fn authorize_compatible_read(
 }
 
 /// [`authorize_compatible_read`], and one of the requests of the project it reads.
-async fn authorize_request(
+pub(super) async fn authorize_request(
     state: &AnalyticsApiState,
     headers: &RequestCaller,
     api: CompatibleQueryApi,

@@ -24,6 +24,7 @@ import {
   serializeSameAsEnglish,
 } from "../../FeatureSet/Dashboard/scripts/i18n/LocaleStatus";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
+import { spawnSync, SpawnSyncReturns } from "child_process";
 import fs from "fs";
 import os from "os";
 import path from "path";
@@ -154,14 +155,14 @@ describe("i18n:extract", () => {
       "{{count}} monitors": "{{count}} monitors",
       "{{count}} monitors_one": "{{count}} monitor",
     });
-    // New keys go at the end, sorted; a new nested object after the others.
+    // New keys go beside their neighbours; a new nested object after the others.
     expect(Object.keys(english)).toEqual([
       "common",
       "commandPalette",
-      "Monitors",
       "Every monitor in the project.",
       "Monitor",
       "Monitor Type",
+      "Monitors",
       "No monitors yet.",
       "Refresh",
       "Refresh now",
@@ -327,11 +328,49 @@ describe("i18n:check", () => {
 
     german["Monitors"] = "Monitors";
     write("Locales/de.json", serializeLocale(german));
+    runCheck(context());
+    expect(printed()).toContain("1 more untranslated");
 
     const result: CheckResult = getCheckResult(context());
 
     expect(result.exitCode).toBe(1);
     expect(result.locales[0]?.baselineRegression).toBe(1);
+  });
+
+  test("fails on a new sentence until each language has it in its own words", () => {
+    runBaseline(context());
+
+    const progress: string = read("i18n/Progress/de.json");
+
+    write("src/Pages/New.tsx", `const a = <p title="New here">Text</p>;`);
+    runExtract(context());
+
+    expect(
+      getCheckResult(context()).locales.map(
+        (locale: CheckResult["locales"][number]) => {
+          return locale.baselineRegression;
+        },
+      ),
+    ).toEqual([2, 2]);
+
+    for (const locale of ["de", "ru"]) {
+      const file: string = path.join(repository, `${locale}.json`);
+
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ "New here": `Neu ${locale}`, Text: `T ${locale}` }),
+      );
+      output = [];
+      expect(runApply(context(), { locale: locale, file: file }).exitCode).toBe(
+        0,
+      );
+      // There is nothing to record, so nobody changes the progress files.
+      expect(printed()).not.toContain("i18n:baseline");
+    }
+
+    expect(getCheckResult(context()).exitCode).toBe(0);
+    runBaseline(context());
+    expect(read("i18n/Progress/de.json")).toBe(progress);
   });
 
   test("fails on a file that is not JSON", () => {
@@ -418,6 +457,9 @@ describe("i18n:export and i18n:apply", () => {
     ).toBe("Abmelden");
     // Still canonical and still sound.
     expect(getCheckResult(context(), { locales: ["de"] }).exitCode).toBe(0);
+    expect(printed()).toContain(
+      "Run npm run i18n:baseline -- --locale de to record the progress.",
+    );
   });
 
   test("records a value that reads the same in the language", () => {
@@ -458,11 +500,11 @@ describe("i18n:baseline", () => {
     output = [];
   });
 
-  test("records each locale's keys and untranslated count", () => {
+  test("records each locale's untranslated count", () => {
     expect(runBaseline(context())).toBe(0);
     expect(read("i18n/Progress/de.json")).toBe(
       serializeLocaleProgress({
-        baseline: { keys: 11, untranslated: 9 },
+        baseline: { untranslated: 9 },
         sameAsEnglish: [],
       }),
     );
@@ -472,10 +514,7 @@ describe("i18n:baseline", () => {
   test("keeps a locale's same-as-English list", () => {
     write(
       "i18n/Progress/de.json",
-      serializeLocaleProgress({
-        baseline: { keys: 0, untranslated: 0 },
-        sameAsEnglish: ["Refresh"],
-      }),
+      serializeLocaleProgress({ sameAsEnglish: ["Refresh"] }),
     );
 
     runBaseline(context(), { locales: ["de"] });
@@ -483,7 +522,7 @@ describe("i18n:baseline", () => {
     expect(
       readLocaleProgress("de", path.join(trackingDirectory(), "Progress")),
     ).toEqual({
-      baseline: { keys: 11, untranslated: 8 },
+      baseline: { untranslated: 8 },
       sameAsEnglish: ["Refresh"],
     });
   });
@@ -498,7 +537,7 @@ describe("i18n:baseline", () => {
     output = [];
 
     expect(runBaseline(context(), { locales: ["de"] })).toBe(1);
-    expect(printed()).toContain("1 translations were lost");
+    expect(printed()).toContain("1 more are untranslated than at the baseline");
     expect(runBaseline(context(), { locales: ["de"], force: true })).toBe(0);
   });
 
@@ -510,6 +549,242 @@ describe("i18n:baseline", () => {
 
     expect(runBaseline(context(), { locales: ["de"] })).toBe(1);
     expect(printed()).toContain("fix its 1 problems first");
+  });
+});
+
+/*
+ * Every new sentence changes all the locale files. Two branches that each
+ * added one conflicted in each of them, at the end of the file, and in each
+ * progress file, at the number of keys (#22185).
+ */
+describe("two branches that each add a sentence", () => {
+  const FILES: Array<string> = [
+    "Locales/en.json",
+    "Locales/de.json",
+    "Locales/ru.json",
+    "i18n/Progress/de.json",
+    "i18n/Progress/ru.json",
+  ];
+
+  const allFiles: () => Record<string, string> = (): Record<string, string> => {
+    return Object.fromEntries(
+      FILES.map((file: string): [string, string] => {
+        return [file, read(file)];
+      }),
+    );
+  };
+
+  const restore: (files: Record<string, string>) => void = (
+    files: Record<string, string>,
+  ): void => {
+    for (const [file, text] of Object.entries(files)) {
+      write(file, text);
+    }
+  };
+
+  /*
+   * The files after a branch's change, as its author makes it: the page, then
+   * extract, apply for each language, the names that read the same in German,
+   * and the baseline.
+   */
+  const onABranch: (data: {
+    page: string;
+    sentence: string;
+    sameInGerman?: string;
+  }) => Record<string, string> = (data: {
+    page: string;
+    sentence: string;
+    sameInGerman?: string;
+  }): Record<string, string> => {
+    write(
+      data.page,
+      `const a = <p title="${data.sentence}">${data.sameInGerman || ""}</p>;`,
+    );
+    runExtract(context());
+
+    const file: string = path.join(repository, "translations.json");
+
+    for (const locale of ["de", "ru"]) {
+      const words: Record<string, string> = {
+        [data.sentence]: `${locale}: ${data.sentence}`,
+      };
+
+      if (data.sameInGerman && locale === "ru") {
+        words[data.sameInGerman] = `ru: ${data.sameInGerman}`;
+      }
+
+      fs.writeFileSync(file, JSON.stringify(words));
+      runApply(context(), { locale: locale, file: file });
+    }
+
+    if (data.sameInGerman) {
+      fs.writeFileSync(
+        file,
+        JSON.stringify({ [data.sameInGerman]: data.sameInGerman }),
+      );
+      runApply(context(), { locale: "de", file: file, sameAsEnglish: true });
+    }
+
+    expect(runBaseline(context())).toBe(0);
+
+    return allFiles();
+  };
+
+  // What git makes of each file, and in which it finds a conflict.
+  const mergeByGit: (data: {
+    base: Record<string, string>;
+    ours: Record<string, string>;
+    theirs: Record<string, string>;
+  }) => { files: Record<string, string>; conflicts: Array<string> } = (data: {
+    base: Record<string, string>;
+    ours: Record<string, string>;
+    theirs: Record<string, string>;
+  }): { files: Record<string, string>; conflicts: Array<string> } => {
+    const files: Record<string, string> = {};
+    const conflicts: Array<string> = [];
+
+    for (const file of FILES) {
+      write("merge/ours", data.ours[file] as string);
+      write("merge/base", data.base[file] as string);
+      write("merge/theirs", data.theirs[file] as string);
+
+      const merged: SpawnSyncReturns<string> = spawnSync(
+        "git",
+        [
+          "merge-file",
+          "-p",
+          ...["-L", "HEAD", "-L", "base", "-L", "origin/main"],
+          ...["ours", "base", "theirs"],
+        ],
+        { cwd: path.join(repository, "merge"), encoding: "utf8" },
+      );
+
+      files[file] = merged.stdout;
+
+      if (merged.status !== 0) {
+        conflicts.push(file);
+      }
+    }
+
+    return { files: files, conflicts: conflicts };
+  };
+
+  let base: Record<string, string> = {};
+
+  beforeEach(() => {
+    runExtract(context());
+    runBaseline(context());
+    base = allFiles();
+  });
+
+  test("git merges them by itself", () => {
+    const ours: Record<string, string> = onABranch({
+      page: "src/Pages/Ours.tsx",
+      sentence: "Each probe checks it.",
+      sameInGerman: "Name",
+    });
+
+    restore(base);
+    fs.rmSync(path.join(repository, "src/Pages/Ours.tsx"));
+
+    const theirs: Record<string, string> = onABranch({
+      page: "src/Pages/Theirs.tsx",
+      sentence: "Remove this monitor?",
+    });
+    const merged: ReturnType<typeof mergeByGit> = mergeByGit({
+      base,
+      ours,
+      theirs,
+    });
+
+    expect(merged.conflicts).toEqual([]);
+
+    restore(merged.files);
+    write(
+      "src/Pages/Ours.tsx",
+      `const a = <p title="Each probe checks it.">Name</p>;`,
+    );
+
+    // It is what one extraction over both branches writes.
+    expect(runExtract(context()).changedFiles).toEqual([]);
+    expect(getCheckResult(context()).exitCode).toBe(0);
+    expect(readJson("Locales/de.json")).toMatchObject({
+      "Each probe checks it.": "de: Each probe checks it.",
+      "Remove this monitor?": "de: Remove this monitor?",
+      Name: "Name",
+    });
+  });
+
+  test("where the two sort side by side, extract settles the languages and the lists", () => {
+    const ours: Record<string, string> = onABranch({
+      page: "src/Pages/Ours.tsx",
+      sentence: "Remove this monitor?",
+      sameInGerman: "Stack",
+    });
+
+    restore(base);
+    fs.rmSync(path.join(repository, "src/Pages/Ours.tsx"));
+
+    const theirs: Record<string, string> = onABranch({
+      page: "src/Pages/Theirs.tsx",
+      sentence: "Remove this probe?",
+      sameInGerman: "Status",
+    });
+    const merged: ReturnType<typeof mergeByGit> = mergeByGit({
+      base,
+      ours,
+      theirs,
+    });
+
+    expect(merged.conflicts).toEqual([
+      "Locales/en.json",
+      "Locales/de.json",
+      "Locales/ru.json",
+      "i18n/Progress/de.json",
+    ]);
+
+    restore(merged.files);
+    write(
+      "src/Pages/Ours.tsx",
+      `const a = <p title="Remove this monitor?">Stack</p>;`,
+    );
+    output = [];
+
+    const summary: ExtractSummary = runExtract(context());
+
+    expect(summary.addedKeys).toEqual([]);
+    expect(printed()).toContain(
+      "Wrote en.json, de.json, Progress/de.json, ru.json.",
+    );
+    expect(getCheckResult(context()).exitCode).toBe(0);
+    expect(readJson("Locales/de.json")).toMatchObject({
+      "Remove this monitor?": "de: Remove this monitor?",
+      "Remove this probe?": "de: Remove this probe?",
+      Stack: "Stack",
+      Status: "Status",
+    });
+    expect(read("i18n/Progress/de.json")).toBe(
+      serializeLocaleProgress({
+        baseline: { untranslated: 9 },
+        sameAsEnglish: ["Stack", "Status"],
+      }),
+    );
+  });
+
+  test("extract takes a name en.json no longer has off a language's list", () => {
+    write(
+      "i18n/Progress/de.json",
+      serializeLocaleProgress({
+        baseline: { untranslated: 9 },
+        sameAsEnglish: ["Gone", "Refresh"],
+      }),
+    );
+
+    expect(runExtract(context()).changedFiles).toEqual(["Progress/de.json"]);
+    expect(
+      readLocaleProgress("de", path.join(trackingDirectory(), "Progress"))
+        ?.sameAsEnglish,
+    ).toEqual(["Refresh"]);
   });
 });
 

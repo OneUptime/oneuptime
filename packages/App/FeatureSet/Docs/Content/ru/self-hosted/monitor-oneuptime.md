@@ -96,6 +96,7 @@ OneUptime сам добавляет к конечной точке `/v1/traces`,
 | — | `openTelemetryExporter.existingSecret.name` | Ваш Secret с заголовками, чтобы их не было ни в одной спецификации пода |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` для проекта OneUptime; пусто (накопительные итоги) для Prometheus и большинства других бэкендов |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Доля запросов, заданий и запусков по расписанию, трассировки которых отправляются, от `0` до `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` называет рабочий процесс в метриках запусков рабочих процессов: `workflow.id` и `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Порт конечной точки Prometheus: см. [Prometheus и Grafana](#prometheus-и-grafana) |
 
 ## Куда отправлять
@@ -131,7 +132,7 @@ Prometheus читает метрики OneUptime одним из двух спо
 - **Он сам их собирает.** Каждый сервис OneUptime отдаёт свои метрики в формате Prometheus по пути `/metrics` на порту, указанном в `OPENTELEMETRY_PROMETHEUS_PORT` (`metrics.prometheus` в Helm-чарте). Чарт может добавить ServiceMonitor, оповещения ниже и панель Grafana. Конечная точка OTLP для этого не нужна.
 - **OneUptime сам их отправляет.** Запустите Prometheus 3 с `--web.enable-otlp-receiver` и задайте конечную точку OneUptime `http://prometheus:9090/api/v1/otlp`, заголовки `none` и пустую темпоральность метрик. Тогда Prometheus добавляет к имени каждой метрики её единицу измерения — `http_server_request_duration_milliseconds_bucket` для `http.server.request.duration`, — а имя gauge-метрики с единицей `1` заканчивается на `_ratio`. Метка `job` — это имя сервиса. Оповещения и панель ниже читают имена, под которыми метрики собираются: чтобы читать метрики, полученные этим способом, добавьте к каждому имени единицу измерения.
 
-Имена при сборе — это имена метрик, в которых каждая `.` заменена на `_`. Счётчик заканчивается на `_total`, гистограмма — это `_bucket`, `_sum` и `_count`, а единицы измерения в имени нет: `worker.job.count` становится `worker_job_count_total`, а `http.server.request.duration` — `http_server_request_duration_bucket`. Атрибуты каждой метрики становятся её метками, тоже с `_` вместо `.`. `target_info` содержит собственные атрибуты сервиса, например `service_name`. Счётчики и гистограммы — накопительные итоги, какой бы ни была темпоральность метрик. Каждая метрика хранит не более 5 000 рядов в каждом сервисе, как и при экспорте по OTLP. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+Имена при сборе — это имена метрик, в которых каждая `.` заменена на `_`. Счётчик заканчивается на `_total`, гистограмма — это `_bucket`, `_sum` и `_count`, а единицы измерения в имени нет: `worker.job.count` становится `worker_job_count_total`, а `http.server.request.duration` — `http_server_request_duration_bucket`. Атрибуты каждой метрики становятся её метками, тоже с `_` вместо `.`. `target_info` содержит собственные атрибуты сервиса, например `service_name`. Счётчики и гистограммы — накопительные итоги, какой бы ни была темпоральность метрик. Каждая метрика хранит не более 5 000 рядов в каждом сервисе, как и при экспорте по OTLP. То, что приходит сверх них, учитывается ещё в одном ряду, `otel_metric_overflow="true"` (`otel.metric.overflow` по OTLP), поэтому итоги остаются верными. Сервис хранит ряды в памяти до перезапуска, есть у него экспортёр или нет.
 
 Этот порт никогда не бывает публичным. Helm-чарт отдаёт его через отдельный ClusterIP Service каждой рабочей нагрузки, `<release>-<workload>-metrics`, который не обслуживает ни один ingress, маршрут Gateway или LoadBalancer. Docker Compose не публикует для него порт.
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 Все метрики, которые OneUptime записывает о себе, по тому, что они измеряют. Имена — из OpenTelemetry; при сборе `.` становится `_`, как описано в разделе [Prometheus и Grafana](#prometheus-и-grafana). Счётчик только растёт: читайте его скорость. Гистограмма раскладывает значения по корзинам: читайте её перцентили. Gauge и up-down counter — это значение в текущий момент; в формате Prometheus up-down counter становится gauge.
 
-Каждый атрибут принимает одно из немногих значений, например имя очереди или шаблон маршрута, и никогда не указывает на человека или запись. Исключения — `oneuptime.telemetry.ingest.dropped.count`, который называет проект и фильтр отбрасывания, и метрики уведомлений, которые называют пользовательский канал. Кроме того, каждая метрика несёт собственные атрибуты сервиса: `service.name`, а в Kubernetes — его под, пространство имён и узел.
+Каждый атрибут принимает одно из немногих значений, например имя очереди или шаблон маршрута, и никогда не указывает на человека или запись. Исключения — `oneuptime.telemetry.ingest.dropped.count`, который называет проект и фильтр отбрасывания, и метрики уведомлений, которые называют пользовательский канал. Пока `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` равно `true`, метрики запусков рабочих процессов называют и рабочий процесс, поэтому содержат названия рабочих процессов всех проектов этого OneUptime, с отдельным рядом для каждого. Кроме того, каждая метрика несёт собственные атрибуты сервиса: `service.name`, а в Kubernetes — его под, пространство имён и узел.
 
 Метрика появляется, когда OneUptime записывает её впервые: метрики зонда — только в зондах, а метрики задания — после того, как задание выполнится.
 
@@ -342,7 +343,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### HTTP-запросы
 
-Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+Каждый запрос, на который отвечает сервер OneUptime, и каждый запрос, который он делает к другому серверу. `http.route` — это шаблон маршрута, например `/api/monitor/:id`, или `unmatched` для запроса, который не подошёл ни одному маршруту, но никогда не сам адрес. `http.request.method` — это один из методов HTTP или `_OTHER`.
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 | Метрика | Тип | Единица | Атрибуты | Что измеряет |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Счётчик | `1` | `outcome`, `mode` | Запуски рабочих процессов по `outcome` и `mode` |
-| `oneuptime.workflow.run.duration` | Гистограмма | `ms` | `outcome`, `mode` | Сколько длился каждый запуск |
+| `oneuptime.workflow.run.count` | Счётчик | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Запуски рабочих процессов по `outcome` и `mode`, а также по рабочему процессу, когда это [включено](#настройки) |
+| `oneuptime.workflow.run.duration` | Гистограмма | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Сколько длился каждый запуск |
 | `oneuptime.workflow.component.count` | Счётчик | `1` | `workflow.component.id`, `outcome` | Выполненные компоненты рабочих процессов по `workflow.component.id` и `outcome` |
 | `oneuptime.workflow.component.duration` | Гистограмма | `ms` | `workflow.component.id`, `outcome` | Сколько длился каждый из них |
 | `oneuptime.runbook.execution.count` | Счётчик | `1` | `outcome` | Запуски сборников инструкций по `outcome` |

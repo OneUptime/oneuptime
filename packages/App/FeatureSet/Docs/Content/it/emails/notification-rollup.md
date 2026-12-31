@@ -46,12 +46,10 @@ All'interno, una scheda di sintesi riporta il totale, l'intervallo di tempo cope
 Ogni sezione contiene una riga per risorsa anziché una riga per evento:
 
 - **Le righe mostrano come è finita una risorsa.** Se un incidente è stato creato, poi riconosciuto, poi risolto, è un'unica riga nel suo stato più recente, il che rende il riepilogo _più_ aggiornato di quanto sarebbero state tre e-mail separate.
-- **I conteggi tornano.** Ogni riga riporta l'ora del suo ultimo aggiornamento, e una riga che ne ha assorbiti diversi dice quanti, così le sezioni e la scheda di sintesi danno sempre lo stesso totale.
+- **I conteggi tornano.** Ogni riga riporta l'ora del suo ultimo aggiornamento, e una riga che ne ha assorbiti diversi dice quanti, ad esempio `3 updates · latest 12:04 UTC`, così le sezioni e la scheda di sintesi danno sempre lo stesso totale.
 - **Gravità e stato sono indicati.** Le schede di avvisi e incidenti mostrano la gravità e lo stato della loro ultima notifica, compresi i nomi personalizzati. Le notifiche più vecchie in coda senza questi dati compaiono comunque, senza le etichette mancanti.
 
 Gli orari sono in UTC, con anche la data quando un riepilogo copre più di un giorno.
-
-![Un'e-mail di riepilogo con quindici notifiche](/docs/static/images/NotificationRollupEmail.png)
 
 ## Cosa non viene mai riepilogato
 
@@ -64,7 +62,7 @@ Mai ritardate e mai conteggiate:
 | Chiamate di reperibilità | Ogni chiamata di una policy di escalation e ogni richiesta di riconoscimento |
 | Orari di reperibilità | «Sei reperibile ora», «sei il prossimo reperibile», «il tuo turno inizia a breve», «il tuo turno è stato riassegnato» |
 | Sicurezza dell'account | Reimpostazione della password, verifica dell'e-mail, password cambiata, codice di backup a due fattori usato o rigenerato |
-| Avvisi amministrativi sul tuo account | Un amministratore ha modificato i tuoi metodi di notifica o le tue regole di reperibilità |
+| Avvisi amministrativi sul tuo account | Un amministratore ha modificato i tuoi metodi di notifica o il tuo «Come contattarmi» |
 | Fatturazione e saldo | Fatture, abbonamento scaduto, «non siamo riusciti a chiamare nessuno perché la carta è stata rifiutata» |
 | Stato dell'istanza | Avvisi su Postgres, Valkey e ClickHouse agli amministratori dell'istanza |
 | Iscritti alle pagine di stato | Ogni e-mail che la tua pagina di stato invia ai tuoi iscritti |

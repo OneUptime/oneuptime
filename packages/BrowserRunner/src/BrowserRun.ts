@@ -91,6 +91,10 @@ export interface WorkerRunner {
 const DEFAULT_PRIVATE_NETWORK_HINT: string =
   " Set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true on the probe running this monitor to allow it.";
 
+// The probe allows it, and this runner is set not to.
+const RUNNER_REFUSES_PRIVATE_NETWORKS_HINT: string =
+  " The probe allows it, but its browser runner does not. On the browser runner, set PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true, or remove it, and leave BILLING_ENABLED unset.";
+
 function isWholeNumberIn(value: unknown, min: number, max: number): boolean {
   return (
     typeof value === "number" &&
@@ -199,7 +203,8 @@ export function parseBrowserRunRequest(
  * (SyntheticMonitor.getChromeExecutablePath and getFirefoxExecutablePath):
  * in an installation whose name has the browser's in it, at one of the
  * places Playwright has put its executable. Every such installation is tried,
- * in name order, so Chromium's headless shell beside it is passed over.
+ * in name order, so Chromium's headless shell, which the image does not have
+ * and a developer's machine does, is passed over.
  */
 export function findBrowserExecutable(
   browserType: BrowserType,
@@ -412,9 +417,14 @@ export default class BrowserRun {
         chromiumSandboxEnabled: this.settings.chromiumSandboxEnabled,
         proxy: browserProxyFor(this.settings),
         egressPolicy: {
-          allowPrivateNetworkAddresses: request.allowPrivateNetworks,
+          allowPrivateNetworkAddresses:
+            request.allowPrivateNetworks &&
+            this.settings.allowPrivateNetworkMonitors,
           privateNetworkHint:
-            request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
+            request.allowPrivateNetworks &&
+            !this.settings.allowPrivateNetworkMonitors
+              ? RUNNER_REFUSES_PRIVATE_NETWORKS_HINT
+              : request.privateNetworkHint ?? DEFAULT_PRIVATE_NETWORK_HINT,
         },
         args: {},
         ...(request.totpSecrets ? { totpSecrets: request.totpSecrets } : {}),

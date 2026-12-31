@@ -39,9 +39,9 @@ Open het incident en klik in het zijmenu onder **Onderzoek** op **Postmortem**. 
 
 ### Beginnen met schrijven
 
-Klik in het postmortem, onder de feiten, en typ. Selecteer woorden om ze op te maken: een menu erboven, of eronder op een aanraakscherm, biedt **Vet**, **Cursief**, **Doorhalen**, **Code** en **Koppeling**. Koppen, lijsten, takenlijsten, tabellen en citaten zijn blokken. Typ `/` om een blok toe te voegen: **Incidenttijdlijn** voegt de statuswijzigingen en notities van het incident in als tabel, de oudste eerst, en **Postmortem-secties** de secties die een postmortem beantwoordt, van de samenvatting tot de geleerde lessen, elk met een regel die zegt wat erin hoort. Zolang het postmortem leeg is, biedt **Beginnen met**, eronder, hetzelfde aan, plus een sjabloon of een concept van OneUptime AI: zie [Beginnen met een sjabloon of een AI-concept](#beginnen-met-een-sjabloon-of-een-ai-concept).
+Klik in het postmortem, onder de feiten, en typ. Selecteer woorden om ze op te maken: een menu erboven, of eronder op een aanraakscherm, biedt **Vet**, **Cursief**, **Doorhalen**, **Code** en **Link**. Koppen, lijsten, takenlijsten, tabellen en citaten zijn blokken. Typ `/` om een blok toe te voegen: **Incidenttijdlijn** voegt de statuswijzigingen en notities van het incident in als tabel, de oudste eerst, en **Postmortem-secties** de secties die een postmortem beantwoordt, van de samenvatting tot de geleerde lessen, elk met een regel die zegt wat erin hoort. Zolang het postmortem leeg is, biedt **Beginnen met**, eronder, hetzelfde aan, plus een sjabloon of een concept van OneUptime AI: zie [Beginnen met een sjabloon of een AI-concept](#beginnen-met-een-sjabloon-of-een-ai-concept).
 
-Klik op een koppeling om die te volgen: een kaart eronder toont waar die heen gaat, en een klik op het adres opent die in een nieuw tabblad. Naast het adres verandert **Link bewerken** waar die heen gaat, en laat **Link verwijderen** de woorden als gewone tekst staan. Ctrl+klik (⌘+klik op een Mac) of een klik met de middelste muisknop opent een koppeling meteen, net als Alt+Enter (⌥↵ op een Mac) met de cursor in de koppeling. Wie het postmortem alleen kan lezen, opent een koppeling met een klik.
+Klik op een link om die te volgen: een kaart eronder toont waar die heen gaat, en een klik op het adres opent die in een nieuw tabblad. Naast het adres verandert **Link bewerken** waar die heen gaat, en laat **Link verwijderen** de woorden als gewone tekst staan. Ctrl+klik (⌘+klik op een Mac) of een klik met de middelste muisknop opent een link meteen, net als Alt+Enter (⌥↵ op een Mac) met de cursor in de link. Wie het postmortem alleen kan lezen, opent een link met een klik.
 
 ### Samen schrijven
 
@@ -60,15 +60,17 @@ Rapporten, tijdlijnen en andere bestanden horen op de kaart **Publicatie**, onde
 
 Er is geen knop om op te slaan: elke bewerking wordt bewaard terwijl die wordt getypt. De postmortem-notitie van het incident volgt drie seconden nadat het typen stopt, en zolang het typen doorgaat minstens elke 20 seconden, zodat de statuspagina, OneUptime AI en de API lezen wat uw team schreef. De eerste woorden zetten de status van het postmortem van **Niet gestart** op **Concept**: zie [Hoe een postmortem verschuift](#hoe-een-postmortem-verschuift).
 
-Een bewerkingssessie eindigt zodra niemand het postmortem twee minuten lang heeft bewerkt. Een sessie die het heeft gewijzigd, wordt één keer vastgelegd in de feed van het incident, met het postmortem zoals het er dan uitziet, en gepost in het Slack- of Microsoft Teams-kanaal van het incident als het er een heeft. Ze wordt ook als versie bewaard: zie [Versiegeschiedenis](#versiegeschiedenis). Zolang het postmortem niet is gepubliceerd, hoort geen abonnee van de statuspagina ervan. The entry is one line with a link to the postmortem, rather than the postmortem itself.
+Een bewerkingssessie eindigt zodra niemand het postmortem twee minuten lang heeft bewerkt. Een sessie die het heeft gewijzigd, wordt één keer vastgelegd in de feed van het incident en gepost in het Slack- of Microsoft Teams-kanaal van het incident als het er een heeft. Het item in de feed is één regel met een link naar het postmortem, niet het postmortem zelf. De sessie wordt ook als versie bewaard: zie [Versiegeschiedenis](#versiegeschiedenis). Zolang het postmortem niet is gepubliceerd, hoort geen abonnee van de statuspagina ervan.
 
 Een postmortem schrijven vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de machtiging Edit Incident. Wie het incident kan lezen, kan ook het postmortem lezen. Wie het niet kan schrijven, ziet **Alleen bekijken** in de kop van de kaart, en het postmortem zoals het geschreven is.
 
-Om te schrijven zonder iets anders op het scherm, klikt u op **Volledig scherm**, de vierkante knop naast **⋯** in de kop van de kaart, of in het menu **⋯**. Het postmortem vult dan het venster, onder een balk die het incident noemt en in beeld houdt wie het verder nog open heeft, of uw bewerkingen zijn bewaard, de opmerkingen en het menu **⋯**. Op een breed scherm blijven de opmerkingen naast het postmortem terwijl u scrolt. Er wordt niets opnieuw geopend als u volledig scherm opent of sluit: de woorden die u las, blijven waar ze waren, en ook een opmerking die u aan het schrijven was. **Volledig scherm afsluiten**, of Esc, brengt het terug naar de pagina; een Esc die een menu, een dialoogvenster of de lijst `/` sluit, doet alleen dat. Iedereen die het postmortem kan lezen, kan het op volledig scherm lezen.
+Om te schrijven zonder iets anders op het scherm, klikt u op **Volledig scherm**, de vierkante knop naast **⋯** in de kop van de kaart, of in het menu **⋯**. Het postmortem vult dan het venster, onder een balk die het incident noemt en in beeld houdt wie het verder nog open heeft, of uw bewerkingen zijn bewaard, de opmerkingen en het menu **⋯**. Op een breed scherm blijven de opmerkingen naast het postmortem en scrollen ze mee. Er wordt niets opnieuw geopend als u volledig scherm opent of sluit: de woorden die u las, blijven waar ze waren, en ook een opmerking die u aan het schrijven was. **Volledig scherm afsluiten**, of Esc, brengt het terug naar de pagina; een Esc die een menu, een dialoogvenster of de lijst `/` sluit, doet alleen dat. Iedereen die het postmortem kan lezen, kan het op volledig scherm lezen.
 
 ## Opmerkingen plaatsen en mensen vermelden
 
 Bespreek het postmortem waar het geschreven wordt. **Opmerkingen**, naast het postmortem op een breed scherm en er anders onder, toont de open discussies: eerst die bij woorden van het postmortem, in de volgorde waarin die woorden staan, daarna die bij het hele postmortem. Het paneel is te zien zolang er discussies openstaan, en de knop met hun aantal in de kop van de kaart, **Opmerkingen tonen** of **Opmerkingen verbergen**, toont en verbergt het.
+
+Naast een lang postmortem scrollen de opmerkingen mee terwijl u leest: de discussies over de tekst op het scherm komen in beeld, met een streep langs hun rand. Scrolt u door de opmerkingen of opent u een discussie, dan blijven ze staan tot u weer door het postmortem scrolt; een antwoord dat u aan het schrijven bent, blijft in beeld tot u het plaatst. **3 discussies hierboven** en **4 discussies hieronder**, boven en onder de lijst, tellen de open discussies die niet in beeld zijn, en met een klik gaat u ernaartoe.
 
 - Om een opmerking bij enkele woorden te plaatsen, selecteert u ze en klikt u op **Opmerking** in het menu erboven. De woorden blijven gemarkeerd zolang de discussie open is: klik erop om de discussie te openen, of klik op de discussie om ze terug te vinden: ze komen in beeld en lichten even op.
 - Om een opmerking bij het hele postmortem te plaatsen, klikt u op **Opmerking toevoegen aan postmortem**, de plusknop bovenaan het paneel **Opmerkingen**. Bij een postmortem dat nog geen opmerkingen heeft, opent **Opmerkingen tonen** het paneel **Opmerkingen** met het vak voor de eerste opmerking.
@@ -78,7 +80,7 @@ Bespreek het postmortem waar het geschreven wordt. **Opmerkingen**, naast het po
 Om iemand te vermelden, typt u `@` en een deel van de naam, in het postmortem of in een opmerking, en kiest u de persoon uit de mensen van het project. Die krijgt per e-mail en push bericht, met de woorden rond de vermelding en een link naar het postmortem, tenzij die de instelling **Vermeld in een postmortem** wijzigt onder **Gebruikersinstellingen → Meldingsinstellingen**, op het tabblad **Incidenten**.
 
 - Een opmerking informeert de mensen die ze vermeldt binnen een minuut, ieder van hen één keer, ook als ze later wordt bewerkt.
-- Het postmortem informeert hen zodra de bewerkingssessie eindigt, dus een naam die wordt getypt en weer gewist, informeert niemand, en wie het al eerder vermeldde, krijgt niet opnieuw bericht. The message names the person who mentioned them, even when others edited the postmortem after them.
+- Het postmortem informeert hen zodra de bewerkingssessie eindigt, dus een naam die wordt getypt en weer gewist, informeert niemand, en wie het al eerder vermeldde, krijgt niet opnieuw bericht. Het bericht noemt de persoon die hen vermeldde, ook als anderen het postmortem daarna nog hebben bewerkt.
 - Alleen leden van het project die het incident kunnen lezen, krijgen bericht, nooit de persoon die hen vermeldde.
 
 Opmerkingen plaatsen vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de bijbehorende machtiging voor postmortem-opmerkingen: Create Postmortem Comment om opmerkingen te plaatsen en te antwoorden, Edit Postmortem Comment om uw eigen opmerkingen te bewerken en discussies op te lossen of te heropenen, en Delete Postmortem Comment om uw eigen opmerkingen te verwijderen. Opmerkingen lezen vereist hetzelfde als het incident lezen. De opmerkingen van een privé-incident zijn, net als het incident zelf, alleen zichtbaar voor de gebruikers die eigenaar zijn, de leden van de teams die eigenaar zijn, Projectbeheerders en Projecteigenaren.
@@ -204,7 +206,7 @@ Waar een status staat, bepaalt waarvoor hij telt, getoond onder **Telt als**: bo
 
 ## Alle postmortems zien
 
-**Incidenten → Postmortem-analyses** toont het postmortem van elk incident in het project, het nieuwste eerst, met de kolommen **Incident**, **Titel**, **Postmortem-status**, **Ernst**, **Eigenaren** en **Verklaard**. **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
+**Incidenten → Postmortem-analyses** toont het postmortem van elk incident in het project, het nieuwste eerst, met de kolommen **Incident**, **Titel**, **Postmortem-status**, **Ernst**, **Eigenaren** en **Gemeld**. **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
 
 Boven de lijst telt een tegel per status de postmortems erin. Klik op een tegel om alleen die te tonen, en klik er nog eens op om ze weer allemaal te tonen.
 
@@ -214,21 +216,24 @@ Om er veel tegelijk te wijzigen, selecteert u ze en opent u **Bulkacties**: **Po
 
 ## Actiepunten bijhouden
 
-De actiepunten van een postmortem zijn wat uw team gaat doen zodat het incident niet opnieuw gebeurt. Elk actiepunt wordt op het incident vastgelegd, met een eigenaar, een vervaldatum en een status, zodat geen ervan een regel in de notitie blijft die niemand opvolgt. De kaart **Actiepunten** staat onder de kaart **Postmortem** op de pagina **Postmortem** van het incident.
+De actiepunten van een postmortem zijn wat uw team gaat doen zodat het incident niet opnieuw gebeurt. Elk actiepunt wordt op het incident vastgelegd, met een eigenaar, een prioriteit, een vervaldatum en een status, zodat geen ervan een regel in de notitie blijft die niemand opvolgt. De kaart **Actiepunten** staat onder de kaart **Postmortem** op de pagina **Postmortem** van het incident.
 
 - Om een actiepunt toe te voegen, typt u het in de regel onder de lijst en klikt u op **Actiepunt toevoegen**.
 - Om een actiepunt een eigenaar te geven, kiest u **Aan mij toewijzen** of **Aan iemand anders toewijzen** in het menu **⋯** ervan.
 - Om een actiepunt een vervaldatum te geven, kiest u **Actiepunt bewerken** in het menu **⋯** ervan en stelt u de **Vervaldatum** in. Een open actiepunt waarvan de vervaldatum is verstreken, meldt in rood dat het te laat is.
+- Om aan te geven welke het belangrijkst zijn, stelt u in hetzelfde dialoogvenster de **Prioriteit** in: **Hoog**, **Gemiddeld** of **Laag**. Dit is optioneel.
+- Om aan te geven waar het werk wordt bijgehouden, zoals in een ticket in Jira of ServiceNow, zet u het adres ervan in **Link**, in hetzelfde dialoogvenster. Het actiepunt toont het dan als een link, die in een nieuw tabblad opent. [Een workflow kan dit invullen](#jira-of-servicenow-gelijk-houden).
 - Om een actiepunt te sluiten, vinkt u het aan zodra het klaar is. **Markeren als ‘Wordt niet gedaan’** in het menu **⋯** ervan sluit het wanneer het team besluit het niet te doen, en **Heropenen** opent het weer. Elk actiepunt vermeldt wie het sloot en wanneer.
 
 De kaart toont hoeveel er klaar zijn, zonder de actiepunten die als **Wordt niet gedaan** zijn gemarkeerd. Het toevoegen, sluiten en overdragen van een actiepunt wordt vastgelegd in de feed van het incident.
 
 ### De actiepunten uit uw notitie bijhouden
 
-Het concept van OneUptime AI en elk postmortem-sjabloon eindigen met een sectie met actiepunten: een checklist, of een tabel met de kolommen `Owner` en `Due Date`. Heeft de notitie zo'n sectie, dan noemt de kaart de punten die het incident nog niet bijhoudt, met een knop om ze allemaal bij te houden. Elk punt wordt een actiepunt:
+Het concept van OneUptime AI en elk postmortem-sjabloon eindigen met een sectie met actiepunten: een checklist, of een tabel met de kolommen `Owner`, `Priority` en `Due Date`. Heeft de notitie zo'n sectie, dan noemt de kaart de punten die het incident nog niet bijhoudt, met een knop om ze allemaal bij te houden. Elk punt wordt een actiepunt:
 
 - een aangevinkt vakje wordt een actiepunt dat klaar is;
 - een vervaldatum die de notitie als datum schrijft, zoals 2026-11-20, wordt de vervaldatum, in uw tijdzone;
+- een prioriteit `High`, `Medium` of `Low` wordt de prioriteit ervan, en de eerste link erin wordt de link ervan;
 - een punt met de titel van een actiepunt dat al wordt bijgehouden, wordt overgeslagen, zodat opnieuw bijhouden niets toevoegt.
 
 De kop van de sectie kan `Action Items`, `Follow-ups`, `Next Steps` of `How We Prevent It` zijn, of dezelfde woorden in een andere taal van het dashboard.
@@ -251,9 +256,36 @@ Bij een privé-incident worden de taak en de pull request ervan alleen gelezen d
 
 ### Alle actiepunten zien
 
-**Incidenten → Actiepunten** toont de actiepunten van alle postmortems in het hele project, met de eerstvolgende vervaldatum bovenaan, elk met het incident, de eigenaar, de vervaldatum en de status. Filter de lijst op **Status**, **Eigenaar** en **Vervaldatum**, en **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
+**Incidenten → Actiepunten** toont de actiepunten van alle postmortems in het hele project, met de eerstvolgende vervaldatum bovenaan, elk met het incident, de eigenaar, de prioriteit, de vervaldatum, de status en de link. Klik op de kolom **Prioriteit** om de belangrijkste bovenaan te zetten. Filter de lijst op **Status**, **Eigenaar**, **Prioriteit** en **Vervaldatum**, en **Bekijken** op een rij opent de pagina **Postmortem** van het incident.
 
 Actiepunten lezen vereist hetzelfde als het incident lezen. Ze toevoegen, wijzigen en verwijderen vereist de rol Projecteigenaar, Projectbeheerder, Projectlid, Incidentbeheerder of Incidentlid, of een aangepaste rol met de bijbehorende machtiging voor postmortem-actiepunten. De actiepunten van een privé-incident zijn, net als het incident zelf, alleen zichtbaar voor de gebruikers die eigenaar zijn, de leden van de teams die eigenaar zijn, Projectbeheerders en Projecteigenaren.
+
+### Jira of ServiceNow gelijk houden
+
+Houdt uw team het werk in een andere tool bij, dan opent een [workflow](/docs/workflows/index) daar een ticket voor elk actiepunt en zet het adres van het ticket in de **Link** ervan. OneUptime heeft zelf geen synchronisatie: er gaat niets naar buiten, tenzij een workflow die u inschakelt het verstuurt.
+
+Begin voor Jira met twee sjablonen, onder **Jira** in het dialoogvenster **Een workflow maken**:
+
+- **Create a Jira issue when a postmortem action item is added** opent een issue voor elk nieuw actiepunt.
+- **Close the postmortem action item when its Jira issue is done** sluit het actiepunt in OneUptime wanneer het werk in Jira klaar is.
+
+[Sjablonen voor actiepunten](/docs/integrations/jira#sjablonen-voor-actiepunten) zegt wat elk ervan nodig heeft.
+
+Voor ServiceNow, of een andere tool met een API, bouwt u de workflow uit drie blokken:
+
+1. De trigger **Bij aanmaken: Postmortem-actiepunt**. Klik onder **Velden om door te geven** op **Veld toevoegen** en kies wat het ticket nodig heeft, zoals **Beschrijving** en **Prioriteit**.
+2. Een **API-aanroep POST (JSON)**-blok dat het ticket aanmaakt, zoals [ServiceNow](/docs/integrations/servicenow#het-record-aanmaken) voor een incident laat zien. Stel de **Identifier** ervan in op `create-ticket`.
+3. Een **Postmortem-actiepunt bijwerken (één record)**-blok dat het adres van het ticket terugschrijft. Stel de **Query** ervan in op `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, en de **Gegevens (JSON-object)** op:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Om het actiepunt vanuit de andere tool te sluiten, laat u die een tweede workflow met een **Webhook**-trigger aanroepen, die het actiepunt vindt aan de hand van zijn `link`, zoals het tweede Jira-sjabloon doet.
+
+Voor de actiepunten van een privé-incident start geen workflow, dus ze blijven in OneUptime.
 
 ## Postmortems van episodes
 
@@ -281,7 +313,7 @@ Een `postmortemNote` die via de API wordt geschreven, wordt samengevoegd met het
 
 De opmerkingen van een postmortem zijn eigen records, onder `/api/incident-postmortem-comment`: elk met zijn `incidentId`, zijn `note`, de `threadId` van de opmerking waarop het antwoordt, de `quotedText` waarbij het is geplaatst, de `mentionedUserIds` die het informeert en, bij de opmerking waarmee een discussie begint, `isResolved`. De versies staan onder `/api/incident-postmortem-version`: elk met `incidentId`, `markdown`, `name` en `kind` (`Saved`, `EditingSession` of `BeforeReplace`). Een versie die u aanmaakt, bewaart het postmortem zoals het er op dat moment uitziet, welke `markdown` u ook stuurt.
 
-De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postmortem-action-item`: elk met `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` en `status` (`Open`, `Done` of `WontDo`). Workflows kunnen starten wanneer er een wordt aangemaakt, gewijzigd of verwijderd.
+De actiepunten van een postmortem zijn eigen records, onder `/api/incident-postmortem-action-item`: elk met `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` of `Low`), `dueDate`, `link` (een `http`- of `https`-adres) en `status` (`Open`, `Done` of `WontDo`). Workflows kunnen starten wanneer er een wordt aangemaakt, gewijzigd of verwijderd. Een workflow kan deze velden ook zelf instellen.
 
 ## Problemen oplossen
 

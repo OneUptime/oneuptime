@@ -37,7 +37,7 @@ Una policy non avvisa nessuno finché qualcosa non la esegue. Ogni incidente, av
 | Il record stesso | Il campo **Policy di reperibilità** alla creazione di un incidente o di un avviso, un modello di incidente, o la sezione chiusa **Reperibilità** nei criteri di un monitor | [Dichiarare un incidente](/docs/incidents/declaring-incidents) |
 | Regole di reperibilità | **Incidenti → Regole → Regole di reperibilità** e **Avvisi → Regole → Regole di reperibilità** aggiungono le policy di ogni regola che corrisponde | [Regole di reperibilità degli incidenti](/docs/incidents/settings#regole-di-reperibilità-degli-incidenti) |
 | Regole di raggruppamento | Una regola di raggruppamento esegue le sue policy quando apre o riapre un episodio | [Episodi di avvisi e regole di raggruppamento](/docs/alerts/episodes) |
-| A mano | **Esegui policy di reperibilità**, nel menu **Azioni** di un feed, o su un messaggio di Slack o Microsoft Teams | [Il feed dell'incidente](/docs/incidents/notes-owners-and-feed#il-feed-dellincidente) |
+| A mano | **Esegui policy di reperibilità**, su un feed, o su un messaggio di Slack o Microsoft Teams | [Il feed dell'incidente](/docs/incidents/notes-owners-and-feed#il-feed-dellincidente) |
 | Chat e flussi di lavoro | `/oneuptime page` in Slack o Microsoft Teams, e il passo **Page an On-Call Policy** di un flusso di lavoro | [Paging](/docs/workflows/components#paging) |
 
 Una policy che più regole aggiungono viene eseguita una sola volta. Una gravità non esegue mai una policy da sola: lo fa una regola di reperibilità che corrisponde a quella gravità. Un incidente o un avviso creato già riconosciuto o risolto non esegue nessuna delle sue policy. Una regola di reperibilità impostata su **Solo durante l'orario di lavoro** fa attendere le policy che aggiunge finché quell'orario non inizia.
@@ -111,13 +111,40 @@ Alcuni avvisi continuano dopo il riconoscimento, finché non risponde qualcuno c
 
 Una policy avviata a mano è una policy avviata con **Esegui policy di reperibilità**, o da un avviso da Slack o Microsoft Teams che la nomina. Avvisa livello per livello come qualsiasi esecuzione, chiamate e notifiche push ripetute comprese, e il riconoscimento dell'incidente da parte di qualcun altro non la ferma: è così che si avvisa un altro team per un incidente di cui qualcuno si sta già occupando. Chi ha ricevuto il suo avviso risponde dal messaggio dell'avviso, con una chiamata o un SMS, o riconoscendo personalmente l'incidente; una volta riconosciuto l'incidente, la sua pagina gli offre **Riconosci di nuovo**. **Escala** la passa al livello successivo. Su un incidente, un avviso o un episodio risolto non viene avviato nulla, e vi viene detto perché: la dashboard disattiva **Esegui policy di reperibilità** e ne mostra il motivo. Le sue notifiche dicono chi ha avviato quale policy, e riportano il messaggio inviato con un avviso da Slack o Microsoft Teams.
 
+## Limitare SMS e chiamate in una tempesta di avvisi
+
+Quando si guasta qualcosa che molti servizi condividono, centinaia di avvisi possono raggiungere la stessa persona in pochi minuti, ciascuno con un SMS e una chiamata propri. Un proprietario o un amministratore del progetto può dire quanti bastano: aprite **Reperibilità → Impostazioni → Limiti di SMS e chiamate** e attivate **Limita gli SMS e le chiamate a una stessa persona**. È disattivato finché qualcuno non lo attiva, e parte con queste impostazioni:
+
+| Impostazione | Parte da | Che cosa decide |
+| --- | --- | --- |
+| **SMS** | 10 | Quanti SMS le chiamate di reperibilità del progetto inviano a una persona nella finestra temporale, al massimo 100. |
+| **Chiamate telefoniche** | 5 | Quante chiamate riceve, contate a parte, al massimo 100. |
+| **Finestra temporale** | 5 minuti | In quanto tempo vengono contati, al massimo 30 minuti. È anche, all'incirca, il massimo che una chiamata di reperibilità trattenuta attende il suo riepilogo. |
+| **Gravità che passano sempre** | La più grave degli incidenti e quella degli avvisi | Le chiamate di reperibilità di queste gravità non vengono mai trattenute, non importa quante siano. Una già trattenuta parte da sola non appena il suo incidente o avviso passa a una di esse. |
+
+Gli SMS e le chiamate successivi vengono trattenuti, e nulla va perso:
+
+- **Al loro posto parte un unico riepilogo**, sullo stesso canale, per esempio «Altri 12 avvisi negli ultimi 5 minuti.», con un link ai **Log di reperibilità** della persona se è un SMS. Poi tutto torna normale. Quando tutto ciò che è stato trattenuto riguarda un solo incidente o avviso, parte invece la sua chiamata di reperibilità, che si può riconoscere come sempre.
+- **Tutto il resto continua**: notifiche push, email e messaggi di chat partono subito, il livello successivo viene avvisato quando scade l'attesa di questo, e riconoscere ed eseguire l'escalation funzionano come sempre.
+- **Nessuno viene svegliato per ciò di cui qualcuno si è già occupato**: quando qualcuno ha riconosciuto o risolto tutti gli incidenti e gli avvisi le cui chiamate erano state trattenute, non parte alcun riepilogo. Altrimenti li conta tutti, anche quelli che si sono risolti da soli.
+- **Il riepilogo segue la persona**: va al numero che ha in quel momento, o per email se non ne ha più, e viene ritentato se non è stato possibile inviarlo.
+
+Una chiamata di reperibilità trattenuta compare come **Trattenuto**, e poi come **Inviato in un riepilogo**, nei **Log di reperibilità** della persona e nei [log di notifica](/docs/notifications/notification-logs), con il momento in cui il suo riepilogo parte o è partito e quante ne raccoglieva. Nella **Cronologia di esecuzione**, la riga della persona dice **SMS trattenuto** o **Chiamata trattenuta**.
+
+Le prove, e le chiamate di reperibilità che qualcuno invia a mano, non vengono mai trattenute. Quando OneUptime non può sapere quanti messaggi ha ricevuto una persona, la chiamata di reperibilità parte. Le novità sugli elementi di cui si è proprietari e i messaggi agli iscritti non contano e non vengono trattenuti.
+
+> [!TIP]
+> Un nuovo progetto ha due gravità per gli avvisi, **Alto** e **Basso**, quindi gli avvisi di gravità Alto passano sempre. Se la maggior parte dei vostri avvisi è di gravità Alto, toglietela da **Gravità che passano sempre**, così che venga trattenuta anche una loro tempesta.
+
+Nell'API, queste impostazioni sono i campi `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` e `onCallLimitExemptSeverityIds` del progetto.
+
 ## Testare una policy
 
 **Testa questa policy**, nelle regole di escalation di una policy, chiama il suo primo livello come test, senza alcun incidente dietro: ogni messaggio dice TEST, e nessuna pagina di stato, nessun iscritto e nessun canale viene informato. Attiva **Percorri ogni livello di escalation** per chiamare ogni livello a turno, a non più di 2 minuti l'uno dall'altro, finché qualcuno non lo riconosce. In **Gravità**, scegli che cosa rappresenta il test: un incidente, un episodio di incidente, un avviso o un episodio di avviso, con una delle sue gravità. Raggiunge ogni persona come dice il suo **Come contattarmi** per quel caso. Prima di inviare qualsiasi cosa, la finestra di dialogo elenca chi chiama il test e come, e quanto costa su OneUptime Cloud.
 
 **Invia chiamata di test** resta disattivato finché il test non raggiungerebbe nessuno: ogni persona che chiama ha disattivato quella gravità, non ha alcuna regola per essa né nulla su cui ripiegare, oppure ha solo metodi non verificati o disattivati nel progetto. Una riga sotto l'elenco spiega perché. Quando si può raggiungere solo un livello successivo, la riga offre **Percorri ogni livello di escalation** con un clic.
 
-Chi viene chiamato riconosce il test da uno qualsiasi dei suoi messaggi: il link di un'email, di un SMS o di un messaggio di chat, l'1 di una chiamata, o la sua notifica push nell'app OneUptime On-Call, nelle versioni successive alla 1.6.0. Una policy può essere testata una volta ogni 5 minuti, e un progetto invia al massimo 20 test all'ora.
+Chi viene chiamato riconosce il test da uno qualsiasi dei suoi messaggi: il link di un'email, di un SMS o di un messaggio di chat, l'1 di una chiamata, o la sua notifica push nell'app OneUptime On-Call, nelle versioni successive alla 1.6.0. Una policy può essere testata una volta ogni 5 minuti, e un progetto invia al massimo 20 test all'ora. Anche una persona ne invia al massimo 20 all'ora, in tutti i suoi progetti insieme, e contano pure gli SMS e le chiamate di prova inviati dalle impostazioni.
 
 ### Fare un'esercitazione su un monitor
 
@@ -125,7 +152,7 @@ Chi viene chiamato riconosce il test da uno qualsiasi dei suoi messaggi: il link
 
 Un'esercitazione chiama il primo livello di ogni policy. In **Altri campi**, attiva **Percorri ogni livello di escalation** per chiamare a turno i livelli di ogni policy, a non più di 2 minuti l'uno dall'altro, finché qualcuno non riconosce: la finestra di dialogo elenca allora ogni livello che ogni policy raggiunge, e quanto costa al massimo il percorso. Quando nessuno ai primi livelli è raggiungibile ma un livello successivo sì, la riga sotto l'elenco offre **Percorri ogni livello di escalation** con un clic.
 
-**Avvia esercitazione** resta disattivato finché una di quelle policy è una che non puoi testare, perché non puoi modificarla, o finché nessuna delle persone che chiamano può essere raggiunta. Ogni policy di un'esercitazione conta come un test a sé: una policy testata negli ultimi 5 minuti blocca tutta l'esercitazione, e un'esercitazione di tre policy occupa tre dei 20 test all'ora del progetto.
+**Avvia esercitazione** resta disattivato finché una di quelle policy è una che non puoi testare, perché non puoi modificarla, o finché nessuna delle persone che chiamano può essere raggiunta. Ogni policy di un'esercitazione conta come un test a sé: una policy testata negli ultimi 5 minuti blocca tutta l'esercitazione, e un'esercitazione di tre policy occupa tre dei 20 test all'ora del progetto, e tre dei vostri 20.
 
 Chiusa la finestra di dialogo, **Ultima esercitazione** sulla scheda dice quale guasto ha provato l'ultima esercitazione del monitor, quando e da chi è stata avviata, e quanti dei suoi test sono stati riconosciuti. **Mostra dettagli** elenca il test di ogni policy: se è stato riconosciuto, da chi, con quale mezzo e in quanto tempo. Ogni test resta nei log di esecuzione della sua policy, segnato come esercitazione del monitor. I risultati di un'esercitazione li vede chi può leggere il monitor e ognuno di quei log di esecuzione.
 
@@ -160,7 +187,7 @@ Trovate i log di esecuzione in tre posti:
 - in **Reperibilità → Avanzato → Log di esecuzione**, per tutte le policy, dove le chiamate dirette da flussi di lavoro e chat compaiono come **Chiamata diretta**;
 - nella pagina **Esecuzioni di reperibilità** di un incidente o di un avviso.
 
-Ogni riga mostra che cosa ha avviato l'esecuzione, quando, il suo **Stato** e chi l'ha riconosciuta. **Visualizza cronologia** apre la sua **Cronologia di esecuzione**: ogni regola di escalation, chi ha avvisato, tramite quale pianificazione e come è finito ogni avviso. **Notificato tramite** mostra come ogni avviso ha raggiunto la persona: chiamata telefonica, SMS, e-mail, notifica push e così via. Una pianificazione in cui nessuno è reperibile mostra **Nessuno era di turno** al posto di una persona. Un livello che non ha avvisato nessuno dice perché, con **Proseguito senza attendere** sotto: la policy non lo ha atteso. Lo stesso vale per un livello di cui nessun avviso è stato consegnato, che mostra **Nessuna chiamata a questo livello è stata consegnata**. Una persona che un'altra policy, o un avviso mandato direttamente, stava già avvisando mostra **Già chiamato**: vedi [Quando avvisano più policy](#quando-avvisano-più-policy). Su OneUptime Cloud, i log di esecuzione richiedono il piano **Growth**.
+Ogni riga mostra che cosa ha avviato l'esecuzione, quando, il suo **Stato** e chi l'ha riconosciuta. **Visualizza cronologia** apre l'esecuzione. In alto trovi che cosa l'ha avviata e la policy eseguita, entrambe con un link; sotto c'è la sua **Cronologia di esecuzione**: ogni regola di escalation, chi ha avvisato, tramite quale pianificazione e come è finito ogni avviso. **Notificato tramite** mostra come ogni avviso ha raggiunto la persona: chiamata telefonica, SMS, e-mail, notifica push e così via. Una pianificazione in cui nessuno è reperibile mostra **Nessuno era di turno** al posto di una persona. Un livello che non ha avvisato nessuno dice perché, con **Proseguito senza attendere** sotto: la policy non lo ha atteso. Lo stesso vale per un livello di cui nessun avviso è stato consegnato, che mostra **Nessuna chiamata a questo livello è stata consegnata**. Una persona che un'altra policy, o un avviso mandato direttamente, stava già avvisando mostra **Già chiamato**: vedi [Quando avvisano più policy](#quando-avvisano-più-policy). Su OneUptime Cloud, i log di esecuzione richiedono il piano **Growth**.
 
 ## Archiviare o eliminare una policy
 

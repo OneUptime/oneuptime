@@ -50,6 +50,7 @@ import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
 import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationDismissals } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import StorageArrayLayout from "../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/View/Layout";
 import StorageArrayOverview from "../../../App/FeatureSet/Dashboard/src/Pages/StorageArray/View/Index";
@@ -1269,7 +1270,6 @@ const store = {
   Monitor: [],
   // The golden charts read the metrics' units: none recorded yet.
   MetricType: [],
-  RecommendationDismissal: [],
   Label: [],
   TableView: [],
 };
@@ -1849,6 +1849,12 @@ async function handleApi(method, options) {
     parsed.pathname.endsWith("/monitor/recommendation-coverage")
   ) {
     return ok({ covered: {} });
+  }
+
+  // And which of them were dismissed: none.
+  const dismissals = answerRecommendationDismissals({ method, url, body });
+  if (dismissals) {
+    return dismissals;
   }
 
   /*

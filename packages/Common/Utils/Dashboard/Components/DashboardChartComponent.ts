@@ -2,12 +2,14 @@ import DashboardChartComponent from "../../../Types/Dashboard/DashboardComponent
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
+import { getStatusMonitorArgument } from "./DashboardWidgetStateArguments";
 import {
   ComponentArgument,
   ComponentArgumentSection,
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import DashboardChartType from "../../../Types/Dashboard/Chart/ChartType";
 
 const DataSourceSection: ComponentArgumentSection = {
@@ -33,8 +35,7 @@ export default class DashboardChartComponentUtil extends DashboardBaseComponentU
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.Chart),
       arguments: {
         metricQueryConfig: {
           metricAliasData: {
@@ -146,6 +147,8 @@ export default class DashboardChartComponentUtil extends DashboardBaseComponentU
       id: "chartDescription",
       section: DisplaySection,
     });
+
+    componentArguments.push(getStatusMonitorArgument({ sectionOrder: 3 }));
 
     return componentArguments;
   }

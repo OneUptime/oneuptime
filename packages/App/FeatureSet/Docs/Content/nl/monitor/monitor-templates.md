@@ -12,7 +12,7 @@ Een monitorsjabloon is een opgeslagen monitorconfiguratie (een type, criteria, e
 
 ## Hoe sjablonen werken
 
-Een sjabloon bewaakt zelf niets. Monitoren worden eruit gemaakt, of eraan gekoppeld, en de pagina van het sjabloon toont ze als **Gekoppelde monitoren**. Wanneer u het sjabloon wijzigt, verandert er niets aan die monitoren totdat u synchroniseert: elke synchronisatieknop kopieert één deel van het sjabloon naar elke gekoppelde monitor, en velden die u beschermt houden de eigen waarde van elke monitor.
+Een sjabloon bewaakt zelf niets. Monitoren worden eruit gemaakt, of eraan gekoppeld, en de pagina van het sjabloon toont ze als **Gekoppelde monitoren**. Wanneer u het sjabloon wijzigt, verandert er niets aan die monitoren totdat u synchroniseert: elke synchronisatieknop kopieert één deel van het sjabloon naar elke gekoppelde monitor. Wat een monitor bewaakt, zoals zijn adres, blijft van de monitor zelf, net als de velden die u beschermt.
 
 ```mermaid title="Een sjabloon en zijn gekoppelde monitoren"
 flowchart TB
@@ -56,7 +56,7 @@ Het sjabloon wordt aan de lijst toegevoegd. Open het om de pagina te zien, met e
 ## Monitoren maken vanuit een sjabloon
 
 - **Nieuwe monitor.** Klik in de lijst op **Monitor maken** in de rij van het sjabloon, of op **Monitor aanmaken vanaf sjabloon** op de pagina ervan. **Monitor maken** opent met het type en de instellingen van het sjabloon ingevuld; wijzig wat nodig is en maak hem. De nieuwe monitor is aan het sjabloon gekoppeld.
-- **Monitoren die u al hebt.** Klik onder **Gekoppelde monitoren** op **Bestaande monitoren koppelen** en kies ze. Staat **Criteria en interval van het sjabloon gebruiken** aan, dan nemen ze bij het koppelen de criteria, het interval en de sonde-overeenstemming van het sjabloon over; staat het uit, dan houden ze hun instellingen totdat u synchroniseert. Een monitor die aan een ander sjabloon is gekoppeld, gaat over naar dit sjabloon.
+- **Monitoren die u al hebt.** Klik onder **Gekoppelde monitoren** op **Bestaande monitoren koppelen** en kies ze. Staat **Criteria en interval van het sjabloon gebruiken** aan, dan nemen ze bij het koppelen de criteria, het interval en de sonde-overeenstemming van het sjabloon over; staat het uit, dan houden ze hun instellingen totdat u synchroniseert. In beide gevallen houdt elke monitor wat hij bewaakt, zoals zijn adres. Een monitor die aan een ander sjabloon is gekoppeld, gaat over naar dit sjabloon.
 
 Waarden die onder **Standaardwaarden voor aangepaste velden** zijn ingesteld, worden naar elke monitor geschreven die vanuit het sjabloon wordt gemaakt, ook naar monitoren die regels voor automatisch importeren en waarschuwingsbeleid ermee maken.
 
@@ -66,16 +66,27 @@ Een sjabloon bewerken wijzigt alleen het sjabloon. Om een wijziging naar de geko
 
 | Knop | Kopieert naar elke gekoppelde monitor | Laat ongemoeid |
 | --- | --- | --- |
-| **Criteria synchroniseren naar gekoppelde monitoren** | De criteria en de stapinstellingen, zoals bestemmingen en aanvraagopties, behalve beschermde velden | Het bewakingsinterval, de minimale sonde-overeenstemming, de naam, de beschrijving, de labels en de waarden van aangepaste velden |
+| **Criteria synchroniseren naar gekoppelde monitoren** | De criteria en de stapinstellingen, zoals aanvraagheaders en time-outs, behalve beschermde velden | Wat elke monitor bewaakt, het bewakingsinterval, de minimale sonde-overeenstemming, de naam, de beschrijving, de labels en de waarden van aangepaste velden |
 | **Interval synchroniseren naar gekoppelde monitoren** | Het bewakingsinterval en de minimale sonde-overeenstemming | De criteria, de naam, de beschrijving, de labels en de waarden van aangepaste velden |
 | **Labels synchroniseren naar gekoppelde monitoren** | De labels, en verder niets | Al het andere |
-| **Aangepaste velden synchroniseren naar gekoppelde monitors** | De aangepaste velden waarvoor het sjabloon een standaardwaarde heeft, in plaats van wat elke monitor had | Aangepaste velden die het sjabloon leeg laat, en al het andere |
+| **Aangepaste velden synchroniseren naar gekoppelde monitoren** | De aangepaste velden waarvoor het sjabloon een standaardwaarde heeft, in plaats van wat elke monitor had | Aangepaste velden die het sjabloon leeg laat, en al het andere |
 
-Om één monitor te synchroniseren, klikt u op **Synchroniseren vanuit sjabloon** in de rij ervan onder **Gekoppelde monitoren**. Dat kopieert de criteria en stapinstellingen (behalve beschermde velden), het bewakingsinterval, de minimale sonde-overeenstemming en de labels, en laat de naam, de beschrijving en de waarden van aangepaste velden van de monitor ongemoeid. Om een monitor los te koppelen, zie [Monitoren ontkoppelen van een sjabloon](#monitoren-ontkoppelen-van-een-sjabloon).
+Om één monitor te synchroniseren, klikt u op **Synchroniseren vanuit sjabloon** in de rij ervan onder **Gekoppelde monitoren**. Dat kopieert de criteria en stapinstellingen (behalve beschermde velden), het bewakingsinterval, de minimale sonde-overeenstemming en de labels, en laat wat de monitor bewaakt, zijn naam, zijn beschrijving en de waarden van zijn aangepaste velden ongemoeid. Om een monitor los te koppelen, zie [Monitoren ontkoppelen van een sjabloon](#monitoren-ontkoppelen-van-een-sjabloon).
 
-Na een synchronisatie meldt een samenvatting hoeveel monitoren zijn bijgewerkt. **Gedeeltelijk gesynchroniseerd** betekent dat sommige gekoppelde monitoren nog de vorige configuratie hebben, meestal omdat uw machtigingen ze niet dekken.
+Wat een monitor bewaakt, is zijn adres en poort, of het domein, de database, de host of het cluster waar hij over gaat. In de bevestiging van een synchronisatie staat **Behouden wat elke monitor bewaakt** aan; zet het uit om ook het doel van het sjabloon naar de monitoren te kopiëren, bijvoorbeeld wanneer ze allemaal een nieuw adres moeten controleren.
+
+Een synchronisatie van alle gekoppelde monitoren draait op de server en toont de voortgang: hoeveel monitoren zijn bijgewerkt, hoeveel al actueel waren, wat is weggelaten en waarom, en de openstaande incidenten en waarschuwingen die ze heeft opgelost. Ze stopt niet als u het dialoogvenster sluit: de pagina van het sjabloon toont een synchronisatie die nog loopt.
 
 Een synchronisatie die de criteria weghaalt waarmee een open incident of een open waarschuwing is geopend, lost die op als die was ingesteld om zichzelf op te lossen, want zonder die criteria kan niets hem meer oplossen: de tijdlijn ervan zegt waarom, en de samenvatting zegt hoeveel er zijn opgelost. Een synchronisatie die de criteria houdt maar het incident of de waarschuwing eruit haalt, doet hetzelfde. Een incident of waarschuwing blijft open zolang de criteria van het sjabloon het nog bevatten, en een die handmatig moet worden opgelost, laten we aan u over. Bewerkt u zelf de criteria van een monitor, in het dashboard, via de API of met Terraform, dan gebeurt hetzelfde.
+
+### Zien welke monitoren afwijken
+
+Na een wijziging van het sjabloon, of van de eigen criteria of het eigen interval van een monitor, wijken de twee van elkaar af. OneUptime meldt dat totdat ze weer gelijk zijn:
+
+- **Op de pagina van het sjabloon**, boven de kaart met de criteria of het interval: hoeveel gekoppelde monitoren afwijken, hun namen als het er vijf of minder zijn, en de synchronisatieknop.
+- **Op de pagina van de monitor**, boven de criteria onder **Criteria** en boven het interval onder **Sondes en interval**: de naam van het sjabloon en **Synchroniseren vanuit sjabloon**, dat alleen dat deel naar deze monitor kopieert.
+
+Een monitor kan met opzet afwijken, dus er verandert niets totdat u synchroniseert. Zijn naam, beschrijving, labels, waarden van aangepaste velden en wat hij bewaakt, tellen niet als verschil.
 
 ## Monitoren naar een ander sjabloon verplaatsen
 
@@ -97,9 +108,9 @@ Laat **Criteria en interval van het sjabloon gebruiken** aan staan, zodat elke m
 
 Wat het verplaatsen doet:
 
-- De criteria, het interval en de sonde-overeenstemming van de monitoren worden vervangen door die van het sjabloon. Een open incident of open waarschuwing die hun oude criteria automatisch zouden oplossen, wordt opgelost, en de nieuwe criteria openen een nieuw incident of een nieuwe waarschuwing als het probleem er nog is. Elke netwerkapparaatmonitor blijft zijn eigen apparaat bewaken, en elke monitor die een adres of URL controleert, blijft het adres van zijn eigen apparaat controleren.
+- De criteria, het interval en de sonde-overeenstemming van de monitoren worden vervangen door die van het sjabloon. Een open incident of open waarschuwing die hun oude criteria automatisch zouden oplossen, wordt opgelost, en de nieuwe criteria openen een nieuw incident of een nieuwe waarschuwing als het probleem er nog is. Elke monitor houdt wat hij bewaakt, zoals zijn adres, zijn database of zijn netwerkapparaat.
 - Namen, beschrijvingen, statusgeschiedenis, labels, eigenaren, waarden van aangepaste velden en koppelingen met incidenten blijven zoals ze zijn.
-- Een monitor die een import, een regel voor automatisch importeren of een netwerkwaarschuwingsbeleid heeft gemaakt, behoudt het sjabloon waaruit hij is gemaakt. Die regel maakt hem nooit opnieuw, en een waarschuwingsbeleid laat hem los: het verwijdert of vervangt hem niet meer, en geeft zijn apparaat geen andere monitor, ook niet als het beleid naar een ander sjabloon wordt gezet of terwijl het zijn monitors daarheen verplaatst.
+- Een monitor die een import, een regel voor automatisch importeren of een netwerkwaarschuwingsbeleid heeft gemaakt, behoudt het sjabloon waaruit hij is gemaakt. Die regel maakt hem nooit opnieuw, en een waarschuwingsbeleid laat hem los: het verwijdert of vervangt hem niet meer, en geeft zijn apparaat geen andere monitor, ook niet als het beleid naar een ander sjabloon wordt gezet of terwijl het zijn monitoren daarheen verplaatst.
 - Een apparaat heeft één monitor van elk sjabloon. Heeft een apparaat al een monitor die er vanuit het nieuwe sjabloon voor is gemaakt, dan wordt zijn andere monitor weggelaten, en de wijziging noemt de monitor die in de weg staat: verwijder een van de twee en verplaats daarna opnieuw.
 - Een monitor van een ander type dan het sjabloon wordt weggelaten.
 
@@ -130,7 +141,7 @@ Om de monitoren in plaats daarvan naar een ander sjabloon te verplaatsen, gebrui
 
 ## Waarden per monitor behouden
 
-Een criteriasynchronisatie kopieert ook stapinstellingen zoals bestemmingen, aanvraagheaders en time-outs, tenzij u die velden beschermt. Bescherm een veld om elke gekoppelde monitor zijn eigen waarde ervoor te laten houden.
+Een criteriasynchronisatie kopieert ook stapinstellingen zoals aanvraagheaders en time-outs, tenzij u die velden beschermt. Bescherm een veld om elke gekoppelde monitor zijn eigen waarde ervoor te laten houden. Bescherm ook wat de monitoren bewaken, zoals **Monitordoel**, als geen enkele synchronisatie het ooit mag vervangen.
 
 :::steps
 ### Het sjabloon openen
@@ -165,9 +176,9 @@ Welke opties er zijn, hangt af van het monitortype. Daaronder vallen bestemminge
 - Uitzonderingen gelden voor bulk- en losse synchronisaties. Ze worden op het sjabloon opgeslagen, niet per synchronisatie apart gekozen.
 - Nieuwe monitoren beginnen nog steeds met de veldwaarden van het sjabloon. Uitzonderingen hebben alleen invloed op het synchroniseren van bestaande monitoren.
 - Criteria worden altijd gesynchroniseerd. Een synchronisatie van alleen criteria laat het bewakingsinterval, de labels en andere instellingen op monitorniveau ongemoeid.
-- Bestaande sjablonen hebben geen velduitzonderingen totdat u ze instelt. Netwerkapparaatmonitoren behouden hun eigen apparaatkoppeling nog steeds automatisch, en de Ping-, IP-, poort- en NTP-monitoren die een import uit netwerkdetectie voor apparaten heeft gemaakt, blijven het eigen adres van elk apparaat controleren. De Website-, API- en SSL-certificaatmonitoren van zo'n import behouden het adres van elk apparaat als host van hun URL en nemen het protocol, de poort en het pad van het sjabloon over.
+- Bestaande sjablonen hebben geen velduitzonderingen totdat u ze instelt. Netwerkapparaatmonitoren behouden hun eigen koppeling met het apparaat nog steeds automatisch, en de Ping-, IP-, poort- en NTP-monitoren die een import uit netwerkdetectie voor apparaten heeft gemaakt, blijven het eigen adres van elk apparaat controleren. De Website-, API- en SSL-certificaatmonitoren van zo'n import behouden het adres van elk apparaat als host van hun URL en nemen het protocol, de poort en het pad van het sjabloon over.
 
-Bij sjablonen met meerdere stappen worden beschermde waarden gekoppeld via de stap-ID's. Zelfstandig gemaakte monitoren met één stap kunnen ook een sjabloon met één stap ontvangen. Als een beschermde stap niet kan worden gekoppeld, wordt de synchronisatie geweigerd voordat er een monitor wordt bijgewerkt, zodat een nieuwe of verplaatste stap niet per ongeluk de bestemming of inloggegevens van een andere stap kopieert.
+Bij sjablonen met meerdere stappen wordt wat elke monitor houdt, gekoppeld via de stap-ID's. Zelfstandig gemaakte monitoren met één stap kunnen ook een sjabloon met één stap ontvangen. Een monitor waarvan de stappen niet kunnen worden gekoppeld, blijft zoals hij is, en de synchronisatie meldt dat, zodat een nieuwe of verplaatste stap niet per ongeluk de bestemming of inloggegevens van een andere stap kopieert.
 
 > [!IMPORTANT]
 > Verwijder, voordat u het monitortype van een opgeslagen sjabloon wijzigt (met **Standaardwaarden van monitor bewerken**), onder **Criteria bewerken** de uitzonderingen die niet voor het nieuwe type gelden. Alle uitzonderingen van een sjabloon moeten voor het monitortype ervan bestaan.
@@ -176,7 +187,7 @@ Bij sjablonen met meerdere stappen worden beschermde waarden gekoppeld via de st
 
 Elke sjabloonstap accepteert een array `doNotSyncFields` in zijn object `MonitorStep.value`. Voor een API-monitor beschermt u de bestemming en de hele verzameling headers met:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (fragment)"
 {
   "_type": "MonitorSteps",
   "value": {
@@ -194,6 +205,8 @@ Elke sjabloonstap accepteert een array `doNotSyncFields` in zijn object `Monitor
 ```
 
 Laat de array weg of zet hem op `[]` om elke ondersteunde stapinstelling te synchroniseren. Niet-ondersteunde veldnamen en velden die niet voor het monitortype van het sjabloon gelden, worden geweigerd. De array van het sjabloon stuurt de synchronisatie; zulke metadata op een gekoppelde monitor overschrijven hem niet.
+
+Een synchronisatie via de API (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, of `/sync-to-monitor/<monitor id>` voor één monitor) vervangt ook wat de monitoren bewaken, tenzij de body `"keepOwnTargets": true` bevat. Ze wordt geweigerd voordat er een monitor wordt bijgewerkt als de stappen van een monitor niet kunnen worden gekoppeld.
 
 :::details Veldnamen voor doNotSyncFields, per monitortype
 | Monitortype | Veldnamen |
@@ -218,12 +231,16 @@ Infrastructuurmonitoren (Kubernetes, Docker-container, Host, Podman-container, P
 
 ## Problemen oplossen
 
-:::details Een synchronisatie meldt "Gedeeltelijk gesynchroniseerd"
-Sommige gekoppelde monitoren zijn niet bijgewerkt, meestal omdat uw machtigingen ze niet dekken. Vraag iemand die elke gekoppelde monitor mag bijwerken om de synchronisatie opnieuw uit te voeren.
+:::details Een gekoppelde monitor doet niet wat zijn sjabloon zegt, zoals een incident openen
+De monitor heeft nog de criteria van vóór de wijziging van het sjabloon. Zijn pagina **Criteria** meldt dat: klik daar op **Synchroniseren vanuit sjabloon**, of synchroniseer alle gekoppelde monitoren vanaf de pagina van het sjabloon.
 :::
 
-:::details Een synchronisatie mislukt met "a template step cannot be matched to an existing monitor step"
-Een beschermd veld kon niet aan een stap van een van de monitoren worden gekoppeld, dus de synchronisatie stopte voordat er een werd gewijzigd. Geef de stappen van het sjabloon dezelfde ID's als de stappen van de monitoren, of gebruik een sjabloon met één stap bij monitoren met één stap.
+:::details Een synchronisatie heeft monitoren weggelaten
+Het dialoogvenster noemt ze allemaal en zegt waarom, meestal omdat uw machtigingen een monitor niet dekken. Vraag iemand die elke gekoppelde monitor mag bijwerken om de synchronisatie opnieuw uit te voeren: wat al actueel is, blijft zoals het is.
+:::
+
+:::details Een synchronisatie laat een monitor weg met "a template step cannot be matched to an existing monitor step"
+De monitor houdt iets van zichzelf, en bij welke van zijn stappen dat hoort, was niet vast te stellen, dus bleef hij zoals hij was. Geef de stappen van het sjabloon dezelfde ID's als de stappen van de monitor, of gebruik een sjabloon met één stap bij monitoren met één stap.
 :::
 
 :::details De synchronisatieknoppen zijn grijs

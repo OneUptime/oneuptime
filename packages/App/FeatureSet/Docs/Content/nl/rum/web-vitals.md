@@ -6,7 +6,7 @@ De kaart **Core Web Vitals** in het overzicht van een RUM-applicatie toont LCP, 
 - [Versturen](#versturen-vanuit-je-app): De waarden van de web-vitals-bibliotheek als OpenTelemetry-metrieken doorsturen.
 - [Namen die OneUptime leest](#metrieknamen-die-oneuptime-herkent): De metrieknamen waaronder elke vital kan binnenkomen.
 - [Single-page-apps](#single-page-apps): INP voor elke weergave, niet één waarde per paginalading.
-- [Waarschuwingen voor een vital](#waarschuwingen-voor-een-vital): Kant-en-klare monitors voor slechte vitals.
+- [Waarschuwingen voor een vital](#waarschuwingen-voor-een-vital): Kant-en-klare monitoren voor slechte vitals.
 :::
 
 ## Zo werkt het
@@ -18,7 +18,7 @@ flowchart TB
     lib["web-vitals-bibliotheek<br/>in je pagina"] -->|"één waarde per vital"| hist["OpenTelemetry-histogrammen<br/>met de naam web_vital.*"]
     hist -->|"OTLP-metrieken"| oneuptime["OneUptime"]
     oneuptime --> card["kaart Core Web Vitals<br/>en INP by route"]
-    oneuptime --> monitors["pagina Metrieken<br/>en monitors"]
+    oneuptime --> monitors["pagina Metrieken<br/>en monitoren"]
 ```
 
 OpenTelemetry heeft nog geen definitieve naamgevingsconventie voor web vitals, dus OneUptime zoekt elke vital onder meerdere namen en gebruikt de eerste met gegevens. Gebruik de namen `web_vital.*` voor nieuwe instrumentatie.
@@ -302,7 +302,7 @@ De pagina **Aanbevelingen** van de applicatie biedt voor elke vital een kant-en-
 | **Slow First Contentful Paint** | `web_vital.fcp` | 3000 ms | **Waarschuwing** |
 | **Slow Time to First Byte** | `web_vital.ttfb` | 1800 ms | **Waarschuwing** |
 
-Deze monitors lezen alleen de namen `web_vital.*`. Verstuurt je app een vital onder een andere naam, pas dan de metriek van de aangemaakte monitor aan. Om voor één route te melden, voeg je een filter `app.route` aan de monitor toe. Je kunt ook een eigen monitor bouwen op elk van deze metrieken: zie [Metrics-monitor](/docs/monitor/metrics-monitor).
+Deze monitoren lezen alleen de namen `web_vital.*`. Verstuurt je app een vital onder een andere naam, pas dan de metriek van de aangemaakte monitor aan. Om voor één route te melden, voeg je een filter `app.route` aan de monitor toe. Je kunt ook een eigen monitor bouwen op elk van deze metrieken: zie [Metrics-monitor](/docs/monitor/metrics-monitor).
 
 ## Probleemoplossing
 

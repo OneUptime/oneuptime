@@ -18,7 +18,7 @@ export interface ComponentProps {
    * The tile's name, in English: "Declared", "Duration". The tile looks it
    * up in the reader's language where it draws it, as the event header does
    * its facts' labels; a label the page has already put in the reader's
-   * words ("{{stateName}} in") has no entry of its own and reads as given.
+   * words has no entry of its own and reads as given.
    */
   label: string;
   /*

@@ -161,10 +161,12 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
             project_id: proj.clone(),
             record: UserOverrideRecord {
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 override_user_id: user_id.clone(),
                 route_alerts_to_user_id: None,
                 starts_at: now,
                 ends_at: now + Duration::hours(1),
+                cover_is_no_member: false,
             },
         })
         .await
@@ -461,4 +463,45 @@ async fn in_memory_oncall_store_exercises_all_crud_cas_and_query_methods() {
     assert!(store
         .get_acknowledged_record(TriggeredRecordKind::Incident, &inc_id)
         .is_some());
+}
+
+/// Only where a test says who the members are does an override have a cover who is none.
+#[tokio::test]
+async fn an_override_is_read_with_whether_its_cover_is_a_member() -> Result<(), DomainError> {
+    let store = InMemoryOnCallStore::default();
+    let away = |id: &str, cover: Option<&str>| StoredUserOverride {
+        id: id.to_string(),
+        project_id: "Shop".to_string(),
+        record: UserOverrideRecord {
+            override_user_id: "ana".to_string(),
+            route_alerts_to_user_id: cover.map(str::to_string),
+            on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: None,
+            starts_at: Utc::now(),
+            ends_at: Utc::now() + Duration::hours(1),
+            cover_is_no_member: false,
+        },
+    };
+    let overrides = [("a", Some("BEN")), ("b", Some("Ivy")), ("c", None)];
+    for (id, cover) in overrides {
+        store.upsert_override(away(id, cover)).await?;
+    }
+    for (members, covers_no_member) in [
+        (None, [false; 3]),
+        (Some(["ana", "ben"]), [false, true, false]),
+    ] {
+        if let Some(members) = members {
+            store.set_accepted_project_members("SHOP", &members);
+        }
+        for ((id, _), is_no_member) in overrides.into_iter().zip(covers_no_member) {
+            let one = store.get_override(id).await?;
+            let read = one.map(|it| it.record.cover_is_no_member);
+            assert_eq!(read, Some(is_no_member), "{id}");
+        }
+        let listed = store.list_overrides("shop").await?;
+        let listed = listed.iter().filter(|it| it.record.cover_is_no_member);
+        let expected = covers_no_member.into_iter().filter(|it| *it).count();
+        assert_eq!(listed.count(), expected);
+    }
+    Ok(())
 }

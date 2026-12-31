@@ -48,8 +48,7 @@
       "ProjectMember",
       "StatusPageAdmin",
       "StatusPageMember",
-      "CreateStatusPageSubscriber",
-      "Public"
+      "CreateStatusPageSubscriber"
     ],
     "read": [
       "ProjectOwner",
@@ -304,8 +303,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -401,8 +399,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -458,8 +455,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -485,6 +481,61 @@
       "title": "Is Subscribed to All Resources",
       "defaultOnCreate": true,
       "documentedDefault": "true"
+    },
+    {
+      "name": "isSubscribedToReports",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateStatusPageSubscriber"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadStatusPageSubscriber"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditStatusPageSubscriber"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether this subscriber gets the status page's reports by email. If left out, this follows the status page's Send Reports to New Subscribers setting.",
+      "title": "Is Subscribed to Reports",
+      "defaultOnCreate": true
     },
     {
       "name": "isSubscriptionConfirmed",
@@ -515,8 +566,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -572,8 +622,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -817,8 +866,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [],
         "update": []
@@ -856,8 +904,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -958,8 +1005,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1008,8 +1054,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [],
         "update": []
@@ -1047,8 +1092,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1102,8 +1146,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1204,8 +1247,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1259,8 +1301,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1314,17 +1355,14 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
           "ProjectAdmin",
           "ProjectMember",
-          "Viewer",
           "StatusPageAdmin",
           "StatusPageMember",
-          "StatusPageViewer",
           "ReadStatusPageSubscriber"
         ],
         "update": [
@@ -1634,8 +1672,7 @@
           "ProjectMember",
           "StatusPageAdmin",
           "StatusPageMember",
-          "CreateStatusPageSubscriber",
-          "Public"
+          "CreateStatusPageSubscriber"
         ],
         "read": [
           "ProjectOwner",
@@ -1737,6 +1774,7 @@
     "sendYouHaveSubscribedMessage",
     "isSubscribedToAllResources",
     "isSubscribedToAllEventTypes",
+    "isSubscribedToReports",
     "statusPageResources",
     "statusPageEventTypes",
     "internalNote"

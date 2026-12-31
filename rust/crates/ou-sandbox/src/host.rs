@@ -29,6 +29,12 @@ pub const MAX_LOG_MESSAGE_CHARACTERS: usize = 250_000;
 pub const MAX_CAPTURED_METRICS: usize = 100;
 /// Maximum metric name length.
 pub const MAX_METRIC_NAME_LEN: usize = 200;
+/// Maximum attribute keys accepted on a single captured metric (`64`).
+pub const MAX_METRIC_ATTRIBUTE_KEYS: usize = 64;
+/// Maximum serialized JSON byte size for a single metric's attributes (`16 KiB`).
+pub const MAX_METRIC_ATTRIBUTE_BYTES: usize = 16 * 1024;
+/// Maximum cumulative retained bytes across all captured metrics per execution (`256 KiB`).
+pub const MAX_TOTAL_METRIC_BYTES: usize = 256 * 1024;
 /// Maximum concurrent timers (`setTimeout` + `sleep`) per execution (`100`).
 pub const MAX_CONCURRENT_TIMERS: usize = 100;
 
@@ -366,8 +372,10 @@ pub struct HostRuntime {
     over: OnceLock<SandboxError>,
     /// Console log buffer (`1,000` messages / `1 MiB` bytes).
     pub logs: Mutex<LogBuffer>,
-    /// Captured metrics (`100` cap).
+    /// Captured metrics (`100` cap / `256 KiB` total retained bytes cap).
     pub metrics: Mutex<Vec<CapturedMetric>>,
+    /// Cumulative bytes retained by `metrics`.
+    metric_bytes_used: AtomicUsize,
     /// Memory accounting tracker.
     pub memory: Arc<MemoryTracker>,
     /// Instruction fuel tracker.
@@ -406,6 +414,7 @@ impl HostRuntime {
             over: OnceLock::new(),
             logs: Mutex::new(LogBuffer::default()),
             metrics: Mutex::new(Vec::new()),
+            metric_bytes_used: AtomicUsize::new(0),
             memory: Arc::new(MemoryTracker::new(memory_limit_bytes)),
             fuel: Arc::new(FuelTracker::new(fuel_limit)),
             http_budget: Arc::new(HttpBudgetTracker::default()),
@@ -491,7 +500,9 @@ impl HostRuntime {
         self.logs.lock().push(message);
     }
 
-    /// Records a metric under the `100` metric cap.
+    /// Records a metric under the `100` metric count cap, per-metric attribute
+    /// caps (`64` keys / `16 KiB`), cumulative `256 KiB` metric byte cap, and
+    /// the execution's [`MemoryTracker`] budget.
     pub fn record_metric(
         &self,
         name: &str,
@@ -504,16 +515,106 @@ impl HostRuntime {
         if !value.is_finite() {
             return false;
         }
+        let attr_bytes = match &attributes {
+            Some(attrs) => {
+                if attrs.len() > MAX_METRIC_ATTRIBUTE_KEYS {
+                    return false;
+                }
+                let Ok(encoded) = serde_json::to_vec(attrs) else {
+                    return false;
+                };
+                if encoded.len() > MAX_METRIC_ATTRIBUTE_BYTES {
+                    return false;
+                }
+                encoded.len()
+            }
+            None => 0,
+        };
+        let truncated_name: String = name.chars().take(MAX_METRIC_NAME_LEN).collect();
+        let retained_bytes = truncated_name
+            .len()
+            .saturating_add(attr_bytes)
+            .saturating_add(std::mem::size_of::<CapturedMetric>());
+
         let mut metrics = self.metrics.lock();
         if metrics.len() >= MAX_CAPTURED_METRICS {
             return false;
         }
-        let truncated_name: String = name.chars().take(MAX_METRIC_NAME_LEN).collect();
+        let current_bytes = self.metric_bytes_used.load(Ordering::Relaxed);
+        let next_bytes = current_bytes.saturating_add(retained_bytes);
+        if next_bytes > MAX_TOTAL_METRIC_BYTES {
+            return false;
+        }
+        if self.memory.allocate(retained_bytes).is_err() {
+            return false;
+        }
+        self.metric_bytes_used.store(next_bytes, Ordering::Relaxed);
         metrics.push(CapturedMetric {
             name: truncated_name,
             value,
             attributes,
         });
         true
+    }
+}
+
+#[cfg(test)]
+mod metric_limit_tests {
+    use super::*;
+
+    fn runtime(memory_limit: usize) -> HostRuntime {
+        HostRuntime::new(
+            5_000,
+            100_000,
+            memory_limit,
+            SsrfPolicy::default(),
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn rejects_metric_with_too_many_attribute_keys() {
+        let rt = runtime(4 * 1024 * 1024);
+        let mut attrs = Map::new();
+        for i in 0..=MAX_METRIC_ATTRIBUTE_KEYS {
+            attrs.insert(format!("k{i}"), Value::String("v".to_string()));
+        }
+        assert!(!rt.record_metric("m", 1.0, Some(attrs)));
+        assert!(rt.metrics.lock().is_empty());
+    }
+
+    #[test]
+    fn rejects_metric_with_oversized_attributes_and_enforces_total_cap() {
+        let rt = runtime(4 * 1024 * 1024);
+        let mut huge = Map::new();
+        huge.insert(
+            "blob".to_string(),
+            Value::String("x".repeat(MAX_METRIC_ATTRIBUTE_BYTES + 1)),
+        );
+        assert!(!rt.record_metric("huge", 1.0, Some(huge)));
+        assert!(rt.metrics.lock().is_empty());
+
+        // Repeated 12 KiB metrics hit MAX_TOTAL_METRIC_BYTES well before MAX_CAPTURED_METRICS (100).
+        let mut accepted = 0usize;
+        for i in 0..MAX_CAPTURED_METRICS {
+            let mut attrs = Map::new();
+            attrs.insert("blob".to_string(), Value::String("a".repeat(12 * 1024)));
+            if rt.record_metric(&format!("m{i}"), i as f64, Some(attrs)) {
+                accepted += 1;
+            }
+        }
+        assert!(accepted > 0 && accepted < MAX_CAPTURED_METRICS);
+        assert!(rt.metric_bytes_used.load(Ordering::Relaxed) <= MAX_TOTAL_METRIC_BYTES);
+        assert!(rt.memory.current_bytes() >= rt.metric_bytes_used.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn metric_capture_respects_memory_tracker_limit() {
+        let rt = runtime(2 * 1024);
+        let mut attrs = Map::new();
+        attrs.insert("blob".to_string(), Value::String("b".repeat(4 * 1024)));
+        assert!(!rt.record_metric("over_mem", 1.0, Some(attrs)));
+        assert!(rt.metrics.lock().is_empty());
     }
 }

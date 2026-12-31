@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | 严重 | `ceph_health_status`，Max，过去 1 分钟 | 2 或以上：`HEALTH_ERR` | 低于 1.8：`HEALTH_WARN` 或更好 |
 | Cluster Health Warning | 警告 | `ceph_health_status`，Max | 1 或以上：`HEALTH_WARN` 或更差 | 低于 0.9：`HEALTH_OK` |
 | Monitor Quorum Degraded | 严重 | `ceph_mon_quorum_status`，按 `ceph_daemon` 取 Min，过去 1 分钟 | 某个 mon 降到 1 以下，退出仲裁。每个 mon 一个事件 | 回到 1 |
-| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`，Max | 高于 0：集群的 `SLOW_OPS` 检查处于活动状态 | At 0 or the check clears |
+| Slow Operations | 警告 | `ceph_healthcheck_slow_ops`，Max | 高于 0：集群的 `SLOW_OPS` 检查处于活动状态 | 为 0 或检查消失 |
 | Daemon Slow Operations | 警告 | `type = SLOW_OPS` 的 `ceph_daemon_health_metrics`，按 `ceph_daemon` 取 Max | 高于 0。每个 OSD 或 mon 一个事件 | 序列消失 |
 | Daemon Crash | 严重 | `name = RECENT_CRASH` 的 `ceph_health_detail`，Max | 检查处于活动状态：存在未归档的守护进程崩溃。mgr 没有 `ceph_crash_*` 指标，所以这是唯一的崩溃信号 | 崩溃已归档 |
 | Monitor Clock Skew | 警告 | `name = MON_CLOCK_SKEW` 的 `ceph_health_detail`，Max | 检查处于活动状态：mon 的时钟偏差超过允许值（默认 0.05 秒） | 检查消失 |
@@ -236,7 +236,7 @@ flowchart TB
 
 异常条件把每个值与基线中一周内同一时段的值进行比较。在基线窗口积累足够的历史之前，它们保持 "Learning" 状态，不会产生任何东西。 此监视器按属性筛选查询，因此每个查询以及分组查询的每个序列都与自身的历史比较，回溯范围取决于您的指标的保留时长。如果不足两周，总和、计数或针对直方图的查询会一直保持这个状态，其余查询则与该指标的所有序列比较。直方图的百分位数始终保持这个状态。
 
-每个条件还规定匹配时要做什么：更改监视器状态、创建警报或宣布事件。条件从上到下依次检查，第一个匹配的条件决定结果。
+每个条件还规定匹配时要做什么：更改监视器状态、创建警报或声明事件。条件从上到下依次检查，第一个匹配的条件决定结果。
 
 ### 默认条件
 
@@ -244,7 +244,7 @@ flowchart TB
 
 | 顺序 | 条件 | 匹配时机 | 然后 |
 | --- | --- | --- | --- |
-| 1 | 检查 _监视器名称_ 是否离线 | 第一个查询在整个窗口内没有数据 | 把监视器标记为**离线**，并宣布事件 "_监视器名称_ 已离线"，该事件会在监视器恢复时自动解决。 |
+| 1 | 检查 _监视器名称_ 是否离线 | 第一个查询在整个窗口内没有数据 | 把监视器标记为**离线**，并声明事件 "_监视器名称_ 已离线"，该事件会在监视器恢复时自动解决。 |
 | 2 | 检查 _监视器名称_ 是否在线 | 第一个查询有数据 | 把监视器标记为**运行正常**。 |
 
 > [!IMPORTANT]
@@ -284,5 +284,5 @@ curl http://ACTIVE_MGR:9283/metrics | grep ceph_health_detail
 - [Ceph 代理](/docs/telemetry/ceph): 安装和升级此监视器读取的代理。
 - [Proxmox 监控](/docs/monitor/proxmox-monitor): 监视使用该存储的 Proxmox VE 集群。
 - [存储阵列监控](/docs/monitor/storage-array-monitor): 适用于 Pure Storage 阵列的同类监视器。
-- [事件](/docs/incidents/index): 条件宣布事件之后会发生什么。
+- [事件](/docs/incidents/index): 条件声明事件之后会发生什么。
 :::

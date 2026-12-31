@@ -30,11 +30,12 @@ export interface UseTableFitResult {
 }
 
 /*
- * How a table fits its box: as rows, folded or as cards (TableFit). The
- * step a table may be drawn at is worked out as it is drawn, from its box
- * and the window - a phone's first paint is already its cards, a box made
- * wider tries the roomier step again - and a table that is measured and
- * does not fit moves on to the next.
+ * How a table fits its box: as rows, folded - the columns that fold first,
+ * then every foldable one - or as cards (TableFit). The step a table may be
+ * drawn at is worked out as it is drawn, from its box and the window - a
+ * phone's first paint is already its cards, a box made wider tries the
+ * roomier step again - and a table that is measured and does not fit moves
+ * on to the next.
  */
 const useTableFit: (data: {
   isPhone: boolean;
@@ -42,6 +43,8 @@ const useTableFit: (data: {
   // The window's width, which stands in for a box that is not read.
   windowWidth: number;
   hasFoldableColumns: boolean;
+  // Whether some of them fold before the others (Column.foldsFirst).
+  hasColumnsFoldingFirst?: boolean | undefined;
   // The columns the measurements are for: other columns are measured afresh.
   columnsKey: string;
   // Where the table's step is remembered while the page is open.
@@ -51,6 +54,7 @@ const useTableFit: (data: {
   boxWidth: number | null;
   windowWidth: number;
   hasFoldableColumns: boolean;
+  hasColumnsFoldingFirst?: boolean | undefined;
   columnsKey: string;
   rememberKey?: string | undefined;
 }): UseTableFitResult => {
@@ -59,6 +63,7 @@ const useTableFit: (data: {
     boxWidth: data.boxWidth,
     windowWidth: data.windowWidth,
     hasFoldableColumns: data.hasFoldableColumns,
+    hasColumnsFoldingFirst: data.hasColumnsFoldingFirst,
   };
 
   const getFreshFit: (fitInput: TableFitInput) => TableFitState = (
@@ -104,16 +109,19 @@ const useTableFit: (data: {
    */
   const latestRef: React.MutableRefObject<{
     input: TableFitInput;
+    step: TableFitStep;
     columnsKey: string;
     rememberKey: string | undefined;
   }> = useRef({
     input: input,
+    step: fit.step,
     columnsKey: data.columnsKey,
     rememberKey: data.rememberKey,
   });
 
   latestRef.current = {
     input: input,
+    step: fit.step,
     columnsKey: data.columnsKey,
     rememberKey: data.rememberKey,
   };
@@ -124,6 +132,7 @@ const useTableFit: (data: {
         askedStored.current;
       const latest: {
         input: TableFitInput;
+        step: TableFitStep;
         columnsKey: string;
         rememberKey: string | undefined;
       } = latestRef.current;
@@ -146,6 +155,20 @@ const useTableFit: (data: {
         currentBase,
         latest.input,
       );
+
+      /*
+       * Asked for a step the table is not drawn at yet: it is measured on
+       * each frame its size changes, and a second frame can come before the
+       * drawing the first one asked for. It says once more that the last
+       * drawing does not fit - of the step asked for it says nothing. Held
+       * against that step, the alerts list went past the step it fits at
+       * (its new column folded) to the next, all of them folded, on one
+       * visit in four, and stayed there.
+       */
+      if (drawn.step !== latest.step) {
+        return;
+      }
+
       const next: TableFitState = getTableFitStateAfterCannotFit(
         drawn,
         measuredInput,

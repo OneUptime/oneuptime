@@ -19,6 +19,7 @@ import Field, { FormFieldCollapsibleSection } from "../Forms/Types/Field";
 import FormFieldSchemaType from "../Forms/Types/FormFieldSchemaType";
 import FormValues from "../Forms/Types/FormValues";
 import { getAdvancedFormSection } from "../Forms/Utils/AdvancedFormSection";
+import { askAgainAtAnotherAddress } from "../Forms/Utils/SavedCredentialField";
 import { translateValidationMessage } from "../Forms/Validation";
 import {
   SSO_GLOBAL_ADVANCED_DEFAULTS_SUMMARY,
@@ -417,6 +418,8 @@ export const getOidcProviderFormFields: GetOidcProviderFormFieldsFunction = <
         "OIDC client secret issued by your identity provider. Stored encrypted at rest.",
       placeholder: "client-secret-value",
       stepId: "provider",
+      // The rule is the same for every kind of OIDC provider.
+      drawWriteOnlyOnEdit: askAgainAtAnotherAddress<TEntity>("ProjectOIDC"),
     },
     ...(options?.withTeams
       ? [

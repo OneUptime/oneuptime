@@ -97,7 +97,7 @@ Los detalles de un dispositivo — su nombre, descripción, rol, sitio, etiqueta
 | --- | --- | --- |
 | Nombre de host | La dirección IP o el nombre de host al que la sonda hace ping, y que recorre por SNMP cuando el dispositivo tiene credenciales. | Sí |
 | Nombre | Un nombre descriptivo, como core-switch-01. Déjalo vacío y el dispositivo se llamará como su nombre de host. La API hace lo mismo: un dispositivo creado sin nombre se llama como su nombre de host. | No |
-| Sitio | El [sitio de red](/docs/monitor/network-sites) donde está el dispositivo. La salud del sitio se resume a partir de sus dispositivos, y un sitio con una sonda predeterminada rellena la sonda de abajo. | No |
+| Sitio | El [sitio de red](/docs/monitor/network-sites) donde está el dispositivo. La salud del sitio se resume a partir de sus dispositivos y monitores, y un sitio con una sonda predeterminada rellena la sonda de abajo. | No |
 | Sonda | La sonda que hace ping a este dispositivo, lo recorre por SNMP cuando tiene credenciales, y recibe sus traps, su syslog y sus [registros de flujo](/docs/monitor/network-traffic). Debe alcanzar el dispositivo directamente: una sonda en internet pública no puede alcanzar una dirección privada. | Sí |
 
 **Sonda** se rellena sola cuando puede: un proyecto con exactamente una sonda personalizada empieza con esa, y elegir un sitio la sustituye por la [sonda predeterminada del sitio](/docs/monitor/network-sites#valores-predeterminados-de-monitoreo). Nunca sobrescribe una sonda que hayas elegido tú. Define una sonda predeterminada en tus sitios y podrás añadir un dispositivo solo con su dirección. Un proyecto sin sonda propia lo ve indicado bajo el campo: **Añadir una sonda** a su lado abre el diálogo de la vista general en una pestaña nueva, para que el formulario se quede como lo dejaste, y las sondas del proyecto aparecen primero en la lista, bajo **Tus sondas**.
@@ -180,6 +180,26 @@ Una sonda que no puede enviar pings se conecta en su lugar al puerto TCP `80` de
 Las credenciales utilizables son un conjunto v1 o v2c con una cadena de comunidad, o un conjunto v3 con un nombre de usuario, encontrados mediante la [cadena de credenciales](#credenciales-snmp-y-perfiles-de-credenciales). Un conjunto vacío se omite, así que un dispositivo nunca se recorre con una comunidad predeterminada adivinada.
 
 La pérdida de paquetes reutiliza la serie del [monitor Ping](/docs/monitor/ping-monitor), así que se lee igual en todo el producto. El tiempo de ida y vuelta tiene una serie propia, `oneuptime.monitor.ping.round.trip.time`, porque en un dispositivo de red el tiempo de respuesta a secas es el del recorrido SNMP. La página **Métricas** del dispositivo grafica el uso de las interfaces y los OID de salud; el tiempo de ida y vuelta de la última hora se dibuja en el panel del dispositivo en el mapa.
+
+### Dispositivos por sitio en los gráficos
+
+Cada métrica de un dispositivo, también las de sus puertos, sus OID y sus tablas SNMP, lleva estos atributos:
+
+| Atributo | Qué nombra |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | El dispositivo |
+| `probeId` | La sonda que lo sondeó |
+| `siteId`, `siteName` | El [sitio](/docs/monitor/network-sites) donde está el dispositivo |
+| `siteCode` | El código de ese sitio, cuando tiene uno |
+
+Así un solo gráfico puede comparar tus sitios, y un sitio que añadas después se suma por sí solo. Elige `siteName` en **Agrupar por** en el [Explorador de métricas](/docs/telemetry/metrics-explorer) o en el gráfico de un panel, o escríbelo en [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un dispositivo que mueves cuenta en su nuevo sitio desde su siguiente sondeo, y un sitio que renombras sigue como una línea nueva con su nuevo nombre. `siteId` no cambia, así que filtra por él donde un nombre pueda cambiar. Un dispositivo sin sitio no tiene ninguno de los tres.
 
 ### «SNMP fallando» no es «Caído»
 
@@ -709,13 +729,13 @@ Los hosts Windows y Samba a menudo no tienen agente SNMP, así que sin esto apar
 :::
 
 :::details Cuando un host no tiene nombre
-Un host que aparece por su dirección en **Revisar resultados** muestra **No name found** y un (i) al lado. Pasa el ratón por encima del (i) o dale el foco para ver qué devolvió cada forma de nombrarlo:
+Un host que aparece por su dirección en **Revisar resultados** muestra **No se encontró ningún nombre** y un (i) al lado. Pasa el ratón por encima del (i) o dale el foco para ver qué devolvió cada forma de nombrarlo:
 
 - SNMP: el escaneo no comprobó SNMP, el host no respondió, o respondió sin nombre de sistema o con uno que no sirve como nombre, como `localhost` o una dirección IP.
 - NetBIOS: la opción está desactivada para el escaneo, el escaneo se ejecutó en una sonda global, no se preguntó por la dirección (una dirección pública, o se alcanzó el límite de hosts o de tiempo), o el host no respondió en UDP 137.
 - DNS inverso: el servidor DNS de la sonda no tiene registro PTR para la dirección, devolvió uno que no es un nombre de host válido, no respondió a tiempo, falló (SERVFAIL), rechazó la consulta o no estaba accesible; o la dirección nunca se consultó, porque el escaneo se quedó sin tiempo para las búsquedas de nombres o el servidor DNS no respondía en absoluto.
 
-La sonda busca los nombres a través de sus propios servidores DNS, los de `/etc/resolv.conf` donde se ejecuta: los del host en las sondas incluidas de Docker Compose, el DNS del clúster en una sonda en Kubernetes. Puede que no sean los servidores a los que pregunta tu equipo, así que cuando un host que sabes que tiene registro PTR no muestra ninguno, ejecuta `nslookup <address>` desde dentro del contenedor o el pod de la sonda para comparar. Una búsqueda que agota el tiempo o falla se reintenta una vez mientras dure el tiempo del escaneo para las búsquedas de nombres, preguntando a cada servidor de nombres configurado por turno (hasta tres), y solo el «sin registro PTR» del primer servidor de nombres es definitivo. Cuando las búsquedas siguen fallando, el mensaje de estado del escaneo dice para cuántos hosts, y un nuevo escaneo vuelve a intentarlo. Los nombres de `/etc/hosts` de la sonda se usan antes de preguntar al DNS.
+La sonda busca los nombres a través de sus propios servidores DNS, los de `/etc/resolv.conf` donde se ejecuta: los del host en las sondas incluidas de Docker Compose, el DNS del clúster en una sonda en Kubernetes. Puede que no sean los servidores a los que pregunta tu equipo, así que cuando un host que sabes que tiene registro PTR no muestra ninguno, ejecuta `oneuptime lookup <address>` [dentro del contenedor o el pod de la sonda](/docs/probe/custom-probe#probar-desde-dentro-de-la-sonda) para ver qué responde cada uno de sus servidores DNS. Una búsqueda que agota el tiempo o falla se reintenta una vez mientras dure el tiempo del escaneo para las búsquedas de nombres, preguntando a cada servidor de nombres configurado por turno (hasta tres), y solo el «sin registro PTR» del primer servidor de nombres es definitivo. Cuando las búsquedas siguen fallando, el mensaje de estado del escaneo dice para cuántos hosts, y un nuevo escaneo vuelve a intentarlo. Los nombres de `/etc/hosts` de la sonda se usan antes de preguntar al DNS.
 :::
 
 :::details Mejores nombres encontrados más tarde
@@ -785,7 +805,7 @@ Recurre a uno cuando:
 
 Dos cosas que conviene saber antes de ejecutar uno:
 
-- La sonda necesita un entorno de ejecución que permita ICMP. El recorrido hace ping con `fping`, un solo proceso para miles de direcciones, y da a cada dirección los dos ecos separados por un segundo que le daría `ping`. Cuando `fping` falta o falla, ejecuta en su lugar el `ping` del sistema operativo una vez por dirección, lo que le cuesta a la sonda más CPU. `fping` necesita la capacidad `NET_RAW`; `ping` necesita esa capacidad o un `net.ipv4.ping_group_range` que incluya al usuario de la sonda. Los despliegues de OneUptime la tienen: `docker-compose.base.yml` y el `probeContainerSecurityContext` del chart de Helm añaden `NET_RAW`, y la imagen de la sonda instala `fping` e `iputils-ping`. Un fallo aquí suele significar que un `securityContext` de Kubernetes endurecido quitó `NET_RAW`, o que una imagen de sonda personalizada omitió tanto `fping` como `ping`. Un escaneo ICMP no tiene entonces nada más que probar, así que falla con un mensaje que lo dice, en lugar de informar de un rango vacío. Si el ping deja de funcionar a mitad, el escaneo conserva los hosts que ya confirmó e indica que el rango no se comprobó entero.
+- La sonda necesita un entorno de ejecución que permita ICMP. El recorrido hace ping con `fping`, un solo proceso para miles de direcciones, y da a cada dirección los dos ecos separados por un segundo que le daría `ping`. Cuando `fping` falta o falla, ejecuta en su lugar el `ping` del sistema operativo una vez por dirección, lo que le cuesta a la sonda más CPU. Los dos necesitan la capacidad `NET_RAW` o un `net.ipv4.ping_group_range` que incluya al usuario de la sonda (`fping` desde la versión 5.2). Los despliegues de OneUptime tienen una cosa o la otra: `docker-compose.base.yml` añade la capacidad, el chart de Helm define el rango y la imagen de la sonda tiene los dos programas. Un fallo aquí suele significar que un `securityContext` de Kubernetes endurecido impide que la sonda haga ping, o que una imagen de sonda personalizada omitió tanto `fping` como `ping`. Un escaneo ICMP no tiene entonces nada más que probar, así que falla con un mensaje que lo dice, en lugar de informar de un rango vacío. Si el ping deja de funcionar a mitad, el escaneo conserva los hosts que ya confirmó e indica que el rango no se comprobó entero.
 - Todo lo que encuentra se importa como dispositivo sondeado por sonda sin credenciales, al que la sonda del escaneo hace ping desde su primer sondeo. Añade credenciales, en el dispositivo o como perfil en él o en su sitio, cuando las tengas, y la sonda empieza también a recorrer el dispositivo.
 
 Un escaneo ICMP solo encuentra hosts que responden al eco ICMP. Los hosts que descartan el ping (los hosts Windows por defecto, y a menudo las VLAN de gestión) le resultan invisibles aunque respondan a SNMP. Un escaneo SNMP cubre ese caso: cuando su pasada de ping no encuentra ningún equipo que responda a SNMP, vuelve atrás y pregunta también por SNMP a las direcciones silenciosas. Así que, si esperas dispositivos gestionados en un rango y un escaneo ICMP vuelve vacío, cambia su **Método de escaneo** a **SNMP**.
@@ -1221,11 +1241,7 @@ Una [conexión de Meraki](/docs/monitor/network-traffic#cisco-meraki-sin-netflow
 
 La vista general del dispositivo tiene una tarjeta **Conectado a** que nombra el switch, el puerto y la VLAN. Un switch, router o firewall que informa de sus vecinos por LLDP o CDP los muestra ahí en su lugar: su propio puerto, el vecino (un enlace cuando es un dispositivo de aquí) y el puerto del otro extremo, con **Abrir el mapa** al lado. En el mapa, el panel del dispositivo muestra lo mismo bajo **Conectado a**, y el panel del enlace indica que se aprendió de la tabla de reenvío del switch. La vista padre-hijo dibuja el dispositivo bajo su switch. Un enlace que dibujaste a mano en **Enlaces del dispositivo** para el mismo par se fusiona con el aprendido en lugar de duplicarlo: el puerto aprendido sustituye a uno mal escrito, y se conserva un padre que hayas definido en el enlace dibujado a mano.
 
-![Vista de topología padre-hijo que dibuja una caja registradora solo con ping bajo su switch mediante un enlace aprendido](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![El panel del enlace explica que el switch aprendió la dirección MAC del dispositivo en el puerto Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La tarjeta Conectado a de la vista general de un dispositivo nombra el switch, el puerto y la VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vista padre-hijo: dos cajas registradoras y una cámara que solo responden a ping, bajo su switch, unidas por enlaces aprendidos en línea discontinua](screen:network-learned-link)
 
 ## Buenas prácticas
 

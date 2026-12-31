@@ -13,6 +13,7 @@ use self::PromValueType::{
     InstantVector as VECTOR, RangeVector as MATRIX, Scalar as SCALAR, String as TEXT,
 };
 use crate::promql_loki::{parse_promql, BinaryOp, PromAggOp, PromExpr};
+use chrono::{DateTime, Utc};
 
 /// What a PromQL expression evaluates to (`PromQLValueType`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -291,6 +292,59 @@ pub fn fill_grafana_interval_macros(query: &str, values: &GrafanaIntervalValues)
     }
     filled.push_str(&query[index..]);
     filled
+}
+
+/// How often Grafana takes a metric to be read, in seconds, where a data source does not say. None
+/// is taken to be read more often.
+const SCRAPE_INTERVAL: u64 = 15;
+
+/// Fills in Grafana's interval macros, `$__rate_interval` and the others, for the window and the
+/// step that a PromQL query runs at (`applyGrafanaIntervalMacros`), as Grafana does where a data
+/// source does not say how often its metrics are read.
+pub fn apply_grafana_interval_macros(
+    query: &str,
+    start_date: DateTime<Utc>,
+    end_date: DateTime<Utc>,
+    step_in_seconds: u64,
+) -> String {
+    let time = (start_date, end_date);
+    fill_in_macros_at_pace(query, time, step_in_seconds, SCRAPE_INTERVAL)
+}
+
+/// [`apply_grafana_interval_macros`] for metrics that have a point every `pace` seconds. `rate()`
+/// needs two points in its window: `$__rate_interval` is long enough for four, so that one may be
+/// late or missing, and reaches one further back than a step does, so that none falls between two.
+pub(crate) fn fill_in_macros_at_pace(
+    query: &str,
+    (start, end): (DateTime<Utc>, DateTime<Utc>),
+    step_in_seconds: u64,
+    pace: u64,
+) -> String {
+    let interval = step_in_seconds.max(SCRAPE_INTERVAL);
+    let pace = pace.max(SCRAPE_INTERVAL);
+    let range = (end - start).num_milliseconds().max(0);
+    let values = GrafanaIntervalValues {
+        interval_in_seconds: interval,
+        rate_interval_in_seconds: interval.saturating_add(pace).max(pace.saturating_mul(4)),
+        // To the nearest second.
+        range_in_seconds: (range.unsigned_abs() + 500).div_euclid(1000).max(1),
+    };
+    fill_grafana_interval_macros(query, &values)
+}
+
+/// Whether a query is written with `$__rate_interval`, the one macro whose length depends on how
+/// often its metrics are sent.
+pub(crate) fn names_rate_interval(query: &str) -> bool {
+    query.match_indices('$').any(|(at, _)| {
+        macro_at(&query[at..]).is_some_and(|(name, _)| name.starts_with("rate_interval"))
+    })
+}
+
+/// The step of a chart of about 250 points, of ten seconds to a day
+/// (`DataSourceLimitsUtil.getStepInSeconds`).
+pub fn default_step_in_seconds(start: DateTime<Utc>, end: DateTime<Utc>) -> u64 {
+    let range = u64::try_from((end - start).num_seconds()).unwrap_or_default();
+    range.div_ceil(250).clamp(10, 24 * 60 * 60)
 }
 
 /// Whether a sample value is a duration, as `5m` or `30s` start
@@ -632,6 +686,41 @@ fn aggregation_name(op: PromAggOp) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rate_interval_holds_four_points_of_a_metric() {
+        let end = DateTime::<Utc>::UNIX_EPOCH + chrono::Duration::hours(1);
+        let time = (DateTime::<Utc>::UNIX_EPOCH, end);
+        let query = "$__rate_interval ${__rate_interval_ms} $__interval $__range";
+        for (pace, step, filled) in [
+            // Grafana's own numbers for its 15 seconds, and for a metric that is sent more often.
+            (15, 15, "60s 60000 15s 3600s"),
+            (1, 15, "60s 60000 15s 3600s"),
+            (0, 10, "60s 60000 15s 3600s"),
+            (15, 300, "315s 315000 300s 3600s"),
+            (30, 15, "120s 120000 15s 3600s"),
+            (60, 15, "240s 240000 15s 3600s"),
+            (60, 300, "360s 360000 300s 3600s"),
+            (300, 15, "1200s 1200000 15s 3600s"),
+        ] {
+            let told = fill_in_macros_at_pace(query, time, step, pace);
+            assert_eq!(told, filled, "a point each {pace} s, a step of {step} s");
+        }
+
+        for (query, is_named) in [
+            ("rate(up[$__rate_interval])", true),
+            ("rate(up[${__rate_interval}]) + $__interval", true),
+            ("$1 + $__rate_interval_ms", true),
+            (
+                "rate(up[$__interval]) + $__rate_intervals + $__range",
+                false,
+            ),
+            ("${__rate_interval", false),
+            ("up", false),
+        ] {
+            assert_eq!(names_rate_interval(query), is_named, "{query}");
+        }
+    }
 
     #[test]
     fn grafana_macros_sample_values_and_import_checks_cover_all_branches() {

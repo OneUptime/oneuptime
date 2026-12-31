@@ -85,6 +85,7 @@ type RecordedModalProps = {
   submitButtonText?: string | undefined;
   submitButtonStyleType?: ButtonStyleType | undefined;
   onClose?: (() => void) | undefined;
+  onSuccess: (item: CustomRolePermission) => Promise<void>;
   formProps?: { id?: string | undefined; name?: string | undefined };
 };
 
@@ -108,6 +109,7 @@ import PermissionGate from "../../../../UI/Utils/PermissionGate";
 import ModelAPI from "../../../../UI/Utils/ModelAPI/ModelAPI";
 import CustomRolePermission from "../../../../Models/DatabaseModels/CustomRolePermission";
 import ListResult from "../../../../Types/BaseDatabase/ListResult";
+import Toast, { ToastItem } from "../../../../UI/Utils/Toast";
 import { ButtonStyleType } from "../../../../UI/Components/Button/Button";
 
 const ROWS: Array<Record<string, string>> = [
@@ -144,6 +146,8 @@ function renderTable(options: {
   createFormSubmitButtonText?: string | undefined;
   createFormDescription?: string | undefined;
   createFormSubmitButtonStyle?: ButtonStyleType | undefined;
+  createVerb?: string | undefined;
+  createdVerb?: string | undefined;
 }): void {
   render(
     <ModelTable<CustomRolePermission>
@@ -153,7 +157,8 @@ function renderTable(options: {
       name="Teams > Role > Permissions"
       singularName="Permission"
       pluralName="Permissions"
-      createVerb="Add"
+      createVerb={options.createVerb || "Add"}
+      createdVerb={options.createdVerb}
       userPreferencesKey="custom-role-permissions-create-title"
       isCreateable={true}
       isEditable={true}
@@ -235,6 +240,7 @@ describe("a table's create dialog title and button", () => {
 
   afterEach(() => {
     cleanup();
+    Toast.dismissAll();
     jest.restoreAllMocks();
   });
 
@@ -249,6 +255,54 @@ describe("a table's create dialog title and button", () => {
     expect(modal.title).toBe("Add a Role to Incident Responder");
     expect(modal.submitButtonText).toBe("Add Role");
   });
+
+  /*
+   * Invite New User on a server that adds people without an invitation
+   * (#14611): the button is Invite, and what was done is not.
+   */
+  test.each([
+    { createdVerb: undefined, said: "Permission invited" },
+    { createdVerb: "Add", said: "Permission added" },
+  ])(
+    "with createdVerb $createdVerb the button still invites, and the toast says '$said'",
+    async ({
+      createdVerb,
+      said,
+    }: {
+      createdVerb: string | undefined;
+      said: string;
+    }) => {
+      renderTable({ createVerb: "Invite", createdVerb: createdVerb });
+
+      await waitFor(() => {
+        expect(buttonsStartingWith("Invite Permission").length).toBeGreaterThan(
+          0,
+        );
+      });
+
+      fireEvent.click(buttonsStartingWith("Invite Permission")[0]!);
+
+      await waitFor(() => {
+        expect(recordedModalProps.length).toBeGreaterThan(0);
+      });
+
+      const modal: RecordedModalProps =
+        recordedModalProps[recordedModalProps.length - 1]!;
+
+      expect(modal.title).toBe("Invite New Permission");
+      expect(modal.submitButtonText).toBe("Invite Permission");
+
+      await act(async (): Promise<void> => {
+        await modal.onSuccess(ROWS[0] as unknown as CustomRolePermission);
+      });
+
+      expect(
+        Toast.getToasts().map((toast: ToastItem): string => {
+          return toast.title;
+        }),
+      ).toEqual([said]);
+    },
+  );
 
   test("read '<verb> New <singular name>' and '<verb> <singular name>' otherwise", async () => {
     renderTable({});

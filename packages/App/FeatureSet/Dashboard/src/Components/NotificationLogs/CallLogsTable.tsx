@@ -21,6 +21,8 @@ import User from "Common/Models/DatabaseModels/User";
 import { JSONObject } from "Common/Types/JSON";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
 import NotificationLogStatusPill from "./NotificationLogStatusPill";
+import LogStatusMessage from "./LogStatusMessage";
+import { OnCallPageChannel } from "Common/Types/OnCallDutyPolicy/OnCallPageChannel";
 import {
   getNotificationLogStatusFilterOptions,
   NotificationLogKind,
@@ -37,7 +39,7 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
   const [showModal, setShowModal] = useState<boolean>(false);
-  const [modalText, setModalText] = useState<string>("");
+  const [modalText, setModalText] = useState<string | ReactElement>("");
   const [modalTitle, setModalTitle] = useState<string>("");
   const defaultColumns: Columns<CallLog> = [
     {
@@ -183,6 +185,10 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
             title: "View Call Text",
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.List,
+            // One that was held has none: a summary told of it.
+            isVisible: (item: CallLog): boolean => {
+              return Object.keys(item["callData"] || {}).length > 0;
+            },
             onClick: async (item: CallLog, onCompleteAction: VoidFunction) => {
               const callData: JSONObject | undefined = item["callData"] as
                 | JSONObject
@@ -202,7 +208,12 @@ const CallLogsTable: FunctionComponent<CallLogsTableProps> = (
             buttonStyleType: ButtonStyleType.NORMAL,
             icon: IconProp.Error,
             onClick: async (item: CallLog, onCompleteAction: VoidFunction) => {
-              setModalText(item["statusMessage"] as string);
+              setModalText(
+                <LogStatusMessage
+                  statusMessage={item["statusMessage"]}
+                  channel={OnCallPageChannel.Call}
+                />,
+              );
               setModalTitle("Status Message");
               setShowModal(true);
               onCompleteAction();

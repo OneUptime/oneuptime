@@ -33,25 +33,27 @@ flowchart TB
 :::steps
 ### Den Dashboard-Import öffnen
 
-Öffnen Sie **Produkte → Dashboards**, dann **Weitere Optionen → Import from Grafana or Datadog**.
+Öffnen Sie **Produkte → Dashboards**, dann **Weitere Optionen → Aus Grafana oder Datadog importieren**.
 
 ### Das Dashboard einfügen
 
-Kopieren Sie in Grafana das JSON-Modell aus den Einstellungen des Dashboards. Exportieren Sie in Datadog das JSON des Dashboards. Fügen Sie es ein oder wählen Sie **Upload a File**, dann wählen Sie **Vorschau**.
+Kopieren Sie in Grafana das JSON-Modell aus den Einstellungen des Dashboards. Exportieren Sie in Datadog das JSON des Dashboards. Fügen Sie es ein oder wählen Sie **Datei hochladen**, dann wählen Sie **Vorschau**.
 
 ### Das Dashboard erstellen
 
 Prüfen Sie, was aus jedem Panel und jeder Variable wird, geben Sie dem Dashboard einen Namen und wählen Sie **Dashboard erstellen**. Das neue Dashboard öffnet sich.
 :::
 
-Das PromQL von Grafana bleibt, wie es geschrieben ist: OneUptime setzt `$__interval`, `$__rate_interval` und `$__range` so ein, wie Grafana es tut, und eine Variable auf All passt auf jeden Wert. Eine Datadog-Abfrage wird zu PromQL über die Metriken, die der Datadog Agent gesendet hat: `avg:system.cpu.user{host:web-1}` liest `system_cpu_user{resource_host_name="web-1"}`, und `.as_count()` macht aus einer Zählung, die der Agent als Rate gesendet hat, wieder die Anzahl, die in jedem Intervall gezählt wurde. Ein Datadog-Widget, das Logs auflistet, wird zu einem **Protokoll-Stream** und eine Zeitreihe, die sie zählt, zu einem **Protokolldiagramm**, beide über die Logs, die der Datadog Agent gesendet hat, und nach der Suche von Datadog gefiltert.
+Das PromQL von Grafana bleibt, wie es geschrieben ist: OneUptime setzt `$__interval`, `$__rate_interval` und `$__range` so ein, wie Grafana es tut, und eine Variable auf All passt auf jeden Wert. Ab 19.1.0 richtet sich `$__rate_interval` danach, wie oft eine Metrik gesendet wird, was man Grafana erst sagen muss: Es reicht mindestens eine Minute zurück für eine Metrik, die alle 15 Sekunden gesendet wird, und mindestens vier Minuten für eine, die einmal pro Minute gesendet wird.
+
+Eine Datadog-Abfrage wird zu PromQL über die Metriken, die der Datadog Agent gesendet hat: `avg:system.cpu.user{host:web-1}` liest `system_cpu_user{resource_host_name="web-1"}`, und `.as_count()` macht aus einer Zählung, die der Agent als Rate gesendet hat, wieder die Anzahl, die in jedem Intervall gezählt wurde. Ein Datadog-Widget, das Logs auflistet, wird zu einem **Protokoll-Stream** und eine Zeitreihe, die sie zählt, zu einem **Protokolldiagramm**, beide über die Logs, die der Datadog Agent gesendet hat, und nach der Suche von Datadog gefiltert.
 
 ## Warnungsregeln importieren
 
 :::steps
 ### Den Warnungs-Import öffnen
 
-Öffnen Sie **Produkte → Monitore**, dann **Weitere Optionen → Import Alerts**.
+Öffnen Sie **Produkte → Monitore**, dann **Weitere Optionen → Warnungen importieren**.
 
 ### Die Regeln einfügen
 
@@ -59,10 +61,10 @@ Fügen Sie eine Prometheus-Regeldatei oder eine PrometheusRule-Ressource, den Ex
 
 ### Die Monitore erstellen
 
-Entfernen Sie das Häkchen bei jeder Regel, die Sie nicht möchten, wählen Sie unter **When a rule fires**, was eine auslösende Regel öffnet, und wählen Sie **Monitore erstellen**.
+Entfernen Sie das Häkchen bei jeder Regel, die Sie nicht möchten, wählen Sie unter **Wenn eine Regel auslöst**, was eine auslösende Regel öffnet, und wählen Sie **Monitore erstellen**.
 :::
 
-Jede Regel wird zu einem Metrics-Monitor mit einer PromQL-Abfrage, der Bedingung der Regel und ihrem Zeitfenster. Er öffnet eine Warnung oder einen Vorfall für jede Serie, die den Grenzwert überschreitet, und löst die Warnung oder den Vorfall auf, wenn sich die Serie erholt. Titel und Beschreibung stammen aus der Zusammenfassung oder Nachricht der Regel, mit den Labels der Serie eingesetzt.
+Jede Regel wird zu einem Metrics-Monitor mit einer PromQL-Abfrage, der Bedingung der Regel und ihrem Zeitfenster. Er öffnet eine Warnung oder einen Vorfall für jede Serie, die den Grenzwert überschreitet, und löst die Warnung oder den Vorfall auf, wenn sich die Serie erholt. Titel und Beschreibung stammen aus der Zusammenfassung oder Nachricht der Regel, mit den Labels der Serie eingesetzt. In einer Grafana-Regel wird `$__rate_interval` zu `240s`, lang genug für eine Metrik, die einmal pro Minute gesendet wird.
 
 Ein Anomalie- oder Prognose-Monitor von Datadog wird zu einem Metrics-Monitor mit der Anomalie- oder Prognosebedingung von OneUptime, und ein Log-Monitor von Datadog zu einem Logs-Monitor, der die Logs zählt, auf die seine Suche passt.
 
@@ -70,15 +72,15 @@ Ein Anomalie- oder Prognose-Monitor von Datadog wird zu einem Metrics-Monitor mi
 
 | Status | Was er bedeutet |
 | --- | --- |
-| **Converted exactly** | Es liest dieselben Daten und zeigt sie auf dieselbe Weise. |
-| **Converted approximately** | Es wird erstellt, und seine Hinweise sagen, was abweicht. |
-| **Not converted** | Dafür wird nichts erstellt, und seine Hinweise sagen, warum. |
+| **Genau umgewandelt** | Es liest dieselben Daten und zeigt sie auf dieselbe Weise. |
+| **Ungefähr umgewandelt** | Es wird erstellt, und seine Hinweise sagen, was abweicht. |
+| **Nicht umgewandelt** | Dafür wird nichts erstellt, und seine Hinweise sagen, warum. |
 
 Aufzeichnungsregeln, Warnungsregeln von Prometheus und Grafana über Logs, Datadog-Widgets, die Traces oder Ereignisse lesen, die Ausreißer- und Änderungs-Monitore von Datadog und seine Monitore für alles außer Metriken und Logs werden nicht umgewandelt.
 
 ## Eine Abfrage mit OneUptime AI umwandeln
 
-Eine Abfrage, die keine Regel umwandelt, zeigt **Convert with OneUptime AI**; dafür muss KI für das Projekt eingeschaltet sein. Nur diese Abfrage, mit den Namen der Variablen des Dashboards, geht an den [LLM-Anbieter](/docs/ai/llm-provider) Ihres Projekts. Die Antwort wird wie jede Abfrage geprüft und Ihnen gezeigt: Wählen Sie **Use This Query**, um sie zu verwenden. Nichts wird erstellt, bevor Sie das Dashboard oder die Monitore erstellen.
+Eine Abfrage, die keine Regel umwandelt, zeigt **Mit OneUptime AI umwandeln**; dafür muss KI für das Projekt eingeschaltet sein. Nur diese Abfrage, mit den Namen der Variablen des Dashboards, geht an den [LLM-Anbieter](/docs/ai/llm-provider) Ihres Projekts. Die Antwort wird wie jede Abfrage geprüft und Ihnen gezeigt: Wählen Sie **Diese Abfrage verwenden**, um sie zu verwenden. Nichts wird erstellt, bevor Sie das Dashboard oder die Monitore erstellen.
 
 ## Nächste Schritte
 

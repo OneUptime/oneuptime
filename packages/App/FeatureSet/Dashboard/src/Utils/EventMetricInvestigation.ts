@@ -27,7 +27,7 @@ export interface EventMetricWords {
   presetsHeading: string;
   // Under each of its own moments on the charts, telling them from others'.
   momentSubtitle: string;
-  // What its start is called on the charts, as its page's first tile does.
+  // What its start is called on the charts: an incident is declared, an alert created.
   startedLabel: string;
   // Under the shaded window the monitor evaluated.
   evaluatedSubtitle: string;

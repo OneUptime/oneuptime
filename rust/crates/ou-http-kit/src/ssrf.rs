@@ -264,8 +264,41 @@ pub(crate) fn kubernetes_service_host_ip() -> Option<IpAddr> {
     unbracketed.parse::<IpAddr>().ok()
 }
 
-/// Returns `true` when `ip` (or an IPv4 address embedded inside an IPv4-mapped
-/// IPv6 address) equals the cluster's `KUBERNETES_SERVICE_HOST`.
+/// Extracts IPv4 addresses embedded inside IPv6 transition/translation encodings:
+/// IPv4-mapped (`::ffff:0:0/96`), NAT64 well-known (`64:ff9b::/96`), deprecated
+/// IPv4-compatible (`::/96`), 6to4 (`2002::/16`), and Teredo (`2001:0000::/32`).
+fn embedded_ipv4s_of_ipv6(ip: Ipv6Addr) -> [Option<Ipv4Addr>; 2] {
+    let s = ip.segments();
+    // IPv4-mapped ::ffff:0:0/96, NAT64 well-known 64:ff9b::/96, deprecated IPv4-compatible ::/96
+    if (s[0] == 0
+        && s[1] == 0
+        && s[2] == 0
+        && s[3] == 0
+        && s[4] == 0
+        && (s[5] == 0xffff || s[5] == 0))
+        || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0 && s[3] == 0 && s[4] == 0 && s[5] == 0)
+    {
+        let embedded = Ipv4Addr::from(((u32::from(s[6])) << 16) | u32::from(s[7]));
+        return [Some(embedded), None];
+    }
+    // 6to4 2002::/16
+    if s[0] == 0x2002 {
+        let embedded = Ipv4Addr::from(((u32::from(s[1])) << 16) | u32::from(s[2]));
+        return [Some(embedded), None];
+    }
+    // Teredo 2001:0000::/32 (server IPv4 in bits 32..63, inverted client IPv4 in bits 96..127)
+    if s[0] == 0x2001 && s[1] == 0x0000 {
+        let server_v4 = Ipv4Addr::from(((u32::from(s[2])) << 16) | u32::from(s[3]));
+        let client_v4 = Ipv4Addr::from(!(((u32::from(s[6])) << 16) | u32::from(s[7])));
+        return [Some(server_v4), Some(client_v4)];
+    }
+    [None, None]
+}
+
+/// Returns `true` when `ip` (or any IPv4 address embedded inside an IPv6
+/// transition/translation address such as `::ffff:0:0/96`, `64:ff9b::/96`,
+/// `::/96`, `2002::/16`, or `2001:0000::/32`) equals the cluster's
+/// `KUBERNETES_SERVICE_HOST`.
 pub(crate) fn matches_kubernetes_service_host(ip: IpAddr, k8s_host: Option<IpAddr>) -> bool {
     let Some(k8s_ip) = k8s_host else {
         return false;
@@ -274,8 +307,21 @@ pub(crate) fn matches_kubernetes_service_host(ip: IpAddr, k8s_host: Option<IpAdd
         return true;
     }
     match (ip, k8s_ip) {
-        (IpAddr::V6(v6), IpAddr::V4(k8s_v4)) => v6.to_ipv4_mapped() == Some(k8s_v4),
-        (IpAddr::V4(v4), IpAddr::V6(k8s_v6)) => k8s_v6.to_ipv4_mapped() == Some(v4),
+        (IpAddr::V6(v6), IpAddr::V4(k8s_v4)) => embedded_ipv4s_of_ipv6(v6)
+            .into_iter()
+            .flatten()
+            .any(|embedded| embedded == k8s_v4),
+        (IpAddr::V4(v4), IpAddr::V6(k8s_v6)) => embedded_ipv4s_of_ipv6(k8s_v6)
+            .into_iter()
+            .flatten()
+            .any(|embedded| embedded == v4),
+        (IpAddr::V6(v6), IpAddr::V6(k8s_v6)) => {
+            let k8s_embedded = embedded_ipv4s_of_ipv6(k8s_v6);
+            embedded_ipv4s_of_ipv6(v6)
+                .into_iter()
+                .flatten()
+                .any(|a| k8s_embedded.into_iter().flatten().any(|b| a == b))
+        }
         _ => false,
     }
 }
@@ -707,5 +753,39 @@ mod tests {
             classify_ip_with_k8s_host(mapped, Some(v4)),
             AddressTier::Forbidden
         );
+        // All IPv6 transition/embedded-IPv4 encodings of KUBERNETES_SERVICE_HOST must also be
+        // classified as Forbidden (never downgraded to Private under allow_private_networks).
+        let nat64: IpAddr = "64:ff9b::10.96.0.1"
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let compat: IpAddr = "::10.96.0.1"
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let six_to_four: IpAddr = "2002:0a60:0001::1"
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        // Teredo: server = 10.96.0.1 (0a60:0001), client = 198.51.100.1; also inverted client = 10.96.0.1 (~0a60:0001 = f59f:fffe)
+        let teredo_server: IpAddr = "2001:0000:0a60:0001:0000:0000:39cc:9bfe"
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        let teredo_client: IpAddr = "2001:0000:c633:6401:0000:0000:f59f:fffe"
+            .parse()
+            .unwrap_or(IpAddr::V4(Ipv4Addr::LOCALHOST));
+        for encoded in [nat64, compat, six_to_four, teredo_server, teredo_client] {
+            assert!(
+                matches_kubernetes_service_host(encoded, Some(v4)),
+                "expected {encoded} to match k8s host {v4}"
+            );
+            assert_eq!(
+                classify_ip_with_k8s_host(encoded, Some(v4)),
+                AddressTier::Forbidden,
+                "expected {encoded} to be Forbidden"
+            );
+            let blocked = crate::egress::check_address_with_k8s_host(encoded, false, Some(v4));
+            assert!(
+                blocked.as_ref().is_some_and(|b| !b.is_private_network),
+                "expected {encoded} to be always-blocked by check_address_with_k8s_host"
+            );
+        }
     }
 }

@@ -35,7 +35,7 @@ use uuid::Uuid;
 mod json_columns;
 mod no_such_field;
 mod values;
-mod where_clause;
+pub(crate) mod where_clause;
 
 #[cfg(test)]
 use values::{accepts_json_text_on_write, value_to_plain_string};
@@ -114,11 +114,18 @@ pub struct CompiledSql {
     pub params: Vec<SqlParam>,
 }
 
+/// Maximum nesting depth of related-record `sort` objects (e.g. `a.b.c`).
+pub const MAX_SORT_RELATION_DEPTH: usize = 3;
+
+/// Maximum distinct `LEFT JOIN`s generated for `ORDER BY` relation sorting.
+const MAX_SORT_JOINS: usize = 16;
+
 /// Sequential `$1..$N` parameter allocator.
 #[derive(Debug, Default)]
 pub struct ParamBinder {
     params: Vec<SqlParam>,
     alias_counter: usize,
+    relation_subqueries: usize,
 }
 
 impl ParamBinder {
@@ -137,6 +144,23 @@ impl ParamBinder {
     pub fn next_alias(&mut self, prefix: &str) -> String {
         self.alias_counter += 1;
         format!("{prefix}{}", self.alias_counter)
+    }
+
+    /// Reserves one nested relation `EXISTS` subquery slot, failing closed when a query
+    /// attempts pathological branching fan-out across self-referential or deep relations.
+    pub(crate) fn reserve_relation_subquery(&mut self, max: usize) -> Result<(), DbError> {
+        self.relation_subqueries += 1;
+        if self.relation_subqueries > max {
+            return Err(DbError::BadData(
+                "Query filters reference too many nested relations.".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Counts the relation subqueries anew: the next project's part of the query starts.
+    pub(crate) fn start_relation_count(&mut self) {
+        self.relation_subqueries = 0;
     }
 
     /// Borrows all parameters bound so far.
@@ -799,6 +823,12 @@ fn push_sort_items(
             order,
         ));
     };
+    if relations.len() >= MAX_SORT_RELATION_DEPTH {
+        return Err(DbError::BadData(format!(
+            "Sort relation nesting cannot exceed {MAX_SORT_RELATION_DEPTH} levels (at \"{}\").",
+            path()
+        )));
+    }
     let mut deeper = relations.to_vec();
     deeper.push(field.to_string());
     for (related_field, related_order) in fields {
@@ -817,8 +847,14 @@ fn push_sort_items(
 
 /// The columns that hold one of a few words with an order of their own, the least first: a list is
 /// sorted by a word's place in it, not by its letters, which put Low between High and Medium.
-const WORDS_IN_ORDER: [(&str, &str, &str); 1] =
-    [("AIInsight", "severity", "'Low', 'Medium', 'High'")];
+const WORDS_IN_ORDER: [(&str, &str, &str); 2] = [
+    ("AIInsight", "severity", "'Low', 'Medium', 'High'"),
+    (
+        "IncidentPostmortemActionItem",
+        "priority",
+        "'Low', 'Medium', 'High'",
+    ),
+];
 
 /// Column value expression for a leaf sort column on `alias` (either `t0` or a `LEFT JOIN`ed
 /// `srtN` alias). When `via_left_join` is true, `WORDS_IN_ORDER` preserves `NULL` when the
@@ -1000,6 +1036,11 @@ fn sort_item_with_joins(
         let next_alias = if let Some(existing) = joined_aliases.get(&key) {
             existing.clone()
         } else {
+            if joins.len() >= MAX_SORT_JOINS {
+                return Err(DbError::BadData(format!(
+                    "Sort cannot join more than {MAX_SORT_JOINS} related tables."
+                )));
+            }
             let sub = binder.next_alias("srt");
             let conditions = sort_relation_conditions(
                 cur_table,
@@ -3932,16 +3973,41 @@ mod tests {
     }
 
     #[test]
-    fn a_severity_word_sorts_by_its_place_and_not_by_its_letters(
+    fn a_word_with_a_place_sorts_by_it_and_not_by_its_letters(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let insight = find_pg_table("AIInsight").ok_or("AIInsight")?;
-        let sort = json!({"severity": "DESC", "title": "ASC"});
-        let keys = ["severity".to_string(), "title".to_string()];
-        let (_, sql) = compile_sort_with_order(insight, "t0", sort.as_object(), Some(&keys))?;
-        assert_eq!(
-            sql,
-            "COALESCE(array_position(ARRAY['Low', 'Medium', 'High'], t0.\"severity\"::text), 0) DESC, t0.\"title\" ASC, t0.\"_id\" ASC"
-        );
+        for (table, column) in [
+            ("AIInsight", "severity"),
+            ("IncidentPostmortemActionItem", "priority"),
+        ] {
+            let table = find_pg_table(table).ok_or(table)?;
+            let sort = json!({column: "DESC", "title": "ASC"});
+            let keys = [column.to_string(), "title".to_string()];
+            let (_, sql) = compile_sort_with_order(table, "t0", sort.as_object(), Some(&keys))?;
+            assert_eq!(
+                sql,
+                format!("COALESCE(array_position(ARRAY['Low', 'Medium', 'High'], t0.\"{column}\"::text), 0) DESC, t0.\"title\" ASC, t0.\"_id\" ASC")
+            );
+        }
+        Ok(())
+    }
+
+    /// Each word a list is ordered by is one its column takes, and each it takes has a place.
+    #[test]
+    fn the_words_in_order_are_the_ones_their_columns_take() -> Result<(), Box<dyn std::error::Error>>
+    {
+        for (table, column, words) in WORDS_IN_ORDER {
+            let column = find_pg_table(table)
+                .and_then(|table| table.find_column(column))
+                .ok_or(column)?;
+            let mut placed: Vec<&str> = words
+                .split(", ")
+                .map(|word| word.trim_matches('\''))
+                .collect();
+            let mut taken = column.values_it_takes().to_vec();
+            placed.sort_unstable();
+            taken.sort_unstable();
+            assert_eq!(placed, taken, "{table}");
+        }
         Ok(())
     }
 
@@ -4326,6 +4392,65 @@ mod tests {
             !name_sql.contains("projectId"),
             "relation-label sort should not add redundant projectId conditions: {name_sql}"
         );
+
+        // R4-DATA-005: deeply nested relation sort (> MAX_SORT_RELATION_DEPTH) and filter
+        // (> MAX_FILTER_RELATION_DEPTH) are refused to prevent deep JOIN/EXISTS amplification.
+        let deep_sort = json!({
+            "monitor": {
+                "project": {
+                    "createdByUser": {
+                        "profilePictureFile": {
+                            "name": "ASC"
+                        }
+                    }
+                }
+            }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let mut deep_binder = ParamBinder::new();
+        assert!(matches!(
+            compile_sort_for(
+                table,
+                "t0",
+                Some(&deep_sort),
+                None,
+                &props,
+                &mut deep_binder
+            ),
+            Err(DbError::BadData(_))
+        ));
+
+        let deep_filter = json!({
+            "monitor": {
+                "project": {
+                    "createdByUser": {
+                        "profilePictureFile": {
+                            "name": "x"
+                        }
+                    }
+                }
+            }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let mut filter_binder = ParamBinder::new();
+        assert!(matches!(
+            compile_branches_where(
+                table,
+                "t0",
+                &[ScopedQueryBranch {
+                    query: deep_filter,
+                    scope_predicates: Vec::new(),
+                }],
+                &props,
+                false,
+                &mut filter_binder,
+            ),
+            Err(DbError::BadData(_))
+        ));
         Ok(())
     }
 }

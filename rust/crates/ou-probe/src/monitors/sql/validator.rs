@@ -6,7 +6,9 @@
 
 use crate::monitors::sql::{is_js_space, SqlDatabaseType};
 use ou_database_agent::statements::{
-    ascii_words, beyond_one_select, strip_sql_comments_and_literals_for_dialect, SqlReadOnlyDialect,
+    ascii_words, beyond_one_select, find_forbidden_sql_function,
+    strip_sql_comments_and_literals_for_dialect,
+    strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
 };
 
 /// The words a read-only query may start with: what PostgreSQL can run inside a cursor.
@@ -61,16 +63,20 @@ const REMOTE_ACCESS_WORDS: [&str; 4] = ["openquery", "openrowset", "opendatasour
 const MULTIPLE_STATEMENTS: &str =
     "Multiple SQL statements are not allowed. Provide a single read-only query.";
 
-/// Why `query` does not run on `engine`, or `None` when it passes the static checks
+/// Why `sql` does not run on `engine`, or `None` when it passes the static checks
 /// (`SqlQueryValidator.getRejectionReason`).
-pub(crate) fn rejection_reason(query: &str, engine: SqlDatabaseType) -> Option<String> {
+pub(crate) fn rejection_reason(sql: &str, engine: SqlDatabaseType) -> Option<String> {
     let dialect = match engine {
         SqlDatabaseType::PostgreSql => SqlReadOnlyDialect::Postgres,
         SqlDatabaseType::MySql => SqlReadOnlyDialect::MySql,
         SqlDatabaseType::MicrosoftSqlServer => SqlReadOnlyDialect::MsSql,
     };
-    let stripped = match strip_sql_comments_and_literals_for_dialect(query, dialect) {
+    let stripped = match strip_sql_comments_and_literals_for_dialect(sql, dialect) {
         Ok(stripped) => stripped,
+        Err(reason) => return Some(reason),
+    };
+    let with_idents = match strip_sql_comments_and_string_literals_for_dialect(sql, dialect) {
+        Ok(with_idents) => with_idents,
         Err(reason) => return Some(reason),
     };
     // A single trailing terminator is fine.
@@ -92,7 +98,9 @@ pub(crate) fn rejection_reason(query: &str, engine: SqlDatabaseType) -> Option<S
                 .to_string(),
         );
     }
-    let word = forbidden_word(query).or_else(|| beyond_one_select(query, dialect))?;
+    let word = forbidden_word(query)
+        .or_else(|| beyond_one_select(query, dialect))
+        .or_else(|| find_forbidden_sql_function(sql, &with_idents))?;
     if word.eq_ignore_ascii_case("select") {
         return Some(MULTIPLE_STATEMENTS.to_string());
     }

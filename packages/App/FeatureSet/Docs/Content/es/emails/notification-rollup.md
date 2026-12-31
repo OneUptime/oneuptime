@@ -46,12 +46,10 @@ Dentro, una tarjeta de resumen muestra el total, el periodo que cubre el resumen
 Cada sección tiene una fila por recurso en lugar de una fila por evento:
 
 - **Las filas muestran cómo terminó cada recurso.** Si un incidente se creó, luego se reconoció y luego se resolvió, es una sola fila en su estado más reciente, lo que hace que el resumen esté _más_ actualizado de lo que habrían estado tres correos separados.
-- **Los recuentos cuadran.** Cada fila lleva la hora de su última actualización, y una fila que absorbió varias indica cuántas, así que las secciones y la tarjeta de resumen siempre suman el mismo total.
+- **Los recuentos cuadran.** Cada fila lleva la hora de su última actualización, y una fila que absorbió varias indica cuántas, por ejemplo `3 updates · latest 12:04 UTC`, así que las secciones y la tarjeta de resumen siempre suman el mismo total.
 - **Se muestran la gravedad y el estado.** Las tarjetas de alertas e incidentes muestran la gravedad y el estado de su última notificación, incluidos los nombres personalizados. Las notificaciones antiguas en cola sin estos datos siguen apareciendo, sin las etiquetas que faltan.
 
 Las horas se muestran en UTC, con la fecha además cuando un resumen abarca más de un día.
-
-![Un correo de resumen con quince notificaciones](/docs/static/images/NotificationRollupEmail.png)
 
 ## Lo que nunca se resume
 
@@ -64,7 +62,7 @@ Nunca se retrasa ni se cuenta:
 | Avisos de guardia | Cada aviso de una política de escalado y cada solicitud de reconocimiento |
 | Horarios de guardia | «Estás de guardia ahora», «eres el siguiente de guardia», «tu turno empieza pronto», «tu turno se reasignó» |
 | Seguridad de la cuenta | Restablecer la contraseña, verificar el correo, contraseña cambiada, código de respaldo de dos factores usado o regenerado |
-| Avisos administrativos sobre tu cuenta | Un administrador cambió tus métodos de notificación o tus reglas de guardia |
+| Avisos administrativos sobre tu cuenta | Un administrador cambió tus métodos de notificación o tu «Cómo contactarme» |
 | Facturación y saldo | Facturas, suscripción vencida, «no pudimos avisar a nadie porque la tarjeta fue rechazada» |
 | Estado de la instancia | Advertencias de Postgres, Valkey y ClickHouse para los administradores de la instancia |
 | Suscriptores de páginas de estado | Cada correo que tu página de estado envía a tus propios suscriptores |

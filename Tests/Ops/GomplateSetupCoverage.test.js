@@ -1168,7 +1168,7 @@ describe("configure.sh's setup_gomplate", () => {
     const bin = path.join(dir, "bin");
     fs.mkdirSync(bin);
     // Only these tools, so a gomplate installed on this machine is not found.
-    for (const tool of ["uname", "mktemp", "rm", "head", "grep"]) {
+    for (const tool of ["uname", "tr", "mktemp", "rm", "head", "grep"]) {
       fs.symlinkSync(which(tool), path.join(bin, tool));
     }
     for (const tool of ["curl", "sudo"]) {

@@ -6,6 +6,7 @@ use crate::props::{
     PermissionScope, PlanType, UserGlobalAccessPermission, UserTenantAccessPermission,
 };
 use crate::query::{OwnerTables, ParamBinder};
+use crate::table_permission::{check_model_permissions, ModelPermissions};
 use serde_json::json;
 
 const P1: &str = "11111111-1111-4111-8111-111111111111";
@@ -220,9 +221,14 @@ fn a_caller_here_only_as_themselves_creates_rows_only_for_themselves(
         Err(another)
     );
 
-    // A member may add another member's profile; a viewer is here only as themselves.
+    // An admin may add another member's profile; a regular member or viewer is here only as themselves.
+    let admin = user_with_perms(P1, vec![UserPermission::allow("ProjectAdmin")]);
     let theirs = json!({"userId": U2, "projectId": P1});
-    assert_eq!(create(profile, &member, json!({"userId": U2}))?, theirs);
+    assert_eq!(create(profile, &admin, json!({"userId": U2}))?, theirs);
+    let member_refused = create(profile, &member, json!({"userId": U2}))
+        .err()
+        .ok_or("member refused")?;
+    assert!(matches!(member_refused, DbError::NotAuthorized(_)));
     let viewer = user_with_perms(P1, vec![UserPermission::allow("Viewer")]);
     let refused = create(profile, &viewer, json!({"userId": U2}))
         .err()
@@ -1179,6 +1185,83 @@ fn the_grants_of_an_action_reach_records_as_far_as_they_go(
         of_database.contains("DataStoreLabel") && of_database.contains(L1),
         "{of_database}"
     );
+    Ok(())
+}
+
+/// An action that only picks a record, as a vCenter is saved with the probe that collects it,
+/// picks from those a read by its grants finds: a grant scoped to Owned finds every probe, as the
+/// list of probes shows it every one, and labels narrow it.
+#[test]
+fn a_choice_is_made_from_what_a_read_by_the_grants_finds() -> Result<(), Box<dyn std::error::Error>>
+{
+    let rbac = RbacEngine::new();
+    let probes = find_table("Probe").ok_or("Probe")?;
+    let picks = ["VMwareMember", "EditVMwareVCenter", "ReadProjectProbe"];
+    let choice = |rows: Vec<UserPermission>| {
+        rbac.choice_of_grants(probes, &user_with_perms(P1, rows), &picks)
+    };
+    let every = UserPermission::allow("VMwareMember");
+    let owned = every.clone().with_scope(PermissionScope::Owned);
+    let labelled = every.clone().with_labels([L1]);
+    assert_eq!(choice(Vec::new()), vec![ScopePredicate::False]);
+    let other = UserPermission::allow("VMwareViewer");
+    assert_eq!(choice(vec![other]), vec![ScopePredicate::False]);
+    assert_eq!(choice(vec![every.clone()]), vec![]);
+    assert_eq!(choice(vec![owned.clone()]), vec![]);
+    assert_eq!(choice(vec![labelled.clone(), every.clone()]), vec![]);
+    // Changing the probe itself is another matter.
+    let changes = rbac.reach_of_grants(probes, &user_with_perms(P1, vec![owned]), &picks);
+    assert_ne!(changes, vec![]);
+
+    let by_label = choice(vec![labelled]);
+    let shown = format!("{by_label:?}");
+    assert_eq!(by_label.len(), 1, "{shown}");
+    assert!(
+        shown.contains("ProbeLabel") && shown.contains(L1),
+        "{shown}"
+    );
+    // A block that names labels takes those probes out of the choice, whichever of the
+    // permissions it is on.
+    let block = UserPermission::block("ReadProjectProbe").with_labels([L2]);
+    let without = format!("{:?}", choice(vec![every, block]));
+    assert!(
+        without.contains("ProbeLabel") && without.contains(L2),
+        "{without}"
+    );
+    let root = InteractionProps::root();
+    assert_eq!(rbac.choice_of_grants(probes, &root, &picks), vec![]);
+    Ok(())
+}
+
+/// A team that blocks the role of a product takes that product away and nothing else: who may set
+/// up monitors still reads the project's statuses and its probes (#22213).
+#[test]
+fn a_block_on_a_product_leaves_the_statuses_and_the_probes(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let read = DatabaseRequestType::Read;
+    for (role, of_the_product) in [
+        ("NetworkViewer", "NetworkDevice"),
+        ("NetworkMember", "NetworkDevice"),
+        ("NetworkAdmin", "NetworkDevice"),
+        ("VMwareViewer", "VMwareVCenter"),
+        ("VMwareMember", "VMwareVCenter"),
+        ("VMwareAdmin", "VMwareVCenter"),
+    ] {
+        let rows = vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block(role),
+        ];
+        let props = user_with_perms(P1, rows);
+        let reads = |name: &'static str| {
+            let table = find_table(name).ok_or(name)?;
+            let model = ModelPermissions::for_table(table);
+            Ok::<_, &'static str>(check_model_permissions(&model, &props, read))
+        };
+        assert!(reads(of_the_product)?.is_err(), "{role}");
+        for name in ["Monitor", "MonitorStatus", "Probe"] {
+            assert_eq!(reads(name)?, Ok(()), "{role}, {name}");
+        }
+    }
     Ok(())
 }
 
@@ -2784,6 +2867,86 @@ fn relation_read_rules_honor_can_read_on_relation_query_and_column_readers(
         &owner,
     );
     assert_eq!(Value::Object(filtered_log), json!({ "_id": true }));
+    Ok(())
+}
+
+/// An on-call run, and a person's own page of it, name what triggered them and which policy ran
+/// (#16336). Whoever may read the run reads that much of each through it, whatever else they may
+/// not: the Dashboard asks for all of it in one read, which one refused column would fail.
+#[test]
+fn a_reader_of_a_run_reads_what_triggered_it() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let trigger = json!({
+        "triggeredByIncident": {
+            "title": true, "incidentNumber": true, "incidentNumberWithPrefix": true
+        },
+        "triggeredByIncidentId": true,
+        "triggeredByAlert": { "title": true, "alertNumber": true, "alertNumberWithPrefix": true },
+        "triggeredByAlertId": true,
+        "triggeredByAlertEpisode": {
+            "title": true, "episodeNumber": true, "episodeNumberWithPrefix": true
+        },
+        "triggeredByAlertEpisodeId": true,
+        "triggeredByIncidentEpisode": {
+            "title": true, "episodeNumber": true, "episodeNumberWithPrefix": true
+        },
+        "triggeredByIncidentEpisodeId": true,
+        "userNotificationEventType": true,
+        "onCallDutyPolicy": { "name": true },
+        "onCallDutyPolicyId": true,
+        "status": true,
+        "createdAt": true,
+    });
+    let of_a_run = json!({
+        "statusMessage": true,
+        "pagingStartsAt": true,
+        "aiHoldOutcome": true,
+        "pageAgainNumber": true,
+        "isObserverPage": true,
+        "testPageFireDrillId": true,
+        "testPageFireDrillMonitorId": true,
+        "testPageFireDrillMonitor": { "name": true },
+        "triggeredByWorkflowId": true,
+        "triggeredByWorkflowName": true,
+        "triggeredByUser": { "name": true, "email": true },
+        "acknowledgedByUser": { "name": true, "email": true },
+    });
+    let of_a_page = json!({
+        "onCallDutyPolicyEscalationRule": { "name": true },
+        "onCallDutyPolicyEscalationRuleId": true,
+        "acknowledgedAt": true,
+    });
+
+    let viewer = vec![UserPermission::allow("OnCallViewer")];
+    for (table, more, permissions) in [
+        ("OnCallDutyPolicyExecutionLog", of_a_run, viewer),
+        // Their own page, with no role at all in the project.
+        ("UserOnCallLog", of_a_page, Vec::new()),
+    ] {
+        let table = find_table(table).ok_or(table)?;
+        let reader = user_with_perms(P1, permissions);
+        let held = RbacEngine::held_permissions_for(&reader, Some(P1));
+        let mut select = object(trigger.clone());
+        select.extend(object(more));
+
+        rbac.check_select_permission(table, &select, &reader, &held)?;
+        let kept = rbac.without_unreadable_columns(table, &select, &reader);
+        assert_eq!(kept, select, "{}", table.table_name);
+    }
+
+    // The same viewer opens none of the records themselves.
+    let viewer = user_with_perms(P1, vec![UserPermission::allow("OnCallViewer")]);
+    let held = RbacEngine::held_permissions_for(&viewer, Some(P1));
+    for table in ["Incident", "Alert", "IncidentEpisode", "AlertEpisode"] {
+        let table = find_table(table).ok_or(table)?;
+        let title = object(json!({ "title": true }));
+        assert!(
+            rbac.check_select_permission(table, &title, &viewer, &held)
+                .is_err(),
+            "{}",
+            table.table_name
+        );
+    }
     Ok(())
 }
 
@@ -5192,5 +5355,66 @@ fn sign_in_secrets_are_refused_for_every_caller_except_root(
         read,
         None,
     )?;
+
+    // R4-AUTHZ-003: server-only secret hashes, verification codes, and WebAuthn challenges
+    // must never be selectable or filterable by master admins / Master API Key.
+    for (table_name, col_name) in [
+        ("UserTwoFactorBackupCode", "codeHash"),
+        ("UserEmail", "verificationCode"),
+        ("UserCall", "verificationCode"),
+        ("UserSMS", "verificationCode"),
+        ("UserWhatsApp", "verificationCode"),
+        ("UserIncomingCallNumber", "verificationCode"),
+        ("User", "alertPhoneVerificationCode"),
+        ("User", "webauthnAuthenticationChallenge"),
+        ("User", "webauthnRegistrationChallenge"),
+        ("OnCallDutyPolicyScheduleCalendarFeed", "tokenHash"),
+        ("OnCallDutyPolicyScheduleCalendarFeed", "previousTokenHash"),
+        ("ProjectOnCallCalendarFeed", "tokenHash"),
+        ("ProjectOnCallCalendarFeed", "previousTokenHash"),
+        ("ScheduledMaintenanceCalendarFeed", "tokenHash"),
+        ("ScheduledMaintenanceCalendarFeed", "previousTokenHash"),
+        ("UserOnCallCalendarFeed", "tokenHash"),
+        ("UserOnCallCalendarFeed", "previousTokenHash"),
+        ("CloudConnection", "streamKeyHashes"),
+        ("KubernetesAiAgent", "keyHash"),
+        ("ResourceAiAgent", "keyHash"),
+        ("McpOAuthClient", "clientSecretHash"),
+        ("McpOAuthToken", "tokenHash"),
+        ("WorkflowVariable", "content"),
+        ("CloudAccount", "aiAgentKeys"),
+    ] {
+        let tbl = find_table(table_name).ok_or(table_name)?;
+        assert!(
+            matches!(
+                rbac.check_query_permissions(
+                    tbl,
+                    &Map::new(),
+                    Some(&object(json!({ col_name: true }))),
+                    None,
+                    &admin,
+                    read,
+                    None,
+                ),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "expected master admin select on {table_name}.{col_name} to be refused"
+        );
+        assert!(
+            matches!(
+                rbac.check_query_permissions(
+                    tbl,
+                    &object(json!({ col_name: "probe" })),
+                    None,
+                    None,
+                    &admin,
+                    read,
+                    None,
+                ),
+                Err(DbError::NotAuthorized(_))
+            ),
+            "expected master admin filter on {table_name}.{col_name} to be refused"
+        );
+    }
     Ok(())
 }

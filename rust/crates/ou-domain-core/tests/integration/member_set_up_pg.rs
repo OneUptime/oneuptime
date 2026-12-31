@@ -1,13 +1,16 @@
 //! Whoever becomes a member of a project by a record that is written, or makes the project, can be
 //! paged there from then on, whatever fails as they do (#18856).
 
-use super::team_memberships_pg::{add, add_team, memberships, object, project_and_team, user};
+use super::team_memberships_pg::{
+    add, add_team, memberships, object, owner, project_and_team, user,
+};
 use ou_auth::joined_and_left::MEMBER_JOINED_JOB;
 use ou_auth::member_set_up::{NewMember, SET_UP_JOB};
 use ou_auth::way_to_be_paged::{WayToBePaged, GIVE_RULES_JOB};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor, UpdateBy,
+    CreateBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, SqlxPgExecutor,
+    UpdateBy,
 };
 use ou_domain_core::hooks::register_model_hooks;
 use ou_domain_core::pg_store::PgCoreStore;
@@ -42,7 +45,7 @@ struct Has {
 const ALL: Has = Has {
     memberships: 1,
     rules: 6,
-    settings: 55,
+    settings: 56,
     set_ups: 0,
     news: 1,
 };
@@ -453,7 +456,7 @@ async fn self_hosted_invited_and_direct_added_members_start_verified_and_pageabl
     // 1. Self-hosted (billing off): directly added new user starts verified and receives full
     //    default paging setup immediately.
     let self_hosted = build_service(false)?;
-    let mut direct_create = ou_db_pg::CreateBy::new(
+    let mut direct_create = CreateBy::new(
         object(json!({
             "projectId": ours.0,
             "teamId": ours.1,
@@ -481,7 +484,7 @@ async fn self_hosted_invited_and_direct_added_members_start_verified_and_pageabl
     assert_eq!(has(&pool, ours.0, direct_uid).await?, ALL);
 
     // 2. Self-hosted pending invitation also creates a verified placeholder account.
-    let mut invite_create = ou_db_pg::CreateBy::new(
+    let mut invite_create = CreateBy::new(
         object(json!({
             "projectId": ours.0,
             "teamId": ours.1,
@@ -515,7 +518,7 @@ async fn self_hosted_invited_and_direct_added_members_start_verified_and_pageabl
     let cloud = build_service(true)?;
     let mut cloud_props = InteractionProps::root();
     cloud_props.is_master_admin = true;
-    let mut cloud_create = ou_db_pg::CreateBy::new(
+    let mut cloud_create = CreateBy::new(
         object(json!({
             "projectId": cloud_project.0,
             "teamId": cloud_project.1,
@@ -551,5 +554,39 @@ async fn self_hosted_invited_and_direct_added_members_start_verified_and_pageabl
         }
     );
 
+    Ok(())
+}
+
+/// Somebody added without an invitation (`GlobalConfig.addTeamMembersWithoutInvitation`, #14611)
+/// can be paged from the moment they are added. Where nobody has confirmed the address of their
+/// account yet, they are a member at once, and are paged once somebody has.
+#[tokio::test]
+async fn whoever_is_added_without_an_invitation_can_be_paged_at_once() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = service(&pool)?;
+    let ours = project(&pool).await?;
+    let olive = user(&pool).await?;
+    sqlx::query(
+        r#"INSERT INTO "GlobalConfig" ("_id", "version", "addTeamMembersWithoutInvitation")
+           VALUES ($1, 1, true)
+           ON CONFLICT ("_id") DO UPDATE SET "addTeamMembersWithoutInvitation" = true"#,
+    )
+    .bind(Uuid::nil())
+    .execute(&pool)
+    .await?;
+    let waits = Has {
+        rules: 0,
+        settings: 0,
+        ..ALL
+    };
+    for (is_verified, expected) in [(true, ALL), (false, waits)] {
+        let person = person(&pool, is_verified).await?;
+        let membership = object(json!({ "projectId": ours.0, "teamId": ours.1, "userId": person }));
+        let create = CreateBy::new(membership, owner(olive, ours.0));
+        let added = service.create_with(memberships()?, create).await?.record;
+        assert_eq!(added["hasAcceptedInvitation"], json!(true));
+        let has = has(&pool, ours.0, person).await?;
+        assert_eq!(has, expected, "is verified: {is_verified}");
+    }
     Ok(())
 }

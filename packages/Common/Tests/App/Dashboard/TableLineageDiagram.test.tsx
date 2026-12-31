@@ -39,6 +39,8 @@ let mockFlowProps: ReactFlowProps | null = null;
 
 // The instance the stand-in hands onInit: what the diagram asks of the view.
 const setViewportMock: MockFunction = getJestMockFunction();
+// What happens between the drawing's first look at its canvas and React Flow being ready.
+let mockBeforeInit: (() => void) | null = null;
 
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/DataObservability/DataObservabilityApi",
@@ -125,6 +127,7 @@ jest.mock("reactflow", () => {
 
     React.useEffect(() => {
       if (props.onInit) {
+        mockBeforeInit?.();
         props.onInit({
           setViewport: (...args: Array<any>) => {
             return setViewportMock(...args);
@@ -462,6 +465,7 @@ beforeEach(() => {
   getTableLineageMock.mockReset();
   expandLineageMock.mockReset();
   setViewportMock.mockReset();
+  mockBeforeInit = null;
   mockFlowProps = null;
 });
 
@@ -1026,8 +1030,30 @@ describe("where the drawing is looked at from", () => {
     expect(viewport?.x).toBeGreaterThan(0);
   });
 
+  // A phone turned while the page loads: the canvas is narrower before React Flow can be told.
+  test("a canvas that took another width before React Flow was ready is looked at for that width", async () => {
+    mockBeforeInit = (): void => {
+      canvasBox = { width: 340, height: 400 };
+    };
+    await renderDrawn();
+
+    const forItsWidth: ReturnType<typeof getLineageViewport> =
+      getLineageViewport({
+        layout: layoutLineage(aLineage()),
+        focusNodeId: `table:${TABLE}`,
+        width: 340,
+        height: 400,
+      });
+
+    expect(forItsWidth).not.toEqual(mockFlowProps?.defaultViewport);
+    expect(setViewportMock).toHaveBeenCalledTimes(1);
+    expect(setViewportMock).toHaveBeenLastCalledWith(forItsWidth);
+  });
+
   test("follows the canvas's size until the reader moves the view, then never again", async () => {
     await renderDrawn();
+    // React Flow ready on a canvas of the size it was drawn for: nothing to look at again.
+    expect(setViewportMock).not.toHaveBeenCalled();
 
     expect(resizeCallbacks).toHaveLength(1);
 
@@ -1050,6 +1076,7 @@ describe("where the drawing is looked at from", () => {
     act(() => {
       mockFlowProps?.onMoveStart?.(null as never, { x: 0, y: 0, zoom: 1 });
     });
+    canvasBox = { width: 1200, height: 480 };
     act(() => {
       resizeCallbacks[0]!();
     });

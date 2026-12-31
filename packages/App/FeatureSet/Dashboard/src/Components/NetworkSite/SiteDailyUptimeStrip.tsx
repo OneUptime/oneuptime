@@ -1,8 +1,14 @@
 import OneUptimeDate from "Common/Types/Date";
+import DayBars, {
+  DAY_BAR_CLASS_NAME,
+  DayBarsColumn,
+  getDayBarStyle,
+} from "Common/UI/Components/Graphs/DayBars";
 import { DailyUptimeEntry } from "Common/Utils/NetworkSite/SiteUptimeUtil";
 import React, { FunctionComponent, ReactElement } from "react";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { ComposedValue, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { figureInSentence } from "../ResourcePart/SentenceDigits";
 
 export interface ComponentProps {
   entries: Array<DailyUptimeEntry>;
@@ -11,6 +17,8 @@ export interface ComponentProps {
 }
 
 const DEFAULT_GOOD_THRESHOLD_PERCENT: number = 99.9;
+
+const GAP_IN_PX: number = 3;
 
 /*
  * One bar per 24-hour slice, oldest on the left.
@@ -78,7 +86,10 @@ const SiteDailyUptimeStrip: FunctionComponent<ComponentProps> = (
       });
     }
 
-    const uptime: string = entry.uptimePercent.toFixed(2);
+    // Without a percent sign: the sentence has its language's own.
+    const uptime: ComposedValue = figureInSentence(entry.uptimePercent, {
+      decimals: 2,
+    });
 
     return entry.maintenanceInMs > 0
       ? translator.translateTemplate(
@@ -86,7 +97,9 @@ const SiteDailyUptimeStrip: FunctionComponent<ComponentProps> = (
           {
             day: day,
             uptime: uptime,
-            minutes: Math.round(entry.maintenanceInMs / 60000),
+            minutes: figureInSentence(entry.maintenanceInMs / 60000, {
+              decimals: 0,
+            }),
           },
         )
       : translator.translateTemplate("{{day}} — {{uptime}}% uptime", {
@@ -96,22 +109,32 @@ const SiteDailyUptimeStrip: FunctionComponent<ComponentProps> = (
   };
 
   return (
-    <div data-testid="site-daily-uptime-strip">
-      <div className="flex items-end gap-[3px]">
+    <DayBarsColumn
+      barCount={props.entries.length}
+      gapInPx={GAP_IN_PX}
+      dir="ltr"
+      data-testid="site-daily-uptime-strip"
+    >
+      <DayBars
+        barCount={props.entries.length}
+        gapInPx={GAP_IN_PX}
+        className="flex items-end gap-[3px]"
+      >
         {props.entries.map(
           (entry: DailyUptimeEntry, index: number): ReactElement => {
             return (
               <div
                 key={index}
                 title={tooltipFor(entry)}
-                className={`h-8 flex-1 rounded-sm ${toneClass(entry)}`}
+                className={`${DAY_BAR_CLASS_NAME} h-8 flex-1 rounded-sm ${toneClass(entry)}`}
+                style={getDayBarStyle(index)}
               />
             );
           },
         )}
-      </div>
+      </DayBars>
       <div className="mt-2 flex items-center justify-between text-xs text-gray-500">
-        <span>
+        <span dir="auto">
           {OneUptimeDate.getDateAsLocalFormattedString(
             props.entries[0]!.dayStart,
             true,
@@ -119,7 +142,7 @@ const SiteDailyUptimeStrip: FunctionComponent<ComponentProps> = (
         </span>
         <span>{translator.translateText("Today")}</span>
       </div>
-    </div>
+    </DayBarsColumn>
   );
 };
 

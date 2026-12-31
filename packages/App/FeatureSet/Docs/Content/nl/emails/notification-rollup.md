@@ -1,6 +1,6 @@
 # Meldingsoverzicht
 
-Als er echt iets misgaat, gaat het zelden maar één keer mis. Een haperende upstream-verbinding haalt veertig monitors onderuit, er worden veertig incidenten gemeld, bevestigd en opgelost, en elke eigenaar krijgt bij elke stap een e-mail: tweehonderd berichten in één inbox, en niemand leest ze nog.
+Als er echt iets misgaat, gaat het zelden maar één keer mis. Een haperende upstream-verbinding haalt veertig monitoren onderuit, er worden veertig incidenten gemeld, bevestigd en opgelost, en elke eigenaar krijgt bij elke stap een e-mail: tweehonderd berichten in één inbox, en niemand leest ze nog.
 
 OneUptime bundelt zulke golven automatisch in één e-mail. Het staat voor iedereen aan en er valt niets in te stellen — maar wil je liever elke melding als eigen e-mail, dan kun je [het overzicht voor jezelf uitzetten](#het-overzicht-voor-jezelf-uitzetten), per project.
 
@@ -13,7 +13,7 @@ OneUptime bundelt zulke golven automatisch in één e-mail. Het staat voor ieder
 
 ## Hoe het werkt
 
-Elke eigenaarsmelding per e-mail die je ontvangt, telt mee voor een klein budget, bijgehouden per project, per ontvanger, per e-mailadres en per **categorie** van resource — incidenten, waarschuwingen, monitors, gepland onderhoud, statuspagina's, sondes, SLO's, enzovoort.
+Elke eigenaarsmelding per e-mail die je ontvangt, telt mee voor een klein budget, bijgehouden per project, per ontvanger, per e-mailadres en per **categorie** van resource — incidenten, waarschuwingen, monitoren, gepland onderhoud, statuspagina's, sondes, SLO's, enzovoort.
 
 ```mermaid title="Hoe een eigenaarsmelding per e-mail wordt bezorgd"
 flowchart TB
@@ -41,17 +41,15 @@ De onderwerpregel vertelt je de omvang _en het soort_ storm al voordat je de e-m
 [Acme Production] 112 notifications: 63 Monitors, 41 Incidents, 6 Alerts +2 more
 ```
 
-Daarin geeft een overzichtskaart het totaal, de periode die het overzicht beslaat en de verdeling per categorie. Daaronder zijn de meldingen gegroepeerd in één sectie per categorie, de dringendste eerst — incidenten, dan waarschuwingen, dan de monitors en sondes die ze opmerkten — zodat het eerste onder het overzicht ook het eerste is dat een klik waard is.
+Daarin geeft een overzichtskaart het totaal, de periode die het overzicht beslaat en de verdeling per categorie. Daaronder zijn de meldingen gegroepeerd in één sectie per categorie, de dringendste eerst — incidenten, dan waarschuwingen, dan de monitoren en sondes die ze opmerkten — zodat het eerste onder het overzicht ook het eerste is dat een klik waard is.
 
 Elke sectie bevat één rij per resource in plaats van één rij per gebeurtenis:
 
 - **Rijen tonen hoe een resource is geëindigd.** Werd een incident aangemaakt, daarna bevestigd en daarna opgelost, dan is dat één rij in de nieuwste staat — daardoor is het overzicht _actueler_ dan drie losse e-mails zouden zijn geweest.
-- **De aantallen kloppen.** Elke rij vermeldt het tijdstip van de laatste update, en een rij die er meerdere heeft opgenomen zegt hoeveel, zodat de secties en de overzichtskaart altijd op hetzelfde totaal uitkomen.
+- **De aantallen kloppen.** Elke rij vermeldt het tijdstip van de laatste update, en een rij die er meerdere heeft opgenomen zegt hoeveel, bijvoorbeeld `3 updates · latest 12:04 UTC`, zodat de secties en de overzichtskaart altijd op hetzelfde totaal uitkomen.
 - **Ernst en status staan erbij.** Kaarten van waarschuwingen en incidenten tonen de ernst en status uit de laatste melding, inclusief eigen namen. Oudere meldingen in de wachtrij zonder deze gegevens verschijnen nog steeds, zonder de ontbrekende labels.
 
 Tijden worden in UTC getoond, met daarbij de datum zodra een overzicht meer dan één dag beslaat.
-
-![Een overzichtsmail met vijftien meldingen](/docs/static/images/NotificationRollupEmail.png)
 
 ## Wat nooit wordt gebundeld
 
@@ -64,7 +62,7 @@ Nooit vertraagd en nooit meegeteld:
 | Oproepen tijdens dienst | Elke oproep van een escalatiebeleid en elk verzoek om bevestiging |
 | Diensttijden | "Je hebt nu dienst", "je hebt hierna dienst", "je dienst begint zo", "je dienst is opnieuw toegewezen" |
 | Accountbeveiliging | Wachtwoord opnieuw instellen, e-mailverificatie, wachtwoord gewijzigd, back-upcode voor tweefactorauthenticatie gebruikt of opnieuw gemaakt |
-| Beheermeldingen over je account | Een beheerder heeft je meldingsmethoden of je dienstregels gewijzigd |
+| Beheermeldingen over je account | Een beheerder heeft je meldingsmethoden of je "Hoe ik bereikbaar ben" gewijzigd |
 | Facturatie en saldo | Facturen, verlopen abonnement, "we konden niemand oproepen omdat de kaart werd geweigerd" |
 | Gezondheid van de instantie | Waarschuwingen over Postgres, Valkey en ClickHouse aan beheerders van de instantie |
 | Abonnees van statuspagina's | Elke e-mail die je statuspagina naar je eigen abonnees stuurt |
@@ -130,9 +128,9 @@ Dit zet voor jou in het huidige project deze informatieve e-mails uit:
 
 - Notities bij incidenten, waarschuwingen, episodes en gepland onderhoud.
 - Berichten dat je als eigenaar van een resource bent toegevoegd.
-- Nieuwe monitors en statuspagina's.
+- Nieuwe monitoren en statuspagina's.
 - Incidenten of waarschuwingen die aan bestaande episodes zijn toegevoegd.
-- Toegevoegd worden aan of verwijderd worden uit een dienstbeleid.
+- Toegevoegd worden aan of verwijderd worden uit een bereikbaarheidsbeleid.
 
 Je huidige keuzes voor het aanmaken van incidenten en waarschuwingen, statuswijzigingen, herinneringen, incidenttoewijzingen, monitorgezondheid en diensten blijven behouden, en geen e-mail die je had uitgezet, wordt aangezet. Oproepen, andere bezorgkanalen, account-e-mail, facturatie-e-mail en e-mail aan abonnees van statuspagina's blijven ongemoeid.
 

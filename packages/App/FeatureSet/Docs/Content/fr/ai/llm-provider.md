@@ -136,7 +136,7 @@ Le modèle de chaque appel est listé avec ses jetons et son coût sous **Param�
    - `gpt-5.1` - Valeur par défaut recommandée, solide en appels d'outils et en investigations complexes
    - `gpt-5.1-mini` - Plus rapide et plus économique
 
-```text title="Example configuration"
+```text title="Exemple de configuration"
 Name: Production OpenAI
 LLM Provider: OpenAI
 API Key: sk-xxxxxxxxxxxxxxxxxxxx
@@ -155,7 +155,7 @@ OpenAI met en cache de lui-même un prompt qu'il a déjà vu, et facture moins l
    - `claude-opus-5-5` - Plus performant, pour les investigations les plus difficiles
    - `claude-haiku-5-5` - Le plus rapide et le plus économique
 
-```text title="Example configuration"
+```text title="Exemple de configuration"
 Name: Production Anthropic
 LLM Provider: Anthropic
 API Key: sk-ant-xxxxxxxxxxxxxxxxxxxx
@@ -183,7 +183,7 @@ Ollama exécute des modèles open source sur vos propres machines.
 5. Saisissez l'URL de base : l'adresse du serveur Ollama telle que le serveur OneUptime la joint, comme `http://ollama:11434` (OneUptime ajoute `/api/chat` lui-même). `localhost` ne fonctionne pas : voir [Choisir une URL de base pour un modèle auto-hébergé](#choisir-une-url-de-base-pour-un-modèle-auto-hébergé)
 6. Saisissez le nom du modèle que vous avez téléchargé
 
-```text title="Ollama as a service named ollama on OneUptime's Docker Compose network"
+```text title="Ollama en tant que service nommé ollama sur le réseau Docker Compose de OneUptime"
 Name: Self-Hosted Ollama
 LLM Provider: Ollama
 Base URL: http://ollama:11434
@@ -239,7 +239,7 @@ Utilisez le fournisseur **OpenAI Compatible** pour tout serveur qui implémente 
 4. Saisissez le **Nom du modèle**, ou laissez-le vide : OneUptime demande alors à votre serveur quels modèles il sert et utilise le premier qu'il liste, c'est-à-dire, sur vLLM, le modèle qu'il sert. Un nom saisi doit correspondre à un modèle que votre serveur sert
 5. Saisissez la **Clé API** seulement si votre serveur en demande une ; laissez-la vide pour un serveur sans clé
 
-```text title="A keyless vLLM"
+```text title="Un vLLM sans clé"
 Name: Self-Hosted vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://vllm.internal:8000/v1
@@ -274,7 +274,7 @@ Si vous avez désactivé l'enregistrement automatique (`vllm.globalProvider.enab
 3. Saisissez le nom du modèle : l'identifiant complet du modèle Hugging Face (ou `vllm.servedModelName` si vous en avez défini un), ou laissez-le vide pour utiliser le modèle que sert vLLM
 4. Saisissez la clé API seulement si vous avez défini `vllm.apiKey` ; laissez-la vide pour un vLLM sans clé
 
-```text title="The in-cluster vLLM"
+```text title="Le vLLM interne au cluster"
 Name: In-Cluster vLLM
 LLM Provider: OpenAI Compatible
 Base URL: http://oneuptime-vllm.default.svc.cluster.local:8000/v1

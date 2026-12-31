@@ -5,6 +5,7 @@ Inventory is one list of everything OneUptime knows about your estate: services,
 :::cards
 - [How items get into Inventory](#how-items-get-into-inventory): Discovered, mirrored, or added by you.
 - [Find your way around](#find-your-way-around): The Inventory pages, and each item's own pages.
+- [See every agent in one list](#see-every-agent-in-one-list): What has stopped reporting, what is out of date, and how to be told.
 - [Import devices from Esper](#import-devices-from-esper): Every Android and Apple device your Esper tenant enrolls, kept current.
 - [Import devices from Microsoft Intune](#import-devices-from-microsoft-intune): Every Windows PC, Mac, iPhone, iPad and Android device Intune manages, kept current.
 - [Import devices from Workspace ONE UEM](#import-devices-from-workspace-one-uem): Every phone, tablet and computer Workspace ONE manages, kept current.
@@ -62,7 +63,7 @@ Open **Products → Resources → Inventory**. Its side menu has these pages. **
 | --- | --- |
 | **Overview** | How many items you have, what they are, how many have gone quiet, and what was added most recently. |
 | **All Items** | Every item. Search by name, description or identity key, narrow the list by type, source, status, where an item sits or custom field, and add an item by hand. |
-| **Fleet** | Every connected agent, collector, custom probe, Runner, and cloud, security or data connection in one view, with health, version status and quick upgrade or troubleshooting guidance. |
+| **Fleet** | Every agent, collector, custom probe, Runner and connection you set up, each with its status and version: [See every agent in one list](#see-every-agent-in-one-list). |
 | **Managed Devices** | Your device manager connections - Esper, Microsoft Intune, Workspace ONE UEM and SOTI MobiControl - and every device they import with its status, group, model and operating system. |
 | **Topology** | How the items connect: services, what they call, and the hosts, pods and devices they run on. |
 | **Gone Quiet** | The items not heard from for more than a day: discovered items that sent no telemetry, and devices that stopped checking in with their device manager. |
@@ -104,6 +105,35 @@ The same facts are columns of the **All Items** list, hidden until you turn them
 ### Connections
 
 An item's **Connections** page lists its neighbours in both directions, grouped into **Calls**, **Called by**, **Runs on** and **Related**. Each group shows its total (a group with more than 100,000 connections shows "100,000+"), and **Show more** pages through the rest, so a busy cluster, namespace or node shows every connection rather than the first few. The page is not limited to a time range: it includes relationships added by hand through the API, and neighbours that have been archived. A neighbour that is no longer in Inventory is shown by its key.
+
+## See every agent in one list
+
+**Fleet** lists everything you installed or connected so that data reaches OneUptime: agents and collectors, what a probe reads without an agent, custom probes, Runners, AI agents, and cloud, security and data connections. What needs attention comes first: what has stopped reporting, and what reports an error. A server with two agents, such as the host collector and the Docker agent, has a row for each, because each can stop on its own.
+
+- **Find one among thousands.** Narrow the list by status and by type, or search by name, type or version. The page's address keeps what you picked, so you can bookmark it or send it to somebody.
+- **Keep versions up to date.** **Update Available** lists what runs an older version than the newest one OneUptime knows. **Upgrade** shows the steps, and you run them where the agent is.
+- **Find out why one is silent.** **Troubleshoot** shows when it was last seen, its last error and what to check.
+
+### Be told when an agent stops reporting
+
+One monitor is enough for all the agents of a kind. For your hosts:
+
+1. Open any host under **Products → Infrastructure → Hosts**, and go to **Recommendations**.
+2. Pick **Fleet-wide (All Hosts)**, so that one monitor covers every host, the ones you add later included.
+3. Select **Host Stopped Reporting**, choose who is paged, and create it.
+
+Each host that sends nothing for 10 minutes then opens an incident or an alert of its own, which resolves when its data is back. The same works for Kubernetes, Proxmox, Ceph and Docker Swarm clusters, Docker and Podman hosts, vCenters, OpenStack clouds, storage arrays, XCP-ng pools (**Pool Disconnected**) and databases (**Engine Metrics Stopped**).
+
+The rest is watched in other ways:
+
+| What stopped | Who is told |
+| --- | --- |
+| A custom probe | Its owners, after about 3 minutes, and again when it is back. To be paged, add a [Probe Status Monitor](/docs/monitor/probe-status-monitor). |
+| A Runner | Its owners, after 5 minutes, and again when it is back. |
+| The Infrastructure Agent | Whoever its [Server / VM Monitor](/docs/monitor/server-monitor) pages, after 3 minutes. |
+| A cloud, security or data connection | Nobody. Fleet shows it first, and [Setup Health](/docs/introduction/home#setup-health) lists it. |
+
+A probe or a Runner without owners tells the Project Owners.
 
 ## Import devices from Esper
 

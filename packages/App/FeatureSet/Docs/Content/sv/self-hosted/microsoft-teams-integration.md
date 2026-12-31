@@ -217,7 +217,7 @@ Om din Microsoft 365-klientorganisation finns i ett av Microsofts moln för amer
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-För GCC High och DoD skapar du appregistreringen och Azure Bot i Azure Government: använd [Azure Government-portalen](https://portal.azure.us) i stället för Azure-portalen i steg 1 till 5. Allt annat är detsamma. Kör `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` för att se vilket moln servern använder: den anger molnet och dess värdar.
+För GCC High och DoD skapar du appregistreringen och Azure Bot i Azure Government: använd [Azure Government-portalen](https://portal.azure.us) i stället för Azure-portalen i steg 1 till 5. Allt annat är detsamma. Logga in som huvudadministratör och öppna `https://your-oneuptime-domain.com/api/microsoft-bot/test` i samma webbläsare för att se vilket moln servern använder: den anger molnet och dess värdar.
 
 Ett värde som inte anger något moln stoppar varje Microsoft Teams-begäran med ett fel som anger `MICROSOFT_TEAMS_CLOUD`, så att din klientorganisations inloggningar aldrig skickas till det kommersiella molnet. Microsoft Teams som drivs av 21Vianet i Kina stöds inte.
 
@@ -334,8 +334,10 @@ En gruppchatt som saknar namn i Teams visas med medlemmarnas namn, och det är a
 
 ### Kontrollera den här installationens botkonfiguration
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Logga in som huvudadministratör och öppna den här adressen i samma webbläsare:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Det här rapporterar vad OneUptime kan se lokalt: om `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` och `MICROSOFT_TEAMS_APP_TENANT_ID` är angivna, den klientorganisation som personer loggar in i när de ansluter sitt konto, den meddelandeslutpunkt som den här installationen förväntar sig och, mest användbart, det **bot-ID** som ditt Teams-apppaket måste innehålla.

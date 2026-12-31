@@ -224,6 +224,47 @@ describe("CollapsibleSection", () => {
 });
 
 /*
+ * An open section says what it is for under its title. The words were cut to
+ * one line, so on a phone an HTML widget's Permissions said "What the widget
+ * is allowed to do. The wid..." and never the rest (issue #22194).
+ */
+describe("CollapsibleSection's description", () => {
+  const DESCRIPTION: string =
+    "What the widget is allowed to do. The widget always runs isolated from the rest of OneUptime.";
+
+  test("wraps under the title of an open section, whole on a narrow screen", () => {
+    renderSection({ description: DESCRIPTION });
+
+    const description: HTMLElement = screen.getByTestId(
+      "collapsible-section-description",
+    );
+
+    expect(description).toHaveTextContent(DESCRIPTION);
+
+    for (
+      let element: HTMLElement = description;
+      element !== header();
+      element = element.parentElement!
+    ) {
+      for (const cut of [
+        "truncate",
+        "line-clamp-1",
+        "whitespace-nowrap",
+        "overflow-hidden",
+      ]) {
+        expect([cut, element.classList.contains(cut)]).toEqual([cut, false]);
+      }
+    }
+  });
+
+  test("goes with the section when it is folded", () => {
+    renderSection({ description: DESCRIPTION, defaultCollapsed: true });
+
+    expect(screen.queryByTestId("collapsible-section-description")).toBeNull();
+  });
+});
+
+/*
  * A folded section can say what is inside it in a line under its title - a
  * form's "Subscriber Notifications" folded to the sentence that says who is
  * told and when - so a reader knows without opening it. It is for the folded

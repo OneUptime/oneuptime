@@ -86,7 +86,7 @@ const PROXY_HTTP_VERSION_EXCEPTIONS = [];
  * defeats the purpose on that listener.
  */
 const CALENDAR_FEED_LOCATION_SPEC =
-  "~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/";
+  "~* ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/";
 
 function findCalendarFeedLocation(serverBlock) {
   return getLocationBlocks(serverBlock.body).find((location) => {
@@ -542,12 +542,13 @@ test("the calendar feed location never spools a response to a temp file", () => 
   }
 });
 
-test("no other location silences or redirects its error log", () => {
+test("a location may silence its error log, a server block may not", () => {
   /*
-   * The error log is how an operator diagnoses this ingress. Exactly one
-   * location may opt out of it, for the same reason exactly one may opt out of
-   * the access log: its URL is a credential. Anywhere else this is a
-   * regression, and nginx.conf must keep the global error log as it is.
+   * The error log is how an operator diagnoses this ingress, so nginx.conf
+   * must keep the global one as it is. A location may opt out of it for the
+   * reason this one does: its URL is a credential. Each that does is held to
+   * that in KeysStayOutOfTheLogs.test.js, address by address. At server level
+   * an error_log would apply to every URI on the listener.
    */
   assert.ok(
     !/^\s*error_log\s+\/dev\/null/m.test(nginxConf),
@@ -558,46 +559,29 @@ test("no other location silences or redirects its error log", () => {
     stripComments(template).match(/^\s*error_log\s/gm) || []
   ).length;
 
-  let overridesInCalendarFeedLocations = 0;
-
-  for (const serverBlock of serverBlocks) {
-    for (const location of getLocationBlocks(serverBlock.body)) {
+  const overridesInLocations = serverBlocks
+    .flatMap((serverBlock) => {
+      return getLocationBlocks(serverBlock.body);
+    })
+    .flatMap((location) => {
+      return [location, ...location.nested];
+    })
+    .flatMap((location) => {
       const errorLogs = getDirectives(location.body, "error_log");
 
-      if (isCalendarFeedLocation(location)) {
-        overridesInCalendarFeedLocations += errorLogs.length;
-        continue;
-      }
-
-      assert.deepEqual(
-        errorLogs,
-        [],
-        `location ${location.spec} overrides the error log; only the calendar feed location may`,
+      assert.ok(
+        errorLogs.length === 0 ||
+          errorLogs.join(" ") === "error_log /dev/null crit;",
+        `location ${location.spec} overrides the error log with ${errorLogs.join(" ")}`,
       );
-    }
 
-    /*
-     * getDirectives descends into nested blocks, so the only error_log a
-     * server block may contain is the feed location's own. Anything else --
-     * including one at server level, which would apply to every URI on the
-     * listener -- shows up here.
-     */
-    assert.deepEqual(
-      getDirectives(serverBlock.body, "error_log"),
-      ["error_log /dev/null crit;"],
-      "a server block may override the error log only inside the calendar feed location",
-    );
-  }
+      return errorLogs;
+    }).length;
 
   assert.equal(
     overridesInTemplate,
-    overridesInCalendarFeedLocations,
-    "every error_log in the template must sit inside a calendar feed location",
-  );
-  assert.equal(
-    overridesInCalendarFeedLocations,
-    serverBlocks.length,
-    "one error_log override per server block, no more and no fewer",
+    overridesInLocations,
+    "every error_log in the template must sit inside a location",
   );
 });
 
@@ -687,6 +671,12 @@ test("nginx location precedence sends feed requests to the calendar block and ma
         .spec,
       CALENDAR_FEED_LOCATION_SPEC,
       `a ${kind} feed request must land in the unlogged location, not /api`,
+    );
+    assert.equal(
+      resolveLocation(locations, `/API/on-call-calendar/${kind}/${token}/x.ics`)
+        .spec,
+      CALENDAR_FEED_LOCATION_SPEC,
+      `a mixed-case ${kind} feed request must also land in the unlogged location`,
     );
   }
 
@@ -3008,11 +2998,24 @@ test("the status page micro-cache serves a stale answer on errors only, never wh
     ]);
   }
 
-  // The same in each server block, so one tried in a real nginx is all three.
+  // The plain-HTTP custom-domain status page server redirects to HTTPS when
+  // billing is enabled (matching its sibling /status-page-api locations), while
+  // the HTTPS and primary server blocks do not. Aside from that HTTP-only
+  // redirect, all three micro-cache location blocks stay identical.
+  const HTTP_BILLING_REDIRECT_PATTERN =
+    /\n\s*if \(\$billing_enabled = true\) \{\n\s*return 301 https:\/\/\$host\$request_uri;\n\s*\}\n/;
+  assert.match(locations[0].body, HTTP_BILLING_REDIRECT_PATTERN);
+  assert.doesNotMatch(locations[1].body, HTTP_BILLING_REDIRECT_PATTERN);
+  assert.doesNotMatch(locations[2].body, HTTP_BILLING_REDIRECT_PATTERN);
+
   assert.equal(
     new Set(
       locations.map((location) => {
-        return `${location.spec}\n${location.body}`;
+        const normalizedBody = location.body.replace(
+          HTTP_BILLING_REDIRECT_PATTERN,
+          "\n",
+        );
+        return `${location.spec}\n${normalizedBody}`;
       }),
     ).size,
     1,
@@ -3483,6 +3486,11 @@ test("every proxying location forwards the visitor's scheme", () => {
 const SIGN_IN_COOKIE_ADDRESSES = {
   // The installation's own address.
   primary: [
+    "/",
+    "/files/legal/privacy.pdf",
+    "/workflows",
+    "/runbooks",
+    "/status-page",
     "/identity/login",
     "/identity/refresh-token",
     "/identity/logout",

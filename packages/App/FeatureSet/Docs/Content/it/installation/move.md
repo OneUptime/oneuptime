@@ -1,6 +1,6 @@
 # Trasferire OneUptime
 
-Trasferisci un OneUptime self-hosted, con i suoi utenti, monitor, incidenti, credenziali memorizzate e sonde, su un nuovo server Docker Compose, da Docker Compose a Kubernetes, su un nuovo cluster Kubernetes, oppure dal PostgreSQL incluso a uno gestito dal tuo provider cloud. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Trasferisci un OneUptime self-hosted, con i suoi utenti, monitor, incidenti, credenziali memorizzate e sonde, su un nuovo server Docker Compose, da Docker Compose a Kubernetes, su un nuovo cluster Kubernetes, oppure dal PostgreSQL incluso a uno gestito dal tuo provider cloud. Ogni trasferimento descritto in questa pagina è stato eseguito dall'inizio alla fine su OneUptime 19.0.0, con i suoi script e il suo chart Helm.
 
 :::cards
 - [Prima del trasferimento](#prima-del-trasferimento): L'ordine che ogni trasferimento rispetta, e perché.

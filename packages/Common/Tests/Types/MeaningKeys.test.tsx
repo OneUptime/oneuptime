@@ -111,7 +111,7 @@ describe("the keys that name their meaning", () => {
     expect(new Set(MEANING_KEYS).size).toBe(MEANING_KEYS.length);
   });
 
-  test("hold a database's view and table, the schema change's title, a dbt test, a store's test environment, a storage array, a range's two ends, the states that agree with their page's others, an explorer's Insights tab, an SLO month's missed target, Notification Settings' phone call and push columns, a message's Read, a store's free space, a mobile app's screen, a Pod Security control's Linux capabilities, a machine's model and the compliance paperwork's words, a cloud budget's period, an ONTAP aggregate, its unowned disk and its port's link, the US state of Georgia, a VMware health rule override, a cloud resource's tag and bold text, beside the invoice's, the issue's and the import's", () => {
+  test("hold a database's view and table, the schema change's title, a dbt test, a store's test environment, a storage array, a range's two ends, the states that agree with their page's others, an explorer's Insights tab, an SLO month's missed target, Notification Settings' phone call and push columns, a message's Read, Held and Skipped, a store's free space, a mobile app's screen, a Pod Security control's Linux capabilities, a machine's model and the compliance paperwork's words, a cloud budget's period, an ONTAP aggregate, its unowned disk and its port's link, the US state of Georgia, a VMware health rule override, a cloud resource's tag, a dashboard's row heights and bold text, the no to a proposal, an on-call schedule and Cloud's off-hours ones, the buttons that move a column, beside the invoice's, the issue's and the import's", () => {
     expect([...MEANING_KEYS].sort()).toEqual(
       [
         "Array (storage array)",
@@ -130,6 +130,7 @@ describe("the keys that name their meaning", () => {
         "Free (storage space)",
         "From (range start)",
         "Georgia (US state)",
+        "Held (message status)",
         "Insights (explorer analytics)",
         "Missed (target)",
         "Model (hardware model)",
@@ -143,6 +144,8 @@ describe("the keys that name their meaning", () => {
         "Read (message status)",
         "Recipients (of data)",
         "Screen (app screen)",
+        // #22195: a message or a page that did not go out.
+        "Skipped (message status)",
         "Table (database object)",
         "Test (dbt test)",
         "Test (environment)",
@@ -162,12 +165,26 @@ describe("the keys that name their meaning", () => {
         "Aggregate (disk aggregate)",
         "Aggregates (disk aggregates)",
         "Unassigned (disk not owned by a node)",
+        "Up (move a column)",
         "Up (port link)",
+        "Down (move a column)",
         "Down (port link)",
-        // A VMware health rule override, not an on-call cover (#11469).
+        // A VMware health rule override, not an on-call cover (#11469, #16273).
         "Override (health rule)",
+        "Overrides (health rules)",
+        "Add Override (health rule)",
         // A cloud resource's tag, not a Microsoft Teams tag (#11569).
         "Tag (cloud tag)",
+        // How tall a dashboard's rows are (#22008).
+        "Standard (row height)",
+        "Compact (row height)",
+        // From one number to another, not a time range (#22006).
+        "Range (of values)",
+        // The no to a proposal, not a notice put away (#22202).
+        "Dismiss (turn down)",
+        // Who is on call when, and when Cloud stops what nobody uses at night.
+        "Schedule (on-call schedule)",
+        "Schedules (off-hours schedules)",
       ].sort(),
     );
     expect(getWordOfMeaningKey(VIEW)).toBe("View");
@@ -202,6 +219,16 @@ describe("the keys that name their meaning", () => {
     // #8201: a range's two ends, never a message's sender and recipient.
     expect(getWordOfMeaningKey("From (range start)")).toBe("From");
     expect(getWordOfMeaningKey("To (range end)")).toBe("To");
+    // #22202: what turns a proposal down, apart from what puts a notice away.
+    expect(getWordOfMeaningKey("Dismiss (turn down)")).toBe("Dismiss");
+    expect(getWordOfMeaningKey("Dismiss")).toBeUndefined();
+    // An on-call schedule, apart from when something runs, and Cloud's from On-Call's.
+    expect(getWordOfMeaningKey("Schedule (on-call schedule)")).toBe("Schedule");
+    expect(getWordOfMeaningKey("Schedule")).toBeUndefined();
+    expect(getWordOfMeaningKey("Schedules (off-hours schedules)")).toBe(
+      "Schedules",
+    );
+    expect(getWordOfMeaningKey("Schedules")).toBeUndefined();
     // #10952: the US state, which a translation never names as the country.
     expect(getWordOfMeaningKey("Georgia (US state)")).toBe("Georgia");
     expect(getWordOfMeaningKey("Georgia")).toBeUndefined();
@@ -257,6 +284,24 @@ describe("the keys that name their meaning", () => {
       "What it is",
     );
     expect(getWordOfMeaningKey("What it is")).toBeUndefined();
+    /*
+     * #16273: the VMware health rules' Overrides card, apart from an on-call
+     * schedule's Overrides page.
+     */
+    expect(getWordOfMeaningKey("Overrides (health rules)")).toBe("Overrides");
+    expect(getWordOfMeaningKey("Add Override (health rule)")).toBe(
+      "Add Override",
+    );
+    expect(getWordOfMeaningKey("Overrides")).toBeUndefined();
+    expect(getWordOfMeaningKey("Add Override")).toBeUndefined();
+    /*
+     * #22008: a dashboard's row heights, apart from a push notification's
+     * level and a status page's look.
+     */
+    expect(getWordOfMeaningKey("Standard (row height)")).toBe("Standard");
+    expect(getWordOfMeaningKey("Standard")).toBeUndefined();
+    expect(getWordOfMeaningKey("Compact (row height)")).toBe("Compact");
+    expect(getWordOfMeaningKey("Compact")).toBeUndefined();
   });
 
   test("are no other text, not even one shaped like them: it reads as it is written", () => {

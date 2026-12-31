@@ -13,20 +13,7 @@
 {{- $probeExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $val.extraEnv "Root" $) }}
 {{- $probeHpaActive := and (not $val.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $val.autoscaling)) "true") }}
 {{- $probeKedaActive := and (not $val.disableAutoscaler) $.Values.keda.enabled (and $val.keda $val.keda.enabled) }}
-{{- /* Under platform.preset, the preset's in place of the probe's own (_security-context.tpl). */}}
-{{- $probeContainerSecurityContext := ternary (include "oneuptime.securityContext.presetContainer" $ | fromYaml) (deepCopy (default (dict) $.Values.probeContainerSecurityContext)) (ne (include "oneuptime.platformPreset" $) "") }}
-{{- if $.Values.containerSecurityContext }}
-{{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $.Values.containerSecurityContext }}
-{{- if hasKey $.Values.containerSecurityContext "seccompProfile" }}
-{{- $_ := set $probeContainerSecurityContext "seccompProfile" (deepCopy $.Values.containerSecurityContext.seccompProfile) }}
-{{- end }}
-{{- end }}
-{{- if $val.containerSecurityContext }}
-{{- $probeContainerSecurityContext = mergeOverwrite $probeContainerSecurityContext $val.containerSecurityContext }}
-{{- if hasKey $val.containerSecurityContext "seccompProfile" }}
-{{- $_ := set $probeContainerSecurityContext "seccompProfile" (deepCopy $val.containerSecurityContext.seccompProfile) }}
-{{- end }}
-{{- end }}
+{{- $probeContainerSecurityContext := include "oneuptime.probe.containerSecurityContext" (dict "Root" $ "Probe" $val) | fromYaml }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -114,7 +101,7 @@ spec:
       containers:
         - image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "probe") }}
           name: {{ printf "%s-%s" $.Release.Name (printf "probe-%s" $key)  }}
-          {{- include "oneuptime.preStopLifecycle" (dict "ServiceSeconds" $val.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
+          {{- include "oneuptime.preStopLifecycle" (dict "Sleep" (list "/usr/local/bin/oneuptime" "sleep") "ServiceSeconds" $val.preStopSleepSeconds "DefaultSeconds" 0) | nindent 10 }}
           {{- if $.Values.startupProbe.enabled }}
           startupProbe:
             httpGet:
@@ -208,8 +195,12 @@ spec:
               value: {{ include "oneuptime.envValue" $.Values.openTelemetryExporter.ingestTracesSampleRatio }}
             {{- end }}
             {{- include "oneuptime.env.telemetryIdentity" (dict "Values" $.Values "DeploymentName" (printf "%s-%s" $.Release.Name (printf "probe-%s" $key))) | nindent 12 }}
+            # Its own address of OneUptime, for a probe in a release of its own
+            # (docs/configuration.md, "A probe in a namespace of its own").
             - name: ONEUPTIME_URL
-              {{- if $ingestEnabled }}
+              {{- if $val.oneuptimeUrl }}
+              value: {{ include "oneuptime.envValue" $val.oneuptimeUrl }}
+              {{- else if $ingestEnabled }}
               value: http://{{ $.Release.Name }}-ingest.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.ingest.ports.http }}
               {{- else }}
               value: http://{{ $.Release.Name }}-app.{{ $.Release.Namespace }}.svc.{{ $.Values.global.clusterDomain }}:{{ $.Values.app.ports.http }}
@@ -282,6 +273,21 @@ spec:
             {{- if kindIs "bool" $val.holdResultsWhenOffline }}
             - name: PROBE_HOLD_RESULTS_WHEN_OFFLINE
               value: {{ $val.holdResultsWhenOffline | squote }}
+            {{- end }}
+            # Whether this probe asks well-known sites on the internet whether it
+            # reaches them (#16655). Unset uses the probe's own default (true);
+            # false, for a network that is kept off the internet, asks none and
+            # reports every failed check as it is.
+            {{- if kindIs "bool" $val.internetAccessCheckEnabled }}
+            - name: PROBE_INTERNET_ACCESS_CHECK_ENABLED
+              value: {{ $val.internetAccessCheckEnabled | squote }}
+            {{- end }}
+            # Whether this probe asks a certificate's issuer whether it has
+            # revoked the certificate (#22198). Unset uses the probe's own
+            # default (true); false asks none, for a probe that reaches none.
+            {{- if kindIs "bool" $val.certificateRevocationCheckEnabled }}
+            - name: PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED
+              value: {{ $val.certificateRevocationCheckEnabled | squote }}
             {{- end }}
             # Whether this probe sends its recent warnings, errors, connection
             # failures and startup settings with its check-ins (#12964, #13081).

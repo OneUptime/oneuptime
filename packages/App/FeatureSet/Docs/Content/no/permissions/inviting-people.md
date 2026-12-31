@@ -21,7 +21,7 @@ flowchart TB
 ```
 
 - **Teamet bestemmer hva personen kan gjøre.** Ingen har egne tillatelser: en person kan gjøre det teamene personen er med i tillater. Se [Brukere, team og tillatelser](/docs/permissions/index).
-- **Ingenting gis før personen godtar.** En ventende invitasjon vises som **Invitasjon sendt** og gir ingen tilgang til prosjektet.
+- **Ingenting gis før personen godtar.** En ventende invitasjon vises som **Invitasjon sendt** og gir ingen tilgang til prosjektet. På en selvhostet server kan en hovedadministrator [la folk bli med uten invitasjon](#legg-til-personer-uten-invitasjon).
 - **Én godkjenning gjelder hele prosjektet.** Når en invitasjon godtas, godtas også alle personens andre invitasjoner til samme prosjekt. Et medlem du senere legger til i et annet team, er med med en gang, uten noe å godta.
 
 ## Før du begynner
@@ -75,6 +75,30 @@ Den som logger inn, eller registrerer seg på en annen måte, godtar på ett av 
 | Allerede i et annet prosjekt | Den ventende invitasjonen ved bjellen øverst til høyre, som åpner **Prosjektinvitasjoner** | **Godta** eller **Avvis** |
 
 Når personen godtar, er den med i prosjektet med en gang, med teamets tillatelser og varslingsoppsettet alle medlemmer starter med: se [Det du starter med](/docs/notifications/index#dette-starter-du-med). Å avslå sletter invitasjonen, så det trengs en ny for å bli med senere.
+
+## Legg til personer uten invitasjon
+
+På en selvhostet server som bare én organisasjon bruker, kan en hovedadministrator la alle bli med med en gang: Den som legges til i et team, er straks med i det, i alle prosjekter, uten noen invitasjon å godta. Dette er av til en hovedadministrator slår det på, og OneUptime Cloud har det ikke.
+
+:::steps
+### Åpne innstillingene for pålogging
+
+Gå til **Innstillinger → Autentisering** i Admin Dashboard.
+
+### Slå det på
+
+Slå på **Legg til personer i team uten invitasjon**, og klikk på **Legg til uten invitasjon**. OneUptime ber deg først [bekrefte at det er deg](/docs/introduction/your-account#bekreft-at-det-er-deg): Ingen API-nøkkel kan slå det på.
+:::
+
+Fra da av gjelder det alle som legges til i et team, i dashbordet, via API-et, med Terraform eller av Spør AI:
+
+- **De er med med en gang.** De vises som **Medlem**, og en e-post forteller dem hvilket prosjekt de er lagt til i. Den som i løpet av en time legges til i flere av et prosjekts team, får én e-post.
+- **De trenger ingen konto ennå.** OneUptime oppretter en for adressen og sender den lenken til å fullføre kontoen, også mens registrering er av. Bare den som kan lese e-posten til adressen, kan bruke kontoen.
+- **Alt annet gjelder fortsatt.** Du kan bare legge til folk i et team der du selv har tillatelsene, og et prosjekt som krever SSO, ber fortsatt om det før det slipper dem inn.
+- **Invitasjoner som er sendt før, venter fortsatt.** Personen godtar dem som før. De blir også godtatt når du legger personen til i et annet av prosjektets team.
+
+> [!WARNING]
+> La det være av hvis serveren huser mer enn én organisasjon. Ellers kan alle som får legge til folk i et team, hente en hvilken som helst konto på serveren inn i prosjektet sitt uten å spørre eieren. Prosjektet ser personens navn og bilde, og prosjektets regler for pålogging, for eksempel krav om SSO, gjelder for personen.
 
 ## Se hvem som er i prosjektet
 

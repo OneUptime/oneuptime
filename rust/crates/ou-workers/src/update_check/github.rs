@@ -1056,9 +1056,7 @@ mod tests {
         );
 
         srv.abort();
-        let dead_l = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-        let dead_addr = dead_l.local_addr()?;
-        drop(dead_l);
+        let dead_addr = ou_runtime::testing::address_of_its_own()?;
         assert_eq!(
             checker
                 .fetch_latest_release(&format!("http://{dead_addr}/x"))

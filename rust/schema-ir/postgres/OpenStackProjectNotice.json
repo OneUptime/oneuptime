@@ -1011,14 +1011,11 @@
           "ProjectOwner",
           "ProjectAdmin",
           "ProjectMember",
-          "Viewer",
           "SettingsAdmin",
           "SettingsMember",
-          "SettingsViewer",
           "ReadOpenStackCloud",
           "OpenStackAdmin",
-          "OpenStackMember",
-          "OpenStackViewer"
+          "OpenStackMember"
         ],
         "update": [
           "ProjectOwner",

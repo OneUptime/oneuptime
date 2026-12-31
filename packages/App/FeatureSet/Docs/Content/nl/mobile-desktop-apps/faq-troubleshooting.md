@@ -28,12 +28,12 @@ Ja. De app registreert de telefoon in elk project waarvan u lid bent, zodat elk 
 :::
 
 :::details Kan ik me op meer dan één telefoon aanmelden?
-Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen bereikbaarheidsregels en een eigen instelling voor kritieke meldingen.
+Ja. Elke telefoon of tablet is een eigen pushapparaat, met eigen stappen in "Hoe ik bereikbaar ben" en een eigen instelling voor kritieke meldingen.
 :::
 
 :::details Wat kan ik in de app doen?
-- **Home**: wat in het project aandacht nodig heeft: actieve incidenten en waarschuwingen, open beveiligingszaken als uw rol u ze laat zien, monitors met problemen en gegroepeerde gebeurtenissen.
-- **Monitors**: alle monitors, gefilterd op gezondheid, met hun details.
+- **Home**: wat in het project aandacht nodig heeft: actieve incidenten en waarschuwingen, open beveiligingszaken als uw rol u ze laat zien, monitoren met problemen en gegroepeerde gebeurtenissen.
+- **Monitoren**: alle monitoren, gefilterd op gezondheid, met hun details.
 - **Inbox**: incidenten en waarschuwingen, en de episodes die ze groeperen. Open er een om **Acknowledge**, **Resolve** of **Add Note** te gebruiken. Laat uw rol u de beveiligingszaken van het project zien, dan toont **Security** de open zaken: open er een om **Approve** of **Reject** te gebruiken voor een playbookstap die op goedkeuring wacht, de zaak op te pakken met **Assign to me** of **Close case** te gebruiken. Een stap die op goedkeuring wacht, toont wat hij gaat doen en het bewijs erachter, en **Undo** geeft vrij wat een playbook heeft ingeperkt.
 - **On-Call**: of u dienst hebt en tot wanneer, wie nog meer, de oproepen die naar u gingen, en **Cover for me**, dat uw oproepen een tijdje aan een collega overdraagt.
 - **Settings**: uw projecten en single sign-on, het uiterlijk, kritieke meldingen en het alarmgeluid, **Biometric Unlock**, uw agendafeed voor diensten, en **Sign Out**.
@@ -50,7 +50,7 @@ De app praat met uw OneUptime alleen via HTTPS. Uw aanmelding wordt bewaard in d
 :::
 
 :::details Werkt de app offline?
-Nee. Zonder verbinding toont hij bovenaan het scherm **No internet connection**, en gaat hij verder zodra de verbinding terug is.
+Maar deels. Zonder verbinding toont hij bovenaan het scherm **No internet connection** en kan hij niets nieuws laden. Wat u intussen met **Acknowledge**, **Resolve** of **Add Note** doet, blijft op de telefoon bewaard en wordt verzonden zodra de verbinding terug is.
 :::
 
 ## Vragen over de desktop-app
@@ -100,6 +100,8 @@ De app registreert de telefoon bij elke start, wanneer u zich aanmeldt, en wanne
 
 Ook een browser kan stoppen met meldingen ontvangen, wanneer zijn pushabonnement verloopt. Het dashboard vernieuwt het als het kan; blijft de browser gemarkeerd, registreer hem dan opnieuw met **Apparaat registreren** in die browser.
 
+Een Android-telefoon zonder de pushdienst van Google krijgt zijn oproepen in plaats daarvan via een push-app, zoals ntfy. Wordt de push-app verwijderd of beëindigt hij de registratie van de telefoon, dan toont de telefoon een melding dat oproepen hem niet meer bereiken en wat er moet gebeuren. Zie [Telefoons zonder Google oproepen](/docs/self-hosted/push-notifications#push-zonder-internettoegang-met-unifiedpush).
+
 ## Probleemoplossing
 
 ### Aanmelden
@@ -125,6 +127,7 @@ Passkeys vereisen dat het adres van uw OneUptime met `https://` begint, en een p
 :::details Geen meldingen op de telefoon
 - Controleer of de telefoon meldingen van OneUptime On-Call toestaat, en of Niet storen of een Focus ze niet tegenhoudt.
 - Controleer in **Gebruikersinstellingen → Meldingsmethoden**, tabblad **Pushmeldingen**, of de telefoon in de lijst staat, en stuur hem een **Testmelding**.
+- Open op een Android-telefoon zonder de pushdienst van Google de **Settings** van de app: daar staat het als een push-app, zoals ntfy, ontbreekt.
 - Is hij gemarkeerd als **Ontvangt geen meldingen**, open dan de app terwijl u bent aangemeld: zie [Wanneer een telefoon zich opnieuw moet registreren](#wanneer-een-telefoon-zich-opnieuw-moet-registreren).
 - Controleer uw bereikbaarheidsregels onder **Gebruikersinstellingen → Hoe ik bereikbaar ben**: die bepalen welke oproepen welke methode bereiken.
 - Controleer bij een zelf gehost OneUptime of de server zijn push-relay bereikt: zie [Pushmeldingen](/docs/self-hosted/push-notifications#netwerktoegang).
@@ -136,6 +139,8 @@ Zet het batterijgebruik van de app in de Android-instellingen voor OneUptime On-
 
 :::details Kritieke meldingen klinken niet door de stille modus heen
 Open in de app **Settings**: de regel onder **Critical On-Call Alerts** zegt wat er op die telefoon ontbreekt. Controleer daarna onder **Gebruikersinstellingen → Hoe ik bereikbaar ben** of de bereikbaarheidsregel die de oproep stuurde op **Kritieke waarschuwing** staat, niet op **Normaal**. Elke telefoon heeft een eigen schakelaar.
+
+Werk op Android ook de app bij: tot en met versie 1.8.0 blijft een kritieke oproep stil op een telefoon die op trillen of stil staat. Een Samsung-telefoon moet op **Geluid** staan, met **Niet storen** voor een rustige nacht: zie [Door de stille modus heen klinken](/docs/mobile-desktop-apps/android-installation#door-de-stille-modus-heen-klinken).
 :::
 
 ### Desktop-app

@@ -47,6 +47,10 @@ import {
   getSharedNameMarks,
   getSharedNameOptionKey,
 } from "Common/UI/Utils/SharedNameOptions";
+import OptionName from "Common/UI/Components/Dropdown/OptionName";
+import useActiveOptionInSight, {
+  ActiveOptionInSight,
+} from "Common/UI/Components/Dropdown/UseActiveOptionInSight";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -77,6 +81,7 @@ import { searchAffectedResources } from "./AffectedResourceSearchApi";
 import useLabelSearch, {
   LabelSearch,
 } from "Common/UI/Components/EntityDropdown/LabelSearch";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Every kind the picker can offer: the kinds the server's one search reads
@@ -1950,6 +1955,25 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
   const [dropdownPosition, setDropdownPosition] =
     useState<DropdownPosition | null>(null);
 
+  /*
+   * The option the arrow keys are on, for the search box to name to a
+   * screen reader (aria-activedescendant) and the list to keep in sight.
+   */
+  const menuId: string = `affected-resources-${useId()}`;
+  const getOptionElementId: (index: number) => string = (
+    index: number,
+  ): string => {
+    return `${menuId}-${activeTab}-${index}`;
+  };
+  const activeOptionId: string | undefined =
+    isListOpen && highlightedIndex >= 0
+      ? getOptionElementId(highlightedIndex)
+      : undefined;
+  const activeOption: ActiveOptionInSight = useActiveOptionInSight({
+    activeOptionId: activeOptionId,
+    isListInPlace: Boolean(dropdownPosition),
+  });
+
   const updateDropdownPosition: () => void = useCallback((): void => {
     if (!inputRef.current || typeof window === "undefined") {
       return;
@@ -2178,6 +2202,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
           disabled={props.disabled}
           aria-autocomplete="list"
           aria-expanded={isOpen}
+          aria-controls={isListOpen ? menuId : undefined}
+          aria-activedescendant={activeOptionId}
           aria-labelledby={props.ariaLabelledby}
           role="combobox"
           onChange={(event: React.ChangeEvent<HTMLInputElement>) => {
@@ -2205,6 +2231,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               }
               event.preventDefault();
               setIsOpen(true);
+              activeOption.setPointedAt(false);
               setHighlightedIndex((prev: number): number => {
                 const next: number = prev + 1;
                 return next >= activeLen ? 0 : next;
@@ -2217,6 +2244,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               }
               event.preventDefault();
               setIsOpen(true);
+              activeOption.setPointedAt(false);
               setHighlightedIndex((prev: number): number => {
                 if (prev <= 0) {
                   return activeLen - 1;
@@ -2286,6 +2314,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
       {isListOpen && (
         <div
           className="fixed flex flex-col overflow-hidden rounded-md border border-gray-200 bg-white text-sm shadow-lg"
+          id={menuId}
           data-testid="affected-resources-dropdown"
           role="listbox"
           style={{
@@ -2364,7 +2393,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
               {translator.translateText("Labels")}
               {selectedLabelIds.length > 0 && (
                 <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-indigo-100 px-1 text-xs font-semibold text-indigo-700">
-                  {selectedLabelIds.length}
+                  {formatReaderNumber(selectedLabelIds.length)}
                 </span>
               )}
             </button>
@@ -2585,7 +2614,10 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                              * Each result's kind, kept in view while its rows
                              * scroll under it.
                              */}
-                            <div className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-gray-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-gray-500">
+                            <div
+                              data-list-heading
+                              className="sticky top-0 z-10 flex items-center justify-between gap-2 bg-gray-50 px-3 py-1 text-xs font-semibold uppercase tracking-wide text-gray-500"
+                            >
                               <span id={headerId} className="min-w-0 truncate">
                                 {translator.translateText(cfg.pluralLabel)}
                               </span>
@@ -2615,11 +2647,14 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                             </div>
                             {group.items.map((item: AffectedResourceItem) => {
                               flatIdx += 1;
+                              // This row's own place: flatIdx goes on counting.
+                              const index: number = flatIdx;
                               const isHighlighted: boolean =
-                                flatIdx === highlightedIndex;
+                                index === highlightedIndex;
                               return (
                                 <button
                                   key={`${item.type}-${item._id}`}
+                                  id={getOptionElementId(index)}
                                   type="button"
                                   role="option"
                                   aria-selected={isHighlighted}
@@ -2629,7 +2664,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                      * and mouse never disagree on which row is
                                      * about to be picked.
                                      */
-                                    setHighlightedIndex(flatIdx);
+                                    activeOption.setPointedAt(true);
+                                    setHighlightedIndex(index);
                                   }}
                                   onMouseDown={(
                                     event: React.MouseEvent<HTMLButtonElement>,
@@ -2643,7 +2679,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                   onClick={() => {
                                     addItem(item);
                                   }}
-                                  className={`flex w-full items-center gap-2 px-3 py-2 text-start ${
+                                  className={`flex w-full items-center gap-2 px-3 py-2 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                                     isHighlighted
                                       ? "bg-indigo-600 text-white"
                                       : "text-gray-700 hover:bg-indigo-50"
@@ -2657,8 +2693,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                         : "text-gray-400"
                                     }`}
                                   />
-                                  <span className="min-w-0 flex-1 truncate">
-                                    {item.name}
+                                  <span className="min-w-0 flex-1">
+                                    <OptionName text={item.name} />
                                   </span>
                                   {/*
                                    * An address reads left to right in every
@@ -2870,11 +2906,16 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                       LABEL_PREVIEW_LIMIT_PER_TYPE * resourceTypes.length;
                     const labelMark: SharedNameMark | undefined =
                       labelMarks.get(getSharedNameOptionKey(labelId));
+                    const labelName: string =
+                      label.name ||
+                      translator.translateText("Unnamed Label") ||
+                      "Unnamed Label";
 
                     return (
                       <div
                         key={labelId}
                         onMouseEnter={(): void => {
+                          activeOption.setPointedAt(true);
                           setHighlightedIndex(idx);
                         }}
                         className={`border-b border-gray-100 last:border-b-0 ${
@@ -2919,6 +2960,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                            * expand?" surprises.
                            */}
                           <button
+                            id={getOptionElementId(idx)}
                             type="button"
                             role="option"
                             aria-selected={isChecked}
@@ -2930,7 +2972,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                             onClick={(): void => {
                               toggleLabelId(labelId);
                             }}
-                            className={`flex flex-1 items-center gap-2 rounded px-1 py-1 text-start ${
+                            className={`flex flex-1 items-center gap-2 rounded px-1 py-1 text-start focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                               isHighlighted
                                 ? "text-gray-900"
                                 : "text-gray-700 hover:bg-indigo-100/50"
@@ -2967,11 +3009,8 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                             )}
                             {labelMark ? (
                               <span className="flex min-w-0 flex-col">
-                                <span className="flex min-w-0 items-center gap-2">
-                                  <span className="truncate">
-                                    {label.name ||
-                                      translator.translateText("Unnamed Label")}
-                                  </span>
+                                <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                  <OptionName text={labelName} />
                                   <SharedNamePill mark={labelMark} />
                                 </span>
                                 <SharedNameDetail
@@ -2980,15 +3019,12 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                 />
                               </span>
                             ) : (
-                              <span className="truncate">
-                                {label.name ||
-                                  translator.translateText("Unnamed Label")}
-                              </span>
+                              <OptionName text={labelName} />
                             )}
                           </button>
                           {previewResources !== undefined && (
                             <span className="flex-shrink-0 rounded-full bg-gray-100 px-2 py-0.5 text-xs font-medium text-gray-600">
-                              {previewResources.length}
+                              {formatReaderNumber(previewResources.length)}
                               {previewResources.length >= previewCapTotal
                                 ? "+"
                                 : ""}
@@ -3066,7 +3102,7 @@ const AffectedResourcesPicker: FunctionComponent<ComponentProps> = (
                                             {translator.translateText(
                                               cfg.pluralLabel,
                                             )}{" "}
-                                            ({items.length}
+                                            ({formatReaderNumber(items.length)}
                                             {items.length >=
                                             LABEL_PREVIEW_LIMIT_PER_TYPE
                                               ? "+"

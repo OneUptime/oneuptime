@@ -9,6 +9,7 @@ import {
 } from "./useNotificationPermission";
 import { NotificationPermissionState } from "../onboarding/getReady";
 import { requestPushRegistration } from "./usePushNotifications";
+import * as UnifiedPush from "../notifications/unifiedPush";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
 
 /*
@@ -243,6 +244,49 @@ describe("Allow Notifications", () => {
 
     osAnswer = { status: "granted", canAskAgain: true };
 
+    await act(async () => {
+      appStateListener?.("active");
+    });
+
+    await waitFor(() => {
+      expect(result.current.state).toBe(NotificationPermissionState.Granted);
+    });
+    expect(requestPushRegistration).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("a phone without Google, where a push app delivers the notifications", () => {
+  let isPushAppMissing: jest.SpyInstance;
+
+  beforeEach(() => {
+    setPlatform("android");
+    isPushAppMissing = jest
+      .spyOn(UnifiedPush, "isPushAppMissing")
+      .mockResolvedValue(true);
+  });
+
+  test("allowed is not enough: the state says that the push app is missing, and nothing registers", async () => {
+    const { result } = await renderPermission();
+    await waitFor(() => {
+      expect(result.current.state).toBe(NotificationPermissionState.NotAsked);
+    });
+
+    await act(async () => {
+      await result.current.allow();
+    });
+
+    expect(result.current.state).toBe(NotificationPermissionState.NoPushApp);
+    expect(requestPushRegistration).not.toHaveBeenCalled();
+  });
+
+  test("coming back from installing one registers at once", async () => {
+    osAnswer = { status: "granted", canAskAgain: true };
+    const { result } = await renderPermission();
+    await waitFor(() => {
+      expect(result.current.state).toBe(NotificationPermissionState.NoPushApp);
+    });
+
+    isPushAppMissing.mockResolvedValue(false as never);
     await act(async () => {
       appStateListener?.("active");
     });

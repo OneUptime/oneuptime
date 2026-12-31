@@ -35,7 +35,7 @@ flowchart LR
 | Knoten-Collector | DaemonSet | Pod-Logs aus `/var/log/pods`, Kubelet-Metriken und, wenn Sie sie einschalten, cAdvisor-Metriken und die Betriebssystem-Metriken des Knotens. | Ja |
 | eBPF-Instrumentierung (OBI) | DaemonSet | HTTP-, gRPC-, SQL- und Redis-Traces und Anfragemetriken jedes Pods sowie die Service-Map. | Nein |
 | Kubernetes-KI-Agent | Deployment | Lässt OneUptime AI nur lesendes `kubectl` ausführen, während sie einen Vorfall oder eine Warnung auf diesem Cluster untersucht. | Nein |
-| Kosten-Engine und Poller | Deployments | Was jeder Namespace und jeder Workload kostet: OpenCost, das kleine Prometheus, das es braucht, und der Kosten-Agent, der sendet, was sie berechnen. | Ja, außer mit den Presets `gke-autopilot` und `eks-fargate` |
+| Kosten-Engine und Poller | Deployments | Was jeder Namespace und jeder Workload kostet: OpenCost, das kleine Prometheus, das es braucht, und der Kosten-Agent, der sendet, was sie berechnen. | Nein (eingeschaltet läuft sie, außer mit den Presets `gke-autopilot` und `eks-fargate`) |
 | Log-Tailer | Deployment | Pod-Logs über die Kubernetes-API, wo der Knoten-Collector sie nicht lesen kann. | Mit den Presets `gke-autopilot`, `eks-fargate` und `openshift-restricted` |
 | eBPF-Profiler | DaemonSet | Fortlaufende CPU-Flammengrafiken jedes Prozesses. | Nein |
 | kube-state-metrics | Deployment | Pod-Phasen, Wartegründe von Containern und Ressourcenkontingente. | Nein |

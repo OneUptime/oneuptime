@@ -36,9 +36,9 @@ repositories through its proxy.
 
 So nothing is built from source here. Each manifest pins its image of a
 OneUptime release (linux/amd64, on Docker Hub) by digest. Each Dockerfile
-copies what that image adds onto an Iron Bank base image of the same
-distribution. It then installs the same Alpine or Debian packages and sets the
-release's environment, user, entrypoint and start command again. Because the
+copies what that image adds onto an Iron Bank base image of the distribution it
+was compiled on. It then installs the same Alpine or Debian packages and sets
+the release's environment, user, entrypoint and start command again. Because the
 distributions match, what the release compiled runs unchanged: the App's, the
 runner's and the probe's Rust binaries, built for Debian 12's C library, and
 the ingress's certificate sidecar, a static binary. No Iron Bank image has
@@ -64,7 +64,9 @@ sets, those suites say what to change here.
 - **Ingress.** It copies the nginx configuration, `run.sh` in `/usr/src` and
   the certificate sidecar, `oneuptime-ingress`, a static binary. Iron Bank's
   nginx image already has nginx 1.30's modules, `njs` included, so this adds
-  only `libxml2`, which `njs` links. `/usr/src` is copied from a `shipped`
+  only `libxml2`, which `njs` links, beside `bash` and `openssl`. It leaves out
+  the release's `curl`, which only Docker Compose's status check runs.
+  `/usr/src` is copied from a `shipped`
   stage: the release with its test directories (`/usr/src/Common/Tests`,
   `/usr/src/app/Tests`) removed, so that no layer of the image carries them.
   No image runs its tests, and one of Common's test fixtures (an SVG data URI
@@ -78,15 +80,16 @@ sets, those suites say what to change here.
   the libraries Node.js links (`libatomic1`, `libstdc++6`).
 - **Probe.** It copies the probe's one binary, `/usr/local/bin/oneuptime`,
   its health check `/usr/local/bin/oneuptime-healthcheck`,
-  `/usr/local/bin/oneuptime-network-rights`, which starts the probe, and the
-  release's CA certificates. It installs the Debian packages the release keeps:
-  the network tools (`dnsutils`, `fping`, `iputils-ping`, `traceroute`) and
-  Kerberos (`krb5-user`, `libgssapi-krb5-2`) for SQL Server monitors that sign
-  in with Windows Integrated Authentication. It has no browser and no ODBC
-  driver: synthetic browser checks run in `oneuptime/browser-runner` (see
-  below), and the probe reads SQL Server without one. `oneuptime-network-rights`
-  keeps `cap_net_raw` and `cap_net_bind_service` and hands them on to the
-  probe, which runs as 65532 as its release does.
+  `/usr/local/bin/oneuptime-network-rights`, which starts the probe, `fping`,
+  which the release builds from its source, and the release's CA certificates. It
+  installs the Debian packages with what the release, which is on distroless,
+  starts and loads: the network tools (`iputils-ping`, `tcpdump`, `traceroute`),
+  `netbase`, whose `/etc/protocols` `fping` reads, and Kerberos (`libgssapi-krb5-2`) for SQL Server monitors that sign in with
+  Windows Integrated Authentication. It has no browser and no ODBC driver:
+  synthetic browser checks run in `oneuptime/browser-runner` (see below), and
+  the probe reads SQL Server without one. `oneuptime-network-rights` keeps
+  `cap_net_raw` and `cap_net_bind_service` and hands them on to the probe, which
+  runs as 65532 as its release does.
 
 ### Running as root
 
@@ -95,7 +98,9 @@ and the runner run as user 1000, and the probe as user 65532, as their
 releases do. The ingress runs as root, as its release does: its start script
 renders nginx's configuration into `/etc/nginx/conf.d` and provisions
 certificates, then starts nginx, whose worker processes run as the `nginx`
-user, as with the official nginx image.
+user, as with the official nginx image. The Helm chart runs it as user 101 from
+the start, with no capabilities and a read-only root file system, where it
+renders its configuration into `/tmp`.
 
 `Scripts/IronBank/lint.sh` accepts root only where the workflow allows it: for
 the ingress alone.
@@ -202,7 +207,7 @@ What differs from a stock install:
 | | Stock install | With these values |
 | --- | --- | --- |
 | PostgreSQL | `postgres:latest` | `opensource/postgres/postgresql:17.11`, as user 1001 |
-| ClickHouse | `clickhouse/clickhouse-server:26.7` | `opensource/clickhouse:26.3.20.7`, as user 998 |
+| ClickHouse | `clickhouse/clickhouse-server:26.8.80.15` | `opensource/clickhouse:26.3.20.7`, as user 998: older than OneUptime supports, see below |
 | Valkey | `valkey/valkey:9.1-alpine` | `opensource/valkey-io/valkey:9.1.3`, as user 1001 |
 | kubectl, for the chart's kubectl Jobs: the hook that grows a volume, the cleanup CronJobs (off by default) and others | the Runner image, `oneuptime/runner:<version>` | `opensource/kubernetes/kubectl:v1.36.6` |
 | `helm test` | runs `oneuptime/test` | off: that image is not on Iron Bank |
@@ -210,18 +215,29 @@ What differs from a stock install:
 | TLS key exchange the ingress offers (`nginx.sslEcdhCurve`) | post-quantum hybrid ML-KEM groups first, then X25519, P-256, P-384 and P-521 | X25519, P-256, P-384 and P-521: Iron Bank's nginx links an OpenSSL without ML-KEM |
 
 - **For new installs.** An existing install's data cannot move onto these
-  images: ClickHouse does not support going back from 26.7 to 26.3, and
+  images: ClickHouse does not support going back from 26.8 to 26.3, and
   PostgreSQL's data directory belongs to one major version.
 - **OneUptime's images can be older than the chart.** Iron Bank publishes each
   release after its review, so these values may run an earlier release than
   the chart's. Before 18.5.0, OneUptime's processes exited when PostgreSQL did
   not answer as they started, so the chart gives the pods of an image that old
   an init container, `wait-for-postgres`, that waits for it first.
-- **ClickHouse is older than the chart's.** Iron Bank carries the 26.3 long-term
-  support line, and OneUptime's other tests run on 26.7. The install job above is
-  what shows OneUptime's schema, its background jobs and a metric's way to its
-  rollup work on 26.3. It does not send telemetry through OneUptime's ingest or
-  run its dashboards there.
+- **ClickHouse is older than OneUptime supports.** The newest one on Iron Bank is
+  26.3 (looked up on 30 December 2026). ClickHouse itself still fixes 26.3, a
+  version with long-term support, but the oldest version
+  [OneUptime supports](https://oneuptime.com/docs/installation/upgrading#supported-versions)
+  is 26.7. OneUptime Health lists it as something to fix, from OneUptime 18.5.0
+  on. The install job above shows OneUptime's schema, its background jobs and a
+  metric's way to its rollup work on 26.3. It does not send telemetry through
+  OneUptime's ingest or run its dashboards there, and OneUptime's other tests run
+  on 26.8. We do not know when Iron Bank will have a newer ClickHouse.
+- **A supported ClickHouse** takes an image from outside Iron Bank: check that you
+  may run one. Copy the stock install's image from the table above to your
+  registry, set `image.overrides.clickhouse` to that copy, and leave the rest of
+  the file as it is. Do it before the first install if you can: 26.8 also starts
+  on the data 26.3 wrote, but there is no way back. Or run ClickHouse 26.7 or
+  newer yourself, and connect it with
+  [`externalClickhouse`](../HelmChart/Public/oneuptime/docs/databases.md#clickhouse).
 - **What the chart leaves off by default is not moved.** Turning on `home`,
   `pgbouncer`, `vllm`, `sipVoiceGateway` or the ClickHouse Keeper pulls from
   Docker Hub unless you give `image.overrides` an image for it. The SIP Voice

@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | Die Browser, in denen `probe-1` synthetische Monitore ausführt: Chromium und Firefox. Nur `probe-1` erreicht ihn. Eine Sonde, die Sie selbst betreiben, braucht einen eigenen: siehe [Synthetische Monitore ausführen](/docs/probe/custom-probe#synthetische-monitore-ausführen). |
 | `global-runner` | `oneuptime/runner` | Der mitgelieferte globale Runner, der die JavaScript-Schritte von Runbooks und die Codekorrekturen von OneUptime AI für jedes Projekt ausführt. |
 | `postgres` | `postgres:17` | Konfiguration und Zustand: Monitore, Vorfälle, Benutzer. Gespeichert im Volume `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetrie: Logs, Metriken, Traces und Exceptions. Gespeichert im Volume `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetrie: Logs, Metriken, Traces und Exceptions. Gespeichert im Volume `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Ein Cache, den sich mehrere OneUptime-Server teilen. Eine einzelne `app` hält ihren Cache im eigenen Prozess, daher startet dieser Dienst nicht von selbst: Das Profil `ha` in `COMPOSE_PROFILES` startet ihn, ebenso jedes Profil des Scale-Overlays. |
 
 Eine neue Installation betreibt `postgres:17`: `npm start` setzt `POSTGRES_VERSION=17` in `config.env`, bevor PostgreSQL zum ersten Mal startet. Eine Installation, deren `config.env` kein `POSTGRES_VERSION` hat, betreibt `postgres:15`, bis `npm run upgrade-postgres` sie auf PostgreSQL 17 und das Volume `postgres-17` umzieht, wie [PostgreSQL auf eine neuere Hauptversion bringen](#postgresql-auf-eine-neuere-hauptversion-bringen) beschreibt. Der eigenständige Schnellstart betreibt `postgres:15`.
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1273,7 +1278,7 @@ Viele Server betreiben OneUptime für eine einzige Aufgabe, etwa um Websites zu 
 - **Voreinstellungen** setzen alle Schalter mit einem Klick: **Monitoring und Status-Seiten** behält Monitore, Vorfälle, Bereitschaft, Statusseiten und Geplante Wartung; **Reaktion auf Vorfälle** fügt Warnungen, SLOs, Arbeitsabläufe und Runbooks hinzu; **Alles** behält alle Produkte. **Produkte einzeln auswählen** schaltet ein einzelnes Produkt um. Benutzer, Teams und Projekteinstellungen sind immer eingeschaltet.
 - Ein ausgeschaltetes Produkt verschwindet aus dem Menü **Produkte** jedes Projekts, von der Startseite und aus der Suche, und **Projekteinstellungen > Produkte** zeigt es als ausgeschaltet an. Ein Link auf eine seiner Seiten sagt, dass das Produkt auf diesem Server ausgeschaltet ist und wer es einschalten kann.
 - Die API, Arbeitsabläufe und die Apps für Slack, Microsoft Teams, Mattermost und Matrix lehnen es ab, Datensätze des Produkts anzulegen, zu ändern oder zu löschen, und KI fragen lässt es aus. Lesen funktioniert weiterhin, weil Produkte, die eingeschaltet bleiben, Datensätze anderer zeigen: Ein Vorfall nennt seine Monitore.
-- OneUptime AI beginnt keine Arbeit am Produkt: keine Untersuchung, keinen Postmortem-Entwurf, keine Behebung, keine Code-Korrektur und keinen Einblick. Solange Runbooks ausgeschaltet ist, wird ein Runbook weiterhin von seinem eigenen Zeitplan, seinem Webhook und seinen Regeln gestartet, und nichts anderes startet eines: weder eine Person noch die automatische Behebung, OneUptime AI oder ein Sicherheits-Playbook.
+- OneUptime AI beginnt keine Arbeit am Produkt: keine Untersuchung, keinen Postmortem-Entwurf, keine Behebung, keine Code-Korrektur und keinen Einblick. Solange Runbooks ausgeschaltet ist, wird ein Runbook weiterhin von seinem eigenen Zeitplan, seinem Webhook und seinen Regeln gestartet, und nichts anderes startet eines: weder eine Person noch die automatische Behebung, OneUptime AI, ein Sicherheits-Playbook oder ein Workflow.
 - Nichts wird gelöscht, und was bereits läuft, läuft weiter: Monitore prüfen weiter, veröffentlichte Statusseiten bleiben erreichbar, und Telemetrie kommt weiter an, es sei denn, Sie stoppen auch die Telemetrieaufnahme. Ein wieder eingeschaltetes Produkt kommt so zurück, wie es war.
 
 Um die Produkte als Code festzulegen, setzen Sie `SERVER_PRODUCTS` in `config.env` (Helm: `products.onThisServer`) auf `everything`, `monitoring-and-status-pages`, `incident-response` oder die Produkte, die eingeschaltet bleiben sollen, nach ihrem Schlüssel, etwa `monitors,incidents,on-call,status-pages`. Das ist ein Startwert: Sobald ein Administrator **Einstellungen > Produkte** speichert, gilt, was er gespeichert hat.
@@ -1774,7 +1779,13 @@ Beim eigenständigen Schnellstart tragen Sie dieselbe Zeile in die Datei `.env` 
 
 Jede Anfrage ist ein POST mit der OneUptime-Version, die der Server betreibt, und sonst nichts. Oben auf der Seite **OneUptime-Zustand** im Admin Dashboard steht, wann die letzte gesendet wurde und was die URL geantwortet hat. Ist `SELF_HEARTBEAT_URL` leer, sendet OneUptime keine.
 
-Die Anfragen tragen keinen geheimen Header, erstellen Sie den Monitor daher in einem Projekt, das nicht [bei jeder Anfrage ein Geheimnis verlangt](/docs/monitor/incoming-request-monitor#bei-jeder-anfrage-ein-geheimnis-verlangen): Ein Projekt, das es verlangt, beantwortet sie mit `401`.
+Wenn das Projekt des Monitors [bei jeder Anfrage ein Geheimnis verlangt](/docs/monitor/incoming-request-monitor#bei-jeder-anfrage-ein-geheimnis-verlangen) oder ein anderer Dienst ein Bearer-Token erwartet, setzen Sie auch dieses Geheimnis:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Jede Anfrage trägt es dann als `Authorization: Bearer`, und keine andere Adresse bekommt es. Ohne Geheimnis oder mit einem falschen antwortet ein solches Projekt mit `401`, und **OneUptime-Zustand** meldet es.
 
 ### Seine Adresse prüfen
 

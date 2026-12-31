@@ -118,10 +118,10 @@ Sjablonen lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 | Cluster Health Error | Kritiek | `ceph_health_status`, Max, laatste minuut | 2 of meer: `HEALTH_ERR` | Onder 1,8: `HEALTH_WARN` of beter |
 | Cluster Health Warning | Waarschuwing | `ceph_health_status`, Max | 1 of meer: `HEALTH_WARN` of slechter | Onder 0,9: `HEALTH_OK` |
 | Monitor Quorum Degraded | Kritiek | `ceph_mon_quorum_status`, Min per `ceph_daemon`, laatste minuut | Een monitor zakt onder 1, buiten het quorum. Eén incident per monitor | Weer op 1 |
-| Slow Operations | Waarschuwing | `ceph_healthcheck_slow_ops`, Max | Boven 0: de `SLOW_OPS`-check van het cluster is actief | At 0 or the check clears |
+| Slow Operations | Waarschuwing | `ceph_healthcheck_slow_ops`, Max | Boven 0: de `SLOW_OPS`-check van het cluster is actief | Op 0 of als de check verdwijnt |
 | Daemon Slow Operations | Waarschuwing | `ceph_daemon_health_metrics` voor `type = SLOW_OPS`, Max per `ceph_daemon` | Boven 0. Eén incident per OSD of monitor | De reeks verdwijnt |
 | Daemon Crash | Kritiek | `ceph_health_detail` voor `name = RECENT_CRASH`, Max | De check is actief: er zijn niet-gearchiveerde crashes van daemons. De mgr heeft geen `ceph_crash_*`-metric, dus dit is het enige crashsignaal | De crashes zijn gearchiveerd |
-| Monitor Clock Skew | Waarschuwing | `ceph_health_detail` voor `name = MON_CLOCK_SKEW`, Max | De check is actief: de klokken van de monitors wijken verder af dan toegestaan (standaard 0,05 s) | De check verdwijnt |
+| Monitor Clock Skew | Waarschuwing | `ceph_health_detail` voor `name = MON_CLOCK_SKEW`, Max | De check is actief: de klokken van de monitoren wijken verder af dan toegestaan (standaard 0,05 s) | De check verdwijnt |
 | Monitor Disk Critically Low | Kritiek | `ceph_health_detail` voor `name = MON_DISK_CRIT`, Max | De check is actief: de databaseschijf van een monitor heeft minder dan 5% vrij (standaard) | De check verdwijnt |
 | Monitor Disk Space Low | Waarschuwing | `ceph_health_detail` voor `name = MON_DISK_LOW`, Max | De check is actief: minder dan 30% vrij (standaard) | De check verdwijnt |
 
@@ -176,7 +176,7 @@ De agent bevraagt elke 30 seconden elke mgr-daemon en houdt de eigen labels van 
 | `ceph_healthcheck_slow_ops` | aantal | Trage OSD- en monitorbewerkingen die de check `SLOW_OPS` meldt. |
 | `ceph_daemon_health_metrics` | aantal | Gezondheidsmetrics per daemon, met `type` (bijvoorbeeld `SLOW_OPS`) en `ceph_daemon`. |
 | `ceph_mon_quorum_status` | aantal | 1 als de monitor in het quorum zit, per `ceph_daemon` (bijvoorbeeld `mon.a`). |
-| `ceph_mon_metadata` | aantal | Metadata van de monitor, altijd 1 zolang de monitor rapporteert. Een som telt elke scrape van een minuut op, dus telt geen monitors. |
+| `ceph_mon_metadata` | aantal | Metadata van de monitor, altijd 1 zolang de monitor rapporteert. Een som telt elke scrape van een minuut op, dus telt geen monitoren. |
 | `ceph_cluster_total_bytes` | bytes | Totale ruwe capaciteit. |
 | `ceph_cluster_total_used_bytes` | bytes | Gebruikte ruwe capaciteit. |
 

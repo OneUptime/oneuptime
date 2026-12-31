@@ -19,7 +19,7 @@ Selecteer incidenten in de lijst **Incidenten**, of in een andere lijst met inci
 | Actie | Wat ze doet |
 | --- | --- |
 | **Aan bestaande episode toevoegen** | Kies één episode. Lopende episodes staan eerst, de nieuwste bovenaan, daarna de onlangs opgeloste; zoek op titel of nummer om een andere te vinden. Voordat u toevoegt, meldt het venster hoeveel van de geselecteerde incidenten al in die episode zitten, die blijven zoals ze zijn, en hoeveel in een andere episode zitten, waar ze blijven. |
-| **Aan nieuwe episode toevoegen** | Maakt een episode aan met de geselecteerde incidenten erin. Er wordt alleen om een titel en een ernst gevraagd, beide ingevuld op basis van het ernstigste geselecteerde incident; de titel van een privé-incident wordt nooit overgenomen. Eigenaren, dienstbeleid en notities voegt u toe op de pagina van de episode. |
+| **Aan nieuwe episode toevoegen** | Maakt een episode aan met de geselecteerde incidenten erin. Er wordt alleen om een titel en een ernst gevraagd, beide ingevuld op basis van het ernstigste geselecteerde incident; de titel van een privé-incident wordt nooit overgenomen. Eigenaren, bereikbaarheidsbeleid en notities voegt u toe op de pagina van de episode. |
 
 Beide nemen tot 100 geselecteerde incidenten. Het resultaat meldt hoeveel er zijn toegevoegd, hoeveel er al in de episode zaten en welke niet zijn toegevoegd en waarom, met een link die de episode opent.
 

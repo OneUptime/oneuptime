@@ -102,7 +102,7 @@ Le récepteur `vcenter` envoie une ressource OpenTelemetry par objet vSphere, et
 | Datastore           | `vcenter.datacenter.name`, `vcenter.datastore.name`                                                                            |
 | Pool de ressources  | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` ou `vcenter.host.name`) |
 
-Dans les filtres du moniteur et les clés de regroupement, les attributs de ressource commencent par `resource.` (`resource.vcenter.host.name`), alors que les attributs de point de données non (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`). L'attribut booléen `effective` est stocké sous forme de texte `"true"` ou `"false"`, donc filtrez-le avec le texte. Filtrez sur un attribut d'identité pour cibler un objet, et regroupez par lui pour juger chaque objet séparément.
+Dans les filtres du moniteur et les clés de regroupement, les attributs de ressource commencent par `resource.` (`resource.vcenter.host.name`), alors que les attributs de point de données non (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`). L'attribut booléen `effective` est stocké sous forme de texte `"true"` ou `"false"`, donc filtrez-le avec le texte. Filtrez sur un attribut d'identité pour cibler un objet, et regroupez par lui pour juger chaque objet séparément.
 
 ## Modèles d'alerte prédéfinis
 
@@ -156,13 +156,13 @@ VM Memory Swapping et Resource Pool Memory Swapped se déclenchaient auparavant 
 
 ## Métriques collectées
 
-Les métriques ci-dessous forment le catalogue que propose le formulaire du moniteur : les séries `vcenter.*` du récepteur, et les débits de swap que OneUptime écrit sous `oneuptime.vmware.*`. Les unités sont celles du récepteur : `MHz`, `%`, `MiBy` (mébioctets), `By` (octets), `KiBy`, `ms`, `us` (microsecondes), `{KiBy/s}`, `By/s` et des comptages. Une métrique marquée _désactivée par défaut_ n'est pas collectée tant que vous ne l'activez pas dans le `otel-collector-config.yaml` de l'agent ; la configuration fournie active déjà `vcenter.host.memory.capacity`.
+Les métriques ci-dessous forment le catalogue que propose le formulaire du moniteur : les séries `vcenter.*` du récepteur, et les débits de swap que OneUptime écrit sous `oneuptime.vmware.*`. Les unités sont celles du récepteur : `MHz`, `%`, `MiBy` (mébioctets), `By` (octets), `KiBy`, `ms`, `us` (microsecondes), `{KiBy/s}`, `By/s` et des comptages. Une métrique marquée _désactivée par défaut_ n'est pas collectée tant que vous ne l'activez pas dans le `otel-collector-config.yaml` de l'agent ; la configuration fournie active déjà `vcenter.host.memory.capacity`, `vcenter.host.alarm.count` et `vcenter.datastore.alarm.count`.
 
 ### Centre de données
 
 | Métrique                             | Unité               | Description                                                                                                                                                    |
 | ------------------------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Clusters du datacenter, répartis par `status` (`red` / `yellow` / `green` / `gray`). Additionnez pour le total ; filtrez `status = red` pour les clusters ayant une alarme critique |
+| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Clusters du datacenter, répartis par `status` (`red` / `yellow` / `green` / `gray`). Additionnez pour le total ; filtrez `status = red` pour les clusters ayant un problème critique |
 | `vcenter.datacenter.cpu.limit`       | `MHz`               | CPU total disponible pour le datacenter sur tous les hôtes ESXi                                                                                                |
 | `vcenter.datacenter.datastore.count` | `{datastores}`      | Datastores du datacenter                                                                                                                                       |
 | `vcenter.datacenter.disk.space`      | `By`                | Espace des datastores sur tout le datacenter, réparti par `disk_state` (`used` / `available`). used ÷ (used + available) est l'utilisation du stockage de tout le datacenter |
@@ -181,6 +181,7 @@ Les métriques ci-dessous forment le catalogue que propose le formulaire du moni
 | `vcenter.cluster.memory.limit`      | `By`                          | Mémoire physique totale de chaque hôte ESXi du cluster                                                                                                       |
 | `vcenter.cluster.vm.count`          | `{virtual_machines}`          | Machines virtuelles du cluster, réparties par `power_state`. Additionnez pour le total ; filtrez `power_state = on` pour les VM en cours d'exécution        |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | Modèles de machines virtuelles du cluster                                                                                                                    |
+| `vcenter.cluster.problem` | `{problems}` | 1 pour chaque problème que vCenter signale sur l'objet : une alarme déclenchée ou un problème de configuration. Les attributs de point de données `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) et `vcenter.problem.severity` (`critical` / `warning`) disent lequel. Rien n'est envoyé tant qu'il n'y en a aucun. Seul un vCenter collecté par une sonde la fournit |
 
 ### Hôte (ESXi)
 
@@ -206,6 +207,8 @@ Les métriques ci-dessous forment le catalogue que propose le formulaire du moni
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Débit combiné d'émission et de réception sur les NIC de l'hôte, par `object`                                                                                      |
 | `vcenter.host.memory.swap_in.rate`       | `By/s`        | Vitesse à laquelle l'hôte relit la mémoire en swap depuis ses fichiers de swap, d'après le `mem.swapinRate` de vSphere, en moyenne depuis la collecte précédente. Envoyée par une sonde uniquement : le récepteur de l'agent ne la lit pas |
 | `vcenter.host.memory.swap_out.rate`      | `By/s`        | Vitesse à laquelle l'hôte met de la mémoire en swap dans ses fichiers de swap, d'après le `mem.swapoutRate` de vSphere, en moyenne depuis la collecte précédente. Envoyée par une sonde uniquement |
+| `vcenter.host.alarm.count` | `{alarms}` | Nombre d'alarmes déclenchées dans vCenter sur l'hôte ESXi, ventilé par l'attribut de point de données `vcenter.alarm.state` (`red` = critique, `yellow` = avertissement). 0 tant qu'il n'y en a aucune. Désactivée par défaut en amont ; la configuration de l'agent OneUptime l'active à partir de la version 0.167.2 |
+| `vcenter.host.problem` | `{problems}` | 1 pour chaque problème que vCenter signale sur l'objet : une alarme déclenchée ou un problème de configuration. Les attributs de point de données `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) et `vcenter.problem.severity` (`critical` / `warning`) disent lequel. Rien n'est envoyé tant qu'il n'y en a aucun. Seul un vCenter collecté par une sonde la fournit |
 
 ### Machine virtuelle
 
@@ -234,6 +237,7 @@ Les métriques ci-dessous forment le catalogue que propose le formulaire du moni
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | Débit combiné d'émission et de réception de la VM, par `object`                                                                                                                |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | Vitesse à laquelle l'hôte met en ce moment la mémoire de la VM en swap sur disque : le `mem.swapoutRate` de vSphere lorsqu'une sonde collecte le vCenter, sinon calculée à partir de la croissance de `vcenter.vm.memory.swapped` entre deux rapports. Écrite par OneUptime, avec un attribut `source` (`vsphere` ou `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | Vitesse à laquelle la VM relit sa mémoire en swap : le `mem.swapinRate` de vSphere, sinon calculée à partir de la diminution de sa mémoire en swap. Écrite par OneUptime, avec un attribut `source` |
+| `vcenter.vm.problem` | `{problems}` | 1 pour chaque problème que vCenter signale sur l'objet : une alarme déclenchée ou un problème de configuration. Les attributs de point de données `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) et `vcenter.problem.severity` (`critical` / `warning`) disent lequel. Rien n'est envoyé tant qu'il n'y en a aucun. Seul un vCenter collecté par une sonde la fournit |
 
 ### Datastore
 
@@ -241,6 +245,8 @@ Les métriques ci-dessous forment le catalogue que propose le formulaire du moni
 | ------------------------------------ | ----- | -------------------------------------------------------------------------------------------------------------------------------------------- |
 | `vcenter.datastore.disk.usage`       | `By`  | Espace sur le datastore, réparti par `disk_state` (`used` / `available`). used + available est la capacité du datastore                    |
 | `vcenter.datastore.disk.utilization` | `%`   | Pourcentage (0–100) de la capacité du datastore utilisée. Un datastore plein met en pause chaque VM qui y écrit, donc alertez bien avant 100 % |
+| `vcenter.datastore.alarm.count` | `{alarms}` | Nombre d'alarmes déclenchées dans vCenter sur le datastore, ventilé par l'attribut de point de données `vcenter.alarm.state` (`red` = critique, `yellow` = avertissement). 0 tant qu'il n'y en a aucune. Désactivée par défaut en amont ; la configuration de l'agent OneUptime l'active à partir de la version 0.167.2 |
+| `vcenter.datastore.problem` | `{problems}` | 1 pour chaque problème que vCenter signale sur l'objet : une alarme déclenchée ou un problème de configuration. Les attributs de point de données `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) et `vcenter.problem.severity` (`critical` / `warning`) disent lequel. Rien n'est envoyé tant qu'il n'y en a aucun. Seul un vCenter collecté par une sonde la fournit |
 
 ### Pool de ressources
 

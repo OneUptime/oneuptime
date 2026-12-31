@@ -42,8 +42,10 @@ export interface ComponentProps {
   // Classes for the icon, in place of the gap it keeps from its label.
   iconClassName?: string | undefined;
   /*
-   * A hover tip: the name of an icon-only item. In the caller's English,
-   * or in the reader's words already where isTooltipTranslated says so.
+   * The name of an item drawn as its icon alone, or cut short: told beside
+   * it to whoever points at it or reaches it with the keyboard. In the
+   * caller's English, or in the reader's words already where
+   * isTooltipTranslated says so. A screen reader has the label.
    */
   tooltip?: string | undefined;
   isTooltipTranslated?: boolean | undefined;
@@ -140,8 +142,6 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
       onMouseOver={props.onMouseOver}
       onClick={props.onClick}
       onMouseLeave={props.onMouseLeave}
-      title={props.tooltip}
-      isTitleTranslated={props.isTooltipTranslated}
       dataTestId={props.dataTestId}
     >
       {props.icon ? (
@@ -174,6 +174,8 @@ const NavBarItem: FunctionComponent<ComponentProps> = (
           text={props.tooltip}
           isTextTranslated={props.isTooltipTranslated}
           isTriggerAlreadyDescribed={true}
+          isShownOnFocusWithin={true}
+          isShownOnKeyboardFocusOnly={true}
           placement="bottom"
         >
           <span className="inline-flex">{linkElement}</span>

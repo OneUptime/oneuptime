@@ -60,7 +60,7 @@ Vai in **Incidenti** > **Area di lavoro** > **Mattermost** e crea una regola. Pe
 
 Il token di accesso del bot viene conservato solo sul server di OneUptime, cifrato insieme agli altri segreti del progetto, e non viene mai più mostrato. L'indirizzo del server, i team e il nome utente del bot sono visibili a tutti nel progetto, nella pagina delle impostazioni di Mattermost.
 
-Un progetto è collegato a un solo server Mattermost. Per spostarlo su un altro server, scollegalo prima: **Impostazioni del progetto** > **Area di lavoro** > **Mattermost**, poi **⋯** > **Scollega Mattermost**. Scollegarlo scollega anche l'account Mattermost di ogni membro e rimuove i suoi metodi di notifica Mattermost e le regole di reperibilità che li usano. Le tue regole di notifica e i tuoi riepiloghi vengono conservati per quando lo ricolleghi.
+Un progetto è collegato a un solo server Mattermost. Per spostarlo su un altro server, scollegalo prima: **Impostazioni del progetto** > **Area di lavoro** > **Mattermost**, poi **⋯** > **Scollega Mattermost**. Scollegarlo scollega anche l'account Mattermost di ogni membro e rimuove i suoi metodi di notifica Mattermost e i passaggi di «Come contattarmi» che li usano. Le tue regole di notifica e i tuoi riepiloghi vengono conservati per quando lo ricolleghi.
 
 ## Più di un team
 
@@ -109,6 +109,8 @@ Una regola di notifica dice quali eventi vengono pubblicati in Mattermost, e dov
 Un canale creato da una regola prende il nome dal suo record: l'incidente INC-42 riceve `inc-42`. Mattermost accetta lettere minuscole, numeri, `-` e `_`, fino a 64 caratteri, con una lettera o un numero all'inizio e alla fine, e il modulo della regola mostra il nome mentre scrivi. Se esiste già un canale con quel nome, per esempio uno archiviato, OneUptime aggiunge `-2`, `-3` e così via. Un incidente, un avviso o un episodio privato riceve un canale privato.
 
 Un canale che una regola crea per un incidente, un avviso, un episodio o un evento di manutenzione dice nella sua intestazione a che punto è il record, come un canale Slack lo dice nel suo argomento: vedi [Argomenti dei canali](/docs/workspace-connections/slack#argomenti-dei-canali). Mattermost annota nel canale ogni modifica dell'intestazione. Per lasciare l'intestazione alle persone, disattiva **Mantieni aggiornata l'intestazione del canale** in **Altri campi** nel passaggio **Destinazione** della regola.
+
+Il messaggio che annuncia un record contiene tutta la sua descrizione. Per tenere quelle lunghe fuori da un canale, scegli **Prime righe** o **Nessuna descrizione** sotto **Descrizione nei messaggi** nella regola: vedi [Descrizioni nei messaggi](/docs/workspace-connections/slack#descrizioni-nei-messaggi).
 
 Per pubblicare in un canale esistente, inserisci il suo nome come compare nel suo indirizzo, per esempio `incidents` per `chat.example.com/team/channels/incidents`, oppure il suo nome visualizzato. OneUptime entra da solo in un canale pubblico la prima volta che vi pubblica. Aggiungi il bot a un canale privato in Mattermost prima che una regola vi pubblichi. Quando il bot è in più di un team, una regola sceglie anche il team in cui si trovano i suoi canali: vedi [Più di un team](#più-di-un-team).
 

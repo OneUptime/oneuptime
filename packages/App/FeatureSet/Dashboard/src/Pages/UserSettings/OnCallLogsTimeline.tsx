@@ -9,7 +9,7 @@ import IconProp from "Common/Types/Icon/IconProp";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import ModelTable from "Common/UI/Components/ModelTable/ModelTable";
 import { withEscalatedStatusLabel } from "../../Components/OnCallPolicy/PassOn/PassedOnStatus";
-import { withNotAnsweredStatusLabel } from "../../Components/OnCallPolicy/NotAnsweredStatus";
+import { withNotificationStatusLabels } from "../../Components/OnCallPolicy/NotAnsweredStatus";
 import OnCallLogNotificationStatus from "../../Components/OnCallPolicy/OnCallLogNotificationStatus";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
@@ -25,6 +25,10 @@ import {
   ON_CALL_LOG_DIALOG_LINE_CLASS_NAME,
   ON_CALL_PAGE_CHANNEL_COLUMNS,
 } from "../../Components/OnCallPolicy/ExecutionLogs/OnCallLogLineWords";
+import OwnPageSummary from "../../Components/OnCallPolicy/ExecutionLogs/OwnPageSummary";
+import useTimelineSummary, {
+  TimelineSummary,
+} from "../../Components/OnCallPolicy/ExecutionLogs/UseTimelineSummary";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -38,6 +42,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
   const modelId: ObjectID = Navigation.getLastParamAsObjectID();
 
   const translator: Translator = useTranslator();
+  const summary: TimelineSummary = useTimelineSummary();
   const [showViewStatusMessageModal, setShowViewStatusMessageModal] =
     useState<boolean>(false);
   /*
@@ -82,6 +87,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
           userNotificationEventType: true,
         }}
         noItemsMessage={"No notifications sent out so far."}
+        onFetchSuccess={summary.onTimelineRead}
         showRefreshButton={true}
         showViewIdButton={true}
         actionButtons={[
@@ -127,7 +133,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
              * offered as Escalated. A call you did not pick up: stored "Not
              * Answered", offered as Not answered.
              */
-            filterDropdownOptions: withNotAnsweredStatusLabel(
+            filterDropdownOptions: withNotificationStatusLabels(
               withEscalatedStatusLabel(
                 DropdownUtil.getDropdownOptionsFromEnum(UserNotificationStatus),
               ),
@@ -180,6 +186,7 @@ const Settings: FunctionComponent<PageComponentProps> = (): ReactElement => {
 
   return (
     <Fragment>
+      <OwnPageSummary userOnCallLogId={modelId} refresher={summary.refresher} />
       {getModelTable()}
 
       {showViewStatusMessageModal ? (

@@ -650,6 +650,8 @@ test.describe("an alert's Lineage card", () => {
    * and on a phone the drawing opens with the whole label in view.
    */
   const CAUSE_LABEL_ROOM: number = 84;
+  // As tall as the drawing takes a label to be (LINEAGE_EDGE_LABEL_MAX_HEIGHT).
+  const CAUSE_LABEL_HEIGHT: number = 36;
 
   for (const look of [
     { language: "en", word: "Cause", width: 1280, theme: "light" },
@@ -694,6 +696,7 @@ test.describe("an alert's Lineage card", () => {
 
       const fit: {
         labelWidth: number;
+        labelHeight: number;
         nameCut: boolean;
         wordWhole: boolean;
         wordInside: boolean;
@@ -712,6 +715,7 @@ test.describe("an alert's Lineage card", () => {
         return {
           // Layout width: the drawing's zoom does not change it.
           labelWidth: element.offsetWidth,
+          labelHeight: element.offsetHeight,
           nameCut: name.scrollWidth > name.clientWidth,
           wordWhole: word.scrollWidth <= word.clientWidth,
           wordInside:
@@ -722,12 +726,14 @@ test.describe("an alert's Lineage card", () => {
 
       expect(fit).toEqual({
         labelWidth: fit.labelWidth,
+        labelHeight: fit.labelHeight,
         nameCut: true,
         wordWhole: true,
         wordInside: true,
         wordUnderName: true,
       });
       expect(fit.labelWidth).toBeLessThanOrEqual(CAUSE_LABEL_ROOM);
+      expect(fit.labelHeight).toBeLessThanOrEqual(CAUSE_LABEL_HEIGHT);
       await expectNoSidewaysScroll(page, { tolerance: 1 });
 
       // Just over the level arrow, clear of it and of its halo: the arrow and its head still show.
@@ -752,19 +758,24 @@ test.describe("an alert's Lineage card", () => {
         contrastRatio(drawn.text, drawn.background),
       ).toBeGreaterThanOrEqual(AA_TEXT_CONTRAST);
 
-      // The drawing opens with the whole label in view, on a phone too.
-      const [canvas, opened] = await boxesInOneFrame([
-        page.getByTestId("lineage-graph"),
-        label,
-      ]);
-      expect(opened!.x).toBeGreaterThanOrEqual(canvas!.x);
-      expect(opened!.x + opened!.width).toBeLessThanOrEqual(
-        canvas!.x + canvas!.width,
-      );
-      expect(opened!.y).toBeGreaterThanOrEqual(canvas!.y);
-      expect(opened!.y + opened!.height).toBeLessThanOrEqual(
-        canvas!.y + canvas!.height,
-      );
+      /*
+       * The drawing opens with the whole label in view, on a phone too: once
+       * it has moved for the canvas's new width, a frame or two after it.
+       */
+      await expect
+        .poll(async (): Promise<Record<string, boolean>> => {
+          const [canvas, opened] = await boxesInOneFrame([
+            page.getByTestId("lineage-graph"),
+            label,
+          ]);
+          return {
+            left: opened!.x >= canvas!.x,
+            right: opened!.x + opened!.width <= canvas!.x + canvas!.width,
+            top: opened!.y >= canvas!.y,
+            bottom: opened!.y + opened!.height <= canvas!.y + canvas!.height,
+          };
+        }, "the sides of the drawing its label keeps inside of")
+        .toEqual({ left: true, right: true, top: true, bottom: true });
 
       await fs.mkdir(SCREENSHOTS, { recursive: true });
       await label.scrollIntoViewIfNeeded();

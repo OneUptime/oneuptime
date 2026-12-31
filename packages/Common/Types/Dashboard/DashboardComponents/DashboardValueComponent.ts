@@ -1,6 +1,7 @@
 import MetricQueryConfigData from "../../Metrics/MetricQueryConfigData";
 import ObjectID from "../../ObjectID";
 import DashboardComponentType from "../DashboardComponentType";
+import { DashboardValueMappings } from "../DashboardValueMapping";
 import BaseComponent from "./DashboardBaseComponent";
 
 /*
@@ -34,5 +35,17 @@ export default interface DashboardValueComponent extends BaseComponent {
      * means "decide automatically".
      */
     hideUnit?: boolean | undefined;
+    /*
+     * The words and the colors its number shows as (issue #16498), compared
+     * in the scale the thresholds are: a usage sent as a fraction is 80, not
+     * 0.8.
+     */
+    valueMappings?: DashboardValueMappings | undefined;
+    /*
+     * A monitor the widget follows (issue #16498): while its status is not
+     * an operational one, the widget shows that status and its color in
+     * place of the number, and goes back by itself when it recovers.
+     */
+    statusMonitorId?: string | undefined;
   };
 }

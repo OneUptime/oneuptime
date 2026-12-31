@@ -16,15 +16,15 @@ L'agent est un OpenTelemetry Collector associé à un openstack-exporter, que vo
 
 Chaque série est estampillée du nom du cloud, `openstack.cloud.name`, et chaque point de données de `openstack.region.name` et `openstack_service`. Un cloud correspond à un Keystone, et un moniteur OpenStack est lié à un seul cloud. Chaque minute, il exécute sa requête sur les métriques de ce cloud et compare le résultat à ses critères.
 
-```mermaid title="From a cloud to an incident"
+```mermaid title="D'un cloud à un incident"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"] --> exporter["openstack-exporter"]
-    exporter -->|"one service at a time"| agent["OpenStack Agent"]
-    agent -->|"openstack_* metrics<br/>over OTLP"| oneuptime["OneUptime"]
-    oneuptime --> monitor["OpenStack monitor"]
-    monitor -->|"every minute"| criteria{"Criteria met?"}
-    criteria -->|"yes"| incident["Incident or alert"]
-    criteria -->|"no"| online["Monitor online"]
+    exporter -->|"un service à la fois"| agent["Agent OpenStack"]
+    agent -->|"métriques openstack_*<br/>par OTLP"| oneuptime["OneUptime"]
+    oneuptime --> monitor["Moniteur OpenStack"]
+    monitor -->|"chaque minute"| criteria{"Critères remplis ?"}
+    criteria -->|"oui"| incident["Incident ou alerte"]
+    criteria -->|"non"| online["Moniteur en ligne"]
 ```
 
 ## Avant de commencer
@@ -214,13 +214,9 @@ La **Gravité** est le libellé qu'affiche le sélecteur. L'incident et l'alerte
 
 ### Quand l'un se déclenche
 
-Quand `nova-compute` est arrêté, sa ligne dans la page **Services** du cloud passe à l'état arrêté en quelques minutes :
+Quand `nova-compute` est arrêté, sa ligne dans la page **Services** du cloud passe à l'état arrêté en quelques minutes.
 
-![La page Services avec nova-compute arrêté sur son hôte depuis 10 minutes, et tous les autres services et API actifs](/docs/static/images/OpenStackServicesComputeDown.png)
-
-Une fois cela tenu pendant toute la fenêtre du modèle, **Compute Service Down** ouvre un incident, qui nomme l'hôte et se résout de lui-même dès que le service est de retour :
-
-![Un incident du modèle Compute Service Down, nommant l'hôte, le service et la région, expliquant ce qui s'est passé, avec le moniteur et le cloud sous Ressources affectées](/docs/static/images/OpenStackIncidentComputeDown.png)
+Une fois cela tenu pendant toute la fenêtre du modèle, **Compute Service Down** ouvre un incident, qui nomme l'hôte et se résout de lui-même dès que le service est de retour.
 
 ### Ce que disent les services
 

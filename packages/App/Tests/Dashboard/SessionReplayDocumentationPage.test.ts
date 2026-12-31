@@ -82,7 +82,8 @@ describe("Session Replay > Documentation is reachable", () => {
     expect(docsItem).toContain(
       "PageMap.RUM_APPLICATION_VIEW_SESSION_REPLAY_DOCUMENTATION",
     );
-    expect(docsItem).toContain("IconProp.BookOpen");
+    // Not the book of the application's own Documentation, above (#22184).
+    expect(docsItem).toContain("IconProp.DocumentText");
   });
 
   test("the page renders the setup guide and the docs reference for the application in the URL", () => {

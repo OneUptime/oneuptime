@@ -141,10 +141,8 @@ async fn serve(app: Router) -> Result<String, Box<dyn std::error::Error>> {
 }
 
 /// A base URL nothing listens on.
-async fn closed_base() -> Result<String, Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
+fn closed_base() -> Result<String, Box<dyn std::error::Error>> {
+    let addr = ou_runtime::testing::address_of_its_own()?;
     Ok(format!("http://{addr}"))
 }
 
@@ -352,7 +350,7 @@ async fn upload_refused_by_the_upload_url_reports_its_status() -> TestResult {
 #[tokio::test]
 async fn unreachable_upload_url_reports_the_transport_error() -> TestResult {
     let (fake, base) = FakeSlack::start().await?;
-    let nowhere = closed_base().await?;
+    let nowhere = closed_base()?;
     fake.reply_json(
         "/files.getUploadURLExternal",
         StatusCode::OK,
@@ -406,7 +404,7 @@ async fn upload_ticket_http_error_reports_the_status() -> TestResult {
 
 #[tokio::test]
 async fn unreachable_slack_api_fails_the_upload() -> TestResult {
-    let client = SlackClient::new(closed_base().await?, false);
+    let client = SlackClient::new(closed_base()?, false);
     let outcome = client.upload_single_image("xoxb-1", &png(10), "x").await;
     assert_eq!(outcome.file_id, None);
     assert!(outcome.error.is_some_and(|e| !e.starts_with("HTTP")));
@@ -833,7 +831,7 @@ async fn ok_answer_that_is_not_json_is_a_transport_error() -> TestResult {
 
 #[tokio::test]
 async fn unreachable_slack_api_is_a_transport_error() -> TestResult {
-    let client = SlackClient::new(closed_base().await?, false);
+    let client = SlackClient::new(closed_base()?, false);
     let err = client
         .chat_post_message("xoxb-1", "C1", "t", &text_blocks("hi"), None)
         .await
@@ -1002,7 +1000,7 @@ async fn incoming_webhook_refusal_reports_status_and_body() -> TestResult {
 #[tokio::test]
 async fn unreachable_incoming_webhook_is_a_transport_error() -> TestResult {
     let client = SlackClient::new("http://127.0.0.1:9", false);
-    let nowhere = closed_base().await?;
+    let nowhere = closed_base()?;
     let err = client
         .send_incoming_webhook(&format!("{nowhere}/services/T/B/X"), "hi", None)
         .await

@@ -115,6 +115,29 @@ const ALLOWED_CHILD_ENVIRONMENT_KEYS: ReadonlyArray<string> = [
   "LC_ALL",
 ];
 
+const PROXY_ENVIRONMENT_KEYS: ReadonlySet<string> = new Set([
+  "HTTP_PROXY_URL",
+  "HTTPS_PROXY_URL",
+  "HTTP_PROXY",
+  "HTTPS_PROXY",
+  "http_proxy",
+  "https_proxy",
+]);
+
+function stripProxyCredentials(rawUrl: string): string {
+  try {
+    const parsed: URL = new URL(rawUrl);
+    if (!parsed.username && !parsed.password) {
+      return rawUrl;
+    }
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.toString().replace(/\/$/, "");
+  } catch {
+    return rawUrl;
+  }
+}
+
 const DEFAULT_PATH: string =
   "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
@@ -1178,7 +1201,9 @@ export default class ProcessRunner {
     for (const key of ALLOWED_CHILD_ENVIRONMENT_KEYS) {
       const value: string | undefined = source[key];
       if (typeof value === "string") {
-        environment[key] = value;
+        environment[key] = PROXY_ENVIRONMENT_KEYS.has(key)
+          ? stripProxyCredentials(value)
+          : value;
       }
     }
 

@@ -12,6 +12,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # Cargo's settings for both.
+      - ".cargo/**"
       # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
       - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"
@@ -32,6 +34,8 @@ on:
       - "rust/**"
       # The Enterprise Edition's Rust workspace, built from rust/crates.
       - "ee/Rust/**"
+      # Cargo's settings for both.
+      - ".cargo/**"
       # The check that ee/Rust/Cargo.lock follows rust/'s (ee-lint).
       - "Scripts/GHA/check_ee_rust_lock.sh"
       - "Scripts/RustCodegen/**"
@@ -428,7 +432,7 @@ jobs:
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
-            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+            mirror.gcr.io/clickhouse/clickhouse-server:26.8.80.15
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
@@ -1066,7 +1070,7 @@ jobs:
           docker run -d --name ou-test-clickhouse -p 127.0.0.1:8123:8123 \
             -e CLICKHOUSE_PASSWORD=password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 \
             -v "$GITHUB_WORKSPACE/Clickhouse/config.d/cluster.xml:/etc/clickhouse-server/config.d/cluster.xml:ro" \
-            mirror.gcr.io/clickhouse/clickhouse-server:26.7.38.18
+            mirror.gcr.io/clickhouse/clickhouse-server:26.8.80.15
           docker run -d --name ou-test-valkey -p 127.0.0.1:6379:6379 \
             mirror.gcr.io/valkey/valkey:9.1-alpine
 
@@ -1166,9 +1170,15 @@ jobs:
   # on that named errors only Unix has would have broken the Windows agent on
   # release day (#14564). Each system's own target is linted, so the code only
   # that system builds (cfg(windows), cfg(target_os = "macos")) is too; its
-  # other architecture is compiled.
+  # other architecture is compiled. On Linux those are the static programs of
+  # the packages, whose allocator is C code that musl-gcc compiles (#22069).
+  #
+  # The CLI (rust/bins/oneuptime-cli) is published for the same systems but
+  # FreeBSD, by release.yml's oneuptime-cli-build, and checked as the agent is:
+  # 19.0.0's did not compile for Windows, and only its release run said so. Its
+  # tests run against the whole server, so they are Linux's alone.
   agent-platforms:
-    name: Rust Agent (${{ matrix.target }})
+    name: Rust Agent and CLI (${{ matrix.target }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     strategy:
@@ -1178,18 +1188,31 @@ jobs:
           - target: x86_64-pc-windows-msvc
             runner: windows-latest
             lint: "true"
+            cli: "true"
           - target: aarch64-pc-windows-msvc
             runner: windows-latest
             lint: "false"
+            cli: "true"
           - target: aarch64-apple-darwin
             runner: macos-latest
             lint: "true"
+            cli: "true"
           - target: x86_64-apple-darwin
             runner: macos-latest
             lint: "false"
+            cli: "true"
           - target: x86_64-unknown-freebsd
             runner: ubuntu-latest
             lint: "true"
+            cli: "false"
+          - target: x86_64-unknown-linux-musl
+            runner: ubuntu-latest
+            lint: "true"
+            cli: "true"
+          - target: aarch64-unknown-linux-musl
+            runner: ubuntu-24.04-arm
+            lint: "false"
+            cli: "true"
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -1202,8 +1225,9 @@ jobs:
 
       # As oneuptime-agent-build sets it up.
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
           components: clippy
 
@@ -1218,6 +1242,12 @@ jobs:
           key: ${{ runner.os }}-${{ matrix.target }}-agent-platforms-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml', 'rust/rust-toolchain.toml') }}
           restore-keys: |
             ${{ runner.os }}-${{ matrix.target }}-agent-platforms-
+
+      - name: Install musl toolchain
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends musl-tools
 
       - name: Install FreeBSD cross-compilation toolchain and sysroot
         if: matrix.target == 'x86_64-unknown-freebsd'
@@ -1277,6 +1307,57 @@ jobs:
           TARGET: ${{ matrix.target }}
         run: cargo check --locked -p oneuptime-agent --target "$TARGET"
 
+      - name: Lint the CLI
+        if: matrix.cli == 'true' && matrix.lint == 'true'
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo clippy --locked -p oneuptime-cli --target "$TARGET" -- -D warnings
+
+      - name: Compile the CLI
+        if: matrix.cli == 'true' && matrix.lint != 'true'
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo check --locked -p oneuptime-cli --target "$TARGET"
+
+      # The release and the digest Rust Tests has, and arm64's from nextest too.
+      - name: Install cargo-nextest
+        if: endsWith(matrix.target, '-linux-musl')
+        run: |
+          arch="$(uname -m)"
+          case "$arch" in
+            x86_64) digest=d039b43c3e0958441b6ad0a39c8884d018b3d2e8fb9928f209074b1100b5e17a ;;
+            aarch64) digest=ca1f81a5b86533eb45ab97e0064aa88e925e53aab9a698ca6331a7cad1f85f07 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-nextest.tar.gz" \
+            "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-0.9.152/cargo-nextest-0.9.152-$arch-unknown-linux-gnu.tar.gz"
+          echo "$digest  $RUNNER_TEMP/cargo-nextest.tar.gz" | sha256sum -c -
+          mkdir -p "$HOME/.cargo/bin"
+          tar -xzf "$RUNNER_TEMP/cargo-nextest.tar.gz" -C "$HOME/.cargo/bin" cargo-nextest
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      # The Linux packages and the images hold this program, and in it musl,
+      # which looks names up, starts programs and words errors in its own way.
+      # Rust Tests runs these tests with glibc, so what only musl does was
+      # tested nowhere (#22180): here are the agent's, and those of its crates
+      # that open connections, look names up or run programs. The ones that
+      # need a database are skipped. With nextest each has a process of its
+      # own, as there: where they share one, a test that writes a program and
+      # starts it can fail because another forks just then ("Text file busy").
+      # Built outside rust/target, for the cache above would be three times as
+      # large with it and save two minutes.
+      - name: Test the agent as its Linux packages and images have it
+        if: endsWith(matrix.target, '-linux-musl')
+        working-directory: rust
+        env:
+          TARGET: ${{ matrix.target }}
+          CARGO_TARGET_DIR: ${{ runner.temp }}/agent-tests
+        run: |
+          cargo nextest run --locked --no-fail-fast --target "$TARGET" \
+            -p oneuptime-agent -p ou-agent -p ou-connect -p ou-http-kit \
+            -p ou-postgres-relay -p ou-database-agent -p ou-runtime
+
   # The server, its tests included, compiles on macOS, where contributors work
   # (#14400): an error only Linux has, such as errno constants macOS lacks,
   # fails here and not on a contributor's Mac (#14564).
@@ -1292,7 +1373,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4

@@ -215,10 +215,18 @@ function describeList(list: ListOfModel): string {
 }
 
 /*
- * The tables of no product a level is on anyway, by their own model's list
- * (withProductLevelsOf), each with why and the only operation it reads for.
+ * The tables a level is on although they are not its product's, by their own
+ * model's list, each with why and the only operation it is there for.
+ *
+ * Another one is not the way to show a product's people a record of the
+ * project's: a team that blocks a permission of a list loses the whole
+ * table, so with Network Viewer on the list of the monitor statuses a team
+ * that blocked Network could not read its monitors' either (#22213). A
+ * column every member may read lets them in with Project User, as a label's
+ * and a status's name do, and a choice of one is asked for by a route of
+ * its own, as a probe is (POST /probe/probes-to-pick).
  */
-const LEVELS_ON_TABLES_OF_NO_PRODUCT: Readonly<
+const LEVELS_ON_OTHER_TABLES: Readonly<
   Record<string, { operation: Operation; products: Array<ProductKey> }>
 > = {
   /*
@@ -581,11 +589,8 @@ describe("the rule, on every list of every model", () => {
     const wrong: Array<string> = [];
 
     for (const list of LISTS) {
-      const exemption:
-        | { operation: Operation; products: Array<ProductKey> }
-        | undefined = LEVELS_ON_TABLES_OF_NO_PRODUCT[list.tableName];
-
-      if (exemption) {
+      // Held to what each of these names, below.
+      if (LEVELS_ON_OTHER_TABLES[list.tableName]) {
         continue;
       }
 
@@ -602,11 +607,12 @@ describe("the rule, on every list of every model", () => {
     expect(wrong).toEqual([]);
   });
 
-  test("no level is on a table of no product, but the reads each exemption names", () => {
+  test("no level is on a table that is not its product's, but the reads each exemption names", () => {
     const wrong: Array<string> = [];
 
     for (const list of LISTS) {
       if (
+        !LEVELS_ON_OTHER_TABLES[list.tableName] &&
         !Object.prototype.hasOwnProperty.call(
           TABLES_OF_NO_PRODUCT,
           list.tableName,
@@ -623,7 +629,7 @@ describe("the rule, on every list of every model", () => {
 
       const exemption:
         | { operation: Operation; products: Array<ProductKey> }
-        | undefined = LEVELS_ON_TABLES_OF_NO_PRODUCT[list.tableName];
+        | undefined = LEVELS_ON_OTHER_TABLES[list.tableName];
 
       const isExempt: boolean = Boolean(
         exemption &&
@@ -679,9 +685,39 @@ describe("the rule, on every list of every model", () => {
     }
   });
 
+  test("every member reads what a status is called, and none of them what it counts as", () => {
+    const readByMembers: Array<string> = LISTS.filter(
+      (list: ListOfModel): boolean => {
+        return (
+          list.tableName === "MonitorStatus" &&
+          list.permissions.includes(Permission.ProjectUser)
+        );
+      },
+    ).map((list: ListOfModel): string => {
+      return `${list.where} (${list.operation})`;
+    });
+
+    expect(readByMembers.sort()).toEqual(
+      [
+        "table (read)",
+        "projectId (read)",
+        "name (read)",
+        "color (read)",
+        "priority (read)",
+        // A picker leaves an archived one out.
+        "isArchived (read)",
+        // What every record has, which who reads the table reads.
+        "_id (read)",
+        "createdAt (read)",
+        "updatedAt (read)",
+        "deletedAt (read)",
+      ].sort(),
+    );
+  });
+
   test("every level on a list is its own product's, on that product's table", () => {
     for (const list of LISTS) {
-      if (LEVELS_ON_TABLES_OF_NO_PRODUCT[list.tableName]) {
+      if (LEVELS_ON_OTHER_TABLES[list.tableName]) {
         continue;
       }
 

@@ -32,6 +32,8 @@ Für ein Telefon ohne Google Play. Das APK wird für jedes OneUptime-Release aus
 3. Öffnen Sie OneUptime On-Call unter Ihren Apps.
 
 Ein APK aktualisiert sich nicht selbst: Installieren Sie von Zeit zu Zeit das neueste darüber. Ihre Anmeldung und Ihre Einstellungen bleiben erhalten.
+
+Ein Telefon ohne Googles Push-Dienst bekommt seine Alarme über eine Push-App, etwa [ntfy](https://docs.ntfy.sh/subscribe/phone/): Installieren Sie eine, öffnen Sie sie einmal und dann OneUptime On-Call. Dafür brauchen Sie eine Version, die neuer als 1.8.0 ist. Siehe [Telefone ohne Google alarmieren](/docs/self-hosted/push-notifications#push-ohne-internetzugang-mit-unifiedpush).
 :::
 
 ## Anmelden
@@ -43,7 +45,7 @@ flowchart TB
     SignIn["Sie melden sich an:<br/>Passwort, Google,<br/>Microsoft, Passkey<br/>oder SSO"]
     Allow["Sie erlauben<br/>Benachrichtigungen"]
     Register["Die App registriert<br/>das Telefon in<br/>jedem Ihrer Projekte"]
-    Rules["Jedes Projekt führt<br/>das Telefon, mit den<br/>Standard-<br/>Bereitschaftsregeln"]
+    Rules["Jedes Projekt fügt<br/>das Telefon unter<br/>„Wie ich erreichbar bin“<br/>hinzu"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +66,7 @@ Ist die Zwei-Faktor-Authentifizierung eingeschaltet, geben Sie den sechsstellige
 ### Benachrichtigungen erlauben
 Wenn Android fragt, ob OneUptime On-Call Benachrichtigungen senden darf, tippen Sie auf **Zulassen**. Android 13 und neuer fragen; ältere Versionen erlauben sie, solange Sie sie nicht ausschalten.
 
-Die App registriert das Telefon dann in jedem Ihrer Projekte. Jedes Projekt führt es unter Ihren Push-Geräten, mit den Standard-Bereitschaftsregeln, sodass Ihre Alarme es von nun an erreichen.
+Die App registriert das Telefon dann in jedem Ihrer Projekte. Jedes Projekt führt es unter Ihren Push-Geräten und fügt es unter „Wie ich erreichbar bin“ hinzu, sodass Ihre Alarme es von nun an erreichen.
 :::
 
 Die App zeigt jeweils ein Projekt: Tippen Sie oben auf einem Bildschirm auf den Namen des Projekts, um zu wechseln. Ein Projekt, das Single Sign-On verlangt, ist unter **Settings → Manage Projects** als **SSO Required** markiert, bis Sie dort auf **Authenticate with SSO** tippen.
@@ -110,9 +112,19 @@ Android öffnet seine Liste **Zugriff auf „Bitte nicht stören“**. Schalten 
 
 ### Einen Alarmton wählen
 Tippen Sie unter dem Schalter auf **Alarm Sound**. Neben dem eigenen Ton des Telefons bietet die App Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Tippen Sie neben einem Ton auf Wiedergabe, um ihn anzuhören. Ein kritischer Alarm spielt mit der Weckerlautstärke des Telefons, lassen Sie diese also aufgedreht.
+
+### Klingeln lassen, bis Sie reagieren
+Ein Alarm spielt seinen Ton einmal. Schalten Sie unter dem Alarmton **Ring Until Answered** ein, dann klingelt er weiter, bis Sie ihn öffnen oder wegwischen, höchstens 10 Minuten lang.
 :::
 
-Nur Bereitschaftsalarme klingeln durch, und nur aus Bereitschaftsregeln, die auf **Kritische Warnung** stehen, der Voreinstellung. Eine Regel auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie bei stummgeschaltetem Telefon eine **Testbenachrichtigung**, um zu hören, was eine Warnung tun wird.
+Nur Bereitschaftsalarme klingeln durch, und nur aus Schritten unter „Wie ich erreichbar bin“, die auf **Kritische Warnung** stehen, der Voreinstellung. Ein Schritt auf **Normal** folgt den Einstellungen des Telefons, egal was der Schalter sagt, sodass Sie bei einem kritischen Vorfall geweckt und bei einem kleinen leise alarmiert werden können. Senden Sie eine **Testbenachrichtigung**, während das Telefon so stummgeschaltet ist wie nachts, um zu hören, was eine Warnung tun wird.
+
+In Versionen nach 1.8.0 klingelt ein kritischer Alarm wie ein Wecker, Sie hören ihn also auch auf einem Telefon, das auf Vibrieren oder Lautlos steht. Bis einschließlich 1.8.0 klingelt er nur durch „Bitte nicht stören“ hindurch: Aktualisieren Sie die App.
+
+Auch **Ring Until Answered** braucht eine Version nach 1.8.0. Das Klingeln endet außerdem, wenn Sie die App öffnen oder benutzen oder die Benachrichtigungsleiste herunterziehen und wenn die Benachrichtigung einer anderen App einen Ton abspielt. Nach 10 Minuten bleibt der Alarm in der Benachrichtigungsleiste, ohne zu klingeln.
+
+> [!IMPORTANT]
+> Ein Samsung-Telefon spielt auf **Lautlos** oder **Vibrieren** überhaupt keinen Benachrichtigungston ab, dann klingelt also kein Alarm. Lassen Sie es für eine ruhige Nacht auf **Ton** und schalten Sie **Nicht stören** oder einen Modus wie „Schlafen“ ein, in dem Wecker erlaubt sind. Die **Settings** der App sagen es, solange das Telefon auf Lautlos oder Vibrieren steht.
 
 ## Verhindern, dass Alarme verspätet ankommen
 
@@ -129,7 +141,7 @@ Schalten Sie in der App unter **Settings** den Schalter **Biometric Unlock** ein
 ## Aktualisieren, abmelden oder deinstallieren
 
 - **Aktualisieren.** Google Play aktualisiert die App. Beim APK installieren Sie das neueste darüber. Die Version der App steht unten auf ihrem Bildschirm **Settings**.
-- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Telefon in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Bereitschaftsregeln. Melden Sie sich wieder an, kommt es mit den Standardregeln zurück.
+- **Abmelden.** **Settings → Sign Out** meldet Sie ab und entfernt das Telefon in jedem Projekt aus Ihren Push-Geräten, zusammen mit seinen Schritten unter „Wie ich erreichbar bin“. Melden Sie sich wieder an, kommt es mit den Standardschritten zurück.
 - **Deinstallieren.** Entfernen Sie die App wie jede andere. Waren Sie noch angemeldet, bleibt das Telefon in Ihrer Liste, bis ein Push an es fehlschlägt: OneUptime markiert es dann mit **Keine Benachrichtigungen**. Löschen Sie diesen Eintrag mit **Löschen**: Installieren Sie die App erneut und melden Sie sich an, kommt das Telefon als neuer Eintrag hinzu, mit den Standardregeln.
 
 ## Fehlerbehebung
@@ -141,13 +153,17 @@ Die App konnte `https://<your-oneuptime>/api/status` nicht erreichen. Prüfen Si
 :::details Es kommen keine Benachrichtigungen an
 - Prüfen Sie in den Android-Einstellungen, dass Benachrichtigungen für die App an sind, und dass „Bitte nicht stören“ aus ist oder kritische Warnungen an sind.
 - Prüfen Sie, dass das Telefon unter **Push-Benachrichtigungen** in **Benutzereinstellungen → Benachrichtigungsmethoden** steht, und senden Sie ihm eine **Testbenachrichtigung**.
+- Öffnen Sie auf einem Telefon ohne Googles Push-Dienst die **Settings** der App: Sie sagen, wenn eine Push-App wie ntfy fehlt.
 - Ist das Telefon mit **Keine Benachrichtigungen** markiert, öffnen Sie die App, während Sie angemeldet sind. Sie registriert das Telefon erneut; siehe [Wenn sich ein Telefon neu registrieren muss](/docs/mobile-desktop-apps/faq-troubleshooting#wenn-sich-ein-telefon-neu-registrieren-muss).
 - Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Wie ich erreichbar bin**.
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass Ihr Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).
 :::
 
-:::details Kritische Warnungen bleiben bei „Bitte nicht stören“ still
-Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was fehlt. Meist wurde der Zugriff auf „Bitte nicht stören“ nicht erlaubt: Erlauben Sie ihn unter **Einstellungen → Benachrichtigungen → Zugriff auf „Bitte nicht stören“** und gehen Sie zurück zur App. Haben Sie einen Alarmton gewählt, muss auch der Benachrichtigungskanal dieses Tons „Bitte nicht stören“ übergehen dürfen.
+:::details Kritische Warnungen bleiben auf einem stummgeschalteten Telefon still
+- Aktualisieren Sie die App: Bis einschließlich Version 1.8.0 bleibt ein kritischer Alarm auf einem Telefon still, das auf Vibrieren oder Lautlos steht.
+- Öffnen Sie in der App **Settings**: Die Zeilen unter **Critical On-Call Alerts** sagen, was Alarme still hält, und öffnen die richtige Einstellung. Oft wurde der Zugriff auf „Bitte nicht stören“ nicht erlaubt: Erlauben Sie ihn unter **Einstellungen → Benachrichtigungen → Zugriff auf „Bitte nicht stören“** und gehen Sie zurück zur App. Haben Sie einen Alarmton gewählt, muss auch der Benachrichtigungskanal dieses Tons „Bitte nicht stören“ übergehen dürfen.
+- Erlauben Sie Wecker in „Bitte nicht stören“ und in jedem Modus, der es einschaltet.
+- Lassen Sie ein Samsung-Telefon auf **Ton**, nicht auf **Lautlos** oder **Vibrieren**.
 :::
 
 :::details „App nicht installiert“, wenn Sie das APK installieren

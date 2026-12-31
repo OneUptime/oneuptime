@@ -47,7 +47,7 @@ Elk infrastructuursjabloon toont alleen zijn eigen soort resource, via het [Reso
 
 ## Bewerken en opslaan
 
-Een dashboard opent in leesmodus. Om het te wijzigen, open je het menu **⋯** in de werkbalk en kies je **Dashboard bewerken**. De werkbalk toont **Bewerken** naast de naam, en vervangt het tijdsbereik en de andere bedieningselementen door **Widget toevoegen**, **Variabelen**, **Annuleren** en **Wijzigingen opslaan**, met daaronder een rij voor de **Standaardperiode** en **Standaard automatisch vernieuwen** van het dashboard.
+Een dashboard opent in leesmodus. Om het te wijzigen, open je het menu **⋯** in de werkbalk en kies je **Dashboard bewerken**. De werkbalk toont **Bewerken** naast de naam, en vervangt het tijdsbereik en de andere bedieningselementen door **Widget toevoegen**, **Variabelen**, **Annuleren** en **Wijzigingen opslaan**, met daaronder een rij voor de **Standaardperiode**, **Standaard automatisch vernieuwen** en de **Rijhoogte** van het dashboard.
 
 ```mermaid title="Van een dashboard lezen naar het wijzigen, en terug"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Je wijzigingen zijn alleen van jou totdat je ze opslaat. Tijdens het bewerken wordt niets opgeslagen, dus anderen zien het dashboard zoals het was. Zodra je iets wijzigt, toont de werkbalk **Niet-opgeslagen wijzigingen** waar **Bewerken** stond.
 
-- **Wijzigingen opslaan** slaat de widgets, hun plaatsen en formaten, de variabelen, en de standaardperiode en het standaard automatisch vernieuwen in één keer op, en gaat terug naar leesmodus. Als het opslaan wordt geweigerd, bijvoorbeeld omdat je intussen de machtiging bent kwijtgeraakt, blijf je in bewerkmodus met je wijzigingen en staat de reden boven het raster.
+- **Wijzigingen opslaan** slaat de widgets, hun plaatsen en formaten, de variabelen, de standaardperiode, het standaard automatisch vernieuwen en de rijhoogte in één keer op, en gaat terug naar leesmodus. Als het opslaan wordt geweigerd, bijvoorbeeld omdat je intussen de machtiging bent kwijtgeraakt, blijf je in bewerkmodus met je wijzigingen en staat de reden boven het raster.
 - **Annuleren** gaat terug naar leesmodus. Als je iets hebt gewijzigd, vraagt het het eerst, omdat het je wijzigingen weggooit: **Wijzigingen verwerpen** gaat terug naar het dashboard zoals het was opgeslagen, en **Doorgaan met bewerken** brengt je terug naar je werk.
 
 Ook het dashboard verlaten met niet-opgeslagen wijzigingen vraagt het eerst. Een link in het zijmenu, het kruimelpad of de bovenste balk, of de knoppen Terug en Vooruit van je browser, openen **Verlaten zonder op te slaan?** met drie keuzes: **Wijzigingen opslaan** slaat het dashboard op en gaat dan door naar de pagina die je opende, **Doorgaan met bewerken** blijft op het dashboard met je wijzigingen, en **Wijzigingen verwerpen** gaat door zonder op te slaan. Wordt het opslaan geweigerd, dan blijf je op het dashboard en zegt de vraag waarom. Het tabblad sluiten of opnieuw laden vraagt het via het eigen dialoogvenster van je browser. Een dashboard dat je opende om te bewerken en niet wijzigde, vraagt niets, en een dashboard dat je net hebt opgeslagen ook niet.
@@ -80,7 +80,7 @@ Klik erop. De widget komt op de eerste vrije plek in het raster waar hij past, e
 
 ### Stel in wat hij toont
 
-Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te negeren.
+Het instellingenvenster toont een **Live Preview** van de widget boven de instellingen, en de preview volgt elke wijziging die je maakt. Kies wat de widget leest (een metrics-query, een filter, een tekst) en hoe hij eruitziet, en klik dan op **Toepassen** om je wijzigingen te behouden of op **Annuleren** om bewerkingen aan die widget te verwerpen.
 
 ### Zet hem op zijn plek
 
@@ -93,9 +93,11 @@ Sleep de widget om hem te verplaatsen, en sleep aan zijn randen of hoeken om het
 
 Het canvas is een raster van twaalf kolommen breed. Widgets klikken erop vast, en de pagina groeit naar beneden naarmate je rijen toevoegt. Terwijl je een widget sleept, toont een gestippelde omtrek waar hij terechtkomt, met zijn kolom en rij; terwijl je het formaat van een widget wijzigt, toont de omtrek zijn formaat in rastereenheden. Widgets die in de weg staan, schuiven opzij, zodat twee widgets nooit overlappen.
 
-Elk soort widget heeft een kleinste formaat, zodat wat hij tekent leesbaar blijft: een grafiek is minstens zes kolommen breed en drie rijen hoog, terwijl één getal in één cel past.
+Elk soort widget heeft een kleinste formaat, zodat wat hij tekent leesbaar blijft: een grafiek, een lijst of een tabel heeft drie kolommen en twee rijen nodig, terwijl één getal in één cel past. In een kleine widget gaat voor waar hij voor is: een grafiek laat zijn zoekveld en sortering weg, en een lijst of een tabel scrolt binnen de widget.
 
 Het raster is zo breed als het scherm. Op een smaller scherm worden de kolommen smaller en houden de rijen hun hoogte. Op een telefoon staan de widgets onder elkaar, elk zo breed als het scherm, in de volgorde waarin ze op het raster staan: rij voor rij van boven naar beneden, en binnen een rij van links naar rechts. Een grafiek wordt daar hoger getekend, zodat de lijn ruimte heeft. Bewerk je op een telefoon, dan zie je het raster, dat zijwaarts scrolt.
+
+Op een breder scherm groeien de rijen mee met de kolommen, zodat elke widget groter wordt getekend. Wil je daar in plaats daarvan meer rijen tegelijk zien, zet **Rijhoogte** dan tijdens het bewerken op **Compact**: een rij is dan op elk scherm zo laag als op een laptop, voor iedereen die het dashboard opent en ook op de openbare pagina. Met **Standaard**, dat elk dashboard heeft tot je het wijzigt, groeien de rijen mee met het scherm.
 
 Om een widget later te wijzigen, klik je er tijdens het bewerken op. Zijn instellingen openen opnieuw, met onderaan twee extra knoppen:
 
@@ -106,7 +108,7 @@ Om een widget later te wijzigen, klik je er tijdens het bewerken op. Zijn instel
 
 In leesmodus bepaalt de tijdsbereikkiezer van de werkbalk het venster dat elke grafiek-, getal-, log- en tracewidget leest. Kies een voorinstelling, van de afgelopen 5 minuten tot de afgelopen 3 maanden, of een eigen begin en einde. Het dashboard opent op zijn standaardperiode: het afgelopen uur, tenzij iemand die het bewerkt een andere instelt.
 
-Lijsten met incidenten, waarschuwingen, monitors en resources tonen hun huidige toestand, wat het tijdsbereik ook is.
+Lijsten met incidenten, waarschuwingen, monitoren en resources tonen hun huidige toestand, wat het tijdsbereik ook is.
 
 Naast het tijdsbereik leest het menu voor automatisch vernieuwen elke widget opnieuw elke 5 seconden, 10 seconden, 30 seconden, 1 minuut, 5 minuten of 15 minuten, met een aftelling tot de volgende vernieuwing. Een widget die buiten beeld is gescrold, wordt opnieuw gelezen zodra je ernaar terugscrolt. Zijn de leesacties van de vorige vernieuwing nog niet allemaal terug als de volgende aan de beurt is, zoals wanneer de server traag is, dan slaat het dashboard die vernieuwing over in plaats van alles twee keer op te vragen. Laat het uit staan terwijl je onderzoek doet, zodat het beeld stil blijft staan. Het dashboard opent met zijn standaard automatisch vernieuwen: uit, tenzij iemand die het bewerkt iets anders instelt.
 
@@ -114,9 +116,9 @@ De tijdsbereikkiezer, de variabelen en automatisch vernieuwen verschijnen zodra 
 
 ### De standaardwaarden van het dashboard
 
-Terwijl je het dashboard bewerkt, bepaalt de rij onder de knoppen van de werkbalk waarmee iedereen het opent: **Standaardperiode**, een voorinstelling van de afgelopen 5 minuten tot de afgelopen 3 maanden, en **Standaard automatisch vernieuwen**. **Wijzigingen opslaan** slaat ze op met de rest van het dashboard, voor je team en voor de bezoekers van de openbare link. Een eigen begin en einde kunnen geen standaard zijn: het dashboard zou voorgoed op dat moment blijven staan. De rij verschijnt zodra het dashboard een widget heeft.
+Terwijl je het dashboard bewerkt, bepaalt de rij onder de knoppen van de werkbalk waarmee iedereen het opent: **Standaardperiode**, een voorinstelling van de afgelopen 5 minuten tot de afgelopen 3 maanden, **Standaard automatisch vernieuwen** en [**Rijhoogte**](#widgets-op-het-raster). **Wijzigingen opslaan** slaat ze op met de rest van het dashboard, voor je team en voor de bezoekers van de openbare link. Een eigen begin en einde kunnen geen standaard zijn: het dashboard zou voorgoed op dat moment blijven staan. De rij verschijnt zodra het dashboard een widget heeft.
 
-Dashboards die vóór deze instellingen zijn opgeslagen, openen op het afgelopen uur, met het automatisch vernieuwen dat ze hadden. Via de API en Terraform staan beide in de `dashboardViewConfig` van het dashboard: `timeRange`, een voorinstelling zoals de API-referentie die schrijft, bijvoorbeeld `Past 1 Day`, en `refreshInterval`, bijvoorbeeld `1m`. Elke andere waarde wordt geweigerd.
+Dashboards die vóór deze instellingen zijn opgeslagen, openen op het afgelopen uur, met het automatisch vernieuwen dat ze hadden en rijen van standaardhoogte. Via de API en Terraform staan alle drie in de `dashboardViewConfig` van het dashboard: `timeRange`, een voorinstelling zoals de API-referentie die schrijft, bijvoorbeeld `Past 1 Day`, `refreshInterval`, bijvoorbeeld `1m`, en `rowHeight`, dat `Standard` of `Compact` is. Elke andere waarde wordt geweigerd.
 
 ### Je eigen keuzes
 

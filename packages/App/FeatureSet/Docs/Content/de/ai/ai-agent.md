@@ -306,7 +306,7 @@ Jedes Repository wählt den Runner aus, auf dem die KI darin arbeitet: Öffnen S
 | **Globaler Runner** | Schreibt die Änderung und öffnet den Pull Request, ohne sie zu bauen oder zu testen: Das eigene CI Ihres Repositorys prüft die Änderung. |
 | Einer Ihrer Runner | Baut und testet die Änderung außerdem so, wie es die `AGENTS.md` des Repositorys beschreibt, auf einem Host, den Sie kontrollieren. |
 
-Nur der Runner, auf dem ein Repository arbeitet, erhält dessen Aufgaben und ein Token dafür. OneUptime öffnet den Pull Request jeder Aufgabe selbst, daher erreicht das Token, das ein Runner für ein GitHub-Repository erhält, nur dieses eine Repository und pusht dorthin, öffnet aber keinen Pull Request, und das, das er für ein GitLab-Repository erhält, ist dort, wo GitLab OneUptime es erstellen lässt, ein für diese Aufgabe erstelltes Projektzugriffstoken: Es erreicht nur dieses eine Projekt, pusht und ruft keine API auf, läuft spätestens am Ende des nächsten Tages in UTC von selbst ab und wird widerrufen, wenn die Aufgabe endet. Das Token eines Forgejo-, Gitea- oder Git-Repositorys ist das eigene seiner Verbindung. In einem Projekt, das **Globale Runner nutzen** unter **Runbooks → Runbook-Agents** ausschaltet, braucht jedes Repository einen der eigenen Runner des Projekts: den, den es auswählt, oder den Standard-Runner des Projekts. Die Seite eines Runners listet die Repositorys auf, die auf ihm arbeiten.
+Nur der Runner, auf dem ein Repository arbeitet, erhält dessen Aufgaben und ein Token dafür. OneUptime öffnet den Pull Request jeder Aufgabe selbst, daher erreicht das Token, das ein Runner für ein GitHub-Repository erhält, nur dieses eine Repository und pusht dorthin, öffnet aber keinen Pull Request, und das, das er für ein GitLab-Repository erhält, ist dort, wo GitLab OneUptime es erstellen lässt, ein für diese Aufgabe erstelltes Projektzugriffstoken: Es erreicht nur dieses eine Projekt, pusht und ruft keine API auf, läuft spätestens am Ende des nächsten Tages in UTC von selbst ab und wird widerrufen, wenn die Aufgabe endet. Das Token eines Forgejo-, Gitea- oder Git-Repositorys ist das eigene seiner Verbindung. In einem Projekt, das **Globale Runner nutzen** unter **Runbooks → Runner** ausschaltet, braucht jedes Repository einen der eigenen Runner des Projekts: den, den es auswählt, oder den Standard-Runner des Projekts. Die Seite eines Runners listet die Repositorys auf, die auf ihm arbeiten.
 
 ### Einen eigenen Runner betreiben
 
@@ -315,7 +315,7 @@ So betreiben Sie einen Runner an anderer Stelle, etwa auf einem Rechner in der N
 :::steps
 ### Den Runner anlegen
 
-Legen Sie einen Runner unter **Runbooks → Runbook-Agents** an und klicken Sie in seiner Zeile auf **Einrichtungsanweisungen anzeigen**. Der Befehl enthält den geheimen Schlüssel des Runners, den nur ein Projektinhaber, Projektadministrator oder Runbook-Administrator lesen kann. Er sieht so aus:
+Legen Sie einen Runner unter **Runbooks → Runner** an und klicken Sie in seiner Zeile auf **Einrichtungsanweisungen anzeigen**. Der Befehl enthält den geheimen Schlüssel des Runners, den nur ein Projektinhaber, Projektadministrator oder Runbook-Administrator lesen kann. Er sieht so aus:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 
 ### Prüfen, dass er sich verbindet
 
-Der Runner erscheint innerhalb von ein, zwei Minuten als verbunden auf der Seite **Runbooks → Runbook-Agents**. Wenn nicht, lesen Sie das Log des Containers (`docker logs oneuptime-runner`) auf einen Anmelde- oder Netzwerkfehler hin.
+Der Runner erscheint innerhalb von ein, zwei Minuten als verbunden auf der Seite **Runbooks → Runner**. Wenn nicht, lesen Sie das Log des Containers (`docker logs oneuptime-runner`) auf einen Anmelde- oder Netzwerkfehler hin.
 :::
 
 Jede Art, den Container zu betreiben, funktioniert (Docker Compose, Kubernetes und so weiter), solange er diese Variablen hat und Ihre OneUptime-Instanz über HTTPS erreicht:
@@ -393,5 +393,5 @@ Betreiben Sie OneUptime, den Runner und das Modell selbst (zum Beispiel mit Olla
 :::cards
 - [GitHub App](/docs/ai/github-app): Bitten Sie direkt aus GitHub um eine Änderung, eine Überarbeitung oder eine Prüfung.
 - [AI SRE](/docs/ai/ai-sre): Die Untersuchungen, deren Analysen Korrekturaufgaben in Pull Requests verwandeln können.
-- [Runbook-Agents](/docs/runbooks/agents): Der Worker, der jeden Korrekturlauf ausführt.
+- [Runner](/docs/runbooks/agents): Der Worker, der jeden Korrekturlauf ausführt.
 :::

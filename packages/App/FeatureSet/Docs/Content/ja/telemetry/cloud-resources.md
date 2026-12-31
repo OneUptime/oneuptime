@@ -507,7 +507,7 @@ CloudWatch のメトリクスは、名前空間によって異なるディメン
 | 名前空間 | 識別に使うディメンション | 表示名 | リソースの種類 | モデル |
 | --- | --- | --- | --- | --- |
 | `AWS/EC2` | `InstanceId` | EC2 Instance | `AWS::EC2::Instance` | IaaS |
-| `AWS/EC2` | `AutoScalingGroupName` (without `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
+| `AWS/EC2` | `AutoScalingGroupName` (`InstanceId` なし) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/AutoScaling` | `AutoScalingGroupName` | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/EBS` | `VolumeId` | EBS Volume | `AWS::EC2::Volume` | IaaS |
 | `AWS/ELB` | `LoadBalancerName` | Classic Load Balancer | `AWS::ElasticLoadBalancing::LoadBalancer` | IaaS |
@@ -519,29 +519,29 @@ CloudWatch のメトリクスは、名前空間によって異なるディメン
 | `AWS/VPN` | `VpnId` | Site-to-Site VPN Connection | `AWS::EC2::VPNConnection` | IaaS |
 | `AWS/DX` | `ConnectionId` | Direct Connect Connection | `AWS::DirectConnect::Connection` | IaaS |
 | `AWS/CloudFront` | `DistributionId` | CloudFront Distribution | `AWS::CloudFront::Distribution` | IaaS |
-| `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
+| `AWS/GlobalAccelerator` | `Accelerator` (`Listener`、`EndpointGroup` なし) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` と `Rule` `ALL` (`RuleGroup` なし) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
 | `AWS/ECS` | `ClusterName` + `ServiceName` | ECS Service | `AWS::ECS::Service` | PaaS |
-| `AWS/ECS` | `ClusterName` (without `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
+| `AWS/ECS` | `ClusterName` (`ServiceName` なし) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
 | `AWS/AppRunner` | `ServiceName` | App Runner Service | `AWS::AppRunner::Service` | PaaS |
 | `AWS/ElasticBeanstalk` | `EnvironmentName` | Elastic Beanstalk Environment | `AWS::ElasticBeanstalk::Environment` | PaaS |
 | `AWS/Lambda` | `FunctionName` | Lambda Function | `AWS::Lambda::Function` | PaaS |
 | `AWS/States` | `StateMachineArn` | Step Functions State Machine | `AWS::StepFunctions::StateMachine` | PaaS |
 | `AWS/RDS` | `DBInstanceIdentifier` | RDS DB Instance | `AWS::RDS::DBInstance` | PaaS |
-| `AWS/RDS` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
+| `AWS/RDS` | `DBClusterIdentifier` (`DBInstanceIdentifier` なし) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
 | `AWS/DocDB` | `DBInstanceIdentifier` | DocumentDB Instance | `AWS::DocDB::DBInstance` | PaaS |
-| `AWS/DocDB` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
+| `AWS/DocDB` | `DBClusterIdentifier` (`DBInstanceIdentifier` なし) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
 | `AWS/Neptune` | `DBInstanceIdentifier` | Neptune Instance | `AWS::Neptune::DBInstance` | PaaS |
-| `AWS/Neptune` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
+| `AWS/Neptune` | `DBClusterIdentifier` (`DBInstanceIdentifier` なし) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
 | `AWS/DynamoDB` | `TableName` | DynamoDB Table | `AWS::DynamoDB::Table` | PaaS |
 | `AWS/ElastiCache` | `CacheClusterId` | ElastiCache Cluster | `AWS::ElastiCache::CacheCluster` | PaaS |
-| `AWS/ElastiCache` | `ReplicationGroupId` (without `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
-| `AWS/ElastiCache` | `clusterId` (without `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
+| `AWS/ElastiCache` | `ReplicationGroupId` (`CacheClusterId` なし) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
+| `AWS/ElastiCache` | `clusterId` (`CacheClusterId` なし) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
 | `AWS/MemoryDB` | `ClusterName` | MemoryDB Cluster | `AWS::MemoryDB::Cluster` | PaaS |
 | `AWS/Redshift` | `ClusterIdentifier` | Redshift Cluster | `AWS::Redshift::Cluster` | PaaS |
 | `AWS/ES` | `DomainName` | OpenSearch Domain | `AWS::OpenSearchService::Domain` | PaaS |
@@ -552,10 +552,10 @@ CloudWatch のメトリクスは、名前空間によって異なるディメン
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
-| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `Glue` | `JobName` と `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
 | `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
-| `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
+| `AWS/ApiGateway` | `ApiId` (`ApiName` なし) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
 | `AWS/CertificateManager` | `CertificateArn` | ACM Certificate | `AWS::CertificateManager::Certificate` | PaaS |
 | `AWS/KMS` | `KeyId` | KMS Key | `AWS::KMS::Key` | PaaS |
@@ -618,7 +618,7 @@ stateDiagram-v2
 
 - **報告中** は、プロバイダーが直近 1 時間以内にそのリソースのメトリクスを送ったことを意味します。メトリクスがないまま 1 時間たつと **報告なし** になります。誰も呼び出していない Key Vault や、CloudWatch がストレージのメトリクスを 1 日 1 回しか公開しないバケットのように、もともと静かなリソースもあり、次のデータポイントで戻ってきます。
 - **7 日間メトリクスを送らない** リソースは自動でアーカイブされます。Auto Scaling グループに置き換えられたインスタンス、削除されたボリューム、なくなったバケットなどです。ラベル、所有者、履歴は **クラウド → 詳細 → アーカイブ済み** に残り、再び報告されるとすぐに自動で復元されます。自分でアーカイブしたリソースはアーカイブされたままです。静かな間に復元したリソースは、報告されるまで一覧に残ります。
-- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
+- 読み取れないものは、なくなったとはみなされません。7 日間のカウントが進むのは、リソースの [接続済みアカウント](/docs/telemetry/cloud-accounts) が読み取られている間、または collector が同じアカウントのほかのリソースのメトリクスを送っている間だけです。それまで、リソースは **報告なし** として一覧に残ります。
 - プロバイダーがまだ報告しているリソースを削除しても、元に戻ります。次のメトリクスから再び検出されるからです。代わりにアーカイブしてください。
 - プロジェクトがアーカイブされていない稼働中のリソースを **5,000** 個持つと、検出は新しいリソースの作成を止めて警告をログに出します。アーカイブ済みのリソースは数えません。
 

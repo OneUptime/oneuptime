@@ -182,6 +182,33 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["PUT", "/api/branding/settings"],
   ["POST", "/api/branding/logo"],
   ["GET", "/api"],
+  // Control-plane BaseAPI CRUD and admin routes mounted under /api/status-page
+  // and /api/dashboard must not be reachable through /status-page-api/ or
+  // /public-dashboard-api/ on custom domains.
+  ["POST", "/status-page-api/"],
+  ["POST", "/status-page-api/get-list"],
+  ["POST", "/status-page-api/count"],
+  ["POST", "/status-page-api/get-item/00000000-0000-4000-8000-000000000001"],
+  ["PUT", "/status-page-api/00000000-0000-4000-8000-000000000001"],
+  ["DELETE", "/status-page-api/00000000-0000-4000-8000-000000000001"],
+  ["POST", "/status-page-api/listing-monitors"],
+  ["POST", "/status-page-api/test-email-report"],
+  [
+    "GET",
+    "/status-page-api/undelivered-report/00000000-0000-4000-8000-000000000001",
+  ],
+  ["POST", "/public-dashboard-api/"],
+  ["POST", "/public-dashboard-api/get-list"],
+  ["POST", "/public-dashboard-api/count"],
+  [
+    "POST",
+    "/public-dashboard-api/get-item/00000000-0000-4000-8000-000000000001",
+  ],
+  ["PUT", "/public-dashboard-api/00000000-0000-4000-8000-000000000001"],
+  ["DELETE", "/public-dashboard-api/00000000-0000-4000-8000-000000000001"],
+  ["POST", "/public-dashboard-api/home-overview"],
+  ["POST", "/public-dashboard-api/header-counts"],
+  ["POST", "/public-dashboard-api/import/convert-query-with-ai"],
   // Root-mounted Identity & control-plane mutations
   ["POST", "/signup"],
   ["POST", "/login"],
@@ -221,6 +248,17 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/dashboard/proj-id"],
   ["GET", "/admin"],
   ["GET", "/worker"],
+  ["GET", "/workers"],
+  ["GET", "/metrics/probe-scheduling"],
+  ["GET", "/metrics/queue-size"],
+  ["GET", "/status/health"],
+  ["GET", "/status/database"],
+  ["GET", "/status/live/x"],
+  ["POST", "/status/live"],
+  ["GET", "/mqtt"],
+  ["GET", "/analytics-api"],
+  ["GET", "/runbook/webhook/id/secret"],
+  ["GET", "/install/probe"],
   ["GET", "/reseller"],
   ["GET", "/docs"],
   ["GET", "/reference"],
@@ -228,6 +266,19 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
 ];
 
 const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
+  // A load balancer's health check, which asks by the server's address
+  // (installation/docker-compose.md, the chart's configuration.md)
+  ["GET", "/status"],
+  ["HEAD", "/status"],
+  ["GET", "/status/live"],
+  ["HEAD", "/status/live"],
+  // An ingress controller asks by the Service's name before it orders a
+  // certificate (the chart's docs/custom-domains.md)
+  ["GET", "/status-page-api/custom-domain-allowed"],
+  // Links with their key in them, which a cron job may call by the server's address
+  ["GET", "/heartbeat/secret"],
+  ["GET", "/incoming-request/secret"],
+  ["GET", "/l/abc123"],
   // Status page & public dashboard browser SPA pages
   ["GET", "/"],
   ["HEAD", "/"],
@@ -269,6 +320,13 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   // Explicit custom-domain APIs
   ["GET", "/status-page-api/overview/00000000-0000-4000-8000-000000000001"],
   ["POST", "/status-page-api/subscribe/email"],
+  [
+    "POST",
+    "/status-page-api/master-password/00000000-0000-4000-8000-000000000001",
+  ],
+  ["GET", "/status-page-api/cname-verification/tok"],
+  ["GET", "/status-page-api/custom-domain-readiness/proof"],
+  ["POST", "/status-page-api/forms/sp-id/form-id/submit"],
   ["POST", "/status-page-identity-api/login"],
   ["POST", "/status-page-identity-api/forgot-password"],
   ["POST", "/status-page-identity-api/reset-password"],
@@ -277,6 +335,8 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/status-page-oidc-api/sp-id/oidc-id"],
   ["POST", "/public-dashboard-api/private-user/login/dash-id"],
   ["GET", "/public-dashboard-api/overview/dash-id"],
+  ["POST", "/public-dashboard-api/promql-query/dash-id"],
+  ["POST", "/public-dashboard-api/resource-list/dash-id/incidents"],
   // Custom-domain Form APIs
   ["GET", "/api/form/custom-domain"],
   ["GET", "/api/form/custom-domain/sign-in-state"],
@@ -491,6 +551,11 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
           ["GET", "/dashboard"],
           ["GET", "/admin"],
           ["GET", "/sso/proj-1/sso-1"],
+          ["POST", "/status-page-api/get-list"],
+          ["POST", "/status-page-api/listing-monitors"],
+          ["POST", "/public-dashboard-api/get-list"],
+          ["POST", "/public-dashboard-api/home-overview"],
+          ["POST", "/public-dashboard-api/import/convert-query-with-ai"],
         ]) {
           const response = await sendRawHttp({
             port: instance.port,
@@ -696,4 +761,150 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
       }
     },
   );
+
+  test(
+    "live nginx: BILLING_ENABLED=true redirects plain-HTTP custom-domain auth and API routes to HTTPS while keeping CNAME and readiness checks on HTTP",
+    { skip: nginxSkipReason },
+    async () => {
+      const upstream = await startStubUpstream();
+      let instance;
+
+      try {
+        instance = await startNginx(
+          baseEnvironment({
+            APP_PORT: String(upstream.port),
+            HOME_PORT: String(upstream.port),
+            HOST: "oneuptime.example.com",
+            BILLING_ENABLED: "true",
+          }),
+        );
+
+        for (const [method, reqPath] of [
+          ["POST", "/status-page-identity-api/login"],
+          ["GET", "/status-page-sso-api/sp-id/sso-id"],
+          ["GET", "/status-page-oidc-api/sp-id/oidc-id"],
+          ["POST", "/status-page-api/master-password/sp-id"],
+          ["POST", "/status-page-api/forms/sp-id/form-id/submit"],
+          ["POST", "/public-dashboard-api/private-user/login/dash-id"],
+          ["GET", "/public-dashboard/dash-id"],
+        ]) {
+          const response = await sendRawHttp({
+            port: instance.port,
+            method,
+            path: reqPath,
+            host: "status.customer.test",
+          });
+
+          assert.equal(
+            response.status,
+            301,
+            `BILLING_ENABLED=true must redirect ${method} ${reqPath} to HTTPS`,
+          );
+          assert.ok(
+            response.raw
+              .toLowerCase()
+              .includes(`location: https://status.customer.test${reqPath}\r\n`),
+            `expected HTTPS Location redirect for ${reqPath}, got:\n${response.raw}`,
+          );
+        }
+
+        for (const [method, reqPath] of [
+          ["GET", "/status-page-api/cname-verification/tok-123"],
+          ["GET", "/status-page-api/custom-domain-readiness/proof-123"],
+          ["GET", "/api/form/custom-domain/cname-verification/tok-123"],
+          ["GET", "/.well-known/acme-challenge/tok-123"],
+        ]) {
+          const response = await sendRawHttp({
+            port: instance.port,
+            method,
+            path: reqPath,
+            host: "status.customer.test",
+          });
+
+          assert.equal(
+            response.status,
+            200,
+            `BILLING_ENABLED=true must keep ${method} ${reqPath} reachable over HTTP`,
+          );
+        }
+      } finally {
+        if (instance) {
+          await instance.stop();
+        }
+        await upstream.stop();
+      }
+    },
+  );
+
+  test("restricts custom-domain TLS SNI certificate lookup via $oneuptime_custom_domain_sni map", () => {
+    const source = readTemplate();
+    const clean = stripComments(source);
+    const mapMatch =
+      /map\s+\$ssl_server_name\s+\$oneuptime_custom_domain_sni\s*\{([\s\S]*?)\n\}/.exec(
+        clean,
+      );
+
+    assert.ok(
+      mapMatch,
+      "missing $oneuptime_custom_domain_sni SNI allowlist map",
+    );
+
+    const { tls } = readServers(source);
+    const certDirectives = getDirectives(tls.body, "ssl_certificate");
+    const keyDirectives = getDirectives(tls.body, "ssl_certificate_key");
+
+    assert.ok(
+      certDirectives.some((d) => {
+        return d.includes(
+          "/etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni.crt",
+        );
+      }),
+      `expected TLS custom-domain server to load cert via $oneuptime_custom_domain_sni, got: ${certDirectives.join(", ")}`,
+    );
+    assert.ok(
+      keyDirectives.some((d) => {
+        return d.includes(
+          "/etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni.key",
+        );
+      }),
+      `expected TLS custom-domain server to load key via $oneuptime_custom_domain_sni, got: ${keyDirectives.join(", ")}`,
+    );
+    assert.ok(
+      !clean.includes("/etc/nginx/certs/StatusPageCerts/$ssl_server_name"),
+      "raw $ssl_server_name must not be interpolated directly into StatusPageCerts paths",
+    );
+
+    const ruleMatch = /"~\*([^"]+)"\s+\$ssl_server_name;/.exec(mapMatch[1]);
+    assert.ok(ruleMatch, "missing DNS-label allowlist regex in SNI map");
+    const allowRegex = new RegExp(ruleMatch[1], "i");
+
+    for (const valid of [
+      "status.acme.com",
+      "a-b_1.example.co.uk",
+      "xn--bcher-kva.example",
+    ]) {
+      assert.equal(
+        allowRegex.test(valid),
+        true,
+        `expected valid SNI ${valid} to match allowlist`,
+      );
+    }
+
+    for (const traversal of [
+      "../ServerCerts/oneuptime.example.com",
+      "..\\ServerCerts\\oneuptime.example.com",
+      "status.acme.com/../../etc/passwd",
+      ".hidden",
+      "trailing.",
+      "double..dot",
+      "",
+      "bad host",
+    ]) {
+      assert.equal(
+        allowRegex.test(traversal),
+        false,
+        `expected unsafe SNI ${traversal} to be rejected by allowlist`,
+      );
+    }
+  });
 });

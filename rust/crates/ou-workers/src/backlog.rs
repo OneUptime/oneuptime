@@ -14,9 +14,11 @@
 
 use std::fmt;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use ou_cache::CacheBackend;
+use parking_lot::Mutex;
 
 use crate::queues::QueueName;
 use crate::{QueueBacklogProvider, WorkerError, WorkerQueueBackend};
@@ -49,6 +51,10 @@ pub async fn backlog_of(
     Ok(total)
 }
 
+/// Short-TTL in-memory cache window for [`WorkerQueueBacklog::backlog_size`] so rapid scrapes
+/// of `/metrics/queue-size` or `/worker/metrics/queue-size` cannot amplify PostgreSQL load.
+const BACKLOG_CACHE_TTL: Duration = Duration::from_secs(5);
+
 /// The backlog `/worker/metrics/queue-size` and `/metrics/queue-size`
 /// answer with: that of the queues this process works, on `backend`, as
 /// [`backlog_of`] counts it.
@@ -56,6 +62,7 @@ pub struct WorkerQueueBacklog {
     backend: Arc<dyn WorkerQueueBackend>,
     queues: Vec<QueueName>,
     cache: Option<Arc<dyn CacheBackend>>,
+    cached: Arc<Mutex<Option<(Instant, u64)>>>,
 }
 
 impl WorkerQueueBacklog {
@@ -70,6 +77,7 @@ impl WorkerQueueBacklog {
             backend,
             queues,
             cache,
+            cached: Arc::new(Mutex::new(None)),
         }
     }
 }
@@ -86,7 +94,15 @@ impl fmt::Debug for WorkerQueueBacklog {
 #[async_trait]
 impl QueueBacklogProvider for WorkerQueueBacklog {
     async fn backlog_size(&self) -> Result<u64, WorkerError> {
-        backlog_of(self.backend.as_ref(), &self.queues, self.cache.as_deref()).await
+        let now = Instant::now();
+        if let Some((at, value)) = *self.cached.lock() {
+            if now.saturating_duration_since(at) < BACKLOG_CACHE_TTL {
+                return Ok(value);
+            }
+        }
+        let value = backlog_of(self.backend.as_ref(), &self.queues, self.cache.as_deref()).await?;
+        *self.cached.lock() = Some((Instant::now(), value));
+        Ok(value)
     }
 }
 

@@ -11,6 +11,8 @@ use crate::telemetry_writer::ROWS_REFUSED;
 use crate::wal::{LocalDiskWal, WalRecord};
 use bytes::Bytes;
 use ou_runtime::app_metrics::telemetry_ingest;
+use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::future::Future;
@@ -67,33 +69,22 @@ pub(super) struct MergedWalBatch {
     pub(super) isolated_by_partition: bool,
 }
 
-/// The rows of an NDJSON payload: its lines that hold anything.
-pub(super) fn ndjson_rows(payload: &[u8]) -> usize {
-    payload
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-        .count()
-}
-
 /// `payload` in pieces of at most `max_rows` rows each, in order: itself
 /// when it holds no more.
 pub(super) fn split_ndjson_rows(payload: Vec<u8>, max_rows: usize) -> Vec<(Vec<u8>, usize)> {
-    let rows = ndjson_rows(&payload);
+    let rows = ndjson_rows(&payload).count();
     if rows <= max_rows {
         return vec![(payload, rows)];
     }
     let mut pieces = Vec::with_capacity(rows.div_ceil(max_rows));
     let mut piece: Vec<u8> = Vec::new();
     let mut in_piece = 0usize;
-    for line in payload.split(|byte| *byte == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
+    for row in ndjson_rows(&payload) {
         if in_piece == max_rows {
             pieces.push((std::mem::take(&mut piece), in_piece));
             in_piece = 0;
         }
-        piece.extend_from_slice(line);
+        piece.extend_from_slice(row);
         piece.push(b'\n');
         in_piece += 1;
     }
@@ -382,10 +373,7 @@ pub(super) fn is_table_level_clickhouse_error(err: &ClickHouseError) -> bool {
 
 /// `payload` in two halves of its rows, or `None` when it holds no more than one.
 pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
-    let lines: Vec<&[u8]> = payload
-        .split(|&b| b == b'\n')
-        .filter(|line| !line.is_empty())
-        .collect();
+    let lines: Vec<&[u8]> = ndjson_rows(payload).collect();
     if lines.len() <= 1 {
         return None;
     }
@@ -408,10 +396,7 @@ pub(crate) fn split_ndjson_bytes(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
 fn split_ndjson_by_project(payload: &[u8]) -> Option<Vec<Vec<u8>>> {
     let mut order: Vec<Option<String>> = Vec::new();
     let mut groups: HashMap<Option<String>, Vec<u8>> = HashMap::new();
-    for line in payload.split(|&b| b == b'\n') {
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
+    for line in ndjson_rows(payload) {
         let project_id = serde_json::from_slice::<serde_json::Value>(line)
             .ok()
             .and_then(|val| {
@@ -518,24 +503,21 @@ impl ClickHouseClient {
         isolated_by_partition: bool,
     ) -> Result<(), ClickHouseError> {
         if let Some(writer) = &self.writer {
-            if !isolated_by_partition {
-                if let Some(slices) = table_rows_partition(table).and_then(|partition| {
-                    slice_ndjson_by_partition(
-                        chunk,
-                        partition,
-                        MERGEABLE_MAX_PARTITIONS,
-                        SLICE_MAX_PARTITIONS,
-                    )
-                }) {
-                    for slice in slices {
-                        writer.insert(table, &slice).await?;
-                        self.notify_insert_accepted(table, &slice);
-                    }
-                    return Ok(());
-                }
+            let slice = || {
+                let partition = table_rows_partition(table).filter(|_| !isolated_by_partition)?;
+                slice_ndjson_by_partition(
+                    chunk,
+                    partition,
+                    MERGEABLE_MAX_PARTITIONS,
+                    SLICE_MAX_PARTITIONS,
+                )
+            };
+            let Some(slices) = out_of_the_way(chunk.len(), slice).await else {
+                return self.insert_through(writer, table, chunk).await;
+            };
+            for slice in slices {
+                self.insert_through(writer, table, &slice).await?;
             }
-            writer.insert(table, chunk).await?;
-            self.notify_insert_accepted(table, chunk);
             return Ok(());
         }
         if isolated_by_partition {
@@ -545,6 +527,18 @@ impl ClickHouseClient {
                 .await;
         }
         self.insert_ndjson_partition_aware(table, chunk).await
+    }
+
+    async fn insert_through(
+        &self,
+        writer: &TelemetryWriterClient,
+        table: &str,
+        rows: &[u8],
+    ) -> Result<(), ClickHouseError> {
+        writer.insert(table, rows).await?;
+        let tell = || self.notify_insert_accepted(table, rows);
+        out_of_the_way(rows.len(), tell).await;
+        Ok(())
     }
 
     /// Inserts `payload`, rows of `table`, telling `on_flushed` of each part ClickHouse takes.
@@ -599,7 +593,7 @@ impl ClickHouseClient {
         while let Some(chunk) = pending_chunks.pop_front() {
             match of_kept_rows(self.insert_wal_chunk(table, &chunk, isolated_by_partition)).await {
                 Ok(()) => {
-                    on_flushed(table, &chunk);
+                    out_of_the_way(chunk.len(), || on_flushed(table, &chunk)).await;
                     parts.flushed += 1;
                 }
                 Err(err) if is_permanent_clickhouse_insert_error(&err) => {
@@ -610,7 +604,8 @@ impl ClickHouseClient {
                         && splits_performed == 0
                         && is_row_data_clickhouse_error(&err)
                     {
-                        if let Some(project_groups) = split_ndjson_by_project(&chunk) {
+                        let split = || split_ndjson_by_project(&chunk);
+                        if let Some(project_groups) = out_of_the_way(chunk.len(), split).await {
                             let mut group_iter = project_groups.into_iter();
                             for group in group_iter.by_ref() {
                                 match Box::pin(self.insert_in_parts_inner(
@@ -641,18 +636,18 @@ impl ClickHouseClient {
                     }
                     let can_split = !is_table_level_clickhouse_error(&err)
                         && splits_performed < MAX_SPLITS_PER_RECORD;
-                    let split = if !can_split {
-                        None
-                    } else if is_too_many_partitions_error(&err) {
+                    let split = || {
+                        if !can_split {
+                            return None;
+                        }
                         table_rows_partition(table)
+                            .filter(|_| is_too_many_partitions_error(&err))
                             .and_then(|partition| {
                                 split_ndjson_by_partition_halves(&chunk, partition)
                             })
                             .or_else(|| split_ndjson_bytes(&chunk))
-                    } else {
-                        split_ndjson_bytes(&chunk)
                     };
-                    if let Some((left, right)) = split {
+                    if let Some((left, right)) = out_of_the_way(chunk.len(), split).await {
                         splits_performed += 1;
                         pending_chunks.push_front(right.into());
                         pending_chunks.push_front(left.into());
@@ -758,7 +753,7 @@ impl ClickHouseClient {
         // Fast path: submit the coalesced batch as a single ClickHouse INSERT.
         match of_kept_rows(self.insert_wal_chunk(&table, &payload, isolated_by_partition)).await {
             Ok(()) => {
-                on_received(&table, &payload);
+                out_of_the_way(payload.len(), || on_received(&table, &payload)).await;
                 return Ok(RecordDelivery::Flushed);
             }
             Err(err) if !is_permanent_clickhouse_insert_error(&err) => {
@@ -937,8 +932,10 @@ impl ClickHouseClient {
                 continue;
             }
 
-            let per_table =
-                coalesce_segment_records_by_table(records, max_batch_bytes, max_batch_rows);
+            let bytes = records.iter().map(|record| record.payload.len()).sum();
+            let coalesce =
+                || coalesce_segment_records_by_table(records, max_batch_bytes, max_batch_rows);
+            let per_table = out_of_the_way(bytes, coalesce).await;
             if per_table.is_empty() {
                 if wal.compact_sealed_segment(seg_id).await? {
                     report.compacted_segments += 1;
@@ -1003,7 +1000,8 @@ impl ClickHouseClient {
                             break;
                         };
                         let source_records = batch.source_records;
-                        let flushing = FlushedBatch::start_for(&batch.table, &batch.payload);
+                        let flushing =
+                            FlushedBatch::start(&batch.table, batch.rows, batch.payload.len());
                         let delivered = self.deliver_merged_batch(wal, batch, on_flushed).await;
                         flushing.finish(&delivered);
                         match delivered {
@@ -1165,14 +1163,6 @@ impl ClickHouseClient {
     }
 }
 
-/// The rows of a JSONEachRow body: its lines that hold anything.
-pub(crate) fn ndjson_row_count(ndjson: &[u8]) -> usize {
-    ndjson
-        .split(|byte| *byte == b'\n')
-        .filter(|line| !line.trim_ascii().is_empty())
-        .count()
-}
-
 /// A table as the metrics name it (`db.collection.name`): without its database.
 pub fn collection_name(table: &str) -> &str {
     table.rsplit('.').next().unwrap_or(table)
@@ -1197,16 +1187,11 @@ pub(super) struct FlushedBatch {
 }
 
 impl FlushedBatch {
-    #[cfg(test)]
-    pub(super) fn start(record: &WalRecord) -> Self {
-        Self::start_for(&record.table, &record.payload)
-    }
-
-    pub(super) fn start_for(table: &str, payload: &[u8]) -> Self {
+    pub(super) fn start(table: &str, rows: usize, bytes: usize) -> Self {
         let collection = [("db.collection.name", collection_name(table))];
-        telemetry_ingest::FANIN_BATCH_ROWS.record(ndjson_row_count(payload) as f64, &collection);
-        if !payload.is_empty() {
-            telemetry_ingest::FANIN_BATCH_BYTES.record(payload.len() as f64, &collection);
+        telemetry_ingest::FANIN_BATCH_ROWS.record(rows as f64, &collection);
+        if bytes > 0 {
+            telemetry_ingest::FANIN_BATCH_BYTES.record(bytes as f64, &collection);
         }
         ACTIVE_WAL_INSERTS.fetch_add(1, Ordering::Relaxed);
         Self {

@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` lädt Alice per E-Mail ein, so wie eine Einladung aus dem Dashboard. OneUptime legt ihr ein Konto an, wenn sie keines hat. `has_accepted_invitation` bleibt `false`, bis sie annimmt, und dass sie annimmt, ist keine Änderung im Plan. Wer schon im Projekt ist, kommt sofort in ein neues Team.
+`terraform apply` lädt Alice per E-Mail ein, so wie eine Einladung aus dem Dashboard. OneUptime legt ihr ein Konto an, wenn sie keines hat. `has_accepted_invitation` bleibt `false`, bis sie annimmt, und dass sie annimmt, ist keine Änderung im Plan. Wer schon im Projekt ist, kommt sofort in ein neues Team, und auf einem selbst gehosteten Server, der [Personen ohne Einladung hinzufügt](/docs/permissions/inviting-people#personen-ohne-einladung-hinzufügen), gilt das für alle.
 
 Um jemanden, den diese Konfiguration einlädt, in die Bereitschaft zu nehmen oder zum Eigentümer zu machen, verweisen Sie mit `user_id = oneuptime_team_member.<name>.user_id` auf die Mitgliedschaft: Dann lädt Terraform die Person ein, bevor es sie irgendwo anders nennt. Eine Adresse, die niemand im Projekt hat, ist im Plan eine Warnung und im Apply ein Fehler.
 
@@ -132,7 +132,7 @@ terraform import oneuptime_team_member.alice 6b1d1c2e-4f3a-4b5c-8d6e-7f8091a2b3c
 
 Die Adresse bleibt so, wie Sie sie geschrieben haben, schreiben Sie sie also wie in Ihrer Konfiguration. Auch die eigene ID der Mitgliedschaft importiert sie, und dann wird die Adresse aus OneUptime gelesen, in Kleinbuchstaben.
 
-Eigentümer und Bereitschaftszeilen werden genauso importiert, über das, wozu sie gehören. Den Eigentümer eines Monitors importieren Sie über die ID des Monitors und die Adresse der Person. Eine Zeile, die ein Team oder einen Plan nennt, etwa ein Eigentümerteam oder das Team, das eine Eskalationsregel alarmiert, importieren Sie über beide IDs:
+Eigentümer und Bereitschaftszeilen werden genauso importiert, über das, wozu sie gehören. Den Eigentümer eines Monitors importieren Sie über die ID des Monitors und die Adresse der Person. Eine Zeile, die ein Team oder einen Bereitschaftsplan nennt, etwa ein Eigentümerteam oder das Team, das eine Eskalationsregel alarmiert, importieren Sie über beide IDs:
 
 ```bash
 terraform import oneuptime_monitor_user_owner.api 68a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b01/bob@example.com

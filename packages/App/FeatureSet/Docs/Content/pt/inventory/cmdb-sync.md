@@ -59,7 +59,7 @@ Abra **Configurações do projeto → Avançado → Chaves de API** e clique em 
 
 ### Dar a ela só o que precisa
 
-Uma exportação somente leitura precisa de uma única permissão, **Read Inventory Item**: o inventário compartilha as permissões de telemetria em vez de ter as suas. Na página da chave, clique em **Adicionar permissão** e escolha-a. Para gravar valores de volta, adicione também **Edit Inventory Item**.
+Uma exportação somente leitura precisa de uma única permissão, **Read Inventory Item**. Na página da chave, clique em **Adicionar permissão** e escolha-a. Para gravar valores de volta, adicione também **Edit Inventory Item**.
 
 ### Copiar a chave
 

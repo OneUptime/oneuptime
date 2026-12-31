@@ -1,28 +1,15 @@
 //! Read-only SQL database sampler for Data Security (`DatabaseSampler.ts`).
 
 use super::*;
-use crate::data_observability::open_sql_server;
-use async_trait::async_trait;
+use crate::data_observability::{
+    default_data_observability_ssrf_policy, open_sql_server, resolve_and_pin_host, AllowedHosts,
+};
 use ou_data_source_reader::sql_server::{SqlServerClient, SqlServerTarget};
-use ou_http_kit::Hosts;
-use std::net::IpAddr;
 use tiberius::{ColumnData, Query as TdsQuery};
-use tokio::net::lookup_host;
 
 // ============================================================================
 // SQL Database Sampler (`DatabaseSampler.ts`)
 // ============================================================================
-
-/// A probe samples the databases of its owner, wherever they are.
-struct AnyHost;
-
-#[async_trait]
-impl Hosts for AnyHost {
-    async fn addresses(&self, host: &str, port: u16) -> Result<Vec<IpAddr>, String> {
-        let found = lookup_host((host, port)).await.map_err(|e| e.to_string())?;
-        Ok(found.map(|address| address.ip()).collect())
-    }
-}
 
 #[derive(Debug, Clone)]
 pub(super) struct TableToSample {
@@ -112,6 +99,7 @@ impl SqlSamplerSession {
         connection_string: &str,
         trusted_cas: &TrustedCas,
     ) -> Result<Self, String> {
+        let policy = default_data_observability_ssrf_policy();
         match engine {
             "postgresql" => {
                 let options = postgres_options(connection_string)
@@ -119,7 +107,9 @@ impl SqlSamplerSession {
                     .map_err(|e| e.to_string())?
                     .application_name(APPLICATION_NAME)
                     .statement_cache_capacity(0);
-                let connecting = ou_postgres_relay::connect(&options);
+                let approved =
+                    resolve_and_pin_host(options.get_host(), options.get_port(), &policy).await?;
+                let connecting = ou_postgres_relay::connect_at(&options, &approved);
                 let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
                     .await
                     .map_err(|_| "Connecting to PostgreSQL timed out.".to_string())?
@@ -144,10 +134,32 @@ impl SqlSamplerSession {
                     .await
                     .map_err(|e| e.to_string())?
                     .statement_cache_capacity(0);
-                let mut conn = tokio::time::timeout(CONNECT_TIMEOUT, connect_mysql(&options))
-                    .await
-                    .map_err(|_| "Connecting to MySQL timed out.".to_string())?
-                    .map_err(|e| mysql_error(e).to_string())?;
+                if options.get_socket().is_some() {
+                    return Err(
+                        "Unix socket paths are not allowed in MySQL data security sampling."
+                            .to_string(),
+                    );
+                }
+                let approved =
+                    resolve_and_pin_host(options.get_host(), options.get_port(), &policy).await?;
+                let mut opened = None;
+                let mut last_error = None;
+                for address in approved {
+                    let pinned = options.clone().host(&address.to_string());
+                    match tokio::time::timeout(CONNECT_TIMEOUT, connect_mysql(&pinned)).await {
+                        Ok(Ok(conn)) => {
+                            opened = Some(conn);
+                            break;
+                        }
+                        Ok(Err(e)) => last_error = Some(mysql_error(e).to_string()),
+                        Err(_) => {
+                            last_error = Some("Connecting to MySQL timed out.".to_string());
+                        }
+                    }
+                }
+                let mut conn = opened.ok_or_else(|| {
+                    last_error.unwrap_or_else(|| "Connecting to MySQL failed.".to_string())
+                })?;
                 let setup = async {
                     conn.execute(sqlx::raw_sql("SET SESSION TRANSACTION READ ONLY"))
                         .await?;
@@ -184,8 +196,9 @@ impl SqlSamplerSession {
             }
             "sqlserver" => {
                 let target = SqlServerTarget::read(connection_string)?;
+                let hosts = AllowedHosts(&policy);
                 let client =
-                    open_sql_server(&target, &AnyHost, APPLICATION_NAME, trusted_cas).await?;
+                    open_sql_server(&target, &hosts, APPLICATION_NAME, trusted_cas).await?;
                 Ok(Self::SqlServer(Box::new(client)))
             }
             other => Err(format!("Data Security cannot sample {other} databases.")),

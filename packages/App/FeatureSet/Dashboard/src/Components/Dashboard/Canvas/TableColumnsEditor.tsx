@@ -14,7 +14,9 @@ import {
   TableColumnDisplay,
   getTableColumnDisplay,
 } from "Common/Utils/Dashboard/TableThresholds";
+import { DashboardValueMappings } from "Common/Types/Dashboard/DashboardValueMapping";
 import TableColumnThresholdsEditor from "./TableColumnThresholdsEditor";
+import TableColumnValueMappingsEditor from "./TableColumnValueMappingsEditor";
 import MetricType from "Common/Models/DatabaseModels/MetricType";
 import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import MetricsAggregationType from "Common/Types/Metrics/MetricsAggregationType";
@@ -279,6 +281,27 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
     props.onChange(next);
   };
 
+  // The same for its value mappings: none left, no key.
+  const writeValueMappings: (
+    index: number,
+    valueMappings: DashboardValueMappings | undefined,
+  ) => void = (
+    index: number,
+    valueMappings: DashboardValueMappings | undefined,
+  ): void => {
+    const next: Array<TableColumn> = [...columns];
+    const column: TableColumn = { ...next[index]! };
+
+    if (valueMappings) {
+      column.valueMappings = valueMappings;
+    } else {
+      delete column.valueMappings;
+    }
+
+    next[index] = column;
+    props.onChange(next);
+  };
+
   const removeColumn: (index: number) => void = (index: number): void => {
     const next: Array<TableColumn> = [...columns];
     next.splice(index, 1);
@@ -344,6 +367,12 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
               })
             : undefined;
 
+        // How the column's cells read: what is typed about them is in this scale.
+        const display: TableColumnDisplay = getTableColumnEditorDisplay({
+          column,
+          metricTypes: knownMetricTypes,
+        });
+
         const cardClasses: string = showAsColumn
           ? "p-3 border border-gray-200 rounded-lg bg-gray-50"
           : "p-3 border border-dashed border-gray-300 rounded-lg bg-gray-50/60";
@@ -401,10 +430,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
               {showAsColumn && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-header-${column.id}`}
+                  >
                     {translator.translateText("Column header")}
                   </label>
                   <Input
+                    id={`table-column-header-${column.id}`}
                     type={InputType.TEXT}
                     value={column.header}
                     placeholder="Column header"
@@ -444,10 +477,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {isMetric && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-aggregation-${column.id}`}
+                  >
                     {translator.translateText("Aggregation")}
                   </label>
                   <Dropdown
+                    inputId={`table-column-aggregation-${column.id}`}
                     options={aggregationOptions}
                     value={selectedAggregation}
                     placeholder="Avg"
@@ -466,10 +503,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {isFormula && (
                 <div className="md:col-span-1">
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-formula-${column.id}`}
+                  >
                     {translator.translateText("Formula")}
                   </label>
                   <Input
+                    id={`table-column-formula-${column.id}`}
                     type={InputType.TEXT}
                     value={column.formula || ""}
                     placeholder="(a / b) * 100"
@@ -492,10 +533,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {showAsColumn && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-decimals-${column.id}`}
+                  >
                     {translator.translateText("Decimals")}
                   </label>
                   <Input
+                    id={`table-column-decimals-${column.id}`}
                     type={InputType.NUMBER}
                     value={
                       typeof column.decimals === "number"
@@ -515,10 +560,14 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
 
               {showAsColumn && (
                 <div>
-                  <label className="block text-xs font-medium text-gray-600 mb-1">
+                  <label
+                    className="block text-xs font-medium text-gray-600 mb-1"
+                    htmlFor={`table-column-unit-${column.id}`}
+                  >
                     {translator.translateText("Unit")}
                   </label>
                   <Input
+                    id={`table-column-unit-${column.id}`}
                     type={InputType.TEXT}
                     value={column.unit || ""}
                     placeholder={
@@ -540,22 +589,31 @@ const TableColumnsEditor: FunctionComponent<ComponentProps> = (
             </div>
 
             {showAsColumn && (
-              <TableColumnThresholdsEditor
-                columnId={column.id}
-                thresholds={column.thresholds}
-                display={getTableColumnEditorDisplay({
-                  column,
-                  metricTypes: knownMetricTypes,
-                })}
-                thresholdStyle={
-                  props.thresholdStyle || TableThresholdStyle.Text
-                }
-                onChange={(
-                  thresholds: TableColumnThresholds | undefined,
-                ): void => {
-                  writeThresholds(index, thresholds);
-                }}
-              />
+              <>
+                <TableColumnThresholdsEditor
+                  columnId={column.id}
+                  thresholds={column.thresholds}
+                  display={display}
+                  thresholdStyle={
+                    props.thresholdStyle || TableThresholdStyle.Text
+                  }
+                  onChange={(
+                    thresholds: TableColumnThresholds | undefined,
+                  ): void => {
+                    writeThresholds(index, thresholds);
+                  }}
+                />
+                <TableColumnValueMappingsEditor
+                  columnId={column.id}
+                  valueMappings={column.valueMappings}
+                  unit={display.unit}
+                  onChange={(
+                    valueMappings: DashboardValueMappings | undefined,
+                  ): void => {
+                    writeValueMappings(index, valueMappings);
+                  }}
+                />
+              </>
             )}
           </div>
         );

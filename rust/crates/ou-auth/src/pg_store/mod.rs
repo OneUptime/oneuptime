@@ -341,6 +341,11 @@ impl PgIdentityStore {
         successor_of_refresh_token(refresh_token, &self.encryption_secret)
     }
 
+    /// Encrypts `value` for an encrypted column using `encryption_secret`.
+    fn encrypt(&self, value: &str) -> String {
+        ou_crypto::encrypt(value, &self.encryption_secret)
+    }
+
     /// `value` as Node reads an encrypted column: decrypted when it is
     /// ciphertext (falling back to `previous_encryption_secret` during key
     /// rotation), as written when it was kept before its column was. `None`

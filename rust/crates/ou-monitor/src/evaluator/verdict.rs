@@ -1201,6 +1201,7 @@ impl PgMonitorEvaluator {
                       ARRAY(SELECT l."name"::text FROM "MonitorLabel" ml
                             JOIN "Label" l ON l."_id" = ml."labelId" AND l."deletedAt" IS NULL
                             WHERE ml."monitorId" = "Monitor"."_id") AS "labels",
+                      "siteId", "siteName", "siteCode",
                       "currentMonitorStatusId", "firstMeasuredAt", "minimumProbeAgreement",
                       COALESCE("keepResponseContent", true) AS "keepResponseContent",
                       ("noProbeCanCheckReason" IS NOT NULL) AS "saysNobodyChecks",
@@ -1208,7 +1209,11 @@ impl PgMonitorEvaluator {
                       "isArchived", "disableActiveMonitoring",
                       "disableActiveMonitoringBecauseOfManualIncident",
                       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
-               FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+               FROM "Monitor"
+               LEFT JOIN (SELECT "_id" AS "siteKey", "name" AS "siteName", "code" AS "siteCode"
+                          FROM "NetworkSite" WHERE "deletedAt" IS NULL) s
+                 ON s."siteKey" = "Monitor"."siteId"
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
         )))
         .bind(monitor_id)
         .fetch_optional(&self.pool)
@@ -1252,6 +1257,7 @@ impl PgMonitorEvaluator {
         Ok(CheckedMonitor {
             project_id: row.try_get("projectId")?,
             resource_attributes: resource_attributes(&labels, custom_fields.as_ref()),
+            site: MetricSite::of_row(&row)?,
             identity: MonitorIdentity {
                 id: monitor_id.to_string(),
                 name: row.try_get("name")?,

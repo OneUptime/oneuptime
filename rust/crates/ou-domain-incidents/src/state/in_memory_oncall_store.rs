@@ -117,6 +117,18 @@ impl InMemoryOnCallStore {
             .insert(project_id.to_lowercase(), set);
     }
 
+    /// `stored` as it is read: with whether its cover is no member of the project, where the
+    /// project's members are set ([`Self::set_accepted_project_members`]).
+    fn as_read(&self, mut stored: StoredUserOverride) -> StoredUserOverride {
+        let members = self.accepted_project_members.read();
+        let cover = stored.record.route_alerts_to_user_id.as_deref();
+        stored.record.cover_is_no_member = members
+            .get(&stored.project_id)
+            .zip(cover)
+            .is_some_and(|(members, cover)| !members.contains(cover));
+        stored
+    }
+
     /// Registers a user's profile (`name`, `email`, `profilePictureId`) in tests.
     pub fn set_user_profile(&self, profile: UserProfileSummary) {
         self.user_profiles
@@ -402,7 +414,7 @@ impl OnCallStore for InMemoryOnCallStore {
                 .cmp(&b.record.starts_at)
                 .then(a_added.cmp(b_added))
         });
-        Ok(out.into_iter().map(|(_, o)| o).collect())
+        Ok(out.into_iter().map(|(_, o)| self.as_read(o)).collect())
     }
 
     async fn get_override(
@@ -413,7 +425,7 @@ impl OnCallStore for InMemoryOnCallStore {
             .overrides
             .read()
             .get(&override_id.to_lowercase())
-            .map(|(_, o)| o.clone()))
+            .map(|(_, o)| self.as_read(o.clone())))
     }
 
     async fn upsert_override(&self, mut ov: StoredUserOverride) -> Result<(), DomainError> {
@@ -428,6 +440,11 @@ impl OnCallStore for InMemoryOnCallStore {
         ov.record.on_call_duty_policy_id = ov
             .record
             .on_call_duty_policy_id
+            .map(|s| s.to_lowercase())
+            .filter(|s| !s.is_empty());
+        ov.record.on_call_duty_policy_schedule_id = ov
+            .record
+            .on_call_duty_policy_schedule_id
             .map(|s| s.to_lowercase())
             .filter(|s| !s.is_empty());
         let mut guard = self.overrides.write();

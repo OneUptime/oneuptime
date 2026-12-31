@@ -172,6 +172,7 @@ const HiddenText: FunctionComponent<ComponentProps> = (
         {props.isCopyable && (
           <Tooltip
             text={copied ? "Copied!" : failed ? "Copy failed" : "Copy"}
+            isAnswerToPress={copied || failed}
             isShownOnKeyboardFocusOnly={true}
           >
             <button

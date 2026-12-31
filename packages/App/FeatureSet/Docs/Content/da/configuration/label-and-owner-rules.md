@@ -40,7 +40,7 @@ Alle etiket- og ejerregler oprettes på samme måde, i to trin.
 
 ### Vælg, hvad reglen matcher
 
-I trinnet **Match** starter **Gælder for** på alle nye ressourcer, for eksempel **Alle værter** i en værtsregel. For at indsnævre reglen vælger du **Kun værter, der opfylder betingelserne** og udfylder den betingelse, der åbnes; klik på **Tilføj betingelse** for hver anden betingelse, ressourcen skal opfylde. Med to eller flere vælger du **Alle skal matche** eller **Én skal matche**.
+I trinnet **Match** starter **Gælder for** på alle nye ressourcer, for eksempel **Alle værter** i en værtsregel. For at indsnævre reglen vælger du **Kun værter, der opfylder betingelserne** og udfylder den betingelse, der åbnes; klik på **Tilføj betingelse** for hver anden betingelse, ressourcen skal opfylde. Med to eller flere vælger du **Alle skal matche** eller **Én skal matche**. En regel for hændelser eller advarsler kan også matche på **Monitortype**, så alt, hvad dine certifikatmonitorer melder, får den samme etiket eller de samme ejere.
 
 ### Vælg, hvad reglen tilføjer
 
@@ -61,7 +61,7 @@ En ny regel skal tilføje noget: mindst én etiket (eller ejer) eller, i en rege
 
 ### Uanset hvordan reglen oprettes
 
-Det samme gælder for en regel, der oprettes via API'et, Terraform, en arbejdsgang eller en [import af etiketregler](/docs/configuration/label-rule-import-export): OneUptime afviser en ny regel, der ikke tilføjer noget, med én besked, der nævner de felter, der skal udfyldes. Beskederne er på engelsk på alle sprog.
+Det samme gælder for en regel, der oprettes via API'et, Terraform, en arbejdsgang eller en [import af etiketregler](/docs/configuration/label-rule-import-export): OneUptime afviser en ny regel, der ikke tilføjer noget, med én besked, der nævner de felter, der skal udfyldes.
 
 | Regel | Besked |
 | --- | --- |

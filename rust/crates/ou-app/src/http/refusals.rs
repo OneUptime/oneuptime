@@ -14,7 +14,7 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::{Json, Router};
 use ou_config::js_json;
-use ou_security::http_guards::{is_ingest_request_path, RequestBodyLimit};
+use ou_security::http_guards::{is_ingest_request_path, RequestBodyLimit, SameOriginRequest};
 use ou_security::request_body::{charset_of, media_type_of, read_body, BodyRefusal};
 use serde_json::{json, Map, Value};
 
@@ -62,7 +62,7 @@ async fn read_and_answered(request: Request, next: Next) -> Response {
     let Ok(body) = to_bytes(body, usize::MAX).await else {
         return BodyRefusal::NotJson.into_response();
     };
-    let again = is_read_by_node_alone(&parts.headers, &body)
+    let again = is_read_by_node_alone(&parts.headers, &body, parts.uri.path())
         .then(|| (parts.clone(), body.clone(), next.clone()));
     let answer = next.run(Request::from_parts(parts, Body::from(body))).await;
     let said = match unless_unread(answer).await {
@@ -89,10 +89,17 @@ async fn read_and_answered(request: Request, next: Next) -> Response {
 /// Whether Node's App reads `body` and the framework's reader does not: none at all, a form, and
 /// JSON in another character set, behind a byte order mark, or with JavaScript-valid JSON escapes
 /// or numbers (such as lone surrogate escapes or `1e400`) that `serde_json` refuses.
-fn is_read_by_node_alone(headers: &HeaderMap, body: &[u8]) -> bool {
+///
+/// Cookie-authenticated browser requests on non-exempt JSON API routes are NOT transparently
+/// rewritten from `application/x-www-form-urlencoded` to `application/json`, preserving the
+/// CORS preflight barrier against simple HTML form CSRF.
+fn is_read_by_node_alone(headers: &HeaderMap, body: &[u8], path: &str) -> bool {
     match media_type_of(headers).as_str() {
         _ if body.is_empty() => true,
-        "application/x-www-form-urlencoded" => true,
+        "application/x-www-form-urlencoded" => {
+            !SameOriginRequest::is_cookie_authenticated_browser_request(headers)
+                || SameOriginRequest::is_cross_origin_post_exempt(path)
+        }
         "application/json" => {
             let kind = headers
                 .get(CONTENT_TYPE)
@@ -277,6 +284,7 @@ mod tests {
             body_limit: DEFAULT_REQUEST_BODY_BYTES,
             body_limit_json_values: DEFAULT_REQUEST_BODY_JSON_VALUES,
             hsts: None,
+            host: None,
         };
         wrap(routes, &settings)
     }

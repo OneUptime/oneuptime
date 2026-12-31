@@ -24,7 +24,11 @@ import { DrawnPopup, expectDrawnWhole } from "../SuiteHelpers/Popups";
  *     provider and "what the AI may do" pickers (#9910);
  *   - Code's request box, which clips, with its repository picker (#9910);
  *   - a session replay player that rounds its corners, with its "N
- *     sessions" menu (#9910).
+ *     sessions" menu (#9910);
+ *   - a list's filter by date (#22133), whose popover holds two dates, each
+ *     with a calendar that opens from inside it: the keys go into both and
+ *     out of both, one at a time, and the browser's own Tab through a date's
+ *     month, day and year is left to it.
  *
  * Each is drawn on the page's body (LayeredPopover), placed against the
  * window: whole on a laptop and on a phone, never inside the box that held
@@ -407,6 +411,82 @@ for (const size of SIZES) {
       await expect(menu).toBeVisible();
       await page.mouse.click(2, 2);
       await expect(menu).toHaveCount(0);
+    });
+
+    test("a list's filter by date and its calendar open whole over the card, and the keys go in and out of both", async ({
+      page,
+    }: {
+      page: Page;
+    }) => {
+      await open(page, size);
+
+      const card: Locator = page.getByTestId("layered-filter");
+      const chip: Locator = card.getByRole("button", { name: /^Last Seen/ });
+      const filter: Locator = page.getByRole("dialog", { name: "Last Seen" });
+
+      await chip.focus();
+      await page.keyboard.press("Enter");
+
+      await expectDrawnWhole(filter, "the date filter");
+      expect(await isInside(card, filter)).toBe(false);
+
+      // A date typed as a person types it: Tab goes from its month to its year.
+      const start: Locator = filter.locator('input[type="date"]').first();
+
+      await start.focus();
+      await page.keyboard.type("1");
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("1");
+      await page.keyboard.press("Tab");
+      await page.keyboard.type("2026");
+      await expect(start).toHaveValue("2026-01-01");
+
+      // On to its calendar, which opens over the filter on the day typed.
+      const calendarButton: Locator = filter
+        .getByTestId("date-picker-toggle")
+        .first();
+      const calendar: Locator = page.getByTestId("date-time-picker-dialog");
+      const day: Locator = calendar.getByTestId(
+        "date-time-picker-day-2026-01-01",
+      );
+
+      await page.keyboard.press("Tab");
+      await expect(calendarButton).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expectDrawnWhole(calendar, "its calendar");
+      expect(await isInside(filter, calendar)).toBe(false);
+      await expect(day).toBeFocused();
+      await expect(filter).toBeVisible();
+
+      await screenshot(page, `layered-date-filter-${size.width}`);
+
+      // Escape closes the one on top, the focus back on what opened it.
+      await page.keyboard.press("Escape");
+      await expect(calendar).toHaveCount(0);
+      await expect(filter).toBeVisible();
+      await expect(calendarButton).toBeFocused();
+
+      // Tab past the calendar's last thing goes on in the filter, to its other date.
+      await page.keyboard.press("Enter");
+      await expect(day).toBeFocused();
+
+      for (
+        let press: number = 0;
+        press < 12 && (await calendar.count()) > 0;
+        press++
+      ) {
+        await page.keyboard.press("Tab");
+      }
+
+      await expect(calendar).toHaveCount(0);
+      await expect(filter.locator('input[type="date"]').last()).toBeFocused();
+
+      // And out of the filter, with the date typed still in it.
+      await page.keyboard.press("Escape");
+      await expect(filter).toHaveCount(0);
+      await expect(chip).toBeFocused();
+      await page.keyboard.press("Enter");
+      await expect(start).toHaveValue("2026-01-01");
     });
   });
 }

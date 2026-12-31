@@ -245,11 +245,12 @@ data:
             {{- end }}
             {{- with .Values.controlPlane.scheduler }}
             {{- if .endpoints }}
+            {{- $skipVerify := ne (toString .insecureSkipVerify) "false" }}
             - job_name: kube-scheduler
               scheme: {{ include "kubernetes-agent.controlPlaneScheme" (dict "endpoints" .endpoints "setting" "controlPlane.scheduler.endpoints") }}
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ .insecureSkipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
               bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
               static_configs:
                 {{- range .endpoints }}
@@ -257,14 +258,15 @@ data:
                     - {{ include "kubernetes-agent.controlPlaneTarget" . | quote }}
                 {{- end }}
             {{- else if eq (include "kubernetes-agent.controlPlaneDiscovered" (dict "root" $ "component" "scheduler")) "true" }}
+            {{- $skipVerify := eq (toString .insecureSkipVerify) "true" }}
             # OpenShift's schedulers, each on its own, with the service
             # account's token: the ClusterRole grants GET on /metrics.
             - job_name: kube-scheduler
               scheme: https
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ .insecureSkipVerify }}
-                {{- if not .insecureSkipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
+                {{- if not $skipVerify }}
                 # OpenShift's service CA signs the certificate, for the
                 # Service's name: every pod has the CA next to its token.
                 ca_file: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
@@ -276,11 +278,12 @@ data:
             {{- end }}
             {{- with .Values.controlPlane.controllerManager }}
             {{- if .endpoints }}
+            {{- $skipVerify := ne (toString .insecureSkipVerify) "false" }}
             - job_name: kube-controller-manager
               scheme: {{ include "kubernetes-agent.controlPlaneScheme" (dict "endpoints" .endpoints "setting" "controlPlane.controllerManager.endpoints") }}
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ .insecureSkipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
               bearer_token_file: /var/run/secrets/kubernetes.io/serviceaccount/token
               static_configs:
                 {{- range .endpoints }}
@@ -288,13 +291,14 @@ data:
                     - {{ include "kubernetes-agent.controlPlaneTarget" . | quote }}
                 {{- end }}
             {{- else if eq (include "kubernetes-agent.controlPlaneDiscovered" (dict "root" $ "component" "controllerManager")) "true" }}
+            {{- $skipVerify := eq (toString .insecureSkipVerify) "true" }}
             # OpenShift's controller managers, the same way.
             - job_name: kube-controller-manager
               scheme: https
               metrics_path: /metrics
               tls_config:
-                insecure_skip_verify: {{ .insecureSkipVerify }}
-                {{- if not .insecureSkipVerify }}
+                insecure_skip_verify: {{ $skipVerify | toString }}
+                {{- if not $skipVerify }}
                 ca_file: /var/run/secrets/kubernetes.io/serviceaccount/service-ca.crt
                 server_name: kube-controller-manager.openshift-kube-controller-manager.svc
                 {{- end }}

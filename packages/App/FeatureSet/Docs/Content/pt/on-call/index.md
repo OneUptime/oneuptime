@@ -7,7 +7,7 @@ O plantão é a forma como o OneUptime coloca uma pessoa diante de um problema, 
 
 :::cards
 - [Como um acionamento chega a alguém](#como-um-acionamento-chega-a-alguém): De um novo incidente até a pessoa que responde.
-- [As peças](#as-peças): Políticas, regras de escalonamento, agendamentos, substituições e regras pessoais.
+- [As peças](#as-peças): Políticas, regras de escalonamento, escalas, substituições e regras pessoais.
 - [Configurar o plantão](#configurar-o-plantão): Do zero a uma equipe que é acionada, em cinco passos.
 - [Onde fica o plantão](#onde-fica-o-plantão): O menu Plantão, seção por seção.
 :::
@@ -26,9 +26,9 @@ flowchart TB
 ```
 
 1. Um novo incidente, alerta ou episódio executa na hora suas políticas de plantão: as escolhidas nele e as que suas regras de plantão adicionam. Cada política é executada por conta própria. Uma regra de plantão definida como **Somente em horário comercial** faz as políticas que adiciona aguardarem até esse horário começar.
-2. A primeira regra de escalonamento de uma política aciona imediatamente: quem está de plantão agora nos seus agendamentos, cada membro das suas equipes e as pessoas que ela nomeia.
+2. A primeira regra de escalonamento de uma política aciona imediatamente: quem está de plantão agora nas suas escalas, cada membro das suas equipes e as pessoas que ela nomeia.
 3. Se uma delas estiver ausente, uma substituição de usuário envia o acionamento dela para a pessoa que a cobre, ou a pula.
-4. Cada pessoa é contatada pelas suas regras de plantão pessoais: qual método é tentado e depois de quanto tempo. Um acionamento sem regra ainda chega a ela pelos métodos que ela verificou.
+4. Cada pessoa é contatada como diz o “Como me contatar” dela: qual método é tentado e depois de quanto tempo. Um acionamento sem regra ainda chega a ela pelos métodos que ela verificou.
 5. Se ninguém confirmar antes de acabar a espera da regra, a próxima regra aciona. Depois da última, a política recomeça se for repetida e, se não, para.
 
 Confirmar ou resolver o incidente, o alerta ou o episódio para toda política que ainda esteja acionando por ele. O OneUptime avança as políticas em andamento a cada minuto e registra cada execução, regra por regra, em **Registros de execução**.
@@ -46,27 +46,27 @@ As palavras usadas em todo o OneUptime estão no [Glossário](/docs/introduction
 | --- | --- | --- |
 | Política de plantão | Quem é acionado por um incidente ou alerta, nível a nível | [Políticas de plantão](/docs/on-call/policies) |
 | Regra de escalonamento | Um nível de uma política: quem ela aciona e quanto tempo espera por uma confirmação | [Regras de escalonamento](/docs/on-call/escalation-rules) |
-| Agendamento de plantão | Quem está de plantão a cada momento, em revezamento | [Agendamentos de plantão](/docs/on-call/schedules) |
+| Escala de plantão | Quem está de plantão a cada momento, em revezamento | [Escalas de plantão](/docs/on-call/schedules) |
 | Substituição de usuário | Quem cobre alguém enquanto essa pessoa está ausente | [Substituições de usuário](/docs/on-call/user-overrides) |
 | Regras de plantão pessoais | Como uma pessoa é contatada: por qual método e depois de quanto tempo | [Como me contatar](/docs/notifications/on-call-rules) |
 | Política de chamadas recebidas | Um número de telefone que toca para quem está de plantão | [Política de chamadas recebidas](/docs/on-call/incoming-call-policy) |
 
-Políticas, regras de escalonamento, agendamentos e substituições pertencem ao projeto, em **Plantão**. Métodos de notificação e regras de plantão pessoais pertencem a cada pessoa, em **Configurações do usuário**: um administrador pode ver a configuração de alguém, mas só a própria pessoa pode verificar seu telefone ou e-mail. Veja [Como o OneUptime chega até você](/docs/notifications/index).
+Políticas, regras de escalonamento, escalas e substituições pertencem ao projeto, em **Plantão**. Métodos de notificação e “Como me contatar” pertencem a cada pessoa, em **Configurações do usuário**: um administrador pode ver a configuração de alguém, mas só a própria pessoa pode verificar seu telefone ou e-mail. Veja [Como o OneUptime chega até você](/docs/notifications/index).
 
 ## Configurar o plantão
 
 :::steps
-### Criar um agendamento
+### Criar uma escala
 
-Abra **Plantão** pelo menu **Produtos** e vá para **Agendamentos de plantão**. Clique em **Criar agendamento de plantão**, dê um nome a ele e, em **Quem se reveza?**, escolha as pessoas na ordem em que se revezam. Veja [Agendamentos de plantão](/docs/on-call/schedules).
+Abra **Plantão** pelo menu **Produtos** e vá para **Escalas de plantão**. Clique em **Criar escala de plantão**, dê um nome a ela e, em **Quem se reveza?**, escolha as pessoas na ordem em que se revezam. Veja [Escalas de plantão](/docs/on-call/schedules).
 
 ### Criar uma política
 
-Vá para **Políticas de plantão** e clique em **Criar política de plantão**. Em **Quem é acionado primeiro?**, escolha o agendamento. Ele vira a primeira regra de escalonamento da política, **Level 1**, que espera 30 minutos por uma confirmação.
+Vá para **Políticas de plantão** e clique em **Criar política de plantão**. Em **Quem é acionado primeiro?**, escolha a escala. Ele vira a primeira regra de escalonamento da política, **Level 1**, que espera 30 minutos por uma confirmação.
 
 ### Adicionar os próximos níveis
 
-Na página **Regras de escalonamento** da política, clique em **Adicionar regra de escalonamento** para cada nível depois do primeiro: a próxima pessoa da rotação do mesmo agendamento, um líder de equipe, um gerente. Veja [Regras de escalonamento](/docs/on-call/escalation-rules).
+Na página **Regras de escalonamento** da política, clique em **Adicionar regra de escalonamento** para cada nível depois do primeiro: a próxima pessoa da rotação da mesma escala, um líder de equipe, um gerente. Veja [Regras de escalonamento](/docs/on-call/escalation-rules).
 
 ### Executar a política automaticamente
 
@@ -78,7 +78,7 @@ Abra **Plantão → Prontidão**. Cada pessoa que suas políticas podem acionar 
 :::
 
 > [!NOTE]
-> No OneUptime Cloud, as políticas de plantão e as regras de escalonamento estão em todos os planos. Agendamentos de plantão, substituições de usuário, registros de execução e o relatório de tempo de plantão precisam do plano **Growth**.
+> No OneUptime Cloud, as políticas de plantão e as regras de escalonamento estão em todos os planos. Escalas de plantão, substituições de usuário, registros de execução e o relatório de tempo de plantão precisam do plano **Growth**.
 
 ## Onde fica o plantão
 
@@ -87,21 +87,21 @@ Abra **Plantão** pelo menu **Produtos** na barra superior. Ele abre em **Polít
 | Seção | Páginas |
 | --- | --- |
 | **Políticas** | **Políticas de plantão**, **Prontidão**: quem suas políticas realmente alcançam, e **Políticas de chamadas recebidas**: um número de telefone que toca para quem está de plantão |
-| **Agendamentos** | **Agendamentos de plantão**, **Linha do tempo de plantões**, **Substituições de usuário**: quem cobre alguém enquanto essa pessoa está ausente, **Calendários de feriados**: os feriados, guardados uma única vez para as camadas e os horários comerciais que os deixam de fora, e **Feeds de calendário** |
+| **Escalas** | **Escalas de plantão**, **Linha do tempo de plantões**, **Substituições de usuário**: quem cobre alguém enquanto essa pessoa está ausente, **Calendários de feriados**: os feriados, guardados uma única vez para as camadas e os horários comerciais que os deixam de fora, e **Feeds de calendário** |
 | **Avançado** | **Registros de execução** e **Políticas arquivadas** |
 | **Relatórios** | **Tempo de plantão do usuário**: quanto tempo cada pessoa ficou de plantão |
 | **Espaço de trabalho** | **Slack**, **Microsoft Teams**, **Mattermost** e **Matrix**: regras que publicam eventos de plantão em um canal |
-| **Configurações** | **Campos personalizados**, **Regras de Rótulos** e **Regras de proprietário** |
+| **Configurações** | **Campos personalizados**, **Regras de Rótulos**, **Regras de proprietário** e **Limites de SMS e chamadas**: quantos SMS e chamadas uma tempestade de alertas envia a uma pessoa |
 | **Desenvolvedores** | **Terraform**, **Crossplane**, **API**, **CLI** e **Assistentes de IA**: o plantão configurado por código |
 
-**Políticas** e **Agendamentos** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma de suas páginas. **Espaço de trabalho** lista as ferramentas de chat que o projeto conectou, ou **Conectar um espaço de trabalho** quando não há nenhuma.
+**Políticas** e **Escalas** ficam abertas; as outras seções começam recolhidas, e uma seção se abre sozinha quando você está em uma de suas páginas. **Espaço de trabalho** lista as ferramentas de chat que o projeto conectou, ou **Conectar um espaço de trabalho** quando não há nenhuma.
 
-Quando você está de plantão em uma política, o sino no canto superior direito mostra isso. Clique nele para abrir **Minhas Políticas de Plantão**: cada política em que você está de plantão, em todos os seus projetos, e se você é nomeado diretamente, em uma equipe ou em um agendamento.
+Enquanto você está de plantão em uma política, em qualquer um dos seus projetos, a barra superior mostra **De plantão**. Em uma tela pequena, é um telefone verde. Clique ali para abrir **Minhas Políticas de Plantão**: cada política em que você está de plantão, em todos os seus projetos, e se você é nomeado diretamente, em uma equipe ou em uma escala.
 
 ## Solução de problemas
 
 :::details Ninguém foi acionado por um novo incidente
-Abra a página **Execuções de plantão** do incidente. Se estiver vazia, o incidente não tinha nenhuma política de plantão: nenhuma foi escolhida nele e nenhuma regra de plantão correspondeu. Uma execução com **Execução concluída - ninguém foi notificado** passou por todas as regras de escalonamento sem encontrar ninguém: em geral um agendamento sem ninguém de plantão. Veja [Registros de execução](/docs/on-call/policies#registros-de-execução). Uma execução **Aguardando** aguarda o horário comercial, por uma regra de plantão definida como **Somente em horário comercial**, e não aciona ninguém até ele começar. Uma execução que não encontrou ninguém enquanto um agendamento estava fora do horário aguarda, em vez disso, o [horário de plantão](/docs/on-call/schedules#horário-de-plantão) desse agendamento.
+Abra a página **Execuções de plantão** do incidente. Se estiver vazia, o incidente não tinha nenhuma política de plantão: nenhuma foi escolhida nele e nenhuma regra de plantão correspondeu. Uma execução com **Execução concluída - ninguém foi notificado** passou por todas as regras de escalonamento sem encontrar ninguém: em geral uma escala sem ninguém de plantão. Veja [Registros de execução](/docs/on-call/policies#registros-de-execução). Uma execução **Aguardando** aguarda o horário comercial, por uma regra de plantão definida como **Somente em horário comercial**, e não aciona ninguém até ele começar. Uma execução que não encontrou ninguém enquanto uma escala estava fora do horário aguarda, em vez disso, o [horário de plantão](/docs/on-call/schedules#horário-de-plantão) dessa escala.
 :::
 
 :::details Alguém foi acionado pelo canal errado, ou não foi acionado
@@ -109,7 +109,7 @@ Abra **Plantão → Prontidão** e clique em **Cobertura** na linha da pessoa. A
 :::
 
 :::details Uma pessoa de férias continua sendo acionada
-Adicione uma substituição de usuário com ela em **Quem está ausente?**. Uma em **Plantão → Agendamentos → Substituições de usuário** cobre todas as políticas; uma na página **Substituições de usuário** de uma política cobre só essa política. Veja [Substituições de usuário](/docs/on-call/user-overrides).
+Adicione uma substituição de usuário com ela em **Quem está ausente?**. Uma na página **Substituições** de uma escala cobre só essa escala; uma em **Plantão → Escalas → Substituições de usuário** cobre todas as políticas; uma na página **Substituições de usuário** de uma política cobre só essa política. Veja [Substituições de usuário](/docs/on-call/user-overrides).
 :::
 
 ## Próximos passos
@@ -117,6 +117,6 @@ Adicione uma substituição de usuário com ela em **Quem está ausente?**. Uma 
 :::cards
 - [Políticas de plantão](/docs/on-call/policies): Criar uma política, decidir o que a executa e ver o que ela fez.
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Acionar pessoas nível a nível até alguém responder.
-- [Agendamentos de plantão](/docs/on-call/schedules): Rodízios, camadas e passagens de turno.
+- [Escalas de plantão](/docs/on-call/schedules): Rodízios, camadas e passagens de turno.
 - [Como o OneUptime chega até você](/docs/notifications/index): Os métodos e as regras que decidem como cada pessoa é contatada.
 :::

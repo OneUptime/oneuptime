@@ -69,17 +69,9 @@ import ScheduledMaintenanceFeedElement from "../../../Components/ScheduledMainte
 import PublicNoteSubscriberNotificationDefault from "Common/Types/StatusPage/PublicNoteSubscriberNotificationDefault";
 import EntityRunbooks from "../../../Components/Runbook/EntityRunbooks";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
-import EventStatBar from "../../../Components/EventView/EventStatBar";
-import EventStatTile from "../../../Components/EventView/EventStatTile";
 import { EventStatusFact } from "../../../Components/EventView/EventStatusPanel";
-import LiveDuration from "../../../Components/EventView/LiveDuration";
-import {
-  SCHEDULED_MAINTENANCE_TIMING_REFRESH_INTERVAL_IN_MS,
-  formatScheduledMaintenanceRelativeTime,
-} from "../../../Utils/ScheduledMaintenanceTiming";
+import PlannedWindowFact from "../../../Components/ScheduledMaintenance/PlannedWindowFact";
 import OneUptimeDate from "Common/Types/Date";
-import Dictionary from "Common/Types/Dictionary";
-import useTranslateValue from "Common/UI/Utils/Translation";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import {
@@ -123,10 +115,7 @@ import FormTargetType from "Common/Types/Form/FormTargetType";
 import EventFactLinks, {
   EventFactLinkItem,
 } from "../../../Components/EventView/EventFactLinks";
-import {
-  PersonFactValue,
-  getOwnersFact,
-} from "../../../Components/EventView/EventPeopleFacts";
+import { getOwnersFact } from "../../../Components/EventView/EventPeopleFacts";
 import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import useEventOwners, {
   EventOwnersState,
@@ -142,14 +131,13 @@ import {
 } from "Common/Types/Workspace/WorkspaceChannelLink";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import {
   getScheduledMaintenancePrivateNoteKind,
   getScheduledMaintenancePublicNoteKind,
 } from "../../../Components/EventNotes/NoteKinds/ScheduledMaintenanceNoteKinds";
-import { formatCompactDurationInMinutes } from "../../../Utils/CompactDuration";
 
 // How many status page names the header lists before summarising the rest.
 export const MAX_STATUS_PAGE_NAMES_IN_HEADER: number = 2;
@@ -230,241 +218,6 @@ const getStatusPagesFact: GetStatusPagesFactFunction = (
       maxVisible={MAX_STATUS_PAGE_NAMES_IN_HEADER}
       items={items}
     />
-  );
-};
-
-/*
- * The Duration cell's description. It is one locale key with the zone as a
- * placeholder: glued onto the English text, the zone made every rendered
- * string unique, so it never matched a translation.
- */
-export const PLANNED_WINDOW_DESCRIPTION_TEMPLATE: string =
-  "Planned window · times in {{abbreviation}}";
-
-export interface MaintenanceWindowProgress {
-  plannedMs: number;
-  elapsedMs: number;
-  remainingMs: number;
-  overrunMs: number;
-  percent: number;
-  clampedPercent: number;
-  tone: "normal" | "near-end" | "overrunning";
-}
-
-export const getMaintenanceWindowProgress: (params: {
-  startsAt: Date;
-  endsAt: Date;
-  now: Date;
-}) => MaintenanceWindowProgress | null = (params: {
-  startsAt: Date;
-  endsAt: Date;
-  now: Date;
-}): MaintenanceWindowProgress | null => {
-  const plannedMs: number = params.endsAt.getTime() - params.startsAt.getTime();
-
-  if (plannedMs <= 0) {
-    return null;
-  }
-
-  const elapsedMs: number = Math.max(
-    0,
-    params.now.getTime() - params.startsAt.getTime(),
-  );
-  const percent: number = Math.round((elapsedMs / plannedMs) * 100);
-  const clampedPercent: number = Math.min(100, Math.max(0, percent));
-  const overrunMs: number = Math.max(0, elapsedMs - plannedMs);
-  const remainingMs: number = Math.max(0, plannedMs - elapsedMs);
-  const tone: "normal" | "near-end" | "overrunning" =
-    overrunMs > 0 ? "overrunning" : percent >= 80 ? "near-end" : "normal";
-
-  return {
-    plannedMs,
-    elapsedMs,
-    remainingMs,
-    overrunMs,
-    percent,
-    clampedPercent,
-    tone,
-  };
-};
-
-interface WindowStatsProps {
-  eventStartsAt: Date;
-  eventEndsAt: Date;
-  isOngoing?: boolean | undefined;
-  now?: Date | undefined;
-}
-
-/*
- * The planned window under the header. It keeps its own clock, so the
- * "in 2 hours" / "2 hours ago" descriptions stay current without
- * re-rendering the rest of the page every tick.
- */
-export const ScheduledMaintenanceWindowStats: FunctionComponent<
-  WindowStatsProps
-> = (props: WindowStatsProps): ReactElement => {
-  const { translateString } = useTranslateValue();
-  const translator: Translator = useTranslator();
-  const eventStartsAt: Date = props.eventStartsAt;
-  const eventEndsAt: Date = props.eventEndsAt;
-  const [now, setNow] = useState<Date>(
-    props.now || OneUptimeDate.getCurrentDate(),
-  );
-
-  useEffect(() => {
-    if (props.now) {
-      return;
-    }
-
-    const timeout: ReturnType<typeof setTimeout> = setTimeout(() => {
-      setNow(OneUptimeDate.getCurrentDate());
-    }, SCHEDULED_MAINTENANCE_TIMING_REFRESH_INTERVAL_IN_MS);
-
-    return () => {
-      clearTimeout(timeout);
-    };
-  }, [now, props.now]);
-
-  const activeNow: Date = props.now || now;
-
-  /*
-   * Looked up with its placeholder still in it and filled in here, which also
-   * works where no i18next instance is ready to interpolate. EventStatTile
-   * shows its description as is, so it is not looked up a second time.
-   */
-  const timezoneValues: Dictionary<string> = {
-    abbreviation: OneUptimeDate.getCurrentTimezoneString(),
-  };
-
-  const plannedWindowDescription: string = (
-    translateString(PLANNED_WINDOW_DESCRIPTION_TEMPLATE) ||
-    PLANNED_WINDOW_DESCRIPTION_TEMPLATE
-  ).replace(/\{\{(\w+)\}\}/g, (placeholder: string, name: string): string => {
-    return timezoneValues[name] ?? placeholder;
-  });
-
-  const windowProgress: MaintenanceWindowProgress | null = props.isOngoing
-    ? getMaintenanceWindowProgress({
-        startsAt: eventStartsAt,
-        endsAt: eventEndsAt,
-        now: activeNow,
-      })
-    : null;
-
-  return (
-    <div className="mb-5">
-      <EventStatBar columns={3} ariaLabel="Maintenance window">
-        <EventStatTile
-          variant="segment"
-          label="Starts"
-          value={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-            eventStartsAt,
-          )}
-          description={formatScheduledMaintenanceRelativeTime(
-            eventStartsAt,
-            activeNow,
-          )}
-          icon={IconProp.Calendar}
-        />
-        <EventStatTile
-          variant="segment"
-          label="Ends"
-          value={OneUptimeDate.getDateAsUserFriendlyLocalFormattedString(
-            eventEndsAt,
-          )}
-          description={formatScheduledMaintenanceRelativeTime(
-            eventEndsAt,
-            activeNow,
-          )}
-          icon={IconProp.Calendar}
-        />
-        <EventStatTile
-          variant="segment"
-          label="Duration"
-          value={
-            <LiveDuration startDate={eventStartsAt} endDate={eventEndsAt} />
-          }
-          description={plannedWindowDescription}
-          icon={IconProp.Clock}
-        />
-      </EventStatBar>
-
-      {windowProgress && (
-        <div
-          data-testid="scheduled-maintenance-window-progress"
-          data-progress-tone={windowProgress.tone}
-          className="mt-2.5 rounded-xl border border-gray-200 bg-white px-4 py-3 shadow-sm"
-        >
-          <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2 text-xs">
-            <span className="font-medium text-gray-700">
-              {translator.translateTemplate(
-                "{{elapsed}} of {{planned}} elapsed",
-                {
-                  elapsed: formatCompactDurationInMinutes(
-                    Math.round(windowProgress.elapsedMs / 60000),
-                    translator.language,
-                  ),
-                  planned: formatCompactDurationInMinutes(
-                    Math.round(windowProgress.plannedMs / 60000),
-                    translator.language,
-                  ),
-                },
-              )}
-            </span>
-            <span
-              data-testid="scheduled-maintenance-window-progress-status"
-              className={`font-medium tabular-nums ${
-                windowProgress.tone === "overrunning"
-                  ? "text-red-600"
-                  : windowProgress.tone === "near-end"
-                    ? "text-amber-700"
-                    : "text-gray-600"
-              }`}
-            >
-              {windowProgress.tone === "overrunning"
-                ? translator.translateTemplate("Overrunning by {{duration}}", {
-                    duration: formatCompactDurationInMinutes(
-                      Math.max(1, Math.round(windowProgress.overrunMs / 60000)),
-                      translator.language,
-                    ),
-                  })
-                : translator.translateTemplate(
-                    "{{percent}}% · {{remaining}} remaining",
-                    {
-                      percent: translator.formatNumber(
-                        windowProgress.clampedPercent,
-                      ),
-                      remaining: formatCompactDurationInMinutes(
-                        Math.round(windowProgress.remainingMs / 60000),
-                        translator.language,
-                      ),
-                    },
-                  )}
-            </span>
-          </div>
-          <div
-            className="h-2 w-full overflow-hidden rounded-full bg-gray-100"
-            role="progressbar"
-            aria-label={translator.translateText("Maintenance window progress")}
-            aria-valuemin={0}
-            aria-valuemax={100}
-            aria-valuenow={windowProgress.clampedPercent}
-          >
-            <div
-              data-testid="scheduled-maintenance-window-progress-fill"
-              className={`h-full rounded-full transition-all ${
-                windowProgress.tone === "overrunning"
-                  ? "bg-red-500"
-                  : windowProgress.tone === "near-end"
-                    ? "bg-amber-500"
-                    : "bg-indigo-500"
-              }`}
-              style={{ width: `${windowProgress.clampedPercent}%` }}
-            />
-          </div>
-        </div>
-      )}
-    </div>
   );
 };
 
@@ -578,7 +331,6 @@ const ScheduledMaintenanceView: FunctionComponent<
               endsAt: true,
               // When it was created: how long to look for its new channel.
               createdAt: true,
-              title: true,
               scheduledMaintenanceNumber: true,
               scheduledMaintenanceNumberWithPrefix: true,
               shouldStatusPageSubscribersBeNotifiedOnEventCreated: true,
@@ -600,6 +352,7 @@ const ScheduledMaintenanceView: FunctionComponent<
               createdByUser: {
                 name: true,
                 email: true,
+                profilePictureId: true,
               },
               /*
                * For the Measurements card: whether the event has ended
@@ -749,19 +502,21 @@ const ScheduledMaintenanceView: FunctionComponent<
 
   /*
    * Off when the event was created without notifying status page
-   * subscribers; the feed's public note form and hero composer then start
-   * with "Notify Status Page Subscribers" unticked.
+   * subscribers; a new public note then starts with "Notify Status Page
+   * Subscribers" unticked.
    */
   const notifyStatusPageSubscribersByDefault: boolean =
     PublicNoteSubscriberNotificationDefault.shouldNotifyForScheduledMaintenance(
       isCurrentEventLoaded ? loadedEvent?.item : undefined,
     );
 
-  // Hero "Post Update" action: opens the shared note composer in 1 click.
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+  /*
+   * Where a note about the event is written, at the top of its feed, and
+   * the header's "Post Update" that opens it there (#21625).
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
     actionId: "scheduled-maintenance-post-update-btn",
     actionLabel: "Post Update",
-    dialogTitle: "Post Update",
     publicNoteKind: getScheduledMaintenancePublicNoteKind({
       scheduledMaintenanceId: modelId,
       isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
@@ -838,8 +593,6 @@ const ScheduledMaintenanceView: FunctionComponent<
   });
   const eventStartsAt: Date | undefined = scheduledMaintenance?.startsAt;
   const eventEndsAt: Date | undefined = scheduledMaintenance?.endsAt;
-  const eventTitle: string | undefined =
-    scheduledMaintenance?.title || undefined;
   const eventNumber: string | undefined =
     scheduledMaintenance?.scheduledMaintenanceNumberWithPrefix ||
     (scheduledMaintenance?.scheduledMaintenanceNumber
@@ -847,11 +600,25 @@ const ScheduledMaintenanceView: FunctionComponent<
       : undefined);
 
   /*
-   * Who owns the event (teams first), where it shows, and who created it.
+   * When it is planned for, who owns it (teams first) and where it shows.
    * Adding owners - the Add owners list, right there - is offered until the
    * event is over, to a reader who may add one.
    */
   const heroFacts: Array<EventStatusFact> = [];
+
+  if (eventStartsAt && eventEndsAt) {
+    heroFacts.push({
+      label: "Maintenance window",
+      icon: IconProp.Calendar,
+      value: (
+        <PlannedWindowFact
+          startsAt={eventStartsAt}
+          endsAt={eventEndsAt}
+          isOngoing={hasEventStarted && !isEventOver}
+        />
+      ),
+    });
+  }
 
   const ownersFact: EventStatusFact | null = getOwnersFact({
     owners: owners.owners,
@@ -893,27 +660,14 @@ const ScheduledMaintenanceView: FunctionComponent<
   const waitingPublishAt: Date | null =
     getWaitingPublishAt(scheduledMaintenance);
 
-  const createdByName: string =
-    scheduledMaintenance?.createdByUser?.name?.toString() ||
-    scheduledMaintenance?.createdByUser?.email?.toString() ||
-    "";
-
-  if (createdByName) {
-    heroFacts.push({
-      label: "Created by",
-      value: <PersonFactValue name={createdByName} />,
-      icon: IconProp.User,
-    });
-  }
-
   return (
     <Fragment key={modelIdString}>
       <ChangeScheduledMaintenanceState
         scheduledMaintenanceId={modelId}
         eventNumber={eventNumber}
-        title={eventTitle}
         eventStartsAt={eventStartsAt}
         eventEndsAt={eventEndsAt}
+        openedBy={{ user: scheduledMaintenance?.createdByUser }}
         subscriberNotificationSettings={scheduledMaintenance}
         facts={heroFacts}
         publishingNotice={
@@ -943,7 +697,7 @@ const ScheduledMaintenanceView: FunctionComponent<
           ) : undefined
         }
         secondaryActions={[
-          ...heroPostUpdate.actions,
+          ...noteComposer.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         onActionComplete={() => {
@@ -955,16 +709,6 @@ const ScheduledMaintenanceView: FunctionComponent<
         }}
       />
 
-      {heroPostUpdate.dialog}
-
-      {eventStartsAt && eventEndsAt && (
-        <ScheduledMaintenanceWindowStats
-          eventStartsAt={eventStartsAt}
-          eventEndsAt={eventEndsAt}
-          isOngoing={hasEventStarted && !isEventOver}
-        />
-      )}
-
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
         <div className="min-w-0 xl:col-span-2">
           <EntityRunbooks scheduledMaintenanceId={modelId} hideIfEmpty={true} />
@@ -972,9 +716,7 @@ const ScheduledMaintenanceView: FunctionComponent<
           <ScheduledMaintenanceFeedElement
             scheduledMaintenanceId={modelId}
             refreshToken={feedRefreshToken}
-            notifyStatusPageSubscribersByDefault={
-              notifyStatusPageSubscribersByDefault
-            }
+            noteComposer={noteComposer.composer}
           />
         </div>
 
@@ -1036,7 +778,7 @@ const ScheduledMaintenanceView: FunctionComponent<
             isEditable={true}
             editButtonText="Edit"
             onSaveSuccess={() => {
-              // refresh page-level state (event window stat bar + status-panel countdown) after an in-card edit.
+              // The header's window and countdown follow an edit made in the card.
               refreshPage();
               setFeedRefreshToken((token: number) => {
                 return token + 1;

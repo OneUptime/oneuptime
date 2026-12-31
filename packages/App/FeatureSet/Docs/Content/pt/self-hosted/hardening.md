@@ -5,7 +5,7 @@ Proteja um OneUptime auto-hospedado para uma rede regulada ou isolada: execute o
 Não existe um DISA STIG para o OneUptime. Este guia segue o que as revisões de STIG e de SRG costumam pedir de uma aplicação no Kubernetes, e diz onde um requisito é atendido pela sua plataforma e não pelo OneUptime. O seu avaliador decide o que a sua autorização exige.
 
 :::cards
-- [Mínimo privilégio](#executar-os-contêineres-com-o-mínimo-de-privilégio): Contextos de segurança, e quais contêineres rodam como root e por quê.
+- [Mínimo privilégio](#executar-os-contêineres-com-o-mínimo-de-privilégio): O que cada contêiner pode fazer, e quais podem fazer mais e por quê.
 - [Rede](#manter-o-tráfego-dentro-do-seu-perímetro): Nenhuma conexão para fora por conta própria, e políticas de rede.
 - [Identidade](#controlar-quem-entra): Login único para todos, dois fatores, limites de sessão.
 - [FIPS 140](#criptografia-e-fips-140): O que as imagens do OneUptime usam, e onde entra um módulo validado.
@@ -13,36 +13,32 @@ Não existe um DISA STIG para o OneUptime. Este guia segue o que as revisões de
 
 ## Executar os contêineres com o mínimo de privilégio
 
-O app, o worker e o gravador de telemetria rodam como UID 1000, e a sonda como UID 65532. Diga isso ao Kubernetes e retire o que eles nunca usam:
+O chart do Helm dá a cada contêiner o que ele precisa e nada mais, sem nada para configurar. Os serviços do OneUptime rodam como UID 1000, o gateway de entrada como o próprio usuário do nginx e a sonda como UID 65532. Nenhum deles roda como root, ganha mais direitos enquanto roda ou tem um token para a API do Kubernetes. Eles rodam sob o perfil seccomp `RuntimeDefault`, em um sistema de arquivos raiz no qual não podem gravar. Um namespace que impõe o Pod Security `baseline` aceita todos os pods do chart.
+
+Alguns contêineres mantêm mais, de propósito:
+
+| Contêiner | O que ele mantém | Por quê |
+| --- | --- | --- |
+| PostgreSQL e ClickHouse | Iniciam como root e depois passam ao próprio usuário. | Para dar a esse usuário os dados que uma instalação já tem. |
+| Runner global | O direito de trocar de usuário | Para executar cada etapa como um usuário próprio. |
+
+Para retirar também isso, como exige um namespace que aplica o Pod Security `restricted`, defina um único valor. Cada etapa roda então como o próprio usuário do Runner:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Defina o mesmo em `worker` e `telemetryWriter` quando você os executar. Cada serviço aceita o próprio `podSecurityContext` e `containerSecurityContext`; os de nível superior valem para todo serviço que não define nenhum. Teste as configurações primeiro em um cluster de homologação, com as suas próprias políticas de admissão.
+No OpenShift, defina `openshift`, e no GKE Autopilot, `gke-autopilot`. [O que cada contêiner pode fazer](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) lista todos os contêineres e o usuário de cada um. O que você define no `podSecurityContext` ou no `containerSecurityContext` de um serviço prevalece sobre os valores do chart.
 
-Um contêiner inicia como root, de propósito:
-
-| Contêiner | Por quê | O que o limita |
-| --- | --- | --- |
-| Gateway de entrada (nginx) | É o único ponto de entrada que serve a instalação. | As suas políticas de rede e o nível de Pod Security que você aplica ao namespace dele. |
+O chart não define limites de CPU, de propósito. Um contêiner que atinge o seu limite é parado pelo resto de cada décimo de segundo, mesmo em um nó ocioso, e todas as requisições que ele está respondendo esperam. Defina `<service>.resources.limits.cpu` se uma política sua os exigir.
 
 ## Manter o tráfego dentro do seu perímetro
 
 - **Nenhuma conexão para fora por conta própria.** Com os values de [Instalação air-gapped](/docs/installation/air-gapped#instalar-a-partir-do-seu-registry), o OneUptime não faz nenhuma conexão para fora da sua rede até que alguém configure uma integração. [Conexões que saem da sua rede](/docs/self-hosted/architecture#conexões-que-saem-da-sua-rede) lista cada uma.
 - **Políticas de rede.** O chart não cria nenhuma `NetworkPolicy`. Escreva as suas: permita a entrada de tráfego só pelo gateway de entrada, permita que os serviços alcancem uns aos outros, os bancos de dados e o seu DNS, e negue todo o resto do tráfego de saída. Depois libere a saída para cada integração que você configurar, como o seu servidor de e-mail.
 - **Endereços privados.** Decida o que os monitores, os webhooks e os fluxos de trabalho podem alcançar dentro da sua rede. Veja [Acesso à rede privada](/docs/self-hosted/private-network-access).
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- Verificação de malware em redes isoladas: ao usar o ClamAV incluído (`clamav.enabled: true` ou `COMPOSE_PROFILES=clamav`), aponte `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) para um espelho interno de assinaturas CVD (com `ssl.trustedCaBundle` ou `TRUSTED_CA_CERTIFICATES_FILE` para espelhos HTTPS com uma CA interna), ou defina `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) com assinaturas pré-carregadas em `clamav.existingSignaturesPvc`, para que o ClamAV nunca se conecte a `database.clamav.net`.
 
 ## Criptografar o tráfego em trânsito
 
@@ -67,6 +63,7 @@ Uma página de status recebe o seu maior público enquanto algo está fora do ar
 - **Dois fatores para administradores mestres.** Ative **Exigir autenticação de dois fatores de todos os administradores mestres** em **Admin Dashboard > Configurações > Autenticação**, e todo administrador mestre que entra com uma senha ou com um link enviado por e-mail passa também por uma segunda etapa, inclusive quem se torna administrador mestre depois. Ativá-la desconecta os administradores mestres que não têm nenhum, exceto na sessão que a ativou, e cada um deles configura um app autenticador ou uma chave de segurança no próximo login. Enquanto estiver ativada, nenhum administrador mestre pode desativar a sua. Ficam de fora os administradores mestres cujas contas foram criadas pelo login único: o provedor de identidade deles pede o segundo fator. Só quando entram com um link enviado por e-mail passam também por uma segunda etapa.
 - **Contas.** Crie e remova contas a partir do seu provedor de identidade com [SCIM](/docs/identity/scim) (Enterprise Edition), para que quem sai perca o acesso quando a conta dele for removida.
 - **Sugestões de convite.** Enquanto as pessoas digitam um endereço para convidar, o OneUptime sugere as pessoas do próprio projeto delas, e oferece todas as contas do servidor só aos administradores mestres. Deixe **Sugerir todas as contas deste servidor** desativada em **Admin Dashboard > Configurações > Autenticação** se o servidor hospeda mais de uma organização: ativada, ela mostra a qualquer pessoa que pode convidar pessoas para um projeto o nome e o e-mail de todas as contas do servidor.
+- **Entrar sem convite.** Quem é adicionado a uma equipe aceita antes um convite. Deixe **Adicionar pessoas às equipes sem convite** desativada em **Admin Dashboard > Configurações > Autenticação** se o servidor hospeda mais de uma organização: ativada, qualquer pessoa que pode adicionar pessoas a uma equipe pode trazer qualquer conta do servidor para o próprio projeto sem perguntar ao dono da conta. Consulte [Adicionar pessoas sem convite](/docs/permissions/inviting-people#adicionar-pessoas-sem-convite).
 - **Sessões.** Limite quanto tempo um login dura, e quanto tempo ele pode ficar sem uso, com [Duração da sessão](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Mínimo privilégio.** Dê a cada pessoa, equipe e chave de API só as permissões de que ela precisa, e uma data de expiração a cada chave de API. Veja [Permissões](/docs/permissions/index).
 
@@ -188,7 +185,7 @@ Ele imprime `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the 
 
 Guarde uma cópia da chave com os seus backups: o `npm run backup` salva o banco de dados, e um banco de dados restaurado precisa do mesmo `ENCRYPTION_SECRET`.
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+Para rotacionar uma chave guardada em um arquivo sem colocar a chave antiga de volta no `config.env`, copie a chave antiga para um segundo arquivo de segredo, monte-o para o app e, enquanto a rotação estiver em andamento, defina `ENCRYPTION_SECRET_PREVIOUS_FILE` no `config.env` com o caminho dele.
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` e os segredos `GLOBAL_EMAIL_` passam para um arquivo do mesmo jeito, sem o ingress: só o app os lê. Mantenha `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` e `VALKEY_PASSWORD` no `config.env`: o ingress, as sondas, e o ClickHouse e o Valkey que o Docker Compose executa também os leem de lá.
 
@@ -217,7 +214,7 @@ extraEnv:
 
 Os `extraVolumes`, `extraVolumeMounts` e `extraEnv` de nível superior chegam a todo serviço que lê esses segredos, então cada um lê a mesma chave. O chart continua definindo o `ENCRYPTION_SECRET` a partir do Secret dele: o arquivo prevalece, e o log de cada pod nomeia o arquivo ao iniciar.
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+Para rotacionar uma chave montada a partir do seu cofre de segredos sem copiar a chave antiga para um Secret do Kubernetes, monte a chave antiga como um segundo arquivo (como `/mnt/secrets/encryption-secret-previous`) e defina `encryptionSecretRotation.previousSecret.file` com o caminho dele. O chart define `ENCRYPTION_SECRET_PREVIOUS_FILE` em cada pod e no Job de rotação.
 
 Com `ONEUPTIME_SECRET_FILE`, o `helm test`, o CronJob do doctor e o relatório de backups do CloudNativePG leem a chave do cluster do mesmo arquivo, então o chart também monta nos pods deles o volume que o contém. Os dois CronJobs rodam com service accounts próprias, `<release>-doctor` e `<release>-postgresql-cnpg-backup-report`: um cofre que libera service accounts pelo nome precisa liberar essas também.
 
@@ -307,7 +304,7 @@ Onde a criptografia validada pelo FIPS 140 é exigida:
 Quando o ingress nginx do OneUptime termina TLS (para páginas de status em domínios próprios ou para o endereço da sua instalação com `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), ele usa `TLSv1.2 TLSv1.3` por padrão e prioriza grupos híbridos pós-quânticos ML-KEM antes do fallback ECDHE clássico:
 
 - **Grupos híbridos padrão:** `X25519MLKEM768`, `SecP256r1MLKEM768` e `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combinado com X25519 / NIST P-256 / P-384 clássico), com fallback automático para `X25519`, `prime256v1`, `secp384r1` e `secp521r1` para clientes que não anunciam grupos híbridos.
-- **TLS 1.3 estrito ou grupos personalizados:** Defina `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` no Helm) para desabilitar TLS 1.2, ou substitua `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` no Helm) para personalizar a lista de grupos do OpenSSL. Protocolos obsoletos (`TLSv1`, `TLSv1.1`, `SSLv3`) nunca são aceitos. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **TLS 1.3 estrito ou grupos personalizados:** Defina `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` no Helm) para desabilitar TLS 1.2, ou substitua `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` no Helm) para personalizar a lista de grupos do OpenSSL. Protocolos obsoletos (`TLSv1`, `TLSv1.1`, `SSLv3`) nunca são aceitos. O ingress só oferece os grupos que o OpenSSL usado pelo nginx dele conhece, na ordem que você definiu, e o log dele nomeia os que ficaram de fora, como os grupos ML-KEM antes do OpenSSL 3.5, ou um erro de digitação: se ele não conhecer nenhum, oferece `auto`, a escolha do próprio OpenSSL.
 - **Observabilidade e verificação:** Cada linha HTTPS no log de acesso do ingress registra `tls_proto`, `tls_cipher` e `tls_group` (`$ssl_curve`), permitindo auditar quanto tráfego negocia ML-KEM híbrido versus ECDHE clássico. Você também pode testar um endpoint ativo com OpenSSL 3.5+:
 
 ```bash
@@ -320,7 +317,7 @@ Isso protege o acordo de chaves TLS 1.3 contra coleta de tráfego para descripto
 
 | Requisito | Onde é atendido |
 | --- | --- |
-| Contêineres rodam sem root, sem escalonamento de privilégios, com capabilities removidas | Os contextos de segurança de `app`, `worker` e `telemetryWriter`, como acima; os padrões da Sonda |
+| Contêineres rodam sem root, sem escalonamento de privilégios, com capabilities removidas | Os padrões do chart do Helm, e `platform.preset: restricted` para os bancos de dados e o Runner global |
 | Nenhuma conexão de saída desnecessária | Os values para instalações air-gapped, e as suas políticas de rede |
 | Transporte criptografado | TLS no seu balanceador de carga ou ingress |
 | Login centralizado, autenticação multifator | SSO com **Exigir SSO para entrar**, os fatores do seu provedor de identidade |

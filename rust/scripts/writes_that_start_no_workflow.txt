@@ -11,20 +11,8 @@ ee/Rust/ou-ee/src/pg_marketplace/seed.rs
   seed_maintenance_postmortem_and_role_defaults: INSERT ScheduledMaintenanceState, IncidentPostmortemStatus, IncidentRole - the project is new: it has no workflow yet
   seed_security_case_defaults: INSERT SecurityCasePriority, SecurityCaseStatus - the project is new: it has no workflow yet
 
-rust/crates/ou-admin/src/admin_self_monitoring/setup.rs
-  create_self_monitoring_project: INSERT Team, TeamPermission, TeamMember, MonitorStatus, AlertSeverity, IncidentSeverity - the project is new: it has no workflow yet
-  create_dashboard: INSERT Dashboard - the project is new: it has no workflow yet
-  create_starter_monitors: INSERT Monitor - the project is new: it has no workflow yet
-
-rust/crates/ou-ai/src/code_fix/fix_pull_request_read.rs
-  close_action_items_of: UPDATE IncidentPostmortemActionItem - Node: PostmortemActionItemCodeTasks.onPullRequestMerged, without hooks
-
 rust/crates/ou-ai/src/investigation.rs
   release_first_responder_holds_in_pg_with_feed: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.claimWaitingRun, raw SQL
-
-rust/crates/ou-ai/src/investigation_coverage.rs
-  try_cover_alert: UPDATE Alert - Node: InvestigationEligibility.recordSkipped, without hooks
-  post_report_to_covered_alerts_with_feeds: INSERT AlertInternalNote - Node writes no such note
 
 rust/crates/ou-ai/src/investigation_start.rs
   skip: UPDATE {} - Node: InvestigationEligibility.recordSkipped, without hooks
@@ -41,10 +29,6 @@ rust/crates/ou-ai/src/store/pipelines_pg/insights_and_security.rs
 rust/crates/ou-app/src/workers/monitor_test_results.rs
   run: UPDATE MonitorTest - Node: MonitorTestService.mergeStepProbeResponse, raw SQL
 
-rust/crates/ou-auth/src/leave_cleanup.rs
-  soft_delete_project_user_rows: DELETE {table} - only tests call it
-  cleanup_user_on_project_leave: UPDATE OnCallDutyPolicyTimeLog - only tests call it
-
 rust/crates/ou-auth/src/pg_store/sso_private.rs
   pg_consume_private_user_magic_link: UPDATE {} - Node: StatusPagePrivateUserService.consumeMagicLinkToken, raw SQL
   pg_upgrade_private_user_password_hash: UPDATE {users} - Node: DatabaseService.verifyHashedColumnValue, without hooks
@@ -52,9 +36,7 @@ rust/crates/ou-auth/src/pg_store/sso_private.rs
   pg_create_private_session: INSERT {sessions} - the sessions of private users have no workflows
   pg_renew_private_session: UPDATE {sessions} - the sessions of private users have no workflows
   pg_end_private_session: UPDATE {} - the sessions of private users have no workflows
-  pg_revoke_all_private_sessions: UPDATE {sessions} - the sessions of private users have no workflows
   pg_revoke_private_session: UPDATE {} - the sessions of private users have no workflows
-  pg_create_private_session: INSERT {sessions} - the sessions of private users have no workflows
 
 rust/crates/ou-base-api/src/pg_auth/api_keys.rs
   replace_hash: UPDATE {table} - Node: RehashOnUse.replaceHash, raw SQL
@@ -86,9 +68,6 @@ rust/crates/ou-domain-core/src/infra_jobs/connection_reads/mod.rs
   claim: UPDATE {table} - the connections have no workflows
   release: UPDATE {table} - the connections have no workflows
 
-rust/crates/ou-domain-core/src/monitors_probes/global_probe_follow_up.rs
-  refresh_probe_status: UPDATE Monitor - Node: MonitorService.syncProbeMonitorsSetBased, raw SQL
-
 rust/crates/ou-domain-core/src/network_alert_policy_engine/while_off.rs
   write: UPDATE Monitor - only whileAlertPolicyIsOff, which the model does not have; the update it is written with starts them
   turn_off_with_policy: UPDATE Monitor - only whileAlertPolicyIsOff, which the model does not have
@@ -102,9 +81,6 @@ rust/crates/ou-domain-core/src/pg_store/channels.rs
 
 rust/crates/ou-domain-core/src/pg_store/monitors/helpers.rs
   write_timeline_row: INSERT MonitorStatusTimeline - run_monitor_status_change_side_effects starts them
-
-rust/crates/ou-domain-core/src/pg_store/monitors/mod.rs
-  save_monitor_timeline: DELETE MonitorStatusTimeline - only tests call it
 
 rust/crates/ou-domain-core/src/pg_store/monitors/templates_probes.rs
   upsert_monitor_template_impl: UPDATE MonitorTemplate - the template is saved as it was: it changes nothing
@@ -160,7 +136,6 @@ rust/crates/ou-domain-incidents/src/hooks/lifecycle/model_hooks.rs
   on_create_success: UPDATE Incident - Node: AlertIncidentRuleEngineService.linkAlertToExistingIncident, raw SQL
 
 rust/crates/ou-domain-incidents/src/hooks/oncall/mod.rs
-  on_update_success: UPDATE OnCallDutyPolicyTimeLog - Node leaves the times of an archived policy open
   on_delete_success: DELETE {cascade_table} - Node: the cascade of a deleted policy
   on_delete_success: UPDATE OnCallDutyPolicyExecutionLog - Node: the cascade of a deleted policy takes its runs
   record_place_of_runs_on_rule: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.recordPlaceOfRunsOnRule, raw SQL
@@ -169,11 +144,11 @@ rust/crates/ou-domain-incidents/src/hooks/oncall/schedules_and_holidays.rs
   on_update_success: UPDATE OnCallDutyPolicySchedule - only that the roster is to be worked out again; store_roster writes it
   on_delete_success: DELETE {cascade_table} - Node: the cascade of a deleted schedule
 
+rust/crates/ou-domain-incidents/src/hooks/records/acknowledgements.rs
+  write_as_timelines_say: UPDATE {table} - part of the change of state it is written with, which starts them; what the job puts right later is old news
+
 rust/crates/ou-domain-incidents/src/hooks/records/helpers.rs
   release_created_notification: UPDATE {table} - Node: releaseCreatedNotificationHeldForOwners of both services, without hooks
-
-rust/crates/ou-domain-incidents/src/hooks/records/mod.rs
-  cancel_active_on_call_runs_for_records: UPDATE OnCallDutyPolicyExecutionLog - Node: the cascade of a deleted record takes its runs
 
 rust/crates/ou-domain-incidents/src/hooks/records/moves_of_many.rs
   write_lines: INSERT {timeline} - told by go_on_with_line
@@ -181,7 +156,6 @@ rust/crates/ou-domain-incidents/src/hooks/records/moves_of_many.rs
   write_states: UPDATE {table} - told by announce_moves
 
 rust/crates/ou-domain-incidents/src/hooks/records/record_hooks.rs
-  on_delete_success: DELETE {member_table} - Node: the cascade of a deleted incident or alert takes its members
   page_and_group_created: UPDATE Alert - Node: AlertService.releaseCreatedNotificationHeldForOwners, without hooks
 
 rust/crates/ou-domain-incidents/src/hooks/records/state_moves.rs
@@ -190,20 +164,17 @@ rust/crates/ou-domain-incidents/src/hooks/records/state_moves.rs
 rust/crates/ou-domain-incidents/src/incidents_api/episodes_alerts.rs
   finalize_episode_members_added: UPDATE {member_table_name} - only without the server's service, which the server always sets
 
-rust/crates/ou-domain-incidents/src/live_ai.rs
-  start_code_task_for_caller: UPDATE IncidentPostmortemActionItem - Node: PostmortemActionItemCodeTasks.start, without hooks
+rust/crates/ou-domain-incidents/src/live_notifications/held.rs
+  log_held: INSERT {table} - told by announce
 
 rust/crates/ou-domain-incidents/src/pg/incidents/records_notes.rs
   upsert_state_impl: INSERT {table} - only tests call it
-  save_timeline_row_impl: INSERT {table} - only tests call it
-  set_record_current_state_impl: UPDATE {parent} - only tests call it
   upsert_incident_impl: INSERT Incident - only without the server's service, which the server always sets
   upsert_alert_impl: INSERT Alert - only tests call it
   upsert_episode_impl: INSERT {table} - only tests call it
   add_episode_member_impl: INSERT {members} - only without the server's service, which the server always sets
   add_episode_member_impl: UPDATE {records}, {table} - only without the server's service, which the server always sets
   upsert_note_impl: INSERT {table} - only tests call it
-  append_feed_items_impl: INSERT {table} - only tests call it
   upsert_action_item_impl: INSERT IncidentPostmortemActionItem - only without the server's service, which the server always sets
   upsert_video_call_impl: INSERT IncidentVideoCall - the server only changes a call with it, and only its create and delete have workflows
 
@@ -218,7 +189,6 @@ rust/crates/ou-domain-incidents/src/pg/incidents/who_told_ai.rs
   upsert_monitor_impl: INSERT Monitor, StatusPageResource - only tests call it
   upsert_monitor_impl: DELETE StatusPageResource - only tests call it
   upsert_status_page_impl: INSERT StatusPage - only tests call it
-  add_who_was_told_impl: INSERT EmailLog, SmsLog, CallLog, PushNotificationLog, WhatsAppLog, TelegramLog, WebhookLog, WorkspaceNotificationLog - only tests call it
 
 rust/crates/ou-domain-incidents/src/pg/oncall/execution_logs.rs
   add_fire_drill_impl: UPDATE OnCallDutyPolicyExecutionLog - a page of a fire drill starts none (OnCallDutyPolicyExecutionLogService.onTriggerWorkflow)
@@ -253,7 +223,6 @@ rust/crates/ou-domain-incidents/src/pg/oncall/readiness_ladder.rs
 
 rust/crates/ou-domain-incidents/src/policy_runs/acknowledgement_clocks.rs
   start_clocks: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.startAcknowledgementTimeoutClocks, raw SQL
-  stop_clocks_of_record: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.stopAcknowledgementTimeoutClock, without hooks
   stop_clocks_of_records: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.stopAcknowledgementTimeoutClock, without hooks
 
 rust/crates/ou-domain-incidents/src/policy_runs/ai_holds.rs
@@ -279,7 +248,6 @@ rust/crates/ou-domain-incidents/src/policy_runs/shift_reminders.rs
   renew_calendar_feeds: UPDATE OnCallDutyPolicySchedule - Node: OnCallDutyPolicyScheduleService.bumpShiftConfigVersion, without hooks
 
 rust/crates/ou-domain-incidents/src/postmortem_drafts.rs
-  write_one: UPDATE Incident - Node: IncidentService.endPostmortemDraftWait, raw SQL
   end_wait: UPDATE Incident - Node: IncidentService.endPostmortemDraftWait, raw SQL
 
 rust/crates/ou-domain-incidents/src/record_on_call/ended.rs
@@ -287,7 +255,6 @@ rust/crates/ou-domain-incidents/src/record_on_call/ended.rs
 
 rust/crates/ou-domain-incidents/src/record_on_call/mod.rs
   schedule_single_candidate_policy: UPDATE OnCallDutyPolicyExecutionLog - why a new run waits, right after its create, which starts them; Node writes both at once
-  end_runs: UPDATE OnCallDutyPolicyExecutionLog - told by tell_runs_ended
   reevaluate_waiting_runs_on_record_change_with_feed: UPDATE OnCallDutyPolicyExecutionLog - Node: OnCallDutyPolicyExecutionLogService.claimWaitingRun, raw SQL
 
 rust/crates/ou-domain-incidents/src/record_on_call/rules.rs
@@ -329,13 +296,6 @@ rust/crates/ou-domain-platform/src/data_observability/store_routes.rs
 
 rust/crates/ou-domain-platform/src/data_security/ai/analysis.rs
   write: UPDATE DataSecurityIssue - Node: DataSecurityIssueAnalysis.write, without hooks
-
-rust/crates/ou-domain-platform/src/data_security/ai/impact_assessment.rs
-  draft_impact_assessment_for_person: UPDATE DataStore - Node: ImpactAssessmentDrafter.draftForPerson, without hooks
-  edit_impact_assessment_part: UPDATE DataStore - Node: ImpactAssessmentDrafter.editPart, without hooks
-
-rust/crates/ou-domain-platform/src/data_security/ai/record_draft.rs
-  draft_store_record_inner: UPDATE DataStore - Node: RecordOfProcessingDrafter.draft, without hooks
 
 rust/crates/ou-domain-platform/src/data_security/ai/shared_document.rs
   write_where_unchanged: UPDATE {table} - Node: ImpactAssessmentDrafter and RecordOfProcessingDrafter, without hooks
@@ -412,9 +372,6 @@ rust/crates/ou-domain-platform/src/security_case_ai_hold.rs
   start_hold: UPDATE SecurityCase - Node: SecurityCaseAiHold.startHold, without hooks
   end_hold: UPDATE SecurityCase - Node: SecurityCaseAiHold.endHold, without hooks
 
-rust/crates/ou-domain-platform/src/security_case_ai_look/action_log.rs
-  keep_closing_note: UPDATE SecurityCase - Node: SecurityCaseResponseLook.writeClosingReport, without hooks
-
 rust/crates/ou-domain-platform/src/security_case_ai_look/mod.rs
   stands: UPDATE SecurityCase - Node: SecurityCaseResponseLook.setWhereItStands, without hooks
 
@@ -425,7 +382,6 @@ rust/crates/ou-domain-platform/src/security_case_ai_response.rs
   nudge_ai_look_now: UPDATE SecurityCase - Node: SecurityCaseResponseNudge.lookNow, without hooks
   hand_to_people_inner: UPDATE SecurityCase, SecurityCase - Node: SecurityCaseHandOff.handToPeople, without hooks
   start_look: UPDATE SecurityCase - Node: SecurityCaseResponse.startLook, without hooks
-  stop_case_for_product_off: UPDATE SecurityCase - Node: SecurityCaseResponseProductOff.stopCase, without hooks
   start_due_looks: UPDATE SecurityCase - Node: SecurityCaseResponse.startDueLooks, without hooks
   approve_action: UPDATE SecurityCase - Node: SecurityCaseResponseToolkit.doDirectly, without hooks
   stop_working: UPDATE SecurityCase - Node: SecurityCaseResponseProductOff.stopCase, without hooks
@@ -433,20 +389,11 @@ rust/crates/ou-domain-platform/src/security_case_ai_response.rs
 rust/crates/ou-domain-platform/src/security_case_ai_triage/mod.rs
   write: UPDATE SecurityCase - told by keep
 
-rust/crates/ou-domain-platform/src/security_case_incident_links.rs
-  declare_incident_for_case: UPDATE SecurityCase - Node: SecurityPlaybookActions.declareIncidentForCase, without hooks
-
 rust/crates/ou-domain-platform/src/security_case_ingest.rs
-  add_detection: UPDATE SecurityCase - Node: SecurityCaseIngest.addDetection, without hooks
   record_repeat: UPDATE SecurityCase - Node: SecurityCaseIngest.recordRepeat, without hooks
   join_case: UPDATE SecurityCase - Node: SecurityCaseIngest.addDetection, without hooks
 
-rust/crates/ou-domain-platform/src/security_case_notifications/handlers.rs
-  notify_priority_reached: UPDATE SecurityCase - Node: SecurityCaseNotifications.notifyPriorityReached, without hooks
-  notify_ai_hold_ended: UPDATE SecurityCase - Node: SecurityCaseNotifications.notifyAiHoldEnded, without hooks
-
 rust/crates/ou-domain-platform/src/security_case_step_checks/runner.rs
-  nudge_ai_response: UPDATE SecurityCase - Node: SecurityCaseResponseNudge.lookNow, without hooks
   cas_case_next_step_check_at: UPDATE SecurityCase - Node: SecurityCaseStepCheckRunner.checkCase, without hooks
 
 rust/crates/ou-domain-platform/src/security_case_targets.rs
@@ -456,14 +403,12 @@ rust/crates/ou-domain-platform/src/security_data_hooks/content_scans_due.rs
   write: UPDATE DataStore - due now; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/security_data_hooks/detection_rule.rs
-  on_update_success: UPDATE DetectionRule - Node: DetectionRuleService.onUpdateSuccess, without hooks
   write: UPDATE DetectionRule - Node: DetectionRuleService.onUpdateSuccess, without hooks
 
 rust/crates/ou-domain-platform/src/security_data_hooks/probe_stores.rs
   make_due_now: UPDATE DataStore - due now; the end of the scan tells when it is due next
 
 rust/crates/ou-domain-platform/src/security_data_hooks/security_case.rs
-  apply_case_stamps_without_hooks: UPDATE SecurityCase - Node: SecurityCaseService.recordChanges, without hooks
   write_case_stamps: UPDATE SecurityCase - Node: SecurityCaseService.recordChanges, without hooks
 
 rust/crates/ou-domain-platform/src/security_data_hooks/security_case_step_checks.rs
@@ -474,12 +419,6 @@ rust/crates/ou-domain-platform/src/security_data_hooks/security_case_task.rs
 
 rust/crates/ou-domain-platform/src/security_data_hooks/slo_hooks.rs
   schedule_slo_immediate_evaluation: UPDATE ServiceLevelObjective - only when to measure next, after an edit that started its own
-
-rust/crates/ou-domain-platform/src/security_playbook_ai_fix.rs
-  fix_grouped_case_issues: UPDATE DataSecurityIssue - Node keeps the task of a group's fix on the group, which has no workflows
-
-rust/crates/ou-domain-platform/src/security_playbook_decision.rs
-  nudge_ai_look_now: UPDATE SecurityCase - Node: SecurityCaseResponseNudge.lookNow, without hooks
 
 rust/crates/ou-domain-platform/src/security_threats_waiting.rs
   tell_page: UPDATE {table} - the sources of security events have no workflows
@@ -499,7 +438,6 @@ rust/crates/ou-domain-platform/src/security_user_erasure/rederive.rs
 
 rust/crates/ou-domain-platform/src/slo_evaluator/mod.rs
   measure_event_sli: UPDATE ServiceLevelObjective - Node: EvaluateSlos.measureRequestSlo, without hooks
-  stamp_status_notification: UPDATE ServiceLevelObjective - Node: the job Slo:EvaluateSlos, without hooks
 
 rust/crates/ou-domain-platform/src/slo_evaluator/records_and_feed.rs
   stamp_cadence: UPDATE ServiceLevelObjective - Node: EvaluateSlos.evaluateSlo, without hooks
@@ -546,7 +484,6 @@ rust/crates/ou-model-hooks/src/monitor_rules/slos.rs
 
 rust/crates/ou-model-hooks/src/owner_feeds.rs
   forget_automatic_assignments: UPDATE {resource_table} - DatabaseServer and MessageQueue have no workflows
-  record_automatic_assignments: UPDATE {resource_table} - DatabaseServer and MessageQueue have no workflows
   record_automatic_assignments_in: UPDATE {resource_table} - DatabaseServer and MessageQueue have no workflows
 
 rust/crates/ou-model-hooks/src/probe_flags.rs
@@ -556,7 +493,6 @@ rust/crates/ou-model-hooks/src/resource_ai_access/last_command.rs
   record: UPDATE {table} - the clusters and hosts that OneUptime AI works in have no workflows
 
 rust/crates/ou-model-hooks/src/resource_defaults/monitor_lifecycle_helpers.rs
-  reschedule_telemetry_monitor: UPDATE Monitor - Node: MonitorService.rescheduleTelemetryMonitor, without hooks
   write_next_check: UPDATE Monitor - Node: MonitorService.rescheduleTelemetryMonitor, without hooks
 
 rust/crates/ou-model-hooks/src/resource_defaults/oncall_schedule_layers.rs
@@ -577,9 +513,6 @@ rust/crates/ou-model-hooks/src/state_lists.rs
 
 rust/crates/ou-model-hooks/src/state_order_guard.rs
   write_changes: UPDATE {table_name} - Node: ListOrderMaintainer.writeChanges, without hooks
-
-rust/crates/ou-model-hooks/src/defaults.rs
-  apply_dropdown_renames: UPDATE {tbl} - Node: CustomFieldOptionRename.moveCustomFieldOptionValues, raw SQL
 
 rust/crates/ou-model-hooks/src/defaults/custom_field_mapping.rs
   fill_in_page: UPDATE {0} - Node: CustomFieldMappingService.restampRecords, without hooks
@@ -621,28 +554,22 @@ rust/crates/ou-monitor/src/telemetry_monitor.rs
 rust/crates/ou-monitor/src/telemetry_monitor/telemetry_query.rs
   repair_former_telemetry_queries: UPDATE {table} - repairs what an earlier build of the server kept, as a migration does
 
+rust/crates/ou-notifications/src/held_messages.rs
+  write_on_pages: UPDATE {table} - none of its tables has workflows
+  write_in_log: UPDATE {table} - a workflow can wait for the new log of a message only
+
 rust/crates/ou-notifications/src/project_notices.rs
   note_told: UPDATE {table} - a project's senders have no workflows
 
 rust/crates/ou-notifications/src/project_sending.rs
   write_down: UPDATE {table} - a project's senders have no workflows
-  record_project_sending_outcome: UPDATE {table} - a project's senders have no workflows
 
 rust/crates/ou-notifications/src/router/incoming_call.rs
   write_call_log: UPDATE IncomingCallLog - told by announce_call_log
 
-rust/crates/ou-notifications/src/router/stores/pg_store.rs
-  create_workspace_log: INSERT WorkspaceNotificationLog - only routes of the cluster key, which nothing of the server calls
-
-rust/crates/ou-notifications/src/sending_health.rs
-  record_project_sending_outcome: UPDATE {table}, {table}, {table} - a project's senders have no workflows
-
 rust/crates/ou-realtime/src/postmortem/pg_store.rs
   write_note_directly: UPDATE Incident, Incident - only for a store without the server's service
   write_session_records: INSERT IncidentFeed - told by settle
-
-rust/crates/ou-runbook/src/pg_store/agents_and_secrets.rs
-  upsert_runbook_variable: INSERT RunbookVariable - only tests call it
 
 rust/crates/ou-runbook/src/pg_store/ai_agent_place.rs
   refuse_place_of_agent: UPDATE {} - agents have no workflows
@@ -687,9 +614,6 @@ rust/crates/ou-workers/src/consumers/probe_ingest_queues/collections.rs
 rust/crates/ou-workers/src/consumers/probe_ingest_queues/handlers.rs
   handle_connection_test: UPDATE {table} - the connection tests have no workflows
 
-rust/crates/ou-workers/src/consumers/probe_ingest_queues/mod.rs
-  handle_agentless_collection: UPDATE {table} - none of its tables has workflows
-
 rust/crates/ou-workers/src/executors/ai_and_platform/presented_keys.rs
   protect_target_in_place: UPDATE {table}, {table} - Node: PresentedKeysInPlace.updateRow, raw SQL
   repair_target_lookup_hashes: UPDATE {table} - Node: PresentedKeysInPlace.updateRow, raw SQL
@@ -704,9 +628,6 @@ rust/crates/ou-workers/src/executors/domain_sweeps.rs
 
 rust/crates/ou-workers/src/executors/former_monitor_logs.rs
   copy: INSERT {TABLE} - a statement for ClickHouse
-
-rust/crates/ou-workers/src/executors/incidents.rs
-  sync_single_episode_texts: UPDATE {episode_table} - told by purge_project_resolved_episodes_and_refresh
 
 rust/crates/ou-workers/src/executors/monitor_status_timelines.rs
   repair_stale_open_rows_batch: UPDATE MonitorStatusTimeline - Node: MonitorStatusTimelineReconciler.repairStaleOpenRowsBatch, raw SQL
@@ -728,16 +649,8 @@ rust/crates/ou-workers/src/executors/retention/mod.rs
 rust/crates/ou-workers/src/executors/scheduled_maintenance.rs
   change_scheduled_maintenance_state: UPDATE ScheduledMaintenanceStateTimeline - the timeline's hook ends the row before through the service; this one only finds rows left open earlier
 
-rust/crates/ou-workers/src/executors/status_page_subscribers/added_pages.rs
-  record_told_pages: UPDATE Incident - the status of the same notification, written right after it, starts them (settle_notification_status); Node writes both at once
-
 rust/crates/ou-workers/src/executors/status_page_subscribers/delivery.rs
-  query_subscribers_batch: UPDATE StatusPageSubscriber - Node: StatusPageSubscriberService.fillMissingUnsubscribeTokens, raw SQL
-  checkpoint_incident_notified_page: UPDATE Incident - Node: recordNotifiedStatusPagesSoFar of SendNotificationToSubscribers, without hooks
   query_subscribers: UPDATE StatusPageSubscriber - Node: StatusPageSubscriberService.fillMissingUnsubscribeTokens, raw SQL
-
-rust/crates/ou-workers/src/executors/status_page_subscribers/event_payload.rs
-  claim_pending_row: UPDATE {table}, {table} - Node: SubscriberNotificationClaim.claim, without hooks
 
 rust/crates/ou-workers/src/executors/status_page_subscribers/sending.rs
   claim: UPDATE {table}, {table} - Node: SubscriberNotificationClaim.claim, without hooks
@@ -761,6 +674,3 @@ rust/crates/ou-workers/src/executors/telemetry/recording_rules.rs
 rust/crates/ou-workers/src/user_notifications/what_became.rs
   update: UPDATE {table} - a workflow can wait for the new log of a message only
   write: INSERT TelegramLog - told by until_taken
-
-rust/crates/ou-workflow/src/model_store.rs
-  create_one_with_misc: UPDATE Incident - part of the create before it, which starts them

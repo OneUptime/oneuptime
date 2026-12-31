@@ -18,9 +18,18 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 
 type OpenFunction = (page: Page, query: string) => Promise<void>;
 
+/*
+ * Until the library that drags the options has arrived, they are drawn
+ * without it, and then once more (DragAndDropLoader): the editor is open
+ * when its rows can be dragged.
+ */
 const open: OpenFunction = async (page: Page, query: string): Promise<void> => {
   await page.goto(`/?${query}`);
   await expect(page.getByTestId("dropdown-option-value-0")).toBeVisible();
+  await expect(page.getByTestId("dropdown-option-row-0")).toHaveAttribute(
+    "data-rbd-draggable-id",
+    /./,
+  );
 };
 
 type OptionValuesFunction = (page: Page) => Promise<Array<string>>;

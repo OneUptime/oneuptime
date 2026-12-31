@@ -1,6 +1,6 @@
 # IoT-apparaten
 
-OneUptime monitort vloten van IoT-apparaten — sensoren, gateways, controllers en edge-boxen — op basis van een kleine set `iot_*`-metrics die ze sturen. Het groepeert de apparaten in vloten, houdt een inventaris bij van de apparaten van elke vloot en toont hun batterij, signaal, temperatuur, CPU, geheugen en beschikbaarheid in grafieken. Er is geen OneUptime-agent om op een apparaat te installeren: apparaten sturen standaard OpenTelemetry, of publiceren naar het MQTT-endpoint van OneUptime. [IoT-apparaatmonitors](/docs/monitor/iot-device-monitor) waarschuwen op basis van wat ze sturen.
+OneUptime monitort vloten van IoT-apparaten — sensoren, gateways, controllers en edge-boxen — op basis van een kleine set `iot_*`-metrics die ze sturen. Het groepeert de apparaten in vloten, houdt een inventaris bij van de apparaten van elke vloot en toont hun batterij, signaal, temperatuur, CPU, geheugen en beschikbaarheid in grafieken. Er is geen OneUptime-agent om op een apparaat te installeren: apparaten sturen standaard OpenTelemetry, of publiceren naar het MQTT-endpoint van OneUptime. [IoT-apparaatmonitoren](/docs/monitor/iot-device-monitor) waarschuwen op basis van wat ze sturen.
 
 :::cards
 - [Kiezen hoe je verstuurt](#kiezen-hoe-je-verstuurt): Een OpenTelemetry-SDK, een gatewaycollector of MQTT.
@@ -11,7 +11,7 @@ OneUptime monitort vloten van IoT-apparaten — sensoren, gateways, controllers 
 
 ## Hoe het werkt
 
-Elke meting hoort bij een vloot en een apparaat. OneUptime maakt de vloot aan bij de eerste meting, voegt elk nieuw apparaat toe aan de inventaris van de vloot en werkt de laatste waarden van het apparaat daarna bij elke meting bij. Metingen die via OpenTelemetry en via MQTT worden verstuurd, voeden dezelfde vloten, inventaris, grafieken en monitors.
+Elke meting hoort bij een vloot en een apparaat. OneUptime maakt de vloot aan bij de eerste meting, voegt elk nieuw apparaat toe aan de inventaris van de vloot en werkt de laatste waarden van het apparaat daarna bij elke meting bij. Metingen die via OpenTelemetry en via MQTT worden verstuurd, voeden dezelfde vloten, inventaris, grafieken en monitoren.
 
 ```mermaid title="Van je apparaten naar een vloot in OneUptime"
 flowchart TB
@@ -19,7 +19,7 @@ flowchart TB
     devices -->|"OTLP"| gateway["De collector van<br/>een gateway"]
     gateway -->|"OTLP"| oneuptime
     devices -->|"MQTT"| oneuptime
-    oneuptime --> fleet["De vloot: apparaten,<br/>grafieken en monitors"]
+    oneuptime --> fleet["De vloot: apparaten,<br/>grafieken en monitoren"]
 ```
 
 ## Hoe OneUptime IoT modelleert
@@ -32,7 +32,7 @@ flowchart TB
 | `iot.fleet.name` | Resource | Ja | De vloot waartoe het apparaat behoort. Die wordt de OneUptime-service `iot/<fleet>`. |
 | `device.id` | Elk datapunt | Ja | Een stabiele ID voor het apparaat, uniek binnen zijn vloot. |
 | `iot.device.kind` | Elk datapunt | Nee | De apparaatklasse, zoals `Device`, `Sensor` of `Gateway`. Standaard `Device`. |
-| `iot.device.type` | Elk datapunt | Nee | Een fijner type of model om monitors op te filteren, zoals `temp-sensor`. |
+| `iot.device.type` | Elk datapunt | Nee | Een fijner type of model om monitoren op te filteren, zoals `temp-sensor`. |
 | `iot.device.firmware` | Elk datapunt | Nee | De firmwareversie die het apparaat meldt. |
 
 Via MQTT stelt het topic de vloot en het apparaat voor je in.

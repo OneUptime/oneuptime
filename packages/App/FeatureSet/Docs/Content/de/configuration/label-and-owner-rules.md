@@ -40,7 +40,7 @@ Jede Beschriftungs- und Eigentümerregel wird auf dieselbe Weise angelegt, in zw
 
 ### Festlegen, worauf die Regel zutrifft
 
-Im Schritt **Übereinstimmung** steht **Gilt für** bei einer neuen Regel auf allen neuen Ressourcen, etwa **Alle Hosts** bei einer Host-Regel. Um sie einzugrenzen, wählen Sie **Nur Hosts, die den Bedingungen entsprechen** und füllen die Bedingung aus, die sich öffnet; klicken Sie für jede weitere Bedingung, die die Ressource erfüllen muss, auf **Bedingung hinzufügen**. Bei zwei oder mehr Bedingungen wählen Sie **Alle müssen zutreffen** oder **Eine muss zutreffen**.
+Im Schritt **Übereinstimmung** steht **Gilt für** bei einer neuen Regel auf allen neuen Ressourcen, etwa **Alle Hosts** bei einer Host-Regel. Um sie einzugrenzen, wählen Sie **Nur Hosts, die den Bedingungen entsprechen** und füllen die Bedingung aus, die sich öffnet; klicken Sie für jede weitere Bedingung, die die Ressource erfüllen muss, auf **Bedingung hinzufügen**. Bei zwei oder mehr Bedingungen wählen Sie **Alle müssen zutreffen** oder **Eine muss zutreffen**. Eine Regel für Vorfälle oder Warnungen kann auch nach **Monitortyp** auswählen, sodass alles, was Ihre Zertifikatsmonitore melden, dieselbe Beschriftung oder dieselben Eigentümer bekommt.
 
 ### Festlegen, was die Regel hinzufügt
 
@@ -61,7 +61,7 @@ Eine neue Regel muss etwas hinzufügen: mindestens eine Beschriftung (oder einen
 
 ### Wie auch immer die Regel angelegt wird
 
-Dasselbe gilt für eine Regel, die über die API, Terraform, einen Workflow oder einen [Import von Beschriftungsregeln](/docs/configuration/label-rule-import-export) angelegt wird: OneUptime lehnt eine neue Regel ab, die nichts hinzufügt, mit einer Meldung, die die auszufüllenden Felder nennt. Die Meldungen sind in jeder Sprache englisch.
+Dasselbe gilt für eine Regel, die über die API, Terraform, einen Workflow oder einen [Import von Beschriftungsregeln](/docs/configuration/label-rule-import-export) angelegt wird: OneUptime lehnt eine neue Regel ab, die nichts hinzufügt, mit einer Meldung, die die auszufüllenden Felder nennt.
 
 | Regel | Meldung |
 | --- | --- |

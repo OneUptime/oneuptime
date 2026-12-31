@@ -74,7 +74,7 @@ Nutzen Sie ihn für das, was nur ein Mensch prüfen oder tun kann: „Bestätige
 
 ### JavaScript
 
-Ein JavaScript-Snippet, das in der JavaScript-Sandbox auf einem [Runbook-Agent](/docs/runbooks/agents) läuft, nicht auf dem OneUptime Worker: auf einem Ihrer eigenen, oder auf einem [globalen Runner](/docs/runbooks/agents#globale-runner), wenn der Schritt keinen wählt.
+Ein JavaScript-Snippet, das in der JavaScript-Sandbox auf einem [Runner](/docs/runbooks/agents) läuft, nicht auf dem OneUptime Worker: auf einem Ihrer eigenen, oder auf einem [globalen Runner](/docs/runbooks/agents#globale-runner), wenn der Schritt keinen wählt.
 
 | Feld | Was es tut | Standard |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Ein Bash-Skript, ausgeführt mit `bash -c <script>` auf einem [Runbook-Agent](/docs/runbooks/agents) in Ihrer eigenen Infrastruktur. Bash läuft nie auf dem OneUptime Worker.
+Ein Bash-Skript, ausgeführt mit `bash -c <script>` auf einem [Runner](/docs/runbooks/agents) in Ihrer eigenen Infrastruktur. Bash läuft nie auf dem OneUptime Worker.
 
 | Feld | Was es tut | Standard |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Ein Schritt läuft als Benutzer `node` (UID 1000) des Images, dessen Home-Verzeichnis `/home/node` ist: Binden Sie die Schlüssel und die Kubeconfig, die Ihre Schritte verwenden, unter `/home/node/.ssh` und `/home/node/.kube` ein, für diesen Benutzer lesbar. Das Image hat die grundlegenden Befehle von Debian sowie `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` und `xz`.
 
-Ist der gewählte Runner offline, wenn der Lauf diesen Schritt erreicht, wartet der Schritt bis zum **Übernahme-Timeout** (standardmäßig 2 Minuten) und schlägt dann wegen Zeitüberschreitung fehl. Fügen Sie unter **Runbooks → Runbook-Agents** einen Agenten hinzu, bevor Sie sich auf einen Bash-Schritt verlassen.
+Ist der gewählte Runner offline, wenn der Lauf diesen Schritt erreicht, wartet der Schritt bis zum **Übernahme-Timeout** (standardmäßig 2 Minuten) und schlägt dann wegen Zeitüberschreitung fehl. Fügen Sie unter **Runbooks → Runner** einen Runner hinzu, bevor Sie sich auf einen Bash-Schritt verlassen.
 
 > [!TIP]
 > Halten Sie Passwörter und Tokens aus dem Skript heraus. Speichern Sie sie als geheime [Runbook-Variablen](/docs/runbooks/variables) und schreiben Sie `{{global.variables.NAME}}` dorthin, wo der Wert hingehört: Der Runner erhält das Skript mit eingesetztem Wert, und die Ausgabe des Schritts zeigt an seiner Stelle `[REDACTED]`.
@@ -276,6 +276,6 @@ Die reagierende Person sieht Schritt 1 laufen, hakt Schritt 2 ab, sieht Schritt 
 :::cards
 - [Ein Runbook ausführen](/docs/runbooks/running): Einen Lauf starten und seine Schritte abschließen, genehmigen oder überspringen.
 - [Runbook-Regeln](/docs/runbooks/rules): Dieses Runbook automatisch bei passenden Vorfällen starten.
-- [Runbook-Agents](/docs/runbooks/agents): Den Runner installieren, den Ihre Skriptschritte brauchen.
+- [Runner](/docs/runbooks/agents): Den Runner installieren, den Ihre Skriptschritte brauchen.
 - [Runbook-Variablen](/docs/runbooks/variables): Hosts, Schlüssel, Passwörter und kubeconfigs aus Ihren Schritten heraushalten.
 :::

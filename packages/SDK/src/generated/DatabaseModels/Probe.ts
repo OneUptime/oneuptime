@@ -154,7 +154,7 @@ export const ProbeDescriptor: DatabaseModelDescriptor<
     iconFileId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     interfaceIpAddresses: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "MonitorAdmin", "MonitorMember", "MonitorViewer", "SettingsAdmin", "SettingsMember", "SettingsViewer", "ReadProjectProbe"] } },
     isGlobalProbe: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, readOnRelation: "every-reader-of-the-relation" },
-    key: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin"], update: TABLE_UPDATE } },
+    key: { type: "Text", sqlType: "varchar", tsType: "string", unique: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin"], update: ["ProjectOwner", "ProjectAdmin"] } },
     lastAlive: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, readOnRelation: "every-reader-of-the-relation", serverOwned: "always", access: { create: TABLE_CREATE, read: TABLE_READ } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: ["ProjectOwner"] } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: ["ProjectOwner"] } },

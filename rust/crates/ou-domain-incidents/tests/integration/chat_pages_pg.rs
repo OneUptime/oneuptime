@@ -704,8 +704,8 @@ async fn a_form_pages_whomever_it_offers() -> TestResult {
 }
 
 /// The form names whom a page to a schedule goes to now, whatever the roster says: whoever covers
-/// for the person on call, unless they are no member of the project, or cover what one policy
-/// pages only. A page from a chat names no policy.
+/// for the person on call, there or everywhere, unless they are no member of the project, or cover
+/// on another schedule or what one policy pages only. A page from a chat names no policy.
 #[tokio::test]
 async fn the_form_names_whom_a_page_to_a_schedule_goes_to() -> TestResult {
     let chat = ou_testkit::or_skip!(Chat::new().await?);
@@ -731,6 +731,9 @@ async fn the_form_names_whom_a_page_to_a_schedule_goes_to() -> TestResult {
     .bind(ADA)
     .execute(&w.pool)
     .await?;
+    // Ada covers for him on the schedule Secondary, whichever policy pages it.
+    let secondary = w.on_call_now("Secondary", BOB).await?;
+    w.away_in(secondary, BOB, Some(ADA), later).await?;
     w.on_call_now("Weekend", FAY).await?;
     w.away(FAY, Some(EVE), later).await?;
 
@@ -740,10 +743,11 @@ async fn the_form_names_whom_a_page_to_a_schedule_goes_to() -> TestResult {
         "Holidays (nobody on call now)",
         "Nightly (Dan Rather on call now)",
         "Office (Bob Kahn on call now)",
+        "Secondary (Ada Lovelace on call now)",
         "Weekend (Fay Wray on call now)",
     ];
     assert_eq!(form.offers()[0], ("On-call schedules", schedules.to_vec()));
-    let paged = ["Dan", "Bob", "Fay"];
+    let paged = ["Dan", "Bob", "Ada", "Fay"];
     for (picked, person) in schedules.into_iter().skip(1).zip(paged) {
         let title = format!("For {person}");
         chat.submit(&form, &[picked], &title).await?;
@@ -807,6 +811,41 @@ async fn a_page_tells_a_channel_nobodys_address() -> TestResult {
     for told in [shown, feed] {
         assert!(!told.contains('@') && !told.contains("Eve Curie"), "{told}");
     }
+    Ok(())
+}
+
+/// An on-call rule starts a policy as soon as the new alert is there, and the policy may have
+/// paged before the channel is kept for the alert: the channel shows it all the same.
+#[tokio::test]
+async fn a_channel_shows_a_policy_that_paged_before_it_was_kept() -> TestResult {
+    let chat = ou_testkit::or_skip!(Chat::new().await?);
+    let w = &chat.on_call;
+    let kept_slowly = r#"CREATE FUNCTION slowly() RETURNS trigger LANGUAGE plpgsql AS
+            $$ BEGIN PERFORM pg_sleep(2); RETURN NEW; END $$;
+        CREATE TRIGGER slowly BEFORE INSERT ON "WorkspaceLiveMessage"
+            FOR EACH ROW WHEN (NEW."messageId" = '') EXECUTE FUNCTION slowly();"#;
+    run_sql(&w.pool, kept_slowly.to_string()).await?;
+    let policy = w.policy("Primary", &[(&[BOB], 5)]).await?;
+
+    chat.command("U0ADA", OPS, "page <@U0BOB|bob> Checkout is slow")
+        .await?;
+    let alert = w.alert_called("Checkout is slow").await?;
+    w.wait_for_people(Kind::Alert, alert, 1).await?;
+    w.start_policy(Kind::Alert, alert, policy, &InteractionProps::root())
+        .await?;
+    // Nothing more happens to the policy's run that would show it: Bob is paged already.
+    w.settle().await;
+
+    let shown = until("both runs", || async {
+        let shown = chat.slack.shown_in(OPS);
+        Ok((shown.len() == 2).then(|| shown.join("\n\n")))
+    })
+    .await?;
+    assert!(shown.contains("Bob Kahn: paged once · by email"), "{shown}");
+    assert!(
+        shown.contains("Bob Kahn: already paged by Ada Lovelace"),
+        "{shown}"
+    );
     Ok(())
 }
 

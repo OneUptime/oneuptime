@@ -12,7 +12,7 @@ En monitormal er en lagret monitorkonfigurasjon (en type, kriterier, et interval
 
 ## Slik fungerer maler
 
-En mal overvåker ingenting selv. Monitorer opprettes fra den eller kobles til den, og malens side viser dem som **Tilkoblede monitorer**. Når du endrer malen, endres ingenting på de monitorene før du synkroniserer: hver synkroniseringsknapp kopierer én del av malen til hver tilkoblede monitor, og felt du beskytter, beholder hver monitors egen verdi.
+En mal overvåker ingenting selv. Monitorer opprettes fra den eller kobles til den, og malens side viser dem som **Tilkoblede monitorer**. Når du endrer malen, endres ingenting på de monitorene før du synkroniserer: hver synkroniseringsknapp kopierer én del av malen til hver tilkoblede monitor. Det en monitor overvåker, som adressen, forblir dens eget, og det samme gjør feltene du beskytter.
 
 ```mermaid title="En mal og monitorene som er koblet til den"
 flowchart TB
@@ -56,7 +56,7 @@ Malen legges til i listen. Åpne den for å se siden, med et kort for hver del: 
 ## Opprett monitorer fra en mal
 
 - **Ny monitor.** Klikk på **Opprett monitor** i malens rad i listen, eller på **Opprett monitor fra mal** på siden dens. **Opprett monitor** åpner med malens type og innstillinger fylt ut; endre det du trenger, og opprett den. Den nye monitoren er koblet til malen.
-- **Monitorer du allerede har.** Under **Tilkoblede monitorer** klikker du på **Koble til eksisterende monitorer** og velger dem. Med **Bruk malens kriterier og intervall** slått på får de malens kriterier, intervall og sondeenighet når de kobles til; slått av beholder de innstillingene sine til du synkroniserer. En monitor som er koblet til en annen mal, flyttes til denne.
+- **Monitorer du allerede har.** Under **Tilkoblede monitorer** klikker du på **Koble til eksisterende monitorer** og velger dem. Med **Bruk malens kriterier og intervall** slått på får de malens kriterier, intervall og sondeenighet når de kobles til; slått av beholder de innstillingene sine til du synkroniserer. I begge tilfeller beholder hver av dem det den overvåker, som adressen sin. En monitor som er koblet til en annen mal, flyttes til denne.
 
 Verdier som er satt under **Standardverdier for egendefinerte felt**, skrives til hver monitor som opprettes fra malen, også monitorer som regler for automatisk import og varslingspolicyer oppretter fra den.
 
@@ -66,16 +66,27 @@ Verdier som er satt under **Standardverdier for egendefinerte felt**, skrives ti
 
 | Knapp | Kopierer til hver tilkoblede monitor | Lar være |
 | --- | --- | --- |
-| **Synkroniser kriterier til koblede monitorer** | Kriteriene og trinninnstillingene, som mål og forespørselsalternativer, unntatt beskyttede felt | Overvåkingsintervallet, minimum sondeenighet, navnet, beskrivelsen, etikettene og verdiene i egendefinerte felt |
+| **Synkroniser kriterier til koblede monitorer** | Kriteriene og trinninnstillingene, som forespørselshoder og tidsavbrudd, unntatt beskyttede felt | Det hver monitor overvåker, overvåkingsintervallet, minimum sondeenighet, navnet, beskrivelsen, etikettene og verdiene i egendefinerte felt |
 | **Synkroniser intervall til koblede monitorer** | Overvåkingsintervallet og minimum sondeenighet | Kriteriene, navnet, beskrivelsen, etikettene og verdiene i egendefinerte felt |
 | **Synkroniser etiketter til koblede monitorer** | Etikettene, og ingenting annet | Alt annet |
 | **Synkroniser egendefinerte felt til tilknyttede monitorer** | De egendefinerte feltene malen har en standardverdi for, i stedet for det hver monitor hadde | Egendefinerte felt som malen lar stå tomme, og alt annet |
 
-For å synkronisere én monitor klikker du på **Synkroniser fra mal** i raden dens under **Tilkoblede monitorer**. Det kopierer kriteriene og trinninnstillingene (unntatt beskyttede felt), overvåkingsintervallet, minimum sondeenighet og etikettene, og lar monitorens navn, beskrivelse og verdier i egendefinerte felt være. For å koble fra en monitor, se [Koble monitorer fra en mal](#koble-monitorer-fra-en-mal).
+For å synkronisere én monitor klikker du på **Synkroniser fra mal** i raden dens under **Tilkoblede monitorer**. Det kopierer kriteriene og trinninnstillingene (unntatt beskyttede felt), overvåkingsintervallet, minimum sondeenighet og etikettene, og lar det monitoren overvåker, navnet, beskrivelsen og verdiene i egendefinerte felt være. For å koble fra en monitor, se [Koble monitorer fra en mal](#koble-monitorer-fra-en-mal).
 
-Etter en synkronisering sier et sammendrag hvor mange monitorer som ble oppdatert. **Delvis synkronisert** betyr at noen tilkoblede monitorer fortsatt har den forrige konfigurasjonen, som regel fordi tillatelsene dine ikke dekker dem.
+Det en monitor overvåker, er adressen og porten, eller domenet, databasen, verten eller klyngen den handler om. I bekreftelsen av en synkronisering er **Behold det hver monitor overvåker** slått på; slå det av for å kopiere malens mål til monitorene også, for eksempel når alle skal sjekke en ny adresse.
+
+En synkronisering av alle tilkoblede monitorer kjører på serveren og viser fremdriften: hvor mange monitorer som ble oppdatert, hvor mange som var oppdatert fra før, hva som ble utelatt og hvorfor, og de åpne hendelsene og varslene den løste. Den stopper ikke når du lukker dialogen: malens side viser en synkronisering som fortsatt kjører.
 
 En synkronisering som fjerner kriteriene som åpnet en åpen hendelse eller et åpent varsel, løser den eller det når den var satt til å løses av seg selv, for ingenting kan løse den når de kriteriene er borte: tidslinjen sier hvorfor, og sammendraget sier hvor mange som ble løst. En synkronisering som beholder kriteriene, men tar hendelsen eller varselet ut av dem, gjør det samme. En hendelse eller et varsel forblir åpen så lenge malens kriterier fortsatt har den, og en som skal løses manuelt, overlates til deg. Redigerer du selv kriteriene til en monitor, i dashbordet, gjennom API-et eller med Terraform, skjer det samme.
+
+### Se hvilke monitorer som avviker
+
+Når malen redigeres, eller en monitors egne kriterier eller intervall, avviker de to fra hverandre. OneUptime sier fra til de er like igjen:
+
+- **På malens side**, over kortet med kriteriene eller intervallet: hvor mange tilkoblede monitorer som avviker, navnene når de er fem eller færre, og synkroniseringsknappen.
+- **På monitorens side**, over kriteriene under **Kriterier** og over intervallet under **Sonder og intervall**: navnet på malen og **Synkroniser fra mal**, som bare kopierer den delen til denne monitoren.
+
+En monitor kan avvike med vilje, så ingenting endres før du synkroniserer. Navnet, beskrivelsen, etikettene, verdiene i egendefinerte felt og det den overvåker, regnes ikke som en forskjell.
 
 ## Flytt monitorer til en annen mal
 
@@ -97,7 +108,7 @@ La **Bruk malens kriterier og intervall** være slått på, så hver monitor få
 
 Dette gjør flyttingen:
 
-- Monitorenes kriterier, intervall og sondeenighet erstattes av malens. En åpen hendelse eller et åpent varsel som de gamle kriteriene var satt til å løse automatisk, blir løst, og de nye kriteriene åpner en ny hvis problemet fortsatt er der. Hver monitor for nettverksenheter fortsetter å følge sin egen enhet, og hver adresse- eller URL-monitor fortsetter å sjekke adressen til sin egen enhet.
+- Monitorenes kriterier, intervall og sondeenighet erstattes av malens. En åpen hendelse eller et åpent varsel som de gamle kriteriene var satt til å løse automatisk, blir løst, og de nye kriteriene åpner en ny hvis problemet fortsatt er der. Hver monitor beholder det den overvåker, som adressen, databasen eller nettverksenheten sin.
 - Navn, beskrivelser, statushistorikk, etiketter, eiere, verdier i egendefinerte felt og koblinger til hendelser forblir som de er.
 - En monitor som en import, en regel for automatisk import eller en varslingspolicy for nettverket har opprettet, beholder malen den ble opprettet fra. Den regelen oppretter den aldri på nytt, og en varslingspolicy slipper den: den sletter eller erstatter den ikke lenger, og gir enheten dens ingen annen monitor, heller ikke når policyen pekes mot en annen mal eller mens den flytter monitorene sine dit.
 - En enhet har én monitor fra hver mal. Når en enhet allerede har en monitor som er opprettet for den fra den nye malen, utelates den andre monitoren dens, og endringen navngir den som står i veien: slett én av de to, og flytt så på nytt.
@@ -130,7 +141,7 @@ For å flytte monitorene til en annen mal i stedet bruker du **Flytt til en anne
 
 ## Behold verdier for hver monitor
 
-En kriteriesynkronisering kopierer også trinninnstillinger som mål, forespørselshoder og tidsavbrudd, med mindre du beskytter disse feltene. Beskytt et felt for at hver tilkoblede monitor skal beholde sin egen verdi for det.
+En kriteriesynkronisering kopierer også trinninnstillinger som forespørselshoder og tidsavbrudd, med mindre du beskytter disse feltene. Beskytt et felt for at hver tilkoblede monitor skal beholde sin egen verdi for det. Beskytt også det monitorene overvåker, som **Monitor-mål**, når ingen synkronisering noen gang skal erstatte det.
 
 :::steps
 ### Åpne malen
@@ -167,7 +178,7 @@ Hvilke alternativer som finnes, avhenger av monitortypen. De omfatter mål og po
 - Kriterier synkroniseres alltid. En synkronisering av bare kriterier lar overvåkingsintervallet, etikettene og andre innstillinger på monitornivå være.
 - Eksisterende maler har ingen feltunntak før du setter dem opp. Monitorer for nettverksenheter beholder fortsatt automatisk sin egen enhetskobling, og Ping-, IP-, Port- og NTP-monitorene som en import fra nettverksoppdagelse har opprettet for enheter, fortsetter å sjekke hver enhets egen adresse. Nettsted-, API- og SSL-sertifikatmonitorene som importen har opprettet, beholder hver enhets adresse som vert i URL-en sin og tar malens protokoll, port og sti.
 
-For maler med flere trinn matches beskyttede verdier via trinn-ID-ene. Selvstendig opprettede monitorer med ett trinn kan også motta en mal med ett trinn. Kan et beskyttet trinn ikke matches, avvises synkroniseringen før noen monitor oppdateres, slik at et nytt eller omordnet trinn ikke ved et uhell kan kopiere et annet trinns mål eller påloggingsdata.
+For maler med flere trinn matches det hver monitor beholder, via trinn-ID-ene. Selvstendig opprettede monitorer med ett trinn kan også motta en mal med ett trinn. En monitor med trinn som ikke kan matches, blir stående som den er, og synkroniseringen sier fra, slik at et nytt eller omordnet trinn ikke ved et uhell kan kopiere et annet trinns mål eller påloggingsdata.
 
 > [!IMPORTANT]
 > Før du endrer monitortypen for en lagret mal (med **Rediger monitorens standarder**), fjerner du under **Rediger kriterier** unntakene som ikke gjelder for den nye typen. Alle unntakene i en mal må finnes for monitortypen dens.
@@ -176,7 +187,7 @@ For maler med flere trinn matches beskyttede verdier via trinn-ID-ene. Selvstend
 
 Hvert maltrinn godtar en matrise `doNotSyncFields` i objektet `MonitorStep.value`. For en API-monitor beskytter du målet og hele samlingen av hoder med:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (utdrag)"
 {
   "_type": "MonitorSteps",
   "value": {
@@ -194,6 +205,8 @@ Hvert maltrinn godtar en matrise `doNotSyncFields` i objektet `MonitorStep.value
 ```
 
 Utelat matrisen, eller sett den til `[]`, for å synkronisere alle støttede trinninnstillinger. Feltnavn som ikke støttes, og felt som ikke gjelder for malens monitortype, avvises. Malens matrise styrer synkroniseringen; slike metadata på en tilkoblet monitor overstyrer den ikke.
+
+En synkronisering gjennom API-et (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, eller `/sync-to-monitor/<monitor id>` for én monitor) erstatter også det monitorene overvåker, med mindre forespørselen har `"keepOwnTargets": true`. Den avvises før noen monitor oppdateres når trinnene til en monitor ikke kan matches.
 
 :::details Feltnavn for doNotSyncFields etter monitortype
 | Monitortype | Feltnavn |
@@ -218,12 +231,16 @@ Infrastrukturmonitorer (Kubernetes, Docker-container, Vert, Podman-container, Pr
 
 ## Feilsøking
 
-:::details En synkronisering sier "Delvis synkronisert"
-Noen tilkoblede monitorer ble ikke oppdatert, som regel fordi tillatelsene dine ikke dekker dem. Be noen som kan oppdatere hver tilkoblede monitor, om å kjøre synkroniseringen på nytt.
+:::details En tilkoblet monitor gjør ikke det malen sier, som å åpne en hendelse
+Monitoren har fortsatt kriteriene fra før malen ble redigert. Siden **Kriterier** på monitoren sier fra: klikk på **Synkroniser fra mal** der, eller synkroniser alle tilkoblede monitorer fra malens side.
 :::
 
-:::details En synkronisering feiler med "a template step cannot be matched to an existing monitor step"
-Et beskyttet felt kunne ikke matches mot et trinn på en av monitorene, så synkroniseringen stoppet før noen av dem ble endret. Gi malens trinn de samme ID-ene som monitorenes trinn, eller bruk en mal med ett trinn sammen med monitorer med ett trinn.
+:::details En synkronisering utelot monitorer
+Dialogen navngir hver av dem og sier hvorfor, som regel fordi tillatelsene dine ikke dekker den. Be noen som kan oppdatere hver tilkoblede monitor, om å kjøre synkroniseringen på nytt: det som var oppdatert fra før, blir stående som det er.
+:::
+
+:::details En synkronisering utelater en monitor med "a template step cannot be matched to an existing monitor step"
+Monitoren beholder noe eget, og det var ikke mulig å avgjøre hvilket av trinnene det hører til, så den ble stående som den er. Gi malens trinn de samme ID-ene som monitorens trinn, eller bruk en mal med ett trinn sammen med monitorer med ett trinn.
 :::
 
 :::details Synkroniseringsknappene er nedtonet

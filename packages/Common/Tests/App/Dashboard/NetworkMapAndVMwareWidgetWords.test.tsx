@@ -161,13 +161,18 @@ import DashboardVMwareHostListComponentElement, {
 import {
   buildNetworkMapMarkers,
   describeNetworkMapCoverage,
-  NETWORK_MAP_LEGEND,
-  NetworkMapLegendEntry,
+  describeNetworkMapHealth,
   NetworkMapMarker,
   NetworkMapSite,
   NetworkMapSiteInput,
   toNetworkMapSites,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/NetworkMapWidgetData";
+import { WORLD_VIEWPORT } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/Geo/GeoViewport";
+import {
+  SITE_HEALTH_LEGEND,
+  SITE_HEALTH_LEGEND_DESCRIPTION,
+  SiteHealthLegendEntry,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteHealth";
 
 const NBSP: string = String.fromCharCode(0xa0);
 const LATIN_DIGIT: RegExp = /[0-9]/;
@@ -181,8 +186,8 @@ const ENGLISH_WORDS: ReadonlyArray<RegExp> = [
   /\bwithout coordinates\b/,
   /\bnot shown\b/,
   /\bUnnamed\b/,
-  /\bNo status\b/,
-  /\bOperational\b/,
+  /\bno status\b/i,
+  /\boperational\b/i,
   /\bmore\b/,
   / of /,
 ];
@@ -335,8 +340,28 @@ const WIDGET_KEYS: ReadonlyArray<string> = [
   "{{count}} without coordinates",
   "{{count}} without coordinates_one",
   "more sites not shown",
-  "{{count}} sites: {{names}}",
-  "{{count}} sites: {{names}}, +{{more}} more",
+  // How the sites are: over the map, on a marker and for a screen reader.
+  "{{count}} sites",
+  "{{count}} sites_one",
+  "{{count}} offline",
+  "{{count}} offline_one",
+  "{{count}} degraded",
+  "{{count}} degraded_one",
+  "{{count}} operational",
+  "{{count}} operational_one",
+  "{{count}} with no status yet",
+  "{{count}} with no status yet_one",
+  "+{{count}} more",
+  "World map of {{count}} network sites: {{health}}",
+  "World map of {{count}} network sites: {{health}}_one",
+  // What the legend's (i) says of each color, here and on the full map.
+  "Marker colors",
+  ...Object.values(SITE_HEALTH_LEGEND_DESCRIPTION),
+  ...SITE_HEALTH_LEGEND.flatMap(
+    (entry: SiteHealthLegendEntry): Array<string> => {
+      return Object.values(entry.meaning);
+    },
+  ),
   "{{used}} of {{capacity}}",
   "Capacity {{capacity}}",
 ];
@@ -553,9 +578,9 @@ describe("a site's words: no name, no status yet, a status a project starts with
       ).sites;
       const marker: NetworkMapMarker = buildNetworkMapMarkers({
         sites,
-        cellSize: 1,
+        viewport: WORLD_VIEWPORT,
+        scale: 1,
         showLabels: true,
-        zoom: 1,
         translator,
       })[0]!;
 
@@ -574,53 +599,105 @@ describe("a site's words: no name, no status yet, a status a project starts with
     }
   });
 
+  /*
+   * Sites that share a marker: the first has no name and no status yet, the
+   * others are up.
+   */
   function cluster(language: string, count: number): string {
     const translator: Translator = dashboardTranslator(language);
     const sites: Array<NetworkMapSite> = toNetworkMapSites(
-      Array.from({ length: count }, (_unused: unknown, index: number) => {
-        return {
-          id: `site-${index}`,
-          name: index === 0 ? "" : `Store ${index}`,
-          latitude: 51.5 + index * 0.0001,
-          longitude: -0.12,
-        };
-      }),
+      Array.from(
+        { length: count },
+        (_unused: unknown, index: number): NetworkMapSiteInput => {
+          return {
+            id: `site-${index}`,
+            name: index === 0 ? "" : `Store ${index}`,
+            latitude: 51.5 + index * 0.0001,
+            longitude: -0.12,
+            isOperational: index === 0 ? null : true,
+          };
+        },
+      ),
       translator,
     ).sites;
 
     return buildNetworkMapMarkers({
       sites,
-      cellSize: 1000,
+      viewport: WORLD_VIEWPORT,
+      scale: 1,
       showLabels: true,
-      zoom: 1,
       translator,
     })[0]!.tooltip;
   }
 
-  test("a cluster's tooltip: in English as it always read", () => {
+  test("a cluster's tooltip: how many sites, how they are, and the first of their names", () => {
     expect(cluster("en", 8)).toBe(
-      "8 sites: Unnamed site, Store 1, Store 2, Store 3, Store 4, +3 more",
+      "8 sites · 7 operational · 1 with no status yet · Store 1, Store 2, Store 3, Store 4, Store 5, +3 more",
     );
-    expect(cluster("en", 3)).toBe("3 sites: Unnamed site, Store 1, Store 2");
+    expect(cluster("en", 3)).toBe(
+      "3 sites · 2 operational · 1 with no status yet · Store 1, Store 2, Unnamed site",
+    );
   });
 
-  test("a cluster's tooltip: in German and Persian, their count and list", () => {
+  test("a cluster's tooltip: in German and Persian, their counts and list", () => {
     expect(cluster("de", 8)).toBe(
-      "8 Standorte: Unbenannter Standort, Store 1, Store 2, Store 3, Store 4, +3 weitere",
+      "8 Standorte · 7 betriebsbereit · 1 noch ohne Status · Store 1, Store 2, Store 3, Store 4, Store 5, +3 weitere",
+    );
+    expect(cluster("de", 3)).toBe(
+      "3 Standorte · 2 betriebsbereit · 1 noch ohne Status · Store 1, Store 2, Unbenannter Standort",
     );
 
     const persian: string = cluster("fa", 8);
 
-    expect(persian.startsWith("۸ سایت: سایت بی‌نام، Store 1، ")).toBe(true);
+    expect(
+      persian.startsWith(
+        "۸ سایت • ۷ عملیاتی • ۱ هنوز بدون وضعیت • Store 1، Store 2، ",
+      ),
+    ).toBe(true);
     expect(persian).toContain("۳ مورد دیگر");
     // Its counts in Persian digits; only the sites' own names keep theirs.
     expect(persian).not.toContain("+3");
     expect(persian.startsWith("8")).toBe(false);
   });
 
+  test("the line over the map: what is offline and degraded, in the reader's words", () => {
+    const sites: Array<NetworkMapSite> = toNetworkMapSites(
+      [
+        { isOperational: false, isOffline: true },
+        { isOperational: false, isOffline: false },
+        { isOperational: false, isOffline: false },
+        { isOperational: true },
+        {},
+      ].map(
+        (
+          status: Partial<NetworkMapSiteInput>,
+          index: number,
+        ): NetworkMapSiteInput => {
+          return {
+            id: `site-${index}`,
+            name: `Store ${index}`,
+            latitude: 51.5,
+            longitude: index,
+            ...status,
+          };
+        },
+      ),
+    ).sites;
+
+    expect(describeNetworkMapHealth(sites, dashboardTranslator("en"))).toBe(
+      "1 offline · 2 degraded",
+    );
+    expect(describeNetworkMapHealth(sites, dashboardTranslator("de"))).toBe(
+      "1 offline · 2 beeinträchtigt",
+    );
+    expect(describeNetworkMapHealth(sites, dashboardTranslator("fa"))).toBe(
+      "۱ آفلاین • ۲ با کاهش کارایی",
+    );
+  });
+
   test("the legend's labels are English keys, worded where they are drawn", () => {
     expect(
-      NETWORK_MAP_LEGEND.map((entry: NetworkMapLegendEntry) => {
+      SITE_HEALTH_LEGEND.map((entry: SiteHealthLegendEntry): string => {
         return entry.label;
       }),
     ).toEqual(["Operational", "Degraded", "Offline", "No status"]);
@@ -718,7 +795,7 @@ describe("the Network Map widget, drawn", () => {
     return screen
       .getAllByTestId("network-map-widget-marker")
       .map((marker: HTMLElement): string => {
-        return marker.querySelector("title")?.textContent || "";
+        return marker.getAttribute("aria-label") || "";
       });
   }
 
@@ -747,10 +824,10 @@ describe("the Network Map widget, drawn", () => {
       );
       expect(englishWordsIn(line)).toEqual([]);
 
-      for (const entry of NETWORK_MAP_LEGEND) {
-        expect(
-          screen.getByText(words(language)[entry.label]!),
-        ).toBeInTheDocument();
+      const legend: HTMLElement = screen.getByTestId("site-health-legend");
+
+      for (const entry of SITE_HEALTH_LEGEND) {
+        expect(legend).toHaveTextContent(words(language)[entry.label]!);
       }
 
       const tooltips: string = markerTooltips().join("\n");
@@ -784,6 +861,21 @@ describe("the Network Map widget, drawn", () => {
       "3 Standorte auf der Karte · 1 ohne Koordinaten · weitere Standorte nicht angezeigt",
     );
     expect(screen.getByText("Kein Status")).toBeInTheDocument();
+  });
+
+  test("so does the list: a site's state, and a site with no name", async () => {
+    const { container } = await drawMap("list");
+
+    expect(container).toHaveTextContent("Degraded");
+    expect(container).toHaveTextContent("Unnamed site");
+
+    await inLanguage("de");
+    expect(container).toHaveTextContent(words("de")["Degraded"]!);
+    expect(container).toHaveTextContent(words("de")["Unnamed site"]!);
+    expect(container).not.toHaveTextContent("Degraded");
+    expect(container).not.toHaveTextContent("Unnamed site");
+    expect(container).toHaveTextContent("Rotterdam edge");
+    expect(listMock).toHaveBeenCalledTimes(1);
   });
 
   test.each(DRAWN_LANGUAGES)(

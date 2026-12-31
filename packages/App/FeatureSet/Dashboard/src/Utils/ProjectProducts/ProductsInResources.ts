@@ -1,11 +1,11 @@
 import { RESOURCE_PAGE_PRODUCTS } from "./ProductOfRoute";
 import { ProjectProductsState } from "./ProjectProductsStore";
+import { isProductShownInResources } from "./UseIsProductUsed";
 import useProjectProducts from "./UseProjectProducts";
 import PageMap from "../PageMap";
 import SecurityEvent from "Common/Models/AnalyticsModels/SecurityEvent";
 import DataStore from "Common/Models/DatabaseModels/DataStore";
 import ProductKey from "Common/Types/Product/ProductKey";
-import { ProductUsage } from "Common/Types/Product/ProductUsage";
 import { ProjectProductsAnswer } from "Common/Types/Product/ProjectProductsAnswer";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 
@@ -44,18 +44,6 @@ export const PRODUCTS_IN_RESOURCES: ReadonlyArray<ProductInResources> = [
   ProductKey.SecurityEvents,
   ProductKey.DataSecurity,
 ];
-
-// Whether the project's answer lets a product show inside its resources.
-export function isProductShownInResources(
-  answer: ProjectProductsAnswer,
-  product: ProductKey,
-): boolean {
-  return (
-    !(answer.offOnServer || {})[product] &&
-    !(answer.hidden || []).includes(product) &&
-    (answer.usage || {})[product] === ProductUsage.InUse
-  );
-}
 
 // Whether the person may read the product's records, by their own permissions.
 export function canReadProductInResources(

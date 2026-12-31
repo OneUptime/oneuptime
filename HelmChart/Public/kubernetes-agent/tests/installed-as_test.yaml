@@ -23,16 +23,22 @@ tests:
     capabilities:
       majorVersion: 1
       minorVersion: 35
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-nodes-proxy
+        documentIndex: 4
       - notExists:
           path: metadata.labels["oneuptime.com/installed-as"]
+        documentIndex: 4
       # The reason the role grants nodes/proxy is said either way.
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods
+        documentIndex: 4
 
   - it: says it is the Amazon EKS add-on, beside why it grants nodes/proxy
     capabilities:
@@ -40,16 +46,22 @@ tests:
       minorVersion: 35
     set:
       installedAs: aws-eks-addon
-    documentSelector:
-      path: kind
-      value: ClusterRole
     asserts:
+      - isKind:
+          of: ClusterRole
+        documentIndex: 4
+      - equal:
+          path: metadata.name
+          value: oneuptime-agent-kubernetes-agent-nodes-proxy
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/installed-as"]
           value: aws-eks-addon
+        documentIndex: 4
       - equal:
           path: metadata.labels["oneuptime.com/nodes-proxy"]
           value: kubelet-pods
+        documentIndex: 4
 
   - it: says it on a role that grants no nodes/proxy too
     capabilities:
@@ -69,6 +81,9 @@ tests:
 
   # The page reads the role's labels: the binding keeps the chart's own.
   - it: leaves the binding's labels as they are
+    capabilities:
+      majorVersion: 1
+      minorVersion: 36
     set:
       installedAs: aws-eks-addon
     documentSelector:
@@ -79,6 +94,9 @@ tests:
           path: metadata.labels["oneuptime.com/installed-as"]
 
   - it: renders for a release upgraded with --reuse-values from 14.0.10, which has no installedAs
+    capabilities:
+      majorVersion: 1
+      minorVersion: 36
     values:
       - values/reuse-values-14.0.10.yaml
     documentSelector:

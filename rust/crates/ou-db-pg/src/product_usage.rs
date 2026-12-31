@@ -26,6 +26,8 @@ type Counted = (&'static str, fn() -> String);
 enum CountedBy {
     /// Its main record exists, archived or not: the one its first page counts.
     Record(&'static str),
+    /// Its main record exists, or a record of the other table, archived or not.
+    RecordOr(&'static str, &'static str),
     /// One of these tables has a record that meets the condition beside it.
     SomeRecords(&'static [Counted]),
     /// Its first data arrived.
@@ -37,6 +39,7 @@ impl CountedBy {
     fn counts(&self, table: &str) -> bool {
         match self {
             Self::Record(record) => *record == table,
+            Self::RecordOr(record, other) => *record == table || *other == table,
             Self::SomeRecords(tables) => tables.iter().any(|(record, _)| *record == table),
             Self::FirstData(_) => false,
         }
@@ -52,6 +55,9 @@ impl CountedBy {
         };
         match self {
             Self::Record(table) => any(table, "true"),
+            Self::RecordOr(table, other) => {
+                format!("{} OR {}", any(table, "true"), any(other, "true"))
+            }
             Self::SomeRecords(tables) => tables
                 .iter()
                 .map(|(table, counted)| any(table, &counted()))
@@ -168,7 +174,11 @@ const COUNTED_BY: &[(ProductKey, CountedBy)] = &[
     (ProductKey::XcpNg, CountedBy::Record("XcpNgPool")),
     (ProductKey::Ceph, CountedBy::Record("CephCluster")),
     (ProductKey::StorageArrays, CountedBy::Record("StorageArray")),
-    (ProductKey::Network, CountedBy::Record("NetworkDevice")),
+    // Whoever made a site works with Network, whatever stands there yet.
+    (
+        ProductKey::Network,
+        CountedBy::RecordOr("NetworkDevice", "NetworkSite"),
+    ),
     (ProductKey::IoT, CountedBy::Record("IoTFleet")),
     (ProductKey::Cloud, CountedBy::Record("CloudConnection")),
     (
@@ -192,7 +202,7 @@ pub fn main_records() -> impl Iterator<Item = (ProductKey, &'static str)> {
     COUNTED_BY
         .iter()
         .filter_map(|(product, counted_by)| match counted_by {
-            CountedBy::Record(table) => Some((*product, *table)),
+            CountedBy::Record(table) | CountedBy::RecordOr(table, _) => Some((*product, *table)),
             CountedBy::SomeRecords(_) | CountedBy::FirstData(_) => None,
         })
 }
@@ -306,6 +316,7 @@ pub fn readable_usage(
         .iter()
         .filter(|(_, counted_by)| match counted_by {
             CountedBy::Record(table) => may_read(table),
+            CountedBy::RecordOr(table, other) => may_read(table) || may_read(other),
             CountedBy::SomeRecords(tables) => tables.iter().any(|(table, _)| may_read(table)),
             CountedBy::FirstData(_) => true,
         })

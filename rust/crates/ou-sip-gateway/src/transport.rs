@@ -10,7 +10,6 @@ use std::time::Duration;
 use axum::serve::Listener;
 use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::CertificateDer;
-use socket2::SockRef;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::tcp::OwnedWriteHalf;
 use tokio::net::{TcpListener, TcpSocket, UdpSocket};
@@ -18,7 +17,7 @@ use tokio::sync::{broadcast, Mutex};
 use tokio::task::{JoinHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
-use ou_http_kit::{connect_to_one_of, CertificateCheck, TrustRoots};
+use ou_http_kit::{connect_from_a_port_of_its_own, CertificateCheck, TrustRoots};
 
 use crate::js;
 use crate::sip_message::{
@@ -124,15 +123,36 @@ fn socket_port(port: f64, udp: bool) -> Result<u16, GatewayError> {
     )))
 }
 
-/// The IPv4 address `host` names: itself, or the first IPv4 address it resolves to.
+/// The IPv4 address `host` names: itself, or the first IPv4 address it resolves to,
+/// after verifying every resolved address against the SIP egress guard.
 pub(crate) async fn resolve_host_ipv4(host: &str, port: u16) -> Result<SocketAddr, GatewayError> {
     if let Ok(ip) = host.parse::<Ipv4Addr>() {
+        if !is_allowed_sip_target_ip(IpAddr::V4(ip)) {
+            return Err(GatewayError::Message(format!(
+                "SIP target address '{ip}' is blocked by egress guard."
+            )));
+        }
         return Ok(SocketAddr::from((ip, port)));
     }
-    let mut addresses = tokio::net::lookup_host((host, port))
+    let addresses: Vec<SocketAddr> = tokio::net::lookup_host((host, port))
         .await
-        .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))?;
+        .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))?
+        .collect();
+    if addresses.is_empty() {
+        return Err(GatewayError::Message(format!(
+            "getaddrinfo ENOTFOUND {host}"
+        )));
+    }
+    if addresses
+        .iter()
+        .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+    {
+        return Err(GatewayError::Message(format!(
+            "SIP target host '{host}' resolved to an address blocked by egress guard."
+        )));
+    }
     addresses
+        .into_iter()
         .find(SocketAddr::is_ipv4)
         .ok_or_else(|| GatewayError::Message(format!("getaddrinfo ENOTFOUND {host}")))
 }
@@ -521,17 +541,94 @@ async fn read_messages(
     }
 }
 
+/// Checks whether `ip` is permitted as an outbound SIP PBX target under strict production rules
+/// (always blocking loopback, unspecified, link-local, cloud metadata, multicast, reserved, and
+/// Kubernetes API host addresses).
+pub(crate) fn is_allowed_sip_target_ip_strict(ip: IpAddr) -> bool {
+    ou_http_kit::ssrf::classify_ip(ip) != ou_http_kit::ssrf::AddressTier::Forbidden
+}
+
+fn is_allowed_sip_target_ip(ip: IpAddr) -> bool {
+    (ip.is_loopback() && crate::own_pbx::may_be_called()) || is_allowed_sip_target_ip_strict(ip)
+}
+
+fn validate_sip_target_hostname(host: &str) -> Result<(), GatewayError> {
+    let bare = host
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(host.trim());
+    if bare.is_empty() {
+        return Err(GatewayError::Message("SIP PBX host is empty.".to_string()));
+    }
+    let is_own_pbx = crate::own_pbx::is_this_host(bare) && crate::own_pbx::may_be_called();
+    if ou_http_kit::ssrf::is_forbidden_hostname(bare) && !is_own_pbx {
+        return Err(GatewayError::Message(format!(
+            "SIP target host '{bare}' is blocked by egress guard."
+        )));
+    }
+    if let Ok(ip) = bare.parse::<IpAddr>() {
+        if !is_allowed_sip_target_ip(ip) {
+            return Err(GatewayError::Message(format!(
+                "SIP target address '{ip}' is blocked by egress guard."
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Opens a transport to the endpoint's PBX (`openSipTransport`): a UDP
 /// socket, or a TCP or TLS connection made within `connect_timeout_ms`.
 pub async fn open_sip_transport(
     config: &SipEndpointConfig,
     connect_timeout_ms: u64,
 ) -> Result<SipTransport, GatewayError> {
+    validate_sip_target_hostname(&config.pbx_host)?;
     let (messages, _) = broadcast::channel(MESSAGE_BACKLOG);
     let closed = CancellationToken::new();
 
     if config.transport == SipTransportKind::Udp {
-        let bind_ip = if config.pbx_host == "127.0.0.1" {
+        let udp_port = socket_port(config.pbx_port, true)?;
+        let bare = config
+            .pbx_host
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .unwrap_or(config.pbx_host.trim());
+        let resolved_addr = if let Ok(ip) = bare.parse::<IpAddr>() {
+            if !is_allowed_sip_target_ip(ip) {
+                return Err(GatewayError::Message(format!(
+                    "SIP target address '{ip}' is blocked by egress guard."
+                )));
+            }
+            SocketAddr::new(ip, udp_port)
+        } else {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((bare, udp_port))
+                .await
+                .map_err(|_| GatewayError::Message(format!("getaddrinfo ENOTFOUND {bare}")))?
+                .collect();
+            if addrs.is_empty() {
+                return Err(GatewayError::Message(format!(
+                    "getaddrinfo ENOTFOUND {bare}"
+                )));
+            }
+            if addrs
+                .iter()
+                .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+            {
+                return Err(GatewayError::Message(format!(
+                    "SIP target host '{bare}' resolved to an address blocked by egress guard."
+                )));
+            }
+            addrs
+                .iter()
+                .copied()
+                .find(SocketAddr::is_ipv4)
+                .or_else(|| addrs.first().copied())
+                .ok_or_else(|| GatewayError::Message(format!("getaddrinfo ENOTFOUND {bare}")))?
+        };
+        let resolved_host = resolved_addr.ip().to_string();
+        let bind_ip = if resolved_addr.ip() == IpAddr::V4(Ipv4Addr::LOCALHOST) {
             Ipv4Addr::LOCALHOST
         } else {
             Ipv4Addr::UNSPECIFIED
@@ -540,7 +637,7 @@ pub async fn open_sip_transport(
         let local = socket.local_addr()?;
         let advertised = match config.local_ip.as_deref().filter(|ip| !ip.is_empty()) {
             Some(ip) => ip.to_string(),
-            None if local.ip().is_unspecified() => detect_local_ip(&config.pbx_host).await,
+            None if local.ip().is_unspecified() => detect_local_ip(&resolved_host).await,
             None => local.ip().to_string(),
         };
         let reader_socket = Arc::clone(&socket);
@@ -565,16 +662,18 @@ pub async fn open_sip_transport(
                 }
             }
         });
+        let peer = OnceLock::new();
+        let _ = peer.set(resolved_addr);
         return Ok(SipTransport {
             local_address: advertised,
             local_port: local.port(),
             transport_name: "UDP",
             sender: Sender::Udp {
                 socket,
-                host: config.pbx_host.clone(),
+                host: resolved_host,
                 port: config.pbx_port,
             },
-            peer: OnceLock::new(),
+            peer,
             tcp_address: None,
             messages,
             reader,
@@ -604,11 +703,18 @@ pub async fn open_sip_transport(
                 "getaddrinfo ENOTFOUND {host}"
             )));
         }
-        let tcp = connect_to_one_of(&addresses)
+        if addresses
+            .iter()
+            .any(|addr| !is_allowed_sip_target_ip(addr.ip()))
+        {
+            return Err(GatewayError::Message(format!(
+                "SIP target host '{host}' resolved to an address blocked by egress guard."
+            )));
+        }
+        // The gateway listens there as well.
+        let tcp = connect_from_a_port_of_its_own(&addresses)
             .await
             .map_err(|error| connect_error(&error, &host, port))?;
-        // The port may also be listened at.
-        SockRef::from(&tcp).set_reuse_address(true)?;
         let (local, peer) = (tcp.local_addr()?, tcp.peer_addr()?);
         let stream: Box<dyn Stream> = if config.transport == SipTransportKind::Tls {
             let check = if config.reject_unauthorized == Some(false) {

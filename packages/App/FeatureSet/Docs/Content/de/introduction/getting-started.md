@@ -35,11 +35,11 @@ Senden Sie Telemetrie bereits mit Prometheus, einem Loki-Client, einem Splunk-Fo
 :::details Die elf Werkzeuge, die der Import liest
 | Sie kommen von | Was OneUptime liest |
 | --- | --- |
-| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | Benutzer, Teams, Pläne, Eskalationen und Dienste |
-| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | Benutzer, Teams, Pläne, Eskalationsrichtlinien und Dienste |
-| [incident.io](/docs/moving-to-oneuptime/incident-io) | Benutzer, Teams, Pläne, Eskalationspfade, Dienste und Vorfalleinstellungen |
+| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | Benutzer, Teams, Bereitschaftspläne, Eskalationen und Dienste |
+| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | Benutzer, Teams, Bereitschaftspläne, Eskalationsrichtlinien und Dienste |
+| [incident.io](/docs/moving-to-oneuptime/incident-io) | Benutzer, Teams, Bereitschaftspläne, Eskalationspfade, Dienste und Vorfalleinstellungen |
 | [Splunk On-Call](/docs/moving-to-oneuptime/splunk-on-call) | Benutzer, Teams, Rotationen und Eskalationsrichtlinien |
-| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | Benutzer, Teams, Pläne und Eskalationsketten |
+| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | Benutzer, Teams, Bereitschaftspläne und Eskalationsketten |
 | [UptimeRobot](/docs/moving-to-oneuptime/uptimerobot) | Monitore und öffentliche Statusseiten |
 | [Atlassian Statuspage](/docs/moving-to-oneuptime/atlassian-statuspage) | Seiten, ihre Komponenten und Gruppen sowie E-Mail-Abonnenten |
 | [Better Stack](/docs/moving-to-oneuptime/better-stack) | Monitore, Heartbeats, Statusseiten und E-Mail-Abonnenten |
@@ -99,7 +99,7 @@ Die Dokumentation ist wie die Seitenleiste in neun Bereiche gegliedert. Wählen 
 - [Vorfälle](/docs/incidents/index): Vorfälle melden, koordinieren und beheben, mit einer vollständigen Zeitleiste.
 - [Warnungen](/docs/alerts/index): Probleme untersuchen, bevor Ihre Nutzer sie bemerken, und das Rauschen in Episoden bündeln.
 - [Bereitschaft](/docs/on-call/index): Richtlinien, Eskalationsregeln, Rotationen und wer wann alarmiert wird.
-- [Benachrichtigungen](/docs/notifications/index): Wie OneUptime Sie erreicht: Ihre Methoden, Bereitschaftsregeln und Benachrichtigungseinstellungen.
+- [Benachrichtigungen](/docs/notifications/index): Wie OneUptime Sie erreicht: Ihre Methoden, „Wie ich erreichbar bin“ und die Benachrichtigungseinstellungen.
 - [Statusseiten](/docs/status-pages/index): Kunden auf öffentlichen oder privaten Statusseiten auf dem Laufenden halten.
 - [Geplante Wartung](/docs/scheduled-maintenance/index): Geplante Arbeiten ankündigen und die betroffenen Monitore pausieren.
 - [Workspace-Verbindungen](/docs/workspace-connections/slack): Vorfälle aus Slack und Microsoft Teams heraus bearbeiten.

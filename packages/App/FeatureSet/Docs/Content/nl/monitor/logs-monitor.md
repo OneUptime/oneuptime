@@ -133,8 +133,8 @@ Een logs-monitor die via de API of Terraform is aangemaakt, heeft alleen de crit
 
 | Criterium | Filter | Effect |
 | --- | --- | --- |
-| Check if … is offline | **Aantal logs** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
-| Check if … is online | **Aantal logs** **Groter dan** `0` | Zet de monitor online |
+| Controleer of … offline is | **Aantal logs** **Gelijk aan** `0` | Zet de monitor offline en meldt een incident, dat automatisch wordt opgelost |
+| Controleer of … online is | **Aantal logs** **Groter dan** `0` | Zet de monitor online |
 
 ## Uitgewerkt voorbeeld: een piek in fouten
 
@@ -201,7 +201,7 @@ Neem een monitor die logs met `event.name` = `vpn.tunnel_down` telt, gegroepeerd
 - Een groep waarvan de nieuwste log een oplossende is, wordt gesloten. Een groep die het probleem daarna opnieuw logde, blijft open.
 - U kunt een waarschuwing nog steeds zelf oplossen.
 
-[Netwerkgebeurtenissen](/docs/monitor/network-events) maakt deze monitors voor u, één klik per waarschuwing.
+[Netwerkgebeurtenissen](/docs/monitor/network-events) maakt deze monitoren voor u, één klik per waarschuwing.
 
 ### Voorbeeld: één waarschuwing per Sophos-IPsec-tunnel
 

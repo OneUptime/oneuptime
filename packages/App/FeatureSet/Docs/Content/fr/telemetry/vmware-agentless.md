@@ -30,8 +30,9 @@ Toutes les quelques minutes, la sonde se connecte à vCenter avec le compte que 
 | Plus grand vCenter | Environ 48 Mio de métriques par collecte | Aucune limite |
 | Syslog ESXi et l'agent IA | Non inclus | Inclus |
 | Si un swap est en cours sur une VM | Les débits de swap propres à vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Calculé à partir de l'évolution de sa mémoire en swap entre deux rapports |
+| Problèmes signalés par vCenter | Chacun par son nom, alarmes et problèmes de configuration | Combien d'alarmes a chaque hôte et chaque datastore |
 
-Les deux envoient les mêmes données, et une sonde y ajoute les débits de swap propres à vSphere, que le collecteur de l'agent ne peut pas lire : voir [Mémoire en swap ne veut pas dire swap en cours](/docs/telemetry/vmware#mémoire-en-swap-ne-veut-pas-dire-swap-en-cours). Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
+Les deux envoient les mêmes données, et une sonde y ajoute les débits de swap propres à vSphere, que le collecteur de l'agent ne peut pas lire : voir [Mémoire en swap ne veut pas dire swap en cours](/docs/telemetry/vmware#mémoire-en-swap-ne-veut-pas-dire-swap-en-cours). Une sonde nomme aussi les alarmes et les problèmes de configuration que vCenter signale, là où l'agent ne fait que compter les alarmes : voir [Problèmes signalés par vCenter](/docs/telemetry/vmware#problèmes-signalés-par-vcenter). Vous pouvez passer un vCenter de l'un à l'autre à tout moment, depuis sa page **Paramètres**.
 
 ## Avant de commencer
 

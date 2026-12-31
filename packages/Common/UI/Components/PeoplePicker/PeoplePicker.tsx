@@ -9,7 +9,9 @@ import Icon from "../Icon/Icon";
 import { PeopleChip } from "./PeopleList";
 import { getHandDrawnButtonStateClassName } from "../Button/ButtonStates";
 import PeopleSearchPopup, {
+  PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX,
   PEOPLE_SEARCH_POPUP_MAX_HEIGHT_PX,
+  PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX,
   PEOPLE_SEARCH_POPUP_WIDTH_PX,
 } from "./PeopleSearchPopup";
 import {
@@ -35,10 +37,12 @@ import usePeopleOptions, {
 import React, {
   FunctionComponent,
   ReactElement,
+  useCallback,
   useEffect,
   useId,
   useMemo,
   useRef,
+  useState,
 } from "react";
 import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
 
@@ -50,7 +54,11 @@ import { ErrorInSentence } from "../ErrorMessage/ErrorSentence";
  *
  * The button comes first and the chips after it, so the button - and the
  * list hanging from it - stays where it is while picks are added: the next
- * row to click never moves out from under the pointer.
+ * row to click never moves out from under the pointer. The list is narrow,
+ * so the button of a small dialog can be pressed beside it, and as wide as
+ * the field when a name needs that (#14304). In a phone's dialog, whose
+ * buttons are as wide as the dialog, it opens above its button instead and
+ * goes up with it, so the picks and the dialog's buttons stay free (#22203).
  *
  * Controlled: the value is the picks as ids per kind, and every change is
  * the whole new value. Used as a form field (FormFieldSchemaType.PeoplePicker,
@@ -153,9 +161,29 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
   const { translateString } = useTranslateValue();
   const errorId: string = `${useId()}-people-picker-error`;
 
+  const fieldRef: React.MutableRefObject<HTMLDivElement | null> =
+    useRef<HTMLDivElement | null>(null);
+
+  /*
+   * Wide once a name needs it, and until the list closes: it never gets
+   * narrower under somebody who is typing.
+   */
+  const [isListWide, setIsListWide] = useState<boolean>(false);
+
+  const widenList: () => void = useCallback((): void => {
+    setIsListWide(true);
+  }, []);
+
   const popup: AnchoredFieldPopup = useAnchoredFieldPopup({
     popupMaxHeight: PEOPLE_SEARCH_POPUP_MAX_HEIGHT_PX,
-    popupWidth: PEOPLE_SEARCH_POPUP_WIDTH_PX,
+    popupWidth: isListWide
+      ? PEOPLE_SEARCH_POPUP_WIDTH_PX
+      : PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX,
+    popupMaxWidth: isListWide
+      ? PEOPLE_SEARCH_POPUP_MAX_WIDTH_PX
+      : PEOPLE_SEARCH_POPUP_IN_FORM_WIDTH_PX,
+    fieldRef: fieldRef,
+    opensAboveInPhoneDialog: true,
   });
 
   const lookup: PeopleOptionsLookup = usePeopleOptions({
@@ -179,6 +207,7 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
   useEffect(() => {
     if (wasOpenRef.current && !popup.isPopupOpen) {
       props.onBlur?.();
+      setIsListWide(false);
     }
 
     wasOpenRef.current = popup.isPopupOpen;
@@ -427,7 +456,7 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
   }
 
   return (
-    <div data-testid={props.dataTestId || "people-picker"}>
+    <div ref={fieldRef} data-testid={props.dataTestId || "people-picker"}>
       <div
         role="group"
         aria-labelledby={props.ariaLabelledby}
@@ -469,6 +498,7 @@ const PeoplePicker: FunctionComponent<ComponentProps> = (
         emptyText={props.emptyText}
         onlyMembersOfTeamIds={props.onlyMembersOfTeamIds}
         searchHint={props.searchHint}
+        onNameNeedsRoom={widenList}
         ariaLabel={addButtonText}
       />
     </div>

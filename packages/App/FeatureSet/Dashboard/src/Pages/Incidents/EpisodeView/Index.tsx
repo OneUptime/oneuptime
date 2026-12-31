@@ -18,19 +18,12 @@ import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { Black } from "Common/Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { DetailStyle } from "Common/UI/Components/Detail/Detail";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
-import Pill from "Common/UI/Components/Pill/Pill";
-import {
-  isRecordNameAsWritten,
-  recordNameInSentence,
-} from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import BaseAPI from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -65,15 +58,11 @@ import {
 } from "../../../Utils/TelemetrySnapshot";
 import { JSONObject } from "Common/Types/JSON";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
-import EventStatBar from "../../../Components/EventView/EventStatBar";
-import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventWhatHappenedCard from "../../../Components/EventView/EventWhatHappenedCard";
 import useEventOwners, {
   EventOwnersState,
 } from "../../../Components/EventView/useEventOwners";
 import { EventStatusFact } from "../../../Components/EventView/EventStatusPanel";
-import { getEventStartedByText } from "../../../Utils/EventOverview";
-import EventStartTileValue from "../../../Components/EventView/EventStartTileValue";
 import {
   getCommanderFact,
   getOwnersFact,
@@ -105,6 +94,7 @@ import {
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import { EventStateTimelineDate } from "../../../Utils/EventDuration";
+import { EVENT_STATE_ROW_AUTHOR_SELECT } from "../../../Utils/EventStateSteps";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getUnsetText } from "../../../Components/Dashboard/Components/DashboardWidgetFallbackWords";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
@@ -114,9 +104,9 @@ import useRecordChannelLinks, {
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import {
   getIncidentEpisodePrivateNoteKind,
   getIncidentEpisodePublicNoteKind,
@@ -298,6 +288,8 @@ const IncidentEpisodeView: FunctionComponent<
             _id: true,
             startsAt: true,
             incidentStateId: true,
+            // Who moved it there: the header's strip of states says it.
+            ...EVENT_STATE_ROW_AUTHOR_SELECT,
           },
           sort: {
             startsAt: SortOrder.Ascending,
@@ -322,16 +314,10 @@ const IncidentEpisodeView: FunctionComponent<
             declaredAt: true,
             createdAt: true,
             resolvedAt: true,
-            incidentCount: true,
             shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated: true,
-            // The What happened card, and who opened it under Declared.
+            // The What happened card.
             description: true,
             rootCause: true,
-            createdByUser: {
-              name: true,
-              email: true,
-            },
-            isManuallyCreated: true,
             // A private episode takes no public notes: see its feed.
             isPrivate: true,
           },
@@ -441,23 +427,26 @@ const IncidentEpisodeView: FunctionComponent<
 
   /*
    * Off when the episode was created without notifying status page
-   * subscribers; the feed's and hero's public note form then starts with
-   * "Notify Status Page Subscribers" unticked.
+   * subscribers; a new public note then starts with "Notify Status Page
+   * Subscribers" unticked.
    */
   const notifyStatusPageSubscribersByDefault: boolean =
     PublicNoteSubscriberNotificationDefault.shouldNotifyForIncidentEpisode(
       currentLoadedEpisode,
     );
 
-  // Hero "Post Update" action: parity with single Incident overview header.
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+  /*
+   * Where a note about the episode is written, at the top of its feed, and
+   * the header's "Post Update" that opens it there, as on an incident.
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
     actionId: "episode-post-update-btn",
     actionLabel: "Post Update",
-    dialogTitle: "Post Update",
     publicNoteKind: getIncidentEpisodePublicNoteKind({
       incidentEpisodeId: modelId,
       isNotifyingByDefault: notifyStatusPageSubscribersByDefault,
-      isPrivate: currentLoadedEpisode?.isPrivate === true,
+      isPrivate:
+        !PrivateRecordPublicNotes.takesPublicNotes(currentLoadedEpisode),
     }),
     privateNoteKind: getIncidentEpisodePrivateNoteKind({
       incidentEpisodeId: modelId,
@@ -470,9 +459,7 @@ const IncidentEpisodeView: FunctionComponent<
   });
 
   if (loadedModelId !== modelIdString) {
-    return (
-      <EventOverviewSkeleton statCount={4} loadingText="Loading episode" />
-    );
+    return <EventOverviewSkeleton loadingText="Loading episode" />;
   }
 
   if (error) {
@@ -518,11 +505,6 @@ const IncidentEpisodeView: FunctionComponent<
     }),
     timelines: episodeTimelineDates,
   });
-
-  const incidentCount: number | undefined =
-    typeof episode?.incidentCount === "number"
-      ? episode.incidentCount
-      : undefined;
 
   /*
    * Who runs the episode, first in its header: the commander (the
@@ -676,7 +658,7 @@ const IncidentEpisodeView: FunctionComponent<
         peopleFacts={peopleFacts}
         secondaryActions={[
           ...passOn.actions,
-          ...heroPostUpdate.actions,
+          ...noteComposer.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
@@ -684,7 +666,7 @@ const IncidentEpisodeView: FunctionComponent<
         states={incidentStates}
         stateTimeline={episodeStateTimeline}
         onPostUpdate={
-          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+          noteComposer.canPostUpdate ? noteComposer.openComposer : undefined
         }
         onActionComplete={async () => {
           // The change also moved the member incidents; reload what shows them.
@@ -701,7 +683,6 @@ const IncidentEpisodeView: FunctionComponent<
         }}
       />
       {passOn.dialog}
-      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div
@@ -723,65 +704,6 @@ const IncidentEpisodeView: FunctionComponent<
           </button>
         </div>
       )}
-
-      <EventStatBar columns={4} ariaLabel="Episode timing">
-        {/*
-         * When it was declared and by whom, then how long until it was
-         * acknowledged and resolved, then how many incidents it holds. How
-         * long it has lasted is the header's, beside its state.
-         */}
-        <EventStatTile
-          variant="segment"
-          label="Declared"
-          icon={IconProp.Calendar}
-          value={
-            timing.durationStartsAt ? (
-              <EventStartTileValue startedAt={timing.durationStartsAt} />
-            ) : undefined
-          }
-          description={getEventStartedByText(
-            {
-              user: episode?.createdByUser,
-              /*
-               * A grouping rule opened it. A manual episode whose creator
-               * is not on record says nothing rather than Automatically.
-               */
-              isCreatedAutomatically: episode?.isManuallyCreated === false,
-            },
-            translator,
-          )}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.IncidentState,
-              timing.acknowledgedStateName,
-            ),
-          })}
-          icon={IconProp.Check}
-          value={timing.timeToAcknowledge}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.IncidentState,
-              timing.resolvedStateName,
-            ),
-          })}
-          icon={IconProp.CheckCircle}
-          value={timing.timeToResolve}
-        />
-        <EventStatTile
-          variant="segment"
-          label="Incidents"
-          icon={IconProp.Alert}
-          value={
-            incidentCount === undefined ? undefined : incidentCount.toString()
-          }
-        />
-      </EventStatBar>
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
         <div className="min-w-0 xl:col-span-2">
@@ -858,10 +780,7 @@ const IncidentEpisodeView: FunctionComponent<
           <IncidentEpisodeFeedElement
             incidentEpisodeId={modelId}
             refreshToken={contentRefreshToken}
-            notifyStatusPageSubscribersByDefault={
-              notifyStatusPageSubscribersByDefault
-            }
-            isPrivate={!PrivateRecordPublicNotes.takesPublicNotes(episode)}
+            noteComposer={noteComposer.composer}
             // Execute On-Call Policy follows where the episode stands.
             standing={timing.standing}
           />
@@ -960,58 +879,6 @@ const IncidentEpisodeView: FunctionComponent<
                         {item.episodeNumberWithPrefix ||
                           `#${item.episodeNumber}`}
                       </span>
-                    );
-                  },
-                },
-                {
-                  field: {
-                    currentIncidentState: {
-                      color: true,
-                      name: true,
-                    },
-                  },
-                  title: "Current State",
-                  fieldType: FieldType.Entity,
-                  getElement: (item: IncidentEpisode): ReactElement => {
-                    if (!item["currentIncidentState"]) {
-                      return <EmptyValue />;
-                    }
-
-                    return (
-                      <Pill
-                        color={item.currentIncidentState.color || Black}
-                        text={item.currentIncidentState.name || "Unknown"}
-                        isUserContent={isRecordNameAsWritten(
-                          StateListType.IncidentState,
-                          item.currentIncidentState.name,
-                        )}
-                      />
-                    );
-                  },
-                },
-                {
-                  field: {
-                    incidentSeverity: {
-                      color: true,
-                      name: true,
-                    },
-                  },
-                  title: "Episode Severity",
-                  fieldType: FieldType.Entity,
-                  getElement: (item: IncidentEpisode): ReactElement => {
-                    if (!item["incidentSeverity"]) {
-                      return <EmptyValue />;
-                    }
-
-                    return (
-                      <Pill
-                        color={item.incidentSeverity.color || Black}
-                        text={item.incidentSeverity.name || "Unknown"}
-                        isUserContent={isRecordNameAsWritten(
-                          StateListType.IncidentSeverity,
-                          item.incidentSeverity.name,
-                        )}
-                      />
                     );
                   },
                 },

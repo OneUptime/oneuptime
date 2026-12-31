@@ -11,6 +11,10 @@ import {
 import { getDefaultContext } from "../../FeatureSet/Dashboard/scripts/i18n/I18n";
 import { REPLAY_TAB_COUNT } from "../../FeatureSet/Dashboard/src/Components/SessionReplay/ReplayTabs";
 import { MEANING_KEYS, getWordOfMeaningKey } from "Common/Types/MeaningKeys";
+import {
+  ONE_WORD_RULES,
+  SentenceRule,
+} from "Common/Tests/Helpers/OneWordPerThingRules";
 import { LABELS_DRAWN_BY_OWN_KEY } from "../FeatureSet/Docs/DocsDashboardLabels";
 
 /*
@@ -29,10 +33,11 @@ import { LABELS_DRAWN_BY_OWN_KEY } from "../FeatureSet/Docs/DocsDashboardLabels"
  *     still open read "Öffnen" in German, an Arabic legend "open it". The
  *     states have keys of their own ("{{count}} still open", "{{tab}}
  *     (still open)", "Open connections").
- *   - "{{count}} open" counts the Home page's open incidents ("2
+ *   - "{{count}} open" counted the Home page's open incidents ("2
  *     unresolved" in Japanese and Chinese, masculine "abiertos" in
- *     Spanish), and counted a session's (feminine) browser tabs too. The
- *     tabs count with REPLAY_TAB_COUNT.
+ *     Spanish), and a session's (feminine) browser tabs too. The tabs count
+ *     with REPLAY_TAB_COUNT, and the Home page says it no more (#16257): a
+ *     bare "open" says of nothing what is open, so nothing looks it up.
  *
  * What is pinned here is where each of those keys is looked up, read from
  * the source as npm run i18n:extract reads it: a new place that looks one
@@ -61,6 +66,17 @@ function filesLookingUp(key: string): Array<string> {
     ),
   ].sort();
 }
+
+/*
+ * The files that know no schedule but an on-call one: the On-Call pages and
+ * their parts, who a rule pages, what an import brings over, and the models
+ * of a schedule.
+ */
+const ON_CALL_SCHEDULE_FILES: RegExp =
+  /^(?:Components\/(?:OnCall\w*|ToolImport|UsedBy)\/|Pages\/OnCallDuty\/|Utils\/Breadcrumbs\/OnCallDuty|packages\/Common\/(?:Models\/DatabaseModels\/OnCallDutyPolicy|Types\/OnCallDutyPolicy\/|UI\/Components\/PeoplePicker\/))/;
+
+// The word itself, and not a value's name, as in {{schedule}}.
+const SCHEDULE_IN_A_SENTENCE: RegExp = /(?<!\{\{)\bschedules?\b(?!\}\})/i;
 
 function readLocale(language: string): Record<string, string> {
   return JSON.parse(
@@ -108,6 +124,88 @@ const OPEN_IS_THE_VERB: Record<string, string> = {
     "the column a row's open button sits in (the button is named by Open {{name}})",
   "Components/Topology/NetworkDeviceDetailPanel.tsx":
     "the heading over the links that open a device's pages",
+};
+
+/*
+ * Every place "Dismiss" turns something down, and what: the answer "no" to
+ * what OneUptime proposes or has found. It holds for the whole project, and
+ * what was answered says "Dismissed" (#22202).
+ */
+const DISMISS_TURNS_DOWN: Record<string, string> = {
+  "Components/AI/CallSummary/CallSummarySection.tsx":
+    "the root cause a call's summary suggests",
+  "Components/AI/ClosedLoop/ClosedLoopOverviewCopy.ts":
+    "a request that waits for approval, on the Closed-Loop Overview and above a workflow's runs",
+  "Components/AIInsights/InsightListItem.tsx": "an AI insight, in the inbox",
+  "Components/Cloud/Savings/CloudSavingsActionsCards.tsx":
+    "a cloud saving that waits for approval, in its row and its dialog",
+  "Components/DataObservability/DataSourceSuggestionsCard.tsx":
+    "a database the project could connect",
+  "Components/DataObservability/IssueActions.ts":
+    "an issue of Data Observability, in its row and in bulk",
+  "Components/DataObservability/SuggestedDataChecks.tsx":
+    "a check suggested for a table",
+  "Components/Recommendations/MonitorRecommendations.tsx":
+    "a recommended monitor, in its dialog",
+  "Components/SetupHealth/SetupHealthWords.ts":
+    "a finding of Setup Health, in its row and its dialog",
+  "Pages/AIInsights/View/Index.tsx": "an AI insight, on its page",
+};
+
+/*
+ * Every place the bare "Dismiss" puts something away, and what: a notice, a
+ * hint or a message, for the person who reads it. Nothing is turned down
+ * for anybody else, and nothing says "Dismissed" afterwards.
+ */
+const DISMISS_PUTS_AWAY: Record<string, string> = {
+  "Components/AI/InvestigationNotice.tsx":
+    "why a question to an investigation did not go through",
+  "Components/AIChat/AskAiPanel.tsx": "a question's error, over the box",
+  "Components/AIChat/AskAiResumeButton.tsx":
+    "the button that leads back to a chat",
+  "Components/DataObservability/OverviewSetupSteps.tsx":
+    "the steps left to set Data Observability up",
+  "Components/EventNotes/EventNotes.tsx": "why a note could not be changed",
+  "Components/Exceptions/ExceptionExplorer.tsx":
+    "why an exception could not be updated",
+  "Components/GuidedSetup/GuidedSetupSummaryCard.tsx":
+    "the news that a guided setup is complete",
+  "Components/Home/GettingStarted.tsx":
+    "the news that the setup checklist is complete",
+  "Components/Home/WelcomeChecklist/WelcomeChecklistCatalog.ts":
+    "the setup checklist on Home",
+  "Components/Metrics/MetricQuery.tsx":
+    "the hint that a counter reads better as a rate",
+  "Components/SecurityOverview/SecurityGettingStarted.tsx":
+    "the steps left to set Security up",
+  "Components/SecurityOverview/SecurityPrivateAddressesNoticeCopy.ts":
+    "the notice on private addresses",
+  /*
+   * A recommended rule leaves the card of whoever presses it, kept in their
+   * browser: it is not turned down, and stays in the Rule Library as it was.
+   * The same card says which rules OneUptime turned on, put away likewise.
+   */
+  "Components/SecurityOverview/SecurityRecommendedRulesModel.ts":
+    "a line of the recommended rules' card, for its reader alone",
+  "Components/SessionReplay/ReplayCorrelationPanel.tsx":
+    "the box to copy an id from by hand",
+  "Components/SessionReplay/ReplayScreenshotActions.tsx":
+    "a screenshot's preview, and why there is none",
+  "Components/SessionReplay/SessionReplayIdentityNudge.tsx":
+    "the hint that visitors have no names yet",
+  "Components/VideoCall/CallTranscriptBlock.tsx":
+    "why a call's transcript could not be had",
+  "Pages/Alerts/View/Index.tsx": "why the alert could not be read again",
+  "Pages/Incidents/View/Index.tsx": "why the incident could not be read again",
+  "Pages/OnCallDuty/Readiness.tsx":
+    "who was reminded to finish their on-call setup",
+  "packages/Common/UI/Components/FilePicker/FilePicker.tsx":
+    "why a file could not be uploaded",
+  "packages/Common/UI/Components/HeaderAlert/NotificationBell/NotificationBellItem.tsx":
+    "a notification, from the bell's list",
+  "packages/Common/UI/Components/NewVersion/NewVersionNotice.tsx":
+    "the news of a new version",
+  "packages/Common/UI/Components/Toast/ToastRegion.tsx": "a toast",
 };
 
 // The lists, the page and the menu section titled with a database's table (#8176).
@@ -197,6 +295,26 @@ describe("one meaning per key", () => {
   });
 
   /*
+   * #22202: most languages word the bare "Dismiss" as their Hide, and the
+   * buttons that turn a proposal down read it too: German "Ausblenden",
+   * then "Verworfen". A new button is one or the other. It turns something
+   * down where the answer holds for the project and the thing then says
+   * "Dismissed"; it puts something away where only its reader stops seeing it.
+   */
+  test("the Dismiss that turns something down is its own key, looked up only where it does", () => {
+    expect(filesLookingUp("Dismiss (turn down)")).toEqual(
+      Object.keys(DISMISS_TURNS_DOWN).sort(),
+    );
+    expect(MEANING_KEYS).toContain("Dismiss (turn down)");
+  });
+
+  test('the bare "Dismiss" is looked up only where it puts a notice, a hint or a message away', () => {
+    expect(filesLookingUp("Dismiss")).toEqual(
+      Object.keys(DISMISS_PUTS_AWAY).sort(),
+    );
+  });
+
+  /*
    * #7781: an open invoice's status read the button's verb, "Abrir" ("open
    * it"), in its pill and the Invoice Status filter. It has a key of its own.
    */
@@ -206,10 +324,36 @@ describe("one meaning per key", () => {
     ]);
   });
 
-  test("a session's tabs are counted with keys of their own, never the Home page's", () => {
-    expect(filesLookingUp("{{count}} open")).toEqual([
-      "Components/Home/NeedsAttention.tsx",
+  /*
+   * #16273: "Overrides" is the page of an on-call schedule that lists who
+   * covers whom, and "Add Override" its button. Worded for the VMware health
+   * rules' card too, a Japanese schedule's page was named ルールの上書き
+   * ("overwritten rules"). The card has keys of its own.
+   */
+  test("an on-call schedule's Overrides page shares its words with no other page", () => {
+    expect(filesLookingUp("Overrides (health rules)")).toEqual([
+      "Pages/VMware/Settings/HealthRuleOverrides.tsx",
     ]);
+    expect(filesLookingUp("Add Override (health rule)")).toEqual([
+      "Components/VMware/HealthRules/VMwareHealthRuleOverrideModal.tsx",
+    ]);
+
+    for (const word of ["Overrides", "Add Override"]) {
+      const files: Array<string> = filesLookingUp(word);
+
+      expect(files).toContain(
+        "Components/OnCallPolicy/UserOverrides/ScheduleOverridesTable.tsx",
+      );
+      expect(
+        files.filter((file: string): boolean => {
+          return file.includes("VMware");
+        }),
+      ).toEqual([]);
+    }
+  });
+
+  test("a session's tabs are counted with keys of their own, never a bare count of what is open", () => {
+    expect(filesLookingUp("{{count}} open")).toEqual([]);
 
     for (const template of Object.values(REPLAY_TAB_COUNT)) {
       expect(["{{count}} open", "Open"]).not.toContain(template.other);
@@ -226,8 +370,8 @@ describe("one meaning per key", () => {
 
   /*
    * #7097: an import's results mark a row "Created" with the outcome's own
-   * key; the bare "Created" is a date column's title (Arabic تاريخ الإنشاء,
-   * "creation date"), so no import screen looks it up.
+   * key; the bare "Created" is a date column's title (Japanese 作成), so no
+   * import screen looks it up.
    */
   test("an import's Created is the outcome's own key, and no import screen looks up the date column's", () => {
     expect(filesLookingUp("Created (import result)")).toEqual([
@@ -797,6 +941,39 @@ describe("one meaning per key", () => {
   });
 
   /*
+   * #21832: the Columns panel of a log list moves a column with "Up" and
+   * "Down", which the bare keys word as a machine's state: the buttons read
+   * "En service" and "Hors service" in French, 正常 and 宕机 in Chinese.
+   */
+  test("the buttons that move a log list's column are keys of their own, never worded as a machine's state", () => {
+    const picker: string =
+      "packages/Common/UI/Components/LogsViewer/components/ColumnSelector.tsx";
+
+    for (const [key, word] of [
+      ["Up (move a column)", "Up"],
+      ["Down (move a column)", "Down"],
+    ] as Array<[string, string]>) {
+      expect(MEANING_KEYS).toContain(key);
+      expect({ key, files: filesLookingUp(key) }).toEqual({
+        key,
+        files: [picker],
+      });
+      expect(filesLookingUp(word)).not.toContain(picker);
+      for (const language of LANGUAGES.filter((code: string): boolean => {
+        return code !== "en";
+      })) {
+        const locale: Record<string, string> = readLocale(language);
+        expect({
+          language,
+          key,
+          worded: Boolean(locale[key]) && locale[key] !== key,
+          asTheState: locale[key] === locale[word],
+        }).toEqual({ language, key, worded: true, asTheState: false });
+      }
+    }
+  });
+
+  /*
    * #8078: Paid, Void and Uncollectible are worded for an invoice - Spanish
    * "Pagada", "Anulada", as a factura is - so a new place that looks one up
    * is checked to mean an invoice too.
@@ -907,6 +1084,178 @@ describe("one meaning per key", () => {
         language,
         sameAsTheVerb: locale["Read (message status)"] === locale["Read"],
       }).toEqual({ language, sameAsTheVerb: false });
+    }
+  });
+
+  /*
+   * #22195: whether a virtual machine is on or off stood under the bare
+   * "Power", which most languages word as electricity or its supply (German
+   * Stromversorgung, French Alimentation, Spanish Energía). Such a column is
+   * the Power State; Power is what a machine draws, in watts.
+   */
+  test("a list of machines says Power State for on and off, and Power is electric power alone", () => {
+    expect(filesLookingUp("Power")).toEqual([
+      "Components/Form/Monitor/AlertTemplatePicker/AlertTemplateCategories.ts",
+      "Components/XcpNg/Part/XcpNgHostOverview.tsx",
+      "Components/XcpNg/XcpNgPartCharts.ts",
+      "Components/XcpNg/XcpNgResourceColumns.ts",
+      "packages/Common/Types/Monitor/IotMetricCatalog.ts",
+    ]);
+
+    const powerState: Array<string> = filesLookingUp("Power State");
+
+    for (const file of [
+      "Components/Dashboard/Components/DashboardVMwareVirtualMachineListComponent.tsx",
+      "Components/OpenStack/OpenStackLists.tsx",
+    ]) {
+      expect({ file, saysPowerState: powerState.includes(file) }).toEqual({
+        file,
+        saysPowerState: true,
+      });
+    }
+
+    // No language words the state as the watts.
+    for (const language of LANGUAGES) {
+      const locale: Record<string, string> = readLocale(language);
+
+      expect({
+        language,
+        sameAsTheWatts: locale["Power State"] === locale["Power"],
+      }).toEqual({ language, sameAsTheWatts: false });
+    }
+  });
+
+  /*
+   * Who is on call when has a name of its own in most languages, German
+   * Bereitschaftsplan, where the bare "Schedule" is when something runs, a
+   * Zeitplan. A column, a pill or a line that says "Schedule" alone for an
+   * on-call schedule looks up a key of its own. "Schedules" is On-Call's, the
+   * heading of its menu and a part of its pages' trails, and Cloud's
+   * off-hours schedules look up theirs.
+   */
+  test("an on-call schedule and Cloud's off-hours schedules never share a word with each other or with when something runs", () => {
+    expect(MEANING_KEYS).toContain("Schedule (on-call schedule)");
+    expect(filesLookingUp("Schedule (on-call schedule)")).toEqual([
+      "Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTimelineTable.tsx",
+      "Components/OnCallPolicy/ScheduleTimeline/TimelineGrid.tsx",
+      "Pages/Global/MyOnCallPolicies.tsx",
+      "Pages/OnCallDuty/Readiness.tsx",
+      "packages/Common/UI/Components/PeoplePicker/PeoplePickerKinds.ts",
+    ]);
+    expect(
+      filesLookingUp("Schedule").filter((file: string): boolean => {
+        return ON_CALL_SCHEDULE_FILES.test(file);
+      }),
+    ).toEqual([]);
+
+    expect(MEANING_KEYS).toContain("Schedules (off-hours schedules)");
+    expect(filesLookingUp("Schedules (off-hours schedules)")).toEqual([
+      "Components/CommandPalette/PageSearchIndex.ts",
+      "Pages/Cloud/SideMenu.tsx",
+      "Utils/Breadcrumbs/CloudBreadcrumbs.ts",
+    ]);
+    expect(filesLookingUp("Schedules")).toEqual([
+      "Components/CommandPalette/PageSearchIndex.ts",
+      "Components/ProductOnboarding/Showcases/EssentialsShowcases.ts",
+      "Pages/OnCallDuty/SideMenu.tsx",
+      "Utils/Breadcrumbs/OnCallDutyBreadcrumbs.ts",
+    ]);
+  });
+
+  /*
+   * And every text those pages draw says it, one that names the schedule
+   * alone too ("Go to schedules", "This schedule"), which its English cannot
+   * tell from another schedule (OneWordInSentencesPerThing reads the rest).
+   */
+  test.each(
+    ONE_WORD_RULES.filter((rule: SentenceRule): boolean => {
+      return rule.thing === "On-Call Schedules";
+    }).map((rule: SentenceRule): [string, SentenceRule] => {
+      return [rule.language, rule];
+    }),
+  )(
+    "the on-call pages name an on-call schedule with its one word in %s",
+    (language: string, rule: SentenceRule) => {
+      const locale: Record<string, string> = readLocale(language);
+      const named: Array<string> = [
+        ...new Set(
+          STRINGS.filter((entry: ExtractedString): boolean => {
+            return (
+              !entry.nestedPath &&
+              ON_CALL_SCHEDULE_FILES.test(
+                entry.file.replace(`${SOURCE}/`, ""),
+              ) &&
+              SCHEDULE_IN_A_SENTENCE.test(entry.text) &&
+              !rule.except!.test(entry.text)
+            );
+          }).map((entry: ExtractedString): string => {
+            return entry.text;
+          }),
+        ),
+      ];
+
+      expect(named.length).toBeGreaterThan(200);
+      expect(
+        named.filter((key: string): boolean => {
+          return rule.dropped.test(
+            (locale[key] || "").replace(/\{\{[^{}]*\}\}/g, " "),
+          );
+        }),
+      ).toEqual([]);
+    },
+  );
+
+  /*
+   * #22195: a message or a page that did not go out was marked with the bare
+   * "Skipped", which French and Portuguese word "ignored" (Ignoré, Ignorado)
+   * and Persian did (نادیده‌گرفته‌شده): beside a person it read as if they had
+   * ignored the page. The logs and the on-call timeline look up a key of
+   * their own, which says that it was not sent; a step, a row or a check that
+   * was skipped keeps the bare word.
+   */
+  test("a message's Skipped is its own key in the notification logs and the on-call timeline", () => {
+    const WORDS: string =
+      "packages/Common/Types/Notification/NotificationLogStatus.ts";
+
+    expect(filesLookingUp("Skipped (message status)")).toEqual([WORDS]);
+    expect(MEANING_KEYS).toContain("Skipped (message status)");
+
+    const bare: Array<string> = filesLookingUp("Skipped");
+
+    for (const file of [
+      WORDS,
+      "Components/OnCallPolicy/ExecutionLogs/OnCallLogStatusLabels.ts",
+      "Components/OnCallPolicy/OnCallLogNotificationStatus.tsx",
+    ]) {
+      expect({ file, looksUpTheBareWord: bare.includes(file) }).toEqual({
+        file,
+        looksUpTheBareWord: false,
+      });
+    }
+
+    expect(readLocale("fr")["Skipped (message status)"]).toBe("Non envoyé");
+    expect(readLocale("pt")["Skipped (message status)"]).toBe("Não enviado");
+    expect(readLocale("fa")["Skipped (message status)"]).toBe("ارسال نشد");
+
+    // And no sentence of an on-call page says that a person was ignored.
+    const IGNORED: RegExp = /ignor(é|ad|ou)|نادیده/i;
+
+    for (const language of ["fr", "pt", "fa"]) {
+      const locale: Record<string, string> = readLocale(language);
+
+      for (const key of [
+        "Notifications skipped.",
+        "Skipped because there was nobody to page.",
+        "Skipped because they escalated this page.",
+        "Skipped: the page was escalated past this level.",
+        "Who was paged, when, and whether they acknowledged. If someone was skipped or a page failed, its status message says why.",
+      ]) {
+        expect({ language, key, text: locale[key] }).toEqual({
+          language,
+          key,
+          text: expect.not.stringMatching(IGNORED),
+        });
+      }
     }
   });
 
@@ -1184,10 +1533,17 @@ describe("the locales word each meaning as its own", () => {
     }
 
     // Where the column's word is a date's heading, the outcome's is not.
-    expect(readLocale("ar")["Created"]).toBe("تاريخ الإنشاء");
-    expect(readLocale("ar")["Created (import result)"]).toBe("تم الإنشاء");
     expect(readLocale("ja")["Created"]).toBe("作成");
     expect(readLocale("ja")["Created (import result)"]).toBe("作成済み");
+
+    /*
+     * #22195: Arabic's bare "Created" was تاريخ الإنشاء, "creation date",
+     * also where it is a state (a container's, a guided setup's). It says
+     * "was created" now, and Created At alone is the date.
+     */
+    expect(readLocale("ar")["Created"]).toBe("تم الإنشاء");
+    expect(readLocale("ar")["Created (import result)"]).toBe("تم الإنشاء");
+    expect(readLocale("ar")["Created At"]).toBe("تاريخ الإنشاء");
   });
 
   test("the bare Open is the verb, and a tab's state is never worded with it", () => {
@@ -1216,12 +1572,6 @@ describe("the locales word each meaning as its own", () => {
           `{{tab}} · ${verb}`,
         ].includes(locale["{{tab}} (still open)"] as string),
       }).toEqual({ language, stateIsTheVerb: false });
-
-      // The open tabs are not counted as the Home page counts open incidents.
-      expect({
-        language,
-        same: locale["{{count}} still open"] === locale["{{count}} open"],
-      }).toEqual({ language, same: false });
     }
 
     // Arabic's Open buttons read "فتح" (open it), as Persian's "باز کردن".

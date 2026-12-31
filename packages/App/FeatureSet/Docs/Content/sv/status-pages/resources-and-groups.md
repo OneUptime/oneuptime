@@ -131,6 +131,8 @@ Varje stapel är en dag. Peka på en stapel eller klicka på den (tryck på den 
 
 Varje stapel är en dag i läsarens egen tidszon, samma som sidan visar alla andra tider i, så den sista stapeln är läsarens i dag. En monitorgrupps stapel visar hur länge gruppen själv var i varje status den dagen: i varje ögonblick har gruppen den sämsta statusen bland sina monitorer, så en dags statusar summeras till den tid då minst en av dess monitorer kontrollerades, och aldrig till mer än dagen.
 
+**Servicetid.** Upptiden mäts dygnet runt om du inte ger sidan en servicetid, till exempel måndag till lördag från 08:00 till 20:00, under **Fler inställningar** → **Servicetid** på samma sida **Inställningar**. Varje procentsats och varje stapel gäller då bara den tiden, och en rad ovanför resurserna säger till besökarna vilken tid det är. Varje stapel är en dag i servicetidens tidszon, densamma för alla besökare. En dag utan servicetid, till exempel en stängd söndag eller en helgdag, har en grå stapel med texten **Utanför servicetiden**: varken uppe eller nere, och dess incidenter listas fortfarande. Kontroller, incidenter, larm och aviseringar till prenumeranter fortsätter dygnet runt. SLO:er har en egen [servicetid](/docs/slo/introduction#servicetid).
+
 ## Grupper
 
 De flesta grupper behöver bara ett namn.
@@ -160,7 +162,7 @@ De två fälten är **Gruppnamn** (`name`) och **Överordnad grupp** (`parentSta
   - **Gruppbeskrivning** (`description`): valfri markdown, visas under rubriken. En bild i den visas för alla besökare.
   - **Expandera på statussidan som standard** (`isExpandedByDefault`): på som standard; avgör om sektionen börjar öppen eller hopfälld för besökare.
   - **Visa aktuell gruppstatus** (`showCurrentStatus`): på som standard. Visar en status bredvid grupprubriken.
-  - **Statusaggregering** (`statusAggregation`): **Sämsta status** som standard; avgör hur gruppen sammanställer statusen för sina resurser (**Sämsta status**, **Partiellt avbrott**, **Offline-tröskel** eller **Bästa status**), med **Offline Threshold (%)** (`offlineThresholdPercent`) när **Offline-tröskel** väljs.
+  - **Statusaggregering** (`statusAggregation`): **Sämsta status** som standard; avgör hur gruppen sammanställer statusen för sina resurser (**Sämsta status**, **Partiellt avbrott**, **Offline-tröskel** eller **Bästa status**), med **Offline-tröskel (%)** (`offlineThresholdPercent`) när **Offline-tröskel** väljs.
   - **Visa upptid %** (`showUptimePercent`): av som standard, med **Välj precision för drifttid** när det är aktiverat.
 
 För att ändra en grupp använder du **Redigera grupp** i panelens rubrik, eller **Edit group** i navigatorns radmeny: **Redigera grupp på statussidan** öppnas, med knappen **Spara ändringar**. Panelens rubrik visar märken för de inställningar som är på (**Rutnät**, **Hopfälld som standard**, **Drifttid %**), så att du ser hur en grupp är inställd utan att öppna formuläret.

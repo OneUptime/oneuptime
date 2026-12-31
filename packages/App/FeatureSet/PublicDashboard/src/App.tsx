@@ -9,11 +9,13 @@ import RouteMap from "./Utils/RouteMap";
 import RouteParams from "./Utils/RouteParams";
 import PublicDashboardUtil, {
   PUBLIC_DASHBOARD_FORGOT_PASSWORD_PATH,
+  PUBLIC_DASHBOARD_RESET_PASSWORD_PATH,
   PUBLIC_DASHBOARD_SIGN_IN_PATH,
 } from "./Utils/PublicDashboard";
 import DashboardThemeUtil from "./Utils/DashboardTheme";
 import { PUBLIC_DASHBOARD_API_URL } from "./Utils/Config";
 import { getDashboardImageUrl } from "./Utils/DashboardImages";
+import { loadWidgetWords } from "./Utils/WidgetWords";
 import API from "./Utils/API";
 import {
   PUBLIC_DASHBOARD_IMAGES_BY_ROUTE,
@@ -24,6 +26,7 @@ import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
 import Navigation from "Common/UI/Utils/Navigation";
+import { getCurrentVisitorLanguage } from "Common/UI/Utils/VisitorLanguage";
 import React, { lazy, Suspense, useState } from "react";
 import {
   Route as PageRoute,
@@ -42,49 +45,71 @@ import {
 } from "Common/Types/Dashboard/DashboardTheme";
 import useAsyncEffect from "use-async-effect";
 
-// Lazy load page components
-type AllPagesModule = typeof import("./Pages/AllPages");
+/*
+ * Each page is a file of its own, loaded when it is drawn, so a visitor
+ * downloads the page they see and no other: a dashboard's comes without the
+ * form of a password prompt (#22197) and without the sign-in pages of a
+ * dashboard that asks its visitors to sign in (#10250)
+ * (packages/Common/Scripts/first-load-budgets.js).
+ */
+type DashboardViewPageModule =
+  typeof import("./Pages/DashboardView/DashboardViewPage");
+type MasterPasswordPageModule =
+  typeof import("./Pages/MasterPassword/MasterPassword");
+type NotFoundPageModule = typeof import("./Pages/NotFound/NotFound");
+type ForbiddenPageModule = typeof import("./Pages/Forbidden/Forbidden");
+type SignInPageModule = typeof import("./Pages/SignIn/SignIn");
+type ForgotPasswordPageModule = typeof import("./Pages/SignIn/ForgotPassword");
+type ResetPasswordPageModule = typeof import("./Pages/SignIn/ResetPassword");
 
+const loadDashboardViewPage: () => Promise<DashboardViewPageModule> =
+  (): Promise<DashboardViewPageModule> => {
+    return import("./Pages/DashboardView/DashboardViewPage");
+  };
+
+/*
+ * The dashboard, once its code and its widgets' words in the visitor's
+ * language are both in (WidgetWords.ts): asked for together, so neither
+ * waits for the other.
+ */
 const DashboardViewPage: React.LazyExoticComponent<
-  AllPagesModule["DashboardViewPage"]
+  DashboardViewPageModule["default"]
 > = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.DashboardViewPage };
-  });
-});
-
-const MasterPassword: React.LazyExoticComponent<
-  AllPagesModule["MasterPassword"]
-> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.MasterPassword };
-  });
-});
-
-const NotFoundPage: React.LazyExoticComponent<AllPagesModule["NotFoundPage"]> =
-  lazy(() => {
-    return import("./Pages/AllPages").then((m: AllPagesModule) => {
-      return { default: m.NotFoundPage };
-    });
-  });
-
-const ForbiddenPage: React.LazyExoticComponent<
-  AllPagesModule["ForbiddenPage"]
-> = lazy(() => {
-  return import("./Pages/AllPages").then((m: AllPagesModule) => {
-    return { default: m.ForbiddenPage };
+  return Promise.all([
+    loadDashboardViewPage(),
+    loadWidgetWords(getCurrentVisitorLanguage()),
+  ]).then(([page]: [DashboardViewPageModule, void]) => {
+    return page;
   });
 });
 
 /*
- * The pages of a dashboard that asks its visitors to sign in (#10250): each
- * a file of its own, loaded when it is drawn, not with the dashboard's
- * pages - so a dashboard that asks nobody to sign in, as most do, downloads
- * none of them before it draws (packages/Common/Scripts/first-load-budgets.js).
+ * The password prompt. What the password opens is fetched behind it, while
+ * the visitor types, so the dashboard opens as soon as it is unlocked.
  */
-type SignInPageModule = typeof import("./Pages/SignIn/SignIn");
-type ForgotPasswordPageModule = typeof import("./Pages/SignIn/ForgotPassword");
-type ResetPasswordPageModule = typeof import("./Pages/SignIn/ResetPassword");
+const MasterPassword: React.LazyExoticComponent<
+  MasterPasswordPageModule["default"]
+> = lazy(() => {
+  return import("./Pages/MasterPassword/MasterPassword").then(
+    (page: MasterPasswordPageModule) => {
+      loadDashboardViewPage().catch((): void => {
+        // The dashboard asks for it again when it opens, and says if it fails.
+      });
+
+      return page;
+    },
+  );
+});
+
+const NotFoundPage: React.LazyExoticComponent<NotFoundPageModule["default"]> =
+  lazy(() => {
+    return import("./Pages/NotFound/NotFound");
+  });
+
+const ForbiddenPage: React.LazyExoticComponent<ForbiddenPageModule["default"]> =
+  lazy(() => {
+    return import("./Pages/Forbidden/Forbidden");
+  });
 
 const SignInPage: React.LazyExoticComponent<SignInPageModule["default"]> = lazy(
   () => {
@@ -111,14 +136,41 @@ const ResetPasswordPage: React.LazyExoticComponent<
  * it. Answers what went wrong, or null once it is exchanged or there is
  * none.
  */
+const PUBLIC_DASHBOARD_LOGIN_CODE_STORAGE_KEY: string =
+  "oneuptime-public-dashboard-login-code";
+
 const exchangeLoginCodeInAddress: (
   dashboardId: ObjectID,
 ) => Promise<string | null> = async (
   dashboardId: ObjectID,
 ): Promise<string | null> => {
-  const loginCode: string | null = Navigation.getQueryStringByName(
+  let loginCode: string | null = Navigation.getQueryStringByName(
     DASHBOARD_LOGIN_CODE_PARAMETER,
   );
+
+  if (!loginCode) {
+    try {
+      loginCode = window.sessionStorage.getItem(
+        PUBLIC_DASHBOARD_LOGIN_CODE_STORAGE_KEY,
+      );
+      window.sessionStorage.removeItem(PUBLIC_DASHBOARD_LOGIN_CODE_STORAGE_KEY);
+    } catch {
+      const win: Record<string, unknown> = window as unknown as Record<
+        string,
+        unknown
+      >;
+      const fallback: unknown =
+        win["__ONEUPTIME_PUBLIC_DASHBOARD_LOGIN_CODE__"];
+      delete win["__ONEUPTIME_PUBLIC_DASHBOARD_LOGIN_CODE__"];
+      loginCode = typeof fallback === "string" ? fallback : null;
+    }
+  } else {
+    try {
+      window.sessionStorage.removeItem(PUBLIC_DASHBOARD_LOGIN_CODE_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors.
+    }
+  }
 
   if (!loginCode) {
     return null;
@@ -506,6 +558,11 @@ const App: () => JSX.Element = () => {
         />
 
         <PageRoute
+          path={PUBLIC_DASHBOARD_RESET_PASSWORD_PATH}
+          element={resetPasswordPage}
+        />
+
+        <PageRoute
           path={RouteMap[PageMap.MASTER_PASSWORD]?.toString() || ""}
           element={
             <MasterPassword
@@ -547,6 +604,11 @@ const App: () => JSX.Element = () => {
 
         <PageRoute
           path={RouteMap[PageMap.PREVIEW_RESET_PASSWORD]?.toString() || ""}
+          element={resetPasswordPage}
+        />
+
+        <PageRoute
+          path={`/public-dashboard/:dashboardId${PUBLIC_DASHBOARD_RESET_PASSWORD_PATH}`}
           element={resetPasswordPage}
         />
 

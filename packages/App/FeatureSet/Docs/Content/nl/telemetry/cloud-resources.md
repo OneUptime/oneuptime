@@ -507,7 +507,7 @@ Elke resource wordt getoond met zijn ARN als zijn metrieken die volledig noemen;
 | Namespace | Geïdentificeerd door | Getoond als | Resourcetype | Model |
 | --- | --- | --- | --- | --- |
 | `AWS/EC2` | `InstanceId` | EC2 Instance | `AWS::EC2::Instance` | IaaS |
-| `AWS/EC2` | `AutoScalingGroupName` (without `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
+| `AWS/EC2` | `AutoScalingGroupName` (zonder `InstanceId`) | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/AutoScaling` | `AutoScalingGroupName` | Auto Scaling Group | `AWS::AutoScaling::AutoScalingGroup` | IaaS |
 | `AWS/EBS` | `VolumeId` | EBS Volume | `AWS::EC2::Volume` | IaaS |
 | `AWS/ELB` | `LoadBalancerName` | Classic Load Balancer | `AWS::ElasticLoadBalancing::LoadBalancer` | IaaS |
@@ -519,29 +519,29 @@ Elke resource wordt getoond met zijn ARN als zijn metrieken die volledig noemen;
 | `AWS/VPN` | `VpnId` | Site-to-Site VPN Connection | `AWS::EC2::VPNConnection` | IaaS |
 | `AWS/DX` | `ConnectionId` | Direct Connect Connection | `AWS::DirectConnect::Connection` | IaaS |
 | `AWS/CloudFront` | `DistributionId` | CloudFront Distribution | `AWS::CloudFront::Distribution` | IaaS |
-| `AWS/GlobalAccelerator` | `Accelerator` (without `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
+| `AWS/GlobalAccelerator` | `Accelerator` (zonder `Listener`, `EndpointGroup`) | Global Accelerator | `AWS::GlobalAccelerator::Accelerator` | IaaS |
 | `AWS/Route53` | `HealthCheckId` | Route 53 Health Check | `AWS::Route53::HealthCheck` | IaaS |
 | `AWS/NetworkFirewall` | `FirewallName` | Network Firewall | `AWS::NetworkFirewall::Firewall` | IaaS |
-| `AWS/WAFV2` | `WebACL` with `Rule` `ALL` (without `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
+| `AWS/WAFV2` | `WebACL` met `Rule` `ALL` (zonder `RuleGroup`) | WAF Web ACL | `AWS::WAFv2::WebACL` | PaaS |
 | `AWS/S3` | `BucketName` | S3 Bucket | `AWS::S3::Bucket` | IaaS |
 | `AWS/EFS` | `FileSystemId` | EFS File System | `AWS::EFS::FileSystem` | IaaS |
 | `AWS/FSx` | `FileSystemId` | FSx File System | `AWS::FSx::FileSystem` | IaaS |
 | `AWS/ECS` | `ClusterName` + `ServiceName` | ECS Service | `AWS::ECS::Service` | PaaS |
-| `AWS/ECS` | `ClusterName` (without `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
+| `AWS/ECS` | `ClusterName` (zonder `ServiceName`) | ECS Cluster | `AWS::ECS::Cluster` | PaaS |
 | `AWS/AppRunner` | `ServiceName` | App Runner Service | `AWS::AppRunner::Service` | PaaS |
 | `AWS/ElasticBeanstalk` | `EnvironmentName` | Elastic Beanstalk Environment | `AWS::ElasticBeanstalk::Environment` | PaaS |
 | `AWS/Lambda` | `FunctionName` | Lambda Function | `AWS::Lambda::Function` | PaaS |
 | `AWS/States` | `StateMachineArn` | Step Functions State Machine | `AWS::StepFunctions::StateMachine` | PaaS |
 | `AWS/RDS` | `DBInstanceIdentifier` | RDS DB Instance | `AWS::RDS::DBInstance` | PaaS |
-| `AWS/RDS` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
+| `AWS/RDS` | `DBClusterIdentifier` (zonder `DBInstanceIdentifier`) | Aurora / RDS DB Cluster | `AWS::RDS::DBCluster` | PaaS |
 | `AWS/DocDB` | `DBInstanceIdentifier` | DocumentDB Instance | `AWS::DocDB::DBInstance` | PaaS |
-| `AWS/DocDB` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
+| `AWS/DocDB` | `DBClusterIdentifier` (zonder `DBInstanceIdentifier`) | DocumentDB Cluster | `AWS::DocDB::DBCluster` | PaaS |
 | `AWS/Neptune` | `DBInstanceIdentifier` | Neptune Instance | `AWS::Neptune::DBInstance` | PaaS |
-| `AWS/Neptune` | `DBClusterIdentifier` (without `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
+| `AWS/Neptune` | `DBClusterIdentifier` (zonder `DBInstanceIdentifier`) | Neptune Cluster | `AWS::Neptune::DBCluster` | PaaS |
 | `AWS/DynamoDB` | `TableName` | DynamoDB Table | `AWS::DynamoDB::Table` | PaaS |
 | `AWS/ElastiCache` | `CacheClusterId` | ElastiCache Cluster | `AWS::ElastiCache::CacheCluster` | PaaS |
-| `AWS/ElastiCache` | `ReplicationGroupId` (without `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
-| `AWS/ElastiCache` | `clusterId` (without `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
+| `AWS/ElastiCache` | `ReplicationGroupId` (zonder `CacheClusterId`) | ElastiCache Replication Group | `AWS::ElastiCache::ReplicationGroup` | PaaS |
+| `AWS/ElastiCache` | `clusterId` (zonder `CacheClusterId`) | ElastiCache Serverless Cache | `AWS::ElastiCache::ServerlessCache` | PaaS |
 | `AWS/MemoryDB` | `ClusterName` | MemoryDB Cluster | `AWS::MemoryDB::Cluster` | PaaS |
 | `AWS/Redshift` | `ClusterIdentifier` | Redshift Cluster | `AWS::Redshift::Cluster` | PaaS |
 | `AWS/ES` | `DomainName` | OpenSearch Domain | `AWS::OpenSearchService::Domain` | PaaS |
@@ -552,10 +552,10 @@ Elke resource wordt getoond met zijn ARN als zijn metrieken die volledig noemen;
 | `AWS/AmazonMQ` | `Broker` | Amazon MQ Broker | `AWS::AmazonMQ::Broker` | PaaS |
 | `AWS/Kafka` | `Cluster Name` | MSK Cluster | `AWS::MSK::Cluster` | PaaS |
 | `AWS/Events` | `RuleName` | EventBridge Rule | `AWS::Events::Rule` | PaaS |
-| `Glue` | `JobName` with `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
+| `Glue` | `JobName` met `JobRunId` `ALL` | Glue Job | `AWS::Glue::Job` | PaaS |
 | `AWS/Athena` | `WorkGroup` | Athena Workgroup | `AWS::Athena::WorkGroup` | PaaS |
 | `AWS/ApiGateway` | `ApiName` | API Gateway REST API | `AWS::ApiGateway::RestApi` | PaaS |
-| `AWS/ApiGateway` | `ApiId` (without `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
+| `AWS/ApiGateway` | `ApiId` (zonder `ApiName`) | API Gateway HTTP or WebSocket API | `AWS::ApiGatewayV2::Api` | PaaS |
 | `AWS/AppSync` | `GraphQLAPIId` | AppSync GraphQL API | `AWS::AppSync::GraphQLApi` | PaaS |
 | `AWS/CertificateManager` | `CertificateArn` | ACM Certificate | `AWS::CertificateManager::Certificate` | PaaS |
 | `AWS/KMS` | `KeyId` | KMS Key | `AWS::KMS::Key` | PaaS |
@@ -618,7 +618,7 @@ stateDiagram-v2
 
 - **Rapporteert** betekent dat de provider in het afgelopen uur een metriek over de resource heeft gestuurd; na een uur zonder metriek staat er **Rapporteert niet**. Sommige resources zijn van nature stil, zoals een Key Vault die niemand aanriep of een bucket waarvan CloudWatch de opslagmetrieken eens per dag publiceert, en die komen terug met hun volgende datapunt.
 - Een resource die **7 dagen geen metriek** stuurt, wordt automatisch gearchiveerd: een instantie die een Auto Scaling-groep heeft vervangen, een verwijderd volume, een bucket die weg is. Hij behoudt zijn labels, eigenaren en geschiedenis onder **Cloud → Geavanceerd → Gearchiveerd**, en wordt vanzelf hersteld zodra hij weer rapporteert. Een resource die je zelf archiveert, blijft gearchiveerd; een resource die je herstelt terwijl hij stil is, blijft in de lijst tot hij rapporteert.
-- What can't be read is not taken for gone. The 7 days count while the resource's [connected account](/docs/telemetry/cloud-accounts) is read, or while your collector sends metrics of other resources in the same account; until then the resource stays in the list as **Not reporting**.
+- Wat niet kan worden gelezen, geldt niet als verdwenen. De 7 dagen tellen zolang het [gekoppelde account](/docs/telemetry/cloud-accounts) van de resource wordt gelezen, of zolang je collector metrieken van andere resources in hetzelfde account stuurt; tot die tijd blijft de resource als **Rapporteert niet** in de lijst.
 - Een resource verwijderen die de provider nog meldt, houdt geen stand: hij wordt opnieuw ontdekt uit zijn volgende metrieken. Archiveer hem in plaats daarvan.
 - Ontdekking stopt met het aanmaken van resources als een project **5.000** live (niet gearchiveerde) resources heeft, en logt een waarschuwing; gearchiveerde resources tellen niet mee.
 
@@ -630,7 +630,7 @@ Zelf gehoste installaties kunnen dit wijzigen met omgevingsvariabelen op de app:
 
 ## Alerts op een resource
 
-Een resource van een [gekoppeld account](/docs/telemetry/cloud-accounts) krijgt op zijn tabblad **Aanbevelingen** de monitors aangeboden die OneUptime voor zijn type aanbeveelt, elk in één stap aan te maken. Om te alarmeren op een andere metriek die hij rapporteert:
+Een resource van een [gekoppeld account](/docs/telemetry/cloud-accounts) krijgt op zijn tabblad **Aanbevelingen** de monitoren aangeboden die OneUptime voor zijn type aanbeveelt, elk in één stap aan te maken. Om te alarmeren op een andere metriek die hij rapporteert:
 
 :::steps
 1. Open de resource en zijn tabblad **Metrieken**, dat elke metriek toont die de provider erover meldt.

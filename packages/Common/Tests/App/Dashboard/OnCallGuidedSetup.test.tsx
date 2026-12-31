@@ -580,6 +580,7 @@ import {
   OnCallTestPageStatus,
 } from "../../../Types/OnCallDutyPolicy/OnCallTestPage";
 import { OnCallPageChannel } from "../../../Types/OnCallDutyPolicy/OnCallPageChannel";
+import { JOIN_WITHOUT_INVITATION_COPY } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
 import {
   ServerSendingChannel,
   ServerSendingState,
@@ -593,7 +594,13 @@ import {
   DASHBOARD_LANGUAGES,
   readDashboardLocale,
 } from "../../Helpers/DashboardLocales";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
+import {
+  drawLine,
+  isDrawnAsWritten,
+  ParagraphDirection,
+} from "../../Helpers/BidiLayout";
 import {
   guidedSetupRunServer,
   readKeptRunValues,
@@ -783,6 +790,8 @@ beforeEach(() => {
   canSendEmail = true;
   sendingStatus = null;
   projectCanSend = null;
+  // People are invited, unless a test says that they join at once (#14611).
+  standInForGlobalConfig();
   jest
     .spyOn(ProjectUtil, "getCurrentProjectId")
     .mockReturnValue(new ObjectID(PROJECT_ID));
@@ -2247,6 +2256,52 @@ describe("invite by email (#7150)", () => {
     await press("invitation-link-done");
 
     expect(screen.queryByTestId("invitation-link-dialog")).toBeNull();
+  });
+
+  /*
+   * Where the server's master admin has people added without an invitation
+   * (#14611): the form says that they join and its button adds them. They
+   * still set up how they are reached, so the step stays open on them.
+   */
+  test("where people join without an invitation, says that they join, adds them and never speaks of accepting", async () => {
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+    await reachDone();
+    await press("on-call-setup-invite-open");
+
+    expect(
+      screen.getByTestId("on-call-setup-invite-description"),
+    ).toHaveTextContent(
+      "They join this project at once, get an email that says so, and are added here. A page reaches them once they set up how they are reached.",
+    );
+    expect(screen.getByTestId("on-call-setup-invite-send")).toHaveTextContent(
+      /^Add$/,
+    );
+
+    fireEvent.change(screen.getByTestId("on-call-setup-invite-email"), {
+      target: { value: "cara@acme.example" },
+    });
+    await press("on-call-setup-invite-send");
+
+    expect(api["inviteByEmail"]).toHaveBeenCalledWith("cara@acme.example");
+    expect(screen.getByTestId("on-call-setup-people-picked")).toHaveTextContent(
+      JSON.stringify({ user: [USER_ID, "user-cara"] }),
+    );
+    expect(screen.getByTestId("on-call-setup-invited")).toHaveTextContent(
+      "cara@acme.example joined the project and is added here.",
+    );
+  });
+
+  test("where they join on a server that cannot send email, says that they get no email about it", async () => {
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+    canSendEmail = false;
+    await reachDone();
+    await press("on-call-setup-invite-open");
+
+    expect(
+      screen.getByTestId("on-call-setup-invite-description"),
+    ).toHaveTextContent(
+      JOIN_WITHOUT_INVITATION_COPY.joinWithoutEmailDescription,
+    );
   });
 
   test("Cancel closes the form and sends nothing", async () => {
@@ -4595,6 +4650,59 @@ describe("read in another language (#7252)", () => {
       expect(alert).toBe(worded(language, ON_CALL_SETUP_COPY.couldNotSave));
       expect(alert).not.toContain("Check your connection");
       expect(api["createPolicy"]).not.toHaveBeenCalled();
+    });
+
+    /*
+     * #21832: the dots of a masked address have no direction of their own,
+     * so a line read from the right put them at its other end, and
+     * "•••mple" was drawn "mple•••" - in the step, and in the list of
+     * records beside it.
+     */
+    test("each address pages go to is drawn as it is written", async () => {
+      const direction: ParagraphDirection = language === "de" ? "ltr" : "rtl";
+
+      api["loadMyReach"]!.mockResolvedValue({
+        isReachable: true,
+        methods: [
+          {
+            methodType: "Email",
+            maskedIdentifier: "•••mple",
+            isVerified: true,
+          },
+          { methodType: "SMS", maskedIdentifier: "•••4567", isVerified: true },
+          { methodType: "Push", maskedIdentifier: "iPh•••", isVerified: true },
+        ],
+      });
+      await renderSetup();
+
+      const lines: Array<{ testId: string; address: string }> = [
+        { testId: "on-call-setup-reach-email-value", address: "•••mple" },
+        { testId: "on-call-setup-reach-phone-value", address: "•••4567" },
+        { testId: "on-call-setup-reach-push-value", address: "iPh•••" },
+        {
+          testId: "guided-setup-resource-notification_methods-name",
+          address: "•••mple",
+        },
+        {
+          testId: "guided-setup-resource-phone_number-name",
+          address: "•••4567",
+        },
+      ];
+
+      for (const { testId, address } of lines) {
+        const line: string = screen.getByTestId(testId).textContent || "";
+        const from: number = line.indexOf(address);
+
+        expect({
+          testId: testId,
+          isNamed: from >= 0,
+          isDrawnAsWritten: isDrawnAsWritten(
+            drawLine(line, direction),
+            from,
+            from + address.length,
+          ),
+        }).toEqual({ testId: testId, isNamed: true, isDrawnAsWritten: true });
+      }
     });
   });
 });

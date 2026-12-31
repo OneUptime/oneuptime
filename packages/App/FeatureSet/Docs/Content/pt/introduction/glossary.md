@@ -82,21 +82,21 @@ Também chamado: **Plantão**, **On-Call Duty Policy**, **De plantão**, `OnCall
 
 ### Regra de escalonamento
 
-Um nível de uma política de plantão: quem é acionado, e quanto tempo esperar que alguém confirme antes de acionar o próximo nível. Um nível pode acionar pessoas, equipes ou um agendamento de plantão.
+Um nível de uma política de plantão: quem é acionado, e quanto tempo esperar que alguém confirme antes de acionar o próximo nível. Um nível pode acionar pessoas, equipes ou uma escala de plantão.
 
 Veja [Regras de escalonamento](/docs/on-call/escalation-rules).
 
-### Agendamento de plantão
+### Escala de plantão
 
-Quem está de plantão a cada momento: as pessoas se revezam, e cada uma passa o turno para a seguinte. Uma regra de escalonamento que aciona um agendamento aciona quem está de plantão nele.
+Quem está de plantão a cada momento: as pessoas se revezam, e cada uma passa o turno para a seguinte. Uma regra de escalonamento que aciona uma escala aciona quem está de plantão nela.
 
-Também chamado: **Rotation**, **Agendamento da política de plantão**. Veja [Agendamentos de plantão](/docs/on-call/schedules).
+Também chamado: **Rotation**, **Escala da política de plantão**. Veja [Escalas de plantão](/docs/on-call/schedules).
 
 ### Camada
 
-Uma rotação dentro de um agendamento de plantão: quem se reveza, com que frequência há passagem de turno e quais horários ela cobre. É acionada a camada mais alta em que há alguém de plantão, por isso a rotação principal fica no topo e a cobertura reserva abaixo dela.
+Uma rotação dentro de uma escala de plantão: quem se reveza, com que frequência há passagem de turno e quais horários ela cobre. É acionada a camada mais alta em que há alguém de plantão, por isso a rotação principal fica no topo e a cobertura reserva abaixo dela.
 
-Veja [Agendamentos de plantão](/docs/on-call/schedules#camadas).
+Veja [Escalas de plantão](/docs/on-call/schedules#camadas).
 
 ### Método de notificação
 
@@ -231,6 +231,12 @@ Também chamado: **Objetivo de nível de serviço**. Veja [Visão geral dos SLOs
 O tempo de inatividade que a meta de um SLO permite: a 99,9% em 30 dias, 43 minutos e 12 segundos. Com bastante sobrando, você pode correr riscos; com pouco sobrando, desacelere e invista em estabilidade.
 
 Veja [Orçamentos de erros](/docs/slo/error-budget).
+
+### Horário de serviço
+
+As horas em que você promete aos seus clientes que um serviço funciona. Um SLO ou uma página de status com horário de serviço é medido somente nelas, enquanto verificações, incidentes e alertas continuam 24 horas por dia.
+
+Também chamado: **Horário comercial**, **Horário de funcionamento**. Veja [Visão geral dos SLOs](/docs/slo/introduction#horário-de-serviço).
 
 ## Trabalhando em um problema
 

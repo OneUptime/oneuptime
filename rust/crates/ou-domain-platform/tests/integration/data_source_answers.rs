@@ -538,6 +538,7 @@ async fn the_projects_own_metrics_are_drawn_on_every_tile_and_on_public_dashboar
         let mut arguments = json!({
             "sort": Value::from(tile["sort"].clone()),
             "maxRows": Value::from(tile["maxRows"].clone()),
+            "columns": Value::from(tile["columns"].clone()),
         });
         if kind == "DataSourceChart" {
             arguments["queries"] = json!([query]);

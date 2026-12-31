@@ -13,6 +13,7 @@ mod rum_recordings;
 mod scrub_rule_keys;
 
 use ou_db_ch::ClickHouseClient;
+use ou_db_pg::data_check_health::refresh_every_check;
 use ou_domain_core::device_management;
 use ou_domain_platform::data_observability::watched_tables::stop_judging_tables_nobody_reads;
 use ou_domain_platform::security_data_hooks::slo_left_open;
@@ -54,6 +55,9 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
         // When this ran starts a day's wait, in which an older server may still write a run's email
         // as it came. Then `CredentialsAtRest:EncryptInPlace` encrypts them.
         "Repair:EmailsOfWorkflowRunsAreEncrypted" => Some(Ok(())),
+        // Same settle-period marker before `CredentialsAtRest:EncryptInPlace` encrypts existing
+        // plaintext `UserTotpAuth.twoFactorSecret` / `twoFactorOtpUrl` rows in place.
+        "Repair:UserTotpSecretsAreEncrypted" => Some(Ok(())),
         "Repair:SnmpTrapsFiledUnderTheirServices" => {
             Some(file_snmp_traps_under_their_services(deps).await)
         }
@@ -104,6 +108,12 @@ pub(super) async fn run_repair(name: &str, deps: &ExecutorDeps) -> Option<Result
             Some(scope_template_variables_passed_over(&deps.pool).await)
         }
         "Repair:NothingUnwatchedStaysOpen" => Some(close_what_is_unwatched(deps).await),
+        "Repair:DataChecksStandAsTheirAlertsDo" => {
+            let refreshed = refresh_every_check(&deps.pool).await;
+            Some(refreshed.map_err(|error| error.to_string()).map(|checks| {
+                tracing::info!(checks, "Data checks stand as their alerts do.");
+            }))
+        }
         "Repair:TablesNobodyReadsAreNotJudged" => Some(
             stop_judging_tables_nobody_reads(&deps.pool)
                 .await

@@ -359,9 +359,11 @@ pub fn verify_vonage_webhook_jwt(
     not_expired && made_for_body
 }
 
+/// Maximum clock skew tolerated on Sinch Voice callback `x-timestamp` headers (5 minutes).
+pub const SINCH_MAX_SKEW_SECS: i64 = 300;
+
 /// Verifies a Sinch Voice callback HMAC-SHA256 `Authorization: Application {key}:{sig}` header
-/// (`SinchAuth.verifySinchVoiceCallbackSignature`). Sinch's documentation writes the scheme
-/// `Application` for the requests it takes, and `application` for those it makes.
+/// (`SinchAuth.verifySinchVoiceCallbackSignature`) and enforces timestamp freshness against `Utc::now()`.
 #[allow(clippy::too_many_arguments)]
 pub fn verify_sinch_voice_callback_signature(
     method: &str,
@@ -373,12 +375,44 @@ pub fn verify_sinch_voice_callback_signature(
     application_key: &str,
     application_secret: &str,
 ) -> bool {
+    verify_sinch_voice_callback_signature_at(
+        method,
+        path,
+        raw_body,
+        content_type,
+        timestamp_header,
+        authorization_header,
+        application_key,
+        application_secret,
+        chrono::Utc::now().timestamp(),
+    )
+}
+
+/// Like [`verify_sinch_voice_callback_signature`], verifying timestamp freshness against `now_epoch_secs`.
+#[allow(clippy::too_many_arguments)]
+pub fn verify_sinch_voice_callback_signature_at(
+    method: &str,
+    path: &str,
+    raw_body: &str,
+    content_type: &str,
+    timestamp_header: Option<&str>,
+    authorization_header: Option<&str>,
+    application_key: &str,
+    application_secret: &str,
+    now_epoch_secs: i64,
+) -> bool {
     let auth = authorization_header.unwrap_or("").trim();
     let ts = timestamp_header.unwrap_or("").trim();
     let Some((scheme, signed)) = auth.split_once(' ') else {
         return false;
     };
     if !scheme.eq_ignore_ascii_case("Application") || ts.is_empty() {
+        return false;
+    }
+    let Ok(parsed_ts) = chrono::DateTime::parse_from_rfc3339(ts) else {
+        return false;
+    };
+    if !is_within_timestamp_tolerance(now_epoch_secs, parsed_ts.timestamp(), SINCH_MAX_SKEW_SECS) {
         return false;
     }
     let Ok((expected_auth, _)) = sign_sinch_voice_request(

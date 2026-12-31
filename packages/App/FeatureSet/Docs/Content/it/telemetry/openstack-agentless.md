@@ -15,10 +15,10 @@ Monitora un cloud OpenStack senza installare nulla: inserisci in OneUptime l'ind
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"raccogli ora,<br/>ogni 2 minuti"| P["La tua sonda"]
+    P -->|"HTTPS, sola lettura:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Il tuo cloud"]
+    P -->|"metriche, come le<br/>invia l'agente<br/>OpenStack"| OU
+    OU --> V["Pagine OpenStack,<br/>monitor, avvisi e IA"]
 ```
 
 Ogni due minuti la sonda legge ogni servizio di ogni regione che hai scelto e invia a OneUptime ciò che ha trovato. I dati arrivano esattamente come quelli dell'agente OpenStack, quindi ogni pagina OpenStack, ogni [monitor OpenStack](/docs/monitor/openstack-monitor) e ogni modello di avviso li legge allo stesso modo.
@@ -95,9 +95,7 @@ La **Panoramica** del cloud mostra una scheda **Raccolta dati**. Indica **Verifi
 
 Quando nessuna sonda può raccogliere il cloud, la scheda indica subito **Nessuna raccolta**, con il motivo e cosa cambiare: non è salvata alcuna credenziale, manca l'indirizzo di Keystone, nessuna sonda è impostata per raccoglierlo, la sua sonda non può raccoglierlo (una sonda condivisa su OneUptime Cloud, o quella di un altro progetto), oppure la sua sonda è disconnessa. **Prossima raccolta** è l'ora in cui una sonda lo raccoglie la prossima volta, **Previsto ora** mentre ne aspetta una, **In ritardo** quando nessuna se n'è occupata per 15 minuti, e **Non pianificato** finché nessuna sonda può raccoglierlo. Un cloud archiviato continua a essere raccolto.
 
-La scheda **Raccolta dati** nella pagina **Impostazioni** del cloud contiene ciò con cui l'hai connesso:
-
-![La scheda Raccolta dati nella pagina Impostazioni di un cloud: il suo indirizzo Keystone, la sua sonda, la application credential con cui effettua il login, le sue regioni, il certificato considerato attendibile e la frequenza di raccolta](/docs/static/images/OpenStackDataCollection.png)
+La scheda **Raccolta dati** nella pagina **Impostazioni** del cloud contiene ciò con cui l'hai connesso: il suo indirizzo Keystone, la sua sonda, la application credential con cui effettua il login, le sue regioni, il certificato considerato attendibile e la frequenza di raccolta.
 
 ## Connetti un cloud dall'API o con Terraform
 

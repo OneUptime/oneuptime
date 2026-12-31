@@ -27,6 +27,7 @@ import {
   KubernetesResourceReading,
   readKubernetesResourceValue,
 } from "./KubernetesResourceQuantity";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * A container's state as kubectl shows it: the reason when Kubernetes
@@ -439,7 +440,7 @@ const ContainerCard: FunctionComponent<ContainerCardProps> = (
             >
               <span className="text-xs">{showEnv ? "▼" : "▶"}</span>
               {translator.translateText("Environment Variables")} (
-              {props.container.env.length})
+              {formatReaderNumber(props.container.env.length)})
             </button>
             {showEnv && (
               <div className="mt-3">
@@ -460,7 +461,7 @@ const ContainerCard: FunctionComponent<ContainerCardProps> = (
             >
               <span className="text-xs">{showMounts ? "▼" : "▶"}</span>
               {translator.translateText("Volume Mounts")} (
-              {props.container.volumeMounts.length})
+              {formatReaderNumber(props.container.volumeMounts.length)})
             </button>
             {showMounts && (
               <div className="mt-3">

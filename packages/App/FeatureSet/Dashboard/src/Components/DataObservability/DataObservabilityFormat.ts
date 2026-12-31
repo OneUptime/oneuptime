@@ -1,4 +1,5 @@
 import OneUptimeDate from "Common/Types/Date";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 
@@ -38,7 +39,7 @@ export function formatSize(bytes: number | null | undefined): string {
 
   const digits: number = value >= 100 || unit === 0 ? 0 : 1;
 
-  return `${value.toFixed(digits)}\u00A0${BYTE_UNITS[unit]}`;
+  return `${formatReaderFigure(value, { decimals: digits })}\u00A0${BYTE_UNITS[unit]}`;
 }
 
 // "about every 5 minutes", from a learned interval in seconds.

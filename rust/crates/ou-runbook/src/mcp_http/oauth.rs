@@ -93,6 +93,20 @@ fn client_auth_cache() -> &'static Mutex<HashMap<String, ClientAuth>> {
     CACHE.get_or_init(Default::default)
 }
 
+/// Scopes the client-auth method cache key by server/tenant `cache_key` and canonicalized
+/// `origin + path` (stripping query strings/fragments) so arbitrary query variations cannot
+/// inflate heap usage and tenants do not share auth-method hints.
+fn client_auth_cache_key(cache_key: &str, token_url: &str) -> String {
+    let normalized_url = url::Url::parse(token_url)
+        .map(|mut parsed| {
+            parsed.set_query(None);
+            parsed.set_fragment(None);
+            parsed.to_string()
+        })
+        .unwrap_or_else(|_| token_url.to_string());
+    format!("{cache_key}|{normalized_url}")
+}
+
 /// Why a token request failed: the token URL refused the client's way of authenticating (the
 /// other is tried), or anything else.
 enum TokenFailure {
@@ -144,9 +158,10 @@ impl OAuthTokenClient {
         }) {
             return Ok(token.access_token);
         }
+        let auth_key = client_auth_cache_key(&self.cache_key, &self.oauth.token_url);
         let first = client_auth_cache()
             .lock()
-            .get(self.oauth.token_url.as_str())
+            .get(auth_key.as_str())
             .copied()
             .unwrap_or(ClientAuth::Basic);
         let token = match self.request_token(first, egress, timeout).await {
@@ -160,9 +175,11 @@ impl OAuthTokenClient {
                 let token = self.request_token(second, egress, timeout).await.map_err(
                     |(TokenFailure::ClientAuthRefused(error) | TokenFailure::Other(error))| error,
                 )?;
-                client_auth_cache()
-                    .lock()
-                    .insert(self.oauth.token_url.clone(), second);
+                let mut auth_cache = client_auth_cache().lock();
+                if auth_cache.len() >= MAX_CACHED_TOKENS {
+                    auth_cache.clear();
+                }
+                auth_cache.insert(auth_key, second);
                 token
             }
         };

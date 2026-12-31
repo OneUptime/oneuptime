@@ -66,6 +66,7 @@ import DashboardBaseComponentElement, {
   WIDGET_DRAG_BAR_TEST_ID,
   WIDGET_EDIT_BUTTON_TEST_ID,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
+import { getWidgetTypeBadgeText } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog";
 import NeedsAttention, {
   AttentionGroupKey,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Home/NeedsAttention";
@@ -260,6 +261,7 @@ describe("DashboardBaseComponent section headers and tactile edit mode", () => {
         isAnyGestureActive={false}
         onMovePointerDown={noop}
         onResizePointerDown={noop}
+        getWidgetTypeText={getWidgetTypeBadgeText}
       />,
     );
 
@@ -281,7 +283,8 @@ describe("DashboardBaseComponent section headers and tactile edit mode", () => {
 
     expect(card).not.toHaveClass("rounded-xl", "border");
     expect(card.style.boxShadow).toBe("none");
-    expect(screen.getByText("Error Analysis")).toHaveClass(
+    // The line the words stand on: they are in a span that cuts them short.
+    expect(screen.getByText("Error Analysis").parentElement).toHaveClass(
       "justify-start",
       "border-b",
       "border-gray-200",

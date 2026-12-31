@@ -23,6 +23,7 @@ import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import type Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import SSOAuthorizationException from "../../../Types/Exception/SsoAuthorizationException";
+import { showDocumentTitle } from "../../../UI/Utils/DocumentTitle";
 import GlobalEvents from "../../../UI/Utils/GlobalEvents";
 import Navigation from "../../../UI/Utils/Navigation";
 import getJestMockFunction, { MockFunction } from "../../MockType";
@@ -107,6 +108,9 @@ jest.mock("../../../UI/Utils/Project", () => {
     __esModule: true,
     default: {
       setCurrentProject: jest.fn(),
+      getCurrentProject: () => {
+        return null;
+      },
       getProjectIdFromUrl: () => {
         return null;
       },
@@ -415,6 +419,28 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   jest.restoreAllMocks();
+});
+
+/*
+ * Every tab says which project it shows (UI/Utils/DocumentTitle). Only the
+ * shell knows it: a page is often drawn before the projects are read.
+ */
+describe("the open project, in the browser's tab", () => {
+  test("is said once it is selected, and follows its name", async () => {
+    await renderApp();
+    showDocumentTitle({ words: ["Incidents"], isInProject: true });
+    expect(document.title).toBe("Incidents | OneUptime");
+
+    await click("Select project");
+    expect(document.title).toBe("Incidents | Project One | OneUptime");
+
+    await act(async () => {
+      GlobalEvents.dispatchEvent(EventName.PROJECT_UPDATED, {
+        project: { _id: PROJECT_ID, name: "Payments" },
+      });
+    });
+    expect(document.title).toBe("Incidents | Payments | OneUptime");
+  });
 });
 
 describe("dashboard shell SSO error handling", () => {

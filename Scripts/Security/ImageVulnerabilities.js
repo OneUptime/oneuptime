@@ -6,12 +6,17 @@
  * Scripts/GHA/scan_sbom_vulnerabilities.sh writes them), and what to do about
  * each. Three commands:
  *
- *   gate           The Build workflow's Vulnerability gate, on every pull
- *                  request into `release` (.github/workflows/build.yml), so on
- *                  every release before it ships. It fails while an image the
- *                  release would ship has a vulnerability that counts (below)
- *                  and that Scripts/Security/image-vulnerability-exceptions.json
- *                  does not accept, and says what to upgrade.
+ *   gate           The Build workflow's Vulnerability gate on every pull
+ *                  request into `release` (.github/workflows/build.yml) and
+ *                  the release workflow's `scan-sbom-vulnerabilities` job
+ *                  (.github/workflows/release.yml), so every release is gated
+ *                  both on its pull request and on the multi-arch images it
+ *                  actually built before anything ships. It fails while an
+ *                  image the release would ship has a vulnerability that
+ *                  counts (below) and that
+ *                  Scripts/Security/image-vulnerability-exceptions.json does
+ *                  not accept, and says what to upgrade, or that building
+ *                  the images again brings the fix.
  *
  *   issues         The nightly Vulnerability Re-scan of the latest release
  *                  (.github/workflows/vulnerability-rescan.yml). Most CVEs are
@@ -38,6 +43,14 @@
  * would bury the few that can be fixed. Only what people run counts: the
  * images in PRODUCT_IMAGES and, in the nightly run, the infrastructure
  * agent's binaries. The test suites' own images (TEST_IMAGES) do not.
+ *
+ * A browser in the browser runner counts only once a newer Playwright brings
+ * a newer one. Playwright builds them itself, so nothing else does, and the
+ * newest Playwright is behind Mozilla for weeks at a time: its Firefox was out
+ * of date on 53 of 85 days (#22176). Until then the gate lists what it finds in
+ * them, says so, and does not fail on it, and the nightly run opens no issue.
+ * npm says which Playwright is the newest, and what it brings; when it does not
+ * answer, the browsers count like everything else.
  *
  * Scripts/Security/image-vulnerability-exceptions.json accepts a vulnerability
  * until a date, at most 90 days ahead:
@@ -67,8 +80,8 @@
  *     --release 16.0.0 --published-at 2026-11-19T00:34:11Z [--assignee login] [--dry-run]
  *   node Scripts/Security/ImageVulnerabilities.js release-sboms --version 16.0.0 --assets assets.txt
  *
- * Plain CommonJS with no dependencies, and `gh` handed in, so
- * Tests/Ops/ImageVulnerabilities.test.js runs it with a fake.
+ * Plain CommonJS with no dependencies, and `gh` and `npm` handed in, so
+ * Tests/Ops/ImageVulnerabilities.test.js runs it with fakes.
  */
 
 const childProcess = require("child_process");
@@ -178,6 +191,8 @@ const PRODUCT_IMAGES = Object.freeze({
   "podman-agent": "agents/PodmanAgent/Dockerfile.tpl",
   agent: "rust/Dockerfile.oneuptime-agent",
   "resource-ai-agent": "rust/Dockerfile.resource-ai-agent",
+  // What `helm test` runs, in the cluster OneUptime is installed in.
+  test: "Tests/Dockerfile.tpl",
 });
 
 // Shipped as binaries rather than an image: each release attaches an SBOM of
@@ -191,11 +206,10 @@ const SOURCES = Object.freeze({
 
 /*
  * Images a release publishes that nobody runs in production: the end-to-end
- * suites' image, the unit and integration test runner, and the server the
- * end-to-end tests monitor. Their findings neither fail the gate nor open
- * issues.
+ * suites' image, and the server the end-to-end tests monitor. Their findings
+ * neither fail the gate nor open issues.
  */
-const TEST_IMAGES = Object.freeze(["e2e", "test", "test-server"]);
+const TEST_IMAGES = Object.freeze(["e2e", "test-server"]);
 
 // What `docker build` builds for each image, in the gate's instructions.
 const BUILD_TARGETS = Object.freeze({
@@ -206,6 +220,14 @@ const BUILD_TARGETS = Object.freeze({
 const ID_PATTERN = /^[A-Za-z][A-Za-z0-9._:-]{2,80}$/;
 const OS_PACKAGE_TYPES = ["apk", "deb", "rpm"];
 const BUNDLED_OPENSSL = "bundled:openssl";
+
+// The browsers that Playwright puts into the browser runner's image, all of
+// them one thing to upgrade: Playwright.
+const PLAYWRIGHT_BROWSERS = "bundled:playwright";
+const PLAYWRIGHT_BROWSERS_IMAGE = "browser-runner";
+const PLAYWRIGHT_BROWSERS_PATH = "/ms-playwright-browsers/";
+const PLAYWRIGHT_PACKAGE = "packages/BrowserRunner";
+
 const INSTALL_COMMAND =
   /\b(apk add|apt-get install|apt install|dnf install|yum install|microdnf install)\b/;
 
@@ -553,6 +575,98 @@ function actionableFindings(reports, failOn = "high") {
 }
 
 /*
+ * The browser that a finding is in, by its folder among Playwright's:
+ * firefox-1589. Empty for a finding anywhere else.
+ */
+function playwrightBrowserOf(finding) {
+  return finding.image === PLAYWRIGHT_BROWSERS_IMAGE &&
+    finding.location.startsWith(PLAYWRIGHT_BROWSERS_PATH)
+    ? finding.location.slice(PLAYWRIGHT_BROWSERS_PATH.length).split("/")[0]
+    : "";
+}
+
+/*
+ * The browsers that a version of Playwright installs, by their folders.
+ */
+function browsersOf(version, npm) {
+  const folder = fs.mkdtempSync(path.join(os.tmpdir(), "playwright-"));
+  try {
+    npm([
+      "pack",
+      "--loglevel=error",
+      `playwright-core@${version}`,
+      "--pack-destination",
+      folder,
+    ]);
+    const listed = childProcess.execFileSync("tar", [
+      "-xzOf",
+      path.join(folder, `playwright-core-${version}.tgz`),
+      "package/browsers.json",
+    ]);
+    return JSON.parse(listed).browsers.map(({ name, revision }) => {
+      return `${name.replace(/-/g, "_")}-${revision}`;
+    });
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+
+/*
+ * The Playwright that this checkout builds the browser runner with, the newest
+ * there is, and the browsers that one brings, or null when this checkout has
+ * it. It can bring the same as an older one: three of the five patch releases
+ * from 1.62 to 1.66 did. When npm does not say, `newest` is null, and no
+ * browser is known to be the newest.
+ */
+function playwrightVersions(npm, { root = REPO_ROOT } = {}) {
+  const lock = JSON.parse(
+    fs.readFileSync(
+      path.join(root, PLAYWRIGHT_PACKAGE, "package-lock.json"),
+      "utf8",
+    ),
+  );
+  const installed = lock.packages["node_modules/playwright"].version;
+  try {
+    const newest = npm(["view", "playwright@latest", "version"]).trim();
+    if (/^\d+\.\d+\.\d+$/.test(newest)) {
+      const isNewer =
+        newest.localeCompare(installed, "en", { numeric: true }) > 0;
+      const browsers = isNewer ? browsersOf(newest, npm) : null;
+      return { installed, newest, browsers };
+    }
+  } catch {
+    // It counts as no answer.
+  }
+  return { installed, newest: null, browsers: [] };
+}
+
+/*
+ * Findings in two: those in a browser that waits for a newer Playwright, since
+ * the newest there is brings no other, and those that count now. `playwright`
+ * is asked only when something was found in its browsers.
+ */
+function waitForPlaywright(findings, playwright) {
+  if (!findings.some(playwrightBrowserOf)) {
+    return { waiting: [], counted: findings, playwright: null };
+  }
+  const versions = playwright();
+  const waits = (finding) => {
+    const browser = playwrightBrowserOf(finding);
+    return (
+      browser !== "" &&
+      (versions.browsers === null || versions.browsers.includes(browser))
+    );
+  };
+  return {
+    waiting: findings.filter(waits),
+    counted: findings.filter((finding) => {
+      return !waits(finding);
+    }),
+    playwright: versions,
+  };
+}
+
+/*
  * What is wrong with the images a set of reports is of: product images the
  * gate has no report for, and images it does not know, which belong in
  * PRODUCT_IMAGES or TEST_IMAGES.
@@ -571,7 +685,7 @@ function coverageProblems(reports, { requireProductImages = false } = {}) {
     });
     if (missing.length > 0) {
       problems.push(
-        `No report for ${listOf(missing)}: the job of build.yml that builds ${missing.length === 1 ? "it" : "them"} wrote no SBOM.`,
+        `No report for ${listOf(missing)}: no SBOM was produced for ${missing.length === 1 ? "it" : "them"}.`,
       );
     }
   }
@@ -794,15 +908,18 @@ function classify(findings, exceptions, today) {
 /*
  * What a finding is fixed by upgrading: the infrastructure agent's go.mod
  * (its binary is /oneuptime-infrastructure-agent, and .exe on Windows: one
- * upgrade either way), the binary that holds a Go module (all of
- * /otelcol-contrib's modules are fixed by one newer collector), the source
- * package of an OS package (libssl3 and libcrypto3 by one openssl), the
- * OpenSSL compiled into OneUptime's own programs, for which Grype has no type
- * of package, or the package itself.
+ * upgrade either way), Playwright (every browser it brings), the binary that
+ * holds a Go module (all of /otelcol-contrib's modules are fixed by one newer
+ * collector), the source package of an OS package (libssl3 and libcrypto3 by
+ * one openssl), the OpenSSL compiled into OneUptime's own programs, for which
+ * Grype has no type of package, or the package itself.
  */
 function groupKey(finding) {
   if (finding.image === INFRASTRUCTURE_AGENT) {
     return `agent:${INFRASTRUCTURE_AGENT}`;
+  }
+  if (playwrightBrowserOf(finding)) {
+    return PLAYWRIGHT_BROWSERS;
   }
   if (
     (finding.type === "go-module" || finding.type === "binary") &&
@@ -982,6 +1099,9 @@ function groupTitle(group) {
   if (group.key === BUNDLED_OPENSSL) {
     return "Security: upgrade the OpenSSL compiled into OneUptime's own programs";
   }
+  if (group.key === PLAYWRIGHT_BROWSERS) {
+    return `Security: upgrade Playwright, for the browsers in the ${PLAYWRIGHT_BROWSERS_IMAGE} image`;
+  }
   const name = group.name.replace(/[^A-Za-z0-9._/:+~-]/g, "").slice(0, 80);
   return `Security: upgrade ${name || "a package"} in the ${listOf(group.images)} image${group.images.length === 1 ? "" : "s"}`;
 }
@@ -994,6 +1114,9 @@ function groupHeading(group) {
   }
   if (group.key === BUNDLED_OPENSSL) {
     return `the OpenSSL compiled into OneUptime's own programs, in ${listOf(group.images)}`;
+  }
+  if (group.key === PLAYWRIGHT_BROWSERS) {
+    return `the browsers that Playwright brings, in ${PLAYWRIGHT_BROWSERS_IMAGE}`;
   }
   const what =
     group.kind === "binary"
@@ -1193,6 +1316,15 @@ function sourceHints(group, { root = REPO_ROOT } = {}) {
     const text = `openssl-src, ${lock.split(/\r?\n/)[line - 1]}`;
     return [{ file: LOCKFILE, named: [{ line, text }], bases: [] }];
   }
+  if (group.key === PLAYWRIGHT_BROWSERS) {
+    const file = `${PLAYWRIGHT_PACKAGE}/package.json`;
+    const lines = fs.readFileSync(path.join(root, file), "utf8").split("\n");
+    const line = lines.findIndex((text) => {
+      return text.includes('"playwright": ');
+    });
+    const text = lines[line].trim();
+    return [{ file, named: [{ line: line + 1, text }], bases: [] }];
+  }
   if (group.kind === "rust-crate" || isRustAgent(group)) {
     return rustLockHints(group, root);
   }
@@ -1211,6 +1343,30 @@ function sourceHints(group, { root = REPO_ROOT } = {}) {
     }
     return { file, ...hintLines(text, group), missing: false };
   });
+}
+
+/*
+ * Whether building the images again brings a group's fix: an OS package whose
+ * version none of the lines pins. Every image takes its distribution's newest
+ * packages when it is built (Tests/Ops/NewestPackagesInImages.test.js), so a
+ * fix that Debian published since then needs no change of ours (#22177).
+ */
+function comesWithABuild(group, hints) {
+  const versions = group.findings
+    .map(({ version }) => {
+      return versionCore(version);
+    })
+    .filter(Boolean);
+  return (
+    OS_PACKAGE_TYPES.includes(group.kind) &&
+    !hints.some(({ named }) => {
+      return named.some(({ text }) => {
+        return versions.some((version) => {
+          return text.includes(version);
+        });
+      });
+    })
+  );
 }
 
 function lineLink(file, line, { repository, ref }) {
@@ -1294,13 +1450,13 @@ function checkCommands(group) {
     `docker build${target} -t oneuptime-check:${image} -f ${dockerfile} .`,
     ...(group.key === BUNDLED_OPENSSL
       ? [
-          `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+          `syft oneuptime-check:${image} --output cyclonedx-json@1.6=${image}.cdx.json`,
           `node Scripts/Security/AddBundledOpenSsl.js ${image} ${image}.cdx.json`,
           `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
         ]
       : group.kind === "rust-crate"
         ? [
-            `syft oneuptime-check:${image} --output cyclonedx-json=${image}.cdx.json`,
+            `syft oneuptime-check:${image} --output cyclonedx-json@1.6=${image}.cdx.json`,
             `node Scripts/Security/AddRustCrates.js ${image} ${image}.cdx.json`,
             `grype sbom:${image}.cdx.json --only-fixed --fail-on high`,
           ]
@@ -1345,6 +1501,9 @@ function exceptionTemplate(group, { issueUrl, expires }) {
 const UPDATE_OPENSSL =
   "`cargo update -p openssl-src` in `rust/`, then the same version in `ee/Rust/Cargo.lock` (`Scripts/GHA/check_ee_rust_lock.sh` says how)";
 
+const UPDATE_PLAYWRIGHT =
+  "raise `playwright` in `packages/BrowserRunner`, with its lock file, and what `cd Tests/Ops && npx jest PlaywrightImage` then names, which has the same version (the end-to-end and mobile suites, and the image that the workflows' browser jobs run in)";
+
 const UPDATE_RUST_CRATE =
   "`cargo update -p <crate>` in `rust/`, then the same version in `ee/Rust/Cargo.lock` (`Scripts/GHA/check_ee_rust_lock.sh` says how)";
 
@@ -1370,6 +1529,11 @@ function fixSteps(group) {
     upgrade = [
       `1. Take an \`openssl-src\` with a fixed version of the table, which is the number after its \`+\`: ${UPDATE_OPENSSL}.`,
       "2. Raise the lowest version that the test in `rust/crates/ou-tls/src/level.rs` takes, and run `cargo test -p ou-tls`: it connects to servers of every kind.",
+    ];
+  } else if (group.key === PLAYWRIGHT_BROWSERS) {
+    upgrade = [
+      `1. Take the newest Playwright (\`npm view playwright version\`): ${UPDATE_PLAYWRIGHT}.`,
+      "2. Synthetic monitors run in these browsers: run the browser runner's tests in its new image, as `.github/workflows/test.browser-runner.yaml` does.",
     ];
   } else if (group.kind === "rust-crate") {
     const safeCrate = group.name.replace(/[^A-Za-z0-9._-]/g, "");
@@ -1477,6 +1641,90 @@ function renderIssue(group, options) {
   return { title: groupTitle(group), body };
 }
 
+/*
+ * The gate's advice up to its numbered steps, which are for what a new build
+ * alone does not fix.
+ */
+function clearedByABuild(fixedByABuild, groups, runId) {
+  const inTheReleaseBranch =
+    "in the release branch like any red check (RELEASING.md, step 5):";
+  const why =
+    "no line above pins a version of it, and every image takes its distribution's newest packages when it is built";
+  if (fixedByABuild.length === 0) {
+    return [`Fix it ${inTheReleaseBranch}`, ""];
+  }
+  if (fixedByABuild.length === groups.length) {
+    return [
+      `Run this workflow again, all of it, once this run has ended: \`gh run rerun ${runId}\`. Nothing has to be changed: the distribution has each fix, ${why}.`,
+      "",
+      `Fix what is still listed after that ${inTheReleaseBranch}`,
+      "",
+    ];
+  }
+  const names = listOf(
+    fixedByABuild.map(({ name }) => {
+      return code(name);
+    }),
+  );
+  return [
+    `The next build brings the fix of ${names}, with nothing to change: the distribution has it, ${why}.`,
+    "",
+    `Fix the others ${inTheReleaseBranch}`,
+    "",
+  ];
+}
+
+/*
+ * Why Playwright's browsers count this time, and what a release does that
+ * cannot wait for the upgrade: it moves every browser suite as well.
+ */
+function playwrightAdvice(group, { installed, newest }, { today, runId }) {
+  return [
+    newest === null
+      ? `npm did not say which Playwright is the newest, so these count like everything else. While that is still the image's, ${installed}, they do not: run this job again first (\`gh run rerun ${runId} --failed\`).`
+      : `The image has Playwright ${installed}, and ${newest} brings a newer browser: ${UPDATE_PLAYWRIGHT}.`,
+    "",
+    ...exceptionSteps(group, { expires: addDays(today, 30) }),
+  ];
+}
+
+/*
+ * Why nothing can be done about the browsers yet. `where` has the Playwright
+ * of this checkout.
+ */
+function whyTheyWait({ installed, newest, browsers }, where) {
+  return browsers === null
+    ? `only a newer Playwright brings newer ones, and ${where} has the newest there is, ${installed}`
+    : `only a newer Playwright brings newer ones, and the newest there is, ${newest}, brings the same as the ${installed} of ${where}`;
+}
+
+/*
+ * What the gate found in Playwright's browsers and does not fail on.
+ */
+function renderWaiting({ waiting, playwright }) {
+  if (waiting.length === 0) {
+    return [];
+  }
+  const [group] = groupsOf(waiting);
+  const found = plural(
+    group.vulnerabilities,
+    "vulnerability",
+    "vulnerabilities",
+  );
+  return [
+    `### ⚠️ ${found} in the browsers that Playwright brings, which ${group.vulnerabilities === 1 ? "does" : "do"} not stop this release`,
+    "",
+    `A newer Firefox or Chromium fixes these (${severityPhrase(group.severityCounts)}), but there is nothing to upgrade yet. The browsers in ${listOf(group.images)} are Playwright's own builds: ${whyTheyWait(playwright, "the image")}. Once there is one that does, the gate fails on these like on everything else.`,
+    "",
+    `<details><summary>What was found in them</summary>`,
+    "",
+    ...vulnerabilityTable(group),
+    "",
+    "</details>",
+    "",
+  ];
+}
+
 function renderGate(result, options) {
   const {
     failOn = "high",
@@ -1484,9 +1732,11 @@ function renderGate(result, options) {
     ref = "main",
     root = REPO_ROOT,
     today = todayUtc(),
+    runId = "<run id>",
   } = options;
   const linkOptions = { repository, ref };
   const groups = groupsOf(result.failing);
+  const fixedByABuild = [];
   const lines = ["## Vulnerability gate", ""];
 
   if (result.errors.length > 0) {
@@ -1502,7 +1752,7 @@ function renderGate(result, options) {
 
   if (groups.length === 0) {
     lines.push(
-      `✅ No image this release ships has a ${failOn} or more severe vulnerability, or a known exploited one, that a newer version fixes and that ${code(EXCEPTIONS_FILE)} does not accept.`,
+      `✅ No image this release ships has a ${failOn} or more severe vulnerability, or a known exploited one, that a newer version fixes and that ${code(EXCEPTIONS_FILE)} does not accept${result.waiting.length > 0 ? ", but for those that wait for a newer Playwright, below" : ""}.`,
       "",
     );
   } else {
@@ -1514,6 +1764,10 @@ function renderGate(result, options) {
       "",
     );
     for (const group of groups) {
+      const hints = sourceHints(group, { root });
+      if (comesWithABuild(group, hints)) {
+        fixedByABuild.push(group);
+      }
       lines.push(
         `### ${groupHeading(group)}`,
         "",
@@ -1521,9 +1775,15 @@ function renderGate(result, options) {
         "",
         "Where it comes from:",
         "",
-        ...renderHints(sourceHints(group, { root }), linkOptions),
+        ...renderHints(hints, linkOptions),
         "",
       );
+      if (group.key === PLAYWRIGHT_BROWSERS) {
+        lines.push(
+          ...playwrightAdvice(group, result.playwright, { today, runId }),
+          "",
+        );
+      }
       const expired = unique(
         group.findings
           .map((finding) => {
@@ -1541,13 +1801,14 @@ function renderGate(result, options) {
     lines.push(
       "### How to clear it",
       "",
-      "Fix it in the release branch like any red check (RELEASING.md, step 5):",
-      "",
+      ...clearedByABuild(fixedByABuild, groups, runId),
       `1. Upgrade what the lines above pin to a version that has the fixed versions (a newer base image, binary or package), and what the Ops tests keep in step with it (\`IronBank/\`, \`.oss-scanner/\`). For the OpenSSL compiled into OneUptime's own programs: ${UPDATE_OPENSSL}. For a Rust crate: ${UPDATE_RUST_CRATE}.`,
       `2. Or, when no release of it has the fix yet, accept it until a date at most ${MAX_EXCEPTION_DAYS} days ahead in ${code(EXCEPTIONS_FILE)}, with the reason and, if there is one, the issue that tracks it. That file's header (Scripts/Security/ImageVulnerabilities.js) says how.`,
       "",
     );
   }
+
+  lines.push(...renderWaiting(result));
 
   if (result.accepted.length > 0) {
     const soonest = result.accepted
@@ -1602,7 +1863,8 @@ function readExceptionsFile(file, options) {
 }
 
 /*
- * The gate's verdict on a directory of reports: what fails it and why.
+ * The gate's verdict on a directory of reports: what fails it and why, and
+ * what waits for a newer Playwright (waitForPlaywright).
  */
 function gate({
   reports,
@@ -1611,17 +1873,21 @@ function gate({
   today,
   failOn = "high",
   requireProductImages = false,
+  playwright,
 }) {
   const findings = actionableFindings(reports, failOn);
   const result = classify(findings, exceptions, today);
+  const { counted, ...held } = waitForPlaywright(result.failing, playwright);
   const errors = [
     ...exceptionErrors,
     ...coverageProblems(reports, { requireProductImages }),
   ];
   return {
     ...result,
+    ...held,
+    failing: counted,
     errors,
-    passed: errors.length === 0 && result.failing.length === 0,
+    passed: errors.length === 0 && counted.length === 0,
   };
 }
 
@@ -2191,6 +2457,10 @@ function syncIssues({
           ]);
         }
       } else if (action.type === "close" && !dryRun) {
+        const why =
+          action.key === PLAYWRIGHT_BROWSERS
+            ? `${code(ref)} has the newest browsers that Playwright brings, or OneUptime ${release} ships none with a critical or high vulnerability that a newer one fixes.`
+            : `OneUptime ${release} no longer ships a fixable critical or high vulnerability for this that nothing tracks: it was upgraded, or an entry in ${EXCEPTIONS_FILE} names the issue that tracks what is left.`;
         gh([
           "issue",
           "close",
@@ -2198,7 +2468,7 @@ function syncIssues({
           "--reason",
           "completed",
           "--comment",
-          `OneUptime ${release} no longer ships a fixable critical or high vulnerability for this that nothing tracks: it was upgraded, or an entry in ${EXCEPTIONS_FILE} names the issue that tracks what is left.${runUrl ? ` (${runUrl})` : ""}`,
+          `${why}${runUrl ? ` (${runUrl})` : ""}`,
         ]);
       }
     });
@@ -2209,14 +2479,24 @@ function syncIssues({
   return actions;
 }
 
-function renderSync(actions, { release, dryRun }) {
+function renderSync(
+  actions,
+  { release, dryRun, waiting = [], playwright = null, ref = "main" },
+) {
   const lines = [
     `## Vulnerability Re-scan of OneUptime ${release}${dryRun ? " (dry run: nothing written)" : ""}`,
     "",
   ];
+  if (waiting.length > 0) {
+    const [group] = groupsOf(waiting);
+    lines.push(
+      `The browsers that Playwright brings, in ${listOf(group.images)}, have ${plural(group.vulnerabilities, "vulnerability", "vulnerabilities")} (${severityPhrase(group.severityCounts)}) that a newer Firefox or Chromium fixes. They get no issue yet: ${whyTheyWait(playwright, code(ref))}.`,
+      "",
+    );
+  }
   if (actions.length === 0) {
     lines.push(
-      "No fixable critical, high or known exploited vulnerability in what this release ships that nothing tracks, and no issue to close.",
+      `No ${waiting.length > 0 ? "other " : ""}fixable critical, high or known exploited vulnerability in what this release ships that nothing tracks, and no issue to close.`,
     );
     return lines.join("\n");
   }
@@ -2349,12 +2629,21 @@ function realGh(args) {
   });
 }
 
+// Its answer alone: why it gave none is left in the run's log.
+function realNpm(args) {
+  return childProcess.execFileSync("npm", args, {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "inherit"],
+    timeout: 120000,
+  });
+}
+
 /*
  * Runs a command; returns the exit code: 0, or 1 when the gate fails.
  */
 function main(
   argv,
-  { env = process.env, gh = realGh, out = process.stdout } = {},
+  { env = process.env, gh = realGh, npm = realNpm, out = process.stdout } = {},
 ) {
   const options = parseArgs(argv);
   const repository =
@@ -2387,6 +2676,10 @@ function main(
     source: options.exceptions || EXCEPTIONS_FILE,
   });
 
+  const playwright = () => {
+    return playwrightVersions(npm);
+  };
+
   if (options.command === "gate") {
     const result = gate({
       reports,
@@ -2395,12 +2688,14 @@ function main(
       today,
       failOn: options.failOn || "high",
       requireProductImages: Boolean(options.requireProductImages),
+      playwright,
     });
     const summary = renderGate(result, {
       failOn: options.failOn || "high",
       repository,
       ref,
       today,
+      runId: env.GITHUB_RUN_ID,
     });
     out.write(`${summary}\n`);
     writeSummary(summary, env);
@@ -2419,7 +2714,8 @@ function main(
     );
   }
   const findings = actionableFindings(reports, options.failOn || "high");
-  const { failing, accepted } = classify(findings, exceptions, today);
+  const { counted, ...held } = waitForPlaywright(findings, playwright);
+  const { failing, accepted } = classify(counted, exceptions, today);
   const actions = syncIssues({
     failing,
     accepted,
@@ -2437,6 +2733,8 @@ function main(
   const summary = renderSync(actions, {
     release: options.release,
     dryRun: Boolean(options.dryRun),
+    ref,
+    ...held,
   });
   out.write(`${summary}\n`);
   writeSummary(summary, env);
@@ -2473,6 +2771,7 @@ module.exports = {
   missingTriage,
   parseArgs,
   planIssues,
+  playwrightVersions,
   priorityOf,
   readExceptions,
   readReports,

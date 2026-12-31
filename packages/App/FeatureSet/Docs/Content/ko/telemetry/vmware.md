@@ -217,10 +217,10 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 | --- | --- | --- |
 | 데이터센터 | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | 클러스터 | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*`(처리량, 작업, 지연 시간, 혼잡) |
-| ESXi 호스트 | + `vcenter.host.name`(호스트가 클러스터에 속하면 `vcenter.cluster.name`도) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| ESXi 호스트 | + `vcenter.host.name`(호스트가 클러스터에 속하면 `vcenter.cluster.name`도) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | 가상 머신 | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id`(인스턴스 UUID); `vcenter.resource_pool.*` 또는 `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; 전원이 켜진 VM만: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | VM 템플릿 | `vcenter.vm_template.name`, `vcenter.vm_template.id` | `vcenter.vm.disk.usage`만 |
-| 데이터스토어 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| 데이터스토어 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | 리소스 풀 | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 개수와 용량 메트릭은 **데이터 포인트 속성**으로 나뉘며, 이것이 바로 모니터 기준에서 필터링하고 그룹화하는 대상입니다:
@@ -230,9 +230,10 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 | `direction` | 디스크는 `read` / `write`, 네트워크는 `transmitted` / `received` | 디스크 지연 시간과 처리량, 네트워크 처리량과 패킷 속도 |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray`(vSphere에서 객체의 전체 상태) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | 호스트: `on` / `off` / `standby` / `unknown`; VM: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false`(문자열로 저장됨) | `vcenter.cluster.host.count` |
-| `object` | NIC, 디스크 또는 vCPU 인스턴스(예: `vmnic0`) | 호스트와 VM의 장치별 디스크 및 네트워크 시리즈 |
+| `object` | NIC, 디스크 또는 vCPU 인스턴스(예: `vmnic0`) | 호스트와 VM의 디바이스별 디스크 및 네트워크 시리즈 |
 | `cpu_reservation_type` | `total` / `used` | `vcenter.host.cpu.reserved` |
 | `type` | 메모리: `guest` / `host` / `overhead`, `private` / `shared`; vSAN: `read` / `write` / `unmap` | 리소스 풀 메모리 시리즈, vSAN 지연 시간과 작업 |
 
@@ -240,7 +241,7 @@ AI 에이전트 자체의 설정은 [AI 에이전트](#ai-에이전트)에 있�
 
 OneUptime은 각 VM과 리소스 풀을 판단하는 데 쓰는 스왑 속도인 `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate`와 `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`도 리시버가 보내는 데이터로 기록합니다. [스왑된 메모리는 지금 스왑 중인 것이 아님](#스왑된-메모리는-지금-스왑-중인-것이-아님)을 참고하세요.
 
-`vcenter.host.memory.capacity`는 업스트림에서 기본적으로 꺼져 있지만, 함께 제공되는 구성에서는 켜 둡니다. OneUptime이 호스트 메모리 사용률을 계산할 때 이 값으로 나누기 때문입니다. `otel-collector-config.yaml`의 주석에 다른 선택 메트릭(`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`)이 나열되어 있으며, 어느 것이든 같은 방식으로 켤 수 있습니다.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count`는 업스트림에서 기본적으로 꺼져 있지만, 함께 제공되는 구성에서는 켜 둡니다. OneUptime은 호스트 메모리 사용률을 계산할 때 첫 번째 값으로 나누고, 나머지 둘은 vCenter에서 경보가 있는 호스트와 데이터스토어가 어느 것인지 알려 줍니다. 이 둘은 에이전트 버전 0.167.2에서 추가되었으며, 더 오래된 에이전트는 데이터센터의 호스트 중 몇 대에 문제가 있는지만 OneUptime에 알려 줍니다. `otel-collector-config.yaml`의 주석에 다른 선택 메트릭(`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`)이 나열되어 있으며, 어느 것이든 같은 방식으로 켤 수 있습니다.
 
 ### VM 전원 상태
 
@@ -248,11 +249,11 @@ OneUptime은 각 VM과 리소스 풀을 판단하는 데 쓰는 스왑 속도인
 
 ## OneUptime의 vCenter
 
-![데이터센터, 클러스터, ESXi 호스트, 가상 머신, 데이터스토어 개수와 함께 호스트 CPU, 호스트 메모리, 데이터스토어 사용량, VM CPU 레디를 보여 주는 vCenter 개요](/docs/static/images/VMwareVCenterOverview.png)
+![vCenter 개요의 맨 위: 연결되어 있지만 비정상이며, 항목별 개수와 확인이 필요한 항목이 급한 순서대로 표시됨](screen:vcenter-overview)
 
 **개요** 페이지는 먼저 "이 vCenter가 정상인가"에 답합니다. 헤더는 데이터가 들어오고 있는지, vCenter가 어떤 상태인지 보여 줍니다. **정상**, 무언가 확인이 필요한 동안은 **저하됨**, 무언가 지금 바로 사람이 필요한 동안은 **비정상**, vCenter가 연결 끊김 상태인 동안에는 마지막 보고가 더 이상 사실이 아니므로 **상태: 알 수 없음**입니다. 칩은 데이터센터, 클러스터, 전체 중 vCenter가 연결할 수 있는 ESXi 호스트, 전체 중 전원이 켜진 VM, 템플릿, 데이터스토어를 세며, 데이터센터를 제외한 모든 칩은 해당 목록을 엽니다.
 
-다음은 **확인 필요**입니다. 사람이 필요한 모든 것을 가장 급한 것부터, 각각 이유와 함께 해당 페이지로 한 번에 갈 수 있게 보여 줍니다. vCenter가 연결할 수 없는 ESXi 호스트, 90% 넘게 찬 데이터스토어, 호스트가 지금 메모리를 스왑 아웃하고 있는 VM은 심각합니다. 90% 넘게 바쁜 호스트, 80% 넘게 찬 데이터스토어, 빈 CPU를 기다리는 VM, 호스트가 메모리를 회수하는 VM, 스왑된 메모리를 다시 읽거나 1 GiB 넘게 스왑된 채로 두고 있는 VM, 유효하지 않은 호스트가 있거나 호스트 하나를 잃을 만큼의 메모리가 없는 클러스터, 그리고 vCenter가 각 데이터센터에서 세는 알람은 확인이 필요합니다. 각 임계값은 프로젝트에서 바꾸거나 끌 수 있습니다. [상태 규칙](#상태-규칙)을 참고하세요. 확인이 필요한 것이 없으면 카드가 없습니다.
+다음은 **확인 필요**입니다. 사람이 필요한 모든 것을 가장 급한 것부터, 각각 이유와 함께 해당 페이지로 한 번에 갈 수 있게 보여 줍니다. vCenter가 연결할 수 없는 ESXi 호스트, 90% 넘게 찬 데이터스토어, 호스트가 지금 메모리를 스왑 아웃하고 있는 VM은 심각합니다. 90% 넘게 바쁜 호스트, 80% 넘게 찬 데이터스토어, 빈 CPU를 기다리는 VM, 호스트가 메모리를 회수하는 VM, 스왑된 메모리를 다시 읽거나 1 GiB 넘게 스왑된 채로 두고 있는 VM, 그리고 유효하지 않은 호스트가 있거나 호스트 하나를 잃을 만큼의 메모리가 없는 클러스터는 확인이 필요합니다. vCenter가 직접 객체에 대해 보고하는 것도 함께 나옵니다. [vCenter가 보고하는 문제](#vcenter가-보고하는-문제)를 참고하세요. 각 임계값은 프로젝트에서 바꾸거나 끌 수 있습니다. [상태 규칙](#상태-규칙)을 참고하세요. 확인이 필요한 것이 없으면 카드가 없습니다.
 
 그 아래에는 유효한 호스트, 용량으로 가중한 호스트 CPU와 메모리, 가장 꽉 찬 데이터스토어, VM의 최악의 CPU 레디 시간과 그 차트, 각 호스트의 상태와 부하를 해당 페이지로 한 번에 갈 수 있게 보여 주는 **ESXi 호스트**, 그리고 상위 소비자가 있습니다.
 
@@ -262,13 +263,27 @@ vCenter는 호스트가 연결되어 실행 중인 동안에만 호스트의 CPU
 
 | 상태 | 조건 |
 | --- | --- |
-| **연결됨** | vCenter가 연결할 수 있고 호스트가 사용량을 보고합니다. CPU나 메모리가 90% 넘게 바쁜 동안 확인이 필요합니다. |
+| **연결됨** | vCenter가 연결할 수 있고 호스트가 사용량을 보고합니다. CPU나 메모리가 90% 넘게 바쁘거나 vCenter가 이 호스트의 문제를 보고하는 동안 확인이 필요합니다. |
 | **응답 없음** | vCenter가 호스트와의 연결을 잃었습니다. 충돌했거나, 전원 또는 관리 네트워크를 잃었거나, 연결이 해제되었습니다. 심각: 그 VM은 **연결 끊김**으로 표시되며, vSphere HA가 다른 곳에서 다시 시작하지 않았다면 멈춰 있습니다. |
 | **전원 꺼짐** | 누군가 vCenter에서 전원을 껐습니다. 그 자체로는 문제가 아닙니다. |
 | **대기 중** | vSphere DPM이 전력을 아끼려고 대기 상태로 두었고, 클러스터에 필요할 때 깨웁니다. 그 자체로는 문제가 아닙니다. |
 | **전원 꺼짐 또는 대기 중** | 사용량을 보고하지 않으며, 데이터센터에 전원이 꺼진 호스트와 대기 중인 호스트가 함께 있습니다. |
 | **사용량 보고 없음** | 사용량을 보고하지 않으며, 데이터센터가 센 수로는 이유를 알 수 없습니다. 확인이 필요합니다. |
 | **보고 없음** | vCenter가 15분 넘게 보고하지 않았습니다. |
+
+### vCenter가 보고하는 문제
+
+vCenter는 호스트, VM, 클러스터, 데이터스토어에 경보를 울리고, 켜진 채로 남은 SSH나 장애 조치를 할 수 없는 클러스터 같은 구성 문제도 나열합니다. **확인 필요**는 객체와 문제의 이름을 알려 주고, 그 목록은 객체의 상태 아래에 문제를 보여 주며 영향을 받은 객체를 먼저 표시하고, 객체의 페이지는 **vCenter의 문제** 아래에 모두 나열합니다. 얼마나 알려 줄 수 있는지는 무엇이 vCenter를 수집하느냐에 달려 있습니다.
+
+| 수집하는 것 | OneUptime이 알려 주는 것 |
+| --- | --- |
+| 프로브(버전 19.1.0부터) | 문제마다 이름, 경보인지 구성 문제인지, 심각한지 경고인지, 언제부터인지, 누군가 vCenter에서 인지했는지 |
+| VMware 에이전트(버전 0.167.2부터) | 각 호스트와 각 데이터스토어의 심각한 경보와 경고 경보의 수. VM과 클러스터는 데이터센터에서 심각한 문제가 있는 수만 |
+| 더 오래된 에이전트 또는 프로브 | 데이터센터에서 문제가 있는 호스트, VM, 클러스터의 수 |
+
+OneUptime이 어느 것인지 모를 때는 목록과 객체의 페이지가 알아내는 방법을 알려 줍니다. 에이전트를 업그레이드하거나, [프로브가 vCenter를 수집하게 하거나](/docs/telemetry/vmware-agentless), vSphere Client의 _Monitor → Issues and Alarms_ 에서 확인하세요. 모두 Read-Only 역할이면 충분합니다.
+
+OneUptime이 이미 알려 주는 것은 두 번 말하지 않습니다. vCenter가 연결할 수 없는 호스트의 경보, 바쁜 호스트의 CPU와 메모리 경보, 가득 찬 데이터스토어의 사용량 경보는 **vCenter의 문제** 아래에만 나오며, VM의 경고도 마찬가지입니다. OneUptime은 경보를 읽기만 합니다. 인지하거나 재설정하는 일은 vCenter에서 하세요.
 
 ### 스왑된 메모리는 지금 스왑 중인 것이 아님
 
@@ -289,7 +304,7 @@ OneUptime은 판단에 쓰는 속도를 자체 메트릭인 `oneuptime.vmware.vm
 
 ### 상태 규칙
 
-위의 각 임계값은 프로젝트에서 바꿀 수 있는 규칙입니다. **제품 → 인프라 → VMware**를 연 다음 **설정 → 상태 규칙**을 여세요. 규칙은 프로젝트의 모든 vCenter에 적용됩니다([자체 규칙](#개별-vcenter-클러스터-호스트-또는-vm의-규칙)이 있는 경우 제외). **확인 필요**, 각 객체의 페이지, 목록의 상태 열과 막대, 그리고 토폴로지입니다. 호스트나 VM 전체의 평균을 보여 주는 개요의 타일은 자체 임계값을 유지합니다. 임계값을 비워 두면 해당 규칙이 꺼집니다. 임계값이 없는 것은 항상 표시됩니다. vCenter가 연결할 수 없는 호스트, 호스트 하나를 잃을 만큼의 메모리가 없는 클러스터, 그리고 vCenter가 세는 알람입니다.
+위의 각 임계값은 프로젝트에서 바꿀 수 있는 규칙입니다. **제품 → 인프라 → VMware**를 연 다음 **설정 → 상태 규칙**을 여세요. 규칙은 프로젝트의 모든 vCenter에 적용됩니다([자체 규칙](#개별-vcenter-클러스터-호스트-또는-vm의-규칙)이 있는 경우 제외). **확인 필요**, 각 객체의 페이지, 목록의 상태 열과 막대, 그리고 토폴로지입니다. 호스트나 VM 전체의 평균을 보여 주는 개요의 타일은 자체 임계값을 유지합니다. 임계값을 비워 두면 해당 규칙이 꺼집니다. 임계값이 없는 것은 항상 표시됩니다. vCenter가 연결할 수 없는 호스트, 호스트 하나를 잃을 만큼의 메모리가 없는 클러스터, 그리고 vCenter가 보고하는 문제입니다.
 
 | 카드 | 규칙 | 기본값 |
 | --- | --- | --- |
@@ -313,8 +328,6 @@ OneUptime은 판단에 쓰는 속도를 자체 메트릭인 `oneuptime.vmware.vm
 
 ### ESXi 호스트
 
-![각 ESXi 호스트와 그 클러스터, 데이터센터, CPU 및 메모리 사용률을 나열하는 호스트 페이지](/docs/static/images/VMwareHosts.png)
-
 **호스트** 목록은 각 호스트의 상태와 그 아래에 확인이 필요한 이유, 그리고 90%를 넘으면 호박색이 되는 CPU와 메모리를 보여 줍니다. 호스트를 선택하면 해당 호스트의 페이지가 열립니다. 이 페이지는 VMware 밖의 호스트 페이지가 답하는 질문에, vCenter가 하이퍼바이저에 대해 아는 정보로 답합니다.
 
 - **개요**: 호스트와 호스트에서 실행되는 VM의 **확인 필요**, 선택한 시간 범위의 CPU, 메모리, 가장 느린 디스크의 지연 시간, 네트워크 처리량을 타일과 차트로 보여 줍니다(차트 위를 드래그하면 확대됩니다). 호스트에서 열려 있는 인시던트와 경고, 물리 CPU를 기다리는 VM을 표시한 가장 바쁜 가상 머신, 패킷 오류와 느린 디스크를 표시한 물리 네트워크 어댑터와 스토리지 디바이스, 켜져 있는 호스트 경고, 그리고 호스트의 세부 정보도 보여 줍니다.
@@ -328,17 +341,13 @@ vCenter가 호스트 보고를 멈추면 페이지가 탭 위에 이를 알리�
 
 ### 가상 머신
 
-![각 VM과 그 호스트, 전원 상태, 클러스터, 리소스 풀, CPU 레디, CPU, 메모리를 나열하는 가상 머신 페이지](/docs/static/images/VMwareVirtualMachines.png)
-
-전원이 꺼진 가상 머신과 템플릿도 목록에 나옵니다. vCenter는 전원이 켜진 VM에 대해서만 CPU 카운터를 보고하므로, 이들의 CPU 열에는 오해를 부르는 0 대신 N/A가 표시됩니다.
+**가상 머신** 목록은 각 VM의 상태와 호스트, 클러스터, 리소스 풀, 그리고 CPU Ready, CPU, 메모리, 스토리지를 보여 줍니다. 전원이 꺼진 가상 머신과 템플릿도 목록에 나옵니다. vCenter는 전원이 켜진 VM에 대해서만 CPU 카운터를 보고하므로, 이들의 CPU 열에는 오해를 부르는 0 대신 N/A가 표시됩니다.
 
 VM 페이지는 VM이 무엇을 하고 있는지(**실행 중**, **전원 꺼짐**, **템플릿**, 또는 vCenter가 호스트에 연결할 수 없는 동안 **연결 끊김**)와 어디에서 실행되는지 보여 주며, 호스트와 클러스터로 한 번에 갈 수 있습니다. **개요**에는 VM의 **확인 필요**, CPU, CPU 레디, 메모리, 디스크, VM에서 열려 있는 인시던트와 경고, 여덟 가지 VM 경고 중 켜져 있는 것, 그리고 메모리 중 스왑된 양과 호스트가 지금 그것을 옮기고 있는지(**현재 스왑**)를 포함한 세부 정보가 있습니다. **메트릭**에는 차트가 있습니다.
 
 ### 데이터스토어
 
-![각 데이터스토어의 사용 용량과 전체 용량, 사용률 막대를 나열하는 데이터스토어 페이지](/docs/static/images/VMwareDatastores.png)
-
-데이터스토어 페이지는 얼마나 찼는지(90%를 넘으면 빨간색, 80%를 넘으면 호박색), 얼마나 비어 있는지, 그리고 계속 늘어나는 동안에는 가득 찰 때까지 남은 일수를 보여 줍니다. 데이터스토어에서 열려 있는 인시던트와 경고, 그리고 두 가지 용량 경고 중 켜져 있는 것도 보여 줍니다.
+**데이터스토어** 목록은 각 데이터스토어의 데이터센터, 용량, 그중 사용된 양을 보여 줍니다. 데이터스토어 페이지는 얼마나 찼는지(90%를 넘으면 빨간색, 80%를 넘으면 호박색), 얼마나 비어 있는지, 그리고 계속 늘어나는 동안에는 가득 찰 때까지 남은 일수를 보여 줍니다. 데이터스토어에서 열려 있는 인시던트와 경고, 그리고 두 가지 용량 경고 중 켜져 있는 것도 보여 줍니다.
 
 ### 클러스터
 

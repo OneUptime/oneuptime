@@ -127,7 +127,7 @@ Alles aus dem Formular lässt sich auf den Seiten des Ereignisses ändern, auße
 - **Öffentliche Notizen** sind Updates für Ihre Kunden: Sie erscheinen auf den Statusseiten des Ereignisses, und jede kann deren Abonnenten mit **Statusseiten-Abonnenten benachrichtigen** informieren.
 - **Private Notizen** kann nur lesen, wer das Ereignis sehen kann.
 
-Schreiben Sie eine auf der Seite **Öffentliche Notizen** oder **Private Notizen** des Ereignisses oder über das Menü **Aktionen** des **Feed der geplanten Wartung** mit **Öffentliche Notiz hinzufügen** oder **Private Notiz hinzufügen**. Dasselbe Menü startet ein Runbook mit **Runbook ausführen**. Eine Notizvorlage füllt Text aus, den Ihr Team oft schreibt: siehe [Wartungsregeln & Einstellungen](/docs/scheduled-maintenance/settings#notizvorlagen).
+Schreiben Sie eine auf der Seite **Öffentliche Notizen** oder **Private Notizen** des Ereignisses oder oben im **Feed der geplanten Wartung**; eine angefangene Notiz bleibt erhalten, bis Sie sie posten. **Runbook ausführen** auf derselben Karte startet ein Runbook. Eine Notizvorlage füllt Text aus, den Ihr Team oft schreibt: siehe [Wartungsregeln & Einstellungen](/docs/scheduled-maintenance/settings#notizvorlagen).
 
 ## Ereignisse per Code erstellen
 

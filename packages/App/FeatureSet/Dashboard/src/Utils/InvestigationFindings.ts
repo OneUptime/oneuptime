@@ -1,14 +1,18 @@
 import OneUptimeDate from "Common/Types/Date";
 import {
+  formatReaderFigure,
   getReaderNumberLocale,
   inEnglishDates,
 } from "Common/Types/DateLanguage";
 import { JSONObject } from "Common/Types/JSON";
 import { LogVolumeSummary, TopErrorPatternRow } from "./LogsInsights";
 import {
+  Translator,
+  composedValue,
   translatePlural,
   translateTemplate,
 } from "Common/UI/Utils/TranslateTemplate";
+import { figureInSentence } from "../Components/ResourcePart/SentenceDigits";
 
 /*
  * The deterministic "explain this spike" engine: correlates the evidence
@@ -172,7 +176,12 @@ export function buildInvestigationFindings(
           : translateTemplate(
               "Error-severity log volume rose {{ratio}} in the second half of the window ({{first}} → {{second}}).",
               {
-                ratio: `${(halves.secondHalf / halves.firstHalf).toFixed(1)}×`,
+                ratio: composedValue((sentence: Translator): string => {
+                  return `${formatReaderFigure(
+                    halves.secondHalf / halves.firstHalf,
+                    { decimals: 1, language: sentence.language },
+                  )}×`;
+                }),
                 first: halves.firstHalf,
                 second: halves.secondHalf,
               },
@@ -209,7 +218,9 @@ export function buildInvestigationFindings(
       text: translateTemplate(
         "{{percent}}% of the window's log lines are error severity ({{errors}} of {{total}}).",
         {
-          percent: evidence.logVolume.errorRatePercent.toFixed(1),
+          percent: figureInSentence(evidence.logVolume.errorRatePercent, {
+            decimals: 1,
+          }),
           errors: evidence.logVolume.errorCount.toLocaleString(
             getReaderNumberLocale(),
           ),

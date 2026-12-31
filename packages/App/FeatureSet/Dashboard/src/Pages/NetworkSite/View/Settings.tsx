@@ -1,5 +1,6 @@
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import PageComponentProps from "../../PageComponentProps";
+import ProbeUtil from "../../../Utils/Probe";
 import {
   fetchAllNetworkSiteTypeOptions,
   fetchParentNetworkSiteOptions,
@@ -8,8 +9,8 @@ import ObjectID from "Common/Types/ObjectID";
 import AlertSeverity from "Common/Models/DatabaseModels/AlertSeverity";
 import NetworkSite from "Common/Models/DatabaseModels/NetworkSite";
 import NetworkSnmpCredentialProfile from "Common/Models/DatabaseModels/NetworkSnmpCredentialProfile";
-import Probe from "Common/Models/DatabaseModels/Probe";
 import SiteHealthRollupPolicy, {
+  SITE_HEALTH_WORST_STATUS_LABEL,
   getSiteHealthRollupPolicyLabel,
   parseSiteHealthRollupPolicy,
 } from "Common/Types/NetworkSite/SiteHealthRollupPolicy";
@@ -30,6 +31,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 /*
  * Site settings: identity, hierarchy placement, and map position. The
@@ -201,11 +203,7 @@ const NetworkSiteSettings: FunctionComponent<
             description:
               "A device added here without a probe inherits it. A probe on the public internet cannot reach a private network.",
             fieldType: FormFieldSchemaType.Dropdown,
-            dropdownModal: {
-              type: Probe,
-              labelField: "name",
-              valueField: "_id",
-            },
+            ...ProbeUtil.getProjectProbeDropdown(),
             required: false,
             placeholder: "No default probe",
           },
@@ -459,7 +457,7 @@ const NetworkSiteSettings: FunctionComponent<
         cardProps={{
           title: "Health Rollup",
           description:
-            "How this site's status is derived from the devices at it and at every site beneath it.",
+            "How this site's status is derived from the devices and monitors at it and at every site beneath it.",
         }}
         isEditable={true}
         editButtonText="Edit Health Rollup"
@@ -470,7 +468,7 @@ const NetworkSiteSettings: FunctionComponent<
             },
             title: "Rollup Policy",
             description:
-              "Worst status: one offline device makes the site offline. Percentage of devices down: the share decides.",
+              "Worst status: one offline device or monitor makes the site offline. Percentage down: the share that is down decides.",
             fieldType: FormFieldSchemaType.Dropdown,
             dropdownOptions: [
               {
@@ -487,7 +485,7 @@ const NetworkSiteSettings: FunctionComponent<
               },
             ],
             required: false,
-            placeholder: "Worst status of any device",
+            placeholder: SITE_HEALTH_WORST_STATUS_LABEL,
           },
           {
             field: {
@@ -495,7 +493,7 @@ const NetworkSiteSettings: FunctionComponent<
             },
             title: "Offline Threshold (%)",
             description:
-              "For the percentage policy: the share of devices down at which the site is offline.",
+              "For the percentage policy: the share of its devices and monitors down at which the site is offline.",
             fieldType: FormFieldSchemaType.Number,
             required: false,
             placeholder: "50",
@@ -521,8 +519,10 @@ const NetworkSiteSettings: FunctionComponent<
               getElement: (item: NetworkSite): ReactElement => {
                 return (
                   <span>
-                    {getSiteHealthRollupPolicyLabel(
-                      parseSiteHealthRollupPolicy(item.healthRollupPolicy),
+                    {translator.translateText(
+                      getSiteHealthRollupPolicyLabel(
+                        parseSiteHealthRollupPolicy(item.healthRollupPolicy),
+                      ),
                     )}
                   </span>
                 );
@@ -545,7 +545,14 @@ const NetworkSiteSettings: FunctionComponent<
                     </span>
                   );
                 }
-                return <span>{item.offlineThresholdPercent}%</span>;
+                return (
+                  <span>
+                    {formatReaderFigure(item.offlineThresholdPercent!, {
+                      decimals: 0,
+                      isPercent: true,
+                    })}
+                  </span>
+                );
               },
             },
           ],

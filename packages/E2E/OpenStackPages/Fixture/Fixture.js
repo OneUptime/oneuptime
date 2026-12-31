@@ -49,8 +49,8 @@
  *   ?role=      read: a custom role holding only the OpenStack read permissions; none: one
  *               holding none of them. Every read and write is then held to the model's own lists
  *               of who may, which are what the server's permission checks read
- *   ?lang=      de, fa or ar reads the German, Persian or Arabic locale file (Persian and
- *               Arabic lay the page out right to left)
+ *   ?lang=      any language of the Dashboard, by its locale file's name (de, zh-CN); Persian
+ *               and Arabic lay the page out right to left
  *   ?theme=     dark adds html.dark (server.js)
  *   ?region=    is the product's own: which region the pages read
  *
@@ -72,7 +72,8 @@ import {
 } from "react-router-dom";
 import i18next from "i18next";
 import { initReactI18next } from "react-i18next";
-import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { languageOf, localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerRecommendationDismissals } from "../../SuiteHelpers/RecommendationCoverageAnswers";
 import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
 import { answerSharedNames } from "../../SuiteHelpers/SharedNameAnswers";
 import en from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
@@ -325,9 +326,7 @@ const FAILS = new Set((params.get("fail") || "").split(",").filter(Boolean));
 const TRACES = hasTraceRecording(params.get("traces"))
   ? params.get("traces")
   : "";
-const LANGUAGE = ["de", "fa", "ar"].includes(params.get("lang"))
-  ? params.get("lang")
-  : "en";
+const LANGUAGE = languageOf(params.get("lang"));
 
 const GLOBAL_PERMISSIONS = [
   Permission.Public,
@@ -1150,7 +1149,6 @@ const store = {
   IncidentLabelRule: [],
   ScheduledMaintenance: scheduledMaintenances,
   Monitor: monitors,
-  RecommendationDismissal: [],
   MonitorStatus: [
     {
       _id: uuid("55000000", 1),
@@ -2337,6 +2335,11 @@ async function handleApi(method, options) {
     ) {
       return answerRecommendationCoverage(body);
     }
+    // And which of them were dismissed: none.
+    const dismissals = answerRecommendationDismissals({ method, url, body });
+    if (dismissals) {
+      return dismissals;
+    }
     if (parsed.pathname.endsWith("/resource-ai-access/status")) {
       return ok(
         getAiAccessStatus({
@@ -2705,6 +2708,8 @@ Realtime.listenToModelEvent = subscribe;
  * the Dashboard loads a locale (src/Utils/I18nLocaleLoader.ts), and built as
  * the Dashboard ships them (server.js, SuiteHelpers/FixtureLocalesBuild.js).
  * Imported whole, they were parsed on every page load of every test (#8366).
+ * Any other language, which only the docs' screenshots draw, is fetched from
+ * server.js.
  */
 const LOCALE_LOADERS = {
   de: () => {
@@ -2725,6 +2730,7 @@ await i18next.use(initReactI18next).init({
     language: LANGUAGE,
     english: en,
     loaders: LOCALE_LOADERS,
+    fetchFrom: "/locales/",
   }),
   interpolation: { escapeValue: false },
 });

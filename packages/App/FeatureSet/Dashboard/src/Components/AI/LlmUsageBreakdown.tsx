@@ -66,6 +66,7 @@ import {
   TelemetryServicesOnPage,
   useTelemetryServicesOnPage,
 } from "../Telemetry/TelemetryServicesOnPage";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 
 const DEFAULT_WINDOW_DAYS: number = 7;
 
@@ -621,7 +622,7 @@ const LlmUsageBreakdown: FunctionComponent = (): ReactElement => {
           />
         </div>
         <span className="w-12 text-right text-xs text-gray-600">
-          {share.toFixed(1)}%
+          {formatReaderFigure(share, { decimals: 1, isPercent: true })}
         </span>
       </div>
     );

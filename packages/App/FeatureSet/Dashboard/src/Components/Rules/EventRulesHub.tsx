@@ -240,6 +240,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
       monitorId: sampleMonitorId,
       monitorName: selectedMonitor?.name ?? sampleMonitorOption?.label,
       monitorDescription: selectedMonitor?.description,
+      monitorType: selectedMonitor?.monitorType,
       monitorLabelIds: selectedMonitor?.labelIds || [],
       labelIds: sampleLabelIds,
     };
@@ -339,7 +340,7 @@ const EventRulesHub: FunctionComponent<ComponentProps> = (
         <div className="flex items-center gap-2">
           <Button
             title="Audit Logs"
-            icon={IconProp.List}
+            icon={IconProp.ClipboardDocumentList}
             buttonStyle={ButtonStyleType.OUTLINE}
             buttonSize={ButtonSize.Small}
             onClick={() => {

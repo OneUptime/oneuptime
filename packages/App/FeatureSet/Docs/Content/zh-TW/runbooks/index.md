@@ -1,6 +1,6 @@
 # Runbook 概觀
 
-Runbook 是可重複使用的應變程序：一份由手動步驟和自動步驟組成的有序清單，您可以在事件、警示或維護事件上執行它。它把「現在該怎麼辦？」的討論變成一份檢查清單，任何值班人員都能在凌晨 3 點照著執行，指令碼、API 呼叫和核准都已事先寫好。Runbook 是為處理事件的值班工程師，以及將這類應變自動化的平台團隊而設計。如需在 Runbook、工作流程、劇本和 AI 規則之間做選擇，請參閱 [該用哪一個？](/docs/introduction/which-one#工作流程運行手冊劇本還是-ai-規則)。
+Runbook 是可重複使用的應變程序：一份由手動步驟和自動步驟組成的有序清單，您可以在事件、警示或維護事件上執行它。它把「現在該怎麼辦？」的討論變成一份檢查清單，任何待命人員都能在凌晨 3 點照著執行，指令碼、API 呼叫和核准都已事先寫好。Runbook 是為處理事件的待命工程師，以及將這類應變自動化的平台團隊而設計。如需在 Runbook、工作流程、劇本和 AI 規則之間做選擇，請參閱 [該用哪一個？](/docs/introduction/which-one#工作流程運行手冊劇本還是-ai-規則)。
 
 :::cards
 - [撰寫 Runbook](/docs/runbooks/authoring): 建立 Runbook 並撰寫其步驟。
@@ -8,7 +8,7 @@ Runbook 是可重複使用的應變程序：一份由手動步驟和自動步驟
 - [執行 Runbook](/docs/runbooks/running): 啟動一次執行，完成並核准其步驟，或取消它。
 - [Runbook 觸發器](/docs/runbooks/triggers): 依排程執行 Runbook，或從其他工具透過其 Webhook URL 執行。
 - [Runbook 變數](/docs/runbooks/variables): 步驟按名稱使用的主機、金鑰、密碼和 kubeconfig。
-- [Runbook 代理程式](/docs/runbooks/agents): 安裝在您自己的基礎架構中執行指令碼的 Runner。
+- [Runner](/docs/runbooks/agents): 安裝在您自己的基礎架構中執行指令碼的 Runner。
 :::
 
 ## Runbook 如何執行
@@ -49,7 +49,7 @@ OneUptime 各處使用的詞彙都收錄在 [詞彙表](/docs/introduction/gloss
 | **Runbook 規則** | 一條規則，會自動將一個或多個 Runbook 關聯到符合其條件（監測器、嚴重性、標籤、監測器標籤、標題或描述）的事件、警示或維護事件。 |
 | **執行** | Runbook 的一次執行。在規則觸發、有人在事件上點選 **執行運行手冊** ，或在 Runbook 本身點選 **立即執行** 時建立。它保存步驟的快照，以及每個步驟的狀態和輸出。 |
 | **快照** | 保存在每次執行中的 Runbook 步驟凍結副本。之後編輯 Runbook 不會改寫過去執行的歷史。 |
-| **Runner** | 您在自己基礎架構中的主機上執行的小型代理程式。它會執行指定它的 JavaScript、Bash、SSH 和 kubectl 步驟。也稱為 Runbook 代理程式。 全域 Runner 是 OneUptime 為所有專案執行的 Runner，除非專案有預設 Runner，它會執行未指定任何 Runner 的 JavaScript 步驟。 |
+| **Runner** | 您在自己基礎架構中的主機上執行的小型代理程式。它會執行指定它的 JavaScript、Bash、SSH 和 kubectl 步驟。舊稱 Runbook 代理程式。全域 Runner 是 OneUptime 為所有專案執行的 Runner，除非專案有預設 Runner，它會執行未指定任何 Runner 的 JavaScript 步驟。 |
 | **變數** | 步驟透過名稱使用的值，例如主機或 URL：`{{global.variables.NAME}}` 表示專案的變數，每個 Runbook 都可以使用；`{{local.variables.NAME}}` 表示 Runbook 自己的變數。 |
 | **機密** | 值在儲存時加密、再也不會顯示、並在步驟輸出中被隱藏的變數，例如 SSH 金鑰、密碼、kubeconfig 或 API 權杖。只交給您允許使用它的 Runner；只有在您允許時，全域 Runner 才會取得它。 |
 
@@ -142,7 +142,7 @@ Runbooks:    [DB primary failover]
 某個監測器開啟了事件 `INC-4821 · db-primary connection timeout`。規則相符，執行開始：
 
 - 步驟 1（JavaScript）在您為它選擇的 Runner 上執行。傳回值（例如 `{ lagMs: 412 }`）會被記錄。 未選擇 Runner 的步驟會在專案預設 Runner 上執行；如果沒有設定，則在全域 Runner 上執行。
-- 步驟 2（Manual）暫停執行，執行顯示 **等待您處理** 。值班人員查看儀表板並點選 **標記完成** 。
+- 步驟 2（Manual）暫停執行，執行顯示 **等待您處理** 。待命人員查看儀表板並點選 **標記完成** 。
 - 步驟 3（HTTP request）執行，`POST` 的回應會被記錄。
 - 步驟 4（Manual）再次暫停執行，直到有人完成它。
 - 步驟 5（HTTP request）執行，執行變為 **已完成** 。
@@ -154,7 +154,7 @@ Runbooks:    [DB primary failover]
 
 ## 常見用途
 
-- **資料庫容錯移轉**：用 JavaScript 記錄狀態，請值班 DBA 確認副本健康（Manual），呼叫協調器（HTTP request），確認 DNS（Manual），發送解除通知（HTTP request）。
+- **資料庫容錯移轉**：用 JavaScript 記錄狀態，請待命 DBA 確認副本健康（Manual），呼叫協調器（HTTP request），確認 DNS（Manual），發送解除通知（HTTP request）。
 - **清除快取**：一次 HTTP 請求，接著一個 Manual 步驟「確認快取命中率正在恢復」。
 - **影響客戶的事件**：Manual「在狀態頁面發布更新」，用 HTTP 請求通知支援團隊，用 JavaScript 取得受影響帳戶的清單。
 - **排定維護前的預先檢查**：為指標建立快照，與相關人員確認變更時段（Manual），在負載平衡器上開啟維護模式（HTTP request）。
@@ -164,7 +164,7 @@ Runbooks:    [DB primary failover]
 ## Runbook 與 OneUptime 其他功能的關係
 
 - **監測器** 開啟事件和警示， **Runbook 規則** 把它們變成 Runbook 執行：偵測、觸發、應變、記錄。
-- **[值班原則](/docs/on-call/schedules)** 決定要呼叫誰。Runbook 決定這個人醒來後要做什麼。
+- **[待命策略](/docs/on-call/schedules)** 決定要呼叫誰。Runbook 決定這個人醒來後要做什麼。
 - Slack 和 Microsoft Teams 等 **[工作區連線](/docs/workspace-connections/slack)** 是發布更新的 HTTP 請求步驟的自然目標。
 - **[狀態頁面](/docs/status-pages/index)** 常以面向客戶的 Runbook 中的一個 Manual 步驟來更新。
 - **[OneUptime AI](/docs/ai/ai-sre#將奏效的修正儲存為運行手冊)** 會根據自己奏效的修正撰寫 Runbook：在已驗證的修正上點選 **儲存為運行手冊**，會儲存已執行的步驟，並在您審核之前保持關閉。
@@ -173,7 +173,7 @@ Runbooks:    [DB primary failover]
 
 :::cards
 - [撰寫 Runbook](/docs/runbooks/authoring): 建立您的第一個 Runbook 及其步驟。
-- [Runbook 代理程式](/docs/runbooks/agents): 在撰寫 Bash、SSH 或 kubectl 步驟之前安裝 Runner。
+- [Runner](/docs/runbooks/agents): 在撰寫 Bash、SSH 或 kubectl 步驟之前安裝 Runner。
 - [Runbook 規則](/docs/runbooks/rules): 在建立事件時自動啟動 Runbook。
 - [Runbook 設定與安全](/docs/runbooks/configuration): 限制、逾時、權限和強化。
 :::

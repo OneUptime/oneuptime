@@ -133,7 +133,8 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               RouteMap[PageMap.ON_CALL_DUTY_POLICY_USER_OVERRIDES] as Route,
             ),
           },
-          icon: IconProp.User,
+          // Two arrows: one person takes the other's place.
+          icon: IconProp.Condition,
         },
         /*
          * The days a team does not work, kept once (#12639): a layer can be
@@ -265,7 +266,16 @@ const DashboardSideMenu: () => JSX.Element = (): ReactElement => {
               ] as Route,
             ),
           ],
-          icon: IconProp.Team,
+          icon: IconProp.User,
+        },
+        {
+          link: {
+            title: "SMS & Call Limits",
+            to: RouteUtil.populateRouteParams(
+              RouteMap[PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS] as Route,
+            ),
+          },
+          icon: IconProp.Gauge,
         },
       ],
     },

@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Fehler | Was er bedeutet |
 | --- | --- |
 | `Network is unreachable` | Das Netzwerk der Sonde hat keine IPv6-Route: ein Docker-Bridge-Netzwerk ohne IPv6, ein reiner IPv4-Kubernetes-Cluster oder ein Host ohne IPv6-Konnektivität. |
-| `Cannot assign requested address` | IPv6 ist im Netzwerk-Namespace der Sonde ausgeschaltet. Prüfen Sie `net.ipv6.conf.all.disable_ipv6` und `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` gibt in der Sonde `1` aus, wenn es aus ist. Mit Host-Networking sind das die Einstellungen des Hosts. |
+| `Cannot assign requested address` | IPv6 ist im Netzwerk-Namespace der Sonde ausgeschaltet. Prüfen Sie `net.ipv6.conf.all.disable_ipv6` und `net.ipv6.conf.lo.disable_ipv6`: In [einem Container, der das Netzwerk der Sonde teilt](#aus-der-sonde-heraus-testen), gibt `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` `1` aus, wenn es aus ist. Mit Host-Networking sind das die Einstellungen des Hosts. |
 | `Address family not supported by protocol` | Der Kernel wurde mit `ipv6.disable=1` gestartet, die Maschine hat also überhaupt kein IPv6. Entfernen Sie es aus der Kernel-Befehlszeile und starten Sie neu, oder betreiben Sie die Sonde auf einer anderen Maschine. |
 
 In jedem dieser Fälle wurde nichts an das Ziel gesendet, daher kann die Sonde nicht sagen, ob es erreichbar ist. Die Prüfung schlägt trotzdem fehl, aber der Fehlergrund eines Ping-Monitors nennt die Sonde, statt zu behaupten, das Ziel habe nicht geantwortet:
@@ -587,6 +587,7 @@ Die Sonde liest ihre Einstellungen beim Start aus ihrer Umgebung: Ändern Sie ei
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Wie viele Netzwerkgeräte die Sonde gleichzeitig abfragt. Erhöhen Sie den Wert für eine Sonde, die viele Geräte abfragt. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximale Anzahl gleichzeitiger Traceroutes, die die Sonde nach fehlgeschlagenen Netzwerkmonitor-Prüfungen ausführt, von 1 bis 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Auf `false` setzen, um jede fehlgeschlagene Prüfung einer öffentlichen Adresse zu melden, während die Sonde den Internetzugang verloren hat, den sie hatte, statt ihr Ergebnis zurückzuhalten, bis die Sonde wieder online ist. Siehe [Wenn eine Sonde ihren Internetzugang verliert](#wenn-eine-sonde-ihren-internetzugang-verliert). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | In einem Netzwerk ohne Internetzugang auf `false` setzen: Die Sonde fragt dann keine Website im Internet, ob sie online ist, und meldet jede fehlgeschlagene Prüfung so, wie sie ist. Siehe [Wenn eine Sonde ihren Internetzugang verliert](#wenn-eine-sonde-ihren-internetzugang-verliert). |
 
 Die Grenzen, in denen ein synthetischer Monitor läuft (wie viele gleichzeitig laufen, ihr Speicher und ihr Plattenplatz), stehen auf der Seite [Synthetische Überwachung](/docs/monitor/synthetic-monitor).
 
@@ -725,9 +726,50 @@ Eine Sonde, die das Internet erreicht, prüft beim Start und alle zehn Minuten, 
 
 Setzen Sie `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`, um jede fehlgeschlagene Prüfung so zu melden, wie sie ist. Eine Sonde, die seit ihrem Start keine dieser Websites erreicht hat, etwa eine in einem Netzwerk ohne Internetzugang, hält nie ein Ergebnis zurück: Sie meldet jede Prüfung so, wie sie es immer getan hat.
 
-Für die Sonden, die ein selbst gehostetes OneUptime betreibt, setzen Sie mit Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` für die Sonde mit dem Namen aus `GLOBAL_PROBE_2_NAME`) und führen `npm start` aus, oder Sie setzen `probes.<name>.holdResultsWhenOffline: false` in den Werten des Helm-Charts und führen `helm upgrade` aus.
+Setzen Sie in einem vom Internet getrennten Netzwerk `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, damit Ihre Firewall keine Versuche sieht, diese Websites zu erreichen. Die Sonde fragt dann keine davon an: nicht beim Start, nicht alle zehn Minuten und nicht nach einer fehlgeschlagenen Prüfung. Sie probiert auch die Mailserver von Google, Microsoft und Apple nicht aus, wie es eine Sonde, die nicht pingen kann, sonst tut, wenn ein Mailserver im Internet auf Port 25 nicht antwortet. Sie meldet jede fehlgeschlagene Prüfung so, wie sie ist, und die Seite einer benutzerdefinierten Sonde zeigt **Prüfung ausgeschaltet** unter **Internetzugang**.
+
+Für die Sonden, die ein selbst gehostetes OneUptime betreibt, setzen Sie mit Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` für die Sonde mit dem Namen aus `GLOBAL_PROBE_2_NAME`) und führen `npm start` aus, oder Sie setzen `probes.<name>.holdResultsWhenOffline: false` in den Werten des Helm-Charts und führen `helm upgrade` aus. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` und `probes.<name>.internetAccessCheckEnabled: false` schalten die Prüfung auf dieselbe Weise aus.
 
 Wenn mehr als eine Sonde dieselben Monitore prüft, nennt OneUptime außerdem eine Sonde, bei der fehlschlägt, was die anderen bestehen: mehr als 80 % ihrer Prüfungen von mindestens 10 Monitoren, die eine andere Sonde in den letzten 10 Minuten als erreichbar sah. „OneUptime-Zustand“ sagt das, und die Seite einer benutzerdefinierten Sonde unter **Andere Sonden**.
+
+### Aus der Sonde heraus testen
+
+Eine Sonde kann andere Adressen erreichen und andere Namen finden als Ihr Computer. Diese Befehle, im Container der Sonde ausgeführt, zeigen, was die Sonde sieht:
+
+| Befehl | Was er zeigt |
+| --- | --- |
+| `ping -c 3 <address>` | Ob eine Adresse auf einen Ping antwortet. |
+| `traceroute <address>` | Die Route zu einer Adresse. |
+| `oneuptime lookup <name>` | Die Adressen eines Namens, so wie die Prüfungen der Sonde sie finden. |
+| `oneuptime lookup <address>` | Der Name einer Adresse, von jedem DNS-Server der Sonde. Netzwerk-Scans benennen Hosts danach. |
+| `oneuptime in-container fetch <URL>` | Der HTTP-Status, mit dem eine URL antwortet, oder warum sie nicht antwortet. |
+| `oneuptime in-container date` | Die Uhr der Sonde. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+Sonden aus der Zeit vor 19.1 haben `nslookup` statt `oneuptime lookup`.
+
+Das Image der Sonde hat keine Shell und keine weiteren Werkzeuge. Um Ihre eigenen zu verwenden, starten Sie einen Container, der das Netzwerk der Sonde teilt:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Andere Probleme
 

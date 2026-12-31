@@ -82,6 +82,24 @@ Test" workflow provides both:
   On a machine where others run Docker too, `OPS_RUNTIME_NAME_PREFIX` starts
   the names of what both suites create (default `oneuptime-ops` for the App's
   project, `oneuptime` for the Runner's container).
+- **docker, openssl, node:26-alpine3.24, and the agent's image.**
+  `RUN_AGENT_IMAGE_RUNTIME_TESTS=1` with `AGENT_IMAGE=<tag>` turns on
+  `AgentImageRuntime.test.js`, which starts the built image as the Kubernetes
+  agent's chart does, in a pod's world of its own (`Utils/AgentPodWorld.js`:
+  a name server, the cluster's API and OneUptime, in one container without a
+  network), has it send a pod's log and run a `kubectl` command, and looks for
+  a shell and a C library in it. The Build workflow's agent job builds the
+  image as `oneuptime-agent:ci` and runs it so, and the suite checks that it
+  does. `OPS_RUNTIME_NAME_PREFIX` starts its names too (default `oneuptime`).
+- **docker, and the browser runner's image.**
+  `RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1` with `BROWSER_RUNNER_IMAGE=<tag>`
+  turns on `BrowserRunnerImageRuntime.test.js`, and the Build workflow's
+  browser runner job runs it on the image it built.
+- **docker, and the images of `helm test` and the test server.**
+  `RUN_TEST_IMAGES_RUNTIME_TESTS=1` with `TEST_IMAGE=<tag>` and
+  `TEST_SERVER_IMAGE=<tag>` turns on `TestImagesRuntime.test.js`. The Build
+  workflow's test server job builds both and runs it so, and the suite checks
+  that it does.
 - **docker, for the Node.js images' heap.** `NodeImageHeapLimit.test.js` runs
   every service's start script up to node under sh, bash and (where it is
   installed) BusyBox, against cgroup files it writes for each case. With
@@ -188,6 +206,20 @@ the same level. The suite holds the drop-in to being mounted where ClickHouse
 reads it and to setting the logger level only, the three paths to one level,
 and that level to still writing the warnings and errors the Admin Health page
 reads from `system.text_log`.
+
+### `ClickhouseShutdown.test.js`
+
+When it stops, ClickHouse cancels the queries that run and then waits for their
+connections, since 26.8 for 120 seconds. So each stop answered the insert of
+telemetry that ran with an error, and OneUptime sent its rows again, which are
+there twice where ClickHouse had stored them together with another server's.
+And after 60 seconds Docker kills the container.
+`Clickhouse/config.d/shutdown.xml` lets the queries end instead, for three
+quarters of the container's `stop_grace_period`. The suite holds it, the
+quickstart's copy and the overlays to that, and the chart's file to a name
+before `custom.xml`, so that a value an operator sets there wins; what the chart
+computes from its grace periods is in
+`HelmChart/Public/oneuptime/tests/clickhouse-shutdown_test.yaml` (#22080).
 
 ### `BackupRestoreScripts.test.js`
 
@@ -518,26 +550,28 @@ after the merge, and the merge and readSettings agree on every line.
 
 ### `ReadmeQuickStart.test.js`
 
-The README's Docker Compose quick start, in English and the 16 translations,
-gives every placeholder secret its own random value before `npm start`, with
-the loop of the Docker Compose guide's "Generate random secrets" step; the
-block is run on `config.example.env` and leaves no placeholder.
+The README and its 16 translations show only the one-line Docker Compose
+installer and link to the Self-Hosting and Docker Compose guides for manual
+setup. The suite also holds `npm start` to its secret-generation and
+status-check pipeline and runs `cp config.example.env config.env` followed by
+`npm start`'s secret steps for real on `config.example.env`, leaving no
+placeholder.
 
 ### `ReadmeFacts.test.js`
 
 What the README and its 16 translations say, held to what makes it true.
 Every translation keeps the English layout line for line and links the docs
 in its own language; every link is https, `mailto:` or a repository path that
-exists; the logo has a dark-mode version and the language switcher never
-splits a name or starts a line with its dot; each intro is the docs' Getting
-Started paragraph in its language; the sentences beside the install commands
-match `npm start`, `config.example.env`, the compose files and the Docker
-Compose guide, and what to set (`HOST`, `host`) comes before the commands; the
-Helm commands match the chart and its README; the Slack, support and sign-up
-addresses are the product's; the License section names the editions as the
-editions list does; Persian keeps the punctuation of an English phrase on its
-side with a left-to-right mark; and no README carries an emoji. App's
-`ReadmeDocsLinks` holds the docs links to the docs' nav and translations.
+exists; the logo and product screenshot have dark-mode versions and the
+language switcher never splits a name or starts a line with its dot; each
+intro is the docs' Getting Started paragraph in its language; Docker Compose
+offers the one-line installer, states the minimum memory from the Docker
+Compose guide and links the guides for manual setup; the Helm commands match
+the chart and its README, with `host` explained before the commands; the
+Slack, support, sales and sign-up addresses are the product's; the License
+section names the editions as the editions list does; Persian keeps the
+punctuation of an English phrase on its side with a left-to-right mark; and
+no README carries an emoji.
 
 ### `ContainerAgentLogSeverity.test.js`
 
@@ -1826,7 +1860,8 @@ from syft, so `Scripts/Security/AddRustCrates.js` walks `rust/Cargo.lock` (and
 `ee/Rust/Cargo.lock` for `app-enterprise`) from each image's built workspace
 package(s) and appends every reachable external crate as a CycloneDX `pkg:cargo`
 component. The suite holds `AddRustCrates.js` to every product image whose
-Dockerfile runs `cargo build`, verifies `.github/actions/image-sbom/action.yml`
+Dockerfile runs `cargo build`, and each of those builds to the lockfile
+(`--locked`, #22179), verifies `.github/actions/image-sbom/action.yml`
 and `.github/workflows/release.yml` (`generate-sboms`) wire and check out the
 files it needs, and verifies `.github/workflows/dependency-audit.yml` and
 `.github/workflows/rust.yml` run `cargo deny --locked check advisories` for both
@@ -2144,13 +2179,29 @@ What keeps the images free of the rest of what scanners reported, for every
   AI agent, cost agent and log tailer and the resource AI agent) or leave a
   stage that does not ship before the image copies out of it (the App, the
   Runner); Nginx copies none of its package but its configuration and
-  `run.sh`. Only the two images that exist to run tests keep them: the
-  suite's own and the E2E image, whose fixtures import Common's test helpers,
-  which is also why `.dockerignore` cannot leave them out. Where docker answers,
-  BuildKit builds the Probe's copies through the real `.dockerignore`, Common's
-  component screenshots left out too;
+  `run.sh`. Only the E2E image, which exists to run tests, keeps them: its
+  fixtures import Common's test helpers, which is also why `.dockerignore`
+  cannot leave them out. Where docker answers, BuildKit builds the Probe's
+  copies through the real `.dockerignore`, Common's component screenshots left
+  out too;
+- an image that starts no npm has none: the browser runner, the test server
+  and the image `helm test` runs start `FROM` plain Debian or Alpine and copy
+  the node binary out of a stage that ran the npm update, with the libraries
+  it is linked with. Built on Node.js's own image, they shipped npm, npx and
+  the packages npm brings, whose advisories scanners reported (#22070);
 - the collector version is the same everywhere the container agents run it or
   it is validated.
+
+### `NewestPackagesInImages.test.js`
+
+An image that a release ships has its distribution's newest packages each time
+it is built, so a fix that Debian or Alpine publishes needs no change of ours:
+running the release's workflow again brings it, as the Vulnerability gate says
+(#22177). The suite holds each image the gate reads to one of the ways: it
+upgrades its packages, or it stands on distroless and takes the libraries that
+Debian has newer from Debian, or it has no packages. The second is
+`Scripts/Docker/NewerDebianLibraries.sh`, which runs here with stand-ins for apt
+and dpkg.
 
 ### `AppImageRuntime.test.js`
 
@@ -2174,6 +2225,25 @@ writes its SSH keys, git settings and kubeconfig to its home, `/home/node`, as
 user 1000, and runs `node` and `npm`, as steps did on the Node.js Runner; and
 every tool the documentation of the Bash step names is in the image. Without
 the image it holds that list to the packages `rust/Dockerfile.runner` installs.
+
+### `BrowserRunnerImageRuntime.test.js`
+
+Opt-in (`RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS=1`,
+`BROWSER_RUNNER_IMAGE=<tag>`): starts the built browser runner as a probe's
+runner runs (its few capabilities, its seccomp profile, Chromium's sandbox
+required) and checks that it answers and passes its own health check, runs a
+synthetic check in Chromium and one in Firefox with nothing of its own in the
+script's reach, and runs none that is sent without its key; and that the image
+has no npm, npx or corepack.
+
+### `TestImagesRuntime.test.js`
+
+Opt-in (`RUN_TEST_IMAGES_RUNTIME_TESTS=1`, `TEST_IMAGE=<tag>`,
+`TEST_SERVER_IMAGE=<tag>`): runs the chart's own `files/helm-test.js` in the
+image `helm test` runs, as the chart's pod does (read-only, without
+capabilities), against a stand-in for a OneUptime install that answers and one
+that does not, and starts the test server and asks it for a page; and that both
+run as user 1000 and have no npm, npx or corepack.
 
 ### `HostPostgresPortScripts.test.js`
 
@@ -2246,6 +2316,18 @@ workflow that checks only the pull requests touching certain paths may run on
 pushes touching them, and must filter those pushes by path too. A workflow
 whose `pull_request` trigger is limited to `closed` checks nothing of the pull
 request (Cancel Closed PR Runs), so the suite leaves it out.
+
+### `PackageTestsRunInCi.test.js`
+
+Every package that has tests has them run by a workflow. The browser runner's
+34 test files were run by the workflow of the Node.js probe they came from; it
+went away with that probe, and for two weeks nothing ran them, which nobody
+noticed, as tests that never run never fail (#22166). The suite takes every
+`package.json` in git with a `test` script and test files of its own, and holds
+the workflows to running that script, all of it (a shard counts, a run of some
+files does not), on a pull request that changes the package: the workflow runs
+on every one, or its `paths` name the package's whole folder. `packages/E2E` is
+listed with its reason: its `test` is the live suite the e2e image runs.
 
 ### `JobsAfterToleratedFailures.test.js`
 
@@ -2435,15 +2517,15 @@ The browser jobs run in `mcr.microsoft.com/playwright`, the image Playwright
 publishes for each version, rather than installing their browsers' system
 packages and fonts from the runner's Ubuntu mirror, which some runners served
 at a few dozen kB/s (20 minutes for one install, an `apt-get update` that hung
-for three hours). The suite holds every job that runs a browser to the image,
-or to an install under `BrowserInstallLimits.test.js` (the Probe's job, whose
-suite needs `strace` and `gcc` from apt as well); every job that runs
-packages/E2E's suites on the runner to that list; the image's tag to the one
-Playwright version every lockfile pins (the image has the browser builds of
-its own version only); a job in the image to installing no browser and nothing
-with apt, to running as the runner's user (`--user 1001`: Firefox will not
-start as root in a home another user owns) with the host's IPC namespace;
-its limits: every step after its npm installs has one, and the job's holds
+for three hours). The suite holds every job that runs a browser to the image
+(the browser runner's tests need `strace` and `gcc` too, so they run in its own
+image, the `test` stage of `packages/BrowserRunner/Dockerfile.tpl`); every job
+that runs packages/E2E's suites on the runner to that list; the image's tag to
+the one Playwright version every lockfile pins (the image has the browser
+builds of its own version only); a job in the image to installing no browser
+and nothing with apt, to running as the runner's user (`--user 1001`: Firefox
+will not start as root in a home another user owns) with the host's IPC
+namespace; its limits: every step after its npm installs has one, and the job's holds
 them, 7 minutes of setup and 5 for the pull; and the runner's fonts. The image
 lacks DejaVu, which an ubuntu runner has and fontconfig answers for
 sans-serif, serif and monospace there, so a page with no web font of its own
@@ -2454,23 +2536,6 @@ the eight faces of Ubuntu 24.04's fonts-dejavu-core and fonts-dejavu-mono and
 their licence; and its `install.sh`, run here with stand-ins for `fc-cache`
 and `fc-match`, copies them into the user's fonts, builds their cache, and
 fails unless fontconfig answers DejaVu for each family.
-
-### `ProbeAptCache.test.js`
-
-The Probe's suite runs Chromium and Firefox, under strace too, and compiles a
-shim with gcc, so its job cannot run in the Playwright image: the browsers'
-system packages and fonts and strace come from apt, and the runner's Ubuntu
-mirror serves some runners at a few dozen kB/s. `Scripts/GHA/apt_archive_cache.sh`
-keeps what apt fetched in the Actions cache, keyed on the runner image, the
-Probe's lockfile and the workflow, and the next run on that image installs it
-with no package source at all (its own tests:
-`Scripts/GHA/Tests/apt_archive_cache_test.sh`). The suite holds the job to the
-wiring: the image named and the cache restored before anything installs; the
-cache's packages installed only on a hit, without failing the job when that
-install does not work; every install from the mirror run when it did not, after
-apt is told to keep its downloads; on a miss, what apt kept copied out and saved
-under the restore's key; on a hit, the browsers alone, without `--with-deps`;
-the suite last, either way; and a job limit that holds every step's.
 
 ### `RunUiSuites.test.js`
 
@@ -2678,8 +2743,9 @@ default setup configured in the repository settings. The suite pins that it
 scans pull requests, nightly and on demand but never a push, analyses the same
 languages with the same build modes and default query suite (keeping default
 setup's `/language:<lang>` categories for unsharded languages and distinct
-`/language:javascript-typescript/shard:<shard>` categories for the parallel
-JS/TS shards), is never cancelled on its nightly run by
+`/language:<lang>/shard:<shard>` categories for the parallel JS/TS shards and
+Rust parts), lets the other analyses go on when one fails, is never cancelled on
+its nightly run by
 `Scripts/Release/PrioritizeReleaseRuns.sh` (`KEPT_SCHEDULED_SCANS`), and runs
 nothing until the `CODEQL_ADVANCED_SETUP` repository variable is `true` -
 GitHub refuses an advanced setup's results while default setup is on.
@@ -2698,8 +2764,8 @@ fails, and a left-out language whose code is gone comes off the list.
 JavaScript/TypeScript is split into five disjoint path shards
 (`codeql-config-js-*.yml` in `.github/codeql/`) so full-repository scans finish
 well inside GitHub-hosted runner limits (#13000): `common` (`packages/Common`
-outside `Tests`), `common-tests-server` (`packages/Common/Tests/Server`),
-`common-tests` (`packages/Common/Tests` outside `Server`), `app`
+outside `Tests`), `common-tests-ui` (`packages/Common/Tests/UI`),
+`common-tests` (`packages/Common/Tests` outside `UI`), `app`
 (`packages/App`), and the catch-all `other` (omitting `paths` and excluding
 only `packages/Common`, `packages/App` and vendored directories, so new
 packages and top-level directories are covered automatically). The suite checks
@@ -2710,9 +2776,26 @@ files in `.github/codeql/`, partitions every non-vendored file in the
 repository with zero gaps and zero overlaps, and keeps every shard non-empty
 and within 35% of JS/TS files and lines of code.
 
+Rust is split into four parts by crate (`codeql-config-rust-*.yml`), for memory:
+CodeQL's Rust extractor keeps what it has read until the end of a workspace and
+has no option that limits it, so all of the code in one job outgrew the runner
+(#22122). The suite takes the crates and programs from git's index, checks that
+the `members` of `rust/Cargo.toml` and `ee/Rust/Cargo.toml` are the same, and
+that each belongs to exactly one part: `domain`, `ai` and `telemetry` name
+theirs, and the catch-all `other` reads every crate they do not name, so a crate
+added later is scanned. Some crates are read by every part
+(`SHARED_RUST_CRATES`), because a part without them finds less and stays green:
+the list says for each what CodeQL would not see. The workflow itself fails a
+part in which CodeQL has recognised no database query or no value from outside;
+the suite runs that step on made-up results. It also checks that the parts leave
+out nothing but vendored files, each other's crates and test code - the crates'
+`tests` folders by path, and what is behind `#[cfg(test)]` by the extractor's
+own option - and that no part holds more lines than its extractor has the memory
+for. A part that outgrows that gives crates to another part, or to a new one.
+
 It also pins the base configuration `.github/codeql/codeql-config.yml`: a
 `paths-ignore` and nothing else (queries, packs or threat models would change
-what default setup analysed), naming only `packages/Common/Server/Static/Vendor`,
+what default setup analysed), naming only `packages/Common/Static/Vendor`,
 the third-party browser assets vendored for offline installs. So that list
 cannot grow to hide OneUptime's own code, every directory on it must be a plain
 path with a README that says it holds vendored third-party files, names the
@@ -3042,6 +3125,11 @@ images whose release tags `push-release-tags` moves (`releaseTagImages`) and
 whether a job retags an image (`retagsImage`), and a bash array out of a
 script. `KubernetesAiAgentRelease.test.js` keeps its own
 copies of these helpers as written; new image release tests use this module.
+
+`Utils/CiScripts.js` reads what the workflows run of the repository's npm
+scripts: each step's, with the folder it runs in (its own, a `cd`'s, or the one
+a container works in when the checkout is mounted into it), what a script runs
+in turn, and the jest command lines.
 
 `Utils/WorkflowExpression.js` evaluates a workflow's `${{ }}` expressions for
 one run. `evaluateExpressions` writes out a string, for the suites that work

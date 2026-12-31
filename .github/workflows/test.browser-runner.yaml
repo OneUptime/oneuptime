@@ -1,0 +1,102 @@
+name: Browser Runner Test
+
+# Supersede in-flight runs for the same branch/PR: only the newest commit needs CI.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Path-filtered, so it must not be a required check: a pull request that
+# changes nothing the browser runner is built from never runs it. The pull
+# request of a release does, as each release changes the version in
+# packages/BrowserRunner.
+on:
+  pull_request:
+    paths:
+      - "packages/BrowserRunner/**"
+      - "packages/Common/SslCertificates/**"
+      - "Scripts/Docker/UpdateNpmCli.js"
+      - ".github/workflows/test.browser-runner.yaml"
+  # Not on every push to main: each pull request was tested on its merge
+  # with main, and main runs this nightly and on demand instead
+  # (Tests/Ops/PullRequestChecksNotOnPush.test.js says why).
+  schedule:
+    - cron: "19 1 * * *"
+  workflow_dispatch:
+
+# Read-only: this job checks out and tests the code, nothing more.
+permissions:
+  contents: read
+
+jobs:
+  # packages/BrowserRunner's tests, in the browser runner's own image: its test
+  # stage (packages/BrowserRunner/Dockerfile.tpl) is the image that ships, so
+  # the tests drive the Chromium and the Firefox customers' synthetic monitors
+  # run in, with the libraries and the node beside them. The Playwright image,
+  # which the other browser jobs run in, has neither the compiler nor the
+  # strace that three of the files need.
+  test:
+    runs-on: ubuntu-latest
+    # Holds every step's own limit. In December 2026 Build took 4 minutes for
+    # this image, and the probe's workflow 7 to 9 for these tests.
+    timeout-minutes: 75
+    env:
+      CI_PIPELINE_ID: ${{github.run_number}}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          # Restores ~/.npm so the npm install below resolves from cache
+          # instead of re-downloading the tree from the registry every run.
+          cache: npm
+          cache-dependency-path: '**/package-lock.json'
+      # jest and what compiles the tests: the image has the runner's own
+      # packages only.
+      - name: Install Browser Runner dependencies
+        uses: ./.github/actions/npm-install
+        with:
+          working-directory: packages/BrowserRunner
+      - name: Set up gomplate
+        uses: ./.github/actions/setup-gomplate
+      - name: Write the image's Dockerfile from its template
+        timeout-minutes: 1
+        run: gomplate -f packages/BrowserRunner/Dockerfile.tpl -o packages/BrowserRunner/Dockerfile
+      # See docker-build-probe in build.yml: seed the base images so a
+      # rate-limited mirror does not fail the build.
+      - name: Warm the base images the image builds FROM
+        timeout-minutes: 10
+        run: bash ./Scripts/GHA/warm_base_images.sh ./packages/BrowserRunner/Dockerfile
+      - name: Build the image's test stage
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
+        with:
+          timeout_minutes: 15
+          max_attempts: 2
+          command: docker build --target test -t oneuptime-browser-runner-test:ci -f ./packages/BrowserRunner/Dockerfile .
+      # A user who is nobody, with no capability and no way to gain one, and the
+      # seccomp profile that lets the browsers build their sandboxes while
+      # blocking ptrace and io_uring in production. The two strace-based suites
+      # need ptrace and run in the next step under Docker's default seccomp.
+      - name: Run every test in it, as Compose runs the image
+        timeout-minutes: 20
+        run: >-
+          docker run --rm --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges
+          --security-opt seccomp=packages/BrowserRunner/seccomp_profile.json --shm-size 512m
+          --volume "$PWD:/repo:ro" --workdir /repo/packages/BrowserRunner --env HOME=/tmp
+          oneuptime-browser-runner-test:ci npm run test -- --testPathIgnorePatterns='SyntheticBrowserSlowStorage|FirefoxNoSyncLibrary'
+      # The slow-storage and no-sync tests launch browsers under strace, which
+      # requires ptrace (intentionally denied by the production seccomp profile).
+      - name: Run the strace-based browser tests
+        timeout-minutes: 10
+        run: >-
+          docker run --rm --user 65532:65532 --cap-drop ALL --security-opt no-new-privileges
+          --shm-size 512m --volume "$PWD:/repo:ro" --workdir /repo/packages/BrowserRunner
+          --env HOME=/tmp oneuptime-browser-runner-test:ci
+          npm run test -- SyntheticBrowserSlowStorage FirefoxNoSyncLibrary
+      # Run as root, as the image is without a user, the runner gives each check
+      # a user of its own and measures it with this helper. Two of its tests
+      # are about root alone, and are skipped above.
+      - name: Run the memory helper's tests as root
+        timeout-minutes: 3
+        run: >-
+          docker run --rm --volume "$PWD:/repo:ro" --workdir /repo/packages/BrowserRunner
+          oneuptime-browser-runner-test:ci npm run test -- ProcessMemoryHelper

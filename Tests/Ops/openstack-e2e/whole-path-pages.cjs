@@ -5,10 +5,9 @@
  * what this reports: whether it threw, drew an error or an empty state, or never showed what the
  * cloud really holds, and what the browser's console said.
  *
- * At the size the docs' screenshots are (Docs/Static/images/VMwareHosts.png is 1600 by 1100).
- *
  * Usage: WALK_PASSWORD=... node whole-path-pages.cjs <spec.json> <report.json>, with @playwright/test
- * on NODE_PATH. The screenshots go beside the report.
+ * on NODE_PATH. The screenshots go beside the report, for whoever reads a run: the docs' own are
+ * drawn from the offline fixtures, in every language (packages/E2E/DocsScreens).
  */
 const fs = require("fs");
 const path = require("path");

@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 4152
+    "untranslated": 3789
   },
   "sameAsEnglish": [
     " incidents",
@@ -539,6 +538,9 @@
     "Runbook {{id}}",
     "Runbooks",
     "Runbooks ({{count}})",
+    "Runbooks › Runners",
+    "Runner",
+    "Runners",
     "SCIM (System for Cross-domain Identity Management)",
     "SELinux",
     "SHA",
@@ -662,6 +664,7 @@
     "Web, iOS, Android, React Native",
     "Webhook",
     "Webhooks",
+    "Widgets",
     "Wisconsin",
     "Workers",
     "Wyoming",
@@ -798,6 +801,7 @@
     "traces",
     "transactions",
     "type",
+    "unit-1042-*",
     "vApp {{name}}",
     "vCenter",
     "vCenter {{name}}",

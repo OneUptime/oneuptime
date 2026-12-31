@@ -2622,9 +2622,12 @@ describe("agents/StorageArrayAgent/troubleshoot.sh", () => {
     const probes = arrayProbes(run);
     expect(probes).toHaveLength(1);
     expect(probes[0]).toContain("http://netapp-harvest:12990/metrics");
-    // Harvest holds the login: the probe sends no credential at all.
+    // Harvest holds the login: the probe sends no credential at all (stdin is
+    // used only by the OneUptime token probe for x-oneuptime-token).
+    expect(probes[0]).not.toContain("-i");
     expect(probes[0]).not.toContain("Authorization");
-    expect(run.stdin).toBe("");
+    expect(run.stdin).not.toContain("Authorization");
+    expect(run.stdin).not.toContain(ONTAP_PASSWORD);
     expect(run.docker).not.toContain(ONTAP_PASSWORD);
     expect(run.output).not.toContain(ONTAP_PASSWORD);
   });

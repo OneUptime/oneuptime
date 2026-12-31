@@ -133,8 +133,8 @@ En log-monitor, der er oprettet via API'et eller Terraform, har kun de kriterier
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … is offline | **Antal logs** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … is online | **Antal logs** **Større end** `0` | Sætter monitoren online |
+| Tjek, om … er offline | **Antal logs** **Lig med** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Tjek, om … er online | **Antal logs** **Større end** `0` | Sætter monitoren online |
 
 ## Gennemgået eksempel: en stigning i fejl
 

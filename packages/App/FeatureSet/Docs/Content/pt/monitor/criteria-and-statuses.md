@@ -142,7 +142,7 @@ Quando nenhum critério que altera o status corresponde, um monitor que um crit�
 
 **Avaliar este critério apenas em certos dias e horários** define os dias, **Hora de início** e **Horário de término**, e **Fuso horário**, que começa como o seu. Fora desses horários o critério é ignorado como um critério desativado: não corresponde a nada, então o que ele abriu é resolvido, e o registro de avaliação diz que estava fora dos seus horários. Os horários são lidos no relógio desse fuso horário, então 08:00 continua 08:00 depois da mudança de horário, e horários que terminam antes de começar seguem até a manhã seguinte.
 
-O horário ativo escrito com a API, o Terraform ou o servidor MCP fica nos dias que nomeia: os `startTime` e `endTime` de cada janela semanal devem cair em seus `startDay` e `endDay` no `activeHoursTimezone` do critério, ou a escrita é recusada com um `400` que nomeia o critério e a janela e dá um horário no dia nomeado para enviar. Um dia omitido é preenchido a partir do seu horário. A atualização do OneUptime moveu cada janela guardada cujos horários caíam em um dia diferente do que nomeava, e em nenhum fuso horário nesse dia, para o dia que nomeia, no mesmo horário do dia, e anotou isso no feed do monitor. Uma janela que um fuso horário podia explicar foi deixada como estava, e o critério continua sendo avaliado como antes: o critério mostra **Horário ativo a verificar** ao lado dos seus horários, e as configurações dele dizem como a janela foi salva. Escolha os dias que pretende e depois salve o monitor.
+O horário ativo escrito com a API, o Terraform ou o servidor MCP fica nos dias que nomeia: os `startTime` e `endTime` de cada janela semanal devem cair em seus `startDay` e `endDay` no `activeHoursTimezone` do critério, ou a escrita é recusada com um `400` que nomeia o critério e a janela e dá um horário no dia nomeado para enviar. Um dia omitido é preenchido a partir do seu horário. A atualização do OneUptime moveu cada janela guardada cujos horários caíam em um dia diferente do que nomeava, e em nenhum fuso horário nesse dia, para o dia que nomeia, no mesmo horário do dia, e anotou isso no feed do monitor. Uma janela que um fuso horário podia explicar foi deixada como estava, e o critério continua sendo avaliado como antes: o critério mostra **Horário ativo a verificar** ao lado dos seus horários, e as configurações dele dizem como a janela foi salva. Escolha os dias que você quer e depois salve o monitor.
 
 ## Quando incidentes e alertas abrem e fecham
 
@@ -168,7 +168,7 @@ flowchart TB
 - **Um monitor pai fora do ar.** Na página **Configuração → Dependências** de um monitor, **Depende dos monitores** indica os monitores dos quais ele depende. Enquanto um deles estiver em um status listado em **Suprimir quando o status do pai for** (qualquer status offline, se ficar vazio), o monitor não abre incidentes nem alertas. Seu status continua mudando, e o que está aberto continua sendo resolvido.
 - **A manutenção programada.** Um monitor em um evento de manutenção em andamento não é verificado, então seus critérios não são executados. Veja [Visão geral da manutenção programada](/docs/scheduled-maintenance/index).
 
-Para ver como uma verificação foi julgada, abra a **Visão geral** do monitor: o cartão **Resumo do monitor** mostra qual critério correspondeu e o que cada um fez, incluindo um incidente ignorado porque já havia um aberto.
+Para ver como uma verificação foi julgada, abra a **Visão geral** do monitor: o cartão **Resumo do monitor** mostra qual critério correspondeu e o que cada um fez, incluindo um incidente ignorado porque já havia um aberto. Em um monitor que verifica métricas (um monitor de métricas, ou de host, Kubernetes, Docker, Proxmox ou outra infraestrutura), o cartão no topo da visão geral mostra essas métricas em um gráfico, com o valor de cada critério desenhado como uma linha, para você ver o quanto elas estão perto de corresponder.
 
 ## Quem é avisado quando ele cai
 
@@ -185,7 +185,7 @@ Ele monta a cadeia como um incidente ou alerta real faz: com as regras de propri
 | **Privado** | Por que é privado: uma regra de privacidade ou os critérios. Um incidente privado não aparece em nenhuma página de status e não avisa nenhum assinante, e somente seus proprietários, os Proprietários do projeto e os Administradores do projeto podem vê-lo. |
 | **Regras de Rótulos** | As regras de rótulos cujos rótulos mudam quais regras de plantão são acionadas. |
 | **Regras de plantão** | As regras de plantão que correspondem a ele. Para uma regra que compara quem é o proprietário de um alerta, diz qual proprietário faz com que ela corresponda. |
-| **Política de plantão** | Cada política que essas regras acionam: quem sua primeira regra de escalonamento alcança agora e por qual meio, e quem ela não alcança, e por quê. |
+| **Política de plantão** | Cada política que essas regras acionam: quem sua primeira regra de escalonamento e as seguintes alcançam agora e por qual meio, se ela se repete, e quem ela não alcança, e por quê. |
 | **Páginas de status** | As páginas de status que o mostram, cada uma com o grupo de monitores pelo qual mostra o monitor. |
 | **Canais de mensagens** | Regras de notificação correspondentes do Slack, Microsoft Teams, Mattermost e Matrix que publicam em mudanças de status, incidentes ou alertas. |
 | **Regra de agrupamento** | A regra de agrupamento de alertas ou incidentes que o agrupa em um episódio, e quem esse episódio aciona: as regras de plantão de episódio que correspondem a ele, as regras de rótulos de episódio cujos rótulos fazem com que correspondam, e cada política pela qual ele aciona, com quem ela alcança agora. A linha também diz quem o e-mail de criação do próprio episódio alcança, quais regras de proprietário de episódio adicionam seus proprietários e quais regras de notificação de mensagens publicam sobre ele. Uma regra que só abre o episódio quando houver vários incidentes ou alertas correspondentes em andamento diz quantos. Quando **Notificar no episódio em vez de cada alerta** está ativado em uma regra de agrupamento de alertas, a linha também diz que os alertas do episódio não acionam ninguém por conta própria, não enviam e-mail aos proprietários e não publicam nada no chat. Quando **Mostrar episódios na página de status** está ativado em uma regra de agrupamento de incidentes, a linha também diz quais páginas de status mostram o episódio, ou que nenhuma o mostra porque ele é privado. |
@@ -251,6 +251,25 @@ Quando uma avaliação demora demais para o seu monitor, o seu resumo avisa voc�
 
 Um décimo deixa a um monitor espaço para crescer dez vezes antes que as suas verificações se sobreponham e fiquem para trás, então você fica sabendo cedo. Abaixo de 5 segundos, uma verificação está bem, por maior que seja: avaliar 16.000 séries leva cerca de 2,5 segundos. Acima de um minuto, ela ocupa um worker e os bancos de dados que lê durante todo esse tempo, seja qual for o seu intervalo. Para acelerá-la, restrinja os filtros das suas consultas, agrupe por menos atributos ou verifique-a com menos frequência.
 
+## Quando as sondas verificam
+
+Uma sonda não verifica todos os seus monitores no mesmo momento. Cada monitor tem seu próprio minuto no seu intervalo, calculado a partir do ID do monitor: um verificado a cada 5 minutos pode ser verificado em :01, :06 e :11, e outro em :03, :08 e :13. Assim, uma sonda tem mais ou menos o mesmo número de monitores para verificar em cada minuto, em vez de todos os que são verificados a cada 15 minutos ao mesmo tempo, quatro vezes por hora. O minuto continua o mesmo quando o OneUptime reinicia e depois de uma atualização, e todas as sondas de um monitor o verificam no mesmo minuto, para que possam concordar sobre o seu status.
+
+Cada monitor mantém seu intervalo: suas verificações ficam exatamente tão espaçadas quanto antes. O que muda é em que momento do intervalo elas são executadas, e em menos de uma hora: um monitor verificado todos os dias é verificado na primeira hora depois da meia-noite UTC. Um monitor verificado a cada minuto não tem outro minuto para onde ir, e para ele nada muda. A **Visão geral** do monitor mostra quando sua próxima verificação está prevista.
+
+Para que um monitor seja verificado em horários exatos, defina o seu intervalo, pela [API](/docs/api-reference/api-reference) ou pelo [Terraform](/docs/terraform/quick-start), como uma expressão cron que os indique, em UTC. O OneUptime a segue exatamente como está escrita:
+
+| Expressão cron | Quando o monitor é verificado |
+| --- | --- |
+| `0,15,30,45 * * * *` | A cada hora em :00, :15, :30 e :45 |
+| `0 0-23 * * *` | A cada hora, na hora cheia |
+| `0 0 * * 0-6` | Todos os dias às 00:00 |
+| `0 9 * * 1-5` | De segunda a sexta às 09:00 |
+
+Uma que só diz com que frequência é distribuída, pois é o que a lista de intervalos do painel define: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` ou `0 0 * * *`.
+
+Logo depois de atualizar para uma versão do OneUptime que distribui essas verificações, cada monitor é verificado mais uma vez no horário que o agendamento antigo previa para ele, e a partir daí no seu próprio minuto.
+
 ## Quando os monitores de telemetria verificam
 
 Os monitores que leem telemetria, como os monitores de logs, de métricas, de traces, de Kubernetes, de host e de Docker, não são todos verificados no mesmo momento. Cada um tem seu próprio momento no seu intervalo, calculado a partir do ID do monitor: um monitor verificado a cada minuto é executado no mesmo segundo de cada minuto, um verificado a cada 5 minutos no mesmo momento de cada 5 minutos, e um verificado a cada hora ou com menos frequência dentro dos primeiros 5 minutos da hora ou do dia que seu intervalo indica. O momento continua o mesmo quando o OneUptime reinicia e em cada servidor, de modo que o armazenamento de telemetria é lido aos poucos ao longo do minuto, em vez de por todos os monitores ao mesmo tempo.
@@ -308,6 +327,7 @@ A lista é uma ordem. Onde monitores aparecem juntos, vence o status mais abaixo
 | A lista **Monitores** | O status atual de cada monitor. **Não operacional** lista os monitores em qualquer status exceto o operacional, com um contador vermelho ao lado. Monitores com o monitoramento desligado ficam de fora: nada os verifica, e **Desabilitado** os lista. **Desabilitado** fica sob **Todos os monitores** no menu lateral, com um contador cinza: desligar o monitoramento é uma escolha, não uma falha. Ao lado de **Não operacional**, sob **Atenção necessária**, **Sondas desconectadas** lista os monitores cujas sondas habilitadas estão todas desconectadas, e **Nenhuma sonda habilitada** os monitores que nenhuma sonda habilitada verifica: suas sondas estão todas desabilitadas, ou eles não têm nenhuma. |
 | Páginas de status | A cor de cada linha e sua disponibilidade: só contam contra ela os status em **Conta como indisponibilidade** da página. Uma nova página de status começa com todos os status exceto o operacional. Veja [Escolher o que aparece na página](/docs/status-pages/index#escolher-o-que-aparece-na-página). |
 | Grupos de monitores | O status do grupo: o pior dos seus monitores. Veja [Grupos de monitores](/docs/monitor/monitor-groups). |
+| Sites de rede | A saúde do site em que o monitor está: ali o status dele conta ao lado dos dispositivos de rede. Veja [Monitores em um site](/docs/monitor/network-sites#monitores-em-um-site). |
 | SLOs | A indisponibilidade que um SLO conta, a partir da sua própria lista de status. Veja [Quais status contam como indisponibilidade](/docs/slo/introduction#quais-status-contam-como-indisponibilidade). |
 | Dependências | Se um monitor pai segura os incidentes e alertas dos monitores que dependem dele: por padrão, enquanto ele estiver em um status offline. |
 

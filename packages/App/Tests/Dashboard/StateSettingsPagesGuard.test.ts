@@ -252,15 +252,23 @@ describe("3. nothing asks for the state numbered 1", () => {
     expect(pinned).toEqual([]);
   });
 
+  /*
+   * The four lists the bell opens, and what each of their views holds, share
+   * one query (#16253). The bell's own numbers are the server's, which asks
+   * for the same state (header_counts/unacknowledged.rs).
+   */
   test.each([
-    "Components/Header/Header.tsx",
     "Pages/Global/ActiveIncidents.tsx",
     "Pages/Global/ActiveIncidentEpisodes.tsx",
     "Pages/Global/ActiveAlerts.tsx",
     "Pages/Global/ActiveAlertEpisodes.tsx",
-  ])("%s asks for the created state itself", (file: string) => {
-    expect(readPage(file)).toMatch(
-      /current(?:Incident|Alert)State:\s*\{[\s\S]*?isCreatedState:\s*true/,
+  ])("%s takes its views from the shared query", (file: string) => {
+    expect(readPage(file)).toMatch(/\buseActiveRecordsViews<\w+>\(/);
+  });
+
+  test("that query asks for the created state itself", () => {
+    expect(readPage("Components/ActiveRecords/ActiveRecords.ts")).toMatch(
+      /\.stateColumn\]:\s*\{\s*isCreatedState:\s*true\s*\}/,
     );
   });
 });

@@ -147,7 +147,8 @@ pub(crate) async fn apply_chosen_label_rules(
     let sql = format!(
         r#"SELECT "_id", "name", "criteria",
                   "{title}" AS "titlePattern",
-                  "{desc}" AS "descPattern"
+                  "{desc}" AS "descPattern",
+                  {monitor_type}
                   {extra_cols}
            FROM "{table}"
            WHERE "projectId" = $1
@@ -157,6 +158,7 @@ pub(crate) async fn apply_chosen_label_rules(
            ORDER BY "createdAt" ASC, "_id" ASC"#,
         title = spec.title_col,
         desc = spec.desc_col,
+        monitor_type = kind.monitor_type_column(),
         table = spec.rule_table,
     );
     let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -252,6 +254,7 @@ pub(crate) async fn apply_chosen_label_rules(
                 .ok()
                 .flatten()
                 .filter(|s| !s.trim().is_empty()),
+            monitor_type: row.try_get("monitorType").ok().flatten(),
             ..LegacyRuleFilter::default()
         };
 
@@ -611,7 +614,8 @@ impl PrivacyRules {
         let sql = format!(
             r#"SELECT "_id", "name", "criteria",
                       "{title}" AS "titlePattern",
-                      "{desc}" AS "descPattern"
+                      "{desc}" AS "descPattern",
+                      {monitor_type}
                       {monitor_cols}
                FROM "{table}"
                WHERE "projectId" = $1
@@ -621,6 +625,7 @@ impl PrivacyRules {
                ORDER BY "createdAt" ASC, "_id" ASC"#,
             title = spec.title_col,
             desc = spec.desc_col,
+            monitor_type = kind.monitor_type_column(),
             table = spec.rule_table,
         );
         let rows = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
@@ -683,6 +688,7 @@ impl PrivacyRules {
                     description_pattern: text(row, "descPattern"),
                     monitor_name_pattern: text(row, "monitorNamePattern"),
                     monitor_description_pattern: text(row, "monitorDescriptionPattern"),
+                    monitor_type: text(row, "monitorType"),
                     ..LegacyRuleFilter::default()
                 };
                 PrivacyRule {

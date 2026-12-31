@@ -19,7 +19,7 @@ En databas som redan är ansluten för Datasäkerhet övervakas också, utan nå
 
 ## Databaser du kan ansluta
 
-**Databaser du kan ansluta**, under **Databaser**, listar det som ditt projekt redan känner till och som ingen har anslutit: databaser som dina spår pratar med, sådana i dina molnkonton och sådana som databasövervakning bevakar. **Anslut** startar formuläret utifrån det som är känt om var och en, med en anslutningssträng att fylla i. **Dölj** hindrar en från att komma tillbaka. Ingenting läses förrän du ansluter den.
+**Databaser du kan ansluta**, under **Databaser**, listar det som ditt projekt redan känner till och som ingen har anslutit: databaser som dina spår pratar med, sådana i dina molnkonton och sådana som databasövervakning bevakar. **Anslut** startar formuläret utifrån det som är känt om var och en, med en anslutningssträng att fylla i. **Avfärda** hindrar en från att komma tillbaka. Ingenting läses förrän du ansluter den.
 
 ## Via en Database Agent
 
@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Kräver PostgreSQL 10 eller senare. Anslutningssträngen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime läser `pg_class`, `pg_stat_user_tables` och `pg_attribute`: en tabell har ändrats när dess räknare för insert, update eller delete har rört sig, och lästs när dess skanningsräknare har gjort det.
-@tab MySQL and MariaDB
+@tab MySQL och MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

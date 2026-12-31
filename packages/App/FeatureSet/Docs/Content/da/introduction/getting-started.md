@@ -35,11 +35,11 @@ Sender du allerede telemetri med Prometheus, en Loki-klient, en Splunk-forwarder
 :::details De elleve værktøjer, importen læser fra
 | Du kommer fra | Hvad OneUptime læser |
 | --- | --- |
-| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | Brugere, teams, planer, eskaleringer og tjenester |
-| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | Brugere, teams, planer, eskaleringspolitikker og tjenester |
-| [incident.io](/docs/moving-to-oneuptime/incident-io) | Brugere, teams, planer, eskaleringsstier, tjenester og hændelsesindstillinger |
+| [Opsgenie](/docs/moving-to-oneuptime/opsgenie) | Brugere, teams, vagtplaner, eskaleringer og tjenester |
+| [PagerDuty](/docs/moving-to-oneuptime/pagerduty) | Brugere, teams, vagtplaner, eskaleringspolitikker og tjenester |
+| [incident.io](/docs/moving-to-oneuptime/incident-io) | Brugere, teams, vagtplaner, eskaleringsstier, tjenester og hændelsesindstillinger |
 | [Splunk On-Call](/docs/moving-to-oneuptime/splunk-on-call) | Brugere, teams, rotationer og eskaleringspolitikker |
-| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | Brugere, teams, planer og eskaleringskæder |
+| [Grafana OnCall](/docs/moving-to-oneuptime/grafana-oncall) | Brugere, teams, vagtplaner og eskaleringskæder |
 | [UptimeRobot](/docs/moving-to-oneuptime/uptimerobot) | Monitorer og offentlige statussider |
 | [Atlassian Statuspage](/docs/moving-to-oneuptime/atlassian-statuspage) | Sider, deres komponenter og grupper samt e-mailabonnenter |
 | [Better Stack](/docs/moving-to-oneuptime/better-stack) | Monitorer, heartbeats, statussider og e-mailabonnenter |
@@ -99,7 +99,7 @@ Dokumentationen er opbygget som sidepanelet, i ni afsnit. Vælg den del, du har 
 - [Hændelser](/docs/incidents/index): Erklær, koordiner og løs hændelser med en komplet tidslinje.
 - [Advarsler](/docs/alerts/index): Undersøg problemer, før dine brugere opdager dem, og saml støjen i episoder.
 - [Vagt](/docs/on-call/index): Politikker, eskaleringsregler, rotationer og hvem der tilkaldes hvornår.
-- [Notifikationer](/docs/notifications/index): Sådan når OneUptime dig: dine metoder, vagtregler og notifikationsindstillinger.
+- [Notifikationer](/docs/notifications/index): Sådan når OneUptime dig: dine metoder, »Sådan når man mig« og notifikationsindstillinger.
 - [Statussider](/docs/status-pages/index): Hold kunderne orienteret på offentlige eller private statussider.
 - [Planlagt vedligeholdelse](/docs/scheduled-maintenance/index): Annoncér planlagt arbejde, og sæt de monitorer, det berører, på pause.
 - [Workspace-forbindelser](/docs/workspace-connections/slack): Arbejd med hændelser fra Slack og Microsoft Teams.

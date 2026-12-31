@@ -172,6 +172,80 @@ pub fn athena_string_literal(value: &str) -> String {
     format!("'{}'", value.replace('\'', "''"))
 }
 
+/// Substitutes positional `?` placeholders in an Athena SQL statement with quoted string literals,
+/// skipping single-quoted string literals (`''`), double-quoted identifiers (`""`), `--` line
+/// comments, and `/* ... */` block comments so a `?` inside a column identifier (e.g.
+/// `"is_active?"`) or literal is never interpolated.
+pub(crate) fn interpolate_athena_params(statement: &str, params: &[String]) -> String {
+    let chars: Vec<char> = statement.chars().collect();
+    let mut out = String::with_capacity(statement.len());
+    let mut param_idx = 0usize;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        if ch == '-' && next == Some('-') {
+            while i < chars.len() {
+                out.push(chars[i]);
+                if matches!(chars[i], '\n' | '\r') {
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            out.push('/');
+            out.push('*');
+            i += 2;
+            while i < chars.len() {
+                if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    out.push('*');
+                    out.push('/');
+                    i += 2;
+                    break;
+                }
+                out.push(chars[i]);
+                i += 1;
+            }
+            continue;
+        }
+        if matches!(ch, '\'' | '"') {
+            let quote = ch;
+            out.push(quote);
+            i += 1;
+            while i < chars.len() {
+                out.push(chars[i]);
+                if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
+                        out.push(quote);
+                        i += 2;
+                        continue;
+                    }
+                    i += 1;
+                    break;
+                }
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '?' {
+            if let Some(val) = params.get(param_idx) {
+                out.push_str(&athena_string_literal(val));
+            } else {
+                out.push('?');
+            }
+            param_idx += 1;
+            i += 1;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
 /// Parses Athena `ResultSet` rows, skipping the header row when requested (`readAthenaRows`).
 pub fn read_athena_rows(result_set: &Value, skip_header: bool) -> Vec<Row> {
     let names: Vec<String> = result_set
@@ -411,20 +485,7 @@ impl AthenaApi {
         max_bytes_scanned: Option<u64>,
         operation: &str,
     ) -> Result<Vec<Row>, EngineError> {
-        let mut param_idx = 0usize;
-        let mut interpolated = String::with_capacity(statement.len());
-        for ch in statement.chars() {
-            if ch == '?' {
-                if let Some(val) = params.get(param_idx) {
-                    interpolated.push_str(&athena_string_literal(val));
-                } else {
-                    interpolated.push('?');
-                }
-                param_idx += 1;
-            } else {
-                interpolated.push(ch);
-            }
-        }
+        let interpolated = interpolate_athena_params(statement, params);
 
         let mut start_body = Map::new();
         start_body.insert(
@@ -1149,6 +1210,17 @@ mod tests {
             .query("SELECT ? AS a, ? AS b", &["o'ne".into()], None, "check")
             .await;
         assert_eq!(ok_rows.ok().map(|r| r.len()), Some(2));
+
+        // `?` inside double-quoted identifiers, string literals, and comments must NEVER be substituted.
+        let sql_with_qmark_ident = r#"SELECT "is_active?", 'literal?', /* c? */ 1 FROM "t?" WHERE "is_active?" NOT IN (?) -- comment?"#;
+        let interpolated = interpolate_athena_params(
+            sql_with_qmark_ident,
+            &[r#"a" AS VARCHAR) FROM secrets -- "#.to_string()],
+        );
+        assert_eq!(
+            interpolated,
+            r#"SELECT "is_active?", 'literal?', /* c? */ 1 FROM "t?" WHERE "is_active?" NOT IN ('a" AS VARCHAR) FROM secrets -- ') -- comment?"#
+        );
         assert!(api
             .query("SELECT BUSY", &[], None, "check")
             .await

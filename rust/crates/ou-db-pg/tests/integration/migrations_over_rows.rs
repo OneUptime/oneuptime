@@ -276,3 +276,161 @@ async fn empty_verified_authenticator_setup_urls_migration_clears_only_verified_
     assert_eq!(still_pending_url, pending_url);
     Ok(())
 }
+
+/// Everyone who was subscribed before the report was one more thing to choose goes on getting it,
+/// whatever they picked and whoever added them, as does everyone the release before this one adds
+/// while the two run side by side: it names neither column (#12474). Run again, the migration
+/// changes nothing that was chosen since.
+#[tokio::test]
+async fn everyone_subscribed_before_goes_on_getting_the_reports() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let (project, page) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    // The database as the release before left it, but for its rows.
+    sqlx::raw_sql(
+        r#"ALTER TABLE public."StatusPage" DROP COLUMN "sendReportsToNewSubscribers";
+           ALTER TABLE public."StatusPageSubscriber" DROP COLUMN "isSubscribedToReports";"#,
+    )
+    .execute(&pool)
+    .await?;
+    // A subscriber as that release writes one: its columns, and none of this one's.
+    let subscribe = |id: u128, picks: Value, by_team: bool| {
+        sqlx::query(
+            r#"INSERT INTO public."StatusPageSubscriber" (
+                   "_id", "version", "projectId", "statusPageId", "subscriberEmail",
+                   "isSubscribedToAllEventTypes", "statusPageEventTypes", "isAddedByTeam"
+               ) VALUES ($1, 1, $2, $3, $1::text || '@example.com', $4::jsonb = 'null', $4, $5)"#,
+        )
+        .bind(Uuid::from_u128(id))
+        .bind(project)
+        .bind(page)
+        .bind(picks)
+        .bind(by_team)
+        .execute(&pool)
+    };
+    sqlx::query(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES ($1, 1, 'Shop', 'shop')"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO public."StatusPage" ("_id", "version", "projectId", "name", "slug")
+           VALUES ($1, 1, $2, 'Status', 'status')"#,
+    )
+    .bind(page)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    subscribe(10, Value::Null, false).await?;
+    subscribe(11, json!(["Incident"]), false).await?;
+    subscribe(12, json!([]), true).await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "LetSubscribersChooseReports")
+        .ok_or("no such migration")?;
+    let run = || sqlx::raw_sql(AssertSqlSafe(migration.sql.clone())).execute(&pool);
+    run().await?;
+    // One the release before adds after the migration ran.
+    subscribe(13, json!(["Announcement"]), false).await?;
+
+    let gets_them = || {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "isSubscribedToReports" FROM public."StatusPageSubscriber" ORDER BY "_id""#,
+        )
+        .fetch_all(&pool)
+    };
+    assert_eq!(gets_them().await?, [true; 4]);
+    let new_ones: bool =
+        sqlx::query_scalar(r#"SELECT "sendReportsToNewSubscribers" FROM public."StatusPage""#)
+            .fetch_one(&pool)
+            .await?;
+    assert!(new_ones);
+
+    // Someone stopped them; the migration runs again.
+    sqlx::query(
+        r#"UPDATE public."StatusPageSubscriber" SET "isSubscribedToReports" = false
+           WHERE "_id" = $1"#,
+    )
+    .bind(Uuid::from_u128(11))
+    .execute(&pool)
+    .await?;
+    run().await?;
+    assert_eq!(gets_them().await?, [true, false, true, true]);
+    Ok(())
+}
+
+/// What is measured stays measured around the clock until somebody sets service hours, and a holiday
+/// calendar that is deleted takes only itself from them (#1599). Run again, the migration changes
+/// nothing that was set since.
+#[tokio::test]
+async fn service_hours_start_empty_and_outlive_their_holiday_calendar() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    // The database as the release before left it.
+    for table in ["ServiceLevelObjective", "StatusPage"] {
+        sqlx::raw_sql(AssertSqlSafe(format!(
+            r#"ALTER TABLE public."{table}" DROP COLUMN "serviceHours",
+                 DROP COLUMN "serviceHoursTimezone", DROP COLUMN "serviceHoursHolidayCalendarId""#
+        )))
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::raw_sql(
+        r#"INSERT INTO public."Project" ("_id", "version", "name", "slug")
+           VALUES (lpad('1', 32, '0')::uuid, 1, 'Shop', 'shop');
+           INSERT INTO public."HolidayCalendar" ("_id", "version", "projectId", "name")
+           VALUES (lpad('2', 32, '0')::uuid, 1, lpad('1', 32, '0')::uuid, 'Holidays');
+           INSERT INTO public."ServiceLevelObjective" ("version", "projectId", "name", "slug", "targetPercentage")
+           VALUES (1, lpad('1', 32, '0')::uuid, 'Tills', 'tills', 99.9);
+           INSERT INTO public."StatusPage" ("version", "projectId", "name", "slug")
+           VALUES (1, lpad('1', 32, '0')::uuid, 'Status', 'status');"#,
+    )
+    .execute(&pool)
+    .await?;
+
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "KeepServiceHours")
+        .ok_or("no such migration")?;
+    let run = || sqlx::raw_sql(AssertSqlSafe(migration.sql.clone())).execute(&pool);
+    let kept = || {
+        sqlx::query_as::<_, (Option<Value>, Option<String>, Option<Uuid>)>(
+            r#"SELECT "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId"
+               FROM public."ServiceLevelObjective"
+               UNION ALL
+               SELECT "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId"
+               FROM public."StatusPage""#,
+        )
+        .fetch_all(&pool)
+    };
+    run().await?;
+    assert_eq!(kept().await?, [(None, None, None), (None, None, None)]);
+
+    let (hours, zone) = (json!({ "restrictionType": "Daily" }), "Europe/London");
+    for table in ["ServiceLevelObjective", "StatusPage"] {
+        sqlx::query(AssertSqlSafe(format!(
+            r#"UPDATE public."{table}" SET "serviceHours" = $1, "serviceHoursTimezone" = $2,
+                 "serviceHoursHolidayCalendarId" = $3"#
+        )))
+        .bind(&hours)
+        .bind(zone)
+        .bind(Uuid::from_u128(2))
+        .execute(&pool)
+        .await?;
+    }
+    run().await?;
+    let set = (
+        Some(hours),
+        Some(zone.to_string()),
+        Some(Uuid::from_u128(2)),
+    );
+    assert_eq!(kept().await?, [set.clone(), set.clone()]);
+
+    sqlx::query(r#"DELETE FROM public."HolidayCalendar""#)
+        .execute(&pool)
+        .await?;
+    let without_calendar = (set.0, set.1, None);
+    assert_eq!(kept().await?, [without_calendar.clone(), without_calendar]);
+    Ok(())
+}

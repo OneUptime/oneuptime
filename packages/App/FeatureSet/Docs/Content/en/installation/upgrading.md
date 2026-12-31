@@ -180,6 +180,7 @@ OneUptime runs a PostgreSQL, a ClickHouse and a Valkey of its own, unless you po
 
 | Release | Datastore | Install | From | To |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose and Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | Helm with CloudNativePG | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose and Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ On Helm, the Altinity operator's ClickHouse moves with the chart's own: it ran `
 What a move means for an upgrade, and for going back:
 
 - PostgreSQL does not start on data that another major version made, older or newer. Moving its major version takes a dump and a restore, which no release does for you, so going back across such a move takes the backup from before it. Docker Compose has run 15 since 7.0.738.
-- ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version.
+- ClickHouse reads what an older ClickHouse wrote, but an older one may not read what a newer one wrote. Going back across a move to a newer version, as from 11.6.1 to a release before it, can take the ClickHouse backup from before the upgrade. Going back from `26.7.38.18` to `26.7` stays within one version, and going back from `26.8.80.15` to `26.7.38.18` works: the older one reads all that the newer one wrote.
 - Valkey holds cached values and, in releases before 19.0.0, the job queues, not records, and starts empty when its engine changes, as [Upgrading from OneUptime 12 → 13](#upgrading-from-oneuptime-12-13) describes. Going back to an older engine costs the jobs it held, nothing more.
 
 `npm run rollback` and `helm rollback` take the datastore images back with the rest, so going back across a row of the table starts the older image on the data the newer one left.
@@ -226,7 +227,7 @@ With CloudNativePG, `SHOW server_version;` in `psql` on the cluster's primary na
 
 #### Your own datastores
 
-An external PostgreSQL, ClickHouse or Valkey, one OneUptime connects to instead of its own (`externalPostgres`, `externalClickhouse` and `externalValkey` on Helm), does not move with OneUptime. Run the versions the newest rows of the table name: PostgreSQL 15 or newer, ClickHouse `26.7.38.18` or a later 26.7, and Valkey 9.1, or a Redis or a managed cache as [If you run your own cache](#if-you-run-your-own-cache) describes. When an upgrade moves a bundled datastore, move yours before you upgrade.
+An external PostgreSQL, ClickHouse or Valkey, one OneUptime connects to instead of its own (`externalPostgres`, `externalClickhouse` and `externalValkey` on Helm), does not move with OneUptime. Run the versions the newest rows of the table name: PostgreSQL 15 or newer, ClickHouse `26.8.80.15` or a later 26.8, and Valkey 9.1, or a Redis or a managed cache as [If you run your own cache](#if-you-run-your-own-cache) describes. When an upgrade moves a bundled datastore, move yours before you upgrade.
 
 #### Supported versions
 
@@ -235,11 +236,11 @@ OneUptime Health compares the version each datastore says it runs with the versi
 | Datastore | Oldest OneUptime runs on | Newest tested | A new install runs |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - A version older than the oldest is something to fix: OneUptime Health names it and the oldest one OneUptime runs on.
-- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says.
+- From six months before a version's end of life, the day its project stops fixing it, OneUptime Health warns, with that day and the version to move to, and it warns after that day too. PostgreSQL 15 reaches its end of life on 11 November 2027, 16 on 9 November 2028 and 17 on 8 November 2029, as [PostgreSQL's versioning policy](https://www.postgresql.org/support/versioning/) says. ClickHouse stopped fixing 26.7 on 24 October 2026: [its security policy](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) lists the versions it fixes.
 - A version newer than the newest tested is worth knowing, nothing to fix: OneUptime works on it as far as anyone knows.
 
 A Redis or a managed cache in Valkey's place says no Valkey version, and OneUptime Health says nothing of it.
@@ -249,6 +250,8 @@ To move PostgreSQL to a newer major version, which takes a dump and a restore:
 - On Docker Compose, `npm run upgrade-postgres` moves OneUptime's own PostgreSQL from 15 to 17 and keeps the old data, as [Move PostgreSQL to a newer major version](/docs/installation/docker-compose#move-postgresql-to-a-newer-major-version) describes. A new install runs 17 from the start: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts.
 - On Kubernetes, the chart's own PostgreSQL stays on 15 for an install that has data, as PostgreSQL 17 does not start on it. Moving it to CloudNativePG, which runs 17, with `postgresOperator.cnpg.migrateFrom: standalone` copies it with a dump and a restore, so across major versions too, as [the chart's guide](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) describes. A new install can set `postgresql.image.tag: "17"` before its first start.
 - A PostgreSQL of your own moves as its provider describes. Back up first.
+
+To move a ClickHouse of your own from 26.7 to 26.8, back up first, then start 26.8 on the data 26.7 left, with replicas one at a time. It needs no dump and no restore, and 26.7 starts on that data again if you have to go back.
 
 ### Release channels
 
@@ -275,6 +278,12 @@ Going back to the release you ran before an upgrade takes OneUptime's code back,
 | Docker Compose | `npm run rollback` | The database, with the newer schema and what was written since the upgrade. `config.env` with your values, and the telemetry in ClickHouse. | When `npm run rollback` stops and names a backup the older release made, or a major version's notes say so: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
 | Kubernetes with Helm | `helm rollback my-oneuptime` | The database, as the newer release's migration Job left it, and every persistent volume. | When a major version's notes say so: restore the volume snapshot or the PostgreSQL backup you took before the upgrade. |
 | Kubernetes with Helm and CloudNativePG | `helm rollback my-oneuptime` | The CloudNativePG cluster and its data: the chart never deletes its `Cluster`. | When a major version's notes say so: CloudNativePG restores a volume snapshot as a new cluster that starts from it (`bootstrap.recovery`). |
+
+A release that does not know these yet handles them differently. See to them before you go back:
+
+- **Overrides on one on-call schedule** count for every policy and schedule in a release before 19.1.0: whoever covers gets all of the away person's pages, and somebody skipped with nobody to cover is not paged at all until the override ends. Delete those that have not ended under each schedule's **Overrides**, and add the ones you still need on a policy instead.
+- **SMS messages and calls that wait for a summary**, in a project that limits them under **On-Call → Settings → SMS & Call Limits**, are not sent by a release before 19.1.0, which knows of no summaries. Turn the limit off half an hour before you go back, so that none is waiting.
+- **Codes of an authenticator app** are refused by a release before 19.1.0 once 19.1.0 has run for a day: from then on, their secrets are stored encrypted. Go back within a day. Later, whoever signs in with such codes uses a backup code or a security key, or a master admin turns off their two-factor authentication until you upgrade again.
 
 #### Going back on Docker Compose
 
@@ -608,13 +617,21 @@ still on 17, do 17 → 18 first.
     with HTTP POST. Until then, the policy's owners hear of such a call only
     after 26 hours. See
     [Incoming Call Policy](/docs/on-call/incoming-call-policy).
+11. **If you run the SIP Voice Gateway, check two of its settings before you
+    upgrade to 19.1.0.** Without `SIP_VOICE_GATEWAY_SECRET` it places no calls
+    any more, and without `SIP_INBOUND_ALLOWED_IPS` it takes none: anyone who
+    reached it could have it call, or call in. Set the first to the secret that
+    OneUptime signs its requests with, and the second to the addresses of your
+    telephone system, with commas between them. In the Helm chart they are
+    `sipVoiceGateway.gatewaySecret` and `sipVoiceGateway.inbound.allowedIps`.
+    The gateway's log says at its start which of the two is missing.
 
 ### Other changes in 19
 
 These change how OneUptime behaves after the upgrade. Read them if you update
-from a Node.js release with queued jobs, run the app on a read-only root file
-system, send RFC 3164 syslog or MySQL or SQL Server connections, script the
-CLI or MCP server, or run the Kubernetes or infrastructure agent.
+from a Node.js release with queued jobs, install with the Helm chart, build on
+the probe's image, send RFC 3164 syslog or MySQL or SQL Server connections,
+script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
 
 :::details Read the other changes in 19
 - **When you update from a release that ran on Node.js (up to 18.7), let it
@@ -641,15 +658,57 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
 - **From 19.0.0, the app keeps the telemetry it accepts on disk until
   ClickHouse has stored it.** Docker Compose gives it a volume for that, and
   on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by
-  default (an `emptyDir` on the node's disk that survives a container restart),
-  `memory`, `claim`, or `""` (inside the container, where a restart begins an
-  empty log and loses what ClickHouse has not stored yet). In a container whose
-  file system is read-only, as with
-  `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a
-  volume (`disk`, `memory` or `claim`) or mount one of your own at the
-  directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to
-  24 MiB of it in memory, says so in its log, and loses what ClickHouse has not
-  stored when the container stops.
+  default (an `emptyDir` on the node's disk that survives a container
+  restart), `memory`, `claim`, or `""` (the pod's `/tmp`). If you run the
+  app's container yourself on a read-only root file system, mount a volume at
+  the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up
+  to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has
+  not stored when the container stops.
+- **From 19.1.0, the Helm chart takes away what its containers do not need.**
+  They run as a user of their own and not as root, gain no rights, keep only
+  the capabilities they use, run under the `RuntimeDefault` seccomp profile on
+  a read-only root file system, and hold no token for the Kubernetes API.
+  PostgreSQL and ClickHouse still start as root, to give their user the data
+  you have: the upgrade restarts the databases once and moves no data. What
+  you set yourself stays as it is. There is something to do only if you added
+  something to these pods: set `automountServiceAccountToken: true` for a
+  container that uses the Kubernetes API, and
+  `<service>.containerSecurityContext.readOnlyRootFilesystem: false` for
+  something that writes into OneUptime's image. `platform.preset: none` brings
+  back the pods of earlier releases. [What each container may do](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)
+  lists every container.
+- **From 19.1.0, the probe's image has only the programs that the probe
+  starts.** It no longer has a shell, a package manager, `dig`, `nslookup`,
+  `kinit` or `klist`, so your vulnerability scanner stops listing what these
+  bring. Every check works as before, also of a SQL Server with Windows
+  Integrated Authentication. There is something to do only if you run commands
+  in the probe's container, or build an image of your own on it. [Test from
+  inside the probe](/docs/probe/custom-probe#test-from-inside-the-probe) lists
+  the commands that work there: `oneuptime lookup` takes the place of
+  `nslookup`. The Dockerfile of an image of your own can still copy files, but
+  no longer run commands: copy your certificate authority's certificate to
+  `/etc/ssl/certs/`.
+- **From 19.1.0, the ingress keeps the keys that stand in an address out of its
+  logs.** The address of a heartbeat, of a workflow's webhook or of a password
+  reset link is all it takes to use it, and the ingress wrote it whole to its
+  access log, and to its error log when the app did not answer. The access log
+  now says `[REDACTED]` in place of the key, and the error log leaves these
+  addresses out. Logs from before the upgrade still hold the keys: if anyone
+  who should not have them could read those logs, replace the keys. A proxy,
+  WAF or CDN of yours in front of OneUptime still logs whole addresses, unless
+  you configure it not to.
+- **From 19.1.0, OneUptime's own ClickHouse runs 26.8, a version with
+  long-term support.** ClickHouse fixes 26.8 for a year; it stopped fixing
+  26.7 in October. There is nothing to do: the upgrade restarts ClickHouse
+  once on the data it has, and going back to an earlier release works.
+  ClickHouse now also lets the queries that run end before it stops, for up to
+  45 seconds on Docker Compose and 90 on Kubernetes, so a restart does not cut
+  off what is being stored. If you read ClickHouse's own metrics, in
+  `system.asynchronous_metrics` or from its Prometheus endpoint, those of each
+  CPU core, disk and network interface have new names:
+  `asynchronous_metrics_key_values_mode` set to `legacy_names` in its
+  configuration keeps the old ones. A ClickHouse of your own stays as it is
+  until you move it: see [Your own datastores](#your-own-datastores).
 - **From 19.0.0, a syslog message whose time names no zone is stored at the
   time it arrives, when the two are more than 5 minutes apart.** That is an
   RFC 3164 message (`Feb  5 17:32:18`) posted to `/syslog/v1/logs`. Up to 18.7
@@ -711,7 +770,7 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   subjectAltName. The agent writes in its log, and tells OneUptime AI, what to
   change. The `openssl` command in the steps above makes a certificate that
   passes.
-- **From the release after 18.7.0, the Kubernetes agent runs its log tailer,
+- **From 19.0.0, the Kubernetes agent runs its log tailer,
   cost agent and AI agent from the `oneuptime/agent` image.** The
   `kubernetes-log-tailer`, `kubernetes-cost-agent` and `kubernetes-ai-agent`
   images are no longer built: 18.7.0 is their last version. If your nodes pull
@@ -723,7 +782,7 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `aiAgent.image.repository`. Upgrade with `--reset-then-reuse-values`
   instead, and where you set one of those to a mirror of an old image, set it
   to your mirror of `oneuptime/agent`.
-- **From the release after 18.7.0, the infrastructure agent is no longer
+- **From 19.0.0, the infrastructure agent is no longer
   published for Arch Linux, Termux, or prebuilt OpenBSD packages.** It is
   published for Linux (`.tar.gz`, `.deb`, `.rpm`, and Alpine `.apk`), FreeBSD
   (x86-64 `.tar.gz`), macOS, and Windows, in the ways the
@@ -734,7 +793,7 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `sudo pacman -R oneuptime-infrastructure-agent`, then install it with the
   install script and run `configure` and `start` again. On Termux, keep the
   agent of 18.7.0, which goes on reporting but gets no further fixes.
-- **From the release after 18.7.6, an account's email address can't be saved
+- **From 19.0.0, an account's email address can't be saved
   empty or wrong. Give accounts that lost theirs before an address again.** On
   18.7.1 to 18.7.6, saving an empty email address through the API left the
   account without one, and nobody could sign in to it again. To find such
@@ -746,6 +805,58 @@ CLI or MCP server, or run the Kubernetes or infrastructure agent.
   `webhookSecretKey`, a monitor's `incomingRequestSecretKey`, a status page's
   `embeddedOverallStatusToken`. An agent that needs such a field names it in
   `select`.
+- **From 19.1.0, each monitor is checked at its own minute of its interval.**
+  All monitors checked every 15 minutes used to be due at :00, :15, :30 and
+  :45, so a probe had them all to check at once, four times an hour. Checks are
+  now spread over the interval: they stay exactly as far apart, and run less
+  than an hour later than they did. A monitor that has to be checked at exact
+  times keeps them with a cron expression that names them: see [When probes
+  check](/docs/monitor/criteria-and-statuses#when-probes-check).
+- **From 19.1.0, PromQL on a dashboard finds your project's metrics by the names
+  the Metrics page gives them.** A widget did not know a metric's unit: it found
+  the metric under a name with any unit, and a pattern of names, such as
+  `{__name__=~"system_memory_.+"}`, matched the names without one. Both go by
+  the metric's own unit now, as in `system_memory_usage_bytes`, and the name
+  without its unit still finds it. A widget whose query names another unit has
+  no data after the upgrade, and says so: see [When a query finds
+  nothing](/docs/telemetry/promql#when-a-query-finds-nothing).
+- **From 19.1.0, people sign in again in a few places.** Visitors of a status
+  page or a dashboard with a password enter it once more after the upgrade.
+  Whoever changes their email address is signed out everywhere. A reseller's
+  token works for an hour, not a year, and those from before no longer work.
+- **From 19.1.0, single sign-on in the mobile app needs a recent version of the
+  app.** An older one is told to update.
+- **From 19.1.0, a new address needs its credential again.** When you change
+  where a saved credential is sent, such as the hostname of a network device, the
+  issuer of an OpenID Connect provider or the base URL of an LLM provider, enter
+  the credential too, or the change is refused.
+- **From 19.1.0, only Project Owners and Project Admins get the key of a probe or
+  an AI agent through the API**, or may choose it. Anyone else who may create one
+  asks them for the key. The answer to a create leaves out what its caller may
+  not read.
+- **From 19.1.0, some actions of a master admin ask who you are again**: retrying
+  or discarding queued jobs, the query console, and restoring or deleting a
+  backup. A script with an API key can no longer do them.
+- **From 19.1.0, SQL that reaches past the database is refused** in SQL monitors,
+  data checks and saved queries: functions that read the server's files or ask
+  another server, and ClickHouse settings that lift a limit. A SQL monitor with
+  such a query goes offline, and says why.
+- **From 19.1.0, AI on an incident or an alert asks before it acts.** Its thread
+  starts in **Ask to act**, not **Auto-run**. Whoever chose a mode keeps it.
+- **From 19.1.0, the Kubernetes agent checks etcd's certificate.** If you set
+  `controlPlane.etcd` with `https://` addresses, give it the CA that signed the
+  certificate.
+- **From 19.1.0, the TypeScript SDK refuses an empty or relative address of
+  OneUptime**, and a path that does not start with `/`.
+- **From 19.1.0, `$__rate_interval` on a dashboard goes by how often a metric is
+  sent.** On a short time range it was one minute for every metric, so `rate()`
+  found a single point, or none, of a metric sent once a minute. It is four times
+  as long as the metric's points are apart now, and at least one minute. A chart
+  that had gaps or no data has a line after the upgrade. For a metric sent every
+  30 seconds the window is two minutes: the line of `rate()` is smoother, and
+  `increase()` counts twice as long, so its numbers are about twice as high.
+  Nothing changes for a metric sent every 15 seconds or more often. To keep the
+  window, write it into the query: `rate(http_requests_total[1m])`.
 :::
 
 ## Upgrading from OneUptime 17 → 18

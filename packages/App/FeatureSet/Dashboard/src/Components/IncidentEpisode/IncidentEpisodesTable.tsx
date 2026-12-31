@@ -14,6 +14,14 @@ import useBulkLabelActions from "Common/UI/Components/BulkUpdate/BulkLabelAction
 import useBulkOwnerActions from "Common/UI/Components/BulkUpdate/BulkOwnerActions";
 import useValueChangeActions from "Common/UI/Components/BulkUpdate/ValueChangeActions";
 import User from "Common/UI/Utils/User";
+import {
+  getAcknowledgedByElement,
+  getAcknowledgedByExportValue,
+} from "../EventView/AcknowledgedBy";
+import {
+  getAcknowledgedByFacet,
+  isStateSayingAcknowledged,
+} from "../EventView/Acknowledger";
 import useEventStateActions from "../EventView/useEventStateActions";
 import { EventStateKind } from "../EventView/EventStateKinds";
 import { isOwnedByViewer } from "../ResourceOwners/OwnedByViewer";
@@ -32,6 +40,7 @@ import IncidentState from "Common/Models/DatabaseModels/IncidentState";
 import IncidentStateUtil from "../../Utils/IncidentState";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import useRememberedFilters from "Common/UI/Hooks/useRememberedFilters";
 import React, {
   FunctionComponent,
   ReactElement,
@@ -49,6 +58,7 @@ import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import Navigation from "Common/UI/Utils/Navigation";
 import API from "Common/UI/Utils/API/API";
 import TableEmptyValue from "Common/UI/Components/Table/TableEmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   query?: Query<IncidentEpisode> | undefined;
@@ -59,6 +69,12 @@ export interface ComponentProps {
   description?: string | undefined;
   disableCreate?: boolean | undefined;
   saveFilterProps?: SaveFilterProps | undefined;
+  /*
+   * The page is where this list lives: it opens with the filters its reader
+   * last set on it (useRememberedFilters). Not a record's own tab, whose
+   * list is about that record.
+   */
+  remembersFilters?: boolean | undefined;
 }
 
 const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
@@ -115,6 +131,11 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
   const tableUrlStateKey: string =
     props.saveFilterProps?.tableId || "incident-episodes-table";
 
+  // Before anything below reads the list's filters from its address.
+  useRememberedFilters(
+    props.remembersFilters ? { listKey: tableUrlStateKey } : null,
+  );
+
   /*
    * The Owner and Labels chips above the table, as on the incidents list: an
    * episode can be found by the person or the team that owns it - the
@@ -136,6 +157,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
     ownerTeamModelType: IncidentEpisodeOwnerTeam,
     resourceIdField: "incidentEpisodeId",
     showLabelsFacet: true,
+    extraFacets: [getAcknowledgedByFacet()],
   });
 
   /*
@@ -337,6 +359,10 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
         ]}
         selectMoreFields={{
           episodeNumberWithPrefix: true,
+          // Change State offers a row the states for its labels.
+          labels: {
+            _id: true,
+          },
         }}
         columns={[
           {
@@ -371,6 +397,7 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
                 _id: true,
                 name: true,
                 color: true,
+                isAcknowledgedState: true,
               },
             },
             title: "State",
@@ -422,13 +449,41 @@ const IncidentEpisodesTable: FunctionComponent<ComponentProps> = (
             },
           },
           {
+            // Who has it in hand, as the incidents list says it (#21627).
+            field: {
+              acknowledgedByUser: {
+                _id: true,
+                name: true,
+                email: true,
+                profilePictureId: true,
+              },
+              acknowledgedByUserId: true,
+              acknowledgedByActorType: true,
+              acknowledgedAt: true,
+            },
+            title: "Acknowledged By",
+            type: FieldType.Entity,
+            hideBelowLargeScreen: true,
+            foldInto: "currentIncidentState",
+            foldsFirst: true,
+            showTitleWhenFolded: (item: IncidentEpisode): boolean => {
+              return !isStateSayingAcknowledged(item);
+            },
+            getElement: (item: IncidentEpisode): ReactElement => {
+              return getAcknowledgedByElement(item);
+            },
+            getExportValue: (item: IncidentEpisode): string => {
+              return getAcknowledgedByExportValue(item, translator);
+            },
+          },
+          {
             field: {
               incidentCount: true,
             },
             title: "Incidents",
             type: FieldType.Number,
             getElement: (item: IncidentEpisode): ReactElement => {
-              return <>{item.incidentCount || 0}</>;
+              return <>{formatReaderNumber(item.incidentCount || 0)}</>;
             },
           },
           {

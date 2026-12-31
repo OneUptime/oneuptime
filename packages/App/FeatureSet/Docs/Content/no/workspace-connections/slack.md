@@ -133,25 +133,41 @@ En varslingsregel kan tilhøre team. **Ansvarlige team** under **Flere felt** fo
 
 En kanal som en regel oppretter for en hendelse, et varsel, en episode eller en vedlikeholdshendelse, sier i emnet sitt, ved siden av navnet, hvor posten står: alvorlighetsgrad, tilstand, Incident Commander og tittel, for eksempel "Critical Incident · Acknowledged · Incident Commander: Jane Doe · Payment API latency spike". Navnene er prosjektets egne: alvorlighetsgradene, tilstandene og navnet på den primære hendelsesrollen. Emnet til et varsel nevner ingen Incident Commander, og emnet til en vedlikeholdshendelse sier tilstanden og tittelen. En tittel som er for lang for emnet, kortes ned. OneUptime setter emnet før noen blir med i kanalen, og endrer det noen sekunder etter at en av disse endres, én gang for endringer som gjøres samtidig; Slack noterer hver endring i kanalen. Et emne som noen setter i Slack, er deres: OneUptime lar det være som det er til det tømmes. En kanal som arkiveres når posten er løst, beholder emnet den hadde. For å overlate emnet til folk slår du av **Hold kanalens emne oppdatert** under **Flere felt** i regelens **Mål**-steg.
 
+### Beskrivelser i meldinger
+
+Meldingen som kunngjør en post, har med beskrivelsen av den, og det har også meldingen som sier at beskrivelsen er redigert. Når beskrivelsene dine er lange, kan du velge hvor mye av dem en regel publiserer: **Beskrivelse i meldinger** under **Flere felt** i regelens steg **Oppdateringer**, eller i steget **Mål** for en monitors regel.
+
+| Valg | Hva kanalen leser |
+| --- | --- |
+| **Hele beskrivelsen** | Alt sammen, slik det er skrevet i OneUptime. En ny regel starter med dette. |
+| **De første linjene** | De 5 første linjene, opptil 300 tegn, og en lenke til postens side, der resten står. |
+| **Ingen beskrivelse** | Alt det andre i meldingen: tittelen, alvorlighetsgraden, tilstanden, hvem som er på den, og knappene. |
+
+Valget gjelder beskrivelsen og ingenting annet: rotårsaken og utbedringsnotatene blir i meldingen, og knapper, reaksjoner og tråder virker på samme måte. Når to regler publiserer en post i den samme kanalen, får kanalen den lengste av de to. Postens side og feeden dens i OneUptime har alltid hele beskrivelsen. Regler for SLO-er og sikkerhetssaker har ikke dette valget, siden meldingene deres ikke har noen beskrivelse.
+
+I en regel som er opprettet via API-et eller med Terraform, heter valget `descriptionToPost`: `Full`, `FirstLines` eller `None`. En regel uten det publiserer hele beskrivelsen.
+
+Vil du skrive en melding med dine egne ord, så la en arbeidsflyt publisere den når en post opprettes: se [Slack](/docs/workflows/components#slack). En slik melding har ikke knappene **Acknowledge** og **Resolve**, så behold en regel for dem.
+
 ### Vaktmeldinger
 
 Ved hvert vaktskifte får kanalene til en vaktpolicy vite hvem som har vakt, i én linje:
 
 > 📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then @bob.
 
-- Payments lenker til policyen i OneUptime. Når policyen tilkaller mer enn én tidsplan, nevner linjen også tidsplanen: Payments (Primary).
+- Payments lenker til policyen i OneUptime. Når policyen tilkaller mer enn én vaktplan, nevner linjen også vaktplanen: Payments (Primary).
 - En person nevnes med Slack-navnet sitt når vedkommende har koblet Slack-kontoen sin til OneUptime, og med navnet sitt i OneUptime frem til da, i hver vaktmelding: vaktskifter, overstyringer og personer som legges til i policyen eller tas ut. Noen som er invitert, men ennå ikke har blitt medlem av prosjektet, nevnes med navnet som ble skrevet inn med invitasjonen, eller som "someone who hasn't joined the project yet", aldri med e-postadressen sin, her og i policyens feed. En person uten navn i OneUptime nevnes med delen av e-postadressen sin før @. Tidspunkter vises i hver lesers egen tidssone.
-- Når flere av policyens eskaleringsregler tilkaller den samme tidsplanen, publiseres hvert vaktskifte én gang, ikke én gang per regel.
+- Når flere av policyens eskaleringsregler tilkaller den samme vaktplanen, publiseres hvert vaktskifte én gang, ikke én gang per regel.
 
 En regel publiserer det den valgte i steget **Oppdateringer**, og en ny regel starter med **Bare viktige oppdateringer**: hvem som har vakt nå, og når ingen har det. Det gjør også en regel som er opprettet via API-et eller med Terraform uten `updatesToPost`: send `"updatesToPost": null` for alle oppdateringer. En endring uten `updatesToPost` beholder oppdateringene regelen publiserer.
 
 | Oppdatering | Hva kanalen får vite |
 | --- | --- |
-| **Hvem som har vakt nå** | Linjen over, ved hvert vaktskifte, og når den som har vakt, blir medlem av prosjektet i løpet av turen sin: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." |
+| **Hvem som har vakt nå** | Linjen over, ved hvert vaktskifte, og når den som har vakt, blir medlem av prosjektet i løpet av turen sin: "📞 Ivy has joined the project and is now on call for Payments until tomorrow at 5:50 PM, then @bob." Og når en overstyring begynner der den som dekker, ennå ikke har blitt medlem av prosjektet, for da har personen som er borte, fortsatt vakt: "📞 @ana is still on call for Payments until tomorrow at 5:50 PM. Ivy was to cover for @ana until tomorrow at 9:00 AM, but hasn't joined the project yet." |
 | **Hvem som har vakt neste gang** | Hvem som tar over ved neste vaktskifte, og når: på slutten av den linjen, eller i en egen linje for en regel som ikke publiserer hvem som har vakt nå. Har den neste ennå ikke blitt medlem av prosjektet, tar ingen over, og linjen sier hvorfor: "📞 @ana is now on call for Payments until tomorrow at 5:50 PM, then nobody: Ivy is next but hasn't joined the project yet." |
-| **Ingen har vakt** | En tidsplan som står uten noen på vakt, slik at varsler som når den, ikke tilkaller noen: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." Også turen til noen som ennå ikke har blitt medlem av prosjektet, siden ingenting tilkaller vedkommende før det skjer: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
+| **Ingen har vakt** | En vaktplan som står uten noen på vakt, slik at varsler som når den, ikke tilkaller noen: "⚠️ Nobody is on call for Payments until tomorrow at 5:50 PM, when @bob takes over." Også turen til noen som ennå ikke har blitt medlem av prosjektet, siden ingenting tilkaller vedkommende før det skjer: "⚠️ Nobody is paged for Payments through schedule Primary until tomorrow at 5:50 PM, when @bob takes over: Ivy is on call but hasn't joined the project yet." |
 | **Brukeroverstyringer** | En overstyring lagt til, endret eller trukket tilbake: hvem som er borte, og hvem som dekker. |
-| **Endringer i policyen** | Tidsplaner, personer og team som er lagt til i eskaleringsreglene eller tatt ut. |
+| **Endringer i policyen** | Vaktplaner, personer og team som er lagt til i eskaleringsreglene eller tatt ut. |
 | **Eiere** | Eiere lagt til og fjernet. |
 
 En kanal får én melding per vaktskifte, også når to regler publiserer i den. En vaktregel som ble lagret før regler valgte oppdateringene sine, publiserer alle, som før.
@@ -279,7 +295,7 @@ OneUptime svarer bare på det som er rettet til den.
 
 ## Tilkall noen fra Slack
 
-`/oneuptime page @nawaz The checkout API is throwing 500s` tilkaller Nawaz med en gang. Han får en telefonsamtale, en SMS, en pushvarsling eller en e-post, slik hans egne vaktregler sier, og hver av dem forteller ham hvem som tilkalte ham, gjennom hvilket team eller hvilken vaktplan, og meldingen din. Hvor du kjører kommandoen, avgjør hva tilkallingen gjelder:
+`/oneuptime page @nawaz The checkout API is throwing 500s` tilkaller Nawaz med en gang. Han får en telefonsamtale, en SMS, en pushvarsling eller en e-post, slik hans «Slik når man meg» sier, og hver av dem forteller ham hvem som tilkalte ham, gjennom hvilket team eller hvilken vaktplan, og meldingen din. Hvor du kjører kommandoen, avgjør hva tilkallingen gjelder:
 
 - **I en hendelses eller et varsels egen kanal**, den OneUptime opprettet for den, gjelder tilkallingen den hendelsen eller det varselet, og ingenting nytt opprettes. En melding er valgfri der: `/oneuptime page @nawaz` er nok. Personene du tilkaller, tilkalles til en av dem svarer, fra tilkallingen eller ved å bekrefte hendelsen eller varselet; bekrefter noen andre, stopper ikke tilkallingen, men løses den, stopper den.
 - **Alle andre steder**, for eksempel i en annen kanal, en direktemelding, appens fane **Home** eller kanalen til en løst hendelse eller et løst varsel, oppretter OneUptime et varsel med meldingen din som tittel og tilkaller til noen bekrefter varselet. Skjemaet sier det, og det gjør også svaret bare du ser, før noen tilkalles.
@@ -337,7 +353,7 @@ Knappene i OneUptimes Slack-meldinger handler også som deg: som OneUptime-konto
 
 - **Hvem som kan bruke dem.** De som kan gjøre den samme endringen i OneUptime. Å bekrefte, løse eller endre tilstanden til en hendelse krever tillatelse til å endre tilstanden: **Prosjekteier**, **Prosjektadministrator**, **Prosjektmedlem**, **Hendelsesadministrator** og **Hendelsesmedlem**, eller **Create Incident State Timeline** i en egendefinert rolle. Et varsel, en episode eller en vedlikeholdshendelse krever den samme tillatelsen for sin egen type (**Create Alert State Timeline**, for eksempel), og et notat krever tillatelse til å publisere den typen notat. Alle andre får beskjed om det, og ingenting endres.
 - **Hvilke poster.** De du kan lese, som i OneUptime: med en rolle som er begrenset til noen etiketter, hendelsene, varslene, episodene og begivenhetene som har dem. En knapp på en hvilken som helst annen post sier hvorfor, og ingenting endres: på en hendelse rollen din ikke når, "your access in this project does not include this incident. Ask a Project Admin for access to it."; på en privat hendelse du ikke er eier av, "this incident is private, so only its owners, Project Owners and Project Admins can see it. Ask one of them to add you as an owner."; og på en som er slettet siden, "the incident was not found. It may have been deleted." På OneUptime Cloud avvises en endring som prosjektets plan ikke omfatter, med planen den krever.
-- **Hva Change State tilbyr.** Tilstandene du kan lese som posten kan gå videre til, i prosjektets rekkefølge: ingen før tilstanden den er i, for en episode som for en hendelse, et varsel eller en vedlikeholdshendelse, siden en tilstandsendring aldri flytter en post opp igjen i listen (se [Rekkefølgen er en reell begrensning](/docs/incidents/states-and-severities#rekkefølgen-er-en-reell-begrensning-ikke-en-visningspreferanse)). Når du ikke kan lese noen, får du beskjeden "No incident states are available to you in this project. Ask a Project Admin for access to them."; når posten er i den siste tilstanden den kan nå, får du beskjeden "There is no later state to move this incident to." Ingen av dem åpner et tomt skjema.
+- **Hva Change State tilbyr.** Tilstandene du kan lese som posten kan gå videre til, i prosjektets rekkefølge: ingen før tilstanden den er i, for en episode som for en hendelse, et varsel eller en vedlikeholdshendelse, siden en tilstandsendring aldri flytter en post opp igjen i listen (se [Rekkefølgen er en reell begrensning](/docs/incidents/states-and-severities#rekkefølgen-er-en-reell-begrensning-ikke-en-visningspreferanse)). En tilstand som [bare er for noen etiketter](/docs/incidents/states-and-severities#begrens-en-tilstand-til-noen-hendelser), utelates når posten ikke har noen av dem. Når du ikke kan lese noen, får du beskjeden "No incident states are available to you in this project. Ask a Project Admin for access to them."; når posten er i den siste tilstanden den kan nå, får du beskjeden "There is no later state to move this incident to." Ingen av dem åpner et tomt skjema.
 - **Add Note på en privat hendelse eller episode.** En privat hendelse eller episode tar ingen offentlige notater, så skjemaet spør ikke om notattype og legger til et privat notat. Et skjema som ble åpnet før den ble gjort privat, legger også til et privat notat, og sier det. Se [Private hendelser tar bare private notater](/docs/incidents/notes-owners-and-feed#private-hendelser-tar-bare-private-notater).
 - **Hvor du får svar.** Under meldingen med knappen, i en melding bare du ser; i en direktemelding bare hvis Slack avviser det. En knapp som trykkes for sent, sier hvem som kom først, og når, for eksempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Hvis Slack-kontoen din ikke er koblet til.** Svaret ber deg koble den til, med en knapp **Connect Slack account**. Knappen åpner dine egne Slack-innstillinger i OneUptime og kobler til kontoen din i ett trinn, etter at du har logget inn i OneUptime om nødvendig. Deretter fullfører OneUptime det du trykket på, som deg, og svarer under den samme meldingen; for en knapp som åpner et skjema, eller en kommando, ber det deg trykke på den eller kjøre den igjen. Knappen virker én gang, i 30 minutter, og bare for Slack-kontoen som trykket på den: logget inn i Slack som noen andre kobler den ikke til noe.
@@ -357,7 +373,7 @@ Når prosjektets offentlige notater må godkjennes og du slår på Slack for **G
 - Når en Slack-administrator avinstallerer OneUptime fra arbeidsområdet eller trekker tilbake tilgangen, kobles ingenting fra i OneUptime. Prosjektets Slack-kort sier **Fungerer ikke** med en gang, og Prosjekteier og Prosjektadministrator får en e-post. Trykk **Koble til på nytt** på kortet for å installere den igjen: Varslingsreglene og sammendragene beholdes.
 
 > [!WARNING]
-> Å avinstallere kobler også fra hvert medlems egen Slack-konto i prosjektet, og fjerner Slack-varslingsmetodene og vaktreglene som brukte dem. De som ble tilkalt i Slack, tilkalles via de andre varslingsmetodene sine til de legger til Slack igjen.
+> Å avinstallere kobler også fra hvert medlems egen Slack-konto i prosjektet, og fjerner Slack-varslingsmetodene og trinnene i «Slik når man meg» som brukte dem. De som ble tilkalt i Slack, tilkalles via de andre varslingsmetodene sine til de legger til Slack igjen.
 
 ## Dine Slack-data
 

@@ -344,7 +344,7 @@ backup_clickhouse_restore_export() {
         # into as many partitions as it holds; at once, not through the queue
         # ClickHouse gathers small inserts in, which takes three times as long.
         if [ -s "$folder/$table.native" ] &&
-            ! backup_clickhouse_client --insert_deduplicate=0 --max_partitions_per_insert_block=0 --async_insert=0 \
+            ! backup_clickhouse_client --deduplicate_insert=disable --max_partitions_per_insert_block=0 --async_insert=0 \
                 --query="INSERT INTO \`$database\`.\`$table\` FORMAT Native" < "$folder/$table.native"; then
             echo "ClickHouse did not take the rows of $table."
             return 1

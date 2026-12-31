@@ -3,11 +3,12 @@ import ProjectUtil from "Common/UI/Utils/Project";
 import PageComponentProps from "../PageComponentProps";
 import React, { FunctionComponent, ReactElement } from "react";
 
-const DisabledMonitors: FunctionComponent<
+const ProbeDisconnected: FunctionComponent<
   PageComponentProps
 > = (): ReactElement => {
   return (
     <MonitorTable
+      remembersFilters={true}
       query={{
         projectId: ProjectUtil.getCurrentProjectId()!,
         isAllProbesDisconnectedFromThisMonitor: true,
@@ -21,4 +22,4 @@ const DisabledMonitors: FunctionComponent<
   );
 };
 
-export default DisabledMonitors;
+export default ProbeDisconnected;

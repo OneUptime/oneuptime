@@ -9,9 +9,9 @@ import {
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProductOfRoute";
 import {
   PRODUCTS_IN_RESOURCES,
-  isProductShownInResources,
   withResourcePagesShown,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/ProductsInResources";
+import { isProductShownInResources } from "../../../../App/FeatureSet/Dashboard/src/Utils/ProjectProducts/UseIsProductUsed";
 import RouteMap from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Route from "../../../Types/API/Route";
 import ProductKey from "../../../Types/Product/ProductKey";

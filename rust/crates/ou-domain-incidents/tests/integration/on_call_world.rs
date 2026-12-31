@@ -531,6 +531,31 @@ pub(crate) struct OnCallWorld {
     schedule_change_teller: OnceLock<Arc<ScheduleChangeTeller>>,
 }
 
+/// The services that take messages to phones and browsers, where a test stands in for them.
+#[derive(Clone, Default)]
+struct Services {
+    expo: Option<ExpoPushClient>,
+    /// Where Twilio's stand-in listens.
+    twilio: Option<String>,
+    /// Whether browsers may have a push service that the test runs.
+    browsers_anywhere: bool,
+}
+
+impl Services {
+    fn used_by(self, mut dispatcher: LiveNotificationDispatcher) -> LiveNotificationDispatcher {
+        if let Some(expo) = self.expo {
+            dispatcher = dispatcher.with_expo_push_client(expo);
+        }
+        if let Some(twilio) = self.twilio {
+            dispatcher = dispatcher.with_twilio_base_url(twilio);
+        }
+        if self.browsers_anywhere {
+            dispatcher = dispatcher.with_browsers_anywhere();
+        }
+        dispatcher
+    }
+}
+
 /// A project's AI service that nothing holds back. No test here has it write anything.
 #[derive(Debug)]
 struct WillingAi;
@@ -617,6 +642,18 @@ fn object(value: Value) -> Map<String, Value> {
     }
 }
 
+/// The tables that a page and its messages are written in, each after those it points to.
+const PAGES: [&str; 8] = [
+    "OnCallDutyPolicyExecutionLog",
+    "OnCallDutyPolicyExecutionLogTimeline",
+    "UserOnCallLog",
+    "UserOnCallLogTimeline",
+    "EmailLog",
+    "SmsLog",
+    "ou_page_summaries",
+    "ou_held_notifications",
+];
+
 pub(crate) async fn run_sql(pool: &PgPool, sql: String) -> TestResult {
     sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
         .execute(pool)
@@ -693,7 +730,7 @@ async fn seed(pool: &PgPool) -> TestResult {
 impl OnCallWorld {
     /// `None` when there is no database to test on.
     pub(crate) async fn new() -> TestResult<Option<Self>> {
-        Self::made_with(PgPool::clone, None).await
+        Self::made_with(PgPool::clone, Services::default()).await
     }
 
     /// [`Self::new`], with what starts pages reading and writing through the connections that
@@ -701,24 +738,46 @@ impl OnCallWorld {
     pub(crate) async fn with_pagers_pool(
         pool_of: impl FnOnce(&PgPool) -> PgPool,
     ) -> TestResult<Option<Self>> {
-        Self::made_with(pool_of, None).await
+        Self::made_with(pool_of, Services::default()).await
     }
 
     /// [`Self::new`], with `expo` for the pushes to phones.
     pub(crate) async fn with_phones(expo: ExpoPushClient) -> TestResult<Option<Self>> {
-        Self::made_with(PgPool::clone, Some(expo)).await
+        let services = Services {
+            expo: Some(expo),
+            ..Services::default()
+        };
+        Self::made_with(PgPool::clone, services).await
+    }
+
+    /// [`Self::new`], with what stands in for Twilio at `address`.
+    pub(crate) async fn with_twilio(address: String) -> TestResult<Option<Self>> {
+        let services = Services {
+            twilio: Some(address),
+            ..Services::default()
+        };
+        Self::made_with(PgPool::clone, services).await
+    }
+
+    /// [`Self::new`], with browsers whose push service a test runs itself.
+    pub(crate) async fn with_browsers_anywhere() -> TestResult<Option<Self>> {
+        let services = Services {
+            browsers_anywhere: true,
+            ..Services::default()
+        };
+        Self::made_with(PgPool::clone, services).await
     }
 
     async fn made_with(
         pool_of: impl FnOnce(&PgPool) -> PgPool,
-        expo: Option<ExpoPushClient>,
+        services: Services,
     ) -> TestResult<Option<Self>> {
         let Some((db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
             return Ok(None);
         };
         let pagers = pool_of(&pool);
         let pools = (db, pool.clone(), pagers, pool);
-        Ok(Some(Self::on_with(pools, expo).await?))
+        Ok(Some(Self::on_with(pools, services).await?))
     }
 
     /// One on `db`, a fresh one, which it asks over `pool`, what starts pages over `pagers`, and
@@ -729,13 +788,13 @@ impl OnCallWorld {
         pagers: PgPool,
         mails: PgPool,
     ) -> TestResult<Self> {
-        Self::on_with((db, pool, pagers, mails), None).await
+        Self::on_with((db, pool, pagers, mails), Services::default()).await
     }
 
-    /// [`Self::on`], with `expo` for the pushes to phones.
+    /// [`Self::on`], with `services` for what goes to phones.
     async fn on_with(
         (db, pool, pagers, mails): (TestPgDatabase, PgPool, PgPool, PgPool),
-        expo: Option<ExpoPushClient>,
+        services: Services,
     ) -> TestResult<Self> {
         seed(&pool).await?;
         let dashboard = DashboardUrl::new(true, "oneuptime.example.com");
@@ -798,10 +857,7 @@ impl OnCallWorld {
                 allowlist: vec![AllowlistEntry::ExactHost("127.0.0.1".to_string())],
                 ..SsrfPolicy::default()
             });
-            Arc::new(match &expo {
-                Some(expo) => dispatcher.with_expo_push_client(expo.clone()),
-                None => dispatcher,
-            })
+            Arc::new(services.clone().used_by(dispatcher))
         };
         let live = dispatcher_on(pool.clone());
         let pager = dispatcher_on(pagers);
@@ -1035,17 +1091,44 @@ impl OnCallWorld {
         cover: Option<Uuid>,
         until: DateTime<Utc>,
     ) -> TestResult {
+        self.add_override(UserOverrideRecord {
+            override_user_id: person.to_string(),
+            route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
+            on_call_duty_policy_id: policy.map(|policy| policy.to_string()),
+            on_call_duty_policy_schedule_id: None,
+            starts_at: Utc::now() - Duration::hours(1),
+            ends_at: until,
+            cover_is_no_member: false,
+        })
+        .await
+    }
+
+    /// The same for their shifts in `schedule` only, whichever policy pages it.
+    pub(crate) async fn away_in(
+        &self,
+        schedule: Uuid,
+        person: Uuid,
+        cover: Option<Uuid>,
+        until: DateTime<Utc>,
+    ) -> TestResult {
+        self.add_override(UserOverrideRecord {
+            override_user_id: person.to_string(),
+            route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
+            on_call_duty_policy_id: None,
+            on_call_duty_policy_schedule_id: Some(schedule.to_string()),
+            starts_at: Utc::now() - Duration::hours(1),
+            ends_at: until,
+            cover_is_no_member: false,
+        })
+        .await
+    }
+
+    async fn add_override(&self, record: UserOverrideRecord) -> TestResult {
         self.store
             .upsert_override(StoredUserOverride {
                 id: Uuid::new_v4().to_string(),
                 project_id: PROJECT.to_string(),
-                record: UserOverrideRecord {
-                    override_user_id: person.to_string(),
-                    route_alerts_to_user_id: cover.map(|cover| cover.to_string()),
-                    on_call_duty_policy_id: policy.map(|policy| policy.to_string()),
-                    starts_at: Utc::now() - Duration::hours(1),
-                    ends_at: until,
-                },
+                record,
             })
             .await?;
         Ok(())
@@ -1754,6 +1837,31 @@ impl OnCallWorld {
             }
             tokio::time::sleep(StdDuration::from_millis(25)).await;
         }
+    }
+
+    /// Keeps the pages as they are now, for [`Self::pages_again`].
+    pub(crate) async fn keep_pages(&self) -> TestResult {
+        let keep = PAGES
+            .map(|table| format!(r#"CREATE TABLE "{table} before" AS TABLE "{table}";"#))
+            .concat();
+        run_sql(&self.pool, keep).await
+    }
+
+    /// The pages are again as they were when they were kept, and nothing is cached: a test that
+    /// tries many times what comes after a page opens its record only once.
+    pub(crate) async fn pages_again(&self) -> TestResult {
+        let forget = PAGES
+            .map(|table| format!(r#"DELETE FROM "{table}";"#))
+            .concat();
+        let back = PAGES
+            .map(|table| format!(r#"INSERT INTO "{table}" TABLE "{table} before";"#))
+            .concat();
+        run_sql(&self.pool, forget + &back).await?;
+        // A page whose try failed waits for the next one, as the cache has it.
+        for key in self.cache.keys_starting_with("").await? {
+            self.cache.delete(&key).await?;
+        }
+        Ok(())
     }
 
     /// Waits for what the server does behind a request to be over: nothing more is sent.

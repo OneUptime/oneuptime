@@ -924,13 +924,57 @@ pub struct VerifiedReference {
     pub canonical_xml: String,
 }
 
-/// Verifies a single `<ds:Signature>` element strictly against `pem_cert` (ignoring any `<KeyInfo>`).
+/// Algorithm policy enforced during XML-DSig and SAML Redirect signature verification.
+///
+/// By default, legacy SHA-1 signatures and SHA-1 digests are rejected. A saved provider's are
+/// taken ([`Self::of_a_saved_provider`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XmlDsigAlgorithmPolicy {
+    /// Whether `SIG_RSA_SHA1` is permitted.
+    pub allow_sha1_signature: bool,
+    /// Whether `DIGEST_SHA1` is permitted.
+    pub allow_sha1_digest: bool,
+}
+
+impl XmlDsigAlgorithmPolicy {
+    /// What a saved SAML provider may sign with: SHA-1 too. The provider's own `signatureMethod`
+    /// and `digestMethod` do not narrow it: nothing compared them with what the provider signs
+    /// with, so a sign-in that has always worked would stop where the two differ.
+    pub fn of_a_saved_provider() -> Self {
+        Self {
+            allow_sha1_signature: true,
+            allow_sha1_digest: true,
+        }
+    }
+}
+
+/// Verifies a single `<ds:Signature>` element strictly against `pem_cert` (ignoring any `<KeyInfo>`)
+/// using the default policy (SHA-256 and up).
 ///
 /// Returns every verified `<ds:Reference>` (its `target_node_id` and exact canonical signed XML bytes).
+#[cfg(any(test, feature = "testing"))]
 pub fn verify_xml_signature(
     doc_root: &XmlElement,
     signature_elem: &XmlElement,
     pem_cert: &str,
+) -> Result<Vec<VerifiedReference>, AuthError> {
+    verify_xml_signature_with_policy(
+        doc_root,
+        signature_elem,
+        pem_cert,
+        XmlDsigAlgorithmPolicy::default(),
+    )
+}
+
+/// Verifies a single `<ds:Signature>` element strictly against `pem_cert` (ignoring any `<KeyInfo>`)
+/// enforcing `policy`.
+///
+/// Returns every verified `<ds:Reference>` (its `target_node_id` and exact canonical signed XML bytes).
+pub fn verify_xml_signature_with_policy(
+    doc_root: &XmlElement,
+    signature_elem: &XmlElement,
+    pem_cert: &str,
+    policy: XmlDsigAlgorithmPolicy,
 ) -> Result<Vec<VerifiedReference>, AuthError> {
     let pub_key = extract_public_key_from_pem_cert(pem_cert)?;
 
@@ -977,11 +1021,12 @@ pub fn verify_xml_signature(
 
     // Verify cryptographic signature over canonicalized <ds:SignedInfo>
     let canonical_signed_info = canonicalize_xml(signed_info, &signed_info_c14n_opts);
-    verify_signature_bytes(
+    verify_signature_bytes_with_policy(
         &pub_key,
         sig_alg_uri,
         canonical_signed_info.as_bytes(),
         &sig_bytes,
+        policy.allow_sha1_signature,
     )?;
 
     // Verify EVERY <ds:Reference> in <ds:SignedInfo>
@@ -1028,7 +1073,11 @@ pub fn verify_xml_signature(
             .decode(&expected_digest_b64)
             .map_err(|_| AuthError::BadData("Invalid DigestValue base64.".to_string()))?;
 
-        let computed_digest = compute_digest(digest_alg, canonical_target.as_bytes())?;
+        let computed_digest = compute_digest_with_policy(
+            digest_alg,
+            canonical_target.as_bytes(),
+            policy.allow_sha1_digest,
+        )?;
         if computed_digest.len() != expected_digest.len()
             || !bool::from(computed_digest.ct_eq(&expected_digest))
         {
@@ -1046,15 +1095,48 @@ pub fn verify_xml_signature(
     Ok(verified_refs)
 }
 
-/// Verifies a raw signature over `message` against `pub_key` and an XML-DSig `Algorithm` URI.
+/// Verifies a raw signature over `message` against `pub_key` and an XML-DSig `Algorithm` URI
+/// using the default policy (rejecting SHA-1).
+#[cfg(any(test, feature = "testing"))]
 pub fn verify_signature_bytes(
     pub_key: &CertPublicKey,
     alg_uri: &str,
     message: &[u8],
     signature: &[u8],
 ) -> Result<(), AuthError> {
+    verify_signature_bytes_with_policy(pub_key, alg_uri, message, signature, false)
+}
+
+/// Verifies a raw signature over `message` against `pub_key` and an XML-DSig `Algorithm` URI.
+/// Legacy `SIG_RSA_SHA1` is rejected unless `allow_sha1` is `true`. What is weak and taken all the
+/// same, SHA-1 or an RSA key under 2048 bits, is said in the log.
+pub fn verify_signature_bytes_with_policy(
+    pub_key: &CertPublicKey,
+    alg_uri: &str,
+    message: &[u8],
+    signature: &[u8],
+    allow_sha1: bool,
+) -> Result<(), AuthError> {
+    if let CertPublicKey::Rsa { pkcs1_der } = pub_key {
+        // A key of 2048 bits takes 256 bytes for its modulus alone.
+        if pkcs1_der.len() < 256 {
+            tracing::warn!(
+                "A SAML identity provider signs with an RSA key of fewer than 2048 bits, which can be broken. Give it a new certificate."
+            );
+        }
+        if allow_sha1 && alg_uri == SIG_RSA_SHA1 {
+            tracing::warn!(
+                "A SAML identity provider signs with SHA-1, which is out of date. Set it to sign with SHA-256."
+            );
+        }
+    }
     let ok = match (pub_key, alg_uri) {
         (CertPublicKey::Rsa { pkcs1_der }, SIG_RSA_SHA1) => {
+            if !allow_sha1 {
+                return Err(AuthError::BadData(
+                    "Legacy SHA-1 SAML signatures are not permitted.".to_string(),
+                ));
+            }
             UnparsedPublicKey::new(&RSA_PKCS1_1024_8192_SHA1_FOR_LEGACY_USE_ONLY, pkcs1_der)
                 .verify(message, signature)
                 .is_ok()
@@ -1233,9 +1315,25 @@ fn extract_inclusive_prefixes(elem: &XmlElement) -> Vec<String> {
     Vec::new()
 }
 
+#[cfg(test)]
 fn compute_digest(alg_uri: &str, data: &[u8]) -> Result<Vec<u8>, AuthError> {
+    compute_digest_with_policy(alg_uri, data, false)
+}
+
+fn compute_digest_with_policy(
+    alg_uri: &str,
+    data: &[u8],
+    allow_sha1: bool,
+) -> Result<Vec<u8>, AuthError> {
     match alg_uri {
-        DIGEST_SHA1 => Ok(Sha1::digest(data).to_vec()),
+        DIGEST_SHA1 => {
+            if !allow_sha1 {
+                return Err(AuthError::BadData(
+                    "Legacy SHA-1 XML-DSig digests are not permitted.".to_string(),
+                ));
+            }
+            Ok(Sha1::digest(data).to_vec())
+        }
         DIGEST_SHA256 => Ok(Sha256::digest(data).to_vec()),
         DIGEST_SHA384 => Ok(Sha384::digest(data).to_vec()),
         DIGEST_SHA512 => Ok(Sha512::digest(data).to_vec()),
@@ -1289,6 +1387,11 @@ pub fn build_enveloped_rsa_sha256_signature_xml(
 mod tests {
     use super::*;
     use aws_lc_rs::rsa::KeySize;
+
+    /// A certificate with an RSA key of 1024 bits, whose private key nobody kept.
+    const CERTIFICATE_OF_1024_BITS: &str = "-----BEGIN CERTIFICATE-----\nMIICEDCCAXmgAwIBAgIUGmhWbVyYp9nTZAcRpSA3whOm7CAwDQYJKoZIhvcNAQEL\nBQAwGjEYMBYGA1UEAwwPb2xkLmV4YW1wbGUuY29tMB4XDTI2MTIzMTA5Mjg0MVoX\nDTM2MTIyODA5Mjg0MVowGjEYMBYGA1UEAwwPb2xkLmV4YW1wbGUuY29tMIGfMA0G\nCSqGSIb3DQEBAQUAA4GNADCBiQKBgQDCMXN/BRIRVvNtUa85FAGYEXZoV4DN2kzM\niFMXYvDqvFbmTlKsIvXPg/vN4y+R6hxpGAzuTdJmMSU6JcP9JIM6uql7bJkqBvjE\no2BfZLW54+lmC95mFZ+t/TbQ7ftzE0oNGbdS7JGqJlrJCVQ/r8TRca1vx6tBcXLs\n8ftDF7jRyQIDAQABo1MwUTAdBgNVHQ4EFgQUJlmjiUbn6bAAknTyLItZcG1Eh5Ew\nHwYDVR0jBBgwFoAUJlmjiUbn6bAAknTyLItZcG1Eh5EwDwYDVR0TAQH/BAUwAwEB\n/zANBgkqhkiG9w0BAQsFAAOBgQAH6rX7fbP0PpFlcDBe+dQRCVVlJqDtkPUzskzq\nAAhN87boKS/ki3yIRx2c0rkPOilWcKg6nSAqJNIINv/VIa5XOPtPkExKe+pOjDZs\nmhs919j/znVWENO7GSM/FedaPv4bT1jmWfmUHmorlZeKS1IO4sn8oP76k9pShBgN\nxU5uwg==\n-----END CERTIFICATE-----";
+    /// `old`, signed with it and SHA-256.
+    const SIGNED_WITH_1024_BITS: &str = "E1o6m5j+u2OtF9Fg2P4PTu7gFToFkFj2kUg23v3do0lui2Kkc5Osjx2T82K76m81AKdL0QGgb3VoJ+l3i0LV5RrwyeyO4t9cPWSJiIJ4TFcv3mh2Vk3vw3pnSB8hnRtG0E4ZoocGc7MsWGEYcyEsjwi4I4iJxuN+EAtg26MJbmE=";
 
     impl XmlElement {
         /// Returns concatenated text content across direct `XmlNode::Text` children.
@@ -1428,8 +1531,12 @@ mod tests {
         }
         assert!(parse_xml_strict(&deep).is_err());
 
-        // Digest algorithms: SHA1, SHA256, SHA384, SHA512, unknown
-        assert_eq!(compute_digest(DIGEST_SHA1, b"abc")?.len(), 20);
+        // Digest algorithms: SHA1 rejected by default, allowed when explicitly configured; SHA256/384/512 accepted
+        assert!(compute_digest(DIGEST_SHA1, b"abc").is_err());
+        assert_eq!(
+            compute_digest_with_policy(DIGEST_SHA1, b"abc", true)?.len(),
+            20
+        );
         assert_eq!(compute_digest(DIGEST_SHA256, b"abc")?.len(), 32);
         assert_eq!(compute_digest(DIGEST_SHA384, b"abc")?.len(), 48);
         assert_eq!(compute_digest(DIGEST_SHA512, b"abc")?.len(), 64);
@@ -1639,14 +1746,34 @@ mod tests {
         ec_spki_bad.extend_from_slice(&wrap_tlv(0x03, &[0x00, 0x04]));
         assert!(extract_public_key_from_pem_cert(&build_cert_with_spki(&ec_spki_bad)).is_err());
 
-        // 3. RSA-SHA1 legacy + ECDSA ASN1 fallback signature verification
+        // 3. RSA-SHA1 legacy rejected by default, permitted only when explicitly configured + ECDSA ASN1 fallback
         let rng = SystemRandom::new();
         let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
         let pem = build_self_signed_rsa_x509_pem(&kp, "sha1.example.com")?;
         let pub_key = extract_public_key_from_pem_cert(&pem)?;
         let mut sig_sha1 = vec![0u8; kp.public_modulus_len()];
         sig_sha1[0] = 0x01;
-        assert!(verify_signature_bytes(&pub_key, SIG_RSA_SHA1, b"legacy", &sig_sha1).is_err());
+        let sha1_default_err = verify_signature_bytes(&pub_key, SIG_RSA_SHA1, b"legacy", &sig_sha1)
+            .err()
+            .ok_or("SHA-1 must be rejected by default")?;
+        assert!(
+            sha1_default_err.to_string().contains("Legacy SHA-1"),
+            "unexpected error: {sha1_default_err}"
+        );
+        assert!(verify_signature_bytes_with_policy(
+            &pub_key,
+            SIG_RSA_SHA1,
+            b"legacy",
+            &sig_sha1,
+            true
+        )
+        .is_err());
+
+        // A key of 1024 bits, which some identity providers still have, verifies.
+        let old_key = extract_public_key_from_pem_cert(CERTIFICATE_OF_1024_BITS)?;
+        let old_sig = STANDARD.decode(SIGNED_WITH_1024_BITS)?;
+        verify_signature_bytes(&old_key, SIG_RSA_SHA256, b"old", &old_sig)?;
+        assert!(verify_signature_bytes(&old_key, SIG_RSA_SHA256, b"other", &old_sig).is_err());
 
         let p256_pk8 = EcdsaKeyPair::generate_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, &rng)?;
         let p256_kp = EcdsaKeyPair::from_pkcs8(&ECDSA_P256_SHA256_ASN1_SIGNING, p256_pk8.as_ref())?;

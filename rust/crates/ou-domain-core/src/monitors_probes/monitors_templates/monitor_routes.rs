@@ -520,6 +520,7 @@ pub(in super::super) async fn refresh_monitor_status(
     Query(qp): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
     let mid = parse_uuid(&monitor_id, "Invalid monitorId.")?;
+    crate::assert_safe_cookie_get_mutation(&headers, &qp)?;
     let props = authenticate(&state, &headers, HashMap::new(), qp, None).await?;
     let project_id = assert_tenant_scoped(&props)?;
     assert_authenticated_project_member(&props, &project_id)?;

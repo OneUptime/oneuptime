@@ -3,15 +3,12 @@
 //! cause names, and the databases, buckets and database servers of the project. Asked with both
 //! kinds of limit: grants limited to labels, and grants limited to what their holder owns.
 
-use crate::common::{resolver, TestResult};
-use crate::support::{refused, Caller, Platform};
+use crate::common::TestResult;
+use crate::support::{refused, Caller, Limit, Platform};
 use axum::http::StatusCode;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64, ClickHouseClient};
-use ou_db_pg::{
-    InteractionProps, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor, UserPermission,
-    UserTenantAccessPermission,
-};
+use ou_db_pg::{InteractionProps, PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_platform::data_observability::alert_explanation::read_alert_explanation;
 use ou_domain_platform::data_observability::read_scope::ReadScope;
 use ou_domain_platform::state::{CallerPrincipal, CredentialKind};
@@ -21,60 +18,6 @@ use std::sync::Arc;
 use uuid::Uuid;
 
 const OUT_OF_REACH: &str = "Removing or deleting this database takes every one of its tables with it, and your permission does not reach all of them. Ask someone whose permission does.";
-
-/// How far a grant of a caller reaches.
-#[derive(Clone, Copy)]
-enum Limit {
-    Project,
-    Label(Uuid),
-    Owned,
-}
-
-/// A member holding these grants, and their id.
-async fn member(
-    platform: &Platform,
-    grants: &[(&str, Limit)],
-) -> TestResult<(Caller, &'static str)> {
-    let (caller, user) = platform.member_with(&[]).await?;
-    let permissions = grants
-        .iter()
-        .map(|(permission, limit)| {
-            let grant = UserPermission::allow(*permission);
-            match limit {
-                Limit::Project => grant,
-                Limit::Label(label) => UserPermission {
-                    label_ids: vec![label.to_string()],
-                    ..grant
-                },
-                Limit::Owned => UserPermission {
-                    scope: Some(PermissionScope::Owned),
-                    ..grant
-                },
-            }
-        })
-        .collect();
-    resolver().set_user_tenant_permissions(
-        user,
-        platform.project,
-        UserTenantAccessPermission {
-            permissions,
-            is_sso_sign_in_awaited: false,
-        },
-        Vec::new(),
-    );
-    Ok((caller, user))
-}
-
-async fn label(platform: &Platform) -> TestResult<Uuid> {
-    let label = Uuid::new_v4();
-    platform
-        .run(&[&format!(
-            r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
-                VALUES ('{label}', 1, '{{project}}', 'Production', 'production', '#111111')"##
-        )])
-        .await?;
-    Ok(label)
-}
 
 /// Each of the texts `key` holds in the rows of `list`, sorted.
 fn texts(list: &Value, key: &str) -> Vec<String> {
@@ -125,7 +68,7 @@ async fn errors_naming_a_table_are_of_the_services_whose_telemetry_the_reader_ma
     let Some(platform) = Platform::start(Some(clickhouse.clone())).await? else {
         return Ok(());
     };
-    let production = label(&platform).await?;
+    let production = platform.label().await?;
     let [store, orders, checkout, payroll] = [(); 4].map(|()| Uuid::new_v4());
     platform
         .run(&[
@@ -191,7 +134,7 @@ async fn errors_naming_a_table_are_of_the_services_whose_telemetry_the_reader_ma
             2,
         ),
     ] {
-        let (reader, _) = member(&platform, &grants).await?;
+        let (reader, _) = platform.limited_member(&grants).await?;
         let errors = platform
             .ask(&reader, "/tables/errors", json!({ "dataAssetId": orders }))
             .await?;
@@ -224,7 +167,7 @@ async fn alerted_table(
     platform: &Platform,
     clickhouse: &ClickHouseClient,
 ) -> TestResult<AlertedTable> {
-    let label = label(platform).await?;
+    let label = platform.label().await?;
     let [state, severity, server, store, orders, service] = [(); 6].map(|()| Uuid::new_v4());
     let [alert, upstream, database_alert] = [(); 3].map(|()| Uuid::new_v4());
     let alerted_at = "2026-11-04T09:00:00Z";
@@ -452,7 +395,7 @@ async fn a_cause_names_a_record_only_to_who_may_read_it() -> TestResult {
             ]),
         ),
     ] {
-        let (reader, _) = member(&platform, &grants).await?;
+        let (reader, _) = platform.limited_member(&grants).await?;
         let answer = platform.ask(&reader, &path, json!({})).await?;
         let mut told = told(&answer["explanation"]["causes"]);
         told.sort();
@@ -469,11 +412,9 @@ async fn a_cause_names_a_record_only_to_who_may_read_it() -> TestResult {
     }
 
     // The database of an alert about all of it, to a reader of no table it holds.
-    let (owner_of_none, _) = member(
-        &platform,
-        &[("DataObservabilityViewer", Limit::Owned), this_alert],
-    )
-    .await?;
+    let (owner_of_none, _) = platform
+        .limited_member(&[("DataObservabilityViewer", Limit::Owned), this_alert])
+        .await?;
     let answer = platform
         .ask(
             &owner_of_none,
@@ -563,7 +504,7 @@ struct TwoSides {
 
 /// Two sides of a project, alike but for the label on the databases of the first.
 async fn two_sides(platform: &Platform) -> TestResult<TwoSides> {
-    let label = label(platform).await?;
+    let label = platform.label().await?;
     let [server_of_reached, own_server, other_server] = [(); 3].map(|()| Uuid::new_v4());
     platform
         .run(&[
@@ -656,8 +597,10 @@ async fn limited_callers(
             ("ReadDatabaseServer", limit),
         ]
     };
-    let (by_label, _) = member(platform, &of(Limit::Label(sides.label))).await?;
-    let (by_owner, owner) = member(platform, &of(Limit::Owned)).await?;
+    let (by_label, _) = platform
+        .limited_member(&of(Limit::Label(sides.label)))
+        .await?;
+    let (by_owner, owner) = platform.limited_member(&of(Limit::Owned)).await?;
     let Side {
         database,
         second_database,
@@ -735,6 +678,113 @@ async fn each_list_names_what_its_reader_reaches() -> TestResult {
             .await?;
         assert_eq!(texts(&page["stores"], "name"), ["reached exports"]);
         assert_eq!(page["count"], 1, "limited to {limit}");
+    }
+    Ok(())
+}
+
+/// A pipeline has no labels, so a role limited to one is told of each that needs someone, and a role
+/// limited to what its holder owns of theirs. No role reads why a breaker stopped a pipeline, since
+/// that names tables: it is told to each of them, about the tables they reach.
+#[tokio::test]
+async fn a_limited_role_is_told_of_the_pipelines_it_reaches() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let sides = two_sides(&platform).await?;
+    let viewer = async |limit| {
+        platform
+            .limited_member(&[("DataObservabilityViewer", limit)])
+            .await
+    };
+    let (by_owner, owner) = viewer(Limit::Owned).await?;
+    let stopped = Uuid::new_v4();
+    let reasons = json!([
+        { "kind": "Table Late", "table": "other.orders", "dataAssetId": sides.other.table,
+          "lateBySeconds": 7_200 },
+        { "kind": "Table Late", "table": "reached.orders", "dataAssetId": sides.reached.table,
+          "lateBySeconds": 7_200 },
+    ]);
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataPipeline" ("_id", "version", "projectId", "jobNamespace", "jobName",
+                                               "pipelineKey", "lastRunState", "lastRunStartedAt",
+                                               "circuitBreakerStoppedAt", "circuitBreakerReasons")
+                   VALUES ('{stopped}', 1, '{{project}}', 'airflow', 'load_orders', 'airflow/load_orders',
+                           'COMPLETE', now() - interval '3 hours', now() - interval '2 hours', '{reasons}'),
+                          (gen_random_uuid(), 1, '{{project}}', 'airflow', 'load_refunds', 'airflow/load_refunds',
+                           'FAIL', now() - interval '1 hour', NULL, NULL)"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataPipelineOwnerUser" ("version", "projectId", "userId", "dataPipelineId")
+                   VALUES (1, '{{project}}', '{owner}', '{stopped}')"#
+            ),
+            &format!(
+                r#"INSERT INTO "DataAssetOwnerUser" ("version", "projectId", "userId", "dataAssetId")
+                   VALUES (1, '{{project}}', '{owner}', '{}')"#,
+                sides.reached.table
+            ),
+        ])
+        .await?;
+    let every = "other.orders is late by 2\u{a0}hours. 1 more reason.";
+    let reached = "reached.orders is late by 2\u{a0}hours.";
+    let (everything, _) = viewer(Limit::Project).await?;
+    let (by_label, _) = viewer(Limit::Label(sides.label)).await?;
+    let both = ["load_orders", "load_refunds"];
+    for (limit, caller, pipelines, why) in [
+        ("nothing", everything, &both[..], every),
+        ("a label", by_label, &both, reached),
+        ("what they own", by_owner, &both[..1], reached),
+    ] {
+        let items = json!(platform.told(&caller).await?);
+        assert_eq!(texts(&items, "name"), pipelines, "limited to {limit}");
+        assert_eq!(texts(&items, "message"), [why], "limited to {limit}");
+    }
+    Ok(())
+}
+
+/// At most 20 late tables that AI apps read are told of: a limited role is told of 20 it reaches, not
+/// of what it reaches among the first 20 of the project.
+#[tokio::test]
+async fn a_limited_role_is_told_of_the_late_tables_of_ai_apps_it_reaches() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let sides = two_sides(&platform).await?;
+    platform
+        .run(&[
+            &format!(
+                r#"INSERT INTO "DataAsset" ("version", "projectId", "dataStoreId", "assetKey", "name", "lateAt")
+                   SELECT 1, '{{project}}', '{}', 'late_' || n, 'late_' || n, now() - interval '1 hour'
+                   FROM generate_series(1, 25) AS n"#,
+                sides.other.database
+            ),
+            &format!(
+                r#"UPDATE "DataAsset" SET "lateAt" = now() - interval '1 hour' WHERE "_id" = '{}'"#,
+                sides.reached.table
+            ),
+            r#"INSERT INTO "Service" ("version", "projectId", "name", "slug")
+               VALUES (1, '{project}', 'assistant', 'assistant')"#,
+            // The app has read those of the other side since.
+            r#"INSERT INTO "DataAssetUsage" ("version", "projectId", "dataAssetId", "dataStoreId", "serviceId",
+                                             "serviceName", "accessKind", "usageKey", "firstSeenAt",
+                                             "lastSeenAt", "isAiApp", "createdAt")
+               SELECT 1, late."projectId", late."_id", late."dataStoreId", app."_id", app."name", 'Read', 'r',
+                      now(), now(), true,
+                      CASE WHEN late."name" = 'orders' THEN now() - interval '1 day' ELSE now() END
+               FROM "DataAsset" late, "Service" app WHERE late."lateAt" IS NOT NULL"#,
+        ])
+        .await?;
+    let ada = platform.member("DataObservabilityViewer").await?;
+    let late = platform.ask(&ada, "/tables/ai-apps", json!({})).await?;
+    assert_eq!(texts(&late["tables"], "table").len(), 20);
+    for (limit, caller) in limited_callers(&platform, &sides).await? {
+        let late = platform.ask(&caller, "/tables/ai-apps", json!({})).await?;
+        assert_eq!(
+            texts(&late["tables"], "table"),
+            ["orders"],
+            "limited to {limit}"
+        );
     }
     Ok(())
 }
@@ -841,7 +891,9 @@ async fn removing_a_database_asks_for_a_permission_that_reaches_each_of_its_tabl
     };
     let sides = two_sides(&platform).await?;
     let database = sides.reached.database;
-    let (caller, owner) = member(&platform, &[("DataObservabilityAdmin", Limit::Owned)]).await?;
+    let (caller, owner) = platform
+        .limited_member(&[("DataObservabilityAdmin", Limit::Owned)])
+        .await?;
     let ledger = Uuid::new_v4();
     let owns = |table: Uuid| {
         format!(
@@ -893,14 +945,12 @@ async fn removing_a_database_asks_for_a_permission_that_reaches_each_of_its_tabl
         .await?;
 
     // Whoever reads every database and may change those of a label is told so of any other.
-    let (mixed, _) = member(
-        &platform,
-        &[
+    let (mixed, _) = platform
+        .limited_member(&[
             ("DataObservabilityViewer", Limit::Project),
             ("DataObservabilityAdmin", Limit::Label(sides.label)),
-        ],
-    )
-    .await?;
+        ])
+        .await?;
     let other = sides.other.database;
     assert_eq!(
         told(

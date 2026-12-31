@@ -1,4 +1,5 @@
 import Tooltip from "../Tooltip/Tooltip";
+import DayBars, { DAY_BAR_CLASS_NAME, getDayBarStyle } from "./DayBars";
 import UptimeBarTooltip, { StatusDuration } from "./UptimeBarTooltip";
 import "./DayUptimeGraph.css";
 import { getUptimeBarProps } from "../../Utils/StatusColorStyle";
@@ -26,6 +27,8 @@ import {
   MONITORING_OFF_BAR_COLOR,
   NO_DATA_BAR_CLASS_NAME,
   NO_DATA_BAR_COLOR,
+  OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME,
+  OUTSIDE_SERVICE_HOURS_BAR_COLOR,
   getBarColorForUptimePercent,
 } from "../../../Utils/StatusPage/HistoryChartBarColors";
 import React, {
@@ -73,6 +76,8 @@ export interface UptimeBarDaySummary {
    */
   pausedSeconds: number;
   pausedBy: MonitorPausedBy | null;
+  // Whether the day has no service hours in it (#1599): closed, not no data.
+  isOutsideServiceHours: boolean;
 }
 
 /*
@@ -107,6 +112,11 @@ export interface DayReading {
    */
   pausedSeconds?: number | undefined;
   pausedBy?: MonitorPausedBy | null | undefined;
+  /*
+   * Seconds of the day inside the page's service hours, on a page measured
+   * during them (UptimeDayBucket.serviceSeconds, #1599). 0 is a closed day.
+   */
+  serviceSeconds?: number | undefined;
 }
 
 /*
@@ -129,6 +139,15 @@ export { NO_DATA_BAR_CLASS_NAME, NO_DATA_BAR_COLOR };
  * legend's monitoring-off swatch reads too.
  */
 export { MONITORING_OFF_BAR_CLASS_NAME, MONITORING_OFF_BAR_COLOR };
+
+/*
+ * Nor is a day with no service hours in it (issue #1599): the page counts
+ * nothing of a Sunday or a holiday, so its bar is plain and pale.
+ */
+export {
+  OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME,
+  OUTSIDE_SERVICE_HOURS_BAR_COLOR,
+};
 
 export interface ComponentProps {
   startDate: Date;
@@ -688,18 +707,26 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       monitoringOffSeconds: monitoringOffSeconds,
     });
 
-    if (!hasDataForTheDay) {
-      color = isMonitoringOffDay ? MONITORING_OFF_BAR_COLOR : NO_DATA_BAR_COLOR;
-    } else if (todaysEvents.length === 0 && !readingDecidesTheDay) {
-      color = props.defaultBarColor || Green;
-    }
+    // A day the page's service hours leave out whole (#1599): closed.
+    const isOutsideServiceHours: boolean =
+      DayUptimeGraphUtil.isOutsideServiceHours({
+        hasEvents: hasDataForTheDay,
+        serviceSeconds: todaysReading?.serviceSeconds,
+      });
 
     let dayStateClassName: string = "";
 
     if (isMonitoringOffDay) {
+      color = MONITORING_OFF_BAR_COLOR;
       dayStateClassName = ` ${MONITORING_OFF_BAR_CLASS_NAME}`;
+    } else if (isOutsideServiceHours) {
+      color = OUTSIDE_SERVICE_HOURS_BAR_COLOR;
+      dayStateClassName = ` ${OUTSIDE_SERVICE_HOURS_BAR_CLASS_NAME}`;
     } else if (!hasDataForTheDay) {
+      color = NO_DATA_BAR_COLOR;
       dayStateClassName = ` ${NO_DATA_BAR_CLASS_NAME}`;
+    } else if (todaysEvents.length === 0 && !readingDecidesTheDay) {
+      color = props.defaultBarColor || Green;
     }
 
     // Get incidents for this day
@@ -781,6 +808,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       monitoringOffSeconds: monitoringOffSeconds,
       pausedSeconds: leftOut.pausedSeconds,
       pausedBy: leftOut.pausedBy,
+      isOutsideServiceHours: isOutsideServiceHours,
     };
 
     const ariaLabel: string = DayUptimeGraphUtil.getDayAriaLabel({
@@ -795,6 +823,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       monitoringOffSeconds: monitoringOffSeconds,
       pausedSeconds: leftOut.pausedSeconds,
       pausedBy: leftOut.pausedBy,
+      isOutsideServiceHours: isOutsideServiceHours,
       labels: props.labels,
     });
 
@@ -802,6 +831,8 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       <Tooltip
         key={dayNumber}
         lazy={true}
+        // A bar that opens no day only says what its day was.
+        isShownOnPress={!isClickable}
         richContent={
           <UptimeBarTooltip
             date={todaysDay}
@@ -812,6 +843,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
             monitoringOffSeconds={monitoringOffSeconds}
             pausedSeconds={leftOut.pausedSeconds}
             pausedBy={leftOut.pausedBy}
+            isOutsideServiceHours={isOutsideServiceHours}
             incidents={dayIncidents}
             onIncidentClick={props.onIncidentClick}
             maintenanceEvents={dayMaintenance}
@@ -846,13 +878,14 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * pixels of indigo inside a seven pixel bar reads clearly against
            * every bar colour and cannot be clipped by anything.
            */
-          className={`${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
+          className={`${DAY_BAR_CLASS_NAME} ${className} relative block overflow-hidden p-0 border-0 appearance-none transition-opacity duration-100 focus:outline-none focus-visible:z-10 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px] focus-visible:outline-indigo-600${
             isClickable ? " cursor-pointer hover:opacity-80" : ""
           }${dayStateClassName}${
             hasMaintenance ? ` ${MAINTENANCE_BAR_CLASS_NAME}` : ""
           }`}
           data-has-data={hasDataForTheDay ? "true" : "false"}
           data-monitoring-off={isMonitoringOffDay ? "true" : "false"}
+          data-outside-service-hours={isOutsideServiceHours ? "true" : "false"}
           data-paused-by={
             isMonitoringOffDay && leftOut.isNamedPaused && leftOut.pausedBy
               ? leftOut.pausedBy
@@ -865,7 +898,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
            * red of the recommended rules) gets an edge in a lighter shade of
            * itself (Utils/StatusColorStyle).
            */
-          {...getUptimeBarProps(color)}
+          {...getUptimeBarProps(color, getDayBarStyle(dayNumber))}
           onFocus={() => {
             setFocusedBarIndex(dayNumber);
           }}
@@ -904,16 +937,13 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
    * Whole-pixel gaps only (1px on phones, 2px from sm up): a fractional gap
    * such as 2.5px snaps unevenly to alternating 2px and 3px gaps across 90+
    * bars - even on 2x displays in Chromium - creating clustered thick/thin
-   * bands across the strip (#13513).
-   *
-   * Left to right in every language, the oldest day first, as time runs
-   * along every chart: a Persian page lays its rows out from the right, and
-   * the strip would have put today at the left, under its "90 days ago".
+   * bands across the strip (#13513). DayBars makes every bar the same whole
+   * number of pixels too (#14992); these classes are what it falls back on.
    */
   return (
-    <div
+    <DayBars
+      barCount={days}
       className="flex items-stretch gap-[1px] sm:gap-[2px]"
-      dir="ltr"
       role="group"
       aria-label={DayUptimeGraphUtil.getGraphAriaLabel({
         dayCount: days,
@@ -922,7 +952,7 @@ const DayUptimeGraph: FunctionComponent<ComponentProps> = (
       data-testid="day-uptime-graph"
     >
       {getUptimeGraph()}
-    </div>
+    </DayBars>
   );
 };
 

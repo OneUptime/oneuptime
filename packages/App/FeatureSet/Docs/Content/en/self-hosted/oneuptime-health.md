@@ -665,13 +665,13 @@ Each insert writes a part, and ClickHouse merges parts in the background. A part
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime batches telemetry inserts already. Make the batches larger and fewer: raise `TELEMETRY_FANIN_MAX_WAIT_MS` and lower `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env`, then run `npm start`. Give the server more CPU if merges still fall behind.
+OneUptime batches telemetry inserts already. Make the batches larger and fewer: set `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` in `config.env`, then run `npm start`. Inserts then run one after the other, each with what arrived in the meantime, and new telemetry shows up a second or two later. Give the server more CPU if merges still fall behind.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime batches telemetry inserts already. Make the batches larger and fewer: raise `app.telemetryFanInMaxWaitMs` and lower `app.telemetryFanInMaxConcurrentInserts` (the same under `worker` with `worker.enabled`). Give ClickHouse more CPU with `clickhouse.resources`. Then run `helm upgrade`.
+OneUptime batches telemetry inserts already. Make the batches larger and fewer when only one pod takes in telemetry: set `app.telemetryFanInMaxConcurrentInserts` to `1` (the same under `worker` with `worker.enabled`). Inserts then run one after the other, each with what arrived in the meantime, and new telemetry shows up a second or two later. With several of these pods, leave it at `4`: ClickHouse joins their inserts itself, and a lower number can make more parts. Give ClickHouse more CPU with `clickhouse.resources`. Then run `helm upgrade`.
 :::
 
 ### ClickHouse disk
@@ -841,7 +841,7 @@ OneUptime's probes `probe-1` and `probe-2` are given `NET_RAW`. If the finding n
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-The chart gives its probes `NET_RAW`, and sets the sysctl `net.ipv4.ping_group_range` to `0 2147483647` for their pods, so that they ping even where a policy takes the capability away. If a probe still cannot ping, add that sysctl to `probes.<name>.podSecurityContext.sysctls` in your Helm values: a list you set there replaces the chart's.
+The chart sets the sysctl `net.ipv4.ping_group_range` to `0 2147483647` for its probes' pods, so they ping without the `NET_RAW` capability. If a probe still cannot ping, add that sysctl to `probes.<name>.podSecurityContext.sysctls` in your Helm values: a list you set there replaces the chart's.
 :::
 
 ### Probe synthetic browser
@@ -919,7 +919,7 @@ timedatectl status
 A probe's pods use their node's clock. Compare the probe's with the app's:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ Turn on time sync on the node whose clock is off.
 
 A global probe reached the internet and then lost it. When it starts, and every ten minutes, it asks well-known sites over HTTPS, through its own proxy settings, and since the time the finding names it has reached none of them. Until it reaches them again, it holds the results of its failed checks of public addresses, so their monitors keep their status instead of each opening an incident, and it still reports its checks of private addresses. A **Test Monitor** run is never held. Restore the probe's way out to the internet: its firewall rules, its proxy (`HTTP_PROXY`, `HTTPS_PROXY`), its DNS resolver and its NAT gateway. A probe that has not reached the sites since it started is taken to be air-gapped, and reports its failed checks as before. A probe you run yourself reports them all with `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes. In a network kept off the internet on purpose, turn the check itself off in the same places, with `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` or `probes.<name>.internetAccessCheckEnabled: false`: the probe then asks none of these sites, and this finding does not show for it.
 
 The probe's log says when it lost its access, why, and when it reached the internet again:
 
@@ -1364,7 +1364,7 @@ OneUptime checks itself from inside, so it cannot see a container of its own tha
 
 ### Seen from the host or the cluster
 
-Each finding gives what the doctor found, and its fix. Run the doctor to see each in full:
+Each finding gives what the doctor found, and its fix. A check that could not run is listed under them, with the reason and what to do. When the doctor could check nothing, that is the finding, with the reason and what it needs. Run the doctor to see each in full:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ See the CronJob's last runs, and read one's log:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+A Job that failed says why in its log. While OneUptime is being installed or upgraded, a run that finds it not ready yet ends without an error, and the next run checks again. Kubernetes deletes a failed Job a day after it ended.
 
 To stop it, set `doctor.schedule.enabled` to `false` in your Helm values and run `helm upgrade`. OneUptime Health stops waiting for its reports 7 days after the last one.
 :::

@@ -67,9 +67,11 @@ export const SelfMonitoringCopy: {
   heartbeatDescription: string;
   heartbeatTo: string;
   heartbeatAnswered: string;
+  heartbeatRefused: string;
   heartbeatNotAnswered: string;
   heartbeatNoneSentYet: string;
   heartbeatLastSent: string;
+  heartbeatNeedsSecret: string;
   heartbeatNotSetUp: string;
   readTheGuide: string;
   openSettings: string;
@@ -137,9 +139,13 @@ export const SelfMonitoringCopy: {
   ),
   heartbeatTo: translationKey("Heartbeats go to {{host}}."),
   heartbeatAnswered: translationKey("Answered"),
+  heartbeatRefused: translationKey("Answered {{status}}"),
   heartbeatNotAnswered: translationKey("Not Answered"),
   heartbeatNoneSentYet: translationKey("None Sent Yet"),
   heartbeatLastSent: translationKey("Last sent on {{time}}."),
+  heartbeatNeedsSecret: translationKey(
+    "Most likely it requires a secret: set SELF_HEARTBEAT_SECRET, or selfMonitoring.heartbeatSecret in the Helm chart, to one it accepts.",
+  ),
   heartbeatNotSetUp: translationKey(
     "No heartbeat is set up: set SELF_HEARTBEAT_URL, or selfMonitoring.heartbeatUrl in the Helm chart, to an Incoming Request monitor's URL.",
   ),

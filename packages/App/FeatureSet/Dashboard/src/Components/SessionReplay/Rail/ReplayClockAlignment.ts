@@ -12,6 +12,7 @@ import {
   ReplaySignal,
   ReplaySignalAlignment,
 } from "./ReplaySignalTypes";
+import { writeReplayMeasureInLanguage } from "../ReplayTimeFormat";
 
 /*
  * Placing server-stamped rows (logs, spans, exceptions) on the session
@@ -427,7 +428,10 @@ export function describeClockAlignment(
 
     return alignment.uncertaintyMs > 0
       ? translator.translateTemplate(CLOCK_SKEW_NOTE, {
-          skew: formatSecondsForCopy(alignment.uncertaintyMs),
+          skew: writeReplayMeasureInLanguage(
+            formatSecondsForCopy(alignment.uncertaintyMs),
+            translator.language,
+          ),
         })
       : translator.translateText(CLOCK_UNANCHORED_NOTE) ||
           CLOCK_UNANCHORED_NOTE;

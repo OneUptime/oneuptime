@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 7333
+    "untranslated": 6827
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -14,6 +13,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AI / LLM",
     "AI: {{prompt}}",
@@ -26,6 +26,7 @@
     "Agent",
     "Alabama",
     "Alarm",
+    "Alarm: {{name}}",
     "Alaska",
     "Alias",
     "Amazon EKS",
@@ -521,6 +522,7 @@
     "Webhook",
     "Webhooks",
     "West Virginia",
+    "Widgets",
     "Wisconsin",
     "Workflow {{id}}",
     "Workspaces",
@@ -659,6 +661,7 @@
     "timeout|connection refused",
     "total",
     "type",
+    "unit-1042-*",
     "vApp {{name}}",
     "vCenter",
     "vCenter {{name}}",
@@ -730,6 +733,7 @@
     "{{count}} ms",
     "{{count}} node",
     "{{count}} note",
+    "{{count}} offline",
     "{{count}} operation",
     "{{count}} person",
     "{{count}} pipeline",

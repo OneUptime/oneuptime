@@ -7,8 +7,8 @@ import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
  * THE MONITOR A SAMPLE EVENT IS RAISED ON, READ WHEN IT IS PICKED (#12434).
  *
  * A rules hub's simulator matches rules on the sample's monitor: by its id,
- * its name, its description and its labels. The hub used to read every
- * monitor of the project, with its description and a join of its labels,
+ * its name, its description, its type and its labels. The hub used to read
+ * every monitor of the project, with its description and a join of its labels,
  * every time it opened, for a picker nobody might use - several MB on a
  * large project, and silently short past the 10,000 a list returns. The
  * picker searches the server now (EntityDropdown), and the one monitor
@@ -18,6 +18,7 @@ export interface RulesHubMonitorOption {
   id: string;
   name: string;
   description?: string | undefined;
+  monitorType?: string | undefined;
   labelIds: Array<string>;
 }
 
@@ -35,6 +36,7 @@ export const readRuleSimulatorMonitor: ReadRuleSimulatorMonitorFunction =
         _id: true,
         name: true,
         description: true,
+        monitorType: true,
         labels: { _id: true },
       },
     });
@@ -47,6 +49,7 @@ export const readRuleSimulatorMonitor: ReadRuleSimulatorMonitorFunction =
       id: monitor._id?.toString() || monitorId,
       name: monitor.name || "",
       description: monitor.description,
+      monitorType: monitor.monitorType,
       labelIds: (monitor.labels || [])
         .map((label: Label): string => {
           return label._id?.toString() || "";

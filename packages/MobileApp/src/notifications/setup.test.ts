@@ -5,7 +5,8 @@ import {
   setupNotificationCategories,
   setupNotificationChannels,
 } from "./setup";
-import { CRITICAL_CHANNEL } from "./channels";
+import * as PageAlarm from "./pageAlarm";
+import * as UnifiedPush from "./unifiedPush";
 import {
   ACKNOWLEDGE_PAGE_ACTION,
   ACKNOWLEDGE_TEST_PAGE_ACTION,
@@ -19,11 +20,11 @@ import logger from "../utils/logger";
 import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
 
 /*
- * Creating the channels is what makes the server's channel ids mean anything.
- * The server names oncall_critical on every critical page; if the app never
- * created that channel, Android does not error - it delivers the page on a
- * default channel, silently, which is the failure this whole feature exists to
- * prevent.
+ * Creating the channels is what makes the server's channel ids mean anything:
+ * a page on a channel the phone does not have is not an error on Android, it
+ * just arrives with default settings. The alarm channels critical pages ring
+ * on are made by the app's native module (pageAlarm.ts), the ordinary ones
+ * here.
  */
 
 function setPlatform(os: "ios" | "android"): void {
@@ -38,53 +39,40 @@ function createdChannelIds(spy: jest.SpyInstance): Array<string> {
 
 describe("setupNotificationChannels", () => {
   let channelSpy: jest.SpyInstance;
+  let alarmSpy: jest.SpyInstance;
 
   beforeEach(() => {
     channelSpy = jest
       .spyOn(Notifications, "setNotificationChannelAsync")
       .mockResolvedValue(null as never);
+    alarmSpy = jest
+      .spyOn(PageAlarm, "preparePageAlarm")
+      .mockResolvedValue(undefined);
   });
 
   afterEach(() => {
     jest.restoreAllMocks();
   });
 
-  test("creates the critical channel on Android", async () => {
+  test("has the alarm channels made on Android, for critical pages", async () => {
     setPlatform("android");
 
     await setupNotificationChannels();
 
-    expect(createdChannelIds(channelSpy)).toContain("oncall_critical");
+    expect(alarmSpy).toHaveBeenCalledTimes(1);
   });
 
-  test("creates the critical channel with the Do Not Disturb bypass asked for", async () => {
+  test("creates the ordinary channels itself, and none under a critical page's name", async () => {
     /*
-     * Android freezes a channel's settings at creation. Passing a watered-down
-     * object here would permanently silence critical pages on every handset
-     * that installed this build, unfixable by an update.
+     * The channels older versions made for critical pages are taken away once
+     * their alarm channels are there. Android gives a channel made again under
+     * its old id its old settings back - the silent ones of #21022.
      */
     setPlatform("android");
 
     await setupNotificationChannels();
 
-    expect(channelSpy).toHaveBeenCalledWith(
-      "oncall_critical",
-      CRITICAL_CHANNEL,
-    );
-  });
-
-  test("creates every channel, the alarm sounds' critical channels included", async () => {
-    setPlatform("android");
-
-    await setupNotificationChannels();
-
     expect(createdChannelIds(channelSpy)).toEqual([
-      "oncall_critical",
-      "oncall_critical_klaxon",
-      "oncall_critical_siren",
-      "oncall_critical_digital",
-      "oncall_critical_smoke_alarm",
-      "oncall_critical_rising",
       "oncall_high",
       "oncall_normal",
       "oncall_low",
@@ -97,14 +85,11 @@ describe("setupNotificationChannels", () => {
     await setupNotificationChannels();
 
     expect(channelSpy).not.toHaveBeenCalled();
+    expect(alarmSpy).not.toHaveBeenCalled();
   });
 
   test("one failing channel does not stop the others being created", async () => {
-    /*
-     * The channels are independent, and the responder's ordinary pages
-     * (oncall_high) matter even if the critical one could not be created.
-     * Aborting the loop would take out every channel after the first failure.
-     */
+    // The channels are independent, and each kind of push matters by itself.
     setPlatform("android");
 
     channelSpy.mockRejectedValueOnce(new Error("channel refused") as never);
@@ -112,16 +97,31 @@ describe("setupNotificationChannels", () => {
     await setupNotificationChannels();
 
     expect(createdChannelIds(channelSpy)).toEqual([
-      "oncall_critical",
-      "oncall_critical_klaxon",
-      "oncall_critical_siren",
-      "oncall_critical_digital",
-      "oncall_critical_smoke_alarm",
-      "oncall_critical_rising",
       "oncall_high",
       "oncall_normal",
       "oncall_low",
     ]);
+  });
+
+  test("alarm channels that cannot be made do not stop the ordinary ones, and the failure is logged", async () => {
+    setPlatform("android");
+    const failure: Error = new Error("binder died");
+    alarmSpy.mockRejectedValue(failure);
+    const logSpy: jest.SpyInstance = jest
+      .spyOn(logger, "error")
+      .mockImplementation(() => {});
+
+    await expect(setupNotificationChannels()).resolves.toBeUndefined();
+
+    expect(createdChannelIds(channelSpy)).toEqual([
+      "oncall_high",
+      "oncall_normal",
+      "oncall_low",
+    ]);
+    expect(logSpy).toHaveBeenCalledWith(
+      expect.stringContaining("alarm channels"),
+      failure,
+    );
   });
 
   test("a failing channel does not throw out of setup", async () => {
@@ -142,7 +142,8 @@ describe("setupNotificationChannels", () => {
     await setupNotificationChannels();
     await setupNotificationChannels();
 
-    expect(channelSpy).toHaveBeenCalledTimes(18);
+    expect(alarmSpy).toHaveBeenCalledTimes(2);
+    expect(channelSpy).toHaveBeenCalledTimes(6);
   });
 });
 
@@ -393,5 +394,53 @@ describe("requestPermissionsAndGetToken asks for permission only when told to", 
       requestPermissionsAndGetToken({ askForPermission: false }),
     ).resolves.toBe("ExponentPushToken[asked]");
     expect(requestPermissions).not.toHaveBeenCalled();
+  });
+});
+
+describe("requestPermissionsAndGetToken on a phone without Google", () => {
+  let register: jest.SpyInstance;
+
+  beforeEach(() => {
+    setPlatform("android");
+    jest.spyOn(UnifiedPush, "usesUnifiedPush").mockResolvedValue(true);
+    register = jest
+      .spyOn(UnifiedPush, "registerUnifiedPush")
+      .mockResolvedValue("push-app-token");
+  });
+
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test("asks for the permission, and takes the token from the push app, which it may ask the person for as well", async () => {
+    jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValue({ status: "undetermined" } as never);
+    const ask: jest.SpyInstance = jest
+      .spyOn(Notifications, "requestPermissionsAsync")
+      .mockResolvedValue({ status: "granted" } as never);
+    const expo: jest.SpyInstance = jest.spyOn(
+      Notifications,
+      "getExpoPushTokenAsync",
+    );
+    expo.mockClear();
+
+    expect(await requestPermissionsAndGetToken()).toBe("push-app-token");
+
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(register).toHaveBeenCalledWith(true);
+    expect(expo).not.toHaveBeenCalled();
+  });
+
+  test("without the permission it registers nothing: the phone could show no page", async () => {
+    jest
+      .spyOn(Notifications, "getPermissionsAsync")
+      .mockResolvedValue({ status: "denied" } as never);
+
+    expect(
+      await requestPermissionsAndGetToken({ askForPermission: false }),
+    ).toBeNull();
+
+    expect(register).not.toHaveBeenCalled();
   });
 });

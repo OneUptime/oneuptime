@@ -28,9 +28,9 @@ use uuid::Uuid;
 
 use super::answers;
 use super::auth::{
-    require_authenticated_project_member, require_master_admin, ProjectRouteAccess,
-    AMAZON_SES_ROLE_SETUP_PERMISSION_MESSAGE, PROJECT_SMTP_CONFIG_CREATE_PERMISSIONS,
-    TEST_NOTIFICATION_PERMISSION_MESSAGE,
+    require_a_test_left, require_authenticated_project_member, require_master_admin,
+    AuthenticatedMasterAdmin, ProjectRouteAccess, AMAZON_SES_ROLE_SETUP_PERMISSION_MESSAGE,
+    PROJECT_SMTP_CONFIG_CREATE_PERMISSIONS, TEST_NOTIFICATION_PERMISSION_MESSAGE,
 };
 use super::message_senders;
 use super::stores::UserPushDeviceRecord;
@@ -507,9 +507,10 @@ pub(crate) async fn handle_server_test_sms(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    if let Err(refusal) = require_master_admin(&state, &headers, &request_id).await {
-        return refusal;
-    }
+    let admin = match require_master_admin(&state, &headers, &request_id).await {
+        Ok(admin) => admin,
+        Err(refusal) => return refusal,
+    };
     let raw_phone = read_str_field(&body, &["toPhone", "to"]).unwrap_or("");
     let phone = match validate_phone_e164(raw_phone) {
         Ok(p) => p,
@@ -517,7 +518,7 @@ pub(crate) async fn handle_server_test_sms(
             return answers::exception_answer(ExceptionCode::BadDataException, msg, &request_id);
         }
     };
-    send_server_test(&state, &phone, false, "en", &request_id).await
+    send_server_test(&state, &admin, &phone, false, "en", &request_id).await
 }
 
 /// Counts a server test SMS or call, or a test push to one device, for OneUptime Health >
@@ -535,9 +536,11 @@ fn count_server_test(
 }
 
 /// The server's test SMS, or its call when `is_call`, through what its own messages go out
-/// through (`ServerTestSendService`). Settings that are missing are said before anything is sent.
+/// through (`ServerTestSendService`). Settings that are missing are said before anything is sent,
+/// and `admin` may send only so many tests in an hour (`crate::test_send_limit`).
 async fn send_server_test(
     state: &NotificationRouterState,
+    admin: &AuthenticatedMasterAdmin,
     to: &str,
     is_call: bool,
     language: &str,
@@ -566,6 +569,11 @@ async fn send_server_test(
             return server_test_answer(&answer.not_set_up(&missing));
         }
     };
+    // Admins whom only the session store names, by no id, are counted as one.
+    let sent_by = admin.user_id.as_deref().unwrap_or("server-admin");
+    if let Err(refusal) = require_a_test_left(state, sent_by, request_id).await {
+        return refusal;
+    }
 
     let words = CallWords {
         language,
@@ -685,7 +693,7 @@ pub(crate) async fn handle_server_test_call(
             .unwrap_or_else(|| "en".to_owned()),
         _ => "en".to_owned(),
     };
-    send_server_test(&state, &phone, true, &language, &request_id).await
+    send_server_test(&state, &admin, &phone, true, &language, &request_id).await
 }
 
 /// `POST /server-test/push` — master admin test push to their own registered devices, each
@@ -770,9 +778,11 @@ async fn send_server_test_push(
         ),
     };
     let subject = vapid_subject(&EnvSource::from_process_env().unwrap_or_default());
-    // As for a page: only to the push services of the browsers, unless private addresses may be
-    // reached.
-    let only_push_services = !state.webhook_ssrf_policy.allow_private_networks;
+    // As for a page: only to the push services of the browsers' makers.
+    #[cfg(any(test, feature = "testkit"))]
+    let only_push_services = !state.pushes_browsers_anywhere;
+    #[cfg(not(any(test, feature = "testkit")))]
+    let only_push_services = true;
     let (expo_client, vapid_keys) = (&expo_client, vapid_keys.as_ref());
     let subject = subject.as_str();
     let sends = devices.iter().map(|device| async move {
@@ -872,9 +882,10 @@ pub(crate) async fn handle_server_test_send(
         Ok(b) => b,
         Err(resp) => return resp,
     };
-    if let Err(refusal) = require_master_admin(&state, &headers, &request_id).await {
-        return refusal;
-    }
+    let admin = match require_master_admin(&state, &headers, &request_id).await {
+        Ok(admin) => admin,
+        Err(refusal) => return refusal,
+    };
     let channel = read_str_field(&body, &["channel"])
         .unwrap_or("")
         .to_ascii_lowercase();
@@ -905,7 +916,7 @@ pub(crate) async fn handle_server_test_send(
                     );
                 }
             };
-            send_server_test(&state, &phone, false, "en", &request_id).await
+            send_server_test(&state, &admin, &phone, false, "en", &request_id).await
         }
         "call" => {
             let raw_phone = read_str_field(&body, &["toPhone", "to"]).unwrap_or("");
@@ -919,7 +930,7 @@ pub(crate) async fn handle_server_test_send(
                     );
                 }
             };
-            send_server_test(&state, &phone, true, "en", &request_id).await
+            send_server_test(&state, &admin, &phone, true, "en", &request_id).await
         }
         _ => answers::exception_answer(
             ExceptionCode::BadDataException,

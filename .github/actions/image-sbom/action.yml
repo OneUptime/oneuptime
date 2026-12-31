@@ -30,7 +30,9 @@ runs:
   steps:
     - name: Install syft
       id: syft
-      uses: anchore/sbom-action/download-syft@v0
+      uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+      with:
+        syft-version: v1.58.0
 
     - name: Write the SBOM
       shell: bash
@@ -41,11 +43,14 @@ runs:
       run: |
         set -euo pipefail
         mkdir -p "${RUNNER_TEMP}/vulnerability-gate-sbom"
+        # CycloneDX 1.6, as generate_sboms.sh writes for the release.
         "${SYFT:-syft}" "docker:${IMAGE}" --quiet \
-          --output "cyclonedx-json=${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
+          --output "cyclonedx-json@1.6=${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
         node Scripts/Security/AddBundledOpenSsl.js \
           "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
         node Scripts/Security/AddRustCrates.js \
+          "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
+        node Scripts/Security/AddFping.js \
           "${NAME}" "${RUNNER_TEMP}/vulnerability-gate-sbom/${NAME}.cdx.json"
 
     - name: Keep it for the vulnerability gate

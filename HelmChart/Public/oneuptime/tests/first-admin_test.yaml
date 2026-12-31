@@ -223,13 +223,13 @@ tests:
                 key: admin-password
                 optional: true
 
-  # Every workload refuses it, as every one reads the runtime env
-  # (oneuptime.env.runtime). helm stops at the first template that fails, and
-  # helm-unittest names only that one: with the chart's defaults it is
-  # nginx's (tests/host_test.yaml says the same of host).
+  # Every workload that reads the runtime env (oneuptime.env.runtime) refuses
+  # it. helm stops at the first template that fails, and helm-unittest names
+  # only that one: migrate-job.yaml is the first template rendered with the
+  # full runtime env (nginx.yaml runs with WithoutIntegrations/WithoutNonPostgresDatastores).
   - it: firstAdmin.email without the Secret that holds the password is refused, saying what to do
     templates:
-      - templates/nginx.yaml
+      - templates/migrate-job.yaml
     set:
       firstAdmin.email: ada@example.com
     asserts:

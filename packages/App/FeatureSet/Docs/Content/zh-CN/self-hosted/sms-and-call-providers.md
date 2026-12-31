@@ -64,7 +64,7 @@ flowchart TB
 选择 **通话提供商** 卡片，选择相同或不同的语音提供商，输入其凭据，然后点击 **保存**。
 
 ### 测试投递
-使用页面上的 **发送测试短信** 和 **拨打测试电话** 确认端到端投递正常，再路由生产环境的值班计划。
+使用页面上的 **发送测试短信** 和 **拨打测试电话** 确认端到端投递正常，再路由生产环境的值班排班。
 :::
 
 ### 按项目覆盖
@@ -107,9 +107,9 @@ callProvider:
 > [!NOTE]
 > 在 Helm Chart 中，内联的 `smsProvider.secretsJson` 和 `callProvider.secretsJson` 值会存储在 `<release>-integrations` Secret 中，并通过 `secretKeyRef` 注入，而非以明文 Pod 环境变量形式传递。对于生产集群，请通过 `existingSecret.name` 传入外部管理的 Secret。
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### HTTP 模板的 OAuth 2.0 和令牌交换身份验证
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+对于需要短期令牌（例如 **Keycloak** OAuth 2.0 `client_credentials` 或 **Wazo `wazo-auth`** 登录令牌）的主权或受监管的 REST 短信和语音网关，请在 **HTTP 模板** 提供商的 **高级** 下配置 `tokenAuthMode`（`oauth2-client-credentials` 或 `custom-login`）、`tokenUrl`、`oauth2ClientId` / `oauth2ClientSecret`、`tokenResponseJsonPath` 和 `tokenHeaderName`。完整的 JSON 示例请参阅[离线隔离网络短信与语音通话](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-和令牌交换身份验证http-模板)。
 
 ## 投递回调
 
@@ -126,7 +126,7 @@ For sovereign or regulated REST SMS and voice gateways that require short-lived 
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP 语音网关 | 不适用 | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+对于 **AWS End User Messaging / SNS** 和 **Azure Communication Services**，OneUptime 会在您保存提供商时自动生成送达报告密钥（`<token>`），您也可以在 **高级** 下设置自定义的 **送达报告密钥**。打开已保存的提供商的设置即可复制完整的回调 URL，或在 `GLOBAL_SMS_PROVIDER_SECRETS_JSON` 中传入 `webhookVerifyToken`（AWS）/ `webhookSecret`（Azure）。
 
 Admin Dashboard 会读取服务器自身提供商的这些报告。如果一小时内有五条发往三个或更多号码的短信在提供商接受后仍未送达，它会显示短信发送失败，直到从同一号码发出的短信被送达。无法接通的电话也按同样方式计算。对于 Twilio，错误代码也会计入判断：请参阅[分别测试发送和回调](/docs/self-hosted/twilio-integration#4-分别测试发送和回调)。
 

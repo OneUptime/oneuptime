@@ -1,8 +1,8 @@
 //! The workflows that wait for what the server does itself (#17122), on the server as it is
 //! composed: its own workers move a page on, fire a burn rate rule and find a missed deadline,
 //! and each of them starts the workflow that listens for it. So does each new record, once, also
-//! where a server stopped while it created it (#18198), and an action item that is closed
-//! (#18694).
+//! where a server stopped while it created it (#18198), and an action item that is added
+//! (#16786) or closed (#18694).
 
 use std::sync::Arc;
 
@@ -28,7 +28,9 @@ use sqlx::PgPool;
 use tokio::sync::Notify;
 use uuid::Uuid;
 
-use crate::support::{composition, logged, on_a_stack_of_its_own, Services, TestResult, LIMIT};
+use crate::support::{
+    composition, logged, on_a_stack_of_its_own, queue_without_a_clock, Services, TestResult, LIMIT,
+};
 
 mod changes;
 
@@ -194,7 +196,7 @@ async fn what_the_servers_jobs_change_starts_the_workflows_that_wait_for_it() ->
         waiting.push((job, listen(&pool, project, trigger, columns).await?));
     }
 
-    workers::ensure_queue(&pool).await?;
+    queue_without_a_clock(&pool).await?;
     let jobs = workers::start(&comp).await?;
     for (job, workflow) in waiting {
         assert_eq!(runs_of(&pool, workflow).await?, 0, "{job}");
@@ -203,15 +205,7 @@ async fn what_the_servers_jobs_change_starts_the_workflows_that_wait_for_it() ->
             let run = WorkerJobContext::new(job, QueueName::Worker, json!({}), JobDeadline::none());
             handler.run(run).await?;
         }
-        // The server's own schedule may have taken the first of them: it ends in a moment.
-        let started = tokio::time::timeout(LIMIT, async {
-            while runs_of(&pool, workflow).await? == 0 {
-                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            }
-            runs_of(&pool, workflow).await
-        });
-        let runs = (started.await).map_err(|_| format!("{job} started no workflow"))??;
-        assert_eq!(runs, 1, "{job}");
+        assert_eq!(runs_of(&pool, workflow).await?, 1, "{job}");
     }
     comp.gate.begin_shutdown();
     let _report = tokio::time::timeout(LIMIT, jobs.driver).await???;
@@ -418,7 +412,7 @@ fn a_new_record_starts_its_workflow_once_whatever_its_create_meets() -> TestResu
         };
         let comp = composition(&services, &[]).await?;
         let pool = comp.datastores.postgres.clone();
-        workers::ensure_queue(&pool).await?;
+        queue_without_a_clock(&pool).await?;
         let project = seed_project(&pool).await?;
         let severity = seed_states_and_severity(&pool, project).await?;
         let jobs = workers::start(&comp).await?;
@@ -475,6 +469,62 @@ fn a_new_record_starts_its_workflow_once_whatever_its_create_meets() -> TestResu
     })
 }
 
+/// A resolved incident of `project`, whose postmortem gets action items.
+async fn seed_resolved_incident(
+    pool: &PgPool,
+    (project, severity): (Uuid, Uuid),
+    is_private: bool,
+) -> TestResult<Uuid> {
+    let incident = Uuid::new_v4();
+    execute(
+        pool,
+        format!(
+            r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "isPrivate",
+                   "currentIncidentStateId", "incidentSeverityId")
+               SELECT '{incident}', 1, '{project}', 'Checkout is down', 'incident-{incident}', {is_private},
+                      "_id", '{severity}'
+                 FROM "IncidentState" WHERE "projectId" = '{project}' AND "isResolvedState""#
+        ),
+    )
+    .await?;
+    Ok(incident)
+}
+
+/// A new action item starts the workflow that waits for one, which can file a ticket for it: the
+/// way to keep another tracker in step. An item of a private incident starts none, so its text
+/// stays in OneUptime.
+#[test]
+fn a_new_action_item_starts_the_workflow_that_waits_for_it() -> TestResult {
+    on_a_stack_of_its_own(|| async {
+        logged();
+        let Some(services) = Services::start().await? else {
+            return Ok(());
+        };
+        let comp = composition(&services, &[]).await?;
+        let pool = comp.datastores.postgres.clone();
+        workers::ensure_queue(&pool).await?;
+        let project = seed_project(&pool).await?;
+        let severity = seed_states_and_severity(&pool, project).await?;
+        let trigger = "incident-postmortem-action-item-on-create";
+        let workflow = listen(&pool, project, trigger, &[]).await?;
+        let service = comp.database.service();
+        for (is_private, title, runs) in [
+            (false, "Raise the pool", 1),
+            (false, "Tell the shops", 2),
+            (true, "Rotate the key", 2),
+        ] {
+            let incident = seed_resolved_incident(&pool, (project, severity), is_private).await?;
+            let item = json!({
+                "projectId": project, "incidentId": incident, "title": title, "priority": "High",
+            });
+            create(&service, "IncidentPostmortemActionItem", item).await?;
+            assert_eq!(runs_of(&pool, workflow).await?, runs, "{title}");
+        }
+        comp.gate.begin_shutdown();
+        Ok(())
+    })
+}
+
 /// A postmortem action item is closed by the pull request that did it or by a person, and each
 /// workflow that waits for it starts once: one that waits for any change, and one that waits for
 /// when it was closed. An item of a private incident starts none.
@@ -499,16 +549,12 @@ fn a_closed_action_item_starts_the_workflows_that_wait_for_it_once() -> TestResu
         let service = comp.database.service();
         let reads = FixPullRequestReads::new(pool.clone(), Arc::clone(&service));
         for (is_private, once_merged, once_closed) in [(false, 1, 2), (true, 2, 2)] {
-            let [incident, run, pull_request, merged, closed] = [(); 5].map(|()| Uuid::new_v4());
+            let incident = seed_resolved_incident(&pool, (project, severity), is_private).await?;
+            let [run, pull_request, merged, closed] = [(); 4].map(|()| Uuid::new_v4());
             execute(
                 &pool,
                 format!(
-                    r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug", "isPrivate",
-                           "currentIncidentStateId", "incidentSeverityId")
-                       SELECT '{incident}', 1, '{project}', 'Checkout is down', 'incident-{incident}', {is_private},
-                              "_id", '{severity}'
-                         FROM "IncidentState" WHERE "projectId" = '{project}' AND "isResolvedState";
-                       INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType")
+                    r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status", "codeFixTaskType")
                        VALUES ('{run}', 1, '{project}', 'CodeFix', 'Completed', 'CodeRequest');
                        INSERT INTO "AIAgentTaskPullRequest" ("_id", "version", "projectId", "aiRunId", "title",
                            "pullRequestState", "pullRequestNumber")

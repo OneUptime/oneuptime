@@ -2,13 +2,16 @@
 //! with what is below each of its sites, the map of a level, the search through all of them, and
 //! when work is planned on one.
 
+mod contents;
 mod rollup;
 mod uptime;
 
-use super::fleet::{devices_by_site, HealthCounts};
+pub(super) use contents::monitors_of_each_site;
+
+use super::fleet::HealthCounts;
 use super::reads::{
     answer, any_of, asked_site, id_in, ids_in, not_checked, related, text_in, MonitorStatus,
-    ProjectReads, Rows, Statuses, LIMIT_PER_PROJECT,
+    ProjectReads, Rows, StatusHealth, Statuses, LIMIT_PER_PROJECT,
 };
 use super::{assert_can_read, auth_project_request, now_of};
 use crate::state::CoreDomainState;
@@ -18,11 +21,12 @@ use axum::extract::{Query, State};
 use axum::http::HeaderMap;
 use axum::Json;
 use chrono::{DateTime, Duration, SecondsFormat, Utc};
+use contents::{AtSites, Contents};
 use ou_db_pg::PgRow;
 use ou_kubernetes::js_builtins::serialize_number;
 use ou_model_hooks::js;
 use ou_model_hooks::line_items::read_date;
-use rollup::{Place, Rollups};
+use rollup::{Place, Rollups, UnitStats};
 use serde::Serialize;
 use serde_json::{json, Map, Value};
 use std::cmp::Reverse;
@@ -35,8 +39,8 @@ const SEARCH_RESULT_LIMIT: u32 = 50;
 /// The most of a searched text that is looked for, and the most of its words.
 const MAX_SEARCH_TEXT_LENGTH: usize = 200;
 const MAX_SEARCH_WORDS: usize = 8;
-/// Below more sites than this, the devices of every site are counted rather than those of the
-/// sites named one by one.
+/// Below more sites than this, the devices and monitors of every site are counted rather than
+/// those of the sites named one by one.
 const MAX_SITES_NAMED: usize = 1_000;
 const UNNAMED_SITE: &str = "Unnamed site";
 
@@ -200,6 +204,30 @@ async fn sites_below(
     read_sites(reads, below).await
 }
 
+/// Those of `sites` that are `site` or below it: as the server reads them, for what whoever asks
+/// may read is counted alike whichever sites they may see.
+pub(super) async fn those_at_or_below(
+    reads: &ProjectReads,
+    site: &str,
+    sites: BTreeSet<String>,
+) -> Result<HashSet<String>, DomainError> {
+    if sites.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let query = json!({ "_id": any_of(sites) });
+    let columns = site_columns(&["parentSiteId", "materializedPath"]);
+    let sites = read_sites(&reads.of_server(), Rows::of(query, columns)).await?;
+    Ok(sites
+        .into_iter()
+        .filter(|other| {
+            other.id == site
+                || other.parent.as_deref() == Some(site)
+                || other.above().any(|id| id == site)
+        })
+        .map(|site| site.id)
+        .collect())
+}
+
 /// A link between two sites, and the monitor that says how it is.
 struct SiteLink {
     id: String,
@@ -262,8 +290,8 @@ fn status_name(status: &MonitorStatus) -> String {
 }
 
 /// The links as a page draws them. A link is there whether or not a monitor watches it, and has
-/// the colour of its monitor's status while that monitor is checked: afterwards the status is
-/// only what the last check saw.
+/// the colour of its monitor's status while that monitor is checked, for who may read monitors:
+/// afterwards the status is only what the last check saw.
 async fn views_of_links(
     reads: &ProjectReads,
     links: Vec<SiteLink>,
@@ -274,7 +302,7 @@ async fn views_of_links(
         .filter_map(|link| link.monitor.clone())
         .collect();
     let mut status_of: HashMap<String, String> = HashMap::new();
-    if !watching.is_empty() {
+    if !watching.is_empty() && reads.may_read("Monitor") {
         let select = json!({
             "_id": true,
             "currentMonitorStatusId": true,
@@ -325,8 +353,9 @@ struct Level {
     breadcrumb: Vec<Kind>,
     children: Vec<Child>,
     links: Vec<LinkView>,
-    /// The devices at the site itself, which are below none of its children.
+    /// The devices at the site itself, which are below none of its children, and its monitors.
     own_device_stats: HealthCounts,
+    own_monitor_stats: HealthCounts,
     device_scope: DeviceScope,
     children_truncated: bool,
     descendant_counts_truncated: bool,
@@ -352,7 +381,9 @@ struct Child {
     current_monitor_status: Option<SiteStatus>,
     child_site_count: i64,
     device_count: i64,
-    device_stats: HealthCounts,
+    /// What its status is rolled up from.
+    #[serde(flatten)]
+    contents: Contents,
     unit_stats: UnitStats,
     uptime_percent: Option<Percent>,
     daily_uptime_percent: Option<Percent>,
@@ -384,13 +415,6 @@ impl SiteStatus {
             is_operational_state: status.is_operational_state,
         }
     }
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct UnitStats {
-    total_units: i64,
-    operational_units: i64,
 }
 
 /// `POST /network-site/children`.
@@ -441,30 +465,19 @@ async fn level(
         of_level.contains(link.from.as_str()) && of_level.contains(link.to.as_str())
     });
 
-    let mut rollups = Rollups::of(&children, &below, &statuses);
-    let mut own_device_stats = HealthCounts::default();
-    // The devices of the sites in view, which the site itself is one of; from the top those are
-    // all that are at a site.
-    let in_view: Option<Vec<String>> = site
-        .map(|site| {
-            let below = below.iter().map(|site| site.id.clone());
-            std::iter::once(site.to_string()).chain(below).collect()
-        })
-        .filter(|sites: &Vec<String>| sites.len() <= MAX_SITES_NAMED);
-    for bucket in devices_by_site(reads, in_view.as_deref()).await? {
-        let Some(at) = &bucket.site_id else { continue };
-        let health = bucket.health(&statuses);
-        if site == Some(at) {
-            own_device_stats.add(health);
-        }
-        rollups.add_devices(at, health);
-    }
+    let rollups = Rollups::of(&children, &below, &statuses);
+    let at_sites = AtSites::read(reads, site, &below, &statuses).await?;
+    let own = site
+        .map(|site| at_sites.of_itself(site))
+        .unwrap_or_default();
+    let contents = at_sites.of_each(&children);
     let uptime = Uptime::read(reads, &children, days, now, &statuses).await?;
     let attached = json!({ "isArchived": false, "siteId": { "_type": "NotNull" } });
     let unattached = json!({ "isArchived": false, "siteId": { "_type": "IsNull" } });
     Ok(Level {
         links: views_of_links(reads, links, &statuses).await?,
-        own_device_stats,
+        own_device_stats: own.device_stats,
+        own_monitor_stats: own.monitor_stats,
         // Of the project, whatever the level: a page falls back to the map of the devices when
         // none is at a site, and not because this site has none.
         device_scope: DeviceScope {
@@ -475,7 +488,16 @@ async fn level(
         descendant_counts_truncated: below.len() >= LIMIT_PER_PROJECT as usize,
         children: children
             .iter()
-            .map(|child| view_of_child(child, &rollups, &uptime, &statuses))
+            .map(|child| {
+                let contents = contents.get(child.id.as_str()).copied();
+                view_of_child(
+                    child,
+                    contents.unwrap_or_default(),
+                    &rollups,
+                    &uptime,
+                    &statuses,
+                )
+            })
             .collect(),
         breadcrumb,
     })
@@ -483,6 +505,7 @@ async fn level(
 
 fn view_of_child(
     child: &Site,
+    contents: Contents,
     rollups: &Rollups<'_>,
     uptime: &Uptime,
     statuses: &Statuses,
@@ -497,12 +520,9 @@ fn view_of_child(
         longitude: child.longitude,
         current_monitor_status: status.map(SiteStatus::of),
         child_site_count: rollup.child_sites,
-        device_count: rollup.devices.total,
-        device_stats: rollup.devices,
-        unit_stats: UnitStats {
-            total_units: rollup.units,
-            operational_units: rollup.operational_units,
-        },
+        device_count: contents.device_stats.total,
+        contents,
+        unit_stats: rollup.units,
         uptime_percent: uptime.percent_of(child, &planned, uptime.from),
         // A bad day in a good month is hidden in the month's number.
         daily_uptime_percent: uptime.percent_of(child, &planned, uptime.to - DAY_IN_MS),
@@ -683,15 +703,21 @@ struct Marker {
     #[serde(serialize_with = "serialize_number")]
     longitude: f64,
     status_priority: i64,
+    /// Whether all it stands for that has a status is operational; nothing while none has one.
     is_operational: Option<bool>,
+    /// Whether any of it is offline: what is neither operational nor offline is degraded.
+    is_offline: bool,
     parent_breadcrumb: String,
     is_container: bool,
     /// It has no place of its own, and is shown in the middle of what is below it.
     is_derived_location: bool,
     located_descendant_count: i64,
     unlocated_descendant_count: i64,
-    total_units: i64,
-    operational_units: i64,
+    #[serde(flatten)]
+    units: UnitStats,
+    /// What its status is rolled up from.
+    #[serde(flatten)]
+    contents: Contents,
     child_site_count: i64,
 }
 
@@ -746,19 +772,26 @@ async fn draw_map(
     map.is_truncated = children.len().max(below.len()) >= LIMIT_PER_PROJECT as usize;
     below.retain(|other| Some(other.id.as_str()) != site);
     let statuses = reads.statuses().await?;
+    let at_sites = AtSites::read(reads, site, &below, &statuses).await?;
     if is_of_all {
         let names: HashMap<String, String> = below
             .iter()
             .filter_map(|site| Some((site.id.clone(), site.name.clone()?)))
             .collect();
+        let contents = at_sites.of_each(&below);
         map.sites = below
             .iter()
-            .filter_map(|site| marker_of_one(site, &names, &statuses))
+            .filter_map(|site| {
+                let contents = contents.get(site.id.as_str()).copied();
+                marker_of_one(site, contents.unwrap_or_default(), &names, &statuses)
+            })
             .collect();
     } else {
         let rollups = Rollups::of(&children, &below, &statuses);
+        let contents = at_sites.of_each(&children);
         for child in &children {
-            match marker_of_level(child, &rollups) {
+            let contents = contents.get(child.id.as_str()).copied();
+            match marker_of_level(child, contents.unwrap_or_default(), &rollups) {
                 Some(marker) => map.sites.push(marker),
                 None => map.unplaced_sites.push(child.kind()),
             }
@@ -779,36 +812,41 @@ async fn draw_map(
 /// A site by itself.
 fn marker_of_one(
     site: &Site,
+    contents: Contents,
     names: &HashMap<String, String>,
     statuses: &Statuses,
 ) -> Option<Marker> {
     let place = site.place()?;
     let status = site.status.as_ref().and_then(|id| statuses.get(id));
-    let is_operational = status.map(|status| status.is_operational_state);
-    let units = i64::from(site.is_unit_level);
+    let health = status.map(|status| status.health());
+    let mut units = UnitStats::default();
+    if site.is_unit_level {
+        units.add(health);
+    }
     Some(Marker {
         site: site.kind(),
         latitude: place.latitude,
         longitude: place.longitude,
         status_priority: status.map_or(0, |status| status.priority),
-        is_operational,
+        is_operational: is_operational(health),
+        is_offline: health == Some(StatusHealth::Offline),
         parent_breadcrumb: site.path_text(names),
         is_container: false,
         is_derived_location: false,
         located_descendant_count: 1,
         unlocated_descendant_count: 0,
-        total_units: units,
-        operational_units: if is_operational == Some(true) {
-            units
-        } else {
-            0
-        },
+        units,
+        contents,
         child_site_count: 0,
     })
 }
 
+fn is_operational(health: Option<StatusHealth>) -> Option<bool> {
+    health.map(|health| health == StatusHealth::Operational)
+}
+
 /// A site of the level with what is below it.
-fn marker_of_level(site: &Site, rollups: &Rollups<'_>) -> Option<Marker> {
+fn marker_of_level(site: &Site, contents: Contents, rollups: &Rollups<'_>) -> Option<Marker> {
     let rollup = rollups.of_child(&site.id)?;
     let (place, is_derived_location) = rollup.place()?;
     Some(Marker {
@@ -816,15 +854,16 @@ fn marker_of_level(site: &Site, rollups: &Rollups<'_>) -> Option<Marker> {
         latitude: place.latitude,
         longitude: place.longitude,
         status_priority: rollup.worst_priority,
-        is_operational: rollup.is_operational(),
+        is_operational: is_operational(rollup.worst_health),
+        is_offline: rollup.worst_health == Some(StatusHealth::Offline),
         // The page names the sites above the level already.
         parent_breadcrumb: String::new(),
         is_container: !site.is_unit_level,
         is_derived_location,
         located_descendant_count: rollup.located,
         unlocated_descendant_count: rollup.unlocated,
-        total_units: rollup.units,
-        operational_units: rollup.operational_units,
+        units: rollup.units,
+        contents,
         child_site_count: rollup.child_sites,
     })
 }

@@ -3,6 +3,7 @@ import * as LocalAuthentication from "expo-local-authentication";
 import {
   getBiometricEnabled,
   setBiometricEnabled as storeBiometricEnabled,
+  subscribeBiometricEnabled,
 } from "../storage/preferences";
 
 interface BiometricState {
@@ -68,8 +69,17 @@ export function useBiometric(): BiometricState {
 
     void check();
 
+    const unsubscribe: () => void = subscribeBiometricEnabled(
+      (enabled: boolean): void => {
+        if (active) {
+          setIsEnabled(enabled);
+        }
+      },
+    );
+
     return (): void => {
       active = false;
+      unsubscribe();
     };
   }, []);
 

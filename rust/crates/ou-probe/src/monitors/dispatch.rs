@@ -119,9 +119,12 @@ impl MonitorExecutor {
     }
 
     /// What a check of `port` asks when the server does not answer: a probe that cannot ping may
-    /// be at a provider that blocks port 25.
+    /// be at a provider that blocks port 25. Finding out asks mail servers on the internet, so a
+    /// probe told to ask nothing there (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`) does not.
     pub(super) fn smtp_egress_of(&self, port: u16) -> Option<&SmtpEgress> {
-        (port == SMTP_PORT && self.icmp.is_fallback_active()).then_some(&self.smtp_egress)
+        let is_asked =
+            port == SMTP_PORT && self.online_check.is_enabled() && self.icmp.is_fallback_active();
+        is_asked.then_some(&self.smtp_egress)
     }
 
     pub(super) async fn execute_port_step(
@@ -403,10 +406,34 @@ impl MonitorExecutor {
             self.retry_limit,
             DEFAULT_DNS_RETRIES,
         );
-        // Without a server, the system's nameservers are asked, each in turn.
+        // Without a server, the system's nameservers are asked, each in turn — except on
+        // multi-tenant hosted probes (`!allow_private_networks`), where `/etc/resolv.conf`
+        // points to OneUptime's internal cluster/VPC DNS resolver; there we filter out private
+        // resolvers and fall back to public recursive resolvers (`1.1.1.1`, `8.8.8.8`).
         // Accept `ip:port`, `[ipv6]:port`, or `host:port` embedded in `hostname` (#21667).
         let (parsed_server_host, servers) = if resolver_str.is_empty() {
-            (None, Ok(system_dns_servers(&self.resolv_conf_path).await))
+            let sys_servers = system_dns_servers(&self.resolv_conf_path).await;
+            let effective = match &self.target_policy {
+                Some(policy) if !policy.allow_private_networks => {
+                    let public_sys: Vec<SocketAddr> = sys_servers
+                        .into_iter()
+                        .filter(|addr| {
+                            let ip_text = addr.ip().to_string();
+                            policy.validate_host_and_ips(&ip_text, &[addr.ip()]).is_ok()
+                        })
+                        .collect();
+                    if public_sys.is_empty() {
+                        vec![
+                            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(1, 1, 1, 1)), 53),
+                            SocketAddr::new(IpAddr::V4(Ipv4Addr::new(8, 8, 8, 8)), 53),
+                        ]
+                    } else {
+                        public_sys
+                    }
+                }
+                _ => sys_servers,
+            };
+            (None, Ok(effective))
         } else {
             let (server_host, server_port) = parse_host_port(resolver_str, port);
             let look_up = self.resolve_server_addr(

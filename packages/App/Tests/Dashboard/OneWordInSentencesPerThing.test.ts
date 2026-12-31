@@ -2,6 +2,7 @@
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { scanSourceText } from "../../FeatureSet/Dashboard/scripts/i18n/ExtractStrings";
 import { PairedLine, pairedLines } from "../FeatureSet/Docs/DocsLinePairing";
 import {
   isWordedInDashboardLocale,
@@ -13,6 +14,7 @@ import {
   LOCALE_FOLDERS,
   LocaleFolder,
   ONE_WORD_RULES,
+  RUNNER_OLD_NAMES,
   SentenceRule,
   foldersOf,
 } from "Common/Tests/Helpers/OneWordPerThingRules";
@@ -166,6 +168,67 @@ describe("the check of the sentences", () => {
     expect(traditionalChinese.dropped.test("執行器")).toBe(true);
   });
 
+  test("knows a Runner's old name, runbook agent, in every language, and lets the AI agents be (#22161)", () => {
+    const calledARunbookAgent: Readonly<Record<string, string>> = {
+      da: "Version af runbook-agent",
+      de: "Prüfen Sie unter Runbooks → Runbook-Agents den Runbook-Agenten",
+      es: "Restablecer clave del agente de runbook",
+      fa: "عامل‌های رانبوک",
+      fr: "Les étapes qui ne choisissent aucun agent Runbook",
+      hi: "Runbook एजेंट विवरण",
+      it: "Dettagli dell'agente Runbook",
+      ja: "Runbook エージェント",
+      ko: "런북 에이전트 키 재설정",
+      nl: "Runbook-agentsleutel opnieuw instellen",
+      no: "Vis nøkkelen til denne runbook-agenten",
+      pt: "Detalhes do Agente de Runbook",
+      ru: "Статус агента сценария",
+      sv: "Runbook-agentens status ändrades",
+      "zh-CN": "没有运行手册代理。",
+      "zh-TW": "操作手冊代理程式",
+    };
+    // Things of their own, beside a Runner: AI agents, and the Kubernetes agent.
+    const anotherAgent: Readonly<Record<string, string>> = {
+      da: "Kubernetes-agenten og AI-agenter",
+      de: "der KI-Agent und der Kubernetes-Agent",
+      es: "Agentes de IA y runbooks",
+      fa: "عامل هوش مصنوعی و رانبوک‌ها",
+      fr: "Un agent IA exécute un runbook",
+      hi: "AI एजेंट और रनबुक",
+      it: "Agenti IA e runbook",
+      ja: "AI エージェントと Runbook",
+      ko: "AI 에이전트와 런북",
+      nl: "AI-agenten en runbooks",
+      no: "KI-agenter og runbooks",
+      pt: "Agentes de IA e runbooks",
+      ru: "Агенты ИИ и сборники инструкций",
+      sv: "AI-agenter och runbooks",
+      "zh-CN": "AI 代理和运行手册",
+      "zh-TW": "AI 代理和運行手冊",
+    };
+
+    expect(Object.keys(RUNNER_OLD_NAMES).sort()).toEqual(
+      Object.keys(calledARunbookAgent).sort(),
+    );
+
+    for (const [language, oldName] of Object.entries(RUNNER_OLD_NAMES)) {
+      expect({
+        language,
+        old: oldName.test(calledARunbookAgent[language]!),
+        another: oldName.test(anotherAgent[language]!),
+        now: oldName.test("Runner, Runners, Runner-ы"),
+      }).toEqual({ language, old: true, another: false, now: false });
+
+      // Every language that has an old name to drop is held to Runner.
+      const rule: SentenceRule = RULES.find((held: SentenceRule) => {
+        return held.language === language && held.thing === "Runners";
+      })!;
+
+      expect(rule.dropped.test(calledARunbookAgent[language]!)).toBe(true);
+      expect(rule.word.test("Runner")).toBe(true);
+    }
+  });
+
   const ruleOf: (language: string, thing: string) => SentenceRule = (
     language: string,
     thing: string,
@@ -240,6 +303,8 @@ describe("the check of the sentences", () => {
     // An English that names an alarm too keeps the German Alarm for it.
     expect(german.except!.test("Alarm sound for critical alerts")).toBe(true);
     expect(german.except!.test("Alertmanager alerts")).toBe(true);
+    // A page is ein Alarm, and a phone rings it as a critical alert.
+    expect(german.except!.test("Pages ring with critical alerts")).toBe(true);
     expect(german.except!.test("Create Alert")).toBe(false);
 
     expect(swedish.dropped.test("Nya aviseringar")).toBe(true);
@@ -248,6 +313,39 @@ describe("the check of the sentences", () => {
     expect(swedish.except!.test("Alert notification settings")).toBe(true);
     expect(swedish.except!.test("Turn on critical alerts")).toBe(true);
     expect(swedish.except!.test("Create Alert")).toBe(false);
+  });
+
+  test("lets German say aktiv for a state that is up, and keep what another program prints (#21832)", () => {
+    const german: SentenceRule = ruleOf("de", "Up");
+
+    expect(german.english.test("Each device shows Up or Down")).toBe(true);
+    expect(german.dropped.test("sein Status wird Up oder Ausgefallen")).toBe(
+      true,
+    );
+    expect(german.dropped.test("sein Status wird Aktiv oder Ausgefallen")).toBe(
+      false,
+    );
+    // OpenTelemetry's up-down counter is no state.
+    expect(german.dropped.test("ein Up-Down-Zähler")).toBe(false);
+
+    for (const english of [
+      "OSDs Up",
+      "Up/in matrix across {{count}} OSDs.",
+      "Up or down, in or out, with the usage of each OSD.",
+      "The {{containerName}} container should be listed and Up.",
+      "Guest Not Backed Up",
+      "Click Compose Up",
+      "the colour for its status (Up, Down or Unknown)",
+    ]) {
+      expect({ english, except: german.except!.test(english) }).toEqual({
+        english,
+        except: true,
+      });
+    }
+
+    expect(german.except!.test("Up means enabled with a working link")).toBe(
+      false,
+    );
   });
 
   test("lets Dutch and Danish say an alert one way, and keep the words that name something else (#13441)", () => {
@@ -283,6 +381,7 @@ describe("the check of the sentences", () => {
     expect(danish.dropped.test("Valgfri alarmering")).toBe(false);
     // An English that names a real alarm too keeps the Danish alarm for it.
     expect(danish.except!.test("Alarm sound for critical alerts")).toBe(true);
+    expect(danish.except!.test("Pages ring with critical alerts")).toBe(true);
     expect(danish.except!.test("Linked Alerts")).toBe(false);
   });
 
@@ -368,6 +467,236 @@ describe("the check of the sentences", () => {
     );
   });
 
+  test("lets no language call Discard its word for cancel or ignore (#22195)", () => {
+    // Each language's Discard Changes, as it was and as it is now.
+    const discardChanges: ReadonlyArray<[string, string, string]> = [
+      ["fa", "نادیده گرفتن تغییرها", "دور ریختن تغییرها"],
+      ["fr", "Annuler les modifications", "Abandonner les modifications"],
+      ["hi", "परिवर्तन रद्द करें", "परिवर्तन छोड़ें"],
+      ["it", "Annulla modifiche", "Scarta modifiche"],
+      ["ko", "변경 사항 취소", "변경 사항 버리기"],
+      ["nl", "Wijzigingen negeren", "Wijzigingen verwerpen"],
+      ["ru", "Отменить изменения", "Отбросить изменения"],
+    ];
+
+    for (const [language, before, now] of discardChanges) {
+      const rule: SentenceRule = ruleOf(language, "Discard");
+
+      expect({
+        language,
+        before: rule.dropped.test(before),
+        now: rule.dropped.test(now),
+        word: rule.word.test(now),
+      }).toEqual({ language, before: true, now: false, word: true });
+
+      expect(rule.english.test("Discard unsaved changes?")).toBe(true);
+      expect(rule.english.test("{{count}} messages discarded")).toBe(true);
+      expect(rule.except!.test("Discard them, or cancel to go back")).toBe(
+        true,
+      );
+      expect(rule.except!.test("Discard Changes")).toBe(false);
+    }
+  });
+
+  test("lets Dutch and Chinese declare an incident one way, and code declare its own (#22195)", () => {
+    const dutch: SentenceRule = ruleOf("nl", "Declare");
+    const chinese: SentenceRule = ruleOf("zh-CN", "Declare");
+
+    expect(dutch.english.test("Declared By")).toBe(true);
+    expect(dutch.dropped.test("Verklaard door")).toBe(true);
+    expect(dutch.dropped.test("Verklaar een nieuw incident")).toBe(true);
+    expect(dutch.dropped.test("Gemeld door")).toBe(false);
+    // Code declares a resource, and a rule explains nothing.
+    expect(dutch.dropped.test("Gedeclareerd in {{tool}}")).toBe(false);
+
+    expect(chinese.dropped.test("宣布事件")).toBe(true);
+    expect(chinese.dropped.test("宣告新事件")).toBe(true);
+    expect(chinese.dropped.test("声明事件")).toBe(false);
+    // A status page's announcement is announced.
+    expect(
+      chinese.except!.test("Announce a problem without declaring an incident"),
+    ).toBe(true);
+    expect(chinese.except!.test("Declare Incident")).toBe(false);
+  });
+
+  test("lets Hindi say an owner and a schedule one way each, and keep the words beside them (#22195)", () => {
+    const owners: SentenceRule = ruleOf("hi", "Owners");
+    const schedules: SentenceRule = ruleOf("hi", "Schedules");
+
+    expect(owners.english.test("Owner Teams")).toBe(true);
+    expect(owners.english.test("Ownership")).toBe(true);
+    expect(owners.dropped.test("मालिक टीमें")).toBe(true);
+    expect(owners.dropped.test("ओनर अपडेट")).toBe(true);
+    expect(owners.dropped.test("स्वामी टीमें")).toBe(false);
+    // Proprietary, and the device owner of Android.
+    expect(owners.dropped.test("मालिकाना SDK")).toBe(false);
+    expect(owners.dropped.test("डिवाइस ओनर")).toBe(false);
+
+    expect(schedules.dropped.test("ऑन-कॉल अनुसूची")).toBe(true);
+    expect(schedules.dropped.test("ऑन-कॉल अनुसूचियों में")).toBe(true);
+    expect(schedules.dropped.test("ऑन-कॉल शेड्यूल")).toBe(false);
+    // Scheduled maintenance is another word.
+    expect(schedules.dropped.test("अनुसूचित रखरखाव")).toBe(false);
+  });
+
+  test("lets Chinese and Russian name a private note one way, and explain it as an internal one (#22195)", () => {
+    const simplified: SentenceRule = ruleOf("zh-CN", "Private Notes");
+    const traditional: SentenceRule = ruleOf("zh-TW", "Private Notes");
+    const russian: SentenceRule = ruleOf("ru", "Private Notes");
+
+    expect(simplified.dropped.test("编辑私有备注")).toBe(true);
+    expect(simplified.dropped.test("添加私密注释")).toBe(true);
+    expect(simplified.dropped.test("编辑私密备注")).toBe(false);
+    expect(simplified.dropped.test("私密备注（内部备注）")).toBe(false);
+
+    expect(traditional.dropped.test("新增私人註記")).toBe(true);
+    expect(traditional.dropped.test("新增私人備註")).toBe(false);
+
+    expect(russian.dropped.test("Добавить личную заметку")).toBe(true);
+    expect(russian.dropped.test("её закрытая заметка")).toBe(true);
+    expect(russian.dropped.test("Добавить приватную заметку")).toBe(false);
+    // "Публичные" holds "личные" in it.
+    expect(russian.dropped.test("Публичные заметки")).toBe(false);
+    expect(russian.dropped.test("Внутренняя заметка")).toBe(false);
+  });
+
+  test("lets each language name an on-call schedule one way, and other schedules another (#22195)", () => {
+    // Each language's word before, and now: "the on-call schedule", or a text about one.
+    const onCallSchedules: ReadonlyArray<[string, string, string]> = [
+      ["da", "Ejer af vagttidsplan", "Ejer af vagtplan"],
+      ["de", "Bereitschaftszeitplan löschen", "Bereitschaftsplan löschen"],
+      ["es", "calendario de guardias", "programación de guardia"],
+      ["fa", "برنامهٔ آنکال", "زمان‌بندی آنکال"],
+      ["fr", "la planification d'astreinte", "le planning d'astreinte"],
+      ["it", "calendario di reperibilità", "pianificazione di reperibilità"],
+      ["ko", "온콜 일정", "온콜 스케줄"],
+      ["nl", "bereikbaarheidsschema", "bereikbaarheidsrooster"],
+      ["no", "vakttidsplan-eier", "vaktplan-eier"],
+      ["pt", "agendamento de plantão", "escala de plantão"],
+      ["ru", "график дежурств", "расписание дежурств"],
+      ["zh-CN", "值班计划", "值班排班"],
+      ["zh-TW", "待命排程", "待命排班"],
+    ];
+
+    for (const [language, before, now] of onCallSchedules) {
+      const rule: SentenceRule = ruleOf(language, "On-Call Schedules");
+
+      expect({
+        language,
+        before: rule.dropped.test(before),
+        now: rule.dropped.test(now),
+        word: rule.word.test(now),
+      }).toEqual({ language, before: true, now: false, word: true });
+    }
+
+    // Every language held to one name is tried here.
+    expect(
+      RULES.filter((rule: SentenceRule): boolean => {
+        return rule.thing === "On-Call Schedules";
+      })
+        .map((rule: SentenceRule): string => {
+          return rule.language;
+        })
+        .sort(),
+    ).toEqual(
+      onCallSchedules
+        .map(([language]: [string, string, string]): string => {
+          return language;
+        })
+        .sort(),
+    );
+  });
+
+  test("tells an on-call schedule from a schedule something runs on, by what its English speaks of", () => {
+    const german: SentenceRule = ruleOf("de", "On-Call Schedules");
+    const names: (english: string) => boolean = (english: string): boolean => {
+      return german.english.test(english) && !german.except!.test(english);
+    };
+
+    for (const english of [
+      "On-Call Schedule Owner",
+      "Every shift you hold on this project's schedules.",
+      "Add people, a team or a schedule to each escalation rule",
+      "The schedule has no layers yet",
+      "Nobody is next in the rotation of schedule {{name}}.",
+      "An override on a schedule stays with the schedule",
+    ]) {
+      expect({ english, onCall: names(english) }).toEqual({
+        english,
+        onCall: true,
+      });
+    }
+
+    for (const english of [
+      "Report Schedule",
+      "Backed up on a schedule.",
+      "Put this runbook on a schedule",
+      // A layer's section of its form: how the turns go, not the schedule.
+      "Rotation schedule",
+      "Sigma rules that run on a schedule, and open alerts that page on-call.",
+      "Links refresh on the calendar app's own schedule, with your on-call shifts.",
+      "Declare an incident, schedule maintenance, see who is on call",
+      // A placeholder's name and a link's address say nothing to a reader.
+      "Mentions whoever is on call in {{schedules}}",
+      "See [Holidays](/docs/on-call/schedules#holidays)",
+    ]) {
+      expect({ english, onCall: names(english) }).toEqual({
+        english,
+        onCall: false,
+      });
+    }
+
+    // Words that mean something else beside an on-call schedule keep their place.
+    const kept: ReadonlyArray<[string, string]> = [
+      ["es", "fuera del horario de guardia de la programación"],
+      ["es", "durante el horario laboral"],
+      ["it", "i tuoi turni di reperibilità"],
+      ["ko", "일정한 차이"],
+      ["zh-CN", "计划维护"],
+      ["zh-CN", "计划内维护"],
+      ["zh-TW", "排程維護"],
+    ];
+
+    for (const [language, text] of kept) {
+      expect({
+        text,
+        dropped: ruleOf(language, "On-Call Schedules").dropped.test(text),
+      }).toEqual({ text, dropped: false });
+    }
+
+    // A calendar's event is 일정, and a feed's text may name both.
+    expect(
+      ruleOf("ko", "On-Call Schedules").except!.test(
+        "One calendar event per shift, on every schedule",
+      ),
+    ).toBe(true);
+  });
+
+  test("lets Traditional Chinese say on call one way, and Dutch an on-call policy", () => {
+    const chinese: SentenceRule = ruleOf("zh-TW", "On-Call");
+    const dutch: SentenceRule = ruleOf("nl", "On-Call Policies");
+
+    expect(chinese.english.test("Page whoever is on call")).toBe(true);
+    expect(chinese.dropped.test("呼叫值班人員")).toBe(true);
+    expect(chinese.dropped.test("呼叫待命人員")).toBe(false);
+    // A turn in a rotation is another word.
+    expect(chinese.dropped.test("輪值中的下一位")).toBe(false);
+
+    for (const before of [
+      "bereikbaarheidsdienstbeleid",
+      "oproepdienstbeleid",
+      "piketbeleid",
+      "dienstroosterbeleid",
+    ]) {
+      expect({ before, dropped: dutch.dropped.test(before) }).toEqual({
+        before,
+        dropped: true,
+      });
+    }
+
+    expect(dutch.dropped.test("bereikbaarheidsbeleid")).toBe(false);
+  });
+
   test("reads a plural form's key by its English", () => {
     expect(englishOf("Sync Criteria to {{count}} Linked Monitors_one")).toBe(
       "Sync Criteria to {{count}} Linked Monitors",
@@ -392,6 +721,73 @@ describe("a thing's sentences in each language", () => {
     (_language: string, _thing: string, rule: SentenceRule) => {
       expect(stillDropped(rule)).toEqual([]);
       expect(sayingTheWord(rule)).toBeGreaterThan(10);
+    },
+  );
+});
+
+/*
+ * ONE PAGE SAYS ONE WORD, WHERE A LANGUAGE STILL SAYS TWO (#21832).
+ *
+ * German says Dienst for a service: the menu's Services is "Dienste". An
+ * OpenStack cloud's Overview headed its card "Dienste", said "jedes
+ * OpenStack-Services" under it and ended in "Alle Services ansehen", beside a
+ * tile that counted "{{count}} Services ausgefallen". OpenStack's other pages
+ * still say Service in most of their sentences, so German has no rule for the
+ * thing yet, and what is read here is this page, from its own source: a page
+ * joins the list as its sentences are reworded.
+ */
+describe("a page that names a thing its language still names two ways elsewhere", () => {
+  const SERVICE: RegExp = /\bservices?\b/i;
+  const DIENST: RegExp = /Dienst/;
+
+  const PAGES: ReadonlyArray<[string, ReadonlyArray<string>]> = [
+    [
+      "an OpenStack cloud's Overview",
+      [
+        "Pages/OpenStack/View/Index.tsx",
+        "Components/OpenStack/OpenStackServicesCard.tsx",
+      ],
+    ],
+  ];
+
+  test.each(PAGES)(
+    "%s says Dienst for a service in German",
+    (_page: string, files: ReadonlyArray<string>) => {
+      const german: Record<string, string> = readDashboardLocale("de");
+      const keys: Set<string> = new Set<string>();
+
+      for (const file of files) {
+        const source: string = `packages/App/FeatureSet/Dashboard/src/${file}`;
+
+        for (const found of scanSourceText(
+          source,
+          fs.readFileSync(
+            path.resolve(__dirname, "../../../..", source),
+            "utf8",
+          ),
+          { kind: "ui" },
+        ).strings) {
+          if (SERVICE.test(found.text.replace(NOT_WORDS, " "))) {
+            keys.add(found.text);
+
+            if (found.pluralOne !== undefined) {
+              keys.add(`${found.text}_one`);
+            }
+          }
+        }
+      }
+
+      expect(keys.size).toBeGreaterThan(5);
+
+      for (const key of keys) {
+        const words: string = (german[key] || "").replace(NOT_WORDS, " ");
+
+        expect({
+          key,
+          dienst: DIENST.test(words),
+          service: SERVICE.test(words),
+        }).toEqual({ key, dienst: true, service: false });
+      }
     },
   );
 });
@@ -1138,6 +1534,71 @@ const DASHBOARD_LOCALE_LANGUAGES: Array<string> = fs
   .map((file: string): string => {
     return file.replace(/\.json$/, "");
   });
+
+/*
+ * A KUBERNETES DEPLOYMENT HAS ONE WORD ON ITS PAGES (#22195).
+ *
+ * The Deployments list, its description, its empty state, the kind on a
+ * workload and a deployment's events named it two or three ways in most
+ * languages: German titled the list Deployments and the kind Bereitstellung,
+ * its word for provisioning, Spanish listed "despliegues" and found no
+ * "deployments". Its English is any other deployment's too, a release's
+ * (deployment annotations, a freeze), so its pages' own texts are read, not
+ * every text that names one.
+ */
+const DEPLOYMENT_WORDS: Readonly<Record<string, RegExp>> = {
+  // Arabic and Persian keep Kubernetes's own name for it.
+  ar: /Deployment/,
+  da: /udrulning/i,
+  de: /Deployment/,
+  es: /despliegue/i,
+  fa: /Deployment/,
+  fr: /déploiement/i,
+  hi: /डिप्लॉयमेंट/,
+  it: /distribuzion/i,
+  ja: /Deployment/,
+  ko: /배포/,
+  nl: /implementatie/i,
+  no: /utrulling/i,
+  pt: /implantaç/i,
+  ru: /развёртыван/i,
+  sv: /distribution/i,
+  "zh-CN": /部署/,
+  "zh-TW": /部署/,
+};
+
+const DEPLOYMENT_TEXTS: ReadonlyArray<string> = [
+  "Deployment",
+  "Deployments",
+  "Deployment Events",
+  "All deployments running in this cluster.",
+  "Deployments in selected clusters or namespaces.",
+  "No deployments found",
+  "{{count}} deployments",
+];
+
+describe("a Kubernetes Deployment on its pages", () => {
+  test("every language of the Dashboard has its word", () => {
+    expect(["en", ...Object.keys(DEPLOYMENT_WORDS)].sort()).toEqual(
+      [...DASHBOARD_LOCALE_LANGUAGES].sort(),
+    );
+  });
+
+  test.each(Object.keys(DEPLOYMENT_WORDS))(
+    "%s names it with one word in the list, its empty state, the kind and the events",
+    (language: string) => {
+      const words: Record<string, string> = readDashboardLocale(language);
+
+      expect(
+        DEPLOYMENT_TEXTS.filter((key: string): boolean => {
+          return !DEPLOYMENT_WORDS[language]!.test(words[key] || "");
+        }).map((key: string): string => {
+          return `${key} → ${words[key]}`;
+        }),
+      ).toEqual([]);
+    },
+  );
+});
 
 describe("the states a page draws side by side", () => {
   test.each(DASHBOARD_LOCALE_LANGUAGES)(

@@ -74,6 +74,32 @@ const OTLP_HTTP_FORBIDDEN_SETTINGS: [&str; 5] = [
     "profiles_endpoint",
     "auth",
 ];
+/// Strict allowlist of permitted top-level keys on an `otlphttp` / `otlp_http` exporter so
+/// `confighttp.ClientConfig` fields such as `cookies`, `middlewares` or alternate endpoints cannot
+/// send telemetry or keys elsewhere. `tls` and `proxy_url` are how a host with a private
+/// certificate, or behind a proxy, reaches OneUptime at all.
+const OTLP_HTTP_ALLOWED_SETTINGS: [&str; 20] = [
+    "endpoint",
+    "headers",
+    "compression",
+    "compression_params",
+    "timeout",
+    "retry_on_failure",
+    "sending_queue",
+    "encoding",
+    "read_buffer_size",
+    "write_buffer_size",
+    "max_idle_conns",
+    "max_idle_conns_per_host",
+    "max_conns_per_host",
+    "idle_conn_timeout",
+    "disable_keep_alives",
+    "http2_read_idle_timeout",
+    "http2_ping_timeout",
+    "force_attempt_http2",
+    "tls",
+    "proxy_url",
+];
 const TOKEN_HEADER: &str = "x-oneuptime-token";
 /// How deep and how big a config may be. A collector config is a few levels deep and a few
 /// hundred nodes; these bound the walk for anything else.
@@ -386,6 +412,12 @@ impl Checker {
     /// a file. Exporter headers are where the key may be.
     fn visit(&mut self, node: &Node, path: &str, depth: usize, at: &Walked) {
         if let Some(key) = &at.key {
+            if key == "<<" {
+                self.add(
+                    path,
+                    "YAML merge keys (<<) are not supported. Write the settings out in full.",
+                );
+            }
             self.check_text(key, path, depth, at, true);
             let is_component_setting = depth >= 3
                 && at
@@ -397,6 +429,25 @@ impl Checker {
                     path,
                     "Settings that read a file and send its contents are not allowed in a config OneUptime sends to hosts.",
                 );
+            }
+            // Enforce per-component forbidden settings (such as `journalctl_path`) recursively
+            // at any depth within the component subtree, not just top-level keys.
+            if depth >= 4 {
+                if let (Some(kind), Some(component)) = (
+                    at.section.as_deref().and_then(ComponentKind::from_section),
+                    at.component.as_deref(),
+                ) {
+                    if let Some(allowed) =
+                        allowed_component_type(kind, component_type_from_id(component))
+                    {
+                        if forbidden_component_settings(allowed).contains(&key.as_str()) {
+                            self.add(
+                                path,
+                                "This setting is not allowed in a config OneUptime sends to hosts.",
+                            );
+                        }
+                    }
+                }
             }
         }
         if let Some(text) = node.as_str() {
@@ -536,11 +587,16 @@ fn check_oneuptime_exporter(path: &str, settings: &Node, checker: &mut Checker) 
             ),
         );
     }
-    for setting in OTLP_HTTP_FORBIDDEN_SETTINGS {
-        if settings.get(setting).is_some() {
+    for (key, _) in settings.entries() {
+        if OTLP_HTTP_FORBIDDEN_SETTINGS.contains(&key.as_str()) {
             checker.add(
-                &join_path(path, setting),
+                &join_path(path, key),
                 "This setting would send data somewhere else, and is not allowed.",
+            );
+        } else if !OTLP_HTTP_ALLOWED_SETTINGS.contains(&key.as_str()) {
+            checker.add(
+                &join_path(path, key),
+                "This setting is not allowed on an otlphttp exporter in a config OneUptime sends to hosts.",
             );
         }
     }
@@ -944,20 +1000,41 @@ service:
         );
         let bare = VALID.replace(
             "collection_interval: 30s",
-            "collection_interval: $HOME and $$literal",
+            "collection_interval: $HOSTNAME and $$literal",
         );
         assert_eq!(problems(&bare), Vec::<(String, String)>::new());
+        let of_the_host = VALID.replace(
+            "collection_interval: 30s",
+            "collection_interval: ${env:APP_INTERVAL}",
+        );
+        assert_eq!(problems(&of_the_host), Vec::<(String, String)>::new());
         let with_default = VALID.replace(
             "collection_interval: 30s",
-            "collection_interval: ${env:INTERVAL:-30s}",
+            "collection_interval: ${env:OTEL_INTERVAL:-30s}",
         );
         assert_eq!(problems(&with_default), Vec::<(String, String)>::new());
+        let its_way = VALID.replace(
+            "    headers:\n",
+            "    proxy_url: http://proxy.example:8080\n    tls:\n      ca_file: /etc/ssl/own.pem\n    headers:\n",
+        );
+        assert_eq!(problems(&its_way), Vec::<(String, String)>::new());
+        let cookies = VALID.replace(
+            "    headers:\n",
+            "    cookies:\n      enabled: true\n    headers:\n",
+        );
+        assert_eq!(
+            paths(&cookies),
+            vec!["exporters.otlphttp.cookies".to_string()]
+        );
         let nested_default = VALID.replace(
             "collection_interval: 30s",
-            "collection_interval: ${env:INTERVAL:-${file:/x}}",
+            "collection_interval: ${env:OTEL_INTERVAL:-${file:/x}}",
         );
         assert_eq!(paths(&nested_default).len(), 1);
-        let unclosed = VALID.replace("collection_interval: 30s", "collection_interval: ${env:A");
+        let unclosed = VALID.replace(
+            "collection_interval: 30s",
+            "collection_interval: ${env:OTEL_A",
+        );
         assert_eq!(paths(&unclosed), Vec::<String>::new());
         let unclosed_file =
             VALID.replace("collection_interval: 30s", "collection_interval: ${file:/a");

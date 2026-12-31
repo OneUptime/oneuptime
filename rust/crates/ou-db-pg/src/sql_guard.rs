@@ -107,6 +107,15 @@ fn is_escape_string_prefix(chars: &[char], quote_index: usize) -> bool {
             .is_none_or(|prev| !is_pg_ident_char(chars[prev]))
 }
 
+fn is_unicode_ident_prefix(chars: &[char], quote_index: usize) -> bool {
+    quote_index >= 2
+        && chars[quote_index - 1] == '&'
+        && matches!(chars[quote_index - 2], 'U' | 'u')
+        && quote_index
+            .checked_sub(3)
+            .is_none_or(|prev| !is_pg_ident_char(chars[prev]))
+}
+
 fn scan_quoted(
     chars: &[char],
     out: &mut String,
@@ -191,7 +200,13 @@ pub fn scan_postgres_sql(sql: &str, handling: PgSqlLiteralHandling) -> Result<St
             if depth > 0 {
                 return Err("Unterminated block comment in SQL statement.".to_string());
             }
-        } else if matches!(current, '\'' | '"' | '`') {
+        } else if matches!(current, '\'' | '"') {
+            if current == '"' && is_unicode_ident_prefix(&chars, index) {
+                return Err(
+                    "PostgreSQL Unicode-escaped identifiers (U&\"...\") are not allowed in read-only SQL queries."
+                        .to_string(),
+                );
+            }
             let is_escape = current == '\''
                 && (escape_cont == EscapeContinuation::ReadyAfterNewline
                     || is_escape_string_prefix(&chars, index));
@@ -366,6 +381,21 @@ mod tests {
         assert!(blank_strings.contains(r#""pg_read_file""#));
         assert!(!blank_strings.contains("/etc/passwd"));
         assert!(!blank_strings.contains("pg_read_file()"));
+
+        // Unicode-escaped identifiers (U&"...") fail closed across all handling modes.
+        for unicode_ident in [
+            r#"SELECT U&"pg_read_\0066ile"('/etc/passwd')"#,
+            r#"SELECT u&"\0064blink_exec"('host=127.0.0.1', 'SELECT 1')"#,
+        ] {
+            assert!(
+                strip_postgres_literals_and_comments(unicode_ident).is_err(),
+                "{unicode_ident}"
+            );
+            assert!(
+                strip_postgres_comments_and_string_literals(unicode_ident).is_err(),
+                "{unicode_ident}"
+            );
+        }
         Ok(())
     }
 
@@ -418,6 +448,16 @@ mod tests {
         // Positional parameters beginning with an ASCII digit are never dollar-quote tags.
         let param = strip_postgres_literals_and_comments("SELECT $1 + $2")?;
         assert!(param.contains("$1") && param.contains("$2"), "{param}");
+
+        // R5-AUTH-001: backtick is an operator in PostgreSQL, NEVER a quote delimiter,
+        // so `/*`*/` must still be stripped as a block comment and never desync scanning.
+        let backtick_attack =
+            "DROP OPERATOR IF EXISTS ` (int, int); /*`*/ DO $$ BEGIN PERFORM 1; END $$;";
+        let kept = strip_postgres_comments_keeping_literals(backtick_attack)?;
+        assert!(
+            !kept.contains("/*") && kept.contains("DO $$"),
+            "backtick must not protect block comment from stripping: {kept}"
+        );
         Ok(())
     }
 }

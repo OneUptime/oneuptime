@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 The editor shows what went wrong with a query that does not run, and where: `rate(http_requests_total)`, for example, says the function needs a range such as `[5m]`.
 
+## When a query finds nothing
+
+Prometheus answers a mistyped metric name and a quiet hour alike: with nothing. OneUptime says which of the two it is. The reason stands under the query on the **PromQL** tab, in the settings of a [dashboard widget](/docs/dashboards/data-sources) and in a [metrics monitor](/docs/monitor/metrics-monitor), and in the widget itself, under the line that says there is no data.
+
+| What it says | What to do |
+| --- | --- |
+| There is no metric called `http_requsts_total`. Did you mean `http_requests_total`? | Click the name it suggests, and it takes the place of yours in the query. If it suggests none, check that the metric is sent. |
+| `http_requests_total` has no label `staus_code`. It has `status_code`, `method`. | Use a label the metric has. Those most like yours come first. |
+| `http_requests_total` has data in this time range, but none with `method="PUT"`. | Check the value: the metric has the label, but never with this value. |
+| `http_requests_total` exists, but has no data in this time range. | Look at a longer time range, or check what sends the metric. |
+| `rate()` needs at least two data points in its range, and `http_requests_total` has fewer in `[1m]`. Try `[5m]`. | Use the longer range. OpenTelemetry sends a metric once a minute unless it is told otherwise, so `[1m]` often holds a single point. |
+| `histogram_quantile()` needs the label `le`, and this query leaves it out. | Keep the label when you aggregate the buckets: `sum by (le) (...)`. |
+| The metrics and labels in this query exist, but it has no result in this time range. | The names are right. Look at the rest of the query: a comparison such as `> 0.5` may hold for no series. |
+
+- **Only what you may read is told.** A metric of a service you may not read does not exist for you.
+- **A [public dashboard](/docs/dashboards/sharing) says only that there is no data.** Its visitors are not told which metrics and labels your project has.
+- **Grafana does not show the reason.** The API answers an empty result as Prometheus does. Run the query on the **PromQL** tab to read why.
+
 ## How metrics are named
 
 OneUptime stores metrics the OpenTelemetry way. PromQL reads them the way Prometheus' own OpenTelemetry support names them, so a query written for Prometheus works here:
@@ -97,6 +115,10 @@ Set **Prometheus server URL** to your OneUptime address followed by `/api/promet
 ### Send the API key
 
 Under **HTTP headers**, add the header `Authorization` with the value `Bearer` followed by a space and your API key. Basic authentication works too: any user name, with the API key as the password.
+
+### Set the scrape interval
+
+Under **Interval behavior**, set **Scrape interval** to how often your metrics are sent: `60s` for OpenTelemetry's SDKs, unless you told them otherwise. Grafana assumes 15 seconds, so `$__rate_interval` is one minute there, and `rate()` finds too few points of a metric sent once a minute.
 
 ### Save and test
 

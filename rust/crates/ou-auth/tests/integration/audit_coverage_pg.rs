@@ -130,7 +130,7 @@ async fn pg_seed_default_notification_settings_for_user_is_complete_and_idempote
     .await?;
     assert_eq!(seed(proj_id, unv_id).await?, 0);
 
-    // Verified user -> seeds UserEmail + 6 UserNotificationRule + 1 ShiftReminder + 55 NotificationSettings.
+    // Verified user -> seeds UserEmail + 6 UserNotificationRule + 1 ShiftReminder + 56 NotificationSettings.
     let ver_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "User" (_id, version, name, email, slug, "isEmailVerified")
@@ -139,7 +139,7 @@ async fn pg_seed_default_notification_settings_for_user_is_complete_and_idempote
     .bind(ver_id)
     .execute(&pool)
     .await?;
-    assert_eq!(seed(proj_id, ver_id).await?, 55);
+    assert_eq!(seed(proj_id, ver_id).await?, 56);
 
     // Second call is idempotent (reuses existing UserEmail and skips all existing rows).
     assert_eq!(seed(proj_id, ver_id).await?, 0);
@@ -614,6 +614,8 @@ async fn router_account_signup_profile_email_change_and_sso_provider_names() -> 
         sign_out_of_identity_provider: false,
         issuer_url: "https://idp.example".into(),
         public_certificate_pem: String::new(),
+        signature_method: None,
+        digest_method: None,
         default_team_ids: Vec::new(),
         disable_sign_up_with_sso: false,
         global_attachments: Vec::new(),

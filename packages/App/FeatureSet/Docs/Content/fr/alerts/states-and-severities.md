@@ -78,10 +78,33 @@ Faites glisser une ligne par sa poignée pour la déplacer ; le nouvel ordre est
 
 Un état que vous ajoutez n'a pas d'indicateur : sa place fait son sens. Placez une étape d'atténuation entre **Pris en compte** et **Résolu**, et une étape de tri au-dessus de **Pris en compte**. Un état placé sous **Résolu** compte comme résolu partout.
 
-Vous faites passer une alerte dans un état à vous depuis le menu **⋯** de l'en-tête de l'alerte, sous **Changer l'état en**, qui liste chaque état après l'état actuel. Sa confirmation s'intitule **Marquer l'alerte comme {{state}}**, avec le nom de l'état.
+Vous faites passer une alerte dans un état à vous depuis l'en-tête de l'alerte. Une fois l'alerte prise en compte, le bouton principal est l'état suivant dans votre ordre, **Marquer comme {{state}}**, avec **Résoudre** à côté, et la flèche du bouton principal liste tous les autres états après l'état actuel, sous **Changer l'état en**. Sa confirmation s'intitule **Marquer l'alerte comme {{state}}**, avec le nom de l'état.
 
 > [!NOTE]
 > Sur OneUptime Cloud, ajouter ou modifier des états et des gravités d'alerte nécessite l'offre **Growth** ou supérieure. Toutes les offres peuvent les lire, les utiliser et supprimer un état que vous avez ajouté.
+
+## Limiter un état à certaines alertes
+
+Certaines étapes n'appartiennent qu'à un type d'alerte : « Renouvellement demandé » a du sens pour un certificat qui expire, et aucun pour un disque plein. Donnez une étiquette à un tel état, et il n'est proposé que sur les alertes qui portent cette étiquette.
+
+:::steps
+### Étiqueter les alertes
+
+Allez dans **Alertes → Règles → Règles d'étiquettes** et créez une règle. À l'étape **Correspondance**, choisissez **Uniquement les alertes qui correspondent aux conditions** et réglez la condition sur **Type de moniteur**, **Égal à**, **Certificat SSL**. À l'étape **Étiquettes**, choisissez l'étiquette à ajouter. Une règle peut tout aussi bien porter sur un seul moniteur ou sur les étiquettes d'un moniteur : voir [Règles d'étiquettes et de propriétaires](/docs/configuration/label-and-owner-rules).
+
+### Donner l'étiquette à l'état
+
+Allez dans **Alertes → Paramètres → États et gravités → État de l'alerte** et modifiez l'état. Sous **Plus de champs**, choisissez l'étiquette dans **Uniquement pour les alertes avec ces étiquettes** ; s'il y en a plusieurs, une seule suffit à une alerte. La liste affiche maintenant une colonne **Proposé sur** avec les étiquettes de chaque état, ou **Toutes les alertes** pour un état qui n'en a pas.
+:::
+
+Une alerte sans l'étiquette ne se voit plus proposer l'état : ni par les boutons et la barre de progression de sa page, ni par **Modifier l'état** dans la liste, ni dans sa chronologie, ni dans Slack, Microsoft Teams, Mattermost ou l'application mobile. Un changement groupé laisse cette alerte telle quelle et dit pourquoi. Quand vous créez une alerte, **État initial** propose l'état dès que vous avez choisi l'étiquette.
+
+- **Les états intégrés valent pour toutes les alertes.** Prendre en compte et résoudre, à la main ou automatiquement, fonctionne depuis n'importe quel état.
+- **Une alerte reste dans l'état où elle est**, même si elle perd l'étiquette, et continue à partir de là.
+- **Les filtres listent toujours tous les états**, pour que vous retrouviez les alertes de chacun d'eux.
+- **Un épisode suit ses propres étiquettes**, qu'une règle de l'onglet **Règles d'épisode** peut ajouter. Ses alertes changent d'état avec lui, quelles que soient leurs étiquettes.
+- **Si vous supprimez l'étiquette**, elle disparaît aussi de l'état. Un état qui n'a plus d'étiquette est de nouveau proposé sur toutes les alertes.
+- **Les étiquettes décident de ce qui est proposé, pas de ce qui est permis.** L'API, Terraform et les flux de travail peuvent faire passer une alerte à n'importe quel état suivant. Dans l'API, les étiquettes sont le champ `onlyForLabels` de l'état.
 
 ## L'ordre est imposé
 
@@ -129,13 +152,13 @@ Archivez un état ou une gravité que votre équipe ne doit plus utiliser, au li
 
 | Moyen                      | Où                                                                                        | Ce qui est demandé                                                                                                                   |
 | -------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Boutons de l'en-tête**   | L'en-tête de l'alerte : **Prendre en compte**, **Résoudre**, et **Changer l'état en** dans son menu **⋯** | Une courte confirmation, **Prendre en compte l'alerte**, **Résoudre l'alerte** ou **Marquer l'alerte comme {{state}}**, avec une note facultative sous **Ajouter une note privée**. Une résolution replie aussi une cause racine facultative sous **Ajouter la cause racine**. |
+| **Boutons de l'en-tête**   | L'en-tête de l'alerte : **Prendre en compte**, **Marquer comme {{state}}** et **Résoudre**, et **Changer l'état en** sous la flèche du bouton principal | Une courte confirmation, **Prendre en compte l'alerte**, **Résoudre l'alerte** ou **Marquer l'alerte comme {{state}}**, avec une note facultative sous **Ajouter une note privée**. Une résolution replie aussi une cause racine facultative sous **Ajouter la cause racine**. |
 | **Chronologie d'état**         | **Chronologie d'état** dans le menu latéral de l'alerte                                   | Une ligne que vous ajoutez à la main, avec **Statut de l'alerte** et **Commence le**.                                                 |
 | **Ligne de la liste** | Le menu **⋯** sur la ligne d'une alerte dans la liste des alertes : **Prendre en compte**, **Résoudre** et **Modifier l'état** | La confirmation de l'en-tête, qui nomme l'alerte. Une alerte qu'un autre changement a déjà fait avancer est laissée telle quelle, et la boîte de dialogue dit pourquoi. Elle ne demande pas la cause racine. |
 | **Changement groupé**      | **Prendre en compte**, **Résoudre** ou **Modifier l'état** sur une sélection dans la liste des alertes                           | L'état, et une note privée ajoutée à chaque alerte. Les alertes déjà dans cet état ou au-delà sont ignorées.                          |
 | **Automatiquement**        | Un moniteur, un épisode, un incident lié ou votre propre code                             | **Résoudre automatiquement l'alerte** dans les critères d'un moniteur, le changement d'état d'un épisode, les interrupteurs d'incident de [Alertes liées](/docs/incidents/linked-alerts), ou une ligne créée sur `/api/alert-state-timeline`. |
 
-L'en-tête propose **Prendre en compte** et **Résoudre** tant que l'alerte n'est pas encore prise en compte, et seulement **Résoudre** une fois qu'elle l'est. Une alerte résolue n'affiche ni l'un ni l'autre. Une personne dont le rôle ne permet pas de changer l'état de l'alerte voit les boutons verrouillés, sans menu des autres états : en pointant l'un d'eux, elle voit les autorisations qui le lui permettraient.
+L'en-tête propose **Prendre en compte** et **Résoudre** tant que l'alerte n'est pas encore prise en compte. Une fois qu'elle l'est, le bouton principal est l'état suivant dans votre ordre, avec **Résoudre** à côté, ou **Résoudre** seul quand aucun autre état ne vient avant. Une alerte résolue n'affiche ni **Prendre en compte** ni **Résoudre**. Une personne dont le rôle ne permet pas de changer l'état de l'alerte voit les boutons verrouillés, sans menu des autres états : en pointant l'un d'eux, elle voit les autorisations qui le lui permettraient.
 
 ## Ce que fait la prise en compte
 
@@ -143,7 +166,8 @@ Une alerte est prise en compte dès qu'elle passe dans votre état de prise en c
 
 - **L'astreinte cesse d'alerter pour elle.** Ses politiques d'astreinte n'alertent pas le niveau suivant.
 - **Prendre en compte n'est plus proposé**, ni dans l'en-tête ni dans Slack et Microsoft Teams, où un bouton utilisé trop tard dit qui a été le plus rapide et quand, comme « Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM. » Quelqu'un qui répond ensuite à son appel voit son appel pris en compte, et l'alerte reste où elle est.
-- **Le temps de prise en compte est fixé**, à partir du premier changement de ce type : la première tuile de la **Vue d'ensemble**, et une mesure qui se termine quand **L'alerte est prise en compte**.
+- **Le temps de prise en compte est fixé**, à partir du premier changement de ce type : ce que l'en-tête indique sous cet état, et une mesure qui se termine quand **L'alerte est prise en compte**.
+- **La liste des alertes dit qui l'a prise en compte**, dans sa colonne **Pris en compte par** ou, là où la liste n'a pas de place pour elle, sous l'état de l'alerte : la personne qui a fait ce premier changement, depuis le tableau de bord, l'application mobile, un appel d'astreinte, Slack ou Microsoft Teams. Une clé API, un flux de travail ou OneUptime lui-même est nommé comme tel. Une alerte résolue avant que quelqu'un ne la prenne en compte nomme la personne qui l'a résolue, ou personne si aucune personne ne l'a fait, et une alerte de nouveau ouverte ne nomme personne. Le filtre **Pris en compte par**, au-dessus de la liste, trouve les alertes qu'une personne a prises en compte.
 
 ## Ce que fait la résolution
 

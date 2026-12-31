@@ -157,13 +157,13 @@ Installasjonen verifiserer tokenet selv, mot OneUptimes signeringsnøkler som er
 > [!IMPORTANT]
 > **Offline aktivering krever en release som stoler på OneUptimes lisenssigneringsnøkkel.** Hvis releasen din ennå ikke inneholder den nøkkelen, mislykkes aktiveringen med "this build does not trust the key that signed this token". Aktiver i så fall nettbasert, eller oppgrader til en release som inneholder nøkkelen.
 
-### Declarative GitOps offline licensing
+### Deklarativ offline lisensiering med GitOps
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+Installasjoner uten nettverkstilgang som administreres med ArgoCD, Flux, Sealed Secrets eller External Secrets Operator, kan få et signert offline lisenstoken deklarativt i stedet for at det limes inn i Admin Dashboard. OneUptime verifiserer tokenet med nøyaktig de samme kontrollene av Ed25519-signaturen og `instanceId`, lar det gå foran enhver lisens som er lagret i PostgreSQL, og sperrer for manuelle endringer på Innstillinger > Lisens som er i strid med det.
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+Opprett en Secret med det signerte tokenet, og vis til den i `values.yaml`-filen din:
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+Chartet monterer Secret-en skrivebeskyttet i runtime-podene på `/etc/oneuptime/license/token` og setter `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime leser den monterte filen på nytt hvert 60. sekund, så når du oppdaterer Secret-en, byttes eller fornyes lisensen på alle replikaene, uten nedetid og uten at noen pod startes på nytt.
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+Monter filen med det signerte tokenet i containeren `app`, og sett `ENTERPRISE_LICENSE_TOKEN_FILE` (anbefales), eller oppgi tokenet med `ENTERPRISE_LICENSE_TOKEN` i `config.env`:
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+Er begge variablene satt, går `ENTERPRISE_LICENSE_TOKEN_FILE` foran `ENTERPRISE_LICENSE_TOKEN`. Kan en angitt fil ikke leses, eller inneholder den et token som er ugyldig, utløpt eller ikke passer, regner OneUptime lisensen som ugyldig, uten å skrive selve tokenet i logger eller HTTP-svar.
 :::
 
-### Non-production, DR failover, and seat counting
+### Miljøer utenfor produksjon, failover ved katastrofegjenoppretting og telling av plasser
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- Miljøer utenfor produksjon (Dev og Staging): hvert offline token er kryptografisk bundet til `instanceId`-en til én installasjon, så be om et eget offline token for hver Dev- eller Staging-installasjon uten nettverkstilgang. Tokener som er utstedt med det valgfrie miljø-claimet `non-production`, viser et merke på Innstillinger > Lisens om at de ikke er for produksjon.
+- Failover ved katastrofegjenoppretting: en installasjons `instanceId` lagres i PostgreSQL, i `GlobalConfig`. Når du gjenoppretter en sikkerhetskopi av PostgreSQL på en ny klynge i stedet for den gamle, beholdes den `instanceId`-en, så produksjonens eksisterende offline token er fortsatt gyldig rett etter gjenopprettingen. En varm standby med sin egen, uavhengige PostgreSQL-database har sin egen `instanceId` og trenger sitt eget offline token til den gjøres til produksjon fra en sikkerhetskopi eller replika av produksjonen. Se [Katastrofegjenoppretting](/docs/installation/disaster-recovery#behold-den-offline-enterprise-lisensen-ved-katastrofegjenoppretting).
+- Telling av plasser: hver brukerkonto i OneUptime (`User`) teller som en lisensiert plass. Lesere av private statussider (`StatusPagePrivateUser`) teller aldri som plasser.
 
 ### Hva den daglige lisenssynkroniseringen sender
 

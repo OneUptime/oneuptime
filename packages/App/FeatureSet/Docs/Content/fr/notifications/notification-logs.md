@@ -17,10 +17,10 @@ Chaque statut est une pastille dont la couleur indique où en est le message :
 
 | Couleur | Où en est le message |
 | --- | --- |
-| Gris | Transmis, et rien n'est encore revenu, comme **Envoi en cours**. |
+| Gris | Transmis, ou retenu en vue d'un résumé, et rien n'est encore revenu, comme **Envoi en cours**. |
 | Bleu | Le fournisseur l'a, et doit encore dire comment il s'est terminé, comme **Envoyé** pour un SMS ou **Appel en cours** pour un appel. |
 | Vert | Il a atteint la personne, comme **Livrés**, ou c'est le dernier statut qu'il aura. |
-| Jaune | Il a atteint le téléphone et personne n'a répondu, comme **Appel manqué**, ou il est parti avec un avertissement. |
+| Jaune | Il a atteint le téléphone et personne n'a répondu, comme **Appel manqué**, il est parti avec un avertissement, ou il a été retenu puis n'a plus été nécessaire. |
 | Rouge | Il n'a pas atteint la personne, comme **Non livré**, **Échec**, **Erreur** ou **Solde insuffisant**. |
 
 Pointez un statut, touchez-le ou atteignez-le avec la touche Tab : il indique ce qu'il signifie et ce qui vient ensuite. **Voir le message de statut**, dans le menu de la ligne, montre ce que le fournisseur a répondu, comme l'identifiant du message ou la raison de son échec. Le filtre **Statut** de chaque onglet liste tous les statuts que l'onglet peut afficher, dans l'ordre où un message les traverse. Les onglets SMS, appels, WhatsApp, Telegram et webhooks peuvent aussi afficher une colonne **Tentatives** : combien de tentatives il a fallu pour transmettre le message. Une tentative qui n'a jamais atteint le fournisseur, parce que son nom n'a pas été résolu ou qu'il a refusé la connexion, est refaite une seconde ou deux plus tard. Une tentative qui a pu l'atteindre n'est jamais refaite : aucun message n'est donc envoyé deux fois.
@@ -47,6 +47,9 @@ flowchart TB
 | **Erreur** | Il n'a pas été envoyé, par exemple parce que les SMS sont désactivés pour le projet, ou que Twilio a refusé le numéro. **Voir le message de statut** en donne la raison. |
 | **Solde insuffisant** | Il n'a pas été envoyé : le solde du projet était insuffisant pour le payer. |
 | **Succès** | Il a été envoyé avant que OneUptime ne suive la livraison, et Twilio l'a accepté. |
+| **Retenu** | La personne avait atteint la [limite](/docs/on-call/policies#limiter-les-sms-et-les-appels-pendant-une-tempête-dalertes) du projet, il n'a donc pas été envoyé seul. Un seul résumé part à la place de tous ceux qui sont retenus : **Voir le message de statut** indique quand. |
+| **Envoyé dans un résumé** | Il a été retenu, et un seul résumé a informé la personne de tous ceux qui l'étaient. **Voir le message de statut** indique quand. |
+| **Non envoyé** | Il a été retenu, et aucun résumé n'a eu à en parler : plus personne n'en avait besoin, ou l'alerte elle-même est partie à la place. |
 
 Un SMS que la passerelle SMS et appels du serveur a pris reste **Envoyé**, en vert : la passerelle ne signale pas la livraison, c'est donc son dernier statut.
 
@@ -90,6 +93,9 @@ Un code qui ne vient pas de Twilio, comme le statut HTTP qu'a renvoyé votre pas
 | **Messagerie vocale** | La messagerie vocale a répondu à un appel d'astreinte. **Voir le message de statut** indique si un message a été laissé. |
 | **Erreur** | L'appel n'a pas pu être passé ou connecté. |
 | **Solde insuffisant** | Il n'a pas été passé : le solde du projet était insuffisant pour le payer. |
+| **Retenu** | La personne avait atteint la [limite](/docs/on-call/policies#limiter-les-sms-et-les-appels-pendant-une-tempête-dalertes) du projet, l'appel n'a donc pas été passé seul. Un seul résumé part à la place de tous ceux qui sont retenus : **Voir le message de statut** indique quand. |
+| **Envoyé dans un résumé** | Il a été retenu, et un seul résumé a informé la personne de tous ceux qui l'étaient. **Voir le message de statut** indique quand. |
+| **Non envoyé** | Il a été retenu, et aucun résumé n'a eu à en parler : plus personne n'en avait besoin, ou l'alerte elle-même est partie à la place. |
 
 ## WhatsApp et Telegram
 

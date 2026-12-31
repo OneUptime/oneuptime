@@ -26,6 +26,11 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  getGlobalTranslator,
+  translateText,
+} from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 /*
@@ -53,7 +58,7 @@ export interface ComponentProps extends DashboardBaseComponentProps {
 
 const COLUMNS: Array<ResourceListColumn> = [
   { label: "Virtual Machine", widthPct: "28%", sortKey: "name" },
-  { label: "Power", widthPct: "16%", sortKey: "power" },
+  { label: "Power State", widthPct: "16%", sortKey: "power" },
   { label: "CPU", widthPct: "12%", sortKey: "cpu" },
   { label: "Memory", widthPct: "12%", sortKey: "memory" },
   { label: "Host", widthPct: "16%", sortKey: "host" },
@@ -124,12 +129,17 @@ function toFiniteNumber(value: unknown): number | undefined {
   return Number.isFinite(numeric) ? numeric : undefined;
 }
 
+// In the reader's digits and signs (#22102): "70.0%", "70,0 %" in German.
 function formatPercent(value: unknown): string {
   const numeric: number | undefined = toFiniteNumber(value);
   if (numeric === undefined) {
     return EMPTY_VALUE_MARK;
   }
-  return `${numeric.toFixed(1)}%`;
+  return formatReaderFigure(numeric, {
+    decimals: 1,
+    isPercent: true,
+    language: getGlobalTranslator().language,
+  });
 }
 
 /*
@@ -224,7 +234,9 @@ function renderPowerBadge(r: VMwareResource): ReactElement {
         }
         style={{ backgroundColor: status.dot }}
       ></span>
-      <span style={{ color: status.textColor }}>{status.text}</span>
+      <span style={{ color: status.textColor }}>
+        {translateText(status.text)}
+      </span>
     </span>
   );
 }

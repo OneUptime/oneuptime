@@ -24,6 +24,11 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
+import {
+  getGlobalTranslator,
+  translateText,
+} from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 import TableEmptyValue, {
   getValueOrQuietDash,
@@ -64,12 +69,17 @@ const BASE_SELECT: Select<DockerSwarmResource> = {
   },
 };
 
+// In the reader's digits and signs (#22102): "70.0%", "70,0 %" in German.
 function formatPercent(value: number | undefined): string {
   const numeric: number = Number(value);
   if (value === undefined || value === null || Number.isNaN(numeric)) {
     return EMPTY_VALUE_MARK;
   }
-  return `${numeric.toFixed(1)}%`;
+  return formatReaderFigure(numeric, {
+    decimals: 1,
+    isPercent: true,
+    language: getGlobalTranslator().language,
+  });
 }
 
 /*
@@ -183,7 +193,9 @@ function renderNodeRow(r: DockerSwarmResource): ReactElement {
             className="inline-block w-2 h-2 rounded-full"
             style={{ backgroundColor: status.dot }}
           ></span>
-          <span style={{ color: status.textColor }}>{status.text}</span>
+          <span style={{ color: status.textColor }}>
+            {translateText(status.text)}
+          </span>
         </span>
       </td>
       <td className="px-3 py-2 text-xs text-gray-500">

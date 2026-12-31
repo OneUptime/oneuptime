@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useState } from "react";
 import { AppState, Text, type AppStateStatus } from "react-native";
 import {
   act,
@@ -7,7 +7,15 @@ import {
   screen,
   waitFor,
 } from "@testing-library/react-native";
-import { describe, expect, test, jest, beforeEach } from "@jest/globals";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import {
+  afterEach,
+  describe,
+  expect,
+  test,
+  jest,
+  beforeEach,
+} from "@jest/globals";
 import {
   DarkTheme,
   DefaultTheme,
@@ -35,6 +43,15 @@ import {
 } from "../storage/ssoTokens";
 import { consumeInitialSsoCallbackUrl } from "../sso/deepLink";
 import { unregisterPushToken } from "../hooks/pushTokenUtils";
+import apiClient from "../api/client";
+import OfflineBanner from "../components/OfflineBanner";
+import {
+  executeOrQueueMutation,
+  OFFLINE_MUTATION_QUEUE_KEY,
+  resetOfflineMutationQueueForTesting,
+  setOfflineMutationExecutor,
+  type OfflineMutationPayload,
+} from "../api/offlineMutationQueue";
 
 let mockSystemScheme: "light" | "dark" | null = "light";
 
@@ -260,6 +277,18 @@ jest.mock("../api/client", () => {
     __esModule: true,
     default: { post: jest.fn(), get: jest.fn() },
     setOnAuthFailure: jest.fn(),
+  };
+});
+
+const mockNetwork: {
+  current: { isConnected: boolean; isInternetReachable: boolean };
+} = { current: { isConnected: true, isInternetReachable: true } };
+
+jest.mock("../hooks/useNetworkStatus", () => {
+  return {
+    useNetworkStatus: () => {
+      return mockNetwork.current;
+    },
   };
 });
 
@@ -513,6 +542,167 @@ describe("RootNavigator with the biometric lock switched on", () => {
         expect(screen.getByTestId("biometric-lock")).toBeTruthy();
       });
       expect(screen.queryByTestId("main-tabs")).toBeNull();
+    } finally {
+      addListenerSpy.mockRestore();
+    }
+  });
+});
+
+/*
+ * RootNavigator reads what waits from before the app was closed, and hands the
+ * app what it sends with, once somebody is signed in and the app is unlocked.
+ * The network can come back at any time before that.
+ */
+describe("What was done without a network goes out", () => {
+  const acknowledge: OfflineMutationPayload = {
+    type: "incident-state-change",
+    projectId: "proj-1",
+    incidentId: "inc-1",
+    incidentStateId: "acknowledged",
+    stateName: "Acknowledged",
+  };
+
+  type RenderedApp = Awaited<ReturnType<typeof render>>;
+
+  function AppWithBanner(): React.JSX.Element {
+    const [isOpen, setIsOpen] = useState<boolean>(false);
+    return (
+      <AuthProvider>
+        <AuthProbe />
+        <OfflineBanner isOpen={isOpen}>
+          <RootNavigator onOpenChange={setIsOpen} />
+        </OfflineBanner>
+      </AuthProvider>
+    );
+  }
+
+  async function theNetwork(
+    app: RenderedApp,
+    is: "gone" | "back",
+  ): Promise<void> {
+    mockNetwork.current = {
+      isConnected: is === "back",
+      isInternetReachable: is === "back",
+    };
+    await app.rerender(<AppWithBanner />);
+  }
+
+  const post: jest.Mock = apiClient.post as unknown as jest.Mock;
+
+  async function untilAcknowledged(): Promise<void> {
+    await waitFor((): void => {
+      expect(post).toHaveBeenCalledTimes(1);
+    });
+    expect(post.mock.calls[0]?.[1]).toEqual({
+      data: {
+        projectId: "proj-1",
+        incidentId: "inc-1",
+        incidentStateId: "acknowledged",
+      },
+    });
+  }
+
+  beforeEach(async () => {
+    await AsyncStorage.clear();
+    resetOfflineMutationQueueForTesting();
+    setOfflineMutationExecutor(null);
+    mockNetwork.current = { isConnected: true, isInternetReachable: true };
+    post.mockReset().mockResolvedValue(undefined as never);
+  });
+
+  afterEach(() => {
+    resetOfflineMutationQueueForTesting();
+    setOfflineMutationExecutor(null);
+  });
+
+  test("after a start, though the network came back while the app was locked", async () => {
+    await AsyncStorage.setItem(
+      OFFLINE_MUTATION_QUEUE_KEY,
+      JSON.stringify([
+        {
+          id: "offline-1",
+          createdAt: "2026-12-30T07:00:00.000Z",
+          payload: acknowledge,
+        },
+      ]),
+    );
+    mockNetwork.current = { isConnected: false, isInternetReachable: false };
+    const app: RenderedApp = await render(<AppWithBanner />);
+    await waitFor((): void => {
+      expect(screen.getByTestId("biometric-lock")).toBeTruthy();
+    });
+
+    await theNetwork(app, "back");
+    expect(post).not.toHaveBeenCalled();
+
+    await passTheLock();
+    await untilAcknowledged();
+  });
+
+  test("after a sign-in, though the network came back while nobody was signed in", async () => {
+    const app: RenderedApp = await render(<AppWithBanner />);
+    await passTheLock();
+    await signOut();
+    await theNetwork(app, "gone");
+    await theNetwork(app, "back");
+    await signInAsTheNextResponder();
+    await passTheLock();
+
+    await theNetwork(app, "gone");
+    await executeOrQueueMutation(acknowledge, jest.fn() as never);
+    expect(post).not.toHaveBeenCalled();
+    await theNetwork(app, "back");
+    await untilAcknowledged();
+  });
+
+  test("while the app is locked too, and nothing is said of it on the lock screen", async () => {
+    const listeners: Array<(state: AppStateStatus) => void> = [];
+    const addListenerSpy: ReturnType<typeof jest.spyOn> = jest
+      .spyOn(AppState, "addEventListener")
+      .mockImplementation(
+        (_type: string, listener: (state: AppStateStatus) => void) => {
+          listeners.push(listener);
+          return { remove: jest.fn() } as never;
+        },
+      );
+    let arrives: () => void = (): void => {
+      return undefined;
+    };
+    post.mockReturnValueOnce(
+      new Promise<void>((resolve: () => void): void => {
+        arrives = resolve;
+      }) as never,
+    );
+
+    try {
+      const app: RenderedApp = await render(<AppWithBanner />);
+      await passTheLock();
+      await theNetwork(app, "gone");
+      await act(async (): Promise<void> => {
+        await executeOrQueueMutation(acknowledge, jest.fn() as never);
+      });
+      expect(screen.getByText(/1 queued/)).toBeTruthy();
+
+      for (const state of ["background", "active"] as const) {
+        await act(async (): Promise<void> => {
+          listeners.forEach((listener: (now: AppStateStatus) => void): void => {
+            listener(state);
+          });
+        });
+      }
+      expect(screen.getByTestId("biometric-lock")).toBeTruthy();
+      expect(screen.getByText("No internet connection")).toBeTruthy();
+
+      await theNetwork(app, "back");
+      await untilAcknowledged();
+      expect(screen.queryByText(/Syncing/)).toBeNull();
+
+      await passTheLock();
+      expect(screen.getByText("Syncing 1 queued change…")).toBeTruthy();
+      await act(async (): Promise<void> => {
+        arrives();
+      });
+      expect(screen.queryByText(/Syncing/)).toBeNull();
     } finally {
       addListenerSpy.mockRestore();
     }

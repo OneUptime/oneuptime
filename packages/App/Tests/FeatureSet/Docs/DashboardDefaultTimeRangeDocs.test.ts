@@ -1,4 +1,7 @@
-import { DashboardDefaultsCopy } from "../../../FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardDefaultsCopy";
+import {
+  DashboardDefaultsCopy,
+  DashboardRowHeightCopy,
+} from "../../../FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/DashboardDefaultsCopy";
 import {
   DASHBOARD_TIME_RANGES,
   DASHBOARD_TIME_RANGE_FALLBACK,
@@ -11,26 +14,38 @@ import {
   DASHBOARD_AUTO_REFRESH_FIELD,
   getDashboardAutoRefreshProblem,
 } from "Common/Types/Dashboard/DashboardAutoRefresh";
+import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
+import {
+  DASHBOARD_ROW_HEIGHTS,
+  DashboardRowHeight,
+  getDashboardRowHeight,
+} from "Common/Types/Dashboard/DashboardRowHeight";
+import { getWidgetMinimumSize } from "Common/Types/Dashboard/DashboardWidgetMinimumSize";
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
 import { DEFAULT_CHOICE_TEMPLATE } from "Common/UI/Utils/DefaultChoiceLabel";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { describe, expect, it } from "@jest/globals";
 import fs from "fs";
 import path from "path";
+import { dashboardLocale } from "./DocsDashboardLabels";
 
 /*
- * The dashboards guides on a dashboard's default time range and
- * auto-refresh, and each viewer's own picks (issue #5080), held to the
- * product: the editing row's labels (DashboardDefaultsCopy), the ranges a
- * dashboard may open on and what a write may hold (Common/Types/Dashboard/
- * DashboardTimeRange.ts, DashboardAutoRefresh.ts), and the pickers' Default
- * (...) choice (DefaultChoiceLabel). Markdown is not compiled, so a guide
+ * The dashboards guides on a dashboard's default time range, auto-refresh
+ * and row height, and each viewer's own picks (issues #5080, #22008), held
+ * to the product: the editing row's labels (DashboardDefaultsCopy), the
+ * ranges a dashboard may open on and what a write may hold
+ * (Common/Types/Dashboard: DashboardTimeRange.ts, DashboardAutoRefresh.ts,
+ * DashboardRowHeight.ts), the smallest a widget can be
+ * (DashboardWidgetMinimumSize), and the pickers' Default (...) choice
+ * (DefaultChoiceLabel). Markdown is not compiled, so a guide
  * that drifts from any of them fails here. Every language's copy is held to
- * the English one by DashboardsDocsTranslations; the overview, the
- * variables and the sharing guides' sentences by DashboardsDocsFacts.
+ * the English one by npm run i18n:validate (Scripts/I18n/DocsFacts.js).
  */
 
 const REPO_ROOT: string = path.resolve(__dirname, "../../../..");
 const CONTENT_DIR: string = path.join(REPO_ROOT, "App/FeatureSet/Docs/Content");
+// The guide's page, in each language's folder.
+const AUTHORING: string = "dashboards/authoring";
 
 function readPage(relativePath: string): string {
   return fs.readFileSync(path.join(CONTENT_DIR, relativePath), "utf8");
@@ -84,13 +99,16 @@ const defaults: string = sectionOf(authoring, "### The dashboard's defaults");
 const ownPicks: string = sectionOf(authoring, "### Your own picks");
 
 describe("the dashboard's defaults", () => {
-  it("names the editing row's two pickers as the toolbar draws them", () => {
+  it("names the editing row's three pickers as the toolbar draws them", () => {
     expect(defaults).toContain(
-      `the row under the toolbar's buttons sets what everyone opens it on: **${DashboardDefaultsCopy.timeRangeLabel}**, a preset from ${spoken(
+      `the row under the toolbar's buttons sets what everyone opens it with: **${DashboardDefaultsCopy.timeRangeLabel}**, a preset from ${spoken(
         DASHBOARD_TIME_RANGES[0] as TimeRange,
       )} to ${spoken(
         DASHBOARD_TIME_RANGES[DASHBOARD_TIME_RANGES.length - 1] as TimeRange,
-      )}, and **${DashboardDefaultsCopy.autoRefreshLabel}**.`,
+      )}, **${DashboardDefaultsCopy.autoRefreshLabel}**, and [**${DashboardDefaultsCopy.rowHeightLabel}**](#widgets-on-the-grid).`,
+    );
+    expect(sectionOf(authoring, "## Edit and save")).toContain(
+      `a row below them for the dashboard's **${DashboardDefaultsCopy.timeRangeLabel}**, **${DashboardDefaultsCopy.autoRefreshLabel}** and **${DashboardDefaultsCopy.rowHeightLabel}**.`,
     );
   });
 
@@ -118,12 +136,13 @@ describe("the dashboard's defaults", () => {
     );
   });
 
-  it("says a dashboard saved before them opens on the past hour, with the auto-refresh it had", () => {
+  it("says a dashboard saved before them opens on the past hour, with the auto-refresh and the rows it had", () => {
     expect(DASHBOARD_TIME_RANGE_FALLBACK).toBe(TimeRange.PAST_ONE_HOUR);
+    expect(getDashboardRowHeight(undefined)).toBe(DashboardRowHeight.Standard);
     expect(defaults).toContain(
       `Dashboards saved before these settings open on ${spoken(
         DASHBOARD_TIME_RANGE_FALLBACK,
-      )}, with the auto-refresh they had.`,
+      )}, with the auto-refresh they had and rows of the standard height.`,
     );
   });
 
@@ -135,10 +154,111 @@ describe("the dashboard's defaults", () => {
     expect(getDashboardTimeRangeProblem("1d")).not.toBeNull();
     expect(getDashboardAutoRefreshProblem("2m")).not.toBeNull();
 
+    // The two row heights the server saves, and no third.
+    expect(DASHBOARD_ROW_HEIGHTS).toEqual(["Standard", "Compact"]);
+
     expect(defaults).toContain(
-      "Through the API and Terraform, both are in the dashboard's `dashboardViewConfig`: `timeRange`, a preset as the API reference spells it, such as `Past 1 Day`, and `refreshInterval`, such as `1m`. Any other value is refused.",
+      "Through the API and Terraform, all three are in the dashboard's `dashboardViewConfig`: `timeRange`, a preset as the API reference spells it, such as `Past 1 Day`, `refreshInterval`, such as `1m`, and `rowHeight`, which is `Standard` or `Compact`. Any other value is refused.",
     );
   });
+});
+
+// A bracketed name (MeaningKeys) as an English page writes it: "Compact".
+function rowHeightName(rowHeight: DashboardRowHeight): string {
+  return withMeaningKeyAsItsWord(DashboardRowHeightCopy[rowHeight].label);
+}
+
+describe("the row height and the smallest widgets (issue #22008)", () => {
+  const grid: string = sectionOf(authoring, "## Widgets on the grid");
+
+  it("says what Compact does, by the names the picker draws", () => {
+    expect(grid).toContain(
+      `On a wider screen the rows grow with the columns, so every widget is drawn larger. To see more rows at once there instead, set **${
+        DashboardDefaultsCopy.rowHeightLabel
+      }** to **${rowHeightName(
+        DashboardRowHeight.Compact,
+      )}** while you edit: a row is then as short on every screen as on a laptop, for everyone who opens the dashboard and on its public page too. With **${rowHeightName(
+        DashboardRowHeight.Standard,
+      )}**, which every dashboard has until you change it, the rows grow with the screen.`,
+    );
+  });
+
+  it("says how small a widget can be made, as the editor lets it be", () => {
+    for (const kind of [
+      DashboardComponentType.Chart,
+      DashboardComponentType.DataSourceChart,
+      DashboardComponentType.LogChart,
+      DashboardComponentType.TraceChart,
+      DashboardComponentType.Table,
+      DashboardComponentType.DataSourceTable,
+      DashboardComponentType.TraceTable,
+      DashboardComponentType.IncidentList,
+      DashboardComponentType.MonitorList,
+      DashboardComponentType.SloList,
+      DashboardComponentType.LogStream,
+    ]) {
+      expect([kind, getWidgetMinimumSize(kind)]).toEqual([
+        kind,
+        { minWidthInDashboardUnits: 3, minHeightInDashboardUnits: 2 },
+      ]);
+    }
+
+    for (const kind of [
+      DashboardComponentType.Value,
+      DashboardComponentType.DataSourceValue,
+    ]) {
+      expect([kind, getWidgetMinimumSize(kind)]).toEqual([
+        kind,
+        { minWidthInDashboardUnits: 1, minHeightInDashboardUnits: 1 },
+      ]);
+    }
+
+    expect(grid).toContain(
+      "a chart, a list or a table needs three columns and two rows, while a single number fits in one cell.",
+    );
+  });
+
+  const languages: Array<string> = fs
+    .readdirSync(CONTENT_DIR)
+    .filter((entry: string): boolean => {
+      return fs.existsSync(path.join(CONTENT_DIR, entry, `${AUTHORING}.md`));
+    })
+    .filter((entry: string): boolean => {
+      return entry !== "en";
+    });
+
+  it("reads every language's page", () => {
+    expect(languages.length).toBe(16);
+  });
+
+  it.each(languages)(
+    "the %s page names the picker and its two choices as that Dashboard draws them",
+    (language: string) => {
+      const page: string = readPage(`${language}/${AUTHORING}.md`);
+      const words: Record<string, unknown> = dashboardLocale(language);
+      const nameIn: (key: string) => string = (key: string): string => {
+        return String(words[key]);
+      };
+      const label: string = nameIn(DashboardDefaultsCopy.rowHeightLabel);
+
+      // The editing row, the grid's section and the defaults'.
+      expect([label, page.split(`**${label}**`).length - 1]).toEqual([
+        label,
+        3,
+      ]);
+
+      for (const rowHeight of DASHBOARD_ROW_HEIGHTS) {
+        const name: string = nameIn(DashboardRowHeightCopy[rowHeight].label);
+
+        expect([name, page.includes(`**${name}**`)]).toEqual([name, true]);
+      }
+
+      // What the API takes is no word to translate.
+      expect(page).toContain("`rowHeight`");
+      expect(page).toContain("`Standard`");
+      expect(page).toContain("`Compact`");
+    },
+  );
 });
 
 describe("a viewer's own picks", () => {

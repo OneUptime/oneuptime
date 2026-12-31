@@ -49,7 +49,7 @@ Bij Inbound Parse legt SendGrid de verbinding met OneUptime. Alleen uitgaande in
 
 Publiceer DNS voor de hostnaam van de webhook en lever een certificaat dat openbare clients vertrouwen. Een privé-OneUptime-implementatie kan alleen het webhookpad openstellen via een openbare reverse proxy of gateway die OneUptime intern bereikt. Behoud het pad, het secret, het content-type en de multipart-body van het verzoek, en laat de POST door zonder interactieve aanmelding of browserchallenge. De OneUptime-server heeft geen inkomende SMTP-listener nodig. Zie [het instellen van Inbound Parse bij SendGrid](https://www.twilio.com/docs/sendgrid/for-developers/parsing-email/setting-up-the-inbound-parse-webhook).
 
-Stel `INBOUND_EMAIL_WEBHOOK_SECRET` in op een sterke willekeurige waarde en vervang `YOUR_SECRET` in de URL door die waarde. De route vereist het laatste padsegment, en OneUptime neemt een e-mail alleen aan als dat segment het secret is. Zolang het secret niet is ingesteld, wordt elke e-mail geweigerd met `503`, wat SendGrid tot drie dagen lang opnieuw probeert. Houd de volledige URL en de e-mailadressen van de monitors geheim, ook in proxylogs. OneUptime valideert momenteel geen ondertekende Inbound Parse-headers van SendGrid en geen OAuth-tokens. Hebt u die mechanismen nodig, stel dan een gateway in die ze valideert voordat hij doorstuurt naar de volledige URL, volgens [de documentatie van SendGrid over webhookbeveiliging](https://www.twilio.com/docs/sendgrid/for-developers/parsing-email/securing-your-parse-webhooks).
+Stel `INBOUND_EMAIL_WEBHOOK_SECRET` in op een sterke willekeurige waarde en vervang `YOUR_SECRET` in de URL door die waarde. De route vereist het laatste padsegment, en OneUptime neemt een e-mail alleen aan als dat segment het secret is. Zolang het secret niet is ingesteld, wordt elke e-mail geweigerd met `503`, wat SendGrid tot drie dagen lang opnieuw probeert. Houd de volledige URL en de e-mailadressen van de monitoren geheim, ook in proxylogs. OneUptime valideert momenteel geen ondertekende Inbound Parse-headers van SendGrid en geen OAuth-tokens. Hebt u die mechanismen nodig, stel dan een gateway in die ze valideert voordat hij doorstuurt naar de volledige URL, volgens [de documentatie van SendGrid over webhookbeveiliging](https://www.twilio.com/docs/sendgrid/for-developers/parsing-email/securing-your-parse-webhooks).
 
 SendGrid biedt geen betrouwbare lijst met statische bron-IP's voor Inbound Parse. De IP's waarvandaan SendGrid e-mail verstuurt en de adressen die voor `mx.sendgrid.net` worden opgelost, zijn geen allowlist voor de webhook. Volg [de firewallrichtlijnen van SendGrid](https://support.sendgrid.com/hc/en-us/articles/44375457225371-How-to-Configure-Firewall-Settings-for-SendGrid-Webhook-and-Inbound-Parse-IPs) in plaats van een huidig DNS-resultaat vast te leggen.
 
@@ -60,7 +60,7 @@ Inbound Parse staat los van het verzenden van uitgaande e-mail. Om monitormails 
 :::steps
 ### Kies uw domein voor inkomende e-mail
 
-Kies een subdomein dat alleen dient om e-mail voor OneUptime te ontvangen, zoals `inbound.yourdomain.com`, `email.yourdomain.com` of `monitor.yourdomain.com`. Het wordt alleen gebruikt voor e-mail aan OneUptime-monitors en -workflows, dus er staat geen mailbox van u op.
+Kies een subdomein dat alleen dient om e-mail voor OneUptime te ontvangen, zoals `inbound.yourdomain.com`, `email.yourdomain.com` of `monitor.yourdomain.com`. Het wordt alleen gebruikt voor e-mail aan OneUptime-monitoren en -workflows, dus er staat geen mailbox van u op.
 
 ### Laat het MX-record ervan naar SendGrid wijzen
 
@@ -166,7 +166,7 @@ Waarop een Inkomende e-mail-monitor kan controleren – het onderwerp, de afzend
 1. **Gebruik HTTPS:** gebruik altijd HTTPS voor uw webhookeindpunt
 2. **Webhook-secret:** gebruik voor `INBOUND_EMAIL_WEBHOOK_SECRET` een lange willekeurige waarde van uzelf, aan het eind van uw webhook-URL (bijv. `/incoming-email/sendgrid/your-secret`): daaraan onderscheidt OneUptime de e-mails van SendGrid van die van ieder ander
 3. **Domeinverificatie:** verifieer uw domein in SendGrid voor betere e-mailbeveiliging
-4. **Beperk de toegang:** maak alleen monitors aan voor vertrouwde e-mailbronnen
+4. **Beperk de toegang:** maak alleen monitoren aan voor vertrouwde e-mailbronnen
 5. **Bewaak de logs:** controleer de logs van inkomende e-mail regelmatig op verdachte activiteit
 
 ## Volgende stappen

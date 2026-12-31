@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並啟動新版本。在新版本就緒之前，正在執行的版本會繼續提供服務。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。 On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` 會把新設定加入您的 `config.env`，而不變更您已有的設定，每個新設定都位於 `config.example.env` 中說明它的註解之下，並印出它們的名稱。它會拉取新的映像檔並啟動新版本。在新版本就緒之前，正在執行的版本會繼續提供服務。在確認目前執行的版本之後，它也會更新此資料夾中的檔案：當更新會跳過某個主要版本時，它會在變更任何內容之前停止，並依序印出每個主要版本的指令。拉取失敗時，它會在 Docker 的錯誤下方說明這一點：原本執行的版本仍在執行，而此資料夾中的檔案和 `config.env` 已經是新版本的了。等 Docker 能夠拉取映像檔後，再次執行 `npm run update`。在 18.1.0 之前的版本中，`npm run update` 不會檢查是否跳過了主要版本（在 14.0.89 之前，它還會執行 `git pull` 並啟動最新版本，而不合併 `config.env`），因此請先執行 `git pull`，以使用新版本的檢查，並且一次只升級一個主要版本。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -180,6 +180,7 @@ npm run upgrade
 
 | 版本 | 資料存放區 | 安裝方式 | 從 | 到 |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | Helm 搭配 CloudNativePG | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ npm run upgrade
 版本移動對升級以及回到舊版本的意義：
 
 - PostgreSQL 無法在另一個主要版本（無論較舊或較新）建立的資料上啟動。移動其主要版本需要傾印和還原，而沒有任何版本會替您做這件事，因此跨越這類移動回到舊版本時，需要使用移動之前的備份。Docker Compose 從 7.0.738 起一直執行 15。
-- ClickHouse 能讀取較舊的 ClickHouse 寫入的內容，但較舊的 ClickHouse 不一定能讀取較新的 ClickHouse 寫入的內容。跨越移到較新版本的移動回到舊版本（例如從 11.6.1 回到它之前的版本）時，可能需要使用升級前的 ClickHouse 備份。從 `26.7.38.18` 回到 `26.7` 則仍在同一個版本之內。
+- ClickHouse 能讀取較舊的 ClickHouse 寫入的內容，但較舊的 ClickHouse 不一定能讀取較新的 ClickHouse 寫入的內容。跨越移到較新版本的移動回到舊版本（例如從 11.6.1 回到它之前的版本）時，可能需要使用升級前的 ClickHouse 備份。從 `26.7.38.18` 回到 `26.7` 則仍在同一個版本之內；從 `26.8.80.15` 回到 `26.7.38.18` 也可行：較舊的版本能讀取較新的版本寫入的所有內容。
 - Valkey 保存的是快取值，在 19.0.0 之前的版本中還有工作佇列，而不是記錄，並且會在其引擎變更時以空白狀態啟動，如 [從 OneUptime 12 → 13 升級](#從-oneuptime-12-13-升級) 所述。回到較舊的引擎只會失去它保存的工作，除此之外沒有任何損失。
 
 `npm run rollback` 和 `helm rollback` 會連同其他部分一起把資料存放區的映像檔帶回舊版本，因此跨越表中的某一列回到舊版本時，會在較新映像檔留下的資料上啟動較舊的映像檔。
@@ -226,7 +227,7 @@ postgresql:
 
 #### 您自己的資料存放區
 
-外部的 PostgreSQL、ClickHouse 或 Valkey，也就是 OneUptime 連線使用、而非它自己的資料存放區（在 Helm 上為 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不會隨 OneUptime 一起移動版本。請執行表中最新幾列所指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.7.38.18` 或更新的 26.7，以及 Valkey 9.1，或者如 [如果您執行自己的快取](#如果您執行自己的快取) 所述的 Redis 或受控快取。當升級移動了內建的資料存放區時，請在升級之前先移動您自己的。
+外部的 PostgreSQL、ClickHouse 或 Valkey，也就是 OneUptime 連線使用、而非它自己的資料存放區（在 Helm 上為 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不會隨 OneUptime 一起移動版本。請執行表中最新幾列所指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.8.80.15` 或更新的 26.8，以及 Valkey 9.1，或者如 [如果您執行自己的快取](#如果您執行自己的快取) 所述的 Redis 或受控快取。當升級移動了內建的資料存放區時，請在升級之前先移動您自己的。
 
 #### 支援的版本
 
@@ -235,11 +236,11 @@ OneUptime 健康狀態會將每個資料存放區回報的執行版本，與 One
 | 資料存放區 | OneUptime 可執行的最舊版本 | 經過測試的最新版本 | 新安裝執行的版本 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - 比最舊版本還舊的版本是需要修正的問題：OneUptime 健康狀態會指出它，以及 OneUptime 可執行的最舊版本。
-- 從某個版本生命週期結束（其專案停止修正它的那一天）的六個月前起，OneUptime 健康狀態就會發出警告，附上那一天以及應改用的版本，並在那一天之後繼續警告。依據 [PostgreSQL 的版本政策](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命週期於 2027 年 11 月 11 日結束，16 於 2028 年 11 月 9 日結束，17 於 2029 年 11 月 8 日結束。
+- 從某個版本生命週期結束（其專案停止修正它的那一天）的六個月前起，OneUptime 健康狀態就會發出警告，附上那一天以及應改用的版本，並在那一天之後繼續警告。依據 [PostgreSQL 的版本政策](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命週期於 2027 年 11 月 11 日結束，16 於 2028 年 11 月 9 日結束，17 於 2029 年 11 月 8 日結束。ClickHouse 已於 2026 年 10 月 24 日停止修正 26.7：[它的安全性政策](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)列出了它仍在修正的版本。
 - 比經過測試的最新版本還新的版本值得留意，但不需要修正：就目前所知，OneUptime 能在其上運作。
 
 取代 Valkey 的 Redis 或受控快取不會回報 Valkey 版本，OneUptime 健康狀態也不會對它做任何說明。
@@ -249,6 +250,8 @@ OneUptime 健康狀態會將每個資料存放區回報的執行版本，與 One
 - 在 Docker Compose 上，`npm run upgrade-postgres` 會將 OneUptime 自己的 PostgreSQL 從 15 移到 17，並保留舊資料，如 [將 PostgreSQL 移到較新的主要版本](/docs/installation/docker-compose#將-postgresql-移到較新的主要版本) 所述。新安裝從一開始就執行 17：`npm start` 會在 PostgreSQL 首次啟動之前，於 `config.env` 中設定 `POSTGRES_VERSION=17`。
 - 在 Kubernetes 上，對於已有資料的安裝，chart 自己的 PostgreSQL 會保持在 15，因為 PostgreSQL 17 無法在該資料上啟動。以 `postgresOperator.cnpg.migrateFrom: standalone` 將它移到執行 17 的 CloudNativePG 時，會透過傾印和還原來複製資料，因此也能跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) 所述。新安裝可以在首次啟動之前設定 `postgresql.image.tag: "17"`。
 - 您自己的 PostgreSQL 請依其提供者的說明移動。請先備份。
+
+若要將您自己的 ClickHouse 從 26.7 移到 26.8，請先備份，然後在 26.7 留下的資料上啟動 26.8，複本逐一移動。這不需要傾印和還原；如果必須回到舊版本，26.7 可以在這些資料上再次啟動。
 
 ### 發行通道
 
@@ -275,6 +278,12 @@ OneUptime 經常發布新版本，而次要版本也可能包含不相容的變�
 | Docker Compose | `npm run rollback` | 資料庫，包含較新的結構描述以及升級後寫入的內容。含有您的值的 `config.env`，以及 ClickHouse 中的遙測資料。 | 當 `npm run rollback` 停止並指出較舊版本建立的備份，或某個主要版本的說明如此表示時：`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
 | Kubernetes 搭配 Helm | `helm rollback my-oneuptime` | 資料庫（保持較新版本的遷移 Job 留下的狀態），以及每個永久性磁碟區。 | 當某個主要版本的說明如此表示時：還原您在升級前建立的磁碟區快照或 PostgreSQL 備份。 |
 | Kubernetes 搭配 Helm 和 CloudNativePG | `helm rollback my-oneuptime` | CloudNativePG 叢集及其資料：chart 絕不會刪除其 `Cluster`。 | 當某個主要版本的說明如此表示時：CloudNativePG 會將磁碟區快照還原為從該快照啟動的新叢集（`bootstrap.recovery`）。 |
+
+還不認識以下內容的版本會以不同的方式處理它們。請在回到舊版本之前先處理好：
+
+- **只針對一個待命排班的覆寫**，在 19.1.0 之前的版本中會適用於所有策略和所有待命排班：代班的人會收到不在崗者的全部呼叫，而被略過且無人代班的人在覆寫結束前完全不會被呼叫。請在每個待命排班的 **覆寫** 中刪除尚未結束的覆寫，仍然需要的請改為新增到策略上。
+- **等待摘要的簡訊和電話** ：在透過 **待命 → 設定 → 簡訊和電話上限** 限制它們的專案中，19.1.0 之前的版本不會傳送它們，因為那樣的版本不認識摘要。請在回到舊版本前半小時關閉該限制，這樣就不會有內容仍在等待。
+- **驗證器應用程式的代碼** ：19.1.0 執行一天之後，19.1.0 之前的版本就不再接受它們，因為從那時起，它們的密鑰會加密儲存。請在一天之內回到舊版本。過了一天，使用這類代碼登入的人要改用備用代碼或安全金鑰，或者由主管理員關閉其雙重驗證，直到您再次升級。
 
 #### 在 Docker Compose 上復原
 
@@ -387,7 +396,7 @@ Enterprise Edition 現在會檢查自己的授權：
 
 ## 從 OneUptime 18 → 19 升級
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 以 Rust 而非 Node.js 執行伺服器、探測器、Runner、CLI 和代理程式，把背景工作保存在 PostgreSQL 中，並在專屬的 `browser-runner` 容器中執行合成監測器的瀏覽器。請從 18 升級；如果您仍在使用 17，請先完成 17 → 18。
 
 ### 您需要為 19 做什麼
 
@@ -418,14 +427,19 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 8. **如果您設定了每日擷取預算，請在升級前將其與遙測使用量比較。** 從 19.0.0 起，預算計算的是儲存遙測資料的列，與 **遙測使用量** 和計費相同。在 18.7 及之前，它計算的是送達的資料。在一個請求中，服務或主機的屬性對其所有記錄只出現一次；儲存之後，每一列都會重複這些屬性。因此，同樣的遙測資料可能會被計為以前的許多倍，原本夠用一天的預算可能到中午就用完。接著該訊號會被拒絕，直到預算重設，而被拒絕的資料會遺失。Admin Dashboard 中的[遙測使用量](/docs/telemetry/usage)一直計算的就是儲存的資料：請從中找出每個訊號資料量最大的一天，並在 **設定 → 伺服器 → 擷取預算** 或專案自己的 **擷取預算** 頁面上提高比它小的預算。擷取金鑰、團隊和標籤的預算也以同樣的方式計算。速率限制仍然計算送達的資料。
 9. **如果您自己的儀表板或警示讀取只有 Node.js 才有的指標，請變更它。** OneUptime 不再於 Node.js 上執行，因此從 19.0.0 起不再記錄 `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`、`oneuptime.process.uncaught_exception.count` 和 `oneuptime.process.unhandled_rejection.count`。針對其中任何一個指標的警示都不會再觸發。請改為對照容器的記憶體上限關注 `process.runtime.nodejs.memory.rss`。其他指標保留原名：請參閱[監測 OneUptime](/docs/self-hosted/monitor-oneuptime)。
 10. **如果人們撥打 Twilio 號碼來聯絡待命人員，請在升級後變更該號碼。** 從 19.0.0 起，Twilio 會告訴 OneUptime 通話何時結束，因此在朗讀訊息期間掛斷的來電者會立即被記為未接來電。此後您新增到來電原則中的號碼會為此完成設定。此前新增的每個號碼都需要手動設定：在 Twilio Console 中開啟它，將 **Call status changes** 設定為 `https://<your host>/notification/incoming-call/ended`，方法為 HTTP POST。在此之前，原則的擁有者要在 26 小時之後才會得知這樣的來電。請參閱[來電原則](/docs/on-call/incoming-call-policy)。
+11. **如果您執行 SIP 語音閘道，請在升級到 19.1.0 之前檢查它的兩項設定。** 沒有 `SIP_VOICE_GATEWAY_SECRET`，它不再撥出電話；沒有 `SIP_INBOUND_ALLOWED_IPS`，它不再接聽電話：在此之前，任何能連線到它的人都可以讓它撥打電話，或打電話進來。請將第一項設定為 OneUptime 為請求簽章所用的密鑰，將第二項設定為您的電話系統的位址，位址之間以半形逗號分隔。在 Helm chart 中，它們是 `sipVoiceGateway.gatewaySecret` 和 `sipVoiceGateway.inbound.allowedIps`。閘道啟動時，日誌會說明這兩項中缺少哪一項。
 
 ### 19 中的其他變更
 
-These change how OneUptime behaves after the upgrade. Read them if you update from a Node.js release with queued jobs, run the app on a read-only root file system, send RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+這些變更會改變升級後 OneUptime 的行為。如果您從佇列中仍有工作的 Node.js 版本更新、使用 Helm chart 安裝、以探測器的映像檔為基礎建置自己的映像檔、傳送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 連線、在指令碼中使用 CLI 或 MCP 伺服器，或者執行 Kubernetes 代理程式或基礎架構代理程式，請閱讀它們。
 
 :::details 閱讀 19 中的其他變更
 - **從在 Node.js 上執行的版本（18.7 及之前）更新時，請先讓它完成佇列中的工作。** 那些版本把背景工作存放在 Valkey（BullMQ）中；OneUptime 現在把它們存放在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待兩分鐘讓舊版本清空佇列，說明還剩下什麼，並且在終端機中會先詢問再繼續。對於前一天的事件、警示、片段和維護，尚未完成的工作（例如呼叫待命人員）由新版本自行完成。它還會繼續處理仍在舊 Valkey 中排隊的遙測資料和工作流程執行：即 `VALKEY_HOST` 所指明的那個，或在 Docker Compose 上由舊版本保持執行的那個。留在其他任何佇列中的工作不會執行。當那個 Valkey 中沒有剩餘內容時，`npm start` 會移除其容器。對於獨立快速開始，需要您自己移除它：請參閱[更新快速開始](/docs/installation/docker-compose#更新快速開始)。在 Kubernetes 上，[該 chart 的升級說明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有顯示佇列是否為空的指令。佇列清空後，執行 `helm upgrade`。在逐一取代 Pod 的過程中，新伺服器會把排程工作留給舊伺服器，直到舊伺服器停止，因此不會有工作執行兩次。只有當佇列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）時，才需要為該次升級加上 `deployment.updateStrategy.type: Recreate`：在那種情況下，新伺服器看不到舊伺服器。
-- **From 19.0.0, the app keeps the telemetry it accepts on disk until ClickHouse has stored it.** Docker Compose gives it a volume for that, and on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by default (an `emptyDir` on the node's disk that survives a container restart), `memory`, `claim`, or `""` (inside the container, where a restart begins an empty log and loses what ClickHouse has not stored yet). In a container whose file system is read-only, as with `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a volume (`disk`, `memory` or `claim`) or mount one of your own at the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has not stored when the container stops.
+- **從 19.0.0 起，應用程式會把接收到的遙測資料保留在磁碟上，直到 ClickHouse 將其儲存。** Docker Compose 為此提供一個磁碟區；在 Helm 上，`telemetryWal.volume` 決定每個 Pod 把資料保留在哪裡：預設為 `disk`（節點磁碟上的 `emptyDir`，容器重新啟動後仍會保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果您自行在唯讀根檔案系統上執行應用程式容器，請在 `TELEMETRY_WAL_DIR` 指定的目錄掛載一個磁碟區。沒有磁碟區時，應用程式最多在記憶體中保留 24 MiB，並在記錄中說明這一點；容器停止時，ClickHouse 尚未儲存的資料會遺失。
+- **從 19.1.0 起，Helm chart 會拿走其容器不需要的權限。** 容器以自己的使用者而不是 root 執行，不會取得更多權限，只保留所使用的能力，在 `RuntimeDefault` seccomp 設定檔下、在唯讀根檔案系統上執行，而且不持有 Kubernetes API 的權杖。PostgreSQL 和 ClickHouse 仍以 root 啟動，以便把您既有的資料交給它們自己的使用者：升級會將資料庫重新啟動一次，不會移動任何資料。您自己設定的內容保持不變。只有在您向這些 Pod 新增過內容時才需要處理：為使用 Kubernetes API 的容器設定 `automountServiceAccountToken: true`，為寫入 OneUptime 映像檔的內容設定 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。設定 `platform.preset: none` 可恢復到先前版本的 Pod。[每個容器能做什麼](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
+- **從 19.1.0 起，探測器的映像檔只包含探測器會啟動的程式。** 它不再有 shell、套件管理員、`dig`、`nslookup`、`kinit` 或 `klist`，因此您的漏洞掃描器不再列出它們帶來的內容。所有檢查都像以前一樣運作，包括對使用 Windows 整合式驗證的 SQL Server 的檢查。只有當您在探測器的容器中執行命令，或以它的映像檔為基礎建置自己的映像檔時，才需要處理。[從探測器內部測試](/docs/probe/custom-probe#從探測器內部測試)列出了在那裡可用的命令：`oneuptime lookup` 取代了 `nslookup`。您自己映像檔的 Dockerfile 仍然可以複製檔案，但不能再執行命令：請把您的憑證授權單位的憑證複製到 `/etc/ssl/certs/`。
+- **從 19.1.0 起，ingress 不再把位址中包含的金鑰寫入自己的日誌。** 心跳、工作流程 Webhook 或密碼重設連結的位址，只要拿到就能使用，而 ingress 曾把它完整寫入存取日誌，並在應用程式沒有回應時寫入錯誤日誌。現在存取日誌會以 `[REDACTED]` 代替金鑰，錯誤日誌則不記錄這些位址。升級之前的日誌仍然包含這些金鑰：如果不應擁有它們的人能夠讀取那些日誌，請更換金鑰。您自己放在 OneUptime 前方的代理伺服器、WAF 或 CDN 仍會記錄完整的位址，除非您將其設定為不記錄。
+- **從 19.1.0 起，OneUptime 自己的 ClickHouse 執行 26.8，這是一個長期支援版本。** ClickHouse 對 26.8 的修正持續一年，對 26.7 的修正已在 10 月停止。您無需做任何事：升級會在既有資料上將 ClickHouse 重新啟動一次，也可以回到先前的版本。此外，ClickHouse 現在會在停止之前讓執行中的查詢完成，在 Docker Compose 上最多 45 秒，在 Kubernetes 上最多 90 秒，因此重新啟動不會中斷正在儲存的資料。如果您讀取 ClickHouse 自身的指標（在 `system.asynchronous_metrics` 中或透過它的 Prometheus 端點），每個 CPU 核心、磁碟和網路介面的指標有了新名稱：在它的設定中將 `asynchronous_metrics_key_values_mode` 設為 `legacy_names`，即可保留舊名稱。您自己的 ClickHouse 在您移動它之前保持不變：請參閱[您自己的資料存放區](#您自己的資料存放區)。
 - **從 19.0.0 起，如果 syslog 訊息的時間沒有指明時區，並且與到達時間相差超過 5 分鐘，則以到達時間儲存。** 這指的是傳送到 `/syslog/v1/logs` 的 RFC 3164 訊息（`Feb  5 17:32:18`）。在 18.7 及之前，其時間以 UTC 讀取，因此設定為本地時間的裝置，其日誌儲存的時間會偏差數小時。裝置的時間保留在 `syslog.deviceTime` 中。如果您自己的轉送器在訊息寫出 5 分鐘之後才傳送，請讓它傳送 RFC 5424，其時間會指明時區並被保留。
 - **如果您執行過 2026 年 12 月的 `enterprise-test` 映像檔並開啟了稽核日誌匯出，請更換工作流程中的金鑰和權杖。** 從 2026 年 12 月 14 日起，該映像檔會把工作流程的步驟依輸入的原樣寫入稽核日誌，包括標頭、本文、位址和指令碼，還會寫入 Runbook 步驟輸出的內容。匯出會把這些全部傳送出去。沒有任何正式版本這樣做過。稽核日誌現在只說明哪些步驟發生了變化，絕不說明其中輸入了什麼，該映像檔寫入的項目在傳送時也不包含這些內容。請更換輸入到步驟中的每個金鑰、權杖和密碼，把新的保存在機密的[工作流程變數](/docs/workflows/variables)中，並刪除您的目的地中那段時間的資料。
 - **2026 年 12 月的 `enterprise-test` 映像檔為稽核日誌匯出寫入的檔案使用其他名稱。** 該映像檔將它們命名為 `audit-<first entry id>-<16 characters>.ndjson`，不進行壓縮，並依日期存放，沒有依小時的資料夾。沒有任何正式版本這樣做過。檔案依照[稽核日誌匯出](/docs/configuration/audit-log-export)所述命名和壓縮，匯出會從它傳送的最後一個項目之後繼續。如果某個工作依名稱載入檔案，請讓它依那段時間檔案自己的名稱再載入一次。
@@ -434,10 +448,22 @@ These change how OneUptime behaves after the upgrade. Read them if you update fr
 - **從 19.0.0 起，`oneuptime` CLI 在 JSON 和 YAML 中把日期輸出為物件，與 API 傳送的一致。** 在 18.7 及之前，它是文字。記錄的 `"createdAt": "2026-10-14T09:12:44.000Z"` 現在是 `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`，因此請讓您的指令碼讀取 `.createdAt.value`：`oneuptime incident list -o json | jq -r '.[].createdAt.value'`。使用 `jq -r '.[] | .createdAt.value? // .createdAt'`，指令碼可以讀取兩種 CLI 的日期。
 - **從 19.0.0 起，`oneuptime` CLI 的 `list` 和 `get` 會省略機密欄位。** 在 18.7 及之前，它們會輸出這些欄位：擷取金鑰的 `secretKey`、LLM 提供者的 `apiKey`、單一登入的 `clientSecret`。讀取此類欄位的指令碼需要指明其名稱：`oneuptime llm-provider list --fields name,apiKey -o json`。
 - **代理程式和 `oneuptime` 指令會說明它們所拒絕的憑證有什麼問題。** 當它們信任簽署憑證的單位或憑證本身時，會接受今天有效並且指明了所連線位址的憑證。它們信任所在機器或容器所信任的內容，以及 `NODE_EXTRA_CA_CERTS` 所指明的 PEM 檔案中的內容。在您設定了 `ONEUPTIME_AI_DATABASE_CA_FILE` 的地方，資料庫的 AI 代理程式只信任該檔案。僅出現在 Common Name 中的名稱也有效，X.509 版本 1 的憑證也有效。只有 XCP-ng 的憑證必須在其 subjectAltName 中列出位址。代理程式會把需要變更的內容寫入記錄，並告訴 OneUptime AI。上面步驟中的 `openssl` 指令會產生一個會被接受的憑證。
-- **從 18.7.0 之後的版本起，Kubernetes 代理程式從 `oneuptime/agent` 映像檔執行其日誌讀取器、成本代理程式和 AI 代理程式。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 映像檔不再建置：18.7.0 是它們的最後一個版本。如果您的節點透過鏡像站或映像檔允許清單提取，請在升級 chart 之前把 `oneuptime/agent` 加入其中。如果某次升級仍會執行其中一個舊映像檔，例如 `helm upgrade --reuse-values` 使用已安裝 chart 的值時，它會在變更任何內容之前停止，並給出指明相應設定的訊息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。請改用 `--reset-then-reuse-values` 進行升級；如果您曾把其中一個設定為舊映像檔的鏡像站，請把它設定為 `oneuptime/agent` 的鏡像站。
-- **從 18.7.0 之後的版本起，基礎設施代理程式不再針對 Arch Linux、Termux 發布，也不再以預先建置的 OpenBSD 套件發布。** 它針對 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 發布，安裝方式見[伺服器 / 虛擬機器監控](/docs/monitor/server-monitor)頁面，並會自動選擇 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（從原始碼建置時）。在 Arch Linux 上，執行代理程式的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 移除其套件，然後用安裝指令碼安裝它，並再次執行 `configure` 和 `start`。在 Termux 上，請保留 18.7.0 的代理程式，它會繼續回報，但不會再得到修正。
-- **從 18.7.6 之後的版本起，帳戶的電子郵件地址不能再儲存為空白或錯誤的地址。請為先前失去地址的帳戶重新填寫地址。** 在 18.7.1 至 18.7.6 中，透過 API 儲存空白的電子郵件地址會讓帳戶失去地址，此後再也沒有人能登入該帳戶。若要找出這類帳戶，請將 **管理員儀表板 → 使用者** 下的清單依 **電子郵件** 排序：它們排在最前面，沒有地址。逐一開啟，選擇 **編輯使用者**，然後重新輸入其地址。
+- **從 19.0.0 起，Kubernetes 代理程式從 `oneuptime/agent` 映像檔執行其日誌讀取器、成本代理程式和 AI 代理程式。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 映像檔不再建置：18.7.0 是它們的最後一個版本。如果您的節點透過鏡像站或映像檔允許清單提取，請在升級 chart 之前把 `oneuptime/agent` 加入其中。如果某次升級仍會執行其中一個舊映像檔，例如 `helm upgrade --reuse-values` 使用已安裝 chart 的值時，它會在變更任何內容之前停止，並給出指明相應設定的訊息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。請改用 `--reset-then-reuse-values` 進行升級；如果您曾把其中一個設定為舊映像檔的鏡像站，請把它設定為 `oneuptime/agent` 的鏡像站。
+- **從 19.0.0 起，基礎設施代理程式不再針對 Arch Linux、Termux 發布，也不再以預先建置的 OpenBSD 套件發布。** 它針對 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 發布，安裝方式見[伺服器 / 虛擬機器監控](/docs/monitor/server-monitor)頁面，並會自動選擇 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（從原始碼建置時）。在 Arch Linux 上，執行代理程式的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 移除其套件，然後用安裝指令碼安裝它，並再次執行 `configure` 和 `start`。在 Termux 上，請保留 18.7.0 的代理程式，它會繼續回報，但不會再得到修正。
+- **從 19.0.0 起，帳戶的電子郵件地址不能再儲存為空白或錯誤的地址。請為先前失去地址的帳戶重新填寫地址。** 在 18.7.1 至 18.7.6 中，透過 API 儲存空白的電子郵件地址會讓帳戶失去地址，此後再也沒有人能登入該帳戶。若要找出這類帳戶，請將 **管理員儀表板 → 使用者** 下的清單依 **電子郵件** 排序：它們排在最前面，沒有地址。逐一開啟，選擇 **編輯使用者**，然後重新輸入其地址。
 - **從 19.0.0 起，MCP 伺服器的 `get_` 和 `list_` 工具會省略機密欄位。** 在 18.7 及之前，它們會在回答中包含這些欄位：工作流程的 `webhookSecretKey`、監測器的 `incomingRequestSecretKey`、狀態頁面的 `embeddedOverallStatusToken`。需要此類欄位的代理程式在 `select` 中指明其名稱。
+- **從 19.1.0 起，每個監測器都在其間隔內自己的分鐘檢查。** 以前，所有每 15 分鐘檢查一次的監測器都在 :00、:15、:30 和 :45 到期，因此探測器每小時要四次同時檢查它們全部。現在檢查會分散在整個間隔內：檢查之間的間隔完全不變，執行時間比以前晚不到一小時。必須在精確時間檢查的監測器，可以用寫明這些時間的 cron 運算式保留它們：請參閱 [探測器何時檢查](/docs/monitor/criteria-and-statuses#探測器何時檢查)。
+- **從 19.1.0 起，儀表板上的 PromQL 依指標頁面給出的名稱尋找你的專案的指標。** 以前，小工具不知道指標的單位：名稱帶上任何單位都能找到指標，而 `{__name__=~"system_memory_.+"}` 這樣的名稱模式比對的是不帶單位的名稱。現在兩者都以指標自己的單位為準，例如 `system_memory_usage_bytes`，不帶單位的名稱仍然能找到它。如果小工具的查詢寫的是別的單位，升級後它就沒有資料，並且會說明這一點：請參閱 [查詢什麼也沒找到時](/docs/telemetry/promql#查詢什麼也沒找到時)。
+- **從 19.1.0 起，有幾處需要重新登入。** 有密碼的狀態頁面或儀表板的訪客，在升級後要再輸入一次密碼。變更電子郵件地址的人會在所有地方登出。經銷商的權杖有效期為一小時，而不是一年，之前的權杖不再有效。
+- **從 19.1.0 起，在行動應用程式中使用單一登入需要較新版本的應用程式。** 較舊的應用程式會收到更新提示。
+- **從 19.1.0 起，變更位址時需要重新輸入憑證。** 當您變更已儲存憑證的傳送目標時，例如網路裝置的主機名稱、OpenID Connect 提供商的簽發者或 LLM 提供商的基底 URL，請同時輸入憑證，否則變更會被拒絕。
+- **從 19.1.0 起，只有專案擁有者和專案管理員能透過 API 取得探測器或 AI 代理的金鑰**，也只有他們可以自行指定金鑰。其他有權建立的人需要向他們索取金鑰。建立請求的回應不包含呼叫者無權讀取的內容。
+- **從 19.1.0 起，主管理員的某些操作會再次確認您的身分**：重試或捨棄佇列中的工作、查詢主控台，以及還原或刪除備份。使用 API 金鑰的指令碼不能再執行這些操作。
+- **從 19.1.0 起，觸及資料庫之外的 SQL 會被拒絕**，適用於 SQL 監測器、資料檢查和已儲存的查詢：包括讀取伺服器檔案或向其他伺服器查詢的函式，以及解除限制的 ClickHouse 設定。使用這類查詢的 SQL 監測器會變為離線，並說明原因。
+- **從 19.1.0 起，事件或警示上的 AI 會先詢問再執行動作。** 它的討論串以 **執行前詢問** 模式開始，而不是 **自動執行** 。已經選擇過模式的人保留原來的模式。
+- **從 19.1.0 起，Kubernetes 代理會檢查 etcd 的憑證。** 如果您用 `https://` 位址設定了 `controlPlane.etcd`，請向它提供簽發該憑證的 CA。
+- **從 19.1.0 起，TypeScript SDK 會拒絕空的或相對的 OneUptime 位址**，也會拒絕不以 `/` 開頭的路徑。
+- **從 19.1.0 起，儀表板上的 `$__rate_interval` 取決於指標的傳送頻率。** 以前，在較短的時間範圍內，它對所有指標都是一分鐘，因此對於每分鐘傳送一次的指標，`rate()` 只能找到一個資料點，或者一個也找不到。現在，它是指標資料點間隔的四倍，並且至少為一分鐘。原本有空缺或沒有資料的圖表，升級後會有線條。對於每 30 秒傳送一次的指標，這個時間窗是兩分鐘：`rate()` 的線條更平滑，而 `increase()` 統計的時間是原來的兩倍，因此數值也大約是原來的兩倍。每 15 秒或更頻繁地傳送的指標沒有任何變化。如果要保留原來的時間窗，請把它寫進查詢：`rate(http_requests_total[1m])`。
 :::
 
 ## 從 OneUptime 17 → 18 升級
@@ -456,7 +482,7 @@ OneUptime 18 可以監控 XCP-ng：在 Xen Orchestra 旁執行的代理程式會
 
 :::details 閱讀 18 中的其他變更
 - **從 18.4.0 之後的版本起，ClickHouse 的磁碟會在快滿時通知主管理員，每台自行託管的伺服器都是如此，既有的伺服器也一樣。** 它的通知（OneUptime 健康狀態中 ClickHouse 頁面上的 **容量過高時通知**）原本是關閉的，除非主管理員開啟了它。現在它預設為開啟，而且 **升級會在它關閉的地方開啟它**：OneUptime 無法區分管理員關閉了它的伺服器，與管理員從未開啟過該頁面的伺服器。當 ClickHouse 磁碟達到該頁面的門檻（除非變更，否則為 80%）時，主管理員會收到一封電子郵件，達到 90% 時會再收到一封，並在 90% 時透過推播和簡訊收到故障通知，這些都經由 **管理員儀表板 → 設定 → 通知 → 電子郵件** 下選擇的管道傳送。ClickHouse 的磁碟會與其他限制一起列在 **管理員儀表板 → OneUptime 健康狀態 → 容量** 下，附有其最近 30 天的情況以及何時會滿。當預測磁碟會在 14 天內填滿時，無論它目前有多滿，他們也會收到這封電子郵件，預測在 3 天內填滿時則會收到第二封。若不想收到通知，請在升級後再次關閉 **容量過高時通知**：這會關閉電子郵件和故障通知，而磁碟仍會顯示在容量頁面上。除非您開啟自動修剪，否則它會保持關閉。新的伺服器可以在啟動時就設定好這些：請參閱 [ClickHouse 磁碟](/docs/self-hosted/clickhouse-disk)。
-- **自行託管的伺服器會在 30 天後刪除通知日誌、在 90 天後刪除執行日誌，除非其管理員將它們保留更久。** 在 18 之前，自行託管的伺服器會永久保留其專案傳送和執行的每一項內容的日誌，PostgreSQL 也隨之不斷增長。通知日誌是電子郵件、簡訊、電話、推播通知、Webhook，以及 WhatsApp、Telegram 與工作區訊息；執行日誌是工作流程執行、值班政策執行及其發出的呼叫、資料管線執行與 AI 日誌。現在，每日清理會刪除超過 30 天的通知日誌和超過 90 天的執行日誌，大量積壓會在隨後幾天內刪完；仍在進行中的工作流程執行或值班政策執行，無論多舊都會保留。若要保留更久或永久保留，請在升級後立即在 **管理員儀表板 > 設定 > 資料保留** 中選擇更長的時長或「永久」。OneUptime Cloud 仍與以前一樣保留自己的時長。請參閱 [資料保留](/docs/telemetry/data-retention)。
+- **自行託管的伺服器會在 30 天後刪除通知日誌、在 90 天後刪除執行日誌，除非其管理員將它們保留更久。** 在 18 之前，自行託管的伺服器會永久保留其專案傳送和執行的每一項內容的日誌，PostgreSQL 也隨之不斷增長。通知日誌是電子郵件、簡訊、電話、推播通知、Webhook，以及 WhatsApp、Telegram 與工作區訊息；執行日誌是工作流程執行、待命策略執行及其發出的呼叫、資料管線執行與 AI 日誌。現在，每日清理會刪除超過 30 天的通知日誌和超過 90 天的執行日誌，大量積壓會在隨後幾天內刪完；仍在進行中的工作流程執行或待命策略執行，無論多舊都會保留。若要保留更久或永久保留，請在升級後立即在 **管理員儀表板 > 設定 > 資料保留** 中選擇更長的時長或「永久」。OneUptime Cloud 仍與以前一樣保留自己的時長。請參閱 [資料保留](/docs/telemetry/data-retention)。
 - **事件、警示和監測器狀態變更會將其背後的完整檢查保留 90 天，之後保留其摘要，除非自行託管伺服器的管理員將其保留更久。** 在 18 之前，它們各自會在記錄保留期間一直保留完整檢查，包括回應內文，網站監測器的每次檢查都會佔用 PostgreSQL 數十 KB。現在，每小時執行的作業會將超過 90 天的檢查縮減為其摘要：狀態碼、回應時間和它符合的條件。本來就很小的檢查（例如大多數 API 檢查）會保持原樣，大量積壓會在最初幾天內處理完。之後，**檢視日誌** 會顯示摘要，並附有說明原因的提示；**檢視原因** 與以前一樣。若要更久或永久地保留完整檢查，請在升級後立即在 **管理員儀表板 > 設定 > 資料保留** 中選擇更長的時長或「永久」。PostgreSQL 會重複使用縮減後的檢查釋放的空間，但不會將其歸還給磁碟：如需歸還，請執行 pg_repack，或執行會在執行期間鎖定每張資料表的 `VACUUM FULL`，作用於 `MonitorStatusTimeline`、`IncidentStateTimeline`、`AlertStateTimeline`、`Incident` 和 `Alert`。OneUptime Cloud 會將完整檢查保留 90 天。請參閱 [資料保留](/docs/telemetry/data-retention)。
 - **合成監測器的瀏覽器只在允許它的探測器上才能存取私有位址，而且永遠不能存取回送、連結本機或雲端中繼資料位址。** 在 18 之前，合成監測器的瀏覽器會載入其探測器能夠存取的任何位址，其中包括會發放雲端虛擬機器憑證的雲端中繼資料端點。現在，瀏覽器載入的所有內容和其指令碼的每個 HTTP 請求都會經過探測器，探測器會對它們套用與 API 和 Website 監測器相同的私有網路政策：只有在 `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` 為 `true` 的地方才允許私有位址，而回送、連結本機和雲端中繼資料位址始終不允許。被探測器拒絕的導覽會失敗，並以其原因作為指令碼的錯誤，執行日誌也會記下這次拒絕。請參閱 [私有網路存取](/docs/self-hosted/private-network-access)。
 - **建立帶有會執行內容之步驟的運行手冊，需要變更運行手冊步驟的權限。** 運行手冊的 JavaScript、Bash、SSH 和 kubectl 步驟在專案的 Runner 上執行，HTTP request 步驟會連同它引用的機密 Runbook 變數一起傳送，AI 步驟會向專案的 LLM 提供商發出請求。儲存這樣的步驟本來就需要 `ProjectOwner`、`ProjectAdmin`、`RunbookAdmin` 或 `EditRunbook`，現在建立帶有這些步驟的運行手冊也需要其中之一：其他任何人的建立都會被拒絕，而且不會寫入任何內容。只有 Manual 步驟或沒有步驟的運行手冊仍像以前一樣建立。建立帶有這類步驟之運行手冊的 API 金鑰或 Terraform 設定現在需要其中一項權限。
@@ -469,7 +495,7 @@ OneUptime 18 可以監控 XCP-ng：在 Xen Orchestra 旁執行的代理程式會
 
 ## 從 OneUptime 16 → 17 升級
 
-OneUptime 17 讓 Terraform 和 OpenTofu 只需一次 apply 就能為清單編號。有五個清單按 `order` 編號：狀態頁面的群組和資源、待命策略的上報規則、待命排程的層，以及層中的人員。以前，寫入某一列的 `order` 會移動該列，它經過的列會讓到一旁。Terraform 和 OpenTofu 為清單編號時每列寫入一次，且沒有固定順序，因此 apply 永遠無法收斂：下一次計畫總會顯示新的差異，其中包括使用同一個編號的兩列。現在，寫入 `order` 只放置它自己這一列，而移動一列是一個單獨的請求。請從 16 升級——如果您仍在 15，請先完成 15 → 16。
+OneUptime 17 讓 Terraform 和 OpenTofu 只需一次 apply 就能為清單編號。有五個清單按 `order` 編號：狀態頁面的群組和資源、待命策略的上報規則、待命排班的層，以及層中的人員。以前，寫入某一列的 `order` 會移動該列，它經過的列會讓到一旁。Terraform 和 OpenTofu 為清單編號時每列寫入一次，且沒有固定順序，因此 apply 永遠無法收斂：下一次計畫總會顯示新的差異，其中包括使用同一個編號的兩列。現在，寫入 `order` 只放置它自己這一列，而移動一列是一個單獨的請求。請從 16 升級——如果您仍在 15，請先完成 15 → 16。
 
 Terraform 和 OpenTofu 無需任何變更：提供者只傳送有變化的屬性，因此已經發布的提供者版本在伺服器升級後也會收斂。下一次 apply 會把每一列放到設定的編號上，之後的計畫為空。在儀表板中移動列的效果與以前相同。
 
@@ -510,7 +536,7 @@ OneUptime 16 讓它儲存的更多機密對讀取資料庫傾印或備份的人�
 - **OneUptime AI 關於私人事件或警示的程式碼工作也遵循其擁有者。** 從私人事件或警示的調查或其某個修正啟動的 Code 任務、這些任務的回覆及其拉取請求，以前會列給所有能讀取該儲存庫任務的人。現在只有可以讀取該記錄的人才能讀取，在 Code 的清單、篩選、搜尋和計數中也是如此；記錄被刪除後，只有專案擁有者和專案管理員可以讀取。從私人記錄開啟拉取請求（透過 **開啟修正拉取請求** 或 **向程式碼開啟提取要求**，或為事後分析的行動項目開啟）現在需要與核准它的修正相同的權限，且須透過擁有它的團隊取得，在記錄的頁面上這些按鈕會被鎖定並說明原因。關於私人記錄的修正拉取請求不再引用記錄的標題或調查的分析，因為有權存取該儲存庫的每個人都能讀取它；早於此版本的 Runner 不會收到這樣的修正：請更新你的 Runner。請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
 - **帶有私人事件或警示的程式碼工作也遵循其擁有者的規則。** 以私人事件或警示為上下文請求的 Code 任務、在回覆中加入了它的任務、事後分析中某個行動項目的任務，以及 OneUptime AI 從私人記錄的 AI 對話或從詢問 AI 中就它提問時開啟的拉取請求，以前所有能讀取該儲存庫的任務和拉取請求的人都能讀取。現在只有能讀取它們所帶的每筆記錄的人才能讀取。升級會根據它們儲存的內容關聯現有的任務和拉取請求，但從詢問 AI 開啟的拉取請求除外，它仍像以前一樣被讀取。私人事件的行動項目發出的請求現在只用編號稱呼該事件。請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
 - **正式環境審查、聊天開啟的拉取請求和修復顯示也遵循私人記錄的規則。** 在其中某個事件變為私人之前儲存的正式環境審查，現在只向能讀取該事件的人顯示它。OneUptime AI 從聊天中開啟的拉取請求，也帶有聊天逐一開啟或從清單中引用的私人事件和警示。例外的修復、調查的修復拉取請求、追蹤的效能修復、修復對程式碼的拉取請求，以及 AI 洞察或效能剖析中某個函式正在進行的修復，現在會在任務帶有你無法開啟的私人記錄時說明該任務已隱藏，而不是顯示其進展。請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
-- **Webhook 地址和 SNMP 憑證以加密形式儲存，日誌只按主機保留 Webhook 的地址。** Slack、Microsoft Teams 或 Discord 的 Webhook 在地址中帶有密鑰，SNMP 社群字串或 v3 金鑰可以開啟其所屬的裝置，因此資料庫傾印或備份中保存的都是可以直接使用的值。現在，狀態頁訂閱者的 Slack、Microsoft Teams 和 Webhook 訂閱地址、Webhook 通知方式、OpenStack 專案通知和自訂通知管道的地址、管道的簽署密鑰，以及網路裝置和探索掃描的 SNMP 憑證，都以加密形式儲存。升級到 16.0.0 會在執行時加密你已有的這些值，其後的版本則如下一則所說，在升級一天後加密；每一次通知、輪詢、掃描和匯入都會繼續按原樣使用它們。專案的 Webhook 日誌只保留地址的協定和主機（`https://hooks.slack.com/•••`），升級之前的日誌也是如此；值班日誌用 Webhook 的名稱而不是地址來指明通知發往何處。升級到 16.0.0 時，升級期間仍在執行的舊版伺服器會把加密的地址或憑證讀成錯誤的值，因此在它被替換之前，它的傳送和輪詢都會失敗；它在此期間儲存的值會按原樣儲存，直到下次儲存，或直到 16.0.0 之後的版本將其加密。
+- **Webhook 地址和 SNMP 憑證以加密形式儲存，日誌只按主機保留 Webhook 的地址。** Slack、Microsoft Teams 或 Discord 的 Webhook 在地址中帶有密鑰，SNMP 社群字串或 v3 金鑰可以開啟其所屬的裝置，因此資料庫傾印或備份中保存的都是可以直接使用的值。現在，狀態頁訂閱者的 Slack、Microsoft Teams 和 Webhook 訂閱地址、Webhook 通知方式、OpenStack 專案通知和自訂通知管道的地址、管道的簽署密鑰，以及網路裝置和探索掃描的 SNMP 憑證，都以加密形式儲存。升級到 16.0.0 會在執行時加密你已有的這些值，其後的版本則如下一則所說，在升級一天後加密；每一次通知、輪詢、掃描和匯入都會繼續按原樣使用它們。專案的 Webhook 日誌只保留地址的協定和主機（`https://hooks.slack.com/•••`），升級之前的日誌也是如此；待命日誌用 Webhook 的名稱而不是地址來指明通知發往何處。升級到 16.0.0 時，升級期間仍在執行的舊版伺服器會把加密的地址或憑證讀成錯誤的值，因此在它被替換之前，它的傳送和輪詢都會失敗；它在此期間儲存的值會按原樣儲存，直到下次儲存，或直到 16.0.0 之後的版本將其加密。
 - **從 16.0.0 之後的版本起，Webhook 地址和 SNMP 憑證會在升級一天後加密，因此在升級推出期間，15 的伺服器會繼續使用它們。** 從 15 升級到這樣的版本時，升級會讓您現有的值保持寫入時的原樣：在升級推出期間仍在執行的 15 的伺服器（在 Kubernetes 上，遷移執行期間舊的 Pod 仍在回應）會繼續用它們傳送通知和 Webhook，並繼續輪詢裝置。一天後，Workers 會就地加密每一個值，包括那台伺服器在此期間儲存的值，並且對它記入日誌的 Webhook 地址只保留主機。在那一天裡儲存的地址或憑證會立即以加密形式儲存，15 的伺服器在被替換之前無法使用它。在那一天之內回復版本，15 能讀取升級前儲存的每一個地址和憑證；在那之後回復版本，它無法讀取它們：請還原升級前做的備份，或者重新輸入每一個值。在已升級到 16.0.0 的安裝上，16.0.0 在執行時已加密了它們，其後的版本會讓每個已加密的值保持原樣，並由 Workers 加密在 16.0.0 推出期間 15 的伺服器按寫入時的原樣儲存的值。Workers 還會加密在升級到 15 推出期間，14 的伺服器按寫入時的原樣儲存的憑證和自訂網域憑證的私密金鑰。SNMP v3 憑證只在舊的 `snmpV3Auth` 物件中的網路裝置會重新透過 SNMP 走訪，而不再只被 ping：升級到 16.0.0 之後的版本時，會把它們移到裝置的 v3 欄位中，裝置的設定會顯示它們。專案的 Twilio 驗證權杖又可以最多有 500 個字元了：超過大約 350 個字元的權杖曾被拒絕。
 - **透過 API 或 Terraform 建立的新待命策略通知規則從「僅重要更新」開始。** 待命策略的 Slack、Microsoft Teams 或 Mattermost 規則只有在其規則頁面上建立時，才從目前待命人員以及何時無人待命開始；透過 API 或 Terraform 建立且未包含 `updatesToPost` 的規則會發布所有更新。現在這類規則同樣從 `["OnCallNow", "NobodyOnCall"]` 開始，未包含 `updatesToPost` 的編輯會保留規則發布的更新，因此從不設定它的 Terraform 設定不會在下次變更時讓規則改為發布所有更新。既有的規則不會改變。若要讓新規則發布所有更新，請傳送 `"updatesToPost": null`。請參閱[待命訊息](/docs/workspace-connections/slack#待命訊息)。
 - **傳入請求監測器的背景檢查現在只讀取依原樣送達的請求。** 從 14.0.106 起，傳入請求監測器會把最新請求保留兩份：一份是依原樣送達的請求，由每 30 秒執行一次的檢查重新評估；另一份是概覽、API 與其他所有讀者取得的副本，其中的機密與個人資料已遮蔽。先前檢查會讀取這兩份，這樣在升級期間，早於 14.0.106 的伺服器依原樣只保留了一份的請求，它仍能評估並遮蔽。現在它只讀取依原樣送達的請求，從讀取兩份變為讀取一份，並像以往一樣評估。從 15 升級不需任何操作：自 14.0.106 起的每個版本都會以這兩種方式保留每個請求。
@@ -539,8 +565,8 @@ OneUptime 15 讓它儲存的機密對讀取資料庫傾印或備份的人毫無�
 :::details 閱讀 15 中的其他變更
 - **主 API 金鑰以雜湊值儲存，並且只在建立時顯示。** 此金鑰擁有所有專案的 root 存取權限，以前按原樣儲存，因此資料庫傾印或備份中包含一個可用的金鑰。現在只儲存它的雜湊值，升級會對你現有的金鑰進行雜湊：使用它的指令碼和整合無需任何變更即可繼續運作。 **管理員儀表板 > 設定 > API 金鑰** 不再顯示金鑰：它只說明是否已設定金鑰， **建立金鑰** 或 **重設金鑰** 會顯示一次新金鑰，請在那時複製。如果你是在該頁面上查看金鑰，而不是將其保存在密鑰管理工具中，請在升級前複製它：升級後， **重設金鑰** 會建立一個新金鑰，舊金鑰隨即失效。新金鑰立即生效， **已啟用** 可將其關閉。API 不再傳回 `masterApiKey`，並拒絕透過它寫入的金鑰。回復到較早的版本後，頁面會顯示金鑰的雜湊值，而它不是金鑰：請在那裡產生一個新金鑰。
 - **專案的 API 金鑰以雜湊值儲存，並且每個金鑰只在建立時顯示。** 金鑰以前按原樣儲存，因此資料庫傾印或備份中包含每個專案的可用金鑰。現在只儲存它的雜湊值，升級會對你現有的金鑰進行雜湊：使用這些金鑰登入的指令碼、整合和 Terraform 設定無需任何變更即可繼續運作。 **專案設定 → 進階 → API 金鑰** 會在新金鑰建立或重設時顯示一次，請在那時複製，並在原處顯示每個金鑰的結尾字元。API 不再讀回金鑰：建立的回應會傳回一次金鑰， `POST /api-key/:id/reset-key` 會建立一個新金鑰。如果你用 Terraform 或 OpenTofu 管理 API 金鑰，請將提供者與伺服器一起升級：它會把建立回應中的 `api_key` 保存在 state 中，而較早的提供者會在下一次 refresh 時將其清空；匯入的金鑰和 `oneuptime_api_key` 資料來源一樣，沒有金鑰值。升級期間仍在執行的較早版本的伺服器會在金鑰被雜湊後拒絕它們，直到它被取代。回復到較早的版本後，每個金鑰都會被取代為一個新金鑰，並顯示在它的頁面上：請把它交給使用舊金鑰的地方。
-- **針對私人記錄所做的操作也遵循其擁有者，工作流程不會對私人記錄執行操作。** 就私人事件、警示或片段呼叫人員（**執行待命策略**、**立即呼叫**，以及從 Slack、Microsoft Teams、Mattermost 或 OneUptime AI 呼叫）、啟動與之連結的 Runbook 或推進該執行，以及核准、試執行或駁回 OneUptime AI 為它提出的修正，現在與變更該記錄一樣，從擁有它的團隊、被指定為其擁有者的人員，或專案擁有者和專案管理員那裡取得權限。其他任何人都會被拒絕並告知原因，在記錄頁面上這些按鈕會被鎖定並說明原因。它的值班政策執行、Runbook 執行和修正，以及關於它的電子郵件、簡訊、電話、推播通知、WhatsApp、Telegram、Slack 和 Microsoft Teams 訊息、Webhook 和 AI 請求的記錄，現在只有可以讀取它的人才能讀取。工作流程步驟不再查看或變更私人記錄或其所屬內容，工作流程也不再因這樣的記錄而啟動。請為擁有私人記錄的團隊授予其成員應使用的呼叫和 Runbook 權限，並把工作流程對私人記錄所做的事交給某個人，或交給該記錄本身的值班規則和通知規則。請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
-- **Runbook 執行和修正會隨其事件或警示一起刪除，其他記錄只向可以讀取私人記錄的人顯示它。** 現在刪除事件或警示時，無論以何種方式刪除，除了原本就會刪除的備註、值班政策執行和記錄之外，它的 Runbook 執行和 OneUptime AI 為它提出的修正也會被刪除。升級會刪除先前已經比其事件或警示保留得更久的 Runbook 執行和修正：既不指向事件也不指向警示的每個修正、這些修正啟動的執行，以及由 Runbook 規則或自動修復啟動、且不指向任何事件、警示或維護事件的執行。提及私人事件、警示或片段但不屬於它的記錄，例如 Data Security 問題、安全案件、表單提交或工作階段重播，現在只向可以讀取該記錄的人顯示它的標題和其他欄位。 Runner 為關於私人記錄的 Runbook 執行或修正所執行的命令及其輸出，現在只有可以讀取該記錄的人才能讀取，已刪除修正的命令只有專案擁有者和專案管理員可以讀取。 OneUptime AI 為聊天執行的命令，現在只有提問的人才能讀取；關於私人記錄的調查的命令，只有可以讀取該記錄的人才能讀取。 請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
+- **針對私人記錄所做的操作也遵循其擁有者，工作流程不會對私人記錄執行操作。** 就私人事件、警示或片段呼叫人員（**執行待命策略**、**立即呼叫**，以及從 Slack、Microsoft Teams、Mattermost 或 OneUptime AI 呼叫）、啟動與之連結的 Runbook 或推進該執行，以及核准、試執行或駁回 OneUptime AI 為它提出的修正，現在與變更該記錄一樣，從擁有它的團隊、被指定為其擁有者的人員，或專案擁有者和專案管理員那裡取得權限。其他任何人都會被拒絕並告知原因，在記錄頁面上這些按鈕會被鎖定並說明原因。它的待命策略執行、Runbook 執行和修正，以及關於它的電子郵件、簡訊、電話、推播通知、WhatsApp、Telegram、Slack 和 Microsoft Teams 訊息、Webhook 和 AI 請求的記錄，現在只有可以讀取它的人才能讀取。工作流程步驟不再查看或變更私人記錄或其所屬內容，工作流程也不再因這樣的記錄而啟動。請為擁有私人記錄的團隊授予其成員應使用的呼叫和 Runbook 權限，並把工作流程對私人記錄所做的事交給某個人，或交給該記錄本身的待命規則和通知規則。請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
+- **Runbook 執行和修正會隨其事件或警示一起刪除，其他記錄只向可以讀取私人記錄的人顯示它。** 現在刪除事件或警示時，無論以何種方式刪除，除了原本就會刪除的備註、待命策略執行和記錄之外，它的 Runbook 執行和 OneUptime AI 為它提出的修正也會被刪除。升級會刪除先前已經比其事件或警示保留得更久的 Runbook 執行和修正：既不指向事件也不指向警示的每個修正、這些修正啟動的執行，以及由 Runbook 規則或自動修復啟動、且不指向任何事件、警示或維護事件的執行。提及私人事件、警示或片段但不屬於它的記錄，例如 Data Security 問題、安全案件、表單提交或工作階段重播，現在只向可以讀取該記錄的人顯示它的標題和其他欄位。 Runner 為關於私人記錄的 Runbook 執行或修正所執行的命令及其輸出，現在只有可以讀取該記錄的人才能讀取，已刪除修正的命令只有專案擁有者和專案管理員可以讀取。 OneUptime AI 為聊天執行的命令，現在只有提問的人才能讀取；關於私人記錄的調查的命令，只有可以讀取該記錄的人才能讀取。 請參閱[私人事件、警示和片段](/docs/permissions/index#私人事件警示和片段)。
 :::
 
 ## 從 OneUptime 13 → 14 升級
@@ -663,7 +689,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
   請參閱 [讓訂閱者選擇資源和事件類型](/docs/status-pages/subscribers#讓訂閱者自己挑資源與事件類型)、[對現有資源執行規則](/docs/configuration/run-rules-now#開始之前) 和 [使用者、團隊與權限](/docs/permissions/index)。
 - **資源的擁有者，以及保存憑證的設定，只有能讀取它們的人才能指定。** 每種資源（待命策略和排班、監測器群組、儀表板、來電策略、工作流程、運行手冊、探測器、主機和叢集、SLO 等）的擁有者，現在都像監測器、狀態頁面和服務的擁有者一樣，透過它們所擁有的資源來列出、讀取、新增和移除：限定到標籤的角色或 API 金鑰能觸及帶有其標籤的資源的擁有者，對讀取資源的帶標籤封鎖會排除其擁有者，而只針對擁有者的權限則觸及不到任何擁有者。來電策略的擁有者現在遵循策略自身的角色（`SettingsAdmin`、`SettingsMember`、`SettingsViewer`），而不是待命角色。指定 SMTP 伺服器、通話和簡訊提供者、運行手冊憑證、SNMP 憑證、視訊通話連線或 API 金鑰的建立或變更——狀態頁面的 SMTP 伺服器或通話和簡訊提供者、來電策略的提供者、Kubernetes 叢集提供給 OneUptime AI 的憑證、網路裝置或站台的 SNMP 憑證、視訊通話的連線、API 金鑰權限的金鑰、運行手冊 SSH 和 Kubernetes 步驟的憑證——需要讀取該類設定的權限，否則會以指明欄位和 ID 的 `400` 被拒絕；保留記錄已指定設定的變更不會被檢查。可以編輯狀態頁面但不能讀取專案的 SMTP 伺服器或通話和簡訊提供者的角色（例如 `StatusPageAdmin`）不再能為狀態頁面選擇它們；運行手冊作者需要 `ReadRunbookCredential` 才能在步驟中指定憑證。搜尋要購買的號碼，以及列出通話和簡訊提供者擁有的號碼，需要對所指定的提供者具有同樣的讀取權限。專案是在哪裡購買的——其經銷商、經銷商方案和授權——只由 OneUptime 設定：傳送 `resellerId`、`resellerPlanId`、`resellerLicenseId` 或其關聯的專案建立，會以指明欄位的 `400` 被拒絕，就像對它們的變更早已如此。請參閱 [請求所指定的記錄](/docs/api-reference/api-reference#請求所指定的記錄) 和 [使用者、團隊與權限](/docs/permissions/index)。
 - **新增和移除擁有者遵循 `Owned` 範圍。** 新增和移除資源擁有者的權限（例如 `MonitorAdmin`、`MonitorMember` 或 `ProjectMember`，直接或透過自訂角色授予團隊）若限定為 `Owned` 範圍，現在只會在其成員或其團隊擁有的資源上新增和移除擁有者，無論他們還能讀取多少其他資源。以前它會觸及他們能讀取的所有資源的擁有者。擁有者仍透過資源來讀取，涵蓋整個專案的權限、API 金鑰和工作流程步驟可以新增和移除任何擁有者。對於需要管理並非自己擁有之資源的擁有者的人，請將該權限授予整個專案，或限定於標籤。請參閱 [使用者、團隊與權限](/docs/permissions/index)。
-- **每個有擁有者的資源都受 `Owned` 範圍收窄。** 監測器群組、待命排程、警示和事件的片段、來電策略、事件和維護範本、探測器、Runner 和 AI 代理也有擁有者，限定為 `Owned` 範圍的權限（例如 `MonitorAdmin`、`OnCallMember` 或 `ProjectMember`）現在只會變更和刪除其成員或其團隊擁有的那些，也只在這些上面新增和移除擁有者。屬於其中某一項的內容隨之而行：待命排程的層、層中的人員及其共用行事曆連結，來電策略的上報規則，片段的備註、狀態變更和角色成員，以及監測器群組中的監測器。事件和警示無論逐一還是一次多個加入片段，都只能加入此人或其團隊擁有的那些。監測器群組、片段和來電策略此外也只在您擁有時才能讀取；探測器、Runner、AI 代理、待命排程和範本仍會被完整讀取，以便可以選用，只有 Runner 的金鑰僅在您擁有時才顯示。用限定為 `Owned` 範圍的權限建立其中某一項的人會成為它的擁有者；沒有擁有者的那些只能由涵蓋整個專案的權限變更，所以請把您的團隊設為他們負責的那些的擁有者；分組規則開啟的片段會採用該規則的片段擁有者。請參閱 [使用者、團隊與權限](/docs/permissions/index)。
+- **每個有擁有者的資源都受 `Owned` 範圍收窄。** 監測器群組、待命排班、警示和事件的片段、來電策略、事件和維護範本、探測器、Runner 和 AI 代理也有擁有者，限定為 `Owned` 範圍的權限（例如 `MonitorAdmin`、`OnCallMember` 或 `ProjectMember`）現在只會變更和刪除其成員或其團隊擁有的那些，也只在這些上面新增和移除擁有者。屬於其中某一項的內容隨之而行：待命排班的層、層中的人員及其共用行事曆連結，來電策略的上報規則，片段的備註、狀態變更和角色成員，以及監測器群組中的監測器。事件和警示無論逐一還是一次多個加入片段，都只能加入此人或其團隊擁有的那些。監測器群組、片段和來電策略此外也只在您擁有時才能讀取；探測器、Runner、AI 代理、待命排班和範本仍會被完整讀取，以便可以選用，只有 Runner 的金鑰僅在您擁有時才顯示。用限定為 `Owned` 範圍的權限建立其中某一項的人會成為它的擁有者；沒有擁有者的那些只能由涵蓋整個專案的權限變更，所以請把您的團隊設為他們負責的那些的擁有者；分組規則開啟的片段會採用該規則的片段擁有者。請參閱 [使用者、團隊與權限](/docs/permissions/index)。
 - **每項權限授予和範圍都會收窄其所觸及的內容，而依 ID 讀取您無權讀取的記錄會傳回 `404`。** 同一規則現在也適用於此前尚未涵蓋的地方：
   - 依 ID 讀取一筆記錄（`POST /api/<resource>/<id>/get-item`）時，如果記錄不存在、位於另一個專案中，或是呼叫者無權讀取的記錄，則傳回 `404`——每種情況都給出相同的回答，就像依 ID 變更或刪除早已如此。過去它會傳回 `200` 和空的本文。儀表板會和以前一樣把這樣的記錄顯示為找不到。MCP 工具會以指向清單工具的找不到錯誤進行回應，CLI 以代碼 `3` 結束。Terraform 提供者在重新整理時會把它無法再讀取的資源從其狀態中移除，下一個計畫會再次建立它：請為 Terraform 使用的 API 金鑰授予讀取其所管理的每個資源所需的權限和標籤（請參閱 [疑難排解](/docs/terraform/troubleshooting#資源離開-state下一次-apply-又建立了它)）。
   - 限定到標籤的 **All Operational Resources** 權限（`ReadAllOperationalResources`、`EditAllOperationalResources`、`DeleteAllOperationalResources`）過去無論標籤如何，都會觸及專案的每個監測器、事件、狀態頁面和其他營運資源。現在它觸及帶有其某個標籤的資源，就像每種資源自身限定到相同標籤的權限一樣，而對它的帶標籤封鎖會把帶有這些標籤的資源從它所授予的範圍中去掉。需要所有資源的團隊或 API 金鑰，應以 **全部** 範圍持有該權限。

@@ -233,6 +233,7 @@ impl ProbeSelfTelemetry {
         let config = ProbeSelfTelemetryConfig::from_probe_config(probe_config);
         let http = probe_config
             .client_for_oneuptime()
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(config.export_timeout)
             .build()
             .map_err(|err| format!("failed to build probe OTLP HTTP client: {err}"))?;

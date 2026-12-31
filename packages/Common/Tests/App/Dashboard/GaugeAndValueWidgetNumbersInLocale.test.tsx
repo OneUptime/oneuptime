@@ -59,6 +59,7 @@ const OTHER_DIGIT: RegExp = /(?![0-9])\p{Nd}/u;
 const baseGaugeProps: GaugeWidgetViewProps = {
   widthInPx: 400,
   heightInPx: 260,
+  isEditMode: false,
   componentId: "gauge-in-locale",
   isLoading: false,
   hasEverLoaded: true,

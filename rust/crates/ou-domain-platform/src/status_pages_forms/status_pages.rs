@@ -75,6 +75,10 @@ pub(super) struct MasterPasswordClaims {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) exp: i64,
+    /// Keyed version tag bound to the status page's stored master password hash so rotating or
+    /// clearing the master password immediately revokes previously issued cookies.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pwv: Option<String>,
 }
 
 /// The cookie a status page's master password is remembered in (`getStatusPageMasterPasswordKey`).
@@ -83,12 +87,20 @@ pub(super) fn master_password_cookie_name(status_page_id: &str) -> String {
 }
 
 /// `hasValidMasterPasswordCookie`: the request carries this page's master
-/// password token, signed by this installation and not expired.
+/// password token, signed by this installation, bound to the current master password hash, and
+/// not expired.
 pub(super) fn has_valid_master_password_cookie(
     state: &PlatformDomainState,
     headers: &HeaderMap,
     status_page_id: &str,
+    stored_password_hash: &str,
 ) -> bool {
+    let expected_pwv = ou_crypto::credential_version_tag(
+        &state.config.token_signing_key,
+        "status-page-master-password-v1",
+        status_page_id,
+        stored_password_hash,
+    );
     extract_cookie_value(headers, &master_password_cookie_name(status_page_id))
         .and_then(|token| {
             verify_hs256_jwt::<MasterPasswordClaims>(&token, &state.config.token_signing_key).ok()
@@ -97,6 +109,10 @@ pub(super) fn has_valid_master_password_cookie(
             claims.status_page_id == status_page_id
                 && claims.kind == MASTER_PASSWORD_COOKIE
                 && claims.exp > state.config.now().timestamp()
+                && claims
+                    .pwv
+                    .as_deref()
+                    .is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv))
         })
 }
 
@@ -278,8 +294,8 @@ async fn resolve_status_page_with_access(
     {
         return Ok(page);
     }
-    if page.master_password.is_some() {
-        if has_valid_master_password_cookie(state, headers, &page.id) {
+    if let Some(stored) = page.master_password.as_ref() {
+        if has_valid_master_password_cookie(state, headers, &page.id, &stored.hash) {
             return Ok(page);
         }
         return Err(PlatformError::NotAuthenticated(

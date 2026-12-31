@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 7382
+    "untranslated": 6876
   },
   "sameAsEnglish": [
     "\"GET\"",
@@ -13,6 +12,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "AI / LLM",
     "AM",
     "ANR, Hang",
@@ -23,6 +23,7 @@
     "Agent",
     "Alabama",
     "Alarm",
+    "Alarm: {{name}}",
     "Alaska",
     "Alias",
     "Amazon EKS",
@@ -412,6 +413,7 @@
     "Web",
     "Web, iOS, Android, React Native",
     "Webhook",
+    "Widgets",
     "Wisconsin",
     "Wyoming",
     "XAPI",
@@ -507,6 +509,7 @@
     "team",
     "timeout|connection refused",
     "type",
+    "unit-1042-*",
     "vApp {{name}}",
     "vCenter",
     "vCenter {{name}}",
@@ -556,6 +559,7 @@
     "{{count}} mons",
     "{{count}} ms",
     "{{count}} node",
+    "{{count}} offline",
     "{{count}} person",
     "{{count}} pipeline",
     "{{count}} pipelines",

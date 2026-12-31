@@ -12,8 +12,9 @@
 //! 3. tells each owner once, by email, SMS, call, push and WhatsApp, and waits for none of them:
 //!    as Node words it, but that the email says what ends the reminders by the rule, and that
 //!    owners of a maintenance event yet to start are told when it does;
-//! 4. says in the record's feed whom it reached, and posts that to the record's Slack,
-//!    Microsoft Teams and Mattermost channels as a reminder (`updateKinds: [Reminders]`).
+//! 4. says in the record's feed whom it reached, and whom not and why, and posts its card to the
+//!    record's Slack, Microsoft Teams and Mattermost channels as a reminder
+//!    (`updateKinds: [Reminders]`).
 //!
 //! An incident's rule picks who hears of it (`reminderTarget`): its owners and its channels,
 //! the owners only, or the channels only, which get a status check-in instead and no owner is
@@ -31,6 +32,7 @@ use crate::rules::{
     MatchedReminderRule, ReminderRecordKind,
 };
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use futures::future::join_all;
 use ou_db_pg::workspace_messaging::{
     WorkspaceButton, WorkspaceEventType, WorkspaceMessage, WorkspaceMessageBlocks, WorkspaceRecord,
     WorkspaceType, WorkspaceUpdateKind,
@@ -39,8 +41,7 @@ use ou_db_pg::{make_update, OwnUpdate};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
 use ou_model_hooks::alert_feed::ALERT_FEED;
 use ou_model_hooks::feed::{
-    create_feed_item, user_markdown, FeedItem, FeedTable, BLUE_500, FEED_NOBODY_NAMED,
-    SCHEDULED_MAINTENANCE_FEED,
+    create_feed_item, FeedItem, FeedTable, BLUE_500, SCHEDULED_MAINTENANCE_FEED,
 };
 use ou_model_hooks::incident_feed::INCIDENT_FEED;
 use ou_model_hooks::DashboardUrl;
@@ -52,18 +53,25 @@ use ou_workers::execution::JobDeadline;
 use ou_workers::executors::owner_notifications::reminders::{
     about_how_long, MaintenanceStart, OwnerReminder, RemindedUntil,
 };
+use ou_workers::executors::owner_notifications::whom_it_reached::{
+    details, linked, not_reached, rows_of, OwnerRow,
+};
 use ou_workers::executors::owner_notifications::{
     build_alert_reminder_request_by_id, build_incident_reminder_request_by_id,
     build_scheduled_maintenance_reminder_request_by_id, format_open_duration,
-    resolve_resource_owners, start_telling_owner, DeliveryRowParams, OwnerDeliveryOutcome, Settled,
+    resolve_resource_owners, start_telling_owner, DeliveryRowParams,
 };
 use ou_workers::executors::support::{failed, ExecutorDeps};
 use ou_workers::notices_on_their_way;
 use ou_workers::owner_dispatch::{owner_delivery_left_alone_since, OwnerNotificationKind};
-use ou_workers::user_notifications::{SendUserNotificationRequest, UserNotificationService};
+use ou_workers::owner_words::{feed_reminded, Reached, RecordNoun};
+use ou_workers::user_notifications::{
+    SendUserNotificationRequest, UserNotificationService, EVENT_ALERT_REMINDER,
+    EVENT_INCIDENT_REMINDER, EVENT_SCHEDULED_MAINTENANCE_REMINDER,
+};
 use sqlx::{PgPool, Row};
 use std::time::Duration;
-use tokio::time::{timeout_at, Instant};
+use tokio::time::timeout;
 use uuid::Uuid;
 
 /// How many due records one page reads.
@@ -114,6 +122,9 @@ struct Reminded {
     owner_teams: &'static str,
     owner_column: &'static str,
     delivery: OwnerNotificationKind,
+    /// The notification setting its owners are reminded by.
+    setting: &'static str,
+    noun: RecordNoun,
     feed: FeedTable,
     workspace: WorkspaceEventType,
     route: &'static str,
@@ -130,6 +141,8 @@ impl Reminded {
                 owner_teams: "IncidentOwnerTeam",
                 owner_column: "incidentId",
                 delivery: OwnerNotificationKind::IncidentReminder,
+                setting: EVENT_INCIDENT_REMINDER,
+                noun: RecordNoun::Incident,
                 feed: INCIDENT_FEED,
                 workspace: WorkspaceEventType::Incident,
                 route: "incidents",
@@ -142,6 +155,8 @@ impl Reminded {
                 owner_teams: "AlertOwnerTeam",
                 owner_column: "alertId",
                 delivery: OwnerNotificationKind::AlertReminder,
+                setting: EVENT_ALERT_REMINDER,
+                noun: RecordNoun::Alert,
                 feed: ALERT_FEED,
                 workspace: WorkspaceEventType::Alert,
                 route: "alerts",
@@ -154,6 +169,8 @@ impl Reminded {
                 owner_teams: "ScheduledMaintenanceOwnerTeam",
                 owner_column: "scheduledMaintenanceId",
                 delivery: OwnerNotificationKind::ScheduledMaintenanceReminder,
+                setting: EVENT_SCHEDULED_MAINTENANCE_REMINDER,
+                noun: RecordNoun::MaintenanceEvent,
                 feed: SCHEDULED_MAINTENANCE_FEED,
                 workspace: WorkspaceEventType::ScheduledMaintenance,
                 route: "scheduled-maintenance-events",
@@ -413,7 +430,7 @@ async fn remind(
         }
         let deps = deps.clone();
         notices_on_their_way::start(async move {
-            write_card(&deps, &reminder, &[], now).await;
+            write_card(&deps, &reminder, &Owners::default(), now).await;
         });
         return Ok(true);
     }
@@ -564,61 +581,15 @@ async fn plan(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> R
     Ok(())
 }
 
-/// What a reminder's rows say of its owners.
-#[derive(Debug, Default)]
-struct Planned {
-    /// Those still to tell.
-    to_tell: Vec<Uuid>,
-    /// Those a run before this one told, whom no card names yet.
-    told_earlier: Vec<Uuid>,
-    /// Whether they are told as the project's owners.
-    is_project_owners: bool,
-    /// Whether the feed item is still to write.
-    is_feed_pending: bool,
-}
-
-async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> {
-    let rows = sqlx::query(
-        r#"SELECT "userId", "isProjectOwner", "status", "feedStatus"
-           FROM "OwnerNotificationDelivery"
-           WHERE "kind" = $1 AND "eventId" = $2 AND "occurrence" = $3 AND "projectId" = $4
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
-    )
-    .bind(reminder.of.delivery.as_str())
-    .bind(reminder.record_id)
-    .bind(reminder.number)
-    .bind(reminder.project_id)
-    .fetch_all(pool)
-    .await
-    .map_err(|error| error.to_string())?;
-    let mut planned = Planned::default();
-    for row in rows {
-        let user_id: Uuid = row.try_get("userId").map_err(|error| error.to_string())?;
-        planned.is_project_owners |= row
-            .try_get::<Option<bool>, _>("isProjectOwner")
-            .ok()
-            .flatten()
-            .unwrap_or(false);
-        let is_feed_pending = row
-            .try_get::<Option<String>, _>("feedStatus")
-            .ok()
-            .flatten()
-            .as_deref()
-            == Some("Pending");
-        planned.is_feed_pending |= is_feed_pending;
-        match row
-            .try_get::<Option<String>, _>("status")
-            .ok()
-            .flatten()
-            .as_deref()
-        {
-            Some("Pending") => planned.to_tell.push(user_id),
-            Some("Sent") if is_feed_pending => planned.told_earlier.push(user_id),
-            _ => {}
-        }
-    }
-    Ok(planned)
+/// The owners of the reminder numbered `number`, as their rows say.
+async fn owners_of(
+    pool: &PgPool,
+    reminder: &Reminder,
+    number: i32,
+) -> Result<Vec<OwnerRow>, String> {
+    let (kind, record_id) = (reminder.of.delivery, reminder.record_id);
+    let rows = rows_of(pool, kind, reminder.project_id, record_id, number).await;
+    rows.map_err(|error| error.to_string())
 }
 
 /// Tells each owner `reminder` is still to tell, once: it is handed to all their methods, and the
@@ -627,17 +598,22 @@ async fn planned(pool: &PgPool, reminder: &Reminder) -> Result<Planned, String> 
 /// (`notifyOwnersOfReminder`). An owner told again later is told alone, without another card.
 async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> Result<(), String> {
     let pool = &deps.pool;
-    let planned = planned(pool, reminder).await?;
+    let owners = owners_of(pool, reminder, reminder.number).await?;
+    let is_project_owner = owners.iter().any(|owner| owner.is_project_owner);
     let notifications = UserNotificationService::from_executor_deps(deps);
     let base_url = deps.public_base_url();
-    let mut being_told = Vec::with_capacity(planned.to_tell.len());
-    for &user_id in &planned.to_tell {
+    let (mut being_told, mut settled) = (Vec::new(), Vec::new());
+    for user_id in owners
+        .iter()
+        .filter(|owner| owner.is_to_tell())
+        .map(|owner| owner.user_id)
+    {
         let to_owner = OwnerReminder {
             base_url: &base_url,
             project_id: reminder.project_id,
             record_id: reminder.record_id,
             user_id,
-            is_project_owner: planned.is_project_owners,
+            is_project_owner,
             until: reminder.until,
             now,
         };
@@ -651,66 +627,37 @@ async fn tell(deps: &ExecutorDeps, reminder: &Reminder, now: DateTime<Utc>) -> R
             event_id: reminder.record_id,
             occurrence: reminder.number,
             user_id,
-            is_project_owner: planned.is_project_owners,
+            is_project_owner,
             writes_feed: true,
             now,
         };
-        if let Ok(settled) = start_telling_owner(pool, &notifications, &params, &request).await {
-            being_told.push((user_id, settled));
+        if let Ok(told) = start_telling_owner(pool, &notifications, &params, &request).await {
+            being_told.push(user_id);
+            settled.push(told);
         }
     }
-    if !planned.is_feed_pending {
+    if !owners.iter().any(OwnerRow::is_feed_pending) {
         return Ok(());
     }
     let (deps, reminder) = (deps.clone(), reminder.clone());
     notices_on_their_way::start(async move {
-        let mut told = planned.told_earlier;
-        told.extend(reached(being_told).outside().await);
-        let written = write_card(&deps, &reminder, &told, now).await;
+        // Of whoever has not heard by then, the card says that it is not known.
+        let _ = timeout(KNOWN_WITHIN, join_all(settled)).outside().await;
+        let owners = match owners_of(&deps.pool, &reminder, reminder.number).await {
+            Ok(rows) => Owners { rows, being_told },
+            Err(error) => {
+                tracing::error!(
+                    record_id = %reminder.record_id,
+                    error = %error,
+                    "whom a reminder reached could not be read; a later run writes its card"
+                );
+                return;
+            }
+        };
+        let written = write_card(&deps, &reminder, &owners, now).await;
         settle_feed(&deps.pool, &reminder, written, now).await;
     });
     Ok(())
-}
-
-/// Whom of `being_told` a message of the reminder went to. One of whom that is not known within
-/// [`KNOWN_WITHIN`] counts, as everyone it is sent to does in Node.
-async fn reached(being_told: Vec<(Uuid, Settled)>) -> Vec<Uuid> {
-    let until = Instant::now() + KNOWN_WITHIN;
-    let mut reached = Vec::with_capacity(being_told.len());
-    for (user_id, settled) in being_told {
-        let is_reached = match timeout_at(until, settled).await {
-            Ok(outcome) => matches!(outcome, Ok(OwnerDeliveryOutcome::Delivered(_))),
-            Err(_) => true,
-        };
-        if is_reached {
-            reached.push(user_id);
-        }
-    }
-    reached
-}
-
-/// A line of the card for each of `told`, with a link to them.
-async fn notified_lines(deps: &ExecutorDeps, reminder: &Reminder, told: &[Uuid]) -> String {
-    let dashboard = DashboardUrl::from_env(&deps.env);
-    let project = reminder.project_id.to_string();
-    let mut lines = String::new();
-    for user_id in told {
-        let person = user_markdown(
-            &deps.service,
-            &dashboard,
-            &user_id.to_string(),
-            Some(&project),
-        )
-        .await
-        .unwrap_or_else(|_| {
-            FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(FEED_NOBODY_NAMED)])
-        });
-        lines.push_str(
-            FeedMarkdown::template(&["**Notified:** ", "\n"], &[MarkdownArg::Markdown(&person)])
-                .as_str(),
-        );
-    }
-    lines
 }
 
 /// What `reminder` sends one of its owners.
@@ -916,21 +863,119 @@ struct RecordFacts {
     starts_at: Option<DateTime<Utc>>,
 }
 
-/// Writes the reminder's card in the record's feed - that the owners were told, with `told`
-/// named beside it, or a status check-in when nobody was - and posts it to the record's channels
-/// as a reminder when the rule asks. A reminder that goes to nobody has no card. Whether it was
+/// The owners a reminder is to tell: none when it goes to the record's channels only.
+#[derive(Debug, Default)]
+struct Owners {
+    /// What their rows say once they were told, or [`KNOWN_WITHIN`] has passed.
+    rows: Vec<OwnerRow>,
+    /// Those of them this run set out to tell.
+    being_told: Vec<Uuid>,
+}
+
+impl Owners {
+    /// Those a message of the reminder went to, whom no card names yet.
+    fn told(&self) -> Vec<Uuid> {
+        let told = self.rows.iter().filter(|owner| owner.is_told_unsaid());
+        told.map(|owner| owner.user_id).collect()
+    }
+
+    /// Whether a message of the reminder went to any of them, or is on its way.
+    fn are_reminded(&self) -> bool {
+        self.rows.iter().any(|owner| {
+            owner.is_told_unsaid()
+                || owner.is_unanswered() && self.being_told.contains(&owner.user_id)
+        })
+    }
+}
+
+/// Whether a reminder of `owners` reached none of them, for good.
+fn reached_nobody(owners: &[OwnerRow]) -> bool {
+    !owners.is_empty() && owners.iter().all(OwnerRow::was_sent_nothing)
+}
+
+/// Whether the reminder before this one reached nobody either, which the feed says already.
+async fn reached_nobody_before(pool: &PgPool, reminder: &Reminder) -> bool {
+    let before = owners_of(pool, reminder, reminder.number.saturating_sub(1)).await;
+    before.is_ok_and(|owners| reached_nobody(&owners))
+}
+
+/// Writes the reminder's card in the record's feed - that the owners were told, or a status
+/// check-in when nobody was - with whom it reached named beside it, and posts it to the record's
+/// channels as a reminder when the rule asks. A reminder that reached none of the owners it was
+/// to tell says so in the feed, and in no channel; where the rule asks for no channel either, it
+/// says that alone, and the reminders after it no more while they reach nobody. Whether it was
 /// written.
 async fn write_card(
     deps: &ExecutorDeps,
     reminder: &Reminder,
-    told: &[Uuid],
+    owners: &Owners,
     now: DateTime<Utc>,
 ) -> bool {
     let of = reminder.of;
-    let has_told_owners = !told.is_empty();
-    if !has_told_owners && !reminder.posts_to_channels {
+    let pool = &deps.pool;
+    let has_told_owners = owners.are_reminded();
+    let has_told_nobody = reached_nobody(&owners.rows);
+    let card = if has_told_owners || reminder.posts_to_channels {
+        Some(card(deps, reminder, has_told_owners, now).await)
+    } else if has_told_nobody && !reached_nobody_before(pool, reminder).await {
+        None
+    } else {
+        return false;
+    };
+    let not_told = not_reached(pool, reminder.project_id, of.setting, &owners.rows).await;
+    let mut says: Vec<String> = Vec::new();
+    says.extend(card.iter().map(|(card, _)| card.as_str().to_string()));
+    if has_told_nobody {
+        says.push(feed_reminded(
+            of.noun,
+            owners.rows.iter().all(|owner| owner.is_project_owner),
+            Reached::nobody(not_told.iter().map(|(_, why)| *why)),
+        ));
+    }
+    let told = linked(deps, reminder.project_id, &owners.told()).await;
+    let item = FeedItem {
+        record_id: reminder.record_id.to_string(),
+        project_id: reminder.project_id.to_string(),
+        event_type: "OwnerNotificationSent".to_string(),
+        feed_info_in_markdown: says.join("\n\n"),
+        more_information_in_markdown: details(pool, &told, &[], &not_told).await,
+        display_color: Some(BLUE_500.to_string()),
+        ..FeedItem::default()
+    };
+    if create_feed_item(&deps.service, of.feed, item)
+        .await
+        .is_none()
+    {
         return false;
     }
+    if let Some((card, buttons)) = card.filter(|_| reminder.posts_to_channels) {
+        let mut message = WorkspaceMessage::new(
+            WorkspaceRecord::new(
+                reminder.project_id.to_string(),
+                of.workspace,
+                reminder.record_id.to_string(),
+            ),
+            card.into_string(),
+        );
+        message.update_kinds = Some(vec![WorkspaceUpdateKind::Reminders]);
+        if !buttons.is_empty() {
+            message
+                .blocks
+                .push(WorkspaceMessageBlocks::Buttons(buttons));
+        }
+        deps.workspace_messaging.post_message(&message).await;
+    }
+    true
+}
+
+/// The reminder's card, and the buttons under it in the record's channels.
+async fn card(
+    deps: &ExecutorDeps,
+    reminder: &Reminder,
+    has_told_owners: bool,
+    now: DateTime<Utc>,
+) -> (MarkdownText, Vec<WorkspaceButton>) {
+    let of = reminder.of;
     let facts = record_facts(&deps.pool, reminder, now).await;
     let link = DashboardUrl::from_env(&deps.env).add_route(&format!(
         "/{}/{}/{}",
@@ -941,7 +986,7 @@ async fn write_card(
             .opened_at
             .map_or(0, |opened_at| (now - opened_at).num_seconds()),
     );
-    let (card, buttons) = match of.kind {
+    match of.kind {
         ReminderRecordKind::Incident => {
             incident_card(
                 deps,
@@ -980,45 +1025,7 @@ async fn write_card(
             maintenance_card(&facts, &link, &open_for, has_told_owners, now),
             Vec::new(),
         ),
-    };
-    let notified = if has_told_owners {
-        Some(notified_lines(deps, reminder, told).await)
-    } else {
-        None
-    };
-    let item = FeedItem {
-        record_id: reminder.record_id.to_string(),
-        project_id: reminder.project_id.to_string(),
-        event_type: "OwnerNotificationSent".to_string(),
-        feed_info_in_markdown: card.as_str().to_string(),
-        more_information_in_markdown: notified,
-        display_color: Some(BLUE_500.to_string()),
-        ..FeedItem::default()
-    };
-    if create_feed_item(&deps.service, of.feed, item)
-        .await
-        .is_none()
-    {
-        return false;
     }
-    if reminder.posts_to_channels {
-        let mut message = WorkspaceMessage::new(
-            WorkspaceRecord::new(
-                reminder.project_id.to_string(),
-                of.workspace,
-                reminder.record_id.to_string(),
-            ),
-            card.into_string(),
-        );
-        message.update_kinds = Some(vec![WorkspaceUpdateKind::Reminders]);
-        if !buttons.is_empty() {
-            message
-                .blocks
-                .push(WorkspaceMessageBlocks::Buttons(buttons));
-        }
-        deps.workspace_messaging.post_message(&message).await;
-    }
-    true
 }
 
 async fn record_facts(pool: &PgPool, reminder: &Reminder, now: DateTime<Utc>) -> RecordFacts {

@@ -481,7 +481,7 @@ const CodeComposer: FunctionComponent<ComponentProps> = (
                   <span aria-hidden="true" className="h-8 w-0" />
                   <span
                     data-testid="code-composer-keys"
-                    className="whitespace-nowrap text-[11px] text-gray-500 max-lg:hidden"
+                    className="whitespace-nowrap text-xs text-gray-500 max-lg:hidden"
                   >
                     <TranslatedSentence
                       template="{{enter}} to send · {{shiftEnter}} for a new line"

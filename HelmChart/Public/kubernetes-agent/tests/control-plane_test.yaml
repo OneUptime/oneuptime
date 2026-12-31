@@ -36,7 +36,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - job_name: kube-apiserver\\n          scheme: https\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: true\\n(?:            # [^\\n]*\\n)*            ca_file: /var/run/secrets/kubernetes\\.io/serviceaccount/ca\\.crt\\n          bearer_token_file: /var/run/secrets/kubernetes\\.io/serviceaccount/token\\n          static_configs:\\n            - targets:\\n                - \"kubernetes\\.default\\.svc:443\"\\n(?: {0,8}\\S|\\n)"
+          pattern: "\\n        - job_name: kube-apiserver\\n          scheme: https\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: false\\n(?:            # [^\\n]*\\n)*            ca_file: /var/run/secrets/kubernetes\\.io/serviceaccount/ca\\.crt\\n          bearer_token_file: /var/run/secrets/kubernetes\\.io/serviceaccount/token\\n          static_configs:\\n            - targets:\\n                - \"kubernetes\\.default\\.svc:443\"\\n(?: {0,8}\\S|\\n)"
       # Nothing points at the pod's own loopback any more.
       - notMatchRegex:
           path: data["otel-collector-config.yaml"]
@@ -91,7 +91,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - job_name: etcd\\n          scheme: http\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: true\\n          static_configs:\\n            - targets:\\n                - \"10\\.0\\.0\\.10:2381\"\\n            - targets:\\n                - \"10\\.0\\.0\\.11:2381\"\\n(?: {0,8}\\S|\\n)"
+          pattern: "\\n        - job_name: etcd\\n          scheme: http\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: false\\n          static_configs:\\n            - targets:\\n                - \"10\\.0\\.0\\.10:2381\"\\n            - targets:\\n                - \"10\\.0\\.0\\.11:2381\"\\n(?: {0,8}\\S|\\n)"
 
   - it: presents the client certificate etcd's client port asks for, from the Secret it names
     set:
@@ -103,7 +103,7 @@ tests:
     asserts:
       - matchRegex:
           path: data["otel-collector-config.yaml"]
-          pattern: "\\n        - job_name: etcd\\n          scheme: https\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: true\\n(?:            # [^\\n]*\\n)*            ca_file: /etc/oneuptime/etcd-client-cert/ca\\.crt\\n            cert_file: /etc/oneuptime/etcd-client-cert/tls\\.crt\\n            key_file: /etc/oneuptime/etcd-client-cert/tls\\.key\\n          static_configs:\\n            - targets:\\n                - \"10\\.0\\.0\\.10:2379\"\\n(?: {0,8}\\S|\\n)"
+          pattern: "\\n        - job_name: etcd\\n          scheme: https\\n          metrics_path: /metrics\\n          tls_config:\\n            insecure_skip_verify: false\\n(?:            # [^\\n]*\\n)*            ca_file: /etc/oneuptime/etcd-client-cert/ca\\.crt\\n            cert_file: /etc/oneuptime/etcd-client-cert/tls\\.crt\\n            key_file: /etc/oneuptime/etcd-client-cert/tls\\.key\\n          static_configs:\\n            - targets:\\n                - \"10\\.0\\.0\\.10:2379\"\\n(?: {0,8}\\S|\\n)"
 
   - it: scrapes the scheduler and the controller manager at the addresses given, with the token
     set:

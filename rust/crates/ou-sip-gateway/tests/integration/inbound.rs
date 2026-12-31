@@ -45,7 +45,7 @@ fn config(webhook: String, transport: SipInboundTransportMode) -> SipInboundServ
         listen_port: 0,
         transport,
         local_ip: None,
-        allowed_ips: Vec::new(),
+        allowed_ips: vec!["127.0.0.1".to_string()],
         incoming_call_webhook_url: webhook,
         gateway_secret: Some(SECRET.to_string()),
         outbound_sip: None,
@@ -118,6 +118,28 @@ async fn options_is_answered_and_peers_not_allowed_are_refused() -> TestResult {
     let refused = options(udp_port, "opt-blocked@127.0.0.1").await?;
     assert_eq!(refused.status_code, Some(403));
     assert_eq!(refused.reason_phrase.as_deref(), Some("Forbidden"));
+    server.stop().await;
+
+    // Empty allowed_ips MUST fail closed with 403 Forbidden.
+    let mut empty_allowlist = config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    );
+    empty_allowlist.allowed_ips = Vec::new();
+    let closed_server = SipInboundServer::new(empty_allowlist);
+    let (closed_udp_port, _) = closed_server.start().await?;
+    let refused_empty = options(closed_udp_port, "opt-empty@127.0.0.1").await?;
+    assert_eq!(refused_empty.status_code, Some(403));
+    assert_eq!(refused_empty.reason_phrase.as_deref(), Some("Forbidden"));
+    closed_server.stop().await;
+
+    let mut blocked = config(
+        format!("{}/voice", hooks.base_url),
+        SipInboundTransportMode::Udp,
+    );
+    blocked.allowed_ips = vec!["10.99.99.99".to_string()];
+    let server = SipInboundServer::new(blocked);
+    let (_udp_port2, _) = server.start().await?;
     assert!(refused.header("to").unwrap_or_default().contains(";tag="));
     server.stop().await;
 

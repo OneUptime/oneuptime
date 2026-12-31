@@ -55,9 +55,8 @@ import {
  * said "12 entries" in every language. Each is written in the reader's
  * words now: "Do., 12. Nov." in German, "پنجشنبه ۱۲ نوامبر" and "ب.ظ." in
  * Persian, "午後" before the time in Japanese, "2 Einträge" over a German
- * log stream. An English board reads as it always did, and so does a
- * public dashboard's clock, whose page is English whatever its visitor
- * speaks.
+ * log stream. An English board reads as it always did. A public dashboard's
+ * clock speaks its visitor's language, as its page does (#22102).
  */
 
 type ListRequest = { query: JSONObject; limit: number };
@@ -379,21 +378,22 @@ describe("a Clock's date and AM/PM, in the reader's language", () => {
     expect(meridiemOf()).toHaveTextContent(/^PM$/);
   });
 
-  test("a public dashboard's clock is English, whatever its visitor speaks", async () => {
+  test("a public dashboard's clock speaks its visitor's language", async () => {
     setPublicDashboardContext({
       dashboardId: new ObjectID("d0000000-0000-4000-8000-0000000070f3"),
     } as unknown as PublicDashboardContext);
 
-    for (const language of ["de", "fa", "ja"]) {
-      await inLanguage(language);
-      renderClock();
+    await inLanguage("de");
+    renderClock();
+    expect(dateOf()).toHaveTextContent(/^Do\., 12\. Nov\.$/);
 
-      expect(timeOf()).toHaveTextContent("9:05:07");
-      expect(meridiemOf()).toHaveTextContent(/^PM$/);
-      expectMeridiemAfterTheTime();
-      expect(dateOf()).toHaveTextContent(/^Thu, Nov 12$/);
-      cleanup();
-    }
+    await inLanguage("fa");
+    expect(timeOf()).toHaveTextContent("۹:۰۵:۰۷");
+    expect(meridiemOf()).toHaveTextContent(/^ب\.ظ\.$/);
+
+    await inLanguage("en");
+    expect(timeOf()).toHaveTextContent("9:05:07");
+    expect(dateOf()).toHaveTextContent(/^Thu, Nov 12$/);
   });
 
   test("every Dashboard language writes its own date, never the English one", async () => {

@@ -99,7 +99,7 @@ flowchart TB
 - [인시던트](/docs/incidents/index): 인시던트를 선언, 조율, 해결하고 전체 타임라인을 남깁니다.
 - [경고](/docs/alerts/index): 사용자가 알아차리기 전에 문제를 살피고, 잡음을 에피소드로 묶습니다.
 - [온콜](/docs/on-call/index): 정책, 에스컬레이션 규칙, 로테이션, 누가 언제 호출되는지.
-- [알림](/docs/notifications/index): OneUptime이 연락하는 방법. 알림 방법, 온콜 규칙, 알림 설정.
+- [알림](/docs/notifications/index): OneUptime이 연락하는 방법. 알림 방법, ‘나에게 연락하는 방법’, 알림 설정.
 - [상태 페이지](/docs/status-pages/index): 공개 또는 비공개 상태 페이지로 고객에게 상황을 알립니다.
 - [예정된 유지 관리](/docs/scheduled-maintenance/index): 계획된 작업을 미리 알리고, 영향을 받는 모니터를 일시 중지합니다.
 - [워크스페이스 연결](/docs/workspace-connections/slack): Slack과 Microsoft Teams에서 인시던트에 대응합니다.
@@ -118,7 +118,7 @@ flowchart TB
 - [데이터 옵저버빌리티](/docs/data-observability/index): 데이터베이스와 데이터 웨어하우스의 데이터가 늦거나, 틀리거나, 깨졌을 때 이를 알고, 그 원인이 된 실행, 배포 또는 테이블을 찾습니다.
 - [실제 사용자 모니터링](/docs/rum/index): Core Web Vitals와 세션 리플레이로 실제 사용자의 경험을 측정합니다.
 - [대시보드](/docs/dashboards/index): 메트릭, 로그, 모니터로 대시보드를 만듭니다.
-- [인벤토리](/docs/inventory/overview): OneUptime이 알고 있는 모든 서비스, 호스트, 장치를 확인합니다.
+- [인벤토리](/docs/inventory/overview): OneUptime이 알고 있는 모든 서비스, 호스트, 디바이스를 확인합니다.
 :::
 :::
 

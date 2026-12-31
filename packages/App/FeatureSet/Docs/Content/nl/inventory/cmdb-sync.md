@@ -59,7 +59,7 @@ Open **Projectinstellingen → Geavanceerd → API-sleutels** en klik op **API-s
 
 ### Hem alleen geven wat hij nodig heeft
 
-Een alleen-lezen-export heeft één machtiging nodig, **Read Inventory Item**: de inventaris deelt de telemetriemachtigingen in plaats van eigen machtigingen te hebben. Klik op de pagina van de sleutel op **Machtiging toevoegen** en kies hem. Om waarden terug te schrijven, voeg je ook **Edit Inventory Item** toe.
+Een alleen-lezen-export heeft één machtiging nodig, **Read Inventory Item**. Klik op de pagina van de sleutel op **Machtiging toevoegen** en kies hem. Om waarden terug te schrijven, voeg je ook **Edit Inventory Item** toe.
 
 ### De sleutel kopiëren
 

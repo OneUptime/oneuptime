@@ -5,6 +5,7 @@ Every time a workflow runs, OneUptime saves a record of what happened — when i
 :::cards
 - [Run statuses](#run-statuses): What Scheduled, Waiting, Executed and the other statuses mean.
 - [Reading a run](#reading-a-run): Follow the path a run took, block by block.
+- [Hear when a workflow fails](#hear-when-a-workflow-fails): Its owners are told once, and once more when it works again.
 - [Troubleshooting](#troubleshooting): A workflow that didn't run, a block that never ran, a value that came through empty.
 :::
 
@@ -110,6 +111,16 @@ The same two downloads are in the **⋯** menu of every run in both run lists, s
 Files are named after the workflow, the run and when it started, in UTC, so a folder of them sorts by workflow and then by time: `nightly-sync-run-<run id>-2026-09-30T10-00-01.txt`.
 
 A download holds nothing you could not already read in the run. Secrets and fields a block marks sensitive are redacted when the run is recorded, so they are redacted in the file too, and anyone who can open a run can download it.
+
+## Hear when a workflow fails
+
+When a workflow starts failing, its owners get an email with the reason and a link to its runs. They hear of it once, not for every run that fails, and once more when it works again: a run has gone well, and none has failed for an hour. A workflow without owners tells the Project Owners. To be told on another channel, or not at all, change **Workflow failing** in your [notification settings](/docs/notifications/notification-settings).
+
+While it fails, the workflow says **Failing** beside **Enabled** in **Workflows**, and its own page says since when.
+
+A run that somebody started by hand, a test run too, tells nobody that it failed: whoever started it sees it.
+
+On an installation of your own, OneUptime's own metrics can say which workflow failed, for an alert outside OneUptime: see [The settings](/docs/self-hosted/monitor-oneuptime#the-settings).
 
 ## Troubleshooting
 

@@ -47,10 +47,14 @@ fn every_registered_widget_builds_a_policy_for_its_own_resource() -> TestResult 
     let query = json!({ "startTime": window, "time": window });
     for resource in PUBLIC_DASHBOARD_RESOURCES {
         for component_type in resource.widgets {
-            let arguments = if *component_type == "Slo" {
-                json!({ "serviceLevelObjectiveId": "22222222-2222-4222-8222-222222222222" })
-            } else {
-                json!({})
+            let arguments = match resource.resource_type {
+                "slo" => {
+                    json!({ "serviceLevelObjectiveId": "22222222-2222-4222-8222-222222222222" })
+                }
+                "monitor-status" => {
+                    json!({ "statusMonitorId": "22222222-2222-4222-8222-222222222222" })
+                }
+                _ => json!({}),
             };
             let built = build_policy(
                 &widget(component_type, arguments),
@@ -63,10 +67,13 @@ fn every_registered_widget_builds_a_policy_for_its_own_resource() -> TestResult 
                 built.resource_type, resource.resource_type,
                 "{component_type}"
             );
-            // A record is read by its id; a span or log by the columns its list shows,
-            // beside the `_id` every telemetry read adds.
+            // A record is read by its id, but for the monitor a widget follows: of that one the
+            // visitor learns the status alone. A span or log is read by the columns its list
+            // shows, beside the `_id` every telemetry read adds.
             if matches!(resource.store, ResourceStore::Postgres(_)) {
-                assert!(built.select.contains_key("_id"), "{component_type}");
+                let is_followed = resource.resource_type == "monitor-status";
+                let has_id = built.select.contains_key("_id");
+                assert_ne!(has_id, is_followed, "{component_type}");
             }
         }
     }
@@ -812,10 +819,11 @@ fn a_label_variable_pick_must_be_one_of_its_choices() -> TestResult {
         )),
         "Choose up to 100 labels offered by this dashboard variable, or select All."
     );
-    // A widget that follows a variable the dashboard does not draw is refused.
+    // A widget that follows a variable the dashboard does not draw is refused, in words for the
+    // visitor who reads them: what is wrong, never to edit the widget (issue #22194).
     assert_eq!(
         message(build_policy(&monitor, &[], None, None, None)),
-        "The monitor widget's label variable is missing or is not a project label variable. Edit the widget to select a label variable."
+        "This widget's variable was removed."
     );
     Ok(())
 }
@@ -899,13 +907,75 @@ fn an_slo_widget_names_one_slo() -> TestResult {
     Ok(())
 }
 
+/// #16498: a widget that follows a monitor learns whether it is down, its status and the color of
+/// that. Nothing a visitor sends changes the question.
+#[test]
+fn a_widget_asks_only_the_status_of_the_one_monitor_it_follows() -> TestResult {
+    let monitor = "22222222-2222-4222-8222-222222222222";
+    for component_type in ["Value", "DataSourceValue", "Chart", "DataSourceChart"] {
+        // As it is picked, as an API client may write it, and as an ObjectID is stored.
+        for stored in [
+            json!(monitor),
+            json!(format!(" {monitor} ")),
+            json!({ "_type": "ObjectID", "value": monitor }),
+        ] {
+            let built = build_policy(
+                &widget(
+                    component_type,
+                    json!({ "statusMonitorId": stored, "maxRows": 50 }),
+                ),
+                &[],
+                None,
+                Some(&json!({
+                    "_id": "33333333-3333-4333-8333-333333333333",
+                    "isArchived": true,
+                })),
+                Some(&json!("name:asc")),
+            )?;
+            assert_eq!(built.resource_type, "monitor-status");
+            assert_eq!(
+                Value::Object(built.query),
+                json!({
+                    "_id": monitor,
+                    "isArchived": false,
+                    "disableActiveMonitoring": false,
+                    "currentMonitorStatus": { "isOperationalState": false },
+                }),
+                "{component_type} {stored}"
+            );
+            assert_eq!(
+                Value::Object(built.select),
+                json!({ "currentMonitorStatus": { "name": true, "color": true } })
+            );
+            assert_eq!(built.limit, 1);
+            assert_eq!(built.sort_choice, None);
+        }
+        for none in [json!(null), json!(""), json!("  "), json!(5), json!([])] {
+            assert_eq!(
+                message(policy(component_type, json!({ "statusMonitorId": none }))),
+                NO_FOLLOWED_MONITOR,
+                "{component_type} {none}"
+            );
+        }
+        assert_eq!(
+            message(policy(component_type, json!({}))),
+            NO_FOLLOWED_MONITOR
+        );
+        assert_eq!(
+            message(policy(component_type, json!({ "statusMonitorId": "wan" }))),
+            "Invalid ID format: \"wan\". Expected a valid UUID (e.g., \"550e8400-e29b-41d4-a716-446655440000\")."
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn the_registry_names_every_resource_type_the_dashboard_reads() {
     let names: Vec<&str> = PUBLIC_DASHBOARD_RESOURCES
         .iter()
         .map(|r| r.resource_type)
         .collect();
-    assert_eq!(names.len(), 26);
+    assert_eq!(names.len(), 27);
     assert!(find_public_dashboard_resource("monitors").is_none());
     assert!(find_public_dashboard_resource("slo-list").is_some());
 }

@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Stoppar den dagliga kontrollen av nya versioner och säkerhetsmeddelanden mot GitHubs API. Se [Uppdaterings- och säkerhetskontroller](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Stoppar den dagliga incheckningen hos `oneuptime.com`, och registreringsformulärets erbjudande om e-post om nya versioner därifrån. |
 | `dnsConfig.nameservers` | Utesluter de publika DNS-servrar som sonder faller tillbaka på, så att varje uppslagning stannar i din egen DNS. |
+| `probes.one.internetAccessCheckEnabled` | Hindrar sonden från att fråga välkända webbplatser, till exempel `google.com`, om den fortfarande når internet: den rapporterar varje misslyckad kontroll som den är. På en [anpassad sond](/docs/probe/custom-probe) innanför luftgapet sätter du `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Låter monitorer och webhooks nå privata adresser, vilket varje adress innanför luftgapet är. Se [Åtkomst till privat nätverk](/docs/self-hosted/private-network-access). |
 
 För Enterprise Edition lägger du till `type: enterprise-edition` under `image`. Installera sedan från diagrammet i paketet:
@@ -149,11 +151,12 @@ De här inställningarna i `config.env` stänger av varje anslutning som OneUpti
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Anslutningarna som finns kvar är de under [Vad som fortfarande ansluter utåt](#vad-som-fortfarande-ansluter-utåt). Deras inställningar finns också i `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` för MCP-inloggning, och `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` eller `CLAMAV_HOST` för ClamAV.
+Anslutningarna som finns kvar är de under [Vad som fortfarande ansluter utåt](#vad-som-fortfarande-ansluter-utåt). Deras inställningar finns också i `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` för MCP-inloggning, `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` för kontroller av återkallade certifikat, och `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` eller `CLAMAV_HOST` för ClamAV.
 
 ### Uppdatera från ett paket
 
@@ -191,12 +194,13 @@ Med värdena ovan gör OneUptime inga anslutningar ut från ditt nätverk på eg
 
 | Anslutning | När | Innanför luftgapet |
 | --- | --- | --- |
-| Push till mobilappen | Någon loggar in i OneUptimes mobilapp på den här servern: push går via OneUptimes push-relä på `oneuptime.com`, eller via Expo med din egen token. | Larma personer via e-post, webhook eller en chattserver i ditt nätverk i stället. Se [Push-aviseringar](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). Pair it with the auditable, zero-GMS pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) for MDM-managed Android alerting. |
+| Push till mobilappen | Någon loggar in i OneUptimes mobilapp på den här servern: push går via OneUptimes push-relä på `oneuptime.com`, eller via Expo med din egen token. | Larma personer via e-post, webhook eller en chattserver i ditt nätverk i stället. Se [Push-aviseringar](/docs/self-hosted/push-notifications). På en Android-telefon kan appen få sina larm via en push-server som du själv driver: se [Larma telefoner utan Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush). För mobila larm innanför luftgapet utan APNs/FCM kan du också publicera direkt till en intern MQTT-mäklare med [anpassade aviseringskanaler](/docs/self-hosted/custom-notification-channels#transport-via-mqtt-mäklare) i Enterprise Edition. Kombinera dem med den granskningsbara [mallen Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), skriven helt i Kotlin och utan GMS, för larm på Android-enheter som hanteras med MDM. |
 | DNSSEC-kontroller i DNS-monitorer | En DNS-monitor utan egen DNS-server kontrollerar DNSSEC mot `8.8.8.8`. | Ge varje DNS-monitor din egen DNS-server. |
 | Domänmonitorer | De läser registreringsdata från domänregistrens RDAP-servrar, som hittas via IANA. | Använd inte domänmonitorer. |
+| Kontroller av återkallade certifikat | För en monitor av en `https`-adress frågar sonden certifikatets utfärdare om den har återkallat det, på adressen som certifikatet anger. | Behåll dem för certifikat från din egen certifikatutfärdare, som svarar innanför luftgapet. För certifikat från en offentlig utfärdare sätter du `probes.one.certificateRevocationCheckEnabled: false`: annars väntar sonden några sekunder på varje utfärdare den inte når. |
 | MCP-inloggning | En MCP-klient som anger sina metadata med en adress läses från den adressen. | Sätt `mcpOAuth.disableClientIdMetadataDocuments: true`. |
 | Certifikat | Installationen beställer ett certifikat från Let's Encrypt för sin egen adress när du slår på `ssl.provision`, och för en statussidas egen domän som inte har något uppladdat. | Leverera dess egen adress med ditt eget certifikat, från `ssl.certificate.existingSecret` (se [Använd ditt eget certifikat](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)), och ladda upp ett certifikat för varje statussidas domän. För att lita på interna PKI-CA:er i OneUptime, ClickHouse S3/Ceph/MinIO-säkerhetskopior och kall lagring samt SIP Voice Gateway utan att inaktivera TLS-verifiering anger du `ssl.trustedCaBundle` i Helm eller `TRUSTED_CA_CERTIFICATES_FILE` i Docker Compose. |
-| Skanning efter skadlig kod | Med `clamav.enabled` laddar diagrammets ClamAV ned sina signaturer från `database.clamav.net` när det startar, och håller dem uppdaterade. | Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address. On Docker Compose, set `CLAMAV_PRIVATE_MIRROR` or `CLAMAV_DISABLE_FRESHCLAM=true`. |
+| Skanning efter skadlig kod | Med `clamav.enabled` laddar diagrammets ClamAV ned sina signaturer från `database.clamav.net` när det startar, och håller dem uppdaterade. | Låt `clamav.privateMirror` peka på en intern spegel för CVD-signaturer (med `ssl.trustedCaBundle` för HTTPS-speglar med en intern CA), sätt `clamav.disableFreshclam: true` med förladdade signaturer i `clamav.existingSignaturesPvc`, eller kör en egen ClamAV-daemon och sätt `clamav.host` till dess adress. Med Docker Compose sätter du `CLAMAV_PRIVATE_MIRROR` eller `CLAMAV_DISABLE_FRESHCLAM=true`. |
 | Integrationer | E-post, SMS och samtal, Slack och Microsoft Teams, hostade AI-modeller: var och en först när du konfigurerar den. | Använd din egen e-postserver, en [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway) och en [modell som du kör](/docs/ai/llm-provider). |
 
 [Anslutningar ut från ditt nätverk](/docs/self-hosted/architecture#anslutningar-ut-från-ditt-nätverk) listar varje anslutning som en självhostad installation gör, med sidan för var och en.

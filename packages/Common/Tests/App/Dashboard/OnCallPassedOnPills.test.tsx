@@ -58,6 +58,18 @@ jest.mock("../../../UI/Components/ModelTable/ModelTable", () => {
   };
 });
 
+// What the page's timeline opens with is read by itself (OnCallOwnPages.test.tsx).
+jest.mock("../../../UI/Utils/ModelAPI/ModelAPI", () => {
+  return {
+    __esModule: true,
+    default: {
+      getItem: (): Promise<null> => {
+        return new Promise<null>((): void => {});
+      },
+    },
+  };
+});
+
 jest.mock("../../../UI/Components/Pill/Pill", () => {
   const { getPillToneColor } = jest.requireActual(
     "../../../UI/Components/Pill/PillTone",
@@ -92,9 +104,11 @@ import OnCallDutyPolicyExecutionLogTimeline from "../../../Models/DatabaseModels
 import UserOnCallLog from "../../../Models/DatabaseModels/UserOnCallLog";
 import UserOnCallLogTimeline from "../../../Models/DatabaseModels/UserOnCallLogTimeline";
 import Route from "../../../Types/API/Route";
-import { Red, Yellow } from "../../../Types/BrandColors";
+import { Green, Red, Yellow } from "../../../Types/BrandColors";
+import Color from "../../../Types/Color";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { SKIPPED } from "../../../Types/Notification/NotificationLogStatus";
 import OnCallDutyExecutionLogTimelineStatus from "../../../Types/OnCallDutyPolicy/OnCalDutyExecutionLogTimelineStatus";
 import UserNotificationExecutionStatus from "../../../Types/UserNotification/UserNotificationExecutionStatus";
 import UserNotificationStatus from "../../../Types/UserNotification/UserNotificationStatus";
@@ -227,13 +241,47 @@ describe("a run's Execution Timeline", () => {
     ).toEqual({ text: "Escalated", color: Yellow.toString() });
   });
 
+  // Green: they were reached. Amber: under way, or gone by. Red: it failed.
+  const AROUND_IT: Array<[OnCallDutyExecutionLogTimelineStatus, Color]> = [
+    [OnCallDutyExecutionLogTimelineStatus.NotificationSent, Green],
+    [OnCallDutyExecutionLogTimelineStatus.SuccessfullyAcknowledged, Green],
+    [OnCallDutyExecutionLogTimelineStatus.AlreadyPaged, Green],
+    [OnCallDutyExecutionLogTimelineStatus.Started, Yellow],
+    [OnCallDutyExecutionLogTimelineStatus.Executing, Yellow],
+    [OnCallDutyExecutionLogTimelineStatus.Skipped, Yellow],
+    [OnCallDutyExecutionLogTimelineStatus.Error, Red],
+  ];
+
   test("the lines around it are as they were", () => {
-    expect(
-      statusPill(table(), line(OnCallDutyExecutionLogTimelineStatus.Skipped)),
-    ).toEqual({ text: "Skipped", color: Yellow.toString() });
-    expect(
-      statusPill(table(), line(OnCallDutyExecutionLogTimelineStatus.Error)),
-    ).toEqual({ text: "Error", color: Red.toString() });
+    const recordedTable: RecordedTable = table();
+
+    for (const [status, color] of AROUND_IT) {
+      // They read as they are stored; Skipped has a key of its own (#22195).
+      expect(statusPill(recordedTable, line(status))).toEqual({
+        text:
+          status === OnCallDutyExecutionLogTimelineStatus.Skipped
+            ? SKIPPED
+            : status,
+        color: color.toString(),
+      });
+    }
+
+    expect(AROUND_IT).toHaveLength(
+      Object.values(OnCallDutyExecutionLogTimelineStatus).length - 1,
+    );
+  });
+
+  test("a status this build does not know is an error, as is none", () => {
+    const recordedTable: RecordedTable = table();
+
+    for (const status of ["Postponed", undefined]) {
+      expect(
+        statusPill(
+          recordedTable,
+          line(status as OnCallDutyExecutionLogTimelineStatus),
+        ),
+      ).toEqual({ text: "Error", color: Red.toString() });
+    }
   });
 
   test("the status filter offers it as Escalated, filtering by the stored Passed On", () => {
@@ -244,8 +292,8 @@ describe("a run's Execution Timeline", () => {
       value: "Passed On",
     });
     expect(labels(recordedTable)).not.toContain("Passed On");
-    // The other statuses read as they are stored.
-    expect(labels(recordedTable)).toContain("Skipped");
+    // The other statuses read as they are stored, Skipped by its own key.
+    expect(labels(recordedTable)).toContain(SKIPPED);
     expect(labels(recordedTable)).toContain("Notification Sent");
   });
 });

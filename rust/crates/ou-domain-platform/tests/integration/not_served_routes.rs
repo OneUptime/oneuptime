@@ -876,6 +876,17 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
             ),
         );
     }
+    // Asked of the record a suggestion is about, so of nobody before the database is there.
+    for action in ["read", "dismiss", "restore"] {
+        routes.push(
+            Route::post(format!("/api/recommendation-dismissal/{action}")).answers(
+                unavailable(STORE_UNAVAILABLE),
+                sign_in_required(),
+                unavailable(STORE_UNAVAILABLE),
+                unavailable(STORE_UNAVAILABLE),
+            ),
+        );
+    }
     for action in ["destinations", "for-values", "repeat-offenders"] {
         routes.push(for_principals(
             &format!("/api/security-block/{action}"),
@@ -886,6 +897,8 @@ async fn the_security_and_data_routes_refuse_as_node_then_as_not_served() -> Tes
     for (uri, by_key) in [
         ("/api/data-observability/overview", false),
         ("/api/data-observability/issues", false),
+        ("/api/data-observability/issues/dismiss", false),
+        ("/api/data-observability/issues/restore", false),
         ("/api/data-observability/quality", false),
         ("/api/data-observability/watched-tables", false),
         ("/api/data-observability/stores", false),

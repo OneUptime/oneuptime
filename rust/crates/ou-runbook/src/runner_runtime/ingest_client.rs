@@ -355,6 +355,7 @@ impl RunnerOtlpExporter {
         let endpoint = config.otlp_endpoint.clone()?;
         let export_timeout = Duration::from_millis(config.otlp_metric_export_timeout_ms);
         let http = client_for_oneuptime(Some(roots), &config.runner_version)
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(export_timeout)
             .build()
             .ok()?;

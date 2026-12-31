@@ -534,6 +534,12 @@ impl ModelHooks for ProjectHooks {
                 .subscription_plans
                 .by_id(&plan_id)
                 .ok_or_else(|| DbError::BadData("Invalid plan.".to_string()))?;
+            if plan.is_custom_pricing() && !create_by.props.is_master_admin {
+                return Err(DbError::BadData(
+                    "Custom pricing plans cannot be selected directly. Please contact sales."
+                        .to_string(),
+                ));
+            }
             if let Some(plan_type) = PlanType::parse(plan.name()) {
                 create_by.props.current_plan = Some(plan_type);
                 create_by.data.insert(
@@ -649,8 +655,8 @@ impl ModelHooks for ProjectHooks {
         .await?;
 
         // Three "can turn on" safety checks (public note approval, required on-call policy,
-        // required incoming request secret), plus project-owned postmortem status, next-number
-        // counter, AI hold priority, and telemetry retention maximum checks.
+        // required incoming request secret), plus project-owned postmortem status and severity,
+        // next-number counter, AI hold priority, and telemetry retention maximum checks.
         crate::project_defaults::assert_public_note_approval_can_turn_on(
             ctx.service,
             ctx.table,
@@ -670,6 +676,12 @@ impl ModelHooks for ProjectHooks {
         )
         .await?;
         crate::project_defaults::assert_kept_postmortem_statuses_are_the_projects(
+            ctx.service,
+            ctx.table,
+            &mut update_by,
+        )
+        .await?;
+        crate::project_defaults::assert_severities_let_through_are_the_projects(
             ctx.service,
             ctx.table,
             &mut update_by,
@@ -704,13 +716,9 @@ impl ModelHooks for ProjectHooks {
         )
         .await?;
 
-        if self.billing_enabled
-            && !update_by.props.is_root
+        if !update_by.props.is_root
             && !update_by.props.ignore_hooks
-            && update_by
-                .data
-                .get("paymentProviderPlanId")
-                .is_some_and(|v| !v.is_null())
+            && update_by.data.contains_key("paymentProviderPlanId")
         {
             return Err(DbError::BadData(
                 DIRECT_PLAN_UPDATE_REFUSED_MESSAGE.to_string(),

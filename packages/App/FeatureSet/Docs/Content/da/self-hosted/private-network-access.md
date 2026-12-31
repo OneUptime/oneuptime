@@ -61,8 +61,9 @@ Disse destinationer er omfattet, fordi målet er en URL, som et godkendt medlem 
 - HTTP-forespørgsler fra arbejdsgangskomponenten **Custom JavaScript**
 - Projektets webhook-notifikationer (hændelser, advarsler, monitorer, vagt, planlagt vedligeholdelse, hændelser på statussider)
 - **Bruger-webhooks** til vagt
+- Push-servere for telefoner, der får deres alarmer gennem [UnifiedPush](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush)
 - Webhook-abonnenter på statussider, som dit team tilføjer, fra dashboardet, med en API-nøgle eller af en arbejdsgang
-- Form **On Submit** webhooks
+- Webhooks på en formulars side **Ved indsendelse**
 
 **Ikke** omfattet, og det bliver de aldrig: **webhook-abonnenter, der tilmelder sig på en statusside**. Enhver besøgende på en offentlig statusside kan tilmelde en, så at løsne den destination ville lade alle på internettet få din server til at POSTe ind i dit private netværk. Deres webhooks når kun offentlige adresser, også efter at nogen på dit team har redigeret en af dem. Det kan ikke konfigureres.
 

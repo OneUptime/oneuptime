@@ -1,10 +1,17 @@
 # syntax=docker/dockerfile:1.7
 # Multi-arch image for the Rust OneUptime Probe (`oneuptime --role probe`).
-# Runs as numeric nonroot 65532:65532 for Kubernetes Pod Security `restricted`
-# (`runAsNonRoot: true`), with iputils-ping, dnsutils (`dig`), traceroute,
-# tcpdump, and ca-certificates.
+# On distroless, as the App's image (#22068): beside the probe it has the
+# programs that the probe starts, ping, fping, traceroute and tcpdump, and no
+# shell, package manager or other program. Runs as numeric nonroot 65532:65532
+# for Kubernetes Pod Security `restricted` (`runAsNonRoot: true`).
+#
+# The probe and fping are compiled on Debian 12, though they run on Debian 13's
+# distroless: IronBank/Probe puts the same files on Debian 12, whose glibc is
+# older.
 ARG RUST_IMAGE=mirror.gcr.io/library/rust:1.100-bookworm
-ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:bookworm-slim
+# The Debian that distroless is made of, for the programs.
+ARG DEBIAN_IMAGE=mirror.gcr.io/library/debian:trixie-slim
+ARG DISTROLESS_IMAGE=gcr.io/distroless/cc-debian13:nonroot
 
 FROM ${RUST_IMAGE} AS builder
 WORKDIR /src
@@ -15,12 +22,14 @@ RUN apt-get update -qq \
         libssl-dev \
         pkg-config \
     && rm -rf /var/lib/apt/lists/*
+# Cargo's settings for rust/ and ee/Rust/.
+COPY .cargo/ ./.cargo/
 COPY rust/ ./rust/
 WORKDIR /src/rust
 # With Kerberos, for SQL Server monitors set to Windows Integrated Authentication. It needs
-# libkrb5-dev and libclang-dev here, and libgssapi-krb5-2 in the runtime image below.
+# libkrb5-dev and libclang-dev here, and libgssapi-krb5-2 in the image (the programs stage).
 RUN RUSTFLAGS="--cfg ou_mssql_integrated_auth" \
-    cargo build --release --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
+    cargo build --release --locked --bin oneuptime --bin oneuptime-healthcheck --bin oneuptime-network-rights
 
 # Data Security's local names-and-addresses NER model (ou-data-classifier::ner_model):
 # fetched from the revision name_address_model.json pins and checked against each
@@ -31,7 +40,94 @@ COPY ./Scripts/Docker/FetchDataSecurityModel.js /tmp/FetchDataSecurityModel.js
 RUN node /tmp/FetchDataSecurityModel.js --manifest /tmp/NameAddressModel.json \
     && rm /tmp/FetchDataSecurityModel.js /tmp/NameAddressModel.json
 
-FROM ${DEBIAN_IMAGE} AS runtime
+# fping, which pings thousands of addresses from one process: the probe's
+# network scans, and the devices whose polls start together. Built from its
+# source, as Debian's (5.1) hears no answer without raw sockets, which the Helm
+# chart's probes do not have (#16332). To move it, change both values.
+# Scripts/Release/FpingPin.js says every week when a newer version is out.
+FROM ${RUST_IMAGE} AS fping
+ARG FPING_VERSION=5.6
+ARG FPING_SHA256=fb5a15e1ad5ce8f287383d985ba18818c83d2460c7a5df4f65b2362300035d93
+WORKDIR /src/fping
+RUN set -eu \
+    && curl -fsSL --retry 6 --retry-all-errors -o /tmp/fping.tar.gz \
+         "https://github.com/schweikert/fping/releases/download/v${FPING_VERSION}/fping-${FPING_VERSION}.tar.gz" \
+    && echo "${FPING_SHA256}  /tmp/fping.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/fping.tar.gz --strip-components=1 \
+    && rm /tmp/fping.tar.gz \
+    && eval "./configure $(DEB_BUILD_MAINT_OPTIONS=hardening=+all dpkg-buildflags --export=configure)" \
+    && make -s \
+    && strip src/fping
+
+FROM ${DISTROLESS_IMAGE} AS distroless
+
+# Debian's programs that the probe starts, and the library of Kerberos that the
+# probe loads itself, for SQL Server monitors set to Windows Integrated
+# Authentication. tcpdump runs the packet captures started from the dashboard
+# (the probe's packet_capture module): installed in every image, run only by a
+# probe whose operator set PROBE_PACKET_CAPTURE_ENABLED=true, and writing the
+# capture to the probe's memory, never to disk. ping has a right of its own
+# (cap_net_raw) for whoever runs it with docker exec.
+FROM ${DEBIAN_IMAGE} AS programs
+COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
+RUN apt-get update -qq \
+    && apt-get upgrade -y -qq \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
+        ca-certificates \
+        iputils-ping \
+        libcap2-bin \
+        libgssapi-krb5-2 \
+        tcpdump \
+        traceroute \
+    && update-ca-certificates \
+    && setcap cap_net_raw+p /usr/bin/ping \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=distroless /var/lib/dpkg/status.d /distroless
+COPY --from=distroless /etc/passwd /etc/group /programs/etc/
+# Distroless is built again now and then, and Debian has a fix the day it is
+# out: a library of distroless's that Debian has newer, such as OpenSSL's,
+# comes from Debian, as the package it is.
+COPY ./Scripts/Docker/NewerDebianLibraries.sh /tmp/NewerDebianLibraries.sh
+RUN sh /tmp/NewerDebianLibraries.sh /distroless /programs \
+    && rm -rf /var/lib/apt/lists/*
+# The programs, each with the libraries it loads (Kerberos opens spake.so
+# itself) that are not distroless's. They go into /usr/lib: distroless has /lib
+# as a link to it, and a COPY of a directory onto a link fails. Their packages'
+# records go to where distroless keeps its own, with the files that each has in
+# the image, so that a scanner knows what is in it, and their licences go along.
+# tcpdump has a user of its own, which it changes to when root starts it.
+RUN set -eu; \
+    libraries="/usr/lib/$(uname -m)-linux-gnu"; \
+    records=/programs/var/lib/dpkg/status.d; \
+    for program in /usr/bin/ping /usr/bin/traceroute /usr/bin/tcpdump \
+        "$libraries/libgssapi_krb5.so.2" "$libraries/krb5/plugins/preauth/spake.so"; do \
+      for file in "$program" $(ldd "$program" | awk '$3 ~ /^\// { print $3 }'); do \
+        package="$(dpkg -S "$(readlink -f "$file")")"; \
+        package="${package%%:*}"; \
+        file="$(realpath "$(dirname "$file")")/$(basename "$file")"; \
+        if [ -e "/distroless/$package" ] || [ -e "/programs$file" ]; then continue; fi; \
+        mkdir -p "/programs$(dirname "$file")" "/programs/usr/share/doc/$package"; \
+        cp -L --preserve=xattr "$file" "/programs$file"; \
+        cp -L "/usr/share/doc/$package/copyright" "/programs/usr/share/doc/$package/copyright"; \
+        dpkg -s "$package" > "$records/$package"; \
+        (cd /programs; md5sum "${file#/}" >> "$records/$package.md5sums"); \
+      done; \
+    done; \
+    mkdir -p /programs/etc/ssl/certs; \
+    ln -s ping /programs/usr/bin/ping4; \
+    ln -s ping /programs/usr/bin/ping6; \
+    grep '^tcpdump:' /etc/passwd >> /programs/etc/passwd; \
+    grep '^tcpdump:' /etc/group >> /programs/etc/group; \
+    cp /etc/ssl/certs/ca-certificates.crt /programs/etc/ssl/certs/
+# Starts the probe with the rights to ping (cap_net_raw) and to open ports below 1024, such as UDP
+# 162 for SNMP traps (cap_net_bind_service), which Linux keeps from user 65532. The probe and the
+# tools it runs inherit them; the program's source says why they have none of their own. +p, not
+# +ep, so that it also starts in a container that may not have them (--cap-drop ALL, Kubernetes Pod
+# Security `restricted`): the probe's page then says what it cannot do.
+COPY --from=builder /src/rust/target/release/oneuptime-network-rights /usr/local/bin/oneuptime-network-rights
+RUN setcap cap_net_raw,cap_net_bind_service+p /usr/local/bin/oneuptime-network-rights
+
+FROM distroless AS runtime
 
 LABEL org.opencontainers.image.title="OneUptime Probe"
 LABEL org.opencontainers.image.description="OneUptime monitoring probe — runs HTTP, TCP, ping, SSL, SNMP, and agentless monitors from any location."
@@ -41,52 +137,31 @@ LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs/probe/c
 LABEL org.opencontainers.image.vendor="OneUptime"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
 
-COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
-
-# tcpdump runs the packet captures started from the dashboard (the probe's
-# packet_capture module): installed in every image, run only by a probe whose
-# operator set PROBE_PACKET_CAPTURE_ENABLED=true, and writing the capture to the
-# probe's memory, never to disk.
-# ping has a right of its own (cap_net_raw) for whoever runs it with docker exec.
-# No program keeps the rights of another user or group (su, mount and the
-# like): Docker Compose runs the probe without no-new-privileges, as Docker
+# None of the programs takes the rights of another user or group, as su and
+# mount do: Docker Compose runs the probe without no-new-privileges, as Docker
 # before 26 gives a user other than root no capability with it.
-RUN apt-get update -qq \
-    && apt-get upgrade -y -qq \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends \
-        ca-certificates \
-        dnsutils \
-        fping \
-        iputils-ping \
-        krb5-user \
-        libcap2-bin \
-        libgssapi-krb5-2 \
-        tcpdump \
-        traceroute \
-    && update-ca-certificates \
-    && setcap cap_net_raw+p /usr/bin/ping \
-    && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \
-    && groupadd --gid 65532 --system nonroot \
-    && useradd --uid 65532 --gid 65532 --system --no-create-home --shell /usr/sbin/nologin nonroot \
-    && rm -rf /var/lib/apt/lists/*
+COPY --from=programs /programs/ /
+# In the bundle of /programs already. Iron Bank's image takes them from here.
+COPY ./packages/Common/SslCertificates /usr/local/share/ca-certificates
+COPY --from=fping /src/fping/src/fping /usr/bin/fping
+# Its licence asks that its notice goes with the program.
+COPY --from=fping /src/fping/COPYING /usr/share/doc/fping/copyright
 
 WORKDIR /app
 COPY --from=builder /src/rust/target/release/oneuptime /usr/local/bin/oneuptime
 COPY --from=builder /src/rust/target/release/oneuptime-healthcheck /usr/local/bin/oneuptime-healthcheck
-# Starts the probe with the rights to ping (cap_net_raw) and to open ports below 1024, such as UDP
-# 162 for SNMP traps (cap_net_bind_service), which Linux keeps from user 65532. The probe and the
-# tools it runs inherit them; the program's source says why they have none of their own. +p, not
-# +ep, so that it also starts in a container that may not have them (--cap-drop ALL, Kubernetes Pod
-# Security `restricted`): the probe's page then says what it cannot do.
-COPY --from=builder /src/rust/target/release/oneuptime-network-rights /usr/local/bin/oneuptime-network-rights
-RUN setcap cap_net_raw,cap_net_bind_service+p /usr/local/bin/oneuptime-network-rights
+COPY --from=programs /usr/local/bin/oneuptime-network-rights /usr/local/bin/oneuptime-network-rights
 COPY --from=model /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 
 ARG GIT_SHA=unknown
 ARG APP_VERSION=unknown
+# Distroless names the bundle of certificate authorities (SSL_CERT_FILE), and
+# with that alone the probe would not see one that somebody mounts into the
+# folder, as it did on Debian.
 ENV GIT_SHA=${GIT_SHA} \
     APP_VERSION=${APP_VERSION} \
-    PORT=3874
+    PORT=3874 \
+    SSL_CERT_DIR=/etc/ssl/certs
 LABEL org.opencontainers.image.revision="${GIT_SHA}"
 LABEL org.opencontainers.image.version="${APP_VERSION}"
 

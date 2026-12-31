@@ -60,15 +60,17 @@ Relatórios, linhas do tempo e outros arquivos vão no cartão **Publicação**,
 
 Não há botão de salvar: cada edição é guardada enquanto é digitada. A nota de post-mortem do incidente acompanha o texto três segundos depois que a digitação para, e pelo menos a cada 20 segundos enquanto ela continua, para que a página de status, o OneUptime AI e a API leiam o que a sua equipe escreveu. As primeiras palavras movem o status do post-mortem de **Não iniciado** para **Rascunho**: veja [Como um post-mortem avança](#como-um-post-mortem-avança).
 
-Uma sessão de edição termina quando ninguém edita o post-mortem por dois minutos. Uma sessão que o alterou é registrada uma vez no feed do incidente, com o post-mortem como ele está nesse momento, e é publicada no canal do Slack ou do Microsoft Teams do incidente se ele tiver um. Ela também é guardada como uma versão: veja [Histórico de versões](#histórico-de-versões). Enquanto o post-mortem não estiver publicado, nenhum assinante da página de status fica sabendo dele. The entry is one line with a link to the postmortem, rather than the postmortem itself.
+Uma sessão de edição termina quando ninguém edita o post-mortem por dois minutos. Uma sessão que o alterou é registrada uma vez no feed do incidente e é publicada no canal do Slack ou do Microsoft Teams do incidente se ele tiver um. A entrada no feed é uma única linha com um link para o post-mortem, e não o próprio post-mortem. A sessão também é guardada como uma versão: veja [Histórico de versões](#histórico-de-versões). Enquanto o post-mortem não estiver publicado, nenhum assinante da página de status fica sabendo dele.
 
 Escrever um post-mortem exige o papel Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de incidentes ou Membro de incidentes, ou um papel personalizado com a permissão Edit Incident. Quem pode ler o incidente pode ler o post-mortem dele. Quem não pode escrevê-lo vê **Somente leitura** no cabeçalho do cartão, e o post-mortem como está escrito.
 
-Para escrever sem mais nada na tela, clique em **Tela cheia**, o botão quadrado ao lado de **⋯** no cabeçalho do cartão, ou no menu **⋯**. O post-mortem passa então a ocupar a janela, sob uma barra que nomeia o incidente e mantém à vista quem mais está com ele aberto, se as suas edições foram guardadas, os comentários e o menu **⋯**. Em uma tela larga, os comentários ficam ao lado do post-mortem enquanto você rola. Nada é aberto de novo na entrada nem na saída: as palavras que você estava lendo ficam onde estavam, e também um comentário que você estava escrevendo. **Sair da tela cheia**, ou Esc, o traz de volta à página; um Esc que fecha um menu, uma caixa de diálogo ou a lista `/` faz só isso. Quem pode ler o post-mortem pode lê-lo em tela cheia.
+Para escrever sem mais nada na tela, clique em **Tela cheia**, o botão quadrado ao lado de **⋯** no cabeçalho do cartão, ou no menu **⋯**. O post-mortem passa então a ocupar a janela, sob uma barra que nomeia o incidente e mantém à vista quem mais está com ele aberto, se as suas edições foram guardadas, os comentários e o menu **⋯**. Em uma tela larga, os comentários ficam ao lado do post-mortem e rolam com ele. Nada é aberto de novo na entrada nem na saída: as palavras que você estava lendo ficam onde estavam, e também um comentário que você estava escrevendo. **Sair da tela cheia**, ou Esc, o traz de volta à página; um Esc que fecha um menu, uma caixa de diálogo ou a lista `/` faz só isso. Quem pode ler o post-mortem pode lê-lo em tela cheia.
 
 ## Comentar e mencionar pessoas
 
 Discuta o post-mortem onde ele é escrito. **Comentários**, ao lado do post-mortem em uma tela larga e abaixo dele nas demais, lista as discussões abertas: primeiro as que estão sobre trechos do post-mortem, na ordem em que os trechos aparecem, e depois as que estão sobre o post-mortem inteiro. Esse painel aparece enquanto houver discussões abertas, e o botão no cabeçalho do cartão que as conta, **Mostrar comentários** ou **Ocultar comentários**, o mostra e o oculta.
+
+Ao lado de um post-mortem longo, os comentários rolam conforme você lê: as discussões sobre o texto que está na tela ficam à vista, com uma linha na borda. Se você rolar os comentários ou abrir uma discussão, eles ficam onde estão até você rolar o post-mortem de novo; uma resposta que você está escrevendo continua à vista até você publicá-la. **3 discussões acima** e **4 discussões abaixo**, acima e abaixo da lista, contam as discussões abertas que não estão à vista, e um clique leva até elas.
 
 - Para comentar algumas palavras, selecione-as e clique em **Comentário** no menu acima delas. As palavras ficam destacadas enquanto a discussão está aberta: clique nelas para abrir a discussão, ou clique na discussão para encontrá-las: elas aparecem na tela e se iluminam por um instante.
 - Para comentar o post-mortem inteiro, clique em **Comentar o post-mortem**, o botão + no topo de **Comentários**. Em um post-mortem que ninguém comentou ainda, **Mostrar comentários** abre **Comentários** com a caixa de texto para o primeiro comentário.
@@ -78,7 +80,7 @@ Discuta o post-mortem onde ele é escrito. **Comentários**, ao lado do post-mor
 Para mencionar alguém, digite `@` e parte do nome da pessoa, no post-mortem ou em um comentário, e escolha-a entre as pessoas do projeto. Ela é avisada por e-mail e push, com as palavras em torno da menção e um link para o post-mortem, a menos que mude a configuração **Mencionado em um post-mortem** em **Configurações do usuário → Configurações de notificação**, na aba **Incidentes**.
 
 - Um comentário avisa as pessoas que menciona em até um minuto, cada uma delas uma única vez, mesmo que seja editado depois.
-- O post-mortem as avisa quando a sessão de edição dele termina, então um nome digitado e apagado em seguida não avisa ninguém, e quem ele já mencionou antes não é avisado de novo. The message names the person who mentioned them, even when others edited the postmortem after them.
+- O post-mortem as avisa quando a sessão de edição dele termina, então um nome digitado e apagado em seguida não avisa ninguém, e quem ele já mencionou antes não é avisado de novo. A mensagem nomeia quem as mencionou, mesmo quando outras pessoas editaram o post-mortem depois.
 - Só são avisados os membros do projeto que podem ler o incidente, nunca a pessoa que fez a menção.
 
 Comentar exige o papel Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de incidentes ou Membro de incidentes, ou um papel personalizado com a permissão correspondente sobre comentários de post-mortem: Create Postmortem Comment para comentar e responder, Edit Postmortem Comment para editar os seus próprios comentários e resolver ou reabrir discussões, e Delete Postmortem Comment para excluir os seus. Ler os comentários exige o mesmo que ler o incidente. Assim como o incidente, os comentários de um incidente privado só são visíveis para seus usuários proprietários, os membros das suas equipes proprietárias, os Administradores do projeto e os Proprietários do projeto.
@@ -214,21 +216,24 @@ Para alterar vários de uma vez, selecione-os e abra **Ações em massa**: **Alt
 
 ## Acompanhar as ações do post-mortem
 
-As ações de acompanhamento de um post-mortem são o que a sua equipe vai fazer para que o incidente não se repita. Cada uma é um registro no incidente, com proprietário, prazo e status, para que nenhuma fique só como uma linha na nota que ninguém acompanha. O cartão **Ações de acompanhamento** fica abaixo do cartão **Post-mortem**, na página **Post-mortem** do incidente.
+As ações de acompanhamento de um post-mortem são o que a sua equipe vai fazer para que o incidente não se repita. Cada uma é um registro no incidente, com proprietário, prioridade, prazo e status, para que nenhuma fique só como uma linha na nota que ninguém acompanha. O cartão **Ações de acompanhamento** fica abaixo do cartão **Post-mortem**, na página **Post-mortem** do incidente.
 
 - Para adicionar uma, digite-a na linha abaixo da lista e clique em **Adicionar ação**.
 - Para dar um proprietário a uma ação, escolha **Atribuir a mim** ou **Atribuir a outra pessoa** no menu **⋯** dela.
 - Para dar um prazo a uma ação, escolha **Editar ação** no menu **⋯** dela e defina o **Prazo**. Uma ação em aberto com o prazo vencido aparece como atrasada, em vermelho.
+- Para indicar quais importam mais, defina a **Prioridade** delas na mesma janela: **Alto**, **Médio** ou **Baixo**. Ela é opcional.
+- Para indicar onde o trabalho é acompanhado, como um ticket no Jira ou no ServiceNow, coloque o endereço dele em **Link**, na mesma janela. A ação passa a mostrá-lo como um link, que abre em uma nova aba. [Um workflow pode preenchê-lo](#manter-o-jira-ou-o-servicenow-em-dia).
 - Para encerrar uma ação, marque a caixa dela quando ela estiver concluída. **Marcar como “Não será feita”**, no menu **⋯** dela, encerra a ação quando a equipe decide não fazê-la, e **Reabrir** a abre de novo. Cada ação encerrada mostra quem a encerrou e quando.
 
 O cartão mostra quantas estão concluídas, sem contar as marcadas como **Não será feita**. Adicionar, encerrar e passar uma ação para outra pessoa fica registrado no feed do incidente.
 
 ### Registrar as ações que a sua nota lista
 
-O rascunho do OneUptime AI e todos os modelos de post-mortem terminam com uma seção de ações de acompanhamento: uma checklist, ou uma tabela com as colunas `Owner` e `Due Date`. Quando a nota tem uma seção assim, o cartão aponta os itens que ainda não foram registrados no incidente, com um botão que registra todos eles. Cada um vira uma ação:
+O rascunho do OneUptime AI e todos os modelos de post-mortem terminam com uma seção de ações de acompanhamento: uma checklist, ou uma tabela com as colunas `Owner`, `Priority` e `Due Date`. Quando a nota tem uma seção assim, o cartão aponta os itens que ainda não foram registrados no incidente, com um botão que registra todos eles. Cada um vira uma ação:
 
 - uma caixa marcada é registrada como concluída;
 - um prazo que a nota escreve como data, como 2026-11-20, vira o prazo da ação, no seu fuso horário;
+- uma prioridade `High`, `Medium` ou `Low` vira a prioridade da ação, e o primeiro link que ela contém vira o link da ação;
 - um item que já está registrado, com o mesmo título, fica de fora, então registrar de novo não acrescenta nada.
 
 O título da seção pode ser `Action Items`, `Follow-ups`, `Next Steps` ou `How We Prevent It`, ou essas mesmas palavras em outro dos idiomas do Dashboard.
@@ -251,9 +256,36 @@ Em um incidente privado, a tarefa e o pull request dela só são lidos por quem 
 
 ### Ver todas as ações
 
-**Incidentes → Ações de acompanhamento** lista as ações de todos os post-mortems do projeto, com os prazos mais próximos primeiro, mostrando o incidente, o proprietário, o prazo e o status de cada uma. Filtre por **Status**, **Proprietário** e **Prazo**, e **Ver** em uma linha abre a página **Post-mortem** do incidente.
+**Incidentes → Ações de acompanhamento** lista as ações de todos os post-mortems do projeto, com os prazos mais próximos primeiro, mostrando o incidente, o proprietário, a prioridade, o prazo, o status e o link de cada uma. Clique na coluna **Prioridade** para colocar as mais importantes no topo. Filtre por **Status**, **Proprietário**, **Prioridade** e **Prazo**, e **Ver** em uma linha abre a página **Post-mortem** do incidente.
 
 Ler as ações exige o mesmo que ler o incidente. Adicioná-las, alterá-las e excluí-las exige o papel Proprietário do projeto, Administrador do projeto, Membro do projeto, Administrador de incidentes ou Membro de incidentes, ou um papel personalizado com a permissão correspondente sobre ações de post-mortem. Assim como o incidente, as ações de um incidente privado só são visíveis para seus usuários proprietários, os membros das suas equipes proprietárias, os Administradores do projeto e os Proprietários do projeto.
+
+### Manter o Jira ou o ServiceNow em dia
+
+Se a sua equipe acompanha o trabalho em outra ferramenta, um [workflow](/docs/workflows/index) abre lá um ticket para cada ação e coloca o endereço do ticket no **Link** dela. O OneUptime não tem sincronização própria: nada sai dele a menos que um workflow que você ativar o envie.
+
+Para o Jira, comece com dois modelos, em **Jira** na janela **Criar um fluxo de trabalho**:
+
+- **Create a Jira issue when a postmortem action item is added** abre um item para cada ação nova.
+- **Close the postmortem action item when its Jira issue is done** fecha a ação no OneUptime quando o trabalho é concluído no Jira.
+
+[Modelos para ações de acompanhamento](/docs/integrations/jira#modelos-para-ações-de-acompanhamento) diz do que cada um precisa.
+
+Para o ServiceNow, ou qualquer outra ferramenta com uma API, monte o workflow com três blocos:
+
+1. O gatilho **Ao criar: Ação de post-mortem**. Em **Campos a repassar**, clique em **Adicionar campo** e escolha o que o ticket precisa, como **Descrição** e **Prioridade**.
+2. Um bloco **Chamada de API POST (JSON)** que cria o ticket, como [ServiceNow](/docs/integrations/servicenow#criar-o-registro) mostra para um incidente. Defina o **Identifier** dele como `create-ticket`.
+3. Um bloco **Atualizar: Ação de post-mortem (um registro)** que grava de volta o endereço do ticket. Defina a **Consulta** dele como `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, e os **Dados (objeto JSON)** como:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Para fechar a ação a partir da outra ferramenta, faça-a chamar um segundo workflow com um gatilho **Webhook**, que encontra a ação pelo `link` dela, como faz o segundo modelo do Jira.
+
+Nenhum workflow começa com as ações de acompanhamento de um incidente privado, então elas ficam no OneUptime.
 
 ## Post-mortems de episódios
 
@@ -281,7 +313,7 @@ Escrever `showPostmortemOnStatusPage` como `true` sobre uma `postmortemNote` já
 
 Os comentários de um post-mortem são registros próprios, em `/api/incident-postmortem-comment`: cada um com o seu `incidentId`, a sua `note`, o `threadId` do comentário a que responde, o `quotedText` sobre o qual foi deixado, os `mentionedUserIds` que avisa e, no comentário que inicia uma discussão, `isResolved`. As versões dele ficam em `/api/incident-postmortem-version`: cada uma com `incidentId`, `markdown`, `name` e `kind` (`Saved`, `EditingSession` ou `BeforeReplace`). Uma versão que você cria guarda o post-mortem como ele está naquele momento, seja qual for o `markdown` que você enviar.
 
-As ações de acompanhamento de um post-mortem são registros próprios, em `/api/incident-postmortem-action-item`: cada uma com `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` e `status` (`Open`, `Done` ou `WontDo`). Os workflows podem começar quando uma delas é criada, alterada ou excluída.
+As ações de acompanhamento de um post-mortem são registros próprios, em `/api/incident-postmortem-action-item`: cada uma com `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` ou `Low`), `dueDate`, `link` (um endereço `http` ou `https`) e `status` (`Open`, `Done` ou `WontDo`). Os workflows podem começar quando uma delas é criada, alterada ou excluída. Um workflow também pode preencher esses campos.
 
 ## Solução de problemas
 

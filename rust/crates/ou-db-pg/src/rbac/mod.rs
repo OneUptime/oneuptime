@@ -16,9 +16,9 @@ use crate::metadata::{
     current_user_column, find_column, find_link_table_relation, find_relation, find_table,
     is_excluded_for_read, is_owner_only_column, is_parent_read_optional, is_replaced_on_create,
     is_retired_column, is_server_owned_on_create, is_server_owned_on_update, join_table_columns,
-    operational_wildcard_for, parent_access_rule, parent_list_rule, target_table_of,
-    BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry, OwnerTableRegistry,
-    ParentAccessRule, ParentListRule, SYSTEM_SERVER_OWNED_COLUMNS,
+    operational_wildcard_for, other_parent_rule, parent_access_rule, parent_list_rule,
+    target_table_of, BillingPlanGateRegistry, LinkTableRelation, OwnerTableEntry,
+    OwnerTableRegistry, ParentAccessRule, ParentListRule, SYSTEM_SERVER_OWNED_COLUMNS,
 };
 use crate::owned_scope::{
     narrows_records, owned_records_condition, owned_through, ABOUT_THE_PROJECT,
@@ -252,6 +252,55 @@ pub fn answer_of_create(
     record: Map<String, Value>,
 ) -> Map<String, Value> {
     created_record_with(table, record, |_| false, false)
+}
+
+/// The same as [`answer_of_create`], narrowed to the columns and relations the caller's own
+/// permissions allow them to read when creating a tenant-scoped record. Prevents create-only roles
+/// (for example `CreateProjectWorkflow` without read rights on `webhookSecretKey`) from receiving
+/// readable-by-others secrets in the create response.
+pub fn answer_of_create_for_caller(
+    table: &PgTableDescriptor,
+    mut record: Map<String, Value>,
+    props: &InteractionProps,
+) -> Map<String, Value> {
+    if props.reads_everything() {
+        return answer_of_create_to_administrator(table, record);
+    }
+    let Some(project_id) = props.normalized_tenant_id() else {
+        return answer_of_create(table, record);
+    };
+    if table.tenant_column.is_none() {
+        return answer_of_create(table, record);
+    }
+    let held = RbacEngine::held_permissions_for(props, Some(&project_id));
+    let read = DatabaseRequestType::Read;
+    let is_read = |column: &PgColumnDescriptor| {
+        if is_excluded_for_read_with_props(column.name, props) {
+            return !effective_column_permissions(table, column, read).is_empty();
+        }
+        let readers = effective_column_permissions(table, column, read);
+        !readers.is_empty() && held.reads_column(table, &readers)
+    };
+    record.retain(
+        |name, _| match (find_column(table, name), find_relation(table, name)) {
+            (Some(column), _) => {
+                let answered_once = column.shown_once
+                    || ANSWERED_ONCE_BY_A_CREATE.contains(&(table.table_name, column.name));
+                name == "_id" || answered_once || is_read(column)
+            }
+            (None, Some(relation)) => {
+                let readers = effective_relation_permissions(table, relation, read);
+                !readers.is_empty() && held.reads_column(table, &readers)
+            }
+            (None, None) => true,
+        },
+    );
+    for column in table.columns() {
+        if !record.contains_key(column.name) && is_read(column) {
+            record.insert(column.name.to_string(), Value::Null);
+        }
+    }
+    record
 }
 
 /// The same for an administrator of the installation, who may read what no permission reads: also
@@ -656,6 +705,45 @@ fn parent_condition(
         return Some(ScopePredicate::Or(vec![naming_none, on_parent]));
     }
     Some(on_parent)
+}
+
+/// Whether a caller holding `held` reads any record of `kind`: its read, and no block on all of it.
+fn reads_some_of(kind: &PgTableDescriptor, held: &HeldPermissions) -> bool {
+    let readers = kind.read_permissions();
+    let wildcard = operational_wildcard_for(kind, DatabaseRequestType::Read);
+    held.block_clause(readers).is_none() && held.is_granted_any(readers, wildcard)
+}
+
+/// What the reads of the two records a row may belong to leave of a table's rows (`other` is its
+/// `other_parent_rule`): of a row that names no such record, what `on_parent` does, its parent's;
+/// of one that does, whatever `of_other` leaves of those records - none of them, when the caller
+/// reads none.
+fn on_either_parent(
+    other: &ParentAccessRule,
+    on_parent: Option<ScopePredicate>,
+    of_other: Option<Vec<ScopePredicate>>,
+) -> Option<ScopePredicate> {
+    let key = &other.parent_fk_column;
+    let reads_every_other = of_other.as_ref().is_some_and(Vec::is_empty);
+    if on_parent.is_none() && reads_every_other {
+        return None;
+    }
+    let naming_no_other = ScopePredicate::AllColumnsNull(vec![key.clone()]);
+    let under_parent = match on_parent {
+        Some(on_parent) => ScopePredicate::And(vec![naming_no_other, on_parent]),
+        None => naming_no_other,
+    };
+    Some(match of_other {
+        Some(parent_predicates) => ScopePredicate::Or(vec![
+            under_parent,
+            ScopePredicate::ParentReadable {
+                child_fk_column: key.clone(),
+                parent_table: other.parent_table.clone(),
+                parent_predicates,
+            },
+        ]),
+        None => under_parent,
+    })
 }
 
 /// Whether `predicate` is what a block with labels leaves in (`blocked_label_predicates`).

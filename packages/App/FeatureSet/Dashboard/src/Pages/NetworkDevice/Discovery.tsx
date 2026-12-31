@@ -41,7 +41,9 @@ import ModelFormModal from "Common/UI/Components/ModelFormModal/ModelFormModal";
 import ModelField, {
   CustomElementProps,
   FormFieldCollapsibleSection,
+  WriteOnlyFieldOnEdit,
 } from "Common/UI/Components/Forms/Types/Field";
+import { askAgainAtAnotherAddress } from "Common/UI/Components/Forms/Utils/SavedCredentialField";
 import { FormStep } from "Common/UI/Components/Forms/Types/FormStep";
 import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import FieldType from "Common/UI/Components/Types/FieldType";
@@ -174,6 +176,65 @@ const DISCOVERY_SCAN_FORM_STEPS: Array<FormStep<NetworkDeviceDiscoveryScan>> = [
    */
   { title: "SNMP Credentials", id: "snmp", showIf: isSnmpStepNeeded },
 ];
+
+type GetSnmpConfigListElement = NonNullable<
+  ModelField<NetworkDeviceDiscoveryScan>["getCustomElement"]
+>;
+
+const drawSnmpConfigList: (
+  isStoredListHidden: boolean,
+) => GetSnmpConfigListElement = (
+  isStoredListHidden: boolean,
+): GetSnmpConfigListElement => {
+  const drawEditor: GetSnmpConfigListElement = (
+    value: FormValues<NetworkDeviceDiscoveryScan>,
+    customElementProps: CustomElementProps,
+  ): ReactElement => {
+    return (
+      <SnmpConfigListEditor
+        {...customElementProps}
+        isStoredListHidden={isStoredListHidden}
+        /*
+         * Re-passed AFTER the spread on purpose. FormField hands a
+         * CustomComponent `currentValues[fieldName] || ""`, so an
+         * untouched create form supplies an empty STRING rather than an
+         * empty list — see DeviceHealthOidsFormField, which re-passes for
+         * the same reason.
+         */
+        initialValue={
+          (value.snmpConfigs as Array<DiscoveryScanSnmpConfig> | undefined) ||
+          []
+        }
+      />
+    );
+  };
+
+  return drawEditor;
+};
+
+const askForSnmpConfigsAgain: NonNullable<
+  ModelField<NetworkDeviceDiscoveryScan>["drawWriteOnlyOnEdit"]
+> = askAgainAtAnotherAddress<NetworkDeviceDiscoveryScan>(
+  "NetworkDeviceDiscoveryScan",
+);
+
+/*
+ * The credentials on an edit by someone who may not read them: blank keeps
+ * what is stored, and another scan target asks for them again.
+ */
+const drawHiddenSnmpConfigs: typeof askForSnmpConfigsAgain = (
+  edit: WriteOnlyFieldOnEdit<NetworkDeviceDiscoveryScan>,
+): Array<ModelField<NetworkDeviceDiscoveryScan>> => {
+  return askForSnmpConfigsAgain(edit).map(
+    (
+      field: ModelField<NetworkDeviceDiscoveryScan>,
+    ): ModelField<NetworkDeviceDiscoveryScan> => {
+      return field.getCustomElement
+        ? { ...field, getCustomElement: drawSnmpConfigList(true) }
+        : field;
+    },
+  );
+};
 
 export type GetDiscoveryScanFormFieldsFunction = (
   probes: Array<Probe>,
@@ -665,28 +726,8 @@ const getDiscoveryScanFormFields: GetDiscoveryScanFormFieldsFunction = (
       showIf: (item: FormValues<NetworkDeviceDiscoveryScan>): boolean => {
         return !isIcmpOnlyScan(item);
       },
-      getCustomElement: (
-        value: FormValues<NetworkDeviceDiscoveryScan>,
-        customElementProps: CustomElementProps,
-      ): ReactElement => {
-        return (
-          <SnmpConfigListEditor
-            {...customElementProps}
-            /*
-             * Re-passed AFTER the spread on purpose. FormField hands a
-             * CustomComponent `currentValues[fieldName] || ""`, so an
-             * untouched create form supplies an empty STRING rather than an
-             * empty list — see DeviceHealthOidsFormField, which re-passes for
-             * the same reason.
-             */
-            initialValue={
-              (value.snmpConfigs as
-                | Array<DiscoveryScanSnmpConfig>
-                | undefined) || []
-            }
-          />
-        );
-      },
+      getCustomElement: drawSnmpConfigList(false),
+      drawWriteOnlyOnEdit: drawHiddenSnmpConfigs,
     },
   ];
 };

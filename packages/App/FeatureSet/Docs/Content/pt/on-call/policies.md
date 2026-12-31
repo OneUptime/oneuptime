@@ -14,7 +14,7 @@ Uma política de plantão decide quem é acionado por um incidente ou alerta, e 
 :::steps
 1. Vá para **Plantão → Políticas de plantão** e clique em **Criar política de plantão**.
 2. Informe um **Nome**, por exemplo "Pagamentos principal". Um nome que outra política do projeto já tem, inclusive uma arquivada, é recusado, sem diferenciar maiúsculas de minúsculas nem espaços, para que todo seletor distinga as políticas.
-3. Em **Quem é acionado primeiro?**, clique em **Adicionar destinatário** e escolha os agendamentos de plantão, as equipes e as pessoas a acionar primeiro.
+3. Em **Quem é acionado primeiro?**, clique em **Adicionar destinatário** e escolha as escalas de plantão, as equipes e as pessoas a acionar primeiro.
 4. Clique em **Criar política de plantão**. A política abre na sua página **Regras de escalonamento**, com **Level 1** já criado.
 :::
 
@@ -26,7 +26,7 @@ O formulário também pergunta **Dispará-la a cada novo incidente e a cada novo
 
 Para ser guiado passo a passo, do seu celular até um acionamento de teste, clique em **Configuração guiada**: na lista vazia de **Políticas de plantão** ou em **Como funciona**. Veja [Ser acionado por telefone, SMS ou push](/docs/guides/paging).
 
-A lista **Políticas de plantão** mostra de cada política o **Nome**, os **Acionados primeiro**, a **Descrição**, os **Rótulos** e os **Proprietários**. **Acionados primeiro** mostra quem é acionado pela primeira regra de escalonamento da política: seus agendamentos de plantão, cada um com quem está de plantão nele agora, suas equipes e as pessoas que ela nomeia, ou **Nenhuma regra de escalonamento** ou **Nenhum destinatário** quando ela não aciona ninguém. Selecione políticas para **Adicionar rótulos**, **Remover rótulos**, **Adicionar proprietário**, **Remover proprietário**, **Arquivar**, **Exportar JSON** ou excluí-las. **Importar JSON** cria políticas a partir de uma exportação: uma exportação contém as configurações próprias de uma política, não suas regras de escalonamento nem seus proprietários. Uma política que tem o mesmo nome que outra política, de antes de os nomes precisarem ser diferentes, é marcada com **Mesmo nome que outra política**, e a lista diz quantas são: compare as regras de escalonamento delas e depois renomeie uma com **Renomear** na linha dela.
+A lista **Políticas de plantão** mostra de cada política o **Nome**, os **Acionados primeiro**, a **Descrição**, os **Rótulos** e os **Proprietários**. **Acionados primeiro** mostra quem é acionado pela primeira regra de escalonamento da política: suas escalas de plantão, cada uma com quem está de plantão nela agora, suas equipes e as pessoas que ela nomeia, ou **Nenhuma regra de escalonamento** ou **Nenhum destinatário** quando ela não aciona ninguém. Selecione políticas para **Adicionar rótulos**, **Remover rótulos**, **Adicionar proprietário**, **Remover proprietário**, **Arquivar**, **Exportar JSON** ou excluí-las. **Importar JSON** cria políticas a partir de uma exportação: uma exportação contém as configurações próprias de uma política, não suas regras de escalonamento nem seus proprietários. Uma política que tem o mesmo nome que outra política, de antes de os nomes precisarem ser diferentes, é marcada com **Mesmo nome que outra política**, e a lista diz quantas são: compare as regras de escalonamento delas e depois renomeie uma com **Renomear** na linha dela.
 
 ## O que executa uma política
 
@@ -37,7 +37,7 @@ Uma política não aciona ninguém até que algo a execute. Cada incidente, aler
 | O próprio registro | O campo **Política de plantão** ao criar um incidente ou alerta, um modelo de incidente, ou a seção recolhida **Plantão** dos critérios de um monitor | [Declarar um incidente](/docs/incidents/declaring-incidents) |
 | Regras de plantão | **Incidentes → Regras → Regras de plantão** e **Alertas → Regras → Regras de plantão** adicionam as políticas de cada regra que corresponde | [Regras de plantão de incidente](/docs/incidents/settings#regras-de-plantão-de-incidente) |
 | Regras de agrupamento | Uma regra de agrupamento executa suas políticas quando abre ou reabre um episódio | [Episódios de alertas e regras de agrupamento](/docs/alerts/episodes) |
-| À mão | **Executar política de plantão**, no menu **Ações** de um feed, ou em uma mensagem do Slack ou do Microsoft Teams | [O feed do incidente](/docs/incidents/notes-owners-and-feed#o-feed-do-incidente) |
+| À mão | **Executar política de plantão**, em um feed, ou em uma mensagem do Slack ou do Microsoft Teams | [O feed do incidente](/docs/incidents/notes-owners-and-feed#o-feed-do-incidente) |
 | Chat e workflows | `/oneuptime page` no Slack ou no Microsoft Teams, e a etapa **Page an On-Call Policy** de um workflow | [Paging](/docs/workflows/components#paging) |
 
 Uma política que várias regras adicionam é executada uma única vez. Uma gravidade nunca executa uma política sozinha: quem faz isso é uma regra de plantão que corresponde a essa gravidade. Um incidente ou alerta criado já confirmado ou resolvido não executa nenhuma das suas políticas. Uma regra de plantão definida como **Somente em horário comercial** faz as políticas que adiciona aguardarem até esse horário começar.
@@ -55,7 +55,7 @@ Abra uma política a partir da lista. O menu lateral dela reúne tudo sobre ela:
 
 **Básico** fica aberta; as outras seções começam recolhidas até você clicar nelas.
 
-- **Visão geral** mostra os **Detalhes da política de plantão** e depois **Política em resumo**: quantos níveis e destinatários a política tem, quanto tempo falta até o último nível e quantas vezes ela se repete. **Prontidão dos destinatários** diz se cada pessoa que ela pode acionar pode ser contatada agora, e **Feed da política de plantão** lista o que mudou: pessoas, equipes e agendamentos adicionados ou removidos, substituições e passagens de turno, e uma regra de plantão que a aciona em outros horários desde que a atualização do OneUptime moveu o horário comercial da regra para os dias que nomeia. As regras dela para Slack, Microsoft Teams, Mattermost e Matrix as publicam nos seus canais, uma passagem de turno em uma linha: veja [Mensagens de plantão](/docs/workspace-connections/slack#mensagens-de-plantão).
+- **Visão geral** mostra os **Detalhes da política de plantão** e depois **Política em resumo**: quantos níveis e destinatários a política tem, quanto tempo falta até o último nível e quantas vezes ela se repete. **Prontidão dos destinatários** diz se cada pessoa que ela pode acionar pode ser contatada agora, e **Feed da política de plantão** lista o que mudou: pessoas, equipes e escalas adicionadas ou removidas, substituições e passagens de turno, e uma regra de plantão que a aciona em outros horários desde que a atualização do OneUptime moveu o horário comercial da regra para os dias que nomeia. As regras dela para Slack, Microsoft Teams, Mattermost e Matrix as publicam nos seus canais, uma passagem de turno em uma linha: veja [Mensagens de plantão](/docs/workspace-connections/slack#mensagens-de-plantão).
 - Os **Proprietários** são as pessoas e as equipes responsáveis pela política. Quando um acionamento que ela envia não encontra regra para alguém, ou não pode ser entregue, eles recebem um e-mail; uma política sem proprietários escreve aos Proprietários do projeto.
 - **Logs de notificação** lista cada mensagem que a política enviou, com uma aba por canal.
 - **Substituições de usuário** cobre pessoas só nesta política. Veja [Substituições de usuário](/docs/on-call/user-overrides).
@@ -101,7 +101,7 @@ A linha **Função das pessoas acionadas** do cartão diz qual função a polít
 
 Um incidente, alerta ou episódio executa cada uma das suas políticas por conta própria, ao mesmo tempo.
 
-- Quem está de plantão em duas delas é acionado uma só vez. Quando o nível de uma política chega a alguém que outra política já está acionando sobre isso, ele não aciona essa pessoa de novo: o registro de execução da política mostra a pessoa como **Já chamado**, e o feed do incidente e a mensagem da política no Slack e no Microsoft Teams citam a política que está acionando a pessoa. Mesmo assim, o nível espera os seus minutos antes do próximo nível, como faz com qualquer pessoa que acionou. Responder a esse único acionamento vale para as duas políticas. Dentro de uma política, alguém que um nível cita duas vezes, pessoalmente e por meio de uma equipe ou de um agendamento, é acionado uma só vez.
+- Quem está de plantão em duas delas é acionado uma só vez. Quando o nível de uma política chega a alguém que outra política já está acionando sobre isso, ele não aciona essa pessoa de novo: o registro de execução da política mostra a pessoa como **Já chamado**, e o feed do incidente e a mensagem da política no Slack e no Microsoft Teams citam a política que está acionando a pessoa. Mesmo assim, o nível espera os seus minutos antes do próximo nível, como faz com qualquer pessoa que acionou. Responder a esse único acionamento vale para as duas políticas. Dentro de uma política, alguém que um nível cita duas vezes, pessoalmente e por meio de uma equipe ou de uma escala, é acionado uma só vez.
 - Um acionamento enviado diretamente a pessoas também conta. Quando o nível de uma política chega a alguém que um acionamento pelo Slack ou pelo Microsoft Teams, ou o bloco de acionamento de um fluxo de trabalho, já está acionando sobre isso, ele não aciona essa pessoa de novo: o registro de execução da política cita quem enviou esse acionamento, ou o fluxo de trabalho. O bloco de acionamento de um fluxo de trabalho também não aciona de novo alguém que uma política ou outro acionamento já está acionando.
 - Confirmar o incidente ou alerta encerra em até um minuto todas as políticas em execução para ele, onde quer que seja confirmado: em qualquer acionamento sobre ele, na sua própria página, no aplicativo móvel ou no Slack ou no Microsoft Teams. Nenhum próximo nível é acionado, e nenhuma ligação ou SMS que ainda esperava para sair é enviado. As notificações já enviadas continuam enviadas.
 
@@ -111,13 +111,40 @@ Alguns acionamentos continuam depois da confirmação, até que alguém que eles
 
 Uma política iniciada à mão é aquela iniciada com **Executar política de plantão**, ou por um acionamento do Slack ou do Microsoft Teams que a cita. Ela aciona nível por nível como qualquer execução, com ligações e notificações push repetidas, e outra pessoa confirmar o incidente não a encerra: é assim que você aciona outra equipe para um incidente de que alguém já está cuidando. Quem ela acionou responde pela mensagem do acionamento, por uma ligação ou um SMS, ou confirmando o incidente pessoalmente; quando o incidente já está confirmado, a página dele oferece **Confirmar de novo**. **Escalonar** passa a política para o próximo nível. Em um incidente, alerta ou episódio resolvido, nada é iniciado, e você fica sabendo por quê: o painel desativa **Executar política de plantão** e mostra o motivo. Suas notificações dizem quem iniciou qual política e trazem a mensagem enviada com um acionamento pelo Slack ou pelo Microsoft Teams.
 
+## Limitar SMS e chamadas em uma tempestade de alertas
+
+Quando cai algo que muitos serviços compartilham, centenas de alertas podem acionar a mesma pessoa em poucos minutos, cada um com um SMS e uma chamada próprios. Um proprietário ou administrador do projeto pode dizer quantos bastam: abra **Plantão → Configurações → Limites de SMS e chamadas** e ative **Limitar os SMS e as chamadas a uma mesma pessoa**. Fica desativado até alguém ativar, e começa com estas configurações:
+
+| Configuração | Começa em | O que decide |
+| --- | --- | --- |
+| **SMS** | 10 | Quantos SMS os acionamentos do seu projeto enviam a uma pessoa dentro da janela de tempo, no máximo 100. |
+| **Chamadas telefônicas** | 5 | Quantas chamadas ela recebe, contadas à parte, no máximo 100. |
+| **Janela de tempo** | 5 minutos | Em quanto tempo eles são contados, no máximo 30 minutos. É também, mais ou menos, o máximo que um acionamento retido espera pelo seu resumo. |
+| **Gravidades que sempre passam** | A mais grave dos incidentes e a dos alertas | Os acionamentos dessas gravidades nunca são retidos, não importa quantos sejam. Um acionamento já retido sai por conta própria assim que o incidente ou alerta dele é elevado a uma delas. |
+
+Os SMS e as chamadas seguintes são retidos, e nenhum acionamento se perde:
+
+- **Um único resumo sai no lugar deles**, no mesmo canal, como "Mais 12 alertas nos últimos 5 minutos.", com um link para os **Registros de plantão** da pessoa no caso de um SMS. Depois disso, tudo volta ao normal. Quando tudo o que foi retido é sobre um único incidente ou alerta, sai o próprio acionamento dele, que pode ser confirmado como sempre.
+- **Todo o resto continua**: notificações push, e-mails e mensagens de chat saem na hora, o próximo nível é acionado quando a espera deste termina, e confirmar e escalonar funcionam como sempre.
+- **Ninguém é acordado por algo de que alguém já cuidou**: quando alguém confirmou ou resolveu todos os incidentes e alertas cujos acionamentos foram retidos, nenhum resumo sai. Caso contrário, ele conta todos, também os que se resolveram sozinhos.
+- **O resumo segue a pessoa**: vai para o número que ela tiver naquele momento, ou por e-mail se ela não tiver mais nenhum, e é tentado de novo quando não pôde ser enviado.
+
+Um acionamento retido aparece como **Retido**, e depois como **Enviado em um resumo**, nos **Registros de plantão** da pessoa e nos [logs de notificação](/docs/notifications/notification-logs), com quando o resumo dele sai ou saiu e quantos acionamentos ele reunia. Na **Linha do tempo de execução**, a linha da pessoa diz **SMS retido** ou **Chamada retida**.
+
+Acionamentos de teste, e os que alguém envia à mão, nunca são retidos. Quando o OneUptime não consegue saber quantas mensagens alguém recebeu, o acionamento sai. Novidades sobre os registros de que alguém é proprietário e mensagens para assinantes não contam e não são retidas.
+
+> [!TIP]
+> Um projeto novo tem duas gravidades de alerta, **Alto** e **Baixo**, então os alertas de gravidade Alto sempre passam. Se a maioria dos seus alertas tem essa gravidade, tire-a de **Gravidades que sempre passam**, para que uma tempestade deles também seja retida.
+
+Na API, essas configurações são os campos `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` e `onCallLimitExemptSeverityIds` do projeto.
+
 ## Testar uma política
 
 **Testar esta política**, nas regras de escalonamento de uma política, aciona o primeiro nível como teste, sem nenhum incidente por trás: cada mensagem diz TEST, e nenhuma página de status, nenhum assinante e nenhum canal é avisado. Ative **Percorrer todos os níveis de escalonamento** para acionar cada nível por vez, com no máximo 2 minutos de intervalo, até que alguém confirme. Em **Gravidade**, escolha o que o teste representa: um incidente, um episódio de incidente, um alerta ou um episódio de alerta, em uma das suas gravidades. Ele chega a cada pessoa como diz o **Como me contatar** dela para isso. Antes de enviar qualquer coisa, a caixa de diálogo lista quem o teste aciona e como, e quanto custa no OneUptime Cloud.
 
 **Enviar chamada de teste** fica desativado enquanto o teste não alcançaria ninguém: cada pessoa que ele aciona optou por não receber essa gravidade, não tem nenhuma regra para ela nem nada a que recorrer, ou só tem métodos não verificados ou desativados no projeto. Uma linha abaixo da lista diz o porquê. Quando só um nível seguinte pode ser alcançado, a linha oferece **Percorrer todos os níveis de escalonamento** com um clique.
 
-Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de um e-mail, de um SMS ou de uma mensagem de chat, o 1 de uma ligação, ou a sua notificação push no app OneUptime On-Call, nas versões mais novas que a 1.6.0. Uma política pode ser testada uma vez a cada 5 minutos, e um projeto envia no máximo 20 testes por hora.
+Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de um e-mail, de um SMS ou de uma mensagem de chat, o 1 de uma ligação, ou a sua notificação push no app OneUptime On-Call, nas versões mais novas que a 1.6.0. Uma política pode ser testada uma vez a cada 5 minutos, e um projeto envia no máximo 20 testes por hora. Uma pessoa também envia no máximo 20 por hora, somando todos os seus projetos, e os SMS e as chamadas de teste que ela envia pelas configurações também contam.
 
 ### Fazer um simulado em um monitor
 
@@ -125,7 +152,7 @@ Quem é acionado confirma o teste por qualquer uma das suas mensagens: o link de
 
 Um simulado aciona o primeiro nível de cada política. Em **Mais campos**, ative **Percorrer todos os níveis de escalonamento** para acionar os níveis de cada política por vez, com no máximo 2 minutos de intervalo, até que alguém confirme: a caixa de diálogo lista então cada nível que cada política alcança e quanto o percurso custa no máximo. Quando ninguém nos primeiros níveis pode ser alcançado, mas um nível seguinte pode, a linha abaixo da lista oferece **Percorrer todos os níveis de escalonamento** com um clique.
 
-**Iniciar simulado** fica desativado enquanto uma dessas políticas for uma que você não pode testar, porque não pode editá-la, ou enquanto ninguém que elas acionam puder ser alcançado. Cada política de um simulado conta como um teste próprio: uma política testada nos últimos 5 minutos impede todo o simulado, e um simulado de três políticas ocupa três dos 20 testes por hora do projeto.
+**Iniciar simulado** fica desativado enquanto uma dessas políticas for uma que você não pode testar, porque não pode editá-la, ou enquanto ninguém que elas acionam puder ser alcançado. Cada política de um simulado conta como um teste próprio: uma política testada nos últimos 5 minutos impede todo o simulado, e um simulado de três políticas ocupa três dos 20 testes por hora do projeto, e três dos seus próprios 20.
 
 Depois que a caixa de diálogo é fechada, **Último simulado** no cartão diz qual falha o último simulado do monitor ensaiou, quando e por quem foi iniciado e quantos dos seus testes foram confirmados. **Mostrar detalhes** lista o teste de cada política: se foi confirmado, por quem, por qual meio e com que rapidez. Cada teste fica nos registros de execução da sua política, marcado como simulado do monitor. Os resultados de um simulado aparecem para quem pode ler o monitor e cada um desses registros de execução.
 
@@ -147,11 +174,11 @@ flowchart TB
 
 | Status | O que significa |
 | --- | --- |
-| **Aguardando** | Uma regra de plantão definida como **Somente em horário comercial** faz a execução aguardar até esse horário começar: ela diz quando o acionamento começa, e até lá não aciona ninguém. Termina sem acionar se o incidente ou o alerta for confirmado ou resolvido antes. Começa a acionar na hora se o incidente ou o alerta mudar e passar a corresponder a uma regra de plantão que aciona imediatamente. Uma execução que passou por todas as regras de escalonamento sem alcançar ninguém enquanto um agendamento que ela aciona estava fora do horário também aguarda, até o [horário de plantão](/docs/on-call/schedules#horário-de-plantão) do agendamento começar, e então aciona de novo a partir da primeira regra. |
+| **Aguardando** | Uma regra de plantão definida como **Somente em horário comercial** faz a execução aguardar até esse horário começar: ela diz quando o acionamento começa, e até lá não aciona ninguém. Termina sem acionar se o incidente ou o alerta for confirmado ou resolvido antes. Começa a acionar na hora se o incidente ou o alerta mudar e passar a corresponder a uma regra de plantão que aciona imediatamente. Uma execução que passou por todas as regras de escalonamento sem alcançar ninguém enquanto uma escala que ela aciona estava fora do horário também aguarda, até o [horário de plantão](/docs/on-call/schedules#horário-de-plantão) da escala começar, e então aciona de novo a partir da primeira regra. |
 | **Agendado**, **Iniciada** | A execução está sendo preparada. Uma que ainda esteja aqui depois de 5 minutos não terminou de iniciar: passa para **Executando** e aciona a partir de onde o início parou. Um acionamento direto ou de teste que ainda esteja aqui é encerrado como **Erro**. |
 | **Executando** | A execução está acionando. O OneUptime a avança a cada minuto. Uma etapa que falha por um momento, por exemplo porque não foi possível alcançar o banco de dados, é tentada de novo um minuto depois, depois de 2 e 4 minutos, e então a cada 5 minutos. |
 | **Execução concluída** | Alguém confirmou, o incidente ou alerta foi resolvido, todas as regras e repetições foram usadas, ou a política foi arquivada. |
-| **Execução concluída - ninguém foi notificado** | A execução passou por todas as regras sem acionar ninguém: em geral um agendamento sem ninguém de plantão, ou um nível sem destinatários. |
+| **Execução concluída - ninguém foi notificado** | A execução passou por todas as regras sem acionar ninguém: em geral uma escala sem ninguém de plantão, ou um nível sem destinatários. |
 | **Erro** | A execução falhou: uma etapa falhou 10 tentativas seguidas, ao longo de cerca de 37 minutos, seja qual for o motivo. **Ver mensagem de status** diz por quê. Uma regra de escalonamento excluída não encerra a execução: a regra seguinte aciona. |
 
 Você encontra registros de execução em três lugares:
@@ -160,7 +187,7 @@ Você encontra registros de execução em três lugares:
 - em **Plantão → Avançado → Registros de execução**, para todas as políticas, onde os acionamentos diretos de workflows e do chat aparecem como **Acionamento direto**;
 - na página **Execuções de plantão** de um incidente ou de um alerta.
 
-Cada linha mostra o que disparou a execução, quando, seu **Status** e quem a confirmou. **Ver linha do tempo** abre a **Linha do tempo de execução** dela: cada regra de escalonamento, quem ela acionou, por qual agendamento e como cada acionamento terminou. **Notificado por** mostra como cada acionamento chegou à pessoa: chamada telefônica, SMS, e-mail, notificação push e assim por diante. Um agendamento sem ninguém de plantão mostra **Ninguém estava de plantão** no lugar de uma pessoa. Um nível que não acionou ninguém diz por quê, com **Seguiu sem esperar** embaixo: a política não esperou por ele. O mesmo acontece com um nível do qual nenhum acionamento foi entregue, que mostra **Nenhum acionamento deste nível foi entregue**. Alguém que outra política, ou um acionamento enviado diretamente, já estava acionando mostra **Já chamado**: veja [Quando várias políticas acionam](#quando-várias-políticas-acionam). No OneUptime Cloud, os registros de execução precisam do plano **Growth**.
+Cada linha mostra o que disparou a execução, quando, seu **Status** e quem a confirmou. **Ver linha do tempo** abre a execução. No topo aparecem o que a disparou e a política executada, ambos com um link; abaixo fica a **Linha do tempo de execução** dela: cada regra de escalonamento, quem ela acionou, por qual escala e como cada acionamento terminou. **Notificado por** mostra como cada acionamento chegou à pessoa: chamada telefônica, SMS, e-mail, notificação push e assim por diante. Uma escala sem ninguém de plantão mostra **Ninguém estava de plantão** no lugar de uma pessoa. Um nível que não acionou ninguém diz por quê, com **Seguiu sem esperar** embaixo: a política não esperou por ele. O mesmo acontece com um nível do qual nenhum acionamento foi entregue, que mostra **Nenhum acionamento deste nível foi entregue**. Alguém que outra política, ou um acionamento enviado diretamente, já estava acionando mostra **Já chamado**: veja [Quando várias políticas acionam](#quando-várias-políticas-acionam). No OneUptime Cloud, os registros de execução precisam do plano **Growth**.
 
 ## Arquivar ou excluir uma política
 
@@ -202,7 +229,7 @@ Para criar uma política com seu primeiro nível em uma única requisição, vej
 ## Solução de problemas
 
 :::details Uma política foi executada, mas ninguém foi acionado
-A execução dela diz **Execução concluída - ninguém foi notificado**. Abra **Ver linha do tempo**: uma linha com **Ninguém estava de plantão** aponta para um agendamento com uma lacuna, e a mensagem de status de uma linha **Ignorado** diz por quê, por exemplo alguém ausente sem ninguém para cobrir. **Plantão → Prontidão** mostra quem não pôde ser contatado.
+A execução dela diz **Execução concluída - ninguém foi notificado**. Abra **Ver linha do tempo**: uma linha com **Ninguém estava de plantão** aponta para uma escala com uma lacuna, e a mensagem de status de uma linha **Não enviado** diz por quê, por exemplo alguém ausente sem ninguém para cobrir. **Plantão → Prontidão** mostra quem não pôde ser contatado.
 :::
 
 :::details O próximo nível foi acionado um minuto depois da espera
@@ -210,7 +237,7 @@ O OneUptime avança as políticas em andamento uma vez por minuto, então um ní
 :::
 
 :::details O próximo nível foi acionado na hora, sem esperar
-O nível anterior não tinha ninguém para acionar: nenhum destinatário, ninguém de plantão nos agendamentos dele ou ninguém que pudesse ser contatado. Um nível que não aciona ninguém não tem espera, então o próximo nível é acionado assim que a política chega a ele. **Ver linha do tempo** mostra por que esse nível não acionou ninguém.
+O nível anterior não tinha ninguém para acionar: nenhum destinatário, ninguém de plantão nas escalas dele ou ninguém que pudesse ser contatado. Um nível que não aciona ninguém não tem espera, então o próximo nível é acionado assim que a política chega a ele. **Ver linha do tempo** mostra por que esse nível não acionou ninguém.
 
 Ou todos os acionamentos que o nível anterior enviou foram informados como não entregues, como um SMS que a operadora não conseguiu entregar, e as pessoas dele não tinham mais nada a enviar: ninguém pôde ver o acionamento para confirmá-lo. O feed do incidente ou do alerta diz isso, depois de uma linha para cada acionamento que falhou, e **Quem foi avisado** no incidente ou no alerta diz por que cada um falhou. Veja [Como os níveis acionam as pessoas](/docs/on-call/escalation-rules#como-os-níveis-acionam-as-pessoas).
 :::

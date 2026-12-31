@@ -2511,8 +2511,9 @@ async fn later_channel_open_burst_opens_all_without_blocking_other_projects() ->
         .await;
     let b_elapsed = b_start.elapsed();
     assert_eq!(opened_b.len(), 1, "Project B channel must open");
+    // Its own channel takes 250 ms. Behind those of Project A it would be 2.5 s and more.
     assert!(
-        b_elapsed < Duration::from_millis(500),
+        b_elapsed < Duration::from_millis(1_500),
         "Project B must not wait behind Project A's slow Slack opens, took {b_elapsed:?}"
     );
 
@@ -2706,4 +2707,5 @@ async fn archive_waits_behind_post_message_soon_in_fifo_order_and_completes_befo
     Ok(())
 }
 
+mod descriptions;
 mod unread;

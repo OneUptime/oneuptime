@@ -193,6 +193,67 @@ const WORKFLOW_VARIABLE: Setting = Setting {
     }],
 };
 
+const LLM_PROVIDER: Setting = Setting {
+    table: "LlmProvider",
+    bindings: &[Binding {
+        address: &[url("baseUrl")],
+        credentials: Credentials::Columns(&[("apiKey", "API key")]),
+    }],
+};
+
+const NETWORK_DEVICE: Setting = Setting {
+    table: "NetworkDevice",
+    bindings: &[Binding {
+        // SNMP is asked of the hostname alone: `dnsName` is a name, and `otherAddresses` tell whose
+        // flows, traps and logs come in.
+        address: &[host("hostname"), port("snmpPort")],
+        credentials: Credentials::Columns(&[
+            ("snmpCommunityString", "SNMP community string"),
+            ("snmpV3Auth", "SNMPv3 auth"),
+            ("snmpV3AuthKey", "SNMPv3 auth key"),
+            ("snmpV3PrivKey", "SNMPv3 privacy key"),
+        ]),
+    }],
+};
+
+const NETWORK_DEVICE_DISCOVERY_SCAN: Setting = Setting {
+    table: "NetworkDeviceDiscoveryScan",
+    bindings: &[Binding {
+        address: &[name("cidr"), port("snmpPort")],
+        credentials: Credentials::Columns(&[
+            ("snmpCommunityString", "SNMP community string"),
+            ("snmpConfigs", "SNMP configs"),
+            ("snmpV3AuthKey", "SNMPv3 auth key"),
+            ("snmpV3PrivKey", "SNMPv3 privacy key"),
+        ]),
+    }],
+};
+
+const OIDC_BINDINGS: &[Binding] = &[Binding {
+    address: &[url("discoveryURL"), url("issuerURL")],
+    credentials: Credentials::Columns(&[("clientSecret", "client secret")]),
+}];
+
+const PROJECT_OIDC: Setting = Setting {
+    table: "ProjectOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
+const DASHBOARD_OIDC: Setting = Setting {
+    table: "DashboardOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
+const FORM_OIDC: Setting = Setting {
+    table: "FormOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
+const STATUS_PAGE_OIDC: Setting = Setting {
+    table: "StatusPageOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
 /// The cloud a Microsoft tenant is in.
 const CLOUD: Address = name_or("public", "cloud");
 
@@ -226,6 +287,20 @@ pub const SECURITY_EVENT_DESTINATION: Setting = Setting {
             CLOUD,
             name("region"),
             name("instanceResourceName"),
+        ],
+        credentials: Credentials::Document,
+    }],
+};
+
+pub(crate) const BACKUP_SETTING: Setting = Setting {
+    table: "BackupSetting",
+    bindings: &[Binding {
+        address: &[
+            // Neither the bucket nor the container: another one is on the same server.
+            url("endpoint"),
+            name("region"),
+            name("accountName"),
+            CLOUD,
         ],
         credentials: Credentials::Document,
     }],
@@ -299,13 +374,20 @@ pub const PROJECT_CALL_SMS_CONFIG: Setting = Setting {
 };
 
 /// The settings that are kept in columns.
-const IN_COLUMNS: [Setting; 6] = [
+const IN_COLUMNS: [Setting; 13] = [
     DATA_SOURCE,
     DATA_BI_CONNECTION,
     THREAT_INTEL_FEED,
     PROJECT_SMTP_CONFIG,
     EXTERNAL_MCP_SERVER,
     WORKFLOW_VARIABLE,
+    LLM_PROVIDER,
+    NETWORK_DEVICE,
+    NETWORK_DEVICE_DISCOVERY_SCAN,
+    PROJECT_OIDC,
+    DASHBOARD_OIDC,
+    FORM_OIDC,
+    STATUS_PAGE_OIDC,
 ];
 
 /// `value` as text without the spaces around it; none where there is nothing.
@@ -372,12 +454,21 @@ impl Address {
     }
 
     /// Whether `changed` settings name another than the `saved` ones. One that is taken away is
-    /// sent nothing, but a port that is left out is the usual one.
+    /// sent nothing, except a port (which falls back to the usual port) or a Runner proxy
+    /// (removing `_oneuptimeRunnerProxy` switches requests from the Runner to direct `url`).
     fn is_moved(&self, saved: &Object, changed: &Object) -> bool {
         let (was, is) = (self.read(saved), self.read(changed));
-        was != is && (!is.is_null() || self.part == Part::Port)
+        was != is && (!is.is_null() || matches!(self.part, Part::Port | Part::Runner))
     }
 }
+
+/// The settings of an SNMP config that are secret.
+const SNMP_SECRETS: [&str; 4] = [
+    "snmpCommunityString",
+    "snmpV3AuthKey",
+    "snmpV3PrivKey",
+    "snmpV3Auth",
+];
 
 /// Whether there is a credential in `value`.
 fn is_filled(value: Option<&Value>) -> bool {
@@ -385,7 +476,37 @@ fn is_filled(value: Option<&Value>) -> bool {
         None | Some(Value::Null) => false,
         Some(Value::String(text)) => !matches!(js::trim(text), "" | "{}"),
         Some(Value::Object(entries)) => entries.keys().any(|key| key != RUNNER_PROXY_KEY),
+        // A scan's SNMP configs: one that names a version and no secret holds none.
+        Some(Value::Array(entries)) => entries.iter().any(|entry| match entry {
+            Value::Object(config) => SNMP_SECRETS.iter().any(|key| is_filled(config.get(*key))),
+            entry => is_filled(Some(entry)),
+        }),
         Some(_) => true,
+    }
+}
+
+/// Whether a column value sent in an update payload replaces or explicitly clears (`Value::Null`)
+/// a stored credential, rather than omitting it or passing an empty/whitespace string (or typed
+/// wire wrapper with an empty string) that `PgService::protect_write_columns` strips while
+/// keeping the existing encrypted credential in PostgreSQL.
+fn replaces_or_clears_column(value: Option<&Value>) -> bool {
+    let Some(value) = value else {
+        return false;
+    };
+    let unwrapped = unwrap_typed_wire_scalar(value).unwrap_or_else(|_| value.clone());
+    match unwrapped {
+        Value::Null => true,
+        Value::String(text) => !js::trim(&text).is_empty(),
+        Value::Object(entries)
+            if entries.contains_key("_type") && entries.contains_key("value") =>
+        {
+            match entries.get("value") {
+                Some(Value::Null) => true,
+                Some(Value::String(text)) => !js::trim(text).is_empty(),
+                _ => false,
+            }
+        }
+        _ => true,
     }
 }
 
@@ -461,13 +582,19 @@ impl Setting {
     }
 
     /// The same for a setting that is kept in columns, `row` with `data` written over it.
+    ///
+    /// A column only satisfies the re-entry requirement when `data` explicitly clears it
+    /// (`Value::Null`) or provides a non-empty replacement that `PgService::protect_write_columns`
+    /// will actually write rather than silently dropping as `""`.
     fn check_columns(&self, row: &PgRow, data: &PgRow) -> Result<(), String> {
         let mut changed = row.clone();
         changed.extend(data.clone());
         let moved = self.moved(row, &changed).into_iter();
         let kept = moved
             .flat_map(|binding| binding.credentials.columns())
-            .filter(|(column, _)| !data.contains_key(*column) && is_filled(row.get(*column)));
+            .filter(|(column, _)| {
+                !replaces_or_clears_column(data.get(*column)) && is_filled(row.get(*column))
+            });
         ask_for(kept.map(|(_, name)| name.to_string()))
     }
 

@@ -87,11 +87,7 @@ import { PostmortemStatusTile } from "../../../../App/FeatureSet/Dashboard/src/C
 import SecurityCaseStatusStepper from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityCase/SecurityCaseStatusStepper";
 import { describePriorityChoice } from "../../../../App/FeatureSet/Dashboard/src/Pages/UserSettings/NotificationSettings";
 import { describeToolImportNote } from "../../../../App/FeatureSet/Dashboard/src/Components/ToolImport/ToolImportText";
-import {
-  getNotYetInStateText,
-  getTimeToStateText,
-} from "../../../../App/FeatureSet/Dashboard/src/Utils/EventOverview";
-import { getEpisodeTiming } from "../../../../App/FeatureSet/Dashboard/src/Components/EpisodeView/EpisodeTiming";
+import { getNotYetInStateText } from "../../../../App/FeatureSet/Dashboard/src/Utils/EventOverview";
 import IncidentNoteTemplate from "../../../Models/DatabaseModels/IncidentNoteTemplate";
 import IncidentState from "../../../Models/DatabaseModels/IncidentState";
 import IncidentStateTimeline from "../../../Models/DatabaseModels/IncidentStateTimeline";
@@ -105,7 +101,6 @@ import { PostmortemProgress } from "../../../Utils/Incident/PostmortemStatus";
 import { SecurityCaseNotificationChoiceKind } from "../../../Utils/SecurityCase/SecurityCaseNotificationPriority";
 import { ToolImportNoteCode } from "../../../Types/ToolImport/ToolImportNote";
 import { Translator } from "../../../Types/Translator";
-import { recordNameInSentence } from "../../../Utils/DefaultRecordNames";
 import { StateListType } from "../../../Utils/StateOrder";
 import {
   dashboardTranslator,
@@ -117,8 +112,8 @@ import {
  *
  * A sentence that named a state handed its name to translatableTerm, which
  * looks any text up: a state a project named "Open" read "Abrir", the verb,
- * in the incident page's tiles ("Abrir en"), Mark as, the Change state
- * dialogs and the postmortem cards, beside a badge that said "Open". Each
+ * in Mark as, the Change state dialogs and the postmortem cards, beside a
+ * badge that said "Open". Each
  * is drawn here with the Dashboard's real Spanish words: a state the
  * project named itself reads as written, one a new project starts with
  * ("Resolved", "Ongoing", "Draft") in Spanish.
@@ -204,7 +199,6 @@ describe("the words the cases below lean on", () => {
       High: SPANISH["High"],
       Investigating: SPANISH["Investigating"],
       "Mark as {{state}}": SPANISH["Mark as {{state}}"],
-      "{{stateName}} in": SPANISH["{{stateName}} in"],
       "Not yet {{stateName}}": SPANISH["Not yet {{stateName}}"],
     }).toEqual({
       Open: "Abrir",
@@ -215,68 +209,19 @@ describe("the words the cases below lean on", () => {
       High: "Alta",
       Investigating: "Investigando",
       "Mark as {{state}}": "Marcar como {{state}}",
-      "{{stateName}} in": "{{stateName}} en",
       "Not yet {{stateName}}": "Aún no {{stateName}}",
     });
   });
 });
 
-describe("an incident's and an alert's tiles", () => {
-  // The tile's label, as the incident and alert pages fill it.
-  function tileLabel(list: StateListType, name: string): string {
-    return spanish.translateTemplate("{{stateName}} in", {
-      stateName: recordNameInSentence(list, name),
-    });
-  }
-
-  test("a state the project named Open reads Open en, never Abrir en", () => {
-    expect(tileLabel(StateListType.IncidentState, "Open")).toBe("Open en");
-    expect(tileLabel(StateListType.AlertState, "Open")).toBe("Open en");
-  });
-
-  test("the defaults read in Spanish", () => {
-    expect(tileLabel(StateListType.IncidentState, "Acknowledged")).toBe(
-      "Reconocido en",
-    );
-    expect(tileLabel(StateListType.AlertState, "Resolved")).toBe("Resuelto en");
-  });
-
-  test("before it is reached, the state is named the same way", () => {
+describe("a state that was not reached yet, in a postmortem", () => {
+  test("a state the project named Open reads as written, a default one in Spanish", () => {
     expect(
-      getTimeToStateText(
-        {
-          stateList: StateListType.IncidentState,
-          stateName: "Open",
-          fallbackStateName: "Acknowledged",
-        },
-        spanish,
-      ),
+      getNotYetInStateText(StateListType.IncidentState, "Open", spanish),
     ).toBe("Aún no Open");
     expect(
       getNotYetInStateText(StateListType.AlertState, "Resolved", spanish),
     ).toBe("Aún no resuelto");
-  });
-
-  test("an episode's tiles name its list's states", () => {
-    const timing: ReturnType<typeof getEpisodeTiming> = getEpisodeTiming({
-      list: StateListType.IncidentState,
-      states: [
-        { id: "a", name: "Identified", order: 1 },
-        { id: "b", name: "Open", order: 2, isAcknowledgedState: true },
-        { id: "c", name: "Resolved", order: 3, isResolvedState: true },
-      ],
-      timelines: [],
-    });
-
-    expect(timing.acknowledgedStateName).toBe("Open");
-    expect(
-      spanish.translateTemplate("{{stateName}} in", {
-        stateName: recordNameInSentence(
-          StateListType.IncidentState,
-          timing.acknowledgedStateName,
-        ),
-      }),
-    ).toBe("Open en");
   });
 });
 
@@ -339,7 +284,6 @@ describe("an incident's Change state dialog", () => {
         <ChangeIncidentState
           incidentId={new ObjectID(EVENT_ID)}
           eventNumber="INC-42"
-          title="Checkout is down"
           onActionComplete={(): void => {}}
         />,
       ),
@@ -349,7 +293,7 @@ describe("an incident's Change state dialog", () => {
 
   function pickFromMenu(name: string): HTMLElement {
     fireEvent.click(
-      screen.getByRole("button", { name: SPANISH["More actions"]! }),
+      screen.getByRole("button", { name: SPANISH["Change State"]! }),
     );
     fireEvent.click(
       within(screen.getByRole("menu")).getByRole("menuitem", { name: name }),
@@ -362,7 +306,7 @@ describe("an incident's Change state dialog", () => {
     await renderHeader();
 
     fireEvent.click(
-      screen.getByRole("button", { name: SPANISH["More actions"]! }),
+      screen.getByRole("button", { name: SPANISH["Change State"]! }),
     );
 
     const choices: Array<string> = within(screen.getByRole("menu"))
@@ -445,7 +389,6 @@ describe("a scheduled maintenance event's Mark as buttons", () => {
           scheduledMaintenanceId={new ObjectID(EVENT_ID)}
           onActionComplete={(): void => {}}
           eventNumber="#58"
-          title="Database failover drill"
           eventStartsAt={new Date(Date.now() + 60 * 60 * 1000)}
           eventEndsAt={new Date(Date.now() + 2 * 60 * 60 * 1000)}
         />,

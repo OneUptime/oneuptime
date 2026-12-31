@@ -173,10 +173,8 @@ import ProjectTeamView from "../../../../App/FeatureSet/AdminDashboard/src/Pages
 import UserProjects from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Users/View/Projects";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
 import { EMAIL_NOT_SENT_PILL_TEST_ID } from "../../../UI/Components/InvitationLink/InvitationEmailNotSentPill";
-import {
-  INVITATION_LINK_COPY,
-  INVITATION_LINK_ROUTE,
-} from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
+import { INVITATION_LINK_ROUTE } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import { RESEND_INVITATION_COPY } from "../../../UI/Components/InvitationLink/ResendInvitation";
 import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
@@ -187,6 +185,7 @@ import URL from "../../../Types/API/URL";
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { INVITATION_EMAILS_NOT_SENT_IN_PROJECTS_ROUTE } from "../../../Types/Team/InvitationEmailsNotSent";
 import { RESEND_INVITATION_ROUTE_END } from "../../../Types/Team/ResendInvitation";
 
@@ -261,6 +260,7 @@ function asks(): Array<Request> {
 beforeEach(() => {
   mockCanSendEmail = true;
   mockTables.length = 0;
+  standInForGlobalConfig();
   notSentInvitees = [
     { projectId: ACME, userId: GRACE, statusMessage: REFUSAL },
   ];

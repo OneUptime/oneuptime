@@ -86,7 +86,7 @@ Ett nivå i en vaktpolicy: hvem som tilkalles, og hvor lenge det ventes på at n
 
 Se [Eskaleringsregler](/docs/on-call/escalation-rules).
 
-### Vakttidsplan
+### Vaktplan
 
 Hvem som har vakt til enhver tid: folk bytter på, og hver av dem overlater til den neste. En eskaleringsregel som tilkaller en vaktplan, tilkaller den som har vakt i den.
 
@@ -231,6 +231,12 @@ Også kalt: **Tjenestenivåmål**. Se [SLO-er – Oversikt](/docs/slo/introducti
 Nedetiden målet til et SLO tillater: ved 99,9 % over 30 dager er det 43 minutter og 12 sekunder. Med mye igjen kan du ta sjanser; med lite igjen bør du senke tempoet og investere i stabilitet.
 
 Se [Feilbudsjetter](/docs/slo/error-budget).
+
+### Servicetid
+
+Timene du lover kundene dine at en tjeneste virker. Et SLO eller en statusside med servicetid måles bare i den, mens sjekker, hendelser og varsler går videre døgnet rundt.
+
+Også kalt: **Forretningstid**, **Åpningstid**. Se [SLO-er – Oversikt](/docs/slo/introduction#servicetid).
 
 ## Arbeid med et problem
 

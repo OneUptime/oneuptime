@@ -1134,6 +1134,17 @@ hold the stock defaults.
 {{- end -}}
 
 {{/*
+For how many seconds ClickHouse lets the queries that run end when it stops:
+three quarters of its pod's grace period, ServiceValue, so that it ends by
+itself before Kubernetes kills it (#22080). ClickHouse's own default is 120
+since 26.8, the whole of the chart's grace period.
+*/}}
+{{- define "oneuptime.clickhouse.shutdownWaitSeconds" -}}
+{{- $grace := include "oneuptime.terminationGracePeriodSeconds" (dict "ServiceValue" .ServiceValue "Default" 120) | int -}}
+{{- div (mul $grace 3) 4 -}}
+{{- end -}}
+
+{{/*
 Merge chart-wide and per-service extraEnv / extraVolumes / extraVolumeMounts.
 Distinct entries from both lists are preserved; when both lists define an entry
 with the same key (`name` for env/volumes, `mountPath` for volumeMounts), the
@@ -1143,7 +1154,9 @@ Given Root (the chart's root context), they start from the volume, mount and
 NODE_EXTRA_CA_CERTS of ssl.trustedCaBundle (templates/_trusted-ca.tpl,
 #12974), which either list overrides by the same key. Given TelemetryWal too
 (the service's key in the values), from those of its telemetry's write-ahead
-log as well (telemetryWal, templates/_telemetry-wal.tpl).
+log as well (telemetryWal, templates/_telemetry-wal.tpl). Given Scratch, from
+the volume and mount of a /tmp for a read-only root file system
+(oneuptime.scratch.entries, templates/_security-context.tpl).
 */}}
 {{- define "oneuptime.mergeExtraEnv" -}}
 {{- $global := .Global | default list -}}
@@ -1201,6 +1214,7 @@ POSTGRES_VOLUME_SIZE_BYTES (oneuptime.postgres.volume.env) and LOG_LEVEL
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray) -}}
+{{- $merged = concat $merged (include "oneuptime.scratch.entries" (dict "Scratch" .Scratch "Kind" "volume" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .name) (not (hasKey $serviceKeys (toString .name))) -}}
 {{- $merged = append $merged . -}}
@@ -1223,6 +1237,7 @@ POSTGRES_VOLUME_SIZE_BYTES (oneuptime.postgres.volume.env) and LOG_LEVEL
 {{- end -}}
 {{- $merged := include "oneuptime.trustedCa.entries" (dict "Root" .Root "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray -}}
 {{- $merged = concat $merged (include "oneuptime.telemetryWal.entries" (dict "Root" .Root "TelemetryWal" .TelemetryWal "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray) -}}
+{{- $merged = concat $merged (include "oneuptime.scratch.entries" (dict "Scratch" .Scratch "Kind" "volumeMount" "Global" $global "Service" $service) | fromYamlArray) -}}
 {{- range $global -}}
 {{- if or (not .mountPath) (not (hasKey $serviceKeys (toString .mountPath))) -}}
 {{- $merged = append $merged . -}}
@@ -1251,8 +1266,9 @@ Pod terminationGracePeriodSeconds with explicit 0 preserved.
 Container lifecycle preStop hook (`sleep <N>`) so kube-proxy / cloud load
 balancers drain endpoints before the process stops accepting connections.
 Set preStopSleepSeconds: 0 to omit. Sleep, when given, is the command that
-sleeps, its seconds added: the app image holds no shell, so its pods pass
-(list "/usr/local/bin/oneuptime" "sleep"); other images sleep with /bin/sh.
+sleeps, its seconds added: the app's and the probe's images hold no shell, so
+their pods pass (list "/usr/local/bin/oneuptime" "sleep"); other images sleep
+with /bin/sh.
 */}}
 {{- define "oneuptime.preStopLifecycle" -}}
 {{- $secs := int (.DefaultSeconds | default 0) -}}
@@ -1989,14 +2005,14 @@ It runs the pod's own image, which has bash, so the node pulls nothing more,
 under the security context of the pod's own container, with the resources
 of the migrate Job's wait (migrate.waitForPostgres.resources).
 
-  {{`{{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "app" "Own" $.Values.app.containerSecurityContext) }}`}}
+  {{`{{- with include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "app" "Own" $.Values.app.containerSecurityContext "Pod" $.Values.app.podSecurityContext) }}`}}
   {{`initContainers:`}}
     {{`{{- . | nindent 8 }}`}}
   {{`{{- end }}`}}
 
 Root is the chart's root context. ServiceName and ImageName are
-oneuptime.image's; Own is the container's own security context, as
-oneuptime.securityContext.container takes it.
+oneuptime.image's; Own and Pod are the container's own security context and
+its pod's, as oneuptime.securityContext.container takes them.
 */}}
 {{- define "oneuptime.postgres.runtimeWaitInitContainer" -}}
 {{- $values := .Root.Values -}}
@@ -2004,7 +2020,7 @@ oneuptime.securityContext.container takes it.
 - name: wait-for-postgres
   image: {{ include "oneuptime.image" (dict "Values" $values "ServiceName" .ServiceName "ImageName" .ImageName) }}
   imagePullPolicy: {{ $values.image.pullPolicy }}
-  {{- include "oneuptime.securityContext.container" (dict "Values" $values "Own" .Own "Indent" 2) }}
+  {{- include "oneuptime.securityContext.container" (dict "Values" $values "Capabilities" .Root.Capabilities "Own" .Own "Pod" .Pod "User" (ternary "nginx" "node" (eq .ServiceName "nginx")) "ReadOnly" true "Image" (include "oneuptime.image" (dict "Values" $values "ServiceName" .ServiceName "ImageName" .ImageName)) "Indent" 2) }}
   {{- /* The migrate Job's wait-for-postgres resources: the same bash loop. */}}
   {{- with (($values.migrate).waitForPostgres).resources }}
   resources:
@@ -2126,6 +2142,10 @@ probes and the global Runner get them in their own templates.
 {{- end }}
 {{- if $.Values.openTelemetryExporter.captureAiMessageContent }}
 - name: OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT
+  value: "true"
+{{- end }}
+{{- if $.Values.openTelemetryExporter.workflowAttributes }}
+- name: OPENTELEMETRY_WORKFLOW_ATTRIBUTES
   value: "true"
 {{- end }}
 {{- if $.Values.browserOpenTelemetryExporter.endpoint }}
@@ -2329,6 +2349,10 @@ notes and OneUptime Health say so where it hides the level these values give
 # stay reachable on a self-hosted install. See values.yaml.
 - name: DATA_SOURCE_BLOCK_PRIVATE_ADDRESSES
   value: {{ ternary "true" "false" (default false (($.Values.outboundConnections).blockPrivateNetwork)) | quote }}
+# Whether AWS Security Hub connections may sign in as this server's own AWS
+# identity. Off by default: it is one for every project. See values.yaml.
+- name: SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY
+  value: {{ ternary "true" "false" (default false (($.Values.securityEventConnections).allowServerAwsIdentity)) | quote }}
 - name: VAPID_PUBLIC_KEY
   value: {{ include "oneuptime.envValue" $.Values.vapid.publicKey }}
 - name: VAPID_SUBJECT
@@ -2370,7 +2394,9 @@ notes and OneUptime Health say so where it hides the level these values give
 {{- if not $.WithoutIntegrations }}
 {{- include "oneuptime.env.globalLlmProvider" $ }}
 {{- end }}
+{{- if not $.WithoutGlobalRunner }}
 {{- include "oneuptime.env.globalRunner" $ }}
+{{- end }}
 {{- end }}
 
 {{/*
@@ -3837,6 +3863,7 @@ project's owners about its custom domains' certificates (#12983).
   value: {{ include "oneuptime.envValue" $previousEncryptionSecretFile }}
 {{- end }}
 
+{{- if not $.WithoutNonPostgresDatastores }}
 {{- /*
   A new server's first account, its admin (#1358, #12837): only a sign-up
   that holds the setup token (setup-token in <release>-secrets, or the
@@ -4170,6 +4197,7 @@ project's owners about its custom domains' certificates (#12983).
 {{- end }}
 
 # Postgres configuration
+{{- end }}
 {{- /* enabled: whether OneUptime connects to CloudNativePG, which it does not while migrateFrom moves the data there before the cutover (oneuptime.postgres.onCnpg). */}}
 {{- $cnpg := set (deepCopy $.Values.postgresOperator.cnpg) "enabled" (eq (include "oneuptime.postgres.onCnpg" $) "true") }}
 {{- $pgbouncerEnabled := eq (include "oneuptime.pgbouncer.enabled" (dict "Values" $.Values)) "true" }}
@@ -4516,10 +4544,34 @@ project's owners about its custom domains' certificates (#12983).
 
 {{/*
   The heartbeat someone outside OneUptime watches: a URL the workers call
-  every minute while OneUptime is well. Empty: no call is made.
+  every minute while OneUptime is well. Empty: no call is made. It holds the
+  key of the monitor it calls, so the pods read it from a Secret (#22198), as
+  they read the secret of a monitor that requires one (#16330), which each call
+  carries. The nginx gateway sends no heartbeat.
 */}}
+{{- if not $.WithoutIntegrations }}
 - name: SELF_HEARTBEAT_URL
-  value: {{ default "" (($.Values.selfMonitoring).heartbeatUrl) | quote }}
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatUrlKey" "Key" "heartbeatUrl") }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SELF_HEARTBEAT_URL" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: ""
+  {{- end }}
+  {{- end }}
+- name: SELF_HEARTBEAT_SECRET
+  {{- /* Optional: most monitors ask for no secret, so a Secret of yours may hold the URL alone. */}}
+  {{- with include "oneuptime.integrations.existingSecretRef" (dict "Secret" ($.Values.selfMonitoring).existingSecret "KeyOf" "heartbeatSecretKey" "Key" "heartbeatSecret" "Optional" true) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  {{- with include "oneuptime.integrations.valueFrom" (dict "Inline" $integrations "Release" $.Release "Name" "SELF_HEARTBEAT_SECRET" "Optional" $.IntegrationsOptional) }}
+  {{- . | nindent 2 }}
+  {{- else }}
+  value: ""
+  {{- end }}
+  {{- end }}
+{{- end }}
 
 {{/*
   Keep Forgejo, Gitea and Git repositories off global Runners (as OneUptime
@@ -4938,6 +4990,9 @@ spec:
       imagePullSecrets:
         {{- toYaml $.Values.imagePullSecrets | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.PodSecurityContext "User" "node" "Indent" 6) }}
       {{- if $.hostAliases }}
       hostAliases:
@@ -4970,15 +5025,19 @@ spec:
         - image: {{ include "oneuptime.image" (dict "Values" .Values "ServiceName" $.ServiceName) }}
         {{- end}}
           name: {{ printf "%s-%s" $.Release.Name $.ServiceName  }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.ContainerSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.ContainerSecurityContext "Pod" $.PodSecurityContext "User" "node" "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
+            {{- if not $.NoRuntimeSecrets }}
             {{- include "oneuptime.env.common" . | nindent 12 }}
             {{- include "oneuptime.env.runtime" . | nindent 12 }}
+            {{- end }}
             {{- include "oneuptime.env.gracefulShutdown" (dict "TerminationGracePeriodSeconds" $.TerminationGracePeriodSeconds "DefaultTerminationGracePeriodSeconds" ($.Values.deployment.terminationGracePeriodSeconds | default 60) "ExtraEnv" $.ExtraEnv) | nindent 12 }}
+            {{- if not $.NoRuntimeSecrets }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
             {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
             {{- . | trim | nindent 12 }}
+            {{- end }}
             {{- end }}
             {{- if $.Env }}
             {{- range $key, $val := $.Env }}
@@ -5897,7 +5956,7 @@ spec:
         - name: apply
           image: {{ include "oneuptime.kubectlImage" $root | quote }}
           imagePullPolicy: {{ $root.Values.image.pullPolicy }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $root.Values "Capabilities" $root.Capabilities "User" "kubectl" "Indent" 10) }}
           resources:
             {{- include "oneuptime.kubectlResources" $root | nindent 12 }}
           command:
@@ -6110,7 +6169,7 @@ spec:
 {{/*
 Fan-in telemetry writer knobs for pods that insert telemetry into ClickHouse
 (app, worker, critical-worker and telemetry-writer). Defaults match
-Common/Server/Utils/Telemetry/TelemetryFanInWriter.ts. Passed the tier's own
+the server's own. Passed the tier's own
 values map ($.Values.app, $.Values.worker or $.Values.telemetryWriter); read
 through `dig` so a values file written before a knob existed still renders, and
 `int64` so large counts and byte caps are never written in exponent form.

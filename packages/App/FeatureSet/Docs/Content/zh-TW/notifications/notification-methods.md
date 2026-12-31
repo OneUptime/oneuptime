@@ -102,7 +102,7 @@ flowchart TB
 - **手機。** 安裝 OneUptime On-Call 應用程式，將其連接到你的 OneUptime，登入並允許通知：手機會自動加入此清單。請參閱 [應用程式概觀](/docs/mobile-desktop-apps/index)。
 - **此瀏覽器。** 點選 **註冊裝置**，填寫 **裝置名稱**，並在瀏覽器詢問時允許通知。
 - 裝置所在列的 **測試通知** 會立即傳送一則推播給它。
-- **重大警示** 表示該手機上的呼叫是否會穿透靜音模式和勿擾模式響鈴。它在應用程式中開啟，從不在這裡開啟，而瀏覽器無法做到這一點。請參閱 [重大值班警示](/docs/self-hosted/push-notifications#重大值班警示穿透靜音模式)。
+- **重大警示** 表示該手機上的呼叫是否會穿透靜音模式和勿擾模式響鈴。它在應用程式中開啟，從不在這裡開啟，而瀏覽器無法做到這一點。請參閱 [重大待命警示](/docs/self-hosted/push-notifications#重大待命警示穿透靜音模式)。
 - 標示為 **未收到通知** 的裝置不會收到任何內容。在那支手機上開啟應用程式，或重新註冊瀏覽器，它就會恢復。
 
 ## Webhook
@@ -123,7 +123,7 @@ Webhook 會把每次呼叫以 JSON 形式傳送到你的 HTTPS 端點，供你�
 呼叫是一個如下所示的 JSON `POST` 請求。請在 10 秒內以任意 `2xx` 狀態碼回應；不會跟隨重新導向。
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="你的端點收到的呼叫"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Webhook 不需要驗證，因此新增後會立即新增其規則。私有地址
 
 ## 刪除通知方式
 
-點選該方式所在列的 **刪除**。刪除一種方式會刪除所有使用它的待命規則，因此對話方塊會先計算這些規則，並列出刪除後將完全沒有規則的嚴重程度。 It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+點選該方式所在列的 **刪除**。刪除一種方式會刪除所有使用它的待命規則，因此對話方塊會先計算這些規則，並列出刪除後將完全沒有規則的嚴重程度。如果刪除後再也沒有任何呼叫能送達你，它也會說明原因：已沒有任何經過驗證的方式，或剩下的方式所在的管道已關閉，或其最近的呼叫沒有送達。
 
 ## 疑難排解
 

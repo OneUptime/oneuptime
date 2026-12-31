@@ -36,7 +36,9 @@ import { errorInSentence } from "Common/UI/Utils/ErrorInSentence";
 import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
+import EmptyPromQLReasons from "../../../Metrics/PromQL/EmptyPromQLReasons";
 import { PromQLGraph } from "../../../Metrics/PromQL/PromQLQueryView";
+import { EmptyPromQLQuery } from "../../../../Utils/EmptyPromQLQuery";
 import PromQLQueryUtil from "../../../../Utils/PromQLQuery";
 
 /*
@@ -99,7 +101,13 @@ type PreviewState =
   | { kind: "idle" }
   | { kind: "running" }
   | { kind: "error"; message: string }
-  | { kind: "done"; query: string; series: Array<PrometheusSeries> };
+  | {
+      kind: "done";
+      query: string;
+      series: Array<PrometheusSeries>;
+      // The query as it was run, if nothing came back of it.
+      emptyQuery: EmptyPromQLQuery | null;
+    };
 
 // A result's series a chart can draw: a number is one series of its own.
 const seriesOf: (result: PrometheusResult) => Array<PrometheusSeries> = (
@@ -176,20 +184,37 @@ const PromQLMonitorEditor: FunctionComponent<ComponentProps> = (
     const sequence: number = ++runSequenceRef.current;
 
     const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
+      const startDate: Date = new Date(startMs);
+      const endDate: Date = new Date(endMs);
+
       setPreview({ kind: "running" });
 
       PromQLQueryUtil.queryRange({
         query: trimmed,
-        startDate: new Date(startMs),
-        endDate: new Date(endMs),
+        startDate,
+        endDate,
       })
         .then((result: PrometheusResult) => {
+          const series: Array<PrometheusSeries> = seriesOf(result);
+
           // A slower, older run never overwrites a newer one.
           if (sequence === runSequenceRef.current) {
             setPreview({
               kind: "done",
               query: trimmed,
-              series: seriesOf(result),
+              series,
+              emptyQuery:
+                series.length === 0
+                  ? {
+                      query: trimmed,
+                      startDate,
+                      endDate,
+                      stepInSeconds: PromQLQueryUtil.getStepInSeconds(
+                        startDate,
+                        endDate,
+                      ),
+                    }
+                  : null,
             });
           }
         })
@@ -321,11 +346,18 @@ const PromQLMonitorEditor: FunctionComponent<ComponentProps> = (
         )}
 
         {preview.kind === "done" && preview.series.length === 0 && (
-          <p className="text-sm text-gray-500">
-            {translator.translateText(
-              "No series matched this query in the time range.",
-            )}
-          </p>
+          <div className="space-y-2">
+            <p className="text-sm text-gray-500">
+              {translator.translateText(
+                "No series matched this query in the time range.",
+              )}
+            </p>
+            <EmptyPromQLReasons
+              query={preview.emptyQuery}
+              writtenQuery={query}
+              onQueryCorrected={props.onChange}
+            />
+          </div>
         )}
 
         {preview.kind === "done" && preview.series.length > 0 && (

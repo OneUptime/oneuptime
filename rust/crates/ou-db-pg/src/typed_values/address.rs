@@ -9,6 +9,7 @@
 use super::refused_value;
 use ou_config::js;
 use regex_automata::meta::Regex;
+use serde_json::Value;
 use std::net::Ipv4Addr;
 use std::sync::LazyLock;
 
@@ -495,9 +496,83 @@ pub fn url_from_string(text: &str) -> Result<String, String> {
     }
 }
 
+/// The http or https address a field that takes no other is sent, as a text or typed (`{"_type":
+/// "URL", "value": ...}`), written as [`url_from_string`] writes it. `None` for nothing, for an
+/// address of another scheme, and for a name alone: a ticket's number (`OPS-1234`) would be
+/// completed to a host nobody has (`https://OPS-1234/`).
+pub fn web_address(value: Option<&Value>) -> Option<String> {
+    let text = match value? {
+        Value::Object(typed) => typed.get("value")?.as_str()?,
+        value => value.as_str()?,
+    };
+    let text = js::trim(text);
+    let url = url_from_string(text).ok()?;
+    let host = url
+        .strip_prefix("https://")
+        .or_else(|| url.strip_prefix("http://"))?
+        .split(['/', ':'])
+        .next()?;
+    let names_its_scheme = scheme_of(text).is_some_and(|scheme| {
+        ["https", "http"]
+            .iter()
+            .any(|web| scheme.eq_ignore_ascii_case(web))
+    });
+    let is_one = if names_its_scheme {
+        !host.is_empty()
+    } else {
+        host.contains('.')
+    };
+    is_one.then_some(url)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_web_address_is_http_or_https_and_no_name_alone() {
+        for (sent, read) in [
+            (
+                json!("https://tracker.example.com/browse/OPS-1234"),
+                "https://tracker.example.com/browse/OPS-1234",
+            ),
+            (
+                json!({ "_type": "URL", "value": " HTTP://tracker/browse/OPS-1?focus=2#top " }),
+                "http://tracker/browse/OPS-1?focus=2#top",
+            ),
+            // Copied without its scheme.
+            (
+                json!("tracker.example.com:8443/browse/OPS-1234"),
+                "https://tracker.example.com:8443/browse/OPS-1234",
+            ),
+            (json!("https://tracker"), "https://tracker/"),
+        ] {
+            assert_eq!(web_address(Some(&sent)).as_deref(), Some(read), "{sent}");
+        }
+        for sent in [
+            Value::Null,
+            json!(""),
+            json!("   "),
+            json!(5),
+            json!(["https://tracker.example.com"]),
+            json!({ "_type": "URL" }),
+            json!({ "_type": "URL", "value": null }),
+            // A ticket's number, and an address that is not on the web.
+            json!("OPS-1234"),
+            json!("OPS-1234/comments"),
+            json!("OPS-1234?next=https://tracker.example.com"),
+            json!("https://"),
+            json!("mailto:ops@example.com"),
+            json!("tel:+15555550123"),
+            json!("ftp://files.example.com/a"),
+            json!("javascript:alert(1)"),
+            json!("https://tracker.example.com/two words"),
+        ] {
+            assert_eq!(web_address(Some(&sent)), None, "{sent}");
+        }
+        assert_eq!(web_address(None), None);
+    }
 
     #[test]
     fn ipv6_addresses_are_read_as_ip_reads_them() {

@@ -143,8 +143,8 @@ Meldingen lyder for eksempel "This Bash step has no Runner. Bash steps run on a 
 Meldingen begynner med "This step names variables it cannot use, so it was not run:" og forteller for hver variabel hva som er galt og hvor det rettes: det finnes ingen variabel med det navnet, hemmeligheten har ingen verdi, eller trinnets Runner får ikke bruke den. Opprett variabelen eller rett navnet i trinnet, eller la Runneren bruke hemmeligheten, og kjør så runbooken på nytt. Se [Runbook-variabler](/docs/runbooks/variables).
 :::
 
-:::details Et trinn feilet fordi ingen runbook-agent tok det
-Meldingen lyder "No runbook agent picked up this step before the wait window expired." Trinnets Runner tok ikke jobben innenfor sin claim timeout. Kontroller under **Runbooks → Runbook-agenter** at Runneren er **Tilkoblet** og at **Kjører runbooks** er slått på. Se [Runbook-agenter](/docs/runbooks/agents#feilsøking). Et trinn på en global Runner melder i stedet "No global Runner picked up this step before the wait window expired.": Kjør runbooket på nytt, øk trinnets claim timeout, eller velg en av dine egne Runnere.
+:::details Et trinn feilet fordi ingen Runner tok det
+Meldingen lyder "No Runner picked up this step before the wait window expired." Trinnets Runner tok ikke jobben innenfor sin claim timeout. Kontroller under **Runbooks → Runnere** at Runneren er **Tilkoblet** og at **Kjører runbooks** er slått på. Se [Runnere](/docs/runbooks/agents#feilsøking). Et trinn på en global Runner melder i stedet "No global Runner picked up this step before the wait window expired.": Kjør runbooket på nytt, øk trinnets claim timeout, eller velg en av dine egne Runnere.
 :::
 
 :::details Kjøringen har ventet i timevis
@@ -160,5 +160,5 @@ OneUptime Worker-en som kjørte trinnet, startet på nytt eller sluttet å svare
 :::cards
 - [Skrive et runbook](/docs/runbooks/authoring): Legg til Manual-trinn og godkjenninger der en person må bestemme.
 - [Runbook-regler](/docs/runbooks/rules): Start kjøringer automatisk ved nye hendelser.
-- [Runbook-agenter](/docs/runbooks/agents): Hold Runnerne som trinnene dine trenger, tilkoblet.
+- [Runnere](/docs/runbooks/agents): Hold Runnerne som trinnene dine trenger, tilkoblet.
 :::

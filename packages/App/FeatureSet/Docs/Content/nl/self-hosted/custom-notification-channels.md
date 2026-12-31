@@ -33,14 +33,14 @@ Wanneer een bereikbaarheidsbeleid iemand oproept en diens bereikbaarheidsregel h
 
 1. Open in het Admin Dashboard **Instellingen**, dan **Meldingen > Aangepaste kanalen** in het zijmenu (**Meldingen** is eerst ingeklapt), en kies **Add**.
 2. Vul bij de stap **Channel** in:
-   - **Naam**: wat mensen zien in hun meldingsmethoden en bereikbaarheidsregels, bijvoorbeeld `CorpoApp`.
+   - **Naam**: wat mensen zien in hun meldingsmethoden en in "Hoe ik bereikbaar ben", bijvoorbeeld `CorpoApp`.
    - **Webhook URL**: waar OneUptime elke oproep naartoe stuurt. Die mag in uw privénetwerk liggen.
    - **Ondertekeningsgeheim**: OneUptime maakt er een voor u. Kopieer het naar uw dienst, die er elk verzoek mee controleert. U kunt het opnieuw zien door het kanaal te bewerken.
 3. Sla bij de stap **Delivery** op en kies daarna **Test verzenden** om uw dienst een [testverzoek](#testverzoeken) te sturen.
 
-Bij de stap **Delivery** staat **Page everyone through this channel** aan. OneUptime voegt het kanaal dan toe aan de bereikbaarheidsregels van iedereen in elk project, en aan de regels van iedereen die later aan een project deelneemt, en gebruikt het om iemand van dienst te bereiken die geen regel heeft voor wat er afging. Zet het uit om mensen het kanaal zelf aan hun regels te laten toevoegen.
+Bij de stap **Delivery** staat **Page everyone through this channel** aan. OneUptime voegt het kanaal dan toe aan de "Hoe ik bereikbaar ben" van iedereen in elk project, en aan die van iedereen die later aan een project deelneemt, en gebruikt het om iemand van dienst te bereiken die geen stap heeft voor wat er afging. Zet het uit om mensen het kanaal zelf aan hun "Hoe ik bereikbaar ben" te laten toevoegen.
 
-Mensen zien het kanaal onder **Gebruikersinstellingen**, dan **Meldingsmethoden**, dan **Aangepaste kanalen**, met een knop **Test verzenden**, en kiezen het in hun bereikbaarheidsregels als `Custom Channel: CorpoApp`. Ze stellen niets in: uw dienst krijgt te horen voor wie elke oproep is.
+Mensen zien het kanaal onder **Gebruikersinstellingen**, dan **Meldingsmethoden**, dan **Aangepaste kanalen**, met een knop **Test verzenden**, en kiezen het in "Hoe ik bereikbaar ben" als `Custom Channel: CorpoApp`. Ze stellen niets in: uw dienst krijgt te horen voor wie elke oproep is.
 
 Om te stoppen met versturen zonder iemands regels te wijzigen, kiest u **Uitschakelen** in het ⋯-menu van het kanaal, of bewerkt u het kanaal en zet u **Aan** uit; **Inschakelen** in hetzelfde menu zet het weer aan. Oproepen die er anders heen waren gegaan, worden in het bereikbaarheidslogboek vastgelegd als niet verstuurd. Als u het weer inschakelt, krijgen mensen die aan een project zijn gaan deelnemen terwijl het uit stond het kanaal, als **Page everyone through this channel** aan staat; de regels van alle anderen blijven zoals ze zijn. Een kanaal verwijderen verwijdert elke bereikbaarheidsregel die het gebruikt.
 
@@ -54,7 +54,7 @@ Elke oproep is een `POST`-verzoek met een JSON-body:
 | `X-OneUptime-Event` | De gebeurtenis, zoals `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` en de hexadecimale HMAC-SHA256 van de onbewerkte body, gemaakt met het ondertekeningsgeheim van het kanaal |
 
-```json title="An incident page"
+```json title="Een melding over een incident"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ Wanneer de persoon in uw app op een knop drukt, stuurt uw dienst een `POST`-verz
 | `escalate` | De persoon kan het niet aannemen: roept nu het volgende niveau van het bereikbaarheidsbeleid op en stopt met het oproepen van deze persoon |
 | `resolve` | Lost het incident, de waarschuwing of de episode op, als de eigen machtigingen van de persoon dat toestaan |
 
-```bash title="Acknowledge a page"
+```bash title="Een melding bevestigen"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Het antwoord zegt wat er is gebeurd, in woorden die uw app zo kan tonen:
 
-```json title="The answer"
+```json title="Het antwoord"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ Oproepen zijn niet de enige meldingen die mensen krijgen: OneUptime laat hen ook
 
 Een melding gaat naar elk kanaal dat aan staat, als één verzoek per kanaal, met `event` op `notification`:
 
-```json title="A notification"
+```json title="Een melding"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ De volgende oproep of **Test verzenden** die aankomt, wist dit. Een andere URL o
 
 **Test verzenden**, op de pagina in het Admin Dashboard of bij iemands meldingsmethoden, stuurt een verzoek met `event` op `test`, de persoon die erop drukte als `user`, en `notificationId`, `record` en `actions` op `null`. Gebruik het om uw dienst uit te proberen voordat er een echte oproep binnenkomt.
 
-## MQTT Broker Transport
+## MQTT-broker als transport
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+Naast HTTP-webhooks kan een aangepast kanaal ook rechtstreeks naar een interne **MQTT**-broker (zoals Mosquitto, EMQX, HiveMQ of VerneMQ) publiceren, zonder dat u een HTTP-naar-MQTT-brug als sidecar uitrolt.
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. Ga naar **Admin Dashboard > Instellingen > Meldingen > Aangepaste kanalen**, kies **Toevoegen** en zet **Transport** op **MQTT-broker**.
+2. Vul bij de stap **MQTT-broker** het volgende in:
+   - **Broker-URL**: een adres met `mqtt://`, `mqtts://`, `ws://` of `wss://` (voor adressen in een privénetwerk geldt de allowlist van OneUptime voor webhooks naar privénetwerken).
+   - **Topicsjabloon**: standaard `oneuptime/pages/{{user.email}}`. Ondersteunde variabelen zijn `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}` en `{{channel.id}}`. Ingevulde waarden worden automatisch ontdaan van MQTT-jokertekens (`+`, `#`), schuine strepen (`/`) en besturingstekens.
+   - **Gebruikersnaam** en **Wachtwoord**: optionele inloggegevens voor de broker, versleuteld opgeslagen.
+3. Klap **Meer velden** uit om het volgende in te stellen: **QoS-niveau** (`0`, `1` als standaard, of `2`), **Berichten behouden**, **Voorvoegsel voor client-ID**, **Clientcertificaat (PEM)** / **Privésleutel van client (PEM)** voor wederzijdse TLS (mTLS), en desgewenst een **CA-certificaat (PEM)** voor alleen dit kanaal; OneUptime vertrouwt dat certificaat naast `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` van het cluster.
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime publiceert exact dezelfde canonieke JSON v1-payload (inclusief de ondertekende URL's `actions.acknowledge`, `actions.escalate` en `actions.resolve`, die 7 dagen geldig zijn). Bij MQTT 5.0-brokers worden `X-OneUptime-Signature` (`sha256=<hex>`) en `X-OneUptime-Event` meegestuurd als User Properties van MQTT 5.0, zodat abonnees de echtheid kunnen vaststellen met dezelfde HMAC-SHA256-controle als bij HTTP-webhooks. Bij brokers die MQTT 5.0 niet ondersteunen, valt OneUptime automatisch terug op MQTT 3.1.1.
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+Voor gereguleerde of Google-vrije Android-apparaten waarop Google Play Services, Firebase/FCM en cross-platform-runtimes verboden zijn, is er het controleerbare [sjabloon Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) in puur Kotlin, klaar voor gebruik met MDM. Het sjabloon ondersteunt TLS/mTLS met een interne CA, HMAC-verificatie van `X-OneUptime-Signature`, beheerde configuratie via `app_restrictions.xml` en Bevestigen, Escaleren en Oplossen met 1 tik in de melding, zonder API-sleutels op het apparaat op te slaan.
 
 ## Zonder licentie
 

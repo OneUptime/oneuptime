@@ -99,6 +99,8 @@ const AS_WRITTEN: Readonly<Record<string, string>> = {
     "an estimate's description no page draws: the docs' facts test holds the docs' table to its words",
   "packages/Common/Types/Monitor/NtpMonitor/NtpMonitorUtil.ts":
     "an NTP check's figures, stored in its root cause and read back exactly by RootCauseFacts, which draws them held in the reader's words",
+  "packages/Common/Types/OnCallDutyPolicy/OnCallHeldLine.ts":
+    "the line of a page whose SMS or call the server held for a summary, as it stores it, read back exactly for OnCallLogLineWords, which draws it in the reader's words, each number kept with its unit",
   "packages/Common/Types/Runbook/RunbookWebhook.ts":
     "a runbook webhook's answer to the system that called it",
   "packages/Common/Types/Monitor/SnmpMonitor/NetworkDeviceAlertPack.ts":
@@ -2303,18 +2305,18 @@ describe("a helper handed a duration's word holds it to its figure (#8823)", () 
     }
   });
 
-  test("the helpers the issue named are found, and the page's call to one is held", () => {
+  test("a helper of the shared code and one of a page are found, and a call that hands one another word is let be", () => {
     const { findings, helpers } = readAllPluralHelperCalls();
+    const pageHelpers: string =
+      "packages/App/FeatureSet/Dashboard/src/Components/Topology/Export/ExportText.ts";
 
     expect(helpers["packages/Common/Types/AI/AIAgentRunLimits.ts"]).toContain(
       "plural",
     );
-    expect(helpers["packages/Common/Utils/Slo/SloOverviewText.ts"]).toContain(
-      "pluralize",
-    );
+    expect(helpers[pageHelpers]).toContain("pluralize");
     expect(
       findings.filter((finding: UnitFinding): boolean => {
-        return finding.file === "packages/Common/Utils/Slo/SloOverviewText.ts";
+        return finding.file === pageHelpers;
       }),
     ).toEqual([]);
   });

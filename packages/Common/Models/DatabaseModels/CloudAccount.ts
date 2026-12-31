@@ -601,6 +601,7 @@ export default class CloudAccount extends BaseModel {
     title: "AI Agent Keys",
     description:
       "SHA-256 of the keys the account's Cloud AI agent connects with, and of the ones made for a setup command. Server only; never readable.",
+    secret: true,
   })
   public aiAgentKeys?: JSONObject = undefined;
 }

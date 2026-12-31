@@ -19,7 +19,7 @@ Eine Datenbank, die bereits für Datensicherheit verbunden ist, wird ebenfalls �
 
 ## Datenbanken, die Sie verbinden könnten
 
-**Datenbanken, die Sie verbinden könnten** unter **Datenbanken** listet auf, was Ihr Projekt bereits kennt und niemand verbunden hat: Datenbanken, mit denen Ihre Traces sprechen, solche in Ihren Cloud-Konten und solche, die Datenbank-Monitoring überwacht. **Verbinden** startet das Formular mit dem, was über jede bekannt ist, mit einer Verbindungszeichenfolge zum Ausfüllen. **Ausblenden** verhindert, dass eine wiederkommt. Es wird nichts gelesen, bis Sie sie verbinden.
+**Datenbanken, die Sie verbinden könnten** unter **Datenbanken** listet auf, was Ihr Projekt bereits kennt und niemand verbunden hat: Datenbanken, mit denen Ihre Traces sprechen, solche in Ihren Cloud-Konten und solche, die Datenbank-Monitoring überwacht. **Verbinden** startet das Formular mit dem, was über jede bekannt ist, mit einer Verbindungszeichenfolge zum Ausfüllen. **Verwerfen** verhindert, dass eine wiederkommt. Es wird nichts gelesen, bis Sie sie verbinden.
 
 ## Über einen Database Agent
 
@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Erfordert PostgreSQL 10 oder neuer. Die Verbindungszeichenfolge: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime liest `pg_class`, `pg_stat_user_tables` und `pg_attribute`: Eine Tabelle hat sich geändert, wenn sich ihre Zähler für Einfügen, Aktualisieren oder Löschen bewegt haben, und wurde gelesen, wenn sich ihre Scan-Zähler bewegt haben.
-@tab MySQL and MariaDB
+@tab MySQL und MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

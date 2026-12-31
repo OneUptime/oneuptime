@@ -6,15 +6,21 @@
 //! attempt under `"self-heartbeat-last-attempt"` for OneUptime Health and
 //! `/api/admin/self-monitoring`.
 //!
+//! `SELF_HEARTBEAT_SECRET` goes with each of them as `Authorization: Bearer`, for a monitor that
+//! requires a secret: a OneUptime project's (#16330), or any service's that takes a bearer token.
+//!
 //! Security invariant: `SELF_HEARTBEAT_URL` typically embeds an external
 //! monitor secret token. Never log it, return it from an API, or leave it in
-//! cached error strings — only the host name may appear.
+//! cached error strings — only the host name may appear. `SELF_HEARTBEAT_SECRET`
+//! is sent to the address that is set and to no other, and appears nowhere else.
 
 use crate::executors::support::ExecutorDeps;
 use crate::queues::QueueName;
 use chrono::{DateTime, Utc};
 use ou_http_kit::MeasuredRequestExt;
 use ou_jobs::{PgJobQueue, QueueLivenessSnapshot, OVERDUE_SCHEDULED_JOB_AFTER};
+use reqwest::header::{HeaderValue, AUTHORIZATION};
+use reqwest::redirect;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Duration;
@@ -78,6 +84,32 @@ pub fn parse_heartbeat_host(raw_url: &str) -> Option<String> {
         Some(port) => Some(format!("{host}:{port}")),
         None => Some(host.to_string()),
     }
+}
+
+/// What carries `secret` with a heartbeat; `None` when no header can hold it.
+fn bearer_of(secret: &str) -> Option<HeaderValue> {
+    let mut value = HeaderValue::from_str(&format!("Bearer {secret}")).ok()?;
+    value.set_sensitive(true);
+    Some(value)
+}
+
+/// How a heartbeat to `url` follows redirects. One that carries a secret takes it to no other
+/// address: a redirect there is the answer it got, which OneUptime Health shows.
+fn redirects_of(url: &str, has_secret: bool) -> redirect::Policy {
+    let Some(origin) = Url::parse(url)
+        .ok()
+        .filter(|_| has_secret)
+        .map(|url| url.origin())
+    else {
+        return redirect::Policy::default();
+    };
+    redirect::Policy::custom(move |attempt| {
+        if attempt.url().origin() == origin {
+            redirect::Policy::default().redirect(attempt)
+        } else {
+            attempt.stop()
+        }
+    })
 }
 
 /// Returns `true` when the outside monitor answered with a 2xx status code.
@@ -292,8 +324,18 @@ pub async fn send_self_heartbeat(
         .get_non_empty("APP_VERSION")
         .unwrap_or_else(|| env!("CARGO_PKG_VERSION").to_string());
 
+    let secret = deps.env.get_non_empty("SELF_HEARTBEAT_SECRET");
+    let bearer = secret.as_deref().and_then(bearer_of);
+    if secret.is_some() && bearer.is_none() {
+        tracing::warn!("SELF_HEARTBEAT_SECRET holds a character no header can carry, such as a line break: the self-heartbeat to {host} goes without it");
+    }
+
     let client = match ou_http_kit::trusting_process_roots(
-        reqwest::Client::builder().timeout(SELF_HEARTBEAT_TIMEOUT),
+        reqwest::Client::builder()
+            .timeout(SELF_HEARTBEAT_TIMEOUT)
+            .redirect(redirects_of(trimmed_url, bearer.is_some()))
+            // The address holds the monitor's key: a redirect is not told where it came from.
+            .referer(false),
     )
     .build()
     {
@@ -310,13 +352,14 @@ pub async fn send_self_heartbeat(
         }
     };
 
-    let attempt = match client
+    let mut heartbeat = client
         .post(trimmed_url)
         .header(reqwest::header::CONTENT_TYPE, "application/json")
-        .json(&json!({ "version": app_version }))
-        .send_measured()
-        .await
-    {
+        .json(&json!({ "version": app_version }));
+    if let Some(bearer) = bearer {
+        heartbeat = heartbeat.header(AUTHORIZATION, bearer);
+    }
+    let attempt = match heartbeat.send_measured().await {
         Ok(resp) => {
             let status_code = resp.status().as_u16();
             let attempt = SelfHeartbeatAttempt {
@@ -348,7 +391,9 @@ pub async fn send_self_heartbeat(
 mod tests {
     use super::*;
     use axum::extract::State;
-    use axum::http::StatusCode;
+    use axum::http::header::{AUTHORIZATION, LOCATION, REFERER};
+    use axum::http::{HeaderMap, StatusCode, Uri};
+    use axum::response::{IntoResponse, Response};
     use axum::routing::post;
     use axum::{Json, Router};
     use chrono::Duration as ChronoDuration;
@@ -404,6 +449,18 @@ mod tests {
         assert!(!scrubbed.contains("secret-token-12345"), "{scrubbed}");
         assert!(!scrubbed.contains("topsecret"), "{scrubbed}");
         assert!(scrubbed.contains("oneuptime.com"), "{scrubbed}");
+    }
+
+    #[test]
+    fn a_secret_is_a_bearer_token_that_no_debug_output_shows() {
+        let bearer = bearer_of("project-secret");
+        assert_eq!(
+            bearer.as_ref().and_then(|bearer| bearer.to_str().ok()),
+            Some("Bearer project-secret")
+        );
+        assert_eq!(format!("{bearer:?}"), "Some(Sensitive)");
+        // One pasted over two lines is no header.
+        assert_eq!(bearer_of("project\nsecret"), None);
     }
 
     #[test]
@@ -581,6 +638,132 @@ mod tests {
         Ok(())
     }
 
+    /// The heartbeats an address got: the path, the bearer token and the referrer of each.
+    type Heard = Arc<Mutex<Vec<(String, Option<String>, Option<String>)>>>;
+
+    /// An address that requires the bearer token `project-secret`, as a OneUptime project that
+    /// requires a secret does. `/here` sends whoever calls it on to the same address, and
+    /// `/away` to `elsewhere`.
+    async fn watcher(elsewhere: &str) -> std::io::Result<(String, Heard)> {
+        async fn answer(
+            State((elsewhere, heard)): State<(String, Heard)>,
+            uri: Uri,
+            headers: HeaderMap,
+        ) -> Response {
+            let header = |name| Some(headers.get(name)?.to_str().ok()?.to_string());
+            let token = header(AUTHORIZATION);
+            let is_welcome = token.as_deref() == Some("Bearer project-secret");
+            let path = uri.path().to_string();
+            heard.lock().push((path.clone(), token, header(REFERER)));
+            let on_to = |to: String| (StatusCode::TEMPORARY_REDIRECT, [(LOCATION, to)]);
+            match path.as_str() {
+                "/here" => on_to("/hb/key".to_string()).into_response(),
+                "/away" => on_to(format!("{elsewhere}/hb/key")).into_response(),
+                _ if is_welcome => StatusCode::OK.into_response(),
+                _ => StatusCode::UNAUTHORIZED.into_response(),
+            }
+        }
+        let heard = Heard::default();
+        let state = (elsewhere.to_string(), Arc::clone(&heard));
+        let app = Router::new().fallback(answer).with_state(state);
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let address = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move { axum::serve(listener, app).await });
+        Ok((address, heard))
+    }
+
+    #[tokio::test]
+    async fn a_heartbeat_takes_its_secret_to_the_address_that_is_set_and_nowhere_else(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let db = ou_testkit::or_skip!(ou_testkit::TestPgDatabase::create_empty().await?);
+        let pool = db.connect().await?;
+        let jobs = PgJobQueue::new(pool.clone());
+        jobs.ensure_schema().await?;
+        let queues = ["WorkerCritical", "WorkerNotifications", "Worker"];
+        jobs.heartbeat_queue_workers(&queues, "w-secret", None, Duration::from_secs(90))
+            .await?;
+        let cache = Arc::new(LocalCacheBackend::new(64));
+        let (elsewhere, heard_elsewhere) = watcher("").await?;
+        let (address, heard) = watcher(&elsewhere).await?;
+        let log = ou_testkit::CapturedLog::default();
+        let _listening = log.listen();
+
+        // What the last heartbeat to `path` was answered, and what each address heard of it.
+        let send = async |path: &str, secret: Option<&str>| {
+            let mut env = EnvSource::new();
+            env.set("SELF_HEARTBEAT_URL", format!("{address}{path}"));
+            if let Some(secret) = secret {
+                env.set("SELF_HEARTBEAT_SECRET", secret);
+            }
+            let service = PgService::new(
+                Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+                PgServiceConfig::default(),
+            );
+            let deps = ExecutorDeps::new(pool.clone(), Arc::new(service), cache.clone());
+            let attempt = send_self_heartbeat(&deps.with_env(env), Utc::now()).await;
+            let status = attempt.and_then(|attempt| attempt.status_code);
+            let here = std::mem::take(&mut *heard.lock());
+            (status, here, std::mem::take(&mut *heard_elsewhere.lock()))
+        };
+        let call = |path: &str, token: Option<&str>| {
+            (path.to_string(), token.map(ToString::to_string), None)
+        };
+        let bearer = Some("Bearer project-secret");
+
+        // None is sent while none is set, and an address that requires one says so.
+        assert_eq!(
+            send("/hb/key", None).await,
+            (Some(401), vec![call("/hb/key", None)], vec![])
+        );
+        // One from a file ends in a line break.
+        assert_eq!(
+            send("/hb/key", Some(" project-secret\n")).await,
+            (Some(200), vec![call("/hb/key", bearer)], vec![])
+        );
+        // It goes along to another path of the address.
+        assert_eq!(
+            send("/here", Some("project-secret")).await,
+            (
+                Some(200),
+                vec![call("/here", bearer), call("/hb/key", bearer)],
+                vec![]
+            )
+        );
+        // Another address hears nothing of it: that it was sent there is the answer.
+        assert_eq!(
+            send("/away", Some("project-secret")).await,
+            (Some(307), vec![call("/away", bearer)], vec![])
+        );
+        // Without a secret the heartbeat goes on there, and does not say what it was called for.
+        assert_eq!(
+            send("/away", None).await,
+            (
+                Some(401),
+                vec![call("/away", None)],
+                vec![call("/hb/key", None)]
+            )
+        );
+        // One that no header can carry is left out, and the log says why.
+        assert_eq!(
+            send("/hb/key", Some("project-\nsecret")).await,
+            (Some(401), vec![call("/hb/key", None)], vec![])
+        );
+
+        let logged = log.lines();
+        let why = "SELF_HEARTBEAT_SECRET holds a character no header can carry";
+        assert!(logged.iter().any(|line| line.contains(why)), "{logged:?}");
+        assert!(
+            !logged.iter().any(|line| line.contains("project-")),
+            "{logged:?}"
+        );
+        let kept = cache
+            .get(SELF_HEARTBEAT_CACHE_KEY)
+            .await?
+            .unwrap_or_default();
+        assert!(kept.contains("401") && !kept.contains("project-"), "{kept}");
+        Ok(())
+    }
+
     #[tokio::test]
     async fn live_self_heartbeat_edge_cases_malformed_url_500_transport_and_ch_holdback(
     ) -> Result<(), Box<dyn std::error::Error>> {
@@ -682,9 +865,7 @@ mod tests {
         assert_eq!(bad_att.error.as_deref(), Some(INVALID_HEARTBEAT_URL_ERROR));
 
         // 2. Unreachable ClickHouse holds back heartbeat cleanly.
-        let dead_ch_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let dead_ch_addr = dead_ch_listener.local_addr()?;
-        drop(dead_ch_listener);
+        let dead_ch_addr = ou_runtime::testing::address_of_its_own()?;
 
         let app = Router::new().route(
             "/hb/fail",

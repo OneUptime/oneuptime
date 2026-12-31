@@ -5,10 +5,12 @@
 
 use crate::common::{
     inlined_statement, ndjson, owner_headers, send_json, MockClickHouse, TEST_SERVICE_ID,
+    TEST_TENANT_ID,
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
-use ou_analytics_api::scope::NO_RESOURCE_ID;
+use chrono::{Duration, Utc};
+use ou_analytics_api::scope::{TelemetryReadScope, NO_RESOURCE_ID};
 use serde_json::{json, Value};
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -30,7 +32,12 @@ enum Limit {
 }
 
 fn limit_of(statement: &str) -> Option<Limit> {
-    let has = |name: &str| statement.contains(&format!("{name} = "));
+    // ClickHouse takes 0 for no limit.
+    let has = |name: &str| {
+        statement
+            .split_once(&format!("{name} = "))
+            .is_some_and(|(_, value)| !value.starts_with('0'))
+    };
     if statement.contains("read_overflow_mode = 'break'") {
         return Some(Limit::Budget);
     }
@@ -167,6 +174,18 @@ fn reads_of_the_pages() -> Vec<(&'static str, Value, &'static [Limit])> {
         ),
         ("metrics/get-attributes", json!({}), &[Budget]),
         ("metrics/get-attribute-values", values.clone(), &[Budget]),
+        // The measurements of incidents and alerts are read whole: of a part, a value may be old.
+        (
+            "metrics/explain-empty-query",
+            json!({ "query": "http_server_duration" }),
+            &[Budget, Time],
+        ),
+        // How often the metric is sent as well. Which metrics there are was read just before.
+        (
+            "metrics/explain-empty-query",
+            json!({ "query": "rate(http_server_duration[$__rate_interval])" }),
+            &[Budget],
+        ),
         ("exceptions/histogram", json!({}), &[Time]),
         ("exceptions/facets", json!({}), &[Time]),
         ("exceptions/session-count", json!({}), &[Time]),
@@ -293,6 +312,45 @@ async fn only_the_reads_named_here_are_held_to_rows_or_bytes() -> TestResult {
         routes_of_the_pages()?,
         "say here what a new route's reads are held to"
     );
+    Ok(())
+}
+
+/// A dashboard also asks how often a metric is sent, for a query with Grafana's `$__rate_interval`.
+/// That is held to what a list is that people choose from, to less time, and to the services that
+/// the dashboard may show.
+#[tokio::test]
+async fn how_often_a_metric_is_sent_is_read_within_a_budget() -> TestResult {
+    let mine = "33333333-3333-4000-8000-000000000002";
+    let hour = (Utc::now() - Duration::hours(1), Utc::now());
+    let mock = MockClickHouse::start(what_a_route_goes_on_with).await?;
+    let state = mock.state()?;
+    for (readable, blocked, of) in [
+        (Some(mine), None, format!("IN ['{mine}']")),
+        (None, Some(mine), format!("NOT IN ['{mine}']")),
+        (Some(mine), Some(mine), NO_RESOURCE_ID.to_string()),
+    ] {
+        let scope = TelemetryReadScope {
+            readable_ids: readable.map(|id| vec![id.to_string()]),
+            blocked_ids: blocked.iter().map(ToString::to_string).collect(),
+        };
+        let filter = scope.to_service_filter(None, None);
+        mock.requests.lock().clear();
+        let query = "rate(http_server_duration[$__rate_interval])";
+        state
+            .fill_in_grafana_macros(TEST_TENANT_ID, &filter, query, hour, 15)
+            .await;
+        // Of its newest points, which do not tell, and of all in the hour.
+        let statements = mock.requests.lock().clone();
+        assert_eq!(statements.len(), 2, "{scope:?}");
+        for statement in statements {
+            assert_eq!(limit_of(&statement), Some(Limit::Budget), "{statement}");
+            for limit in ["max_rows_to_read = 1000000", "max_execution_time = 3"] {
+                assert!(statement.contains(limit), "{limit} in {statement}");
+            }
+            let statement = inlined_statement(&statement);
+            assert!(statement.contains(&of), "{of} in {statement}");
+        }
+    }
     Ok(())
 }
 

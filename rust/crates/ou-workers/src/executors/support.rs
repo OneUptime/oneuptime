@@ -19,7 +19,7 @@ use ou_blob::{BlobBackendConfig, BlobError, BlobStore};
 use ou_cache::{
     AtomicCacheBackend, CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend,
 };
-use ou_config::EnvSource;
+use ou_config::{js, EnvSource};
 use ou_crypto::read_stored_value;
 use ou_db_ch::ClickHouseClient;
 use ou_db_pg::enterprise_features::{CommunityEditionFeatures, EnterpriseFeatures};
@@ -289,6 +289,10 @@ pub struct ExecutorDeps {
     pub milestones: Arc<ProjectMilestones>,
     /// Says when the server stops: a run that takes long ends then, where the next one goes on.
     pub shutdown_begun: Option<tokio::sync::watch::Receiver<bool>>,
+    /// Whether a push to a browser goes to any address, as to a push service that a test runs
+    /// itself, and not only to those of the browsers' makers.
+    #[cfg(any(test, feature = "testkit"))]
+    pub pushes_browsers_anywhere: bool,
 }
 
 impl fmt::Debug for ExecutorDeps {
@@ -373,6 +377,8 @@ impl ExecutorDeps {
             telegram_polling_settings: Arc::new(TelegramPollingSettingsCache::new()),
             milestones,
             shutdown_begun: None,
+            #[cfg(any(test, feature = "testkit"))]
+            pushes_browsers_anywhere: false,
         }
     }
 
@@ -411,6 +417,14 @@ impl ExecutorDeps {
     #[must_use]
     pub fn with_blob_store(mut self, blob_store: BlobStore) -> Self {
         self.blob_store = Some(blob_store);
+        self
+    }
+
+    /// The same, with browsers whose push service a test runs itself.
+    #[cfg(any(test, feature = "testkit"))]
+    #[must_use]
+    pub fn with_browsers_anywhere(mut self) -> Self {
+        self.pushes_browsers_anywhere = true;
         self
     }
 
@@ -724,6 +738,15 @@ pub fn failed(err: impl std::error::Error + 'static) -> HandlerError {
 /// What went wrong, in the error's own words (Node's `error.message`).
 pub fn describe(err: impl fmt::Display) -> String {
     err.to_string()
+}
+
+/// `text`, or as much of it as `most` characters hold with the "…" that says there is more.
+pub(crate) fn shortened(text: &str, most: usize) -> String {
+    if js::utf16_len(text) <= most {
+        text.to_owned()
+    } else {
+        format!("{}…", js::utf16_prefix(text, most.saturating_sub(1)))
+    }
 }
 
 /// The channel generations are announced on (`CacheGenerations.PUBSUB_CHANNEL`).

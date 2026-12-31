@@ -43,6 +43,7 @@ import DashboardResourceHoneycomb, {
 import { getGlobalTranslator } from "../../../UI/Utils/TranslateTemplate";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import { setPublicDashboardContext } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Utils/PublicDashboardContext";
+import { AppLinkAsTextContext } from "../../../../App/FeatureSet/Dashboard/src/Components/AppLink/AppLinkAsText";
 import Route from "../../../Types/API/Route";
 import Monitor from "../../../Models/DatabaseModels/Monitor";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
@@ -552,24 +553,24 @@ describe("the tooltip is drawn outside the widget's card", () => {
     {
       where: "in the middle of the window",
       rect: { left: 600, top: 300, width: 40, height: 46 },
-      expected: { left: 500, top: 192 },
+      expected: { left: 500, top: 292, isAbove: true },
     },
     {
       where: "at the window's right edge",
       rect: { left: 1000, top: 300, width: 40, height: 46 },
       // 1024 wide, 240 across, 8 from the edge.
-      expected: { left: 776, top: 192 },
+      expected: { left: 776, top: 292, isAbove: true },
     },
     {
       where: "at the window's left edge",
       rect: { left: 0, top: 300, width: 40, height: 46 },
-      expected: { left: 8, top: 192 },
+      expected: { left: 8, top: 292, isAbove: true },
     },
     {
       where: "with no room above it",
       rect: { left: 600, top: 40, width: 40, height: 46 },
       // Below the tile: 40 + 46 + 8.
-      expected: { left: 500, top: 94 },
+      expected: { left: 500, top: 94, isAbove: false },
     },
   ])(
     "a tile $where: the tooltip sits where the tile is in the window",
@@ -578,7 +579,7 @@ describe("the tooltip is drawn outside the widget's card", () => {
       expected,
     }: {
       rect: { left: number; top: number; width: number; height: number };
-      expected: { left: number; top: number };
+      expected: { left: number; top: number; isAbove: boolean };
     }) => {
       await drawBoard();
 
@@ -600,7 +601,11 @@ describe("the tooltip is drawn outside the widget's card", () => {
 
       const tooltip: HTMLElement = openTooltip();
       expect(tooltip.style.left).toBe(`${expected.left}px`);
+      // Above the tile it hangs from its lower edge, whatever its height becomes.
       expect(tooltip.style.top).toBe(`${expected.top}px`);
+      expect(tooltip.style.transform).toBe(
+        expected.isAbove ? "translateY(-100%)" : "",
+      );
       expect(tooltip.style.width).toBe("240px");
     },
   );
@@ -897,6 +902,20 @@ describe("a tile reached with the keyboard", () => {
     // Moving on opens the next tile's.
     focusWithKeyboard(tiles()[1]!);
     expect(within(openTooltip()).getByText("search")).toBeInTheDocument();
+  });
+
+  test("a pointer that passes over the tile with the focus leaves its tooltip open", async () => {
+    await drawBoard();
+
+    const gray: HTMLElement = tiles()[0]!;
+    focusWithKeyboard(gray);
+    fireEvent.mouseEnter(gray);
+    fireEvent.mouseLeave(gray);
+
+    expect(within(openTooltip()).getByText("checkout")).toBeInTheDocument();
+
+    blur(gray);
+    expect(openTooltips()).toHaveLength(0);
   });
 
   test("Escape puts away a tooltip the pointer opened too, other keys leave it, and the next hover opens it again", async () => {
@@ -1400,6 +1419,109 @@ describe("a tile reached with the keyboard", () => {
  * (text-center: centred whichever way it reads, never moved to a side).
  * Words that read the board's way are drawn as they were.
  */
+/*
+ * On a public dashboard a tile opens nothing (#22101), so a tap on a phone is
+ * for its tooltip: no pointer rests on the tile, and Chromium moves the one
+ * it makes for the tap away again at once. The tooltip used to go with it.
+ */
+describe("a tile tapped where it opens nothing", () => {
+  // What a browser makes of a tap, the pointer's leaving last.
+  function tap(tile: HTMLElement): void {
+    fireEvent.pointerDown(tile);
+    fireEvent.mouseEnter(tile);
+    act(() => {
+      tile.focus();
+    });
+    fireEvent.click(tile);
+    fireEvent.mouseLeave(tile);
+  }
+
+  function drawWhereLinksAreWords(): void {
+    render(
+      <AppLinkAsTextContext.Provider value={true}>
+        <DashboardResourceHoneycomb
+          tiles={["checkout", "search"].map((title: string): HoneycombTile => {
+            return {
+              id: title,
+              status: "Offline",
+              color: RED,
+              route: new Route(`/dashboard/monitors/${title}`),
+              tooltip: { title: title },
+            };
+          })}
+        />
+      </AppLinkAsTextContext.Provider>,
+    );
+  }
+
+  test("the tap says what the tile is, a second one too, and a press beside it puts that away", () => {
+    drawWhereLinksAreWords();
+
+    const [first, second] = tiles() as [HTMLElement, HTMLElement];
+
+    tap(first);
+    expect(within(openTooltip()).getByText("checkout")).toBeInTheDocument();
+    expect(openTooltip()).not.toHaveTextContent(/open/i);
+    expect(first).toHaveAccessibleDescription(/Offline/);
+
+    tap(first);
+    expect(within(openTooltip()).getByText("checkout")).toBeInTheDocument();
+
+    fireEvent.pointerDown(document.body);
+    expect(openTooltips()).toHaveLength(0);
+
+    tap(second);
+    expect(within(openTooltip()).getByText("search")).toBeInTheDocument();
+  });
+
+  test("a press on another tile shows that one's alone", () => {
+    drawWhereLinksAreWords();
+
+    const [first, second] = tiles() as [HTMLElement, HTMLElement];
+
+    tap(first);
+    tap(second);
+
+    expect(within(openTooltip()).getByText("search")).toBeInTheDocument();
+    expect(first).not.toHaveAttribute("aria-describedby");
+  });
+
+  test("only an open tooltip listens for a press, and it stops when it closes", () => {
+    const addSpy: SpyInstance<typeof document.addEventListener> = jest.spyOn(
+      document,
+      "addEventListener",
+    );
+    const removeSpy: SpyInstance<typeof document.removeEventListener> =
+      jest.spyOn(document, "removeEventListener");
+
+    function pressListeners(calls: Array<Array<unknown>>): Array<unknown> {
+      return calls
+        .filter((call: Array<unknown>): boolean => {
+          return call[0] === "pointerdown" && call[2] === undefined;
+        })
+        .map((call: Array<unknown>): unknown => {
+          return call[1];
+        });
+    }
+
+    try {
+      drawWhereLinksAreWords();
+      expect(pressListeners(addSpy.mock.calls)).toHaveLength(0);
+
+      tap(tiles()[0]!);
+      expect(pressListeners(addSpy.mock.calls)).toHaveLength(1);
+
+      fireEvent.pointerDown(document.body);
+      expect(pressListeners(removeSpy.mock.calls)).toEqual(
+        pressListeners(addSpy.mock.calls),
+      );
+    } finally {
+      addSpy.mockRestore();
+      removeSpy.mockRestore();
+    }
+  });
+});
+
 describe("a tile's label, in the middle of its tile", () => {
   const ENGLISH_LABEL: string = "checkout-api-7d9f8b6c4";
   const ARABIC_LABEL: string = "خادم الدفع";

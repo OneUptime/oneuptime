@@ -43,7 +43,7 @@ use crate::policy_runs::in_flight::{
 use crate::policy_runs::page_endings::{
     ends_only_by_answer, record_deleted_message, RunOrigin, PAGE_POLICY_DELETED_MESSAGE,
 };
-use crate::policy_runs::retries::FailedTries;
+use crate::policy_runs::retries::{FailedTries, DATABASE_FAILED};
 use crate::policy_runs::rounds::{work_on, Round};
 use crate::policy_runs::run_message::{refresh_in_background, RunMessageConfig};
 use crate::policy_runs::undelivered_level::undelivered_level_of;
@@ -156,7 +156,7 @@ pub(crate) struct PendingRunRow {
     pub(crate) execute_next_in_minutes: i64,
     /// Whether somebody on its level has escalated their page.
     pub(crate) has_escalated_page: bool,
-    /// Whether a message of its level failed, or is not out yet.
+    /// Whether a message of its level failed, or is not out yet, or held.
     pub(crate) has_unsent_page: bool,
     pub(crate) page_again_number: i32,
     pub(crate) is_observer_page: bool,
@@ -209,6 +209,11 @@ impl PendingRecordKind {
             Self::IncidentEpisode => "incident episode",
             Self::AlertEpisode => "alert episode",
         }
+    }
+
+    /// Whether it is an incident, or a group of them, rather than alerts.
+    pub(crate) const fn is_about_incidents(self) -> bool {
+        matches!(self, Self::Incident | Self::IncidentEpisode)
     }
 
     /// The column of a run that names the record it pages about.
@@ -423,7 +428,7 @@ const RUN_COLUMNS: &str = r#"SELECT e."_id", e."projectId", e."status", e."statu
        EXISTS (SELECT 1 FROM "UserOnCallLogTimeline" sent
                WHERE sent."onCallDutyPolicyExecutionLogId" = e."_id"
                  AND sent."onCallDutyPolicyEscalationRuleId" = e."lastExecutedEscalationRuleId"
-                 AND sent."status" IN ('Error', 'Sending')
+                 AND sent."status" IN ('Error', 'Sending', 'Held')
                  AND sent."deletedAt" IS NULL) AS has_unsent_page,
        COALESCE(e."pageAgainNumber", 0) AS page_again_num,
        COALESCE(e."isObserverPage", false) AS is_observer_page,
@@ -1485,11 +1490,12 @@ pub(super) async fn record_advance_outcome(
 }
 
 /// What a step of a run failed with, for the run's log. The store tells whoever asked for
-/// something to try again, which is nothing the readers of a log can do.
+/// something to try again, which is nothing the readers of a log can do, or has the database's
+/// own words, which are for the server's log.
 fn failed_with(error: &DomainError) -> String {
     let said = error.to_string();
-    if said == STORE_UNAVAILABLE_MESSAGE {
-        "the database could not be read or written".to_string()
+    if said == STORE_UNAVAILABLE_MESSAGE || matches!(error, DomainError::Internal(_)) {
+        DATABASE_FAILED.to_string()
     } else {
         said
     }

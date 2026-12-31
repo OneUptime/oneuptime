@@ -11,6 +11,7 @@
  *   - the folders, PinRelease.js's PROJECTS and the Iron Bank Preflight
  *     workflow's matrix name the same projects, the same release images, and
  *     the same two that run as root;
+ *   - the programs it copies are compiled on the Debian of its base image;
  *   - its files are in git; its base image is the one its manifest's args
  *     name; it pins one release everywhere, as PinRelease.js moves it, and the
  *     Helm values (IronBank/values.yaml) run that release under the name Iron
@@ -81,6 +82,9 @@ const RELEASES = {
     // pipeline cannot reach; Iron Bank's nginx image copies it, with the
     // other modules, out of the official image.
     fromBase: ["nginx-module-njs"],
+    // Docker Compose's status check runs curl in the container. Iron Bank's
+    // image runs under the Helm chart, whose probes ask over HTTP.
+    leftOut: ["curl"],
     builtIn: [],
   },
   Runner: {
@@ -99,6 +103,10 @@ const RELEASES = {
     template: "rust/Dockerfile.probe",
     stages: ["runtime"],
     fromBase: [],
+    // On distroless, where nothing can be installed: this stage installs the
+    // packages and gives the programs their rights, and a copy to / brings
+    // them. Iron Bank's Debian does the same in place.
+    programs: "programs",
     builtIn: [],
   },
 };
@@ -191,6 +199,28 @@ describe("the Iron Bank projects", () => {
       }),
     );
   });
+
+  // A program does not start with an older glibc than the one it was compiled
+  // with. A release's own base image may well be a newer Debian: the App's and
+  // the probe's are.
+  test.each(RUST_PROJECTS)(
+    "%s's release compiles its programs on the Debian of Iron Bank's base image",
+    (name) => {
+      const debian = { "12-slim": "bookworm", "13-slim": "trixie" }[
+        projects[name].manifest.args.BASE_TAG
+      ];
+      const compiledOn = [
+        ...read(`rust/Dockerfile.${name.toLowerCase()}`).matchAll(
+          /^ARG (RUST_IMAGE|POSTGRES_TOOLS_IMAGE)=\S+-(\w+)$/gm,
+        ),
+      ].map((match) => {
+        return match[2];
+      });
+
+      expect(compiledOn.length).toBeGreaterThan(0);
+      expect(new Set(compiledOn)).toEqual(new Set([debian]));
+    },
+  );
 });
 
 describe.each(NAMES)("IronBank/%s follows Iron Bank's rules", (name) => {
@@ -523,6 +553,17 @@ describe.each(Object.keys(RELEASES))(
     const theirs = shipped.flatMap((stage) => {
       return instructions(stage.body);
     });
+    // The commands behind what the release has, its packages' among them.
+    const theirCommands = commands([
+      ...releaseStages
+        .filter((stage) => {
+          return stage.name === spec.programs;
+        })
+        .flatMap((stage) => {
+          return instructions(stage.body);
+        }),
+      ...theirs,
+    ]);
 
     // The ARG defaults of the release's stages, for ENV values that use them.
     const argDefaults = Object.fromEntries(
@@ -553,6 +594,7 @@ describe.each(Object.keys(RELEASES))(
     test("reads the release's shipped stages (the checks below are not vacuous)", () => {
       expect(shipped.every(Boolean)).toBe(true);
       expect(theirs.length).toBeGreaterThan(10);
+      expect(theirCommands.length).toBeGreaterThan(0);
       if (shipped.length === 2) {
         expect(shipped[1].from).toBe(shipped[0].name);
       }
@@ -594,7 +636,7 @@ describe.each(Object.keys(RELEASES))(
     });
 
     test("the packages the release keeps, and none it removes", () => {
-      const release = packages(commands(theirs));
+      const release = packages(theirCommands);
       const copy = packages(commands(ours));
       const leftOut = spec.leftOut || [];
       const kept = [...release.installed].filter((pkg) => {
@@ -634,11 +676,19 @@ describe.each(Object.keys(RELEASES))(
     });
 
     test("npm's settings and links, its cache directory and the CA bundle, as the release makes them", () => {
-      const repeated = commands(theirs).filter((command) => {
+      const repeated = theirCommands.filter((command) => {
         return REPEATED.test(command);
       });
 
       expect(commands(ours)).toEqual(expect.arrayContaining(repeated));
+    });
+
+    test("what distroless brings a release: the user it runs as, and no program that takes another's rights", () => {
+      const made = commands(ours).filter((command) => {
+        return /^(groupadd|useradd) .* nonroot$|chmod a-s/.test(command);
+      });
+
+      expect(made).toHaveLength(spec.programs ? 3 : 0);
     });
 
     test("every path the release copies or builds in, copied out of the release to the same place", () => {
@@ -664,6 +714,10 @@ describe.each(Object.keys(RELEASES))(
       }
       const missing = [
         ...copies(theirs)
+          // The packages' files, which it installs.
+          .filter((copy) => {
+            return copy.from !== spec.programs || copy.destination !== "/";
+          })
           .map((copy) => {
             return copy.destination;
           })

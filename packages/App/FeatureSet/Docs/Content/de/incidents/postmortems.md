@@ -60,15 +60,17 @@ Berichte, Zeitleisten und andere Dateien gehören auf die Karte **Veröffentlich
 
 Es gibt keine Schaltfläche zum Speichern: Jede Änderung bleibt erhalten, sobald sie getippt ist. Die Postmortem-Notiz des Vorfalls folgt drei Sekunden nach einer Tipppause und spätestens alle 20 Sekunden, solange weitergetippt wird, sodass die Statusseite, OneUptime AI und die API lesen, was Ihr Team geschrieben hat. Die ersten Wörter setzen den Status des Postmortems von **Nicht gestartet** auf **Entwurf**: siehe [Wie sich ein Postmortem bewegt](#wie-sich-ein-postmortem-bewegt).
 
-Eine Bearbeitungssitzung endet, sobald zwei Minuten lang niemand das Postmortem bearbeitet hat. Eine Sitzung, die es geändert hat, wird einmal im Feed des Vorfalls festgehalten, mit dem Postmortem in seinem damaligen Stand, und im Slack- oder Microsoft Teams-Kanal des Vorfalls gepostet, wenn er einen hat. Sie wird außerdem als Version aufbewahrt: siehe [Versionsverlauf](#versionsverlauf). Solange das Postmortem nicht veröffentlicht ist, erfährt kein Abonnent der Statusseite davon. The entry is one line with a link to the postmortem, rather than the postmortem itself.
+Eine Bearbeitungssitzung endet, sobald zwei Minuten lang niemand das Postmortem bearbeitet hat. Eine Sitzung, die es geändert hat, wird einmal im Feed des Vorfalls festgehalten und im Slack- oder Microsoft Teams-Kanal des Vorfalls gepostet, wenn er einen hat. Der Eintrag im Feed ist eine Zeile mit einem Link zum Postmortem, nicht das Postmortem selbst. Die Sitzung wird außerdem als Version aufbewahrt: siehe [Versionsverlauf](#versionsverlauf). Solange das Postmortem nicht veröffentlicht ist, erfährt kein Abonnent der Statusseite davon.
 
 Ein Postmortem schreiben können die Rollen Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der Berechtigung Edit Incident. Wer den Vorfall lesen kann, kann auch sein Postmortem lesen. Wer es nicht schreiben kann, sieht in der Kopfzeile der Karte **Nur ansehen** und das Postmortem so, wie es geschrieben ist.
 
-Um ohne alles andere auf dem Bildschirm zu schreiben, klicken Sie auf **Vollbild**, die quadratische Schaltfläche neben **⋯** in der Kopfzeile der Karte, oder auf den Eintrag im Menü **⋯**. Das Postmortem füllt dann das Fenster, unter einer Leiste, die den Vorfall nennt und im Blick behält, wer es noch geöffnet hat, ob Ihre Änderungen gespeichert werden, die Kommentare und das Menü **⋯**. Auf einem breiten Bildschirm bleiben die Kommentare beim Scrollen neben dem Postmortem. Beim Wechsel hinein oder hinaus wird nichts neu geöffnet: Die Wörter, die Sie gerade gelesen haben, bleiben, wo sie waren, ebenso ein Kommentar, den Sie gerade schreiben. **Vollbild beenden** oder Esc bringt es zurück auf die Seite; ein Esc, das ein Menü, einen Dialog oder die Liste `/` schließt, tut nur das. Jeder, der das Postmortem lesen kann, kann es im Vollbild lesen.
+Um ohne alles andere auf dem Bildschirm zu schreiben, klicken Sie auf **Vollbild**, die quadratische Schaltfläche neben **⋯** in der Kopfzeile der Karte, oder auf den Eintrag im Menü **⋯**. Das Postmortem füllt dann das Fenster, unter einer Leiste, die den Vorfall nennt und im Blick behält, wer es noch geöffnet hat, ob Ihre Änderungen gespeichert werden, die Kommentare und das Menü **⋯**. Auf einem breiten Bildschirm bleiben die Kommentare neben dem Postmortem und scrollen mit. Beim Wechsel hinein oder hinaus wird nichts neu geöffnet: Die Wörter, die Sie gerade gelesen haben, bleiben, wo sie waren, ebenso ein Kommentar, den Sie gerade schreiben. **Vollbild beenden** oder Esc bringt es zurück auf die Seite; ein Esc, das ein Menü, einen Dialog oder die Liste `/` schließt, tut nur das. Jeder, der das Postmortem lesen kann, kann es im Vollbild lesen.
 
 ## Kommentieren und Personen erwähnen
 
 Diskutieren Sie das Postmortem dort, wo es geschrieben wird. **Kommentare**, auf einem breiten Bildschirm neben dem Postmortem und sonst darunter, listet die offenen Threads auf: zuerst die zu Wörtern des Postmortems, in der Reihenfolge der Wörter, dann die zum ganzen Postmortem. Der Bereich wird angezeigt, solange Threads offen sind, und die Schaltfläche in der Kopfzeile der Karte, die ihre Anzahl zeigt, blendet ihn ein und aus: **Kommentare anzeigen** oder **Kommentare ausblenden**.
+
+Neben einem langen Postmortem scrollen die Kommentare beim Lesen mit: Die Threads zum Text auf dem Bildschirm rücken ins Bild, mit einer Linie an ihrem Rand. Scrollen Sie in den Kommentaren oder öffnen Sie einen Thread, bleiben sie stehen, bis Sie wieder im Postmortem scrollen; eine Antwort, die Sie gerade schreiben, bleibt im Bild, bis Sie sie absenden. **3 Threads weiter oben** und **4 Threads weiter unten**, über und unter der Liste, zählen die offenen Threads, die nicht zu sehen sind, und ein Klick führt zu ihnen.
 
 - Um einige Wörter zu kommentieren, wählen Sie sie aus und klicken Sie im Menü darüber auf **Kommentar**. Die Wörter bleiben hervorgehoben, solange der Thread offen ist: Klicken Sie darauf, um den Thread zu öffnen, oder klicken Sie auf den Thread, um sie zu finden: Die Wörter rücken ins Bild und leuchten kurz auf.
 - Um das ganze Postmortem zu kommentieren, klicken Sie auf **Postmortem kommentieren**, das + oben im Bereich **Kommentare**. Bei einem Postmortem, das noch niemand kommentiert hat, öffnet **Kommentare anzeigen** den Bereich **Kommentare** mit dem Feld für den ersten Kommentar.
@@ -78,7 +80,7 @@ Diskutieren Sie das Postmortem dort, wo es geschrieben wird. **Kommentare**, auf
 Um jemanden zu erwähnen, geben Sie `@` und einen Teil des Namens ein, im Postmortem oder in einem Kommentar, und wählen Sie die Person unter den Personen des Projekts aus. Sie wird per E-Mail und Push benachrichtigt, mit den Wörtern rund um die Erwähnung und einem Link zum Postmortem, sofern sie nicht ihre Einstellung **In einem Postmortem erwähnt** unter **Benutzereinstellungen → Benachrichtigungseinstellungen** auf dem Tab **Vorfälle** ändert.
 
 - Ein Kommentar benachrichtigt die Personen, die er erwähnt, innerhalb einer Minute, jede nur einmal, auch wenn er später bearbeitet wird.
-- Das Postmortem benachrichtigt sie, sobald seine Bearbeitungssitzung endet: Ein Name, der getippt und wieder gelöscht wird, benachrichtigt also niemanden, und wer schon früher darin erwähnt wurde, wird nicht erneut benachrichtigt. The message names the person who mentioned them, even when others edited the postmortem after them.
+- Das Postmortem benachrichtigt sie, sobald seine Bearbeitungssitzung endet: Ein Name, der getippt und wieder gelöscht wird, benachrichtigt also niemanden, und wer schon früher darin erwähnt wurde, wird nicht erneut benachrichtigt. Die Nachricht nennt die Person, von der die Erwähnung stammt, auch wenn andere das Postmortem nach ihr bearbeitet haben.
 - Benachrichtigt werden nur Mitglieder des Projekts, die den Vorfall lesen können, nie die Person, die sie erwähnt hat.
 
 Kommentieren erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Kommentare: Create Postmortem Comment zum Kommentieren und Antworten, Edit Postmortem Comment zum Bearbeiten Ihrer eigenen Kommentare und zum Beheben oder Wiedereröffnen von Threads und Delete Postmortem Comment zum Löschen Ihrer eigenen. Kommentare zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Die Kommentare eines privaten Vorfalls sind wie der Vorfall selbst nur für seine Eigentümer-Benutzer, die Mitglieder seiner Eigentümer-Teams, Projektadministratoren und Projektinhaber sichtbar.
@@ -214,21 +216,24 @@ Um viele auf einmal zu ändern, wählen Sie sie aus und öffnen Sie **Massenakti
 
 ## Maßnahmen verfolgen
 
-Die Maßnahmen eines Postmortems sind das, was Ihr Team tun wird, damit der Vorfall nicht wieder passiert. Jede ist ein eigener Eintrag am Vorfall, mit einem Eigentümer, einem Fälligkeitsdatum und einem Status, sodass keine davon eine Zeile in der Notiz bleibt, der niemand nachgeht. Die Karte **Maßnahmen** steht unter der Karte **Postmortem** auf der Seite **Postmortem** des Vorfalls.
+Die Maßnahmen eines Postmortems sind das, was Ihr Team tun wird, damit der Vorfall nicht wieder passiert. Jede ist ein eigener Eintrag am Vorfall, mit einem Eigentümer, einer Priorität, einem Fälligkeitsdatum und einem Status, sodass keine davon eine Zeile in der Notiz bleibt, der niemand nachgeht. Die Karte **Maßnahmen** steht unter der Karte **Postmortem** auf der Seite **Postmortem** des Vorfalls.
 
 - Um eine Maßnahme hinzuzufügen, geben Sie sie in die Zeile unter der Liste ein und klicken Sie auf **Maßnahme hinzufügen**.
 - Um einer Maßnahme einen Eigentümer zu geben, wählen Sie in ihrem Menü **⋯** die Option **Mir zuweisen** oder **Jemand anderem zuweisen**.
 - Um einer Maßnahme ein Fälligkeitsdatum zu geben, wählen Sie in ihrem Menü **⋯** die Option **Maßnahme bearbeiten** und legen Sie ihr **Fälligkeitsdatum** fest. Eine offene Maßnahme, deren Fälligkeitsdatum verstrichen ist, zeigt in Rot an, dass sie überfällig ist.
+- Um zu zeigen, welche am wichtigsten sind, legen Sie im selben Dialog ihre **Priorität** fest: **Hoch**, **Mittel** oder **Niedrig**. Sie ist optional.
+- Um anzugeben, wo die Arbeit verfolgt wird, etwa in einem Ticket in Jira oder ServiceNow, tragen Sie im selben Dialog dessen Adresse unter **Link** ein. Die Maßnahme zeigt sie dann als Link, der sich in einem neuen Tab öffnet. [Ein Workflow kann ihn ausfüllen](#jira-oder-servicenow-auf-dem-laufenden-halten).
 - Um eine Maßnahme zu schließen, haken Sie sie ab, sobald sie erledigt ist. **Als „Wird nicht erledigt“ markieren** in ihrem Menü **⋯** schließt sie, wenn das Team beschließt, sie nicht umzusetzen, und **Wieder öffnen** öffnet sie erneut. Jede zeigt, wer sie wann geschlossen hat.
 
 Die Karte zeigt, wie viele erledigt sind, ohne die als **Wird nicht erledigt** markierten mitzuzählen. Das Hinzufügen, Schließen und Übergeben einer Maßnahme wird im Feed des Vorfalls festgehalten.
 
 ### Die Maßnahmen aus Ihrer Notiz verfolgen
 
-Der Entwurf von OneUptime AI und jede Postmortem-Vorlage enden mit einem Abschnitt für Maßnahmen: einer Checkliste oder einer Tabelle mit den Spalten `Owner` und `Due Date`. Hat die Notiz einen solchen Abschnitt, nennt die Karte die Punkte, die am Vorfall noch nicht verfolgt werden, mit einer Schaltfläche, die sie alle übernimmt. Jeder Punkt wird zu einer Maßnahme:
+Der Entwurf von OneUptime AI und jede Postmortem-Vorlage enden mit einem Abschnitt für Maßnahmen: einer Checkliste oder einer Tabelle mit den Spalten `Owner`, `Priority` und `Due Date`. Hat die Notiz einen solchen Abschnitt, nennt die Karte die Punkte, die am Vorfall noch nicht verfolgt werden, mit einer Schaltfläche, die sie alle übernimmt. Jeder Punkt wird zu einer Maßnahme:
 
 - ein abgehaktes Kästchen wird als erledigt übernommen;
 - ein Fälligkeitsdatum, das die Notiz als Datum schreibt, etwa 2026-11-20, wird zu ihrem Fälligkeitsdatum, in Ihrer Zeitzone;
+- eine Priorität `High`, `Medium` oder `Low` wird zu ihrer Priorität, und der erste Link darin wird zu ihrem Link;
 - ein Punkt, der seinem Titel nach schon verfolgt wird, bleibt außen vor, sodass erneutes Übernehmen nichts hinzufügt.
 
 Die Überschrift des Abschnitts kann `Action Items`, `Follow-ups`, `Next Steps` oder `How We Prevent It` lauten, oder dieselben Wörter in einer anderen Sprache des Dashboards.
@@ -251,9 +256,36 @@ Bei einem privaten Vorfall lesen die Aufgabe und ihren Pull Request nur die, die
 
 ### Alle Maßnahmen sehen
 
-**Vorfälle → Maßnahmen** listet die Maßnahmen aller Postmortems im ganzen Projekt auf, die am frühesten fälligen zuerst, jeweils mit Vorfall, Eigentümer, Fälligkeitsdatum und Status. Filtern Sie die Liste nach **Status**, **Eigentümer** und **Fälligkeitsdatum**; **Anzeigen** in einer Zeile öffnet die Seite **Postmortem** des Vorfalls.
+**Vorfälle → Maßnahmen** listet die Maßnahmen aller Postmortems im ganzen Projekt auf, die am frühesten fälligen zuerst, jeweils mit Vorfall, Eigentümer, Priorität, Fälligkeitsdatum, Status und Link. Ein Klick auf die Spalte **Priorität** bringt die wichtigsten nach oben. Filtern Sie die Liste nach **Status**, **Eigentümer**, **Priorität** und **Fälligkeitsdatum**; **Anzeigen** in einer Zeile öffnet die Seite **Postmortem** des Vorfalls.
 
 Maßnahmen zu lesen erfordert dasselbe, wie den Vorfall zu lesen. Sie hinzuzufügen, zu ändern und zu löschen erfordert die Rolle Projektinhaber, Projektadministrator, Projektmitglied, Vorfall-Administrator oder Vorfall-Mitglied oder eine benutzerdefinierte Rolle mit der passenden Berechtigung für Postmortem-Maßnahmen. Die Maßnahmen eines privaten Vorfalls sind wie der Vorfall selbst nur für seine Eigentümer-Benutzer, die Mitglieder seiner Eigentümer-Teams, Projektadministratoren und Projektinhaber sichtbar.
+
+### Jira oder ServiceNow auf dem Laufenden halten
+
+Verfolgt Ihr Team seine Arbeit in einem anderen Tool, legt ein [Workflow](/docs/workflows/index) dort für jede Maßnahme ein Ticket an und trägt dessen Adresse als **Link** der Maßnahme ein. OneUptime hat keinen eigenen Abgleich: Nichts verlässt es, solange kein Workflow, den Sie einschalten, es sendet.
+
+Beginnen Sie für Jira mit zwei Vorlagen, unter **Jira** im Dialog **Arbeitsablauf erstellen**:
+
+- **Create a Jira issue when a postmortem action item is added** legt für jede neue Maßnahme ein Issue an.
+- **Close the postmortem action item when its Jira issue is done** schließt die Maßnahme in OneUptime, wenn die Arbeit in Jira erledigt ist.
+
+[Vorlagen für Maßnahmen](/docs/integrations/jira#vorlagen-für-maßnahmen) sagt, was jede braucht.
+
+Für ServiceNow oder ein anderes Tool mit einer API bauen Sie den Workflow aus drei Bausteinen:
+
+1. Der Trigger **Bei Erstellung: Postmortem-Maßnahme**. Klicken Sie unter **Weiterzugebende Felder** auf **Feld hinzufügen** und wählen Sie, was das Ticket braucht, etwa **Beschreibung** und **Priorität**.
+2. Ein Baustein **API-Aufruf POST (JSON)**, der das Ticket anlegt, wie es [ServiceNow](/docs/integrations/servicenow#den-datensatz-anlegen) für einen Vorfall zeigt. Setzen Sie seine **Kennung** auf `create-ticket`.
+3. Ein Baustein **Postmortem-Maßnahme aktualisieren (einzeln)**, der die Adresse des Tickets zurückschreibt. Setzen Sie seine **Abfrage** auf `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}` und seine **Daten (JSON-Objekt)** auf:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Um die Maßnahme aus dem anderen Tool heraus zu schließen, lassen Sie es einen zweiten Workflow mit einem **Webhook**-Trigger aufrufen, der die Maßnahme über ihren `link` findet, wie es die zweite Jira-Vorlage tut.
+
+Für die Maßnahmen eines privaten Vorfalls startet kein Workflow, sie bleiben also in OneUptime.
 
 ## Postmortems von Episoden
 
@@ -281,7 +313,7 @@ Eine über die API geschriebene `postmortemNote` wird in das Postmortem eingearb
 
 Die Kommentare eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-comment`: jeder mit seiner `incidentId`, seiner `note`, der `threadId` des Kommentars, auf den er antwortet, dem `quotedText`, an dem er hinterlassen wurde, den `mentionedUserIds`, die er benachrichtigt, und, beim Kommentar, der einen Thread beginnt, `isResolved`. Seine Versionen liegen unter `/api/incident-postmortem-version`: jede mit `incidentId`, `markdown`, `name` und `kind` (`Saved`, `EditingSession` oder `BeforeReplace`). Eine Version, die Sie anlegen, bewahrt das Postmortem in seinem Stand in diesem Moment, welches `markdown` Sie auch senden.
 
-Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-action-item`: jede mit `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` und `status` (`Open`, `Done` oder `WontDo`). Workflows können starten, wenn eine erstellt, geändert oder gelöscht wird.
+Die Maßnahmen eines Postmortems sind eigene Datensätze, unter `/api/incident-postmortem-action-item`: jede mit `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` oder `Low`), `dueDate`, `link` (eine Adresse mit `http` oder `https`) und `status` (`Open`, `Done` oder `WontDo`). Workflows können starten, wenn eine erstellt, geändert oder gelöscht wird. Ein Workflow kann diese Felder auch selbst setzen.
 
 ## Fehlerbehebung
 

@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। बैच बड़े और कम करें: `config.env` में `TELEMETRY_FANIN_MAX_WAIT_MS` बढ़ाएँ और `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` घटाएँ, फिर `npm start` चलाएँ। अगर मर्ज फिर भी पीछे रहें, तो सर्वर को ज़्यादा CPU दें।
+OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। बैच बड़े और कम करें: `config.env` में `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` सेट करें, फिर `npm start` चलाएँ। तब इंसर्ट एक के बाद एक चलते हैं, हर एक में इस बीच आया डेटा होता है, और नई टेलीमेट्री एक-दो सेकंड बाद दिखती है। अगर मर्ज फिर भी पीछे रहें, तो सर्वर को ज़्यादा CPU दें।
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। बैच बड़े और कम करें: `app.telemetryFanInMaxWaitMs` बढ़ाएँ और `app.telemetryFanInMaxConcurrentInserts` घटाएँ (`worker.enabled` के साथ `worker` के अंतर्गत भी यही)। `clickhouse.resources` से ClickHouse को ज़्यादा CPU दें। फिर `helm upgrade` चलाएँ।
+OneUptime पहले से टेलीमेट्री इंसर्ट को बैच करता है। जब सिर्फ़ एक पॉड टेलीमेट्री लेता हो, तब बैच बड़े और कम करें: `app.telemetryFanInMaxConcurrentInserts` को `1` पर सेट करें (`worker.enabled` के साथ `worker` के अंतर्गत भी यही)। तब इंसर्ट एक के बाद एक चलते हैं, हर एक में इस बीच आया डेटा होता है, और नई टेलीमेट्री एक-दो सेकंड बाद दिखती है। ऐसे कई पॉड हों, तो इसे `4` पर रहने दें: ClickHouse उनके इंसर्ट खुद जोड़ता है, और कम संख्या से ज़्यादा पार्ट्स बन सकते हैं। `clickhouse.resources` से ClickHouse को ज़्यादा CPU दें। फिर `helm upgrade` चलाएँ।
 :::
 
 ### ClickHouse डिस्क
@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 प्रोब नेटिव ICMP पिंग नहीं भेज सकता, इसलिए पिंग मॉनिटर दूसरे तरीके पर लौट जाते हैं या विफल होते हैं। प्रोब को `NET_RAW` क्षमता चाहिए, या ऐसा `net.ipv4.ping_group_range` जिसमें उसका उपयोगकर्ता शामिल हो।
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[प्रोब को Ping करने के लिए क्या चाहिए](/docs/probe/custom-probe#प्रोब-को-ping-करने-के-लिए-क्या-चाहिए) देखें।
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime के प्रोब `probe-1` और `probe-2` को `NET_RAW` द
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-चार्ट अपने प्रोब को `NET_RAW` देता है और उनके पॉड के लिए sysctl `net.ipv4.ping_group_range` को `0 2147483647` पर सेट करता है, ताकि वे वहाँ भी पिंग करें जहाँ कोई नीति यह क्षमता हटा देती है। अगर कोई प्रोब फिर भी पिंग नहीं कर पाता, तो अपनी Helm values में यह sysctl `probes.<name>.podSecurityContext.sysctls` में जोड़ें: वहाँ सेट की गई सूची चार्ट की सूची की जगह लेती है।
+चार्ट अपने प्रोब के पॉड के लिए sysctl `net.ipv4.ping_group_range` को `0 2147483647` पर सेट करता है, ताकि वे `NET_RAW` क्षमता के बिना पिंग करें। अगर कोई प्रोब फिर भी पिंग नहीं कर पाता, तो अपनी Helm values में यह sysctl `probes.<name>.podSecurityContext.sysctls` में जोड़ें: वहाँ सेट की गई सूची चार्ट की सूची की जगह लेती है।
 :::
 
 ### प्रोब सिंथेटिक ब्राउज़र
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 चार्ट हर प्रोब के pod में `browser-runner` चलाता है। जब pod में यह कंटेनर न हो, तो आपकी Helm values में `probes.<name>.browserRunner.enabled` `false` है: इसे `true` पर सेट करें, फिर `helm upgrade` चलाएँ। जो प्रोब आप खुद चलाते हैं, उसे अपना अलग चाहिए: [सिंथेटिक मॉनिटर चलाएँ](/docs/probe/custom-probe#सिंथेटिक-मॉनिटर-चलाएँ) देखें।
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 से पुराना प्रोब ब्राउज़र ख़ुद चलाता है। उसे अपडेट करें, या उसे Chromium और कम से कम 512 MiB का `/dev/shm` दें।
 
 ### प्रोब रेप्लिका स्वास्थ्य
 
@@ -919,7 +919,7 @@ timedatectl status
 प्रोब के पॉड अपने नोड की घड़ी का उपयोग करते हैं। प्रोब की घड़ी की तुलना ऐप की घड़ी से करें:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 एक ग्लोबल प्रोब इंटरनेट तक पहुँचा और फिर उसकी पहुँच टूट गई। शुरू होने पर, और हर दस मिनट में, वह अपनी प्रॉक्सी सेटिंग्स के ज़रिए HTTPS पर जानी-मानी साइटों से संपर्क करता है, और निष्कर्ष में बताए समय से वह उनमें से किसी तक नहीं पहुँचा है। जब तक वह उन तक फिर से नहीं पहुँचता, वह सार्वजनिक पतों की अपनी विफल जाँचों के परिणाम रोके रखता है, ताकि उनके मॉनिटर हर एक के लिए घटना खोलने के बजाय अपनी स्थिति बनाए रखें, और वह निजी पतों की अपनी जाँचें अब भी रिपोर्ट करता है। **मॉनिटर का परीक्षण करें** का रन कभी रोका नहीं जाता। प्रोब का इंटरनेट तक जाने का रास्ता फिर से बहाल करें: उसके फ़ायरवॉल नियम, उसकी प्रॉक्सी (`HTTP_PROXY`, `HTTPS_PROXY`), उसका DNS रिज़ॉल्वर और उसका NAT गेटवे। जो प्रोब शुरू होने के बाद से इन साइटों तक नहीं पहुँचा है, उसे एयर-गैप्ड माना जाता है, और वह अपनी विफल जाँचें पहले की तरह रिपोर्ट करता है। आपका खुद चलाया प्रोब `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` के साथ उन सभी को रिपोर्ट करता है।
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+अगर ग्लोबल प्रोब के ऑफ़लाइन रहते किसी सार्वजनिक पते की हर विफल जाँच को रोकने के बजाय रिपोर्ट करना हो, तो Docker Compose पर `config.env` में `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` सेट करें (`probe-2` के लिए `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`) और `npm start` चलाएँ, या Kubernetes पर अपनी Helm values में `probes.<name>.holdResultsWhenOffline: false` सेट करें और `helm upgrade` चलाएँ। जिस नेटवर्क को जानबूझकर इंटरनेट से अलग रखा गया है, उसमें इन्हीं जगहों पर `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` या `probes.<name>.internetAccessCheckEnabled: false` से यह जाँच ही बंद कर दें: तब प्रोब इनमें से किसी साइट से नहीं पूछता, और यह निष्कर्ष उसके लिए नहीं दिखता।
 
 प्रोब का लॉग बताता है कि उसकी पहुँच कब टूटी, क्यों, और वह फिर से इंटरनेट तक कब पहुँचा:
 
@@ -1364,7 +1364,7 @@ OneUptime अंदर से ख़ुद की जाँच करता ह�
 
 ### होस्ट या क्लस्टर से दिखा
 
-हर निष्कर्ष बताता है कि doctor को क्या मिला, और उसका सुधार। हर एक को पूरा देखने के लिए doctor चलाएँ:
+हर निष्कर्ष बताता है कि doctor को क्या मिला, और उसका सुधार। जो जाँच नहीं चल सकी, वह उनके नीचे दिखती है, कारण के साथ और यह भी कि क्या करना है। जब doctor कुछ भी नहीं जाँच सका हो, तो निष्कर्ष यही होता है, कारण और उसकी ज़रूरत के साथ। हर एक को पूरा देखने के लिए doctor चलाएँ:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ CronJob के पिछले रन देखें, और किसी ए�
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+असफल Job अपने लॉग में कारण बताता है। जब OneUptime इंस्टॉल या अपग्रेड हो रहा हो, तब जिस रन को वह अभी तैयार नहीं मिलता, वह बिना त्रुटि के ख़त्म होता है, और अगला रन फिर से जाँच करता है। Kubernetes असफल Job को उसके ख़त्म होने के एक दिन बाद हटा देता है।
 
 इसे रोकने के लिए, अपनी Helm values में `doctor.schedule.enabled` को `false` पर सेट करें और `helm upgrade` चलाएँ। OneUptime स्वास्थ्य आखिरी रिपोर्ट के 7 दिन बाद उसकी रिपोर्ट का इंतज़ार करना बंद कर देता है।
 :::

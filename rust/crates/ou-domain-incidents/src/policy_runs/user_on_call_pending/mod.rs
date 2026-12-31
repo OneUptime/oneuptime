@@ -11,7 +11,7 @@
 //! completed logs via `PgService` so `PageHooks` updates
 //! `"OnCallDutyPolicyExecutionLogTimeline"`. A try that fails is made again
 //! (`OnCallPolicyRunRetry`). Beside it, the notifications that did not go out yet are sent
-//! again ([`send_again`]).
+//! again ([`send_again`]), and the summaries of those that were held go out ([`summaries`]).
 
 use crate::escalation::TestedKind;
 use crate::live_notifications::{
@@ -47,14 +47,18 @@ use sqlx::postgres::PgRow;
 use sqlx::{PgExecutor, PgPool, Postgres, Row, Transaction};
 use std::collections::{HashMap, HashSet};
 use std::time::Duration;
+use tokio::sync::Notify;
 use uuid::Uuid;
 
 mod execution;
 mod send_again;
 mod stuck_notifications;
+mod summaries;
 
 pub(crate) use execution::load_cover_page_record;
 use execution::process_single_user_on_call_log;
+#[cfg(test)]
+pub(crate) use send_again::every_because;
 pub use stuck_notifications::{
     run_stuck_notification_check, settle_notifications_stuck_before_the_check,
     settle_stuck_notifications, write_notification_status_while_still,
@@ -122,6 +126,8 @@ pub struct UserOnCallPendingReport {
     pub notifications_sent_again: u64,
     /// Notifications that did not go out, and are not sent again.
     pub notifications_given_up: u64,
+    /// Summaries of held messages that were due.
+    pub summaries_begun: u64,
 }
 
 impl UserOnCallPendingReport {
@@ -134,6 +140,7 @@ impl UserOnCallPendingReport {
         self.failed += other.failed;
         self.notifications_sent_again += other.notifications_sent_again;
         self.notifications_given_up += other.notifications_given_up;
+        self.summaries_begun += other.summaries_begun;
     }
 
     /// Total logs touched across all outcomes.
@@ -144,6 +151,7 @@ impl UserOnCallPendingReport {
             .saturating_add(self.claims_recovered)
             .saturating_add(self.notifications_sent_again)
             .saturating_add(self.notifications_given_up)
+            .saturating_add(self.summaries_begun)
     }
 }
 
@@ -451,10 +459,10 @@ async fn settle_in_flight_claim(
 }
 
 /// Gives `claim` back, so that its rule runs again. When only the answer to the write was lost
-/// (`owed`), the rule's notifications are stored and nobody sends them: they go with it, and so
-/// do its lines about methods that cannot be used, which are "Error" as they are written; those
-/// of a fallback name the rules. `false` when it is another claim by now, or [`send_again`] sent
-/// one of them already.
+/// (`owed`), the rule's notifications are stored and nobody sends them: they go with it, those
+/// that were held too, and so do its lines about methods that cannot be used, which are "Error"
+/// as they are written; those of a fallback name the rules. `false` when it is another claim by
+/// now, or [`send_again`] sent one of them already, or a summary told of one.
 async fn give_back(
     pool: &PgPool,
     log_id: Uuid,
@@ -468,7 +476,8 @@ async fn give_back(
         sqlx::query(
             r#"DELETE FROM "UserOnCallLogTimeline"
                WHERE "userNotificationLogId" = $1 AND "createdAt" >= $3 AND "version" = 1
-                 AND (("status" = 'Sending' AND "userNotificationRuleId" IS NOT DISTINCT FROM $2)
+                 AND (("status" IN ('Sending', 'Held')
+                       AND "userNotificationRuleId" IS NOT DISTINCT FROM $2)
                       OR ("status" = 'Error'
                           AND ($2::uuid IS NULL OR "userNotificationRuleId" = $2)))"#,
         )
@@ -562,19 +571,28 @@ async fn load_record_title_and_severity(
 }
 
 /// Runs `UserOnCallLog:ExecutePendingExecutions` (`#14107`) until `has_passed()`: the rules that
-/// are due, and beside them the notifications that did not go out yet. One failing does not
-/// keep the other from running.
+/// are due, and beside them the notifications that did not go out yet, and the summaries of
+/// those that were held. One failing does not keep the others from running.
 pub async fn execute_pending_user_on_call_logs(
     deps: UserOnCallPendingDeps<'_>,
     now: DateTime<Utc>,
     has_passed: &(dyn Fn() -> bool + Sync),
 ) -> Result<UserOnCallPendingReport, DomainError> {
-    let (rules, again) = tokio::join!(
-        run_the_rules_due(&deps, now, has_passed),
-        send_again::send_what_is_due_again(&deps, has_passed)
-    );
+    let is_done = Notify::new();
+    let the_rest = async {
+        let done = tokio::join!(
+            run_the_rules_due(&deps, now, has_passed),
+            send_again::send_what_is_due_again(&deps, has_passed)
+        );
+        is_done.notify_one();
+        done
+    };
+    let ((rules, again), held) =
+        tokio::join!(the_rest, summaries::send_what_was_held(&deps, &is_done));
     let mut report = rules?;
-    report.add(&again.map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?);
+    for beside in [again, held] {
+        report.add(&beside.map_err(|e| DomainError::ServiceUnavailable(e.to_string()))?);
+    }
     Ok(report)
 }
 

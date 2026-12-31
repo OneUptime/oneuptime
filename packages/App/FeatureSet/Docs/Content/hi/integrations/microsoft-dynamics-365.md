@@ -152,7 +152,7 @@ Dynamics 365 → OneUptime टेम्पलेट, घटनाओं के �
 हर टेम्पलेट को बस यह बताना होता है कि कौन सी पंक्ति बदली। कुछ भी करने से पहले वह उस पंक्ति को Dynamics 365 से दोबारा पढ़ता है, इसलिए वह केस का शीर्षक, स्टेटस या लिंक कभी अनुरोध से नहीं लेता, और उसे फ़र्क नहीं पड़ता कि दोनों में से कौन भेजता है।
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate फ़्लो
 [Power Automate](https://make.powerautomate.com) में **Microsoft Dataverse** ट्रिगर **When a row is added, modified or deleted** के साथ एक **Automated cloud flow** बनाएं, नीचे की तरह सेट करें, और **Scope** को **Organization** पर सेट करें। बिल्ट-इन **HTTP** एक्शन जोड़ें: **Method** `POST`, **URI** में वर्कफ़्लो का URL, एक `Content-Type: application/json` हेडर, और नीचे की बॉडी, जिसमें पंक्ति का ID ट्रिगर के डायनामिक कंटेंट से चुना गया हो।
 
 | टेम्पलेट | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Dynamics 365 → OneUptime टेम्पलेट, घटनाओं के �
 | केस के नोट घटना / अलर्ट पर निजी नोट के रूप में जोड़ें | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 सिर्फ़ कुछ केस भेजने के लिए ट्रिगर का **Filter rows** इस्तेमाल करें, जैसे High प्राथमिकता वाले केस के लिए `prioritycode eq 1`। बॉडी पंक्ति को `PrimaryEntityId` के रूप में बताती है, जैसे Dataverse वेबहुक बताता है: टेम्पलेट खुद पंक्ति को Dynamics 365 से फिर से पढ़ते हैं।
-@tab Dataverse webhook
+@tab Dataverse वेबहुक
 URL को [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) से रजिस्टर करें: **Register New WebHook**, **HttpHeader** ऑथेंटिकेशन और अपने एक हेडर के साथ; URL खुद ही सीक्रेट है। फिर नीचे के हर इवेंट के लिए उस पर एक स्टेप रजिस्टर करें, **Event Pipeline Stage of Execution** को **PostOperation** पर और **Execution Mode** को **Asynchronous** पर रखकर।
 
 | टेम्पलेट | Message | Primary Entity | Filtering Attributes |
@@ -226,15 +226,15 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 | कॉन्स्टेंट | टेम्पलेट, और ब्लॉक | क्या नियंत्रित करता है |
 | --- | --- | --- |
-| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Create a Dynamics 365 case — `prepare-case-1` | प्रोजेक्ट की गंभीरताएं उनके क्रम के हिसाब से केस प्राथमिकताओं में बांटी जाती हैं: सबसे गंभीर High केस (`1`) खोलती है, सबसे कम गंभीर Low (`3`), और बीच वाली Normal (`2`)। प्राथमिकता खुद चुनने के लिए किसी गंभीरता को नाम से, छोटे अक्षरों में, सूचीबद्ध करें, जैसे `{ 'major incident': 1 }`। `DEFAULT_PRIORITY` (`2`) उस गंभीरता के लिए है जो प्रोजेक्ट की सूची में नहीं है, या ऐसे प्रोजेक्ट के लिए जिसमें सिर्फ़ एक गंभीरता हो। |
-| `CASE_ORIGIN`, `CASE_TYPE` | Create a Dynamics 365 case — `prepare-case-1` | नए केस का `caseorigincode` (`3`, Web) और `casetypecode` (`2`, Problem)। कोई दूसरा कॉलम सेट करने के लिए उसे उसी स्क्रिप्ट में `CASE` में, उसके लॉजिकल नाम से, जोड़ें। |
-| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | Case टेबल की अपनी सीमाएं, 200 और 2000 अक्षर। कितना भी कटे, विवरण में OneUptime का वापसी लिंक बना रहता है। अगर आपकी Case टेबल ज़्यादा की अनुमति देती है, तो इन्हें बढ़ाएं। |
-| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | कॉन्फ़िगरेशन आइटम वाले कॉलम में कौन-सा प्रभावित संसाधन जाता है: सूची की पहली किस्म जिससे रिकॉर्ड जुड़ा है, और उस किस्म में नाम के क्रम से पहला। सूची डैशबोर्ड के क्रम पर चलती है, पहले होस्ट, और मॉनिटर को आखिर में रखा गया है, इसलिए किसी Kubernetes क्लस्टर पर नज़र रखने वाले मॉनिटर का केस क्लस्टर का नाम लेता है। यह एक बार, केस खुलते समय, चुना जाता है और 100 अक्षरों पर रुकता है। केस का विवरण हर हाल में हर प्रभावित संसाधन का नाम लेता है। |
-| `RESOLVED_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | वह स्टेटस जिससे सुलझा हुआ रिकॉर्ड अपना केस बंद करता है: `5` Problem Solved है, `1000` Information Provided। |
-| `STATE_TO_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | आपकी अपनी किसी सुलझी हुई स्थिति पर, स्थिति के नाम से, केस को किसी दूसरे सुलझे हुए स्टेटस से बंद करता है: `{ Closed: 1000 }` उसे Information Provided के रूप में बंद करता है। सिर्फ़ रिकॉर्ड के सुलझने पर उसका केस बदलता है: Researching जैसा कोई सक्रिय स्टेटस कभी सेट नहीं होता। |
-| `PRIORITY_RANK` | Create from a Dynamics 365 case — `prepare-incident-1`, `prepare-alert-1` | केस प्राथमिकता (`1` High, `2` Normal, `3` Low) को `0` (आपकी सबसे गंभीर गंभीरता), `1` या `2` (आपकी सबसे कम गंभीर) से मैप करता है। जो प्राथमिकताएं सूची में नहीं हैं, वे बीच में आती हैं। नए प्रोजेक्ट की दो अलर्ट गंभीरताओं के साथ Normal, Low बन जाता है, जब तक आप `2: 1` को `2: 0` में न बदलें। |
-| `ONLY_PRIORITIES` | Create from a Dynamics 365 case — `prepare-incident-1`, `prepare-alert-1` | खाली होने पर फ़्लो या वेबहुक का भेजा हर केस लेता है। `[1]` सिर्फ़ High प्राथमिकता वाले केस के लिए रिकॉर्ड बनाता है। |
-| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | Resolve when the Dynamics 365 case is resolved — `decide-state-1` | नाम से किसी केस स्टेटस को OneUptime स्थिति से, जैसे `{ Researching: 'Acknowledged' }`। वरना केस की स्थिति तय करती है: Resolved रिकॉर्ड को सुलझाता है। केस रद्द होने पर भी उसे सुलझाने के लिए `2: 'isResolvedState'` जोड़ें। |
+| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Dynamics 365 केस बनाएं — `prepare-case-1` | प्रोजेक्ट की गंभीरताएं उनके क्रम के हिसाब से केस प्राथमिकताओं में बांटी जाती हैं: सबसे गंभीर High केस (`1`) खोलती है, सबसे कम गंभीर Low (`3`), और बीच वाली Normal (`2`)। प्राथमिकता खुद चुनने के लिए किसी गंभीरता को नाम से, छोटे अक्षरों में, सूचीबद्ध करें, जैसे `{ 'major incident': 1 }`। `DEFAULT_PRIORITY` (`2`) उस गंभीरता के लिए है जो प्रोजेक्ट की सूची में नहीं है, या ऐसे प्रोजेक्ट के लिए जिसमें सिर्फ़ एक गंभीरता हो। |
+| `CASE_ORIGIN`, `CASE_TYPE` | Dynamics 365 केस बनाएं — `prepare-case-1` | नए केस का `caseorigincode` (`3`, Web) और `casetypecode` (`2`, Problem)। कोई दूसरा कॉलम सेट करने के लिए उसे उसी स्क्रिप्ट में `CASE` में, उसके लॉजिकल नाम से, जोड़ें। |
+| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Dynamics 365 केस बनाएं — `prepare-case-1` | Case टेबल की अपनी सीमाएं, 200 और 2000 अक्षर। कितना भी कटे, विवरण में OneUptime का वापसी लिंक बना रहता है। अगर आपकी Case टेबल ज़्यादा की अनुमति देती है, तो इन्हें बढ़ाएं। |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Dynamics 365 केस बनाएं — `prepare-case-1` | कॉन्फ़िगरेशन आइटम वाले कॉलम में कौन-सा प्रभावित संसाधन जाता है: सूची की पहली किस्म जिससे रिकॉर्ड जुड़ा है, और उस किस्म में नाम के क्रम से पहला। सूची डैशबोर्ड के क्रम पर चलती है, पहले होस्ट, और मॉनिटर को आखिर में रखा गया है, इसलिए किसी Kubernetes क्लस्टर पर नज़र रखने वाले मॉनिटर का केस क्लस्टर का नाम लेता है। यह एक बार, केस खुलते समय, चुना जाता है और 100 अक्षरों पर रुकता है। केस का विवरण हर हाल में हर प्रभावित संसाधन का नाम लेता है। |
+| `RESOLVED_CASE_STATUS` | Dynamics 365 केस को सुलझाएं — `plan-case-1` | वह स्टेटस जिससे सुलझा हुआ रिकॉर्ड अपना केस बंद करता है: `5` Problem Solved है, `1000` Information Provided। |
+| `STATE_TO_CASE_STATUS` | Dynamics 365 केस को सुलझाएं — `plan-case-1` | आपकी अपनी किसी सुलझी हुई स्थिति पर, स्थिति के नाम से, केस को किसी दूसरे सुलझे हुए स्टेटस से बंद करता है: `{ Closed: 1000 }` उसे Information Provided के रूप में बंद करता है। सिर्फ़ रिकॉर्ड के सुलझने पर उसका केस बदलता है: Researching जैसा कोई सक्रिय स्टेटस कभी सेट नहीं होता। |
+| `PRIORITY_RANK` | Dynamics 365 केस से बनाएं — `prepare-incident-1`, `prepare-alert-1` | केस प्राथमिकता (`1` High, `2` Normal, `3` Low) को `0` (आपकी सबसे गंभीर गंभीरता), `1` या `2` (आपकी सबसे कम गंभीर) से मैप करता है। जो प्राथमिकताएं सूची में नहीं हैं, वे बीच में आती हैं। नए प्रोजेक्ट की दो अलर्ट गंभीरताओं के साथ Normal, Low बन जाता है, जब तक आप `2: 1` को `2: 0` में न बदलें। |
+| `ONLY_PRIORITIES` | Dynamics 365 केस से बनाएं — `prepare-incident-1`, `prepare-alert-1` | खाली होने पर फ़्लो या वेबहुक का भेजा हर केस लेता है। `[1]` सिर्फ़ High प्राथमिकता वाले केस के लिए रिकॉर्ड बनाता है। |
+| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | Dynamics 365 केस सुलझने पर सुलझाएं — `decide-state-1` | नाम से किसी केस स्टेटस को OneUptime स्थिति से, जैसे `{ Researching: 'Acknowledged' }`। वरना केस की स्थिति तय करती है: Resolved रिकॉर्ड को सुलझाता है। केस रद्द होने पर भी उसे सुलझाने के लिए `2: 'isResolvedState'` जोड़ें। |
 | `MESSAGES` | हर Dynamics 365 → OneUptime टेम्पलेट — `read-event-1`, या `prepare-incident-1` और `prepare-alert-1` | वे इवेंट जिन पर टेम्पलेट काम करता है। संपादित नोट भी कॉपी करने के लिए नोट टेम्पलेट की सूची में `'Update'` जोड़ें: हर संपादन एक नया नोट बनता है। |
 | `MAX_NOTE_LENGTH` | नोट टेम्पलेट — `build-note-1`, `read-note-1` | हर एक का लिखा सबसे लंबा नोट: Dynamics 365 में 100,000 अक्षर, जो नोट की अपनी सीमा है, और OneUptime में 30,000। |
 
@@ -369,14 +369,14 @@ URL ठीक वैसा ही भेजा जाता है जैसा 
 इसे चालू करें, फिर Dynamics 365 से इसे कॉल करवाएं:
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate फ़्लो
 1. [Power Automate](https://make.powerautomate.com) में **Microsoft Dataverse** ट्रिगर **When a row is added, modified or deleted** के साथ एक **Automated cloud flow** बनाएं: **Change type** `Modified`, **Table name** `Cases`, **Scope** `Organization`, और **Select columns** `statecode,statuscode`, ताकि यह सिर्फ़ स्टेटस बदलाव पर चले।
 2. ट्रिगर से पंक्ति के ID के साथ `Cases` पर **Get a row by ID** जोड़ें: अपडेट में सिर्फ़ वे कॉलम होते हैं जो बदले।
 3. बिल्ट-इन **HTTP** एक्शन जोड़ें: **Method** `POST`, **URI** में वर्कफ़्लो का URL, हेडर `Content-Type: application/json` और `X-OneUptime-Secret: <your secret>`, और पंक्ति से बनी एक बॉडी: `oneuptimeIncidentId` लिंक कॉलम है `oneuptime-incident-` के बिना, जैसे `replace(<link column>, 'oneuptime-incident-', '')`, `ticketnumber` और `statecode` के साथ।
 4. फ़्लो सहेजें और उसे चालू करें।
 
-Microsoft Dataverse कनेक्टर प्रीमियम है: फ़्लो के मालिक को लाइसेंस चाहिए, और लाइसेंस खत्म होने पर फ़्लो रुक जाता है। डिलीवरी में आम तौर पर कुछ सेकंड लगते हैं।
-@tab Dataverse webhook
+Microsoft Dataverse कनेक्टर प्रीमियम है: फ़्लो के स्वामी को लाइसेंस चाहिए, और लाइसेंस खत्म होने पर फ़्लो रुक जाता है। डिलीवरी में आम तौर पर कुछ सेकंड लगते हैं।
+@tab Dataverse वेबहुक
 1. वर्कफ़्लो का URL [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook) से रजिस्टर करें: **Register New WebHook**, **HttpHeader** ऑथेंटिकेशन और हेडर `X-OneUptime-Secret` के साथ।
 2. `incident` पर **Update** संदेश के लिए एक स्टेप रजिस्टर करें, **Filtering Attributes** को आपके ज़रूरी कॉलम तक सीमित रखते हुए, **PostOperation** और **Asynchronous** के साथ।
 3. वर्कफ़्लो में पेलोड पढ़ें: यह प्लग-इन एक्ज़ीक्यूशन कॉन्टेक्स्ट है, जिसमें `InputParameters` `{key, value}` जोड़ियों की एक सूची है और बदली हुई पंक्ति `Target` के नीचे है। इसे पढ़ने का सबसे आसान तरीका **कस्टम JavaScript चलाएँ** ब्लॉक है।

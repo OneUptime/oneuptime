@@ -33,7 +33,7 @@ flowchart TB
     SignIn["Usted inicia sesión:<br/>contraseña, Google,<br/>Microsoft, clave de<br/>acceso o SSO"]
     Allow["Usted permite<br/>las notificaciones"]
     Register["La aplicación registra el<br/>dispositivo en cada uno<br/>de sus proyectos"]
-    Rules["Cada proyecto lista<br/>el dispositivo, con<br/>las reglas de guardia<br/>predeterminadas"]
+    Rules["Cada proyecto añade<br/>el dispositivo a su<br/>«Cómo contactarme»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -54,7 +54,7 @@ Con la autenticación en dos factores activada, escriba el código de seis dígi
 ### Permitir las notificaciones
 Cuando iOS pregunte si OneUptime On-Call puede enviarle notificaciones, toque **Permitir**.
 
-Después, la aplicación registra el iPhone o iPad en cada uno de sus proyectos. Cada proyecto lo lista entre sus dispositivos push, con las reglas de guardia predeterminadas, para que sus avisos le lleguen a partir de ahora.
+Después, la aplicación registra el iPhone o iPad en cada uno de sus proyectos. Cada proyecto lo lista entre sus dispositivos push y lo añade a su «Cómo contactarme», para que sus avisos le lleguen a partir de ahora.
 :::
 
 La aplicación muestra un proyecto a la vez: toque el nombre del proyecto en la parte superior de una pantalla para cambiar. Un proyecto que exige inicio de sesión único aparece como **SSO Required** en **Settings → Manage Projects** hasta que toque allí **Authenticate with SSO**.
@@ -102,7 +102,7 @@ Cuando iOS pregunte si OneUptime On-Call puede enviar alertas críticas, toque *
 Toque **Alarm Sound** bajo el interruptor. Además del sonido de alerta crítica propio del dispositivo, ofrece Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y va subiendo. Toque reproducir junto a un sonido para escucharlo. Después elija el volumen al que suena un aviso: 25 %, 50 %, 75 % o 100 %, el valor predeterminado.
 :::
 
-Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del dispositivo diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el dispositivo en silencio para oír lo que hará un aviso. La vista previa de la pantalla **Alarm Sound** suena al volumen del timbre, y no suena en silencio; un aviso real suena pese al modo silencio con el volumen que eligió.
+Solo suenan de todos modos los avisos de guardia, y solo los de pasos de «Cómo contactarme» en **Alerta crítica**, el valor predeterminado. Un paso en **Estándar** sigue los ajustes del dispositivo diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el dispositivo en silencio para oír lo que hará un aviso. La vista previa de la pantalla **Alarm Sound** suena al volumen del timbre, y no suena en silencio; un aviso real suena pese al modo silencio con el volumen que eligió.
 
 > [!NOTE]
 > Las alertas críticas necesitan OneUptime On-Call 1.5.0 o posterior del App Store. Las versiones anteriores se compilaron sin el permiso de Apple para alertas críticas, así que iOS nunca les ofreció el interruptor.
@@ -122,7 +122,7 @@ Active **Biometric Unlock** en **Settings** dentro de la aplicación, y le pedir
 ## Actualizar, cerrar sesión o eliminar la aplicación
 
 - **Actualizar.** El App Store actualiza la aplicación; también puede actualizarla desde su cuenta en el App Store. La versión de la aplicación aparece al final de su pantalla **Settings**.
-- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el dispositivo de sus dispositivos push en cada proyecto, junto con sus reglas de guardia. Si vuelve a iniciar sesión, vuelve con las reglas predeterminadas.
+- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el dispositivo de sus dispositivos push en cada proyecto, junto con sus pasos en «Cómo contactarme». Si vuelve a iniciar sesión, vuelve con los pasos predeterminados.
 - **Eliminar.** Mantenga pulsado el icono de la aplicación y toque **Eliminar app** y luego **Eliminar app** otra vez para confirmar. Si seguía con la sesión iniciada, el dispositivo sigue en su lista hasta que falla un push hacia él: OneUptime lo marca entonces como **No recibe notificaciones**. Si reinstala la aplicación e inicia sesión, esa entrada suele volver, con sus reglas; si ya no usa el dispositivo, elimine la entrada con **Eliminar**.
 
 ## Solución de problemas

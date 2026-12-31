@@ -85,7 +85,13 @@ const makeSite: MakeSiteFunction = (
     childSiteCount: 0,
     deviceCount: 0,
     deviceStats: emptyDeviceHealthCounts(),
-    unitStats: { totalUnits: 0, operationalUnits: 0 },
+    monitorStats: emptyDeviceHealthCounts(),
+    unitStats: {
+      totalUnits: 0,
+      operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
+    },
     uptimePercent: null,
     dailyUptimePercent: null,
     isUnderMaintenance: false,
@@ -352,7 +358,12 @@ describe("siteTopologyHealthState", () => {
     expect(
       siteTopologyHealthState(
         makeSite("region", {
-          unitStats: { totalUnits: 200, operationalUnits: 196 },
+          unitStats: {
+            totalUnits: 200,
+            operationalUnits: 196,
+            degradedUnits: 0,
+            offlineUnits: 4,
+          },
         }),
       ),
     ).toBe("degraded");
@@ -384,7 +395,12 @@ describe("siteTopologyHealthState", () => {
     expect(
       siteTopologyHealthState(
         makeSite("region", {
-          unitStats: { totalUnits: 10, operationalUnits: 0 },
+          unitStats: {
+            totalUnits: 10,
+            operationalUnits: 0,
+            degradedUnits: 0,
+            offlineUnits: 10,
+          },
         }),
       ).valueOf(),
     ).not.toBe("down");
@@ -423,7 +439,12 @@ describe("siteTopologyHealthState", () => {
    */
   test("a row with no deviceStats at all still classifies from the site rollup", () => {
     const legacyRow: SiteChildView = makeSite("legacy", {
-      unitStats: { totalUnits: 4, operationalUnits: 1 },
+      unitStats: {
+        totalUnits: 4,
+        operationalUnits: 1,
+        degradedUnits: 0,
+        offlineUnits: 3,
+      },
     });
     delete (legacyRow as unknown as { deviceStats?: DeviceHealthCounts })
       .deviceStats;

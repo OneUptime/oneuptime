@@ -7,7 +7,7 @@ Sicurezza dei dati conosce 143 tipi di dati sensibili: numeri di carta, conti ba
 - [Campi e colonne](#campi-e-colonne): Come viene giudicata un'intera colonna o un intero attributo.
 - [Nomi e indirizzi stradali nel testo libero](#nomi-e-indirizzi-stradali-nel-testo-libero): Il piccolo modello all'interno dello scanner e i suoi punteggi.
 - [Ogni tipo di dati](#tipi-di-dati-integrati): Tutti i 143, per categoria.
-- [I tuoi tipi di dati](#i-tuoi-tipi-di-dati): ID dei dipendenti, numeri di polizza e la casella Testalo.
+- [I tuoi tipi di dati](#i-tuoi-tipi-di-dati): ID dei dipendenti, numeri di polizza, Descrivilo e la casella Testalo.
 - [I tipi di dati che trova OneUptime AI](#i-tipi-di-dati-che-trova-oneuptime-ai): I tuoi tipi di dati, trovati nei campi che nessun rilevatore ha saputo classificare.
 - [I verdetti di OneUptime AI](#i-verdetti-di-oneuptime-ai): Un verdetto su ogni risultato che ti aspetta, con le decisioni del tuo team come precedenti.
 :::

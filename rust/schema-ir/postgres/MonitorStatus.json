@@ -59,7 +59,8 @@
       "MonitorAdmin",
       "MonitorMember",
       "MonitorViewer",
-      "ReadProjectMonitorStatus"
+      "ReadProjectMonitorStatus",
+      "ProjectUser"
     ],
     "update": [
       "ProjectOwner",
@@ -238,7 +239,8 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus"
+          "ReadProjectMonitorStatus",
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -518,7 +520,8 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus"
+          "ReadProjectMonitorStatus",
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -821,7 +824,8 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus"
+          "ReadProjectMonitorStatus",
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -874,7 +878,8 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus"
+          "ReadProjectMonitorStatus",
+          "ProjectUser"
         ],
         "update": [
           "ProjectOwner",
@@ -926,7 +931,8 @@
           "MonitorAdmin",
           "MonitorMember",
           "MonitorViewer",
-          "ReadProjectMonitorStatus"
+          "ReadProjectMonitorStatus",
+          "ProjectUser"
         ],
         "update": []
       },

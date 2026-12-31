@@ -1071,6 +1071,9 @@ describe("#11416: what the notification logs tell apart, Who Was Told tells apar
         OnCallTestPageDeliveryStatus.NotAnswered,
       [NotificationLogStatusMeaning.NotSent]:
         OnCallTestPageDeliveryStatus.Failed,
+      // It told nobody anything, and the server leaves it out of the answer.
+      [NotificationLogStatusMeaning.NotNeeded]:
+        OnCallTestPageDeliveryStatus.Failed,
       [NotificationLogStatusMeaning.Unknown]:
         OnCallTestPageDeliveryStatus.Failed,
     };

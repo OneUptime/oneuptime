@@ -168,7 +168,7 @@ flowchart TB
 - **En överordnad monitor som är nere.** På en monitors sida **Konfiguration → Beroenden** anger **Beror på monitorer** de monitorer den är beroende av. Så länge någon av dem har en status som står i **Undertryck när överordnad status är** (vilken offline-status som helst, om fältet lämnas tomt), öppnar monitorn inga incidenter eller larm. Dess status ändras fortfarande, och det som är öppet löses fortfarande.
 - **Schemalagt underhåll.** En monitor i en underhållshändelse som pågår kontrolleras inte, så dess kriterier körs inte. Se [Schemalagt underhåll – Översikt](/docs/scheduled-maintenance/index).
 
-För att se hur en kontroll bedömdes öppnar du monitorns **Översikt**: kortet **Monitor-sammanfattning** visar vilket kriterium som matchade och vad varje kriterium gjorde, även en incident som hoppades över eftersom en redan var öppen.
+För att se hur en kontroll bedömdes öppnar du monitorns **Översikt**: kortet **Monitor-sammanfattning** visar vilket kriterium som matchade och vad varje kriterium gjorde, även en incident som hoppades över eftersom en redan var öppen. På en monitor som kontrollerar mätvärden (en mätvärdesmonitor, eller en monitor för en värd, Kubernetes, Docker, Proxmox eller annan infrastruktur) ritar kortet överst i översikten mätvärdena i ett diagram, med varje kriteriums värde som en linje, så att du ser hur nära de är att matcha.
 
 ## Vem som får besked när den går ner
 
@@ -185,7 +185,7 @@ Det tar fram kedjan som en riktig incident eller ett riktigt larm gör: med proj
 | **Privat** | Varför den är privat: en sekretessregel eller kriterierna. En privat incident visas inte på någon statussida och meddelar inga prenumeranter, och bara dess ägare, Projektägarna och Projektadministratörerna kan se den. |
 | **Etikettregler** | Etikettreglerna vars etiketter ändrar vilka jourregler som larmar. |
 | **Jourregler** | Jourreglerna som matchar den. För en regel som matchar vem som äger ett larm står det vilken ägare som får den att matcha. |
-| **Jourpolicy** | Varje policy som de reglerna kör: vem dess första eskaleringsregel når just nu och hur, och vem den inte når, och varför. |
+| **Jourpolicy** | Varje policy som de reglerna kör: vem dess första och senare eskaleringsregler når just nu och hur, om den upprepas, och vem den inte når, och varför. |
 | **Statussidor** | Statussidorna som visar den, var och en med den monitorgrupp som sidan visar monitorn genom. |
 | **Chattkanaler** | Matchande aviseringsregler för Slack, Microsoft Teams, Mattermost och Matrix som skickar meddelanden vid statusändringar, incidenter eller larm. |
 | **Grupperingsregel** | Larm- eller incidentgrupperingsregeln som grupperar den i en episod, och vem episoden larmar: episodjourreglerna som matchar den, episodetikettreglerna vars etiketter får dem att matcha, och varje policy den larmar genom, med vem den policyn når just nu. Raden säger också vem episodens eget e-postmeddelande om skapandet når, vilka ägarregler för episoder som lägger till dess ägare och vilka aviseringsregler för chatt som skriver om den. En regel som öppnar episoden först när flera matchande incidenter eller larm pågår säger hur många. När **Avisera om episoden i stället för varje larm** är påslaget i en larmgrupperingsregel säger raden också att larmen i episoden inte själva larmar någon, skickar e-post till ägare eller publicerar något i chatten. När **Visa episoder på statussida** är påslaget i en incidentgrupperingsregel säger raden också vilka statussidor som visar episoden, eller att ingen gör det eftersom den är privat. |
@@ -251,6 +251,25 @@ När en utvärdering tar för lång tid för sin monitor varnar sammanfattningen
 
 En tiondel ger en monitor utrymme att växa tiofaldigt innan dess kontroller krockar och hamnar på efterkälken, så att du får veta det tidigt. Under 5 sekunder är en kontroll okej hur stor den än är: att bedöma 16 000 serier tar ungefär 2,5 sekunder. Över en minut håller den en worker och de databaser den läser så länge, oavsett intervall. Gör den snabbare genom att snäva in frågornas filter, gruppera efter färre attribut eller kontrollera den mer sällan.
 
+## När sonder kontrollerar
+
+En sond kontrollerar inte alla sina monitorer i samma ögonblick. Varje monitor har sin egen minut i sitt intervall, beräknad utifrån monitorns ID: en som kontrolleras var 5:e minut kan kontrolleras kl. :01, :06 och :11, en annan kl. :03, :08 och :13. Därför har en sond ungefär lika många monitorer att kontrollera från minut till minut, i stället för alla som kontrolleras var 15:e minut på en gång fyra gånger i timmen. Minuten förblir densamma när OneUptime startar om och efter en uppgradering, och alla sonder för en monitor kontrollerar den i samma minut, så att de kan enas om dess status.
+
+Varje monitor behåller sitt intervall: dess kontroller ligger exakt lika långt isär som förut. Det som flyttas är när i intervallet de körs, och det med mindre än en timme: en monitor som kontrolleras varje dag kontrolleras under den första timmen efter midnatt UTC. En monitor som kontrolleras varje minut har ingen annan minut att flytta till, och för den ändras inget. Monitorns **Översikt** visar när dess nästa kontroll ska köras.
+
+Vill du att en monitor kontrolleras på exakta tider anger du dess intervall via [API:et](/docs/api-reference/api-reference) eller [Terraform](/docs/terraform/quick-start) som ett cron-uttryck som nämner dem, i UTC. OneUptime följer det exakt som det är skrivet:
+
+| Cron-uttryck | När monitorn kontrolleras |
+| --- | --- |
+| `0,15,30,45 * * * *` | Varje timme kl. :00, :15, :30 och :45 |
+| `0 0-23 * * *` | Varje timme, på hel timme |
+| `0 0 * * 0-6` | Varje dag kl. 00:00 |
+| `0 9 * * 1-5` | Måndag till fredag kl. 09:00 |
+
+Ett uttryck som bara säger hur ofta sprids ut, eftersom det är vad intervallistan i instrumentpanelen anger: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` eller `0 0 * * *`.
+
+Direkt efter en uppgradering till en version av OneUptime som sprider ut dessa kontroller kontrolleras varje monitor en gång till vid den tid som det gamla schemat hade satt för den, och därefter i sin egen minut.
+
 ## När telemetrimonitorer kontrollerar
 
 Monitorer som läser telemetri, till exempel logg-, mät-, spårnings-, Kubernetes-, värd- och Docker-monitorer, kontrolleras inte alla i samma ögonblick. Var och en har sitt eget ögonblick i sitt intervall, beräknat utifrån monitorns ID: en monitor som kontrolleras varje minut körs i samma sekund varje minut, en som kontrolleras var 5:e minut i samma ögonblick av varje 5-minutersintervall, och en som kontrolleras varje timme eller mer sällan inom de första 5 minuterna av den timme eller dag som intervallet anger. Ögonblicket förblir detsamma när OneUptime startar om och på varje server, så telemetrilagret läses lite i taget under minuten i stället för av alla monitorer på en gång.
@@ -308,6 +327,7 @@ Listan är en ordning. Där monitorer visas tillsammans vinner den status som st
 | Listan **Monitorer** | Varje monitors aktuella status. **Ej operativ** listar monitorerna med vilken status som helst utom den fungerande, med en röd siffra bredvid. Monitorer med avstängd övervakning är utelämnade: ingenting kontrollerar dem, och **Inaktiverad** listar dem. **Inaktiverad** ligger under **Alla monitorer** i sidomenyn, med en grå siffra: att stänga av övervakningen är ett val, inte ett fel. Bredvid **Ej operativ**, under **Uppmärksamhet krävs**, listar **Sonder frånkopplade** monitorerna vars aktiverade sonder alla är frånkopplade, och **Ingen sond aktiverad** monitorerna som ingen aktiverad sond kontrollerar: deras sonder är alla inaktiverade, eller så har de inga. |
 | Statussidor | Färgen på varje rad och dess tillgänglighet: bara statusarna i sidans **Räknas som driftstopp** räknas mot den. En ny statussida börjar med alla statusar utom den fungerande. Se [Välj vad sidan visar](/docs/status-pages/index#välja-vad-som-visas-på-sidan). |
 | Monitorgrupper | Gruppens status: den värsta bland dess monitorer. Se [Monitorgrupper](/docs/monitor/monitor-groups). |
+| Nätverksplatser | Hälsan för platsen som monitorn finns på, där dess status räknas bredvid nätverksenheterna. Se [Monitorer på en plats](/docs/monitor/network-sites#monitorer-på-en-plats). |
 | SLO:er | Det driftstopp ett SLO räknar, utifrån dess egen lista över statusar. Se [Vilka statusar som räknas som driftstopp](/docs/slo/introduction#vilka-statusar-som-räknas-som-driftstopp). |
 | Beroenden | Om en överordnad monitor håller tillbaka incidenter och larm för monitorerna som beror på den: som standard, så länge den har en offline-status. |
 

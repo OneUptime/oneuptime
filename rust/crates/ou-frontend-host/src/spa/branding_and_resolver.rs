@@ -370,6 +370,9 @@ pub struct PublicDashboardDocumentMeta {
     pub description: String,
     /// Theme head setting (`light` | `dark` | `system`: `getDashboardThemeHead(theme).setting`).
     pub theme: String,
+    /// Whether anyone may view the dashboard without signing in, entering a master password,
+    /// or matching an IP allowlist.
+    pub is_open_to_everyone: bool,
     /// Whether this dashboard is missing or private (`404`: Node's `PUBLIC_PAGE_NOT_FOUND`).
     pub is_private_or_missing: bool,
 }

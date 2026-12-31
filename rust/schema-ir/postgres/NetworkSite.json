@@ -550,7 +550,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Whats the current rolled-up status ID of this site? Computed from the devices and child sites below it.",
+      "description": "Whats the current rolled-up status ID of this site? Computed from the network devices and monitors at this site and at every site below it.",
       "title": "Current Monitor Status ID"
     },
     {
@@ -756,7 +756,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "How this site's status is derived from the devices beneath it: WorstStatus (any device offline makes the site offline) or PercentThreshold (the share of devices that are down decides).",
+      "description": "How this site's status is derived from the devices and monitors beneath it: WorstStatus (any of them offline makes the site offline) or PercentThreshold (the share of them that is down decides).",
       "title": "Health Rollup Policy",
       "defaultOnCreate": true,
       "allowedValues": [
@@ -1368,7 +1368,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "With the PercentThreshold rollup policy: the share of reporting devices beneath this site that must be non-operational before the site itself is marked offline. Below it (but above zero) the site is degraded.",
+      "description": "With the PercentThreshold rollup policy: the share of the reporting devices and monitors beneath this site that must be non-operational before the site itself is marked offline. Below it (but above zero) the site is degraded.",
       "title": "Offline Threshold (%)",
       "defaultOnCreate": true
     },
@@ -1934,7 +1934,7 @@
       "joinTable": null,
       "nullable": true,
       "onDelete": "SET NULL",
-      "description": "Whats the current rolled-up status of this site? Computed from the devices and child sites below it.",
+      "description": "Whats the current rolled-up status of this site? Computed from the network devices and monitors at this site and at every site below it.",
       "title": "Current Monitor Status",
       "manyToOneRelationColumn": "currentMonitorStatusId",
       "accessControl": {
@@ -2335,7 +2335,7 @@
       "synchronize": true
     }
   ],
-  "tableDescription": "Self-nesting sites (Account Type -> Region / Franchisee -> Market -> Unit) that group Network Devices into a drill-down hierarchy with a persisted health rollup.",
+  "tableDescription": "Self-nesting sites (Account Type -> Region / Franchisee -> Market -> Unit) that group Network Devices and Monitors into a drill-down hierarchy with a persisted health rollup.",
   "recordsInSentence": "network sites",
   "fieldOrder": [
     "_id",

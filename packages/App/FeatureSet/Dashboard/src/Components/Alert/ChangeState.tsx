@@ -32,10 +32,7 @@ import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
-import { Black } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
-import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import AlertNoteTemplate from "Common/Models/DatabaseModels/AlertNoteTemplate";
 import {
   getStateChangeFormFields,
@@ -46,12 +43,20 @@ import {
   BulkStateChangeNoteType,
   toBulkStateChangeNoteTemplate,
 } from "../../Utils/BulkStateChange";
+import {
+  EVENT_STATE_ROW_AUTHOR_SELECT,
+  EventOpenedBy,
+  EventStateEntry,
+  getEventStateEntries,
+} from "../../Utils/EventStateSteps";
 import EventStatusPanel, {
   EventPanelAction,
   EventStateAction,
-  EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { getEventHeaderStates } from "../EventView/EventHeaderStates";
+import { EventStateKind } from "../EventView/EventStateKinds";
 import { loadAlertSeverityOptions } from "../EventView/EventSeverityLoader";
 import { EventSeverityOption } from "../EventView/EventSeverityPicker";
 import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
@@ -68,6 +73,7 @@ import { getDeclareIncidentFromAlertAction } from "./DeclareIncidentFromAlert";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
+import { ONLY_FOR_LABELS_SELECT, RecordLabels } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import { getEventEndDateForCurrentState } from "../../Utils/EventDuration";
 import {
@@ -94,9 +100,22 @@ export interface ComponentProps {
    */
   states?: Array<AlertState> | undefined;
   stateTimeline?: Array<AlertStateTimeline> | undefined;
+  /*
+   * The alert's labels, as the page read them: a state that is only for
+   * others is none of its buttons, not in its menu and no step of its track
+   * (Common/Utils/StateLabels, #13775). Without them every state is.
+   */
+  labels?: RecordLabels;
   eventNumber?: string | undefined;
-  title?: string | undefined;
   eventStartsAt?: Date | undefined;
+  /*
+   * What the strip of states says under its first state and under the one
+   * that answered the alert: who raised it, how long impact had gone on by
+   * then, and how long after paging it was answered.
+   */
+  openedBy?: EventOpenedBy | undefined;
+  impactStartedAt?: Date | undefined;
+  firstPagedAt?: Date | undefined;
   severity?:
     | { id?: string | undefined; name: string; color: Color }
     | undefined;
@@ -113,7 +132,7 @@ export interface ComponentProps {
    * badge beside it.
    */
   aiInvestigationVerdict?: AIRunHumanVerdict | null | undefined;
-  // Context shown under the header pills ("Created", "Monitor", "Episode").
+  // Facts shown under the strip of states ("Owners", "Episode").
   facts?: Array<EventStatusFact> | undefined;
   /*
    * Actions beside the state actions that change no state - Join call, when
@@ -147,15 +166,16 @@ export interface ComponentProps {
  */
 export const AlertStatePlaceholder: FunctionComponent = (): ReactElement => {
   /*
-   * Acknowledge, Resolve and Declare Incident; how long, the owners, the
-   * monitor and the episode.
+   * Acknowledge and Resolve, with Declare Incident and Add Note beside them;
+   * the owners and the episode.
    */
   return (
     <EventHeaderSkeleton
       testId="alert-state-placeholder"
       loadingText="Loading alert status"
-      buttonCount={3}
-      factCount={4}
+      buttonCount={2}
+      quietActionCount={2}
+      factCount={2}
     />
   );
 };
@@ -275,6 +295,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
           color: true,
           order: true,
           isArchived: true,
+          ...ONLY_FOR_LABELS_SELECT,
         },
         sort: {
           order: SortOrder.Ascending,
@@ -299,6 +320,7 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
             _id: true,
             alertStateId: true,
             startsAt: true,
+            ...EVENT_STATE_ROW_AUTHOR_SELECT,
           },
           sort: {
             startsAt: SortOrder.Ascending,
@@ -397,12 +419,6 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
       stateId: stateId,
     });
   };
-
-  const resolvedState: AlertState | undefined =
-    ResolvedStateUtil.getResolvedState({
-      list: StateListType.AlertState,
-      states: alertStates,
-    }) || undefined;
 
   const resolvedStateIds: Array<string> = ResolvedStateUtil.getResolvedStateIds(
     {
@@ -546,20 +562,18 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     setShowModal(true);
   };
 
+  const actions: Array<EventStateAction> = getEventHeaderStateActions({
+    kind: EventStateKind.Alert,
+    states: alertStates,
+    currentStateId: currentAlertState?.id?.toString(),
+    labels: props.labels,
+    translator: translator,
+  });
+
   useEventTriageShortcuts({
     isEnabled: !isLoading && !error && !showModal && !isAcknowledging,
-    onAcknowledge:
-      canChangeState && acknowledgedState?.id && !isAcknowledged
-        ? () => {
-            openModalForState(acknowledgedState.id!.toString());
-          }
-        : undefined,
-    onResolve:
-      canChangeState && resolvedState?.id && !isResolved
-        ? () => {
-            openModalForState(resolvedState.id!.toString());
-          }
-        : undefined,
+    stateActions: canChangeState ? actions : [],
+    onStateAction: openModalForState,
     onPostUpdate: props.onPostUpdate,
   });
 
@@ -599,47 +613,12 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     );
   }
 
-  const getActions: () => Array<EventStateAction> =
-    (): Array<EventStateAction> => {
-      if (isResolved) {
-        return [];
-      }
-
-      const actions: Array<EventStateAction> = [];
-
-      if (acknowledgedState && !isAcknowledged) {
-        actions.push({
-          stateId: acknowledgedState.id?.toString() || "",
-          label: "Acknowledge",
-          icon: IconProp.Check,
-          buttonStyle: ButtonStyleType.PRIMARY,
-          id: "alert-acknowledge-btn",
-          shortcutKey: "A",
-        });
-
-        if (resolvedState) {
-          actions.push({
-            stateId: resolvedState.id?.toString() || "",
-            label: "Resolve",
-            icon: IconProp.CheckCircle,
-            buttonStyle: ButtonStyleType.OUTLINE,
-            id: "alert-resolve-btn",
-            shortcutKey: "R",
-          });
-        }
-      } else if (resolvedState) {
-        actions.push({
-          stateId: resolvedState.id?.toString() || "",
-          label: "Resolve",
-          icon: IconProp.CheckCircle,
-          buttonStyle: ButtonStyleType.PRIMARY,
-          id: "alert-resolve-btn",
-          shortcutKey: "R",
-        });
-      }
-
-      return actions;
-    };
+  const stateEntries: Array<EventStateEntry> = getEventStateEntries(
+    alertStateTimelines,
+    (row: AlertStateTimeline): ObjectID | undefined => {
+      return row.alertStateId;
+    },
+  );
 
   const durationStartsAt: Date | undefined =
     props.eventStartsAt || alertStateTimelines[0]?.startsAt;
@@ -652,21 +631,11 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
    * duration runs to when it was resolved this time.
    */
   const resolvedAt: Date | undefined = getEventEndDateForCurrentState(
-    alertStateTimelines.map((timeline: AlertStateTimeline) => {
-      return {
-        stateId: timeline.alertStateId?.toString(),
-        startsAt: timeline.startsAt,
-      };
-    }),
+    stateEntries,
     resolvedStateIds,
   );
 
   if (isResolved && resolvedAt) {
-    /*
-     * "Lasted", not "Resolved in": this runs to the CURRENT resolution,
-     * while the stat bar's "Resolved in" counts to the FIRST one, so a
-     * reopened alert would show one label with two different numbers.
-     */
     durationPrefix = translationKey("Lasted");
     durationEndsAt = resolvedAt;
   }
@@ -751,14 +720,11 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
     <Fragment>
       {liveRegion}
       <EventStatusPanel
-        states={alertStates.map((state: AlertState): EventStateItem => {
-          return {
-            id: state.id?.toString() || "",
-            name: state.name || "",
-            color: state.color || Black,
-            order: state.order,
-            isArchived: Boolean(state.isArchived),
-          };
+        states={getEventHeaderStates<AlertState>({
+          states: alertStates,
+          labels: props.labels,
+          currentStateId: currentAlertState?.id?.toString(),
+          timeline: stateEntries,
         })}
         stateList={StateListType.AlertState}
         /*
@@ -779,7 +745,20 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
           ),
         )}
         identifier={props.eventNumber}
-        title={props.title}
+        progress={{
+          entries: stateEntries,
+          startWords: "created",
+          startedAt: durationStartsAt,
+          openedBy: props.openedBy,
+          impactStartedAt: props.impactStartedAt,
+          firstPagedAt: props.firstPagedAt,
+          answeredStateIds: alertStates
+            .map((state: AlertState): string => {
+              return state.id?.toString() || "";
+            })
+            .filter(isAcknowledgedStateId),
+          resolvedStateIds: resolvedStateIds,
+        }}
         currentStateId={currentAlertState?.id?.toString()}
         severity={props.severity}
         severityPicker={
@@ -812,15 +791,11 @@ const ChangeAlertState: FunctionComponent<ComponentProps> = (
         durationPrefix={durationPrefix}
         durationStartsAt={durationStartsAt}
         durationEndsAt={durationEndsAt}
-        actions={getActions()}
-        onActionClick={(stateId: string) => {
-          openModalForState(stateId);
-        }}
+        actions={actions}
+        onActionClick={openModalForState}
+        onStateSelect={openModalForState}
         isDisabled={isAcknowledging}
         secondaryActions={secondaryActions}
-        onStateSelect={(stateId: string) => {
-          openModalForState(stateId);
-        }}
         facts={props.facts}
         headerNoticeTone="ai"
         headerNotice={

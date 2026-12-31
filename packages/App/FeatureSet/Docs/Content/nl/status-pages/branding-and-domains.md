@@ -67,7 +67,7 @@ Uw aangepaste CSS en HTML gelden in beide thema's; [Aangepaste HTML, CSS en Java
 
 ### Koptekstlinks
 
-De tabel **Koptekstkoppelingen** bevat de links in de koptekst van de statuspagina, zoals uw website, uw documentatie of een supportportaal. Elke link heeft een **Titel** en een **Koppeling** (een URL, plaatshouder `https://link.com`), en u herschikt ze door te slepen. Zonder links zegt de tabel waarvoor ze dienen, met **Koptekstkoppeling toevoegen** eronder.
+De tabel **Koptekstlinks** bevat de links in de koptekst van de statuspagina, zoals uw website, uw documentatie of een supportportaal. Elke link heeft een **Titel** en een **Link** (een URL, plaatshouder `https://link.com`), en u herschikt ze door te slepen. Zonder links zegt de tabel waarvoor ze dienen, met **Koptekstlink toevoegen** eronder.
 
 ### Introductietekst
 
@@ -88,7 +88,7 @@ Om te wijzigen wat bezoekers op de pagina lezen, bewerkt u de **Introductietekst
 ### Footer
 
 - **Copyrightinformatie**: **Copyright bewerken** opent één veld, **Copyrightinformatie**, met de plaatshouder `Acme, Inc.`.
-- **Footerlinks**: hetzelfde paar **Titel** en **Koppeling** als bij de koptekstlinks, herschikt door te slepen en toegevoegd met **Footerlink toevoegen**.
+- **Footerlinks**: hetzelfde paar **Titel** en **Link** als bij de koptekstlinks, herschikt door te slepen en toegevoegd met **Footerlink toevoegen**.
 
 Koptekstlinks zijn voor navigatie; footerlinks zijn voor de kleine lettertjes, zoals juridische informatie, privacy en voorwaarden.
 

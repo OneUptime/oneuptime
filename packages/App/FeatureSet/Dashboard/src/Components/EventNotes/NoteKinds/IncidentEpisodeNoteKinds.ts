@@ -10,9 +10,8 @@ import { EventNoteKind, EventNotesTemplatesConfig } from "../EventNoteKind";
 
 /*
  * An incident episode's public and private notes, as its Public Notes and
- * Private Notes pages and the Episode Feed's "Add Public Note" / "Add
- * Private Note" all write them. Episodes use the incidents' note templates
- * and have no Draft with AI.
+ * Private Notes pages and its feed all write them. Episodes use the
+ * incidents' note templates and have no Draft with AI.
  */
 
 function getIncidentEpisodeNoteTemplates(): EventNotesTemplatesConfig {

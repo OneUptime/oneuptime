@@ -21,7 +21,7 @@ use uuid::Uuid;
 type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 type Labels = Vec<(&'static str, &'static str)>;
 
-const VERSION_2: &str = "application/x-protobuf;proto=io.prometheus.write.v2.Request";
+pub(crate) const VERSION_2: &str = "application/x-protobuf;proto=io.prometheus.write.v2.Request";
 const NOW: i64 = 1_766_500_000_000;
 
 /// The types of metrics, each at the number both versions have for it.
@@ -38,20 +38,20 @@ const TYPES: [&str; 8] = [
 
 /// An entry of a request (`TimeSeries`).
 #[derive(Debug, Default, Clone)]
-struct Entry {
-    labels: Labels,
+pub(crate) struct Entry {
+    pub(crate) labels: Labels,
     /// Its value and its time.
-    sample: Option<(f64, i64)>,
-    histogram: Option<Vec<u8>>,
+    pub(crate) sample: Option<(f64, i64)>,
+    pub(crate) histogram: Option<Vec<u8>>,
     /// Its labels and its time.
-    exemplar: Option<(Labels, i64)>,
+    pub(crate) exemplar: Option<(Labels, i64)>,
     /// Its family and its type: 1.0 has a list of them, 2.0 writes the type with the entry.
-    family: Option<(&'static str, &'static str)>,
+    pub(crate) family: Option<(&'static str, &'static str)>,
     /// When the series began, which 2.0 alone writes.
-    created: i64,
+    pub(crate) created: i64,
 }
 
-fn message(write: impl FnOnce(&mut ProtoWriter)) -> Vec<u8> {
+pub(crate) fn message(write: impl FnOnce(&mut ProtoWriter)) -> Vec<u8> {
     let mut writer = ProtoWriter::new();
     write(&mut writer);
     writer.into_bytes()
@@ -89,7 +89,7 @@ fn type_number(name: &str) -> u64 {
 }
 
 /// The body of a request in version 1.0 or 2.0.
-fn written(entries: &[Entry], is_v2: bool) -> Vec<u8> {
+pub(crate) fn written(entries: &[Entry], is_v2: bool) -> Vec<u8> {
     let mut symbols = is_v2.then(|| vec![String::new()]);
     let (series_field, histogram_field, exemplar_field) = if is_v2 { (5, 3, 4) } else { (1, 4, 3) };
     let mut series = Vec::new();
@@ -137,7 +137,7 @@ fn written(entries: &[Entry], is_v2: bool) -> Vec<u8> {
 }
 
 /// Writes the list of families and their types that version 1.0 has.
-fn write_types<'a>(
+pub(crate) fn write_types<'a>(
     request: &mut ProtoWriter,
     families: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) {

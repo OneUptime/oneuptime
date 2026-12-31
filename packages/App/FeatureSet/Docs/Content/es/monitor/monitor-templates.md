@@ -12,7 +12,7 @@ Una plantilla de monitor es una configuración de monitor guardada (un tipo, cri
 
 ## Cómo funcionan las plantillas
 
-Una plantilla no vigila nada por sí misma. Los monitores se crean a partir de ella, o se vinculan a ella, y la página de la plantilla los lista como **Monitores vinculados**. Cuando cambia la plantilla, nada cambia en esos monitores hasta que sincroniza: cada botón de sincronización copia una parte de la plantilla en cada monitor vinculado, y los campos que protege conservan el valor propio de cada monitor.
+Una plantilla no vigila nada por sí misma. Los monitores se crean a partir de ella, o se vinculan a ella, y la página de la plantilla los lista como **Monitores vinculados**. Cuando cambia la plantilla, nada cambia en esos monitores hasta que sincroniza: cada botón de sincronización copia una parte de la plantilla en cada monitor vinculado. Lo que vigila un monitor, como su dirección, sigue siendo suyo, igual que los campos que protege.
 
 ```mermaid title="Una plantilla y sus monitores vinculados"
 flowchart TB
@@ -56,7 +56,7 @@ La plantilla se añade a la lista. Ábrala para ver su página, con una tarjeta 
 ## Crear monitores a partir de una plantilla
 
 - **Monitor nuevo.** Haga clic en **Crear monitor** en la fila de la plantilla en la lista, o en **Crear monitor desde plantilla** en su página. **Crear monitor** se abre con el tipo y los ajustes de la plantilla rellenados; cambie lo que necesite y créelo. El monitor nuevo queda vinculado a la plantilla.
-- **Monitores que ya tiene.** En **Monitores vinculados**, haga clic en **Vincular monitores existentes** y elíjalos. Con **Usar los criterios y el intervalo de la plantilla** activado, toman los criterios, el intervalo y el acuerdo de sondas de la plantilla al vincularse; desactivado, conservan sus ajustes hasta que sincroniza. Un monitor vinculado a otra plantilla pasa a esta.
+- **Monitores que ya tiene.** En **Monitores vinculados**, haga clic en **Vincular monitores existentes** y elíjalos. Con **Usar los criterios y el intervalo de la plantilla** activado, toman los criterios, el intervalo y el acuerdo de sondas de la plantilla al vincularse; desactivado, conservan sus ajustes hasta que sincroniza. En ambos casos, cada uno conserva lo que vigila, como su dirección. Un monitor vinculado a otra plantilla pasa a esta.
 
 Los valores definidos en **Valores predeterminados de campos personalizados** se escriben en cada monitor creado a partir de la plantilla, incluidos los monitores que las reglas de importación automática y las políticas de alertas crean a partir de ella.
 
@@ -66,16 +66,27 @@ Editar una plantilla solo cambia la plantilla. Para copiar un cambio en los moni
 
 | Botón | Copia en cada monitor vinculado | Deja sin tocar |
 | --- | --- | --- |
-| **Sincronizar criterios con los monitores vinculados** | Los criterios y los ajustes del paso, como los destinos y las opciones de la solicitud, excepto los campos protegidos | El intervalo de monitoreo, el acuerdo mínimo de sondas, el nombre, la descripción, las etiquetas y los valores de los campos personalizados |
+| **Sincronizar criterios con los monitores vinculados** | Los criterios y los ajustes del paso, como los encabezados de la solicitud y los tiempos de espera, excepto los campos protegidos | Lo que vigila cada monitor, el intervalo de monitoreo, el acuerdo mínimo de sondas, el nombre, la descripción, las etiquetas y los valores de los campos personalizados |
 | **Sincronizar el intervalo con los monitores vinculados** | El intervalo de monitoreo y el acuerdo mínimo de sondas | Los criterios, el nombre, la descripción, las etiquetas y los valores de los campos personalizados |
 | **Sincronizar etiquetas con los monitores vinculados** | Las etiquetas, y nada más | Todo lo demás |
 | **Sincronizar campos personalizados con los monitores vinculados** | Los campos personalizados para los que la plantilla tiene un valor predeterminado, sustituyendo lo que tenía cada monitor | Los campos personalizados que la plantilla deja en blanco, y todo lo demás |
 
-Para sincronizar un solo monitor, haga clic en **Sincronizar desde la plantilla** en su fila de **Monitores vinculados**. Eso copia los criterios y los ajustes del paso (excepto los campos protegidos), el intervalo de monitoreo, el acuerdo mínimo de sondas y las etiquetas, y deja sin tocar el nombre, la descripción y los valores de los campos personalizados del monitor. Para desconectar un monitor, consulte [Desvincular monitores de una plantilla](#desvincular-monitores-de-una-plantilla).
+Para sincronizar un solo monitor, haga clic en **Sincronizar desde la plantilla** en su fila de **Monitores vinculados**. Eso copia los criterios y los ajustes del paso (excepto los campos protegidos), el intervalo de monitoreo, el acuerdo mínimo de sondas y las etiquetas, y deja sin tocar lo que vigila el monitor, su nombre, su descripción y los valores de sus campos personalizados. Para desconectar un monitor, consulte [Desvincular monitores de una plantilla](#desvincular-monitores-de-una-plantilla).
 
-Después de una sincronización, un resumen indica cuántos monitores se actualizaron. **Sincronizado parcialmente** significa que algunos monitores vinculados todavía tienen la configuración anterior, normalmente porque sus permisos no los cubren.
+Lo que vigila un monitor es su dirección y su puerto, o el dominio, la base de datos, el host o el clúster del que trata. En la confirmación de una sincronización, **Conservar lo que vigila cada monitor** está activado; desactívelo para copiar también el destino de la plantilla a los monitores, por ejemplo cuando todos deban comprobar una dirección nueva.
+
+Una sincronización de todos los monitores vinculados se ejecuta en el servidor y muestra su progreso: cuántos monitores se actualizaron, cuántos ya estaban al día, qué se omitió y por qué, y los incidentes y alertas abiertos que resolvió. Cerrar el cuadro de diálogo no la detiene: la página de la plantilla muestra una sincronización que sigue en curso.
 
 Una sincronización que quita los criterios que abrieron un incidente o una alerta abiertos los resuelve si estaban configurados para resolverse automáticamente, ya que nada podría resolverlos una vez desaparecidos esos criterios: su cronología indica por qué, y el resumen indica cuántos se resolvieron. Una sincronización que conserva los criterios pero quita de ellos el incidente o la alerta hace lo mismo. Un incidente o una alerta sigue abierto mientras los criterios de la plantilla todavía lo tengan, y el que debe resolverse a mano queda en sus manos. Editar usted mismo los criterios de un monitor, en el panel, mediante la API o con Terraform, hace lo mismo.
+
+### Ver qué monitores difieren
+
+Después de editar la plantilla, o los criterios o el intervalo propios de un monitor, ambos difieren. OneUptime lo dice hasta que vuelven a ser iguales:
+
+- **En la página de la plantilla**, encima de la tarjeta de los criterios o del intervalo: cuántos monitores vinculados difieren, sus nombres cuando son cinco o menos, y el botón de sincronización.
+- **En la página del monitor**, encima de sus criterios en **Criterios** y encima de su intervalo en **Sondas e intervalo**: el nombre de la plantilla y **Sincronizar desde la plantilla**, que copia solo esa parte a este monitor.
+
+Un monitor puede diferir a propósito, así que nada cambia hasta que sincroniza. Su nombre, su descripción, sus etiquetas, los valores de sus campos personalizados y lo que vigila no cuentan como diferencia.
 
 ## Mover monitores a otra plantilla
 
@@ -97,7 +108,7 @@ Deje activado **Usar los criterios y el intervalo de la plantilla**, para que ca
 
 Lo que hace el traslado:
 
-- Los criterios, el intervalo y el acuerdo de sondas de los monitores se sustituyen por los de la plantilla. Se resuelve el incidente o la alerta abiertos que sus criterios anteriores tenían configurados para resolverse automáticamente, y los nuevos criterios abren uno nuevo si el problema sigue presente. Cada monitor de dispositivo de red sigue vigilando su propio dispositivo, y cada monitor de dirección o de URL sigue comprobando la dirección de su propio dispositivo.
+- Los criterios, el intervalo y el acuerdo de sondas de los monitores se sustituyen por los de la plantilla. Se resuelve el incidente o la alerta abiertos que sus criterios anteriores tenían configurados para resolverse automáticamente, y los nuevos criterios abren uno nuevo si el problema sigue presente. Cada monitor conserva lo que vigila, como su dirección, su base de datos o su dispositivo de red.
 - Los nombres, las descripciones, el historial de estado, las etiquetas, los propietarios, los valores de los campos personalizados y los enlaces a incidentes se mantienen como están.
 - Un monitor que creó una importación, una regla de importación automática o una política de alertas de red conserva la plantilla a partir de la que se creó. Esa regla no vuelve a crearlo, y una política de alertas lo deja ir: ya no lo elimina ni lo sustituye, y no le da a su dispositivo ningún otro monitor, ni siquiera cuando la política apunta a otra plantilla o mientras mueve sus monitores a ella.
 - Un dispositivo tiene un monitor de cada plantilla. Cuando un dispositivo ya tiene un monitor creado para él a partir de la nueva plantilla, su otro monitor se omite, y el cambio nombra el que estorba: elimine uno de los dos y vuelva a moverlo.
@@ -130,7 +141,7 @@ Para mover los monitores a otra plantilla en su lugar, use **Mover a otra planti
 
 ## Conservar valores propios de cada monitor
 
-Una sincronización de criterios también copia ajustes del paso como los destinos, los encabezados de la solicitud y los tiempos de espera, a menos que proteja esos campos. Proteja un campo para que cada monitor vinculado conserve su propio valor.
+Una sincronización de criterios también copia ajustes del paso como los encabezados de la solicitud y los tiempos de espera, a menos que proteja esos campos. Proteja un campo para que cada monitor vinculado conserve su propio valor. Proteja también lo que vigilan los monitores, como **Destino del monitor**, cuando ninguna sincronización deba sustituirlo jamás.
 
 :::steps
 ### Abrir la plantilla
@@ -167,7 +178,7 @@ Las opciones disponibles dependen del tipo de monitor. Incluyen destinos y puert
 - Los criterios siempre se sincronizan. Una sincronización solo de criterios deja sin tocar el intervalo de monitoreo, las etiquetas y otros ajustes del monitor.
 - Las plantillas existentes no tienen exclusiones de campos hasta que las configura. Los monitores de dispositivo de red siguen conservando automáticamente su propia vinculación al dispositivo, y los monitores Ping, IP, Puerto y NTP que una importación del descubrimiento de red creó para dispositivos siguen comprobando la dirección propia de cada dispositivo. Los monitores Sitio web, API y Certificado SSL que creó conservan la dirección de cada dispositivo como host de su URL y toman el esquema, el puerto y la ruta de la plantilla.
 
-En las plantillas con varios pasos, los valores protegidos se emparejan por los ID de paso. Los monitores de un solo paso creados de forma independiente también pueden recibir una plantilla de un solo paso. Si un paso protegido no se puede emparejar, la sincronización se rechaza antes de actualizar ningún monitor, para que un paso nuevo o reordenado no copie por accidente el destino o las credenciales de otro paso.
+En las plantillas con varios pasos, lo que conserva cada monitor se empareja por los ID de paso. Los monitores de un solo paso creados de forma independiente también pueden recibir una plantilla de un solo paso. Un monitor cuyos pasos no se pueden emparejar se deja como está, y la sincronización lo dice, para que un paso nuevo o reordenado no copie por accidente el destino o las credenciales de otro paso.
 
 > [!IMPORTANT]
 > Antes de cambiar el tipo de monitor de una plantilla guardada (con **Editar valores predeterminados del monitor**), quite en **Editar criterios** las exclusiones que no se aplican al nuevo tipo. Todas las exclusiones de una plantilla deben existir para su tipo de monitor.
@@ -176,7 +187,7 @@ En las plantillas con varios pasos, los valores protegidos se emparejan por los 
 
 Cada paso de plantilla acepta un array `doNotSyncFields` en su objeto `MonitorStep.value`. Para un monitor de API, proteja su destino y toda su colección de encabezados con:
 
-```json title="monitorSteps (excerpt)"
+```json title="monitorSteps (extracto)"
 {
   "_type": "MonitorSteps",
   "value": {
@@ -194,6 +205,8 @@ Cada paso de plantilla acepta un array `doNotSyncFields` en su objeto `MonitorSt
 ```
 
 Omita el array o póngalo en `[]` para sincronizar todos los ajustes de paso admitidos. Los nombres de campo no admitidos y los campos que no se aplican al tipo de monitor de la plantilla se rechazan. El array de la plantilla controla la sincronización; esos metadatos en un monitor vinculado no lo anulan.
+
+Una sincronización a través de la API (`POST /api/monitor-template/<template id>/sync-to-linked-monitors`, o `/sync-to-monitor/<monitor id>` para un solo monitor) sustituye también lo que vigilan los monitores, salvo que su cuerpo tenga `"keepOwnTargets": true`. Se rechaza antes de actualizar ningún monitor cuando los pasos de un monitor no se pueden emparejar.
 
 :::details Nombres de campo para doNotSyncFields, por tipo de monitor
 | Tipo de monitor | Nombres de campo |
@@ -218,12 +231,16 @@ Los monitores de infraestructura (Kubernetes, Contenedor de Docker, Host, Conten
 
 ## Solución de problemas
 
-:::details Una sincronización dice «Sincronizado parcialmente»
-Algunos monitores vinculados no se actualizaron, normalmente porque sus permisos no los cubren. Pida a alguien que pueda actualizar todos los monitores vinculados que vuelva a ejecutar la sincronización.
+:::details Un monitor vinculado no hace lo que dice su plantilla, como abrir un incidente
+El monitor todavía tiene los criterios de antes de editar la plantilla. Su página **Criterios** lo dice: haga clic allí en **Sincronizar desde la plantilla**, o sincronice todos los monitores vinculados desde la página de la plantilla.
 :::
 
-:::details Una sincronización falla con «a template step cannot be matched to an existing monitor step»
-Un campo protegido no se pudo emparejar con un paso de uno de los monitores, así que la sincronización se detuvo antes de cambiar ninguno. Dé a los pasos de la plantilla los mismos ID que a los pasos de los monitores, o use una plantilla de un solo paso con monitores de un solo paso.
+:::details Una sincronización omitió monitores
+El cuadro de diálogo nombra cada uno y dice por qué, normalmente porque sus permisos no lo cubren. Pida a alguien que pueda actualizar todos los monitores vinculados que vuelva a ejecutar la sincronización: lo que ya está al día se queda como está.
+:::
+
+:::details Una sincronización omite un monitor con «a template step cannot be matched to an existing monitor step»
+El monitor conserva algo propio, y no se pudo saber a cuál de sus pasos pertenece, así que se dejó como está. Dé a los pasos de la plantilla los mismos ID que a los pasos del monitor, o use una plantilla de un solo paso con monitores de un solo paso.
 :::
 
 :::details Los botones de sincronización aparecen atenuados

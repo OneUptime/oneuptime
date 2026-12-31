@@ -589,9 +589,10 @@ describe("the passwords of the datastores Docker Compose runs", () => {
       "${VALKEY_MAX_MEMORY:-2gb}",
     );
     expect(base.services.valkey.command).toContain("exec valkey-server");
-    expect(base.services.valkey.command).toContain(
-      '--requirepass "$$VALKEY_PASSWORD"',
-    );
+    expect(base.services.valkey.command).toContain("umask 077;");
+    expect(base.services.valkey.command).toContain('conf="/tmp/valkey.conf"');
+    expect(base.services.valkey.command).toContain("requirepass");
+    expect(base.services.valkey.command).not.toContain("--requirepass");
     expect(base.services.valkey.command).toContain(
       '--save "" --appendonly "$${VALKEY_APPEND_ONLY:-no}" --appendfsync everysec --dir /data --maxmemory "$${VALKEY_MAX_MEMORY:-2gb}" --maxmemory-policy noeviction',
     );

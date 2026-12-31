@@ -14,13 +14,13 @@ OneUptime når dig på to måder. Den tilkalder dig, når en hændelse eller en 
 
 ```mermaid title="To måder, OneUptime når dig på, gennem de samme metoder"
 flowchart TB
-    page["En hændelse eller en<br/>advarsel tilkalder dig<br/>på vagt"] --> rules["Dine vagtregler"]
+    page["En hændelse eller en<br/>advarsel tilkalder dig<br/>på vagt"] --> rules["Sådan når man mig"]
     owned["Der sker noget med<br/>noget, du ejer"] --> settings["Dine notifikations-<br/>indstillinger"]
     rules --> methods["Dine bekræftede<br/>metoder: e-mail,<br/>telefon, push, chat"]
     settings --> methods
 ```
 
-- En vagtpolitik tilkalder dig, når en af dens eskaleringsregler nævner dig, et team, du er med i, eller en vagtplan, hvor du har vagt. Dine vagtregler afgør så, hvilke af dine metoder OneUptime prøver, og efter hvor lang tid.
+- En vagtpolitik tilkalder dig, når en af dens eskaleringsregler nævner dig, et team, du er med i, eller en vagtplan, hvor du har vagt. »Sådan når man mig« afgør så, hvilke af dine metoder OneUptime prøver, og efter hvor lang tid.
 - Når der sker noget med noget, du ejer, eller med dine vagter, afgør dine notifikationsindstillinger, hvilke kanaler nyheden går ad.
 - I begge tilfælde bruger OneUptime kun metoder, du har bekræftet, i det projekt, tilkaldet eller nyheden kommer fra.
 

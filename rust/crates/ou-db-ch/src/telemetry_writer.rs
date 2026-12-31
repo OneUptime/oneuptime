@@ -13,10 +13,11 @@
 //! releases before NDJSON read them). The answer is the writer's word that
 //! ClickHouse took the rows. Without it - the writer is busy (429), away, or
 //! could not insert them - they stay in this process's log, which posts them
-//! again; a batch whose answer was lost is then stored twice, the trade every
-//! signal accepts rather than losing rows. Rows the writer says ClickHouse
-//! refuses for what they hold ([`ROWS_REFUSED`]) are handled as ClickHouse's
-//! own such refusals are: halved to find which, and those set aside.
+//! again. ClickHouse knows a batch it has stored by its rows, so one whose
+//! answer was lost is not stored a second time (`client/shards.rs`). Rows the
+//! writer says ClickHouse refuses for what they hold ([`ROWS_REFUSED`]) are
+//! handled as ClickHouse's own such refusals are: halved to find which, and
+//! those set aside.
 
 use crate::client::{collection_name, split_ndjson_bytes, ClickHouseError};
 use flate2::write::GzEncoder;
@@ -25,8 +26,11 @@ use ou_config::{ConfigWarning, EnvSource};
 use ou_http_kit::{InternalServiceClient, MeasuredRequestExt};
 use ou_runtime::app_metrics::http::ClientTarget;
 use ou_runtime::app_metrics::telemetry_ingest;
+use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use serde_json::json;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
 use std::io::Write;
 use std::time::Duration;
 
@@ -126,6 +130,14 @@ struct HandedOff<'a> {
     waited: Duration,
 }
 
+/// What a post sends.
+struct PostBody {
+    bytes: Vec<u8>,
+    is_gzipped: bool,
+    /// How long it is before it is gzipped.
+    plain_bytes: usize,
+}
+
 /// Posts batches of rows to the telemetry writers.
 #[derive(Debug, Clone)]
 pub struct TelemetryWriterClient {
@@ -153,18 +165,15 @@ impl TelemetryWriterClient {
     /// posts of at most `max_body_bytes`, one after the other, each halved
     /// between two rows while it is larger.
     pub async fn insert(&self, table: &str, rows: &[u8]) -> Result<(), ClickHouseError> {
-        let mut posts = vec![rows.to_vec()];
-        while let Some(rows) = posts.pop() {
-            if rows.len() > self.settings.max_body_bytes {
-                if let Some((first, second)) = split_ndjson_bytes(&rows) {
-                    // A batch too large for one post (Node's `countSplit`).
-                    telemetry_ingest::WRITER_FORWARD_SPLITS_COUNT
-                        .add(1.0, &[("db.collection.name", collection_name(table))]);
-                    posts.push(second);
-                    posts.push(first);
-                    continue;
-                }
-            }
+        let posts = self.posts_of(rows).await;
+        if posts.len() > 1 {
+            // A batch too large for one post (Node's `countSplit`).
+            telemetry_ingest::WRITER_FORWARD_SPLITS_COUNT.add(
+                (posts.len() - 1) as f64,
+                &[("db.collection.name", collection_name(table))],
+            );
+        }
+        for rows in posts {
             self.post(TELEMETRY_WRITER_INSERT_ROUTE, None, table, &rows)
                 .await?;
         }
@@ -184,19 +193,58 @@ impl TelemetryWriterClient {
         waited: Duration,
     ) -> Result<(), ClickHouseError> {
         let handed_off = HandedOff { from, waited };
-        let mut posts = vec![rows.to_vec()];
-        while let Some(rows) = posts.pop() {
-            if rows.len() > self.settings.max_body_bytes {
-                if let Some((first, second)) = split_ndjson_bytes(&rows) {
-                    posts.push(second);
-                    posts.push(first);
-                    continue;
-                }
-            }
+        for rows in self.posts_of(rows).await {
             self.post(TELEMETRY_WAL_HANDOFF_ROUTE, Some(handed_off), table, &rows)
                 .await?;
         }
         Ok(())
+    }
+
+    /// `rows` in posts of at most `max_body_bytes`, each halved between two rows while it is
+    /// larger.
+    async fn posts_of<'a>(&self, rows: &'a [u8]) -> Vec<Cow<'a, [u8]>> {
+        let max_bytes = self.settings.max_body_bytes;
+        if rows.len() <= max_bytes {
+            return vec![Cow::Borrowed(rows)];
+        }
+        let split = || {
+            let (mut posts, mut rest) = (Vec::new(), vec![Cow::Borrowed(rows)]);
+            while let Some(rows) = rest.pop() {
+                let is_larger = rows.len() > max_bytes;
+                match is_larger.then(|| split_ndjson_bytes(&rows)).flatten() {
+                    Some((first, second)) => rest.extend([second.into(), first.into()]),
+                    None => posts.push(rows),
+                }
+            }
+            posts
+        };
+        out_of_the_way(rows.len(), split).await
+    }
+
+    /// The post of `rows`.
+    async fn body_of(&self, table: &str, rows: &[u8]) -> Result<PostBody, ClickHouseError> {
+        let write = || {
+            let plain = if self.settings.posts_ndjson {
+                ndjson_body(table, rows)?
+            } else {
+                envelope_body(table, rows)?
+            };
+            let plain_bytes = plain.len();
+            let is_gzipped = self.settings.compresses && plain_bytes >= GZIP_THRESHOLD_BYTES;
+            let bytes = if is_gzipped {
+                let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+                encoder.write_all(&plain)?;
+                encoder.finish()?
+            } else {
+                plain
+            };
+            Ok(PostBody {
+                bytes,
+                is_gzipped,
+                plain_bytes,
+            })
+        };
+        out_of_the_way(rows.len(), write).await
     }
 
     async fn post(
@@ -206,10 +254,11 @@ impl TelemetryWriterClient {
         table: &str,
         rows: &[u8],
     ) -> Result<(), ClickHouseError> {
-        let (content_type, body) = if self.settings.posts_ndjson {
-            ("application/x-ndjson", ndjson_body(table, rows)?)
+        let body = self.body_of(table, rows).await?;
+        let content_type = if self.settings.posts_ndjson {
+            "application/x-ndjson"
         } else {
-            ("application/json", envelope_body(table, rows)?)
+            "application/json"
         };
         let endpoint = format!("{}{route}", self.settings.url);
         let mut request = self
@@ -235,24 +284,18 @@ impl TelemetryWriterClient {
         // The bytes handed to the writers, as written and, gzipped, as sent.
         let collection = collection_name(table);
         telemetry_ingest::WRITER_FORWARD_BYTES.add(
-            body.len() as f64,
+            body.plain_bytes as f64,
             &[("db.collection.name", collection), ("encoding", "raw")],
         );
-        let body = if self.settings.compresses && body.len() >= GZIP_THRESHOLD_BYTES {
+        if body.is_gzipped {
             request = request.header("Content-Encoding", "gzip");
-            let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-            encoder.write_all(&body)?;
-            let gzipped = encoder.finish()?;
             telemetry_ingest::WRITER_FORWARD_BYTES.add(
-                gzipped.len() as f64,
+                body.bytes.len() as f64,
                 &[("db.collection.name", collection), ("encoding", "gzip")],
             );
-            gzipped
-        } else {
-            body
-        };
+        }
         let answer = request
-            .body(body)
+            .body(body.bytes)
             .send_measured_as(ClientTarget::Internal)
             .await?;
         let status = answer.status();
@@ -284,7 +327,9 @@ fn refusal(status: u16, said: &str) -> ClickHouseError {
     }
 }
 
-/// A token that names these rows, the same however often they are posted.
+/// A token that names these rows, the same however often they are posted. The writers up to 18.7
+/// refuse a post without one, and take posts of this release while an upgrade rolls through. None
+/// since reads it.
 fn token_of(table: &str, rows: &[u8]) -> String {
     let mut hash = Sha256::new();
     hash.update(table.as_bytes());
@@ -293,19 +338,13 @@ fn token_of(table: &str, rows: &[u8]) -> String {
     hex::encode(hash.finalize())
 }
 
-/// The rows of NDJSON `rows`: its lines that hold anything.
-fn rows_of(rows: &[u8]) -> impl Iterator<Item = &[u8]> {
-    rows.split(|byte| *byte == b'\n')
-        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
-}
-
 /// The rows as NDJSON, after the line that names their table, a token and
 /// their count (`encodeWriterNdjsonHeader`).
 fn ndjson_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
     let header = json!({
         "tableName": table,
         "dedupToken": token_of(table, rows),
-        "rowCount": rows_of(rows).count(),
+        "rowCount": ndjson_rows(rows).count(),
     });
     let mut body = Vec::with_capacity(rows.len() + 256);
     serde_json::to_writer(&mut body, &header)
@@ -324,7 +363,7 @@ fn envelope_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
     body.extend_from_slice(b",\"dedupToken\":");
     serde_json::to_writer(&mut body, &token_of(table, rows)).map_err(say)?;
     body.extend_from_slice(b",\"rows\":[");
-    for (index, row) in rows_of(rows).enumerate() {
+    for (index, row) in ndjson_rows(rows).enumerate() {
         if index > 0 {
             body.push(b',');
         }
@@ -338,6 +377,7 @@ fn envelope_body(table: &str, rows: &[u8]) -> Result<Vec<u8>, ClickHouseError> {
 mod tests {
     use super::*;
     use crate::is_permanent_clickhouse_insert_error;
+    use ou_runtime::testing::OtherWork;
     use parking_lot::Mutex;
     use std::sync::Arc;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -425,6 +465,37 @@ mod tests {
             token_of("LogItemV3", b"{\"a\":2}\n")
         );
         Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn others_go_on_while_a_large_batch_is_made_ready_to_post(
+    ) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+        let writes = async {
+            let others = OtherWork::begin();
+            let rows = b"{\"body\":\"GET /\"}\n".repeat(200_000);
+            for (posts_ndjson, compresses) in [(true, true), (false, false)] {
+                let settings = TelemetryWriterSettings {
+                    url: "http://127.0.0.1:1".to_string(),
+                    request_timeout: Duration::from_secs(5),
+                    max_body_bytes: 1_000_000,
+                    compresses,
+                    posts_ndjson,
+                };
+                let writer = TelemetryWriterClient::new(settings, "key")?;
+                let is_split = others.goes_on_during(|| writer.posts_of(&rows)).await;
+                assert!(is_split, "into posts");
+                for (rows, goes_on) in [(&rows[..2_000], false), (&rows, true)] {
+                    let writes = || writer.body_of("LogItemV3", rows);
+                    let went_on = others.goes_on_during(writes).await;
+                    assert_eq!(went_on, goes_on, "{} bytes, {posts_ndjson}", rows.len());
+                }
+                // What fits one post is not copied for it.
+                let posts = writer.posts_of(&rows[..2_000]).await;
+                assert!(matches!(posts[..], [Cow::Borrowed(_)]));
+            }
+            Ok(())
+        };
+        tokio::spawn(writes).await?
     }
 
     #[tokio::test]

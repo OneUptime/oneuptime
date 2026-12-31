@@ -40,7 +40,7 @@ flowchart TB
 
 ## Så skickas Runner-steg ut
 
-JavaScript-, Bash-, SSH- och kubectl-steg **körs aldrig på OneUptime Worker**. De skickas som jobb till en viss [runbook-agent](/docs/runbooks/agents): en liten process som du installerar på en värd i din egen infrastruktur. Ett steg som inte väljer någon går till [projektets standard-Runner](/docs/runbooks/agents#projektets-standard-runner), om det har en; annars går ett JavaScript-steg till de [globala Runners](/docs/runbooks/agents#globala-runners) som OneUptime kör för alla projekt.
+JavaScript-, Bash-, SSH- och kubectl-steg **körs aldrig på OneUptime Worker**. De skickas som jobb till en viss [Runner](/docs/runbooks/agents): en liten process som du installerar på en värd i din egen infrastruktur. Ett steg som inte väljer någon går till [projektets standard-Runner](/docs/runbooks/agents#projektets-standard-runner), om det har en; annars går ett JavaScript-steg till de [globala Runners](/docs/runbooks/agents#globala-runners) som OneUptime kör för alla projekt.
 
 Utskicksmodellen:
 
@@ -125,7 +125,7 @@ En köad körnings jobb kan gå förlorat innan en Worker tar det, till exempel 
 ## Nästa steg
 
 :::cards
-- [Runbook-agenter](/docs/runbooks/agents): Installera, driv och felsök Runners.
+- [Runners](/docs/runbooks/agents): Installera, driv och felsök Runners.
 - [Runbook-variabler](/docs/runbooks/variables): De värden och hemligheter som steg använder, och de Runners som tar emot dem.
 - [Användare, team och behörigheter](/docs/permissions/index): Hur roller, etiketter och team avgör vem som kör vad.
 :::

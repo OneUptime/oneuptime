@@ -28,7 +28,7 @@ Seu servidor precisa de um nome de host próprio, com um registro A que aponte p
 :::steps
 ### Abrir a configuração guiada
 
-![Início pergunta "O que você quer fazer primeiro?", com "Informar meus clientes com uma página de status" marcado](screen:home-goal-status-page)
+![O objetivo "Informar meus clientes com uma página de status" em Início, marcado](screen:home-goal-status-page)
 
 Na página **Início** do seu projeto, clique em **Publique uma página de status**, na lista **Boas-vindas ao OneUptime 👋**. A página inicial de um projeto novo começa perguntando **O que você quer fazer primeiro?**: marque **Informar meus clientes com uma página de status** e clique em **Continuar**. Se o passo não aparecer ou já estiver feito, pressione `Ctrl+K` (`Cmd+K` no Mac), digite `status page` e escolha **Publique uma página de status**. Ou clique em **Descreva em vez disso**: o Pergunte à IA abre com a tarefa escrita na caixa, pronta para enviar.
 

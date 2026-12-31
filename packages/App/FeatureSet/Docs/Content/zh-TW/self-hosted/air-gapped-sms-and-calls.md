@@ -134,7 +134,7 @@ callProvider:
 
 1. 在可連線網際網路的暫存主機上下載成對的語音包（每個 `.onnx` 模型皆須搭配對應的 `.onnx.json` 中繼資料檔案）：
 
-```bash title="Stage multilingual Piper voices"
+```bash title="準備多語言的 Piper 語音"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -165,7 +165,7 @@ OneUptime 會以受話者的語言告訴閘道要說的內容，同時也附上�
 - **eSpeak-NG** 不需要語音檔案。它支援 OneUptime 的所有語言，日本語除外，因為它不會讀其中的漢字。
 - 對於**日本語**，通話使用英語。Piper 有日語語音，但需要比映像檔中更新的 Piper。
 
-若兩個引擎都無法說話，例如語音檔案損毀或磁碟已滿，閘道就不會撥打電話。呼叫記錄會說明原因，值班策略會繼續執行。在語音恢復之前，`GET /voices` 會在 `warning` 中說明原因，`GET /healthz` 則在 `ttsWarning` 中說明。
+若兩個引擎都無法說話，例如語音檔案損毀或磁碟已滿，閘道就不會撥打電話。呼叫記錄會說明原因，待命策略會繼續執行。在語音恢復之前，`GET /voices` 會在 `warning` 中說明原因，`GET /healthz` 則在 `ttsWarning` 中說明。
 
 ### SIP REGISTER 中繼註冊
 
@@ -225,7 +225,7 @@ sipVoiceGateway:
 
 權杖依供應商設定快取，並在到期前 30 秒更新。大量警示同時到來時，它們共用一次權杖請求；如果簡訊或通話端點傳回 HTTP `401`，快取的權杖會自動作廢並重試一次。所有權杖請求都遵循 `customCaPem` 和叢集的 `ssl.trustedCaBundle`，用戶端密鑰和已核發的權杖都會從日誌與錯誤訊息中清除。
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Keycloak OAuth 2.0 client_credentials 範例（providerConfig）"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ sipVoiceGateway:
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Wazo wazo-auth custom-login 範例（providerConfig）"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

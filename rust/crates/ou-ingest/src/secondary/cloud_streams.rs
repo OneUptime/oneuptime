@@ -642,8 +642,9 @@ async fn read_firehose_delivery(
             ));
         }
     };
-    let unpacking = async { unpack_firehose_delivery(headers, &body) };
-    match unpack_in_room(unpacking).await {
+    let unpack = || unpack_firehose_delivery(headers, &body);
+    // What it comes to is not known before.
+    match unpack_in_room(out_of_the_way(FIREHOSE_MAX_DECODED_BYTES, unpack)).await {
         Ok(Ok(delivery)) => Ok(delivery),
         Ok(Err(UnreadableDelivery(status, reason, message))) => {
             state
@@ -875,7 +876,7 @@ async fn ingest_and_note_firehose_batch(
             &conn.project_id,
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name),
-            &req,
+            req,
             total_decoded as u64,
         )
         .await
@@ -900,7 +901,7 @@ async fn ingest_and_note_firehose_batch(
             &conn.project_id,
             &conn.connection_id,
             (!service_name.is_empty()).then_some(service_name),
-            &logs,
+            logs,
             total_decoded as u64,
         )
         .await
@@ -1133,7 +1134,7 @@ async fn store_push(
         &conn.project_id,
         &conn.connection_id,
         (!service_name.is_empty()).then_some(service_name),
-        &logs,
+        logs,
         size,
     )
     .await
@@ -1446,20 +1447,21 @@ pub(super) async fn vercel_log_drain_ingest(
         ));
     }
 
-    let records = vercel_records(&decoded)
-        .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
     // A delivery may hold nothing: Vercel only wants to hear that it arrived.
-    if !records.is_empty() {
-        ingest_otlp_logs(
-            &state,
-            &policy,
-            &headers,
-            &vercel_logs(&records, Utc::now()),
-            decoded.len() as u64,
-            OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
-        )
-        .await?;
-    }
+    let read = || {
+        let records = vercel_records(&decoded)
+            .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
+        Ok((!records.is_empty()).then(|| vercel_logs(&records, Utc::now())))
+    };
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        out_of_the_way(decoded.len(), read),
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::VercelLogDrain),
+    )
+    .await?;
     Ok(Json(json!({})).into_response())
 }
 

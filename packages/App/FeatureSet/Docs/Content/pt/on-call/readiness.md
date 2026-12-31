@@ -26,11 +26,11 @@ flowchart TB
     rules -->|"Sim"| ready["Pronto"]
 ```
 
-Um destinatário é qualquer pessoa que uma política de plantão pode acionar: alguém nomeado em uma regra de escalonamento, um membro de uma equipe que uma regra aciona, alguém em uma camada de um agendamento que uma regra aciona, e quem cobre em uma substituição de usuário que ainda não terminou. Um agendamento que nenhuma política aciona não adiciona ninguém.
+Um destinatário é qualquer pessoa que uma política de plantão pode acionar: alguém nomeado em uma regra de escalonamento, um membro de uma equipe que uma regra aciona, alguém em uma camada de uma escala que uma regra aciona, e quem cobre em uma substituição de usuário que ainda não terminou. Uma escala que nenhuma política aciona não adiciona ninguém.
 
 | Status | O que significa |
 | --- | --- |
-| **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra que funciona para cada gravidade, em cada aba das suas regras de plantão. |
+| **Pronto** | A pessoa tem um método verificado em um canal que o projeto ligou, e uma regra que funciona para cada gravidade, em cada aba do “Como me contatar” dela. |
 | **Precisa de configuração** | A pessoa pode ser contatada, mas algumas gravidades não têm nenhuma regra que funcione, ou os últimos acionamentos enviados a um dos métodos dela não foram entregues. A linha conta as lacunas, ou diz **Não entregue**. |
 | **Inacessível** | Nada chega à pessoa: nenhum método verificado, cada método verificado está em um canal que o projeto desligou ou os últimos acionamentos dele não foram entregues, ou ela não é membro do projeto. |
 
@@ -56,7 +56,7 @@ Acima da lista, os blocos contam **Destinatários**, **Pronto**, **Precisa de co
 | **Status** | **Pronto**, **Inacessível**, quantas lacunas a pessoa tem, ou **Não entregue**. |
 | **Canais** | Um segmento por canal: cheio para um método verificado, vazado para um ainda não verificado. |
 | **Cobertura** | Quantas gravidades têm regra, em cada aba, do total. |
-| **Alcançado via** | Como as políticas chegam à pessoa: cada equipe que a aciona por meio de uma regra de escalonamento, pelo nome, ou **Direto**, **Agendamento** ou **Substituição**. |
+| **Alcançado via** | Como as políticas chegam à pessoa: cada equipe que a aciona por meio de uma regra de escalonamento, pelo nome, ou **Direto**, **Escala** ou **Substituição**. |
 
 **Cobertura** em uma linha mostra os métodos de notificação da pessoa, por que ela tem o status dela e uma grade de cada gravidade com ou sem regra. O funil filtra a lista por **Destinatário**, **Status**, **Equipe** ou **Alcançado via**. A resposta pode ter um minuto: **Atualizar** a calcula de novo.
 
@@ -107,7 +107,7 @@ Uma semana em que todos estão prontos não envia nada, então o e-mail sempre s
 | **Usuário** | A pessoa. |
 | **Tempo em que o usuário esteve de plantão** | O tempo de plantão dela no período, em horas e minutos. |
 
-O tempo é registrado conforme as pessoas entram e saem do plantão: a partir do momento em que um agendamento que uma regra aciona passa um turno para elas, ou em que são adicionadas a uma regra diretamente ou por meio de uma equipe, até a passagem de turno ou até serem removidas. O plantão por duas políticas ao mesmo tempo conta uma única vez, e o tempo ainda em andamento conta até agora.
+O tempo é registrado conforme as pessoas entram e saem do plantão: a partir do momento em que uma escala que uma regra aciona passa um turno para elas, ou em que são adicionadas a uma regra diretamente ou por meio de uma equipe, até a passagem de turno ou até serem removidas. O plantão por duas políticas ao mesmo tempo conta uma única vez, e o tempo ainda em andamento conta até agora.
 
 A **Linha do tempo de plantões** e os feeds de calendário mostram os turnos passados conforme a rotação está configurada hoje. Este relatório é gravado à medida que as coisas acontecem, então use-o para revisões de equidade e para o pagamento do plantão.
 
@@ -123,7 +123,7 @@ Ou os últimos acionamentos enviados ao número não foram entregues: **Cobertur
 :::
 
 :::details Alguém não aparece na lista
-A lista só tem pessoas que uma política de plantão pode acionar. Ficam de fora um membro de equipe que não aceitou o convite, alguém em um agendamento que nenhuma política aciona e quem cobria em uma substituição que já terminou.
+A lista só tem pessoas que uma política de plantão pode acionar. Ficam de fora um membro de equipe que não aceitou o convite, alguém em uma escala que nenhuma política aciona e quem cobria em uma substituição que já terminou.
 :::
 
 :::details Os proprietários nunca recebem o e-mail semanal

@@ -97,7 +97,7 @@ A device's details â€” its name, description, role, site, labels and addresses â
 | --- | --- | --- |
 | Hostname | The IP address or hostname the probe pings, and walks over SNMP once the device has credentials. | Yes |
 | Name | A friendly name, such as core-switch-01. Leave it empty and the device is named after its hostname. The API does the same: a device created with no name is named after its hostname. | No |
-| Site | The [Network Site](/docs/monitor/network-sites) the device is in. The site's health rolls up from its devices, and a site with a default probe fills in the probe below. | No |
+| Site | The [Network Site](/docs/monitor/network-sites) the device is in. The site's health rolls up from its devices and monitors, and a site with a default probe fills in the probe below. | No |
 | Probe | The probe that pings this device, walks it over SNMP when it has credentials, and receives its traps, syslog and [flow records](/docs/monitor/network-traffic). It must reach the device directly: a probe on the public internet cannot reach a private address. | Yes |
 
 **Probe** fills itself in where it can: a project with exactly one custom probe starts on that one, and picking a site replaces it with the [site's default probe](/docs/monitor/network-sites#monitoring-defaults). It never overwrites a probe you picked yourself. Set a default probe on your sites and a device can be added by its address alone. With no probe of its own, a project is told so under the field: **Add a probe** beside it opens the Overview's dialog in a new tab, so the form stays as you left it, and the project's own probes come first in the list, under **Your probes**.
@@ -180,6 +180,26 @@ A probe that cannot send pings connects to TCP port `80` of the device instead. 
 Usable credentials are a v1 or v2c set with a community string, or a v3 set with a username, found through the [credential chain](#snmp-credentials-and-credential-profiles). An empty set is skipped, so a device is never walked with a guessed default community.
 
 Packet loss reuses the [Ping monitor](/docs/monitor/ping-monitor)'s series, so it reads the same across the product. Round-trip time has a series of its own, `oneuptime.monitor.ping.round.trip.time`, because on a network device the plain response time is the SNMP walk's. The device's **Metrics** page charts interface utilization and health OIDs; the round-trip time of the last hour is drawn in the device's drawer on the map.
+
+### Charting devices by site
+
+Every metric of a device, also of its ports, its OIDs and its SNMP tables, carries these attributes:
+
+| Attribute | What it names |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | The device |
+| `probeId` | The probe that polled it |
+| `siteId`, `siteName` | The [site](/docs/monitor/network-sites) the device is at |
+| `siteCode` | The code of that site, when it has one |
+
+So one chart can compare your sites, and a site you add later joins it by itself. Choose `siteName` under **Group by** in the [Metrics explorer](/docs/telemetry/metrics-explorer) or in a dashboard's chart, or write it in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+A device you move counts at its new site from its next poll on, and a site you rename goes on as a new line under its new name. `siteId` stays the same, so filter by it where a name may change. A device at no site has none of the three.
 
 ### "SNMP failing" is not "Down"
 
@@ -715,7 +735,7 @@ A host listed by its address in **Review Results** shows **No name found** and a
 - NetBIOS: the option is off for the scan, the scan ran on a global probe, the address was not asked (a public address, or the host or time limit was reached), or the host did not answer on UDP 137.
 - Reverse DNS: the probe's DNS server has no PTR record for the address, returned one that is not a valid hostname, did not answer in time, failed (SERVFAIL), refused the query or could not be reached; or the address was never looked up, because the scan ran out of time for name lookups or the DNS server was not answering at all.
 
-The probe looks names up through its own DNS servers, the ones in `/etc/resolv.conf` where it runs: the host's for the bundled Docker Compose probes, the cluster's DNS for a probe in Kubernetes. They may not be the servers your workstation asks, so when a host you know has a PTR record shows no record, run `nslookup <address>` from inside the probe's container or pod to compare. A lookup that times out or fails is retried once while the scan's time for name lookups lasts, asking each configured nameserver in turn (up to three), and only the first nameserver's "no PTR record" is final. When lookups still fail, the scan's status message says for how many hosts, and a rescan tries again. Names in the probe's `/etc/hosts` are used before DNS is asked.
+The probe looks names up through its own DNS servers, the ones in `/etc/resolv.conf` where it runs: the host's for the bundled Docker Compose probes, the cluster's DNS for a probe in Kubernetes. They may not be the servers your workstation asks, so when a host you know has a PTR record shows no record, run `oneuptime lookup <address>` [inside the probe's container or pod](/docs/probe/custom-probe#test-from-inside-the-probe) to see what each of its DNS servers says. A lookup that times out or fails is retried once while the scan's time for name lookups lasts, asking each configured nameserver in turn (up to three), and only the first nameserver's "no PTR record" is final. When lookups still fail, the scan's status message says for how many hosts, and a rescan tries again. Names in the probe's `/etc/hosts` are used before DNS is asked.
 :::
 
 :::details Better names found later
@@ -785,7 +805,7 @@ Reach for one when:
 
 Two things to know before running one:
 
-- The probe needs a runtime that permits ICMP. The sweep pings with `fping`, one process for thousands of addresses, and gives each address the two echoes a second apart that `ping` would. When `fping` is missing or fails, it runs the operating system's `ping` once per address instead, which costs the probe more CPU. `fping` needs the `NET_RAW` capability; `ping` needs it or a `net.ipv4.ping_group_range` that includes the probe's user. OneUptime's own deployments have it: `docker-compose.base.yml` and the Helm chart's `probeContainerSecurityContext` add `NET_RAW`, and the probe image installs `fping` and `iputils-ping`. A failure here usually means a hardened Kubernetes `securityContext` dropped `NET_RAW`, or a custom probe image left out both `fping` and `ping`. An ICMP scan then has nothing left to try, so it fails with a message that says so, rather than reporting an empty range. If ping stops working partway through, the scan keeps the hosts it already confirmed and says the range was not fully checked.
+- The probe needs a runtime that permits ICMP. The sweep pings with `fping`, one process for thousands of addresses, and gives each address the two echoes a second apart that `ping` would. When `fping` is missing or fails, it runs the operating system's `ping` once per address instead, which costs the probe more CPU. Both need the `NET_RAW` capability, or a `net.ipv4.ping_group_range` that includes the probe's user (`fping` from version 5.2). OneUptime's own deployments have one or the other: `docker-compose.base.yml` adds the capability, the Helm chart sets the range, and the probe image has both programs. A failure here usually means that a hardened Kubernetes `securityContext` keeps the probe from pinging, or that a custom probe image left out both `fping` and `ping`. An ICMP scan then has nothing left to try, so it fails with a message that says so, rather than reporting an empty range. If ping stops working partway through, the scan keeps the hosts it already confirmed and says the range was not fully checked.
 - Everything it finds imports as a probe-polled device with no credentials, pinged by the scan's probe from its first poll. Add credentials, on the device or as a profile on it or its site, whenever you have them, and the probe starts walking the device too.
 
 An ICMP scan finds only hosts that answer ICMP echo. Hosts that drop ping (Windows hosts by default, and often management VLANs) stay invisible to it even when they answer SNMP. An SNMP scan covers that case: when its ping pass finds no SNMP responder at all, it goes back and asks the silent addresses over SNMP as well. So if you expect managed devices in a range and an ICMP scan comes back empty, change its **Scan method** to **SNMP**.
@@ -1221,11 +1241,7 @@ A [Meraki connection](/docs/monitor/network-traffic#cisco-meraki-without-netflow
 
 The device's Overview has a **Connected to** card naming the switch, port and VLAN. A switch, router or firewall that reports its neighbours over LLDP or CDP lists them there instead: its own port, the neighbour (a link when it is a device here) and the port at the far end, with **Open the map** beside them. On the map, the device's drawer shows the same under **Connected to**, and the link's drawer says it was learned from the switch's forwarding table. The Parent-Child view draws the device beneath its switch. A link you drew by hand under **Device Links** for the same pair merges with the learned one rather than doubling it: the learned port replaces a mistyped one, and a parent you set on the hand-drawn link is kept.
 
-![Parent-Child topology view drawing a ping-only register beneath its switch over a learned link](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![The link drawer explaining that the switch learned the device's MAC address on port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![The Connected to card on a device's Overview page naming the switch, port and VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![The Parent-Child view: two registers and a camera that only answer ping, beneath their switch on dashed learned links](screen:network-learned-link)
 
 ## Best Practices
 

@@ -97,7 +97,7 @@ En enhets detaljer — navn, beskrivelse, rolle, lokasjon, etiketter og adresser
 | --- | --- | --- |
 | Vertsnavn | IP-adressen eller vertsnavnet sonden pinger, og walker via SNMP når enheten har påloggingsinformasjon. | Ja |
 | Navn | Et lettlest navn, for eksempel core-switch-01. La det stå tomt, så får enheten navn etter vertsnavnet. API-et gjør det samme: en enhet som opprettes uten navn, får navn etter vertsnavnet. | Nei |
-| Site | Den [nettverkslokasjonen](/docs/monitor/network-sites) enheten står på. Lokasjonens helse oppsummeres fra enhetene dens, og en lokasjon med en standardsonde fyller ut sonden nedenfor. | Nei |
+| Site | Den [nettverkslokasjonen](/docs/monitor/network-sites) enheten står på. Lokasjonens helse oppsummeres fra enhetene og monitorene dens, og en lokasjon med en standardsonde fyller ut sonden nedenfor. | Nei |
 | Sonde | Sonden som pinger denne enheten, walker den via SNMP når den har påloggingsinformasjon, og tar imot traps, syslog og [flytposter](/docs/monitor/network-traffic) fra den. Den må nå enheten direkte: en sonde på det offentlige internett kan ikke nå en privat adresse. | Ja |
 
 **Sonde** fyller seg selv ut der den kan: et prosjekt med nøyaktig én egendefinert sonde starter med den, og når du velger en lokasjon, erstattes den med [lokasjonens standardsonde](/docs/monitor/network-sites#standardverdier-for-overvåking). Den overskriver aldri en sonde du har valgt selv. Sett en standardsonde på lokasjonene dine, så kan en enhet legges til med bare adressen. Et prosjekt uten egen sonde får beskjed om det under feltet: **Legg til en sonde** ved siden av åpner oversiktens dialog i en ny fane, så skjemaet blir som du forlot det, og prosjektets egne sonder står først i listen under **Dine sonder**.
@@ -181,6 +181,26 @@ Brukbar påloggingsinformasjon er et v1- eller v2c-sett med en community string,
 
 Pakketapet gjenbruker [Ping-monitorens](/docs/monitor/ping-monitor) serie, så det leses likt i hele produktet. Svartiden har sin egen serie, `oneuptime.monitor.ping.round.trip.time`, fordi den vanlige svartiden på en nettverksenhet er SNMP-walkets. Enhetens side **Målinger** viser grensesnittutnyttelse og helse-OID-er i diagrammer; svartiden for den siste timen tegnes i enhetens skuff på kartet.
 
+### Enheter etter lokasjon i diagrammer
+
+Hver måling for en enhet, også for portene, OID-ene og SNMP-tabellene dens, har disse attributtene:
+
+| Attributt | Hva det angir |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Enheten |
+| `probeId` | Sonden som pollet den |
+| `siteId`, `siteName` | [Lokasjonen](/docs/monitor/network-sites) enheten står på |
+| `siteCode` | Koden til lokasjonen, når den har en |
+
+Dermed kan ett diagram sammenligne lokasjonene dine, og en lokasjon du legger til senere, kommer med av seg selv. Velg `siteName` under **Grupper etter** i [Målingsutforsker](/docs/telemetry/metrics-explorer) eller i et diagram på et dashbord, eller skriv det i [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+En enhet du flytter, teller på den nye lokasjonen fra neste polling, og en lokasjon du gir nytt navn, fortsetter som en ny linje under det nye navnet. `siteId` forblir den samme, så filtrer etter den der et navn kan endre seg. En enhet uten lokasjon har ingen av de tre.
+
 ### "SNMP failing" er ikke "Down"
 
 En enhet som svarer på ping, men hvis walk feiler, er **Oppe**, merket med **SNMP failing**, og begge halvdelene betyr noe:
@@ -212,7 +232,7 @@ Hvert sted som viser en enhet — listen Enheter, en lokasjons Enheter-side, ove
 | **Overvåking slått av** | Overvåkingen av den bundne monitoren er slått av, så enheten viser **Venter** i stedet for statusen monitoren ble stående med. | Slå på overvåkingen av monitoren igjen, eller bind en annen monitor. |
 | **Monitor arkivert** | Den bundne monitoren er arkivert, så enheten viser **Venter** i stedet for statusen monitoren ble stående med. | Hent monitoren ut av arkivet, eller bind en annen monitor. |
 
-Listen **Enheter** har et filter **SNMP** med tre verdier: **OK** (det siste walket lyktes), **Feiler** (det siste walket feilet) og **Not configured** (bare ping, ingen påloggingsinformasjon eller aldri pollet). "Hvilke enheter har påloggingsinformasjon som har sluttet å virke" er ett klikk unna. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhet som pinges og aldri walkes: null fungerende porter ville vært en annen påstand, og en feil påstand. Den viser **Ikke lest** når **Walk Interfaces** er slått av, og en strek når ingen poller enheten.
+Listen **Enheter** har et filter **SNMP** med tre verdier: **OK** (det siste walket lyktes), **Feiler** (det siste walket feilet) og **Not configured** (bare ping, ingen påloggingsinformasjon eller aldri pollet). "Hvilke enheter har påloggingsinformasjon som har sluttet å virke" er ett klikk unna. Listens kolonne **Grensesnitt (oppe / nede)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhet som pinges og aldri walkes: null fungerende porter ville vært en annen påstand, og en feil påstand. Den viser **Ikke lest** når **Walk Interfaces** er slått av, og en strek når ingen poller enheten.
 
 ## SNMP-påloggingsinformasjon og påloggingsprofiler
 
@@ -271,7 +291,7 @@ En sonde fra før SNMPv3-kontekster ville spurt standardkonteksten i stedet, så
 
 ## Lokasjonens standardverdier for overvåking
 
-En [nettverkslokasjon](/docs/monitor/network-sites#standardverdier-for-overvåking) har to standardverdier for enhetene sine. Dens **Default Probe** kopieres til en enhet som opprettes på lokasjonen, eller flyttes dit, uten egen sonde. Dens **Default SNMP Credential Profile** leses ved hver polling av en enhet på lokasjonen som ikke har egen påloggingsinformasjon. Sett begge på en lokasjon, så kan en enhet der legges til med bare adressen, og pinges og walkes fra første polling. Guiden om lokasjoner forteller hvor langt ned i lokasjonstreet hver standardverdi når.
+En [nettverkslokasjon](/docs/monitor/network-sites#standardverdier-for-overvåking) har to standardverdier for enhetene sine. Dens **Standardsonde** kopieres til en enhet som opprettes på lokasjonen, eller flyttes dit, uten egen sonde. Dens **Standard SNMP-påloggingsprofil** leses ved hver polling av en enhet på lokasjonen som ikke har egen påloggingsinformasjon. Sett begge på en lokasjon, så kan en enhet der legges til med bare adressen, og pinges og walkes fra første polling. Guiden om lokasjoner forteller hvor langt ned i lokasjonstreet hver standardverdi når.
 
 ## Overstyringen med bundet monitor
 
@@ -616,8 +636,8 @@ Foldet sammen under **Flere felt** på første trinn, for skanningene som trenge
 | --- | --- | --- |
 | Navn | Hva skanningen er til, så du kan skille den fra andre skanninger. Listen viser skannemålet når dette står tomt. | Tomt |
 | Slå opp Windows-navn (NetBIOS) | Spør hver vert som mangler SNMP-systemnavn, om NetBIOS-navnet, Windows-datamaskinnavnet, over UDP 137. Det navnet vinner over vertens omvendte DNS-navn. Bare private adresser og egendefinerte sonder; se [Slik får oppdagede enheter navn](#slik-får-oppdagede-enheter-navn). | På |
-| Name devices by their short hostname | Gi importerte enheter navn etter første del av et fullt kvalifisert vertsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Av |
-| Repeat this scan | Kjør skanningen igjen med et intervall, **Intervall for ny skanning (minutter)**, på minst 15 minutter, for å holde discovery i gang; se [automatiske importregler](#importer-automatisk-med-automatiske-importregler). Verter som en gjentatt skanning finner, venter på gjennomgangen din med mindre en automatisk importregel treffer dem. Slått av viser skanningen **Ved behov** og kjører igjen hver gang du klikker på **Kjør igjen**. | Av |
+| Gi enheter navn etter det korte vertsnavnet | Gi importerte enheter navn etter første del av et fullt kvalifisert vertsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Av |
+| Gjenta denne skanningen | Kjør skanningen igjen med et intervall, **Intervall for ny skanning (minutter)**, på minst 15 minutter, for å holde discovery i gang; se [automatiske importregler](#importer-automatisk-med-automatiske-importregler). Verter som en gjentatt skanning finner, venter på gjennomgangen din med mindre en automatisk importregel treffer dem. Slått av viser skanningen **Ved behov** og kjører igjen hver gang du klikker på **Kjør igjen**. | Av |
 
 ### Notasjon for skannemål
 
@@ -709,13 +729,13 @@ Windows- og Samba-verter har ofte ingen SNMP-agent, så uten dette vises de med 
 :::
 
 :::details Når en vert ikke har noe navn
-En vert som vises med adressen i **Se gjennom resultater**, viser **No name found** og en (i) ved siden av. Hold pekeren over (i), eller gi den fokus, for å se hva hver måte å gi den navn på ga:
+En vert som vises med adressen i **Se gjennom resultater**, viser **Fant ikke noe navn** og en (i) ved siden av. Hold pekeren over (i), eller gi den fokus, for å se hva hver måte å gi den navn på ga:
 
 - SNMP: skanningen sjekket ikke SNMP, verten svarte ikke, eller den svarte uten systemnavn eller med et som ikke kan være et navn, som `localhost` eller en IP-adresse.
 - NetBIOS: alternativet er slått av for skanningen, skanningen kjørte på en global sonde, adressen ble ikke spurt (en offentlig adresse, eller verts- eller tidsgrensen ble nådd), eller verten svarte ikke på UDP 137.
 - Omvendt DNS: sondens DNS-server har ingen PTR-oppføring for adressen, returnerte en som ikke er et gyldig vertsnavn, svarte ikke i tide, feilet (SERVFAIL), avviste forespørselen eller kunne ikke nås; eller adressen ble aldri slått opp, fordi skanningen gikk tom for tid til navneoppslag eller DNS-serveren ikke svarte i det hele tatt.
 
-Sonden slår opp navn gjennom sine egne DNS-servere, de i `/etc/resolv.conf` der den kjører: vertens for de medfølgende Docker Compose-sondene, klyngens DNS for en sonde i Kubernetes. Det er kanskje ikke de serverne arbeidsstasjonen din spør, så når en vert du vet har en PTR-oppføring, ikke viser noen, kjør `nslookup <address>` fra innsiden av sondens container eller pod for å sammenligne. Et oppslag som får tidsavbrudd eller feiler, prøves på nytt én gang så lenge skanningens tid til navneoppslag varer, der hver konfigurerte navneserver spørres etter tur (opptil tre), og bare den første navneserverens "ingen PTR-oppføring" er endelig. Når oppslag fortsetter å feile, sier skanningens statusmelding for hvor mange verter, og en ny skanning prøver igjen. Navn i sondens `/etc/hosts` brukes før DNS spørres.
+Sonden slår opp navn gjennom sine egne DNS-servere, de i `/etc/resolv.conf` der den kjører: vertens for de medfølgende Docker Compose-sondene, klyngens DNS for en sonde i Kubernetes. Det er kanskje ikke de serverne arbeidsstasjonen din spør, så når en vert du vet har en PTR-oppføring, ikke viser noen, kjør `oneuptime lookup <address>` [inne i sondens container eller pod](/docs/probe/custom-probe#test-fra-innsiden-av-sonden) for å se hva hver av DNS-serverne til sonden svarer. Et oppslag som får tidsavbrudd eller feiler, prøves på nytt én gang så lenge skanningens tid til navneoppslag varer, der hver konfigurerte navneserver spørres etter tur (opptil tre), og bare den første navneserverens "ingen PTR-oppføring" er endelig. Når oppslag fortsetter å feile, sier skanningens statusmelding for hvor mange verter, og en ny skanning prøver igjen. Navn i sondens `/etc/hosts` brukes før DNS spørres.
 :::
 
 :::details Bedre navn funnet senere
@@ -785,7 +805,7 @@ Bruk en når:
 
 To ting å vite før du kjører en:
 
-- Sonden trenger et kjøremiljø som tillater ICMP. Skanningen pinger med `fping`, én prosess for tusenvis av adresser, og gir hver adresse de to ekkoene med et sekunds mellomrom som `ping` ville gitt den. Når `fping` mangler eller feiler, kjører den i stedet operativsystemets `ping` én gang per adresse, noe som koster sonden mer CPU. `fping` trenger kapabiliteten `NET_RAW`; `ping` trenger den eller en `net.ipv4.ping_group_range` som omfatter sondens bruker. OneUptimes egne utrullinger har den: `docker-compose.base.yml` og Helm-diagrammets `probeContainerSecurityContext` legger til `NET_RAW`, og sondens image installerer `fping` og `iputils-ping`. En feil her betyr som regel at en herdet Kubernetes-`securityContext` har fjernet `NET_RAW`, eller at et egendefinert sonde-image har utelatt både `fping` og `ping`. En ICMP-skanning har da ingenting annet å prøve, så den feiler med en melding som sier det, i stedet for å rapportere et tomt område. Hvis ping slutter å virke underveis, beholder skanningen vertene den allerede har bekreftet, og sier at området ikke ble ferdig sjekket.
+- Sonden trenger et kjøremiljø som tillater ICMP. Skanningen pinger med `fping`, én prosess for tusenvis av adresser, og gir hver adresse de to ekkoene med et sekunds mellomrom som `ping` ville gitt den. Når `fping` mangler eller feiler, kjører den i stedet operativsystemets `ping` én gang per adresse, noe som koster sonden mer CPU. Begge trenger kapabiliteten `NET_RAW` eller en `net.ipv4.ping_group_range` som omfatter sondens bruker (`fping` fra versjon 5.2). OneUptimes egne utrullinger har det ene eller det andre: `docker-compose.base.yml` legger til kapabiliteten, Helm-chartet setter området, og sondens image har begge programmene. En feil her betyr som regel at en herdet Kubernetes-`securityContext` hindrer sonden i å pinge, eller at et egendefinert sonde-image har utelatt både `fping` og `ping`. En ICMP-skanning har da ingenting annet å prøve, så den feiler med en melding som sier det, i stedet for å rapportere et tomt område. Hvis ping slutter å virke underveis, beholder skanningen vertene den allerede har bekreftet, og sier at området ikke ble ferdig sjekket.
 - Alt den finner, importeres som en sondepollet enhet uten påloggingsinformasjon, som skanningens sonde pinger fra første polling. Legg til påloggingsinformasjon, på enheten eller som en profil på den eller lokasjonen, når du har den, så begynner sonden også å walke enheten.
 
 En ICMP-skanning finner bare verter som svarer på ICMP-ekko. Verter som forkaster ping (Windows-verter som standard, og ofte administrasjons-VLAN-er), forblir usynlige for den selv når de svarer på SNMP. En SNMP-skanning dekker det tilfellet: når pingrunden ikke finner noen som svarer på SNMP i det hele tatt, går den tilbake og spør også de tause adressene via SNMP. Så hvis du forventer administrerte enheter i et område og en ICMP-skanning kommer tilbake tom, bytter du **Skannemetode** til **SNMP**.
@@ -1004,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### SNMPv3-traps og -informs
 
-En SNMPv3-trap er signert, og som regel kryptert, med en brukers nøkler, så en sonde tar bare imot en fra en bruker den kjenner: SNMPv3-påloggingsinformasjonen til enhetene som er tildelt den, og standard-påloggingsprofilen til hver lokasjon som den er **Default Probe** for. Hver enhets egen SNMP-påloggingsinformasjon, påloggingsprofilen dens og standarden for lokasjonen dens teller alle, så en enhet som polles over v2c, kan likevel sende trapene sine som lokasjonens SNMPv3-bruker, og en enhet som ikke er lagt til ennå, kan sende trapene sine som lokasjonens. Ingenting settes opp på sonden:
+En SNMPv3-trap er signert, og som regel kryptert, med en brukers nøkler, så en sonde tar bare imot en fra en bruker den kjenner: SNMPv3-påloggingsinformasjonen til enhetene som er tildelt den, og standard-påloggingsprofilen til hver lokasjon som den er **Standardsonde** for. Hver enhets egen SNMP-påloggingsinformasjon, påloggingsprofilen dens og standarden for lokasjonen dens teller alle, så en enhet som polles over v2c, kan likevel sende trapene sine som lokasjonens SNMPv3-bruker, og en enhet som ikke er lagt til ennå, kan sende trapene sine som lokasjonens. Ingenting settes opp på sonden:
 
 1. Gi enheten, påloggingsprofilen dens eller lokasjonen dens SNMPv3-brukeren som enheten sender trapene sine som: brukernavn, sikkerhetsnivå og autentiserings- og personvernprotokoller med passordfrasene sine (se [SNMP-påloggingsinformasjon og påloggingsprofiler](#snmp-påloggingsinformasjon-og-påloggingsprofiler)).
 2. Pek enhetens SNMPv3-traps mot sonden. På Cisco IOS for eksempel:
@@ -1025,7 +1045,7 @@ Hver bruker kommer med adressene til enhetene som har den, og sonden prøver fø
 | --- | --- |
 | En enhets egen SNMPv3-påloggingsinformasjon | Sonden enheten er tildelt. |
 | Påloggingsprofilen en enhet angir | Sonden enheten er tildelt. |
-| En lokasjons standard-påloggingsprofil | Sonden til hver enhet på lokasjonen, og lokasjonens egen **Default Probe**, allerede før en enhet på lokasjonen er lagt til. |
+| En lokasjons standard-påloggingsprofil | Sonden til hver enhet på lokasjonen, og lokasjonens egen **Standardsonde**, allerede før en enhet på lokasjonen er lagt til. |
 
 Et prosjekts øvrige påloggingsprofiler, standarden til en annen lokasjon og standarden til en lokasjon som bare arver sonden sin fra en overordnet lokasjon, når ingen sonde. Brukerne til ett prosjekt når aldri sonden til et annet prosjekt. En global sonde får brukerne til hvert prosjekt som bruker den, hver med prosjektene som har den, og en trap som er signert med en av dem, lagres bare i et prosjekt der prosjektets egen påloggingsinformasjon signerte den: enhetene til ett prosjekt får aldri trapene til et annet prosjekt, uansett hvilken adresse de sender fra.
 
@@ -1221,11 +1241,7 @@ En [Meraki-tilkobling](/docs/monitor/network-traffic#cisco-meraki-uten-netflow) 
 
 Enhetens oversikt har et kort **Koblet til** som navngir svitsjen, porten og VLAN-et. En svitsj, ruter eller brannmur som rapporterer naboene sine over LLDP eller CDP, viser dem der i stedet: sin egen port, naboen (en lenke når den er en enhet her) og porten i den andre enden, med **Åpne kartet** ved siden av. På kartet viser enhetens skuff det samme under **Koblet til**, og lenkens skuff sier at den ble lært fra svitsjens videresendingstabell. Parent-Child-visningen tegner enheten under svitsjen. En lenke du har tegnet for hånd under **Enhetslenker** for det samme paret, slås sammen med den lærte i stedet for å doble den: den lærte porten erstatter en feilskrevet, og en forelder du har satt på den håndtegnede lenken, beholdes.
 
-![Parent-Child-topologivisning som tegner en kasse med bare ping under svitsjen sin via en lært lenke](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Lenkens skuff forklarer at svitsjen lærte enhetens MAC-adresse på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enhets oversiktsside navngir svitsjen, porten og VLAN-et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-visningen: to kasser og et kamera som bare svarer på ping, under svitsjen sin via stiplede lærte lenker](screen:network-learned-link)
 
 ## Beste praksis
 

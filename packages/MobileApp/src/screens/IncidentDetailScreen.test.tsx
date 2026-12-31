@@ -983,8 +983,8 @@ describe("Acknowledging and resolving", () => {
 
     await waitFor(() => {
       expect(alertSpy).toHaveBeenCalledWith(
-        "Error",
-        "Failed to change state to Acknowledged.",
+        "Could not change the state to Acknowledged",
+        "Request failed with status code 500",
       );
     });
     expect(client.getQueryData<IncidentItem>(INCIDENT_QUERY_KEY)).toEqual(
@@ -1141,7 +1141,10 @@ describe("Adding a note", () => {
     await fireEvent.press(screen.getByRole("button", { name: "Submit" }));
 
     await waitFor(() => {
-      expect(alertSpy).toHaveBeenCalledWith("Error", "Failed to add note.");
+      expect(alertSpy).toHaveBeenCalledWith(
+        "Could not add the note",
+        "Network request failed",
+      );
     });
     expect(screen.getByPlaceholderText(NOTE_PLACEHOLDER).props.value).toBe(
       "Rolled back the payments deploy.",
@@ -1203,8 +1206,10 @@ describe("The postmortem", () => {
           _id: "item-1",
           title: "Alert on pool saturation",
           status: "Open",
+          priority: "High",
           ownerUser: null,
           dueDate: null,
+          link: "https://acme.atlassian.net/browse/OPS-1234",
           closedAt: null,
         },
       ],
@@ -1222,6 +1227,9 @@ describe("The postmortem", () => {
     );
     expect(screen.getByText("The connection pool was exhausted.")).toBeTruthy();
     expect(screen.getByText("Alert on pool saturation")).toBeTruthy();
+    expect(
+      screen.getByRole("link", { name: "acme.atlassian.net/browse/OPS-1234" }),
+    ).toBeTruthy();
 
     await fireEvent.press(
       screen.getByRole("button", { name: "Open in Browser" }),

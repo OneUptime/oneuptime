@@ -26,17 +26,17 @@ flowchart TB
     rules -->|"Ja"| ready["Gereed"]
 ```
 
-Een responder is iedereen die een bereikbaarheidsbeleid kan oproepen: een persoon die in een escalatieregel staat, een lid van een team dat een regel oproept, iemand in een laag van een schema dat een regel oproept, en de vervanger in een gebruikersoverschrijving die nog niet voorbij is. Een schema dat geen beleid oproept, voegt niemand toe.
+Een responder is iedereen die een bereikbaarheidsbeleid kan oproepen: een persoon die in een escalatieregel staat, een lid van een team dat een regel oproept, iemand in een laag van een rooster dat een regel oproept, en de vervanger in een gebruikersoverschrijving die nog niet voorbij is. Een rooster dat geen beleid oproept, voegt niemand toe.
 
 | Status | Wat die betekent |
 | --- | --- |
-| **Gereed** | De persoon heeft een geverifieerde methode op een kanaal dat het project heeft aangezet, en een werkende regel voor elke ernst, op elk tabblad van de eigen bereikbaarheidsregels. |
+| **Gereed** | De persoon heeft een geverifieerde methode op een kanaal dat het project heeft aangezet, en een werkende regel voor elke ernst, op elk tabblad van de eigen pagina "Hoe ik bereikbaar ben". |
 | **Moet worden ingesteld** | De persoon is bereikbaar, maar voor sommige ernstniveaus is er geen werkende regel, of de laatste oproepen naar een van de methoden van de persoon zijn niet afgeleverd. De rij telt de gaten, of zegt **Niet afgeleverd**. |
 | **Onbereikbaar** | Niets bereikt de persoon: geen geverifieerde methode, elke geverifieerde methode staat op een kanaal dat het project heeft uitgezet of de laatste oproepen ernaar zijn niet afgeleverd, of de persoon is geen lid van het project. |
 
 Een gat is een ernst zonder regel, op het tabblad voor incidenten, incidentepisodes, waarschuwingen of waarschuwingsepisodes. Een ernst is ook een gat zolang geen van zijn regels de persoon kan oproepen: elke regel gaat via een kanaal dat uit staat, of naar een apparaat dat geen meldingen meer ontvangt. **Dekking** op de rij van de persoon noemt dan het kanaal en zegt wie het kan aanzetten. Zo'n regel naast een regel die werkt, is geen gat. Een regel die een ernst bewust uitzet, is geen gat. Een oproep die op een gat stuit, bereikt de persoon toch via de geverifieerde methoden, tenzij het project die terugval heeft uitgezet: zie [Als geen regel past](/docs/notifications/index#als-geen-regel-past).
 
-Gereedheid kijkt ook naar wat er is geworden van de laatste oproepen naar elk sms- en WhatsApp-nummer. Zijn de laatste 3 in de afgelopen 30 dagen allemaal mislukt om een reden die bij het nummer ligt, zoals Twilio-fout 30003 (de telefoon staat uit of is buiten bereik), 30005 (het nummer is onbekend) of 21610 (de persoon antwoordde STOP), dan telt dat nummer niet meer als een manier om de persoon te bereiken. **Dekking** op de rij markeert het als **Niet afgeleverd** en zegt waarom, met de foutcode. Er worden nog steeds oproepen naar verstuurd, en de volgende die wordt afgeleverd, laat het weer meetellen. Een mislukking die niet bij het nummer ligt, zoals een fout van uw Twilio-account, telt niet mee. Telefoonoproepen en pushmeldingen worden niet zo beoordeeld.
+Gereedheid kijkt ook naar wat er is geworden van de laatste oproepen naar elk sms- en WhatsApp-nummer. Zijn de laatste 3 in de afgelopen 30 dagen allemaal mislukt om een reden die bij het nummer ligt, zoals Twilio-fout 30003 (de telefoon staat uit of is buiten bereik), 30005 (het nummer is onbekend) of 21610 (de persoon antwoordde STOP), dan telt dat nummer niet meer als een manier om de persoon te bereiken. **Dekking** op de rij markeert het als **Niet afgeleverd** en zegt waarom, met de foutcode. Er worden nog steeds oproepen naar verstuurd, en de volgende die wordt afgeleverd, laat het weer meetellen. Een mislukking die niet bij het nummer ligt, zoals een fout van je Twilio-account, telt niet mee. Telefoonoproepen en pushmeldingen worden niet zo beoordeeld.
 
 E-mailadressen worden op dezelfde manier beoordeeld, aan de hand van de e-mails die als bounce terugkwamen. Zijn de laatste 3 die in de afgelopen 30 dagen naar een adres zijn verstuurd allemaal als bounce teruggekomen om een reden die bij het adres ligt, zoals SMTP-fout 550 5.1.1 (de mailbox bestaat niet) of 550 5.2.1 (de mailbox is uitgeschakeld), dan telt dat adres niet meer als een manier om de persoon te bereiken, en markeert **Dekking** het als **Niet afgeleverd**, met de foutcode. Er worden nog steeds oproepen naar verstuurd, en de volgende die niet als bounce terugkomt, laat het weer meetellen. Een bounce om een andere reden, zoals een e-mail die als spam is geweigerd, telt niet mee. Alleen de eigen maildienst van de server meldt bounces, zodra hij daarvoor is ingesteld: zie [Bounces en spamklachten lezen](/docs/emails/email-providers#bounces-en-spamklachten-lezen). Over een e-mail die is verstuurd via de eigen SMTP-server van een project komt nooit een melding, dus die telt als afgeleverd.
 
@@ -56,7 +56,7 @@ Boven de lijst tellen de tegels **Ontvangers**, **Gereed**, **Moet worden ingest
 | **Status** | **Gereed**, **Onbereikbaar**, hoeveel gaten de persoon heeft, of **Niet afgeleverd**. |
 | **Kanalen** | Een segment per kanaal: gevuld voor een geverifieerde methode, hol voor een die nog niet is geverifieerd. |
 | **Dekking** | Voor hoeveel ernstniveaus er een regel is, op elk tabblad, van allemaal. |
-| **Bereikt via** | Hoe het beleid de persoon bereikt: elk team dat de persoon via een escalatieregel oproept, met zijn naam, of **Direct**, **Schema** of **Overschrijving**. |
+| **Bereikt via** | Hoe het beleid de persoon bereikt: elk team dat de persoon via een escalatieregel oproept, met zijn naam, of **Direct**, **Rooster** of **Overschrijving**. |
 
 **Dekking** in een rij toont de meldingsmethoden van de persoon, waarom die deze status heeft, en een raster van elke ernst met of zonder regel. De trechter filtert de lijst op **Ontvanger**, **Status**, **Team** of **Bereikt via**. Het antwoord kan een minuut oud zijn: **Vernieuwen** bepaalt het opnieuw.
 
@@ -107,9 +107,9 @@ Een week waarin iedereen gereed is, verstuurt niets, dus de e-mail betekent alti
 | **Gebruiker** | De persoon. |
 | **Tijd dat de gebruiker bereikbaar was** | De tijd dat de persoon dienst had in de periode, in uren en minuten. |
 
-Tijd wordt vastgelegd terwijl mensen dienst krijgen en weer afgeven: vanaf het moment dat een schema dat een regel oproept hun een beurt geeft, of dat ze direct of via een team aan een regel worden toegevoegd, tot de overdracht of tot ze worden weggehaald. Dienst via twee beleidsregels tegelijk telt één keer, en tijd die nog loopt, telt tot nu.
+Tijd wordt vastgelegd terwijl mensen dienst krijgen en weer afgeven: vanaf het moment dat een rooster dat een regel oproept hun een beurt geeft, of dat ze direct of via een team aan een regel worden toegevoegd, tot de overdracht of tot ze worden weggehaald. Dienst via twee beleidsregels tegelijk telt één keer, en tijd die nog loopt, telt tot nu.
 
-De **Tijdlijn van bereikbaarheidsschema's** en de agendafeeds tonen eerdere diensten zoals de rotatie vandaag is ingericht. Dit rapport wordt geschreven terwijl het gebeurt, dus gebruik het voor een eerlijke verdeling en de vergoeding van bereikbaarheidsdiensten.
+De **Tijdlijn van bereikbaarheidsroosters** en de agendafeeds tonen eerdere diensten zoals de rotatie vandaag is ingericht. Dit rapport wordt geschreven terwijl het gebeurt, dus gebruik het voor een eerlijke verdeling en de vergoeding van bereikbaarheidsdiensten.
 
 > [!NOTE]
 > In OneUptime Cloud heeft het rapport het abonnement **Growth** nodig, en tijd die meer dan 200 dagen geleden eindigde, wordt verwijderd. Een zelfgehoste installatie bewaart alles.
@@ -123,7 +123,7 @@ Of de laatste oproepen naar het nummer zijn niet afgeleverd: **Dekking** op de r
 :::
 
 :::details Iemand ontbreekt in de lijst
-De lijst bevat alleen mensen die een bereikbaarheidsbeleid kan oproepen. Een teamlid dat de uitnodiging niet heeft geaccepteerd, iemand in een schema dat geen beleid oproept, en een vervanger van wie de overschrijving voorbij is, staan er niet in.
+De lijst bevat alleen mensen die een bereikbaarheidsbeleid kan oproepen. Een teamlid dat de uitnodiging niet heeft geaccepteerd, iemand in een rooster dat geen beleid oproept, en een vervanger van wie de overschrijving voorbij is, staan er niet in.
 :::
 
 :::details De eigenaren krijgen de wekelijkse e-mail nooit

@@ -4,6 +4,8 @@ import {
   DEFAULT_AUTO_REFRESH_PICKER_TEST_ID,
   DEFAULT_TIME_RANGE_PICKER_TEST_ID,
   DashboardDefaultsCopy,
+  DashboardRowHeightCopy,
+  ROW_HEIGHT_PICKER_TEST_ID,
   getAutoRefreshChoiceLabel,
   getDefaultsPickerChoiceTestId,
   getDefaultsPickerMenuTestId,
@@ -11,7 +13,12 @@ import {
 import { PUBLIC_AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID } from "../../FeatureSet/PublicDashboard/src/Pages/DashboardView/DashboardToolbarCopy";
 import { DEFAULT_CHOICE_TEMPLATE } from "Common/UI/Utils/DefaultChoiceLabel";
 import { AutoRefreshInterval } from "Common/Types/Dashboard/DashboardViewConfig";
+import {
+  DASHBOARD_ROW_HEIGHTS,
+  DashboardRowHeight,
+} from "Common/Types/Dashboard/DashboardRowHeight";
 import { DASHBOARD_TIME_RANGES } from "Common/Types/Dashboard/DashboardTimeRange";
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { describe, expect, test } from "@jest/globals";
 import fs from "fs";
@@ -20,11 +27,11 @@ import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 
 /*
  * The words of a dashboard's defaults (issue #5080), here where the locale
- * files are: the editing row's Default time range and Default auto-refresh
- * with its one line on what they do, each picker's first choice "Default
- * (...)", and the time range picker's line for it. Each is a key of
- * en.json and is translated in the sixteen other Dashboard languages,
- * keeping the value it names.
+ * files are: the editing row's Default time range, Default auto-refresh and
+ * Row height (issue #22008) with its one line on who they are for, each
+ * picker's first choice "Default (...)", and the time range picker's line
+ * for it. Each is a key of en.json and is translated in the sixteen other
+ * Dashboard languages, keeping the value it names.
  *
  * The toolbar and the picker are rendered in Common/Tests (the dashboard
  * through DashboardDefaultTimeRange.test.tsx, the picker through
@@ -50,7 +57,16 @@ const DEFAULT_RANGE_LINE: string =
 const SENTENCES: Array<string> = [
   DashboardDefaultsCopy.timeRangeLabel,
   DashboardDefaultsCopy.autoRefreshLabel,
+  DashboardDefaultsCopy.rowHeightLabel,
   DashboardDefaultsCopy.hint,
+  ...DASHBOARD_ROW_HEIGHTS.flatMap(
+    (rowHeight: DashboardRowHeight): Array<string> => {
+      return [
+        DashboardRowHeightCopy[rowHeight].label,
+        DashboardRowHeightCopy[rowHeight].description,
+      ];
+    },
+  ),
   DEFAULT_CHOICE_TEMPLATE,
   DEFAULT_RANGE_LINE,
 ];
@@ -66,9 +82,30 @@ describe("the words", () => {
     expect(DashboardDefaultsCopy).toEqual({
       timeRangeLabel: "Default time range",
       autoRefreshLabel: "Default auto-refresh",
-      hint: "Everyone opens the dashboard on these. Each viewer can still pick their own.",
+      rowHeightLabel: "Row height",
+      hint: "For everyone. Viewers can still pick their own time range and auto-refresh.",
     });
     expect(DEFAULT_CHOICE_TEMPLATE).toBe("Default ({{value}})");
+  });
+
+  test("a row height is named, and says what it does on a wide screen, where alone it shows", () => {
+    expect(DashboardRowHeightCopy).toEqual({
+      [DashboardRowHeight.Standard]: {
+        label: "Standard (row height)",
+        description: "Taller on a wider screen",
+      },
+      [DashboardRowHeight.Compact]: {
+        label: "Compact (row height)",
+        description: "Short on every screen, so more fits",
+      },
+    });
+
+    // The bracket tells translators which word it is; no reader sees it.
+    expect(
+      DASHBOARD_ROW_HEIGHTS.map((rowHeight: DashboardRowHeight): string => {
+        return withMeaningKeyAsItsWord(DashboardRowHeightCopy[rowHeight].label);
+      }),
+    ).toEqual(["Standard", "Compact"]);
   });
 
   test("an interval is named as the auto-refresh button names it: Off, or its short form", () => {
@@ -89,6 +126,7 @@ describe("the words", () => {
     expect(DashboardDefaultsCopy.autoRefreshLabel.length).toBeLessThanOrEqual(
       24,
     );
+    expect(DashboardDefaultsCopy.rowHeightLabel.length).toBeLessThanOrEqual(24);
     expect(DashboardDefaultsCopy.hint.length).toBeLessThanOrEqual(80);
   });
 });
@@ -99,10 +137,12 @@ describe("the test ids the browser suites read", () => {
       DASHBOARD_DEFAULTS_BAR_TEST_ID,
       DEFAULT_TIME_RANGE_PICKER_TEST_ID,
       DEFAULT_AUTO_REFRESH_PICKER_TEST_ID,
+      ROW_HEIGHT_PICKER_TEST_ID,
       AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID,
       PUBLIC_AUTO_REFRESH_DEFAULT_CHOICE_TEST_ID,
       getDefaultsPickerMenuTestId(DEFAULT_TIME_RANGE_PICKER_TEST_ID),
       getDefaultsPickerMenuTestId(DEFAULT_AUTO_REFRESH_PICKER_TEST_ID),
+      getDefaultsPickerMenuTestId(ROW_HEIGHT_PICKER_TEST_ID),
     ];
 
     expect(new Set(ids).size).toBe(ids.length);

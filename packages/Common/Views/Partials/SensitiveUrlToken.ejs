@@ -102,14 +102,33 @@
          * (oneUptimeProductAnalyticsDisabled, which Common/Utils/Analytics.ts
          * reads before it starts), so nothing records what they show.
          */
-        var SECRET_PAGE_PATHS = ["/accounts/enterprise-license"];
+        var SECRET_PAGE_PATHS = [
+            "/accounts/enterprise-license",
+            "/accounts/form",
+            "/accounts/incident-form"
+        ];
 
         /*
-         * Query parameters that hold a credential or an email address,
-         * matched in any case: ?email=<address>&token=<claim token> on an
-         * invitation's sign-up link, ?email= on sign-in.
+         * Query parameters that hold a credential, capability token, or email
+         * address, matched in any case: ?email=<address>&token=<claim token>
+         * on an invitation's sign-up link, ?email= on sign-in, ?setup= on
+         * first-admin setup, ?loginCode= / ?resetPasswordToken= / ?request=
+         * on private forms.
          */
-        var SENSITIVE_QUERY_PARAMETERS = ["email", "token"];
+        var SENSITIVE_QUERY_PARAMETERS = [
+            "email",
+            "token",
+            "logincode",
+            "resetpasswordtoken",
+            "setup",
+            "request",
+            "invitation",
+            "signature",
+            "followup",
+            "setup_intent_client_secret",
+            "connect",
+            "verification-token"
+        ];
 
         function segmentsOf(pathname) {
             var parts = String(pathname || "").split("/");
@@ -241,5 +260,8 @@
         }
 
         win.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__ = pending;
+        if (pending) {
+            win.oneUptimeProductAnalyticsDisabled = true;
+        }
     })(window);
 </script>

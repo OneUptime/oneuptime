@@ -1719,6 +1719,8 @@ async fn server_products_enforces_incidents_alerts_and_oncall_write_routes() -> 
                 starts_at: Utc::now() - Duration::hours(1),
                 ends_at: Utc::now() + Duration::hours(2),
                 on_call_duty_policy_id: Some(policy_id.clone()),
+                on_call_duty_policy_schedule_id: None,
+                cover_is_no_member: false,
             },
         })
         .await?;

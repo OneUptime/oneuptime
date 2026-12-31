@@ -4,7 +4,7 @@ Een waarschuwing wijst je team op een probleem dat bekeken moet worden voordat j
 
 :::cards
 - [Waarschuwingen en incidenten](#waarschuwingen-en-incidenten): Wat een probleem moet zijn, en hoe de twee samenhangen.
-- [Waar waarschuwingen vandaan komen](#waar-waarschuwingen-vandaan-komen): Monitors, SLO's, chat, AI vragen, de API of met de hand.
+- [Waar waarschuwingen vandaan komen](#waar-waarschuwingen-vandaan-komen): Monitoren, SLO's, chat, AI vragen, de API of met de hand.
 - [Een waarschuwing met de hand aanmaken](#een-waarschuwing-met-de-hand-aanmaken): Twee stappen in het dashboard.
 - [Op een waarschuwing reageren](#op-een-waarschuwing-reageren): Bevestig haar, los haar op of meld een incident.
 :::
@@ -15,7 +15,7 @@ De meeste waarschuwingen worden aangemaakt door een monitor waarvan de criteria 
 
 ```mermaid title="Van een signaal naar de mensen die het oppakken"
 flowchart TB
-    sources["Monitors, SLO's, chat,<br/>de API of een persoon"] --> alert["Nieuwe waarschuwing"]
+    sources["Monitoren, SLO's, chat,<br/>de API of een persoon"] --> alert["Nieuwe waarschuwing"]
     alert --> rules["De regels draaien"]
     rules --> people["Dienst opgeroepen,<br/>eigenaren ingelicht"]
     rules --> episode["Gegroepeerd in<br/>een episode"]
@@ -38,7 +38,7 @@ Beide leggen een probleem vast, en beide kunnen wie dienst heeft oproepen. Het v
 | **Beginernstniveaus**        | **Hoog**, **Laag**                                      | Critical Incident, Major Incident, Minor Incident |
 | **Nummers in een nieuw project** | `ALT-42`, en `AE-42` voor episodes                 | `INC-42`, en `IE-42` voor episodes                |
 
-Maak een waarschuwing aan wanneer je team moet kijken voordat iemand buiten het team iets merkt, en meld een incident wanneer gebruikers worden getroffen. Blijkt een waarschuwing deel van een storing te zijn, meld dan een incident vanuit de waarschuwing, of koppel haar aan het incident dat haar verklaart: zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
+Maak een waarschuwing aan wanneer je team moet kijken voordat iemand buiten het team iets merkt, en meld een incident wanneer gebruikers worden getroffen. Blijkt een waarschuwing deel van een storing te zijn, meld dan een incident vanuit de waarschuwing, of koppel haar aan het incident waar ze bij hoort: zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
 
 ## Waar waarschuwingen vandaan komen
 
@@ -65,7 +65,7 @@ Open **Waarschuwingen** via het menu **Producten** in de bovenste balk. De lijst
 
 **Waarschuwingen** en **Episoden** zijn open; **AI**, **Werkruimte**, **Regels**, **Instellingen** en **Ontwikkelaars** beginnen ingeklapt, en een sectie gaat vanzelf open wanneer je op een van haar pagina's bent. De configuratie van waarschuwingen staat hier, niet in **Projectinstellingen**.
 
-De lijst toont **Waarschuwingsnummer**, **Titel**, **Status**, **Ernst**, **Getroffen resources** (gekoppelde infrastructuur of services, of de monitor van de waarschuwing als er niets is gekoppeld), **Aangemaakt**, **Opgelost** (het moment van oplossen; de kolom is verborgen tot u hem aanzet bij **Kolommen** in het menu **⋯** van de lijst), **Duur**, **Episode**, **Labels** en **Eigenaren**. Selecteer waarschuwingen om er meerdere tegelijk te bewerken: **Bevestigen**, **Oplossen**, **Status wijzigen**, **Ernst wijzigen**, **Aan mij toewijzen**, **Eigenaar toevoegen**, **Eigenaar verwijderen**, **Labels toevoegen**, **Labels verwijderen**, **Koppelen aan incident**, **Incident melden** of verwijderen.
+De lijst toont **Waarschuwingsnummer**, **Titel**, **Status**, **Ernst**, **Bevestigd door** (wie dat deed, met het tijdstip onder de aanwijzer), **Getroffen resources** (gekoppelde infrastructuur of services, of de monitor van de waarschuwing als er niets is gekoppeld), **Aangemaakt**, **Opgelost** (het moment van oplossen; de kolom is verborgen tot u hem aanzet bij **Kolommen** in het menu **⋯** van de lijst), **Duur**, **Episode**, **Labels** en **Eigenaren**. Selecteer waarschuwingen om er meerdere tegelijk te bewerken: **Bevestigen**, **Oplossen**, **Status wijzigen**, **Ernst wijzigen**, **Aan mij toewijzen**, **Eigenaar toevoegen**, **Eigenaar verwijderen**, **Labels toevoegen**, **Labels verwijderen**, **Koppelen aan incident**, **Incident melden** of verwijderen.
 
 Het menu **⋯** aan het eind van de rij van elke waarschuwing doet hetzelfde voor alleen die waarschuwing: **Bevestigen** en **Oplossen** zolang de waarschuwing die stap kan zetten, **Status wijzigen**, **Ernst wijzigen**, **Aan mij toewijzen** totdat je de eigenaar bent, en **Eigenaar toevoegen** om haar aan iemand anders over te dragen.
 
@@ -125,12 +125,12 @@ Open de waarschuwing. De kop toont haar status, haar ernst, hoe lang ze al duurt
 
 - **Bevestigen** zegt dat iemand ermee bezig is. Het voorkomt dat het bereikbaarheidsbeleid van de waarschuwing het volgende niveau oproept.
 - **Oplossen** sluit haar. De waarschuwing verlaat **Actieve waarschuwingen**, en haar herinneringen stoppen.
-- **Status wijzigen naar**, in het menu **⋯** ernaast, zet haar in een eigen status, zoals "In onderzoek".
+- **Markeren als {{state}}** zet haar in een eigen status, zoals "In onderzoek". Het is de hoofdknop als die status de volgende in je volgorde is; de pijl op de hoofdknop toont de andere statussen.
 - **Incident melden** opent een nieuw incident, vooraf ingevuld vanuit de waarschuwing, wanneer blijkt dat het probleem gebruikers treft. Zie [Gekoppelde waarschuwingen](/docs/incidents/linked-alerts).
 
 Een overgang naar een andere status vraagt om bevestiging, met een optionele privénotitie ingeklapt onder **Privénotitie toevoegen**. Oplossen vanuit de kop klapt ook **Hoofdoorzaak toevoegen** in: waarom het gebeurde, wat de hoofdoorzaak van de waarschuwing wordt en waaraan het onderzoek van OneUptime AI wordt getoetst. Wat elke status doet, staat op [Waarschuwingsstatussen en ernstniveaus](/docs/alerts/states-and-severities).
 
-Terwijl je eraan werkt, leg je wat je leert vast als **Privénotities**, vul je de pagina's **Hoofdoorzaak** en **Herstel** in en voeg je **Eigenaren** toe. Het menu **Acties** van **Waarschuwingsfeed** voert ook een runbook uit met **Runbook uitvoeren**, of roept meer mensen op met **Bereikbaarheidsdienstbeleid uitvoeren**.
+Terwijl je eraan werkt, leg je wat je leert vast als **Privénotities**, vul je de pagina's **Hoofdoorzaak** en **Herstel** in en voeg je **Eigenaren** toe. Het menu **Acties** van **Waarschuwingsfeed** voert ook een runbook uit met **Runbook uitvoeren**, of roept meer mensen op met **Bereikbaarheidsbeleid uitvoeren**.
 
 ## Wat elke pagina van een waarschuwing toont
 
@@ -145,7 +145,7 @@ Terwijl je eraan werkt, leg je wat je leert vast als **Privénotities**, vul je 
 
 **Overzicht**, **Onderzoek** en **Team** zijn open; de andere secties blijven ingeklapt tot je erop klikt.
 
-- **Overzicht** — de kop noemt de **Eigenaren** van de waarschuwing, teams eerst, naast haar monitor en episode. De tegel **Aangemaakt** toont wanneer en waardoor ze werd aangemaakt, twee andere hoe lang het duurde voordat ze werd bevestigd en opgelost; hoe lang ze duurt staat als eerste in de kop. De kaart **Wat er gebeurde** staat bovenaan de pagina — de beschrijving van de waarschuwing en haar **Hoofdoorzaak** — dan de kaart **OneUptime AI**, met **OneUptime AI vragen** onderaan, en **Waarschuwingsfeed** legt alles vast wat met de waarschuwing gebeurde. Heeft een monitor de waarschuwing aangemaakt, dan noemt **Evaluatiedetails** onder de hoofdoorzaak de filters die overeenkwamen en wat elk vond, en **Details tonen** voegt een fragment van het antwoord en de controle zelf toe. Zie [Wat een incident of waarschuwing van de controle bewaart](/docs/monitor/criteria-and-statuses#wat-een-incident-of-waarschuwing-van-de-controle-bewaart). Heeft een metriekmonitor de waarschuwing aangemaakt, dan toont de telemetriekaart de metrieken die de monitor bewaakte rond het begin van de waarschuwing, met de waarde waarmee de monitor ze vergeleek als lijn en de eigen momenten van de waarschuwing gemarkeerd: kies een ander tijdsbereik, sleep over een grafiek om in te zoomen, of wijzig en voeg metrieken toe op die plek, en de andere tabbladen volgen hetzelfde bereik. Heeft een logboek-, trace- of uitzonderingsmonitor haar aangemaakt, dan toont de kaart wat de query van de monitor vond in het venster dat hij evalueerde: kies een ander bereik rond de waarschuwing, of een eigen bereik, en elk tabblad volgt; sleep over de volumegrafiek om in te zoomen, en **Opnieuw instellen** gaat terug naar wat de monitor zag. Daarnaast staan de kaart **Getroffen resources**, de kaart **Waarschuwingsdetails** en de metingen van de waarschuwing.
+- **Overzicht** — de rij statussen in de kop laat zien hoe ver de waarschuwing is: onder elke status die ze heeft bereikt, wanneer dat was, wie of wat haar daarheen bracht en hoe lang na het aanmaken. Hoe lang ze duurt staat naast de ernst, en onder de statussen staan haar **Eigenaren**, teams eerst, en haar episode. De kaart **Wat er gebeurde** staat bovenaan de pagina — de beschrijving van de waarschuwing en haar **Hoofdoorzaak** — dan de kaart **OneUptime AI**, met **OneUptime AI vragen** onderaan, en **Waarschuwingsfeed** legt alles vast wat met de waarschuwing gebeurde. Heeft een monitor de waarschuwing aangemaakt, dan noemt **Evaluatiedetails** onder de hoofdoorzaak de filters die overeenkwamen en wat elk vond, en **Details tonen** voegt een fragment van het antwoord en de controle zelf toe. Zie [Wat een incident of waarschuwing van de controle bewaart](/docs/monitor/criteria-and-statuses#wat-een-incident-of-waarschuwing-van-de-controle-bewaart). Heeft een metriekmonitor de waarschuwing aangemaakt, dan toont de telemetriekaart de metrieken die de monitor bewaakte rond het begin van de waarschuwing, met de waarde waarmee de monitor ze vergeleek als lijn en de eigen momenten van de waarschuwing gemarkeerd: kies een ander tijdsbereik, sleep over een grafiek om in te zoomen, of wijzig en voeg metrieken toe op die plek, en de andere tabbladen volgen hetzelfde bereik. Heeft een logboek-, trace- of uitzonderingsmonitor haar aangemaakt, dan toont de kaart wat de query van de monitor vond in het venster dat hij evalueerde: kies een ander bereik rond de waarschuwing, of een eigen bereik, en elk tabblad volgt; sleep over de volumegrafiek om in te zoomen, en **Opnieuw instellen** gaat terug naar wat de monitor zag. Daarnaast staan de kaart **Getroffen resources**, met haar monitor als eerste, de kaart **Waarschuwingsdetails** en de metingen van de waarschuwing.
 - **Statustijdlijn** — elke status waarin de waarschuwing heeft gestaan, wanneer en hoe lang. Zie [De statustijdlijn](/docs/alerts/states-and-severities#de-statustijdlijn).
 - **Beschrijving**, **Hoofdoorzaak**, **Herstel** — drie Markdown-pagina's. De pagina Hoofdoorzaak toont ook de metrieken achter de waarschuwing, zoals de telemetriekaart van het overzicht doet, zodat je ze over elk bereik rond de waarschuwing kunt lezen terwijl je opschrijft waarom ze afging. Heeft de waarschuwing geen momentopname van een metriekcontrole bewaard (een waarschuwing die met de hand op een metriekmonitor is gemaakt, bijvoorbeeld), dan toont de pagina de metrieken van die monitor zoals de monitor ze nu leest, en zegt dat.
 - **Gekoppelde incidenten** — de incidenten waar deze waarschuwing deel van uitmaakt, met **Incident koppelen** en **Incident melden**.

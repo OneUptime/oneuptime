@@ -168,7 +168,7 @@ flowchart TB
 - **En overordnet monitor som er nede.** På en monitors side **Konfigurasjon → Avhengigheter** angir **Avhenger av monitorer** monitorene den er avhengig av. Så lenge én av dem har en status som står i **Undertrykk når overordnet status er** (enhver offline-status, hvis feltet står tomt), åpner monitoren ingen hendelser eller varsler. Statusen endres fortsatt, og det som er åpent, løses fortsatt.
 - **Planlagt vedlikehold.** En monitor i en vedlikeholdshendelse som pågår, kontrolleres ikke, så kriteriene kjører ikke. Se [Planlagt vedlikehold – Oversikt](/docs/scheduled-maintenance/index).
 
-For å se hvordan en kontroll ble vurdert, åpner du monitorens **Oversikt**: kortet **Monitor-sammendrag** viser hvilket kriterium som samsvarte og hva hvert kriterium gjorde, også en hendelse som ble hoppet over fordi en allerede var åpen.
+For å se hvordan en kontroll ble vurdert, åpner du monitorens **Oversikt**: kortet **Monitor-sammendrag** viser hvilket kriterium som samsvarte og hva hvert kriterium gjorde, også en hendelse som ble hoppet over fordi en allerede var åpen. På en monitor som kontrollerer målinger (en målingsmonitor, eller en monitor for en vert, Kubernetes, Docker, Proxmox eller annen infrastruktur) tegner kortet øverst i oversikten disse målingene i et diagram, med verdien i hvert kriterium som en linje, så du ser hvor nær de er å samsvare.
 
 ## Hvem som får beskjed når den går ned
 
@@ -185,7 +185,7 @@ Det finner kjeden slik en ekte hendelse eller et ekte varsel gjør: med prosjekt
 | **Privat** | Hvorfor den er privat: en personvernregel eller kriteriene. En privat hendelse vises ikke på noen statusside og gir ingen abonnenter beskjed, og bare eierne, Prosjekteierne og Prosjektadministratorene kan se den. |
 | **Etikettregler** | Etikettreglene der etikettene endrer hvilke vaktregler som tilkaller. |
 | **Vaktregler** | Vaktreglene som samsvarer med den. For en regel som sammenligner hvem som eier et varsel, står det hvilken eier som får den til å samsvare. |
-| **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første eskaleringsregelen når akkurat nå og hvordan, og hvem den ikke når, og hvorfor. |
+| **Vaktpolicy** | Hver policy disse reglene kjører: hvem den første og de senere eskaleringsreglene når akkurat nå og hvordan, om den gjentas, og hvem den ikke når, og hvorfor. |
 | **Statussider** | Statussidene som viser den, hver med monitorgruppen siden viser monitoren gjennom. |
 | **Chatkanaler** | Samsvarende varslingsregler for Slack, Microsoft Teams, Mattermost og Matrix som sender meldinger ved statusendringer, hendelser eller varsler. |
 | **Grupperingsregel** | Varsel- eller hendelsesgrupperingsregelen som grupperer den i en episode, og hvem episoden tilkaller: episodevaktreglene som samsvarer med den, episodeetikettreglene der etikettene får dem til å samsvare, og hver policy den tilkaller gjennom, med hvem policyen når akkurat nå. Raden sier også hvem episodens egen e-post om opprettelsen når, hvilke eierregler for episoder som legger til eierne, og hvilke varslingsregler for chat som skriver om den. En regel som først åpner episoden når flere samsvarende hendelser eller varsler pågår, sier hvor mange. Når **Varsle på episoden i stedet for hvert varsel** er slått på i en varselgrupperingsregel, sier raden også at varslene i episoden ikke selv tilkaller noen, sender e-post til eiere eller legger noe ut i chatten. Når **Vis episoder på statussiden** er slått på i en hendelsesgrupperingsregel, sier raden også hvilke statussider som viser episoden, eller at ingen gjør det fordi den er privat. |
@@ -251,6 +251,25 @@ Når en evaluering tar for lang tid for monitoren sin, varsler sammendraget deg.
 
 En tidel gir en monitor rom til å vokse ti ganger før sjekkene går inn i hverandre og kommer på etterskudd, så du får vite det tidlig. Under 5 sekunder er en sjekk i orden, uansett hvor stor den er: å vurdere 16 000 serier tar omtrent 2,5 sekunder. Over ett minutt holder den en worker og databasene den leser like lenge, uansett intervall. Gjør den raskere ved å snevre inn filtrene i spørringene, gruppere etter færre attributter eller sjekke den sjeldnere.
 
+## Når sonder sjekker
+
+En sonde sjekker ikke alle monitorene sine i samme øyeblikk. Hver monitor har sitt eget minutt i intervallet sitt, beregnet ut fra monitorens ID: En som sjekkes hvert 5. minutt, kan bli sjekket kl. :01, :06 og :11, en annen kl. :03, :08 og :13. Dermed har en sonde omtrent like mange monitorer å sjekke fra minutt til minutt, i stedet for alle som sjekkes hvert 15. minutt, på én gang fire ganger i timen. Minuttet forblir det samme når OneUptime starter på nytt og etter en oppgradering, og alle sondene til en monitor sjekker den i samme minutt, så de kan bli enige om statusen.
+
+Hver monitor beholder intervallet sitt: Sjekkene ligger nøyaktig like langt fra hverandre som før. Det som flytter seg, er når i intervallet de kjører, og det med mindre enn en time: En monitor som sjekkes hver dag, sjekkes i den første timen etter midnatt UTC. En monitor som sjekkes hvert minutt, har ikke noe annet minutt å flytte til, så for den endrer ingenting seg. Monitorens **Oversikt** viser når neste sjekk skal kjøre.
+
+Vil du ha en monitor sjekket på nøyaktige tidspunkter, setter du intervallet via [API-et](/docs/api-reference/api-reference) eller [Terraform](/docs/terraform/quick-start) til et cron-uttrykk som nevner dem, i UTC. OneUptime følger det nøyaktig slik det er skrevet:
+
+| Cron-uttrykk | Når monitoren sjekkes |
+| --- | --- |
+| `0,15,30,45 * * * *` | Hver time kl. :00, :15, :30 og :45 |
+| `0 0-23 * * *` | Hver time, på hele timen |
+| `0 0 * * 0-6` | Hver dag kl. 00:00 |
+| `0 9 * * 1-5` | Mandag til fredag kl. 09:00 |
+
+Et uttrykk som bare sier hvor ofte, blir spredt, for det er det intervallisten i dashbordet setter: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` eller `0 0 * * *`.
+
+Rett etter en oppgradering til en versjon av OneUptime som sprer disse sjekkene, sjekkes hver monitor én gang til på tidspunktet den gamle tidsplanen hadde satt for den, og deretter i sitt eget minutt.
+
 ## Når telemetrimonitorer sjekker
 
 Monitorer som leser telemetri, som logg-, målings-, sporings-, Kubernetes-, vert- og Docker-monitorer, sjekkes ikke alle i samme øyeblikk. Hver har sitt eget øyeblikk i intervallet sitt, beregnet ut fra monitorens ID: En monitor som sjekkes hvert minutt, kjører i samme sekund av hvert minutt, en som sjekkes hvert 5. minutt, i samme øyeblikk av hvert 5-minuttersintervall, og en som sjekkes hver time eller sjeldnere, innen de første 5 minuttene av timen eller dagen intervallet angir. Øyeblikket forblir det samme når OneUptime starter på nytt, og på hver server, så telemetrilageret leses litt om gangen gjennom minuttet i stedet for av alle monitorer på én gang.
@@ -308,6 +327,7 @@ Listen er en rekkefølge. Der monitorer vises sammen, vinner statusen som står 
 | Listen **Monitorer** | Hver monitors gjeldende status. **Ikke operativ** viser monitorene med enhver status unntatt den driftsklare, med et rødt tall ved siden av. Monitorer med overvåking slått av er utelatt: ingenting sjekker dem, og **Deaktivert** viser dem. **Deaktivert** ligger under **Alle monitorer** i sidemenyen, med et grått tall: å slå av overvåking er et valg, ikke en feil. Ved siden av **Ikke operativ**, under **Oppmerksomhet kreves**, viser **Sonder frakoblet** monitorene der alle de aktiverte sondene er frakoblet, og **Ingen sonde aktivert** monitorene som ingen aktivert sonde sjekker: sondene deres er alle deaktivert, eller de har ingen. |
 | Statussider | Fargen på hver rad og tilgjengeligheten: bare statusene i sidens **Teller som nedetid** teller mot den. En ny statusside starter med alle statuser unntatt den driftsklare. Se [Velg hva siden viser](/docs/status-pages/index#å-velge-hva-som-vises-på-siden). |
 | Monitorgrupper | Gruppens status: den verste blant monitorene i den. Se [Monitorgrupper](/docs/monitor/monitor-groups). |
+| Nettverkslokasjoner | Helsen til lokasjonen monitoren er på, der statusen teller ved siden av nettverksenhetene. Se [Monitorer på en lokasjon](/docs/monitor/network-sites#monitorer-på-en-lokasjon). |
 | SLO-er | Nedetiden et SLO teller, ut fra sin egen liste over statuser. Se [Hvilke statuser som teller som nedetid](/docs/slo/introduction#hvilke-statuser-som-teller-som-nedetid). |
 | Avhengigheter | Om en overordnet monitor holder tilbake hendelser og varsler for monitorene som avhenger av den: som standard så lenge den har en offline-status. |
 

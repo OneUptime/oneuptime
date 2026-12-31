@@ -165,7 +165,11 @@ if (verb === "patch" && args[1] === "secret" && flag("--type") === "merge") {
   if (!secret) {
     refuse('Error from server (NotFound): secrets "' + args[2] + '" not found');
   }
-  mergePatch(secret, JSON.parse(flag("--patch")));
+  // Read from standard input: a value on the command line can be read by others.
+  if (flag("--patch-file") !== "/dev/stdin") {
+    refuse("unexpected kubectl call: " + args.join(" "), 3);
+  }
+  mergePatch(secret, JSON.parse(fs.readFileSync(0, "utf8")));
   foldStringData(secret);
   save();
   process.exit(0);

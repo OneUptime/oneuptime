@@ -26,10 +26,19 @@ import DashboardTableComponentElement from "../../../../App/FeatureSet/Dashboard
 import DashboardDataSourceTableComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardDataSourceTableComponent";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
 import {
-  DashboardWidgetIdContext,
+  DASHBOARD_TABLE_TEXT_ROOM_MAX_LETTERS,
+  DASHBOARD_TABLE_TEXT_ROOM_TEST_ID,
+  WIDGET_TABLE_NAMES_BOX_CLASS_NAME,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardTableTextRoom";
+import {
   WIDGET_TABLE_NAME_LINE_CLASS_NAME,
   WIDGET_TABLE_TEXT_CELL_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetColumns";
+import { DashboardWidgetIdContext } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetId";
+import {
+  DashboardWidgetRoom,
+  DashboardWidgetRoomContext,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetRoom";
 import DashboardTableComponent, {
   TableColumnKind,
 } from "../../../Types/Dashboard/DashboardComponents/DashboardTableComponent";
@@ -54,6 +63,7 @@ import {
   DASHBOARD_LANGUAGES,
   readDashboardLocale,
 } from "../../Helpers/DashboardLocales";
+import { QUIET_DASH_TEXT } from "../../Helpers/QuietDash";
 
 /*
  * A TABLE WIDGET'S LONG GROUP NAME GIVES WAY TO ITS NUMBERS (#7524).
@@ -68,9 +78,18 @@ import {
  * A group's name is drawn in a box of its own now: it may break between
  * any two letters, so the column can give way, and shows its first line
  * only, ending in "..." (WIDGET_TABLE_NAME_LINE_CLASS_NAME). A name that
- * fits is drawn as it was. This suite holds the cells' shape; the browser
- * suite (packages/E2E/DashboardTableThresholds) draws a long name at
- * 390px and reads that its numbers stay inside the widget.
+ * fits is drawn as it was.
+ *
+ * ...AND NO FURTHER THAN IT HAS TO (#22006). Down to a letter, the names of
+ * a Data Source Table gave way in a table that scrolls sideways anyway: on a
+ * phone "fw-edge-01" and "fw-edge-02" both read "fw-edg...", and "Madrid"
+ * broke into "Mad" and "rid". The words stand in a box that keeps room for
+ * them (DashboardTableTextRoom).
+ *
+ * This suite holds the cells' shape; the browser suites
+ * (packages/E2E/DashboardTableThresholds) draw a long name at 390px and
+ * read that a metric Table's numbers stay inside the widget, and that a
+ * Data Source Table cuts nothing short of 16rem and breaks no word.
  */
 
 type FetchResults = (data: unknown) => Promise<Array<AggregatedResult>>;
@@ -117,6 +136,8 @@ jest.mock("../../../UI/Utils/API/API", () => {
     },
   };
 });
+
+const WHITESPACE: RegExp = /\s+/g;
 
 const LONG_NAME: string = "payments-webhook-consumer-eu-west-production";
 const SHORT_NAME: string = "checkout";
@@ -241,6 +262,22 @@ async function renderMetricTable(
   return result;
 }
 
+// The box a cell's words stand in, and the words' own in it.
+function boxesOf(cell: HTMLElement): { room: HTMLElement; words: HTMLElement } {
+  const room: HTMLElement = cell.firstElementChild as HTMLElement;
+
+  // A cell of one box: what a column is measured and sized by.
+  expect(cell.childNodes).toHaveLength(1);
+  expect(room.tagName).toBe("DIV");
+  expect(room).toHaveAttribute(
+    "data-testid",
+    DASHBOARD_TABLE_TEXT_ROOM_TEST_ID,
+  );
+  expect(room.childNodes).toHaveLength(1);
+
+  return { room, words: room.firstElementChild as HTMLElement };
+}
+
 // The body cell whose words are `name`.
 function groupCell(name: string): HTMLElement {
   const cell: HTMLElement | undefined = Array.from(
@@ -313,14 +350,13 @@ describe("a metric Table's group cell", () => {
   test("draws its name in a box that may break anywhere and shows one line", async () => {
     await renderMetricTable();
 
-    const cell: HTMLElement = groupCell(LONG_NAME);
-    const box: Element | null = cell.firstElementChild;
+    const { words } = boxesOf(groupCell(LONG_NAME));
 
-    expect(box?.tagName).toBe("DIV");
-    expect(box?.textContent).toBe(LONG_NAME);
+    expect(words.tagName).toBe("DIV");
+    expect(words.textContent).toBe(LONG_NAME);
 
     for (const className of WIDGET_TABLE_NAME_LINE_CLASS_NAME.split(" ")) {
-      expect(box).toHaveClass(className);
+      expect(words).toHaveClass(className);
     }
 
     expect(WIDGET_TABLE_NAME_LINE_CLASS_NAME.split(" ")).toEqual([
@@ -360,10 +396,11 @@ describe("a metric Table's group cell", () => {
     const word: string = readDashboardLocale("de")["(unset)"] as string;
     const cell: HTMLElement = groupCell(word);
 
-    expect(cell.firstElementChild?.tagName).toBe("DIV");
-    expect(cell.querySelector("div > span.text-gray-500")).toHaveTextContent(
-      word,
-    );
+    const { room, words } = boxesOf(cell);
+
+    expect(room).toHaveAttribute("data-text", word);
+    expect(words).toHaveClass("line-clamp-1");
+    expect(words.querySelector("span.text-gray-500")).toHaveTextContent(word);
     expect(cell).not.toHaveAttribute("title");
   });
 
@@ -376,9 +413,41 @@ describe("a metric Table's group cell", () => {
       const cell: HTMLElement = groupCell(LONG_NAME);
 
       expect(cell).toHaveAttribute("dir", "ltr");
-      expect(cell.firstElementChild).toHaveClass("line-clamp-1");
+      expect(boxesOf(cell).words).toHaveClass("line-clamp-1");
     },
   );
+
+  /*
+   * At least 6rem of a name, about 15 letters, or a third of a wider widget:
+   * the rest of the widget is its numbers'.
+   */
+  test("a name gives way no further than its room, which leaves the numbers theirs", async () => {
+    await renderMetricTable();
+
+    const { room } = boxesOf(groupCell(LONG_NAME));
+
+    expect(room).toHaveAttribute("data-text", LONG_NAME);
+    expect(room).toHaveClass(
+      "before:content-[attr(data-text)]",
+      "before:whitespace-nowrap",
+      "before:max-w-[clamp(6rem,33cqw_-_1.5rem,16rem)]",
+    );
+    // It takes no height, and is not seen.
+    expect(room).toHaveClass(
+      "before:block",
+      "before:h-0",
+      "before:overflow-hidden",
+      "before:invisible",
+    );
+    // The third is one of the box the table scrolls in.
+    expect(room.closest("table")?.parentElement).toHaveClass(
+      "overflow-auto",
+      WIDGET_TABLE_NAMES_BOX_CLASS_NAME,
+    );
+    expect(WIDGET_TABLE_NAMES_BOX_CLASS_NAME).toBe(
+      "[container-type:inline-size]",
+    );
+  });
 
   test("the value cells keep their alignment and figures", async () => {
     await renderMetricTable();
@@ -394,10 +463,10 @@ describe("a metric Table's group cell", () => {
   /*
    * A column a person sized keeps its width: the sized column's rules
    * (getSizedColumnsCss) are written for its value boxes, "td > div", and
-   * the name's box is that box - so the rules reach it, and it fills the
-   * width the person gave the column whatever its name.
+   * the box that keeps the name's room is that box - so the rules reach it,
+   * and it fills the width the person gave the column whatever its name.
    */
-  test("a column a person sized keeps its width: its rules reach the name's box", async () => {
+  test("a column a person sized keeps its width: its rules reach the name's room", async () => {
     const { container } = await renderMetricTable(WIDGET_ID);
 
     const edge: HTMLElement | null = container.querySelector(
@@ -425,8 +494,8 @@ describe("a metric Table's group cell", () => {
       "> tbody > tr > td:nth-child(1) > div { max-width: none; min-width: 0; contain: inline-size;",
     );
 
-    // The name's box is the cell's first child: the box those rules size.
-    expect(groupCell(LONG_NAME).firstElementChild?.tagName).toBe("DIV");
+    // The room is the cell's one child: the box those rules size.
+    expect(boxesOf(groupCell(LONG_NAME)).words).toHaveTextContent(LONG_NAME);
     expect(
       getSizedColumnsCss({
         scope: "scope",
@@ -438,24 +507,144 @@ describe("a metric Table's group cell", () => {
 });
 
 describe("a Data Source Table's text cell", () => {
-  test("lets a word too long for its column break, and a number keep its line", async () => {
+  const renderDataSourceTable: (
+    room?: Partial<DashboardWidgetRoom>,
+  ) => Promise<void> = async (
+    room?: Partial<DashboardWidgetRoom>,
+  ): Promise<void> => {
     render(
-      <DashboardDataSourceTableComponentElement
-        {...baseProps()}
-        component={dataSourceComponent()}
-      />,
+      <DashboardWidgetRoomContext.Provider
+        value={{
+          isShort: false,
+          isNarrow: false,
+          isVeryNarrow: false,
+          ...room,
+        }}
+      >
+        <DashboardDataSourceTableComponentElement
+          {...baseProps()}
+          component={dataSourceComponent()}
+        />
+      </DashboardWidgetRoomContext.Provider>,
     );
 
     await screen.findByText(LONG_NAME);
+  };
 
-    const text: HTMLElement = groupCell(LONG_NAME);
-    const row: HTMLElement = text.closest("tr") as HTMLElement;
+  test("lets a word too long for its column break, and a number keep its line", async () => {
+    await renderDataSourceTable();
+
+    const cell: HTMLElement = groupCell(LONG_NAME);
+    const { words } = boxesOf(cell);
+    const row: HTMLElement = cell.closest("tr") as HTMLElement;
     const number: HTMLElement = row.querySelectorAll("td")[1] as HTMLElement;
 
     expect(WIDGET_TABLE_TEXT_CELL_CLASS_NAME).toBe("[overflow-wrap:anywhere]");
-    expect(text).toHaveClass(WIDGET_TABLE_TEXT_CELL_CLASS_NAME);
-    expect(number).not.toHaveClass(WIDGET_TABLE_TEXT_CELL_CLASS_NAME);
+    expect(words).toHaveTextContent(LONG_NAME);
+    expect(words).toHaveClass(WIDGET_TABLE_TEXT_CELL_CLASS_NAME);
+    expect(
+      number.querySelector(`.${CSS.escape(WIDGET_TABLE_TEXT_CELL_CLASS_NAME)}`),
+    ).toBeNull();
     expect(number).toHaveClass("tabular-nums");
+  });
+
+  test("over the lines it takes: a short text keeps to one, and a long one breaks between its words", async () => {
+    await renderDataSourceTable();
+
+    for (const name of [LONG_NAME, SHORT_NAME]) {
+      const { room } = boxesOf(groupCell(name));
+
+      expect(room).toHaveAttribute("data-text", name);
+      // The whole of it on one line, up to 8rem...
+      expect(room).toHaveClass(
+        "before:content-[attr(data-text)]",
+        "before:whitespace-nowrap",
+        "before:max-w-[8rem]",
+        "before:h-0",
+        "before:invisible",
+      );
+      // ...and its longest word, up to 16rem.
+      expect(room).toHaveClass(
+        "after:content-[attr(data-text)]",
+        "after:whitespace-normal",
+        "after:max-w-[16rem]",
+        "after:h-0",
+        "after:invisible",
+      );
+      // Nothing of it is left out, so nothing is under the pointer.
+      expect(groupCell(name)).not.toHaveAttribute("title");
+    }
+  });
+
+  test.each([
+    ["narrow", { isNarrow: true }],
+    ["short", { isShort: true }],
+  ])(
+    "in a %s widget it is one line, up to 16rem, and whole under the pointer",
+    async (_name: string, room: Partial<DashboardWidgetRoom>) => {
+      await renderDataSourceTable(room);
+
+      const cell: HTMLElement = groupCell(LONG_NAME);
+      const boxes: { room: HTMLElement; words: HTMLElement } = boxesOf(cell);
+
+      expect(boxes.room).toHaveAttribute("data-text", LONG_NAME);
+      expect(boxes.room).toHaveClass(
+        "before:whitespace-nowrap",
+        "before:max-w-[16rem]",
+      );
+      expect(boxes.room.className).not.toContain("after:");
+      expect(boxes.words).toHaveClass(
+        ...WIDGET_TABLE_NAME_LINE_CLASS_NAME.split(" "),
+      );
+      expect(cell).toHaveAttribute("title", LONG_NAME);
+      // The old cut, which gave way to five rem whatever its column held.
+      expect(cell).not.toHaveClass("truncate");
+      expect(document.querySelector("table")?.className).not.toContain(
+        "td.truncate",
+      );
+    },
+  );
+
+  test("a log's body that goes on for pages is written once whole, and its room from its first letters", async () => {
+    const body: string = "connection reset by peer ".repeat(400).trim();
+
+    fetchTableMock.mockResolvedValue({
+      columns: [
+        { key: "body", title: "body", type: DataSourceTableColumnType.Text },
+      ],
+      rows: [{ body }, { body: LONG_NAME }],
+      truncated: false,
+    });
+    await renderDataSourceTable();
+
+    const { room, words } = boxesOf(groupCell(body));
+
+    expect(words.textContent).toBe(body);
+    expect(room.getAttribute("data-text")).toBe(
+      body.slice(0, DASHBOARD_TABLE_TEXT_ROOM_MAX_LETTERS),
+    );
+  });
+
+  test("a date is on one line, and no value the quiet dash", async () => {
+    fetchTableMock.mockResolvedValue({
+      columns: [
+        { key: "name", title: "name", type: DataSourceTableColumnType.Text },
+        { key: "at", title: "at", type: DataSourceTableColumnType.Date },
+        { key: "seen", title: "seen", type: DataSourceTableColumnType.Date },
+      ],
+      rows: [{ name: LONG_NAME, at: "2026-11-12T09:30:00.000Z", seen: null }],
+      truncated: false,
+    });
+    await renderDataSourceTable();
+
+    const cells: NodeListOf<HTMLElement> = document.querySelectorAll(
+      "tbody td",
+    ) as NodeListOf<HTMLElement>;
+
+    expect(cells[1]).toHaveClass("whitespace-nowrap");
+    expect(cells[1]!.textContent).toContain("2026");
+    expect(cells[1]).not.toHaveAttribute("title");
+    expect(cells[2]).toHaveTextContent(QUIET_DASH_TEXT);
   });
 });
 
@@ -471,7 +660,10 @@ describe("the tables' source", () => {
       "utf8",
     );
 
-    expect(source).toContain("className={WIDGET_TABLE_NAME_LINE_CLASS_NAME}");
+    // However its lines are broken.
+    expect(source.replace(WHITESPACE, "")).toContain(
+      "className={WIDGET_TABLE_NAME_LINE_CLASS_NAME}",
+    );
     // No group cell cut short the old way, which kept the column as wide as its name.
     expect(source).not.toContain(
       'className="px-3 py-2 text-gray-700 text-xs truncate"',

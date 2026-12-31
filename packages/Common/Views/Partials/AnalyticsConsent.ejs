@@ -19,6 +19,12 @@
                               nothing else - for sign-up and the dashboard,
                               where advertising pixels and visitor
                               identification tools have no business running.
+      googlePageTitle         With 'analytics-only': what Google is told every
+                              page is called, in place of its own title. For
+                              the dashboard, whose pages are titled with the
+                              name of the record they show - an incident, an
+                              exception's message - which is a customer's, and
+                              not ours to measure.
 
     Status pages and public dashboards must NOT include this: they belong to
     OneUptime's customers, and their visitors are not OneUptime's to measure.
@@ -401,7 +407,7 @@
 <% if (tagMode === 'analytics-only') { %>
             script.src = 'https://www.googletagmanager.com/gtag/js?id=G-76XZF1WF3Z';
             window.gtag('js', new Date());
-            window.gtag('config', 'G-76XZF1WF3Z');
+            window.gtag('config', 'G-76XZF1WF3Z'<% if (typeof googlePageTitle !== 'undefined') { %>, { page_title: '<%= googlePageTitle %>' }<% } %>);
 <% } else { %>
             window.dataLayer.push({ 'gtm.start': new Date().getTime(), event: 'gtm.js' });
             script.src = 'https://www.googletagmanager.com/gtm.js?id=GTM-PKQD5WH';
@@ -603,6 +609,9 @@
         }
 
         function readTouchFromUrl() {
+            if (window.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__) {
+                return null;
+            }
             var urlParams = new URLSearchParams(window.location.search);
 
             var utmValues = {};

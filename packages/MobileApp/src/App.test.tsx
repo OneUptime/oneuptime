@@ -8,11 +8,12 @@ import {
 } from "@testing-library/react-native";
 import { afterEach, describe, expect, jest, test } from "@jest/globals";
 import App from "./App";
+import * as PageAlarm from "./notifications/pageAlarm";
 import { darkColors, lightColors, useTheme } from "./theme";
 
 /*
  * App is the frame around everything: providers, the status bar, the
- * navigator and the offline banner laid over it. What it owns visually is
+ * navigator and the offline banner above it. What it owns visually is
  * small and very visible - the status bar text must stay readable against
  * the canvas in both themes, and the canvas behind the navigator must match
  * the palette so nothing flashes white while screens mount.
@@ -94,13 +95,31 @@ const mockActivity: { touches: number; starts: number; stops: number } = {
   stops: 0,
 };
 
+// Who hears of an activity, and how many did when the noticing started.
+const mockActivityListeners: {
+  heard: Set<(atMs: number) => void>;
+  atStart: number;
+} = { heard: new Set(), atStart: 0 };
+
 jest.mock("./auth/userActivity", () => {
   return {
     recordUserActivity: (): void => {
       mockActivity.touches++;
+      mockActivityListeners.heard.forEach(
+        (listener: (atMs: number) => void): void => {
+          listener(0);
+        },
+      );
+    },
+    onUserActivity: (listener: (atMs: number) => void): (() => void) => {
+      mockActivityListeners.heard.add(listener);
+      return (): void => {
+        mockActivityListeners.heard.delete(listener);
+      };
     },
     startUserActivityTracking: (): (() => void) => {
       mockActivity.starts++;
+      mockActivityListeners.atStart = mockActivityListeners.heard.size;
       return (): void => {
         mockActivity.stops++;
       };
@@ -192,17 +211,28 @@ jest.mock("./components/OfflineBanner", () => {
   ) as typeof import("react-native");
   return {
     __esModule: true,
-    default: function OfflineBannerStub(): React.JSX.Element {
+    default: function OfflineBannerStub({
+      children,
+    }: {
+      children: React.ReactNode;
+    }): React.JSX.Element {
       return ReactModule.createElement(
-        Text,
-        { testID: "offline-banner" },
-        "offline",
+        ReactModule.Fragment,
+        null,
+        ReactModule.createElement(
+          Text,
+          { testID: "offline-banner" },
+          "offline",
+        ),
+        children,
       );
     },
   };
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
+  mockActivityListeners.atStart = 0;
   mockSystemScheme = "light";
   mockThemeControl.setPreference = null;
   mockSheet.open = false;
@@ -215,6 +245,12 @@ afterEach(() => {
 
 type RenderedElement = ReturnType<typeof screen.getByTestId>;
 
+function componentName(node: React.ReactNode): string | undefined {
+  return React.isValidElement(node)
+    ? (node.type as { name?: string }).name
+    : undefined;
+}
+
 function hostedChildren(): React.ReactNode {
   return mockHostChildren.current;
 }
@@ -224,14 +260,14 @@ function frame(): RenderedElement {
 }
 
 describe("The app frame", () => {
-  test("renders the navigator with the offline banner after it, so the banner lies on top", async () => {
+  test("draws the navigator inside the offline banner, which has its line above it", async () => {
     await render(<App />);
 
     const children: Array<unknown> = frame().children;
-    expect(children).toContain(screen.getByTestId("root-navigator"));
-    expect(
-      children.indexOf(screen.getByTestId("offline-banner")),
-    ).toBeGreaterThan(children.indexOf(screen.getByTestId("root-navigator")));
+    expect(children).toContain(screen.getByTestId("offline-banner"));
+    expect(children.indexOf(screen.getByTestId("offline-banner"))).toBeLessThan(
+      children.indexOf(screen.getByTestId("root-navigator")),
+    );
   });
 
   test("clips to the screen and fills it", async () => {
@@ -248,11 +284,35 @@ describe("The app frame", () => {
     mockHostChildren.current = null;
     await render(<App />);
 
-    const hosted: React.ReactNode = hostedChildren();
-    expect(React.isValidElement(hosted)).toBe(true);
-    const hostedType: unknown = (hosted as React.ReactElement).type;
-    expect(hostedType).toBeInstanceOf(Function);
-    expect((hostedType as { name?: string }).name).toBe("RootNavigatorStub");
+    const banner: React.ReactNode = hostedChildren();
+    expect(componentName(banner)).toBe("OfflineBannerStub");
+    expect(
+      componentName(
+        (banner as React.ReactElement<{ children: React.ReactNode }>).props
+          .children,
+      ),
+    ).toBe("RootNavigatorStub");
+  });
+
+  test("tells the line above the navigator whether somebody is signed in and has the app unlocked", async () => {
+    await render(<App />);
+    type Navigator = React.ReactElement<{
+      onOpenChange: (isOpen: boolean) => void;
+    }>;
+    const banner: () => { isOpen: boolean; children: Navigator } = () => {
+      return (
+        hostedChildren() as React.ReactElement<{
+          isOpen: boolean;
+          children: Navigator;
+        }>
+      ).props;
+    };
+    expect(banner().isOpen).toBe(false);
+
+    await act(async (): Promise<void> => {
+      banner().children.props.onOpenChange(true);
+    });
+    expect(banner().isOpen).toBe(true);
   });
 });
 
@@ -347,5 +407,56 @@ describe("react-query hears when the app leaves the screen or the network", () =
     await rendered.unmount();
 
     expect(mockQueryManagers.stops).toBe(1);
+  });
+});
+
+/*
+ * With Ring Until Answered on, a page that arrives keeps ringing
+ * (notifications/pageAlarm), and using the app answers it.
+ */
+describe("Using the app quiets a page that rings", () => {
+  test("at every touch", async () => {
+    const note: jest.SpiedFunction<typeof PageAlarm.noteAppIsUsed> = jest
+      .spyOn(PageAlarm, "noteAppIsUsed")
+      .mockResolvedValue(undefined);
+    await render(<App />);
+
+    await fireEvent(screen.getByTestId("root-navigator"), "touchStart");
+    expect(note).toHaveBeenCalledTimes(1);
+
+    await fireEvent(screen.getByTestId("offline-banner"), "touchStart");
+    expect(note).toHaveBeenCalledTimes(2);
+  });
+
+  test("from the first moment, before the opening of the app is noticed", async () => {
+    await render(<App />);
+
+    expect(mockActivityListeners.atStart).toBe(1);
+  });
+
+  test("a phone that cannot do it keeps the app usable", async () => {
+    jest
+      .spyOn(PageAlarm, "noteAppIsUsed")
+      .mockRejectedValue(new Error("no module"));
+    const warned: jest.SpiedFunction<typeof console.warn> = jest
+      .spyOn(console, "warn")
+      .mockImplementation(() => {
+        return undefined;
+      });
+    await render(<App />);
+
+    await fireEvent(screen.getByTestId("root-navigator"), "touchStart");
+
+    await waitFor((): void => {
+      expect(warned).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByTestId("root-navigator")).toBeTruthy();
+  });
+
+  test("and no longer once the app is gone", async () => {
+    const rendered: Awaited<ReturnType<typeof render>> = await render(<App />);
+    await rendered.unmount();
+
+    expect(mockActivityListeners.heard.size).toBe(0);
   });
 });

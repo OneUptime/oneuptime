@@ -1,6 +1,7 @@
 import { SpanEvent, SpanEventType } from "Common/Models/AnalyticsModels/Span";
 import Service from "Common/Models/DatabaseModels/Service";
 import OneUptimeDate from "Common/Types/Date";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import { JSONObject } from "Common/Types/JSON";
 import { buildSearchTokenValue } from "Common/Types/Telemetry/TelemetrySearchQuery";
 import TelemetryServiceUtil from "Common/UI/Utils/TelemetryService";
@@ -117,18 +118,23 @@ export function getLogSeverityClassName(severity: string): string {
   return "bg-sky-50 text-sky-700";
 }
 
-/** A share of a whole: "0%", "<1%", "7.5%", "42%", "100%". */
+/**
+ * A share of a whole: "0%", "<1%", "7.5%", "42%", "100%", as the page's
+ * language writes it ("7,5 %" in German, "۷٫۵٪" in Persian).
+ */
 export function formatPercent(value: number): string {
-  if (!Number.isFinite(value) || value <= 0) {
-    return "0%";
+  const share: number = Number.isFinite(value)
+    ? Math.min(100, Math.max(0, value))
+    : 0;
+
+  if (share > 0 && share < 1) {
+    return `<${formatReaderFigure(1, { decimals: 0, isPercent: true })}`;
   }
-  if (value < 1) {
-    return "<1%";
-  }
-  if (value < 10 && !Number.isInteger(value)) {
-    return `${(Math.round(value * 10) / 10).toString()}%`;
-  }
-  return `${Math.round(Math.min(value, 100))}%`;
+
+  return formatReaderFigure(
+    share < 10 ? Math.round(share * 10) / 10 : Math.round(share),
+    { decimals: 1, dropTrailingZeros: true, isPercent: true },
+  );
 }
 
 export function pluralize(

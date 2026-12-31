@@ -186,8 +186,8 @@ Veja a contagem **Descartadas** e a hora do **Last Dropped** de cada filtro de d
 O padrão dela está vazio, então ela não mascara nada. Edite a regra e dê a ela um padrão que corresponda a pelo menos um caractere.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details Uma regra de mascaramento personalizada mostra Oculta valores inteiros
+O padrão dela não é uma expressão regular válida, ou não pode ser executado, por exemplo um com uma referência retroativa como `\1`. A regra oculta então por inteiro cada valor que lê, para que nada do que ela deveria ocultar seja armazenado. Edite a regra e dê a ela um padrão que possa ser executado, ou exclua-a. Os valores que ela já ocultou não podem ser recuperados.
 :::
 
 :::details Entradas antigas ainda mostram os dados que uma regra nova mascara

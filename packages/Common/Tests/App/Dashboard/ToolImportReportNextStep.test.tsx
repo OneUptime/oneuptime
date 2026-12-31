@@ -14,6 +14,7 @@ import {
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import fs from "fs";
@@ -177,6 +178,7 @@ import API from "../../../UI/Utils/API/API";
 import ModelAPI from "../../../UI/Utils/ModelAPI/ModelAPI";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
 import {
   HelpChoice,
@@ -411,6 +413,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  standInForGlobalConfig();
   asRole([Permission.ProjectOwner]);
   domainReads = [];
   previewMock.mockReset();
@@ -513,28 +516,73 @@ describe("an on-call tool's report ends on a test page", () => {
     }
   });
 
-  test("the sentence without the app is worded in every Dashboard language (#10945)", () => {
-    const key: string =
-      "People you invited accept their invitation, then add a phone number or an email address to be paged on.";
-    const withApp: string =
-      "People you invited accept their invitation, then add a phone number, an email address or the mobile app to be paged on.";
+  /*
+   * Where people join without an invitation (#14611), the people it added
+   * have nothing to accept.
+   */
+  test("where people join without an invitation: nothing to accept, with and without the app", async () => {
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
 
-    for (const file of fs.readdirSync(LOCALES_DIR)) {
-      if (!file.endsWith(".json") || file === "en.json") {
-        continue;
-      }
+    await renderReport(run(ToolImportSource.PagerDuty), ONE_POLICY);
 
-      const locale: Record<string, string> = JSON.parse(
-        fs.readFileSync(path.join(LOCALES_DIR, file), "utf8"),
-      ) as Record<string, string>;
+    await waitFor(() => {
+      expect(step(READINESS)).toHaveTextContent(
+        "Everyone who joined adds a phone number, an email address or the mobile app to be paged on.",
+      );
+    });
+    expect(step(READINESS)).not.toHaveTextContent("invitation");
 
-      expect({
-        file,
-        worded: Boolean(locale[key]) && locale[key] !== key,
-        differs: locale[key] !== locale[withApp],
-      }).toEqual({ file, worded: true, differs: true });
+    cleanup();
+    setSignedInHelpAndSupport(
+      helpAndSupportWith({
+        [HelpItem.MobileApp]: { choice: HelpChoice.Hidden, value: null },
+      }),
+    );
+
+    try {
+      await renderReport(run(ToolImportSource.PagerDuty), ONE_POLICY);
+
+      await waitFor(() => {
+        expect(step(READINESS)).toHaveTextContent(
+          "Everyone who joined adds a phone number or an email address to be paged on.",
+        );
+      });
+    } finally {
+      forgetHelpAndSupport();
     }
   });
+
+  test.each([
+    {
+      key: "People you invited accept their invitation, then add a phone number or an email address to be paged on.",
+      withApp:
+        "People you invited accept their invitation, then add a phone number, an email address or the mobile app to be paged on.",
+    },
+    {
+      key: "Everyone who joined adds a phone number or an email address to be paged on.",
+      withApp:
+        "Everyone who joined adds a phone number, an email address or the mobile app to be paged on.",
+    },
+  ])(
+    "'$key' is worded in every Dashboard language (#10945)",
+    ({ key, withApp }: { key: string; withApp: string }) => {
+      for (const file of fs.readdirSync(LOCALES_DIR)) {
+        if (!file.endsWith(".json") || file === "en.json") {
+          continue;
+        }
+
+        const locale: Record<string, string> = JSON.parse(
+          fs.readFileSync(path.join(LOCALES_DIR, file), "utf8"),
+        ) as Record<string, string>;
+
+        expect({
+          file,
+          worded: Boolean(locale[key]) && locale[key] !== key,
+          differs: locale[key] !== locale[withApp],
+        }).toEqual({ file, worded: true, differs: true });
+      }
+    },
+  );
 
   test("one policy brought over: the step names it, and offers Test this policy and nothing else", async () => {
     await renderReport(run(ToolImportSource.PagerDuty), ONE_POLICY);

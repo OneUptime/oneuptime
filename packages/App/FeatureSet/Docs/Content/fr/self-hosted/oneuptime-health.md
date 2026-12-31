@@ -665,13 +665,13 @@ Chaque insertion écrit une partie, et ClickHouse fusionne les parties en arriè
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime regroupe déjà les insertions de télémétrie par lots. Faites des lots plus gros et moins nombreux : augmentez `TELEMETRY_FANIN_MAX_WAIT_MS` et réduisez `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` dans `config.env`, puis exécutez `npm start`. Donnez plus de CPU au serveur si les fusions prennent encore du retard.
+OneUptime regroupe déjà les insertions de télémétrie par lots. Faites des lots plus gros et moins nombreux : mettez `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` dans `config.env`, puis exécutez `npm start`. Les insertions s'exécutent alors l'une après l'autre, chacune avec ce qui est arrivé entre-temps, et la nouvelle télémétrie apparaît une ou deux secondes plus tard. Donnez plus de CPU au serveur si les fusions prennent encore du retard.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime regroupe déjà les insertions de télémétrie par lots. Faites des lots plus gros et moins nombreux : augmentez `app.telemetryFanInMaxWaitMs` et réduisez `app.telemetryFanInMaxConcurrentInserts` (de même sous `worker` avec `worker.enabled`). Donnez plus de CPU à ClickHouse avec `clickhouse.resources`. Exécutez ensuite `helm upgrade`.
+OneUptime regroupe déjà les insertions de télémétrie par lots. Faites des lots plus gros et moins nombreux quand un seul pod reçoit la télémétrie : mettez `app.telemetryFanInMaxConcurrentInserts` à `1` (de même sous `worker` avec `worker.enabled`). Les insertions s'exécutent alors l'une après l'autre, chacune avec ce qui est arrivé entre-temps, et la nouvelle télémétrie apparaît une ou deux secondes plus tard. Avec plusieurs de ces pods, laissez-le à `4` : ClickHouse regroupe lui-même leurs insertions, et un nombre plus bas peut créer plus de parties. Donnez plus de CPU à ClickHouse avec `clickhouse.resources`. Exécutez ensuite `helm upgrade`.
 :::
 
 ### Disque ClickHouse
@@ -827,7 +827,7 @@ Augmentez `probes.<name>.monitorFetchLimit` (par exemple à `50`) et réduisez `
 
 La sonde ne peut pas envoyer de pings ICMP natifs : les moniteurs Ping se rabattent donc sur une autre méthode, ou échouent. Une sonde a besoin de la capacité `NET_RAW`, ou d'un `net.ipv4.ping_group_range` qui inclut son utilisateur.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Voir [Ce qu'il faut à une sonde pour pinguer](/docs/probe/custom-probe#ce-quil-faut-à-une-sonde-pour-pinguer).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ Les sondes `probe-1` et `probe-2` de OneUptime reçoivent `NET_RAW`. Si le const
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Le chart donne la capacité `NET_RAW` à ses sondes et définit le sysctl `net.ipv4.ping_group_range` à `0 2147483647` pour leurs pods : elles envoient ainsi leurs pings même là où une politique retire la capacité. Si une sonde n'y arrive toujours pas, ajoutez ce sysctl à `probes.<name>.podSecurityContext.sysctls` dans vos valeurs Helm : une liste que vous y définissez remplace celle du chart.
+Le chart définit le sysctl `net.ipv4.ping_group_range` à `0 2147483647` pour les pods de ses sondes : elles envoient ainsi leurs pings sans la capacité `NET_RAW`. Si une sonde n'y arrive toujours pas, ajoutez ce sysctl à `probes.<name>.podSecurityContext.sysctls` dans vos valeurs Helm : une liste que vous y définissez remplace celle du chart.
 :::
 
 ### Navigateur synthétique de la sonde
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Le chart exécute `browser-runner` dans le pod de chaque sonde. Quand le pod n'a pas ce conteneur, `probes.<name>.browserRunner.enabled` vaut `false` dans vos valeurs Helm : mettez-le sur `true`, puis exécutez `helm upgrade`. Une sonde que vous exécutez vous-même a besoin du sien : voir [Exécuter des moniteurs synthétiques](/docs/probe/custom-probe#exécuter-des-moniteurs-synthétiques).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Une sonde antérieure à la version 18.8 exécute elle-même les navigateurs. Mettez-la à jour, ou donnez-lui Chromium et au moins 512 Mio de `/dev/shm`.
 
 ### Santé des réplicas de sonde
 
@@ -919,7 +919,7 @@ timedatectl status
 Les pods d'une sonde utilisent l'horloge de leur nœud. Comparez celle de la sonde avec celle de l'application :
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ Activez la synchronisation de l'heure sur le nœud dont l'horloge est décalée.
 
 Une sonde globale a joint Internet, puis en a perdu l'accès. À son démarrage, puis toutes les dix minutes, elle interroge des sites bien connus en HTTPS, à travers ses propres réglages de proxy, et depuis l'heure que nomme le constat, elle n'en a joint aucun. Jusqu'à ce qu'elle les joigne de nouveau, elle retient les résultats de ses vérifications échouées d'adresses publiques, si bien que leurs moniteurs gardent leur statut au lieu d'ouvrir chacun un incident, et elle transmet toujours ses vérifications d'adresses privées. Une exécution de **Tester le moniteur** n'est jamais retenue. Rétablissez l'accès de la sonde à Internet : ses règles de pare-feu, son proxy (`HTTP_PROXY`, `HTTPS_PROXY`), son résolveur DNS et sa passerelle NAT. Une sonde qui n'a joint aucun de ces sites depuis son démarrage est considérée comme isolée (air-gapped), et transmet ses vérifications échouées comme avant. Une sonde que vous exécutez vous-même les transmet toutes avec `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+Pour signaler chaque vérification échouée d'une adresse publique au lieu de la retenir pendant qu'une sonde globale est hors ligne, définissez `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` dans `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` pour `probe-2`) et lancez `npm start` avec Docker Compose, ou définissez `probes.<name>.holdResultsWhenOffline: false` dans vos valeurs Helm et lancez `helm upgrade` sur Kubernetes. Dans un réseau volontairement tenu à l'écart d'Internet, désactivez la vérification elle-même aux mêmes endroits, avec `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` ou `probes.<name>.internetAccessCheckEnabled: false` : la sonde n'interroge alors aucun de ces sites, et ce constat n'apparaît pas pour elle.
 
 Le journal de la sonde indique quand elle a perdu son accès, pourquoi, et quand elle a de nouveau joint Internet :
 
@@ -1364,7 +1364,7 @@ OneUptime se vérifie de l'intérieur : il ne peut donc pas voir l'un de ses pro
 
 ### Vu depuis l'hôte ou le cluster
 
-Chaque constat donne ce que le doctor a trouvé, et sa correction. Exécutez le doctor pour voir chacun en entier :
+Chaque constat donne ce que le doctor a trouvé, et sa correction. Une vérification qui n'a pas pu s'exécuter figure en dessous, avec la raison et ce qu'il faut faire. Quand le doctor n'a rien pu vérifier, c'est cela le constat, avec la raison et ce qu'il lui faut. Exécutez le doctor pour voir chacun en entier :
 
 :::tabs
 @tab Docker Compose
@@ -1405,6 +1405,8 @@ kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
 
+Un Job en échec dit pourquoi dans son journal. Pendant l'installation ou la mise à niveau de OneUptime, une exécution qui ne le trouve pas encore prêt se termine sans erreur, et la suivante vérifie à nouveau. Kubernetes supprime un Job en échec un jour après sa fin.
+
 Pour l'arrêter, réglez `doctor.schedule.enabled` sur `false` dans vos valeurs Helm et exécutez `helm upgrade`. Santé OneUptime cesse d'attendre ses rapports 7 jours après le dernier.
 :::
 
@@ -1435,7 +1437,7 @@ Ces constats renvoient au guide qui les traite, pour Docker Compose et Kubernete
 | Tâches planifiées qui ne s'exécutent pas, échouent sans cesse ou sont sautées | [Quand une tâche planifiée s'arrête ou échoue sans cesse](/docs/self-hosted/architecture#quand-une-tâche-planifiée-sarrête-ou-échoue-sans-cesse) |
 | Redémarrages de processus, mémoire, boucle d'événements et processus manquants | [Quand un processus redémarre sans cesse](/docs/self-hosted/architecture#quand-un-processus-redémarre-sans-cesse) |
 | Versions mélangées, paramètres qui diffèrent entre les pods, et version d'une sonde globale | [Quand des parties de OneUptime exécutent des versions ou des réglages différents](/docs/self-hosted/architecture#quand-des-parties-de-oneuptime-exécutent-des-versions-ou-des-réglages-différents) |
-| Agents Runbook globaux | [Quand un agent Runbook global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-agent-runbook-global-cesse-denvoyer-des-heartbeats) |
+| Runners globaux | [Quand un Runner global cesse d'envoyer des heartbeats](/docs/runbooks/agents#quand-un-runner-global-cesse-denvoyer-des-heartbeats) |
 | Insertions refusées par ClickHouse, tables en lecture seule, Keeper et insertions distribuées | [Quand ClickHouse refuse la télémétrie](/docs/self-hosted/clickhouse-disk#quand-clickhouse-refuse-la-télémétrie) |
 | Télémétrie au-delà de sa rétention | [Télémétrie au-delà de sa rétention](/docs/self-hosted/clickhouse-disk#télémétrie-au-delà-de-sa-rétention) |
 | Disque ClickHouse qui devrait bientôt être plein | [Quand il se remplit](/docs/self-hosted/clickhouse-disk#quand-il-se-remplit) |

@@ -91,6 +91,8 @@ jest.mock("../../../UI/Components/Charts/Line/LineChart", () => {
 
 import DashboardSloComponentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardSloComponent";
 import { DashboardBaseComponentProps } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardBaseComponent";
+import { DashboardWidgetPreviewProvider } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetPreview";
+import { DASHBOARD_WIDGET_SETUP_LINE_TEST_ID } from "../../../../App/FeatureSet/Dashboard/src/Components/Dashboard/Components/DashboardWidgetSetupCopy";
 import {
   PublicDashboardContext,
   setPublicDashboardContext,
@@ -120,8 +122,8 @@ import {
   getSloWidgetNotFoundText,
   SLO_WIDGET_MULTIPLE_SELECTION_TEXT,
   SLO_WIDGET_NO_SELECTION_TEXT,
-  SLO_WIDGET_VARIABLE_MISSING_TEXT,
 } from "../../../Utils/Dashboard/SloWidgetSource";
+import { WIDGET_VARIABLE_REMOVED_TEXT } from "../../../Utils/Dashboard/WidgetVariableWords";
 
 const COMPONENT_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -221,11 +223,13 @@ const listOf: ListOfFunction = (
 type BuildElementFunction = (data: {
   args: DashboardSloComponent["arguments"];
   variables?: Array<DashboardVariable> | undefined;
+  isEditMode?: boolean | undefined;
 }) => React.ReactElement;
 
 const buildElement: BuildElementFunction = (data: {
   args: DashboardSloComponent["arguments"];
   variables?: Array<DashboardVariable> | undefined;
+  isEditMode?: boolean | undefined;
 }): React.ReactElement => {
   const component: DashboardSloComponent = {
     _type: ObjectType.DashboardComponent,
@@ -242,7 +246,7 @@ const buildElement: BuildElementFunction = (data: {
 
   const props: DashboardBaseComponentProps = {
     componentId: COMPONENT_ID,
-    isEditMode: false,
+    isEditMode: Boolean(data.isEditMode),
     isSelected: false,
     key: "slo-widget",
     onComponentUpdate: (): void => {
@@ -358,7 +362,7 @@ describe("SLO widget following a toolbar variable — waiting for a pick", () =>
     render(buildElement({ args: followingArgs(), variables: [] }));
 
     expect(
-      await screen.findByText(SLO_WIDGET_VARIABLE_MISSING_TEXT),
+      await screen.findByText(WIDGET_VARIABLE_REMOVED_TEXT),
     ).toBeInTheDocument();
     expect(countRequests()).toBe(0);
   });
@@ -381,6 +385,102 @@ describe("SLO widget following a toolbar variable — waiting for a pick", () =>
     ).not.toBeInTheDocument();
     expect(countRequests()).toBe(0);
   });
+});
+
+/*
+ * What is wrong is said to everyone. What to do about it, only to who can do
+ * it where the widget is drawn (issue #22194): it said "Edit the widget to
+ * choose an SLO." to a visitor of a public dashboard, and to a reader who may
+ * not edit it.
+ */
+describe("SLO widget that shows nothing until it is edited", () => {
+  interface DrawnAt {
+    isEditMode?: boolean;
+    isPreview?: boolean;
+    isPublic?: boolean;
+  }
+
+  const drawAt: (
+    place: DrawnAt,
+    variables: Array<DashboardVariable>,
+  ) => void = (place: DrawnAt, variables: Array<DashboardVariable>): void => {
+    if (place.isPublic) {
+      setPublicDashboardContext(PUBLIC_DASHBOARD_CONTEXT);
+      getCurrentProjectIdMock.mockReturnValue(null);
+    }
+
+    render(
+      <DashboardWidgetPreviewProvider isPreview={Boolean(place.isPreview)}>
+        {buildElement({
+          args: followingArgs(),
+          variables,
+          isEditMode: place.isEditMode,
+        })}
+      </DashboardWidgetPreviewProvider>,
+    );
+  };
+
+  const nextStep: () => string | null = (): string | null => {
+    return (
+      screen.queryByTestId(DASHBOARD_WIDGET_SETUP_LINE_TEST_ID)?.textContent ??
+      null
+    );
+  };
+
+  test.each([
+    [
+      "on the board being edited",
+      { isEditMode: true },
+      "Click to select an SLO",
+    ],
+    [
+      "in its settings' Live Preview",
+      { isPreview: true },
+      "Pick an SLO in the settings below.",
+    ],
+    ["on a board someone reads", {}, null],
+    ["on a public dashboard", { isPublic: true }, null],
+  ])(
+    "its variable was removed, %s",
+    async (_where: string, place: DrawnAt, step: string | null) => {
+      drawAt(place, []);
+
+      expect(
+        await screen.findByText("This widget's variable was removed."),
+      ).toBeInTheDocument();
+      expect(nextStep()).toBe(step);
+      expect(countRequests()).toBe(0);
+    },
+  );
+
+  test.each([
+    [
+      "on the board being edited",
+      { isEditMode: true },
+      "Rename one, or pin this widget to an SLO.",
+    ],
+    [
+      "in its settings' Live Preview",
+      { isPreview: true },
+      "Rename one, or pin this widget to an SLO.",
+    ],
+    ["on a board someone reads", {}, null],
+    ["on a public dashboard", { isPublic: true }, null],
+  ])(
+    "two SLOs have the picked name, %s",
+    async (_where: string, place: DrawnAt, step: string | null) => {
+      getListMock.mockResolvedValue({
+        data: [buildSlo(), buildSlo({ _id: PINNED_SLO_ID.toString() })],
+        count: 2,
+      });
+      drawAt(place, [{ ...SLO_VARIABLE, selectedValue: PICKED_SLO }]);
+
+      expect(
+        await screen.findByText("More than one SLO is named “Checkout API”."),
+      ).toBeInTheDocument();
+      expect(nextStep()).toBe(step);
+    },
+  );
 });
 
 describe("SLO widget following a toolbar variable — on an authenticated dashboard", () => {

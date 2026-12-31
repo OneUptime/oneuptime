@@ -86,7 +86,7 @@ Også kaldet: **Vagtordning**, **On-Call Duty Policy**, **Vagt**, `OnCallDutyPol
 
 Se [Eskaleringsregler](/docs/on-call/escalation-rules).
 
-### Vagttidsplan
+### Vagtplan
 
 Hvem der har vagt på et givet tidspunkt: personerne skiftes, og hver enkelt overdrager til den næste. En eskaleringsregel, der tilkalder en vagtplan, tilkalder den, der har vagt i den.
 
@@ -231,6 +231,12 @@ Også kaldet: **Serviceniveaumål**. Se [SLO'er – Oversigt](/docs/slo/introduc
 Den nedetid, et SLO's mål tillader: ved 99,9 % over 30 dage er det 43 minutter og 12 sekunder. Med meget tilbage kan du tage chancer; med lidt tilbage skal du sætte tempoet ned og investere i stabilitet.
 
 Se [Fejlbudgetter](/docs/slo/error-budget).
+
+### Servicetid
+
+De timer, hvor du lover dine kunder, at en tjeneste virker. Et SLO eller en statusside med servicetid måles kun i den, mens tjek, hændelser og advarsler kører videre døgnet rundt.
+
+Også kaldet: **Forretningstid**, **Åbningstid**. Se [SLO'er – Oversigt](/docs/slo/introduction#servicetid).
 
 ## Arbejdet med et problem
 

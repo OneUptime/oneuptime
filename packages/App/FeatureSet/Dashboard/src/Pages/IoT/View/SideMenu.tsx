@@ -165,7 +165,7 @@ const IoTFleetSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -316,7 +316,7 @@ const IoTFleetSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

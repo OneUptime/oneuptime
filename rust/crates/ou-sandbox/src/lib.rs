@@ -244,7 +244,7 @@ impl ScriptEngineDriver for QuickJsDriver {
         let elapsed_ms = host.elapsed().as_millis() as u64;
         let waited_ms = host.memory.waited().as_millis() as u64;
         let log_messages = host.logs.lock().messages();
-        let captured_metrics = host.metrics.lock().clone();
+        let captured_metrics = std::mem::take(&mut *host.metrics.lock());
         let fuel_consumed = host.fuel.consumed();
         let peak_memory_bytes = host.memory.peak_bytes();
 

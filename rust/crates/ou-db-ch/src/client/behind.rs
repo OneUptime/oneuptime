@@ -13,10 +13,10 @@
 //! [`ClickHouseClient::finish_behind`]; what ClickHouse has not by the end of that,
 //! [`ClickHouseClient::take_behind`] gives to be written by others.
 
-use super::wal_flush::ndjson_rows;
 use super::{ClickHouseClient, ClickHouseError};
 use crate::insert_refusals;
 use bytes::Bytes;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -188,7 +188,7 @@ impl RowsBehind {
         let mut kept = self.kept.lock();
         let bytes = kept.bytes.saturating_add(rows.len());
         if bytes > self.limits.most_waiting {
-            kept.leave_out(ndjson_rows(&rows));
+            kept.leave_out(ndjson_rows(&rows).count());
             drop(kept);
             insert_refusals::rows_left_out(table);
             return false;
@@ -388,12 +388,13 @@ impl ClickHouseClient {
     /// ([`Self::writing_behind`]) takes them at once, and writes them about a second later
     /// together with others. Any other client writes them before this returns.
     ///
-    /// Rows written behind may be written twice when ClickHouse hung as it was sent them.
+    /// Rows written behind may be there twice when ClickHouse has several shards and hung as it
+    /// was sent them ([`super::shards`]).
     pub async fn insert_behind(&self, table: &str, ndjson: Vec<u8>) -> Result<(), ClickHouseError> {
         let Some(behind) = &self.behind else {
             return self.insert_json_each_row_bytes(table, &ndjson).await;
         };
-        if ndjson_rows(&ndjson) > 0 && behind.keep(table, ndjson) {
+        if ndjson_rows(&ndjson).next().is_some() && behind.keep(table, ndjson) {
             let mut client = self.clone();
             client.behind = None;
             client.writer = None;
@@ -438,7 +439,7 @@ impl ClickHouseClient {
         self.insert_in_parts(table, rows, &|_, _| {}, &|refused, error| {
             tracing::error!(
                 table,
-                rows = ndjson_rows(&refused),
+                rows = ndjson_rows(&refused).count(),
                 %error,
                 "ClickHouse refused rows for good, and they are left out"
             );

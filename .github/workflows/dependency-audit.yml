@@ -10,11 +10,18 @@ on:
       - "**/Cargo.lock"
       - "rust/deny.toml"
       - "ee/Rust/deny.toml"
+      - "agents/AndroidAgent/gradle/libs.versions.toml"
+      - "agents/AndroidAgent/**/build.gradle.kts"
+      - "agents/AndroidAgent/settings.gradle.kts"
+      - "agents/AndroidAgent/gradle/wrapper/gradle-wrapper.properties"
       - "Scripts/Security/npm-audit-check.sh"
       - "Scripts/Security/npm-audit-fix.sh"
       - "Scripts/Security/npm-audit-exceptions.json"
       - "Scripts/Security/ValidateNpmAudit.js"
       - "Scripts/Security/PruneNpmAuditExceptions.js"
+      - "Scripts/Security/GradleDependencyAudit.js"
+      - "Scripts/Security/gradle-audit-check.sh"
+      - "Scripts/Security/gradle-vuln-exceptions.json"
       - "Scripts/GHA/Tests/npm_audit_check_test.sh"
       - "Scripts/GHA/Tests/npm_audit_fix_test.sh"
       - "Scripts/GHA/Tests/lib/assertions.sh"
@@ -30,11 +37,18 @@ on:
       - "**/Cargo.lock"
       - "rust/deny.toml"
       - "ee/Rust/deny.toml"
+      - "agents/AndroidAgent/gradle/libs.versions.toml"
+      - "agents/AndroidAgent/**/build.gradle.kts"
+      - "agents/AndroidAgent/settings.gradle.kts"
+      - "agents/AndroidAgent/gradle/wrapper/gradle-wrapper.properties"
       - "Scripts/Security/npm-audit-check.sh"
       - "Scripts/Security/npm-audit-fix.sh"
       - "Scripts/Security/npm-audit-exceptions.json"
       - "Scripts/Security/ValidateNpmAudit.js"
       - "Scripts/Security/PruneNpmAuditExceptions.js"
+      - "Scripts/Security/GradleDependencyAudit.js"
+      - "Scripts/Security/gradle-audit-check.sh"
+      - "Scripts/Security/gradle-vuln-exceptions.json"
       - "Scripts/GHA/Tests/npm_audit_check_test.sh"
       - "Scripts/GHA/Tests/npm_audit_fix_test.sh"
       - "Scripts/GHA/Tests/lib/assertions.sh"
@@ -107,3 +121,41 @@ jobs:
       - name: Audit ee/Rust/ dependencies for RustSec advisories
         working-directory: ee/Rust
         run: cargo deny --locked check advisories
+
+  gradle-audit:
+    name: Android Gradle Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-home-cache-strict-match: true
+
+      - name: Install the Android SDK packages the agent builds with
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Install grype
+        id: grype
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+        with:
+          grype-version: v0.124.0
+
+      - name: Audit Android agent Gradle runtime dependencies
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: |
+          PATH="$(dirname "$GRYPE"):$PATH" bash ./Scripts/Security/gradle-audit-check.sh \
+            --project-dir agents/AndroidAgent

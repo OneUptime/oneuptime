@@ -51,7 +51,14 @@ import { StateListType } from "Common/Utils/StateOrder";
  * gap without touching either card it connects.
  */
 const CARD_WIDTH: number = 264;
-const CARD_HEIGHT: number = 152;
+/*
+ * As tall as the card of a region in trouble, the one with every line: what
+ * is offline and what else is not up, today's uptime under the month's, the
+ * meter and the devices. A shorter one cut the devices off exactly there.
+ * Where a site has monitors, their line is one more (#22009).
+ */
+const CARD_HEIGHT: number = 196;
+const CARD_HEIGHT_WITH_MONITORS: number = 218;
 const GRID_GAP_X: number = 120;
 const GRID_GAP_Y: number = 68;
 
@@ -267,6 +274,14 @@ const SiteContainerGraph: FunctionComponent<ComponentProps> = (
     onSiteClickRef.current = props.onSiteClick;
   }, [props.onSiteClick]);
 
+  const cardHeight: number = props.sites.some(
+    (site: SiteChildView): boolean => {
+      return (site.monitorStats?.total ?? 0) > 0;
+    },
+  )
+    ? CARD_HEIGHT_WITH_MONITORS
+    : CARD_HEIGHT;
+
   const layout: Map<string, SiteGridPosition> = useMemo(() => {
     return computeSiteGridLayout(
       props.sites.map((site: SiteChildView) => {
@@ -274,12 +289,12 @@ const SiteContainerGraph: FunctionComponent<ComponentProps> = (
       }),
       {
         cardWidth: CARD_WIDTH,
-        cardHeight: CARD_HEIGHT,
+        cardHeight: cardHeight,
         gapX: GRID_GAP_X,
         gapY: GRID_GAP_Y,
       },
     );
-  }, [props.sites]);
+  }, [props.sites, cardHeight]);
 
   const nodes: Array<Node> = useMemo(() => {
     return props.sites
@@ -298,10 +313,10 @@ const SiteContainerGraph: FunctionComponent<ComponentProps> = (
               onSiteClickRef.current(siteId);
             },
           } as SiteNodeData,
-          style: { width: CARD_WIDTH, height: CARD_HEIGHT },
+          style: { width: CARD_WIDTH, height: cardHeight },
         } as Node;
       });
-  }, [props.sites, layout]);
+  }, [props.sites, layout, cardHeight]);
 
   const edges: Array<Edge> = useMemo(() => {
     return props.links
@@ -373,7 +388,7 @@ const SiteContainerGraph: FunctionComponent<ComponentProps> = (
   const rows: number = gridRowCount(nodes.length);
   const columns: number = gridColumnCount(nodes.length);
   const contentHeight: number =
-    rows * CARD_HEIGHT + Math.max(rows - 1, 0) * GRID_GAP_Y;
+    rows * cardHeight + Math.max(rows - 1, 0) * GRID_GAP_Y;
   const contentWidth: number =
     columns * CARD_WIDTH + Math.max(columns - 1, 0) * GRID_GAP_X;
   /*
@@ -480,7 +495,7 @@ const SiteContainerGraph: FunctionComponent<ComponentProps> = (
                       { searchText: searchText },
                     )
                   : translator.translateText(
-                      "Every site at this level is operational, and so is every unit beneath them. Switch back to All to see them.",
+                      "Nothing at this level is offline or degraded, and no unit beneath it is either. Switch back to All to see every site.",
                     )}
               </span>
             }

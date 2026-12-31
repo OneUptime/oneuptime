@@ -28,6 +28,10 @@ export default defineConfig({
     "LayeredPopups.spec.ts",
     // The page's landmarks, a dialog's first focus and saved views by keyboard.
     "KeyboardAndLandmarks.spec.ts",
+    // Names that differ only at their end, whole in every picker's list (#14304).
+    "PickerNames.spec.ts",
+    // A press puts a tooltip away: mouse, keyboard and finger (#22182).
+    "Tooltips.spec.ts",
   ],
   fullyParallel: false,
   workers: 1,

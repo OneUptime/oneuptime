@@ -22,6 +22,9 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const {
+  buildPublicDashboard,
+} = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
@@ -39,6 +42,14 @@ const port = Number(process.env.PUBLIC_DASHBOARD_THEME_FIXTURE_PORT || 4351);
 
 const template = path.join(publicDashboard, "views/index.ejs");
 const tailwind = path.join(common, "Static/Vendor/tailwind/tailwind-3.4.5.js");
+/*
+ * What the template loads right after the runtime: left and right follow the
+ * page's reading direction, so a Persian page is laid out as production's.
+ */
+const readingDirection = path.join(
+  common,
+  "UI/Styles/TailwindReadingDirection.js",
+);
 const logos = {
   logo: path.join(__dirname, "logo.svg"),
   "dark-theme-logo": path.join(__dirname, "logo-dark.svg"),
@@ -162,7 +173,7 @@ async function main() {
     path.join(__dirname, "Scenarios.js"),
     "scenarios-module",
   );
-  await esbuild.build(config);
+  await buildPublicDashboard(config);
   if (process.argv.includes("--build-only")) {
     return;
   }
@@ -205,6 +216,16 @@ async function main() {
     if (url.pathname === "/public-dashboard/assets/js/tailwind-3.4.5.js") {
       void held.then(() => {
         send(response, tailwind, "application/javascript");
+      });
+      return;
+    }
+
+    if (
+      url.pathname ===
+      "/public-dashboard/assets/js/tailwind-reading-direction.js"
+    ) {
+      void held.then(() => {
+        send(response, readingDirection, "application/javascript");
       });
       return;
     }

@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 Per una query che non viene eseguita, l'editor mostra che cosa è andato storto, e dove: `rate(http_requests_total)`, ad esempio, dice che la funzione ha bisogno di un intervallo come `[5m]`.
 
+## Quando una query non trova nulla
+
+Prometheus risponde allo stesso modo a un nome di metrica scritto male e a un'ora tranquilla: con nulla. OneUptime dice quale dei due casi è. Il motivo appare sotto la query nella scheda **PromQL**, nelle impostazioni di un [widget della dashboard](/docs/dashboards/data-sources) e in un [monitor metriche](/docs/monitor/metrics-monitor), e nel widget stesso, sotto la riga che dice che non ci sono dati.
+
+| Che cosa dice | Che cosa fare |
+| --- | --- |
+| Non esiste una metrica chiamata `http_requsts_total`. Forse cercavi `http_requests_total`? | Fai clic sul nome suggerito: prende il posto del tuo nella query. Se non ne suggerisce nessuno, verifica che la metrica venga inviata. |
+| `http_requests_total` non ha l'etichetta `staus_code`. Questa metrica ha `status_code`, `method`. | Usa un'etichetta che la metrica ha. Le più simili alla tua vengono prima. |
+| `http_requests_total` ha dati in questo intervallo di tempo, ma nessuno con `method="PUT"`. | Controlla il valore: la metrica ha l'etichetta, ma mai con questo valore. |
+| `http_requests_total` esiste, ma non ha dati in questo intervallo di tempo. | Guarda un intervallo di tempo più lungo, oppure controlla che cosa invia la metrica. |
+| `rate()` richiede almeno due punti dati nel suo intervallo, e `http_requests_total` ne ha meno in `[1m]`. Prova con `[5m]`. | Usa l'intervallo più lungo. OpenTelemetry invia una metrica una volta al minuto, se non gli viene indicato altro, quindi `[1m]` contiene spesso un solo punto. |
+| `histogram_quantile()` richiede l'etichetta `le`, e questa query la omette. | Mantieni l'etichetta quando aggreghi i bucket: `sum by (le) (...)`. |
+| Le metriche e le etichette di questa query esistono, ma in questo intervallo di tempo non dà alcun risultato. | I nomi sono giusti. Guarda il resto della query: un confronto come `> 0.5` potrebbe non valere per nessuna serie. |
+
+- **Viene detto solo ciò che puoi leggere.** Una metrica di un servizio che non puoi leggere, per te, non esiste.
+- **Una [dashboard pubblica](/docs/dashboards/sharing) dice solo che non ci sono dati.** Ai suoi visitatori non viene detto quali metriche ed etichette ha il tuo progetto.
+- **Grafana non mostra il motivo.** L'API risponde a un risultato vuoto come fa Prometheus. Esegui la query nella scheda **PromQL** per leggere il motivo.
+
 ## Come si chiamano le metriche
 
 OneUptime memorizza le metriche alla maniera di OpenTelemetry. PromQL le legge con i nomi che dà loro il supporto a OpenTelemetry integrato in Prometheus, così una query scritta per Prometheus funziona anche qui:
@@ -98,6 +116,10 @@ Imposta **Prometheus server URL** sul tuo indirizzo OneUptime seguito da `/api/p
 
 In **HTTP headers**, aggiungi l'intestazione `Authorization` con il valore `Bearer` seguito da uno spazio e dalla tua chiave API. Funziona anche l'autenticazione di base: un nome utente qualsiasi, con la chiave API come password.
 
+### Impostare l'intervallo di scrape
+
+In **Interval behavior**, indica in **Scrape interval** quanto spesso vengono inviate le tue metriche: `60s` per gli SDK di OpenTelemetry, se non hai indicato loro altro. Grafana presume 15 secondi, quindi lì `$__rate_interval` dura un minuto, e `rate()` trova troppo pochi punti di una metrica inviata una volta al minuto.
+
 ### Salvare e provare
 
 Fai clic su **Save & test**. Grafana esegue una query e dice che la fonte di dati funziona.
@@ -105,7 +127,7 @@ Fai clic su **Save & test**. Grafana esegue una query e dice che la fonte di dat
 
 Qualsiasi altro client Prometheus funziona allo stesso modo. Con curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Interrogare l'API Prometheus di OneUptime"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

@@ -119,7 +119,8 @@ pub enum Autoscaler {
 }
 
 /// How the Helm chart runs a probe, as the probe says itself (`ProbeHelmDeployment`).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct HelmDeployment {
     /// Where its values are: `probes.<name>`.
     pub values_path: String,
@@ -181,6 +182,10 @@ pub struct ReplicaDiagnostics {
     pub playwright_error: Option<String>,
     pub dev_shm_free_bytes: Option<u64>,
     pub egress: Option<Egress>,
+    /// Whether it checks its internet access at all
+    /// (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`): a copy that says nothing of
+    /// it does.
+    pub internet_access_check_enabled: bool,
     /// The release it said it runs (`reportedVersion`).
     pub reported_version: Option<String>,
     /// How long it had run when it reported (`uptimeSeconds`).
@@ -411,6 +416,7 @@ pub fn parse_replica(raw: &Value, now: DateTime<Utc>) -> Option<ReplicaDiagnosti
             value => whole(value),
         },
         egress: egress_of(record.get("egress")),
+        internet_access_check_enabled: flag("internetAccessCheckEnabled").unwrap_or(true),
         reported_version: bounded_text(record.get("reportedVersion"), MAX_VERSION_LENGTH),
         uptime_seconds: number("uptimeSeconds"),
         instance_id,
@@ -1122,14 +1128,7 @@ fn replica_to_json(replica: &ReplicaDiagnostics) -> Value {
         obj.insert("configEnvPrefix".to_string(), json!(prefix));
     }
     if let Some(ref helm) = replica.helm_deployment {
-        obj.insert(
-            "helmDeployment".to_string(),
-            json!({
-                "valuesPath": helm.values_path,
-                "autoscaler": helm.autoscaler,
-                "maxReplicas": helm.max_replicas,
-            }),
-        );
+        obj.insert("helmDeployment".to_string(), json!(helm));
     }
     obj.insert(
         "monitorSlotsUsed".to_string(),
@@ -1221,6 +1220,10 @@ fn replica_to_json(replica: &ReplicaDiagnostics) -> Value {
             }),
         );
     }
+    obj.insert(
+        "internetAccessCheckEnabled".to_string(),
+        json!(replica.internet_access_check_enabled),
+    );
     Value::Object(obj)
 }
 
@@ -1839,6 +1842,25 @@ mod tests {
             InstallKind::Kubernetes
         )
         .is_empty());
+    }
+
+    #[test]
+    fn a_probe_that_does_not_check_its_internet_access_has_nothing_to_fix() {
+        let turned_off = json!({"internetAccessCheckEnabled": false});
+        let reports = [
+            report(turned_off),
+            report(json!({"instanceId": "b", "hostname": "probe-two"})),
+        ];
+        assert!(findings_of(&reports, InstallKind::Kubernetes).is_empty());
+        // The support bundle says of each copy whether it checks.
+        let bundle = to_bundle_json(&[probe_of(&reports)]);
+        let checks: Vec<&Value> = bundle["probes"][0]["replicas"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|replica| &replica["internetAccessCheckEnabled"])
+            .collect();
+        assert_eq!(checks, [&json!(false), &json!(true)]);
     }
 
     #[test]

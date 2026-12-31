@@ -16,6 +16,12 @@ import SiteUptimeUtil, {
   SiteUptimeMeasurement,
 } from "Common/Utils/NetworkSite/SiteUptimeUtil";
 import fetchSiteMaintenanceWindows from "./SiteMaintenanceWindows";
+import { fetchSiteMonitorHealth } from "../Network/NetworkSummaryApi";
+import { describeHealthCount } from "./SiteHealth";
+import {
+  SiteMonitorHealthResponse,
+  parseSiteMonitorHealthResponse,
+} from "./SiteHierarchyTypes";
 import { NETWORK_SITE_METRIC_DESCRIPTIONS } from "../MetricDescriptions/NetworkSiteMetricDescriptions";
 import NetworkDevice from "Common/Models/DatabaseModels/NetworkDevice";
 import NetworkEndpoint from "Common/Models/DatabaseModels/NetworkEndpoint";
@@ -32,7 +38,7 @@ import { StateListType } from "Common/Utils/StateOrder";
 import WordsWithInfoTooltip from "Common/UI/Components/Tooltip/WordsWithInfoTooltip";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { Translator, formatInline } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { getNetworkSiteTypeName } from "Common/Utils/NetworkSite/SiteTypeName";
 import React, {
@@ -61,12 +67,20 @@ import {
   SITE_HEALTH_DESCRIPTION,
   SITE_HEALTH_EMPTY,
   SITE_HEALTH_HINT,
+  SITE_HEALTH_KINDS,
   SITE_HEALTH_LOAD_FAILED,
   SITE_HEALTH_TITLE,
   SiteChildRow,
   getSiteChildItems,
   getSiteDownDeviceItems,
 } from "./SiteDownDevices";
+import {
+  SITE_DOWN_MONITORS_DESCRIPTION,
+  SITE_DOWN_MONITORS_EMPTY,
+  SITE_DOWN_MONITORS_TITLE,
+  loadSiteDownMonitors,
+} from "./SiteDownMonitors";
+import { MONITOR_GROUP_STATUS_HINT } from "../MonitorGroup/MonitorGroupStatusReason";
 
 export interface ComponentProps {
   modelId: ObjectID;
@@ -80,8 +94,8 @@ export interface SiteHeroTileTitleProps {
 
 /*
  * A hero tile's title, with the (i) that says what the value under it means
- * — which devices the health is rolled up from, what counts as downtime, and
- * that Devices and Endpoints are this site's own while Health covers
+ * — what the health is rolled up from, what counts as downtime, and that
+ * Devices, Monitors and Endpoints are this site's own while Health covers
  * everything beneath it. Site Type only names something, so it passes no
  * description and gets no (i). The loading skeleton draws no titles, so this
  * is the only branch that needs one.
@@ -94,9 +108,10 @@ export const SiteHeroTileTitle: FunctionComponent<SiteHeroTileTitleProps> = (
 ): ReactElement => {
   const translator: Translator = useTranslator();
 
+  // A word longer than its tile ("Untergeordnete") is hyphenated in the page's language.
   return (
     <div
-      className="text-sm font-medium text-gray-500"
+      className="hyphens-auto break-words text-sm font-medium text-gray-500"
       data-testid="site-hero-tile-title"
     >
       <WordsWithInfoTooltip
@@ -108,14 +123,57 @@ export const SiteHeroTileTitle: FunctionComponent<SiteHeroTileTitleProps> = (
   );
 };
 
+interface SiteHeroCountsProps {
+  // "2 up", "3 operational".
+  healthy: string;
+  // Those that are not, as a pill that opens which ones; undefined: words say it.
+  pill?: ReactElement | undefined;
+  // "0 down", drawn while there is no pill.
+  words: ReactElement;
+}
+
+/*
+ * The line under the number of a site's devices, or of its monitors: how
+ * many are well, and how many are not. A dot stands between two counts in
+ * words. A pill has a frame of its own and no dot before it: where it takes
+ * the next line, as "1 offline" does on a phone, the dot was left alone at
+ * the end of the first.
+ */
+const SiteHeroCounts: FunctionComponent<SiteHeroCountsProps> = (
+  props: SiteHeroCountsProps,
+): ReactElement => {
+  const healthy: ReactElement = (
+    <span className="font-medium text-emerald-600">{props.healthy}</span>
+  );
+
+  if (props.pill) {
+    return (
+      <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+        {healthy}
+        {props.pill}
+      </div>
+    );
+  }
+
+  return (
+    <div className="mt-1.5 text-xs">
+      {healthy}
+      <span className="text-gray-400">
+        <InlineSeparator />
+      </span>
+      {props.words}
+    </div>
+  );
+};
+
 const UPTIME_WINDOW_DAYS: number = 30;
 const DAILY_UPTIME_WINDOW_DAYS: number = 1;
 
 /*
  * Status hero for the site Overview: rolled-up health, uptime over the last
  * 24 hours AND the last 30 days from the site's status timeline (same math
- * the map uses — SiteUptimeUtil), device fleet counts, child sites, and
- * endpoints, all in one strip.
+ * the map uses — SiteUptimeUtil), device fleet counts, its monitors where it
+ * has any (#22009), child sites, and endpoints, all in one strip.
  *
  * Both uptime figures exclude any scheduled maintenance window covering this
  * site. The health chip deliberately does NOT — a unit that is off for a
@@ -134,6 +192,8 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
     devicesDown: number;
     // The devices that are down, and why: what "N down" opens.
     downDeviceItems: Array<ResourceAttentionItem>;
+    // How the monitors at the site are, and which are not operational.
+    monitorHealth: SiteMonitorHealthResponse;
     childSiteCount: number;
     endpointCount: number;
     uptimePercent: number | null;
@@ -158,6 +218,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         endpointCount,
         timeline,
         maintenanceWindows,
+        monitorHealth,
       ]: [
         NetworkSite | null,
         ListResult<NetworkDevice>,
@@ -165,6 +226,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         number,
         ListResult<NetworkSiteStatusTimeline>,
         Array<SiteMaintenanceWindow>,
+        SiteMonitorHealthResponse,
       ] = await Promise.all([
         ModelAPI.getItem<NetworkSite>({
           modelType: NetworkSite,
@@ -245,6 +307,12 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         }).catch((): Array<SiteMaintenanceWindow> => {
           return [];
         }),
+        // Nor must this one: without it the site is drawn as one without monitors.
+        fetchSiteMonitorHealth(props.modelId).catch(
+          (): SiteMonitorHealthResponse => {
+            return parseSiteMonitorHealthResponse(undefined);
+          },
+        ),
       ]);
 
       let devicesUp: number = 0;
@@ -328,6 +396,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             );
           },
         }),
+        monitorHealth: monitorHealth,
         childSiteCount: childSiteCount,
         endpointCount: endpointCount,
         uptimePercent: uptimePercent,
@@ -382,16 +451,59 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
     : null;
 
   const downDeviceItems: Array<ResourceAttentionItem> = data.downDeviceItems;
+  const monitorHealth: SiteMonitorHealthResponse = data.monitorHealth;
+  const monitorCount: number = monitorHealth.monitorStats.total;
+
+  // Which monitors are not operational, with why, read when it is asked.
+  const loadDownMonitorItems: () => Promise<ResourceAttentionDialogRead> =
+    async (): Promise<ResourceAttentionDialogRead> => {
+      return await loadSiteDownMonitors({
+        health: monitorHealth,
+        translator: translator,
+        getMonitorRoute: (monitorId: string): Route => {
+          return RouteUtil.populateRouteParams(
+            RouteMap[PageMap.MONITOR_VIEW] as Route,
+            { modelId: new ObjectID(monitorId) },
+          );
+        },
+      });
+    };
+
+  // "1 offline", "1 offline · 1 degraded", or none.
+  const notOperationalCounts: Array<string> = [
+    ...(monitorHealth.monitorStats.down > 0
+      ? [
+          describeHealthCount(
+            "offline",
+            monitorHealth.monitorStats.down,
+            translator,
+          ),
+        ]
+      : []),
+    ...(monitorHealth.monitorStats.degraded > 0
+      ? [
+          describeHealthCount(
+            "degraded",
+            monitorHealth.monitorStats.degraded,
+            translator,
+          ),
+        ]
+      : []),
+  ];
 
   /*
-   * What the health pill opens: the devices the hero holds, and the child
-   * sites, read when it is pressed - most urgent first, devices before
-   * sites of the same urgency.
+   * What the health pill opens: the devices the hero holds, its monitors
+   * that are not operational and the child sites, read when it is pressed -
+   * most urgent first, devices before monitors before sites of the same
+   * urgency.
    */
   const loadSiteHealthItems: () => Promise<ResourceAttentionDialogRead> =
     async (): Promise<ResourceAttentionDialogRead> => {
-      const children: ListResult<NetworkSite> =
-        await ModelAPI.getList<NetworkSite>({
+      const [children, downMonitors]: [
+        ListResult<NetworkSite>,
+        ResourceAttentionDialogRead,
+      ] = await Promise.all([
+        ModelAPI.getList<NetworkSite>({
           modelType: NetworkSite,
           query: {
             parentSiteId: props.modelId.toString(),
@@ -408,7 +520,9 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             },
           },
           sort: {},
-        });
+        }),
+        loadDownMonitorItems(),
+      ]);
 
       const childItems: Array<ResourceAttentionItem> = getSiteChildItems({
         children: children.data.map((child: NetworkSite): SiteChildRow => {
@@ -433,10 +547,12 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
 
       return {
         items: sortResourceAttention(
-          [...downDeviceItems, ...childItems],
-          ["Network Device", "Child Site"],
+          [...downDeviceItems, ...downMonitors.items, ...childItems],
+          SITE_HEALTH_KINDS,
         ),
-        isTruncated: children.count > children.data.length,
+        isTruncated:
+          children.count > children.data.length ||
+          Boolean(downMonitors.isTruncated),
       };
     };
 
@@ -445,7 +561,14 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
       data-testid="site-status-hero"
       className="mb-5 rounded-lg bg-white p-6 shadow"
     >
-      <div className="grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 xl:grid-cols-7">
+      {/* Seven in one row; with its monitors, two even rows of four. */}
+      <div
+        className={
+          monitorCount > 0
+            ? "grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 xl:grid-cols-4"
+            : "grid grid-cols-2 gap-x-6 gap-y-5 sm:grid-cols-3 xl:grid-cols-7"
+        }
+      >
         <div>
           <SiteHeroTileTitle
             title="Health"
@@ -456,8 +579,9 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             data.site.currentMonitorStatus.isOperationalState === false ? (
               /*
                * An Offline or Degraded site opens what is not operational
-               * under it (#9596): its devices that are down, then its child
-               * sites that are not operational, read when it is pressed.
+               * under it (#9596): its devices that are down, its monitors
+               * and its child sites that are not operational, read when it is
+               * pressed.
                */
               <ResourceAttentionPill
                 label={translateRecordName(
@@ -532,7 +656,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         <div>
           <SiteHeroTileTitle
             title={translator.translateTemplate("Uptime ({{hours}}h)", {
-              hours: DAILY_UPTIME_WINDOW_DAYS * 24,
+              hours: translator.formatNumber(DAILY_UPTIME_WINDOW_DAYS * 24),
             })}
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.uptime24h}
           />
@@ -550,7 +674,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
         <div>
           <SiteHeroTileTitle
             title={translator.translateTemplate("Uptime ({{days}}d)", {
-              days: UPTIME_WINDOW_DAYS,
+              days: translator.formatNumber(UPTIME_WINDOW_DAYS),
             })}
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.uptime30d}
           />
@@ -568,45 +692,43 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.devices}
           />
           <div className="mt-1.5 text-2xl font-semibold text-gray-900">
-            {data.devicesTotal}
+            {translator.formatNumber(data.devicesTotal)}
           </div>
           {data.devicesTotal > 0 && (
-            <div className="mt-1.5 text-xs">
-              <span className="font-medium text-emerald-600">
-                {translator.translateTemplate("{{count}} up", {
-                  count: translator.formatNumber(data.devicesUp),
-                })}
-              </span>
-              <span className="text-gray-400">
-                <InlineSeparator />
-              </span>
-              {/*
-               * "2 down" opens which two and why (#9596): the devices the
-               * hero has read already, each a step from its page.
-               */}
-              {data.devicesDown > 0 && data.downDeviceItems.length > 0 ? (
-                <ResourceAttentionPill
-                  label={translator.translateTemplate("{{count}} down", {
-                    count: translator.formatNumber(data.devicesDown),
-                  })}
-                  tone="danger"
-                  testId="site-hero-devices-down"
-                  hint={SITE_DOWN_DEVICES_HINT}
-                  dialog={{
-                    title: translator.translatePlural(
-                      {
-                        one: "{{count}} device down",
-                        other: "{{count}} devices down",
-                      },
-                      data.downDeviceItems.length,
-                    ),
-                    description: SITE_DOWN_DEVICES_DESCRIPTION,
-                    items: data.downDeviceItems,
-                    emptyMessage: SITE_DOWN_DEVICES_EMPTY,
-                    showKind: false,
-                  }}
-                />
-              ) : (
+            <SiteHeroCounts
+              healthy={translator.translateTemplate("{{count}} up", {
+                count: translator.formatNumber(data.devicesUp),
+              })}
+              pill={
+                /*
+                 * "2 down" opens which two and why (#9596): the devices the
+                 * hero has read already, each a step from its page.
+                 */
+                data.devicesDown > 0 && data.downDeviceItems.length > 0 ? (
+                  <ResourceAttentionPill
+                    label={translator.translateTemplate("{{count}} down", {
+                      count: translator.formatNumber(data.devicesDown),
+                    })}
+                    tone="danger"
+                    testId="site-hero-devices-down"
+                    hint={SITE_DOWN_DEVICES_HINT}
+                    dialog={{
+                      title: translator.translatePlural(
+                        {
+                          one: "{{count}} device down",
+                          other: "{{count}} devices down",
+                        },
+                        data.downDeviceItems.length,
+                      ),
+                      description: SITE_DOWN_DEVICES_DESCRIPTION,
+                      items: data.downDeviceItems,
+                      emptyMessage: SITE_DOWN_DEVICES_EMPTY,
+                      showKind: false,
+                    }}
+                  />
+                ) : undefined
+              }
+              words={
                 <span
                   className={
                     data.devicesDown > 0
@@ -618,10 +740,58 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
                     count: translator.formatNumber(data.devicesDown),
                   })}
                 </span>
-              )}
-            </div>
+              }
+            />
           )}
         </div>
+
+        {monitorCount > 0 ? (
+          <div data-testid="site-hero-monitors">
+            <SiteHeroTileTitle
+              title="Monitors"
+              description={NETWORK_SITE_METRIC_DESCRIPTIONS.monitors}
+            />
+            <div className="mt-1.5 text-2xl font-semibold text-gray-900">
+              {translator.formatNumber(monitorCount)}
+            </div>
+            <SiteHeroCounts
+              healthy={describeHealthCount(
+                "operational",
+                monitorHealth.monitorStats.healthy,
+                translator,
+              )}
+              pill={
+                // "1 offline" opens which one and why, as "2 down" does.
+                notOperationalCounts.length > 0 ? (
+                  <ResourceAttentionPill
+                    label={formatInline(notOperationalCounts, translator)}
+                    tone={
+                      monitorHealth.monitorStats.down > 0 ? "danger" : "warning"
+                    }
+                    testId="site-hero-monitors-down"
+                    hint={MONITOR_GROUP_STATUS_HINT}
+                    dialog={{
+                      title: translator.translateTemplate(
+                        SITE_DOWN_MONITORS_TITLE,
+                      ),
+                      description: SITE_DOWN_MONITORS_DESCRIPTION,
+                      load: loadDownMonitorItems,
+                      emptyMessage: SITE_DOWN_MONITORS_EMPTY,
+                      showKind: false,
+                    }}
+                  />
+                ) : undefined
+              }
+              words={
+                <span className="text-gray-500">
+                  {describeHealthCount("offline", 0, translator)}
+                </span>
+              }
+            />
+          </div>
+        ) : (
+          <></>
+        )}
 
         <div>
           <SiteHeroTileTitle
@@ -629,7 +799,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.childSites}
           />
           <div className="mt-1.5 text-2xl font-semibold text-gray-900">
-            {data.childSiteCount}
+            {translator.formatNumber(data.childSiteCount)}
           </div>
         </div>
 
@@ -639,7 +809,7 @@ const SiteStatusHero: FunctionComponent<ComponentProps> = (
             description={NETWORK_SITE_METRIC_DESCRIPTIONS.endpoints}
           />
           <div className="mt-1.5 text-2xl font-semibold text-gray-900">
-            {data.endpointCount}
+            {translator.formatNumber(data.endpointCount)}
           </div>
         </div>
 

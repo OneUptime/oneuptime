@@ -1489,3 +1489,50 @@ async fn a_monitor_is_checked_again_once_its_incident_follows_its_timeline() -> 
     assert_eq!(world.holds(incident).await?, Some(false));
     Ok(())
 }
+
+/// Issue #22009: a network site's health counts the monitors at the site, but those that planned
+/// work holds, so it is worked out again when an event holds one and when it gives it back.
+#[tokio::test]
+async fn the_site_of_a_monitor_is_rolled_up_when_maintenance_holds_it() -> TestResult {
+    let world = ou_testkit::or_skip!(World::start().await?);
+    let monitor = world.monitor("Till server", world.operational).await?;
+    let site: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "NetworkSite" ("version", "projectId", "name", "slug", "nextRollupDueAt")
+           VALUES (1, $1, 'Store 1', 'store-1', now() + interval '1 year') RETURNING "_id""#,
+    )
+    .bind(world.project)
+    .fetch_one(&world.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Monitor" SET "siteId" = $1 WHERE "_id" = $2"#)
+        .bind(site)
+        .bind(monitor)
+        .execute(&world.pool)
+        .await?;
+    // Whether the site is due, and due a year from now again afterwards.
+    let is_due = || async {
+        let due = sqlx::query(
+            r#"UPDATE "NetworkSite" SET "nextRollupDueAt" = now() + interval '1 year'
+               WHERE "nextRollupDueAt" <= now()"#,
+        )
+        .execute(&world.pool)
+        .await?;
+        Ok::<bool, sqlx::Error>(due.rows_affected() == 1)
+    };
+
+    world.set_status(monitor, world.down).await?;
+    assert!(is_due().await?, "its status changed");
+    let event = world.event(&[monitor], None).await?;
+    assert!(!is_due().await?, "the work is only planned");
+    world.move_event(event, world.ongoing).await?;
+    assert_eq!(world.pauses_of(monitor).await?, (false, true));
+    assert!(is_due().await?, "the event holds the monitor");
+    world.move_event(event, world.completed).await?;
+    assert_eq!(world.pauses_of(monitor).await?, (false, false));
+    assert!(is_due().await?, "the event gave it back");
+
+    // An incident somebody declared holds its checks, not what its status says.
+    world.declare(&world.owner(), &[monitor], json!({})).await?;
+    assert_eq!(world.pauses_of(monitor).await?, (true, false));
+    assert!(!is_due().await?, "an incident without a status of its own");
+    Ok(())
+}

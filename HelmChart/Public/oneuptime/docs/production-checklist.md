@@ -206,6 +206,11 @@ PostgreSQL, Valkey or the worker pods stop, nothing inside it can tell anyone.
     heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
   ```
 
+  When the monitor's project requires a secret on every request, set
+  `selfMonitoring.heartbeatSecret` to one of them too. The chart keeps both in a
+  Secret, or reads them from one of yours: see
+  [Heartbeat](configuration.md#heartbeat).
+
 - [ ] **Point an HTTP monitor at `https://<host>/status/health`.** It answers
   `200` while nothing on the Admin Dashboard's **OneUptime Health** page needs
   fixing, and `503` while something does. `/status/database`,

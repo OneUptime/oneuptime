@@ -22,7 +22,7 @@ flowchart TB
     detect --> parse["Status, componenten, incidenten lezen"]
     parse --> scope["De gekozen componenten behouden"]
     scope --> criteria{"Actief incident of storing?"}
-    criteria -->|Ja| down["Offline, incident verklaard"]
+    criteria -->|Ja| down["Offline, incident gemeld"]
     criteria -->|Nee| up["Online"]
 ```
 
@@ -145,7 +145,7 @@ Standaard maakt OneUptime criteria op basis van wat voor een statuspagina echt t
 
 | Criterium | Filters | Effect |
 | --- | --- | --- |
-| Offline | **Minstens één** van: de pagina is niet online; er is ten minste één actief incident binnen de afbakening; een component binnen de afbakening meldt Verminderde prestaties, Gedeeltelijke storing, Grote storing of Volledige storing | Markeert de monitor als offline en verklaart een incident, dat zichzelf oplost zodra het criterium niet meer overeenkomt |
+| Offline | **Minstens één** van: de pagina is niet online; er is ten minste één actief incident binnen de afbakening; een component binnen de afbakening meldt Verminderde prestaties, Gedeeltelijke storing, Grote storing of Volledige storing | Markeert de monitor als offline en meldt een incident, dat zichzelf oplost zodra het criterium niet meer overeenkomt |
 | Online | **Alle** van: de pagina is online; er zijn geen actieve incidenten binnen de afbakening | Markeert de monitor als online |
 
 Omdat het aantal actieve incidenten en de componentstatussen de gekozen componenten en groep volgen, richten deze standaardcriteria zich automatisch alleen op de componenten die voor u tellen.
@@ -172,7 +172,7 @@ De status van een component is de waarde waar zijn status op de pagina voor staa
 
 Een resource die de pagina als **Niet bewaakt** toont, wordt door niets gecontroleerd, dus telt ze voor geen enkele algemene status mee, net als op de eigen banner van de pagina. Wordt geen van de componenten die de monitor volgt bewaakt, en heeft geen ervan een open incident, dan is de algemene status `unknown`.
 
-Zolang een lopende onderhoudsgebeurtenis een resource raakt, omdat ze een van de monitors ervan noemt of een monitor in de monitorgroep ervan, is de component `under_maintenance`, in welke status de monitors ook staan: een monitor wordt niet gecontroleerd zolang een gebeurtenis hem vasthoudt. Een gebeurtenis die nog moet komen, of voorbij is, verandert niets. De actieve incidenten van de pagina tellen voor de resources die ze raken.
+Zolang een lopende onderhoudsgebeurtenis een resource raakt, omdat ze een van de monitoren ervan noemt of een monitor in de monitorgroep ervan, is de component `under_maintenance`, in welke status de monitoren ook staan: een monitor wordt niet gecontroleerd zolang een gebeurtenis hem vasthoudt. Een gebeurtenis die nog moet komen, of voorbij is, verandert niets. De actieve incidenten van de pagina tellen voor de resources die ze raken.
 
 De [standaardcriteria](#standaardcriteria) zien onderhoud nooit aan voor een storing: de monitor blijft online tijdens het geplande werk van het andere project.
 

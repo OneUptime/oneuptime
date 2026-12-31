@@ -46,12 +46,10 @@ Inni gir et sammendragskort totalen, tidsrommet oppsummeringen dekker og fordeli
 Hver seksjon har én rad per ressurs i stedet for én rad per hendelse:
 
 - **Radene viser hvor en ressurs endte.** Ble en hendelse opprettet, så bekreftet og så løst, er det én enkelt rad i den nyeste tilstanden, noe som gjør oppsummeringen _mer_ oppdatert enn tre separate e-poster ville vært.
-- **Tallene går opp.** Hver rad har tidspunktet for siste oppdatering, og en rad som har tatt opp flere, sier hvor mange, slik at seksjonene og sammendragskortet alltid gir samme total.
+- **Tallene går opp.** Hver rad har tidspunktet for siste oppdatering, og en rad som har tatt opp flere, sier hvor mange, for eksempel `3 updates · latest 12:04 UTC`, slik at seksjonene og sammendragskortet alltid gir samme total.
 - **Alvorlighetsgrad og tilstand vises.** Kort for varsler og hendelser viser alvorlighetsgrad og tilstand fra det siste varselet, inkludert egne navn. Eldre varsler i kø uten disse opplysningene vises fortsatt, bare uten etikettene som mangler.
 
 Klokkeslett vises i UTC, også med dato når en oppsummering strekker seg over mer enn én dag.
-
-![En oppsummerings-e-post med femten varslinger](/docs/static/images/NotificationRollupEmail.png)
 
 ## Det som aldri oppsummeres
 
@@ -64,7 +62,7 @@ Aldri forsinket og aldri talt med:
 | Vaktvarsling | Hvert varsel fra en eskaleringspolicy og hver forespørsel om bekreftelse |
 | Vakttider | «Du har vakt nå», «du har vakt som neste», «vakten din begynner snart», «vakten din ble tildelt på nytt» |
 | Kontosikkerhet | Tilbakestilling av passord, bekreftelse av e-post, passord endret, reservekode for tofaktor brukt eller generert på nytt |
-| Administrative meldinger om kontoen din | En administrator har endret varslingsmetodene eller vaktreglene dine |
+| Administrative meldinger om kontoen din | En administrator har endret varslingsmetodene dine eller «Slik når man meg» |
 | Fakturering og saldo | Fakturaer, forfalt abonnement, «vi kunne ikke varsle noen fordi kortet ble avvist» |
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-post statussiden din sender til dine egne abonnenter |

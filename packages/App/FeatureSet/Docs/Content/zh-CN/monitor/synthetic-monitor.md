@@ -64,7 +64,7 @@ sequenceDiagram
 
 ### 检查条件
 
-监视器一开始有两个条件：任何一次运行失败时变为离线并宣布一个事件，没有运行失败时变为在线。你可以修改它们或添加自己的条件（参见[条件](#条件)），然后点击 **下一步**。
+监视器一开始有两个条件：任何一次运行失败时变为离线并声明一个事件，没有运行失败时变为在线。你可以修改它们或添加自己的条件（参见[条件](#条件)），然后点击 **下一步**。
 
 ### 选择探测器并创建
 
@@ -75,7 +75,7 @@ sequenceDiagram
 
 脚本是一个 `async` 函数的函数体。`page` 是一个已经打开、兼容 Playwright 的页面；驱动它，用 `return` 返回结果，用 `throw`（或让某个 Playwright 调用超时）让运行失败。下面的示例先登录，再检查仪表板是否加载：
 
-```javascript title="Synthetic monitor script"
+```javascript title="合成监控脚本"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

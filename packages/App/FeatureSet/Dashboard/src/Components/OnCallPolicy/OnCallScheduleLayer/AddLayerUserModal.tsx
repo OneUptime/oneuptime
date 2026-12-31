@@ -5,6 +5,7 @@ import { usePersonColors } from "./PersonColorScope";
 import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
+import OptionName from "Common/UI/Components/Dropdown/OptionName";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import API from "Common/UI/Utils/API/API";
@@ -19,6 +20,7 @@ import React, {
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   onClose: () => void;
@@ -198,19 +200,22 @@ const AddLayerUserModal: FunctionComponent<ComponentProps> = (
               </span>
 
               <div className="min-w-0 flex-1">
-                <div
-                  className={`truncate text-sm font-medium ${
+                <OptionName
+                  text={
+                    user.name ||
+                    user.email ||
+                    translator.translateText("Unknown user") ||
+                    ""
+                  }
+                  className={`text-sm font-medium ${
                     isSelected ? "text-indigo-900" : "text-gray-900"
                   }`}
-                >
-                  {user.name ||
-                    user.email ||
-                    translator.translateText("Unknown user")}
-                </div>
+                />
                 {user.name && user.email ? (
-                  <div className="truncate text-xs text-gray-500">
-                    {user.email}
-                  </div>
+                  <OptionName
+                    text={user.email}
+                    className="text-xs text-gray-500"
+                  />
                 ) : null}
               </div>
 
@@ -300,7 +305,7 @@ const AddLayerUserModal: FunctionComponent<ComponentProps> = (
                   <InlineSeparator />
                 </>
               ) : null}
-              {visibleUsers.length}
+              {formatReaderNumber(visibleUsers.length)}
             </span>
           </div>
         ) : null}

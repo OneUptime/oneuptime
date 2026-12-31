@@ -703,7 +703,7 @@ mod tests {
             message(connect(&config_for(silent.addr), "app", false).await.err()).as_deref(),
             Some("Connection terminated due to connection timeout")
         );
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = ou_runtime::testing::address_of_its_own()?;
         assert_eq!(
             message(connect(&config_for(closed), "app", false).await.err()),
             Some(format!("connect ECONNREFUSED 127.0.0.1:{}", closed.port()))

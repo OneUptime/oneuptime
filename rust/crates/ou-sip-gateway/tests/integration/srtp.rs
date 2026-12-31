@@ -536,7 +536,7 @@ async fn an_inbound_call_is_bridged_over_srtp_on_both_legs_and_plain_rtp_is_refu
         listen_port: 0,
         transport: SipInboundTransportMode::Udp,
         local_ip: Some("127.0.0.1".to_string()),
-        allowed_ips: Vec::new(),
+        allowed_ips: vec!["127.0.0.1".to_string()],
         incoming_call_webhook_url: format!("{}/voice", hooks.base_url),
         gateway_secret: None,
         outbound_sip: Some(SipEndpointConfig {

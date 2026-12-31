@@ -97,11 +97,12 @@ import UserUtil from "../../../UI/Utils/User";
 /*
  * "Declare Incident" in the alert header (the real ChangeAlertState, against
  * a fake API). It sits in the "Event actions" row after Acknowledge and
- * Resolve, in the neutral look so the state action stays the one primary
- * button, and it stays there once the alert is resolved - declaring after
- * the fact is allowed everywhere else too. It is gated on permissions alone
- * (Incident create, then IncidentAlert create), so it adds no request to the
- * header's three reads. The incident header never gets one.
+ * Resolve, quiet - what moves the alert is a button, and this does not - so
+ * the next state stays the one the eye lands on - and it stays there once
+ * the alert is resolved: declaring after the fact is allowed everywhere else
+ * too. It is gated on permissions alone (Incident create, then IncidentAlert
+ * create), so it adds no request to the header's three reads. The incident
+ * header never gets one.
  */
 
 const PROJECT_ID: string = "22222222-2222-4222-8222-222222222222";
@@ -115,7 +116,6 @@ const DECLARE_ID: string = "alert-declare-incident-btn";
 const DECLARE_WRAPPER_TEST_ID: string = `${DECLARE_ID}-disabled-wrapper`;
 const ACKNOWLEDGE_ID: string = "alert-acknowledge-btn";
 const RESOLVE_ID: string = "alert-resolve-btn";
-const TITLE: string = "Checkout latency above 2s";
 
 const CREATE_PAGE_URL: string = `/dashboard/${PROJECT_ID}/incidents/create?alertIds=${ALERT_ID}`;
 
@@ -312,7 +312,6 @@ const renderAlertHeader: RenderAlertHeaderFunction = (
     <ChangeAlertState
       alertId={new ObjectID(ALERT_ID)}
       eventNumber="ALR-12"
-      title={TITLE}
       eventStartsAt={START}
       onActionComplete={onActionComplete || ((): void => {})}
     />,
@@ -326,7 +325,6 @@ const renderIncidentHeader: RenderIncidentHeaderFunction = (): void => {
     <ChangeIncidentState
       incidentId={new ObjectID(INCIDENT_ID)}
       eventNumber="INC-42"
-      title={TITLE}
       eventStartsAt={START}
       onActionComplete={(): void => {}}
     />,
@@ -336,7 +334,7 @@ const renderIncidentHeader: RenderIncidentHeaderFunction = (): void => {
 type WaitForHeaderFunction = () => Promise<HTMLElement>;
 
 const waitForHeader: WaitForHeaderFunction = async (): Promise<HTMLElement> => {
-  return screen.findByRole("heading", { level: 2, name: TITLE });
+  return screen.findByTestId("event-header");
 };
 
 type GetActionGroupFunction = () => HTMLElement;
@@ -470,17 +468,15 @@ describe("ChangeAlertState Declare Incident button", () => {
           });
 
         expect(primaryIds).toEqual([primaryId]);
-        expect(declare).toHaveClass(
-          "h-9",
-          "border-gray-300",
-          "bg-white",
-          "text-gray-700",
-        );
-        expect(declare).not.toHaveClass("bg-indigo-600", "text-white");
+        // Quiet: gray words after an icon, as tall as the buttons beside it.
+        expect(declare).toHaveClass("min-h-9", "text-gray-600");
+        expect(declare).not.toHaveClass("border-gray-300");
+        expect(declare).not.toHaveClass("bg-white");
+        expect(declare).not.toHaveClass("bg-indigo-600");
       },
     );
 
-    test("is the only control on a resolved alert, with no More actions menu", async () => {
+    test("is the only control on a resolved alert, with no menu of states", async () => {
       alertStage = "resolved";
       respondForAlert();
 
@@ -492,7 +488,7 @@ describe("ChangeAlertState Declare Incident button", () => {
         getDeclareButton(),
       ]);
       expect(
-        screen.queryByRole("button", { name: "More actions" }),
+        screen.queryByRole("button", { name: "Change State" }),
       ).not.toBeInTheDocument();
       expect(document.getElementById(ACKNOWLEDGE_ID)).toBeNull();
       expect(document.getElementById(RESOLVE_ID)).toBeNull();
@@ -623,12 +619,12 @@ describe("ChangeAlertState Declare Incident button", () => {
       const wrapper: HTMLElement = screen.getByTestId(DECLARE_WRAPPER_TEST_ID);
       const declare: HTMLElement = getDeclareButton();
 
-      // Still in its place in the row.
+      // Still in its place, after the buttons.
       expect(actionIds()).toEqual([ACKNOWLEDGE_ID, RESOLVE_ID, DECLARE_ID]);
       expect(wrapper).toHaveAttribute("tabindex", "0");
       expect(declare.parentElement).toBe(wrapper);
       expect(wrapper.parentElement).toBe(
-        screen.getByTestId("event-header-buttons"),
+        screen.getByTestId("event-header-quiet-actions"),
       );
       expect(getActionGroup()).toContainElement(wrapper);
       /*
@@ -838,7 +834,7 @@ describe("ChangeAlertState Declare Incident button", () => {
   });
 
   describe("loading and errors", () => {
-    test("the placeholder holds room for three buttons", () => {
+    test("the placeholder holds room for two buttons, and Declare Incident and Add Note after them", () => {
       getListMock.mockImplementation(() => {
         return new Promise<never>(() => {
           // never settles: the header stays loading
@@ -854,15 +850,16 @@ describe("ChangeAlertState Declare Incident button", () => {
         placeholder.querySelectorAll(".h-9.rounded-md"),
       );
 
-      expect(buttonSkeletons).toHaveLength(3);
+      expect(buttonSkeletons).toHaveLength(2);
 
       const row: Element = buttonSkeletons[0]!.parentElement as Element;
+      const quiet: Element = row.lastElementChild as Element;
 
       expect(row).toHaveClass("flex", "gap-2");
-      expect(Array.from(row.children)).toEqual(buttonSkeletons);
+      expect(Array.from(row.children)).toEqual([...buttonSkeletons, quiet]);
       expect(buttonSkeletons[0]).toHaveClass("w-32");
       expect(buttonSkeletons[1]).toHaveClass("w-24");
-      expect(buttonSkeletons[2]).toHaveClass("w-36");
+      expect(quiet.children).toHaveLength(2);
       // Skeletons only: no real button until the header has loaded.
       expect(document.getElementById(DECLARE_ID)).toBeNull();
       expect(within(placeholder).queryAllByRole("button")).toEqual([]);

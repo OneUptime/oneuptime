@@ -175,6 +175,21 @@
     letter-spacing: 0;
   }
 
+  /* And a day's number stands over its name: side by side, "10 Thu" ran past
+     the edge of its column. */
+  .oneuptime-calendar .rbc-time-header-content > .rbc-row > .rbc-header {
+    line-height: 1rem;
+    white-space: normal;
+  }
+
+  .oneuptime-calendar
+    .rbc-time-header-content
+    > .rbc-row
+    > .rbc-header
+    [role="columnheader"] {
+    word-spacing: 100vw;
+  }
+
   .oneuptime-calendar .rbc-date-cell {
     padding: 0.25rem;
   }
@@ -210,28 +225,6 @@
   outline: 2px solid currentColor;
   outline-offset: 1px;
   border-radius: 0.125rem;
-}
-
-/* A title that reads the other way from the page - an English maintenance
-   title, a name in Latin letters, on a Persian page - reads its own way in
-   its block (Calendar's getEventTitleClassName): cut short in a narrow day
-   it loses its end ("Database upg..."), not its start ("...rade"), and a
-   short one still starts where the page's lines do, at the block's end.
-   The block's time, above its title in a week, keeps the page's way. */
-.oneuptime-calendar
-  .rbc-event.oneuptime-calendar-event--reads-ltr
-  .rbc-event-content,
-.rbc-overlay .rbc-event.oneuptime-calendar-event--reads-ltr .rbc-event-content {
-  direction: ltr;
-  text-align: end;
-}
-
-.oneuptime-calendar
-  .rbc-event.oneuptime-calendar-event--reads-rtl
-  .rbc-event-content,
-.rbc-overlay .rbc-event.oneuptime-calendar-event--reads-rtl .rbc-event-content {
-  direction: rtl;
-  text-align: end;
 }
 
 .oneuptime-calendar .rbc-date-cell.rbc-now {
@@ -365,6 +358,94 @@
     0 0 0 3px rgb(17 24 39 / 0.35);
 }
 
+/* The line passes behind the words of the block it is in, as behind a label
+   on a chart. Over them it hid when a shift began and then, for as long as it
+   takes to pass a name, whose it is: who is on call now, just after they came
+   on call. The words lie over the line on their block's own colour, each line
+   of them as wide as it is, with a little air where the line goes on. That air
+   is room the block has at its edge: no word is cut for it. A filter would put
+   the whole block under the line again, so this one has none on hover.
+
+   The colour comes down to the words from their block, in either theme. What
+   it passes on the way shows none of it (it is clipped to their letters): the
+   title, over the line as a whole so that the "..." of a name cut short is
+   too, is see-through beside its words. */
+.oneuptime-calendar .rbc-now .oneuptime-calendar-event--now * {
+  background-color: inherit;
+  -webkit-background-clip: text;
+  background-clip: text;
+}
+
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title,
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title
+  > * {
+  box-sizing: content-box;
+  margin-inline: 0 -0.25rem;
+  padding-inline: 0 0.25rem;
+}
+
+/* A title that reads the other way from the page begins there. */
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title[dir],
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title[dir]
+  > * {
+  margin-inline: -0.25rem 0;
+  padding-inline: 0.25rem 0;
+}
+
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title {
+  position: relative;
+  z-index: 4; /* the line's is 3 */
+}
+
+.oneuptime-calendar
+  .rbc-now
+  .oneuptime-calendar-event--now
+  .oneuptime-calendar-event-title
+  > * {
+  -webkit-background-clip: border-box;
+  background-clip: border-box;
+  -webkit-box-decoration-break: clone;
+  box-decoration-break: clone;
+}
+
+.oneuptime-calendar .rbc-now .rbc-event.oneuptime-calendar-event--now:hover {
+  filter: none;
+}
+
+/* A block that writes its time (below): the time too. Its colour is what is
+   paler than the name's here: with the opacity it has elsewhere (0.85) the
+   line would show through. */
+@container oneuptime-calendar-block (height >= 1.875rem) and (width >= 2.5rem) {
+  .oneuptime-calendar .rbc-now .oneuptime-calendar-event--now .rbc-event-label {
+    position: relative;
+    z-index: 4;
+    -webkit-background-clip: border-box;
+    background-clip: border-box;
+    box-sizing: content-box;
+    inline-size: fit-content;
+    max-inline-size: 100%;
+    margin-inline-end: -0.25rem;
+    padding-inline-end: 0.25rem;
+    color: color-mix(in srgb, currentcolor 85%, transparent);
+    opacity: 1;
+  }
+}
+
 .oneuptime-calendar .rbc-time-slot {
   color: #9ca3af; /* gray-400 */
 }
@@ -408,6 +489,345 @@
 .oneuptime-calendar .rbc-event-label {
   font-size: 0.6875rem;
   opacity: 0.85;
+}
+
+/* ---------- A block's words (CalendarEventTitle) ----------
+   A block says its title and, where it is about two people, a subtitle: who
+   the one named covers for. How much of that it shows is a matter of its
+   room.
+
+   One line, in a month, in the strip over a week and in a low block: the
+   title has it, cut at its end, and the subtitle what the title leaves of
+   it. The two are boxes on that line, each cut at its own end whichever way
+   it reads, and a subtitle left with too little to say anything is on a
+   second line, which is not seen. */
+.oneuptime-calendar-event-title {
+  display: block;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* A title that reads the other way from the page has its own dir: its box is
+   as wide as its words, so it starts where the page's lines do, and one cut
+   short is cut at its own end (LineDirection). */
+.oneuptime-calendar-event-title[dir] {
+  inline-size: fit-content;
+  max-inline-size: 100%;
+}
+
+.oneuptime-calendar-event-title--with-subtitle {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 0.25em;
+  max-block-size: 1lh;
+}
+
+.oneuptime-calendar-event-name,
+.oneuptime-calendar-event-subtitle {
+  display: flex;
+  column-gap: 0.25em;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+
+.oneuptime-calendar-event-subtitle {
+  flex: 1 1 4.5em;
+  font-weight: 400;
+}
+
+.oneuptime-calendar-event-name > *,
+.oneuptime-calendar-event-subtitle > * {
+  flex: none;
+  max-inline-size: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* The names in them give way, not the words beside them. */
+.oneuptime-calendar-event-name > bdi,
+.oneuptime-calendar-event-subtitle > bdi {
+  flex: 0 1 auto;
+  min-inline-size: 0;
+}
+
+/* In the agenda and in the "+N more" list there is room for all of it. */
+.rbc-agenda-view .oneuptime-calendar-event-title,
+.rbc-overlay .oneuptime-calendar-event-title {
+  display: block;
+  max-block-size: none;
+  white-space: normal;
+}
+
+.rbc-agenda-view
+  :is(.oneuptime-calendar-event-name, .oneuptime-calendar-event-subtitle),
+.rbc-overlay
+  :is(.oneuptime-calendar-event-name, .oneuptime-calendar-event-subtitle),
+.rbc-agenda-view
+  :is(.oneuptime-calendar-event-name, .oneuptime-calendar-event-subtitle)
+  > *,
+.rbc-overlay
+  :is(.oneuptime-calendar-event-name, .oneuptime-calendar-event-subtitle)
+  > * {
+  display: inline;
+}
+
+/* In a week and a day they run on under the block's time for as many lines
+   as the block has room for, and are cut only where it is full; a word no
+   line can hold is broken there. They measure what the time leaves them of
+   their block (a container query): each line takes 1rem, less a pixel an
+   overlay's dashed edge may need. */
+.oneuptime-calendar .rbc-day-slot .rbc-event {
+  flex-flow: column nowrap; /* the library's wraps, into a second column */
+  align-items: stretch;
+  container: oneuptime-calendar-block / size;
+}
+
+.oneuptime-calendar .rbc-day-slot .rbc-event-label {
+  padding: 0;
+  line-height: 0.875rem;
+}
+
+.oneuptime-calendar .rbc-day-slot .rbc-event-content {
+  min-block-size: 0;
+  line-height: 1rem;
+  container: oneuptime-calendar-words / size;
+}
+
+/* A block's time goes on to a second line where its day is too narrow for
+   "9:00 AM – 5:00 PM", which was cut to "9:00 AM – 5...": from when, and
+   under it until when. It breaks after its dash and nowhere else
+   (formatEventHours in Calendar.tsx; "午前9:00" is one word here too). In a
+   day a few pixels too narrow for a time and its dash the dash is cut, and
+   not the "AM" for a "..." in its place. */
+@container oneuptime-calendar-block (height >= 5.6875rem) and (width >= 2.5rem) {
+  .oneuptime-calendar .rbc-day-slot .rbc-event-label {
+    max-block-size: 1.75rem;
+    text-overflow: clip;
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+
+/* Whose it is comes first. A block that would have fewer than four lines
+   left for its words says from when, whole, and the grid's hours beside its
+   foot say until when. One that began the day before says only until when,
+   and keeps to its one line as it is. */
+@container oneuptime-calendar-block (height >= 1.875rem) and (height < 5.6875rem) and (width >= 2.5rem) {
+  .oneuptime-calendar
+    .rbc-day-slot
+    .rbc-event:not(.rbc-event-continues-earlier)
+    .rbc-event-label {
+    max-block-size: 0.875rem;
+    text-overflow: clip;
+    white-space: normal;
+    word-break: keep-all;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 1.9375rem) and (width >= 2.5rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    display: -webkit-box;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    max-block-size: none;
+    white-space: normal;
+  }
+
+  .rbc-day-slot
+    :is(.oneuptime-calendar-event-name, .oneuptime-calendar-event-subtitle),
+  .rbc-day-slot
+    :is(.oneuptime-calendar-event-name, .oneuptime-calendar-event-subtitle)
+    > * {
+    display: inline;
+  }
+
+  /* The subtitle starts a line of its own. */
+  .rbc-day-slot .oneuptime-calendar-event-subtitle::before {
+    content: "\A";
+    white-space: pre;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 2.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 3;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 3.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 4;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 4.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 5;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 5.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 6;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 6.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 7;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 7.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 8;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 8.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 9;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 9.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 10;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 10.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 11;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 11.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 12;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 12.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 13;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 13.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 14;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 14.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 15;
+  }
+}
+
+@container oneuptime-calendar-words (height >= 15.9375rem) {
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    -webkit-line-clamp: 16;
+  }
+}
+
+/* A block too narrow for a word - a phone's week, a day of many events side by
+   side - has its words written down it, from its top, on one line as wide as
+   the block. Broken to its width they were a letter or two a line ("E / m /
+   or / y"). Every script is turned the same way, and a name still ends in
+   "..." at its own end. */
+@container oneuptime-calendar-block (height >= 1.875rem) and (width < 2.5rem) {
+  .oneuptime-calendar .rbc-day-slot .rbc-event-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .oneuptime-calendar .rbc-day-slot .rbc-event-content {
+    direction: ltr;
+    line-height: 100cqw;
+    text-orientation: sideways;
+    writing-mode: vertical-rl;
+  }
+
+  .oneuptime-calendar .rbc-day-slot .rbc-event-content > * {
+    max-height: 100%;
+  }
+
+  .rbc-day-slot .oneuptime-calendar-event-title {
+    inline-size: fit-content;
+    max-inline-size: 100%;
+  }
+
+  [dir="rtl"] .rbc-day-slot .oneuptime-calendar-event-title:not([dir]) {
+    direction: rtl;
+    justify-content: flex-end;
+  }
+}
+
+/* A block too low for its time and a line of its words - a shift of an hour -
+   shows its words. The hours beside it say when it is; nothing else on the
+   grid says whose it is. Its time is still read out, and on hover. */
+@container oneuptime-calendar-block (height < 1.875rem) {
+  .oneuptime-calendar .rbc-day-slot .rbc-event-label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .oneuptime-calendar .rbc-day-slot .rbc-event-content {
+    line-height: 100cqh;
+  }
+}
+
+/* The lowest a block is drawn, whatever its length: a shift of half an hour
+   takes less of the grid than that, and the next one covers its foot. Its
+   words are at its top, in the part still seen. */
+@container oneuptime-calendar-block (height < 1rem) {
+  .oneuptime-calendar .rbc-day-slot .rbc-event-content {
+    margin-top: -0.2rem;
+    font-size: 0.6875rem;
+    line-height: 0.8125rem;
+  }
+}
+
+/* A narrow day - a week beside the side menu, or in a small window - gives
+   up some of its blocks' padding, and a size of type, to their words. */
+.oneuptime-calendar .rbc-day-slot .rbc-events-container {
+  container: oneuptime-calendar-day / inline-size;
+}
+
+@container oneuptime-calendar-day (width < 6rem) {
+  .oneuptime-calendar .rbc-day-slot .rbc-event {
+    padding-inline: 0.25rem;
+    font-size: 0.6875rem;
+  }
+
+  .oneuptime-calendar .rbc-day-slot .rbc-event.oneuptime-calendar-event--soft {
+    padding-inline-start: calc(0.25rem + 3px);
+  }
+
+  .oneuptime-calendar
+    .rbc-day-slot
+    .rbc-event.oneuptime-calendar-event--override {
+    padding-inline-start: 0.625rem;
+  }
+}
+
+/* Words written down a block keep clear of its stripe. */
+@container oneuptime-calendar-day (width < 2.5rem) {
+  .oneuptime-calendar
+    .rbc-day-slot
+    .rbc-event.oneuptime-calendar-event--override {
+    padding-inline-end: 1px;
+  }
 }
 
 .oneuptime-calendar .rbc-show-more {
@@ -544,6 +964,19 @@
   border-top: none;
 }
 
+/* A day's date stands beside all its events, so it wears none of their
+   colours. */
+.oneuptime-calendar
+  .rbc-agenda-view
+  table.rbc-agenda-table
+  tbody
+  > tr
+  > td.rbc-agenda-date-cell {
+  background-color: #ffffff;
+  color: #374151; /* gray-700 */
+  border-top-color: #e5e7eb; /* gray-200 */
+}
+
 .oneuptime-calendar .rbc-agenda-empty {
   padding: 1.5rem;
   text-align: center;
@@ -661,13 +1094,14 @@
 
 /* The agenda view renders events as table rows, where an absolutely positioned
    stripe has nothing to anchor to. Give that view a plain border on its
-   leading edge instead so the same event is still marked there. */
+   leading edge instead - beside its time: the date before it is the day's -
+   so the same event is still marked there. */
 .oneuptime-calendar
   .rbc-agenda-view
   table.rbc-agenda-table
   tbody
   > tr.oneuptime-calendar-event--override
-  > td:first-child {
+  > td.rbc-agenda-time-cell {
   border-inline-start: 0.25rem solid var(--oneuptime-event-accent, #6b7280);
 }
 

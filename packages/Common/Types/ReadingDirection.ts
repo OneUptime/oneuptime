@@ -500,6 +500,9 @@ export const hasEnglishWords: (text: string | null | undefined) => boolean = (
  */
 export const FIRST_STRONG_ISOLATE: string = String.fromCharCode(0x2068);
 
+// RIGHT-TO-LEFT ISOLATE: what follows it, up to its PDI, reads from the right.
+export const RIGHT_TO_LEFT_ISOLATE: string = String.fromCharCode(0x2067);
+
 export const POP_DIRECTIONAL_ISOLATE: string = String.fromCharCode(0x2069);
 
 // One decimal digit, of any script: "4", "۴".
@@ -536,18 +539,41 @@ export const isSetApartInSentence: (
   return false;
 };
 
-// The value as a sentence read `sentenceDirection` holds it (isSetApartInSentence).
+/*
+ * The value as a sentence read `sentenceDirection` holds it
+ * (isSetApartInSentence). A value that is a sentence itself (`isSentence`)
+ * reads by its words, not by its first letter: an Arabic or Persian one may
+ * begin with a name in Latin letters. By that letter "OneUptime نتوانست
+ * پایگاه داده خود را بخواند." read from the left, its first word at the
+ * wrong end and its full stop in front of it.
+ */
 export const setApartInSentence: (
   value: string,
   sentenceDirection: ReadingDirection,
-) => string = (value: string, sentenceDirection: ReadingDirection): string => {
+  isSentence?: boolean | undefined,
+) => string = (
+  value: string,
+  sentenceDirection: ReadingDirection,
+  isSentence?: boolean | undefined,
+): string => {
   if (typeof value !== "string") {
     return "";
   }
 
-  return isSetApartInSentence(value, sentenceDirection)
-    ? `${FIRST_STRONG_ISOLATE}${value}${POP_DIRECTIONAL_ISOLATE}`
-    : value;
+  if (!isSetApartInSentence(value, sentenceDirection)) {
+    return value;
+  }
+
+  const isolate: string =
+    isSentence &&
+    sentenceDirection === RIGHT_TO_LEFT &&
+    getTextReadingDirection(value) === LEFT_TO_RIGHT &&
+    hasRightToLeftWords(value) &&
+    !hasEnglishWords(value)
+      ? RIGHT_TO_LEFT_ISOLATE
+      : FIRST_STRONG_ISOLATE;
+
+  return `${isolate}${value}${POP_DIRECTIONAL_ISOLATE}`;
 };
 
 /*

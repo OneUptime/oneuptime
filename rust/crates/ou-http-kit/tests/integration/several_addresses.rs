@@ -1,7 +1,7 @@
 //! Requests to a server that has several addresses, of which one does not answer, or none
 //! (#17559).
 
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::{IpAddr, SocketAddr};
 use std::time::{Duration, Instant};
 
 use http::{HeaderMap, Method};
@@ -10,7 +10,6 @@ use ou_http_kit::{
     AllowlistEntry, CertificateCheck, PinnedRequest, PinnedRequestError, RetryConfig, SsrfPolicy,
     TlsOptions,
 };
-use tokio::net::TcpListener;
 
 /// Where nothing listens, at the port the silent address has too.
 struct Dead {
@@ -20,9 +19,7 @@ struct Dead {
 
 impl Dead {
     async fn server() -> Result<Self, TestError> {
-        let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-        let refusing = closed.local_addr()?;
-        drop(closed);
+        let refusing = ou_runtime::testing::address_of_its_own()?;
         let silent = SilentAddress::on(refusing.port()).await?;
         Ok(Self { silent, refusing })
     }
@@ -97,6 +94,8 @@ mod of_a_client {
     use ou_http_kit::{given_up_after, pinned_client, trusting_process_roots, unanswered_reason};
     use reqwest::Client;
     use std::future::IntoFuture;
+    use std::net::Ipv4Addr;
+    use tokio::net::TcpListener;
     use url::Url;
 
     /// The request of a client for a checked URL whose host has `addresses`.

@@ -15,9 +15,14 @@
  *   - it says it is up at /healthz, on 127.0.0.1;
  *   - it runs no check sent without its key;
  *   - a synthetic check runs in Chromium and in Firefox, with nothing of the
- *     runner's in its script's reach, and its result comes back as the
- *     probe reads it;
- *   - and nothing in its log says a module could not be found.
+ *     runner's in its script's reach, and its result and its screenshot come
+ *     back as the probe reads them;
+ *   - a check goes on with its page after an address that answers 204 No
+ *     Content, which one Playwright release waited for until the check's time
+ *     was up;
+ *   - nothing in its log says a module could not be found;
+ *   - and the image has only what the runner starts: no npm, npx or corepack
+ *     (#22070), and no second Chromium (#22178).
  *
  * Needs Docker and the image. The Build workflow builds the image on every
  * pull request and runs this suite against it with
@@ -33,10 +38,12 @@
 
 const crypto = require("crypto");
 const fs = require("fs");
+const http = require("http");
 const net = require("net");
 const path = require("path");
 const yaml = require("js-yaml");
 const { spawnSync } = require("child_process");
+const { npmIn } = require("./Utils/NpmInImage");
 
 const REPO_ROOT = path.resolve(__dirname, "..", "..");
 const RUN = process.env.RUN_BROWSER_RUNNER_IMAGE_RUNTIME_TESTS === "1";
@@ -114,6 +121,44 @@ function freePort() {
       });
     });
   });
+}
+
+/**
+ * A page whose link, and whose own address once /leave was asked for, answer
+ * 204 No Content. A check may reach a private address, never the loopback one,
+ * so it listens on Docker's bridge, which only this machine reaches.
+ */
+async function startNoContentSite() {
+  const gateways = docker([
+    "network",
+    "inspect",
+    "bridge",
+    "--format",
+    "{{range .IPAM.Config}}{{println .Gateway}}{{end}}",
+  ]).stdout.split("\n");
+  const address = gateways.find((gateway) => {
+    return net.isIPv4(gateway);
+  });
+  let left = false;
+  const server = http.createServer((request, response) => {
+    if (request.url === "/leave") {
+      left = true;
+      response.end("left");
+      return;
+    }
+    if (request.url === "/nothing" || left) {
+      response.writeHead(204).end();
+      return;
+    }
+    response.setHeader("content-type", "text/html");
+    response.end(`<h1>Still here</h1><a href="/nothing">Nothing</a>
+      <button onclick="this.textContent = 'Pressed'">Press</button>`);
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, address, resolve);
+  });
+  return { server, url: `http://${address}:${server.address().port}/` };
 }
 
 function sleep(milliseconds) {
@@ -223,6 +268,7 @@ describeRuntime(
           script: `
           await page.setContent("<h1>OneUptime</h1><p>The browser runner image runs a synthetic check.</p>");
           console.log("set");
+          screenshots["page"] = await page.screenshot();
           return { data: {
             heading: await page.textContent("h1"),
             processType: typeof process,
@@ -239,12 +285,114 @@ describeRuntime(
           requireType: "undefined",
         });
         expect(answer.body.logMessages).toEqual(["set"]);
+
+        // A picture as large as the screen the check ran at.
+        const screenshot = Buffer.from(answer.body.screenshots.page, "base64");
+        expect(screenshot.toString("latin1", 1, 4)).toBe("PNG");
+        expect([
+          screenshot.readUInt32BE(16),
+          screenshot.readUInt32BE(20),
+        ]).toEqual([1920, 1080]);
+      },
+    );
+
+    /*
+     * The browser stays on its page then. Playwright 1.64 kept waiting for the
+     * navigation in Chromium, so the click below, and after the reload the
+     * wait for an element, timed out (microsoft/playwright#43279).
+     */
+    test.each(
+      ["Chromium", "Firefox"].flatMap((browserType) => {
+        return [
+          [
+            "a click on a link",
+            browserType,
+            `await page.click("a");
+             await page.click("button");
+             return { data: await page.textContent("button") };`,
+            "Pressed",
+          ],
+          [
+            "a reload",
+            browserType,
+            `await page.evaluate(async () => {
+               await fetch("/leave");
+               location.reload();
+             });
+             await page.waitForSelector("h1");
+             return { data: await page.textContent("h1") };`,
+            "Still here",
+          ],
+        ];
+      }),
+    )(
+      "goes on with its page when %s is answered 204, in %s",
+      async (_action, browserType, script, expected) => {
+        const { server, url } = await startNoContentSite();
+        try {
+          const answer = await run({
+            browserType,
+            allowPrivateNetworks: true,
+            script: `
+              page.setDefaultTimeout(10000);
+              await page.goto("${url}");
+              ${script}
+            `,
+          });
+
+          expect(answer.body.scriptError).toBeUndefined();
+          expect(answer.body.result).toBe(expected);
+        } finally {
+          server.closeAllConnections();
+          server.close();
+        }
       },
     );
 
     test("its log names no module it could not find", () => {
       const logs = docker(["logs", containerName]);
       expect(`${logs.stdout}\n${logs.stderr}`).not.toMatch(MISSING_MODULE);
+    });
+
+    // The one its health check asks with, which Compose waits for.
+    test("its own health check passes", () => {
+      const { Healthcheck } = JSON.parse(
+        docker(["inspect", "--format", "{{json .Config}}", containerName])
+          .stdout,
+      );
+      expect(Healthcheck.Test[0]).toBe("CMD");
+      const check = docker([
+        "exec",
+        containerName,
+        ...Healthcheck.Test.slice(1),
+      ]);
+      expect({ status: check.status, stderr: check.stderr }).toEqual({
+        status: 0,
+        stderr: "",
+      });
+    });
+
+    test("has node, and no npm, npx or corepack", () => {
+      expect(
+        docker(["exec", containerName, "node", "--version"]).stdout,
+      ).toMatch(/^v26\./);
+      expect(npmIn(IMAGE)).toEqual([]);
+    });
+
+    // Beside Chromium, Playwright installs a second one of its own accord, its
+    // headless shell of about 300 MB, which no check runs in.
+    test("has the browsers that checks run in, and no other", () => {
+      const installed = docker([
+        "exec",
+        containerName,
+        "ls",
+        "/ms-playwright-browsers",
+      ]).stdout;
+      expect(installed.replace(/-\d+$/gm, "").trim().split("\n")).toEqual([
+        "chromium",
+        "ffmpeg",
+        "firefox",
+      ]);
     });
   },
 );

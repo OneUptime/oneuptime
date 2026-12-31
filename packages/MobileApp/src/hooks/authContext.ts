@@ -73,6 +73,13 @@ export interface AuthContextValue {
    */
   sessionEndReason: SessionEndReason | null;
 
+  /*
+   * How many changes made offline still waited when the server ended the last
+   * session, and were lost with it. The sign-in screen says that too, until
+   * the next sign-in.
+   */
+  unsentChanges: number;
+
   /* The challenge in flight, or null when there is not one. */
   pendingTwoFactor: PendingTwoFactor | null;
 

@@ -15,7 +15,7 @@ flowchart TB
     OU["OneUptime"] -->|"nu verzamelen,<br/>om de paar<br/>minuten"| P["Uw sonde"]
     P -->|"HTTPS 443, vSphere-API<br/>alleen-lezen"| VC["vCenter Server<br/>of ESXi-host"]
     P -->|"metrieken,<br/>zoals de<br/>VMware-agent<br/>ze verzendt"| OU
-    OU --> V["VMware-pagina's, monitors,<br/>waarschuwingen en AI"]
+    OU --> V["VMware-pagina's, monitoren,<br/>waarschuwingen en AI"]
 ```
 
 Om de paar minuten meldt de sonde zich bij vCenter aan met het account dat u hebt opgeslagen, leest de inventaris, de prestatietellers en de vSAN-statistieken, en verzendt ze naar OneUptime. Ze komen precies zo binnen als die van de VMware-agent, dus elke VMware-pagina, elke [VMware-monitor](/docs/monitor/vmware-monitor), elke waarschuwingssjabloon en OneUptime AI lezen ze op dezelfde manier. De sonde houdt haar vCenter-sessie vast tussen verzamelingen, zodat het gebeurtenislogboek van vCenter niet volloopt met aanmeldingen.
@@ -30,8 +30,9 @@ Om de paar minuten meldt de sonde zich bij vCenter aan met het account dat u heb
 | Grootste vCenter | Ongeveer 48 MiB aan metrieken per verzameling | Geen limiet |
 | ESXi-syslog en de AI-agent | Niet inbegrepen | Inbegrepen |
 | Of een VM nu swapt | De eigen swapsnelheden van vSphere (`mem.swapoutRate`, `mem.swapinRate`) | Berekend uit hoe het geswapte geheugen tussen twee meldingen verandert |
+| Problemen die vCenter meldt | Elk bij naam, alarmen en configuratieproblemen | Hoeveel alarmen elke host en elke datastore heeft |
 
-Beide verzenden dezelfde gegevens, en een sonde voegt de eigen swapsnelheden van vSphere toe, die de collector van de agent niet kan lezen: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt). U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
+Beide verzenden dezelfde gegevens, en een sonde voegt de eigen swapsnelheden van vSphere toe, die de collector van de agent niet kan lezen: zie [Geswapt geheugen betekent niet dat er geswapt wordt](/docs/telemetry/vmware#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt). Een sonde noemt ook de alarmen en configuratieproblemen die vCenter meldt bij naam, terwijl de agent alleen alarmen telt: zie [Problemen die vCenter meldt](/docs/telemetry/vmware#problemen-die-vcenter-meldt). U kunt een vCenter op elk moment van de een naar de ander overzetten op de pagina **Instellingen**.
 
 ## Voordat u begint
 

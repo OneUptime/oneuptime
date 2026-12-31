@@ -168,7 +168,7 @@ flowchart TB
 - **Un monitor padre fuori servizio.** Nella pagina **Configurazione → Dipendenze** di un monitor, **Monitor da cui dipende** indica i monitor da cui dipende. Finché uno di essi è in uno stato elencato in **Sospendi quando lo stato del padre è** (qualsiasi stato offline, se lasciato vuoto), il monitor non apre incidenti né avvisi. Il suo stato continua a cambiare, e ciò che è aperto continua a risolversi.
 - **La manutenzione programmata.** Un monitor incluso in un evento di manutenzione in corso non viene controllato, quindi i suoi criteri non vengono eseguiti. Vedere [Panoramica della manutenzione programmata](/docs/scheduled-maintenance/index).
 
-Per vedere come è stato giudicato un controllo, aprite la **Panoramica** del monitor: la scheda **Riepilogo del monitor** mostra quale criterio ha corrisposto e cosa ha fatto ciascuno, compreso un incidente saltato perché ce n'era già uno aperto.
+Per vedere come è stato giudicato un controllo, aprite la **Panoramica** del monitor: la scheda **Riepilogo del monitor** mostra quale criterio ha corrisposto e cosa ha fatto ciascuno, compreso un incidente saltato perché ce n'era già uno aperto. In un monitor che controlla metriche (un monitor di metriche, oppure di host, Kubernetes, Docker, Proxmox o altra infrastruttura), la scheda in cima alla panoramica mostra quelle metriche in un grafico, con il valore di ogni criterio disegnato come una linea, così vedete quanto sono vicine a corrispondere.
 
 ## Chi viene avvisato quando va giù
 
@@ -185,7 +185,7 @@ Ricostruisce la catena come fa un vero incidente o avviso: con le regole del pro
 | **Privato** | Perché è privato: una regola di privacy o i criteri. Un incidente privato non compare in nessuna pagina di stato e non avvisa nessun iscritto, e solo i suoi proprietari, i Proprietari del progetto e gli Amministratori del progetto possono vederlo. |
 | **Regole etichette** | Le regole etichette le cui etichette cambiano quali regole di reperibilità si attivano. |
 | **Regole di reperibilità** | Le regole di reperibilità che vi corrispondono. Per una regola che confronta chi è il proprietario di un avviso, indica quale proprietario la fa corrispondere. |
-| **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiunge in questo momento la sua prima regola di escalation e con quale mezzo, e chi non raggiunge, e perché. |
+| **Policy di reperibilità** | Ogni policy che quelle regole attivano: chi raggiungono in questo momento la sua prima regola di escalation e le successive e con quale mezzo, se si ripete, e chi non raggiunge, e perché. |
 | **Pagine di stato** | Le pagine di stato che lo mostrano, ciascuna con il gruppo di monitor attraverso cui mostra il monitor. |
 | **Canali di messaggistica** | Le regole di notifica Slack, Microsoft Teams, Mattermost e Matrix corrispondenti che inviano messaggi ai cambi di stato, incidenti o avvisi. |
 | **Regola di raggruppamento** | La regola di raggruppamento di avvisi o incidenti che lo raggruppa in un episodio, e chi avvisa quell'episodio: le regole di reperibilità degli episodi che vi corrispondono, le regole etichette degli episodi le cui etichette le fanno corrispondere, e ogni policy con cui avvisa, con le persone che raggiunge in questo momento. La riga dice anche chi raggiunge l'email di creazione dell'episodio stesso, quali regole del proprietario degli episodi aggiungono i suoi proprietari e quali regole di notifica della messaggistica pubblicano messaggi su di esso. Una regola che apre l'episodio solo quando sono in corso più incidenti o avvisi corrispondenti indica quanti. Se in una regola di raggruppamento di avvisi è attivo **Notifica sull'episodio invece di ogni avviso**, la riga dice anche che gli avvisi dell'episodio non avvisano nessuno da soli, non inviano e-mail ai proprietari e non pubblicano nulla nella chat. Se in una regola di raggruppamento di incidenti è attivo **Mostra episodi sulla pagina di stato**, la riga dice anche quali pagine di stato mostrano l'episodio, o che nessuna lo mostra perché è privato. |
@@ -251,6 +251,25 @@ Quando una valutazione dura troppo per il suo monitor, il suo riepilogo ti avvis
 
 Un decimo lascia a un monitor lo spazio per crescere di dieci volte prima che i suoi controlli si sovrappongano e restino indietro, così lo sai presto. Sotto i 5 secondi, un controllo va bene per quanto sia grande: valutare 16.000 serie richiede circa 2,5 secondi. Oltre un minuto, occupa un worker e i database che legge per tutto quel tempo, qualunque sia il suo intervallo. Per velocizzarlo, restringi i filtri delle sue query, raggruppa per meno attributi o controllalo meno spesso.
 
+## Quando controllano le sonde
+
+Una sonda non controlla tutti i suoi monitor nello stesso momento. Ogni monitor ha il proprio minuto nel suo intervallo, calcolato dall'ID del monitor: uno controllato ogni 5 minuti può essere controllato ai minuti :01, :06 e :11, un altro ai minuti :03, :08 e :13. Così una sonda ha più o meno gli stessi monitor da controllare in ogni minuto, invece di tutti quelli controllati ogni 15 minuti insieme, quattro volte all'ora. Il minuto resta lo stesso quando OneUptime si riavvia e dopo un aggiornamento, e tutte le sonde di un monitor lo controllano nello stesso minuto, così possono concordare sul suo stato.
+
+Ogni monitor mantiene il suo intervallo: i suoi controlli sono distanti esattamente quanto prima. Ciò che si sposta è il momento dell'intervallo in cui vengono eseguiti, e di meno di un'ora: un monitor controllato ogni giorno viene controllato nella prima ora dopo la mezzanotte UTC. Un monitor controllato ogni minuto non ha un altro minuto in cui spostarsi, e per lui non cambia nulla. La **Panoramica** del monitor mostra quando è previsto il suo prossimo controllo.
+
+Per far controllare un monitor a orari esatti, impostate il suo intervallo, tramite l'[API](/docs/api-reference/api-reference) o [Terraform](/docs/terraform/quick-start), su un'espressione cron che li indichi, in UTC. OneUptime la segue esattamente come è scritta:
+
+| Espressione cron | Quando viene controllato il monitor |
+| --- | --- |
+| `0,15,30,45 * * * *` | Ogni ora ai minuti :00, :15, :30 e :45 |
+| `0 0-23 * * *` | Ogni ora, all'ora esatta |
+| `0 0 * * 0-6` | Ogni giorno alle 00:00 |
+| `0 9 * * 1-5` | Dal lunedì al venerdì alle 09:00 |
+
+Una che dice solo ogni quanto viene distribuita, perché è quella che imposta l'elenco degli intervalli della dashboard: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` o `0 0 * * *`.
+
+Subito dopo l'aggiornamento a una versione di OneUptime che distribuisce questi controlli, ogni monitor viene controllato ancora una volta all'ora prevista dalla vecchia pianificazione, e da allora in poi nel suo minuto.
+
 ## Quando controllano i monitor di telemetria
 
 I monitor che leggono la telemetria, come i monitor di log, metriche, tracce, Kubernetes, host e Docker, non vengono controllati tutti nello stesso momento. Ognuno ha il proprio momento nel suo intervallo, calcolato dall'ID del monitor: un monitor controllato ogni minuto viene eseguito allo stesso secondo di ogni minuto, uno controllato ogni 5 minuti nello stesso momento di ogni 5 minuti, e uno controllato ogni ora o meno spesso entro i primi 5 minuti dell'ora o del giorno indicati dal suo intervallo. Il momento resta lo stesso quando OneUptime si riavvia e su ogni server, così l'archivio della telemetria viene letto un po' alla volta nel corso del minuto invece che da tutti i monitor insieme.
@@ -308,6 +327,7 @@ L'elenco è un ordine. Dove i monitor sono mostrati insieme vince lo stato più 
 | L'elenco **Monitor** | Lo stato attuale di ogni monitor. **Non operativo** elenca i monitor in qualsiasi stato tranne quello operativo, con un contatore rosso accanto. I monitor con il monitoraggio disattivato sono esclusi: niente li controlla, e **Disabilitato** li elenca. **Disabilitato** si trova sotto **Tutti i monitor** nel menu laterale, con un contatore grigio: disattivare il monitoraggio è una scelta, non un guasto. Accanto a **Non operativo**, sotto **Attenzione richiesta**, **Sonde disconnesse** elenca i monitor le cui sonde abilitate sono tutte disconnesse, e **Nessuna sonda abilitata** i monitor che nessuna sonda abilitata controlla: le loro sonde sono tutte disabilitate, oppure non ne hanno. |
 | Pagine di stato | Il colore di ogni riga e la sua disponibilità: contano contro di essa solo gli stati in **Conta come inattività** della pagina. Una nuova pagina di stato parte con tutti gli stati tranne quello operativo. Vedere [Scegliere cosa mostra la pagina](/docs/status-pages/index#scegliere-che-cosa-compare-sulla-pagina). |
 | Gruppi di monitor | Lo stato del gruppo: il peggiore dei suoi monitor. Vedere [Gruppi di monitor](/docs/monitor/monitor-groups). |
+| Siti di rete | La salute del sito in cui si trova il monitor: lì il suo stato conta accanto ai dispositivi di rete. Vedere [Monitor in un sito](/docs/monitor/network-sites#monitor-in-un-sito). |
 | SLO | Il tempo di inattività che uno SLO conta, in base al proprio elenco di stati. Vedere [Quali stati contano come inattività](/docs/slo/introduction#quali-stati-contano-come-inattività). |
 | Dipendenze | Se un monitor padre trattiene gli incidenti e gli avvisi dei monitor che dipendono da lui: per impostazione predefinita, finché è in uno stato offline. |
 

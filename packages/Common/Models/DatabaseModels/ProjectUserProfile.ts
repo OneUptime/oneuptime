@@ -32,7 +32,6 @@ import Permission from "../../Types/Permission";
   create: [
     Permission.ProjectOwner,
     Permission.ProjectAdmin,
-    Permission.ProjectMember,
     Permission.CurrentUser,
   ],
   read: [

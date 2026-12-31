@@ -1,4 +1,6 @@
 use super::*;
+use crate::data_observability::attention::needs_someone::NeedsSomeone;
+use crate::data_observability::attention::AttentionItem;
 use crate::state::{CallerPrincipal, PlatformDomainState, SloStatus};
 use crate::{PlatformError, RequestHeaders};
 use axum::body::Bytes;
@@ -11,6 +13,10 @@ use ou_wire::OwnedByFilter;
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
 use std::time::Duration;
+use uuid::Uuid;
+use whose_rows::{id_of, whose_rows, Reader};
+
+mod whose_rows;
 
 pub(super) fn read_home_overview_string_list(
     obj: &Map<String, Value>,
@@ -106,28 +112,98 @@ pub(super) async fn read_home_overview_page(
     Ok(json!({ "items": items, "count": count_res.count }))
 }
 
-pub(super) async fn read_home_overview_part_pg(
+/// One of the lists of what needs attention.
+struct AttentionList {
+    table: &'static str,
+    /// What the list counts.
+    counted: Map<String, Value>,
+    /// What it shows, a query after another until it is full: together they find what `counted` does.
+    shown: Vec<Map<String, Value>>,
+    select: Map<String, Value>,
+    sort: Map<String, Value>,
+}
+
+/// The first rows of a list, how many it holds, and whose each row shown is.
+async fn read_attention_list(
+    service: &PgService,
+    list: AttentionList,
+    reader: &Reader<'_>,
+) -> Result<Value, DbError> {
+    let table = db_table(list.table)?;
+    let shown = async {
+        let mut rows: Vec<Map<String, Value>> = Vec::with_capacity(HOME_ATTENTION_LIST_LIMIT);
+        for query in list.shown {
+            let room = HOME_ATTENTION_LIST_LIMIT - rows.len();
+            if room == 0 {
+                break;
+            }
+            let mut find_by = FindBy::new(query, reader.props.clone());
+            find_by.select = Some(list.select.clone());
+            find_by.sort = Some(list.sort.clone());
+            find_by.limit = room as u32;
+            for row in service.find_with(table, find_by).await?.rows {
+                // One picked up between the two reads is found by both.
+                if !rows.iter().any(|listed| id_of(listed) == id_of(&row)) {
+                    rows.push(row);
+                }
+            }
+        }
+        Ok(rows)
+    };
+    let (rows, count) = tokio::try_join!(
+        shown,
+        service.count_by(table, list.counted, None, reader.props, false),
+    )?;
+    let ids: Vec<Uuid> = rows.iter().filter_map(id_of).collect();
+    let whose = whose_rows(service, table, &ids, reader).await;
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|row| Value::Object(encode_row_for_wire(table, row)))
+        .collect();
+    Ok(json!({ "items": items, "count": count.count, "whose": whose }))
+}
+
+/// A list of incidents or alerts, narrowed by their state in `state_column`: what nobody has
+/// picked up before what somebody has, however old, so newer work under way never hides it.
+fn waiting_first(
+    query: &Map<String, Value>,
+    state_column: &str,
+    states: &OpenStates,
+) -> (Map<String, Value>, Vec<Map<String, Value>>) {
+    let in_states = |ids: &[String]| {
+        let mut narrowed = query.clone();
+        narrowed.insert(state_column.to_string(), includes_value(ids));
+        narrowed
+    };
+    let counted = in_states(&[states.created.as_slice(), states.picked_up.as_slice()].concat());
+    let shown = [&states.created, &states.picked_up]
+        .into_iter()
+        .filter(|ids| !ids.is_empty())
+        .map(|ids| in_states(ids))
+        .collect();
+    (counted, shown)
+}
+
+/// What a state's row on Home says of it.
+fn state_columns() -> Value {
+    json!({ "_id": true, "name": true, "color": true, "isCreatedState": true })
+}
+
+async fn read_home_overview_part_pg(
     service: &PgService,
     part: &str,
-    project_id: &str,
-    props: &InteractionProps,
     owners: Option<&Value>,
+    reader: &Reader<'_>,
 ) -> Result<Value, DbError> {
-    match part {
+    let (project_id, props) = (reader.project_id, reader.props);
+    let of_the_project = with_owners_query(json_object([("projectId", json!(project_id))]), owners);
+    let named = || json!({ "_id": true, "name": true, "color": true });
+    let list = match part {
         "activeIncidents" => {
-            let state_ids =
-                resolve_unresolved_state_ids(service, "IncidentState", project_id).await?;
-            if state_ids.is_empty() {
-                return Ok(json!({ "items": [], "count": 0 }));
-            }
-            let query = with_owners_query(
-                json_object([
-                    ("projectId", json!(project_id)),
-                    ("currentIncidentStateId", includes_value(&state_ids)),
-                ]),
-                owners,
-            );
-            let mut select = json_object([
+            let states = resolve_open_states(service, "IncidentState", project_id).await?;
+            let (counted, shown) =
+                waiting_first(&of_the_project, "currentIncidentStateId", &states);
+            let select = json_object([
                 ("_id", json!(true)),
                 ("title", json!(true)),
                 ("incidentNumber", json!(true)),
@@ -135,171 +211,124 @@ pub(super) async fn read_home_overview_part_pg(
                 ("isPrivate", json!(true)),
                 ("declaredAt", json!(true)),
                 ("createdAt", json!(true)),
-                (
-                    "currentIncidentState",
-                    json!({ "_id": true, "name": true, "color": true }),
-                ),
-                (
-                    "incidentSeverity",
-                    json!({ "_id": true, "name": true, "color": true }),
-                ),
+                ("currentIncidentState", state_columns()),
+                ("incidentSeverity", named()),
                 ("monitors", json!({ "_id": true, "name": true })),
             ]);
-            // Keep `monitors` only if caller may read Monitor through Incident.
-            select =
-                service
-                    .rbac()
-                    .without_unreadable_columns(db_table("Incident")?, &select, props);
-            read_home_overview_page(
-                service,
-                "Incident",
-                query,
-                select,
-                json_object([("createdAt", json!("DESC"))]),
-                props,
-            )
-            .await
+            AttentionList {
+                table: "Incident",
+                counted,
+                shown,
+                // Keep `monitors` only if caller may read Monitor through Incident.
+                select: service.rbac().without_unreadable_columns(
+                    db_table("Incident")?,
+                    &select,
+                    props,
+                ),
+                sort: json_object([("createdAt", json!("DESC"))]),
+            }
         }
         "activeAlerts" => {
-            let state_ids = resolve_unresolved_state_ids(service, "AlertState", project_id).await?;
-            if state_ids.is_empty() {
-                return Ok(json!({ "items": [], "count": 0 }));
-            }
-            let query = with_owners_query(
-                json_object([
-                    ("projectId", json!(project_id)),
-                    ("currentAlertStateId", includes_value(&state_ids)),
+            let states = resolve_open_states(service, "AlertState", project_id).await?;
+            let (counted, shown) = waiting_first(&of_the_project, "currentAlertStateId", &states);
+            AttentionList {
+                table: "Alert",
+                counted,
+                shown,
+                select: json_object([
+                    ("_id", json!(true)),
+                    ("title", json!(true)),
+                    ("alertNumber", json!(true)),
+                    ("alertNumberWithPrefix", json!(true)),
+                    ("createdAt", json!(true)),
+                    ("currentAlertState", state_columns()),
+                    ("alertSeverity", named()),
                 ]),
-                owners,
-            );
-            let select = json_object([
-                ("_id", json!(true)),
-                ("title", json!(true)),
-                ("alertNumber", json!(true)),
-                ("alertNumberWithPrefix", json!(true)),
-                ("createdAt", json!(true)),
-                (
-                    "currentAlertState",
-                    json!({ "_id": true, "name": true, "color": true }),
-                ),
-                (
-                    "alertSeverity",
-                    json!({ "_id": true, "name": true, "color": true }),
-                ),
-            ]);
-            read_home_overview_page(
-                service,
-                "Alert",
-                query,
-                select,
-                json_object([("createdAt", json!("DESC"))]),
-                props,
-            )
-            .await
+                sort: json_object([("createdAt", json!("DESC"))]),
+            }
         }
         "notOperationalMonitors" => {
-            let query = with_owners_query(
-                json_object([
-                    ("projectId", json!(project_id)),
-                    ("isArchived", json!(false)),
-                    ("disableActiveMonitoring", json!(false)),
-                    (
-                        "currentMonitorStatus",
-                        json!({
-                            "isOperationalState": false,
-                            "projectId": project_id,
-                        }),
-                    ),
-                ]),
-                owners,
-            );
-            let select = json_object([
-                ("_id", json!(true)),
-                ("name", json!(true)),
-                ("monitorType", json!(true)),
+            let mut query = of_the_project;
+            query.extend(json_object([
+                ("isArchived", json!(false)),
+                ("disableActiveMonitoring", json!(false)),
                 (
                     "currentMonitorStatus",
-                    json!({ "_id": true, "name": true, "color": true }),
+                    json!({
+                        "isOperationalState": false,
+                        "projectId": project_id,
+                    }),
                 ),
-            ]);
-            read_home_overview_page(
-                service,
-                "Monitor",
-                query,
-                select,
-                json_object([("name", json!("ASC"))]),
-                props,
-            )
-            .await
+            ]));
+            AttentionList {
+                table: "Monitor",
+                counted: query.clone(),
+                shown: vec![query],
+                select: json_object([
+                    ("_id", json!(true)),
+                    ("name", json!(true)),
+                    ("monitorType", json!(true)),
+                    ("currentMonitorStatus", named()),
+                ]),
+                sort: json_object([("name", json!("ASC"))]),
+            }
         }
         "ongoingMaintenance" => {
             let state_ids = resolve_in_progress_maintenance_state_ids(service, project_id).await?;
             if state_ids.is_empty() {
                 return Ok(json!({ "items": [], "count": 0 }));
             }
-            let query = with_owners_query(
-                json_object([
-                    ("projectId", json!(project_id)),
-                    (
-                        "currentScheduledMaintenanceStateId",
-                        includes_value(&state_ids),
-                    ),
-                ]),
-                owners,
+            let mut query = of_the_project;
+            query.insert(
+                "currentScheduledMaintenanceStateId".to_string(),
+                includes_value(&state_ids),
             );
-            let select = json_object([
-                ("_id", json!(true)),
-                ("title", json!(true)),
-                ("startsAt", json!(true)),
-                ("endsAt", json!(true)),
-                (
-                    "currentScheduledMaintenanceState",
-                    json!({ "_id": true, "name": true, "color": true }),
-                ),
-            ]);
-            read_home_overview_page(
-                service,
-                "ScheduledMaintenance",
-                query,
-                select,
-                json_object([("startsAt", json!("ASC"))]),
-                props,
-            )
-            .await
+            AttentionList {
+                table: "ScheduledMaintenance",
+                counted: query.clone(),
+                shown: vec![query],
+                select: json_object([
+                    ("_id", json!(true)),
+                    ("title", json!(true)),
+                    ("startsAt", json!(true)),
+                    ("endsAt", json!(true)),
+                    ("currentScheduledMaintenanceState", named()),
+                ]),
+                sort: json_object([("startsAt", json!("ASC"))]),
+            }
         }
         "slosNeedingAttention" => {
-            let query = with_owners_query(
-                json_object([
-                    ("projectId", json!(project_id)),
-                    ("isEnabled", json!(true)),
-                    ("isArchived", json!(false)),
-                    (
-                        "sloStatus",
-                        includes_value(&["At Risk", "Budget Exhausted"]),
-                    ),
+            let mut query = of_the_project;
+            query.extend(json_object([
+                ("isEnabled", json!(true)),
+                ("isArchived", json!(false)),
+                (
+                    "sloStatus",
+                    includes_value(&["At Risk", "Budget Exhausted"]),
+                ),
+            ]));
+            AttentionList {
+                table: "ServiceLevelObjective",
+                counted: query.clone(),
+                shown: vec![query],
+                select: json_object([
+                    ("_id", json!(true)),
+                    ("name", json!(true)),
+                    ("sloStatus", json!(true)),
+                    ("targetPercentage", json!(true)),
+                    ("currentSliPercentage", json!(true)),
+                    ("errorBudgetRemainingPercentage", json!(true)),
                 ]),
-                owners,
-            );
-            let select = json_object([
-                ("_id", json!(true)),
-                ("name", json!(true)),
-                ("sloStatus", json!(true)),
-                ("targetPercentage", json!(true)),
-                ("currentSliPercentage", json!(true)),
-                ("errorBudgetRemainingPercentage", json!(true)),
-            ]);
-            read_home_overview_page(
-                service,
-                "ServiceLevelObjective",
-                query,
-                select,
-                json_object([("errorBudgetRemainingPercentage", json!("ASC"))]),
-                props,
-            )
-            .await
+                sort: json_object([("errorBudgetRemainingPercentage", json!("ASC"))]),
+            }
         }
-        _ => Ok(json!({ "items": [], "count": 0 })),
+        _ => return Ok(json!({ "items": [], "count": 0 })),
+    };
+    // A project with no open state has nothing open.
+    if list.shown.is_empty() {
+        return Ok(json!({ "items": [], "count": 0 }));
     }
+    read_attention_list(service, list, reader).await
 }
 
 pub(super) async fn read_home_overview_total_pg(
@@ -423,9 +452,11 @@ pub(super) async fn read_home_overview_signal_pg(
             .await
         }
         "openDataObservabilityIssues" => {
-            let (items, count) =
-                read_data_observability_attention_items(service, project_id, props, principal, now)
-                    .await?;
+            let (pool, scope) = data_observability_of(service, project_id, props, principal)?;
+            let needs = NeedsSomeone::of(service, pool, &scope, now).await?;
+            let count = needs.count().await?;
+            let worst = needs.worst(HOME_ATTENTION_LIST_LIMIT).await?;
+            let items: Vec<Value> = worst.iter().map(AttentionItem::to_json).collect();
             Ok(json!({ "items": items, "count": count }))
         }
         "unresolvedExceptions" => {
@@ -584,16 +615,15 @@ pub(super) async fn dashboard_home_overview(
             .collect();
 
         // Execute parts and totals concurrently; propagate any permission or DB error.
+        let reader = Reader::new(&project_id, &project_props, state.responders.as_deref());
         let parts_futs = parts.iter().map(|part| {
             let service = &service;
-            let project_id = &project_id;
-            let project_props = &project_props;
+            let reader = &reader;
             let owners = owners.as_ref();
             async move {
-                let val =
-                    read_home_overview_part_pg(service, part, project_id, project_props, owners)
-                        .await
-                        .map_err(map_db_error)?;
+                let val = read_home_overview_part_pg(service, part, owners, reader)
+                    .await
+                    .map_err(map_db_error)?;
                 Ok::<(String, Value), PlatformError>((part.clone(), val))
             }
         });

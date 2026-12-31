@@ -1,7 +1,6 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Input, { InputType } from "Common/UI/Components/Input/Input";
-import useComponentOutsideClick from "Common/UI/Types/UseComponentOutsideClick";
 import {
   DATE_FACET_OPERATORS,
   FILTER_OPERATOR_LABELS,
@@ -16,17 +15,22 @@ import {
   serializeFacetDateRange,
   toFacetDate,
 } from "./FacetDateRange";
-import { FILTER_CHIP_POPOVER_CLASSES } from "./FilterChipStyles";
 import FilterChipButton from "./FilterChipButton";
 import FilterChipOperatorPicker from "./FilterChipOperatorPicker";
-import useChipPopoverShift from "./useChipPopoverShift";
+import FilterChipPopover from "./FilterChipPopover";
 import {
   translatableTerm,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { RANGE_END, RANGE_START } from "Common/UI/Components/Filters/RangeEnds";
-import React, { FunctionComponent, ReactElement } from "react";
+import React, {
+  FunctionComponent,
+  ReactElement,
+  RefObject,
+  useRef,
+  useState,
+} from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
 
 /*
@@ -68,10 +72,8 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const { ref, isComponentVisible, setIsComponentVisible } =
-    useComponentOutsideClick(false);
-  // Moves the open popover left where it would cross the screen's edge.
-  useChipPopoverShift(ref, isComponentVisible);
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const chipRef: RefObject<HTMLButtonElement> = useRef<HTMLButtonElement>(null);
 
   const supportedOperators: Array<FilterOperator> =
     props.supportedOperators && props.supportedOperators.length > 0
@@ -117,15 +119,15 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
   };
 
   const togglePopover: () => void = (): void => {
-    setIsComponentVisible(!isComponentVisible);
+    setIsOpen(!isOpen);
   };
 
   return (
-    <div className="relative inline-block">
+    <div className="inline-block">
       <FilterChipButton
+        buttonRef={chipRef}
         isActive={isChipActive}
-        isExpanded={isComponentVisible}
-        popupKind="dialog"
+        isExpanded={isOpen}
         onToggle={togglePopover}
         clearLabel={translator.translateTemplate("Clear {{label}} filter", {
           label: translatableTerm(props.label),
@@ -184,13 +186,16 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
         )}
       </FilterChipButton>
 
-      {isComponentVisible && (
-        <div
-          ref={ref}
-          className={`${FILTER_CHIP_POPOVER_CLASSES} ${
+      {isOpen && (
+        <FilterChipPopover
+          chipRef={chipRef}
+          label={props.label}
+          widthClassName={
             props.popoverWidthClassName || (isBetween ? "w-96" : "w-72")
-          }`}
-          role="dialog"
+          }
+          onClose={(): void => {
+            setIsOpen(false);
+          }}
         >
           {supportedOperators.length > 1 && (
             <FilterChipOperatorPicker
@@ -266,7 +271,7 @@ const FilterChipDateRange: FunctionComponent<ComponentProps> = (
               )}
             </div>
           )}
-        </div>
+        </FilterChipPopover>
       )}
     </div>
   );

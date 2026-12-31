@@ -1,4 +1,5 @@
 import { Instance, LifecycleHooks, Plugin } from "tippy.js";
+import { isInsideComponent } from "../../Types/UseComponentOutsideClick";
 import { wasLastInputFromKeyboard } from "../../Utils/InputModality";
 
 /*
@@ -26,8 +27,8 @@ import { wasLastInputFromKeyboard } from "../../Utils/InputModality";
  * for them:
  *
  *   - one left behind the frontmost dialog or menu, its trigger outside it
- *     (a button whose tooltip was still up when the dialog it opened came
- *     over it);
+ *     (a tooltip that was up when a shortcut opened a dialog over it; the
+ *     press of a button puts the button's own away, TooltipPress);
  *   - one a script brought up by moving the focus after a click, which the
  *     person neither pointed at nor tabbed to: a dialog opened with the
  *     mouse focuses its first field, and a field's (i) there opened as the
@@ -78,7 +79,10 @@ export const getFrontmostEscapeLayer: (
 
 /*
  * Whether a tooltip's trigger is in front: on the page with nothing open
- * over it, or inside the frontmost dialog or menu.
+ * over it, or inside the frontmost dialog or menu. A trigger in a menu that
+ * is drawn on the tooltip layer (LayeredPopover) is where that menu's own
+ * control is: the calendar of a date filter, opened in a dialog's filter,
+ * is the dialog's (#22133).
  */
 export const isInFrontmostEscapeLayer: (reference: Element) => boolean = (
   reference: Element,
@@ -87,7 +91,7 @@ export const isInFrontmostEscapeLayer: (reference: Element) => boolean = (
     reference.ownerDocument,
   );
 
-  return !layer || layer.contains(reference);
+  return !layer || isInsideComponent(layer, reference);
 };
 
 /*
@@ -211,13 +215,18 @@ export const hideOnEscape: Plugin = {
        * the tooltip would drop it on the page. It goes back to the
        * trigger, where it was before the tooltip took it - first, while
        * the tooltip is still up, so the trigger's focus does not open it
-       * again; a show that focus scheduled is dropped.
+       * again.
        */
       if (hadFocusInside && reference instanceof HTMLElement) {
         reference.focus({ preventScroll: true });
-        instance.clearDelayTimeouts();
       }
 
+      /*
+       * A show still waiting its delay is dropped: that focus's, or a click's
+       * on a trigger whose tooltip the mouse had already brought up, which
+       * showed it again right after the Escape.
+       */
+      instance.clearDelayTimeouts();
       instance.hide();
 
       return isSpent;

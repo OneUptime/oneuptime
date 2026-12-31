@@ -36,6 +36,7 @@ export default class PublicDashboardUtil {
     "/forbidden",
     PUBLIC_DASHBOARD_SIGN_IN_PATH,
     PUBLIC_DASHBOARD_FORGOT_PASSWORD_PATH,
+    PUBLIC_DASHBOARD_RESET_PASSWORD_PATH,
   ];
 
   // A reset link's page carries its token after the path.

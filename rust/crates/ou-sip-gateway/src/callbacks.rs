@@ -2,13 +2,14 @@
 //! Incoming Call Policy webhooks (`postCallback` in `Server.ts`,
 //! `postSignedWebhook` in `SipInboundServer.ts`).
 
+use std::net::IpAddr;
 use std::sync::OnceLock;
 use std::time::Duration;
 
 use hmac::{Hmac, Mac};
 use ou_config::EnvSource;
-use ou_http_kit::program_user_agent;
-use ou_http_kit::unanswered_reason;
+use ou_http_kit::ssrf::{AllowlistEntry, SsrfPolicy};
+use ou_http_kit::{pinned_client_direct, program_user_agent, unanswered_reason};
 use sha2::Sha256;
 use subtle::ConstantTimeEq;
 
@@ -26,14 +27,14 @@ pub fn sign_gateway_body(raw_body: &str, secret: &str) -> String {
 }
 
 /// Whether `signature_header` signs `raw_body` with `secret`, compared in
-/// constant time (`verifyGatewaySignature`). With no secret set, every body passes.
+/// constant time (`verifyGatewaySignature`). Fails closed when no secret is configured.
 pub fn verify_gateway_signature(
     raw_body: &str,
     signature_header: Option<&str>,
     secret: Option<&str>,
 ) -> bool {
     let Some(secret) = secret.filter(|secret| !secret.is_empty()) else {
-        return true;
+        return false;
     };
     let received = ou_config::js::trim(signature_header.unwrap_or_default());
     if !received.starts_with("sha256=") {
@@ -54,42 +55,118 @@ pub(crate) fn is_valid_callback_url(raw: &str) -> bool {
     matches!(parsed.scheme(), "http" | "https") && parsed.host().is_some()
 }
 
-/// The client the gateway's POSTs go out with: the web PKI's roots and the
-/// file `NODE_EXTRA_CA_CERTS` names, no proxy from the environment (Node's
-/// `fetch` took none), no HTTP redirects (preventing signature leakage and
-/// redirect-based SSRF), and undici's timeouts. Its requests say what sends them.
-fn client() -> Option<&'static reqwest::Client> {
-    static CLIENT: OnceLock<Option<reqwest::Client>> = OnceLock::new();
-    CLIENT
-        .get_or_init(|| {
-            let version = EnvSource::from_os_pairs(std::env::vars_os()).app_version();
-            let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder());
-            ou_http_kit::connecting_within(builder, Duration::from_secs(10))
-                .user_agent(program_user_agent("OneUptime-SipVoiceGateway", &version))
-                .no_proxy()
-                .redirect(reqwest::redirect::Policy::none())
-                .read_timeout(Duration::from_secs(300))
-                .build()
-                .map_err(|error| tracing::warn!("The callback client could not be made: {error}"))
-                .ok()
-        })
-        .as_ref()
+/// Production SSRF policy for outbound SIP gateway callbacks: allows RFC1918 cluster/private
+/// networks (so the gateway can report back to an internal OneUptime app pod), while
+/// unconditionally blocking loopback, unspecified, link-local, cloud metadata (169.254.169.254,
+/// fd00:ec2::254), multicast, Kubernetes API host, and forbidden hostnames (`localhost`,
+/// `metadata.google.internal`, `host.docker.internal`).
+pub(crate) fn production_callback_ssrf_policy() -> SsrfPolicy {
+    SsrfPolicy {
+        allow_private_networks: true,
+        ..SsrfPolicy::default()
+    }
+}
+
+/// The host of `INCOMING_CALL_WEBHOOK_URL`: OneUptime, as whoever runs the gateway named it.
+static HOST_OF_ONEUPTIME: OnceLock<String> = OnceLock::new();
+
+/// Lets callbacks reach the host in `webhook_url`, which may be the gateway's own machine.
+pub(crate) fn let_oneuptime_be_called(webhook_url: &str) {
+    if let Some(host) = reqwest::Url::parse(webhook_url)
+        .ok()
+        .and_then(|url| url.host_str().map(str::to_owned))
+    {
+        let host = host.trim_start_matches('[').trim_end_matches(']');
+        let _ = HOST_OF_ONEUPTIME.set(host.to_owned());
+    }
+}
+
+fn default_callback_ssrf_policy() -> SsrfPolicy {
+    let mut policy = production_callback_ssrf_policy();
+    let of_tests: &[&str] = if cfg!(any(test, feature = "testkit")) {
+        &["127.0.0.1", "::1", "localhost"]
+    } else {
+        &[]
+    };
+    let of_oneuptime = HOST_OF_ONEUPTIME.get().map(String::as_str);
+    for host in of_oneuptime.iter().chain(of_tests) {
+        policy.allowlist.extend(AllowlistEntry::parse(host));
+    }
+    policy
+}
+
+/// Builds an HTTP client pinned to pre-validated IP addresses `approved` for `bare_host`
+/// (closing DNS rebinding TOCTOU), with no proxy, no redirects, and process CA roots.
+fn build_pinned_client(bare_host: &str, approved: Vec<IpAddr>) -> Result<reqwest::Client, String> {
+    let version = EnvSource::from_os_pairs(std::env::vars_os()).app_version();
+    let builder = ou_http_kit::trusting_process_roots(reqwest::Client::builder());
+    let builder = ou_http_kit::connecting_within(builder, Duration::from_secs(10))
+        .user_agent(program_user_agent("OneUptime-SipVoiceGateway", &version))
+        .redirect(reqwest::redirect::Policy::none())
+        .read_timeout(Duration::from_secs(300));
+    let builder = if bare_host.parse::<IpAddr>().is_err() {
+        pinned_client_direct(builder, bare_host, approved)
+    } else {
+        builder.no_proxy()
+    };
+    builder
+        .build()
+        .map_err(|error| format!("the gateway's HTTP client could not be made: {error}"))
 }
 
 /// POSTs `raw_body` as JSON to `url`, signed when there is a secret: the answer, or why there is
-/// none. Refuses non-HTTP(S) URLs and never follows redirects.
+/// none. Refuses non-HTTP(S) URLs, enforces SSRF checks with DNS pinning, and never follows
+/// redirects.
 pub(crate) async fn post_signed(
     url: &str,
     raw_body: String,
     secret: Option<&str>,
 ) -> Result<reqwest::Response, String> {
-    if !is_valid_callback_url(url) {
+    let policy = default_callback_ssrf_policy();
+    post_signed_with_policy(url, raw_body, secret, &policy).await
+}
+
+/// [`post_signed`] evaluated against an explicit [`SsrfPolicy`].
+pub(crate) async fn post_signed_with_policy(
+    url: &str,
+    raw_body: String,
+    secret: Option<&str>,
+    policy: &SsrfPolicy,
+) -> Result<reqwest::Response, String> {
+    let parsed = reqwest::Url::parse(url.trim()).map_err(|_| {
+        tracing::warn!("Refused callback URL with unsupported scheme or missing host");
+        "its URL is no http or https URL".to_string()
+    })?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host().is_none() {
         tracing::warn!("Refused callback URL with unsupported scheme or missing host");
         return Err("its URL is no http or https URL".to_string());
     }
-    let client = client().ok_or("the gateway's HTTP client could not be made")?;
+    let raw_host = parsed
+        .host_str()
+        .ok_or_else(|| "its URL is no http or https URL".to_string())?;
+    let bare_host = raw_host
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(raw_host);
+    policy
+        .validate_hostname(bare_host)
+        .map_err(|err| format!("callback target blocked by egress guard: {err}"))?;
+    let port = parsed.port_or_known_default().unwrap_or(80);
+    let approved_ips: Vec<IpAddr> = if let Ok(ip) = bare_host.parse::<IpAddr>() {
+        vec![ip]
+    } else {
+        tokio::net::lookup_host((bare_host, port))
+            .await
+            .map_err(|err| format!("could not resolve callback host '{bare_host}': {err}"))?
+            .map(|addr| addr.ip())
+            .collect()
+    };
+    policy
+        .validate_host_and_ips(bare_host, &approved_ips)
+        .map_err(|err| format!("callback target blocked by egress guard: {err}"))?;
+    let client = build_pinned_client(bare_host, approved_ips)?;
     let mut request = client
-        .post(url)
+        .post(parsed)
         .header(http::header::CONTENT_TYPE, "application/json");
     if let Some(secret) = secret.filter(|secret| !secret.is_empty()) {
         request = request.header(SIGNATURE_HEADER, sign_gateway_body(&raw_body, secret));
@@ -285,9 +362,9 @@ mod tests {
         assert!(!is_valid_callback_url("not-a-url"));
         assert!(!is_valid_callback_url("http://"));
 
-        // Empty or missing secret accepts any body.
-        assert!(verify_gateway_signature("{}", None, None));
-        assert!(verify_gateway_signature("{}", None, Some("")));
+        // Empty or missing secret MUST fail closed.
+        assert!(!verify_gateway_signature("{}", None, None));
+        assert!(!verify_gateway_signature("{}", None, Some("")));
 
         // Non-empty secret requires `sha256=<valid hex>`.
         let body = r#"{"ok":true}"#;
@@ -317,6 +394,26 @@ mod tests {
                 .await
                 .is_err()
         );
+
+        // Production SSRF policy blocks loopback, IMDS, and forbidden hostnames.
+        let prod_policy = production_callback_ssrf_policy();
+        for blocked in [
+            "http://127.0.0.1:8080/hook",
+            "http://[::1]:8080/hook",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[::ffff:169.254.169.254]/latest/meta-data/",
+            "http://localhost/hook",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            let err = post_signed_with_policy(blocked, "{}".to_owned(), Some("s"), &prod_policy)
+                .await
+                .err()
+                .ok_or_else(|| format!("expected SSRF block for {blocked}"))?;
+            assert!(
+                err.contains("egress guard"),
+                "expected egress guard error for {blocked}, got: {err}"
+            );
+        }
 
         let listener = TcpListener::bind("127.0.0.1:0").await?;
         let addr = listener.local_addr()?;

@@ -134,7 +134,7 @@ Jedes OneUptime stellt das Installationsskript und die Dateien des Agents für s
 Wählen Sie die Ebene, die Sie gewählt haben. Jede erzeugt eine Application Credential, die eine `id` und ein `secret` ausgibt: Das Secret wird nur einmal angezeigt. Geben Sie ihr ein Ablaufdatum und nie `--unrestricted`, womit sie weitere Credentials erstellen dürfte.
 
 :::tabs
-@tab Level 1: Full view
+@tab Ebene 1: Vollansicht
 Erstellen Sie als Admin ein Projekt und ein Konto für den Agent:
 
 ```bash
@@ -198,7 +198,7 @@ Bei den Diensten, die eine Cloud möglicherweise nicht betreibt, unterscheidet s
 Keystone braucht nichts. Mit angepassten Regeln, gesetztem `service_type` und neu gestarteten APIs wurde jeder Lesezugriff mit `200` und jeder Schreibzugriff mit `401` beantwortet, auf jedem Release, das wir aufzeichnen. Der Exporter erhält, was ein Admin erhält, außer Keystones Benutzern und Gruppen, absichtlich. Das gilt auch für die Dienste, die eine Cloud möglicherweise nicht betreibt: Auf DevStack aufgezeichnet erhielt Ebene 1 von jedem vom Exporter gelesenen dieselben Serien wie die Credential eines Admins, und jeder Schreibzugriff wurde mit `401` beantwortet.
 
 Wenn Sie diese Änderung nicht vornehmen wollen, erstellen Sie dieselbe Credential ohne `--access-rules`: eine einfache Admin-Application-Credential. Sie funktioniert und kann schreiben, deshalb kennzeichnet das Diagnoseskript sie als solche.
-@tab Level 2: Infrastructure only
+@tab Ebene 2: Nur Infrastruktur
 Erstellen Sie als Admin die Rolle, ein Projekt, das nichts enthält und Quota null hat, und ein Konto:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Die Rolle auf ein echtes Projekt zu legen, um dessen Volumes und Router zu sehen, lässt das Konto dort auch schreiben, auf einer Cloud, auf der Cinder `enforce_new_defaults` ausgeschaltet hat. Das Diagnoseskript warnt, wenn das Projekt der Credential etwas enthält.
-@tab Level 3: Project view
+@tab Ebene 3: Projektansicht
 Geben Sie einem Konto die einfache Rolle `reader` auf dem Projekt und erstellen Sie dann, angemeldet als dieses Konto auf diesem Projekt, die Credential:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Ohne Docker
 Auf Linux (x86_64 oder arm64) mit systemd 235 oder neuer und glibc 2.34 oder neuer führt das Installationsskript die Upstream-Releases derselben beiden Programme als systemd-Dienste aus. RHEL 8 und seine Verwandten haben eine ältere glibc, auf der das Release des Exporters nicht laufen kann: Das Skript sagt das und ändert nichts, verwenden Sie dort also Docker.
 
 ```bash
@@ -348,15 +348,11 @@ Ohne Docker fragen Sie `systemctl status oneuptime-openstack-agent oneuptime-ope
 
 Die **Übersicht** der Cloud sagt, ob ihre Daten OneUptime erreichen, was zuerst Aufmerksamkeit braucht und wie es jedem Dienst geht:
 
-![Die Übersicht einer OpenStack-Cloud: ob ihre Daten verbunden sind, die Anzahl dessen, was sie meldet, die fehlgeschlagene Instanz und das fehlgeschlagene Volume, die Aufmerksamkeit brauchen, sowie ihre APIs, Hypervisoren, vCPUs, Arbeitsspeicher und Speicher](/docs/static/images/OpenStackCloudOverview.png)
+![Der obere Teil der Übersicht einer OpenStack-Cloud: Sie ist verbunden, aber fehlerhaft, mit ihren Zählwerten und dem, was Aufmerksamkeit erfordert, das Dringendste zuerst](screen:openstack-cloud-overview)
 
-**Hypervisoren** sagt, was Nova und Placement auf jedem Compute-Host zugesagt haben:
+**Hypervisoren** listet jeden Compute-Host mit seinem Zustand, seinen Aggregaten und seiner Region sowie dem, was Nova und Placement darauf zugesagt haben: vCPUs, Arbeitsspeicher und Datenträger.
 
-![Die Seite Hypervisoren mit einem Compute-Host, seinem Zustand, den darauf zugeteilten vCPUs, dem Arbeitsspeicher und Datenträger, seinen Aggregaten und seiner Region](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanzen** listet jede Instanz mit ihrem Status in Novas eigenen Worten, ihrem Projekt, Flavor und Hypervisor:
-
-![Die Seite Instanzen mit fünf Instanzen und ihrem Status, Projekt, Flavor, Hypervisor und ihrer Region, eine davon in ERROR und eine SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanzen** listet jede Instanz mit ihrem Status in Novas eigenen Worten, ihrem Projekt, Flavor und Hypervisor.
 
 ## Umgebungsvariablen
 
@@ -737,9 +733,9 @@ Die Seite **Topologie** einer Cloud zeichnet sie Region für Region: Verfügbark
 
 Ab 5.000 Teilen liest die Karte, was ausgefallen ist und was das mitreißt, statt alles, öffnet sich auf den ausgefallenen Hosts und sagt, was sie ausgelassen hat. **Erfordert Aufmerksamkeit** engt sie auf alles Übrige ein. [Infrastruktur](/docs/telemetry/topology) zeichnet die Cloud neben Ihren Hosts und Clustern.
 
-Ist `nova-compute` auf einem Host gestoppt, wird der Host rot mit seinen Instanzen darunter, und die Seite zählt den offenen Incident und die Warnung:
+Ist `nova-compute` auf einem Host gestoppt, zeigt **Erfordert Aufmerksamkeit** den Host in Rot mit seinen Instanzen und den Dienst, der gestoppt ist:
 
-![Die Seite Topologie bei gestopptem nova-compute: Der Host ist rot und zeigt Down, seine Instanzen darunter brauchen Aufmerksamkeit, und ein Incident und eine Warnung sind offen](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Die Seite Topologie, eingegrenzt auf „Erfordert Aufmerksamkeit“: Der Host ist rot und ausgefallen, seine Instanzen brauchen Aufmerksamkeit, und nova-compute ist ausgefallen](screen:openstack-topology-compute-down)
 
 Der Auswirkungsradius eines Teils ist, was er mitreißt, nach Anzahl und nach Projekt:
 
@@ -1319,8 +1315,6 @@ workers = 1
 Das Nova-Chart von OpenStack-Helm setzt beide bereits auf 1 und skaliert über Pods.
 
 ### Eine Anfrage nachverfolgen
-
-![Die Seite Traces einer Cloud: wann der letzte Span ankam, welche Dienste in einem Trace waren und welche nicht, und die Befehle, die eine Anfrage auf dieser Cloud signieren](/docs/static/images/OpenStackTraces.png)
 
 **Eine Anfrage nachverfolgen**, auf der Seite **Traces** Ihrer Cloud, enthält die Befehle für diese Cloud. Sie fragen Ihren Schlüssel ohne Echo ab, was ihn aus der History Ihrer Shell und der Prozessliste der Maschine heraushält:
 

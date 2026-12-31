@@ -138,6 +138,7 @@ replay:rate:chunks
 subnotifpreview:rl
 subnotiftest:rl
 telemetry:budget:rate
+test-sends-of-person
 workflow-ai
 
 == May be lost: what PostgreSQL, ClickHouse, another service or an AI model said, which is asked again
@@ -176,6 +177,7 @@ security-case-address-requests-v2
 security-sensitive-file-sites
 service-resolution
 table-usage-slice
+telemetry-list
 workspace-channel-person
 workspace-slack-account-by-email
 

@@ -797,7 +797,8 @@ impl ModelHooks for PolicyHooks {
             return Ok(());
         }
         if let Some(ref pool) = self.postgres {
-            // 1. Close all open OnCallDutyPolicyTimeLog stints for the deleted policies.
+            // 1. Close all open OnCallDutyPolicyTimeLog stints for the deleted policies. Their
+            //    rows are gone by now: only the IDs tell which they were.
             match sqlx::query_scalar::<_, Uuid>(
                 r#"UPDATE "OnCallDutyPolicyTimeLog"
                    SET "endsAt" = NOW(), "updatedAt" = NOW()

@@ -221,6 +221,15 @@ if [ "$BUNDLE" = "1" ] && [ "$REPORT_MODE" != "text" ]; then
   exit 2
 fi
 
+# Whom what this says of access is about: the person who runs it, or the
+# chart's doctor, whose findings OneUptime Health lists.
+WHO="you"
+WHOSE="your"
+if [ "$SCHEDULED" = "1" ]; then
+  WHO="the doctor"
+  WHOSE="the doctor's"
+fi
+
 # --scheduled makes the chart's doctor CronJob's checks alone (#12820), and
 # --bundle's archive holds what a whole run says: refused together.
 if [ "$BUNDLE" = "1" ] && [ "$SCHEDULED" = "1" ]; then
@@ -267,6 +276,25 @@ add_finding() {
   FINDING_SOURCES+=("${6:-host}")
 }
 
+# Ends a run that could check nothing, and says why: $1=id  $2=component
+# $3=message  $4=action  [$5=action for the chart's doctor, when it is not
+# about what its pod may reach and read].
+#
+# The chart's doctor (--scheduled) says it as something to fix, by one id
+# whatever the reason, and its Job fails by that id (#22198). As a check that
+# could not run, OneUptime Health only named it, above "Nothing to fix or to
+# look at", and nobody saw that the doctor saw nothing.
+stop_unchecked() {
+  local action="${5:-}"
+  if [ "$SCHEDULED" = 1 ]; then
+    [ -n "$action" ] || action="The doctor's pod needs a way to the Kubernetes API server, which a NetworkPolicy or a service mesh may block, and the token of the ServiceAccount ${RELEASE}-doctor with its Role and RoleBinding, which helm upgrade puts back."
+    add_finding "CRIT" "nothing-checked" "" "$3" "$action"
+  else
+    add_finding "SKIP" "$1" "$2" "$3" "$4"
+  fi
+  finish 2
+}
+
 # ---------------------------------------------------------------------------
 # Output helpers
 # ---------------------------------------------------------------------------
@@ -304,19 +332,22 @@ trap 'report_saved' EXIT
 # kubectl helpers
 # ---------------------------------------------------------------------------
 
+# For the chart's doctor: its own image, the Runner's, has kubectl.
+DOCTOR_IMAGE_ACTION="The doctor runs on the Runner's image, which has kubectl. Add kubectl to the image your values put in its place (image.overrides.runner), or take that out of them."
+
 require_kubectl() {
   if ! command -v kubectl >/dev/null 2>&1; then
     echo "ERROR: kubectl not found on PATH" >&2
-    add_finding "SKIP" "kubectl-missing" "kubectl" "kubectl is not on PATH, so nothing could be checked" \
-      "Install kubectl, with access to the cluster OneUptime runs in, then run this again."
-    finish 2
+    stop_unchecked "kubectl-missing" "kubectl" "kubectl is not on PATH, so nothing could be checked" \
+      "Install kubectl, with access to the cluster OneUptime runs in, then run this again." \
+      "$DOCTOR_IMAGE_ACTION"
   fi
   if ! kube version --client=true --output=json >/dev/null 2>&1 && \
      ! kube version --client >/dev/null 2>&1; then
     echo "ERROR: kubectl is not working" >&2
-    add_finding "SKIP" "kubectl-not-working" "kubectl" "kubectl does not run (kubectl version --client failed), so nothing could be checked" \
-      "Run kubectl version --client and fix what it says, then run this again."
-    finish 2
+    stop_unchecked "kubectl-not-working" "kubectl" "kubectl does not run (kubectl version --client failed), so nothing could be checked" \
+      "Run kubectl version --client and fix what it says, then run this again." \
+      "$DOCTOR_IMAGE_ACTION"
   fi
 }
 
@@ -372,6 +403,19 @@ kc_exec() {
   fi
 }
 
+# Run a command inside a pod, delivering a single secret line on stdin so
+# passwords never appear in kubectl argv, /proc/<pid>/cmdline, or Kubernetes
+# API server pods/exec audit logs.
+kc_exec_stdin() {
+  local stdin_data="$1"; shift
+  local pod="$1"; shift
+  if [ -n "${EXEC_CONTAINER:-}" ]; then
+    printf '%s\n' "$stdin_data" | kube -n "$NAMESPACE" exec -i "$pod" -c "$EXEC_CONTAINER" -- "$@" 2>"$KUBE_ERR_FILE"
+  else
+    printf '%s\n' "$stdin_data" | kube -n "$NAMESPACE" exec -i "$pod" -- "$@" 2>"$KUBE_ERR_FILE"
+  fi
+}
+
 # What Kubernetes lets this kubeconfig do in the namespace, as check_access
 # asked it: yes, no, or unknown when it would not say (and the check tries).
 # A check that meets a refusal it was not warned of sets its own to no.
@@ -387,6 +431,10 @@ EXEC_CHECKS="OneUptime's own checks, the address people open, PostgreSQL, ClickH
 LOGS_CHECKS="each OneUptime component's log, nginx's access log, and the log of a container that stopped"
 EVENTS_CHECKS="the namespace's recent warning events"
 PVCS_CHECKS="the PersistentVolumeClaims, and how full they are"
+# How full they are the chart's doctor never reads: OneUptime does, by itself.
+if [ "$SCHEDULED" = 1 ]; then
+  PVCS_CHECKS="whether every PersistentVolumeClaim is bound"
+fi
 
 # Whether Kubernetes lets this kubeconfig do something in the namespace:
 # yes, no or unknown, from kubectl auth can-i <verb> <resource> [flags].
@@ -425,7 +473,7 @@ kubectl_words() {
 # can-i, $3 = the checks it leaves out, $4 = kubectl's refusal, when a
 # check met one rather than asking first.
 refused_access() {
-  local what="$1" asked="$2" checks="$3" why="${4:-}" id
+  local what="$1" asked="$2" checks="$3" why="${4:-}" id action
   # The doctor CronJob's Role gives neither, by design (--scheduled, #12820).
   if [ "$SCHEDULED" = 1 ]; then
     case "$asked" in
@@ -444,27 +492,36 @@ refused_access() {
     *replicasets*) id="access-replicasets-refused" ;;
     *) id="access-refused" ;;
   esac
-  skipped "Kubernetes does not let you $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
+  action="Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
+  # The chart gives its doctor all it asks for: it only has to be put back (#22232).
+  if [ "$SCHEDULED" = 1 ]; then
+    action="Run helm upgrade: it puts back the Role and the RoleBinding the chart gives the doctor's ServiceAccount, ${RELEASE}-doctor. To see what it may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE --as=system:serviceaccount:${NAMESPACE}:${RELEASE}-doctor"
+  fi
+  skipped "Kubernetes does not let $WHO $what in $NAMESPACE${why:+ ($why)}, so these are not checked: $checks"
   add_finding "SKIP" "$id" "access" \
-    "Kubernetes does not let you $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
-    "Ask your cluster's admin to let you $what in $NAMESPACE (the Role in the chart's docs/troubleshooting.md gives all this script needs), then run it again. To see what you may do: $(kubectl_words) auth can-i $asked -n $NAMESPACE"
+    "Kubernetes does not let $WHO $what in namespace $NAMESPACE${why:+ ($why)}, so these were not checked: $checks" \
+    "$action"
 }
 
 # What a check prints when Kubernetes did not let it run.
 not_allowed() {
-  skipped "Not checked: Kubernetes does not let you $1 in $NAMESPACE."
+  skipped "Not checked: Kubernetes does not let $WHO $1 in $NAMESPACE."
 }
 
 # A check's kubectl call failed, and not because Kubernetes refused it: said,
 # with kubectl's error, as a check that could not run. $1 = its id,
 # $2 = component, $3 = what it could not do.
 could_not() {
-  local why
+  local why again="Run this again."
+  # The chart's doctor runs again by itself.
+  if [ "$SCHEDULED" = 1 ]; then
+    again="The doctor checks again at its next run."
+  fi
   why=$(kube_error)
   why="${why:-kubectl gave no reason}"
   skipped "Could not $3: $why"
   add_finding "SKIP" "$1" "$2" "Could not $3 ($why)" \
-    "Run this again. If it fails the same way, kubectl's error says what stopped it."
+    "$again If it fails the same way, kubectl's error says what stopped it."
 }
 
 # A check that read an object with its error captured ($4, kubectl's first
@@ -523,9 +580,18 @@ b64decode() {
 # Whether the cluster answers at all, before anything is asked of it: a VPN
 # that is down, an expired token or a context kubectl does not have would
 # otherwise read as no OneUptime there. $1 = the context, as printed.
+#
+# Within ten seconds, when kubectl has a context. Without one it is in a pod,
+# as the chart's doctor is (#22198), and reads the pod's service account - but
+# not when a flag such as --request-timeout changes its configuration: it then
+# asks localhost, and nothing is ever checked.
 require_cluster() {
-  local ctx="$1" said
-  if kube get --raw /version --request-timeout=10s >/dev/null 2>"$KUBE_ERR_FILE"; then
+  local ctx="$1" said limit="--request-timeout=10s" cluster="cluster of context $1"
+  if [ "$ctx" = "unknown" ]; then
+    limit=""
+    cluster="cluster"
+  fi
+  if kube get --raw /version ${limit:+"$limit"} >/dev/null 2>"$KUBE_ERR_FILE"; then
     return 0
   fi
   said=$(kube_error)
@@ -534,23 +600,22 @@ require_cluster() {
     *"context \""*"\" does not exist"*)
       echo "ERROR: kubectl has no context named ${KUBE_CONTEXT}: $said" >&2
       echo "kubectl config get-contexts lists the ones it has." >&2
-      add_finding "SKIP" "kube-context-missing" "cluster" "kubectl has no context named ${KUBE_CONTEXT} ($said), so nothing could be checked" \
+      stop_unchecked "kube-context-missing" "cluster" "kubectl has no context named ${KUBE_CONTEXT} ($said), so nothing could be checked" \
         "kubectl config get-contexts lists the ones it has: pass one with --context."
       ;;
     *Unauthorized*|*"must be logged in"*|*"getting credentials"*|"error: EOF")
-      echo "ERROR: the cluster of context $ctx did not accept your credentials: $said" >&2
+      echo "ERROR: the $cluster did not accept your credentials: $said" >&2
       echo "Sign in to it again, or renew the token your kubeconfig holds, and run this again." >&2
-      add_finding "SKIP" "cluster-credentials-refused" "cluster" "The cluster of context $ctx did not accept your credentials ($said), so nothing could be checked" \
+      stop_unchecked "cluster-credentials-refused" "cluster" "The $cluster did not accept $WHOSE credentials ($said), so nothing could be checked" \
         "Sign in to it again, or renew the token your kubeconfig holds, and run this again."
       ;;
     *)
-      echo "ERROR: the cluster of context $ctx cannot be reached: $said" >&2
+      echo "ERROR: the $cluster cannot be reached: $said" >&2
       echo "Check that its address is right and reachable from here (a VPN, a bastion), and run this again." >&2
-      add_finding "SKIP" "cluster-unreachable" "cluster" "The cluster of context $ctx cannot be reached ($said), so nothing could be checked" \
+      stop_unchecked "cluster-unreachable" "cluster" "The $cluster cannot be reached ($said), so nothing could be checked" \
         "Check that its address is right and reachable from here (a VPN, a bastion), and run this again."
       ;;
   esac
-  finish 2
 }
 
 # The namespace OneUptime runs in, when -n named none: the one whose pods
@@ -580,10 +645,9 @@ find_namespace() {
     echo "ERROR: OneUptime runs in more than one namespace:" >&2
     printf '%s\n' "$found" | sed 's/^/  /' >&2
     echo "Pass the one to check: ./diagnose.sh --namespace <name>" >&2
-    add_finding "SKIP" "namespace-ambiguous" "cluster" \
+    stop_unchecked "namespace-ambiguous" "cluster" \
       "OneUptime runs in more than one namespace ($(printf '%s\n' "$found" | tr '\n' ' ' | sed 's/ *$//; s/ /, /g')), so nothing was checked" \
       "Pass the one to check: ./diagnose.sh --namespace <name>"
-    finish 2
   fi
   NAMESPACE="$found"
   if [ -z "$NAMESPACE" ]; then
@@ -592,10 +656,9 @@ find_namespace() {
       echo "Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's." >&2
     fi
     echo "Pass --namespace <name>." >&2
-    add_finding "SKIP" "namespace-not-found" "cluster" \
+    stop_unchecked "namespace-not-found" "cluster" \
       "Could not find the namespace OneUptime runs in${why:+: Kubernetes did not let you list pods in every namespace ($why), and the context's namespace, $own, runs none of OneUptime's}, so nothing was checked" \
       "Pass --namespace <name>."
-    finish 2
   fi
 }
 
@@ -610,10 +673,9 @@ check_access() {
   if [ "$(can_i list pods)" = "no" ]; then
     echo "ERROR: Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing here can be checked." >&2
     echo "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE" >&2
-    add_finding "SKIP" "access-pods-refused" "access" \
-      "Kubernetes does not let you list pods in namespace $NAMESPACE, so nothing could be checked" \
+    stop_unchecked "access-pods-refused" "access" \
+      "Kubernetes does not let $WHO list pods in namespace $NAMESPACE, so nothing could be checked" \
       "Ask your cluster's admin for the Role in the chart's docs/troubleshooting.md, which gives all this script needs. To see what you may do: $(kubectl_words) auth can-i --list -n $NAMESPACE"
-    finish 2
   fi
   ACCESS_EXEC=$(can_i create pods --subresource=exec)
   ACCESS_LOGS=$(can_i get pods --subresource=log)
@@ -819,6 +881,11 @@ check_pod_health() {
     why=$(kube_error)
     why="${why:-kubectl gave no reason}"
     skipped "Could not list the pods: $why"
+    # The pods are what the chart's doctor is there to see (#22198).
+    if [ "$SCHEDULED" = 1 ]; then
+      stop_unchecked "pods-unchecked" "cluster" \
+        "OneUptime's pods in namespace $NAMESPACE could not be listed ($why), so nothing was checked" ""
+    fi
     add_finding "SKIP" "pods-unchecked" "cluster" \
       "Could not list OneUptime's pods in namespace $NAMESPACE ($why), so their health was not checked" \
       "Run '$(kubectl_words) -n $NAMESPACE get pods' and fix what it says, then run this again."
@@ -1090,7 +1157,7 @@ crash_cause() {
     printf '%s\n' "$left" | sed 's/^/          /'
   fi
   if [ "$ACCESS_LOGS" = "no" ]; then
-    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+    step "        Its log was not read: Kubernetes does not let $WHO read pod logs in $NAMESPACE."
   elif ! log=$(kc logs "$pod" -c "$container" --previous --tail=200 2>"$KUBE_ERR_FILE"); then
     log=""
     if kube_refused; then
@@ -1289,7 +1356,7 @@ check_pod_signals() {
         probe=$(latest_event Pod "$pod" Unhealthy "Readiness probe")
         if [ -z "$probe" ]; then
           if [ "$ACCESS_EVENTS" = "no" ]; then
-            probe="its readiness probe's failures are in its events, which Kubernetes does not let you list"
+            probe="its readiness probe's failures are in its events, which Kubernetes does not let $WHO list"
           else
             probe="no event says why: kubectl -n $NAMESPACE describe pod $pod shows its readiness probe"
           fi
@@ -1530,7 +1597,7 @@ migrate_job_log() {
     return 0
   fi
   if [ "$ACCESS_LOGS" = "no" ]; then
-    step "        Its log was not read: Kubernetes does not let you read pod logs in $NAMESPACE."
+    step "        Its log was not read: Kubernetes does not let $WHO read pod logs in $NAMESPACE."
     return 0
   fi
   if ! log=$(kc logs "$pod" --tail="$MIGRATE_LOG_LINES" 2>"$KUBE_ERR_FILE"); then
@@ -2189,12 +2256,17 @@ check_postgres() {
     return
   fi
 
-  local psql_cmd="PGPASSWORD=$pw psql -U $user -d $db -tA"
+  # Pass PGPASSWORD via stdin and SQL via positional parameters so special
+  # characters in the password cannot inject shell commands and the password
+  # never appears in kubectl argv or Kubernetes pods/exec audit logs.
+  pg_query() {
+    kc_exec_stdin "$pw" "$pod" sh -c 'IFS= read -r PGPASSWORD; export PGPASSWORD; exec psql -U "$1" -d "$2" -tA -c "$3"' _ "$user" "$db" "$1"
+  }
 
   # Connection count vs max.
   local conn_used conn_max
-  conn_used=$(kc_exec "$pod" sh -c "$psql_cmd -c 'SELECT count(*) FROM pg_stat_activity;'" | tr -d ' \r')
-  conn_max=$(kc_exec "$pod" sh -c "$psql_cmd -c 'SHOW max_connections;'" | tr -d ' \r')
+  conn_used=$(pg_query "SELECT count(*) FROM pg_stat_activity;" | tr -d ' \r')
+  conn_max=$(pg_query "SHOW max_connections;" | tr -d ' \r')
   if [ -n "$conn_used" ] && [ -n "$conn_max" ]; then
     local pct=$(( conn_used * 100 / conn_max ))
     step "connections: ${conn_used}/${conn_max} (${pct}%)"
@@ -2213,7 +2285,7 @@ check_postgres() {
 
   # Long-running queries.
   local long_queries
-  long_queries=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT pid, EXTRACT(EPOCH FROM (now()-query_start))::int AS secs, state, $PG_QUERY_TEXT FROM pg_stat_activity WHERE state != 'idle' AND query_start IS NOT NULL ORDER BY secs DESC LIMIT 5;\"")
+  long_queries=$(pg_query "SELECT pid, EXTRACT(EPOCH FROM (now()-query_start))::int AS secs, state, $PG_QUERY_TEXT FROM pg_stat_activity WHERE state != 'idle' AND query_start IS NOT NULL ORDER BY secs DESC LIMIT 5;")
   if [ -n "$long_queries" ]; then
     info "Top in-flight queries (pid | seconds | state | $QUERY_WORDS):"
     echo "$long_queries" | sed 's/^/      /'
@@ -2229,7 +2301,7 @@ check_postgres() {
 
   # Dead tuples (autovacuum keeping up?).
   local bloat
-  bloat=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT relname, n_live_tup, n_dead_tup, last_autovacuum FROM pg_stat_user_tables WHERE n_dead_tup > 50000 ORDER BY n_dead_tup DESC LIMIT 5;\"")
+  bloat=$(pg_query "SELECT relname, n_live_tup, n_dead_tup, last_autovacuum FROM pg_stat_user_tables WHERE n_dead_tup > 50000 ORDER BY n_dead_tup DESC LIMIT 5;")
   if [ -n "$bloat" ]; then
     warn "Tables with high dead-tuple counts (autovacuum may be falling behind):"
     echo "$bloat" | sed 's/^/      /'
@@ -2240,12 +2312,12 @@ check_postgres() {
 
   # Database size.
   local dbsize
-  dbsize=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT pg_size_pretty(pg_database_size('$db'));\"" | tr -d ' \r')
+  dbsize=$(pg_query "SELECT pg_size_pretty(pg_database_size('$db'));" | tr -d ' \r')
   step "database size: $dbsize"
 
   # Cache hit ratio.
   local cache_hit
-  cache_hit=$(kc_exec "$pod" sh -c "$psql_cmd -c \"SELECT round(100.0 * sum(blks_hit) / nullif(sum(blks_hit) + sum(blks_read), 0), 2) FROM pg_stat_database;\"" | tr -d ' \r')
+  cache_hit=$(pg_query "SELECT round(100.0 * sum(blks_hit) / nullif(sum(blks_hit) + sum(blks_read), 0), 2) FROM pg_stat_database;" | tr -d ' \r')
   if [ -n "$cache_hit" ]; then
     step "cache hit ratio: ${cache_hit}%"
     # Compare as integer percentage.
@@ -2302,15 +2374,19 @@ check_clickhouse() {
   fi
   user="oneuptime"
   db="default"
-  local ch_args=(--user "$user" --database "$db")
-  if [ -n "$pw" ]; then
-    ch_args+=(--password "$pw")
-  fi
+  # Pass CLICKHOUSE_PASSWORD via stdin -> env instead of --password on argv so
+  # the credential stays out of kubectl argv, pod /proc/cmdline, and K8s audit logs.
+  ch_query() {
+    if [ -n "$pw" ]; then
+      kc_exec_stdin "$pw" "$pod" sh -c 'IFS= read -r CLICKHOUSE_PASSWORD; export CLICKHOUSE_PASSWORD; exec clickhouse-client --user "$1" --database "$2" --query "$3"' _ "$user" "$db" "$1"
+    else
+      kc_exec "$pod" clickhouse-client --user "$user" --database "$db" --query "$1"
+    fi
+  }
 
   # In-flight queries.
   local procs
-  procs=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, $CH_QUERY_TEXT FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
+  procs=$(ch_query "SELECT round(elapsed,1) AS secs, formatReadableSize(memory_usage) AS mem, $CH_QUERY_TEXT FROM system.processes ORDER BY elapsed DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$procs" ]; then
     info "Top in-flight Clickhouse queries (secs | memory | $QUERY_WORDS):"
     echo "$procs" | sed 's/^/      /'
@@ -2346,8 +2422,7 @@ check_clickhouse() {
 
   # Top tables by size.
   local tables
-  tables=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows FROM system.parts WHERE active GROUP BY table ORDER BY sum(bytes_on_disk) DESC LIMIT 10 FORMAT PrettyCompactNoEscapes")
+  tables=$(ch_query "SELECT table, formatReadableSize(sum(bytes_on_disk)) AS size, sum(rows) AS rows FROM system.parts WHERE active GROUP BY table ORDER BY sum(bytes_on_disk) DESC LIMIT 10 FORMAT PrettyCompactNoEscapes")
   if [ -n "$tables" ]; then
     info "Top Clickhouse tables by size:"
     echo "$tables" | sed 's/^/      /'
@@ -2355,8 +2430,7 @@ check_clickhouse() {
 
   # Slow queries from query_log.
   local slow
-  slow=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, $CH_QUERY_TEXT FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
+  slow=$(ch_query "SELECT round(query_duration_ms/1000,1) AS secs, formatReadableSize(memory_usage) AS mem, read_rows, $CH_QUERY_TEXT FROM system.query_log WHERE event_time > now()-3600 AND type='QueryFinish' AND query_duration_ms > 5000 ORDER BY query_duration_ms DESC LIMIT 5 FORMAT TabSeparated")
   if [ -n "$slow" ]; then
     warn "Slow Clickhouse queries in the last hour (>5s; secs | memory | rows read | $QUERY_WORDS):"
     echo "$slow" | sed 's/^/      /'
@@ -2367,8 +2441,7 @@ check_clickhouse() {
 
   # Merge backlog.
   local merges
-  merges=$(kc_exec "$pod" clickhouse-client ${ch_args[@]+"${ch_args[@]}"} \
-    --query "SELECT count() FROM system.merges" | tr -d ' \r')
+  merges=$(ch_query "SELECT count() FROM system.merges" | tr -d ' \r')
   if [ -n "$merges" ] && [ "$merges" -ge 10 ] 2>/dev/null; then
     warn "Clickhouse merge backlog: $merges in-flight merges"
     add_finding "WARN" "clickhouse-merges-backlog" "clickhouse" \
@@ -2506,14 +2579,20 @@ check_valkey() {
       "Run this with a kubeconfig that can read Secrets in $NAMESPACE (kubectl auth can-i get secrets -n $NAMESPACE)."
     return
   fi
-  local auth_arg=()
-  if [ -n "$pw" ]; then
-    auth_arg=(-a "$pw" --no-auth-warning)
-  fi
+  # Pass REDISCLI_AUTH via stdin -> env instead of `-a "$pw"` on argv so the
+  # password stays out of kubectl argv, pod /proc/cmdline, and K8s audit logs.
+  valkey_exec() {
+    local vpod="$1" vpw="$2"; shift 2
+    if [ -n "$vpw" ]; then
+      kc_exec_stdin "$vpw" "$vpod" sh -c 'IFS= read -r REDISCLI_AUTH; export REDISCLI_AUTH; exec "$@"' _ "$cli" "$@"
+    else
+      kc_exec "$vpod" "$cli" "$@"
+    fi
+  }
 
   local info_mem info_stats
-  info_mem=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO memory 2>/dev/null)
-  info_stats=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO stats 2>/dev/null)
+  info_mem=$(valkey_exec "$pod" "$pw" INFO memory 2>/dev/null)
+  info_stats=$(valkey_exec "$pod" "$pw" INFO stats 2>/dev/null)
 
   if [ -z "$info_mem" ]; then
     warn "Could not query the cache (auth failed or pod not ready)"
@@ -2556,7 +2635,7 @@ check_valkey() {
     # cannot tell when; OneUptime's own valkey-evictions finding, above
     # when it answered, says how many in the last 30 minutes.
     local valkey_uptime since=""
-    valkey_uptime=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
+    valkey_uptime=$(valkey_exec "$pod" "$pw" INFO server 2>/dev/null | grep -E "^uptime_in_seconds:" | tr -d '\r' | cut -d: -f2)
     if [ -n "$valkey_uptime" ] && [ "$valkey_uptime" -ge 3600 ] 2>/dev/null; then
       if [ "$SERVER_FINDINGS_ANSWERED" = "true" ]; then
         info "Valkey has evicted ${evicted} keys since it started $(span_words "$valkey_uptime") ago; OneUptime's own checks above say whether any in the last 30 minutes."
@@ -2588,17 +2667,16 @@ check_valkey() {
     qpod=$(first_ready_pod "app=${RELEASE}-valkey-queue")
     if [ -n "$qpod" ]; then
       step "queue valkey pod: $qpod"
-      local qpw qauth_arg=()
+      local qpw
       qpw=$(secret_value "${RELEASE}-valkey-queue" "valkey-password")
-      [ -n "$qpw" ] && qauth_arg=(-a "$qpw" --no-auth-warning)
       local q_keys
-      q_keys=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+      q_keys=$(valkey_exec "$qpod" "$qpw" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
       if [ -n "$q_keys" ]; then
         info "BullMQ wait queues on dedicated Queue Valkey ($qpod):"
         while IFS= read -r k; do
           [ -z "$k" ] && continue
           local depth
-          depth=$(kc_exec "$qpod" "$cli" ${qauth_arg[@]+"${qauth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
+          depth=$(valkey_exec "$qpod" "$qpw" LLEN "$k" 2>/dev/null | tr -d ' \r')
           echo "      $k -> $depth"
           report_queue_depth "$k" "$depth" "$queue_env_pod"
         done <<< "$q_keys"
@@ -2611,13 +2689,13 @@ check_valkey() {
   fi
 
   local queue_keys
-  queue_keys=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
+  queue_keys=$(valkey_exec "$pod" "$pw" --scan --pattern "bull:*:wait" 2>/dev/null | head -n 10)
   if [ -n "$queue_keys" ]; then
     info "BullMQ wait queues found (showing depth):"
     while IFS= read -r k; do
       [ -z "$k" ] && continue
       local depth
-      depth=$(kc_exec "$pod" "$cli" ${auth_arg[@]+"${auth_arg[@]}"} LLEN "$k" 2>/dev/null | tr -d ' \r')
+      depth=$(valkey_exec "$pod" "$pw" LLEN "$k" 2>/dev/null | tr -d ' \r')
       echo "      $k -> $depth"
       report_queue_depth "$k" "$depth" "$queue_env_pod"
     done <<< "$queue_keys"
@@ -2868,7 +2946,7 @@ check_storage() {
   )
 
   if [ "$ACCESS_EXEC" = "no" ]; then
-    skipped "How full the volumes are is not checked: Kubernetes does not let you exec into pods in $NAMESPACE."
+    skipped "How full the volumes are is not checked: Kubernetes does not let $WHO exec into pods in $NAMESPACE."
     return
   fi
   local entry

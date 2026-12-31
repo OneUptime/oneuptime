@@ -1,6 +1,6 @@
 # Docker-agent
 
-De OneUptime Docker-agent is één container die je op een Docker-host draait. Hij leest de statistieken en logbestanden van elke container op de host en stuurt ze naar OneUptime, waar de host verschijnt met zijn containers, metrics en logs. Met een tweede container, de Docker-AI-agent, kan OneUptime AI de host onderzoeken. [Docker-monitors](/docs/monitor/docker-monitor) waarschuwen op basis van wat de agent stuurt.
+De OneUptime Docker-agent is één container die je op een Docker-host draait. Hij leest de statistieken en logbestanden van elke container op de host en stuurt ze naar OneUptime, waar de host verschijnt met zijn containers, metrics en logs. Met een tweede container, de Docker-AI-agent, kan OneUptime AI de host onderzoeken. [Docker-monitoren](/docs/monitor/docker-monitor) waarschuwen op basis van wat de agent stuurt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Twee containers, met `docker run` of Docker Compose.

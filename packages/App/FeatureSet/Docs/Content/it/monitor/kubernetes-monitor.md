@@ -137,7 +137,7 @@ L'elenco di **Su cosa avvisare** contiene questi modelli, raggruppati per catego
 | Modello | Categoria | Scatta quando | Gravità |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Disponibilità | Dall'agente del cluster non arrivano dati per 10 minuti | Critico |
-| CrashLoopBackOff Detection | Carico di lavoro | Un container si è riavviato in 15 minuti ed è stato pronto per meno della metà di essi | Critico |
+| CrashLoopBackOff Detection | Carico di lavoro | Un container si è riavviato più di una volta in 15 minuti ed è stato pronto per meno della metà di essi | Critico |
 | Pod Stuck in Pending | Pianificazione | Un pod è nella fase Pending in ogni campione di una finestra di 15 minuti | Avviso |
 | Node Not Ready | Nodo | Un nodo segnala NotReady o smette di segnalare il suo stato (Unknown) | Critico |
 | Node Under Pressure | Nodo | Un nodo segnala MemoryPressure, DiskPressure o PIDPressure per 10 minuti | Avviso |
@@ -206,7 +206,7 @@ I cluster si registrano da soli a partire dai dati dell'agente, con il `clusterN
 :::
 
 :::details CrashLoopBackOff Detection non è scattato per un riavvio
-Il modello scatta quando un container si riavvia in 15 minuti mentre è stato pronto per meno della metà di essi, quindi un container che si è riavviato una volta ed è tornato subito non avvisa. Legge `k8s.container.restarts.increase`, che un agente più vecchio non invia: [aggiornate l'agente](/docs/monitor/kubernetes-agent#aggiornamento). Un monitor creato dal modello prima di allora legge quanto è cresciuto `k8s.container.restarts` tra due campioni dello stesso minuto, e perde i riavvii tra i campioni di due minuti: eliminatelo e create di nuovo il modello. Se `filters.metrics.include` elenca le metriche che l'agente invia, aggiungete `k8s.container.restarts.increase`. Un monitor limitato a un carico di lavoro ha bisogno anche dei nomi dei carichi di lavoro su `k8s.container.restarts.increase`, che un agente più vecchio invia senza: [aggiornate l'agente](/docs/monitor/kubernetes-agent#aggiornamento).
+Il modello scatta quando un container si riavvia più di una volta in 15 minuti mentre è stato pronto per meno della metà di essi, quindi un singolo riavvio isolato (o un container che si è riavviato ed è tornato subito) non avvisa. Legge `k8s.container.restarts.increase`, che un agente più vecchio non invia: [aggiornate l'agente](/docs/monitor/kubernetes-agent#aggiornamento). Un monitor creato dal modello prima di allora legge quanto è cresciuto `k8s.container.restarts` tra due campioni dello stesso minuto, e perde i riavvii tra i campioni di due minuti: eliminatelo e create di nuovo il modello. Se `filters.metrics.include` elenca le metriche che l'agente invia, aggiungete `k8s.container.restarts.increase`. Un monitor limitato a un carico di lavoro ha bisogno anche dei nomi dei carichi di lavoro su `k8s.container.restarts.increase`, che un agente più vecchio invia senza: [aggiornate l'agente](/docs/monitor/kubernetes-agent#aggiornamento).
 :::
 
 :::details Job Failures non è scattato per un Job fallito

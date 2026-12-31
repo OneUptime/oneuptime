@@ -306,7 +306,7 @@ Hvert repositorium velger Runneren AI jobber i det på: åpne **Flere innstillin
 | **Global Runner** | Skriver endringen og åpner pull requesten uten å bygge eller teste den: repositoriets egen CI sjekker endringen. |
 | En av dine Runnere | Bygger og tester også endringen slik repositoriets `AGENTS.md` sier, på en vert du kontrollerer. |
 
-Bare Runneren et repositorium jobber på, får oppgavene og et token for det. OneUptime åpner selv pull requesten til hver oppgave, så tokenet en Runner får for et GitHub-repositorium, når bare det ene repositoriet og pusher til det, men åpner ingen pull request, og tokenet den får for et GitLab-repositorium, der GitLab lar OneUptime lage det, er et prosjekttilgangstoken laget for den oppgaven: det når bare det ene prosjektet, pusher og kaller ikke noe API, utløper av seg selv senest ved slutten av neste dag i UTC og trekkes tilbake når oppgaven er ferdig. Tokenet til et Forgejo-, Gitea- eller Git-repositorium er tilkoblingens eget. I et prosjekt som slår av **Bruk globale Runnere** under **Runbooks → Runbook-agenter**, trenger hvert repositorium en av prosjektets egne Runnere: den det velger, eller prosjektets standard-Runner. Siden til en Runner viser repositoriene som jobber på den.
+Bare Runneren et repositorium jobber på, får oppgavene og et token for det. OneUptime åpner selv pull requesten til hver oppgave, så tokenet en Runner får for et GitHub-repositorium, når bare det ene repositoriet og pusher til det, men åpner ingen pull request, og tokenet den får for et GitLab-repositorium, der GitLab lar OneUptime lage det, er et prosjekttilgangstoken laget for den oppgaven: det når bare det ene prosjektet, pusher og kaller ikke noe API, utløper av seg selv senest ved slutten av neste dag i UTC og trekkes tilbake når oppgaven er ferdig. Tokenet til et Forgejo-, Gitea- eller Git-repositorium er tilkoblingens eget. I et prosjekt som slår av **Bruk globale Runnere** under **Runbooks → Runnere**, trenger hvert repositorium en av prosjektets egne Runnere: den det velger, eller prosjektets standard-Runner. Siden til en Runner viser repositoriene som jobber på den.
 
 ### Kjør din egen Runner
 
@@ -315,7 +315,7 @@ Slik kjører du en Runner et annet sted, for eksempel på en maskin nær reposit
 :::steps
 ### Opprett Runneren
 
-Opprett en Runner under **Runbooks → Runbook-agenter** og klikk **Vis oppsettsinstruksjoner** på raden. Kommandoen inneholder Runnerens hemmelige nøkkel, som bare en Prosjekteier, Prosjektadministrator eller Runbook-administrator kan lese. Den ser slik ut:
+Opprett en Runner under **Runbooks → Runnere** og klikk **Vis oppsettsinstruksjoner** på raden. Kommandoen inneholder Runnerens hemmelige nøkkel, som bare en Prosjekteier, Prosjektadministrator eller Runbook-administrator kan lese. Den ser slik ut:
 
 ```bash
 docker run --name oneuptime-runner --restart unless-stopped \
@@ -331,7 +331,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 
 ### Kontroller at den kobler til
 
-Runneren vises som tilkoblet på siden **Runbooks → Runbook-agenter** innen et minutt eller to. Hvis ikke, les containerens logg (`docker logs oneuptime-runner`) etter en feil med påloggingsdetaljer eller nettverk.
+Runneren vises som tilkoblet på siden **Runbooks → Runnere** innen et minutt eller to. Hvis ikke, les containerens logg (`docker logs oneuptime-runner`) etter en feil med påloggingsdetaljer eller nettverk.
 :::
 
 Enhver måte å kjøre containeren på fungerer (Docker Compose, Kubernetes og så videre), så lenge den har disse variablene og kan nå OneUptime-instansen din over HTTPS:
@@ -393,5 +393,5 @@ Drift OneUptime, Runneren og modellen selv (for eksempel med Ollama), og koden d
 :::cards
 - [GitHub App](/docs/ai/github-app): Be om en endring, en revisjon eller en gjennomgang rett fra GitHub.
 - [AI SRE](/docs/ai/ai-sre): Undersøkelsene som rettingsoppgaver kan gjøre analysene til pull requests for.
-- [Runbook-agenter](/docs/runbooks/agents): Workeren som utfører hver rettingskjøring.
+- [Runnere](/docs/runbooks/agents): Workeren som utfører hver rettingskjøring.
 :::

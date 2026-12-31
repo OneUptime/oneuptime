@@ -40,7 +40,7 @@ Alla etikett- och ägarregler skapas på samma sätt, i två steg.
 
 ### Välj vad regeln matchar
 
-I steget **Matcha** börjar **Gäller för** på alla nya resurser, till exempel **Alla värdar** i en värdregel. För att snäva in regeln väljer du **Endast värdar som uppfyller villkoren** och fyller i villkoret som öppnas; klicka på **Lägg till villkor** för varje annat villkor som resursen måste uppfylla. Med två eller fler väljer du **Matcha alla** eller **Matcha något**.
+I steget **Matcha** börjar **Gäller för** på alla nya resurser, till exempel **Alla värdar** i en värdregel. För att snäva in regeln väljer du **Endast värdar som uppfyller villkoren** och fyller i villkoret som öppnas; klicka på **Lägg till villkor** för varje annat villkor som resursen måste uppfylla. Med två eller fler väljer du **Matcha alla** eller **Matcha något**. En regel för incidenter eller larm kan också matcha på **Monitortyp**, så att allt som dina certifikatmonitorer rapporterar får samma etikett eller samma ägare.
 
 ### Välj vad regeln lägger till
 
@@ -61,7 +61,7 @@ En ny regel måste lägga till något: minst en etikett (eller ägare) eller, i 
 
 ### Oavsett hur regeln skapas
 
-Detsamma gäller för en regel som skapas via API:t, Terraform, ett arbetsflöde eller en [import av etikettregler](/docs/configuration/label-rule-import-export): OneUptime avvisar en ny regel som inte lägger till något, med ett meddelande som nämner fälten som ska fyllas i. Meddelandena är på engelska på alla språk.
+Detsamma gäller för en regel som skapas via API:t, Terraform, ett arbetsflöde eller en [import av etikettregler](/docs/configuration/label-rule-import-export): OneUptime avvisar en ny regel som inte lägger till något, med ett meddelande som nämner fälten som ska fyllas i.
 
 | Regel | Meddelande |
 | --- | --- |

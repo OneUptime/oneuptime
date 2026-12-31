@@ -1,6 +1,6 @@
 {
     "name": "@oneuptime/test-server",
-    "version": "19.0.0",
+    "version": "19.1.0",
     "description": "",
     "repository": {
         "type": "git",
@@ -35,13 +35,13 @@
         "@istanbuljs/load-nyc-config": {
             "js-yaml": "^4.3.2"
         },
-        "glob": "^14.0.9",
+        "glob": "^15.0.20",
         "test-exclude": {
             ".": "^7.0.2",
-            "minimatch": "^11.0.12"
+            "minimatch": "^11.0.25"
         },
         "nodemon": {
-            "minimatch": "^11.0.12"
+            "minimatch": "^11.0.25"
         }
     }
 }

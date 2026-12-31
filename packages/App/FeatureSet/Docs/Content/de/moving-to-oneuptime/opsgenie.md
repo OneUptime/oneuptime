@@ -1,6 +1,6 @@
 # Wechsel von Opsgenie
 
-Atlassian stellt Opsgenie ein: Seit Juni 2025 wird Opsgenie nicht mehr verkauft, und im April 2027 endet der Support. OneUptime ist ein neues Zuhause für Ihr Bereitschaftsteam, und **Import aus anderem Tool** holt es in wenigen Minuten herüber. Mit einem schreibgeschützten Opsgenie-API-Schlüssel liest OneUptime Ihre Benutzer, Teams, Pläne, Eskalationen und Dienste ein, zeigt Ihnen, was es gefunden hat, und erstellt, was Sie auswählen. In Opsgenie ändert sich nichts.
+Atlassian stellt Opsgenie ein: Seit Juni 2025 wird Opsgenie nicht mehr verkauft, und im April 2027 endet der Support. OneUptime ist ein neues Zuhause für Ihr Bereitschaftsteam, und **Import aus anderem Tool** holt es in wenigen Minuten herüber. Mit einem schreibgeschützten Opsgenie-API-Schlüssel liest OneUptime Ihre Benutzer, Teams, Bereitschaftspläne, Eskalationen und Dienste ein, zeigt Ihnen, was es gefunden hat, und erstellt, was Sie auswählen. In Opsgenie ändert sich nichts.
 
 :::cards
 - [Konto importieren](#ihr-opsgenie-konto-importieren): Schlüssel erstellen, Konto einlesen und auswählen, was übernommen wird.
@@ -21,12 +21,12 @@ flowchart TB
 - **Der Schlüssel wird einmal verwendet.** Er wird verschlüsselt aufbewahrt, solange OneUptime Ihr Konto einliest, und gelöscht, sobald das Einlesen endet, ob es funktioniert hat oder nicht. Er wird nie wieder angezeigt und nie in ein Protokoll geschrieben.
 - **OneUptime liest nur.** Es ruft ausschließlich die API von Opsgenie auf: `api.opsgenie.com`, oder `api.eu.opsgenie.com` für ein Konto in Europa. Wenn Opsgenie um eine Pause bittet, wartet es und versucht es erneut.
 - **Nichts wird erstellt, bevor Sie den Import starten.** Die Vorschau zeigt für jedes Element, ob es neu ist, bereits in OneUptime ist (und unverändert verwendet wird), von einem früheren Import übernommen wurde oder warum es nicht übernommen werden kann.
-- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der Opsgenie-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in Opsgenie Personen oder Pläne hinzugefügt haben, und nur die neuen werden erstellt. Was ein früherer Import nicht fertigstellen konnte, wird erneut angeboten, und der Import ergänzt, was fehlt.
+- **Ein erneuter Import erstellt nie etwas doppelt.** OneUptime merkt sich anhand der Opsgenie-ID, was jeder Import übernommen hat. Führen Sie den Import erneut aus, nachdem Sie in Opsgenie Personen oder Bereitschaftspläne hinzugefügt haben, und nur die neuen werden erstellt. Was ein früherer Import nicht fertigstellen konnte, wird erneut angeboten, und der Import ergänzt, was fehlt.
 
 ## Bevor Sie beginnen
 
 - **Ein OneUptime-Projekt und das Recht, das Übernommene zu erstellen.** Projektinhaber und Projektadministratoren können alles übernehmen. Andere Rollen können ebenfalls importieren und übernehmen die Arten von Datensätzen, die sie erstellen dürfen. Alles andere wird mit Begründung als nicht übernommen angezeigt.
-- **Ein Opsgenie-API-Schlüssel mit den Rechten Read und Configuration access.** Configuration access erlaubt einem Schlüssel, Benutzer, Teams, Pläne und Eskalationen zu lesen. Der Import schreibt nie in Opsgenie.
+- **Ein Opsgenie-API-Schlüssel mit den Rechten Read und Configuration access.** Configuration access erlaubt einem Schlüssel, Benutzer, Teams, Bereitschaftspläne und Eskalationen zu lesen. Der Import schreibt nie in Opsgenie.
 - **Ihre Opsgenie-Region.** Wenn Sie sich unter `app.eu.opsgenie.com` anmelden, liegt Ihr Konto in Europa. Andernfalls liegt es in den Vereinigten Staaten.
 
 ## Ihr Opsgenie-Konto importieren
@@ -42,7 +42,7 @@ flowchart TB
 Wählen Sie unter **Wo ist Ihr Opsgenie-Konto?** **Vereinigte Staaten** oder **Europa**. Fügen Sie den Schlüssel in **Opsgenie-API-Schlüssel** ein und wählen Sie **Mein Opsgenie-Konto einlesen**. Ein großes Konto dauert einige Minuten, und Sie können die Seite währenddessen verlassen.
 
 ### Auswählen, was übernommen wird
-Die Vorschau listet auf, was gefunden wurde, mit einem Abschnitt pro Art. Alles, was erstellt würde, ist anfangs ausgewählt, außer Plänen, die in Opsgenie ausgeschaltet sind, und Personen, die in keinem Team, Plan und keiner Eskalation sind. Unter jedem Element sagt OneUptime, was nicht genau so übernommen wird, wie es war. Wenn ein ausgewähltes Element etwas verwendet, das Sie nicht ausgewählt haben, sagt es das, und **Diese auch auswählen** wählt es aus.
+Die Vorschau listet auf, was gefunden wurde, mit einem Abschnitt pro Art. Alles, was erstellt würde, ist anfangs ausgewählt, außer Bereitschaftsplänen, die in Opsgenie ausgeschaltet sind, und Personen, die in keinem Team, Plan und keiner Eskalation sind. Unter jedem Element sagt OneUptime, was nicht genau so übernommen wird, wie es war. Wenn ein ausgewähltes Element etwas verwendet, das Sie nicht ausgewählt haben, sagt es das, und **Diese auch auswählen** wählt es aus.
 
 ### Den Import starten
 Wenn Personen eingeladen werden, wählen Sie unter **Neue Personen einladen in** das Team, dem sie beitreten. Wählen Sie dann **Import starten**. Der Import läuft im Hintergrund: Sie können die Seite verlassen, und der Bericht wartet dort auf Sie.
@@ -57,16 +57,16 @@ Der Bericht zählt, was erstellt, eingeladen und nicht übernommen wurde, und li
 | Benutzer | Projektmitglieder | Abgleich über die E-Mail-Adresse. Wer noch nicht im Projekt ist, wird in das gewählte Team eingeladen. Gesperrte Benutzer werden nicht übernommen. |
 | Teams | Teams | Werden mit ihren Mitgliedern erstellt. Ein Team, dessen Namen das Projekt schon hat, wird unverändert verwendet, und seine Mitglieder bleiben unberührt. Haben zwei Teams denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Platform 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 | Schedules | Bereitschaftspläne | Jede Rotation wird zu einer Ebene mit denselben Personen, demselben Beginn, derselben Schichtlänge und derselben Zeitbeschränkung, in der Zeitzone des Plans und im Besitz des Teams des Plans. Haben zwei Schedules denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
-| Escalations | Bereitschaftsrichtlinien | Jede Regel wird zu einer Eskalationsregel, die denselben Plan, Benutzer oder dasselbe Team alarmiert. Regeln mit derselben Verzögerung alarmieren gemeinsam, und die Wartezeit vor der nächsten Eskalationsregel ist die Differenz der Verzögerungen. Die Wiederholungen der Eskalation werden zu den Wiederholungen der Richtlinie. Haben zwei Escalations denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
+| Escalations | Bereitschaftsrichtlinien | Jede Regel wird zu einer Eskalationsregel, die denselben Bereitschaftsplan, Benutzer oder dasselbe Team alarmiert. Regeln mit derselben Verzögerung alarmieren gemeinsam, und die Wartezeit vor der nächsten Eskalationsregel ist die Differenz der Verzögerungen. Die Wiederholungen der Eskalation werden zu den Wiederholungen der Richtlinie. Haben zwei Escalations denselben Namen, wird das zweite Element mit einer Nummer übernommen, etwa `Primary 2`, und der Bericht nennt den Namen, unter dem es erstellt wurde. |
 | Services | Dienste | Werden im Dienstkatalog erstellt und gehören ihrem Team. |
 
-Ein Plan, dessen Rotationen zwei Personen gleichzeitig in Bereitschaft setzen, wird zu einem OneUptime-Plan pro Rotation, denn ein OneUptime-Plan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon.
+Ein Bereitschaftsplan, dessen Rotationen zwei Personen gleichzeitig in Bereitschaft setzen, wird zu einem OneUptime-Bereitschaftsplan pro Rotation, denn ein OneUptime-Bereitschaftsplan hat jeweils eine Person in Bereitschaft. Jede Bereitschaftsrichtlinie, die den Plan alarmiert hat, alarmiert alle davon.
 
 ## Was nicht übernommen wird
 
 - **Warnungen, Vorfälle und ihr Verlauf.** OneUptime beginnt mit Ihrer Einrichtung, nicht mit Ihren vergangenen Warnungen.
 - **Integrationen, Heartbeats, Warnungsrichtlinien und Routing-Regeln.** Richten Sie stattdessen Ihre Monitore und Warnungsquellen auf OneUptime aus, wie unter [Den Wechsel abschließen](#den-wechsel-abschließen) beschrieben.
-- **Plan-Überschreibungen und bereits beendete Rotationen.** Legen Sie die Überschreibungen, die Sie noch brauchen, nach dem Import in OneUptime an.
+- **Überschreibungen in Bereitschaftsplänen und bereits beendete Rotationen.** Legen Sie die Überschreibungen, die Sie noch brauchen, nach dem Import in OneUptime an.
 - **Die Benachrichtigungsregeln der einzelnen Personen.** Personen wählen in ihren eigenen **Benutzereinstellungen**, wie sie alarmiert werden, sobald sie ihre Einladung annehmen.
 - **Schritte, für die OneUptime keine genaue Entsprechung hat.** Eine Regel, die alarmiert, wer als Nächstes Bereitschaft hat, oder die Admins eines Teams, wird als das Nächstliegende übernommen, das OneUptime hat, und die Vorschau sagt, was sich ändert.
 

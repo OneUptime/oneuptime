@@ -105,7 +105,7 @@ Le [widget SLO](/docs/dashboards/widgets#slo) peut suivre une variable Telemetry
 
 Le lien de la page porte le choix de chaque variable sous la forme `?var-<name>=<value>`, plusieurs valeurs séparées par des virgules, si bien qu'un lien copié s'ouvre avec la même sélection, y compris un **Tous** explicite. Un lien comme celui-ci s'ouvre sur le service payments :
 
-```text title="A dashboard link with a variable"
+```text title="Un lien de tableau de bord avec une variable"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

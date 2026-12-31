@@ -10,6 +10,7 @@ import path from "path";
 import { boxesInOneFrame } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
+import { sideMenuEntry } from "../SuiteHelpers/SideMenuEntry";
 
 /*
  * A project's own case setup on the Security Operations fixture
@@ -225,11 +226,11 @@ async function screenshot(
 }
 
 function sideMenu(page: Page): Locator {
-  return page.locator('aside[role="navigation"]');
+  return page.locator('[data-testid="side-menu"]');
 }
 
 function menuEntry(page: Page, title: string): Locator {
-  return sideMenu(page).getByRole("link", { name: title, exact: true });
+  return sideMenuEntry(sideMenu(page), title);
 }
 
 function menuSection(page: Page, title: string): Locator {
@@ -631,7 +632,7 @@ test.describe("note templates", () => {
         "Containment checklist",
       ]);
     await expect(page).toHaveTitle(
-      "OneUptime | Project - Security Events - Settings - Note Templates - Containment checklist",
+      "Containment checklist | Note Templates | Settings | Security Events | OneUptime",
     );
     await expect(
       page.getByRole("heading", { name: "Note Template", exact: true }),

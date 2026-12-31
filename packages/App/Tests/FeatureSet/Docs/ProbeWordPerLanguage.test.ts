@@ -11,6 +11,11 @@ import {
   ProbeWords,
 } from "../../Dashboard/ProbeWords";
 import {
+  SetupGuidePiece,
+  setupGuideFiles,
+  setupGuidePiecesOf,
+} from "../../Dashboard/SetupGuidePieces";
+import {
   DocsBlock,
   PairedBlock,
   blocksOf,
@@ -83,61 +88,19 @@ const LOCALE_DIRS: Readonly<Record<string, string>> = {
   "Docs navigation": path.join(APPS_DIR, "Docs/Locales"),
 };
 
-/*
- * Every setup guide's words: each product's Help > Documentation guide holds,
- * per language, each piece of its English markdown and the language's words
- * for it. Every product's folder is read, so a guide is read the day it lands.
- */
-const DASHBOARD_PAGES: string = path.join(APPS_DIR, "Dashboard/src/Pages");
-
-// A fenced block of a guide's piece: code, not words.
-const FENCED_BLOCK: RegExp = /```[\s\S]*?```/g;
-
-function setupGuideFiles(language: string): Array<string> {
-  return fs
-    .readdirSync(DASHBOARD_PAGES)
-    .map((product: string): string => {
-      return path.join(
-        DASHBOARD_PAGES,
-        product,
-        "DocumentationTranslations",
-        `${language}.ts`,
-      );
-    })
-    .filter((file: string): boolean => {
-      return fs.existsSync(file);
-    });
-}
-
 // The pieces of a language's setup guides that say another word, by guide and English piece.
 async function setupGuideSightings(language: string): Promise<Array<string>> {
-  const sightings: Array<string> = [];
-
-  for (const file of setupGuideFiles(language)) {
-    const pieces: Record<string, string> = (
-      (await import(file)) as { default: Record<string, string> }
-    ).default;
-
-    for (const [english, text] of Object.entries(pieces)) {
-      if (text === english) {
-        continue;
-      }
-
+  return (await setupGuidePiecesOf(language)).flatMap(
+    (piece: SetupGuidePiece): Array<string> => {
       const says: string | null = otherProbeWordIn(
         language,
-        english,
-        text.replace(FENCED_BLOCK, " "),
+        piece.english,
+        piece.words,
       );
 
-      if (says) {
-        sightings.push(
-          `${path.relative(DASHBOARD_PAGES, file)} ${JSON.stringify(english.slice(0, 70))}: ${says}`,
-        );
-      }
-    }
-  }
-
-  return sightings;
+      return says ? [`${piece.guide}: ${says}`] : [];
+    },
+  );
 }
 
 // The Dashboard's word for a probe, and for probes, in each language.
@@ -201,11 +164,13 @@ function asName(words: ProbeWords): OneName {
  * translates (/metrics/probe-scheduling, in OneUptime Health's fix), a Helm
  * value with Probe inside its name (registerProbeKey), one of
  * OneUptime's images with its tag (oneuptime/probe:{{serverRelease}}, in
- * OneUptime Health's release fixes), and the standalone quickstart's probe
- * service (probe-1, in its update fix, #13059).
+ * OneUptime Health's release fixes), the standalone quickstart's probe
+ * service (probe-1, in its update fix, #13059), and the path a probe reports
+ * to (probe-ingest, in what to check when no probe runs a discovery scan,
+ * #22199).
  */
 const NAMES_NOT_WORDS: RegExp =
-  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\{[A-Za-z_][\w]*(?:,\s*[A-Za-z_][\w]*)+\}|(?<![\w/])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+|\b[a-z]+Probe[A-Z][A-Za-z0-9]*\b|\boneuptime\/[a-z0-9_-]+(?::(?:\{\{\w+\}\}|[\w.-]+))?|\bprobe-1\b/g;
+  /\b[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+\b|\{[A-Za-z_][\w]*(?:,\s*[A-Za-z_][\w]*)+\}|(?<![\w/])\/(?:[a-z0-9_-]+\/)*[a-z0-9_-]+|\b[a-z]+Probe[A-Z][A-Za-z0-9]*\b|\boneuptime\/[a-z0-9_-]+(?::(?:\{\{\w+\}\}|[\w.-]+))?|\bprobe-(?:1|ingest)\b/g;
 
 /*
  * The other word a text says for a probe, or the explorer word where its

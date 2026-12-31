@@ -41,14 +41,13 @@ REFUSAL="vapid.privateKey and vapid.existingSecret.name are both set. Set one of
 
 # The workloads that run the server's env helper (oneuptime.env.runtime) today,
 # but the nginx gateway, which sends no web push and is given no private key
-# (#12865). A workload in neither this list nor the render fails below, so a
-# new one is looked at rather than quietly given -- or quietly denied -- the
-# key.
+# (#12865). Home and the test server do not run it, and get no integration's
+# credentials either. A workload in neither this list nor the render fails
+# below, so a new one is looked at rather than quietly given -- or quietly
+# denied -- the key.
 EXPECTED_WORKLOADS=(
     Deployment@oneuptime-app
-    Deployment@oneuptime-home
     Deployment@oneuptime-telemetry-writer
-    Deployment@oneuptime-test-server
     Deployment@oneuptime-worker
     Job@oneuptime-migrate-1
 )

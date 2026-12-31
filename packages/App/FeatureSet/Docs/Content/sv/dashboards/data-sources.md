@@ -79,7 +79,7 @@ Redigera en instrumentpanel, klicka på **Lägg till widget** och välj en widge
 - Välj **Datakälla** och skriv **Fråga**. Redigeraren namnger frågespråket och visar ett exempel för typen.
 - På ett diagram lägger **Lägg till fråga** fler frågor på samma axlar, och **Legend (optional)** namnger varje serie utifrån dess etiketter: `{{instance}} — errors` skriver seriens etikett `instance` först.
 - På ett värde eller en mätare gör **Slå ihop** om punkterna till ett enda tal: det senaste värdet (standard), det första, medelvärdet, summan, minimum eller maximum. **Enhet** lägger till ett suffix och skalar de kända enheterna: `Bytes` läses som 1.5 MB, `ms` som 2.4 s.
-- På en tabell fungerar vilken skrivskyddad fråga som helst, och dess rader visas som de kommer tillbaka.
+- På en tabell fungerar vilken skrivskyddad fråga som helst, och dess rader visas som de kommer tillbaka. Avmarkera en kolumn under **Kolumner** för att dölja den, dra kolumnerna till den ordning du vill ha och öppna en för att ge den ett namn, för att ange decimaler och enhet för dess tal eller för att färga den efter tröskelvärden eller [värdemappningar](/docs/dashboards/widgets#värdemappningar). En dold kolumn sorterar fortfarande raderna. En ny tabell döljer kolumnen `timestamp` från en PromQL-fråga, som är densamma på varje rad.
 
 ## Skriv en fråga
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Förfrågan"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus och Loki får instrumentpanelens tidsintervall med varje förfrågan,
 | `$__rangeSeconds` | Intervallets längd, i sekunder | SQL |
 
 SQL-makron skrivs i UTC, så kör dina databassessioner i UTC, eller räkna om i frågan.
+
+PromQL kan också använda Grafanas `$__interval`, `$__rate_interval` och `$__range`. Från 19.1.0 ser `rate(http_requests_total[$__rate_interval])` på det här projektets mätvärden minst fyra gånger så långt tillbaka som det är mellan mätvärdets punkter, så den hittar tillräckligt många i vilket tidsintervall som helst. På din egen Prometheus räknas det med 15 sekunder mellan dem, som i Grafana. En gång i timmen tar OneUptime reda på hur ofta ett mätvärde i det här projektet skickas. I ungefär en timme efter att du har ändrat det använder dess diagram det gamla fönstret, och de kan ha luckor om mätvärdet nu skickas mer sällan.
 
 ### Instrumentpanelsvariabler
 
@@ -179,6 +181,10 @@ Frågan börjar inte med `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` eller `
 
 :::details "Query contains a keyword that is not allowed"
 Ett ord som skriver förekommer utanför en sträng, ofta som kolumnnamn, till exempel `delete` eller `set`. Citera det som databasen gör: `"delete"` i PostgreSQL, `[delete]` i SQL Server, och inom bakåtfnuttar i MySQL och ClickHouse.
+:::
+
+:::details En widget säger att den inte har några data
+Med **Det här projektets mätvärden (PromQL)** säger widgeten varför: ett mätvärde eller en etikett som inte finns, eller ingenting i tidsintervallet. I dess inställningar står orsaken under frågan, där du kan rätta den: se [När en fråga inte hittar något](/docs/telemetry/promql#när-en-fråga-inte-hittar-något). Gäller det ett externt system kör du frågan i det systemet.
 :::
 
 :::details Diagrammet förblir tomt, men tabellen visar rader

@@ -963,7 +963,7 @@ async fn a_card_that_mattermost_may_have_taken_is_not_posted_again(
     tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
 
     let card = json!({ "kind": "mattermost", "channel": "mmchan12345678901234567890" });
     let mut said = Vec::new();

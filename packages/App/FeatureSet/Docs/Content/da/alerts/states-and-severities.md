@@ -78,10 +78,33 @@ Træk en række i dens greb for at flytte den; den nye rækkefølge gemmes, når
 
 En tilstand, du tilføjer, har intet flag, så dens plads er dens betydning. Sæt et afbødningstrin mellem **Bekræftet** og **Løst** og et triagetrin over **Bekræftet**. En tilstand under **Løst** tæller som løst overalt.
 
-Du flytter en advarsel til en af dine egne tilstande fra menuen **⋯** i advarslens hoved, under **Skift tilstand til**, som viser hver tilstand efter den nuværende. Dens bekræftelse har titlen **Markér advarsel som {{state}}**, med tilstandens navn i.
+Du flytter en advarsel til en af dine egne tilstande fra advarslens hoved. Når advarslen er bekræftet, er den primære knap den næste tilstand i din rækkefølge, **Markér som {{state}}**, med **Løs** ved siden af, og pilen på den primære knap viser hver anden tilstand efter den nuværende, under **Skift tilstand til**. Bekræftelsen har titlen **Markér advarsel som {{state}}**, med tilstandens navn i.
 
 > [!NOTE]
 > På OneUptime Cloud kræver det planen **Growth** eller højere at tilføje eller ændre advarselstilstande og alvorsgrader. Alle planer kan læse dem, bruge dem og slette en tilstand, du har tilføjet.
+
+## Begræns en tilstand til nogle advarsler
+
+Nogle trin hører til én slags advarsel: "Fornyelse bestilt" betyder noget ved et certifikat, der udløber, og intet ved en fuld disk. Giv sådan en tilstand en etiket, så tilbydes den kun på advarsler, der har den etiket.
+
+:::steps
+### Sæt etiket på advarslerne
+
+Gå til **Advarsler → Regler → Etiketregler**, og opret en regel. Vælg i trinnet **Match** **Kun advarsler, der opfylder betingelserne**, og sæt betingelsen til **Monitortype**, **Er lig med**, **SSL-certifikat**. Vælg i trinnet **Etiketter** den etiket, der skal tilføjes. En regel kan lige så godt matche en enkelt monitor eller en monitors etiketter: se [Etiket- og ejerregler](/docs/configuration/label-and-owner-rules).
+
+### Giv tilstanden etiketten
+
+Gå til **Advarsler → Indstillinger → Tilstande og alvorlighed → Advarselsstatus**, og rediger tilstanden. Vælg under **Flere felter** etiketten i **Kun til advarsler med disse etiketter**; er der flere etiketter, behøver en advarsel kun én af dem. Listen viser nu kolonnen **Tilbydes på** med hver tilstands etiketter, eller **Alle advarsler** for en tilstand uden nogen.
+:::
+
+En advarsel uden etiketten får ikke længere tilstanden tilbudt: ikke af knapperne og statuslinjen på dens side, ikke af **Skift tilstand** i listen, ikke på dens tidslinje og ikke i Slack, Microsoft Teams, Mattermost eller mobilappen. Et masseskift lader sådan en advarsel være, som den er, og siger hvorfor. Når du opretter en advarsel, tilbyder **Indledende tilstand** tilstanden, så snart du har valgt etiketten.
+
+- **De indbyggede tilstande gælder alle advarsler.** At bekræfte og løse, i hånden eller automatisk, virker fra enhver tilstand.
+- **En advarsel bliver i den tilstand, den er i**, også når den mister etiketten, og går videre derfra.
+- **Filtre viser stadig alle tilstande**, så du kan finde advarslerne i hver af dem.
+- **En episode går efter sine egne etiketter**, som en regel på fanen **Episoderegler** kan tilføje. Dens advarsler flytter med den, uanset hvilke etiketter de har.
+- **Sletter du etiketten**, forsvinder den også fra tilstanden. En tilstand, der er tilbage uden etiketter, tilbydes igen på alle advarsler.
+- **Etiketter bestemmer, hvad der tilbydes, ikke hvad der er tilladt.** API'et, Terraform og arbejdsgange kan flytte en advarsel til enhver senere tilstand. I API'et er etiketterne tilstandens `onlyForLabels`.
 
 ## Rækkefølgen håndhæves
 
@@ -129,13 +152,13 @@ Arkiver en status eller alvorsgrad, som dit team ikke længere skal bruge, i ste
 
 | Måde                 | Hvor                                                                                      | Hvad den spørger om                                                                                                                  |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knapper i hovedet** | Advarslens hoved: **Bekræft**, **Løs** og **Skift tilstand til** i dens menu **⋯**          | En kort bekræftelse, **Bekræft advarsel**, **Løs advarsel** eller **Markér advarsel som {{state}}**, med en valgfri note under **Tilføj en privat note**. En løsning folder også en valgfri grundårsag sammen under **Tilføj grundårsagen**. |
+| **Knapper i hovedet** | Advarslens hoved: **Bekræft**, **Markér som {{state}}** og **Løs**, og **Skift tilstand til** under pilen på den primære knap | En kort bekræftelse, **Bekræft advarsel**, **Løs advarsel** eller **Markér advarsel som {{state}}**, med en valgfri note under **Tilføj en privat note**. En løsning folder også en valgfri grundårsag sammen under **Tilføj grundårsagen**. |
 | **Tilstandstidslinje**   | **Tilstandstidslinje** i advarslens sidemenu                                              | En række, du tilføjer i hånden, med **Advarselsstatus** og **Begynder den**.                                                          |
 | **Listens række** | Menuen **⋯** på en advarsels række i listen over advarsler: **Bekræft**, **Løs** og **Skift tilstand** | Hovedets bekræftelse, der nævner advarslen. En advarsel, som en anden ændring har flyttet imens, lades urørt, og dialogen siger hvorfor. Den beder ikke om grundårsagen. |
 | **Masseskift**       | **Bekræft**, **Løs** eller **Skift tilstand** på et udvalg i listen over advarsler                                   | Tilstanden og én privat note, der føjes til hver advarsel. Advarsler, der allerede er i eller efter tilstanden, springes over.        |
 | **Automatisk**       | En monitor, en episode, en tilknyttet hændelse eller din egen kode                        | **Løs advarsel automatisk** i en monitors kriterier, en episodes tilstandsskift, hændelseskontakterne på [Tilknyttede advarsler](/docs/incidents/linked-alerts) eller en række oprettet på `/api/alert-state-timeline`. |
 
-Hovedet tilbyder **Bekræft** og **Løs**, så længe advarslen endnu ikke er bekræftet, og kun **Løs**, når den er det. En løst advarsel viser ingen af dem. Den, hvis rolle ikke må ændre advarslens tilstand, ser knapperne låst og ingen menu med andre tilstande: peger man på en, nævner den de tilladelser, der ville give lov.
+Hovedet tilbyder **Bekræft** og **Løs**, så længe advarslen endnu ikke er bekræftet. Når den er det, er den primære knap den næste tilstand i din rækkefølge, med **Løs** ved siden af, eller **Løs** alene, når ingen anden tilstand kommer før. En løst advarsel viser hverken **Bekræft** eller **Løs**. Den, hvis rolle ikke må ændre advarslens tilstand, ser knapperne låst og ingen menu med andre tilstande: peger man på en, nævner den de tilladelser, der ville give lov.
 
 ## Hvad bekræftelse gør
 
@@ -143,7 +166,8 @@ En advarsel er bekræftet fra det øjeblik, den flytter til din bekræftede tils
 
 - **Vagten stopper med at tilkalde for den.** Dens vagtpolitikker tilkalder ikke det næste niveau.
 - **Bekræft tilbydes ikke længere**, hverken i hovedet eller i Slack og Microsoft Teams, hvor en knap, der trykkes på for sent, siger, hvem der kom først og hvornår, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den, der svarer på sin tilkaldelse derefter, får tilkaldelsen bekræftet, og advarslen bliver, hvor den er.
-- **Tiden til bekræftelse fastsættes** fra det første sådanne skift: **Oversigt**s første felt og en måling, der slutter, når **Advarslen bliver bekræftet**.
+- **Tiden til bekræftelse fastsættes** fra det første sådanne skift: det, hovedet siger under den tilstand, og en måling, der slutter, når **Advarslen bliver bekræftet**.
+- **Listen over advarsler siger, hvem der bekræftede den**, i kolonnen **Bekræftet af** eller, hvor listen ikke har plads til den, under advarslens tilstand: den, der foretog det første skift, fra dashboardet, mobilappen, en tilkaldelse, Slack eller Microsoft Teams. En API-nøgle, en arbejdsgang eller OneUptime selv nævnes som netop det. En advarsel, der blev løst, før nogen bekræftede den, nævner den person, der løste den, eller ingen, når det ikke var en person, og en, der er åben igen, nævner ingen. Filteret **Bekræftet af** over listen finder de advarsler, én person har bekræftet.
 
 ## Hvad løsning gør
 

@@ -263,9 +263,7 @@ async fn a_check_that_gets_no_answer_says_so_and_keeps_the_bot_s_refusal() -> Te
         .await?;
 
     // Nothing listens there.
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let closed = format!("http://{}", listener.local_addr()?);
-    drop(listener);
+    let closed = format!("http://{}", ou_runtime::testing::address_of_its_own()?);
     let now = Utc::now();
     check_microsoft_teams_app(&pool, &app, Some(&closed), || now).await?;
 

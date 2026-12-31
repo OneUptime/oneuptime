@@ -687,9 +687,10 @@ async fn an_update_is_checked_as_node_checks_it() -> TestResult {
         update(&harness, both, json!({ "content": "" }), &root).await?,
         2
     );
+    // A value nobody can read is not wiped by a blank one.
     assert_eq!(
         variable(&harness, &v.plain).await?.get("content"),
-        Some(&json!(""))
+        Some(&json!("value"))
     );
     assert_eq!(
         update(
@@ -1504,7 +1505,7 @@ async fn a_notice_that_cannot_be_sent_is_logged_and_the_change_kept() -> TestRes
         return Ok(());
     };
     let workflow = seed_workflow(&harness.pool, json!({ "triggerId": "schedule", "triggerArguments": { "schedule": "{{local.variables.cron}}" } })).await?;
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let unreachable = service_on(
         &harness.pool,
         WorkflowServiceNotice::new(format!("http://{closed}"), key_source(Ok(cluster_key()))),

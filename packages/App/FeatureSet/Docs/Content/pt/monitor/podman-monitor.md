@@ -301,5 +301,5 @@ Um monitor que compara o próprio `container.restarts` com um limite, como faz u
 - [Agente Podman](/docs/telemetry/podman-host): Instalar, atualizar e solucionar problemas do agente que este monitor lê.
 - [Monitor de Docker](/docs/monitor/docker-monitor): O mesmo monitor para hosts Docker.
 - [Visão geral dos incidentes](/docs/incidents/index): O que acontece depois que um critério declara um incidente.
-- [Agendamentos de plantão](/docs/on-call/schedules): Decidir quem é acionado quando um contêiner falha.
+- [Escalas de plantão](/docs/on-call/schedules): Decidir quem é acionado quando um contêiner falha.
 :::

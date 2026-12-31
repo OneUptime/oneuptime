@@ -8,8 +8,9 @@ use crate::public_dashboard::{
     build_public_component_summaries, build_slo_history_policy,
     collect_dashboard_variable_attribute_keys, collect_public_dashboard_metrics_used,
     extract_drawn_data_source_widgets, format_public_slo_record, get_drawn_view_config,
-    parse_dashboard_theme, sanitize_public_dashboard_view_config, select_public_resource_widget,
-    SloWidgetTarget, PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
+    get_page_view_config, parse_dashboard_theme, parse_data_source_sort_choice,
+    select_public_resource_widget, DataSourceTableColumns, SloWidgetTarget,
+    PUBLIC_RESOURCE_NOT_ON_DASHBOARD_MESSAGE,
 };
 use crate::public_dashboard_lists::{
     build_policy as build_resource_list_policy, find_public_dashboard_resource, keep_to_states,
@@ -243,7 +244,9 @@ pub(super) async fn public_dashboard_access(
     };
     let access = decide_public_access(dash, headers.client_ip(), signed_in_as.is_some(), || {
         dash.is_some_and(|dash| {
-            has_valid_dashboard_master_password_cookie(state, headers, &dash.id)
+            dash.master_password.as_ref().is_some_and(|stored| {
+                has_valid_dashboard_master_password_cookie(state, headers, &dash.id, &stored.hash)
+            })
         })
     });
     Ok((access, signed_in_as))
@@ -269,6 +272,8 @@ pub(super) struct DashboardMasterPasswordClaims {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) exp: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pwv: Option<String>,
 }
 
 pub(super) fn dashboard_master_password_cookie_name(dashboard_id: &str) -> String {
@@ -279,7 +284,14 @@ pub(super) fn has_valid_dashboard_master_password_cookie(
     state: &PlatformDomainState,
     headers: &HeaderMap,
     dashboard_id: &str,
+    stored_password_hash: &str,
 ) -> bool {
+    let expected_pwv = ou_crypto::credential_version_tag(
+        &state.config.token_signing_key,
+        "dashboard-master-password-v1",
+        dashboard_id,
+        stored_password_hash,
+    );
     extract_cookie_value(
         headers,
         &dashboard_master_password_cookie_name(dashboard_id),
@@ -292,6 +304,10 @@ pub(super) fn has_valid_dashboard_master_password_cookie(
         claims.dashboard_id == dashboard_id
             && claims.kind == DASHBOARD_MASTER_PASSWORD_COOKIE
             && claims.exp > state.config.now().timestamp()
+            && claims
+                .pwv
+                .as_deref()
+                .is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv))
     })
 }
 
@@ -521,7 +537,7 @@ pub(super) async fn dashboard_overview(
     )
     .await?;
     let dash = resolve_dashboard_read_access(&state, &id_or_domain, &headers).await?;
-    let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
+    let public_view_config = get_page_view_config(&dash.view_config);
     let drawn_view_config = get_drawn_view_config(&dash.view_config);
     let components = build_public_component_summaries(&drawn_view_config);
     let metrics_used = collect_public_dashboard_metrics_used(&drawn_view_config);
@@ -666,7 +682,7 @@ pub(super) async fn dashboard_view_config(
     )
     .await?;
     let dash = resolve_dashboard_read_access(&state, &dashboard_id, &headers).await?;
-    let public_view_config = sanitize_public_dashboard_view_config(&dash.view_config);
+    let public_view_config = get_page_view_config(&dash.view_config);
     let name = if dash.name.is_empty() {
         "Dashboard"
     } else {

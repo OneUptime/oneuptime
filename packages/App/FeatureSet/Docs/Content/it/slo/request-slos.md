@@ -102,6 +102,7 @@ OneUptime conta le richieste buone e totali di ogni SLO a passi di 5 minuti e co
 - Un nuovo SLO parte dalle ultime 6 ore. Ogni valutazione successiva conta fino a un giorno di richieste più vecchie, a partire dalle più recenti, finché la finestra non è coperta.
 - Si possono contare solo le richieste ancora entro la [conservazione della telemetria](/docs/telemetry/data-retention#per-quanto-tempo-viene-conservata-la-telemetria). I passi contati vengono conservati per 400 giorni, più di qualsiasi finestra di conformità, quindi una finestra più lunga della conservazione si riempie man mano che lo SLO invecchia.
 - Cambiare cosa misura lo SLO, i suoi servizi, la sua soglia di latenza o il suo filtro delle richieste fa ricontare le sue richieste dall'inizio. Una finestra di conformità più lunga si riempie contando più indietro nel tempo.
+- Per uno SLO con [orario di servizio](/docs/slo/introduction#orario-di-servizio) si contano comunque tutte le richieste, e lo si misura sui passi che iniziano nel suo orario di servizio. Cambiarlo quindi non richiede un nuovo conteggio.
 
 Finché i conteggi coprono solo una parte della finestra di conformità, la **Panoramica** lo dice con un indicatore **Finestra piena al 23%**, e il riquadro **Budget di errore rimasto** lo ripete sotto il suo numero. Entrambi spariscono quando i conteggi coprono tutta la finestra.
 

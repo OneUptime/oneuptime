@@ -26,7 +26,7 @@ flowchart TB
 :::steps
 ### 開啟引導式設定
 
-![首頁詢問「您想先做什麼？」，已勾選「在我的網站或 API 停擺時得知」](screen:home-goal-website)
+![首頁上已勾選的目標「在我的網站或 API 停擺時得知」](screen:home-goal-website)
 
 新專案的 **首頁** 會先問 **您想先做什麼？**：勾選 **在我的網站或 API 停擺時得知** 並點選 **繼續**。然後點選 **歡迎使用 OneUptime 👋** 清單中的 **建立您的第一個監測器**。如果清單中沒有這一步，請按 `Ctrl+K`（Mac 上為 `Cmd+K`），輸入 `website down` 並選擇 **在我的網站或 API 停擺時得知**。**監測器** 也提供它：空清單和 **運作方式** 中都有 **引導式設定**，選擇 **網站** 或 **API** 後，**建立監測器** 上也會出現一行提示。也可以點擊 **改用一句話描述**：詢問 AI 會開啟，輸入框中已寫好這項工作，可以直接傳送。
 
@@ -46,7 +46,7 @@ flowchart TB
 
 - 如果還沒有待命策略或待命規則，你已經在 **呼叫對象** 中。點選 **新增團隊成員**，新增已在專案中的人員，然後點選 **儲存並繼續**。這會建立 **預設待命策略**，它會在專案中每個新事件和警示發生時呼叫他們。每個人都會依其 **如何聯絡我** 的設定被呼叫：該連結會在新分頁中開啟你自己的設定。
 - 如果已有待命策略或規則，則由專案自己的規則決定呼叫誰：點選 **繼續**。
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- 身為成員，你無法設定呼叫，但監測器歸你所有。**監測器狀態已變更** 電子郵件預設為關閉：如果你沒有開啟它，這一步會告訴你，並讓你在點選 **繼續** 之前就地開啟；如果保持關閉，監測器的狀態變更時你不會收到電子郵件。
 
 ### 傳送測試給自己
 

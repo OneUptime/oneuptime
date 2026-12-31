@@ -155,7 +155,7 @@ Si può raggruppare per un campo con pochi valori: l'ID di un altro record, un i
 
 ### Funzionalità che il tuo piano non include
 
-Su OneUptime Cloud, alcune risorse sono vendute in un piano: i provider di single sign-on e le connessioni SCIM in **Scale**; le chiavi API, i turni di reperibilità, e le regole di notifica e i riepiloghi di Slack e Microsoft Teams in **Growth**, tra gli altri. Crearne una, modificarla o attivarla richiede quel piano. Sotto di esso, la richiesta viene rifiutata con `402 Payment Required`, e il messaggio nomina il piano.
+Su OneUptime Cloud, alcune risorse sono vendute in un piano: i provider di single sign-on e le connessioni SCIM in **Scale**; le chiavi API, le pianificazioni di reperibilità, e le regole di notifica e i riepiloghi di Slack e Microsoft Teams in **Growth**, tra gli altri. Crearne una, modificarla o attivarla richiede quel piano. Sotto di esso, la richiesta viene rifiutata con `402 Payment Required`, e il messaggio nomina il piano.
 
 Alcune impostazioni di una risorsa sono vendute in un piano allo stesso modo. Per esempio: una pagina di stato privata, che nasconde uno dei suoi elenchi, o che ha HTML, CSS o JavaScript personalizzati, report via email, iscritti via SMS, Slack, Microsoft Teams o webhook, o una lista di IP consentiti; una dashboard condivisa pubblicamente, o la sua lista di IP consentiti; la lista di IP consentiti di un modulo; i log di audit di un progetto. La guida di ciascuna, e la dashboard accanto all'impostazione, nominano il piano necessario. Un'impostazione così richiede il suo piano ogni volta che viene scritta - quando la risorsa viene creata con essa come quando viene modificata in seguito -, quindi anche una creazione che ne attiva una sotto il piano viene rifiutata con `402`. Un'impostazione lasciata al suo valore predefinito, o riportata ad esso, funziona con ogni piano: una creazione che non tocca queste impostazioni va a buon fine, e lo stesso vale per una configurazione Terraform che non le imposta.
 
@@ -163,7 +163,7 @@ Ciò che un progetto ha già resta gestibile qualunque sia il suo piano, per ese
 
 - puoi eliminare quei record;
 - puoi disattivarne uno, su una risorsa con un campo `isEnabled`, inviando `"isEnabled": false` e nient'altro;
-- puoi elencare e leggere quelli che un progetto deve ritrovare dopo che il piano scende - per disattivarli, o per vedere cosa si è fermato: provider di single sign-on, connessioni SCIM, chiavi API e le loro autorizzazioni, turni di reperibilità, e regole di notifica e riepiloghi di Slack e Microsoft Teams.
+- puoi elencare e leggere quelli che un progetto deve ritrovare dopo che il piano scende - per disattivarli, o per vedere cosa si è fermato: provider di single sign-on, connessioni SCIM, chiavi API e le loro autorizzazioni, pianificazioni di reperibilità, e regole di notifica e riepiloghi di Slack e Microsoft Teams.
 
 Le solite autorizzazioni decidono ancora chi può fare cosa, esattamente come con il piano. Leggere le altre risorse vendute da un piano, come modelli, campi personalizzati, gruppi di monitor, log di reperibilità e invii di moduli, richiede ancora il piano: leggerle significa usare la funzionalità. Le autorizzazioni di una chiave API non vengono eliminate una a una sotto **Growth**, perché eliminare un'autorizzazione di blocco darebbe più accesso alla chiave; elimina invece la chiave.
 
@@ -341,6 +341,8 @@ I `workingHours` di una regola di reperibilità e gli `activeHours` del criterio
 ```text
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
+
+I `serviceHours` di uno SLO e di una pagina di stato contengono le stesse fasce e sono vincolati ai loro giorni nel `serviceHoursTimezone`. `null` misura 24 ore su 24, e un orario che non apre mai viene rifiutato.
 
 ### Dove è stato acquistato un progetto
 

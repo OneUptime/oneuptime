@@ -53,7 +53,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
         { modelId: props.modelId },
       ),
     },
-    icon: IconProp.Graph,
+    icon: IconProp.Heartbeat,
   });
 
   overviewItems.push({
@@ -235,7 +235,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
           { modelId: props.modelId },
         ),
       },
-      icon: IconProp.List,
+      icon: IconProp.ClipboardDocumentList,
     },
     {
       link: {

@@ -33,7 +33,7 @@ Een server die antwoordt, wordt niet opnieuw gevraagd, ook niet als hij antwoord
 
 ## Voordat je begint
 
-- **Een rol die monitors kan maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
+- **Een rol die monitoren kan maken**: Projecteigenaar, Projectbeheerder, Projectlid, Monitorbeheerder of Monitorlid, of een aangepaste rol met de machtiging Create Monitor.
 - **Een sonde die UDP-poort 123 op de server kan bereiken.** Elke sonde kan een publieke tijdserver controleren. Gebruik voor een server in een privénetwerk een [aangepaste sonde](/docs/probe/custom-probe) binnen dat netwerk. Een firewall voor de server moet UDP doorlaten, niet alleen TCP, vanaf de [IP-adressen van de sondes van OneUptime Cloud](/docs/configuration/ip-addresses) of vanaf je aangepaste sonde.
 
 ## Een NTP-monitor maken
@@ -95,7 +95,7 @@ Een server die weigert de tijd te geven, stuurt in plaats daarvan een **kiss-o'-
 
 ## Monitoringcriteria
 
-Criteria bepalen wanneer de server als online, verminderd of offline telt, en of dat een incident verklaart of een waarschuwing maakt. Elk criterium controleert een of meer filters:
+Criteria bepalen wanneer de server als online, verminderd of offline telt, en of dat een incident meldt of een waarschuwing maakt. Elk criterium controleert een of meer filters:
 
 | Filter | Voorwaarden | Wat het controleert |
 | --- | --- | --- |
@@ -106,7 +106,7 @@ Criteria bepalen wanneer de server als online, verminderd of offline telt, en of
 | **NTP Response Time (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | Van het verzoek tot het antwoord. |
 | **NTP Root Dispersion (in ms)** | **Groter dan**, **Kleiner dan**, **Groter dan of gelijk aan**, **Kleiner dan of gelijk aan** | De eigen schatting van de server van zijn maximale fout. |
 
-Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of ze **Alle** moeten overeenkomen of dat **Minstens één** volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident verklaren, of een combinatie daarvan.
+Bij twee of meer filters bepaalt **Overeenkomstvoorwaarde** of ze **Alle** moeten overeenkomen of dat **Minstens één** volstaat. De **Acties** van een criterium bepalen wat het doet: de monitorstatus wijzigen, een waarschuwing maken, een incident melden, of een combinatie daarvan.
 
 ### Standaardcriteria
 
@@ -145,7 +145,7 @@ De host antwoordde dat er niets luistert op die UDP-poort (ICMP port unreachable
 :::
 
 :::details Elke NTP-monitor op één sonde toont een vergelijkbare afwijking
-De klok van de sonde wijkt af, niet die van de servers. Controleer of de host van de sonde zijn klok gesynchroniseerd houdt, of voer de monitors uit op een andere sonde.
+De klok van de sonde wijkt af, niet die van de servers. Controleer of de host van de sonde zijn klok gesynchroniseerd houdt, of voer de monitoren uit op een andere sonde.
 :::
 
 :::details De afwijking springt tussen controles

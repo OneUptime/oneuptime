@@ -14,6 +14,17 @@ pub type JsonReferenceReader = fn(&Value) -> Vec<ProjectScopedReference>;
 /// The reader of the JSON column `column` of `table`, if its value names records.
 pub fn json_reference_reader(table: &str, column: &str) -> Option<JsonReferenceReader> {
     match (table, column) {
+        ("AIAgentTaskPullRequest", "aiRunId") => Some(ai_run_id_reference),
+        ("OnCallDutyPolicyTimeLog", "onCallDutyPolicyId") => {
+            Some(time_log_on_call_policy_reference)
+        }
+        ("OnCallDutyPolicyTimeLog", "onCallDutyPolicyEscalationRuleId") => {
+            Some(time_log_escalation_rule_reference)
+        }
+        ("OnCallDutyPolicyTimeLog", "onCallDutyPolicyScheduleId") => {
+            Some(time_log_schedule_reference)
+        }
+        ("OnCallDutyPolicyTimeLog", "teamId") => Some(time_log_team_reference),
         ("CloudCostGroup", "rules") | ("CloudBudget", "filterRules") => {
             Some(cloud_cost_rule_references)
         }
@@ -444,6 +455,44 @@ fn playbook_step_references(value: &Value) -> Vec<ProjectScopedReference> {
     references
 }
 
+/// `AIAgentTaskPullRequest.aiRunId`: plain UUID column linking a PR record to an `AIRun`.
+/// Enforces that callers cannot associate a PR with another tenant's AI run.
+fn ai_run_id_reference(value: &Value) -> Vec<ProjectScopedReference> {
+    single_uuid_reference(value, "AI Run", "AIRun")
+}
+
+fn single_uuid_reference(
+    value: &Value,
+    model_name: &'static str,
+    target: &'static str,
+) -> Vec<ProjectScopedReference> {
+    resolve_reference_id(value)
+        .filter(|id| is_uuid(id))
+        .map(|id| ProjectScopedReference::new(model_name, id, target))
+        .into_iter()
+        .collect()
+}
+
+fn time_log_on_call_policy_reference(value: &Value) -> Vec<ProjectScopedReference> {
+    single_uuid_reference(value, "On-Call Policy", "OnCallDutyPolicy")
+}
+
+fn time_log_escalation_rule_reference(value: &Value) -> Vec<ProjectScopedReference> {
+    single_uuid_reference(
+        value,
+        "On-Call Policy Escalation Rule",
+        "OnCallDutyPolicyEscalationRule",
+    )
+}
+
+fn time_log_schedule_reference(value: &Value) -> Vec<ProjectScopedReference> {
+    single_uuid_reference(value, "On-Call Schedule", "OnCallDutyPolicySchedule")
+}
+
+fn time_log_team_reference(value: &Value) -> Vec<ProjectScopedReference> {
+    single_uuid_reference(value, "Team", "Team")
+}
+
 /// `SecurityPlaybookService.getDetectionRuleReferences`: each detection rule a playbook is held
 /// to (`readIdList`).
 fn detection_rule_references(value: &Value) -> Vec<ProjectScopedReference> {
@@ -694,6 +743,48 @@ mod tests {
         );
         let text = Value::String(rules.to_string());
         assert_eq!(read("SecurityPlaybook", "detectionRuleIds", &text).len(), 2);
+    }
+
+    #[test]
+    fn ai_agent_task_pull_request_ai_run_id_names_ai_run() {
+        assert_eq!(
+            named(&read("AIAgentTaskPullRequest", "aiRunId", &json!(A))),
+            vec![("AI Run", A, "AIRun", true)]
+        );
+        assert_eq!(
+            named(&read(
+                "AIAgentTaskPullRequest",
+                "aiRunId",
+                &json!({"_id": B})
+            )),
+            vec![("AI Run", B, "AIRun", true)]
+        );
+        assert!(read("AIAgentTaskPullRequest", "aiRunId", &Value::Null).is_empty());
+        assert!(read("AIAgentTaskPullRequest", "aiRunId", &json!("not-a-uuid")).is_empty());
+    }
+
+    #[test]
+    fn on_call_time_log_scalar_ids_name_project_scoped_targets() {
+        for (column, model, target) in [
+            ("onCallDutyPolicyId", "On-Call Policy", "OnCallDutyPolicy"),
+            (
+                "onCallDutyPolicyEscalationRuleId",
+                "On-Call Policy Escalation Rule",
+                "OnCallDutyPolicyEscalationRule",
+            ),
+            (
+                "onCallDutyPolicyScheduleId",
+                "On-Call Schedule",
+                "OnCallDutyPolicySchedule",
+            ),
+            ("teamId", "Team", "Team"),
+        ] {
+            assert_eq!(
+                named(&read("OnCallDutyPolicyTimeLog", column, &json!(A))),
+                vec![(model, A, target, true)]
+            );
+            assert!(read("OnCallDutyPolicyTimeLog", column, &Value::Null).is_empty());
+        }
     }
 
     #[test]

@@ -97,7 +97,7 @@ Les détails d'un équipement — son nom, sa description, son rôle, son site, 
 | --- | --- | --- |
 | Nom d'hôte | L'adresse IP ou le nom d'hôte que la sonde pingue, et interroge par SNMP dès que l'équipement a des identifiants. | Oui |
 | Nom | Un nom parlant, comme core-switch-01. Laissez-le vide et l'équipement est nommé d'après son nom d'hôte. L'API fait de même : un équipement créé sans nom est nommé d'après son nom d'hôte. | Non |
-| Site | Le [site réseau](/docs/monitor/network-sites) où se trouve l'équipement. La santé du site est agrégée à partir de ses équipements, et un site doté d'une sonde par défaut remplit la sonde ci-dessous. | Non |
+| Site | Le [site réseau](/docs/monitor/network-sites) où se trouve l'équipement. La santé du site est agrégée à partir de ses équipements et de ses moniteurs, et un site doté d'une sonde par défaut remplit la sonde ci-dessous. | Non |
 | Sonde | La sonde qui pingue cet équipement, l'interroge par SNMP quand il a des identifiants, et reçoit ses traps, son syslog et ses [enregistrements de flux](/docs/monitor/network-traffic). Elle doit joindre l'équipement directement : une sonde sur l'internet public ne peut pas joindre une adresse privée. | Oui |
 
 **Sonde** se remplit d'elle-même quand c'est possible : un projet avec exactement une sonde personnalisée commence sur celle-ci, et choisir un site la remplace par la [sonde par défaut du site](/docs/monitor/network-sites#valeurs-par-défaut-de-surveillance). Elle n'écrase jamais une sonde que vous avez choisie vous-même. Définissez une sonde par défaut sur vos sites et un équipement peut être ajouté par sa seule adresse. Un projet sans sonde à lui en est averti sous le champ : **Ajouter une sonde** à côté ouvre la boîte de dialogue de la vue d'ensemble dans un nouvel onglet, pour que le formulaire reste tel que vous l'avez laissé, et les sondes du projet viennent en premier dans la liste, sous **Vos sondes**.
@@ -180,6 +180,26 @@ Une sonde qui ne peut pas envoyer de pings se connecte à la place au port TCP `
 Des identifiants utilisables sont un jeu v1 ou v2c avec une communauté, ou un jeu v3 avec un nom d'utilisateur, trouvés par la [chaîne d'identifiants](#identifiants-snmp-et-profils-didentifiants). Un jeu vide est ignoré, si bien qu'un équipement n'est jamais interrogé avec une communauté par défaut devinée.
 
 La perte de paquets reprend la série du [moniteur Ping](/docs/monitor/ping-monitor), elle se lit donc de la même façon dans tout le produit. Le temps d'aller-retour a sa propre série, `oneuptime.monitor.ping.round.trip.time`, car sur un équipement réseau le simple temps de réponse est celui du parcours SNMP. La page **Métriques** de l'équipement trace l'utilisation des interfaces et les OID de santé ; le temps d'aller-retour de la dernière heure est tracé dans le panneau de l'équipement sur la carte.
+
+### Les équipements par site dans les graphiques
+
+Chaque métrique d'un équipement, y compris celles de ses ports, de ses OID et de ses tables SNMP, porte ces attributs :
+
+| Attribut | Ce qu'il nomme |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | L'équipement |
+| `probeId` | La sonde qui l'a interrogé |
+| `siteId`, `siteName` | Le [site](/docs/monitor/network-sites) où se trouve l'équipement |
+| `siteCode` | Le code de ce site, quand il en a un |
+
+Un seul graphique peut ainsi comparer vos sites, et un site ajouté plus tard s'y joint de lui-même. Choisissez `siteName` sous **Regrouper par** dans l'[Explorateur de métriques](/docs/telemetry/metrics-explorer) ou dans le graphique d'un tableau de bord, ou écrivez-le en [PromQL](/docs/telemetry/promql) :
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un équipement que vous déplacez compte dans son nouveau site dès sa prochaine interrogation, et un site que vous renommez continue sur une nouvelle ligne, sous son nouveau nom. `siteId` reste le même : filtrez dessus là où un nom peut changer. Un équipement sans site n'a aucun des trois.
 
 ### « SNMP failing » n'est pas « Hors service »
 
@@ -617,7 +637,7 @@ Repliés sous **Plus de champs** à la première étape, pour les analyses qui e
 | Nom | À quoi sert l'analyse, pour la distinguer des autres. La liste affiche la cible de l'analyse quand il est vide. | Vide |
 | Rechercher les noms Windows (NetBIOS) | Demander à chaque hôte sans nom système SNMP son nom NetBIOS, son nom d'ordinateur Windows, sur UDP 137. Ce nom l'emporte sur le nom DNS inverse de l'hôte. Adresses privées et sondes personnalisées seulement ; voir [Comment les équipements découverts sont nommés](#comment-les-équipements-découverts-sont-nommés). | Activé |
 | Nommer les équipements par leur nom d'hôte court | Nommer les équipements importés par la première partie d'un nom d'hôte pleinement qualifié : `core-sw-01` au lieu de `core-sw-01.corp.example.com`. | Désactivé |
-| Repeat this scan | Relancer l'analyse à intervalle, le **Intervalle de réanalyse (minutes)**, d'au moins 15 minutes, pour que la découverte continue ; voir [les règles d'import automatique](#importer-automatiquement-avec-les-règles-dimport-automatique). Les hôtes qu'une analyse répétée trouve attendent votre revue, sauf si une règle d'import automatique les reconnaît. Désactivé, l'analyse affiche **À la demande** et s'exécute à nouveau chaque fois que vous cliquez sur **Exécuter à nouveau**. | Désactivé |
+| Répéter cette analyse | Relancer l'analyse à intervalle, le **Intervalle de réanalyse (minutes)**, d'au moins 15 minutes, pour que la découverte continue ; voir [les règles d'import automatique](#importer-automatiquement-avec-les-règles-dimport-automatique). Les hôtes qu'une analyse répétée trouve attendent votre revue, sauf si une règle d'import automatique les reconnaît. Désactivé, l'analyse affiche **À la demande** et s'exécute à nouveau chaque fois que vous cliquez sur **Exécuter à nouveau**. | Désactivé |
 
 ### Notation de la cible d'analyse
 
@@ -709,13 +729,13 @@ Les hôtes Windows et Samba n'ont souvent pas d'agent SNMP ; sans cela, ils sera
 :::
 
 :::details Quand un hôte n'a pas de nom
-Un hôte listé par son adresse dans **Examiner les résultats** affiche **No name found** et un (i) à côté. Survolez le (i) ou donnez-lui le focus pour voir ce qu'a donné chaque façon de le nommer :
+Un hôte listé par son adresse dans **Examiner les résultats** affiche **Aucun nom trouvé** et un (i) à côté. Survolez le (i) ou donnez-lui le focus pour voir ce qu'a donné chaque façon de le nommer :
 
 - SNMP : l'analyse n'a pas vérifié SNMP, l'hôte n'y a pas répondu, ou il a répondu sans nom système, ou avec un nom inutilisable, comme `localhost` ou une adresse IP.
 - NetBIOS : l'option est désactivée pour l'analyse, l'analyse a tourné sur une sonde globale, l'adresse n'a pas été interrogée (une adresse publique, ou la limite d'hôtes ou de temps était atteinte), ou l'hôte n'a pas répondu sur UDP 137.
 - DNS inverse : le serveur DNS de la sonde n'a pas d'enregistrement PTR pour l'adresse, en a renvoyé un qui n'est pas un nom d'hôte valide, n'a pas répondu à temps, a échoué (SERVFAIL), a refusé la requête ou était injoignable ; ou l'adresse n'a jamais été recherchée, parce que l'analyse a manqué de temps pour les recherches de noms ou que le serveur DNS ne répondait pas du tout.
 
-La sonde recherche les noms via ses propres serveurs DNS, ceux de `/etc/resolv.conf` là où elle tourne : ceux de l'hôte pour les sondes Docker Compose fournies, le DNS du cluster pour une sonde dans Kubernetes. Ce ne sont peut-être pas les serveurs qu'interroge votre poste ; quand un hôte dont vous savez qu'il a un enregistrement PTR n'en montre aucun, exécutez `nslookup <address>` depuis le conteneur ou le pod de la sonde pour comparer. Une recherche qui dépasse le délai ou échoue est retentée une fois tant que dure le temps de l'analyse pour les recherches de noms, en interrogeant chaque serveur de noms configuré à tour de rôle (jusqu'à trois), et seul le « pas d'enregistrement PTR » du premier serveur de noms est définitif. Quand les recherches échouent encore, le message de statut de l'analyse indique pour combien d'hôtes, et une nouvelle analyse réessaie. Les noms du fichier `/etc/hosts` de la sonde sont utilisés avant d'interroger le DNS.
+La sonde recherche les noms via ses propres serveurs DNS, ceux de `/etc/resolv.conf` là où elle tourne : ceux de l'hôte pour les sondes Docker Compose fournies, le DNS du cluster pour une sonde dans Kubernetes. Ce ne sont peut-être pas les serveurs qu'interroge votre poste ; quand un hôte dont vous savez qu'il a un enregistrement PTR n'en montre aucun, exécutez `oneuptime lookup <address>` [dans le conteneur ou le pod de la sonde](/docs/probe/custom-probe#tester-depuis-lintérieur-de-la-sonde) pour voir ce que répond chacun de ses serveurs DNS. Une recherche qui dépasse le délai ou échoue est retentée une fois tant que dure le temps de l'analyse pour les recherches de noms, en interrogeant chaque serveur de noms configuré à tour de rôle (jusqu'à trois), et seul le « pas d'enregistrement PTR » du premier serveur de noms est définitif. Quand les recherches échouent encore, le message de statut de l'analyse indique pour combien d'hôtes, et une nouvelle analyse réessaie. Les noms du fichier `/etc/hosts` de la sonde sont utilisés avant d'interroger le DNS.
 :::
 
 :::details De meilleurs noms trouvés plus tard
@@ -785,7 +805,7 @@ Utilisez-en une quand :
 
 Deux choses à savoir avant d'en lancer une :
 
-- La sonde a besoin d'un environnement d'exécution qui autorise l'ICMP. Le balayage envoie ses pings avec `fping`, un seul processus pour des milliers d'adresses, et donne à chaque adresse les deux échos à une seconde d'intervalle que lui donnerait `ping`. Quand `fping` manque ou échoue, il exécute à la place le `ping` du système d'exploitation une fois par adresse, ce qui coûte plus de CPU à la sonde. `fping` a besoin de la capacité `NET_RAW` ; `ping` a besoin de cette capacité ou d'un `net.ipv4.ping_group_range` qui inclut l'utilisateur de la sonde. Les déploiements de OneUptime l'ont : `docker-compose.base.yml` et le `probeContainerSecurityContext` du chart Helm ajoutent `NET_RAW`, et l'image de la sonde installe `fping` et `iputils-ping`. Un échec ici signifie en général qu'un `securityContext` Kubernetes durci a retiré `NET_RAW`, ou qu'une image de sonde personnalisée a omis à la fois `fping` et `ping`. Une analyse ICMP n'a alors plus rien à essayer : elle échoue avec un message qui le dit, plutôt que de rapporter une plage vide. Si le ping cesse de fonctionner en cours de route, l'analyse garde les hôtes déjà confirmés et indique que la plage n'a pas été entièrement vérifiée.
+- La sonde a besoin d'un environnement d'exécution qui autorise l'ICMP. Le balayage envoie ses pings avec `fping`, un seul processus pour des milliers d'adresses, et donne à chaque adresse les deux échos à une seconde d'intervalle que lui donnerait `ping`. Quand `fping` manque ou échoue, il exécute à la place le `ping` du système d'exploitation une fois par adresse, ce qui coûte plus de CPU à la sonde. Les deux ont besoin de la capacité `NET_RAW` ou d'un `net.ipv4.ping_group_range` qui inclut l'utilisateur de la sonde (`fping` à partir de la version 5.2). Les déploiements de OneUptime ont l'un ou l'autre : `docker-compose.base.yml` ajoute la capacité, le chart Helm définit la plage, et l'image de la sonde contient les deux programmes. Un échec ici signifie en général qu'un `securityContext` Kubernetes durci empêche la sonde d'envoyer des pings, ou qu'une image de sonde personnalisée a omis à la fois `fping` et `ping`. Une analyse ICMP n'a alors plus rien à essayer : elle échoue avec un message qui le dit, plutôt que de rapporter une plage vide. Si le ping cesse de fonctionner en cours de route, l'analyse garde les hôtes déjà confirmés et indique que la plage n'a pas été entièrement vérifiée.
 - Tout ce qu'elle trouve est importé comme équipement interrogé par sonde sans identifiants, pingué par la sonde de l'analyse dès sa première interrogation. Ajoutez des identifiants, sur l'équipement ou comme profil sur lui ou sur son site, dès que vous les avez, et la sonde commence aussi à interroger l'équipement.
 
 Une analyse ICMP ne trouve que les hôtes qui répondent à l'écho ICMP. Les hôtes qui rejettent le ping (les hôtes Windows par défaut, et souvent les VLAN de gestion) lui restent invisibles même quand ils répondent au SNMP. Une analyse SNMP couvre ce cas : quand sa passe de ping ne trouve aucun répondant SNMP, elle revient interroger les adresses silencieuses par SNMP aussi. Si vous attendez des équipements gérés dans une plage et qu'une analyse ICMP revient vide, passez sa **Méthode d'analyse** à **SNMP**.
@@ -1221,11 +1241,7 @@ Une [connexion Meraki](/docs/monitor/network-traffic#cisco-meraki-sans-netflow) 
 
 L'aperçu de l'équipement a une carte **Connecté à** qui nomme le commutateur, le port et le VLAN. Un commutateur, un routeur ou un pare-feu qui signale ses voisins via LLDP ou CDP les y liste à la place : son propre port, le voisin (un lien quand c'est un équipement d'ici) et le port à l'autre bout, avec **Ouvrir la carte** à côté. Sur la carte, le panneau de l'équipement montre la même chose sous **Connecté à**, et le panneau du lien indique qu'il a été appris de la table de commutation du commutateur. La vue parent-enfant dessine l'équipement sous son commutateur. Un lien que vous avez dessiné à la main sous **Liens d'équipements** pour la même paire fusionne avec le lien appris au lieu de le doubler : le port appris remplace un port mal saisi, et un parent que vous avez défini sur le lien dessiné à la main est conservé.
 
-![Vue parent-enfant de la topologie dessinant une caisse seulement pinguée sous son commutateur via un lien appris](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Le panneau du lien expliquant que le commutateur a appris l'adresse MAC de l'équipement sur le port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La carte Connecté à de l'aperçu d'un équipement, qui nomme le commutateur, le port et le VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vue parent-enfant : deux caisses et une caméra qui ne répondent qu'au ping, sous leur commutateur, reliées par des liens appris en pointillés](screen:network-learned-link)
 
 ## Bonnes pratiques
 

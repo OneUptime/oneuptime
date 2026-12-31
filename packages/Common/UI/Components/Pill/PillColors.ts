@@ -224,6 +224,35 @@ export function getPillDotStyle(colors: PillColors): PillStyle {
   };
 }
 
+// What a sign needs against what is behind it (WCAG 2.2, 1.4.11).
+const SIGN_CONTRAST: number = 3;
+
+/*
+ * A dot that stands alone, as the mark on an icon of a collapsed side menu.
+ * With no words beside it to carry its meaning it is a sign, and must be
+ * seen: the stock yellow, right in a pill, has 1.6:1 on white. The nearest
+ * shade that reads, so it is still the pill's colour.
+ */
+export function getPillLoneDotStyle(
+  color: Color | string | null | undefined,
+): PillStyle {
+  const rgb: RGB = parseColor(color) || FALLBACK_COLOR;
+  const dotOn: (surface: RGB) => string = (surface: RGB): string => {
+    return toHex(
+      getReadableShade({
+        color: rgb,
+        background: surface,
+        minimumContrast: SIGN_CONTRAST,
+      }),
+    );
+  };
+
+  return {
+    backgroundColor: dotOn(LIGHT_THEME.surface),
+    "--ou-pill-dark-dot": dotOn(DARK_THEME.surface),
+  };
+}
+
 /*
  * A hollow dot: a ring of the colour with nothing inside, a light that is
  * off. A Paused pill (PillTone.Paused) draws it, so a state someone switched

@@ -33,7 +33,7 @@ Et team eier en vaktplan når det står på vaktplanens side **Eiere**. Vaktplan
 | En blek stolpe | En vakt i fortiden. |
 | En stolpe merket **⇄** | En overstyring: noen dekker en vakt. Den smale banen under den nevner personen hvis vakt dekkes, gjennomstreket. |
 | En tynn stolpe med navnet på en policy | Flere vaktpolicyer bruker denne vaktplanen, og den policyen har en egen overstyring: Den varsler denne personen, mens de andre varsler den som har vakt på raden. |
-| En skravert gul blokk | Et hull i dekningen: ingen har vakt. Et varsel som eskalerer til den vaktplanen, varsler da ingen. En vaktplan som bare dekker lagenes aktive timer, har hull bare innenfor de timene. |
+| En skravert gul blokk | Et hull i dekningen: ingen har vakt. Et varsel som eskalerer til den vaktplanen, varsler da ingen. En vaktplan som bare dekker lagenes aktive timer, har hull bare innenfor de timene. Klikk på den og velg **Rediger vaktplanlag** for å fylle hullet: en overstyring endrer bare hvem som har en vakt, og et hull har ingen. |
 | Den røde streken | Nå. |
 | Linjen under navnet på en vaktplan | Hvem som har vakt nå, eller **Ingen på vakt nå**. En vaktplan utenfor [vakttidene](/docs/on-call/schedules#vakttider) sine viser **Utenfor vakttid**. |
 
@@ -53,7 +53,7 @@ Under rutenettet viser **På vakt denne uken** (**På vakt denne måneden** i m�
 ## Finn en vaktplan eller en person
 
 - **Søk** finner navn på vaktplaner, navn på team og personene som har vakt.
-- Teamfilteret snevrer visningen inn til ett team eller til **Mine team**; **Tidsplaner jeg er med i** beholder bare vaktplanene du er en del av.
+- Teamfilteret snevrer visningen inn til ett team eller til **Mine team**; **Vaktplaner jeg er med i** beholder bare vaktplanene du er en del av.
 - Klikk på **uten noen på vakt nå** eller **med hull i dekningen denne uken** (**med hull i dekningen denne måneden** i månedsvisningen) over rutenettet for å se bare de vaktplanene. Klikk igjen for å se alle. En vaktplan utenfor vakttid telles ikke med i noen av dem.
 - Klikk på en person under rutenettet, eller på en av personens stolper, for å utheve alle vaktene til personen. **Fjern utheving** opphever det, og **Fjern filtre** tilbakestiller søket og filtrene.
 

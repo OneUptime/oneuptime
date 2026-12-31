@@ -31,6 +31,7 @@ use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::call_keypad::DomainKeypadAnswers;
 use ou_domain_incidents::on_call_duty::DomainOnCallDuty;
 use ou_domain_incidents::policy_runs::run_starter::RunTeller;
+use ou_domain_incidents::responders::Responders;
 use ou_domain_incidents::state::IncidentsDomainState;
 use ou_domain_platform::ai_answers::DashboardAnswers;
 use ou_domain_platform::data_security::actions::ask_ai::AskAiButtons;
@@ -249,7 +250,12 @@ impl SharedWiring {
         );
         let workflow_engine = crate::workflow::engine(parts, Arc::clone(&ai.ai_service));
         let workflow_approvals: Arc<dyn WorkflowApprovalPresses> = Arc::new(
-            WorkflowApprovals::new(parts.database.service(), Arc::clone(&workflow_engine)),
+            WorkflowApprovals::new(parts.database.service(), Arc::clone(&workflow_engine))
+                .with_server_products(ou_db_pg::server_products::ServerProducts::from_env(
+                    parts.database.service(),
+                    parts.env,
+                    &mut Vec::new(),
+                )),
         );
         let (platform, platform_wiring) = crate::platform::build_state(
             parts,
@@ -257,6 +263,7 @@ impl SharedWiring {
             Arc::clone(&code_tasks),
             incidents.public_note_approvals(),
             Arc::clone(&workflow_approvals),
+            Arc::clone(&incidents.state) as Arc<dyn Responders>,
         );
         let mut wiring = Self {
             ai,

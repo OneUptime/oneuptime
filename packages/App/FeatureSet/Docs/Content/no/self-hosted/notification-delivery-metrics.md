@@ -29,7 +29,7 @@ Hver melding teller i `notification.send.count`, på hver kanal, ikke bare vaktt
 
 ## Slå dem på
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
+Ingenting sendes før OneUptime har en OpenTelemetry-eksportør: uten en holder hver tjeneste bare totalene for målingene i minnet til den starter på nytt, høyst 5 000 serier per måling. Pek den mot et OneUptime-prosjekt, med en Server-[inntaksnøkkel](/docs/telemetry/ingestion-keys) fra det prosjektet, eller mot en hvilken som helst backend som tar imot OTLP over HTTP. Med eller uten eksportør teller siden Levering under OneUptime-tilstand i Admin Dashboard meldingene til alle prosjekter det siste døgnet, og hvorfor de mislyktes.
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ Statuser kommer bare der leverandøren kan melde dem:
 
 ### Tid til sending
 
-`notification.time_to_send` løper fra en tilkallings utløser til leverandøren tar imot varslingen. Den måler bare varslingene som forfaller når tilkallingen starter: personene i den første eskaleringsregelen, etter vaktreglene deres som ikke venter på noe, og ethvert nivå tilkallingen går videre til med en gang fordi den ikke nådde noen. Ventetider som vaktkonfigurasjonen ber om, er ikke plattformens forsinkelse, så de er utelatt: de står i [sendeforsinkelse](#sendeforsinkelse). Bare varslinger som leverandøren tok imot, måles; en feil vises i `notification.send.count`.
+`notification.time_to_send` løper fra en tilkallings utløser til leverandøren tar imot varslingen. Den måler bare varslingene som forfaller når tilkallingen starter: personene i den første eskaleringsregelen, etter de trinnene i deres «Slik når man meg» som ikke venter på noe, og ethvert nivå tilkallingen går videre til med en gang fordi den ikke nådde noen. Ventetider som vaktkonfigurasjonen ber om, er ikke plattformens forsinkelse, så de er utelatt: de står i [sendeforsinkelse](#sendeforsinkelse). Bare varslinger som leverandøren tok imot, måles; en feil vises i `notification.send.count`.
 
 | Attributt | Verdier |
 | --- | --- |

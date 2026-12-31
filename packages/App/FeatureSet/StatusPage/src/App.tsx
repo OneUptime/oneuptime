@@ -3,6 +3,7 @@ import PageMap from "./Utils/PageMap";
 import RouteMap, { RouteUtil } from "./Utils/RouteMap";
 import StatusPageUtil from "./Utils/StatusPage";
 import type { ManageLinkChannels } from "./Pages/Subscribe/ManageLinkRequestPage";
+import type { StatusPageReportsSettings } from "./Pages/Subscribe/SubscribePageUtils";
 import {
   executeStatusPageCustomJavaScript,
   getPermittedStatusPageCustomization,
@@ -205,6 +206,10 @@ const App: () => JSX.Element = () => {
    */
   const [subscribeWithSignInEmail, setSubscribeWithSignInEmail] =
     useState<boolean>(false);
+  // The reports the page emails (statusPage.reports), none if it sends none.
+  const [reports, setReports] = useState<StatusPageReportsSettings | null>(
+    null,
+  );
   const [statusPageName, setStatusPageName] = useState<string>("");
   const [statusPageLogoFileId, setStatusPageLogoFileId] = useState<string>("");
   // The logo made for the dark theme, shown instead while the page is dark.
@@ -359,6 +364,13 @@ const App: () => JSX.Element = () => {
             masterpage || {},
             "statusPage.limitSubscribersToPrivateUsers",
           ) === true;
+
+        setReports(
+          (JSONFunctions.getJSONValueInPath(
+            masterpage || {},
+            "statusPage.reports",
+          ) as StatusPageReportsSettings | null) || null,
+        );
 
         // A page that takes only its private users takes only their email.
         setSubscribeWithSignInEmail(limitSubscribersToPrivateUsers);
@@ -688,6 +700,7 @@ const App: () => JSX.Element = () => {
                 onLoadComplete={() => {
                   onPageLoadComplete();
                 }}
+                reports={reports}
                 enableEmailSubscribers={enableEmailSubscribers}
                 enableSMSSubscribers={enableSMSSubscribers}
                 enableSlackSubscribers={enableSlackSubscribers}
@@ -747,6 +760,7 @@ const App: () => JSX.Element = () => {
                 allowSubscribersToChooseEventTypes={
                   allowSubscriberToChooseEventTypes
                 }
+                reports={reports}
                 enableEmailSubscribers={enableEmailSubscribers}
                 enableSMSSubscribers={enableSMSSubscribers}
                 enableSlackSubscribers={enableSlackSubscribers}
@@ -772,6 +786,7 @@ const App: () => JSX.Element = () => {
                 allowSubscribersToChooseEventTypes={
                   allowSubscriberToChooseEventTypes
                 }
+                reports={reports}
                 enableEmailSubscribers={enableEmailSubscribers}
                 enableSMSSubscribers={enableSMSSubscribers}
                 enableSlackSubscribers={enableSlackSubscribers}
@@ -935,6 +950,7 @@ const App: () => JSX.Element = () => {
                 allowSubscribersToChooseEventTypes={
                   allowSubscriberToChooseEventTypes
                 }
+                reports={reports}
                 enableEmailSubscribers={enableEmailSubscribers}
                 enableSMSSubscribers={enableSMSSubscribers}
                 enableSlackSubscribers={enableSlackSubscribers}
@@ -964,6 +980,7 @@ const App: () => JSX.Element = () => {
                 allowSubscribersToChooseEventTypes={
                   allowSubscriberToChooseEventTypes
                 }
+                reports={reports}
                 enableEmailSubscribers={enableEmailSubscribers}
                 enableSMSSubscribers={enableSMSSubscribers}
                 enableSlackSubscribers={enableSlackSubscribers}
@@ -993,6 +1010,7 @@ const App: () => JSX.Element = () => {
                 allowSubscribersToChooseEventTypes={
                   allowSubscriberToChooseEventTypes
                 }
+                reports={reports}
                 enableEmailSubscribers={enableEmailSubscribers}
                 enableSMSSubscribers={enableSMSSubscribers}
                 enableSlackSubscribers={enableSlackSubscribers}

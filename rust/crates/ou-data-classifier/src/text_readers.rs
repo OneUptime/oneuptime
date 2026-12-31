@@ -530,6 +530,7 @@ pub fn walk_json_prefix(
     max_depth: usize,
 ) -> JsonWalk {
     let mut stack: Vec<JsonFrame> = Vec::new();
+    let mut excess_depth: usize = 0;
     let mut records = 0;
     let mut index = 0;
     let mut root_is_array = false;
@@ -577,7 +578,12 @@ pub fn walk_json_prefix(
             continue;
         }
         if code == 123 || code == 91 {
-            // { or [
+            // { or [ — stop pushing frames and cloning paths once max_depth is reached.
+            if excess_depth > 0 || stack.len() >= max_depth {
+                excess_depth += 1;
+                index += 1;
+                continue;
+            }
             let path = value_path(&stack);
             if stack.is_empty() {
                 root_is_array = code == 91;
@@ -594,6 +600,11 @@ pub fn walk_json_prefix(
         }
         if code == 125 || code == 93 {
             // } or ]
+            if excess_depth > 0 {
+                excess_depth -= 1;
+                index += 1;
+                continue;
+            }
             stack.pop();
             index += 1;
             if stack.is_empty() {
@@ -606,16 +617,20 @@ pub fn walk_json_prefix(
         }
         if code == 44 {
             // ,
-            if let Some(top) = stack.last_mut().filter(|top| !top.is_array) {
-                top.expecting_key = true;
+            if excess_depth == 0 {
+                if let Some(top) = stack.last_mut().filter(|top| !top.is_array) {
+                    top.expecting_key = true;
+                }
             }
             index += 1;
             continue;
         }
         if code == 58 {
             // :
-            if let Some(top) = stack.last_mut().filter(|top| !top.is_array) {
-                top.expecting_key = false;
+            if excess_depth == 0 {
+                if let Some(top) = stack.last_mut().filter(|top| !top.is_array) {
+                    top.expecting_key = false;
+                }
             }
             index += 1;
             continue;
@@ -626,6 +641,10 @@ pub fn walk_json_prefix(
                 // Cut inside a string: what it held is not whole, and is not read.
                 break;
             };
+            if excess_depth > 0 {
+                index = end + 1;
+                continue;
+            }
             let raw = text.slice(index + 1, end.min(index + 1 + MAX_FIELD_VALUE_LENGTH));
             let value = decode_json_string(raw);
             if let Some(top) = stack
@@ -646,6 +665,10 @@ pub fn walk_json_prefix(
                 // A number at the very end may have been cut.
                 break;
             }
+            if excess_depth > 0 {
+                index = end;
+                continue;
+            }
             (text_value(text.slice(index, end.min(index + 64))), end)
         } else if text.starts_with_at("true", index) {
             (FieldValue::Bool(true), index + 4)
@@ -657,6 +680,10 @@ pub fn walk_json_prefix(
             // Not JSON from here on.
             break;
         };
+        if excess_depth > 0 {
+            index = next;
+            continue;
+        }
         // A value in a key's place is no value.
         let in_key_place = stack
             .last()
@@ -939,13 +966,22 @@ fn clean_yaml_scalar(value: JsStr<'_>) -> JsStr<'_> {
     unquote(cleaned)
 }
 
+/// Maximum YAML indentation frames kept on the reader stack.
+const MAX_YAML_DEPTH: usize = 32;
+/// Maximum UTF-16 length of a joined YAML path to prevent quadratic path-cloning OOM.
+const MAX_YAML_PATH_LENGTH: usize = 1024;
+
 fn join_path(parent: &JsString, key: JsStr<'_>) -> JsString {
     if parent.as_js().is_empty() {
-        return JsString::from(key);
+        return JsString::from(key.slice_to(key.len().min(MAX_YAML_PATH_LENGTH)));
+    }
+    if parent.as_js().len() >= MAX_YAML_PATH_LENGTH {
+        return parent.clone();
     }
     let mut path = parent.clone();
     path.push_str(".");
-    path.push(key);
+    let remaining = MAX_YAML_PATH_LENGTH.saturating_sub(path.as_js().len());
+    path.push(key.slice_to(key.len().min(remaining)));
     path
 }
 
@@ -1009,11 +1045,13 @@ impl YamlReader {
         });
         self.pairs += 1;
         if rest.is_empty() || rest.starts_with("&") {
-            self.stack.push(YamlFrame {
-                indent,
-                path,
-                is_list_item: false,
-            });
+            if self.stack.len() < MAX_YAML_DEPTH {
+                self.stack.push(YamlFrame {
+                    indent,
+                    path,
+                    is_list_item: false,
+                });
+            }
             return true;
         }
         if rest.starts_with("|") || rest.starts_with(">") {
@@ -1060,13 +1098,17 @@ pub fn read_yaml(text: JsStr<'_>, is_truncated: bool) -> StructuredRead {
         if content == "-" || content.starts_with("- ") {
             let parent = reader.parent_path(indent, true);
             let mut item_path = parent;
-            item_path.push_str("[]");
+            if item_path.as_js().len() + 2 <= MAX_YAML_PATH_LENGTH {
+                item_path.push_str("[]");
+            }
             let item = content.slice_from(1).trim();
-            reader.stack.push(YamlFrame {
-                indent,
-                path: item_path.clone(),
-                is_list_item: true,
-            });
+            if reader.stack.len() < MAX_YAML_DEPTH {
+                reader.stack.push(YamlFrame {
+                    indent,
+                    path: item_path.clone(),
+                    is_list_item: true,
+                });
+            }
             if item.is_empty() {
                 return true;
             }
@@ -1461,5 +1503,26 @@ mod tests {
         assert!(markup_to_text(js("<!-- open comment").as_js(), true)
             .to_string()
             .contains("open comment"));
+
+        // R4-SANDBOX-004: deeply nested JSON prefix & deeply indented YAML remain bounded.
+        let deep_json = format!(
+            "{}\"secret\":\"v\"{}",
+            "{\"a\":".repeat(500),
+            "}".repeat(500)
+        );
+        let parsed_json = read_json(js(&deep_json).as_js(), true, false);
+        assert!(parsed_json.collector.fields().len() <= 5);
+
+        let mut deep_yaml = String::new();
+        for depth in 0..200 {
+            deep_yaml.push_str(&" ".repeat(depth * 2));
+            deep_yaml.push_str("long_yaml_segment_name:\n");
+        }
+        deep_yaml.push_str(&" ".repeat(400));
+        deep_yaml.push_str("leaf: val\n");
+        let parsed_yaml = read_yaml(js(&deep_yaml).as_js(), false);
+        for field in parsed_yaml.collector.fields() {
+            assert!(field.path.as_js().len() <= MAX_YAML_PATH_LENGTH);
+        }
     }
 }

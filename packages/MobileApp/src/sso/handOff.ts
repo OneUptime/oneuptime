@@ -32,16 +32,22 @@
  * started with a link that carries the session.
  */
 
-import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as Crypto from "expo-crypto";
 import { fetchServerHandsBackSsoCodes } from "../api/sso";
+import {
+  SECURE_ITEM_KEYS,
+  deleteSecureItem,
+  getSecureItem,
+  setSecureItem,
+  type SecureItemKey,
+} from "../storage/secureStore";
 
 /*
  * Deliberately a literal here and in the tests: the on-disk contract
  * between one build and the next.
  */
-export const PENDING_SSO_HAND_OFF_STORAGE_KEY: string =
-  "oneuptime_sso_hand_off";
+export const PENDING_SSO_HAND_OFF_STORAGE_KEY: SecureItemKey =
+  SECURE_ITEM_KEYS.SSO_HAND_OFF;
 
 // As long as the server keeps a sign-in's start (MOBILE_SSO_FLOW_TTL_SECONDS).
 export const SSO_HAND_OFF_TTL_MS: number = 15 * 60 * 1000;
@@ -160,7 +166,7 @@ export async function startSsoHandOff(data: {
   cachedHandOff = handOff;
 
   try {
-    await AsyncStorage.setItem(
+    await setSecureItem(
       PENDING_SSO_HAND_OFF_STORAGE_KEY,
       JSON.stringify(handOff),
     );
@@ -226,7 +232,7 @@ export async function readPendingSsoHandOff(): Promise<PendingSsoHandOff | null>
   let raw: string | null = null;
 
   try {
-    raw = await AsyncStorage.getItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
+    raw = await getSecureItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
   } catch {
     return getCachedPendingSsoHandOff();
   }
@@ -256,7 +262,7 @@ export async function clearPendingSsoHandOff(): Promise<void> {
   cachedHandOff = null;
 
   try {
-    await AsyncStorage.removeItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
+    await deleteSecureItem(PENDING_SSO_HAND_OFF_STORAGE_KEY);
   } catch {
     // Expires on its own, and is no use to anybody without the server's code.
   }

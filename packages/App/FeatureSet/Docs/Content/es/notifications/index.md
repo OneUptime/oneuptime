@@ -14,13 +14,13 @@ OneUptime te contacta de dos maneras. Te avisa cuando un incidente o una alerta 
 
 ```mermaid title="Dos maneras en que OneUptime te contacta, con los mismos métodos"
 flowchart TB
-    page["Un incidente o una<br/>alerta te avisa<br/>estando de guardia"] --> rules["Tus reglas de guardia"]
+    page["Un incidente o una<br/>alerta te avisa<br/>estando de guardia"] --> rules["Cómo contactarme"]
     owned["Algo le pasa a un<br/>registro que es tuyo"] --> settings["Tus ajustes de<br/>notificaciones"]
     rules --> methods["Tus métodos verificados:<br/>correo, teléfono,<br/>push, chat"]
     settings --> methods
 ```
 
-- Una política de guardia te avisa cuando una de sus reglas de escalado te nombra a ti, a un equipo del que formas parte o un calendario en el que estás de guardia. Tus reglas de guardia deciden entonces qué métodos tuyos prueba OneUptime, y después de cuánto tiempo.
+- Una política de guardia te avisa cuando una de sus reglas de escalado te nombra a ti, a un equipo del que formas parte o una programación en la que estás de guardia. «Cómo contactarme» decide entonces qué métodos tuyos prueba OneUptime, y después de cuánto tiempo.
 - Cuando algo le pasa a un registro que es tuyo, o a tus turnos, tus ajustes de notificaciones deciden por qué canales va la novedad.
 - En ambos casos, OneUptime solo usa métodos que has verificado, en el proyecto del que viene el aviso o la novedad.
 

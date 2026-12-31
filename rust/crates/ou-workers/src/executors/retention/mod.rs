@@ -202,7 +202,7 @@ pub(super) const AI_RUN_PURGED_BY_AGE: &str = concat!(
     r#" AND ("AIRun"."conversationId" IS NULL OR EXISTS (SELECT 1 FROM "AIConversation" "chat" WHERE "chat"."_id" = "AIRun"."conversationId" AND "chat"."updatedAt" < $1))"#,
     r#" AND NOT EXISTS (SELECT 1 FROM "AIRun" "turn" WHERE ("turn"."_id" = COALESCE("AIRun"."codeTaskId", "AIRun"."_id") OR "turn"."codeTaskId" = COALESCE("AIRun"."codeTaskId", "AIRun"."_id"))"#,
     r#" AND ("turn"."updatedAt" >= $1 OR "turn"."status" NOT IN ('Completed', 'NoFixFound', 'Error', 'Cancelled', 'Stale')"#,
-    r#" OR EXISTS (SELECT 1 FROM "AIAgentTaskPullRequest" "pullRequest" WHERE "pullRequest"."aiRunId" = "turn"."_id""#,
+    r#" OR EXISTS (SELECT 1 FROM "AIAgentTaskPullRequest" "pullRequest" WHERE "pullRequest"."aiRunId" = "turn"."_id" AND "pullRequest"."projectId" = "turn"."projectId""#,
     r#" AND ("pullRequest"."pullRequestState" = 'open' OR "pullRequest"."productionStatus" IN ('AwaitingDeploy', 'Watching'))"#,
     r#" AND "pullRequest"."deletedAt" IS NULL))))"#,
 );

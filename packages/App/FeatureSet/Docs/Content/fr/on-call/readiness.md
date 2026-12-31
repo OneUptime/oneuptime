@@ -30,7 +30,7 @@ Un intervenant est toute personne qu'une politique d'astreinte peut alerter : un
 
 | Statut | Ce qu'il signifie |
 | --- | --- |
-| **Prêt** | La personne a une méthode vérifiée sur un canal que le projet a activé, et une règle qui fonctionne pour chaque gravité, sur chaque onglet de ses règles d'astreinte. |
+| **Prêt** | La personne a une méthode vérifiée sur un canal que le projet a activé, et une règle qui fonctionne pour chaque gravité, sur chaque onglet de son « Comment me joindre ». |
 | **À configurer** | La personne est joignable, mais certaines gravités n'ont aucune règle qui fonctionne, ou les dernières alertes envoyées à l'une de ses méthodes n'ont pas été livrées. La ligne compte ces lacunes, ou indique **Non livré**. |
 | **Injoignable** | Rien ne la joint : aucune méthode vérifiée, chaque méthode vérifiée est sur un canal que le projet a désactivé ou ses dernières alertes n'ont pas été livrées, ou elle n'est pas membre du projet. |
 
@@ -56,7 +56,7 @@ Au-dessus de la liste, les tuiles comptent **Intervenants**, **Prêt**, **À con
 | **Statut** | **Prêt**, **Injoignable**, le nombre de lacunes de la personne, ou **Non livré**. |
 | **Canaux** | Un segment par canal : plein pour une méthode vérifiée, creux pour une méthode pas encore vérifiée. |
 | **Couverture** | Combien de gravités ont une règle, sur chaque onglet, sur le total. |
-| **Joint via** | Comment les politiques la joignent : chaque équipe qui l'alerte par une règle d'escalade, par son nom, ou **Direct**, **Planification** ou **Remplacement**. |
+| **Joint via** | Comment les politiques la joignent : chaque équipe qui l'alerte par une règle d'escalade, par son nom, ou **Direct**, **Planning** ou **Remplacement**. |
 
 **Couverture** sur une ligne montre les méthodes de notification de la personne, pourquoi elle a son statut, et une grille de chaque gravité avec ou sans règle. L'entonnoir filtre la liste par **Intervenant**, **Statut**, **Équipe** ou **Joint via**. La réponse peut dater d'une minute : **Actualiser** la recalcule.
 

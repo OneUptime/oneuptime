@@ -106,11 +106,11 @@ const ALLOWED_DIFFERENCES = {
   ONEUPTIME_SECRET: ["app", "ingress"],
   ENCRYPTION_SECRET: ["app", "ingress"],
   DATABASE_PASSWORD: ["app", "ingress"],
-  CLICKHOUSE_PASSWORD: ["app", "ingress"],
-  VALKEY_PASSWORD: ["app", "ingress"],
-  REDIS_PASSWORD: ["app", "ingress"],
+  CLICKHOUSE_PASSWORD: ["app"],
+  VALKEY_PASSWORD: ["app"],
+  REDIS_PASSWORD: ["app"],
   REGISTER_PROBE_KEY: ["app", "probe-1"],
-  GLOBAL_RUNNER_KEY: ["app", "ingress"],
+  GLOBAL_RUNNER_KEY: ["app"],
   PROBE_KEY: ["probe-1"],
   ONEUPTIME_RUNNER_KEY: ["global-runner"],
   /*
@@ -118,7 +118,7 @@ const ALLOWED_DIFFERENCES = {
    * in config.env. A placeholder is never a default in the quickstart:
    * without a token in .env, the app makes one of its own and logs it.
    */
-  ONEUPTIME_SETUP_TOKEN: ["app", "ingress"],
+  ONEUPTIME_SETUP_TOKEN: ["app"],
   /*
    * The full install's probe is on the server's network, and reaches
    * OneUptime at localhost. The quickstart's is on the quickstart's own
@@ -874,7 +874,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
     });
     expect(valkey.volumes).toEqual([
       "valkey:/data",
-      "server-secrets:/run/oneuptime-secrets:ro",
+      "valkey-secrets:/run/oneuptime-secrets:ro",
     ]);
     expect(valkey.healthcheck).toEqual({
       test: [

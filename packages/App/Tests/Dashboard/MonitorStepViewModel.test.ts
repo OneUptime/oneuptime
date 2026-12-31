@@ -47,6 +47,7 @@ import {
 } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import { formatDictionaryFilterSentence } from "Common/UI/Components/Dictionary/DictionaryFilterSentence";
 import { createTranslator, Translator } from "Common/Types/Translator";
+import { readDashboardLocale } from "Common/Tests/Helpers/DashboardLocales";
 import MonitorStepViewModel, {
   MonitorStepViewRow,
   MonitorStepViewValueType,
@@ -1778,6 +1779,29 @@ describe("MonitorStepViewModel.getRows — metric-backed monitors", () => {
       expect(row?.title).toBe("Time Range");
       expect(typeof row?.value).toBe("string");
       expect((row?.value as string).length).toBeGreaterThan(0);
+    },
+  );
+
+  /*
+   * #22195: the page showed the stored value, "Past 30 Minutes", in every
+   * language.
+   */
+  it.each(METRIC_MONITOR_TYPES)(
+    "names a %s monitor's rolling window in the reader's language",
+    (monitorType: MonitorType) => {
+      const row: MonitorStepViewRow = getRow(monitorType, "rollingTime")!;
+      const german: Record<string, string> = readDashboardLocale("de");
+
+      expect(Object.values(RollingTime)).toContain(row.value);
+      expect(
+        MonitorStepViewModel.translateRowValue(
+          row,
+          row.value,
+          (text: string): string | undefined => {
+            return german[text];
+          },
+        ),
+      ).toMatch(/^Letzte/);
     },
   );
 

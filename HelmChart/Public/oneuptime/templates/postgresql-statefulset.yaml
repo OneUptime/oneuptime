@@ -41,6 +41,9 @@ spec:
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
       {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" .Values.postgresql.primary.podSecurityContext "User" "postgres" "Image" (include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag)))) "Indent" 6) }}
       {{- if .Values.imagePullSecrets }}
       imagePullSecrets:
@@ -64,7 +67,7 @@ spec:
       - name: check-data-version
         image: {{ include "oneuptime.imageReference" (dict "Values" .Values "Key" "postgres" "Default" (printf "%s:%s" .Values.postgresql.image.repository (toString .Values.postgresql.image.tag))) | quote }}
         imagePullPolicy: {{ .Values.postgresql.image.pullPolicy }}
-        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.postgresql.primary.containerSecurityContext "Indent" 8) }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" .Values.postgresql.primary.containerSecurityContext "Pod" .Values.postgresql.primary.podSecurityContext "User" "postgres" "Root" true "Indent" 8) }}
         terminationMessagePolicy: FallbackToLogsOnError
         command:
           - sh
@@ -107,7 +110,7 @@ spec:
           - "config_file=/etc/postgresql/postgresql.conf"
           - "-c"
           - "hba_file=/etc/postgresql/pg_hba.conf"
-        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" .Values.postgresql.primary.containerSecurityContext "Indent" 8) }}
+        {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" .Values.postgresql.primary.containerSecurityContext "Pod" .Values.postgresql.primary.podSecurityContext "User" "postgres" "Root" true "Indent" 8) }}
         ports:
         - name: postgresql
           containerPort: 5432
@@ -133,7 +136,7 @@ spec:
         - name: PGDATA
           value: "/var/lib/postgresql/data/data"
         - name: POSTGRES_INITDB_ARGS
-          value: "--auth-host=md5"
+          value: "--auth-host=scram-sha-256"
         {{- $pgSp := (.Values.postgresql.primary).startupProbe | default dict }}
         {{- if ne $pgSp.enabled false }}
         startupProbe:

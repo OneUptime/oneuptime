@@ -106,6 +106,7 @@ export default class McpOAuthToken extends BaseModel {
     title: "Token Hash",
     description: "SHA-256 digest of the credential; the lookup key",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public tokenHash?: string = undefined;
 

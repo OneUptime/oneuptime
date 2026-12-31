@@ -162,6 +162,8 @@ const MonitorUptimeGraph: FunctionComponent<ComponentProps> = (
         // Of it, what a pause left out, and what paused the monitor (#11433).
         pausedSeconds: bucket.pausedSeconds,
         pausedBy: bucket.pausedBy,
+        // The day's time inside the page's service hours, if it has any (#1599).
+        serviceSeconds: bucket.serviceSeconds,
         statusDurations: bucket.statusDurations.map(
           (duration: UptimeStatusDuration): StatusDuration => {
             const statusId: string = duration.monitorStatusId.toString();

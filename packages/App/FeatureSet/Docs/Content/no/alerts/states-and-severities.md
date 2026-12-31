@@ -78,10 +78,33 @@ Dra en rad etter håndtaket for å flytte den; den nye rekkefølgen lagres når 
 
 En tilstand du legger til, har ikke noe flagg, så plassen er betydningen. Sett et begrensningstrinn mellom **Bekreftet** og **Løst** og et triagetrinn over **Bekreftet**. En tilstand under **Løst** teller som løst overalt.
 
-Du flytter et varsel til en egen tilstand fra menyen **⋯** i toppen av varselet, under **Endre tilstand til**, som viser hver tilstand etter den nåværende. Bekreftelsen har tittelen **Merk varsel som {{state}}**, med navnet på tilstanden i.
+Du flytter et varsel til en egen tilstand fra toppen av varselet. Når varselet er bekreftet, er hovedknappen den neste tilstanden i rekkefølgen din, **Merk som {{state}}**, med **Løs** ved siden av, og pilen på hovedknappen viser hver annen tilstand etter den nåværende, under **Endre tilstand til**. Bekreftelsen har tittelen **Merk varsel som {{state}}**, med navnet på tilstanden i.
 
 > [!NOTE]
 > På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre varseltilstander og alvorlighetsgrader. Alle planer kan lese dem, bruke dem og slette en tilstand du har lagt til.
+
+## Begrens en tilstand til noen varsler
+
+Noen trinn hører til én type varsel: "Fornyelse bestilt" betyr noe for et sertifikat som utløper, og ingenting for en full disk. Gi en slik tilstand en etikett, så tilbys den bare på varsler som har den etiketten.
+
+:::steps
+### Sett etikett på varslene
+
+Gå til **Varsler → Regler → Etikettregler**, og opprett en regel. Velg i trinnet **Treff** **Bare varsler som oppfyller betingelsene**, og sett betingelsen til **Monitortype**, **Er lik**, **SSL-sertifikat**. Velg i trinnet **Etiketter** etiketten som skal legges til. En regel kan like gjerne treffe en enkelt monitor eller etikettene til en monitor: se [Etikett- og eierregler](/docs/configuration/label-and-owner-rules).
+
+### Gi tilstanden etiketten
+
+Gå til **Varsler → Innstillinger → Tilstander og alvorlighetsgrad → Varselsstatus**, og rediger tilstanden. Velg under **Flere felt** etiketten i **Bare for varsler med disse etikettene**; er det flere etiketter, trenger et varsel bare én av dem. Listen viser nå kolonnen **Tilbys på** med etikettene til hver tilstand, eller **Alle varsler** for en tilstand uten noen.
+:::
+
+Et varsel uten etiketten får ikke lenger tilstanden tilbudt: ikke av knappene og fremdriftslinjen på siden sin, ikke av **Endre tilstand** i listen, ikke på tidslinjen sin og ikke i Slack, Microsoft Teams, Mattermost eller mobilappen. En masseendring lar et slikt varsel være som det er, og sier hvorfor. Når du oppretter et varsel, tilbyr **Innledende tilstand** tilstanden så snart du har valgt etiketten.
+
+- **De innebygde tilstandene gjelder alle varsler.** Å bekrefte og løse, for hånd eller automatisk, virker fra enhver tilstand.
+- **Et varsel blir i tilstanden det er i**, også når det mister etiketten, og går videre derfra.
+- **Filtre viser fortsatt alle tilstander**, så du kan finne varslene i hver av dem.
+- **En episode går etter sine egne etiketter**, som en regel på fanen **Episoderegler** kan legge til. Varslene i den flyttes med den, uansett hvilke etiketter de har.
+- **Sletter du etiketten**, forsvinner den også fra tilstanden. En tilstand som står igjen uten etiketter, tilbys på alle varsler igjen.
+- **Etikettene bestemmer hva som tilbys, ikke hva som er tillatt.** API-et, Terraform og arbeidsflyter kan flytte et varsel til enhver senere tilstand. I API-et er etikettene tilstandens `onlyForLabels`.
 
 ## Rekkefølgen håndheves
 
@@ -129,13 +152,13 @@ Arkiver en status eller alvorlighetsgrad som teamet ditt ikke lenger skal bruke,
 
 | Måte                 | Hvor                                                                                      | Hva det spørres om                                                                                                                   |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knapper i toppen** | Toppen av varselet: **Bekreft**, **Løs** og **Endre tilstand til** i menyen **⋯**            | En kort bekreftelse, **Bekreft varsel**, **Løs varsel** eller **Merk varsel som {{state}}**, med et valgfritt notat under **Legg til et privat notat**. En løsning folder også sammen en valgfri rotårsak under **Legg til rotårsaken**. |
+| **Knapper i toppen** | Toppen av varselet: **Bekreft**, **Merk som {{state}}** og **Løs**, og **Endre tilstand til** under pilen på hovedknappen | En kort bekreftelse, **Bekreft varsel**, **Løs varsel** eller **Merk varsel som {{state}}**, med et valgfritt notat under **Legg til et privat notat**. En løsning folder også sammen en valgfri rotårsak under **Legg til rotårsaken**. |
 | **Tilstandstidslinje**   | **Tilstandstidslinje** i varselets sidemeny                                               | En rad du legger til manuelt, med **Varselstatus** og **Begynner den**.                                                               |
 | **Rad i listen** | Menyen **⋯** på et varsels rad i varsellisten: **Bekreft**, **Løs** og **Endre tilstand** | Bekreftelsen fra toppen, som nevner varselet. Et varsel som en annen endring har flyttet i mellomtiden, blir latt være, og dialogen sier hvorfor. Den spør ikke om rotårsaken. |
 | **Masseendring**     | **Bekreft**, **Løs** eller **Endre tilstand** på et utvalg i varsellisten                                            | Tilstanden og ett privat notat som legges til hvert varsel. Varsler som allerede er i eller etter tilstanden, hoppes over.            |
 | **Automatisk**       | En monitor, en episode, en tilknyttet hendelse eller din egen kode                        | **Løs varsel automatisk** i kriteriene til en monitor, en episodes tilstandsendring, hendelsesbryterne på [Koblede varsler](/docs/incidents/linked-alerts) eller en rad som opprettes på `/api/alert-state-timeline`. |
 
-Toppen tilbyr **Bekreft** og **Løs** så lenge varselet ikke er bekreftet ennå, og bare **Løs** når det er det. Et løst varsel viser ingen av dem. Den som ikke kan endre varselets tilstand med rollen sin, ser knappene låst og ingen meny med andre tilstander: peker du på en, nevner den tillatelsene som ville gitt lov.
+Toppen tilbyr **Bekreft** og **Løs** så lenge varselet ikke er bekreftet ennå. Når det er det, er hovedknappen den neste tilstanden i rekkefølgen din, med **Løs** ved siden av, eller **Løs** alene når ingen annen tilstand kommer først. Et løst varsel viser verken **Bekreft** eller **Løs**. Den som ikke kan endre varselets tilstand med rollen sin, ser knappene låst og ingen meny med andre tilstander: peker du på en, nevner den tillatelsene som ville gitt lov.
 
 ## Hva bekreftelse gjør
 
@@ -143,7 +166,8 @@ Et varsel er bekreftet fra det øyeblikket det flyttes til bekreftet-tilstanden 
 
 - **Vakten slutter å tilkalle for det.** Vaktpolicyene tilkaller ikke neste nivå.
 - **Bekreft tilbys ikke lenger**, verken i toppen eller i Slack og Microsoft Teams, der en knapp som trykkes for sent, sier hvem som kom først, og når, for eksempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarer på tilkallingen sin etter det, får tilkallingen bekreftet, og varselet blir der det er.
-- **Tiden til bekreftelse fastsettes** fra den første slike endringen: den første ruten i **Oversikt** og en måling som slutter når **Varselet blir bekreftet**.
+- **Tiden til bekreftelse fastsettes** fra den første slike endringen: det toppen sier under den tilstanden, og en måling som slutter når **Varselet blir bekreftet**.
+- **Varsellisten sier hvem som bekreftet det**, i kolonnen **Bekreftet av** eller, der listen ikke har plass til den, under varselets tilstand: den som gjorde den første endringen, fra dashbordet, mobilappen, en tilkalling, Slack eller Microsoft Teams. En API-nøkkel, en arbeidsflyt eller OneUptime selv nevnes som nettopp det. Et varsel som ble løst før noen bekreftet det, nevner personen som løste det, eller ingen når det ikke var en person, og et som er åpent igjen, nevner ingen. Filteret **Bekreftet av** over listen finner varslene én person har bekreftet.
 
 ## Hva løsning gjør
 

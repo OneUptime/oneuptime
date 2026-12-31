@@ -1,5 +1,4 @@
-import { afterEach, describe, expect, test } from "@jest/globals";
-import { setDateDisplayLanguage } from "Common/Types/DateLanguage";
+import { describe, expect, test } from "@jest/globals";
 import {
   SCHEDULED_MAINTENANCE_DURATION_PREFIX,
   SCHEDULED_MAINTENANCE_OVERDUE_GRACE_PERIOD_IN_MS,
@@ -12,7 +11,6 @@ import {
   ScheduledMaintenanceStateKind,
   ScheduledMaintenanceTiming,
   ScheduledMaintenanceTimingInput,
-  formatScheduledMaintenanceRelativeTime,
   getCurrentTimelineStateId,
   getScheduledMaintenanceStateKind,
   getScheduledMaintenanceTiming,
@@ -930,83 +928,5 @@ describe("shouldRecheckScheduledMaintenanceState", () => {
     expect(SCHEDULED_MAINTENANCE_OVERDUE_GRACE_PERIOD_IN_MS).toBeGreaterThan(
       MINUTE,
     );
-  });
-});
-
-describe("formatScheduledMaintenanceRelativeTime", () => {
-  const now: Date = STARTS_AT;
-
-  test.each([
-    [30 * SECOND, "in less than a minute"],
-    [-30 * SECOND, "less than a minute ago"],
-    [0, "less than a minute ago"],
-    [MINUTE, "in 1 minute"],
-    [MINUTE + 59 * SECOND, "in 1 minute"],
-    [2 * MINUTE, "in 2 minutes"],
-    [-59 * MINUTE, "59 minutes ago"],
-    [HOUR, "in 1 hour"],
-    [89 * MINUTE, "in 1 hour"],
-    [90 * MINUTE, "in 2 hours"],
-    [-5 * HOUR, "5 hours ago"],
-    [23 * HOUR + 29 * MINUTE, "in 23 hours"],
-    [23 * HOUR + 30 * MINUTE, "in 1 day"],
-    [-36 * HOUR, "2 days ago"],
-    [3 * DAY, "in 3 days"],
-  ])("formats %i ms as %s", (offset: number, text: string) => {
-    expect(formatScheduledMaintenanceRelativeTime(at(offset, now), now)).toBe(
-      text,
-    );
-  });
-
-  test("returns an empty string for a missing or invalid date", () => {
-    expect(formatScheduledMaintenanceRelativeTime(undefined, now)).toBe("");
-    expect(formatScheduledMaintenanceRelativeTime(null, now)).toBe("");
-    expect(formatScheduledMaintenanceRelativeTime(new Date("bad"), now)).toBe(
-      "",
-    );
-  });
-
-  test("accepts a string date", () => {
-    expect(
-      formatScheduledMaintenanceRelativeTime("2026-09-14T22:00:00.000Z", now),
-    ).toBe("in 2 hours");
-  });
-
-  /*
-   * Under an Arabic or German maintenance window's Starts and Ends, in the
-   * language its date above is written in - the same floored minutes and
-   * rounded hours and days, and that language's "now" under a minute.
-   */
-  describe("in the language dates are written in", () => {
-    afterEach(() => {
-      setDateDisplayLanguage(null);
-    });
-
-    test.each([
-      ["ar", 90 * MINUTE, "خلال ساعتين"],
-      ["ar", -36 * HOUR, "قبل يومين"],
-      ["ar", 3 * DAY, "خلال 3\u00A0أيام"],
-      ["ar", MINUTE + 59 * SECOND, "خلال دقيقة واحدة"],
-      ["ar", 30 * SECOND, "الآن"],
-      ["de", -5 * HOUR, "vor 5\u00A0Stunden"],
-      ["de", 23 * HOUR + 30 * MINUTE, "in 1\u00A0Tag"],
-    ])(
-      "%s: %i ms reads %s",
-      (language: string, offset: number, text: string) => {
-        setDateDisplayLanguage(language);
-
-        expect(
-          formatScheduledMaintenanceRelativeTime(at(offset, now), now),
-        ).toBe(text);
-      },
-    );
-
-    test("English is unchanged when English is set", () => {
-      setDateDisplayLanguage("en");
-
-      expect(
-        formatScheduledMaintenanceRelativeTime(at(90 * MINUTE, now), now),
-      ).toBe("in 2 hours");
-    });
   });
 });

@@ -32,6 +32,8 @@ För en telefon utan Google Play. APK-filen byggs från samma kod för varje One
 3. Öppna OneUptime On-Call bland dina appar.
 
 En APK uppdaterar sig inte själv: installera den senaste ovanpå då och då. Din inloggning och dina inställningar finns kvar.
+
+En telefon utan Googles push-tjänst får sina larm via en push-app, till exempel [ntfy](https://docs.ntfy.sh/subscribe/phone/): installera en, öppna den en gång och öppna sedan OneUptime On-Call. Det kräver en version som är nyare än 1.8.0. Se [Larma telefoner utan Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 :::
 
 ## Logga in
@@ -43,7 +45,7 @@ flowchart TB
     SignIn["Du loggar in: lösenord,<br/>Google, Microsoft,<br/>passnyckel eller SSO"]
     Allow["Du tillåter aviseringar"]
     Register["Appen registrerar<br/>telefonen i vart och<br/>ett av dina projekt"]
-    Rules["Varje projekt visar<br/>telefonen, med<br/>standardjourreglerna"]
+    Rules["Varje projekt lägger<br/>till telefonen i ditt<br/>”Så når man mig”"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +66,7 @@ Med tvåfaktorsautentisering påslagen anger du den sexsiffriga koden från din 
 ### Tillåt aviseringar
 När Android frågar om OneUptime On-Call får skicka aviseringar trycker du på **Tillåt**. Android 13 och senare frågar; äldre versioner tillåter dem så länge du inte stänger av dem.
 
-Appen registrerar sedan telefonen i vart och ett av dina projekt. Varje projekt visar den bland dina push-enheter med standardjourreglerna, så att dina larm når den från och med nu.
+Appen registrerar sedan telefonen i vart och ett av dina projekt. Varje projekt visar den bland dina push-enheter och lägger till den i ditt ”Så når man mig”, så att dina larm når den från och med nu.
 :::
 
 Appen visar ett projekt i taget: tryck på projektets namn högst upp på en skärm för att byta. Ett projekt som kräver enkel inloggning står som **SSO Required** under **Settings → Manage Projects** tills du trycker på **Authenticate with SSO** där.
@@ -110,9 +112,19 @@ Android öppnar sin lista **Åtkomst till Stör ej**. Slå på åtkomsten för O
 
 ### Välj ett larmljud
 Tryck på **Alarm Sound** under reglaget. Förutom telefonens eget ljud erbjuder appen Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar mjukt och blir starkare. Tryck på spela upp bredvid ett ljud för att höra det. Ett kritiskt larm spelas med telefonens larmvolym, så håll den uppskruvad.
+
+### Låt det ringa tills du svarar
+Ett larm spelar sitt ljud en gång. Slå på **Ring Until Answered** under larmljudet så fortsätter det att ringa tills du öppnar eller avfärdar det, i upp till 10 minuter.
 :::
 
-Bara jourlarm ringer igenom, och bara från jourregler satta till **Kritiskt larm**, standardvärdet. En regel satt till **Normal** följer telefonens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med telefonen ljudlös för att höra vad ett larm kommer att göra.
+Bara jourlarm ringer igenom, och bara från steg i ”Så når man mig” som är satta till **Kritiskt larm**, standardvärdet. Ett steg satt till **Normal** följer telefonens inställningar oavsett vad reglaget säger, så att du kan väckas av en kritisk incident och larmas tyst för en mindre. Skicka en **Testavisering** med telefonen tystad på samma sätt som på natten, för att höra vad ett larm kommer att göra.
+
+I versioner nyare än 1.8.0 ringer ett kritiskt larm som ett alarm, så du hör det också på en telefon som står på vibration eller tyst. Till och med 1.8.0 ringer det bara igenom Stör ej: uppdatera appen.
+
+Även **Ring Until Answered** kräver en version nyare än 1.8.0. Larmet slutar också ringa när du öppnar eller använder appen eller drar ned aviseringspanelen, och när en annan apps avisering låter. Efter 10 minuter ligger larmet kvar i panelen utan att ringa.
+
+> [!IMPORTANT]
+> En Samsung-telefon spelar inga aviseringsljud alls på **Tyst** eller **Vibrera**, så då ringer inget larm. För en lugn natt låter du den stå på **Ljud** och slår på **Stör ej**, eller ett läge som Sömn, med alarm tillåtna i det. Appens **Settings** säger det medan telefonen står på Tyst eller Vibrera.
 
 ## Undvik att larm kommer fram för sent
 
@@ -129,7 +141,7 @@ Slå på **Biometric Unlock** under **Settings** i appen, så frågar appen efte
 ## Uppdatera, logga ut eller avinstallera
 
 - **Uppdatera.** Google Play uppdaterar appen. För APK-filen installerar du den senaste ovanpå. Appens version står längst ner på dess skärm **Settings**.
-- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort telefonen från dina push-enheter i alla projekt, tillsammans med dess jourregler. Loggar du in igen kommer den tillbaka med standardreglerna.
+- **Logga ut.** **Settings → Sign Out** loggar ut dig och tar bort telefonen från dina push-enheter i alla projekt, tillsammans med dess steg i ”Så når man mig”. Loggar du in igen kommer den tillbaka med standardstegen.
 - **Avinstallera.** Ta bort appen som vilken annan app som helst. Var du fortfarande inloggad ligger telefonen kvar i din lista tills en push till den misslyckas: OneUptime markerar den då som **Tar inte emot aviseringar**. Ta bort den posten med **Ta bort**: installerar du appen igen och loggar in läggs telefonen till som en ny post med standardreglerna.
 
 ## Felsökning
@@ -141,13 +153,17 @@ Appen nådde inte `https://<your-oneuptime>/api/status`. Kontrollera adressen, i
 :::details Inga aviseringar kommer fram
 - Kontrollera i Androids inställningar att aviseringar är på för appen, och att Stör ej är av eller kritiska larm på.
 - Kontrollera att telefonen står under **Push-aviseringar** i **Användarinställningar → Aviseringsmetoder**, och skicka en **Testavisering** till den.
+- Öppna appens **Settings** på en telefon utan Googles push-tjänst: där står det när en push-app, till exempel ntfy, saknas.
 - Är telefonen markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad. Den registrerar telefonen igen; se [När en telefon måste registreras igen](/docs/mobile-desktop-apps/faq-troubleshooting#när-en-telefon-måste-registreras-igen).
 - Kontrollera dina jourregler under **Användarinställningar → Så når man mig**.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).
 :::
 
-:::details Kritiska larm är tysta i Stör ej
-Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas. Oftast tilläts inte åtkomst till Stör ej: tillåt den under **Inställningar → Aviseringar → Åtkomst till Stör ej** och gå tillbaka till appen. Har du valt ett larmljud måste även det ljudets aviseringskanal få åsidosätta Stör ej.
+:::details Kritiska larm är tysta på en tystad telefon
+- Uppdatera appen: till och med version 1.8.0 förblir ett kritiskt larm tyst på en telefon som står på vibration eller tyst.
+- Öppna **Settings** i appen: raderna under **Critical On-Call Alerts** säger vad som håller larm tysta och öppnar rätt inställning. Ofta tilläts inte åtkomst till Stör ej: tillåt den under **Inställningar → Aviseringar → Åtkomst till Stör ej** och gå tillbaka till appen. Har du valt ett larmljud måste även det ljudets aviseringskanal få åsidosätta Stör ej.
+- Tillåt alarm i Stör ej, och i varje läge som slår på det.
+- Låt en Samsung-telefon stå på **Ljud**, inte på **Tyst** eller **Vibrera**.
 :::
 
 :::details ”Appen installerades inte” när du installerar APK-filen

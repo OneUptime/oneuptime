@@ -13,6 +13,7 @@ import Includes from "Common/Types/BaseDatabase/Includes";
 import Query from "Common/Types/BaseDatabase/Query";
 import Select from "Common/Types/BaseDatabase/Select";
 import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import DockerSwarmResource from "Common/Models/DatabaseModels/DockerSwarmResource";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
@@ -24,6 +25,10 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import {
+  getGlobalTranslator,
+  translateText,
+} from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 import TableEmptyValue, {
   getValueOrQuietDash,
@@ -84,6 +89,14 @@ const BASE_SELECT: Select<DockerSwarmResource> = {
   },
 };
 
+// A count, in the reader's digits.
+function formatCount(count: number): string {
+  return formatReaderFigure(count, {
+    decimals: 0,
+    language: getGlobalTranslator().language,
+  });
+}
+
 /*
  * Replicas badge: "running/desired" (e.g. "3/3"). Global services have
  * no desired count, so just the running count is shown.
@@ -101,9 +114,9 @@ function formatReplicas(r: DockerSwarmResource): string {
     return EMPTY_VALUE_MARK;
   }
   if (desired === null) {
-    return `${running ?? 0}`;
+    return formatCount(running ?? 0);
   }
-  return `${running ?? 0}/${desired}`;
+  return `${formatCount(running ?? 0)}/${formatCount(desired)}`;
 }
 
 /*
@@ -171,7 +184,7 @@ function getServiceStatus(r: DockerSwarmResource): {
       };
     }
     return {
-      text: `${have}/${desired}`,
+      text: formatReplicas(r),
       dot: SERVICE_COLORS.degraded,
       textColor: "var(--ou-warning-text, #b45309)",
     };
@@ -245,7 +258,9 @@ function renderServiceRow(r: DockerSwarmResource): ReactElement {
             className="inline-block w-2 h-2 rounded-full"
             style={{ backgroundColor: status.dot }}
           ></span>
-          <span style={{ color: status.textColor }}>{status.text}</span>
+          <span style={{ color: status.textColor }}>
+            {translateText(status.text)}
+          </span>
         </span>
       </td>
       <ResourceListNameCell

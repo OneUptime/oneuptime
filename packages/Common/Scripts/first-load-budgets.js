@@ -32,6 +32,12 @@
  * only a package of the frontend's own install brings in is listed, and
  * does not fail it.
  *
+ * And it reads each frontend's scripts for the words "PRIVATE KEY", which
+ * the build escapes (Common/UI/esbuild-private-key-text.js): a script that
+ * spells them fails the run, naming it. A company's security gateway takes
+ * them for a key and cuts them out with the code beside them, as one did to
+ * the Hosts and Networks pages (#21995).
+ *
  * The Compile workflow's compile-frontends job runs it once the
  * frontends' dependencies are installed (issue #5608). It measures bytes,
  * which a build gives the same every time, where a Lighthouse performance
@@ -61,6 +67,10 @@ const {
   readRequestedEdition,
 } = require("../UI/esbuild-enterprise.js");
 const { ENCODINGS } = require("../UI/esbuild-precompress.js");
+const {
+  PRIVATE_KEY_TEXT,
+  scriptsWithPrivateKeyText,
+} = require("../UI/esbuild-private-key-text.js");
 const { packagesFromSeveralInstalls } = require("../UI/esbuild-single-copy.js");
 const { STYLESHEET_FILE_PATTERN } = require("../UI/esbuild-tailwind.js");
 
@@ -227,18 +237,24 @@ const PAGES = [
     // 2026-12-03: 729,789 bytes (712.7 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 6,570 bytes less; plain http's gzip counts 882,377, 7,736 less. The ceiling lowered to about 2% above it.
     // 2026-12-04: 718,430 bytes (701.6 KiB), PermissionHelper's table in a module of its own, which only a page that shows a permission's title loads (#12645): 12,403 bytes less; plain http's gzip counts 863,921, 19,729 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 681,860 bytes (665.9 KiB) in 119 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,849 bytes and 2 files less; plain http's gzip counts 820,023, 57,182 less. The ceiling lowered to about 2% above it.
+    // 2026-12-31: 687,338 bytes (671.2 KiB) in 123 files, 701,020 (684.6 KiB) before the code of forms' requests and of service hours, which most pages have none of, loaded only where there is one.
     ceiling: 680 * KIB,
     /*
      * PermissionHelper's table, which a status page shows nothing of: some
      * 12 KiB, under the ceiling's 2%, were a module of its first load to
-     * import it again (#12645).
+     * import it again (#12645). Nor the hours of a page that has no service
+     * hours, or what follows a form's request up.
      */
-    leavesOut: ["Common/Types/PermissionHelper.ts"],
+    leavesOut: [
+      "Common/Types/PermissionHelper.ts",
+      "Common/Types/OnCallDutyPolicy/WorkingHours.ts",
+      "Common/Types/Form/FormFollowUp.ts",
+    ],
   },
   {
     frontend: "PublicDashboard",
     page: "a public dashboard",
-    route: "src/Pages/AllPages.tsx",
+    route: "src/Pages/DashboardView/DashboardViewPage.tsx",
     // 2026-11-03: 1,961,449 bytes.
     // 2026-11-03: 1,839,798 bytes, loading what it does not draw with where it is used (#5619).
     // 2026-11-04: 1,807,182 bytes, loading browser telemetry only where it is configured (#5619).
@@ -254,12 +270,32 @@ const PAGES = [
     // 2026-12-03: 731,855 bytes (714.7 KiB), the permissions' descriptions loaded only by the pages that show one (#12424): 12,504 bytes less; plain http's gzip counts 855,642, 14,736 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 724,290 bytes (707.3 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 7,776 bytes less; plain http's gzip counts 846,873, 8,899 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 683,521 bytes (667.5 KiB) in 130 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,754 bytes and 2 files less; plain http's gzip counts 796,461, 57,213 less. The ceiling lowered to about 2% above it.
-    ceiling: 681 * KIB,
+    // 2026-12-30: 697,710 bytes (681.4 KiB) in 138 files, with what loads its widgets' words in the language its visitor reads (#22102): 1,417 bytes more than main's 696,293 that day, which left 1.0 KiB under the ceiling; plain http's gzip counts 812,017, 1,755 more. The words are no part of it: one file of 49 to 56 KiB, which a visitor who reads English never asks for (Common/Tests/UI/PublicDashboardWidgetLocales.test.ts holds its size). The ceiling raised to about 2% above it.
+    // 2026-12-30: 615,260 bytes (600.8 KiB) in 131 files, without what only editing a board needs, the forms and the permissions' table (#22197): 84,434 bytes and 7 files less; plain http's gzip counts 713,441, 101,109 less. The ceiling lowered to about 2% above it.
+    ceiling: 613 * KIB,
+    /*
+     * What a visitor has no use for, and came with what a widget or the page
+     * imports (#22197): the permissions' table (some 18 KiB, by way of the
+     * forms), every form, and what only editing a board shows - the catalog
+     * of widgets and their pictures.
+     */
+    leavesOut: [
+      "Common/Types/PermissionHelper.ts",
+      "Common/UI/Components/Forms/BasicForm.tsx",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetCatalog.ts",
+      "App/FeatureSet/Dashboard/src/Components/Dashboard/Toolbar/WidgetVisualPreview.tsx",
+    ],
   },
   {
     frontend: "Dashboard",
     page: "a project's home (/dashboard/:projectId/home)",
-    // No route: src/App.tsx imports Home statically, so the entry draws it.
+    /*
+     * Home, a file of its own as every other page is, which src/App.tsx asks
+     * for as the app starts where the address is Home's. Until #22229 the
+     * entry drew it, and every page loaded it first: the notes before that
+     * one measure the entry alone.
+     */
+    route: "src/Pages/Home/Home.tsx",
     // 2026-12-03: first held to a ceiling (#12415): 2,192,183 bytes (2140.8 KiB) in 549 files as a browser is sent them over https, the entry 178,102 of it and its <head>'s Tailwind stylesheet 30,981; plain http's gzip counts 2,589,039. The ceiling about 2% above it. Every page of the Dashboard loads this before its own: a page a route loads lazily adds its route's chunks to it.
     // 2026-12-03: 2,183,448 bytes (2132.3 KiB), loading moment-timezone's time zone data from 1970 on (#12417): 9,017 bytes less; plain http's gzip counts 2,573,706, 16,004 less. The ceiling lowered to about 2% above it.
     // 2026-12-03: 2,197,020 bytes (2145.5 KiB) in 578 files, the monitors' pages loading when they are first opened (#12616): the same 2,416 modules, but the ones those pages share with it are cut into 29 more files, 13,696 bytes more; plain http's gzip counts 2,587,022, 13,383 more. The ceiling kept, 29.5 KiB above it.
@@ -269,17 +305,34 @@ const PAGES = [
     // 2026-12-03: 1,588,384 bytes (1551.2 KiB), its scripts written in ES2020 as the source is, not rewritten for ES2017 (#12418): 12,015 bytes less; plain http's gzip counts 1,846,797, 14,217 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,550,163 bytes (1513.8 KiB) in 510 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,696 bytes and 2 files less; plain http's gzip counts 1,801,218, 57,054 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,536,263 bytes (1500.3 KiB) in 509 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,900 bytes and 1 file less; plain http's gzip counts 1,784,530, 16,688 less. The ceiling lowered to about 2% above it.
-    ceiling: 1531 * KIB,
+    // 2026-12-30: 1,519,066 bytes (1483.5 KiB) in 528 files, a repository's model no longer bringing the review of its pull requests, and with it Data Security's catalog of checks and types; the words of Code's tasks no longer those of a repository's settings; and Home's link to Fleet no longer Fleet's list: 40.4 KiB less than that day's main; plain http's gzip counts 1,764,199. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 1,499,973 bytes (1464.8 KiB) in 538 files, a file of its own, no longer in the entry that every page loads, and without the dialog of a test page, which an invited member's first steps load, and who may dismiss a finding, of which it says the sentence alone (#22229): 45,105 bytes and 9 files less; plain http's gzip counts 1,738,916, 52,471 less. The ceiling lowered to about 2% above it.
+    ceiling: 1495 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 1,547,246 bytes (1511.0 KiB) in 519 files as a browser is sent them over https, 10,931 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 1,797,001. The ceiling about 2% above it.
-    enterpriseCeiling: 1542 * KIB,
+    // 2026-12-30: 1,530,510 bytes (1494.6 KiB) in 539 files, 40.1 KiB less, as the Community Edition's; plain http's gzip counts 1,777,084. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 1,510,860 bytes (1475.4 KiB) in 547 files, as the Community Edition's (#22229): 45,456 bytes and 11 files less; plain http's gzip counts 1,750,938, 53,341 less. The ceiling lowered to about 2% above it.
+    enterpriseCeiling: 1505 * KIB,
     /*
      * The server's setup checklist, which only the server setup card
      * reads, and which Home loads with the card for a master admin of a
      * self-hosted server alone (src/Components/ServerSetup/
      * LazyServerSetupCard.tsx): some 13 KiB, under the ceiling's 2%, were a
-     * module of the entry to import it again (#13475).
+     * module of the entry to import it again (#13475). And Data Security's
+     * catalog of checks, some 15 KiB with its catalog of data types: until
+     * 2026-12-30 a code repository's model brought it to every page. And
+     * two of some 25 KiB each, which came with Home until #22229: the
+     * dialog of a test page, which an invited member's first steps ask for
+     * as they draw (src/Components/Home/MemberFirstSteps/
+     * MemberFirstSteps.tsx), and who may dismiss a finding, read from some
+     * thirty models, of which Home says the sentence alone
+     * (src/Components/SetupHealth/SetupHealthFindingSentence.tsx).
      */
-    leavesOut: ["Common/Types/ServerSetup/ServerSetupChecklist.ts"],
+    leavesOut: [
+      "Common/Types/ServerSetup/ServerSetupChecklist.ts",
+      "Common/Types/DataSecurity/DataSecurityCheckCatalog.ts",
+      "App/FeatureSet/Dashboard/src/Components/OnCallTestPage/SendTestPageModal.tsx",
+      "App/FeatureSet/Dashboard/src/Components/SetupHealth/SetupHealthDismissalGate.ts",
+    ],
   },
   {
     frontend: "Dashboard",
@@ -299,9 +352,25 @@ const PAGES = [
     // 2026-12-04: 1,848,562 bytes (1805.2 KiB) in 597 files, the list loaded by App.tsx as a page of its own, without the monitors' routes, which bring a monitor's frame and every other page's route (#12722): 12,114 bytes and 11 files less; plain http's gzip counts 2,136,774, 13,790 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,785,455 bytes (1743.6 KiB) in 607 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,697 bytes and 2 files less; plain http's gzip counts 2,064,613, 57,069 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 1,771,505 bytes (1730.0 KiB) in 606 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,950 bytes and 1 file less; plain http's gzip counts 2,047,919, 16,694 less. The ceiling lowered to about 2% above it.
-    ceiling: 1765 * KIB,
+    // 2026-12-30: 1,770,022 bytes (1728.5 KiB) in 634 files, what a project's home no longer loads, and the model of the security events, which only a resource's pages ask for: 44.5 KiB less than that day's main, which was 8.0 KiB over the ceiling; plain http's gzip counts 2,045,336. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 1,608,219 bytes (1570.5 KiB) in 584 files, without Home, which every page loaded with the Dashboard's entry, and without what reads a rule's conditions, which loads with a list of rules (#22229): 187,878 bytes and 69 files less; plain http's gzip counts 1,856,783, 215,799 less. The ceiling lowered to about 2% above it.
+    ceiling: 1602 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 1,781,780 bytes (1740.0 KiB) in 615 files as a browser is sent them over https, 10,299 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 2,059,719. The ceiling about 2% above it.
-    enterpriseCeiling: 1775 * KIB,
+    // 2026-12-30: 1,780,632 bytes (1738.9 KiB) in 644 files, 44.0 KiB less, as the Community Edition's; plain http's gzip counts 2,057,462. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 1,617,939 bytes (1580.0 KiB) in 591 files, as the Community Edition's (#22229): 188,748 bytes and 72 files less; plain http's gzip counts 1,867,587, 217,151 less. The ceiling lowered to about 2% above it.
+    enterpriseCeiling: 1612 * KIB,
+    /*
+     * Home, which every page would load again were a module of the entry to
+     * import it, as src/App.tsx did until #22229; and the engine that reads
+     * and matches a rule's conditions, some 12 KiB with its fields, under
+     * the ceiling's 2%, which came with every list, and which a list of
+     * rules alone needs (Common/UI/Components/RuleCriteria/
+     * LazyRuleCriteriaTable.tsx).
+     */
+    leavesOut: [
+      "App/FeatureSet/Dashboard/src/Pages/Home/Home.tsx",
+      "Common/Utils/Rules/RuleCriteriaMatcher.ts",
+    ],
   },
   /*
    * A monitor's pages, which the monitors' routes load when one is first
@@ -321,9 +390,13 @@ const PAGES = [
     // 2026-12-04: 2,588,415 bytes (2527.7 KiB) in 797 files, the monitors' routes no longer bringing the list's code (#12722): 91,152 bytes and 44 files less; plain http's gzip counts 2,985,337, 101,823 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,554,081 bytes (2494.2 KiB) in 814 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,541 bytes and 2 files less; plain http's gzip counts 2,946,037, 57,026 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,540,169 bytes (2480.6 KiB) in 813 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,912 bytes and 1 file less; plain http's gzip counts 2,929,379, 16,658 less. The ceiling lowered to about 2% above it.
-    ceiling: 2531 * KIB,
+    // 2026-12-30: 2,537,733 bytes (2478.3 KiB) in 847 files, what a project's home no longer loads: 37.1 KiB less than that day's main; plain http's gzip counts 2,924,693. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 2,421,448 bytes (2364.7 KiB) in 810 files, without Home, which every page loaded with the Dashboard's entry (#22229): 139,019 bytes and 55 files less; plain http's gzip counts 2,787,978, 160,376 less. The ceiling lowered to about 2% above it.
+    ceiling: 2412 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 2,550,819 bytes (2491.0 KiB) in 822 files as a browser is sent them over https, 10,806 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 2,941,219. The ceiling about 2% above it.
-    enterpriseCeiling: 2541 * KIB,
+    // 2026-12-30: 2,548,534 bytes (2488.8 KiB) in 857 files, 36.8 KiB less, as the Community Edition's; plain http's gzip counts 2,936,867. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 2,431,559 bytes (2374.6 KiB) in 818 files, as the Community Edition's (#22229): 139,673 bytes and 57 files less; plain http's gzip counts 2,799,054, 161,480 less. The ceiling lowered to about 2% above it.
+    enterpriseCeiling: 2423 * KIB,
   },
   {
     frontend: "Dashboard",
@@ -336,9 +409,13 @@ const PAGES = [
     // 2026-12-04: 2,678,738 bytes (2616.0 KiB) in 811 files, the monitors' routes no longer bringing the list's code (#12722): 96,144 bytes and 46 files less; plain http's gzip counts 3,097,212, 107,269 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,633,740 bytes (2572.0 KiB) in 830 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,401 bytes and 2 files less; plain http's gzip counts 3,045,546, 57,032 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 2,619,781 bytes (2558.4 KiB) in 829 files, the server setup card a file of its own, which Home loads for a master admin of a self-hosted server alone, and with it the server's setup checklist, which nobody else's page draws (#13475): 13,959 bytes and 1 file less; plain http's gzip counts 3,028,872, 16,674 less. The ceiling lowered to about 2% above it.
-    ceiling: 2610 * KIB,
+    // 2026-12-30: 2,627,216 bytes (2565.6 KiB) in 872 files, what a project's home no longer loads: 40.0 KiB less than that day's main; plain http's gzip counts 3,035,540. The ceiling kept, 44.4 KiB above it.
+    // 2026-12-30: 2,500,919 bytes (2442.3 KiB) in 828 files, without Home, which every page loaded with the Dashboard's entry (#22229): 149,135 bytes and 62 files less; plain http's gzip counts 2,887,379, 171,819 less. The ceiling lowered to about 2% above it.
+    ceiling: 2492 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 2,630,430 bytes (2568.8 KiB) in 838 files as a browser is sent them over https, 10,780 more than the Community Edition's, the entry 95,095 of it and its <head>'s Tailwind stylesheet 31,087; plain http's gzip counts 3,040,719. The ceiling about 2% above it.
-    enterpriseCeiling: 2621 * KIB,
+    // 2026-12-30: 2,638,092 bytes (2576.3 KiB) in 882 files, 39.6 KiB less, as the Community Edition's; plain http's gzip counts 3,047,729. The ceiling kept, 44.7 KiB above it.
+    // 2026-12-30: 2,511,111 bytes (2452.3 KiB) in 836 files, as the Community Edition's (#22229): 149,766 bytes and 64 files less; plain http's gzip counts 2,898,518, 172,944 less. The ceiling lowered to about 2% above it.
+    enterpriseCeiling: 2502 * KIB,
   },
   {
     frontend: "AdminDashboard",
@@ -362,9 +439,23 @@ const PAGES = [
     // 2026-12-03: 1,196,160 bytes (1168.1 KiB) in 135 files, highlight.js and the grammars a code block colours code with loaded the first time one shows code, not with every table, list and record's card, which draw their fields through Detail (#12635): 29,032 bytes and 1 file less; plain http's gzip counts 1,420,296, 32,112 less. The ceiling lowered to about 2% above it.
     // 2026-12-08: 914,165 bytes (892.7 KiB) in 171 files, every page a file of its own, which loads when it is first opened (src/App.tsx), and this line the page /admin lands on, Init and then Users: 422,192 bytes less than every page together, as this line measured them that day, 1,336,357 bytes (1305.0 KiB) in 82 files, 113.0 KiB over the ceiling, which the pages OneUptime Health and Settings gained in 18.5.0 had taken them past; plain http's gzip counts 1,062,812, 573,418 less. The ceiling lowered to about 2% above it.
     // 2026-12-10: 866,595 bytes (846.3 KiB) in 169 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,722 bytes and 2 files less; plain http's gzip counts 1,005,706, 57,214 less. The ceiling lowered to about 2% above it.
-    ceiling: 864 * KIB,
+    // 2026-12-30: 891,762 bytes (870.9 KiB) in 181 files, most of what came on top who created each record, which every list shows as columns and a filter (#22020): 25,167 bytes and 12 files more than on 2026-12-10; plain http's gzip counts 1,032,609. The models that name a record's creators load when a record needs them, and neither a person's avatar brings the on-call schedules' model any more nor an invitation link's words its dialog: 5.0 KiB less than that day's main. The ceiling raised to about 2% above it.
+    // 2026-12-30: 859,365 bytes (839.2 KiB) in 184 files, without the rules of the server's setup, of which /admin asks only whether a step is open, and without what reads a rule's conditions, which loads with a list of rules (#22229): 32,966 bytes less, in 3 files more; plain http's gzip counts 992,684, 37,912 less. The ceiling lowered to about 2% above it.
+    ceiling: 857 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 885,531 bytes (864.8 KiB) in 190 files as a browser is sent them over https, 19,028 more than the Community Edition's, the entry 54,153 of it and its <head>'s Tailwind stylesheet 18,167; plain http's gzip counts 1,025,892. The ceiling about 2% above it.
-    enterpriseCeiling: 883 * KIB,
+    // 2026-12-30: 910,728 bytes (889.4 KiB) in 201 files, who created each record (#22020), as the Community Edition's: 25,197 bytes and 11 files more than on 2026-12-10; plain http's gzip counts 1,053,072. The ceiling raised to about 2% above it.
+    // 2026-12-30: 877,568 bytes (857.0 KiB) in 203 files, as the Community Edition's (#22229): 33,714 bytes less, in 2 files more; plain http's gzip counts 1,012,475, 38,590 less. The ceiling lowered to about 2% above it.
+    enterpriseCeiling: 875 * KIB,
+    /*
+     * The engine that reads and matches a rule's conditions, as the
+     * Dashboard's monitors leave it out; and the rules of the server's
+     * setup, some 14 KiB, which came with the one question /admin asks of
+     * them until #22229 (Common/UI/Utils/ServerSetupChecklistRequest.ts).
+     */
+    leavesOut: [
+      "Common/Utils/Rules/RuleCriteriaMatcher.ts",
+      "Common/Types/ServerSetup/ServerSetupChecklist.ts",
+    ],
   },
   {
     frontend: "AdminDashboard",
@@ -377,9 +468,13 @@ const PAGES = [
     route: ["src/Pages/Init/Init.tsx", "src/Pages/Health/Index.tsx"],
     // 2026-12-08: first held to a ceiling of its own: 905,902 bytes (884.7 KiB) in 167 files as a browser is sent them over https, the entry 61,854 of it and its <head>'s Tailwind stylesheet 17,462; plain http's gzip counts 1,057,860. The ceiling about 2% above it.
     // 2026-12-10: 859,180 bytes (839.0 KiB) in 165 files, typeorm's decorators alone, recording nothing (Common/UI/TypeOrmInBrowser.ts), not typeorm's whole browser build and the packages it brings, which no browser ran (#13475): 47,863 bytes and 2 files less; plain http's gzip counts 1,001,765, 57,236 less. The ceiling lowered to about 2% above it.
-    ceiling: 856 * KIB,
+    // 2026-12-30: 761,575 bytes (743.7 KiB) in 148 files: 95.3 KiB less since each group of cards has a page of its own (#13558); plain http's gzip counts 886,861. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 764,758 bytes (746.8 KiB) in 152 files, /admin's one question about the server's setup cut from the checklist this page reads (#22229): 2,250 bytes and 4 files more; plain http's gzip counts 887,149, 1,783 more. The ceiling kept, 12.2 KiB above it.
+    ceiling: 759 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 878,344 bytes (857.8 KiB) in 186 files as a browser is sent them over https, 19,033 more than the Community Edition's, the entry 54,153 of it and its <head>'s Tailwind stylesheet 18,167; plain http's gzip counts 1,021,861. The ceiling about 2% above it.
-    enterpriseCeiling: 875 * KIB,
+    // 2026-12-30: 779,938 bytes (761.7 KiB) in 168 files, 96.1 KiB less, as the Community Edition's; plain http's gzip counts 906,656. The ceiling lowered to about 2% above it.
+    // 2026-12-30: 783,114 bytes (764.8 KiB) in 172 files, as the Community Edition's (#22229): 2,105 bytes and 4 files more; plain http's gzip counts 906,973, 1,753 more. The ceiling kept, 12.2 KiB above it.
+    enterpriseCeiling: 777 * KIB,
   },
 ];
 
@@ -405,9 +500,13 @@ const LANGUAGE_CORES = [
     // 2026-12-03: 583,800 (Simplified Chinese) to 803,053 bytes (Persian), the guided setups' words loading with their pages, not before every page's first render with Ask AI's panel, which read the setups' ids from the setups (#12412): 5,463 (Japanese) to 6,885 bytes (Hindi) less a language; plain http's gzip counts up to 1,092,733 (Persian), 9,432 less. The ceiling lowered to about 2% above the heaviest.
     // 2026-12-03: 520,239 (Simplified Chinese) to 603,291 bytes (Arabic), the 2,547 sentences no code spells any more taken out of every locale (#12562, npm run i18n:unspelled): about 64 KB (Korean) to 201 KB (Persian) less a language, German about 96 KB, whose core's JSON went from 3,426,983 to 2,917,724 bytes; plain http's gzip counts up to 905,396 (Persian), about 187 KB less. The ceiling lowered to about 2% above the heaviest.
     // 2026-12-04: 500,895 (Simplified Chinese) to 581,904 bytes (Arabic), the command palette's and Ask AI's words loading with them, each an area of its own, not before every page's first render (#12651): 19,555 (Korean) to 22,270 bytes (Russian) less a language; plain http's gzip counts up to 872,605 (Persian), 33,285 less. The ceiling lowered to about 2% above the heaviest.
-    ceiling: 580 * KIB,
+    // 2026-12-30: 497,167 (Simplified Chinese) to 573,636 bytes (Arabic), the words of a pull request's production review, of a repository's settings and of Fleet loading with their own pages, not before every page's first render: 9.3 KiB less for Arabic than that day's main; plain http's gzip counts up to 860,817 (Persian). The ceiling lowered to about 2% above the heaviest.
+    // 2026-12-30: 482,652 (Simplified Chinese) to 551,021 bytes (Arabic), Home's words loading with Home, no longer before every page's first render (#22229): 18,813 (Simplified Chinese) to 21,752 bytes (Persian) less a language; plain http's gzip counts up to 823,697 (Persian), 35,663 less. The ceiling lowered to about 2% above the heaviest.
+    ceiling: 549 * KIB,
     // 2026-12-10: first held to a ceiling as the Enterprise Edition, built as the Enterprise image builds it (ONEUPTIME_EDITION=enterprise, #13475): 510,526 (Simplified Chinese) to 591,929 bytes (Arabic), each core holding what ee/'s code spells as well; plain http's gzip counts up to 888,119 (Persian). The ceiling about 2% above the heaviest.
-    enterpriseCeiling: 590 * KIB,
+    // 2026-12-30: 508,238 (Simplified Chinese) to 585,815 bytes (Arabic), as the Community Edition's; plain http's gzip counts up to 880,371 (Persian). The ceiling lowered to about 2% above the heaviest.
+    // 2026-12-30: 495,937 (Simplified Chinese) to 565,651 bytes (Arabic), as the Community Edition's (#22229): 16,563 (Simplified Chinese) to 19,555 bytes (Persian) less a language; plain http's gzip counts up to 847,292 (Persian), 31,593 less. The ceiling lowered to about 2% above the heaviest.
+    enterpriseCeiling: 564 * KIB,
   },
 ];
 
@@ -625,16 +724,18 @@ function headAssets(builtFiles, sentOfBuilt, sentOfRuntime) {
  * one of its outputs carries. A ceiling stands about 2% above what a page
  * measured, and a module can come back under that unnoticed: the
  * permission table, which a status page shows nothing of, is less than a
- * status page's 2% (#12645).
+ * status page's 2% (#12645). The metafile names a module by its path from
+ * the frontend's folder: the Dashboard's, on a public dashboard, as
+ * "../Dashboard/src/...".
  */
-function loadedLeftOut(metafile, outputs, leavesOut = []) {
+function loadedLeftOut(metafile, outputs, { frontend, leavesOut = [] }) {
   const loaded = new Set();
 
   for (const output of outputs) {
     for (const [input, info] of Object.entries(
       metafile.outputs[output].inputs || {},
     )) {
-      const module = input.replace(/^(\.\.\/)+/, "");
+      const module = path.posix.join("App/FeatureSet", frontend, input);
 
       if (info.bytesInOutput > 0 && leavesOut.includes(module)) {
         loaded.add(module);
@@ -702,7 +803,7 @@ function measurePage(
       !over && page.ceiling - bytes < page.ceiling * WARNING_HEADROOM_SHARE,
     heaviest: over ? heaviest(metafile, outputs) : [],
     // What it carries of the modules it leaves out: the run fails on one.
-    leftOutLoaded: loadedLeftOut(metafile, outputs, page.leavesOut),
+    leftOutLoaded: loadedLeftOut(metafile, outputs, page),
   };
 }
 
@@ -986,16 +1087,34 @@ function describeSingleCopies(result) {
 }
 
 /*
+ * What the run prints for a frontend's scripts that spell a private key's
+ * words (scriptsWithPrivateKeyText): that none does, or a failure naming
+ * those that do and saying what to do.
+ */
+function describePrivateKeyText({ frontend, scripts }) {
+  if (scripts.length === 0) {
+    return `No script of ${frontend} holds what a security gateway takes for a private key.`;
+  }
+
+  return [
+    `${frontend}'s build spells "${PRIVATE_KEY_TEXT}" in ${scripts.length === 1 ? "a script" : `${scripts.length} scripts`}: ${scripts.join(", ")}.`,
+    "  A security gateway between OneUptime and a browser takes the words for a private key and cuts them out with the code beside them, and the page stops (#21995). Every production build escapes them: keep createPrivateKeyTextPlugin among the plugins of packages/Common/UI/esbuild-config.js.",
+  ].join("\n");
+}
+
+/*
  * What the run prints for the pages it measured, and whether it fails: a
  * line for each page, and a warning for each that is close to its ceiling;
  * then a line for each frontend's languages (measureLanguageCores), with
  * the same warning; then, for each frontend checked for its copies
- * (singleCopies), what describeSingleCopies says of it. A page or a
- * language over its ceiling fails the run, as do a page that loads a module
- * it leaves out (leavesOut, #12645) and a package a frontend's code imports
- * from two installs.
+ * (singleCopies), what describeSingleCopies says of it, and for each whose
+ * scripts were read for a private key's words, what describePrivateKeyText
+ * does. A page or a language over its ceiling fails the run, as do a page
+ * that loads a module it leaves out (leavesOut, #12645), a package a
+ * frontend's code imports from two installs and a script that spells those
+ * words (#21995).
  */
-function report(results, copies = [], cores = []) {
+function report(results, copies = [], cores = [], privateKeyText = []) {
   return {
     lines: [
       ...results.map(describe),
@@ -1011,6 +1130,7 @@ function report(results, copies = [], cores = []) {
         })
         .map(warnLanguageCoresNearCeiling),
       ...copies.flatMap(describeSingleCopies),
+      ...privateKeyText.map(describePrivateKeyText),
     ],
     failed:
       results.some((result) => {
@@ -1021,6 +1141,9 @@ function report(results, copies = [], cores = []) {
       }) ||
       copies.some((result) => {
         return result.twice.length > 0;
+      }) ||
+      privateKeyText.some((result) => {
+        return result.scripts.length > 0;
       }),
   };
 }
@@ -1135,6 +1258,7 @@ function main() {
   const results = [];
   const copies = [];
   const cores = [];
+  const privateKeyText = [];
 
   // One frontend at a time: the Dashboard's metafile alone is some 28 MB.
   for (const frontend of frontendsToBuild(readRequestedEdition())) {
@@ -1177,9 +1301,13 @@ function main() {
         return installedVersion(folder, install, name);
       }),
     );
+    privateKeyText.push({
+      frontend,
+      scripts: scriptsWithPrivateKeyText(path.join(folder, DIST)),
+    });
   }
 
-  const { lines, failed } = report(results, copies, cores);
+  const { lines, failed } = report(results, copies, cores, privateKeyText);
 
   for (const line of lines) {
     console.log(line);
@@ -1207,6 +1335,7 @@ module.exports = {
   asEnterpriseEdition,
   describe,
   describeLanguageCores,
+  describePrivateKeyText,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,

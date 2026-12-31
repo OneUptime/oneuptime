@@ -8,8 +8,8 @@
 //! of its monitor is open, could not run when its query failed, ...), and
 //! written to `DataCheck.health` and `healthRank` whenever what it is worked
 //! out from changes: the check runs, dbt reports its test, an alert of its
-//! monitor opens, moves or goes, it is turned on or off, or its alert is set up
-//! or removed.
+//! monitor opens, moves or goes, the project's alert states change places, it is
+//! turned on or off, or its alert is set up or removed.
 //!
 //! Only an alert every reader may see counts (read as no one: the alerts that
 //! are not private), so a check whose open alert is private is listed as its
@@ -21,7 +21,7 @@
 use crate::service::found_out::{write_found, FoundRow};
 use chrono::{DateTime, Utc};
 use ou_runtime::job_failures::one_failed;
-use sqlx::{PgPool, Row};
+use sqlx::{AssertSqlSafe, PgPool, Row};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 
@@ -229,9 +229,29 @@ pub async fn read_check_health_rows(
         .collect()
 }
 
-/// The monitors of `monitor_ids` with an alert of `project_id` open now that
-/// no one is kept from: not private, in a state that is not resolved by the
-/// project's rule (at or below its resolved state, or flagged resolved).
+/// The monitors with an alert of the project `$1` open now, of the alerts that what follows picks:
+/// in a state that is not resolved by the project's rule (at or below its resolved state, or
+/// flagged resolved).
+const MONITORS_WITH_OPEN_ALERTS: &str = r#"
+    WITH resolved AS (
+        SELECT MIN("order") AS min_order
+        FROM "AlertState"
+        WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
+    )
+    SELECT DISTINCT alert_row."monitorId"
+    FROM "Alert" alert_row
+    JOIN "AlertState" state_row
+      ON state_row."_id" = alert_row."currentAlertStateId"
+     AND state_row."projectId" = $1
+     AND state_row."deletedAt" IS NULL
+    CROSS JOIN resolved
+    WHERE alert_row."projectId" = $1
+      AND alert_row."deletedAt" IS NULL
+      AND COALESCE(state_row."isResolvedState", FALSE) = FALSE
+      AND (resolved.min_order IS NULL OR state_row."order" < resolved.min_order)"#;
+
+/// The monitors of `monitor_ids` with an alert of `project_id` open now that no one is kept from:
+/// not private.
 pub async fn monitors_with_open_public_alerts(
     pool: &PgPool,
     project_id: Uuid,
@@ -240,31 +260,37 @@ pub async fn monitors_with_open_public_alerts(
     if monitor_ids.is_empty() {
         return Ok(HashSet::new());
     }
-    let rows: Vec<(Uuid,)> = sqlx::query_as(
-        r#"WITH resolved AS (
-               SELECT MIN("order") AS min_order
-               FROM "AlertState"
-               WHERE "projectId" = $1 AND "deletedAt" IS NULL AND "isResolvedState" = TRUE
-           )
-           SELECT DISTINCT alert_row."monitorId"
-           FROM "Alert" alert_row
-           JOIN "AlertState" state_row
-             ON state_row."_id" = alert_row."currentAlertStateId"
-            AND state_row."projectId" = $1
-            AND state_row."deletedAt" IS NULL
-           CROSS JOIN resolved
-           WHERE alert_row."projectId" = $1
-             AND alert_row."monitorId" = ANY($2)
-             AND alert_row."deletedAt" IS NULL
-             AND (alert_row."isPrivate" IS NULL OR alert_row."isPrivate" = FALSE)
-             AND COALESCE(state_row."isResolvedState", FALSE) = FALSE
-             AND (resolved.min_order IS NULL OR state_row."order" < resolved.min_order)"#,
-    )
+    // Composed only of this file's constants: no value is spliced in.
+    let monitors: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
+        r#"{MONITORS_WITH_OPEN_ALERTS}
+           AND alert_row."monitorId" = ANY($2) AND alert_row."isPrivate" IS NOT TRUE"#
+    )))
     .bind(project_id)
     .bind(monitor_ids)
     .fetch_all(pool)
     .await?;
-    Ok(rows.into_iter().map(|(id,)| id).collect())
+    Ok(monitors.into_iter().collect())
+}
+
+/// The monitors that checks alert through with a private alert of `project_id` open now. Such an
+/// alert does not count in the health a check keeps, so its check fails for those alone who may
+/// see it.
+pub async fn monitors_with_open_private_alerts(
+    pool: &PgPool,
+    project_id: Uuid,
+) -> Result<HashSet<Uuid>, sqlx::Error> {
+    // Composed only of this file's constants: no value is spliced in.
+    let monitors: Vec<Uuid> = sqlx::query_scalar(AssertSqlSafe(format!(
+        r#"{MONITORS_WITH_OPEN_ALERTS}
+           AND alert_row."isPrivate" = TRUE
+           AND EXISTS (SELECT 1 FROM "DataCheck" checked
+                       WHERE checked."monitorId" = alert_row."monitorId"
+                         AND checked."deletedAt" IS NULL)"#
+    )))
+    .bind(project_id)
+    .fetch_all(pool)
+    .await?;
+    Ok(monitors.into_iter().collect())
 }
 
 /// The check `id` of `project_id`, for a write of how its run went. All of that moves with every
@@ -337,6 +363,29 @@ pub async fn refresh_checks_of_alerts(pool: &PgPool, alert_ids: &[Uuid]) -> usiz
     refresh_checks(pool, &read_or_logged(checks), None).await
 }
 
+/// Works out again the health of the checks in the projects of the alert states `state_ids`, which
+/// were just moved or changed: which alerts are open goes by where a project's states stand in
+/// their list. Never fails, as [`refresh_checks`].
+pub async fn refresh_checks_of_alert_states(pool: &PgPool, state_ids: &[Uuid]) -> usize {
+    let checks = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "DataCheck"
+           WHERE "deletedAt" IS NULL AND "monitorId" IS NOT NULL
+             AND "projectId" IN (SELECT "projectId" FROM "AlertState" WHERE "_id" = ANY($1))"#,
+    );
+    let checks = checks.bind(state_ids).fetch_all(pool).await;
+    refresh_checks(pool, &read_or_logged(checks), None).await
+}
+
+/// Works out again the health of every check. Until 19.0 a check whose alert somebody resolved
+/// stood as before until it next ran, and some never run again.
+pub async fn refresh_every_check(pool: &PgPool) -> Result<usize, sqlx::Error> {
+    let checks: Vec<Uuid> =
+        sqlx::query_scalar(r#"SELECT "_id" FROM "DataCheck" WHERE "deletedAt" IS NULL"#)
+            .fetch_all(pool)
+            .await?;
+    Ok(refresh_checks(pool, &checks, None).await)
+}
+
 /// The checks that alert through the monitors `monitor_ids`, for [`refresh_checks`] once an alert
 /// or a monitor is gone. None when they cannot be read, which is logged.
 pub async fn checks_of_monitors(pool: &PgPool, monitor_ids: &[Uuid]) -> Vec<Uuid> {
@@ -396,6 +445,8 @@ pub async fn write_health_of(pool: &PgPool, checks: &[CheckHealthRow]) -> usize 
             let statement = sqlx::query(
                 r#"UPDATE "DataCheck"
                    SET "health" = $2, "healthRank" = $3,
+                       "healthChangedAt" = CASE WHEN "health" IS DISTINCT FROM $2 THEN now()
+                                                ELSE "healthChangedAt" END,
                        "updatedAt" = now(), "version" = COALESCE("version", 0) + 1
                    WHERE "_id" = $1
                      AND ("health" IS DISTINCT FROM $2 OR "healthRank" IS DISTINCT FROM $3)"#,

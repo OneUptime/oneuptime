@@ -1,6 +1,7 @@
 import { describe, expect, test } from "@jest/globals";
 import { readFileSync } from "node:fs";
 import path from "node:path";
+import { inflateSync } from "node:zlib";
 
 /*
  * Critical alerts on iOS require Apple's critical-alerts entitlement, granted
@@ -74,6 +75,66 @@ function splashPluginOptions(): SplashDefinition {
     throw new Error("expo-splash-screen plugin is not configured");
   }
   return plugin[1] as unknown as SplashDefinition;
+}
+
+function notificationPluginOptions(): Record<string, unknown> {
+  const plugin: string | [string, Record<string, unknown>] | undefined =
+    staticApp.plugins.find(
+      (item: string | [string, Record<string, unknown>]): boolean => {
+        return Array.isArray(item) && item[0] === "expo-notifications";
+      },
+    );
+  if (!Array.isArray(plugin)) {
+    throw new Error("expo-notifications plugin is not configured");
+  }
+  return plugin[1];
+}
+
+// The size of an 8-bit RGBA picture, and the four bytes of each of its pixels.
+function readPicture(png: Buffer): {
+  width: number;
+  height: number;
+  pixels: Array<Buffer>;
+} {
+  const width: number = png.readUInt32BE(16);
+  const height: number = png.readUInt32BE(20);
+  expect([png[24], png[25], png[28]]).toEqual([8, 6, 0]);
+
+  const compressed: Array<Buffer> = [];
+  for (let at: number = 8; at < png.length; at += png.readUInt32BE(at) + 12) {
+    if (png.toString("latin1", at + 4, at + 8) === "IDAT") {
+      compressed.push(png.subarray(at + 8, at + 8 + png.readUInt32BE(at)));
+    }
+  }
+  const filtered: Buffer = inflateSync(Buffer.concat(compressed));
+
+  // Each byte is stored as what it adds to its neighbours: left, up, both, or the nearest of three.
+  const row: number = width * 4;
+  const bytes: Buffer = Buffer.alloc(row * height);
+  for (let at: number = 0; at < bytes.length; at++) {
+    const x: number = at % row;
+    const start: number = Math.floor(at / row) * (row + 1);
+    const left: number = x < 4 ? 0 : bytes[at - 4]!;
+    const up: number = at < row ? 0 : bytes[at - row]!;
+    const corner: number = x < 4 || at < row ? 0 : bytes[at - row - 4]!;
+    const nearest: number = [left, up, corner].sort(
+      (a: number, b: number): number => {
+        const wanted: number = left + up - corner;
+        return Math.abs(wanted - a) - Math.abs(wanted - b);
+      },
+    )[0]!;
+    bytes[at] =
+      filtered[start + 1 + x]! +
+      [0, left, up, Math.floor((left + up) / 2), nearest][filtered[start]!]!;
+  }
+
+  return {
+    width,
+    height,
+    pixels: Array.from({ length: width * height }, (_: unknown, at: number) => {
+      return bytes.subarray(at * 4, at * 4 + 4);
+    }),
+  };
 }
 
 function baseConfig(): Record<string, unknown> {
@@ -310,20 +371,7 @@ describe("The native launch screen matches the app", () => {
      * the files into both. A sound missing here plays the default sound on
      * iOS and, on an Android channel created with it, nothing at all.
      */
-    const plugin: string | [string, Record<string, unknown>] | undefined =
-      staticApp.plugins.find(
-        (item: string | [string, Record<string, unknown>]): boolean => {
-          return Array.isArray(item) && item[0] === "expo-notifications";
-        },
-      );
-
-    expect(Array.isArray(plugin)).toBe(true);
-
-    const sounds: Array<string> = (
-      plugin as [string, { sounds?: Array<string> }]
-    )[1].sounds as Array<string>;
-
-    expect(sounds).toEqual([
+    expect(notificationPluginOptions()["sounds"]).toEqual([
       "./assets/sounds/oneuptime_klaxon.wav",
       "./assets/sounds/oneuptime_siren.wav",
       "./assets/sounds/oneuptime_digital.wav",
@@ -331,6 +379,34 @@ describe("The native launch screen matches the app", () => {
       "./assets/sounds/oneuptime_rising.wav",
     ]);
   });
+});
+
+/*
+ * Android draws a notification's icon in a colour of its own, wherever the
+ * picture is not transparent. Without an icon it takes the app's, which has no
+ * transparent part: every page was a blank square in the status bar (#22236).
+ */
+test("a notification's icon on Android is the mark, white on nothing", () => {
+  const icon: unknown = notificationPluginOptions()["icon"];
+  expect(icon).toBe("./assets/notification-icon.png");
+
+  const { width, height, pixels } = readPicture(
+    readFileSync(path.resolve(__dirname, "../..", icon as string)),
+  );
+  expect([width, height]).toEqual([96, 96]);
+
+  const drawn: Array<Buffer> = pixels.filter((pixel: Buffer): boolean => {
+    return pixel[3] !== 0;
+  });
+  expect(
+    drawn.every((pixel: Buffer): boolean => {
+      return pixel.subarray(0, 3).toString("hex") === "ffffff";
+    }),
+  ).toBe(true);
+
+  const share: number = drawn.length / pixels.length;
+  expect(share).toBeGreaterThan(0.1);
+  expect(share).toBeLessThan(0.5);
 });
 
 describe("De-Googled Android MDM build variant", () => {

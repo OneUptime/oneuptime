@@ -197,7 +197,7 @@ OneUptime føjer automatisk følgende attributter til hver logpost:
 | `syslog.structured.raw` | De strukturerede RFC 5424-data, som de blev sendt | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Hver parameter i de strukturerede data, fladet ud | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Den oprindelige besked, til sporbarhed | hele linjen |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | Enhedens eget tidspunkt, når loggen ikke er gemt med det | — |
 
 Disse attributter bliver søgbare i explorer'en **Produkter → Protokoller** – for eksempel `@syslog.severity.name:error` eller `@syslog.hostname:web-01`. Se [Søgesyntaks](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ Selve beskeden bliver i loggens indhold. En besked i en netværksleverandørs fo
 
 En besked uden tidsstempel gemmes med det tidspunkt, hvor OneUptime modtog den.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Et RFC 5424-tidspunkt nævner sin tidszone, og loggen beholder tidspunktet, uanset hvor sent beskeden ankommer. Et RFC 3164-tidspunkt, som `Feb  5 17:32:18`, nævner hverken år eller tidszone. OneUptime læser det som UTC i det år, der bringer det nærmest på det tidspunkt, hvor beskeden ankom. Ligger de to mere end 5 minutter fra hinanden, som ved en enhed, der er sat til sin lokale tid, gemmes loggen med det tidspunkt, hvor beskeden ankom, og enhedens tidspunkt bevares i `syslog.deviceTime`. Lad derfor et relay, der holder beskeder tilbage, sende dem som RFC 5424, sådan som rsyslog-skabelonerne ovenfor gør.
 
 ### Tjeneste
 

@@ -31,6 +31,7 @@ import {
 } from "../../UI/Components/StatusPage/PublicResourceGridLayout";
 import { getInertButtonFocusRingClassName } from "../../UI/Components/Button/ButtonStates";
 import * as EventHeaderLayout from "../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
+import * as EventStateTrack from "../../../App/FeatureSet/Dashboard/src/Components/EventView/EventStateTrack";
 import * as AIInvestigationHeaderStatus from "../../../App/FeatureSet/Dashboard/src/Components/AI/AIInvestigationHeaderStatus";
 import * as PublishingNotice from "../../../App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenancePublishingNotice";
 
@@ -213,10 +214,6 @@ const REVIEWED: Record<string, Array<string>> = {
   // Declared: every width and class it can put together (atContainerWidth's callers too).
   "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout.ts":
     ["[@container(min-width:${…}", "grid-cols-${…}"],
-  // An item's id.
-  "packages/App/FeatureSet/Dashboard/src/Components/Fleet/FleetDataLoader.ts": [
-    "data-bi:${…}",
-  ],
   // React keys.
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/EscalationRule/EscalationRuleReadiness.tsx":
     ["gap-${…}"],
@@ -225,8 +222,6 @@ const REVIEWED: Record<string, Array<string>> = {
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/LayerRotationSummary.tsx":
     ["order-${…}"],
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/Readiness/ResponderReadinessCard.tsx":
-    ["gap-${…}"],
-  "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/ScheduleTimeline.tsx":
     ["gap-${…}"],
   "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ScheduleTimeline/TimelineRow.tsx":
     ["gap-${…}"],
@@ -626,7 +621,9 @@ describe("each helper that puts classes together, held to what it declares", () 
     const tokens: Array<string> = tokensOf(
       EventHeaderLayout.EVENT_HEADER_BUTTON_CLASS_NAME,
       EventHeaderLayout.EVENT_HEADER_LOCKED_WRAPPER_CLASS_NAME,
-      EventHeaderLayout.EVENT_HEADER_MENU_WRAPPER_CLASS_NAME,
+      EventHeaderLayout.EVENT_HEADER_QUIET_ACTIONS_CLASS_NAME,
+      EventHeaderLayout.EVENT_HEADER_SPLIT_CLASS_NAME,
+      EventHeaderLayout.EVENT_HEADER_SPLIT_BUTTON_CLASS_NAME,
     );
 
     for (const width of [
@@ -661,7 +658,12 @@ describe("each helper that puts classes together, held to what it declares", () 
               isPrimary,
               isLocked,
             }),
+            EventHeaderLayout.getEventHeaderSplitChevronClassName({
+              isPrimary,
+              isLocked,
+            }),
             EventHeaderLayout.getEventHeaderMoreTriggerClassName(isLocked),
+            EventHeaderLayout.getEventHeaderQuietActionClassName({ isLocked }),
           ),
         );
       }
@@ -686,6 +688,7 @@ describe("each helper that puts classes together, held to what it declares", () 
                 label: "Acknowledge ".repeat(1 + ((index + n) % 4)).trim(),
                 hasIcon: n % 2 === 0,
                 hasMenu: n === 1,
+                isSplit: n === 0 && index % 2 === 1,
               };
             },
           ),
@@ -700,6 +703,57 @@ describe("each helper that puts classes together, held to what it declares", () 
     }
 
     // The sample reached more than one of the widths, and never beside.
+    expect(widthsSeen.size).toBeGreaterThan(3);
+    expect(widthsSeen.has(null)).toBe(true);
+
+    expect(missingFrom(built, tokens)).toEqual([]);
+  });
+
+  test("the strip of states, a list or side by side, at every width it switches at", () => {
+    const built: Set<string> = classesTheBuildHas([
+      "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout.ts",
+      "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventStateTrack.tsx",
+    ]);
+    const tokens: Array<string> = [];
+
+    for (const width of [
+      null,
+      ...EventStateTrack.EVENT_STATE_TRACK_WIDTHS_REM,
+    ]) {
+      tokens.push(
+        ...tokensOf(
+          ...Object.values(EventStateTrack.getEventStateTrackClassNames(width)),
+        ),
+      );
+
+      if (width !== null) {
+        // The state's pill, in the top row, goes where the strip says it.
+        tokens.push(
+          ...tokensOf(EventHeaderLayout.atContainerWidth(width, "hidden")),
+        );
+      }
+    }
+
+    // The width a project's states go side by side at is one of those.
+    const widthsSeen: Set<number | null> = new Set<number | null>();
+
+    for (let count: number = 1; count <= 12; count++) {
+      for (const name of ["Created", "Investigating", "Wiederhergestellt"]) {
+        const width: number | null =
+          EventStateTrack.getEventStateTrackAcrossWidth(
+            Array.from({ length: count }, (): string => {
+              return name;
+            }),
+          );
+
+        widthsSeen.add(width);
+        expect(
+          width === null ||
+            EventStateTrack.EVENT_STATE_TRACK_WIDTHS_REM.includes(width),
+        ).toBe(true);
+      }
+    }
+
     expect(widthsSeen.size).toBeGreaterThan(3);
     expect(widthsSeen.has(null)).toBe(true);
 
@@ -749,6 +803,8 @@ describe("each helper that puts classes together, held to what it declares", () 
         "packages/App/FeatureSet/Dashboard/src/Components/AI/AIInvestigationHeaderStatus.tsx",
         "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout.ts",
         "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderSkeleton.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventStateTrack.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/EventView/EventStatusPanel.tsx",
         "packages/App/FeatureSet/Dashboard/src/Components/ScheduledMaintenance/ScheduledMaintenancePublishingNotice.tsx",
       ].sort(),
     );

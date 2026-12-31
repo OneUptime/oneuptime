@@ -1,4 +1,4 @@
-import { translationKey } from "../Translator";
+import { PluralTemplate, translationKey } from "../Translator";
 
 /*
  * WHAT ONLY THE SERVER AND THE CLUSTER SEE, REPORTED BY A SCHEDULED DOCTOR
@@ -42,6 +42,10 @@ import { translationKey } from "../Translator";
  *     stopped, worth a look. What the last one found is still listed,
  *     worth a look at most: nobody knows whether it is still so, so nobody
  *     is reminded of it;
+ *   - each check of the last report the doctor could not make, under what
+ *     it found: what was not checked and why, and how to let it run, in the
+ *     report's own words (#22232). While there is one, the page never says
+ *     that nothing is to look at;
  *   - nothing a week after the last report came: its schedule was turned
  *     off (doctor.schedule.enabled: false), or the install moved. On
  *     Docker Compose, npm start with DOCTOR_SCHEDULE=off tells the server
@@ -96,7 +100,7 @@ export const HOST_CHECKS_BY_HAND_SHOWN_FOR_MS: number = 24 * 60 * 60 * 1000;
 export const HOST_CHECKS_FINDINGS_LIMIT: number = 50;
 export const HOST_CHECKS_SKIPPED_LIMIT: number = 20;
 
-// The longest text kept of what a finding found, and of its fix.
+// The longest text kept of what a finding found, of why a check could not run, and of the fix of either.
 export const HOST_CHECK_TEXT_LIMIT: number = 1000;
 const COMPONENT_LIMIT: number = 200;
 
@@ -108,9 +112,6 @@ const SENTENCES_LIMIT: number = 1800;
 
 // The sentences of one kind said in its words; the rest are counted.
 const SENTENCES_SAID: number = 3;
-
-// The checks that could not run named on the card; the rest are counted.
-const SKIPPED_NAMED: number = 5;
 
 /*
  * A doctor's id, kebab-case as DoctorReport.schema.json has it, and short
@@ -151,14 +152,35 @@ export const HOST_CHECKS_LINES: Readonly<{
   scheduled: string;
   byHand: string;
   nothingFound: string;
-  skipped: string;
 }> = {
   scheduled: translationKey(
     "Last report {{time}}, from a check that runs every {{every}}.",
   ),
   byHand: translationKey("Last report {{time}}, from a check run by hand."),
   nothingFound: translationKey("Nothing to fix or to look at."),
-  skipped: translationKey("Could not check: {{checks}}."),
+};
+
+/*
+ * How many checks the doctor could not make, over a row of each (#22232):
+ * under what it found, or in place of "Nothing to fix or to look at.",
+ * which is not known while a check did not run.
+ */
+export const HOST_CHECKS_SKIPPED: Readonly<{
+  afterFindings: PluralTemplate;
+  nothingFound: PluralTemplate;
+}> = {
+  afterFindings: {
+    one: translationKey("{{count}} check could not run."),
+    other: translationKey("{{count}} checks could not run."),
+  },
+  nothingFound: {
+    one: translationKey(
+      "Nothing wrong found, but {{count}} check could not run.",
+    ),
+    other: translationKey(
+      "Nothing wrong found, but {{count}} checks could not run.",
+    ),
+  },
 };
 
 // How often a check runs: "15 minutes", "1 hour".
@@ -191,11 +213,14 @@ export interface HostCheckFinding {
   fix: string | null;
 }
 
-// A check of the doctor's that could not run, and why.
+// A check of the doctor's that could not run.
 export interface HostCheckSkipped {
   id: string;
   component: string | null;
-  title: string;
+  // What was not checked and why, in one English sentence; null of a report that only names the check.
+  title: string | null;
+  // How to let it run, in English; null when the doctor did not say.
+  fix: string | null;
 }
 
 // The last report of a source, as the server keeps it.
@@ -223,16 +248,28 @@ export interface HostChecksFact {
 }
 
 /*
- * What the card says of each source above its findings (the answer's
+ * A check the doctor could not make, as the card says it (#22232): the
+ * report's own sentence and fix, in English. Its name alone when that is
+ * all there is: a report without the sentence, or the answer of a server
+ * of before 19.1.
+ */
+export interface InstallationHealthSkippedCheck {
+  name: string;
+  title: string | null;
+  fix: string | null;
+}
+
+/*
+ * What the card says of each source beside its findings (the answer's
  * `hostChecks`): when the last report came, how often the check runs,
- * whether the reports stopped, and the checks it could not run, by name.
+ * whether the reports stopped, and the checks it could not run.
  */
 export interface InstallationHealthHostChecksLine {
   source: HostChecksSource;
   receivedAt: string;
   everyMinutes: number | null;
   isOverdue: boolean;
-  skipped: Array<string>;
+  skippedChecks: Array<InstallationHealthSkippedCheck>;
 }
 
 /*
@@ -385,19 +422,16 @@ export default class HostChecksUtil {
     }
 
     const id: string | null = readId(value["id"]);
-    const title: string | null = readText(
-      value["title"],
-      HOST_CHECK_TEXT_LIMIT,
-    );
 
-    if (!id || !title) {
+    if (!id) {
       return null;
     }
 
     return {
       id: id,
       component: readText(value["component"], COMPONENT_LIMIT),
-      title: title,
+      title: readText(value["title"], HOST_CHECK_TEXT_LIMIT),
+      fix: readText(value["fix"], HOST_CHECK_TEXT_LIMIT),
     };
   }
 
@@ -765,13 +799,46 @@ export default class HostChecksUtil {
           receivedAt: fact.report.receivedAt,
           everyMinutes: fact.report.everyMinutes,
           isOverdue: fact.isOverdue,
-          skipped: fact.report.skipped.map(
-            (check: HostCheckSkipped): string => {
-              return check.component || check.id;
+          skippedChecks: fact.report.skipped.map(
+            (check: HostCheckSkipped): InstallationHealthSkippedCheck => {
+              return {
+                name: check.component || check.id,
+                title: check.title === null ? null : asSentence(check.title),
+                fix: check.fix,
+              };
             },
           ),
         };
       },
+    );
+  }
+
+  /*
+   * The checks of a line that could not run, read strictly. A server of
+   * before 19.1 answers their names alone (`skipped`).
+   */
+  private static readSkippedChecks(
+    line: Record<string, unknown>,
+  ): Array<InstallationHealthSkippedCheck> {
+    return readList<InstallationHealthSkippedCheck>(
+      Array.isArray(line["skippedChecks"])
+        ? line["skippedChecks"]
+        : line["skipped"],
+      (entry: unknown): InstallationHealthSkippedCheck | null => {
+        const check: Record<string, unknown> = isObject(entry)
+          ? entry
+          : { name: entry };
+        const name: string | null = readText(check["name"], COMPONENT_LIMIT);
+
+        return name
+          ? {
+              name: name,
+              title: readText(check["title"], HOST_CHECK_TEXT_LIMIT),
+              fix: readText(check["fix"], HOST_CHECK_TEXT_LIMIT),
+            }
+          : null;
+      },
+      HOST_CHECKS_SKIPPED_LIMIT,
     );
   }
 
@@ -808,27 +875,23 @@ export default class HostChecksUtil {
         receivedAt: receivedAt,
         everyMinutes: everyMinutes,
         isOverdue: everyMinutes !== null && entry["isOverdue"] === true,
-        skipped: readList<string>(
-          entry["skipped"],
-          (name: unknown): string | null => {
-            return readText(name, COMPONENT_LIMIT);
-          },
-          HOST_CHECKS_SKIPPED_LIMIT,
-        ),
+        skippedChecks: HostChecksUtil.readSkippedChecks(entry),
       });
     }
 
     return lines;
   }
 
-  // The checks that could not run, as the card names them: the first few, and how many more.
-  public static getSkippedNames(
-    line: InstallationHealthHostChecksLine,
-  ): string {
-    const named: Array<string> = line.skipped.slice(0, SKIPPED_NAMED);
-    const more: number = line.skipped.length - named.length;
-
-    return `${named.join(", ")}${more > 0 ? ` (+${more})` : ""}`;
+  // How many checks the doctors could not make, over the views of an answer.
+  public static countSkippedChecks(
+    lines: Array<InstallationHealthHostChecksLine>,
+  ): number {
+    return lines.reduce(
+      (count: number, line: InstallationHealthHostChecksLine): number => {
+        return count + line.skippedChecks.length;
+      },
+      0,
+    );
   }
 
   // How often a check runs, in the words of a count: 15 minutes, or 1 hour.

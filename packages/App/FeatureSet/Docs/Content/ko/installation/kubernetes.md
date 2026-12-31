@@ -213,6 +213,24 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 각 요청은 OneUptime 버전을 담은 POST이며, 그 밖에는 아무것도 없습니다. Admin Dashboard의 **OneUptime 상태** 맨 위에 마지막 요청을 보낸 시각과 URL의 응답이 나옵니다.
 
+모니터의 프로젝트가 [모든 요청에 시크릿을 요구](/docs/monitor/incoming-request-monitor#모든-요청에-시크릿-요구하기)하거나 다른 서비스가 Bearer 토큰을 요구하면, 그 시크릿도 설정하세요. 그러면 각 요청이 시크릿을 `Authorization: Bearer`로 담아 보내며, 다른 주소로는 보내지 않습니다:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+시크릿이 없거나 잘못되면 그런 프로젝트는 `401`로 응답하고, **OneUptime 상태**에 그 사실이 표시됩니다.
+
+URL에는 모니터의 키가 들어 있으므로, 차트는 시크릿과 마찬가지로 URL도 Secret에 보관하고 OneUptime의 파드는 둘 다 거기서 읽습니다. 대신 직접 만든 Secret을 쓰려면 그 안의 `heartbeatUrl` 키에 URL을, 시크릿이 있으면 `heartbeatSecret` 키에 시크릿을 넣으세요. 그런 다음 그 Secret의 이름만 지정하세요:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
+
 `https://<host>/status/health`에도 HTTP 모니터를 걸어 두세요. **OneUptime 상태**에 고칠 것이 없으면 `200`을, 고칠 것이 있거나 OneUptime이 판단할 수 없으면 `503`을 응답합니다. 로그인이 필요 없으므로 `ok`, `degraded`, `unknown` 이상은 말하지 않습니다. `/status/database`, `/status/global-cache`, `/status/analytics-database`는 PostgreSQL, Valkey, ClickHouse가 응답하는 동안 `200`을 응답합니다.
 
 ## 문제 해결

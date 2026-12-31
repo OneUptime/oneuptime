@@ -41,7 +41,7 @@ Fluentd 以 JSON 格式批量发送记录，摄取密钥放在 `x-oneuptime-toke
 
 新密钥会在它自己的页面中打开。复制它的 **密钥**：这就是下面配置中的 `YOUR_SERVICE_TOKEN`。
 
-![显示密钥的遥测摄取密钥页面](/docs/static/images/TelemetryIngestionKeyView.png)
+![新密钥的页面，“密钥”下的“点击以显示”已框出](screen:ingestion-key-server)
 :::
 
 ## 配置 Fluentd
@@ -190,7 +190,7 @@ Fluentd 自己的默认设置也可以：不设 `content_type` 和 `json_array t
 
 使用 `bind 0.0.0.0` 而没有 `<security>` 部分时，任何能访问端口 `24224` 的人都可以用你的摄取密钥向 OneUptime 发送日志。要接收其他主机上 Fluentd 或 Fluent Bit 的记录，请在所有地址上监听，要求每个发送方提供共享密钥，并使用 TLS。把完整示例的 `<source>` 部分替换为：
 
-```text title="fluentd.conf on this host"
+```text title="此主机上的 fluentd.conf"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd 自己的默认设置也可以：不设 `content_type` 和 `json_array t
 
 `cert_path` 和 `private_key_path` 是本主机名称（这里是 `fluentd.example.com`）的证书及其私钥，Fluentd 的用户必须能读取它们。私钥没有密码短语时 Fluentd 会发出警告；`private_key_passphrase` 用来设置密码短语。把 `YOUR_SHARED_KEY` 换成一个很长的随机密钥，例如用 `openssl rand -base64 32` 生成的，并给每个发送方设置同一个：
 
-```text title="fluentd.conf on each sender"
+```text title="每个发送方上的 fluentd.conf"
 <match **>
   @type forward
   transport tls

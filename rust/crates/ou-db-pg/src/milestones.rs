@@ -14,14 +14,17 @@
 //! - When an analytics sink (PostHog on OneUptime Cloud) is configured, emits
 //!   `activation/<milestone>` with a deterministic RFC 9562 UUIDv8 deduplication key.
 
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fmt;
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, LazyLock, OnceLock};
 use std::time::{Duration, Instant};
 
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
+use memchr::memmem::Finder;
+use ou_wire::{ndjson_rows, text_of_row};
 use parking_lot::Mutex;
+use serde::Deserialize;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
@@ -174,7 +177,7 @@ impl ActivationMilestone {
 pub fn is_notification_delivered_status(status: &str) -> bool {
     matches!(
         status,
-        "Sent" | "Acknowledged" | "Passed On" | "Not Answered"
+        "Sent" | "Acknowledged" | "Passed On" | "Not Answered" | "Sent in Summary"
     )
 }
 
@@ -443,46 +446,13 @@ impl ProjectMilestones {
         let Some(milestone) = ActivationMilestone::of_clickhouse_table(table) else {
             return;
         };
-        let is_span_table = normalized_clickhouse_table(table) == "SpanItemV3";
-
-        let mut last_project: Option<String> = None;
-        let mut to_reach: HashSet<String> = HashSet::new();
-        let mut llm_projects: HashSet<String> = HashSet::new();
-
-        for raw_line in ndjson_bytes.split(|&b| b == b'\n') {
-            if raw_line.is_empty() {
-                continue;
+        let are_spans = milestone == ActivationMilestone::FirstTracesReceived;
+        for (project_id, has_llm_calls) in projects_of(ndjson_bytes, are_spans) {
+            if has_llm_calls {
+                let of_llm_calls = ActivationMilestone::FirstLlmCallsReceived;
+                self.reach_in_background(&*project_id, of_llm_calls, None);
             }
-            let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(raw_line) else {
-                continue;
-            };
-            let Some(project_id) = obj.get("projectId").and_then(Value::as_str) else {
-                continue;
-            };
-            if project_id.is_empty() {
-                continue;
-            }
-
-            if last_project.as_deref() != Some(project_id) {
-                last_project = Some(project_id.to_owned());
-                if !self.is_known_reached(project_id, milestone) {
-                    to_reach.insert(project_id.to_owned());
-                }
-            }
-
-            if is_span_table
-                && is_llm_span_value(obj.get("isLlmSpan"))
-                && !self.is_known_reached(project_id, ActivationMilestone::FirstLlmCallsReceived)
-            {
-                llm_projects.insert(project_id.to_owned());
-            }
-        }
-
-        for project_id in to_reach {
             self.reach_in_background(project_id, milestone, None);
-        }
-        for project_id in llm_projects {
-            self.reach_in_background(project_id, ActivationMilestone::FirstLlmCallsReceived, None);
         }
     }
 
@@ -688,12 +658,38 @@ pub fn normalized_clickhouse_table(table: &str) -> &str {
     unqualified.strip_suffix("Local").unwrap_or(unqualified)
 }
 
-fn is_llm_span_value(value: Option<&Value>) -> bool {
-    match value {
-        Some(Value::Bool(true)) => true,
-        Some(Value::Number(n)) => n.as_u64() == Some(1),
-        _ => false,
+/// The projects of `rows`, lines of JSON, and whether one of a project's is a call of an LLM, as
+/// spans can be.
+fn projects_of(rows: &[u8], are_spans: bool) -> HashMap<String, bool> {
+    let mut projects: HashMap<String, bool> = HashMap::new();
+    for row in ndjson_rows(rows) {
+        let Some(project_id) = text_of_row(row, "projectId") else {
+            continue;
+        };
+        if let Some(has_llm_calls) = projects.get_mut(&*project_id) {
+            *has_llm_calls = *has_llm_calls || (are_spans && is_llm_call(row));
+        } else if !project_id.is_empty() {
+            projects.insert(project_id.into_owned(), are_spans && is_llm_call(row));
+        }
     }
+    projects
+}
+
+/// Whether the span in `row` is a call of an LLM: its `isLlmSpan` is `true` or 1. Nearly every one
+/// says `false`, behind all else it holds, and only the others are read whole.
+fn is_llm_call(row: &[u8]) -> bool {
+    #[derive(Deserialize)]
+    struct Span {
+        #[serde(default, rename = "isLlmSpan")]
+        is_llm_call: Value,
+    }
+    static FIELD: LazyLock<Finder<'static>> = LazyLock::new(|| Finder::new(br#""isLlmSpan""#));
+    let says_false = |at: usize| row[at + FIELD.needle().len()..].starts_with(b":false");
+    if FIELD.find_iter(row).all(says_false) {
+        return false;
+    }
+    serde_json::from_slice::<Span>(row)
+        .is_ok_and(|span| span.is_llm_call == true || span.is_llm_call == 1)
 }
 
 fn is_foreign_key_violation(err: &sqlx::Error) -> bool {
@@ -762,25 +758,60 @@ mod tests {
 
     #[test]
     fn notification_delivered_status_matches_node() {
-        for ok in ["Sent", "Acknowledged", "Passed On", "Not Answered"] {
+        for ok in [
+            "Sent",
+            "Acknowledged",
+            "Passed On",
+            "Not Answered",
+            "Sent in Summary",
+        ] {
             assert!(is_notification_delivered_status(ok), "{ok}");
         }
-        for not_ok in ["Sending", "Error", "Skipped", ""] {
+        for not_ok in ["Sending", "Held", "Error", "Skipped", ""] {
             assert!(!is_notification_delivered_status(not_ok), "{not_ok}");
         }
     }
 
     #[test]
-    fn reached_memo_expiry_parse_none_llm_span_and_unfilled_relay() {
+    fn stored_rows_say_whose_they_are_and_whose_llm_was_called() {
+        let rows = r#"
+            {"name":"GET /","attributes":{"projectId":"not this","isLlmSpan":true},"projectId":"shop"}
+            {"projectId":"bank","isLlmSpan":false}
+
+            not a row
+            {"projectId":"bank","isLlmSpan":1,"durationUnixNano":12}
+            {"projectId":"bank","isLlmSpan":0}
+            {"isLlmSpan":true,"projectId":"b\u0061kery"}
+            {"projectId":"","isLlmSpan":true}
+            {"projectId":7,"isLlmSpan":true}
+            {"projectId":null}
+            {"isLlmSpan":true}
+            {"projectId":"farm","isLlmSpan":{"is":true}}
+            {"projectId":"mill","events":[{"isLlmSpan":false}],"isLlmSpan": true}
+            {"projectId":"dairy","body":nobody reads this}
+            {"projectId":"broken","name":"#;
+        let mut projects: Vec<_> = projects_of(rows.as_bytes(), true).into_iter().collect();
+        projects.sort();
+        let expected = [
+            ("bakery", true),
+            ("bank", true),
+            ("dairy", false),
+            ("farm", false),
+            ("mill", true),
+            ("shop", false),
+        ];
+        assert_eq!(
+            projects,
+            expected.map(|(id, called)| (id.to_string(), called))
+        );
+        assert!(projects_of(b"", true).is_empty());
+    }
+
+    #[test]
+    fn reached_memo_expiry_parse_none_and_unfilled_relay() {
         assert_eq!(ActivationMilestone::parse("unknown_milestone"), None);
         assert!(ActivationMilestone::FirstLogsReceived.is_product_usage_milestone());
         assert!(!ActivationMilestone::FirstMonitorCreated.is_product_usage_milestone());
-
-        assert!(is_llm_span_value(Some(&Value::Bool(true))));
-        assert!(is_llm_span_value(Some(&serde_json::json!(1))));
-        assert!(!is_llm_span_value(Some(&Value::Bool(false))));
-        assert!(!is_llm_span_value(Some(&serde_json::json!(0))));
-        assert!(!is_llm_span_value(None));
 
         // ReachedMemo expiry removes stale entry
         let mut memo = ReachedMemo::default();

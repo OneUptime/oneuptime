@@ -6,9 +6,10 @@ use crate::escalation::{
     minutes_waited, EscalationEngine, ON_CALL_PAGE_SENT_STATUS_MESSAGE, PAGE_SCHEDULED_MESSAGE,
     TEST_PAGE_RULES_RAN_MESSAGE,
 };
+use crate::live_notifications::Held;
 use crate::paging_feed::run_text::PAGE_NAMES_NO_RECORD_MESSAGE;
-use crate::policy_runs::page_endings::deleted_reason;
-use crate::policy_runs::retries::FailedTries;
+use crate::policy_runs::page_endings::{acknowledged_reason, deleted_reason, resolved_reason};
+use crate::policy_runs::retries::{FailedTries, DATABASE_FAILED};
 use crate::state::RunningClock;
 use ou_model_hooks::feed::member_name;
 use ou_runtime::job_failures::one_failed;
@@ -59,9 +60,9 @@ pub(super) fn why_over(
     match lifecycle {
         RecordLifecycleState::Deleted => Some(deleted_reason(noun)),
         _ if is_answered => Some(answered_reason(ctx.page_again_number).to_string()),
-        RecordLifecycleState::Resolved => Some(format!("{noun} is resolved")),
+        RecordLifecycleState::Resolved => Some(resolved_reason(noun)),
         RecordLifecycleState::Acknowledged if !goes_on_until_answered => {
-            Some(format!("{noun} is acknowledged"))
+            Some(acknowledged_reason(noun))
         }
         RecordLifecycleState::Acknowledged | RecordLifecycleState::Open => None,
     }
@@ -344,6 +345,7 @@ async fn run_due_rules(
     let minutes_since_start = minutes_waited(ctx.created_at, ctx.now);
     let mut is_all_executed = true;
     let mut dispatched_any = false;
+    let mut held = Held::default();
     let mut failed = None;
     let log_id_str = ctx.log_id.to_string();
     let mut rules_checked_at_loaded: Option<Option<DateTime<Utc>>> = None;
@@ -429,9 +431,10 @@ async fn run_due_rules(
         )
         .await
         {
-            Ok(is_run_now) => {
+            Ok(run_now) => {
                 executed_keys.insert(claim_key);
-                dispatched_any |= is_run_now;
+                dispatched_any |= run_now.is_some();
+                held.add(run_now.unwrap_or_default());
             }
             Err(error) => {
                 tracing::error!(log_id = %ctx.log_id, %rule_id, %error, "Could not run a notification rule of a page; it is tried again");
@@ -461,13 +464,15 @@ async fn run_due_rules(
             is_rule_fully_executed(executed_keys, &r.0.to_string(), repeat_every)
         });
 
+    let message = held.line().or(once_sent(ctx));
     if all_done_now && !ctx.waits_for_claim_in_flight {
-        complete_pending_log(deps, ctx, once_sent(ctx), report).await?;
+        complete_pending_log(deps, ctx, message, report).await?;
     } else if !dispatched_any {
         report.skipped = report.skipped.saturating_add(1);
-    } else if let Some(message) = once_sent(ctx) {
+    } else if let Some(message) = message {
         update_user_on_call_log_message(deps, ctx.log_id, message).await?;
     }
+    held.catch_up(deps.pool).await;
     Ok(())
 }
 
@@ -619,7 +624,7 @@ async fn note_failed_try(
     tracing::error!(log_id = %ctx.log_id, %error, "Could not send what is due of an on-call page; it is tried again");
     one_failed("on-call pages", &error);
     report.failed = report.failed.saturating_add(1);
-    let failed = FailedTries::with_one_more(earlier, ctx.now, &error.to_string());
+    let failed = FailedTries::with_one_more(earlier, ctx.now, DATABASE_FAILED);
     let key = failure_key(ctx.log_id);
     if failed.is_out_of_tries() {
         let ending = failed.ending_of_page(ctx.record_ref().map(|(kind, _)| kind.noun()));

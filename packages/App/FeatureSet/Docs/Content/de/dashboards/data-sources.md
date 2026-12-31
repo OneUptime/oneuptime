@@ -79,7 +79,7 @@ Bearbeiten Sie ein Dashboard, klicken Sie auf **Widget hinzufügen** und wählen
 - Wählen Sie die **Datenquelle** und schreiben Sie die **Abfrage**. Der Editor nennt die Abfragesprache und zeigt ein Beispiel für den Typ.
 - In einem Diagramm legt **Abfrage hinzufügen** weitere Abfragen auf dieselben Achsen, und **Legende (optional)** benennt jede Reihe nach ihren Labels: `{{instance}} — errors` schreibt das Label `instance` der Reihe nach vorn.
 - Bei einem Wert oder Messwert macht **Zusammenfassen** aus den Punkten eine Zahl: den letzten Wert (Standard), den ersten, den Durchschnitt, die Summe, das Minimum oder das Maximum. **Einheit** fügt ein Suffix hinzu und skaliert die bekannten: `Bytes` wird zu 1.5 MB, `ms` zu 2.4 s.
-- In einer Tabelle funktioniert jede reine Leseabfrage, und ihre Zeilen erscheinen so, wie sie zurückkommen.
+- In einer Tabelle funktioniert jede reine Leseabfrage, und ihre Zeilen erscheinen so, wie sie zurückkommen. Unter **Spalten** entfernen Sie das Häkchen einer Spalte, um sie auszublenden, ziehen die Spalten in die gewünschte Reihenfolge und öffnen eine, um sie zu benennen, um Dezimalstellen und Einheit ihrer Zahlen festzulegen oder um sie nach Schwellenwerten oder [Wertzuordnungen](/docs/dashboards/widgets#wertzuordnungen) einzufärben. Auch eine ausgeblendete Spalte sortiert die Zeilen. Eine neue Tabelle blendet die Spalte `timestamp` einer PromQL-Abfrage aus, die in jeder Zeile gleich ist.
 
 ## Eine Abfrage schreiben
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Anfrage"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus und Loki erhalten den Zeitbereich des Dashboards mit jeder Anfrage, a
 | `$__rangeSeconds` | Die Länge des Bereichs, in Sekunden | SQL |
 
 SQL-Makros werden in UTC geschrieben, also lassen Sie Ihre Datenbanksitzungen in UTC laufen oder rechnen Sie in der Abfrage um.
+
+PromQL kennt auch `$__interval`, `$__rate_interval` und `$__range` von Grafana. Ab 19.1.0 blickt `rate(http_requests_total[$__rate_interval])` bei den Metriken dieses Projekts mindestens viermal so weit zurück, wie die Punkte der Metrik auseinanderliegen, und findet so in jedem Zeitbereich genug davon. Bei einem eigenen Prometheus gelten 15 Sekunden als ihr Abstand, wie in Grafana. Einmal pro Stunde sieht OneUptime nach, wie oft eine Metrik dieses Projekts gesendet wird. Wenn Sie das ändern, verwenden die Diagramme der Metrik noch etwa eine Stunde lang das alte Fenster und können Lücken haben, falls sie jetzt seltener gesendet wird.
 
 ### Dashboard-Variablen
 
@@ -179,6 +181,10 @@ Die Abfrage beginnt nicht mit `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` od
 
 :::details "Query contains a keyword that is not allowed"
 Ein Wort, das schreibt, steht außerhalb einer Zeichenkette, oft als Spaltenname, etwa `delete` oder `set`. Setzen Sie es so in Anführungszeichen, wie die Datenbank es tut: `"delete"` in PostgreSQL, `[delete]` in SQL Server und in Backticks in MySQL und ClickHouse.
+:::
+
+:::details Ein Widget sagt, dass es keine Daten hat
+Bei **Metriken dieses Projekts (PromQL)** sagt das Widget, warum: eine Metrik oder ein Label, das es nicht gibt, oder nichts im Zeitraum. In seinen Einstellungen steht der Grund unter der Abfrage, wo Sie sie berichtigen können: siehe [Wenn eine Abfrage nichts findet](/docs/telemetry/promql#wenn-eine-abfrage-nichts-findet). Bei einem externen System führen Sie die Abfrage in diesem System aus.
 :::
 
 :::details Das Diagramm bleibt leer, aber die Tabelle zeigt Zeilen

@@ -230,7 +230,7 @@ Les connexions vers les adresses de bouclage (`localhost`, `127.0.0.1`), de lien
 
 ## Paging
 
-Alerter des personnes depuis un flux de travail : chacune reçoit un appel, un SMS, une notification push ou un e-mail, comme le prévoient ses propres règles d'astreinte, jusqu'à ce que quelqu'un accuse réception. Il y a un bloc pour chaque façon de dire qui alerter. Dans le panneau **Ajouter un composant**, cherchez `page`.
+Alerter des personnes depuis un flux de travail : chacune reçoit un appel, un SMS, une notification push ou un e-mail, comme l'indique son « Comment me joindre », jusqu'à ce que quelqu'un accuse réception. Il y a un bloc pour chaque façon de dire qui alerter. Dans le panneau **Ajouter un composant**, cherchez `page`.
 
 | Bloc                        | Qui il alerte |
 | --------------------------- | ------------- |
@@ -258,7 +258,7 @@ Quand vous créez un flux de travail, les modèles sous **Astreinte** ont celui-
 | **Titre** et **Message** | Pour une nouvelle alerte. OneUptime crée une alerte à partir d'eux, et elle reste parmi vos alertes comme n'importe quelle autre. |
 | **ID d'incident** ou **ID d'alerte** | Pour un incident ou une alerte qui existe déjà, en général celui par lequel le flux de travail a commencé : `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Appeler en tant que** | Pour un incident ou une alerte qui existe déjà, sous **Plus de champs**. Les **Intervenants** le prennent en charge. Les **Observateurs** sont tenus informés pendant que d'autres répondent : accuser réception de leur appel indique seulement qu'ils l'ont vu, et l'incident ou l'alerte n'est pas acquitté. |
-| **Gravité** | Pour une nouvelle alerte, sous **Plus de champs**. Elle décide lesquelles des règles d'astreinte de chaque personne l'alertent. Laissée vide, c'est la plus grave du projet. |
+| **Gravité** | Pour une nouvelle alerte, sous **Plus de champs**. Elle décide quelles étapes du « Comment me joindre » de chaque personne l'alertent. Laissée vide, c'est la plus grave du projet. |
 
 Un bloc ajouté à un flux de travail qui commence par un incident ou une alerte est déjà réglé pour alerter à propos de cet enregistrement : il ne demande plus que qui alerter.
 
@@ -284,7 +284,7 @@ Exécutez quelques lignes de JavaScript quand les autres blocs ne peuvent pas fa
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Exécutez quelques lignes de JavaScript, puis prenez **Oui** ou **Non** selon ce
 | **Code JavaScript** | Votre code. `return true` prend **Oui**. Pour transmettre aussi des valeurs, renvoyez un objet avec `proceed: true`, les valeurs et une `reason`. |
 | **Arguments**       | Un objet JSON de valeurs à transmettre au code, qui les lit comme `args`, comme dans **Exécuter du JavaScript personnalisé**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -481,7 +481,7 @@ Ajoutez **Exécuter du JavaScript personnalisé** sur sa sortie **Succès**, ave
 
 Le code fait pointer chaque adresse d'une image vers sa pièce jointe (`cid:` et son `contentId`), et joint l'image intégrée sous le même ID :
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Il ne peut pas lister les fichiers, ni en lire un par son ID : il ne lit que ce 
 
 Pour joindre les fichiers à l'e-mail envoyé avec Microsoft Graph de l'[exemple ci-dessus](#exemple-des-images-intégrées-dans-un-e-mail-envoyé-avec-microsoft-graph), ajoutez **Récupérer les pièces jointes de l'enregistrement** après **Récupérer les fichiers du Markdown**, ajoutez `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` aux **Arguments** du code, et ajoutez chacun d'eux avec `isInline: false` :
 
-```javascript title="JavaScript Code"
+```javascript title="Code JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

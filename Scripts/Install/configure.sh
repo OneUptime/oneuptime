@@ -9,6 +9,9 @@ GOMPLATE_VERSION="3.11.8"
 MINIMUM_DOCKER_VERSION="20.0.0"
 MINIMUM_NODE_VERSION="14.0.0"
 NVM_VERSION="0.40.1"
+NVM_INSTALL_SHA256="abdb525ee9f5b48b34d8ed9fc67c6013fb0f659712e401ecd88ab989b3af8f53"
+DOCKER_COMPOSE_LINUX_X86_64_SHA256="36d1728ce001c7f021294be43bdfa3f508038bb00886c34b0794f7731cc9bf4b"
+DOCKER_COMPOSE_LINUX_AARCH64_SHA256="a2c9819115df18ada4e6a68be37f6515121984189d379456bdfd53058e07128b"
 REQUIRED_PACKAGES="git curl"
 
 # Print with color
@@ -27,6 +30,28 @@ print_error() {
 # Check version meets minimum requirement
 version_gt() {
     test "$(printf '%s\n' "$@" | sort -V | head -n 1)" != "$1"
+}
+
+# Compute SHA-256 hex digest of a file
+file_sha256() {
+    if command_exists sha256sum; then
+        sha256sum "$1" | awk '{print $1}'
+    else
+        shasum -a 256 "$1" | awk '{print $1}'
+    fi
+}
+
+# Verify a downloaded file matches its pinned SHA-256 digest
+verify_sha256() {
+    local file_path="$1"
+    local expected="$2"
+    local label="$3"
+    local actual
+    actual=$(file_sha256 "$file_path")
+    if [ "$actual" != "$expected" ]; then
+        print_error "${label} SHA-256 mismatch (expected ${expected}, got ${actual})."
+        return 1
+    fi
 }
 
 # Check if command exists
@@ -99,7 +124,21 @@ setup_nodejs() {
         if [[ "$OSTYPE" == "darwin"* ]]; then
             brew install nodejs
         else
-            curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v${NVM_VERSION}/install.sh | bash
+            local NVM_TMP
+            NVM_TMP=$(mktemp)
+            if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+                "https://raw.githubusercontent.com/nvm-sh/nvm/v${NVM_VERSION}/install.sh" \
+                -o "$NVM_TMP"; then
+                rm -f "$NVM_TMP"
+                print_error "Failed to download nvm v${NVM_VERSION} installer."
+                exit 1
+            fi
+            if ! verify_sha256 "$NVM_TMP" "$NVM_INSTALL_SHA256" "nvm v${NVM_VERSION} install.sh"; then
+                rm -f "$NVM_TMP"
+                exit 1
+            fi
+            bash "$NVM_TMP"
+            rm -f "$NVM_TMP"
             export NVM_DIR="$([ -z "${XDG_CONFIG_HOME-}" ] && printf %s "${HOME}/.nvm" || printf %s "${XDG_CONFIG_HOME}/nvm")"
             # shellcheck disable=SC1090
             [ -s "$NVM_DIR/nvm.sh" ] && \. "$NVM_DIR/nvm.sh"
@@ -121,8 +160,50 @@ setup_nodejs() {
 
 setup_docker() {
     if ! command_exists docker; then
-        print_info "Installing Docker..."
-        sudo curl -sSL https://get.docker.com/ | sh
+        print_info "Installing Docker from signed distribution repositories..."
+        if [[ "$OSTYPE" == "linux-gnu"* ]] && [ -r /etc/os-release ]; then
+            local DISTRIB VERSION_CODENAME
+            DISTRIB=$(awk -F= '/^ID=/{gsub(/"/, "", $2); print $2}' /etc/os-release)
+            VERSION_CODENAME=$(awk -F= '/^VERSION_CODENAME=/{gsub(/"/, "", $2); print $2}' /etc/os-release)
+            if [[ "$DISTRIB" == "ubuntu" || "$DISTRIB" == "debian" ]]; then
+                sudo apt-get update
+                sudo apt-get install -y ca-certificates curl gnupg
+                sudo install -m 0755 -d /etc/apt/keyrings
+                local KEY_TMP
+                KEY_TMP=$(mktemp)
+                if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+                    "https://download.docker.com/linux/${DISTRIB}/gpg" -o "$KEY_TMP"; then
+                    rm -f "$KEY_TMP"
+                    print_error "Failed to download Docker GPG key."
+                    exit 1
+                fi
+                sudo gpg --dearmor --yes -o /etc/apt/keyrings/docker.gpg < "$KEY_TMP"
+                rm -f "$KEY_TMP"
+                sudo chmod a+r /etc/apt/keyrings/docker.gpg
+                echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/${DISTRIB} ${VERSION_CODENAME} stable" \
+                    | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+                sudo apt-get update
+                sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-compose-plugin
+            elif [[ "$DISTRIB" == "fedora" || "$DISTRIB" == "rhel" || "$DISTRIB" == "almalinux" || "$DISTRIB" == "rocky" || "$DISTRIB" == "rockylinux" ]]; then
+                local REPO_DISTRO="rhel"
+                if [[ "$DISTRIB" == "fedora" ]]; then
+                    REPO_DISTRO="fedora"
+                fi
+                sudo dnf -y install dnf-plugins-core
+                sudo dnf config-manager --add-repo "https://download.docker.com/linux/${REPO_DISTRO}/docker-ce.repo"
+                sudo dnf -y install docker-ce docker-ce-cli containerd.io docker-compose-plugin
+                sudo systemctl enable --now docker
+            else
+                print_error "Automatic Docker installation is not supported on ${DISTRIB}. Please install Docker Engine from your distribution's signed package repository and re-run this script."
+                exit 1
+            fi
+        elif [[ "$OSTYPE" == "linux-musl"* ]]; then
+            sudo apk update
+            sudo apk add docker docker-cli-compose
+        else
+            print_error "Automatic Docker installation is not supported on ${OSTYPE}. Please install Docker from an official signed distribution package and re-run this script."
+            exit 1
+        fi
         sudo usermod -aG docker "${USER}"
     fi
 
@@ -136,10 +217,38 @@ setup_docker() {
 
     if ! command_exists docker-compose && ! docker compose version >/dev/null 2>&1; then
         print_info "Installing Docker Compose..."
-        mkdir -p /usr/local/lib/docker/cli-plugins
-        sudo curl -SL "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-$(uname -s)-$(uname -m)" \
-            -o /usr/local/lib/docker/cli-plugins/docker-compose
-        sudo chmod +x /usr/local/lib/docker/cli-plugins/docker-compose
+        local OS_NAME ARCH_NAME EXPECTED_COMPOSE_SHA256=""
+        OS_NAME=$(uname -s)
+        ARCH_NAME=$(uname -m)
+        case "${OS_NAME}-${ARCH_NAME}" in
+            "Linux-x86_64")  EXPECTED_COMPOSE_SHA256="$DOCKER_COMPOSE_LINUX_X86_64_SHA256" ;;
+            "Linux-aarch64") EXPECTED_COMPOSE_SHA256="$DOCKER_COMPOSE_LINUX_AARCH64_SHA256" ;;
+            *)
+                print_error "No pinned SHA-256 checksum for docker-compose v${DOCKER_COMPOSE_VERSION} on ${OS_NAME}-${ARCH_NAME}."
+                return 1
+                ;;
+        esac
+        sudo mkdir -p /usr/local/lib/docker/cli-plugins
+        local COMPOSE_TMP
+        COMPOSE_TMP=$(mktemp)
+        if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
+            "https://github.com/docker/compose/releases/download/v${DOCKER_COMPOSE_VERSION}/docker-compose-${OS_NAME}-${ARCH_NAME}" \
+            -o "$COMPOSE_TMP"; then
+            rm -f "$COMPOSE_TMP"
+            print_error "Failed to download docker-compose v${DOCKER_COMPOSE_VERSION}."
+            return 1
+        fi
+        if [ ! -s "$COMPOSE_TMP" ] || head -c 4 "$COMPOSE_TMP" | grep -qa '<'; then
+            rm -f "$COMPOSE_TMP"
+            print_error "Downloaded docker-compose is not a valid binary."
+            return 1
+        fi
+        if ! verify_sha256 "$COMPOSE_TMP" "$EXPECTED_COMPOSE_SHA256" "docker-compose v${DOCKER_COMPOSE_VERSION}"; then
+            rm -f "$COMPOSE_TMP"
+            return 1
+        fi
+        sudo install -m 755 "$COMPOSE_TMP" /usr/local/lib/docker/cli-plugins/docker-compose
+        rm -f "$COMPOSE_TMP"
     fi
 }
 
@@ -162,11 +271,24 @@ setup_gomplate() {
         # `<'"); worse, the poisoned file then existed, so the outer retry saw
         # gomplate as installed and skipped the re-download, failing every
         # attempt identically.
+        local GOMPLATE_OS
+        GOMPLATE_OS=$(uname -s | tr '[:upper:]' '[:lower:]')
+        local EXPECTED_SHA256=""
+        case "${GOMPLATE_OS}-${ARCHITECTURE}" in
+            "linux-amd64") EXPECTED_SHA256="edd7e578094a08e97552d002e84cce576b4df61bb6e29724c2026dc9c9afbc38" ;;
+            "linux-arm64") EXPECTED_SHA256="d1fff4b99629fe9186c5ec2ecb1307a3370a1101343b457ef19ae947f2def480" ;;
+            "darwin-amd64") EXPECTED_SHA256="c16574f309311f2ee5edd136634e5ab6a78c218f30c5f698f76038e173a7747d" ;;
+            "darwin-arm64") EXPECTED_SHA256="4a7d11174755ca72aa01728d5d7a33e438801dc6cb5149d430c27cbba3131e8f" ;;
+            *)
+                print_error "No pinned SHA-256 digest for gomplate v${GOMPLATE_VERSION} on ${GOMPLATE_OS}-${ARCHITECTURE}."
+                return 1
+                ;;
+        esac
         local GOMPLATE_TMP
         GOMPLATE_TMP=$(mktemp)
         if ! curl -fsSL --retry 5 --retry-delay 3 --retry-all-errors \
             -o "$GOMPLATE_TMP" \
-            "https://github.com/hairyhenderson/gomplate/releases/download/v${GOMPLATE_VERSION}/gomplate_$(uname -s)-$ARCHITECTURE"; then
+            "https://github.com/hairyhenderson/gomplate/releases/download/v${GOMPLATE_VERSION}/gomplate_${GOMPLATE_OS}-${ARCHITECTURE}"; then
             rm -f "$GOMPLATE_TMP"
             print_error "Failed to download gomplate v${GOMPLATE_VERSION}."
             return 1
@@ -175,6 +297,18 @@ setup_gomplate() {
         if [ ! -s "$GOMPLATE_TMP" ] || head -c 4 "$GOMPLATE_TMP" | grep -qa '<'; then
             rm -f "$GOMPLATE_TMP"
             print_error "Downloaded gomplate is not a valid binary (got an error page?)."
+            return 1
+        fi
+        # Verify pinned SHA-256 digest (fail closed — matching .github/actions/setup-gomplate/action.yml).
+        local ACTUAL_SHA256
+        if command_exists sha256sum; then
+            ACTUAL_SHA256=$(sha256sum "$GOMPLATE_TMP" | awk '{print $1}')
+        else
+            ACTUAL_SHA256=$(shasum -a 256 "$GOMPLATE_TMP" | awk '{print $1}')
+        fi
+        if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            rm -f "$GOMPLATE_TMP"
+            print_error "gomplate SHA-256 mismatch (expected ${EXPECTED_SHA256}, got ${ACTUAL_SHA256})."
             return 1
         fi
         sudo install -m 755 "$GOMPLATE_TMP" /usr/local/bin/gomplate
@@ -226,8 +360,10 @@ main() {
     
     clone_oneuptime
     
-    # Configure environment
-    touch config.env
+    # Configure environment with owner-only permissions (0600) so generated
+    # secrets are never world-readable on multi-user hosts.
+    (umask 077 && touch config.env)
+    chmod 600 config.env
     
     print_info "Merging environment templates..."
     node ./Scripts/Install/MergeEnvTemplate.js
@@ -236,16 +372,15 @@ main() {
     # random value (OneUptime refuses the placeholder from any caller).
     node ./Scripts/Install/ReplacePlaceholderSecrets.js
     
-    # Load environment variables
-    # shellcheck disable=SC2046
-    set -a
-source config.env
-set +a
-    
     print_info "Generating Dockerfile configurations..."
-    while IFS= read -r dockerfile_template; do
-        cat "$dockerfile_template" | gomplate > "${dockerfile_template%.tpl}"
-    done < <(find . -type f -name "Dockerfile.tpl" -not -path "*/node_modules/*")
+    # Load config.env through WithConfig.sh (parses key/value pairs without
+    # shell evaluation) instead of `source config.env`.
+    sh ./Scripts/Install/WithConfig.sh bash -c '
+        set -euo pipefail
+        while IFS= read -r dockerfile_template; do
+            gomplate < "$dockerfile_template" > "${dockerfile_template%.tpl}"
+        done < <(find . -type f -name "Dockerfile.tpl" -not -path "*/node_modules/*")
+    '
     
     print_success "OneUptime installation completed successfully! 🚀"
 }

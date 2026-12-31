@@ -71,7 +71,7 @@ Er bestaat één omgeving voor elke combinatie van drie resource-attributen:
 
 OneUptime voegt de drie met `|` samen tot de **omgevingssleutel**, en noemt de omgeving naar dezelfde waarden, zoals _AWS ECS · us-east-1 · 123456789012_:
 
-```text title="Environment keys"
+```text title="Omgevingssleutels"
 aws_ecs|123456789012|us-east-1
 gcp_cloud_run|my-project|us-central1
 azure_container_apps|00000000-0000-0000-0000-000000000000|eastus
@@ -122,7 +122,7 @@ Het eerste attribuut dat de telemetrie draagt, geeft de app zijn naam, dus een a
 - **Beide zijn wijzigingen.** Elk is een stippellijn in de grafieken van de app en de omgeving, een regel in de **Feed** van de omgeving en een [wijzigingsgebeurtenis](/docs/telemetry/change-events) die OneUptime AI leest als het een incident in de omgeving onderzoekt. **Recente implementaties** onder **App-platforms → Overzicht** toont de nieuwste.
 - **Per app worden hoogstens 12 nieuwe revisies per uur vastgelegd.** Een `service.version` die bij elke build verandert, zou anders elke minuut een implementatie zijn.
 
-De pagina van een app heeft een **Overzicht** met zijn aanvragen, fouten, latentie, instanties en de revisies die nu draaien, een tabblad **Revisies** met de cijfers van elke revisie, de tabbladen **Instanties**, **Logboeken** en **Traces**, gefilterd op de app, en een tabblad **Aanbevelingen** met de monitors die OneUptime ervoor aanbeveelt: mislukte bewerkingen, foutpieken, verkeer dat stopt en trage aanvragen, gelezen uit de eigen spans van de app en zijn `http.server.request.duration`, elk gekoppeld aan de omgeving van de app. **Waarschuwingen instellen** opent dat tabblad; voor een app waarvan de naam te lang is om zijn telemetrie op te filteren, opent het in plaats daarvan de aanbevolen monitors van de service van de app, onder **Services**.
+De pagina van een app heeft een **Overzicht** met zijn aanvragen, fouten, latentie, instanties en de revisies die nu draaien, een tabblad **Revisies** met de cijfers van elke revisie, de tabbladen **Instanties**, **Logboeken** en **Traces**, gefilterd op de app, en een tabblad **Aanbevelingen** met de monitoren die OneUptime ervoor aanbeveelt: mislukte bewerkingen, foutpieken, verkeer dat stopt en trage aanvragen, gelezen uit de eigen spans van de app en zijn `http.server.request.duration`, elk gekoppeld aan de omgeving van de app. **Waarschuwingen instellen** opent dat tabblad; voor een app waarvan de naam te lang is om zijn telemetrie op te filteren, opent het in plaats daarvan de aanbevolen monitoren van de service van de app, onder **Services**.
 
 Een getal dat de app nooit heeft gestuurd, wordt niet als 0 getoond. De tegels voor aanvragen, foutpercentage en latentie van een app die geen traces heeft gestuurd, tonen **Geen traces ontvangen**, en de tegel **Instanties** van een draaiende app waarvan de telemetrie geen instantie noemt, toont **Niet gerapporteerd**. Tot de app traces, logboeken, een instantie en een versie stuurt, opent zijn **Overzicht** met een **Configuratiecontrole**: een rij voor elke soort telemetrie, **Ontvangen**, **Niet ontvangen** of **Moet worden ingesteld**, en wat er nog bij moet.
 

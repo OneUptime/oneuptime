@@ -77,7 +77,7 @@ Incoming Webhook 或 Teams 工作流程 URL 都無法取代此機器人的訊息
 - **Channel.ReadBasic.All** - 確認頻道是否存在並取得其詳細資料所必需
 - **TeamsAppInstallation.ReadForTeam.All** - 診斷所必需。它讓 OneUptime 讀取團隊中實際安裝的是哪個應用程式套件，並與此部署的用戶端 ID 比較，這樣傳送失敗時就能告訴你是可能原因中的 *哪一個*。沒有它，OneUptime 無法區分「未安裝」和「已安裝，但那是別人的套件」，只能轉述 Microsoft 的說法，而這正是偵錯此整合要花好幾天而不是幾分鐘的主要原因。請授予它。
 - **Chat.ReadBasic.WhereInstalled** - 選用。它讓 OneUptime 讀取 OneUptime 應用程式所在的每個聊天的名稱。沒有它時，每個聊天透過資訊清單中的 **ChatSettings.Read.Chat** 權限（見下文）授予這項能力，而以舊資訊清單新增的聊天，要等其中的應用程式更新後才會具備該權限。
-- **TeamworkTag.ReadWrite.All** - 選用。它讓 OneUptime 使團隊的標籤與其所連結待命排程中正在待命的人保持一致（請參閱 [待命標籤](/docs/workspace-connections/microsoft-teams#待命標籤)）。沒有它時，待命排程的卡片會顯示你的組織尚未允許 OneUptime 管理標籤。
+- **TeamworkTag.ReadWrite.All** - 選用。它讓 OneUptime 使團隊的標籤與其所連結待命排班中正在待命的人保持一致（請參閱 [待命標籤](/docs/workspace-connections/microsoft-teams#待命標籤)）。沒有它時，待命排班的卡片會顯示你的組織尚未允許 OneUptime 管理標籤。
 
 `ChannelMessage.Send` 只有委派權限；[Microsoft Graph 權限參考](https://learn.microsoft.com/en-us/graph/permissions-reference#channelmessagesend) 中沒有對應的應用程式權限。請把它保留在上面的委派權限清單中。
 
@@ -217,7 +217,7 @@ OneUptime 重新執行後，**專案設定 > 工作區 > Microsoft Teams** 會�
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-對於 GCC High 和 DoD，請在 Azure Government 中建立應用程式註冊和 Azure Bot：在第 1 到 5 步中，使用 [Azure Government 入口網站](https://portal.azure.us)代替 Azure 入口網站。其他步驟都相同。要查看伺服器使用的是哪個雲端，請執行 `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`：它會列出該雲端及其主機。
+對於 GCC High 和 DoD，請在 Azure Government 中建立應用程式註冊和 Azure Bot：在第 1 到 5 步中，使用 [Azure Government 入口網站](https://portal.azure.us)代替 Azure 入口網站。其他步驟都相同。要查看伺服器使用的是哪個雲端，請以主管理員身分登入，並在同一個瀏覽器中開啟 `https://your-oneuptime-domain.com/api/microsoft-bot/test`：它會列出該雲端及其主機。
 
 不對應任何雲端的值會讓每個 Microsoft Teams 要求都因一個指明 `MICROSOFT_TEAMS_CLOUD` 的錯誤而停止，因此你的租用戶的登入絕不會被傳送到商業雲端。不支援由世紀互聯（21Vianet）在中國營運的 Microsoft Teams。
 
@@ -334,8 +334,10 @@ Teams 不會可靠地把群組聊天的名稱傳給機器人，所以 OneUptime 
 
 ### 檢查此部署的機器人設定
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+以主管理員身分登入，並在同一個瀏覽器中開啟此位址：
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 它會回報 OneUptime 在本機能看到的內容：`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 是否已設定、使用者連接帳號時登入的租用戶、此部署預期的訊息端點，以及最有用的一項：你的 Teams 應用程式套件必須帶有的 **機器人 ID**。

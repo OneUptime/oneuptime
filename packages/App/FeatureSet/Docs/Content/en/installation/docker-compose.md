@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | The browsers `probe-1` runs synthetic monitors in, Chromium and Firefox. Nothing but `probe-1` reaches it. A probe you run yourself needs one of its own: see [Run synthetic monitors](/docs/probe/custom-probe#run-synthetic-monitors). |
 | `global-runner` | `oneuptime/runner` | The bundled global Runner, which runs runbooks' JavaScript steps and OneUptime AI's code fixes for every project. |
 | `postgres` | `postgres:17` | Configuration and state: monitors, incidents, users. Stored in the `postgres` volume. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetry: logs, metrics, traces and exceptions. Stored in the `clickhouse` volume. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetry: logs, metrics, traces and exceptions. Stored in the `clickhouse` volume. |
 | `valkey` | `valkey/valkey:9.1-alpine` | A cache that several OneUptime servers share. One `app` keeps its cache in its own process, so this service does not start by itself: the `ha` profile in `COMPOSE_PROFILES` starts it, and so does any profile of the scale overlay. |
 
 A new install runs `postgres:17`: `npm start` sets `POSTGRES_VERSION=17` in `config.env` before PostgreSQL first starts. An install whose `config.env` has no `POSTGRES_VERSION` runs `postgres:15` until `npm run upgrade-postgres` moves it to PostgreSQL 17 and the `postgres-17` volume, as [Move PostgreSQL to a newer major version](#move-postgresql-to-a-newer-major-version) describes. The standalone quickstart runs `postgres:15`.
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1774,7 +1779,13 @@ On the standalone quickstart, put the same line in the `.env` file beside `compo
 
 Each request is a POST of the OneUptime version the server runs, and nothing else. The top of **OneUptime Health** in the Admin Dashboard shows when the last one was sent and what the URL answered. With `SELF_HEARTBEAT_URL` empty, OneUptime sends none.
 
-The requests carry no secret header, so create the monitor in a project that does not [require a secret on every request](/docs/monitor/incoming-request-monitor#require-a-secret-on-every-request): one that does answers them `401`.
+When the monitor's project [requires a secret on every request](/docs/monitor/incoming-request-monitor#require-a-secret-on-every-request), or another service asks for a bearer token, set that secret as well:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Each request then carries it, as `Authorization: Bearer`, and no other address is sent it. Without a secret, or with a wrong one, such a project answers `401`, and **OneUptime Health** says so.
 
 ### Check its address
 

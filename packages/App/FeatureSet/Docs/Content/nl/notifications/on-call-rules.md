@@ -27,6 +27,8 @@ flowchart TB
 
 De meeste berichten kunnen de oproep bevestigen: e-mails, sms'jes en berichten via WhatsApp, Telegram, Slack, Microsoft Teams en Mattermost bevatten een bevestigingslink, en een telefoongesprek vraagt je op 1 te drukken. Kun je een oproep niet aannemen, dan kun je hem via dezelfde berichten escaleren, en een telefoongesprek vraagt je op 2 te drukken: het beleid roept meteen het volgende niveau op, en je wordt er niet meer over opgeroepen. Zie [Een oproep escaleren](/docs/on-call/escalation-rules#een-oproep-escaleren). Elke oproep die je krijgt, staat onder **Gebruikersinstellingen → Oproepen en gesprekken → Bereikbaarheidslogboeken**, waar **Tijdlijn bekijken** elk verzonden bericht toont en wat ervan is geworden, zoals het meldingslogboek het zegt: **Afgeleverd** voor een sms die de provider heeft afgeleverd, **Gelezen** voor een WhatsApp-bericht dat je hebt geopend, en **Bezig met bellen** zolang een gesprek nog overgaat.
 
+Bij een storm aan waarschuwingen kan uw project sms'en en telefoonoproepen vasthouden zodra u er zoveel hebt gekregen als het toestaat, en u in plaats daarvan één samenvatting sturen: zie [Sms'en en oproepen beperken bij een storm aan waarschuwingen](/docs/on-call/policies#smsen-en-oproepen-beperken-bij-een-storm-aan-waarschuwingen).
+
 ### Wat een telefoongesprek zegt
 
 Een telefoongesprek zegt van wie het komt, wat er is gebeurd, hoe ernstig het is en welk nummer het heeft, daarna welke toets wat doet en ten slotte de titel. Je kunt op elk moment een toets indrukken, ook terwijl het gesprek nog praat. Druk je niets in, dan zegt het gesprek de details en de toetsen nog één keer, wacht het 10 seconden en hangt het op, en blijft de oproep onbevestigd:
@@ -78,7 +80,7 @@ Als je server nu geen e-mail, sms of telefoonoproepen kan versturen, is een stap
 
 Verdient een ernstniveau iets anders, dan opent **Anders voor sommige ernstniveaus**, de knop naast de titel, de tabbladen en kaarten die hieronder staan beschreven. Een kaart die van uw reeks afwijkt, is gemarkeerd met **Wijkt af van de reeks**. De pagina opent nog steeds op uw stappen en vermeldt daaronder elke kaart die afwijkt en wat die in plaats daarvan doet. **Wijzigingen opslaan** laat die kaarten zoals ze zijn; **Deze reeks voor elk ernstniveau gebruiken**, aan het eind van die lijst, geeft ook hun uw reeks, nadat het de kaarten heeft genoemd die hun afwijking verliezen. Een ernstniveau dat uw project heeft gearchiveerd, houdt zijn eigen regels.
 
-Een dienstbeleid bepaalt wie wordt opgeroepen en wanneer het volgende niveau komt. Hoe u wordt bereikt, is deze reeks, voor elk beleid dat u oproept.
+Een bereikbaarheidsbeleid bepaalt wie wordt opgeroepen en wanneer het volgende niveau komt. Hoe u wordt bereikt, is deze reeks, voor elk beleid dat u oproept.
 
 ## De vier tabbladen
 

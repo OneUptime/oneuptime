@@ -160,8 +160,8 @@ En undtagelse-monitor, der er oprettet via API'et eller Terraform, har kun de kr
 
 | Kriterium | Filter | Effekt |
 | --- | --- | --- |
-| Check if … has exceptions | **Antal undtagelser** **Større end** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
-| Check if … has no exceptions | **Antal undtagelser** **Lig med** `0` | Sætter monitoren online |
+| Tjek, om … har undtagelser | **Antal undtagelser** **Større end** `0` | Sætter monitoren offline og erklærer en hændelse, der løses automatisk |
+| Tjek, om … ikke har nogen undtagelser | **Antal undtagelser** **Lig med** `0` | Sætter monitoren online |
 
 ## Nye, tilbagevendte og stigende undtagelser
 

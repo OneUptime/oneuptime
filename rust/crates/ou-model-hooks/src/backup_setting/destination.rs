@@ -268,6 +268,22 @@ impl Destination {
         Ok(destination)
     }
 
+    pub(super) fn config(&self) -> &PgRow {
+        &self.config
+    }
+
+    pub(super) fn secrets(&self) -> &PgRow {
+        &self.secrets
+    }
+
+    pub(super) fn secret_title(&self, key: &str) -> Option<&'static str> {
+        self.storage
+            .secrets
+            .iter()
+            .find(|field| field.key == key)
+            .map(|field| field.title)
+    }
+
     /// The columns it is stored in.
     pub(super) fn write_to(self, data: &mut PgRow) {
         let secrets = match self.secrets.is_empty() {

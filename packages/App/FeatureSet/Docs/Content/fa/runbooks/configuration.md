@@ -40,7 +40,7 @@ flowchart TB
 
 ## گام‌های Runner چگونه فرستاده می‌شوند
 
-گام‌های JavaScript، Bash، SSH و kubectl **هرگز روی OneUptime Worker اجرا نمی‌شوند**. آن‌ها به‌صورت کار برای یک [عامل رانبوک](/docs/runbooks/agents) مشخص فرستاده می‌شوند: پردازه‌ای کوچک که روی میزبانی در زیرساخت خودتان نصب می‌کنید. گامی که هیچ‌کدام را انتخاب نکند به [Runner پیش‌فرض پروژه](/docs/runbooks/agents#runner-پیشفرض-پروژه) می‌رود، اگر پروژه یکی داشته باشد؛ وگرنه گام JavaScript به [Runnerهای سراسری](/docs/runbooks/agents#runnerهای-سراسری) می‌رود که OneUptime برای همه پروژه‌ها اجرا می‌کند.
+گام‌های JavaScript، Bash، SSH و kubectl **هرگز روی OneUptime Worker اجرا نمی‌شوند**. آن‌ها به‌صورت کار برای یک [Runner](/docs/runbooks/agents) مشخص فرستاده می‌شوند: پردازه‌ای کوچک که روی میزبانی در زیرساخت خودتان نصب می‌کنید. گامی که هیچ‌کدام را انتخاب نکند به [Runner پیش‌فرض پروژه](/docs/runbooks/agents#runner-پیشفرض-پروژه) می‌رود، اگر پروژه یکی داشته باشد؛ وگرنه گام JavaScript به [Runnerهای سراسری](/docs/runbooks/agents#runnerهای-سراسری) می‌رود که OneUptime برای همه پروژه‌ها اجرا می‌کند.
 
 مدل فرستادن:
 
@@ -125,7 +125,7 @@ flowchart TB
 ## گام‌های بعدی
 
 :::cards
-- [عامل‌های رانبوک](/docs/runbooks/agents): نصب، اداره و عیب‌یابی Runnerها.
+- [Runnerها](/docs/runbooks/agents): نصب، اداره و عیب‌یابی Runnerها.
 - [متغیرهای رانبوک](/docs/runbooks/variables): مقدارها و رازهایی که گام‌ها استفاده می‌کنند، و Runnerهایی که آن‌ها را دریافت می‌کنند.
 - [کاربران، تیم‌ها و دسترسی‌ها](/docs/permissions/index): نقش‌ها، برچسب‌ها و تیم‌ها چگونه تعیین می‌کنند چه کسی چه چیزی را اجرا می‌کند.
 :::

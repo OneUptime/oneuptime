@@ -68,10 +68,13 @@ fi
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 OUT="$(cd "$(dirname "$PLAN")" && pwd)"
 
+PLAN_TMP="$(mktemp "${TMPDIR:-/tmp}/oneuptime-marketplace-mirror.XXXXXX")"
+trap 'rm -f "$PLAN_TMP"' EXIT
+
 # One line per image: marketplace, source, target, extra tags (comma-separated, maybe none)
 # and build context ("-" for an image copied), split by a unit separator: not whitespace, so
 # read keeps an empty field.
-python3 - "$PLAN" <<'PYTHON' >"${TMPDIR:-/tmp}/oneuptime-marketplace-mirror.$$"
+python3 - "$PLAN" <<'PYTHON' >"$PLAN_TMP"
 import json
 import sys
 
@@ -151,6 +154,4 @@ while IFS=$'\x1f' read -r marketplace source target extra_tags build; do
             exit 1
             ;;
     esac
-done <"${TMPDIR:-/tmp}/oneuptime-marketplace-mirror.$$"
-
-rm -f "${TMPDIR:-/tmp}/oneuptime-marketplace-mirror.$$"
+done <"$PLAN_TMP"

@@ -44,6 +44,11 @@
  *
  * esbuild-locales.js ships the parts the plan names. A development build,
  * and watch mode, ship each language whole.
+ *
+ * The public dashboard's page draws the Dashboard's widgets and little else,
+ * and asks for less (the plugin's onlySpelled option, #22102): of each
+ * language only the words its own code spells, read from a first build in
+ * the same way (planSpelledLocales), before a development build too.
  */
 
 const crypto = require("crypto");
@@ -53,7 +58,9 @@ const {
   LOCALE_SHARD_NAMESPACE,
   getLocaleAreasHandle,
   getLocaleSentences,
+  getNestedPaths,
   getSentenceOfKey,
+  getSpelledLocalesHandle,
 } = require("./esbuild-locales");
 
 /*
@@ -812,6 +819,47 @@ function toMetafilePath(workingDirectory, file) {
 }
 
 /**
+ * Builds a bundle once without writing it, each locale empty
+ * (handle.analyze()), and hands what it came to to `plan`, which plans what
+ * the build that follows ships of each language and tells the plugin.
+ * @param {Object} esbuild - The esbuild module
+ * @param {Object} config - The build's options, as build() passes them to esbuild
+ * @param {Object} handle - The locales plugin's handle
+ * @param {Function} plan - Given { metafile, written, fallback }: the build's metafile, each file it wrote by its path in it, and the parsed fallback locale file
+ * @returns {Promise<Object>} What `plan` returns
+ */
+async function planFromFirstBuild(esbuild, config, handle, plan) {
+  const workingDirectory = config.absWorkingDir || process.cwd();
+
+  handle.analyze();
+
+  try {
+    const analysis = await esbuild.build({
+      ...config,
+      write: false,
+      metafile: true,
+      // The build that follows reports what this one would.
+      logLevel: "error",
+    });
+    const written = new Map();
+
+    for (const file of analysis.outputFiles || []) {
+      written.set(toMetafilePath(workingDirectory, file.path), file);
+    }
+
+    return plan({
+      metafile: analysis.metafile,
+      written: written,
+      fallback: handle.readFallback(),
+    });
+  } catch (error) {
+    // Never left shipping empty locales.
+    handle.whole();
+    throw error;
+  }
+}
+
+/**
  * Plans a build's languages by area, for the locales plugin that asks
  * (createRuntimeLocalesPlugin's areas option): builds the bundle once
  * without writing it, each locale empty, reads its plan from that, and
@@ -849,48 +897,95 @@ async function planLocaleAreas(esbuild, config) {
     );
   }
 
-  handle.analyze();
+  return planFromFirstBuild(
+    esbuild,
+    config,
+    handle,
+    ({ metafile, written, fallback }) => {
+      const plan = getLocaleAreaPlan({
+        metafile: metafile,
+        readOutput: (name) => {
+          return written.has(name) ? written.get(name).text : undefined;
+        },
+        entryPoint: toMetafilePath(
+          workingDirectory,
+          path.resolve(workingDirectory, entryPoints[0]),
+        ),
+        importer: toMetafilePath(workingDirectory, handle.importer),
+        fallback: fallback,
+        minimumSharedBytes: handle.minimumSharedBytes,
+        dataSentences: handle.dataSources
+          ? getDataSentences(handle.dataSources, getLocaleSentences(fallback))
+          : undefined,
+      });
 
-  try {
-    const analysis = await esbuild.build({
-      ...config,
-      write: false,
-      metafile: true,
-      // The build that follows reports what this one would.
-      logLevel: "error",
-    });
-    const written = new Map();
+      handle.split(plan);
 
-    for (const file of analysis.outputFiles || []) {
-      written.set(toMetafilePath(workingDirectory, file.path), file);
-    }
+      return plan;
+    },
+  );
+}
 
-    const fallback = handle.readFallback();
-    const plan = getLocaleAreaPlan({
-      metafile: analysis.metafile,
-      readOutput: (name) => {
-        return written.has(name) ? written.get(name).text : undefined;
-      },
-      entryPoint: toMetafilePath(
-        workingDirectory,
-        path.resolve(workingDirectory, entryPoints[0]),
-      ),
-      importer: toMetafilePath(workingDirectory, handle.importer),
-      fallback: fallback,
-      minimumSharedBytes: handle.minimumSharedBytes,
-      dataSentences: handle.dataSources
-        ? getDataSentences(handle.dataSources, getLocaleSentences(fallback))
-        : undefined,
-    });
+/**
+ * Plans what a build ships of each language when its locales plugin asks for
+ * only the words the build's code spells (createRuntimeLocalesPlugin's
+ * onlySpelled option, #22102): each sentence of the fallback, and each path
+ * into its nested entries, that a script of the first build spells - built
+ * without the modules the option excepts. Hands the plan to the plugin.
+ * Resolves with the plan; with null when no plugin asks.
+ * @param {Object} esbuild - The esbuild module
+ * @param {Object} config - The build's options, as build() passes them to esbuild
+ * @returns {Promise<Object|null>}
+ */
+async function planSpelledLocales(esbuild, config) {
+  const handles = (config.plugins || [])
+    .map(getSpelledLocalesHandle)
+    .filter(Boolean);
 
-    handle.split(plan);
-
-    return plan;
-  } catch (error) {
-    // Never left shipping empty locales.
-    handle.whole();
-    throw error;
+  if (handles.length === 0) {
+    return null;
   }
+
+  if (handles.length > 1) {
+    throw new Error(
+      "planSpelledLocales: more than one locales plugin of the build asks for the words its code spells.",
+    );
+  }
+
+  const handle = handles[0];
+
+  return planFromFirstBuild(
+    esbuild,
+    // As a production build reads it, whichever build follows: no source maps to read through.
+    { ...config, minify: true, sourcemap: false },
+    handle,
+    ({ written, fallback }) => {
+      const sentences = getLocaleSentences(fallback);
+      const words = new Set([...sentences, ...getNestedPaths(fallback)]);
+      const spelled = new Set();
+
+      for (const [name, file] of written) {
+        if (name.endsWith(".js")) {
+          for (const word of getSpelledStrings(file.text, words)) {
+            spelled.add(word);
+          }
+        }
+      }
+
+      const plan = {
+        sentences: sentences,
+        spelled: spelled,
+        digest: crypto
+          .createHash("sha1")
+          .update(JSON.stringify(Array.from(spelled).sort()))
+          .digest("hex"),
+      };
+
+      handle.keepSpelled(plan);
+
+      return plan;
+    },
+  );
 }
 
 /*
@@ -927,6 +1022,14 @@ function describeLocaleAreaPlan(plan) {
   return lines.join("; ");
 }
 
+/*
+ * What a build says of a plan of planSpelledLocales: "3,669 of 67,793
+ * sentences, the ones its code spells".
+ */
+function describeSpelledPlan(plan) {
+  return `${plan.spelled.size.toLocaleString("en-US")} of ${plan.sentences.size.toLocaleString("en-US")} sentences, the ones its code spells`;
+}
+
 module.exports = {
   MINIMUM_SHARED_SHARD_BYTES,
   MAXIMUM_SHARED_COPIES,
@@ -935,6 +1038,8 @@ module.exports = {
   getDataSentences,
   getLocaleAreaPlan,
   planLocaleAreas,
+  planSpelledLocales,
   getLocaleShardFiles,
   describeLocaleAreaPlan,
+  describeSpelledPlan,
 };

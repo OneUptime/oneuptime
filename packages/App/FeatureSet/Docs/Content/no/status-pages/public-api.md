@@ -33,16 +33,16 @@ En privat side svarer en nettleser som har logget inn på den eller låst den op
 
 En velformet ID som ingen statusside har, går samme vei som en privat side og får svaret `401`. Svarer en offentlig side med `401`, så sjekk ID-en.
 
-### Reading a private status page with an API key
+### Les en privat statusside med en API-nøkkel
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Integrasjoner på serversiden og backend-proxyer kan lese en privat statusside ved å sende en prosjekt-API-nøkkel i `ApiKey`-headeren. Nøkkelen må tilhøre prosjektet til statussiden og ha tillatelse til å lese statussider (for eksempel med **Statussideleser**, **Leser**, **Prosjektmedlem**, **Prosjektadministrator**, **Prosjekteier** eller **Read Project Status Page**). Regler på nøkkelen som tillater eller blokkerer etter etikett, gjelder også. Se [OneUptime API-referanse](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Behold API-nøkkelen din på serveren, og legg aldri en prosjekt-API-nøkkel i kode som kjører i nettleseren. Svar fra en privat statusside har alltid `Cache-Control: no-store`.
 
 ## Før du begynner
 
@@ -87,7 +87,7 @@ Endepunktene følger sidens egne innstillinger, i kortet **Hva statussiden din v
 
 Oversikten er én request for hele siden. Det er de samme dataene statussiden tegner, og de er høyst 15 sekunder gamle.
 
-Dagene i oppetidsstolpene er UTC-dager med mindre du oppgir en tidssone: legg til `?timezone=Asia/Shanghai` i en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` opp i dagene i den sonen, slik statussiden ber om for hver besøkende. En sone serveren ikke kjenner, er UTC, og begge sier i sin `timezone` hvilken sone de ble delt opp i.
+Dagene i oppetidsstolpene er UTC-dager med mindre du oppgir en tidssone: legg til `?timezone=Asia/Shanghai` i en `GET`, eller send `{"timezone": "Asia/Shanghai"}` som body i en `POST`, så deles `uptimeDailyAggregate` og `monitorGroupUptimeDailyAggregate` opp i dagene i den sonen, slik statussiden ber om for hver besøkende. En sone serveren ikke kjenner, er UTC, og begge sier i sin `timezone` hvilken sone de ble delt opp i. På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprosenter-og-historikkdiagrammer) er det alltid dagene i tidssonen til servicetiden.
 
 `monitorStatusTimelines` inneholder statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000: på en side der monitorene flakser, mesteparten av svaret. Statussiden tegner ingenting ut fra dem og ber om oversikten uten dem, og det kan du også: legg til `?monitorStatusTimelines=false` i en `GET`, eller send `{"monitorStatusTimelines": false}` som body i en `POST`. Stolpene og oppetidsprosentene leses fra `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` og `monitorGroupMergedDowntime`, som serveren måler ut fra hver statusendring.
 
@@ -145,14 +145,14 @@ Den samlede statusen er den verste nåværende statusen blant monitorene og moni
 | Nøkkel | Hva den inneholder |
 | --- | ------------- |
 | `overallStatus` | Sidens samlede status, en monitorstatus som over. En side uten noe på får prosjektets status med lavest prioritet, og en side der alle ressursene er **Ikke overvåket**, får `null`. |
-| `statusPage` | Sidens offentlige innstillinger: tittel, beskrivelse, merkevare og hva den viser. |
+| `statusPage` | Sidens offentlige innstillinger: tittel, beskrivelse, merkevare og hva den viser. På en side med [servicetid](/docs/status-pages/resources-and-groups#oppetidsprosenter-og-historikkdiagrammer) også `serviceHours` og `serviceHoursTimezone`, og `serviceHoursExceptHolidays` når helligdager er utelatt. |
 | `statusPageResources` | Hver ressurs: visningsnavn, beskrivelse, gruppe, monitor eller monitorgruppe og visningsvalg. |
 | `resourceGroups` | Gruppene, med `parentStatusPageGroupId` for nestede grupper. |
 | `monitorStatuses` | Alle monitorstatusene i prosjektet, fra lavest prioritet til høyest. |
 | `monitorGroupCurrentStatuses`, `monitorsInGroup` | Nåværende status for hver monitorgruppe på siden, og monitorene i den. |
 | `notMonitoredResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket**: en monitor med overvåking slått av, eller en monitorgruppe der alle monitorene har den slått av. Listen tar også med ressursene i `notMonitoredYetResourceIds`. De avgjør ingen status, og en slik gruppe har ingen oppføring i `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | ID-ene til ressursene siden viser som **Ikke overvåket ennå**: en monitor som ingenting har sjekket ennå, fortsatt med statusen i drift som hver monitor starter med, eller en monitorgruppe der ingen av monitorene er sjekket ennå. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Det oppetidsstolpene tegnes ut fra, og sidens fargeregler for stolpene. På en side med servicetid sier hver dag i `serviceSeconds` hvor mange av sekundene dens servicetiden dekker: `0` på en stengt dag. |
 | `monitorStatusTimelines` | Statusendringene for sidens monitorer i oppetidsstolpenes periode, de nyeste først, høyst 10 000. Utelates når du ber om oversikten uten dem. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De uløste hendelsene siden viser, deres offentlige notater og tilstandsendringer, og prosjektets hendelsestilstander. |
 | `timelineIncidents` | Hendelsene i tidsvinduet til oppetidsstolpene, løste hendelser medregnet, for verktøytipsene til stolpene. |
@@ -353,7 +353,7 @@ Svaret:
 | `currentStatus` | `null` når ressursen eller gruppen ikke viser sin nåværende status. |
 | `isMonitored` | `false` når siden viser ressursen som **Ikke overvåket**, og for en gruppe når hver ressurs under den er det. `currentStatus` er da `null`. |
 
-Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Teller som nedetid**.
+Tid teller som nedetid når monitorstatusen er en av sidens statuser under **Teller som nedetid**. På en side med servicetid teller bare tiden i den, og svaret oppgir den med de samme nøklene som `statusPage` i oversikten.
 
 ## Hendelser, episoder, vedlikehold og kunngjøringer
 
@@ -420,10 +420,10 @@ En feil svarer med en statuskode og JSON-innhold som forteller hvorfor:
 | ------ | ---- |
 | `400` | Requesten ber om noe siden ikke viser, for eksempel en liste som er slått av, oppetidsintervallet er lengre enn 90 dager eller slutter før det begynner, eller `ApiKey`-headeren er ugyldig, utløpt eller deaktivert. |
 | `401` | Siden er privat, og requesten har verken en innlogget økt, et passord eller en `ApiKey`-header til den. En velformet ID som ingen statusside har, får også svaret `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | `ApiKey`-headeren tilhører et prosjekt med en plan som ikke omfatter API-nøkler. |
 | `403` | IP-tillatelseslisten til siden inneholder ikke adressen til den som kaller. |
 | `404` | ID-en er ikke velformet, ingen verifisert egendefinert domene passer, siden er arkivert, eller `ApiKey`-headeren tilhører et annet prosjekt. En episode der ingen av hendelsene er på siden, får også svaret `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | `ApiKey`-headeren tilhører sidens prosjekt, men har ikke tillatelse til å lese denne statussiden (eller er utelukket av tillatelser som er begrenset til etiketter, eller av en blokkeringsregel). |
 
 ## Andre måter å lese en statusside på
 

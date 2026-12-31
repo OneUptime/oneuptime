@@ -45,6 +45,10 @@ pub struct OwnedThrough {
     /// end of a link between two network devices. A row is reached through either, and stays on
     /// one the caller or their teams own.
     pub or_key: Option<&'static str>,
+    /// The other record its rows may take their owners from instead, of a kind of its own: a user
+    /// override is on an on-call policy, or on an on-call schedule. A row names one of the two, and
+    /// is reached through, and put only on, one the caller or their teams own.
+    pub or_on: Option<OtherOwner>,
     /// Whether `key` lists the records. A row is reached through any one of them, and is put only
     /// on ones the caller or their teams own.
     pub is_list: bool,
@@ -63,6 +67,17 @@ pub struct OwnedThrough {
     /// What its rows say of the record their key names, for a model whose key may name one of a
     /// kind without owners, or one that nobody could tell.
     pub says_kind: Option<SaysKind>,
+}
+
+/// The other record a model's rows may take their owners from, instead of their parent
+/// ([`OwnedThrough::or_on`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OtherOwner {
+    /// The column its rows name it by: `"onCallDutyPolicyScheduleId"`.
+    pub key: &'static str,
+    /// The table of its kind, as the one parent of a row that names it:
+    /// `["OnCallDutyPolicySchedule"]`.
+    pub parents: &'static [&'static str; 1],
 }
 
 /// How the rows of a model say what kind of record they are about ([`OwnedThrough::says_kind`]).
@@ -108,10 +123,38 @@ impl OwnedThrough {
         }
     }
 
+    /// The same, of a model whose rows may name another record instead, of another kind: `key`
+    /// names it.
+    pub const fn or_on(self, key: &'static str, parents: &'static [&'static str; 1]) -> Self {
+        Self {
+            or_on: Some(OtherOwner { key, parents }),
+            ..self
+        }
+    }
+
     /// What its rows name the records they take their owners from by: `key`, and the second where
-    /// there is one.
+    /// there is one, of the same kind or of another.
     pub fn keys(&self) -> impl Iterator<Item = &'static str> {
-        std::iter::once(self.key).chain(self.or_key)
+        std::iter::once(self.key)
+            .chain(self.or_key)
+            .chain(self.or_on.map(|other| other.key))
+    }
+
+    /// The tables of the kinds `key`, one of its [`Self::keys`], names a record of.
+    pub fn parents_named_by(&self, key: &str) -> &'static [&'static str] {
+        match self.or_on.filter(|other| other.key == key) {
+            Some(other) => other.parents,
+            None => self.parents,
+        }
+    }
+
+    /// The tables of every kind its rows take their owners from, whichever key names it.
+    fn every_parent(&self) -> impl Iterator<Item = &'static str> {
+        let others: &'static [&'static str] = match self.or_on {
+            Some(other) => other.parents,
+            None => &[],
+        };
+        self.parents.iter().chain(others).copied()
     }
 
     /// The records `row` names as the ones it takes its owners from.
@@ -152,9 +195,17 @@ impl OwnedThrough {
     /// The kinds of record its key may name: its parents, and those without owners that its rows
     /// say they are about.
     pub fn kinds(&self) -> impl Iterator<Item = &'static str> {
+        self.kinds_named_by(self.key)
+    }
+
+    /// The kinds of record `key`, one of its [`Self::keys`], may name.
+    pub fn kinds_named_by(&self, key: &str) -> impl Iterator<Item = &'static str> {
         let without_owners: &'static [&'static str] =
             self.says_kind.map_or(&[], |says| says.without_owners);
-        self.parents.iter().chain(without_owners).copied()
+        self.parents_named_by(key)
+            .iter()
+            .chain(without_owners)
+            .copied()
     }
 }
 
@@ -164,6 +215,7 @@ macro_rules! declared {
             table_name: $table,
             key: $key,
             or_key: None,
+            or_on: None,
             is_list: false,
             parents: &[$($parent),+],
             is_owner_table: false,
@@ -180,6 +232,7 @@ macro_rules! owner_table {
             table_name: $table,
             key: $key,
             or_key: None,
+            or_on: None,
             is_list: false,
             parents: &[$parent],
             is_owner_table: true,
@@ -254,7 +307,8 @@ pub const OWNED_THROUGH: &[OwnedThrough] = &[
         "OnCallDutyPolicyUserOverride",
         "onCallDutyPolicyId",
         "OnCallDutyPolicy"
-    ),
+    )
+    .or_on("onCallDutyPolicyScheduleId", &["OnCallDutyPolicySchedule"]),
     declared!(
         "IncomingCallPolicyEscalationRule",
         "incomingCallPolicyId",
@@ -790,15 +844,24 @@ pub fn has_owners(table: &PgTableDescriptor) -> bool {
 /// a kind other records are set up with - a probe, a template, an on-call schedule - or a model
 /// that takes its owners only from such kinds. Whoever may read it reads all of it.
 pub fn leaves_reads_alone(table_name: &str) -> bool {
-    let leaves_alone = |kind: &str| {
-        OwnerTableRegistry::get(kind).is_some_and(|entry| entry.owned_scope_leaves_reads)
-    };
     match owned_through(table_name) {
-        Some(model) => {
-            !model.parents.is_empty() && model.parents.iter().all(|kind| leaves_alone(kind))
-        }
-        None => leaves_alone(table_name),
+        Some(model) => model.keys().all(|key| leaves_reads_of(model, key)),
+        None => is_read_by_all(table_name),
     }
+}
+
+/// Whether the Owned scope leaves reads of a kind alone: other records are set up with its records.
+fn is_read_by_all(kind: &str) -> bool {
+    OwnerTableRegistry::get(kind).is_some_and(|entry| entry.owned_scope_leaves_reads)
+}
+
+/// Whether the Owned scope leaves alone reads of the rows of `model` that name the record they take
+/// their owners from by `key`: a record of a kind whose own reads it leaves alone. Of a model whose
+/// rows name records of two kinds ([`OwnedThrough::or_on`]) it may narrow the ones and leave the
+/// others: the overrides of an on-call policy, and those of a schedule.
+fn leaves_reads_of(model: &OwnedThrough, key: &str) -> bool {
+    let parents = model.parents_named_by(key);
+    !parents.is_empty() && parents.iter().all(|kind| is_read_by_all(kind))
 }
 
 /// Whether a grant scoped to Owned narrows `op` on a model's records
@@ -875,7 +938,8 @@ pub fn tables_owned_through(table: &PgTableDescriptor) -> Vec<TableOwnedThrough>
     let owned_through = OWNED_THROUGH
         .iter()
         .filter(|model| {
-            model.table_name != table.table_name && model.parents.contains(&table.table_name)
+            model.table_name != table.table_name
+                && model.every_parent().any(|kind| kind == table.table_name)
         })
         .filter_map(|model| Some((model, find_table(model.table_name)?)));
     for (model, model_table) in owned_through {
@@ -888,10 +952,19 @@ pub fn tables_owned_through(table: &PgTableDescriptor) -> Vec<TableOwnedThrough>
                 DatabaseRequestType::Delete,
             ],
         );
-        tables.extend(model.keys().map(|key| TableOwnedThrough {
-            table_name: model_table.table_name,
-            key,
-            operations: operations.clone(),
+        let naming_it = model
+            .keys()
+            .filter(|key| model.parents_named_by(key).contains(&table.table_name));
+        tables.extend(naming_it.map(|key| {
+            let mut operations = operations.clone();
+            if leaves_reads_of(model, key) {
+                operations.retain(|op| *op != DatabaseRequestType::Read);
+            }
+            TableOwnedThrough {
+                table_name: model_table.table_name,
+                key,
+                operations,
+            }
         }));
     }
     tables
@@ -953,14 +1026,17 @@ fn owned_by(entry: OwnerTableEntry, user_id: Option<Uuid>, team_ids: Vec<Uuid>) 
 /// `OwnedScopePermission.getOwnedRecordsCondition`): the ones the caller (`user_id`) or one of
 /// `team_ids` - the teams of the grant's rows, never the caller's other teams - owns. A kind
 /// with owners of its own is narrowed by its id; a model that takes its owners from a parent
-/// (`owned_through`), by the key naming the parent - or either of the two keys of a link - owned
-/// by owner rows of the request's project, with the rows naming the project itself or no record
-/// at all where the model keeps those for the project, and those that say they are about a kind
-/// without owners. A model with owners but no owner tables to read them from, and a parent kind
-/// without any, reach no record.
+/// (`owned_through`), by the key naming the parent - or either of the two keys of a link, or of an
+/// override - owned by owner rows of the request's project, with the rows naming the project itself
+/// or no record at all where the model keeps those for the project, and those that say they are
+/// about a kind without owners. A read reaches every row that names a record of a kind whose own
+/// reads the scope leaves alone: an override of any on-call schedule, as the schedule itself. A
+/// model with owners but no owner tables to read them from, and a parent kind without any, reach no
+/// record.
 pub fn owned_records_condition(
     table: &PgTableDescriptor,
     props: &InteractionProps,
+    op: DatabaseRequestType,
     user_id: Option<Uuid>,
     team_ids: Vec<Uuid>,
 ) -> ScopePredicate {
@@ -974,7 +1050,7 @@ pub fn owned_records_condition(
         let named_by = |key: &str| ScopePredicate::InOwnedRecords {
             column: key.to_string(),
             kinds: model
-                .parents
+                .parents_named_by(key)
                 .iter()
                 .filter_map(|kind| OwnerTableRegistry::get(kind))
                 .map(owner_tables_of)
@@ -988,7 +1064,21 @@ pub fn owned_records_condition(
                 .collect(),
             or_null: model.includes_unattributed,
         };
-        let mut reached: Vec<ScopePredicate> = model.keys().map(named_by).collect();
+        // The rows on the other record, whoever owns it, for a read the scope leaves alone.
+        let read_by_all = model
+            .or_on
+            .filter(|other| op == DatabaseRequestType::Read && leaves_reads_of(model, other.key));
+        let mut reached: Vec<ScopePredicate> = model
+            .keys()
+            .map(|key| match read_by_all.filter(|other| other.key == key) {
+                Some(other) => ScopePredicate::ParentReadable {
+                    child_fk_column: other.key.to_string(),
+                    parent_table: other.parents[0].to_string(),
+                    parent_predicates: Vec::new(),
+                },
+                None => named_by(key),
+            })
+            .collect();
         reached.extend(
             model
                 .says_kind
@@ -1101,11 +1191,27 @@ pub fn is_granted_only_as_owned(
 /// What a refusal calls the records `model` takes its owners from: its first parent's plural name
 /// (Node's `CreateScopePermission.getOwnedParentPluralName`).
 pub(crate) fn parents_plural_name(model: &OwnedThrough) -> &'static str {
-    model
-        .parents
+    plural_name_of(model.parents)
+}
+
+/// The same, in a refusal of `row`: the kind it names a record of, where the model's rows name one
+/// of two kinds ([`OwnedThrough::or_on`]).
+pub(crate) fn parents_plural_name_of(
+    model: &OwnedThrough,
+    row: &Map<String, Value>,
+) -> &'static str {
+    let other = model
+        .or_on
+        .filter(|other| row.get(other.key).and_then(resolve_reference_id).is_some());
+    plural_name_of(other.map_or(model.parents, |other| other.parents))
+}
+
+/// The plural name of the first of `kinds`, or plain records.
+fn plural_name_of(kinds: &[&str]) -> &'static str {
+    kinds
         .first()
-        .and_then(|parent| find_table(parent))
-        .map_or("records", |parent| parent.plural_name)
+        .and_then(|kind| find_table(kind))
+        .map_or("records", |kind| kind.plural_name)
 }
 
 /// The teams of the caller's grants scoped to Owned (`OwnedScopePermission.getTeamIdsOfOwnedRows`),
@@ -1312,7 +1418,7 @@ impl PgService {
             not_owned.remove(&project);
         }
         let team_ids: Vec<String> = team_ids.iter().map(Uuid::to_string).collect();
-        for kind in model.parents.iter().filter_map(|parent| find_table(parent)) {
+        for kind in model.every_parent().filter_map(find_table) {
             if not_owned.is_empty() {
                 break;
             }
@@ -1425,7 +1531,7 @@ impl PgService {
         {
             return Ok(());
         }
-        let parents = parents_plural_name(model);
+        let parents = parents_plural_name_of(model, data);
         Err(DbError::NotAuthorized(if model.is_owner_table {
             format!("Your access lets you add owners only to the {parents} you or your teams own.")
         } else {
@@ -1749,6 +1855,7 @@ mod tests {
             Ok(owned_records_condition(
                 table(name)?,
                 props,
+                DatabaseRequestType::Read,
                 Some(user),
                 vec![team],
             ))
@@ -1834,6 +1941,153 @@ mod tests {
         Ok(())
     }
 
+    /// A user override is on an on-call policy, or on an on-call schedule (#16273). An Owned grant
+    /// writes the ones on a policy or a schedule its holder owns. It reads those of any schedule, as
+    /// it reads any schedule, and of the policies the ones owned.
+    #[test]
+    fn an_owned_grant_reaches_an_override_through_its_policy_or_its_schedule(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        const POLICY: &str = "onCallDutyPolicyId";
+        const SCHEDULE: &str = "onCallDutyPolicyScheduleId";
+        let props = caller_with(Vec::new());
+        let (user, team, project) = (uuid(CALLER)?, uuid(TEAM)?, uuid(PROJECT)?);
+        let overrides = table("OnCallDutyPolicyUserOverride")?;
+        let model = owned_through(overrides.table_name).ok_or("the overrides")?;
+        assert_eq!(model.keys().collect::<Vec<_>>(), [POLICY, SCHEDULE]);
+        assert_eq!(model.parents_named_by(POLICY), ["OnCallDutyPolicy"]);
+        assert_eq!(
+            model.parents_named_by(SCHEDULE),
+            ["OnCallDutyPolicySchedule"]
+        );
+        assert_eq!(
+            model.kinds_named_by(SCHEDULE).collect::<Vec<_>>(),
+            ["OnCallDutyPolicySchedule"]
+        );
+        assert_eq!(
+            model.kinds().collect::<Vec<_>>(),
+            model.kinds_named_by(POLICY).collect::<Vec<_>>()
+        );
+
+        let owned = |column: &str, kind: &str| ScopePredicate::InOwnedRecords {
+            column: column.to_string(),
+            kinds: vec![OwnerTables {
+                user_table: format!("{kind}OwnerUser"),
+                team_table: format!("{kind}OwnerTeam"),
+                fk_column: column.to_string(),
+            }],
+            user_id: Some(user),
+            grant_team_ids: vec![team],
+            project_id: Some(project),
+            also_ids: Vec::new(),
+            or_null: false,
+        };
+        let of_any_schedule = ScopePredicate::ParentReadable {
+            child_fk_column: SCHEDULE.to_string(),
+            parent_table: "OnCallDutyPolicySchedule".to_string(),
+            parent_predicates: Vec::new(),
+        };
+        let owned_policy = owned(POLICY, "OnCallDutyPolicy");
+        let owned_schedule = owned(SCHEDULE, "OnCallDutyPolicySchedule");
+        for (op, on_a_schedule) in [
+            (DatabaseRequestType::Read, &of_any_schedule),
+            (DatabaseRequestType::Create, &owned_schedule),
+            (DatabaseRequestType::Update, &owned_schedule),
+            (DatabaseRequestType::Delete, &owned_schedule),
+        ] {
+            assert_eq!(
+                owned_records_condition(overrides, &props, op, Some(user), vec![team]),
+                ScopePredicate::Or(vec![owned_policy.clone(), on_a_schedule.clone()]),
+                "{op:?}"
+            );
+        }
+        // Not every override may be read by whoever may read one.
+        assert!(!leaves_reads_alone(overrides.table_name));
+        assert!(leaves_reads_alone("OnCallDutyPolicySchedule"));
+
+        // Which of them an owner of each may do what to: a schedule's owner does not decide who
+        // reads its overrides.
+        let through = |kind: &str| -> Result<_, String> {
+            Ok(tables_owned_through(table(kind)?)
+                .into_iter()
+                .filter(|owned| owned.table_name == overrides.table_name)
+                .map(|owned| (owned.key, owned.operations))
+                .collect::<Vec<_>>())
+        };
+        let writes = [
+            DatabaseRequestType::Create,
+            DatabaseRequestType::Update,
+            DatabaseRequestType::Delete,
+        ];
+        let of_policies = through("OnCallDutyPolicy")?;
+        assert_eq!(of_policies.len(), 1);
+        assert_eq!(of_policies[0].0, POLICY);
+        assert!(of_policies[0].1.contains(&DatabaseRequestType::Read));
+        let of_schedules = through("OnCallDutyPolicySchedule")?;
+        assert_eq!(of_schedules.len(), 1);
+        assert_eq!(of_schedules[0].0, SCHEDULE);
+        assert!(!of_schedules[0].1.contains(&DatabaseRequestType::Read));
+        for (_, operations) in [&of_policies[0], &of_schedules[0]] {
+            assert!(
+                writes.iter().all(|op| operations.contains(op)),
+                "{operations:?}"
+            );
+        }
+
+        // What a refusal says one is put on: the kind it names.
+        for (named, kind) in [
+            (json!({ SCHEDULE: MONITOR }), "On-Call Schedules"),
+            (
+                json!({ SCHEDULE: null, POLICY: MONITOR }),
+                "On-Call Policies",
+            ),
+            (json!({}), "On-Call Policies"),
+        ] {
+            assert_eq!(
+                parents_plural_name_of(model, &row(named.clone())),
+                kind,
+                "{named}"
+            );
+        }
+        Ok(())
+    }
+
+    /// Only the overrides name one of two kinds, and no record is reached through them: what is
+    /// read through a record with one kind of parent would be read through half of its rows.
+    #[test]
+    fn no_record_is_owned_or_read_through_one_that_names_two_kinds() {
+        let of_two_kinds: Vec<&OwnedThrough> = OWNED_THROUGH
+            .iter()
+            .filter(|model| model.or_on.is_some())
+            .collect();
+        assert_eq!(
+            of_two_kinds
+                .iter()
+                .map(|model| model.table_name)
+                .collect::<Vec<_>>(),
+            ["OnCallDutyPolicyUserOverride"]
+        );
+        for model in of_two_kinds {
+            assert!(
+                !OWNED_THROUGH
+                    .iter()
+                    .any(|other| other.every_parent().any(|kind| kind == model.table_name)),
+                "{} is owned through",
+                model.table_name
+            );
+            for table in pg_tables() {
+                assert!(
+                    !table
+                        .relations()
+                        .iter()
+                        .any(|relation| relation.target_table == model.table_name),
+                    "{} names {}",
+                    table.table_name,
+                    model.table_name
+                );
+            }
+        }
+    }
+
     /// A write is limited to owned records when every row granting it is scoped to Owned and
     /// the scope narrows it; the teams it reaches are those rows' own, each once.
     #[test]
@@ -1868,8 +2122,9 @@ mod tests {
             Some(TEAM),
         )]);
         assert_eq!(owned_only_team_ids(table("Label")?, &labels, update), None);
-        // A create every caller may make - a status page's subscriber, which Public creates -
-        // is not limited to what its maker owns.
+        // StatusPageSubscriber no longer grants Public create on the generic BaseAPI
+        // (public subscriptions go through the verified subscribe route), so an owned-scoped
+        // CreateStatusPageSubscriber grant stays scoped to the caller's team.
         let subscribes = caller_with(vec![team_row(
             "CreateStatusPageSubscriber",
             PermissionScope::Owned,
@@ -1877,7 +2132,20 @@ mod tests {
         )]);
         let subscribers = table("StatusPageSubscriber")?;
         let create = DatabaseRequestType::Create;
-        assert_eq!(owned_only_team_ids(subscribers, &subscribes, create), None);
+        assert_eq!(
+            owned_only_team_ids(subscribers, &subscribes, create),
+            Some(vec![uuid(TEAM)?])
+        );
+        // A permission set that includes Public is never narrowed to owned teams.
+        assert_eq!(
+            owned_only_team_ids_for_permissions(
+                subscribers,
+                &subscribes,
+                create,
+                &["Public", "CreateStatusPageSubscriber"],
+            ),
+            None
+        );
         Ok(())
     }
 
@@ -2031,6 +2299,7 @@ mod tests {
             table_name: "Orphan",
             key: "parentId",
             or_key: None,
+            or_on: None,
             is_list: false,
             parents: &[],
             is_owner_table: false,

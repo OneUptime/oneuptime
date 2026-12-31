@@ -724,9 +724,7 @@ async fn destination_poster_ssrf_retries_headers_and_oversized_response() -> Tes
     assert!(!huge.took);
 
     // Unreachable port exhausts connect retries cleanly.
-    let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_addr = dead_listener.local_addr()?;
-    drop(dead_listener);
+    let dead_addr = ou_runtime::testing::address_of_its_own()?;
     let dead = open
         .post(
             &format!("http://{dead_addr}/x"),

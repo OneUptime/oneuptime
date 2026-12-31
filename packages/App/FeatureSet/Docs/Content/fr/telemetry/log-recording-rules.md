@@ -73,7 +73,7 @@ La ligne en bas de l'éditeur indique ce que la règle écrira, par exemple `avg
 
 Une règle peut filtrer sur au plus 10 attributs et 100 services de télémétrie.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+Deux règles d'enregistrement d'un projet ne peuvent pas avoir le même nom de métrique de sortie, même quand l'autre lit des métriques ou des traces : le nom est refusé au moment où une règle est enregistrée ou activée, et le message nomme la règle qui le porte. Les règles qui partageaient un nom avant que cela soit vérifié continuent de fonctionner, et leurs chiffres se mélangent dans chaque graphique. Un avis au-dessus de la liste des règles les nomme, pour que vous puissiez donner à chacune un nom à elle.
 
 ### Agrégations
 

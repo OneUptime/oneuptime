@@ -1,14 +1,16 @@
 #!/usr/bin/env node
 
 /*
- * The toolchain every release build of the Terraform provider and the
- * infrastructure agent uses: Go, GoReleaser and syft, each pinned to an exact
- * version in .github/actions/setup-release-toolchain/versions.env, which that
- * action installs (#11464).
+ * The release toolchain, each tool pinned to an exact version in
+ * .github/actions/setup-release-toolchain/versions.env, which that action
+ * installs (#11464): the Go and GoReleaser every release build of the
+ * Terraform provider uses, and the syft that writes the infrastructure
+ * agent's SBOMs. And what scans the images, for the Vulnerability gate, the
+ * release and the nightly re-scan (#22176): that syft, and Grype.
  *
- *   node Scripts/Release/ReleaseToolchain.js describe [--with-syft]
- *       The toolchain as a release's notes name it: "Go 1.27.4, GoReleaser
- *       v2.20.3 and syft v1.57.2".
+ *   node Scripts/Release/ReleaseToolchain.js describe
+ *       What builds the Terraform provider, as its release's notes name it:
+ *       "Go 1.27.4 and GoReleaser v2.20.3".
  *   node Scripts/Release/ReleaseToolchain.js check [--keep-issue]
  *       Which pins are behind (findStalePins says what that means), from
  *       go.dev and GitHub's releases. --keep-issue keeps the one issue that
@@ -18,13 +20,12 @@
  *       is. A pin that is behind fails nothing, the issue says so; it fails
  *       when the releases cannot be read.
  *
- * Pinned, a version built again from its tag weeks later is built the same
- * way, and so is the same bytes (the builds are reproducible:
- * agents/InfrastructureAgent/.goreleaser.yaml and the provider's, written by
- * Scripts/TerraformProvider/Core/TerraformProviderGenerator.ts). But a pin
- * left alone ages a toolchain that builds programs making HTTPS calls, so
- * this says when one falls behind. No update bot reads the pins: the
- * repository runs neither Renovate nor Dependabot.
+ * Pinned, a provider version built again from its tag weeks later is built
+ * the same way, and so is the same bytes (the build is reproducible:
+ * Scripts/TerraformProvider/Core/TerraformProviderGenerator.ts writes its
+ * .goreleaser.yml). But a pin left alone ages a toolchain that builds a
+ * program making HTTPS calls, so this says when one falls behind. No update
+ * bot reads the pins: the repository runs neither Renovate nor Dependabot.
  *
  * Tests/Ops/ReleaseToolchain.test.js tests it, and holds every release build
  * to the pins.
@@ -41,9 +42,15 @@ const REPOSITORY_ROOT = path.resolve(__dirname, "..", "..");
 const PINS_FILE = ".github/actions/setup-release-toolchain/versions.env";
 
 const ISSUE_TITLE =
-  "Release toolchain: a pinned Go, GoReleaser or syft is behind";
+  "Release toolchain: a pinned Go, GoReleaser, syft or Grype is behind";
 // The labels it is opened with: the ones #11464, which asked for it, has.
 const ISSUE_LABELS = ["follow-up", "enhancement"];
+const ISSUE = {
+  title: ISSUE_TITLE,
+  labels: ISSUE_LABELS,
+  closing:
+    "Go, GoReleaser, syft and Grype are each at their newest release again.",
+};
 
 const GO_RELEASES = "https://go.dev/dl/?mode=json";
 const GITHUB_API = "https://api.github.com";
@@ -72,6 +79,13 @@ const PINS = [
     variable: "SYFT_VERSION",
     shape: /^v\d+\.\d+\.\d+$/,
     repository: "anchore/syft",
+  },
+  {
+    key: "grype",
+    name: "Grype",
+    variable: "GRYPE_VERSION",
+    shape: /^v\d+\.\d+\.\d+$/,
+    repository: "anchore/grype",
   },
 ];
 
@@ -105,16 +119,19 @@ function readPins(root = REPOSITORY_ROOT) {
 }
 
 /*
- * The toolchain as a release's notes name it. `go` is a version, with or
- * without go's own "go" before it, the others with their "v".
+ * A toolchain in words, with the tools given. `go` is a version, with or
+ * without go's own "go" before it, the others with or without their "v".
  */
-function describeToolchain({ go, goreleaser, syft }) {
+function describeToolchain({ go, goreleaser, syft, grype }) {
   const parts = [
     `Go ${String(go).replace(/^go/, "")}`,
     `GoReleaser ${goreleaser.startsWith("v") ? goreleaser : `v${goreleaser}`}`,
   ];
   if (syft) {
     parts.push(`syft ${syft.startsWith("v") ? syft : `v${syft}`}`);
+  }
+  if (grype) {
+    parts.push(`Grype ${grype.startsWith("v") ? grype : `v${grype}`}`);
   }
   return parts.length === 2
     ? `${parts[0]} and ${parts[1]}`
@@ -151,13 +168,13 @@ function newest(versions) {
 /*
  * What each pin should be at: Go, the newest release of the pinned minor
  * while Go still supports it (go.dev lists the supported ones: security
- * fixes come to both), else the newest of all; GoReleaser and syft, their
- * newest release of the pinned major (a new major renames what the config
- * says, and is a move of its own).
+ * fixes come to both), else the newest of all; GoReleaser, syft and Grype,
+ * their newest release of the pinned major (a new major renames what the
+ * config says, and is a move of its own).
  *
  * `releases` is { go: [x.y.z...] as go.dev lists the stable ones,
- * goreleaser: [tags], syft: [tags] }, each tag a published, not
- * pre-released one. Returns [{ name, variable, pinned, newest, why }].
+ * goreleaser: [tags], syft: [tags], grype: [tags] }, each tag a published,
+ * not pre-released one. Returns [{ name, variable, pinned, newest, why }].
  */
 function findStalePins(pins, releases) {
   const stale = [];
@@ -218,9 +235,13 @@ function renderIssue(stale, runUrl) {
       return `| ${pin.name} (\`${pin.variable}\`) | ${pin.pinned} | ${pin.newest} | ${pin.why} |`;
     }),
     "",
-    "Every release build of the Terraform provider and the infrastructure agent installs these (`.github/actions/setup-release-toolchain`), so a security fix in one reaches them only once the pin moves.",
+    "Go and GoReleaser build every release of the Terraform provider, and syft writes the infrastructure agent's SBOMs (`.github/actions/setup-release-toolchain` installs them), so a security fix in one reaches a release only once its pin moves.",
     "",
-    "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation and Infrastructure Agent Test workflows install it and build the provider and the agent twice, which must give the same bytes. A release built with the new pin names it in its notes.",
+    "syft also lists what is in the images, and Grype finds the vulnerabilities in that. What an older one misses passes the Vulnerability gate, and a customer's scanner reports it.",
+    "",
+    "**To move a pin:** change it in `versions.env`, in a pull request of its own. The Terraform Provider Generation workflow installs the new Go or GoReleaser and builds a provider twice, which must give the same bytes; the provider's next release names them in its notes. No workflow writes the agent's SBOMs before a release does, so try a new syft on them by hand: `Scripts/PackageManagers/GenerateAgentSbom.sh`.",
+    "",
+    "The steps that scan the images with syft and Grype name their versions as well, and `Tests/Ops/ReleaseToolchain.test.js` lists those to change. A new one can find what the old one did not, and the next release stops on it. The Build workflow says beforehand what they find, on a pull request with the label `vulnerability-gate`.",
     "",
     runUrl
       ? `This issue is kept by the [Release Toolchain Pins](${runUrl}) workflow, which closes it once no pin is behind.`
@@ -283,7 +304,7 @@ async function fetchReleases({ token, fetchImpl } = {}) {
 }
 
 // The open issue with exactly the title, or null. `gh` runs gh, its output back.
-function findOpenIssue(gh) {
+function findOpenIssue(gh, title = ISSUE_TITLE) {
   const listed = JSON.parse(
     gh([
       "issue",
@@ -291,7 +312,7 @@ function findOpenIssue(gh) {
       "--state",
       "open",
       "--search",
-      `"${ISSUE_TITLE}" in:title`,
+      `"${title}" in:title`,
       "--json",
       "number,title",
       "--limit",
@@ -299,38 +320,65 @@ function findOpenIssue(gh) {
     ]) || "[]",
   );
   const issue = listed.find((candidate) => {
-    return candidate.title === ISSUE_TITLE;
+    return candidate.title === title;
   });
   return issue ? issue.number : null;
 }
 
-function keepIssue({ stale, gh, bodyFile }) {
-  const openIssue = findOpenIssue(gh);
+/*
+ * Keeps the one issue of a check. `issue` is its title, the labels it is
+ * opened with and what is said when it is closed.
+ */
+function keepIssue({ stale, gh, bodyFile, issue = ISSUE }) {
+  const openIssue = findOpenIssue(gh, issue.title);
   const action = issueAction(openIssue, stale);
   if (action === "create") {
     gh([
       "issue",
       "create",
       "--title",
-      ISSUE_TITLE,
+      issue.title,
       "--body-file",
       bodyFile,
-      ...ISSUE_LABELS.flatMap((label) => {
+      ...issue.labels.flatMap((label) => {
         return ["--label", label];
       }),
     ]);
   } else if (action === "update") {
     gh(["issue", "edit", String(openIssue), "--body-file", bodyFile]);
   } else if (action === "close") {
-    gh([
-      "issue",
-      "close",
-      String(openIssue),
-      "--comment",
-      "Go, GoReleaser and syft are each at their newest release again.",
-    ]);
+    gh(["issue", "close", String(openIssue), "--comment", issue.closing]);
   }
   return { action, openIssue };
+}
+
+/*
+ * Keeps the issue as `render` writes it, given the address of the workflow's
+ * run, and returns what it did. `tools` as main's.
+ */
+function writeIssue({ stale, render, issue = ISSUE, tools = {} }) {
+  const env = tools.env || process.env;
+  const runUrl =
+    env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
+      ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
+      : undefined;
+  const bodyFile = path.join(
+    fs.mkdtempSync(path.join(os.tmpdir(), "release-toolchain-")),
+    "issue.md",
+  );
+  fs.writeFileSync(bodyFile, render(stale, runUrl));
+  const gh =
+    tools.gh ||
+    ((args) => {
+      return execFileSync("gh", args, { encoding: "utf8" });
+    });
+  const { action, openIssue } = keepIssue({ stale, gh, bodyFile, issue });
+  return {
+    create: "Opened the issue.",
+    update: `Rewrote issue #${openIssue}.`,
+    close: `Closed issue #${openIssue}.`,
+    none: "No issue to keep.",
+  }[action];
 }
 
 /*
@@ -347,14 +395,8 @@ async function main(argv, tools = {}) {
   const [command, ...flags] = argv;
 
   if (command === "describe") {
-    const pins = readPins(tools.root);
-    say(
-      describeToolchain({
-        go: pins.go,
-        goreleaser: pins.goreleaser,
-        syft: flags.includes("--with-syft") ? pins.syft : null,
-      }),
-    );
+    const { go, goreleaser } = readPins(tools.root);
+    say(describeToolchain({ go, goreleaser }));
     return 0;
   }
 
@@ -374,37 +416,14 @@ async function main(argv, tools = {}) {
         say(`${pin.name}: ${pin.pinned} -> ${pin.newest} (${pin.why})`);
       }
     }
-    if (!flags.includes("--keep-issue")) {
-      return 0;
+    if (flags.includes("--keep-issue")) {
+      say(writeIssue({ stale, render: renderIssue, tools }));
     }
-    const runUrl =
-      env.GITHUB_SERVER_URL && env.GITHUB_REPOSITORY && env.GITHUB_RUN_ID
-        ? `${env.GITHUB_SERVER_URL}/${env.GITHUB_REPOSITORY}/actions/runs/${env.GITHUB_RUN_ID}`
-        : undefined;
-    const bodyFile = path.join(
-      fs.mkdtempSync(path.join(os.tmpdir(), "release-toolchain-")),
-      "issue.md",
-    );
-    fs.writeFileSync(bodyFile, renderIssue(stale, runUrl));
-    const gh =
-      tools.gh ||
-      ((args) => {
-        return execFileSync("gh", args, { encoding: "utf8" });
-      });
-    const { action, openIssue } = keepIssue({ stale, gh, bodyFile });
-    say(
-      {
-        create: "Opened the issue.",
-        update: `Rewrote issue #${openIssue}.`,
-        close: `Closed issue #${openIssue}.`,
-        none: "No issue to keep.",
-      }[action],
-    );
     return 0;
   }
 
   err.write(
-    "Usage:\n  ReleaseToolchain.js describe [--with-syft]\n  ReleaseToolchain.js check [--keep-issue]\n",
+    "Usage:\n  ReleaseToolchain.js describe\n  ReleaseToolchain.js check [--keep-issue]\n",
   );
   return 2;
 }
@@ -426,6 +445,7 @@ module.exports = {
   ISSUE_TITLE,
   PINS_FILE,
   describeToolchain,
+  fetchJson,
   fetchReleases,
   findOpenIssue,
   findStalePins,
@@ -435,4 +455,5 @@ module.exports = {
   parsePins,
   readPins,
   renderIssue,
+  writeIssue,
 };

@@ -1,4 +1,5 @@
 import IncidentNotificationRule from "Common/Types/Workspace/NotificationRules/NotificationRuleTypes/IncidentNotificationRule";
+import { canChooseDescription } from "Common/Types/Workspace/NotificationRules/NotificationRuleDescription";
 import NotificationRuleUpdates, {
   NotificationRuleUpdateKind,
   NotificationRuleUpdatesChoice,
@@ -11,6 +12,7 @@ import Toggle from "Common/UI/Components/Toggle/Toggle";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, { FunctionComponent, ReactElement, useState } from "react";
+import NotificationRuleDescriptionForm from "./NotificationRuleDescriptionForm";
 import {
   BROADCAST_KEY_UPDATES_DESCRIPTION,
   BROADCAST_KEY_UPDATES_TITLE,
@@ -72,6 +74,9 @@ import {
  * (BaseNotificationRule.shouldMentionWhoIsOnCall). A rule that stops
  * posting who is on call now keeps the switch as it was, and mentions
  * nobody until it posts it again.
+ *
+ * Last, folded, how much of the record's description the messages show
+ * (NotificationRuleDescriptionForm, issue #14506).
  */
 
 export interface ComponentProps {
@@ -339,6 +344,15 @@ const NotificationRuleUpdatesForm: FunctionComponent<ComponentProps> = (
 
       {props.error ? (
         <FieldError message={props.error} className="text-sm" />
+      ) : (
+        <></>
+      )}
+
+      {canChooseDescription(props.eventType) ? (
+        <NotificationRuleDescriptionForm
+          value={rule}
+          onChange={props.onChange}
+        />
       ) : (
         <></>
       )}

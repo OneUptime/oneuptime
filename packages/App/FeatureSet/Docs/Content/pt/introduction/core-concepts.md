@@ -116,7 +116,7 @@ Como cada pessoa é contatada é ela quem decide. Em **Configurações do usuár
 :::cards
 - [Visão geral do plantão](/docs/on-call/index): Como um acionamento chega a alguém e onde fica cada peça.
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Acionar pessoas nível a nível até alguém responder.
-- [Agendamentos de plantão](/docs/on-call/schedules): Rodízios, camadas e passagens de turno.
+- [Escalas de plantão](/docs/on-call/schedules): Rodízios, camadas e passagens de turno.
 - [Como o OneUptime chega até você](/docs/notifications/index): Os métodos, regras e configurações que decidem como cada pessoa é contatada.
 :::
 
@@ -196,7 +196,7 @@ Muitas coisas no OneUptime se chamam regra. Cada uma toma uma decisão por você
 | O que é executado nele | As **Regras de runbook** iniciam runbooks, e as **Regras de IA** decidem o que a OneUptime AI investiga e corrige |
 | Quando acompanhar | As **Regras de SLA** controlam os tempos de resposta e de resolução, e as **Regras de lembrete** lembram os proprietários enquanto ele está aberto |
 
-As regras próprias de um monitor são os critérios dele. As regras de plantão em **Configurações do usuário** são outra coisa: são de cada pessoa, e decidem como um acionamento chega a essa pessoa.
+As regras próprias de um monitor são os critérios dele. “Como me contatar”, em **Configurações do usuário**, é outra coisa: as etapas próprias de cada pessoa, que decidem como um acionamento chega até ela.
 
 :::cards
 - [Configurações e automação de incidentes](/docs/incidents/settings#regras-executadas-quando-um-incidente-é-criado): As regras que são executadas quando um incidente é criado, em ordem.

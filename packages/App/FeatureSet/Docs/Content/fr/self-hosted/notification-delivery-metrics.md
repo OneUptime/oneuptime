@@ -29,7 +29,7 @@ Chaque message compte dans `notification.send.count`, sur chaque canal, pas seul
 
 ## Les activer
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Dirigez-le vers un projet OneUptime, avec une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server de ce projet, ou vers n'importe quel backend qui accepte OTLP sur HTTP. Avec ou sans exportateur, la page Livraison sous Santé OneUptime dans l'Admin Dashboard compte les messages de tous les projets du dernier jour, et pourquoi ils ont échoué.
+Rien n'est envoyé tant que OneUptime n'a pas d'exportateur OpenTelemetry : sans exportateur, chaque service garde seulement les totaux des métriques en mémoire jusqu'à son redémarrage, avec au plus 5 000 séries par métrique. Dirigez-le vers un projet OneUptime, avec une [clé d'ingestion](/docs/telemetry/ingestion-keys) Server de ce projet, ou vers n'importe quel backend qui accepte OTLP sur HTTP. Avec ou sans exportateur, la page Livraison sous Santé OneUptime dans l'Admin Dashboard compte les messages de tous les projets du dernier jour, et pourquoi ils ont échoué.
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ Les statuts n'arrivent que là où le fournisseur peut les signaler :
 
 ### Délai d'envoi
 
-`notification.time_to_send` va du déclencheur d'une alerte à l'acceptation de la notification par son fournisseur. Elle ne chronomètre que les notifications dues au démarrage de l'alerte : les personnes de la première règle d'escalade, selon leurs règles d'astreinte qui n'attendent rien, et tout niveau auquel l'alerte passe aussitôt parce qu'elle n'a joint personne. Les attentes demandées par la configuration d'astreinte ne sont pas un retard de la plateforme, elles sont donc exclues : elles figurent dans le [retard d'envoi](#retard-denvoi). Seules les notifications acceptées par leur fournisseur sont chronométrées ; un échec apparaît dans `notification.send.count`.
+`notification.time_to_send` va du déclencheur d'une alerte à l'acceptation de la notification par son fournisseur. Elle ne chronomètre que les notifications dues au démarrage de l'alerte : les personnes de la première règle d'escalade, selon les étapes de leur « Comment me joindre » qui n'attendent rien, et tout niveau auquel l'alerte passe aussitôt parce qu'elle n'a joint personne. Les attentes demandées par la configuration d'astreinte ne sont pas un retard de la plateforme, elles sont donc exclues : elles figurent dans le [retard d'envoi](#retard-denvoi). Seules les notifications acceptées par leur fournisseur sont chronométrées ; un échec apparaît dans `notification.send.count`.
 
 | Attribut | Valeurs |
 | --- | --- |

@@ -33,20 +33,12 @@ const NUMBERS: [(&str, &str, f64, f64); 2] = [
 ];
 
 const fn needed(key: &'static str, title: &'static str, kind: FieldKind) -> ConnectorField {
-    ConnectorField {
-        key,
-        title,
-        kind,
-        required: true,
-    }
+    ConnectorField::required(key, title, kind)
 }
 
 /// One an export can do without, or that has a default.
 const fn optional(key: &'static str, title: &'static str, kind: FieldKind) -> ConnectorField {
-    ConnectorField {
-        required: false,
-        ..needed(key, title, kind)
-    }
+    ConnectorField::optional(key, title, kind)
 }
 
 const BUCKET: ConnectorField = needed("bucket", "Bucket", FieldKind::Text);

@@ -60,7 +60,7 @@ Gå till **Incidenter** > **Arbetsyta** > **Mattermost** och skapa en regel, til
 
 Botens åtkomsttoken lagras bara på OneUptime-servern, krypterad tillsammans med projektets andra hemligheter, och visas aldrig igen. Serveradressen, teamen och botens användarnamn visas för alla i projektet, på inställningssidan för Mattermost.
 
-Ett projekt är anslutet till en enda Mattermost-server. För att flytta det till en annan server kopplar du först från det: **Projektinställningar** > **Arbetsyta** > **Mattermost**, sedan **⋯** > **Koppla från Mattermost**. Att koppla från kopplar också från varje medlems eget Mattermost-konto och tar bort deras aviseringsmetoder för Mattermost och jourreglerna som använder dem. Dina aviseringsregler och sammanfattningar sparas tills du ansluter igen.
+Ett projekt är anslutet till en enda Mattermost-server. För att flytta det till en annan server kopplar du först från det: **Projektinställningar** > **Arbetsyta** > **Mattermost**, sedan **⋯** > **Koppla från Mattermost**. Att koppla från kopplar också från varje medlems eget Mattermost-konto och tar bort deras aviseringsmetoder för Mattermost och de steg i ”Så når man mig” som använder dem. Dina aviseringsregler och sammanfattningar sparas tills du ansluter igen.
 
 ## Mer än ett team
 
@@ -109,6 +109,8 @@ En aviseringsregel anger vilka händelser som publiceras i Mattermost, och var. 
 En kanal som en regel skapar får namn efter sin post: incident INC-42 får `inc-42`. Mattermost tar små bokstäver, siffror, `-` och `_`, upp till 64 tecken, med en bokstav eller en siffra först och sist, och regelformuläret visar namnet medan du skriver. Finns det redan en kanal med det namnet, till exempel en arkiverad kanal, lägger OneUptime till `-2`, `-3` och så vidare. En privat incident, ett privat larm eller en privat episod får en privat kanal.
 
 En kanal som en regel skapar för en incident, ett larm, en episod eller en underhållshändelse säger i sin kanalrubrik hur posten ligger till, så som en Slack-kanal säger det i sitt ämne: se [Kanalämnen](/docs/workspace-connections/slack#kanalämnen). Mattermost noterar varje ändring av kanalrubriken i kanalen. Om du vill lämna kanalrubriken åt människor slår du av **Håll kanalrubriken uppdaterad** under **Fler fält** i regelns steg **Mål**.
+
+Meddelandet som annonserar en post har med hela dess beskrivning. För att hålla långa beskrivningar utanför en kanal väljer du **De första raderna** eller **Ingen beskrivning** under **Beskrivning i meddelanden** i regeln: se [Beskrivningar i meddelanden](/docs/workspace-connections/slack#beskrivningar-i-meddelanden).
 
 För att publicera i en befintlig kanal anger du dess namn så som det står i kanalens adress, till exempel `incidents` för `chat.example.com/team/channels/incidents`, eller dess visningsnamn. OneUptime går själv med i en offentlig kanal första gången den publicerar där. Lägg till boten i en privat kanal i Mattermost innan en regel publicerar i den. När boten är med i mer än ett team väljer en regel också det team som dess kanaler finns i: se [Mer än ett team](#mer-än-ett-team).
 

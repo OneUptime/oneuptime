@@ -29,7 +29,7 @@ flowchart TB
 
 ## 켜기
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
+OneUptime에 OpenTelemetry 내보내기가 생기기 전에는 아무것도 전송되지 않습니다. 내보내기가 없으면 각 서비스는 다시 시작할 때까지 메트릭의 합계만 메모리에 유지하며, 메트릭마다 최대 5,000개의 시리즈입니다. 내보내기는 해당 프로젝트의 Server [수집 키](/docs/telemetry/ingestion-keys)로 OneUptime 프로젝트를 가리키거나, HTTP를 통한 OTLP를 받는 임의의 백엔드를 가리키게 하세요. 내보내기가 있든 없든, Admin Dashboard에 있는 OneUptime 상태의 전달 페이지는 지난 하루 동안 모든 프로젝트의 메시지와 그 메시지가 실패한 이유를 집계합니다.
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ### 전송까지의 시간
 
-`notification.time_to_send`는 호출의 트리거부터 공급자가 알림을 수락할 때까지를 잽니다. 재는 것은 호출이 시작될 때 보낼 알림뿐입니다. 첫 번째 에스컬레이션 규칙의 사람들에게 아무것도 기다리지 않는 온콜 규칙으로 보내는 알림과, 아무에게도 닿지 않아 호출이 곧바로 넘어가는 모든 단계입니다. 온콜 구성이 요구하는 대기는 플랫폼의 지연이 아니므로 제외합니다. 그것은 [전송 지연](#전송-지연)에 들어갑니다. 공급자가 수락한 알림만 재며, 실패는 `notification.send.count`에 나타납니다.
+`notification.time_to_send`는 호출의 트리거부터 공급자가 알림을 수락할 때까지를 잽니다. 재는 것은 호출이 시작될 때 보낼 알림뿐입니다. 첫 번째 에스컬레이션 규칙의 사람들에게 ‘나에게 연락하는 방법’의 단계 중 아무것도 기다리지 않는 단계로 보내는 알림과, 아무에게도 닿지 않아 호출이 곧바로 넘어가는 모든 단계입니다. 온콜 구성이 요구하는 대기는 플랫폼의 지연이 아니므로 제외합니다. 그것은 [전송 지연](#전송-지연)에 들어갑니다. 공급자가 수락한 알림만 재며, 실패는 `notification.send.count`에 나타납니다.
 
 | 속성 | 값 |
 | --- | --- |
@@ -166,7 +166,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 | `notification.page.start` | 시간이 흐르기 시작하는 때 |
 | --- | --- |
-| `monitor_data_received` | 모니터를 작동시킨 데이터를 OneUptime이 받은 때: 수신 요청, 서버 에이전트의 보고, 수신 이메일, 프로브의 검사, SNMP 트랩 또는 네트워크 장치 폴링. 데이터가 평가를 위해 큐에서 기다린 시간이 포함됩니다. |
+| `monitor_data_received` | 모니터를 작동시킨 데이터를 OneUptime이 받은 때: 수신 요청, 서버 에이전트의 보고, 수신 이메일, 프로브의 검사, SNMP 트랩 또는 네트워크 디바이스 폴링. 데이터가 평가를 위해 큐에서 기다린 시간이 포함됩니다. |
 | `record_created` | 인시던트, 경고 또는 에피소드가 만들어진 때: 텔레메트리 모니터, 규칙 또는 사람이 만든 경우와, 멈춘 하트비트처럼 부재를 검사하는 경우. |
 | `page_started` | 호출이 나중에 시작된 때: 사람, 워크플로 또는 이제 일치하는 규칙이 시작한 경우, 또는 직접 호출. 온콜 규칙이나 OneUptime AI가 보류한 호출은 보류가 끝난 때, 그보다 먼저 시작했다면 시작된 때. 다시 호출은 인지 후 타임아웃이 끝난 때, 또는 그보다 나중이면 정책이 마지막으로 바뀐 때. 이미 끝난 셈이 될 만큼 줄어든 타임아웃은 바꾼 때부터 잽니다. 그래서 어느 쪽이든 늦게 처리한 워커가 이 시간에 드러납니다. |
 

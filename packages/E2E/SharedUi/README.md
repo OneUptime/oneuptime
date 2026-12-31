@@ -114,8 +114,9 @@ The suite checks what jsdom cannot:
   syntax help and suggestions keep the search's focus, arrows, caret, Enter,
   Tab and Escape (#9909). It also has Ask AI's pickers in a card that rounds
   its corners, Code's repository picker in a request box that clips, and a
-  player's sessions menu (#9910). Each is checked at 1280 and 390 pixels,
-  with its keyboard;
+  player's sessions menu (#9910), and a list's filter by date, whose two
+  dates open a calendar each from inside it (#22133). Each is checked at
+  1280 and 390 pixels, with its keyboard;
 - what a keyboard and a screen reader meet on every page (`?section=a11y`,
   `KeyboardAndLandmarks.spec.ts`), at 1280 and 390 pixels, light and dark,
   and in Persian: the top bar, the trail and a side menu are three
@@ -127,7 +128,26 @@ The suite checks what jsdom cannot:
   menu items named with the view and the focus back on Saved Views after
   each dialog, its row read from the right in Persian (#6922); and a
   secret's "Click to reveal" is a button found by its words, the secret by
-  its test id (#7964).
+  its test id (#7964);
+- names that differ only at their end, "Alpha Service - Team X - Primary" and
+  its Secondary, in every picker's list (`?section=pickers`,
+  `PickerNames.spec.ts`, `Fixture/Pickers.js`): an escalation rule's
+  responders in its dialog, the same list from a small button, a record's
+  dropdown, a plain one and a list's filter. No name is cut at 1280, 390 or
+  360 pixels, up to the 100 characters one can have; the list is as wide as
+  its field; "primary alpha" finds the Primary; a section's heading stays in
+  sight and never lies over the row the arrow keys are on; the pointer
+  scrolls nothing; what is picked stays readable; dark, in Persian and in
+  German (#14304). On a phone the list of a rule's and of a new schedule's
+  dialog stands on its button, with several rows in sight: it leaves what is
+  picked and the dialog's buttons free, and its search box stays where it is
+  while somebody types (#22203);
+- a tooltip goes once its control is pressed (`?section=tooltips`,
+  `Tooltips.spec.ts`, `Fixture/Tooltips.js`), with the mouse, the keyboard
+  and a finger: a link's, over the page it opened; a button's that is drawn
+  anew while it is busy, or that opens a dialog. It is back at the next
+  hover or focus. A locked button, a cut name and an (i) show theirs on a tap
+  until the next one, and Copy answers "Copied!" (#22182).
 
 `Fixture/Fixture.js` records every read on `window.__fixture.reads`, every
 write on `window.__fixture.updates`, and every read it does not model on
@@ -152,6 +172,6 @@ node SharedUi/Fixture/server.js
 
 Then open
 `http://127.0.0.1:4329/dashboard/10000000-0000-4000-8000-000000000001/shared-ui`,
-with `?section=buttons|dialogs|sections|pills|avatars|states|keyboard|popups|layered-popups|a11y` for one part,
+with `?section=buttons|dialogs|sections|pills|avatars|states|keyboard|popups|layered-popups|a11y|pickers|tooltips` for one part,
 `&theme=dark`, `&lang=de|ja|fa|zh-CN`, `&layout=side-menu` or `&read=<ms>`.
 `SHARED_UI_FIXTURE_PORT` moves it to another port.

@@ -4,7 +4,7 @@
 
 use crate::support::{refusal, TestResult, World};
 use async_trait::async_trait;
-use ou_db_pg::{InteractionProps, UserType};
+use ou_db_pg::{DbError, InteractionProps, UserType};
 use ou_http_kit::{AllowlistEntry, SsrfPolicy};
 use ou_model_hooks::WebhookAddresses;
 use ou_sandbox::{DnsLookup, SandboxError};
@@ -96,10 +96,10 @@ async fn a_subscriber_the_team_adds_is_marked_as_the_teams_whoever_adds_it() -> 
         ..InteractionProps::default()
     };
     let subscriber = json!({"statusPageId": page, "subscriberEmail": "visitor@example.com"});
-    let refused = refusal(world.create(SUBSCRIBER, subscriber, &visitor).await);
+    let refused = world.create(SUBSCRIBER, subscriber, &visitor).await;
     assert!(
-        refused.starts_with("User is not allowed to create on statusPageId column"),
-        "{refused}"
+        matches!(refused, Err(DbError::NotAuthenticated(_))),
+        "{refused:?}"
     );
     Ok(())
 }
@@ -266,6 +266,78 @@ async fn a_subscriber_lists_only_the_event_types_there_are_whoever_saves_it() ->
         } else {
             assert_eq!(refusal(changed), refused, "{said}");
         }
+    }
+    Ok(())
+}
+
+/// Whoever adds a subscriber may say whether they get the page's reports. One who does not say
+/// leaves it to the page, whose word is for new subscribers alone (#12474).
+#[tokio::test]
+async fn a_new_subscriber_gets_reports_as_whoever_adds_them_says_or_else_as_the_page_does(
+) -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let page = status_page(&world).await?;
+    let owner = world.as_owner();
+    let mut before = Vec::new();
+    // A page that never said otherwise gives them to all.
+    for (new_ones_get_them, change) in [(true, None), (false, Some(false)), (true, Some(true))] {
+        if let Some(change) = change {
+            let change = json!({ "sendReportsToNewSubscribers": change });
+            world.update("StatusPage", &[page], change, &owner).await?;
+        }
+        for (who, props) in [
+            ("a person", &owner),
+            ("an API key", &world.as_api_key()),
+            ("a workflow", &as_workflow(&world)),
+        ] {
+            for (said, gets_them) in [
+                (None, new_ones_get_them),
+                (Some(Value::Null), new_ones_get_them),
+                (Some(json!(true)), true),
+                (Some(json!(false)), false),
+            ] {
+                let mut subscriber = json!({
+                    "statusPageId": page,
+                    "subscriberEmail": format!("{}@example.com", Uuid::new_v4().simple()),
+                });
+                if let Some(said) = &said {
+                    subscriber["isSubscribedToReports"] = said.clone();
+                }
+                let added = world.create(SUBSCRIBER, subscriber, props).await?;
+                let stored = world
+                    .stored(SUBSCRIBER, "isSubscribedToReports", &[added])
+                    .await?;
+                assert_eq!(
+                    stored,
+                    [json!(gets_them)],
+                    "{who} says {said:?}, the page {new_ones_get_them}"
+                );
+                before.push((added, json!(gets_them)));
+            }
+        }
+    }
+
+    // What the page says of new ones changed twice since the first of them: they kept theirs.
+    let (ids, expected): (Vec<Uuid>, Vec<Value>) = before.into_iter().unzip();
+    let kept = world
+        .stored(SUBSCRIBER, "isSubscribedToReports", &ids)
+        .await?;
+    assert_eq!(kept, expected);
+
+    // The team changes it for one of them, and changing something else leaves it.
+    let one = [ids[0]];
+    for (change, gets_them) in [
+        (json!({ "isSubscribedToReports": false }), false),
+        (json!({ "language": "de" }), false),
+        (json!({ "statusPageEventTypes": ["Incident"] }), false),
+        (json!({ "isSubscribedToReports": true }), true),
+    ] {
+        let said = change.to_string();
+        world.update(SUBSCRIBER, &one, change, &owner).await?;
+        let stored = world
+            .stored(SUBSCRIBER, "isSubscribedToReports", &one)
+            .await?;
+        assert_eq!(stored, [json!(gets_them)], "{said}");
     }
     Ok(())
 }

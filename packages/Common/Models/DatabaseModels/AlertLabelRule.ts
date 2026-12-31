@@ -15,6 +15,7 @@ import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
 import TenantColumn from "../../Types/Database/TenantColumn";
 import IconProp from "../../Types/Icon/IconProp";
+import MonitorType from "../../Types/Monitor/MonitorType";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 
@@ -461,6 +462,37 @@ export default class AlertLabelRule extends RuleBaseModel {
       "Regex (case-insensitive) matched against the alert's monitor description. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
   })
   public monitorDescriptionPattern?: string = undefined;
+
+  @ColumnAccessControl({
+    create: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.CreateAlertLabelRule,
+    ],
+    read: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.ProjectMember,
+      Permission.Viewer,
+      Permission.AlertAdmin,
+      Permission.AlertMember,
+      Permission.AlertViewer,
+      Permission.ReadAlertLabelRule,
+    ],
+    update: [
+      Permission.ProjectOwner,
+      Permission.ProjectAdmin,
+      Permission.EditAlertLabelRule,
+    ],
+  })
+  @TableColumn({
+    required: false,
+    type: TableColumnType.MonitorType,
+    title: "Monitor Type",
+    description:
+      "Only trigger for alerts from monitors of this type (for example, SSL Certificate or Ping). Leave empty to trigger for alerts from any monitor type. A rule that has criteria goes by them until a setting like this one is written: see criteria.",
+  })
+  public monitorType?: MonitorType = undefined;
 
   // Action: Labels to add
 

@@ -16,6 +16,13 @@ services:
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
     # several clusters").
     container_name: ${CEPH_AGENT_CONTAINER_NAME:-oneuptime-ceph-agent}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
       # Uncomment (together with the filelog receiver and logs pipeline in

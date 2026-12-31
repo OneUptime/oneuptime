@@ -41,7 +41,7 @@ Fai clic su **Crea chiave di acquisizione**. La finestra ha già il nome della c
 
 La nuova chiave si apre nella sua pagina. Copia la sua **Chiave segreta**: è lo `YOUR_SERVICE_TOKEN` della configurazione qui sotto.
 
-![La pagina di una chiave di acquisizione della telemetria, con la sua chiave segreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![La pagina della nuova chiave, con «Fai clic per mostrare» evidenziato sotto «Chiave segreta»](screen:ingestion-key-server)
 :::
 
 ## Configurare Fluentd
@@ -190,7 +190,7 @@ Questa configurazione riceve i record con il protocollo forward di Fluentd sulla
 
 Con `bind 0.0.0.0` e senza una sezione `<security>`, chiunque raggiunga la porta `24224` può inviare log a OneUptime con la tua chiave di acquisizione. Per ricevere record da Fluentd o Fluent Bit su altri host, ascolta su ogni indirizzo, chiedi a ogni mittente una chiave condivisa e usa TLS. Sostituisci la sezione `<source>` dell'esempio completo con:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf su questo host"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Con `bind 0.0.0.0` e senza una sezione `<security>`, chiunque raggiunga la porta
 
 `cert_path` e `private_key_path` sono un certificato per il nome di questo host, qui `fluentd.example.com`, e la sua chiave, che l'utente di Fluentd deve poter leggere. Fluentd avvisa quando la chiave non ha una passphrase; `private_key_passphrase` ne imposta una. Sostituisci `YOUR_SHARED_KEY` con un segreto lungo e casuale, per esempio uno di `openssl rand -base64 32`, e dai lo stesso a ogni mittente:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf su ogni mittente"
 <match **>
   @type forward
   transport tls

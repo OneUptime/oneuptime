@@ -20,7 +20,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use chrono::{Datelike, Duration as ChronoDuration, TimeZone, Timelike};
 use ou_config::EnvSource;
-use ou_crypto::{decrypt_with_rotation, encrypt, ENCRYPTED_VALUE_PREFIX};
+use ou_crypto::{decrypt_strict, encrypt, ENCRYPTED_VALUE_PREFIX};
 use ou_db_pg::page_addresses::PageAddresses;
 use ou_db_pg::{find_table, InteractionProps};
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
@@ -50,6 +50,7 @@ mod next_run;
 mod page_links;
 mod postmortems;
 mod report_figures;
+mod report_readers;
 mod rollup_emails;
 mod rollup_runs;
 mod sendings;
@@ -533,7 +534,8 @@ async fn live_pg_incident_notifications_coordination_reminders_reports_and_rollu
         stored_token.starts_with(ENCRYPTED_VALUE_PREFIX),
         "{stored_token}"
     );
-    let token = decrypt_with_rotation(&stored_token, ou_config::DEFAULT_ENCRYPTION_SECRET, None)?;
+    let token = decrypt_strict(&stored_token, ou_config::DEFAULT_ENCRYPTION_SECRET)
+        .ok_or("not encrypted with this secret")?;
     assert!(is_valid_hex64(&token), "{token}");
 
     let feed_count: i64 = sqlx::query_scalar(
@@ -749,6 +751,7 @@ fn status_page_subscriber_report_template_renders_full_sections(
         translator: &english,
         period: &period_texts,
         report_timezone: "UTC",
+        service_hours_timezone: None,
         average_uptime_percent: "99.92%",
         total_downtime_in_hours_and_minutes: "0h 15m",
         total_incidents: 2,
@@ -777,6 +780,7 @@ fn status_page_subscriber_report_template_renders_full_sections(
         translator: &german,
         period: &period_texts,
         report_timezone: "UTC",
+        service_hours_timezone: None,
         average_uptime_percent: "99.92%",
         total_downtime_in_hours_and_minutes: "0h 15m",
         total_incidents: 2,
@@ -860,6 +864,7 @@ fn a_report_in_a_page_s_own_template_is_written_in_the_page_s_language(
         .ok_or("no such time")?;
     let period = resolve_status_page_report_period(Some("Rolling"), None, Some(7), None, sent_at);
     let report = ComputedStatusPageReport {
+        service_hours_timezone: None,
         total_resources: 0,
         total_incidents: 0,
         has_uptime: false,
@@ -2107,6 +2112,7 @@ fn report_periods_and_pure_helpers() {
     let g1 = Uuid::new_v4();
     let g2 = Uuid::new_v4();
     let cyclic = ComputedStatusPageReport {
+        service_hours_timezone: None,
         total_resources: 1,
         total_incidents: 0,
         has_uptime: false,

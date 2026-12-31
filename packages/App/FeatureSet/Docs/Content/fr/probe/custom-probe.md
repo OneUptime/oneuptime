@@ -1,6 +1,6 @@
 # Sondes personnalisées
 
-Une sonde personnalisée est un petit agent que vous exécutez dans votre propre réseau. Elle vérifie les moniteurs auxquels vous l'ajoutez, comme des sites web internes, des API et des serveurs derrière votre pare-feu, et envoie les résultats à OneUptime. Elle n'ouvre que des connexions sortantes, en HTTPS : rien dans votre réseau n'a besoin d'accepter des connexions depuis Internet. Pour choisir entre une sonde, un agent, un collecteur et un agent Runbook, consultez [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-agent-runbook).
+Une sonde personnalisée est un petit agent que vous exécutez dans votre propre réseau. Elle vérifie les moniteurs auxquels vous l'ajoutez, comme des sites web internes, des API et des serveurs derrière votre pare-feu, et envoie les résultats à OneUptime. Elle n'ouvre que des connexions sortantes, en HTTPS : rien dans votre réseau n'a besoin d'accepter des connexions depuis Internet. Pour choisir entre une sonde, un agent, un collecteur et un Runner, consultez [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-runner).
 
 :::cards
 - [Fonctionnement](#fonctionnement): Ce que fait la sonde, et comment OneUptime sait qu'elle tourne.
@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Erreur | Ce qu'elle signifie |
 | --- | --- |
 | `Network is unreachable` | Le réseau de la sonde n'a pas de route IPv6 : un réseau bridge Docker sans IPv6, un cluster Kubernetes uniquement IPv4, ou un hôte sans connectivité IPv6. |
-| `Cannot assign requested address` | L'IPv6 est désactivé dans l'espace de noms réseau de la sonde. Vérifiez `net.ipv6.conf.all.disable_ipv6` et `net.ipv6.conf.lo.disable_ipv6` : `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` dans la sonde affiche `1` quand il est désactivé. Avec le réseau de l'hôte, ce sont les réglages de l'hôte. |
+| `Cannot assign requested address` | L'IPv6 est désactivé dans l'espace de noms réseau de la sonde. Vérifiez `net.ipv6.conf.all.disable_ipv6` et `net.ipv6.conf.lo.disable_ipv6` : dans [un conteneur qui partage le réseau de la sonde](#tester-depuis-lintérieur-de-la-sonde), `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` affiche `1` quand il est désactivé. Avec le réseau de l'hôte, ce sont les réglages de l'hôte. |
 | `Address family not supported by protocol` | Le noyau a été démarré avec `ipv6.disable=1`, la machine n'a donc pas d'IPv6 du tout. Retirez-le de la ligne de commande du noyau et redémarrez, ou exécutez la sonde sur une autre machine. |
 
 Dans chacun de ces cas, rien n'a été envoyé à la destination : la sonde ne peut donc pas savoir si elle fonctionne. La vérification échoue quand même, mais la raison de l'échec d'un moniteur Ping désigne la sonde au lieu de dire que la destination n'a pas répondu :
@@ -587,6 +587,7 @@ La sonde lit ses réglages dans son environnement au démarrage : modifiez-en un
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Nombre d'appareils réseau que la sonde interroge à la fois. Augmentez-le pour une sonde qui interroge de nombreux appareils. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Nombre maximal de traceroutes que la sonde lance à la fois après des vérifications de moniteurs réseau en échec, de 1 à 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Réglez sur `false` pour signaler chaque vérification en échec d'une adresse publique pendant que la sonde a perdu l'accès à Internet qu'elle avait, au lieu de retenir son résultat jusqu'au retour de la sonde. Voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Réglez sur `false` dans un réseau sans accès à Internet : la sonde ne demande alors à aucun site sur Internet si elle est en ligne, et signale chaque vérification en échec telle quelle. Voir [Quand une sonde perd son accès à Internet](#quand-une-sonde-perd-son-accès-à-internet). |
 
 Les limites dans lesquelles tourne un moniteur synthétique (combien tournent à la fois, leur mémoire et leur disque) figurent sur la page [Surveillance synthétique](/docs/monitor/synthetic-monitor).
 
@@ -725,9 +726,50 @@ Une sonde qui joint Internet vérifie qu'elle le joint toujours, à son démarra
 
 Définissez `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` pour signaler chaque vérification en échec telle quelle. Une sonde qui n'a joint aucun de ces sites depuis son démarrage, comme une sonde dans un réseau isolé (air-gapped), ne retient jamais de résultat : elle signale chaque vérification comme elle l'a toujours fait.
 
-Pour les sondes qu'un OneUptime auto-hébergé fait tourner, définissez `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` dans `config.env` avec Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` pour la sonde nommée par `GLOBAL_PROBE_2_NAME`) et lancez `npm start`, ou définissez `probes.<name>.holdResultsWhenOffline: false` dans les valeurs du chart Helm et lancez `helm upgrade`.
+Dans un réseau tenu à l'écart d'Internet, définissez `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, pour que votre pare-feu ne voie aucune tentative de joindre ces sites. La sonde n'en interroge alors aucun : ni à son démarrage, ni toutes les dix minutes, ni après une vérification en échec. Elle n'essaie pas non plus les serveurs de messagerie de Google, Microsoft et Apple, comme le fait une sonde qui ne peut pas envoyer de pings quand un serveur de messagerie sur Internet ne répond pas sur le port 25. Elle signale chaque vérification en échec telle quelle, et la page d'une sonde personnalisée indique **Vérification désactivée** sous **Accès à Internet**.
+
+Pour les sondes qu'un OneUptime auto-hébergé fait tourner, définissez `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` dans `config.env` avec Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` pour la sonde nommée par `GLOBAL_PROBE_2_NAME`) et lancez `npm start`, ou définissez `probes.<name>.holdResultsWhenOffline: false` dans les valeurs du chart Helm et lancez `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` et `probes.<name>.internetAccessCheckEnabled: false` désactivent cette vérification de la même façon.
 
 Quand plusieurs sondes vérifient les mêmes moniteurs, OneUptime nomme aussi une sonde qui échoue là où les autres réussissent : plus de 80 % de ses vérifications d'au moins 10 moniteurs qu'une autre sonde a vus en ligne dans les 10 dernières minutes. Santé OneUptime l'indique, ainsi que la page d'une sonde personnalisée, sous **Autres sondes**.
+
+### Tester depuis l'intérieur de la sonde
+
+Une sonde peut atteindre d'autres adresses et trouver d'autres noms que votre ordinateur. Ces commandes, exécutées dans son conteneur, montrent ce que voit la sonde :
+
+| Commande | Ce qu'elle montre |
+| --- | --- |
+| `ping -c 3 <address>` | Si une adresse répond à un ping. |
+| `traceroute <address>` | La route vers une adresse. |
+| `oneuptime lookup <name>` | Les adresses d'un nom, telles que les vérifications de la sonde les trouvent. |
+| `oneuptime lookup <address>` | Le nom d'une adresse, selon chacun des serveurs DNS de la sonde. Les scans du réseau nomment les hôtes d'après lui. |
+| `oneuptime in-container fetch <URL>` | Le statut HTTP avec lequel une URL répond, ou pourquoi elle ne répond pas. |
+| `oneuptime in-container date` | L'horloge de la sonde. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+Les sondes d'avant la 19.1 ont `nslookup` au lieu de `oneuptime lookup`.
+
+L'image de la sonde n'a ni shell ni autres outils. Pour utiliser les vôtres, démarrez un conteneur qui partage le réseau de la sonde :
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Autres problèmes
 

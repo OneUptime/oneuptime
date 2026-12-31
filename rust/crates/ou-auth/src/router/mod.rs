@@ -121,9 +121,9 @@ use crate::request_origin::{
 use crate::request_transport::request_cookie_protocol;
 use crate::saml::{
     create_saml_request_url, cut_to_account_name, decode_message_base64, encode_uri_component,
-    filter_project_teams, is_usable_single_logout_url, verify_saml_response, GlobalSsoAttachment,
-    GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateReason, ProjectSsoGateUser,
-    ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
+    filter_project_teams, is_usable_single_logout_url, verify_saml_response_with_policy,
+    GlobalSsoAttachment, GlobalSsoProvisioning, ProjectSsoGateOutcome, ProjectSsoGateReason,
+    ProjectSsoGateUser, ProjectSsoIdentityBinding, ProjectSsoSignInGate, SamlAssertionOneTimeUse,
     SamlLogoutMessageKind, SamlProviderKind, SamlServiceProvider, SamlSingleLogout,
     SsoTeamMembershipOutcome, PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR,
     PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE, PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE,
@@ -732,9 +732,15 @@ fn identity_core_routes(limits: &Arc<AttemptLimits>) -> Router<Arc<IdentityAppSt
             ),
         )
         .route("/forgot-password", post(handle_forgot_password))
-        .route("/reset-password", post(handle_reset_password))
+        .route(
+            "/reset-password",
+            limited(post(handle_reset_password), Bucket::MagicLink),
+        )
         .route("/send-magic-link", post(handle_send_magic_link))
-        .route("/verify-email", post(handle_verify_email))
+        .route(
+            "/verify-email",
+            limited(post(handle_verify_email), Bucket::MagicLink),
+        )
         .route(
             "/resend-verification-email",
             limited(

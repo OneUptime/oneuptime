@@ -21,8 +21,23 @@ import {
   readTableColumnThresholds,
   readTableThresholdStyle,
 } from "Common/Utils/Dashboard/TableThresholds";
+import { DashboardValueMappings } from "Common/Types/Dashboard/DashboardValueMapping";
+import { readValueMappings } from "Common/Utils/Dashboard/ValueMappings";
+import DashboardTableTextRoom, {
+  TableTextRoom,
+  WIDGET_TABLE_NAMES_BOX_CLASS_NAME,
+} from "./DashboardTableTextRoom";
 import DashboardTableValueCell from "./DashboardTableValueCell";
 import DashboardWidgetLine from "./DashboardWidgetLine";
+import DashboardTableHeader from "./DashboardTableHeader";
+import {
+  DashboardTableRoom,
+  useDashboardTableRoom,
+} from "./DashboardTableRoom";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
 import AggregatedResult from "Common/Types/BaseDatabase/AggregatedResult";
 import AggregatedModel from "Common/Types/BaseDatabase/AggregatedModel";
@@ -63,8 +78,10 @@ import useDashboardWidgetColumns, {
   WIDGET_TABLE_NAME_LINE_CLASS_NAME,
 } from "./DashboardWidgetColumns";
 import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnWidths";
+import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import { getUnsetText } from "./DashboardWidgetFallbackWords";
 import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetEmpty from "./DashboardWidgetEmpty";
 import {
   DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME,
   DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
@@ -84,12 +101,6 @@ import { RetiredCloudMetricBadge } from "../../Metrics/RetiredCloudMetricNotice"
 import { getRetiredCloudMetricNoticesOfWidget } from "Common/Utils/Metrics/RetiredCloudMetricChartMoves";
 import { RetiredCloudMetricNotice as RetiredCloudMetricNoticeData } from "Common/Utils/Metrics/RetiredCloudMetricMoves";
 
-// The table's header line: its title, and its controls beside or under it.
-export const DASHBOARD_TABLE_HEADER_TEST_ID: string = "dashboard-table-header";
-export const DASHBOARD_TABLE_TITLE_TEST_ID: string = "dashboard-table-title";
-export const DASHBOARD_TABLE_CONTROLS_TEST_ID: string =
-  "dashboard-table-controls";
-
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardTableComponent;
 }
@@ -107,6 +118,8 @@ interface ValueColumn {
   factor: number;
   // The column's thresholds (issue #5231); null when it has none in force.
   thresholds: TableColumnThresholds | null;
+  // The words and colors its values show as (issue #22006); null for none.
+  valueMappings: DashboardValueMappings | null;
   /*
    * When false, the column is fetched but not rendered (lets formulas
    * reference the underlying metric variable without showing a column).
@@ -159,6 +172,8 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort, isNarrow }: DashboardWidgetRoom = useDashboardWidgetRoom();
+  const tableRoom: DashboardTableRoom = useDashboardTableRoom();
   const [metricResults, setMetricResults] = useState<Array<AggregatedResult>>(
     [],
   );
@@ -324,6 +339,14 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
 
   const attrKeys: Array<string> = widgetGroupByAttributeKeys;
   const isGroupedMode: boolean = attrKeys.length > 0;
+
+  /*
+   * The row search needs a line of its own in a narrow widget, and a short
+   * one has none to give. A search typed while the widget was larger is not
+   * applied there: nothing would say so, and nothing could clear it.
+   */
+  const isSearchable: boolean = isGroupedMode && !(isShort && isNarrow);
+  const appliedSearchText: string = isSearchable ? searchText : "";
 
   const reduce: TableReduce = args.reduce || TableReduce.Last;
   const defaultDecimals: number =
@@ -493,7 +516,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
     if (!isGroupedMode) {
       return [];
     }
-    const needle: string = searchText.trim().toLowerCase();
+    const needle: string = appliedSearchText.trim().toLowerCase();
     const filtered: Array<{ tupleKey: string; values: Array<string> }> = needle
       ? allRowTuples.filter(
           (t: { tupleKey: string; values: Array<string> }): boolean => {
@@ -574,7 +597,7 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
   }, [
     isGroupedMode,
     allRowTuples,
-    searchText,
+    appliedSearchText,
     sortConfig,
     reducedByColumnAndTuple,
     maxRows,
@@ -582,8 +605,6 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
 
   const timestampRows: Array<{
     timestampIso: string;
-    timestampLabel: string;
-    timestampTitle: string;
     valuesByColumnKey: Map<string, number>;
   }> = useMemo(() => {
     if (isGroupedMode) {
@@ -611,21 +632,11 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
     }
     type TimestampRow = {
       timestampIso: string;
-      timestampLabel: string;
-      timestampTitle: string;
       valuesByColumnKey: Map<string, number>;
     };
     const rows: Array<TimestampRow> = [];
     for (const [iso, perColumn] of timestampToValues) {
-      // Same date + time shape every other widget's timestamp column uses.
-      const timestamp: DashboardDateTime = getDashboardDateTime(iso);
-
-      rows.push({
-        timestampIso: iso,
-        timestampLabel: timestamp.label,
-        timestampTitle: timestamp.title,
-        valuesByColumnKey: perColumn,
-      });
+      rows.push({ timestampIso: iso, valuesByColumnKey: perColumn });
     }
 
     const byTimestampAsc: (a: TimestampRow, b: TimestampRow) => number = (
@@ -763,11 +774,16 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
 
   const title: string | undefined = args.tableTitle;
   const description: string | undefined = args.tableDescription;
-  const showHeader: boolean = Boolean(title || description);
 
   const rowCount: number = isGroupedMode
     ? rowTuples.length
     : timestampRows.length;
+  const rowCountText: string = translator.translatePlural(
+    { one: "{{count}} row", other: "{{count}} rows" },
+    rowCount,
+  );
+  const isFiltered: boolean =
+    appliedSearchText.trim() !== "" && allRowTuples.length !== rowCount;
 
   const totalColumnCount: number = isGroupedMode
     ? attrKeys.length + visibleValueColumns.length
@@ -781,334 +797,342 @@ const DashboardTableComponentElement: FunctionComponent<ComponentProps> = (
         transition: "opacity 0.2s ease-in-out",
       }}
     >
-      {/*
-       * The title and the table's controls (the row search and the count)
-       * share a line while there is room for both, and the controls move
-       * under the title when there is not, at its start. A table is as
-       * narrow as a phone's screen on a board that shows its widgets one
-       * under another, and there the 14rem search squeezed the title out
-       * of sight, its description one word a line.
-       */}
-      <div
-        className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-2 pt-2 pb-2 flex-shrink-0"
-        data-testid={DASHBOARD_TABLE_HEADER_TEST_ID}
-      >
-        <div
-          className={`min-w-0 flex-1 ${showHeader ? "basis-40" : ""}`}
-          data-testid={DASHBOARD_TABLE_TITLE_TEST_ID}
-        >
-          {showHeader && (
-            <>
-              {title && (
-                <DashboardWidgetLine
-                  as="h3"
-                  text={title}
-                  className="text-sm font-semibold text-gray-700 tracking-tight truncate"
-                />
-              )}
-              {/*
-               * The description, read the way its words are written (#7092): it
-               * wraps, so an English one on an Arabic or Persian board starts
-               * each of its lines at its own start, and ends at its own end.
-               */}
-              {description && (
-                <DashboardWidgetLine
-                  as="p"
-                  text={description}
-                  className="mt-0.5 text-xs text-gray-400 whitespace-normal"
-                />
-              )}
-            </>
-          )}
-        </div>
-        <div
-          className="flex min-w-0 max-w-full items-center gap-3"
-          data-testid={DASHBOARD_TABLE_CONTROLS_TEST_ID}
-        >
-          {/*
-           * A column of a metric its cloud deprecates, which the connection
-           * reads only for what still reads it, says so beside the table's
-           * controls (#10027), as a chart says it in a line.
-           */}
-          <RetiredCloudMetricBadge notices={retiredMetricNotices} />
-          {isGroupedMode && (
-            <div
-              className={`group relative inline-flex min-w-0 items-center w-56 max-w-full transition-shadow ${
-                searchFocused ? "ring-2 ring-indigo-100 rounded-md" : ""
-              }`}
-            >
-              <span
-                aria-hidden="true"
-                className={`pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 transition-colors duration-150 ${
-                  searchFocused || searchText
-                    ? "text-indigo-500"
-                    : "text-gray-400"
+      <DashboardTableHeader
+        title={title}
+        description={description}
+        rowCount={
+          isFiltered ? (
+            <TranslatedSentence
+              template={{
+                one: "{{shown}} of {{count}} row",
+                other: "{{shown}} of {{count}} rows",
+              }}
+              count={allRowTuples.length}
+              slots={{
+                shown: (
+                  <span className="font-medium text-gray-500">
+                    {translator.formatNumber(rowCount)}
+                  </span>
+                ),
+              }}
+            />
+          ) : (
+            rowCountText
+          )
+        }
+        rowCountText={rowCountText}
+        rowCountNumber={translator.formatNumber(rowCount)}
+        controls={
+          <>
+            {/*
+             * A column of a metric its cloud deprecates, which the connection
+             * reads only for what still reads it, says so beside the table's
+             * controls (#10027), as a chart says it in a line.
+             */}
+            <RetiredCloudMetricBadge notices={retiredMetricNotices} />
+            {isSearchable && (
+              <div
+                className={`group relative inline-flex min-w-0 items-center w-56 max-w-full transition-shadow ${
+                  searchFocused ? "ring-2 ring-indigo-100 rounded-md" : ""
                 }`}
               >
-                <Icon icon={IconProp.MagnifyingGlass} className="h-3.5 w-3.5" />
-              </span>
-              <input
-                ref={searchInputRef}
-                data-unsaved-changes-ignore
-                type="text"
-                value={searchText}
-                onChange={(e: React.ChangeEvent<HTMLInputElement>): void => {
-                  setSearchText(e.target.value);
-                }}
-                onKeyDown={(e: React.KeyboardEvent<HTMLInputElement>): void => {
-                  if (e.key === "Escape" && searchText) {
-                    e.preventDefault();
-                    setSearchText("");
-                  }
-                }}
-                onFocus={(): void => {
-                  setSearchFocused(true);
-                }}
-                onBlur={(): void => {
-                  setSearchFocused(false);
-                }}
-                placeholder={translator.translateText("Search rows…")}
-                aria-label={translator.translateText("Search rows")}
-                className={`w-full h-8 ps-8 text-xs rounded-md border border-gray-200 bg-white text-gray-700 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:border-indigo-400 hover:border-gray-300 ${
-                  searchText.length > 0 ? "pe-7" : "pe-2.5"
-                }`}
-              />
-              {searchText.length > 0 && (
-                <button
-                  type="button"
-                  onMouseDown={(
-                    e: React.MouseEvent<HTMLButtonElement>,
-                  ): void => {
-                    e.preventDefault();
-                  }}
-                  onClick={(): void => {
-                    setSearchText("");
-                    searchInputRef.current?.focus();
-                  }}
-                  aria-label={translator.translateText("Clear search")}
-                  title={translator.translateText("Clear search")}
-                  className="absolute inset-y-0 end-1.5 my-auto inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-600 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                <span
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute inset-y-0 start-0 flex items-center ps-2.5 transition-colors duration-150 ${
+                    searchFocused || searchText
+                      ? "text-indigo-500"
+                      : "text-gray-400"
+                  }`}
                 >
-                  <Icon icon={IconProp.XMark} className="h-3 w-3" />
-                </button>
-              )}
-            </div>
-          )}
-          <span className="text-xs text-gray-500 tabular-nums whitespace-nowrap">
-            {isGroupedMode &&
-            searchText.trim() !== "" &&
-            allRowTuples.length !== rowCount ? (
-              <TranslatedSentence
-                template={{
-                  one: "{{shown}} of {{count}} row",
-                  other: "{{shown}} of {{count}} rows",
-                }}
-                count={allRowTuples.length}
-                slots={{
-                  shown: (
-                    <span className="font-medium text-gray-500">
-                      {translator.formatNumber(rowCount)}
-                    </span>
-                  ),
-                }}
-              />
-            ) : (
-              translator.translatePlural(
-                { one: "{{count}} row", other: "{{count}} rows" },
-                rowCount,
-              )
-            )}
-          </span>
-        </div>
-      </div>
-      <div className="flex-1 overflow-auto rounded-md border border-gray-100 mx-1 mb-1">
-        {widgetColumns.resizable.styles}
-        <table
-          className={`${widgetColumns.tableWidthClassName} text-sm text-left`}
-          {...widgetColumns.resizable.tableAttributes}
-        >
-          <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 sticky top-0 border-b border-gray-100">
-            <tr>
-              {isGroupedMode
-                ? widgetGroupByAttributes.map(
-                    (
-                      attr: TableGroupByAttribute,
-                      attrIndex: number,
-                    ): ReactElement => {
-                      return (
-                        <DashboardSortableColumnHeader
-                          key={`attr:${attrIndex}:${attr.key}`}
-                          label={attr.header || attr.key}
-                          isLabelUserText={true}
-                          paddingClassName="px-3 py-2"
-                          sortColumn={findDashboardWidgetSortColumn(
-                            sortColumns,
-                            `${ATTR_SORT_PREFIX}${attrIndex}`,
-                          )}
-                          sort={widgetSort.sort}
-                          onSortClick={widgetSort.onColumnClick}
-                          resize={widgetColumns.getResize(`attr:${attr.key}`)}
-                        />
-                      );
-                    },
-                  )
-                : [
-                    <DashboardSortableColumnHeader
-                      key="timestamp"
-                      label="Timestamp"
-                      paddingClassName="px-3 py-2"
-                      sortColumn={findDashboardWidgetSortColumn(
-                        sortColumns,
-                        TIMESTAMP_SORT_KEY,
-                      )}
-                      sort={widgetSort.sort}
-                      onSortClick={widgetSort.onColumnClick}
-                      resize={widgetColumns.getResize("timestamp")}
-                    />,
-                  ]}
-              {visibleValueColumns.map((column: ValueColumn): ReactElement => {
-                return (
-                  <DashboardSortableColumnHeader
-                    key={column.key}
-                    label={column.label}
-                    isLabelUserText={true}
-                    alignRight={true}
-                    paddingClassName="px-3 py-2"
-                    sortColumn={findDashboardWidgetSortColumn(
-                      sortColumns,
-                      column.key,
-                    )}
-                    sort={widgetSort.sort}
-                    onSortClick={widgetSort.onColumnClick}
-                    resize={widgetColumns.getResize(`value:${column.key}`)}
+                  <Icon
+                    icon={IconProp.MagnifyingGlass}
+                    className="h-3.5 w-3.5"
                   />
-                );
-              })}
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-gray-50">
-            {isGroupedMode &&
-              rowTuples.map(
-                (
-                  row: { tupleKey: string; values: Array<string> },
-                  index: number,
-                ): ReactElement => {
-                  return (
-                    <tr
-                      key={`${row.tupleKey}-${index}`}
-                      className="hover:bg-gray-50/50 transition-colors duration-100"
-                    >
-                      {row.values.map(
-                        (value: string, attrIndex: number): ReactElement => {
-                          return (
-                            <DashboardWidgetLine
-                              key={`attr-${attrIndex}`}
-                              as="td"
-                              text={value}
-                              className="px-3 py-2 text-gray-700 text-xs"
-                              title={value || undefined}
-                            >
-                              {/*
-                               * One line that gives way to the numbers on a
-                               * narrow widget, cut at its own end
-                               * (WIDGET_TABLE_NAME_LINE_CLASS_NAME, #7524).
-                               */}
-                              <div
-                                className={WIDGET_TABLE_NAME_LINE_CLASS_NAME}
+                </span>
+                <input
+                  ref={searchInputRef}
+                  data-unsaved-changes-ignore
+                  type="text"
+                  value={searchText}
+                  onChange={(e: React.ChangeEvent<HTMLInputElement>): void => {
+                    setSearchText(e.target.value);
+                  }}
+                  onKeyDown={(
+                    e: React.KeyboardEvent<HTMLInputElement>,
+                  ): void => {
+                    if (e.key === "Escape" && searchText) {
+                      e.preventDefault();
+                      setSearchText("");
+                    }
+                  }}
+                  onFocus={(): void => {
+                    setSearchFocused(true);
+                  }}
+                  onBlur={(): void => {
+                    setSearchFocused(false);
+                  }}
+                  placeholder={translator.translateText("Search rows…")}
+                  aria-label={translator.translateText("Search rows")}
+                  className={`w-full ${
+                    isShort ? "h-6" : "h-8"
+                  } ps-8 text-xs rounded-md border border-gray-200 bg-white text-gray-700 placeholder-gray-400 shadow-sm transition-colors focus:outline-none focus:border-indigo-400 hover:border-gray-300 ${
+                    searchText.length > 0 ? "pe-7" : "pe-2.5"
+                  }`}
+                />
+                {searchText.length > 0 && (
+                  <button
+                    type="button"
+                    onMouseDown={(
+                      e: React.MouseEvent<HTMLButtonElement>,
+                    ): void => {
+                      e.preventDefault();
+                    }}
+                    onClick={(): void => {
+                      setSearchText("");
+                      searchInputRef.current?.focus();
+                    }}
+                    aria-label={translator.translateText("Clear search")}
+                    title={translator.translateText("Clear search")}
+                    className="absolute inset-y-0 end-1.5 my-auto inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-colors hover:text-gray-600 hover:bg-gray-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+                  >
+                    <Icon icon={IconProp.XMark} className="h-3 w-3" />
+                  </button>
+                )}
+              </div>
+            )}
+          </>
+        }
+      />
+      {rowCount === 0 && isNarrow ? (
+        /*
+         * No column names over nothing in a narrow widget: they can be wider
+         * than it is, and the line in the middle of them out of sight.
+         */
+        <div className="min-h-0 flex-1">
+          <DashboardWidgetEmpty
+            icon={IconProp.TableCells}
+            message="No data available for the selected time range."
+          />
+        </div>
+      ) : (
+        <div
+          className={`flex-1 overflow-auto rounded-md border border-gray-100 ${WIDGET_TABLE_NAMES_BOX_CLASS_NAME} ${
+            isShort ? "" : "mx-1 mb-1"
+          }`}
+        >
+          {widgetColumns.resizable.styles}
+          <table
+            className={`${widgetColumns.tableWidthClassName} text-sm text-left ${tableRoom.tableClassName}`}
+            {...widgetColumns.resizable.tableAttributes}
+          >
+            <thead className="text-xs text-gray-400 uppercase bg-gray-50/80 sticky top-0 border-b border-gray-100">
+              <tr>
+                {isGroupedMode
+                  ? widgetGroupByAttributes.map(
+                      (
+                        attr: TableGroupByAttribute,
+                        attrIndex: number,
+                      ): ReactElement => {
+                        return (
+                          <DashboardSortableColumnHeader
+                            key={`attr:${attrIndex}:${attr.key}`}
+                            label={attr.header || attr.key}
+                            isLabelUserText={true}
+                            paddingClassName={
+                              tableRoom.headerPaddingClassName || "px-3 py-2"
+                            }
+                            sortColumn={findDashboardWidgetSortColumn(
+                              sortColumns,
+                              `${ATTR_SORT_PREFIX}${attrIndex}`,
+                            )}
+                            sort={widgetSort.sort}
+                            onSortClick={widgetSort.onColumnClick}
+                            resize={widgetColumns.getResize(`attr:${attr.key}`)}
+                          />
+                        );
+                      },
+                    )
+                  : [
+                      <DashboardSortableColumnHeader
+                        key="timestamp"
+                        label="Timestamp"
+                        paddingClassName={
+                          tableRoom.headerPaddingClassName || "px-3 py-2"
+                        }
+                        sortColumn={findDashboardWidgetSortColumn(
+                          sortColumns,
+                          TIMESTAMP_SORT_KEY,
+                        )}
+                        sort={widgetSort.sort}
+                        onSortClick={widgetSort.onColumnClick}
+                        resize={widgetColumns.getResize("timestamp")}
+                      />,
+                    ]}
+                {visibleValueColumns.map(
+                  (column: ValueColumn): ReactElement => {
+                    return (
+                      <DashboardSortableColumnHeader
+                        key={column.key}
+                        label={column.label}
+                        isLabelUserText={true}
+                        alignRight={true}
+                        paddingClassName={
+                          tableRoom.headerPaddingClassName || "px-3 py-2"
+                        }
+                        sortColumn={findDashboardWidgetSortColumn(
+                          sortColumns,
+                          column.key,
+                        )}
+                        sort={widgetSort.sort}
+                        onSortClick={widgetSort.onColumnClick}
+                        resize={widgetColumns.getResize(`value:${column.key}`)}
+                      />
+                    );
+                  },
+                )}
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-50">
+              {isGroupedMode &&
+                rowTuples.map(
+                  (
+                    row: { tupleKey: string; values: Array<string> },
+                    index: number,
+                  ): ReactElement => {
+                    return (
+                      <tr
+                        key={`${row.tupleKey}-${index}`}
+                        className="hover:bg-gray-50/50 transition-colors duration-100"
+                      >
+                        {row.values.map(
+                          (value: string, attrIndex: number): ReactElement => {
+                            return (
+                              <DashboardWidgetLine
+                                key={`attr-${attrIndex}`}
+                                as="td"
+                                text={value}
+                                className="px-3 py-2 text-gray-700 text-xs"
+                                title={value || undefined}
                               >
                                 {/*
-                                 * In the gray every table draws a missing
-                                 * value in (TableEmptyValue): gray-300 was
-                                 * 1.5:1 on the card, too faint to read.
+                                 * One line that gives way to the numbers on a
+                                 * narrow widget, cut at its own end
+                                 * (WIDGET_TABLE_NAME_LINE_CLASS_NAME, #7524),
+                                 * down to the room a name keeps.
                                  */}
-                                {value || (
-                                  <span className="text-gray-500">
-                                    {getUnsetText(translator)}
-                                  </span>
-                                )}
-                              </div>
-                            </DashboardWidgetLine>
-                          );
-                        },
-                      )}
-                      {visibleValueColumns.map(
-                        (column: ValueColumn): ReactElement => {
-                          const map: Map<string, number> | undefined =
-                            reducedByColumnAndTuple.get(column.key);
-                          const value: number | undefined = map?.get(
-                            row.tupleKey,
-                          );
-                          return (
-                            <DashboardTableValueCell
-                              key={column.key}
-                              value={value}
-                              column={column}
-                              defaultDecimals={defaultDecimals}
-                              thresholdStyle={thresholdStyle}
-                            />
-                          );
-                        },
-                      )}
-                    </tr>
-                  );
-                },
-              )}
-            {!isGroupedMode &&
-              timestampRows.map(
-                (
-                  row: {
-                    timestampIso: string;
-                    timestampLabel: string;
-                    timestampTitle: string;
-                    valuesByColumnKey: Map<string, number>;
+                                <DashboardTableTextRoom
+                                  text={value || getUnsetText(translator)}
+                                  room={TableTextRoom.Name}
+                                >
+                                  <div
+                                    className={
+                                      WIDGET_TABLE_NAME_LINE_CLASS_NAME
+                                    }
+                                  >
+                                    {/*
+                                     * In the gray every table draws a missing
+                                     * value in (TableEmptyValue): gray-300 was
+                                     * 1.5:1 on the card, too faint to read.
+                                     */}
+                                    {value || (
+                                      <span className="text-gray-500">
+                                        {getUnsetText(translator)}
+                                      </span>
+                                    )}
+                                  </div>
+                                </DashboardTableTextRoom>
+                              </DashboardWidgetLine>
+                            );
+                          },
+                        )}
+                        {visibleValueColumns.map(
+                          (column: ValueColumn): ReactElement => {
+                            const map: Map<string, number> | undefined =
+                              reducedByColumnAndTuple.get(column.key);
+                            const value: number | undefined = map?.get(
+                              row.tupleKey,
+                            );
+                            return (
+                              <DashboardTableValueCell
+                                key={column.key}
+                                value={value}
+                                column={column}
+                                defaultDecimals={defaultDecimals}
+                                thresholdStyle={thresholdStyle}
+                              />
+                            );
+                          },
+                        )}
+                      </tr>
+                    );
                   },
-                  index: number,
-                ): ReactElement => {
-                  return (
-                    <tr
-                      key={`${row.timestampIso}-${index}`}
-                      className="hover:bg-gray-50/50 transition-colors duration-100"
-                    >
-                      <td
-                        className="px-3 py-2 text-gray-500 text-xs whitespace-nowrap"
-                        title={row.timestampTitle}
+                )}
+              {!isGroupedMode &&
+                timestampRows.map(
+                  (
+                    row: {
+                      timestampIso: string;
+                      valuesByColumnKey: Map<string, number>;
+                    },
+                    index: number,
+                  ): ReactElement => {
+                    /*
+                     * Same date + time shape every other widget's timestamp
+                     * column uses. Worded where it is drawn, not with its
+                     * row: rows are kept while the reader's language changes.
+                     */
+                    const timestamp: DashboardDateTime = getDashboardDateTime(
+                      row.timestampIso,
+                    );
+
+                    return (
+                      <tr
+                        key={`${row.timestampIso}-${index}`}
+                        className="hover:bg-gray-50/50 transition-colors duration-100"
                       >
-                        {row.timestampLabel}
-                      </td>
-                      {visibleValueColumns.map(
-                        (column: ValueColumn): ReactElement => {
-                          const value: number | undefined =
-                            row.valuesByColumnKey.get(column.key);
-                          return (
-                            <DashboardTableValueCell
-                              key={column.key}
-                              value={value}
-                              column={column}
-                              defaultDecimals={defaultDecimals}
-                              thresholdStyle={thresholdStyle}
-                            />
-                          );
-                        },
-                      )}
-                    </tr>
-                  );
-                },
+                        <td
+                          className="px-3 py-2 text-gray-500 text-xs whitespace-nowrap"
+                          title={timestamp.title}
+                        >
+                          {getValueOrQuietDash(timestamp.label, {
+                            isSmall: true,
+                          })}
+                        </td>
+                        {visibleValueColumns.map(
+                          (column: ValueColumn): ReactElement => {
+                            const value: number | undefined =
+                              row.valuesByColumnKey.get(column.key);
+                            return (
+                              <DashboardTableValueCell
+                                key={column.key}
+                                value={value}
+                                column={column}
+                                defaultDecimals={defaultDecimals}
+                                thresholdStyle={thresholdStyle}
+                              />
+                            );
+                          },
+                        )}
+                      </tr>
+                    );
+                  },
+                )}
+              {rowCount === 0 && (
+                <tr>
+                  <td
+                    colSpan={totalColumnCount}
+                    className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}
+                  >
+                    {translator.translateText(
+                      "No data available for the selected time range.",
+                    )}
+                  </td>
+                </tr>
               )}
-            {rowCount === 0 && (
-              <tr>
-                <td
-                  colSpan={totalColumnCount}
-                  className={DASHBOARD_WIDGET_EMPTY_ROW_CLASS_NAME}
-                >
-                  {translator.translateText(
-                    "No data available for the selected time range.",
-                  )}
-                </td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
+            </tbody>
+          </table>
+        </div>
+      )}
     </div>
   );
 };
@@ -1170,6 +1194,9 @@ function resolveQueries(
           : getTableColumnDisplay({ columnUnit: column.unit });
       const thresholds: TableColumnThresholds | null =
         readTableColumnThresholds(column.thresholds);
+      const valueMappings: DashboardValueMappings | null = readValueMappings(
+        column.valueMappings,
+      );
       if (column.kind === TableColumnKind.Metric) {
         queryConfigs.push({
           metricAliasData: {
@@ -1209,6 +1236,7 @@ function resolveQueries(
           unit: display.unit,
           factor: display.factor,
           thresholds,
+          valueMappings,
           visible,
         });
       } else {
@@ -1231,6 +1259,7 @@ function resolveQueries(
           unit: display.unit,
           factor: display.factor,
           thresholds,
+          valueMappings,
           visible,
         });
       }
@@ -1273,6 +1302,7 @@ function resolveQueries(
       unit: legacyDisplay.unit,
       factor: legacyDisplay.factor,
       thresholds: null,
+      valueMappings: null,
       visible: true,
     });
   }
@@ -1307,6 +1337,7 @@ function resolveQueries(
         unit: legacyDisplay.unit,
         factor: legacyDisplay.factor,
         thresholds: null,
+        valueMappings: null,
         visible: true,
       });
     }
@@ -1324,6 +1355,7 @@ function resolveQueries(
         unit: undefined,
         factor: 1,
         thresholds: null,
+        valueMappings: null,
         visible: true,
       });
     }

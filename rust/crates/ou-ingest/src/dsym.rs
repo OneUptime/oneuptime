@@ -921,24 +921,37 @@ pub fn read_symbol_files_from_parts(
         ));
     }
 
-    Ok(kept
-        .into_iter()
-        .map(|file| {
-            let symbols = encode_apple_symbols(
-                file.text_end_offset,
-                file.symbols
-                    .iter()
-                    .map(|symbol| (symbol.offset, symbol.name.as_str())),
-            );
-            StoredAppleSymbolFile {
-                symbol_count: count_stored_apple_symbols(&symbols),
-                debug_id: file.debug_id,
-                architecture: file.architecture,
-                binary_name: file.binary_name,
-                symbols,
-            }
-        })
-        .collect())
+    let mut stored = Vec::with_capacity(kept.len());
+    let mut cumulative_bytes: usize = 0;
+    let max_request_bytes = MAX_DSYM_SYMBOLS_SIZE_IN_BYTES.saturating_mul(2);
+    for file in kept {
+        let symbols = encode_apple_symbols(
+            file.text_end_offset,
+            file.symbols
+                .iter()
+                .map(|symbol| (symbol.offset, symbol.name.as_str())),
+        );
+        if symbols.len() > MAX_DSYM_SYMBOLS_SIZE_IN_BYTES {
+            return Err(format!(
+                "The symbol table for {} ({}) exceeds the maximum allowed size of {} bytes.",
+                file.binary_name, file.debug_id, MAX_DSYM_SYMBOLS_SIZE_IN_BYTES
+            ));
+        }
+        cumulative_bytes = cumulative_bytes.saturating_add(symbols.len());
+        if cumulative_bytes > max_request_bytes {
+            return Err(format!(
+                "The decoded symbol tables in this upload exceed the maximum allowed total size of {max_request_bytes} bytes."
+            ));
+        }
+        stored.push(StoredAppleSymbolFile {
+            symbol_count: count_stored_apple_symbols(&symbols),
+            debug_id: file.debug_id,
+            architecture: file.architecture,
+            binary_name: file.binary_name,
+            symbols,
+        });
+    }
+    Ok(stored)
 }
 
 fn precheck_json_symbol_files(body: &Value) -> Result<(), String> {
@@ -1103,6 +1116,9 @@ fn write_symbols(text_end_offset: u64, mut sorted: Vec<(u64, &str)>) -> String {
         let _ = write!(text, "\n{:x} {}", offset - previous, stored_name(name));
         previous = offset;
         count += 1;
+        if text.len() > MAX_DSYM_SYMBOLS_SIZE_IN_BYTES {
+            break;
+        }
     }
     text
 }

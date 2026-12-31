@@ -1,244 +1,143 @@
-import AsyncStorage from "@react-native-async-storage/async-storage";
-import * as Notifications from "expo-notifications";
-import { Platform } from "react-native";
-import crypto from "node:crypto";
 import { afterEach, beforeEach, describe, expect, test } from "@jest/globals";
-import {
-  bytesToBase64Url,
-  decryptUnifiedPushPayload,
-  discoverUnifiedPushDistributors,
-  generateUnifiedPushKeys,
-  handleIncomingUnifiedPushMessage,
-  obtainUnifiedPushToken,
-  selectPreferredDistributor,
-  setUnifiedPushBridgeForTesting,
-  type UnifiedPushEnvelope,
-  type UnifiedPushStoredKeys,
-} from "./unifiedPush";
-import { NotificationChannelId } from "./channels";
-import { ON_CALL_PAGE_CATEGORY } from "./categories";
+import type * as UnifiedPushModule from "./unifiedPush";
 
-/**
- * Reference Node RFC 8291 (`aes128gcm`) encryptor mirroring backend
- * `UnifiedPushCrypto.encryptAes128Gcm`, proving byte-for-byte wire
- * compatibility between OneUptime Server and MobileApp WebCrypto decryption.
+/*
+ * The JavaScript side of pages without Google (modules/unified-push): which
+ * way a phone is paged, and what the native module is asked for. Where there
+ * is no such module - iOS, the web build - nothing here does anything.
+ *
+ * The module is asked for once, when the file loads, so each test loads it
+ * fresh with the native module and the build it wants.
  */
-function encryptLikeOneUptimeServer(data: {
-  plaintext: string;
-  p256dh: string;
-  auth: string;
-}): Uint8Array {
-  const uaPublic: Buffer = Buffer.from(data.p256dh, "base64url");
-  const authSecret: Buffer = Buffer.from(data.auth, "base64url");
 
-  const asEcdh: crypto.ECDH = crypto.createECDH("prime256v1");
-  asEcdh.generateKeys();
-  const asPublic: Buffer = asEcdh.getPublicKey(undefined, "uncompressed");
-  const ecdhSecret: Buffer = asEcdh.computeSecret(uaPublic);
+const mockRequireOptionalNativeModule: jest.Mock = jest.fn();
+const mockExtra: { unifiedPushPreferred?: boolean } = {};
 
-  const prkKey: Buffer = crypto
-    .createHmac("sha256", authSecret)
-    .update(ecdhSecret)
-    .digest();
-  const keyInfo: Buffer = Buffer.concat([
-    Buffer.from("WebPush: info\0", "ascii"),
-    uaPublic,
-    asPublic,
-  ]);
-  const ikm: Buffer = crypto
-    .createHmac("sha256", prkKey)
-    .update(Buffer.concat([keyInfo, Buffer.from([0x01])]))
-    .digest();
+jest.mock("expo-modules-core", () => {
+  return {
+    requireOptionalNativeModule: (name: string): unknown => {
+      return mockRequireOptionalNativeModule(name);
+    },
+  };
+});
 
-  const salt: Buffer = crypto.randomBytes(16);
-  const prk: Buffer = crypto.createHmac("sha256", salt).update(ikm).digest();
-  const cek: Buffer = crypto
-    .createHmac("sha256", prk)
-    .update(
-      Buffer.concat([
-        Buffer.from("Content-Encoding: aes128gcm\0", "ascii"),
-        Buffer.from([0x01]),
-      ]),
-    )
-    .digest()
-    .subarray(0, 16);
-  const nonce: Buffer = crypto
-    .createHmac("sha256", prk)
-    .update(
-      Buffer.concat([
-        Buffer.from("Content-Encoding: nonce\0", "ascii"),
-        Buffer.from([0x01]),
-      ]),
-    )
-    .digest()
-    .subarray(0, 12);
+jest.mock("expo-constants", () => {
+  return { __esModule: true, default: { expoConfig: { extra: mockExtra } } };
+});
 
-  const padded: Buffer = Buffer.concat([
-    Buffer.from(data.plaintext, "utf8"),
-    Buffer.from([0x02]),
-  ]);
-  const cipher: crypto.CipherGCM = crypto.createCipheriv(
-    "aes-128-gcm",
-    cek,
-    nonce,
-  );
-  const encrypted: Buffer = Buffer.concat([
-    cipher.update(padded),
-    cipher.final(),
-  ]);
-  const tag: Buffer = cipher.getAuthTag();
+function load(nativeModule: unknown): typeof UnifiedPushModule {
+  mockRequireOptionalNativeModule.mockReturnValue(nativeModule);
 
-  const header: Buffer = Buffer.alloc(86);
-  salt.copy(header, 0);
-  header.writeUInt32BE(4096, 16);
-  header.writeUInt8(65, 20);
-  asPublic.copy(header, 21);
+  jest.resetModules();
 
-  return new Uint8Array(Buffer.concat([header, encrypted, tag]));
+  return jest.requireActual<typeof UnifiedPushModule>("./unifiedPush");
 }
 
-describe("UnifiedPush mobile client (distributor discovery, RFC 8291 decrypt, local critical alerts)", () => {
-  beforeEach(async () => {
-    await AsyncStorage.clear();
-    setUnifiedPushBridgeForTesting(null);
-    jest
-      .spyOn(Notifications, "scheduleNotificationAsync")
-      .mockResolvedValue("local-notif-id" as never);
+// A phone, by what is on it.
+function phone(
+  has: { googlePush: boolean; pushApp: boolean },
+  more: Record<string, unknown> = {},
+): typeof UnifiedPushModule {
+  return load({
+    hasGooglePush: async () => {
+      return has.googlePush;
+    },
+    hasPushApp: async () => {
+      return has.pushApp;
+    },
+    ...more,
+  });
+}
+
+beforeEach(() => {
+  delete mockExtra.unifiedPushPreferred;
+});
+
+afterEach(() => {
+  mockRequireOptionalNativeModule.mockReset();
+});
+
+describe("which way a phone is paged", () => {
+  test("through Google where its push service is on the phone, push app or not", async () => {
+    const { usesUnifiedPush, isPushAppMissing } = phone({
+      googlePush: true,
+      pushApp: false,
+    });
+
+    expect(await usesUnifiedPush()).toBe(false);
+    expect(await isPushAppMissing()).toBe(false);
   });
 
-  afterEach(() => {
-    setUnifiedPushBridgeForTesting(null);
-    jest.restoreAllMocks();
+  test("through a push app where it is not", async () => {
+    const { usesUnifiedPush, isPushAppMissing } = phone({
+      googlePush: false,
+      pushApp: true,
+    });
+
+    expect(await usesUnifiedPush()).toBe(true);
+    expect(await isPushAppMissing()).toBe(false);
   });
 
-  test("selects saved distributor first, otherwise prefers ntfy and NextPush", () => {
+  test("and it says when there is no push app", async () => {
     expect(
-      selectPreferredDistributor(
-        ["com.example.custom", "io.heckel.ntfy"],
-        null,
-      ),
-    ).toBe("io.heckel.ntfy");
+      await phone({ googlePush: false, pushApp: false }).isPushAppMissing(),
+    ).toBe(true);
+  });
+
+  test("through a push app on every phone, in the build made without Firebase", async () => {
+    mockExtra.unifiedPushPreferred = true;
 
     expect(
-      selectPreferredDistributor(
-        ["com.example.custom", "io.heckel.ntfy"],
-        "com.example.custom",
-      ),
-    ).toBe("com.example.custom");
-
-    expect(
-      selectPreferredDistributor(
-        ["org.unifiedpush.distributor.nextpush"],
-        "missing.pkg",
-      ),
-    ).toBe("org.unifiedpush.distributor.nextpush");
-
-    expect(selectPreferredDistributor([], null)).toBeNull();
+      await phone({ googlePush: true, pushApp: true }).usesUnifiedPush(),
+    ).toBe(true);
   });
+});
 
-  test("discovers distributors and registers an endpoint with RFC 8291 keys", async () => {
-    const registerDistributor: jest.Mock = jest.fn(async () => {
-      return "https://ntfy.corp.internal/up-device-99";
-    });
-    setUnifiedPushBridgeForTesting({
-      getDistributors: async () => {
-        return ["io.heckel.ntfy"];
-      },
-      registerDistributor: registerDistributor as never,
-    });
+describe("what the native module is asked for", () => {
+  test("it is asked for by the name it registers", () => {
+    load({});
 
-    const found: Array<string> = await discoverUnifiedPushDistributors();
-    expect(found).toEqual(["io.heckel.ntfy"]);
-
-    const serialized: string | null = await obtainUnifiedPushToken();
-    expect(serialized).not.toBeNull();
-
-    const parsed: {
-      endpoint: string;
-      distributor: string;
-      keys: { p256dh: string; auth: string };
-    } = JSON.parse(serialized!);
-    expect(parsed.endpoint).toBe("https://ntfy.corp.internal/up-device-99");
-    expect(parsed.distributor).toBe("io.heckel.ntfy");
-    expect(Buffer.from(parsed.keys.p256dh, "base64url").length).toBe(65);
-    expect(Buffer.from(parsed.keys.auth, "base64url").length).toBe(16);
-  });
-
-  test("decrypts server-encrypted RFC 8291 payload and schedules local critical alert with Acknowledge/Escalate category", async () => {
-    const keys: UnifiedPushStoredKeys = await generateUnifiedPushKeys();
-    await AsyncStorage.setItem(
-      "oneuptime_unifiedpush_crypto_keys",
-      JSON.stringify(keys),
-    );
-
-    const serverEnvelope: UnifiedPushEnvelope = {
-      version: 1,
-      title: "Critical Incident INC-88",
-      body: "Air-gapped database failover triggered.",
-      channelId: NotificationChannelId.CRITICAL_KLAXON,
-      categoryId: ON_CALL_PAGE_CATEGORY,
-      isCriticalAlert: true,
-      data: {
-        entityType: "incident",
-        entityId: "inc-88",
-        projectId: "proj-1",
-      },
-    };
-
-    const encrypted: Uint8Array = encryptLikeOneUptimeServer({
-      plaintext: JSON.stringify(serverEnvelope),
-      p256dh: keys.p256dh,
-      auth: keys.auth,
-    });
-
-    const plain: string = await decryptUnifiedPushPayload({
-      ciphertext: encrypted,
-      keys: keys,
-    });
-    expect(JSON.parse(plain)).toEqual(serverEnvelope);
-
-    const onDecrypted: jest.Mock = jest.fn();
-    const handled: UnifiedPushEnvelope | null =
-      await handleIncomingUnifiedPushMessage(bytesToBase64Url(encrypted), {
-        onDecrypted: onDecrypted as never,
-      });
-
-    expect(handled?.title).toBe("Critical Incident INC-88");
-    expect(onDecrypted).toHaveBeenCalledWith(
-      expect.objectContaining({ title: "Critical Incident INC-88" }),
-    );
-
-    expect(Notifications.scheduleNotificationAsync).toHaveBeenCalledWith(
-      expect.objectContaining({
-        content: expect.objectContaining({
-          title: "Critical Incident INC-88",
-          body: "Air-gapped database failover triggered.",
-          categoryIdentifier: ON_CALL_PAGE_CATEGORY,
-          data: {
-            entityType: "incident",
-            entityId: "inc-88",
-            projectId: "proj-1",
-          },
-        }),
-        trigger:
-          Platform.OS === "android"
-            ? { channelId: NotificationChannelId.CRITICAL_KLAXON }
-            : null,
-      }),
+    expect(mockRequireOptionalNativeModule).toHaveBeenCalledWith(
+      "OneUptimeUnifiedPush",
     );
   });
 
-  test("returns null safely when an incoming UnifiedPush payload is corrupted", async () => {
-    const keys: UnifiedPushStoredKeys = await generateUnifiedPushKeys();
-    await AsyncStorage.setItem(
-      "oneuptime_unifiedpush_crypto_keys",
-      JSON.stringify(keys),
-    );
+  test("the token to page the phone with, and whether the person may be asked for a push app", async () => {
+    const register: jest.Mock = jest.fn(async () => {
+      return "token";
+    });
 
-    const result: UnifiedPushEnvelope | null =
-      await handleIncomingUnifiedPushMessage(new Uint8Array([1, 2, 3, 4]));
-
-    expect(result).toBeNull();
-    expect(Notifications.scheduleNotificationAsync).not.toHaveBeenCalled();
+    expect(await load({ register }).registerUnifiedPush(false)).toBe("token");
+    expect(register).toHaveBeenCalledWith(false);
   });
+
+  test("to register again, once the push app has ended it", () => {
+    const remove: jest.Mock = jest.fn();
+    const addListener: jest.Mock = jest.fn(() => {
+      return { remove };
+    });
+    const listener: jest.Mock = jest.fn();
+
+    const stop: () => void = load({
+      addListener,
+    }).onUnifiedPushRegistrationLost(listener);
+
+    expect(addListener).toHaveBeenCalledWith("registrationLost", listener);
+
+    stop();
+
+    expect(remove).toHaveBeenCalledTimes(1);
+  });
+});
+
+test("without the native module there is nothing to ask, and nothing fails", async () => {
+  const unifiedPush: typeof UnifiedPushModule = load(null);
+
+  expect(await unifiedPush.usesUnifiedPush()).toBe(false);
+  expect(await unifiedPush.isPushAppMissing()).toBe(false);
+  expect(await unifiedPush.registerUnifiedPush(true)).toBeNull();
+  await expect(unifiedPush.unregisterUnifiedPush()).resolves.toBeUndefined();
+  expect(() => {
+    unifiedPush.onUnifiedPushRegistrationLost(jest.fn())();
+  }).not.toThrow();
 });

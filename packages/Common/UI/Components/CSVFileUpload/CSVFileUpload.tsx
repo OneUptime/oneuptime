@@ -12,6 +12,7 @@ import { Translator } from "../../Utils/TranslateTemplate";
 import { translationKey } from "../../../Types/Translator";
 import useTranslator from "../../Utils/UseTranslator";
 import TranslatedSentence from "../TranslatedSentence/TranslatedSentence";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 export interface CSVColumn {
   key: string;
@@ -518,7 +519,7 @@ const CSVFileUpload: FunctionComponent<ComponentProps> = (
                 other: "Preview (first {{shown}} of {{count}} rows)",
               },
               parsedRows.length,
-              { shown: Math.min(parsedRows.length, 5) },
+              { shown: formatReaderNumber(Math.min(parsedRows.length, 5)) },
             )}
           </div>
           <div className="overflow-x-auto">

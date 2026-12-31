@@ -18,14 +18,15 @@ use crate::host::types::{
 };
 use crate::monitors::snmp::{
     parse_snmp_v3_auth_protocol, parse_snmp_v3_priv_protocol, parse_snmp_v3_security_level,
-    resolve_snmp_target, SnmpPollConfig, SnmpSession, SnmpV3AuthProtocol, SnmpV3PollAuth,
-    SnmpV3PrivProtocol, SnmpValue, SnmpVarbind, SnmpVersion,
+    SnmpPollConfig, SnmpSession, SnmpV3AuthProtocol, SnmpV3PollAuth, SnmpV3PrivProtocol, SnmpValue,
+    SnmpVarbind, SnmpVersion,
 };
 use crate::wire::SnmpSecurityLevel;
 use async_trait::async_trait;
 use chrono::{DateTime, SecondsFormat, Utc};
 use parking_lot::Mutex;
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -167,7 +168,16 @@ impl LiveSnmpHostClient {
             .trim_start_matches('[')
             .trim_end_matches(']')
             .trim();
-        let target = resolve_snmp_target(clean_host, port, SNMP_REQUEST_TIMEOUT).await?;
+        let pinned_ips = crate::host::tls::resolve_pinned_addresses(clean_host, port)
+            .await
+            .map_err(|err| (err.to_string(), false))?;
+        let ip = pinned_ips.first().copied().ok_or_else(|| {
+            (
+                format!("Host collection target '{clean_host}' resolved to no addresses."),
+                false,
+            )
+        })?;
+        let target = SocketAddr::new(ip, port);
 
         let config =
             build_snmp_poll_config(clean_host, port, credentials).map_err(|msg| (msg, false))?;

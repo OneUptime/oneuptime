@@ -29,7 +29,7 @@ Cada mensaje cuenta en `notification.send.count`, en todos los canales, no solo 
 
 ## Activarlas
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Apúntalo a un proyecto de OneUptime, con una [clave de ingesta](/docs/telemetry/ingestion-keys) de tipo Servidor de ese proyecto, o a cualquier backend que acepte OTLP sobre HTTP. Con o sin él, la página Entrega de Estado de OneUptime, en el Admin Dashboard, cuenta los mensajes del último día de todos los proyectos y por qué fallaron.
+No se envía nada hasta que OneUptime tiene un exportador de OpenTelemetry: sin uno, cada servicio solo guarda en memoria los totales de las métricas hasta que se reinicia, como máximo 5000 series por métrica. Apúntalo a un proyecto de OneUptime, con una [clave de ingesta](/docs/telemetry/ingestion-keys) de tipo Servidor de ese proyecto, o a cualquier backend que acepte OTLP sobre HTTP. Con o sin él, la página Entrega de Estado de OneUptime, en el Admin Dashboard, cuenta los mensajes del último día de todos los proyectos y por qué fallaron.
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ Los estados solo llegan donde el proveedor puede informarlos:
 
 ### Tiempo de envío
 
-`notification.time_to_send` va desde el disparador de un aviso hasta que su proveedor acepta la notificación. Solo mide las notificaciones que vencen al empezar el aviso: las personas de la primera regla de escalado, según sus reglas de guardia que no esperan nada, y cualquier nivel al que el aviso pasa de inmediato porque no llegó a nadie. Las esperas que pide la configuración de guardia no son un retraso de la plataforma, así que quedan fuera: están en el [retraso de envío](#retraso-de-envío). Solo se miden las notificaciones que aceptó su proveedor; un fallo aparece en `notification.send.count`.
+`notification.time_to_send` va desde el disparador de un aviso hasta que su proveedor acepta la notificación. Solo mide las notificaciones que vencen al empezar el aviso: las personas de la primera regla de escalado, según los pasos de su «Cómo contactarme» que no esperan nada, y cualquier nivel al que el aviso pasa de inmediato porque no llegó a nadie. Las esperas que pide la configuración de guardia no son un retraso de la plataforma, así que quedan fuera: están en el [retraso de envío](#retraso-de-envío). Solo se miden las notificaciones que aceptó su proveedor; un fallo aparece en `notification.send.count`.
 
 | Atributo | Valores |
 | --- | --- |

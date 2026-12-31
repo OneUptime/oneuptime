@@ -17,7 +17,7 @@ Er zijn vijf manieren waarop een incident in OneUptime terechtkomt, en ze komen 
 | ------------------------------------------------------------ | ---------------------------------------------------------------------------- |
 | Een incident met de hand openen en alles zelf invullen       | De wizard **Incident melden**                                                |
 | Een terugkerend soort incident openen met vooraf ingevulde velden | **Maken op basis van sjabloon**                                         |
-| Er automatisch een openen als de controles van een monitor mislukken | Een criteriafilter van een monitor met **Wanneer filters overeenkomen, verklaar een incident.** |
+| Er automatisch een openen als de controles van een monitor mislukken | Een criteriafilter van een monitor met **Wanneer filters overeenkomen, meld een incident.** |
 | Er een openen vanuit je eigen code, een script of een andere tool | `POST /api/incident`                                                    |
 | Mensen buiten je team via een link een probleem laten melden | Een [formulier](/docs/forms/index)                                           |
 
@@ -60,7 +60,7 @@ Het middel wordt opgezocht met je eigen machtigingen: kun je het niet lezen, of 
 
 Onder **Meer velden**:
 
-- **Verklaard op** — begint op het moment dat je de pagina opende. Dit is het tijdstip waarvandaan elke duur van het incident wordt gemeten, dus zet het terug als je iets vastlegt dat eerder begon.
+- **Gemeld op** — begint op het moment dat je de pagina opende. Dit is het tijdstip waarvandaan elke duur van het incident wordt gemeten, dus zet het terug als je iets vastlegt dat eerder begon.
 - **Initiële status** — optioneel, en in het begin leeg. Laat je het leeg, dan begint het incident in de status met de vlag `isCreatedState`, die nieuwe projecten vooraf als **Geïdentificeerd** aanmaken — of in de beginstatus van het sjabloon, als je vanuit een sjabloon meldt. Kies alleen een latere status als je een incident vastlegt dat al voorbij dat punt was, bevestigd of opgelost. Zo'n incident roept niemand op — zie [Al bevestigd of opgelost gemeld](#al-bevestigd-of-opgelost-gemeld). Een project kan de incidenten die je meldt al bevestigd laten beginnen als je het leeg laat en geen bereikbaarheidsbeleid oproept: de hulptekst eronder zegt dat dan, en de samenvatting noemt altijd in welke status het incident begint. Zie [Met de hand gemelde incidenten](/docs/incidents/states-and-severities#met-de-hand-gemelde-incidenten).
 - **Labels** — optioneel. Labels groeperen verwante incidenten zodat je erop kunt filteren, en een team waarvan de machtigingen tot labels beperkt zijn, ziet alleen de incidenten die een van zijn labels dragen.
 - **Privé-incident** — selectievakje, standaard uit (`isPrivate`). Een privé-incident is alleen zichtbaar voor de gebruikers die eigenaar zijn, de leden van de teams die eigenaar zijn, Projectbeheerders en Projecteigenaren — en het is verborgen voor elke statuspagina, ongeacht elke andere instelling, ook voor de statuspagina's waartoe het is beperkt. De incidentenlijst markeert deze incidenten met een rood label **Privé**.
@@ -180,7 +180,7 @@ De meeste incidenten zouden niet door een mens ingetypt moeten hoeven worden. De
 
 :::steps
 1. Open de monitor, kies **Criteria** in zijn zijmenu en klik op **Criteria bewerken**. (Een nieuwe monitor vraagt tijdens het aanmaken om dezelfde criteria.)
-2. Zet in het criteriafilter dat moet melden **Wanneer filters overeenkomen, verklaar een incident.** aan. Er verschijnt een sectie **Incident maken** met een knop **Incident toevoegen** — één criteriafilter kan meer dan één incident melden.
+2. Zet in het criteriafilter dat moet melden **Wanneer filters overeenkomen, meld een incident.** aan. Er verschijnt een sectie **Incident maken** met een knop **Incident toevoegen** — één criteriafilter kan meer dan één incident melden.
 3. Vul de velden van het incident in (zie hieronder) en sla op. De volgende keer dat het filter overeenkomt, wordt het incident gemeld en roept het zijn bereikbaarheidsbeleid op.
 :::
 

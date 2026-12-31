@@ -1,13 +1,13 @@
 import { getAdminServerSetupUrl } from "../../Utils/ServerEmail";
+import DismissalButton from "../Recommendations/DismissalButton";
 import SetupHealthApi from "./SetupHealthApi";
+import { getFindingDismissalGates } from "./SetupHealthDismissalGate";
 import {
   SERVER_FIX_WORDS,
   SETUP_HEALTH_WORDS_PAGE,
   SetupHealthFixLink,
-  SetupHealthSentenceValues,
   getSetupHealthFixLink,
   getSetupHealthSentence,
-  getSetupHealthSentenceValues,
 } from "./SetupHealthWords";
 import { ProductEventName } from "Common/Types/Analytics/ProductEvent";
 import IconProp from "Common/Types/Icon/IconProp";
@@ -20,26 +20,20 @@ import { IconColorClasses } from "Common/UI/Components/Navbar/NavBarMenuModal";
 import Link from "Common/UI/Components/Link/Link";
 import ConfirmModal from "Common/UI/Components/Modal/ConfirmModal";
 import TextArea from "Common/UI/Components/TextArea/TextArea";
-import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import API from "Common/UI/Utils/API/API";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import User from "Common/UI/Utils/User";
 import useTranslator from "Common/UI/Utils/UseTranslator";
-import React, {
-  FunctionComponent,
-  ReactElement,
-  ReactNode,
-  useState,
-} from "react";
+import React, { FunctionComponent, ReactElement, useState } from "react";
 
 /*
  * ONE FINDING, DRAWN THE SAME WHEREVER IT IS SAID (#6812, #8135, #7297): on
  * the Setup Health page and in the line at the top of the record it is
  * about. Its icon in its level's colours, its sentence with the project's
- * names in bold, the button that opens its fix, and the dialog that
- * dismisses it for everyone - one of each, so the page and the line can
- * never say a finding two ways.
+ * names in bold (SetupHealthFindingSentence), the button that opens its fix,
+ * and the dialog that dismisses it for everyone - one of each, so the page
+ * and the line can never say a finding two ways.
  */
 
 /*
@@ -48,9 +42,6 @@ import React, {
  */
 export const FIX_CLASS_NAME: string =
   "inline-flex items-center gap-1.5 rounded-md bg-indigo-50 px-2.5 py-1 text-sm font-medium text-indigo-700 ring-1 ring-inset ring-indigo-200 transition hover:bg-indigo-100 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
-
-export const DISMISS_CLASS_NAME: string =
-  "rounded text-sm text-gray-500 hover:text-gray-900 hover:underline focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500";
 
 // The box a finding's icon sits in, tinted by its level.
 const ICON_BOX_CLASS_NAME: string =
@@ -68,44 +59,6 @@ export const FindingIcon: FunctionComponent<{
     >
       <Icon icon={props.icon} className={`h-4 w-4 ${props.colors.text}`} />
     </span>
-  );
-};
-
-/*
- * A finding's sentence in the reader's language, the project's names in
- * bold. Only the names the sentence holds are drawn apart: a name it does
- * not hold would leave the sentence unable to draw whole.
- */
-export const FindingSentence: FunctionComponent<{
-  finding: SetupHealthFinding;
-}> = (props: { finding: SetupHealthFinding }): ReactElement => {
-  const sentence: SetupHealthSentenceValues = getSetupHealthSentenceValues(
-    props.finding,
-  );
-  const slots: Record<string, ReactNode> = {};
-  const values: SetupHealthSentenceValues["values"] = { ...sentence.values };
-
-  for (const [key, name] of Object.entries(sentence.names)) {
-    if (props.finding.words.includes(`{{${key}}}`)) {
-      slots[key] = (
-        <span
-          className="font-semibold text-gray-900"
-          data-testid="setup-health-name"
-        >
-          {name}
-        </span>
-      );
-    } else {
-      values[key] = name;
-    }
-  }
-
-  return (
-    <TranslatedSentence
-      template={props.finding.words}
-      slots={slots}
-      values={values}
-    />
   );
 };
 
@@ -168,6 +121,31 @@ export const FindingFix: FunctionComponent<{
       {fix.text}
       <Icon icon={IconProp.ArrowRight} className="h-3.5 w-3.5 flex-none" />
     </Link>
+  );
+};
+
+// Dismiss, beside the fix: locked for somebody who may not change the record.
+export const FindingDismiss: FunctionComponent<{
+  finding: SetupHealthFinding;
+  onDismiss: (finding: SetupHealthFinding) => void;
+}> = (props: {
+  finding: SetupHealthFinding;
+  onDismiss: (finding: SetupHealthFinding) => void;
+}): ReactElement => {
+  const translator: Translator = useTranslator();
+
+  return (
+    <DismissalButton
+      gate={getFindingDismissalGates(props.finding).dismiss}
+      className="rounded text-sm text-gray-500 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
+      hoverClassName="hover:text-gray-900 hover:underline"
+      dataTestId="setup-health-dismiss"
+      onClick={() => {
+        props.onDismiss(props.finding);
+      }}
+    >
+      {translator.translateText(SETUP_HEALTH_WORDS_PAGE.dismiss)}
+    </DismissalButton>
   );
 };
 

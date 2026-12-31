@@ -4,6 +4,7 @@
 
 use crate::escalation::EscalationEngine;
 use crate::holiday_calendar_reads::read_due;
+use crate::hooks::invalidate_on_duty_policies_projects;
 use crate::live_notifications::LiveNotificationDispatcher;
 use crate::paging_feed::PagingFeed;
 use crate::pg::PgOnCallStore;
@@ -23,7 +24,7 @@ use crate::policy_runs::policy_notices;
 use crate::policy_runs::run_message::RunMessageConfig;
 use crate::policy_runs::schedule_handoff::HandoffDeps;
 use crate::policy_runs::schedule_roster::{
-    run_refresh_handoff_time, run_tell_layer_changes,
+    run_refresh_handoff_time, run_tell_layer_changes, tell_overrides, OverriddenPeople,
     BACKFILL_NOTIFICATION_RULES_FOR_NEW_SEVERITIES, REFRESH_HANDOFF_TIME, SEND_SHIFT_REMINDERS,
     TELL_LAYER_CHANGES,
 };
@@ -393,7 +394,7 @@ impl DomainJobExecutor for UserOnCallExecutePending {
         Ok(JobExecutionResult {
             records_processed: report.processed(),
             summary: format!(
-                "{USER_ON_CALL_EXECUTE_PENDING}: {} dispatched, {} completed, {} merged, {} recovered, {} skipped, {} failed; {} notifications sent again, {} given up",
+                "{USER_ON_CALL_EXECUTE_PENDING}: {} dispatched, {} completed, {} merged, {} recovered, {} skipped, {} failed; {} notifications sent again, {} given up; {} summaries",
                 report.rules_dispatched,
                 report.completed,
                 report.merged_settled,
@@ -401,7 +402,8 @@ impl DomainJobExecutor for UserOnCallExecutePending {
                 report.skipped,
                 report.failed,
                 report.notifications_sent_again,
-                report.notifications_given_up
+                report.notifications_given_up,
+                report.summaries_begun
             ),
         })
     }
@@ -515,6 +517,41 @@ impl DomainJobExecutor for RefreshHolidayCalendars {
     }
 }
 
+/// What a hand-off reads and writes through, as the worker has it ([`HandoffDeps`]).
+struct HandoffParts<'a> {
+    of: &'a ExecutorDeps,
+    oncall_store: PgOnCallStore,
+    notifications: UserNotificationService,
+    public_base_url: String,
+    locks: Semaphore,
+    channels: PolicyChannels,
+}
+
+impl<'a> HandoffParts<'a> {
+    fn of(deps: &'a ExecutorDeps) -> Self {
+        Self {
+            of: deps,
+            oncall_store: build_oncall_store(deps),
+            notifications: UserNotificationService::from_executor_deps(deps),
+            public_base_url: deps.public_base_url(),
+            locks: Semaphore::from_backend(deps.valkey.as_deref()),
+            channels: PolicyChannels::from_executor_deps(deps),
+        }
+    }
+
+    fn deps(&self) -> HandoffDeps<'_> {
+        HandoffDeps {
+            pool: &self.of.pool,
+            oncall_store: &self.oncall_store,
+            notifications: &self.notifications,
+            public_base_url: &self.public_base_url,
+            locks: &self.locks,
+            channels: &self.channels,
+            user_groups: self.of.workspace_user_groups.as_ref(),
+        }
+    }
+}
+
 #[derive(Debug)]
 struct RefreshHandoffTime {
     deps: ExecutorDeps,
@@ -527,22 +564,10 @@ impl DomainJobExecutor for RefreshHandoffTime {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
-        let notifications = UserNotificationService::from_executor_deps(&self.deps);
-        let public_base_url = self.deps.public_base_url();
-        let locks = Semaphore::from_backend(self.deps.valkey.as_deref());
+        let parts = HandoffParts::of(&self.deps);
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let handoff = HandoffDeps {
-            pool: &self.deps.pool,
-            oncall_store: oncall_store.as_ref(),
-            notifications: &notifications,
-            public_base_url: &public_base_url,
-            locks: &locks,
-            channels: &PolicyChannels::from_executor_deps(&self.deps),
-            user_groups: self.deps.workspace_user_groups.as_ref(),
-        };
-        let count = run_refresh_handoff_time(&handoff, Utc::now(), &has_passed)
+        let count = run_refresh_handoff_time(&parts.deps(), Utc::now(), &has_passed)
             .await
             .map_err(failed)?;
         Ok(JobExecutionResult {
@@ -605,22 +630,10 @@ impl DomainJobExecutor for TellLayerChanges {
         _spec: &'static JobSpec,
         ctx: &WorkerJobContext,
     ) -> Result<JobExecutionResult, HandlerError> {
-        let (oncall_store, _, _) = build_worker_paging_runtime(&self.deps);
-        let notifications = UserNotificationService::from_executor_deps(&self.deps);
-        let public_base_url = self.deps.public_base_url();
-        let locks = Semaphore::from_backend(self.deps.valkey.as_deref());
+        let parts = HandoffParts::of(&self.deps);
         let deadline = ctx.deadline.clone();
         let has_passed = move || deadline.has_passed();
-        let handoff = HandoffDeps {
-            pool: &self.deps.pool,
-            oncall_store: oncall_store.as_ref(),
-            notifications: &notifications,
-            public_base_url: &public_base_url,
-            locks: &locks,
-            channels: &PolicyChannels::from_executor_deps(&self.deps),
-            user_groups: self.deps.workspace_user_groups.as_ref(),
-        };
-        let count = run_tell_layer_changes(&handoff, Utc::now(), &has_passed)
+        let count = run_tell_layer_changes(&parts.deps(), Utc::now(), &has_passed)
             .await
             .map_err(failed)?;
         Ok(JobExecutionResult {
@@ -751,9 +764,12 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
         let deps = &self.deps;
         let data = ctx.payload.get("data").unwrap_or(&serde_json::Value::Null);
         let now = Utc::now();
-        let news = if spec.name == MEMBER_JOINED_JOB {
-            let joined = MemberJoined::deserialize(data).map_err(failed)?;
-            read_news_of_joining(&deps.pool, &joined, now).await
+        let joined = (spec.name == MEMBER_JOINED_JOB)
+            .then(|| MemberJoined::deserialize(data))
+            .transpose()
+            .map_err(failed)?;
+        let news = if let Some(joined) = &joined {
+            read_news_of_joining(&deps.pool, joined, now).await
         } else {
             let left = MembersLeft::deserialize(data).map_err(failed)?;
             let store = PgOnCallStore::for_server(
@@ -773,6 +789,16 @@ impl DomainJobExecutor for TellWhomPoliciesPage {
         let channels = PolicyChannels::from_executor_deps(deps);
         for shift in &news.shifts {
             handoff_posts::post(&channels, &deps.pool, shift, now).await;
+        }
+        if let Some(joined) = joined.filter(|_| !news.covers_for.is_empty()) {
+            let people = OverriddenPeople {
+                overridden: news.covers_for,
+                covers: vec![joined.user_id],
+            };
+            let parts = HandoffParts::of(deps);
+            tell_overrides(&parts.deps(), joined.project_id, &people, now).await;
+            let project = joined.project_id.to_string();
+            invalidate_on_duty_policies_projects(Some(&deps.cache), [project]).await;
         }
         Ok(JobExecutionResult {
             records_processed: u64::try_from(owed).unwrap_or(u64::MAX),

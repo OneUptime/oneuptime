@@ -55,13 +55,13 @@ Klik på **Gem ændringer**. Den næste hændelse eller advarsel, som dette krit
 
 En pladsholder er en variabels navn i dobbelte krøllede parenteser. Når hændelsen oprettes, erstatter OneUptime den med variablens værdi og lader teksten omkring den stå, som du skrev den.
 
-```text title="Title template"
+```text title="Titelskabelon"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 Hvis monitoren hedder `Checkout API`, svarets statuskode er `502` og svaret tog `842` millisekunder, får hændelsen titlen:
 
-```text title="Title as created"
+```text title="Titlen, der kommer ud af det"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Hver kanal gengiver teksten på en tid, der vokser med længden. En del, der vil
 
 `{{#each path}}` gentager teksten frem til `{{/each}}` én gang for hvert element i listen ved `path`:
 
-```text title="Loop syntax"
+```text title="Syntaks for en løkke"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Inde i løkken:
 
 For eksempel en [Indgående anmodning-monitor](/docs/monitor/incoming-request-monitor), der modtager denne advarselsnotifikation:
 
-```json title="Request body"
+```json title="Anmodningsbrødtekst"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ For eksempel en [Indgående anmodning-monitor](/docs/monitor/incoming-request-mo
 
 og har denne beskrivelsesskabelon:
 
-```text title="Description template"
+```text title="Beskrivelsesskabelon"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 opretter en hændelse, hvis beskrivelse lyder som nedenfor. Hvert element beholder linjeskiftene omkring sig, så en tom linje adskiller elementerne, og beskrivelsen viser stadig én liste:
 
-```text title="Description as created"
+```text title="Beskrivelsen, der kommer ud af det"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ En syntetisk monitor kører sit script én gang for hver browser og skærmstørr
 
 Hver post i `screenshots` er et skærmbillede, scriptet tog, under det navn, scriptet gav det (`screenshots["login-page"] = await page.screenshot()`), som base64-tekst. For at vise et i en hændelses eller advarsels beskrivelse eller afhjælpningsnoter skriver du et billede omkring det:
 
-```text title="Description template"
+```text title="Beskrivelsesskabelon"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Skærmbilledet vises så på hændelsens eller advarslens side, på de statussid
 
 For at vise skærmbilledet af hver fejlet kørsel sætter du billedet i en løkke. Her gemmer scriptet hvert skærmbillede som `screenshots["failure"]`:
 
-```text title="Description template"
+```text title="Beskrivelsesskabelon"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -495,11 +495,11 @@ Logs-, Traces-, Sikkerhedshændelser-, AI / LLM- og SQL-forespørgsel-monitorer 
 
 ### Et langsomt API
 
-```text title="Title"
+```text title="Titel"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="Beskrivelse"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### Et certifikat, der snart udløber
 
-```text title="Title"
+```text title="Titel"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### En server, der er ved at løbe tør for plads
 
-```text title="Description"
+```text title="Beskrivelse"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### Et ping-, IP- eller porttjek, der fejlede
 
-```text title="Description"
+```text title="Beskrivelse"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Hver kørsel af en syntetisk monitor
 
-```text title="Description"
+```text title="Beskrivelse"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,7 +551,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### Et tjek med brugerdefineret kode
 
-```text title="Description"
+```text title="Beskrivelse"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
@@ -560,11 +560,11 @@ Last log line: {{logMessages[last]}}
 
 Disse forudsætter, at enheden har SNMP-legitimationsoplysninger: på en enhed med kun ping bliver alt undtagen `{{isOnline}}` stående, som det er skrevet.
 
-```text title="Title"
+```text title="Titel"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="Beskrivelse"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Undtagelser i en tjeneste
 
-```text title="Title"
+```text title="Titel"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="Beskrivelse"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Advarsler fra Alertmanager eller Grafana
 
-```text title="Title"
+```text title="Titel"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="Beskrivelse"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

@@ -41,7 +41,7 @@ Klikk på **Opprett inntaksnøkkel**. Dialogen har allerede fylt inn navnet på 
 
 Den nye nøkkelen åpnes på sin egen side. Kopier **Hemmelig nøkkel**: Det er `YOUR_SERVICE_TOKEN` i konfigurasjonen nedenfor.
 
-![Siden for en inntaksnøkkel for telemetri, med den hemmelige nøkkelen](/docs/static/images/TelemetryIngestionKeyView.png)
+![Siden til den nye nøkkelen, med «Klikk for å vise» uthevet under «Hemmelig nøkkel»](screen:ingestion-key-server)
 :::
 
 ## Konfigurer Fluentd
@@ -190,7 +190,7 @@ Denne konfigurasjonen tar imot poster over forward-protokollen til Fluentd på p
 
 Med `bind 0.0.0.0` og ingen `<security>`-seksjon kan alle som når port `24224`, sende logger til OneUptime under inntaksnøkkelen din. For å ta imot poster fra Fluentd eller Fluent Bit på andre verter lytter du på alle adresser, krever en delt nøkkel av hver avsender og bruker TLS. Erstatt `<source>`-seksjonen i det fullstendige eksempelet med:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf på denne verten"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Med `bind 0.0.0.0` og ingen `<security>`-seksjon kan alle som når port `24224`,
 
 `cert_path` og `private_key_path` er et sertifikat for navnet til denne verten, her `fluentd.example.com`, og nøkkelen til det, som brukeren til Fluentd må kunne lese. Fluentd advarer når nøkkelen ikke har noen passordfrase; `private_key_passphrase` setter en. Erstatt `YOUR_SHARED_KEY` med en lang tilfeldig hemmelighet, for eksempel en fra `openssl rand -base64 32`, og gi hver avsender den samme:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf på hver avsender"
 <match **>
   @type forward
   transport tls

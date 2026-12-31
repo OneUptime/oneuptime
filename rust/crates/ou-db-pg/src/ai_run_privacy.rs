@@ -564,6 +564,7 @@ fn unified_own_condition(
          SELECT {pr}.\"aiRunId\" FROM \"{RUN_TABLE}\" {turn} \
          INNER JOIN \"{PULL_REQUEST_TABLE}\" {pr} \
          ON {pr}.\"codeRepositoryId\" = {turn}.\"codeRepositoryId\" \
+         AND {pr}.\"projectId\" = {turn}.\"projectId\" \
          AND {pr}.\"pullRequestNumber\" = {turn_pr_num} \
          WHERE {has_pr_scope} AND {turn}.\"_id\" IN ({alias}.\"_id\", {alias}.\"{TASK_KEY}\") \
          AND {pr}.\"aiRunId\" IS NOT NULL \
@@ -571,8 +572,10 @@ fn unified_own_condition(
          SELECT {opener}.\"{TASK_KEY}\" FROM \"{RUN_TABLE}\" {turn2} \
          INNER JOIN \"{PULL_REQUEST_TABLE}\" {pr2} \
          ON {pr2}.\"codeRepositoryId\" = {turn2}.\"codeRepositoryId\" \
+         AND {pr2}.\"projectId\" = {turn2}.\"projectId\" \
          AND {pr2}.\"pullRequestNumber\" = {turn2_pr_num} \
          INNER JOIN \"{RUN_TABLE}\" {opener} ON {opener}.\"_id\" = {pr2}.\"aiRunId\" \
+         AND {opener}.\"projectId\" = {pr2}.\"projectId\" \
          WHERE {has_pr_scope} AND {turn2}.\"_id\" IN ({alias}.\"_id\", {alias}.\"{TASK_KEY}\") \
          AND {opener}.\"{TASK_KEY}\" IS NOT NULL"
     );
@@ -648,8 +651,10 @@ fn added_condition(
          SELECT {} FROM \"{RUN_TABLE}\" {pr_turn} \
          INNER JOIN \"{PULL_REQUEST_TABLE}\" {pr} \
          ON {pr}.\"codeRepositoryId\" = {pr_turn}.\"codeRepositoryId\" \
+         AND {pr}.\"projectId\" = {pr_turn}.\"projectId\" \
          AND {pr}.\"pullRequestNumber\" = {} \
          LEFT JOIN \"{RUN_TABLE}\" {opener} ON {opener}.\"_id\" = {pr}.\"aiRunId\" \
+         AND {opener}.\"projectId\" = {pr}.\"projectId\" \
          WHERE {has_pr_scope} AND {pr_turn}.\"_id\" IN ({alias}.\"_id\", {alias}.\"{TASK_KEY}\") \
          AND {pr}.\"aiRunId\" IS NOT NULL",
         task_of(alias),

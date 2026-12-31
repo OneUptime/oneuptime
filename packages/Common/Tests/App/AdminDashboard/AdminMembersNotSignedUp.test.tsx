@@ -176,12 +176,11 @@ import ProjectUserView from "../../../../App/FeatureSet/AdminDashboard/src/Pages
 import ProjectTeamView from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Projects/View/TeamView";
 import UserProjects from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Users/View/Projects";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
-import {
-  INVITATION_LINK_COPY,
-  INVITATION_LINK_ROUTE,
-} from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
+import { INVITATION_LINK_ROUTE } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import { NOT_SIGNED_UP_ROUTE } from "../../../UI/Components/InvitationLink/MembersNotSignedUp";
 import { ModalType } from "../../../UI/Components/ModelTable/BaseModelTable";
+import { JOIN_WITHOUT_INVITATION_COPY } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
 import API from "../../../UI/Utils/API/API";
 import Navigation from "../../../UI/Utils/Navigation";
 import TeamMember from "../../../Models/DatabaseModels/TeamMember";
@@ -191,6 +190,7 @@ import URL from "../../../Types/API/URL";
 import Email from "../../../Types/Email";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 
 const mockGetList: jest.MockedFunction<any> =
   AdminModelAPI.getList as unknown as jest.MockedFunction<any>;
@@ -241,6 +241,7 @@ beforeEach(() => {
   mockCanSendEmail = false;
   mockTables.length = 0;
   mockFormModals.length = 0;
+  standInForGlobalConfig();
 
   jest
     .spyOn(Navigation, "getLastParamAsObjectID")
@@ -517,6 +518,197 @@ describe("Add to Team, on a project's user", () => {
       expect(requestsTo(INVITATION_LINK_ROUTE)).toHaveLength(0);
     },
   );
+});
+
+/*
+ * A server whose master admin has people added without an invitation
+ * (#14611). Each of the four forms says that whoever it adds joins at once,
+ * and none asks whether to accept an invitation for them: there is none.
+ */
+describe("where people join without an invitation", () => {
+  type FormField = {
+    title: string;
+    description?: unknown;
+    field?: Record<string, unknown> | undefined;
+  };
+
+  // Until the server's answer, which the page asked for as it was drawn, is in.
+  async function answered(): Promise<void> {
+    await act(async (): Promise<void> => {
+      await new Promise<void>((resolve: () => void) => {
+        setTimeout(resolve, 0);
+      });
+    });
+  }
+
+  async function fieldsOfTable(
+    Page: FunctionComponent,
+    tableId: string,
+  ): Promise<Array<FormField>> {
+    await renderPage(Page, tableId);
+    await answered();
+
+    return latestTable(tableId)["formFields"] as Array<FormField>;
+  }
+
+  // The dialog a button of the list's card opens.
+  async function fieldsOfDialog(
+    Page: FunctionComponent,
+    tableId: string,
+  ): Promise<Array<FormField>> {
+    await renderPage(Page, tableId);
+    await answered();
+
+    const buttons: Array<{ title: string; onClick: () => void }> = (
+      latestTable(tableId)["cardProps"] as {
+        buttons: Array<{ title: string; onClick: () => void }>;
+      }
+    ).buttons;
+
+    await act(async (): Promise<void> => {
+      buttons[0]!.onClick();
+    });
+    await waitFor(() => {
+      expect(mockFormModals.length).toBeGreaterThan(0);
+    });
+
+    return (
+      mockFormModals[mockFormModals.length - 1]!["formProps"] as {
+        fields: Array<FormField>;
+      }
+    ).fields;
+  }
+
+  const FORMS: Array<{
+    form: string;
+    read: () => Promise<Array<FormField>>;
+    // The field that says what happens, and what it says either way.
+    field: string;
+    invites: string;
+    joins: string;
+  }> = [
+    {
+      form: "a project's Users > Invite User",
+      read: async (): Promise<Array<FormField>> => {
+        return await fieldsOfDialog(ProjectUsers, "project-users-table");
+      },
+      field: "Email",
+      invites:
+        "Enter the email of the user you would like to invite. We will send them an email letting them know they have been invited to the team you selected.",
+      joins: JOIN_WITHOUT_INVITATION_COPY.joinDescription,
+    },
+    {
+      form: "a project's team > Invite",
+      read: async (): Promise<Array<FormField>> => {
+        return await fieldsOfTable(
+          ProjectTeamView,
+          "project-team-members-table",
+        );
+      },
+      field: "Email",
+      invites:
+        "Enter the email of the user you would like to invite. We will send them an email letting them know they have been invited to this team.",
+      joins: JOIN_WITHOUT_INVITATION_COPY.joinDescription,
+    },
+    {
+      form: "a project's user > Add to Team",
+      read: async (): Promise<Array<FormField>> => {
+        return await fieldsOfTable(ProjectUserView, "project-user-teams-table");
+      },
+      field: "Team",
+      invites: "Select the team you would like to add this user to.",
+      joins: "Select the team you would like to add this user to.",
+    },
+    {
+      form: "a user's Projects > Add to Project",
+      read: async (): Promise<Array<FormField>> => {
+        return await fieldsOfDialog(UserProjects, "user-projects-table");
+      },
+      field: "pages.userProjects.fieldTeam",
+      invites: "pages.userProjects.fieldTeamDescription",
+      joins: "pages.userProjects.fieldTeamDescription",
+    },
+  ];
+
+  function asksToAccept(fields: Array<FormField>): boolean {
+    return fields.some((field: FormField): boolean => {
+      return Boolean(field.field?.["hasAcceptedInvitation"]);
+    });
+  }
+
+  test.each(FORMS)(
+    "$form",
+    async ({
+      read,
+      field,
+      invites,
+      joins,
+    }: {
+      read: () => Promise<Array<FormField>>;
+      field: string;
+      invites: string;
+      joins: string;
+    }) => {
+      const wordsOf: (fields: Array<FormField>) => unknown = (
+        fields: Array<FormField>,
+      ): unknown => {
+        return fields.find((candidate: FormField): boolean => {
+          return candidate.title === field;
+        })?.description;
+      };
+
+      mockCanSendEmail = true;
+
+      const invited: Array<FormField> = await read();
+
+      expect(wordsOf(invited)).toBe(invites);
+      expect(asksToAccept(invited)).toBe(true);
+
+      cleanup();
+      mockTables.length = 0;
+      mockFormModals.length = 0;
+      standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+
+      const joined: Array<FormField> = await read();
+
+      expect(wordsOf(joined)).toBe(joins);
+      expect(asksToAccept(joined)).toBe(false);
+      // The box is all that goes.
+      expect(joined).toHaveLength(invited.length - 1);
+
+      // Without email they still join, and the admin gets a link to send.
+      cleanup();
+      mockTables.length = 0;
+      mockFormModals.length = 0;
+      mockCanSendEmail = false;
+
+      expect(wordsOf(await read())).toBe(
+        JOIN_WITHOUT_INVITATION_COPY.joinWithoutEmailDescriptionForAdmin,
+      );
+    },
+  );
+
+  test("a project's team says who was added, not invited, once it is done", async () => {
+    await fieldsOfTable(ProjectTeamView, "project-team-members-table");
+    expect(latestTable("project-team-members-table")["createVerb"]).toBe(
+      "Invite",
+    );
+    expect(
+      latestTable("project-team-members-table")["createdVerb"],
+    ).toBeUndefined();
+
+    cleanup();
+    mockTables.length = 0;
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+
+    await fieldsOfTable(ProjectTeamView, "project-team-members-table");
+    expect(latestTable("project-team-members-table")["createVerb"]).toBe(
+      "Invite",
+    );
+    expect(latestTable("project-team-members-table")["createdVerb"]).toBe(
+      "Add",
+    );
+  });
 });
 
 /*

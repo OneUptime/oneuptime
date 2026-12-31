@@ -5,7 +5,7 @@ Lås ned en selvhostet OneUptime-installasjon for et regulert eller air-gapped n
 Det finnes ingen DISA STIG for OneUptime. Denne veiledningen følger det STIG- og SRG-gjennomganger vanligvis krever av en applikasjon på Kubernetes, og sier hvor et krav oppfylles av plattformen din i stedet for av OneUptime. Revisoren din avgjør hva godkjenningen din krever.
 
 :::cards
-- [Minst mulig rettigheter](#kjør-containerne-med-minst-mulig-rettigheter): Sikkerhetskontekster, og hvilke containere som kjører som root, og hvorfor.
+- [Minst mulig rettigheter](#kjør-containerne-med-minst-mulig-rettigheter): Hva hver container får gjøre, og hvilke som får gjøre mer og hvorfor.
 - [Nettverk](#hold-trafikken-innenfor-sikkerhetsgrensen-din): Ingen tilkobling ut på egen hånd, og nettverkspolicyer.
 - [Identitet](#styr-hvem-som-logger-på): Enkel pålogging for alle, to faktorer, øktgrenser.
 - [FIPS 140](#kryptografi-og-fips-140): Hva OneUptimes images bruker, og hvor en validert modul hører hjemme.
@@ -13,36 +13,32 @@ Det finnes ingen DISA STIG for OneUptime. Denne veiledningen følger det STIG- o
 
 ## Kjør containerne med minst mulig rettigheter
 
-Appen, workeren og telemetry writeren kjører som UID 1000, og sonden som UID 65532. Si det til Kubernetes, og ta bort det de aldri bruker:
+Helm-chartet gir hver container det den trenger, og ikke mer, uten at du stiller inn noe. Tjenestene til OneUptime kjører som UID 1000, ingress-gatewayen som nginx sin egen bruker og sonden som UID 65532. Ingen av dem kjører som root, får flere rettigheter mens den kjører, eller har et token for Kubernetes-API-et. De kjører under seccomp-profilen `RuntimeDefault`, på et rotfilsystem de ikke kan skrive til. Et navnerom som håndhever Pod Security `baseline`, tar imot alle podene i chartet.
+
+Noen containere beholder mer, med vilje:
+
+| Container | Hva den beholder | Hvorfor |
+| --- | --- | --- |
+| PostgreSQL og ClickHouse | De starter som root og bytter så til sin egen bruker. | For å gi den brukeren dataene en installasjon allerede har. |
+| Global Runner | Retten til å bytte bruker | For å kjøre hvert steg som sin egen bruker. |
+
+Sett én verdi for å ta bort dette også, slik et navnerom som håndhever Pod Security `restricted`, krever. Hvert steg kjører da som Runnerens egen bruker:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Sett det samme under `worker` og `telemetryWriter` når du kjører dem. Hver tjeneste tar sin egen `podSecurityContext` og `containerSecurityContext`; de på toppnivå gjelder for hver tjeneste som ikke setter noen selv. Prøv innstillingene på en staging-klynge først, med dine egne admission-policyer.
+På OpenShift setter du `openshift`, og på GKE Autopilot `gke-autopilot`. [Hva hver container får gjøre](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) viser alle containerne og brukeren deres. Det du setter i en tjenestes egen `podSecurityContext` eller `containerSecurityContext`, går foran det chartet setter.
 
-Én container starter som root, med vilje:
-
-| Container | Hvorfor | Hva som begrenser den |
-| --- | --- | --- |
-| Ingress-gateway (nginx) | Den er det ene inngangspunktet som betjener installasjonen. | Nettverkspolicyene dine og Kubernetes Pod Security-nivået du håndhever i navnerommet dens. |
+Chartet setter med vilje ingen CPU-grenser. En container som når grensen sin, blir stoppet i resten av hvert tidels sekund, også på en node uten belastning, og alle forespørslene den holder på å svare på, venter. Sett `<service>.resources.limits.cpu` hvis en av policyene dine krever dem.
 
 ## Hold trafikken innenfor sikkerhetsgrensen din
 
 - **Ingen tilkobling ut på egen hånd.** Med verdiene i [Air-gapped installasjon](/docs/installation/air-gapped#installer-fra-registeret-ditt) oppretter ikke OneUptime noen tilkobling ut av nettverket ditt før noen setter opp en integrasjon. [Tilkoblinger ut av nettverket ditt](/docs/self-hosted/architecture#tilkoblinger-ut-av-nettverket-ditt) viser hver av dem.
 - **Nettverkspolicyer.** Chartet oppretter ingen `NetworkPolicy`. Skriv dine egne: Tillat innkommende trafikk bare til ingress-gatewayen, la tjenestene nå hverandre, databasene og DNS-en din, og avvis all annen utgående trafikk. Tillat deretter utgående trafikk for hver integrasjon du setter opp, som e-postserveren din.
 - **Private adresser.** Bestem hva monitorer, webhooks og arbeidsflyter kan nå inne i nettverket ditt. Se [Tilgang til privat nettverk](/docs/self-hosted/private-network-access).
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- Skanning etter skadevare uten internettilgang: når du bruker den medfølgende ClamAV (`clamav.enabled: true` eller `COMPOSE_PROFILES=clamav`), setter du `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) til et internt speil med CVD-signaturer (med `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE` for HTTPS-speil med intern CA), eller setter `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) med forhåndslastede signaturer i `clamav.existingSignaturesPvc`, slik at ClamAV aldri kobler seg til `database.clamav.net`.
 
 ## Krypter trafikk under overføring
 
@@ -67,6 +63,7 @@ En statusside får flest besøkende mens noe er nede, akkurat når appen har mes
 - **To faktorer for hovedadministratorer.** Slå på **Krev tofaktorautentisering av alle hovedadministratorer** under **Admin Dashboard > Innstillinger > Autentisering**, så må hver hovedadministrator som logger på med et passord eller en lenke sendt på e-post, gjennomføre et andre trinn, også den som blir hovedadministrator senere. Når den slås på, logges hovedadministratorene uten en andre faktor ut, unntatt i økten som slo den på, og hver av dem setter opp en autentiseringsapp eller en sikkerhetsnøkkel neste gang de logger på. Så lenge den er på, kan ingen hovedadministrator slå av sin egen. Hovedadministratorer med kontoer som single sign-on har opprettet, utelates: Identitetsleverandøren deres ber om den andre faktoren. Bare når de logger på med en lenke sendt på e-post, gjennomfører også de et andre trinn.
 - **Kontoer.** Opprett og fjern kontoer fra identitetsleverandøren din med [SCIM](/docs/identity/scim) (Enterprise Edition), så den som slutter, mister tilgangen når kontoen forsvinner.
 - **Forslag ved invitasjon.** Mens folk skriver inn en adresse de vil invitere, foreslår OneUptime folk fra deres eget prosjekt, og tilbyr alle kontoer på serveren bare til hovedadministratorer. La **Foreslå alle kontoer på denne serveren** være av under **Admin Dashboard > Innstillinger > Autentisering** hvis serveren huser mer enn én organisasjon: Når den er slått på, viser den alle som kan invitere folk til et prosjekt, navnet og e-postadressen til alle kontoer på serveren.
+- **Med uten invitasjon.** Den som legges til i et team, godtar først en invitasjon. La **Legg til personer i team uten invitasjon** være av under **Admin Dashboard > Innstillinger > Autentisering** hvis serveren huser mer enn én organisasjon: Når den er slått på, kan alle som får legge til folk i et team, hente en hvilken som helst konto på serveren inn i prosjektet sitt uten å spørre eieren. Se [Legg til personer uten invitasjon](/docs/permissions/inviting-people#legg-til-personer-uten-invitasjon).
 - **Økter.** Begrens hvor lenge en pålogging varer, og hvor lenge den kan stå ubrukt, med [Øktlengde](/docs/self-hosted/session-length) (Enterprise Edition).
 - **Minst mulig rettigheter.** Gi hver person, hvert team og hver API-nøkkel bare tillatelsene de trenger, og hver API-nøkkel en utløpsdato. Se [Tillatelser](/docs/permissions/index).
 
@@ -188,7 +185,7 @@ Den skriver ut `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, t
 
 Oppbevar en kopi av nøkkelen sammen med sikkerhetskopiene dine: `npm run backup` lagrer databasen, og en gjenopprettet database trenger den samme `ENCRYPTION_SECRET`.
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+For å rotere en nøkkel som ligger i en fil, uten å legge den gamle nøkkelen tilbake i `config.env`, kopierer du den gamle nøkkelen til enda en hemmelighetsfil, monterer den for appen og setter `ENCRYPTION_SECRET_PREVIOUS_FILE` i `config.env` til stien til den mens rotasjonen kjører.
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` og `GLOBAL_EMAIL_`-hemmelighetene flyttes på samme måte, uten ingressen: Bare appen leser dem. Behold `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` og `VALKEY_PASSWORD` i `config.env`: Ingressen, sondene, og ClickHouse og Valkey som Docker Compose kjører, leser dem også derfra.
 
@@ -217,7 +214,7 @@ extraEnv:
 
 `extraVolumes`, `extraVolumeMounts` og `extraEnv` på toppnivå når hver tjeneste som leser disse hemmelighetene, så hver av dem leser den samme nøkkelen. Chartet setter fortsatt `ENCRYPTION_SECRET` fra sin Secret: Filen vinner, og loggen til hver pod nevner filen ved oppstart.
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+For å rotere en nøkkel som er montert fra hemmelighetslageret ditt, uten å kopiere den gamle nøkkelen til en Kubernetes-Secret, monterer du den gamle nøkkelen som enda en fil (for eksempel `/mnt/secrets/encryption-secret-previous`) og setter `encryptionSecretRotation.previousSecret.file` til stien til den. Chartet setter `ENCRYPTION_SECRET_PREVIOUS_FILE` på hver pod og på rotasjons-Jobben.
 
 Med `ONEUPTIME_SECRET_FILE` leser `helm test`, doctor-CronJob-en og CloudNativePG-sikkerhetskopirapporten klyngenøkkelen fra den samme filen, så chartet monterer også volumet som inneholder den, i podene deres. De to CronJob-ene kjører som egne tjenestekontoer, `<release>-doctor` og `<release>-postgresql-cnpg-backup-report`: et lager som slipper inn tjenestekontoer etter navn, må slippe inn disse også.
 
@@ -307,7 +304,7 @@ Der FIPS 140-validert kryptografi er påkrevd:
 Når OneUptimes nginx-ingress terminerer TLS (for statussider på egne domener eller for installasjonens adresse med `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), bruker den som standard `TLSv1.2 TLSv1.3` og prioriterer post-kvante hybride ML-KEM-nøkkelutvekslingsgrupper foran klassisk ECDHE-fallback:
 
 - **Standard hybride grupper:** `X25519MLKEM768`, `SecP256r1MLKEM768` og `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM kombinert med klassisk X25519 / NIST P-256 / P-384), med automatisk fallback til `X25519`, `prime256v1`, `secp384r1` og `secp521r1` for klienter som ikke annonserer hybride grupper.
-- **Streng TLS 1.3 eller egendefinerte grupper:** Sett `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) for å avvise TLS 1.2, eller overstyr `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) for å tilpasse OpenSSL-gruppelisten. Utdaterte protokoller (`TLSv1`, `TLSv1.1`, `SSLv3`) godtas aldri. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **Streng TLS 1.3 eller egendefinerte grupper:** Sett `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` i Helm) for å avvise TLS 1.2, eller overstyr `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` i Helm) for å tilpasse OpenSSL-gruppelisten. Utdaterte protokoller (`TLSv1`, `TLSv1.1`, `SSLv3`) godtas aldri. Ingressen tilbyr bare gruppene som er kjent for den OpenSSL-en nginx i ingressen er lenket med, i din rekkefølge, og loggen nevner dem den har utelatt, for eksempel ML-KEM-gruppene før OpenSSL 3.5, eller en skrivefeil: kjenner den ingen av dem, tilbyr den `auto`, OpenSSLs eget valg.
 - **Observerbarhet og verifisering:** Hver HTTPS-linje i ingress-tilgangsloggen registrerer `tls_proto`, `tls_cipher` og `tls_group` (`$ssl_curve`), slik at du kan revidere hvor mye trafikk som forhandler hybrid ML-KEM kontra klassisk ECDHE. Du kan også teste et live endepunkt med OpenSSL 3.5+:
 
 ```bash
@@ -320,7 +317,7 @@ Dette beskytter TLS 1.3-nøkkelavtaler mot harvest-now, decrypt-later-innsamling
 
 | Krav | Hvor det oppfylles |
 | --- | --- |
-| Containere kjører uten root, uten rettighetseskalering, med Linux-funksjoner fjernet | Sikkerhetskontekstene for `app`, `worker` og `telemetryWriter`, som ovenfor; sondens standardverdier |
+| Containere kjører uten root, uten rettighetseskalering, med Linux-funksjoner fjernet | Standardverdiene i Helm-chartet, og `platform.preset: restricted` for databasene og den globale Runneren |
 | Ingen utgående tilkoblinger som ikke trengs | Air-gapped-verdiene, og nettverkspolicyene dine |
 | Kryptert transport | TLS på lastbalansereren eller ingressen din |
 | Sentral pålogging, flerfaktorautentisering | SSO med **Krev SSO for å logge på**, faktorene til identitetsleverandøren din |

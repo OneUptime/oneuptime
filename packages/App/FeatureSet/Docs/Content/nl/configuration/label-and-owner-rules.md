@@ -25,7 +25,7 @@ Met labels en eigenaren filtert en groepeert u resources, ze bepalen wie OneUpti
 
 ## Waar u de regels vindt
 
-Elk product met labels en eigenaren heeft beide regels onder zijn **Instellingen** (bij monitoren, statuspagina's, incidenten, waarschuwingen, gepland onderhoud en Gegevensbeveiliging onder **Regels**): monitoren, incidenten en incidentepisodes, waarschuwingen en waarschuwingsepisodes, onderhoudsgebeurtenissen, statuspagina's, services, hosts, Kubernetes-clusters, Docker-hosts, Docker Swarm-clusters, Podman-hosts, Proxmox-clusters, OpenStack-clouds, VMware vCenters, Ceph-clusters, storage-arrays, databases, gegevensopslagen, tabellen, wachtrijen, IoT-vloten, serverless functies, cloudresources, RUM-applicaties, dashboards, dienstbeleid, dienstroosters, beleid voor inkomende oproepen, workflows, runbooks, netwerkapparaten en SLO's.
+Elk product met labels en eigenaren heeft beide regels onder zijn **Instellingen** (bij monitoren, statuspagina's, incidenten, waarschuwingen, gepland onderhoud en Gegevensbeveiliging onder **Regels**): monitoren, incidenten en incidentepisodes, waarschuwingen en waarschuwingsepisodes, onderhoudsgebeurtenissen, statuspagina's, services, hosts, Kubernetes-clusters, Docker-hosts, Docker Swarm-clusters, Podman-hosts, Proxmox-clusters, OpenStack-clouds, VMware vCenters, Ceph-clusters, storage-arrays, databases, gegevensopslagen, tabellen, wachtrijen, IoT-vloten, serverless functies, cloudresources, RUM-applicaties, dashboards, bereikbaarheidsbeleid, bereikbaarheidsroosters, beleid voor inkomende oproepen, workflows, runbooks, netwerkapparaten en SLO's.
 
 Labelregels voor monitoren staan bijvoorbeeld onder **Monitoren → Regels → Labelregels**, die voor SLO's onder **SLOs → Instellingen → Labelregels**. **Instellingen** en **Regels** zijn in het zijmenu eerst ingeklapt: klik op de titel van de sectie om die te openen. De pagina's voor incidenten en waarschuwingen hebben een tabblad **Incidentregels** (of **Waarschuwingsregels**) en een tabblad **Episoderegels**.
 
@@ -40,7 +40,7 @@ Open de pagina **Labelregels** of **Eigenaarsregels** van het product en klik op
 
 ### Kiezen waarop de regel van toepassing is
 
-In de stap **Overeenkomst** begint **Geldt voor** bij elke nieuwe resource, bijvoorbeeld **Alle hosts** bij een hostregel. Om de regel in te perken, kies **Alleen hosts die aan de voorwaarden voldoen** en vul de voorwaarde in die opent; klik op **Voorwaarde toevoegen** voor elke andere voorwaarde waaraan de resource moet voldoen. Kies bij twee of meer voorwaarden **Voldoet aan alle** of **Voldoet aan één**.
+In de stap **Overeenkomst** begint **Geldt voor** bij elke nieuwe resource, bijvoorbeeld **Alle hosts** bij een hostregel. Om de regel in te perken, kies **Alleen hosts die aan de voorwaarden voldoen** en vul de voorwaarde in die opent; klik op **Voorwaarde toevoegen** voor elke andere voorwaarde waaraan de resource moet voldoen. Kies bij twee of meer voorwaarden **Voldoet aan alle** of **Voldoet aan één**. Een regel voor incidenten of waarschuwingen kan ook op **Monitortype** letten, zodat alles wat je certificaatmonitoren melden hetzelfde label of dezelfde eigenaren krijgt.
 
 ### Kiezen wat de regel toevoegt
 
@@ -61,7 +61,7 @@ Een nieuwe regel moet iets toevoegen: minstens één label (of eigenaar) of, bij
 
 ### Hoe de regel ook wordt gemaakt
 
-Hetzelfde geldt voor een regel die via de API, Terraform, een workflow of een [import van labelregels](/docs/configuration/label-rule-import-export) wordt gemaakt: OneUptime weigert een nieuwe regel die niets toevoegt, met een melding die de in te vullen velden noemt. Deze meldingen zijn in elke taal Engels.
+Hetzelfde geldt voor een regel die via de API, Terraform, een workflow of een [import van labelregels](/docs/configuration/label-rule-import-export) wordt gemaakt: OneUptime weigert een nieuwe regel die niets toevoegt, met een melding die de in te vullen velden noemt.
 
 | Regel | Melding |
 | --- | --- |

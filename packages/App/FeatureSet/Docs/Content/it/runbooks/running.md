@@ -143,8 +143,8 @@ Il messaggio dice, ad esempio, "This Bash step has no Runner. Bash steps run on 
 Il messaggio inizia con "This step names variables it cannot use, so it was not run:" e dice, per ogni variabile, cosa non va e dove correggerlo: non esiste alcuna variabile con quel nome, il segreto non ha un valore, oppure il Runner del passaggio non può usarlo. Crea la variabile o correggi il suo nome nel passaggio, oppure lascia che il Runner usi il segreto, poi esegui di nuovo il runbook. Vedi [Variabili dei runbook](/docs/runbooks/variables).
 :::
 
-:::details Un passaggio è fallito perché nessun agente di runbook l'ha preso in carico
-Il messaggio dice "No runbook agent picked up this step before the wait window expired." Il Runner del passaggio non ha preso in carico il lavoro entro il suo claim timeout. Verifica in **Runbook → Agenti di runbook** che il Runner sia **Connesso** e che **Esegue i runbook** sia attivo. Vedi [Agenti di runbook](/docs/runbooks/agents#risoluzione-dei-problemi). Un passaggio su un Runner globale dice invece "No global Runner picked up this step before the wait window expired.": esegui di nuovo il runbook, aumenta il claim timeout del passaggio oppure scegli uno dei tuoi Runner.
+:::details Un passaggio è fallito perché nessun Runner l'ha preso in carico
+Il messaggio dice "No Runner picked up this step before the wait window expired." Il Runner del passaggio non ha preso in carico il lavoro entro il suo claim timeout. Verifica in **Runbook → Runner** che il Runner sia **Connesso** e che **Esegue i runbook** sia attivo. Vedi [Runner](/docs/runbooks/agents#risoluzione-dei-problemi). Un passaggio su un Runner globale dice invece "No global Runner picked up this step before the wait window expired.": esegui di nuovo il runbook, aumenta il claim timeout del passaggio oppure scegli uno dei tuoi Runner.
 :::
 
 :::details L'esecuzione aspetta da ore
@@ -160,5 +160,5 @@ Il Worker di OneUptime che eseguiva il passaggio si è riavviato o ha smesso di 
 :::cards
 - [Scrivere un runbook](/docs/runbooks/authoring): Aggiungere passaggi Manual e approvazioni dove deve decidere una persona.
 - [Regole di runbook](/docs/runbooks/rules): Avviare le esecuzioni automaticamente sui nuovi incidenti.
-- [Agenti di runbook](/docs/runbooks/agents): Tenere online i Runner di cui hanno bisogno i tuoi passaggi.
+- [Runner](/docs/runbooks/agents): Tenere online i Runner di cui hanno bisogno i tuoi passaggi.
 :::

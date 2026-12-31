@@ -5635,10 +5635,17 @@ async fn reseller_plan_refund_deletes_project_through_pg_service_hooks() -> Test
     ));
 
     let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-test-secret-16541"));
+    let pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "appsumo-16541",
+        "p",
+    );
     let bearer = JsonWebToken::sign_reseller_token(
         &signing_key,
         &ResellerClaims {
             reseller_id: "appsumo-16541".to_string(),
+            pwv: Some(pwv),
         },
         3600,
         None,

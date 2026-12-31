@@ -17,9 +17,10 @@ use ou_model_hooks::state_changes::in_background;
 /// once (`ProjectSCIMAccountPolicy.addUserToTeam`).
 pub const SEND_INVITATION_EMAIL_KEY: &str = "sendInvitationEmail";
 
-/// Whether the membership is made accepted: nobody has to accept it.
+/// Whether the membership is made accepted: nobody has to accept it. Read as the write binds it.
 pub(super) fn is_accepted(create_by: &CreateBy) -> bool {
-    create_by.data.get("hasAcceptedInvitation") == Some(&Value::Bool(true))
+    let said = create_by.data.get("hasAcceptedInvitation");
+    said.and_then(ou_db_pg::query::written_boolean) == Some(true)
 }
 
 /// The account the request picked.
@@ -162,6 +163,8 @@ pub(super) struct PlannedInvitation {
     address: String,
     /// Nobody has to accept it: the email says that they were added.
     is_accepted: bool,
+    /// It goes to them no more often than the project may email them.
+    is_counted: bool,
     /// What it was counted as.
     permit: Option<InvitationPermit>,
     /// The project's hour for the person.
@@ -187,22 +190,29 @@ impl TeamMemberHooks {
     /// accept is the project's to send (#10179): once an hour to the same person, however many
     /// teams it is for, and no more often to an address than [`MessageLimits`] allows. `None`
     /// within the hour: the email they had stands, and Resend Invitation sends another.
+    ///
+    /// Whoever the project adds without an invitation (`joins_at_once`) is told so just as often,
+    /// and joins without waiting for an email: past what their address may be sent, they are told
+    /// nothing more.
     pub(super) async fn plan_invitation(
         &self,
         create_by: &CreateBy,
         project_id: &str,
         invitee: &Invitee,
+        joins_at_once: bool,
     ) -> Result<Option<PlannedInvitation>, DbError> {
         let Some(address) = invitee.address.clone() else {
             return Ok(None);
         };
+        let is_accepted = is_accepted(create_by);
         let mut planned = PlannedInvitation {
             address,
-            is_accepted: is_accepted(create_by),
+            is_accepted,
+            is_counted: joins_at_once || !is_accepted,
             permit: None,
             window: None,
         };
-        if planned.is_accepted {
+        if !planned.is_counted {
             return Ok(Some(planned));
         }
         if let Some(user_id) = &invitee.user_id {
@@ -216,6 +226,9 @@ impl TeamMemberHooks {
                 Ok(permit) => planned.permit = Some(permit),
                 Err(refusal) => {
                     self.take_back(planned).await;
+                    if joins_at_once {
+                        return Ok(None);
+                    }
                     return Err(write_refusal(refusal));
                 }
             }
@@ -233,7 +246,7 @@ impl TeamMemberHooks {
         let Some(windows) = self
             .invitation_windows
             .as_deref()
-            .filter(|_| !planned.is_accepted)
+            .filter(|_| planned.is_counted)
         else {
             return true;
         };

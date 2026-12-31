@@ -33,14 +33,14 @@ flowchart TB
 
 1. В Admin Dashboard откройте **Настройки**, затем **Уведомления > Пользовательские каналы** в боковом меню (раздел **Уведомления** сначала свёрнут), и выберите **Add**.
 2. На шаге **Channel** заполните:
-   - **Имя**: то, что люди видят в своих методах уведомлений и правилах дежурства, например `CorpoApp`.
+   - **Имя**: то, что люди видят в своих методах уведомлений и в «Как со мной связаться», например `CorpoApp`.
    - **Webhook URL**: куда OneUptime отправляет каждый вызов. Он может находиться в вашей частной сети.
    - **Секрет подписи**: OneUptime создаёт его за вас. Скопируйте его в свой сервис, который проверяет им каждый запрос. Его можно снова увидеть, открыв канал на редактирование.
 3. На шаге **Delivery** сохраните, а затем выберите **Отправить тест**, чтобы отправить вашему сервису [тестовый запрос](#тестовые-запросы).
 
-На шаге **Delivery** включено **Page everyone through this channel**. Тогда OneUptime добавляет канал в правила дежурства всех людей в каждом проекте, а также в правила всех, кто присоединится к проекту позже, и через него связывается с дежурным, у которого нет правила для сработавшего события. Выключите это, чтобы люди сами добавляли канал в свои правила.
+На шаге **Delivery** включено **Page everyone through this channel**. Тогда OneUptime добавляет канал в «Как со мной связаться» всех людей в каждом проекте, а также всех, кто присоединится к проекту позже, и через него связывается с дежурным, у которого нет шага для сработавшего события. Выключите это, чтобы люди сами добавляли канал в свой «Как со мной связаться».
 
-Люди видят канал в разделе **Настройки пользователя**, затем **Методы уведомлений**, затем **Пользовательские каналы**, с кнопкой **Отправить тест**, и выбирают его в своих правилах дежурства как `Custom Channel: CorpoApp`. Им ничего не нужно настраивать: ваш сервис узнаёт, кому адресован каждый вызов.
+Люди видят канал в разделе **Настройки пользователя**, затем **Методы уведомлений**, затем **Пользовательские каналы**, с кнопкой **Отправить тест**, и выбирают его в «Как со мной связаться» как `Custom Channel: CorpoApp`. Им ничего не нужно настраивать: ваш сервис узнаёт, кому адресован каждый вызов.
 
 Чтобы прекратить отправку, не меняя ничьих правил, выберите **Отключить** в меню ⋯ канала или откройте канал на редактирование и выключите **Включено**; **Включить** в том же меню включает его снова. Вызовы, которые ушли бы в него, записываются в журнал дежурств как неотправленные. При включении канал получают люди, которые присоединились к проекту, пока он был выключен, если включено **Page everyone through this channel**; правила всех остальных остаются как есть. Удаление канала удаляет все правила дежурства, которые его используют.
 
@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | Событие, например `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` и шестнадцатеричный HMAC-SHA256 необработанного тела, вычисленный с секретом подписи канала |
 
-```json title="An incident page"
+```json title="Вызов по инциденту"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | Человек не может взяться: сразу вызывает следующий уровень политики дежурства и перестаёт вызывать его |
 | `resolve` | Устраняет инцидент, оповещение или эпизод, если собственные разрешения человека это позволяют |
 
-```bash title="Acknowledge a page"
+```bash title="Подтвердить вызов"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 Ответ сообщает, что произошло, словами, которые ваше приложение может показать как есть:
 
-```json title="The answer"
+```json title="Ответ"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Уведомление уходит в каждый включённый канал, одним запросом на канал, с `event`, равным `notification`:
 
-```json title="A notification"
+```json title="Уведомление"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 **Отправить тест** на странице Admin Dashboard или в методах уведомлений человека отправляет запрос с `event`, равным `test`, с нажавшим кнопку человеком в `user` и с `notificationId`, `record` и `actions`, равными `null`. Используйте его, чтобы проверить свой сервис до того, как придёт настоящий вызов.
 
-## MQTT Broker Transport
+## Транспорт через MQTT-брокер
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+Кроме HTTP-вебхуков, пользовательский канал может публиковать сообщения напрямую во внутренний брокер **MQTT** (например, Mosquitto, EMQX, HiveMQ или VerneMQ), и разворачивать для этого sidecar-мост из HTTP в MQTT не нужно.
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. В **Admin Dashboard > Настройки > Уведомления > Пользовательские каналы** выберите **Добавить** и задайте в поле **Транспорт** значение **MQTT-брокер**.
+2. На шаге **MQTT-брокер** настройте:
+   - **URL брокера**: адрес `mqtt://`, `mqtts://`, `ws://` или `wss://` (адреса частной сети подчиняются списку разрешённых адресов, который OneUptime применяет к вебхукам в частную сеть).
+   - **Шаблон топика**: по умолчанию `oneuptime/pages/{{user.email}}`. Поддерживаются переменные `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}` и `{{channel.id}}`. Подставляемые значения автоматически очищаются от подстановочных знаков MQTT (`+`, `#`), косых черт (`/`) и управляющих символов.
+   - **Имя пользователя** и **Пароль**: необязательные учётные данные брокера, хранятся в зашифрованном виде.
+3. Разверните **Дополнительные поля**, чтобы задать **Уровень QoS** (`0`, `1` по умолчанию или `2`), **Сохранять сообщения (Retain)**, **Префикс ID клиента**, **Клиентский сертификат (PEM)** / **Закрытый ключ клиента (PEM)** для взаимного TLS (mTLS) и, если нужно, отдельный для канала **Сертификат ЦС (PEM)**, которому OneUptime доверяет наряду с `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` кластера.
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime публикует точно те же канонические данные JSON v1 (включая подписанные URL `actions.acknowledge`, `actions.escalate` и `actions.resolve`, действительные 7 дней). Для брокеров MQTT 5.0 `X-OneUptime-Signature` (`sha256=<hex>`) и `X-OneUptime-Event` прикрепляются как User Properties MQTT 5.0, чтобы подписчики могли проверить подлинность той же проверкой HMAC-SHA256, что и у HTTP-вебхуков. Если брокер не поддерживает MQTT 5.0, OneUptime автоматически переходит на MQTT 3.1.1.
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+Для регулируемых устройств Android и устройств Android без сервисов Google, на которых запрещены Google Play Services, Firebase/FCM и кроссплатформенные среды выполнения, см. доступный для проверки и готовый к MDM [шаблон Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), написанный целиком на Kotlin (поддерживает TLS/mTLS с внутренним ЦС, проверку HMAC в `X-OneUptime-Signature`, управляемую конфигурацию `app_restrictions.xml` и действия уведомления «Подтвердить», «Эскалировать» и «Устранить» в 1 касание, без хранения API-ключей на устройстве).
 
 ## Без лицензии
 

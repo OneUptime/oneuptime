@@ -9,10 +9,11 @@ use axum::http::{header, HeaderMap, HeaderName, HeaderValue};
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use base64::Engine as _;
 use chrono::{DateTime, Utc};
-use ou_analytics_api::promql_check::{fill_grafana_interval_macros, GrafanaIntervalValues};
 use ou_database_agent::statements::{
-    beyond_one_select, has_balanced_parens, strip_sql_comments_and_literals_for_dialect,
-    SqlReadOnlyDialect,
+    beyond_one_select, has_balanced_parens, is_forbidden_sql_call, sets_clickhouse_limits_inline,
+    strip_sql_comments_and_literals_for_dialect,
+    strip_sql_comments_and_string_literals_for_dialect, SqlReadOnlyDialect,
+    CLICKHOUSE_FORBIDDEN_CALLS as FORBIDDEN_SQL_CALL_FUNCTIONS,
 };
 use ou_db_pg::sql_guard::{
     strip_postgres_comments_and_string_literals, strip_postgres_literals_and_comments,
@@ -26,47 +27,6 @@ use url::Url;
 // ============================================================================
 // SqlQueryGuard (Port of Node's SqlQueryGuard.ts)
 // ============================================================================
-
-const FORBIDDEN_SQL_FUNCTIONS_ALWAYS: &[&str] = &[
-    "pg_read_file",
-    "pg_read_binary_file",
-    "pg_ls_dir",
-    "pg_stat_file",
-    "pg_ls_logdir",
-    "pg_ls_waldir",
-    "pg_ls_archive_statusdir",
-    "pg_ls_tmpdir",
-    "lo_import",
-    "lo_export",
-    "lo_get",
-    "lo_put",
-    "lo_from_bytea",
-    "lo_unlink",
-    "dblink",
-    "dblink_exec",
-    "dblink_connect",
-    "dblink_connect_u",
-    "dblink_send_query",
-    "load_file",
-];
-
-const FORBIDDEN_SQL_CALL_FUNCTIONS: &[&str] = &[
-    "url",
-    "remote",
-    "remotesecure",
-    "s3",
-    "s3cluster",
-    "gcs",
-    "hdfs",
-    "azureblobstorage",
-    "file",
-    "mysql",
-    "postgresql",
-    "jdbc",
-    "odbc",
-    "input",
-    "executable",
-];
 
 const NOT_SINGLE_STATEMENT: &str = "Only a single SQL statement is allowed per query.";
 
@@ -151,7 +111,13 @@ pub fn validate_read_only_sql_for_dialect(
                     .to_string(),
             );
         }
-        if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
+        if lower == "system" && without_trailing_semi[end..].starts_with('$') {
+            return Err(
+                "Query contains a Snowflake SYSTEM$ function that is not allowed in read-only data source queries."
+                    .to_string(),
+            );
+        }
+        if is_forbidden_sql_call(&lower, &without_trailing_semi[end..]) {
             return Err(format!(
                 "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
             ));
@@ -173,13 +139,26 @@ pub fn validate_read_only_sql_for_dialect(
         });
     }
 
+    // Scan across ALL dialects with comments and string literals blanked but
+    // quoted identifiers (`"..."` / `` `...` `` / MSSQL `[...]`) unquoted and preserved so
+    // quoted built-in/table function calls such as `` `url`(...) ``, `"file"(...)`,
+    // `` `load_file`(...) ``, `sys.[fn_get_audit_file](...)`, or `"pg_read_file"(...)`
+    // cannot bypass the denylist.
+    let without_strings = strip_sql_comments_and_string_literals_for_dialect(sql, dialect)?;
+    check_quoted_forbidden_calls(&without_strings)?;
+    if dialect == SqlReadOnlyDialect::ClickHouse && sets_clickhouse_limits_inline(&without_strings)
+    {
+        return Err(
+            "This inline SETTINGS clause is not allowed in read-only ClickHouse data source queries: it may set how the query is read, such as max_threads, final or join_use_nulls, and no limit."
+                .to_string(),
+        );
+    }
+
     // For PostgreSQL (and conservative Generic mode), also verify with the shared
     // PostgreSQL lexical scanner in `ou_db_pg::sql_guard`:
     // 1. Re-check single-statement integrity under PostgreSQL `E'...'` backslash
-    //    escape-string semantics so `E'\''` / `E'\\'` cannot desynchronize scanners.
-    // 2. Scan with string literals blanked and quoted identifiers preserved so
-    //    quoted server-side function calls like `"pg_read_file"('/etc/passwd')`
-    //    or `pg_catalog."dblink"(...)` cannot evade the denylist.
+    //    escape-string semantics and reject `U&"..."` Unicode-escaped identifiers.
+    // 2. Scan with string literals blanked and quoted identifiers preserved.
     if matches!(
         dialect,
         SqlReadOnlyDialect::Postgres | SqlReadOnlyDialect::Generic
@@ -191,31 +170,41 @@ pub fn validate_read_only_sql_for_dialect(
             return Err(NOT_SINGLE_STATEMENT.to_string());
         }
         let pg_without_strings = strip_postgres_comments_and_string_literals(sql)?;
-        for &(_, end, word) in &extract_sql_words_with_spans(&pg_without_strings) {
-            if !is_followed_by_optional_quote_and_open_paren(&pg_without_strings, end) {
-                continue;
-            }
-            let lower = word.to_ascii_lowercase();
-            if lower.starts_with("xp_") || lower.starts_with("sp_") {
-                return Err(
-                    "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
-                        .to_string(),
-                );
-            }
-            if FORBIDDEN_SQL_FUNCTIONS_ALWAYS.contains(&lower.as_str()) {
-                return Err(format!(
-                    "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
-                ));
-            }
-            if FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
-                return Err(format!(
-                    "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
-                ));
-            }
-        }
+        check_quoted_forbidden_calls(&pg_without_strings)?;
     }
 
     Ok(first)
+}
+
+fn check_quoted_forbidden_calls(without_strings: &str) -> Result<(), String> {
+    for &(_, end, word) in &extract_sql_words_with_spans(without_strings) {
+        let lower = word.to_ascii_lowercase();
+        if lower == "system" && without_strings[end..].starts_with('$') {
+            return Err(
+                "Query contains a Snowflake SYSTEM$ function that is not allowed in read-only data source queries."
+                    .to_string(),
+            );
+        }
+        let called = is_followed_by_optional_quote_and_open_paren(without_strings, end);
+        if (lower.starts_with("xp_") || lower.starts_with("sp_")) && lower.len() > 3 && called {
+            return Err(
+                "Query contains system stored procedures (sp_*/xp_*), which is not allowed in read-only data source queries."
+                    .to_string(),
+            );
+        }
+        let after = without_strings[end..].trim_start();
+        if is_forbidden_sql_call(&lower, after.strip_prefix('"').unwrap_or(after)) {
+            return Err(format!(
+                "Query contains a server-side function that is not allowed in read-only data source queries: {lower}."
+            ));
+        }
+        if called && FORBIDDEN_SQL_CALL_FUNCTIONS.contains(&lower.as_str()) {
+            return Err(format!(
+                "Query contains an external or filesystem function call that is not allowed in read-only data source queries: {lower}()."
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn is_followed_by_open_paren(stripped: &str, after_word: usize) -> bool {
@@ -289,30 +278,6 @@ pub(super) fn apply_elasticsearch_time_macros(
             ("$__rangeSeconds", range_secs.to_string()),
         ],
     )
-}
-
-/// How often Grafana takes a metric to be read, in seconds, where a data source does not say.
-const SCRAPE_INTERVAL: u64 = 15;
-
-/// Fills in Grafana's interval macros, `$__rate_interval` and the others, for the window and the
-/// step that a PromQL query runs at (`applyGrafanaIntervalMacros`).
-pub fn apply_grafana_interval_macros(
-    query: &str,
-    start_date: DateTime<Utc>,
-    end_date: DateTime<Utc>,
-    step_in_seconds: u64,
-) -> String {
-    let interval = step_in_seconds.max(SCRAPE_INTERVAL);
-    let range = (end_date - start_date).num_milliseconds().max(0);
-    let values = GrafanaIntervalValues {
-        interval_in_seconds: interval,
-        rate_interval_in_seconds: interval
-            .saturating_add(SCRAPE_INTERVAL)
-            .max(4 * SCRAPE_INTERVAL),
-        // To the nearest second.
-        range_in_seconds: (range.unsigned_abs() + 500).div_euclid(1000).max(1),
-    };
-    fill_grafana_interval_macros(query, &values)
 }
 
 pub(super) fn replace_macro_tokens(input: &str, replacements: &[(&str, String)]) -> String {
@@ -459,6 +424,22 @@ pub(super) fn required_http_url(source: &DataSourceRecord, label: &str) -> Resul
     if trimmed.is_empty() {
         return Err(format!("{label} data sources require a URL."));
     }
+    let parsed = Url::parse(trimmed).map_err(|_| format!("{label} data source URL is invalid."))?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err(format!(
+            "{label} data source URL must use http:// or https://."
+        ));
+    }
+    if parsed.fragment().is_some() {
+        return Err(format!(
+            "{label} data source URL must not contain a URL fragment (#)."
+        ));
+    }
+    if label != "REST API" && parsed.query().is_some() {
+        return Err(format!(
+            "{label} data source URL must not contain query parameters (?)."
+        ));
+    }
     Ok(trimmed.to_string())
 }
 
@@ -487,6 +468,30 @@ where
     Err(unanswered.unwrap_or(sqlx::Error::PoolTimedOut))
 }
 
+pub(super) fn validate_bare_database_host(host: &str) -> Result<String, String> {
+    let trimmed = host.trim();
+    if trimmed.is_empty() {
+        return Err("Database host is required.".to_string());
+    }
+    if trimmed.contains(['/', '?', '#', '@', '\\']) || trimmed.chars().any(char::is_whitespace) {
+        return Err(
+            "Database host must be a bare hostname or IP address without URL path, query, fragment, or userinfo."
+                .to_string(),
+        );
+    }
+    let unbracketed = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or(trimmed);
+    if unbracketed.contains(':') && unbracketed.parse::<IpAddr>().is_err() {
+        return Err(
+            "Database host must not include a port or URL path; configure database port separately."
+                .to_string(),
+        );
+    }
+    Ok(trimmed.to_string())
+}
+
 pub(super) fn database_host_port(
     source: &DataSourceRecord,
     default_port: u16,
@@ -494,10 +499,8 @@ pub(super) fn database_host_port(
     if let Some(ref host) = source.database_host {
         let trimmed = host.trim();
         if !trimmed.is_empty() {
-            return Ok((
-                trimmed.to_string(),
-                source.database_port.unwrap_or(default_port),
-            ));
+            let clean = validate_bare_database_host(trimmed)?;
+            return Ok((clean, source.database_port.unwrap_or(default_port)));
         }
     }
     let ep = source.endpoint.trim();
@@ -521,10 +524,12 @@ pub(super) fn database_host_port(
     }
     if let Some((h, p)) = ep.rsplit_once(':') {
         if let Ok(port) = p.parse::<u16>() {
-            return Ok((h.trim_matches(['[', ']']).to_string(), port));
+            let clean = validate_bare_database_host(h.trim_matches(['[', ']']))?;
+            return Ok((clean, port));
         }
     }
-    Ok((ep.to_string(), source.database_port.unwrap_or(default_port)))
+    let clean = validate_bare_database_host(ep)?;
+    Ok((clean, source.database_port.unwrap_or(default_port)))
 }
 
 pub(super) fn build_auth_headers(source: &DataSourceRecord) -> Result<HeaderMap, String> {
@@ -595,7 +600,21 @@ pub(super) fn start_of_answer(source: &DataSourceRecord, body: &[u8], max_chars:
     truncate_chars(text.trim(), max_chars)
 }
 
-pub(super) fn build_url_with_query(base: &str, path: &str, params: &[(&str, String)]) -> String {
+pub(super) fn build_url_with_query(
+    base: &str,
+    path: &str,
+    params: &[(&str, String)],
+) -> Result<String, String> {
+    let parsed = Url::parse(base).map_err(|_| "Data source base URL is invalid.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") || parsed.host_str().is_none() {
+        return Err("Data source base URL must use http:// or https://.".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(
+            "Data source base URL must not contain query parameters (?) or fragments (#)."
+                .to_string(),
+        );
+    }
     let trimmed = base.trim_end_matches('/');
     let norm_path = if path.starts_with('/') {
         path.to_string()
@@ -603,9 +622,12 @@ pub(super) fn build_url_with_query(base: &str, path: &str, params: &[(&str, Stri
         format!("/{path}")
     };
     if params.is_empty() {
-        format!("{trimmed}{norm_path}")
+        Ok(format!("{trimmed}{norm_path}"))
     } else {
-        format!("{trimmed}{norm_path}?{}", encode_form_pairs(params))
+        Ok(format!(
+            "{trimmed}{norm_path}?{}",
+            encode_form_pairs(params)
+        ))
     }
 }
 
@@ -615,13 +637,6 @@ pub(super) fn encode_form_pairs(params: &[(&str, String)]) -> String {
         serializer.append_pair(k, v);
     }
     serializer.finish()
-}
-
-/// The step of a chart of about 250 points, of ten seconds to a day
-/// (`DataSourceLimitsUtil.getStepInSeconds`).
-pub(super) fn default_step_in_seconds(start: DateTime<Utc>, end: DateTime<Utc>) -> u64 {
-    let range = u64::try_from((end - start).num_seconds()).unwrap_or_default();
-    range.div_ceil(250).clamp(10, 24 * 60 * 60)
 }
 
 pub(super) fn format_unix_seconds(dt: DateTime<Utc>) -> String {
@@ -722,6 +737,90 @@ mod tests {
         assert!(validate_read_only_sql("SELECT * FROM url('http://x')").is_err());
         assert!(validate_read_only_sql("SELECT url, share FROM events").is_ok());
 
+        // ClickHouse & MySQL quoted function identifier bypasses and ClickHouse dollar quotes.
+        for (dialect, payload) in [
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT $$'$$, * FROM url($$http://169.254.169.254/latest/meta-data/$$, $$RawBLOB$$) -- '",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT * FROM `url`('http://169.254.169.254/', 'RawBLOB')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                r#"SELECT * FROM "file"('/etc/passwd', 'RawBLOB')"#,
+            ),
+            (
+                SqlReadOnlyDialect::MySql,
+                "SELECT `load_file`('/etc/passwd')",
+            ),
+            (
+                SqlReadOnlyDialect::Postgres,
+                r#"SELECT U&"pg_read_\0066ile"('/etc/passwd')"#,
+            ),
+            (
+                SqlReadOnlyDialect::Postgres,
+                "SELECT query_to_xml('SELECT 1', false, true, '')",
+            ),
+            (
+                SqlReadOnlyDialect::Postgres,
+                "SELECT set_config('log_statement', 'none', false)",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                r"SELECT * FROM `u\x72l`('http://169.254.169.254/', 'RawBLOB')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                r"SELECT * FROM `url\`('http://169.254.169.254/')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT 1 SETTINGS `readonly` = 0",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT * FROM icebergS3('http://169.254.169.254/x')",
+            ),
+            (
+                SqlReadOnlyDialect::ClickHouse,
+                "SELECT * FROM executable('id', TabSeparated, 'x String')",
+            ),
+            (
+                SqlReadOnlyDialect::MsSql,
+                r"SELECT * FROM sys.[fn_get_audit_file]('\\169.254.169.254\share\a', NULL, NULL)",
+            ),
+            (
+                SqlReadOnlyDialect::Oracle,
+                r#"SELECT "UTL_HTTP"."REQUEST"('http://169.254.169.254/') FROM dual"#,
+            ),
+            (
+                SqlReadOnlyDialect::Generic,
+                "SELECT SYSTEM$ALLOWLIST()",
+            ),
+            (
+                SqlReadOnlyDialect::Generic,
+                "SELECT http_request('http://169.254.169.254/')",
+            ),
+        ] {
+            assert!(
+                validate_read_only_sql_for_dialect(payload, dialect).is_err(),
+                "must refuse under {dialect:?}: {payload}"
+            );
+        }
+        // Quoted column names that are not called as functions remain allowed.
+        assert!(validate_read_only_sql_for_dialect(
+            r#"SELECT "url", "file" FROM events"#,
+            SqlReadOnlyDialect::ClickHouse
+        )
+        .is_ok());
+        assert!(validate_read_only_sql_for_dialect(
+            "SELECT `load_file` FROM events",
+            SqlReadOnlyDialect::MySql
+        )
+        .is_ok());
+
         // Non-ASCII PostgreSQL dollar-quote tags must not hide stacked statements or blocked calls.
         for refused in [
             "SELECT $é$'$é$; DROP TABLE users; -- '",
@@ -770,13 +869,16 @@ mod tests {
         assert_eq!(format_unix_seconds(start), start.timestamp().to_string());
         assert!(format_unix_seconds(end).ends_with(".250"));
         assert_eq!(
-            build_url_with_query("https://example.com/", "api/v1/query", &[]),
-            "https://example.com/api/v1/query"
+            build_url_with_query("https://example.com/", "api/v1/query", &[]).as_deref(),
+            Ok("https://example.com/api/v1/query")
         );
         assert_eq!(
-            build_url_with_query("https://example.com", "/q", &[("a", "1 2".to_string())]),
-            "https://example.com/q?a=1+2"
+            build_url_with_query("https://example.com", "/q", &[("a", "1 2".to_string())])
+                .as_deref(),
+            Ok("https://example.com/q?a=1+2")
         );
+        assert!(build_url_with_query("https://example.com/?x=1", "/q", &[]).is_err());
+        assert!(build_url_with_query("https://example.com/#frag", "/q", &[]).is_err());
     }
 
     /// `#17279`: a project reads why a data source, a feed or a blocklist was not reached. Where

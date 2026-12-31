@@ -1986,9 +1986,7 @@ mod tests {
         });
 
         // Pick an unbound port for transport error coverage
-        let dead_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let dead_port = dead_listener.local_addr()?.port();
-        drop(dead_listener);
+        let dead_port = ou_runtime::testing::port_of_its_own()?;
 
         let ssrf = SsrfPolicy {
             allow_private_networks: true,

@@ -32,7 +32,7 @@ Un tipo cuya comprobación es de una dirección la pide justo después del tipo:
 
 ### Poner nombre al monitor
 
-Rellene el **Nombre**. Tras una dirección se rellena solo, por ejemplo con `example.com`, hasta que escriba uno propio. Se usa en las alertas y en los títulos de los incidentes. **Descripción** y **Etiquetas** son opcionales y esperan en **Más campos**.
+Rellene el **Nombre**. Tras una dirección se rellena solo, por ejemplo con `example.com`, hasta que escriba uno propio. Se usa en las alertas y en los títulos de los incidentes. **Descripción** y **Etiquetas** son opcionales y esperan en **Más campos**. En un proyecto que usa Red, ahí está también **Sitio de red**: dice dónde está el monitor, y [la salud del sitio lo cuenta](/docs/monitor/network-sites#monitores-en-un-sitio).
 
 Un monitor **Manual** no necesita nada más, así que **Crear monitor** está en este paso. Para cualquier otro tipo, haga clic en **Siguiente**.
 :::
@@ -91,7 +91,7 @@ Conserve las **Sondas** seleccionadas o elija otras. Un monitor sin sondas nunca
 
 ### Elegir cada cuánto comprobar
 
-Elija un **Intervalo de monitoreo**, de **Cada minuto** a **Cada semana**. A los monitores Monitor sintético, Código JavaScript personalizado y Certificado SSL se les ofrecen intervalos de 5 minutos o más. Una sonda da a cada comprobación el 90 % del intervalo: un intento fallido solo se reintenta cuando queda tiempo para otro igual de largo, y un intento de una comprobación de Sitio web, API, Ping, IP, Puerto o Certificado SSL recibe solo el tiempo que queda cuando su tiempo de espera es mayor. Una sonda nunca comprueba un monitor dos veces a la vez: cuando una comprobación se alarga más allá del intervalo, la siguiente empieza en cuanto termina.
+Elija un **Intervalo de monitoreo**, de **Cada minuto** a **Cada semana**. A los monitores Monitor sintético, Código JavaScript personalizado y Certificado SSL se les ofrecen intervalos de 5 minutos o más. Una sonda da a cada comprobación el 90 % del intervalo: un intento fallido solo se reintenta cuando queda tiempo para otro igual de largo, y un intento de una comprobación de Sitio web, API, Ping, IP, Puerto o Certificado SSL recibe solo el tiempo que queda cuando su tiempo de espera es mayor. Una sonda nunca comprueba un monitor dos veces a la vez: cuando una comprobación se alarga más allá del intervalo, la siguiente empieza en cuanto termina. Cada monitor se comprueba en su propio minuto de su intervalo, para que una sonda no tenga que comprobarlos todos a la vez: consulte [Cuándo comprueban las sondas](/docs/monitor/criteria-and-statuses#cuándo-comprueban-las-sondas).
 
 ### Crear el monitor
 

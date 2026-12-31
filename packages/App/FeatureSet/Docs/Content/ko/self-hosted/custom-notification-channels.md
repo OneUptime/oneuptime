@@ -33,14 +33,14 @@ flowchart TB
 
 1. Admin Dashboard에서 **설정** 을 열고 사이드 메뉴의 **알림 > 사용자 지정 채널** 을 연 다음 (**알림** 은 처음에 접혀 있습니다) **Add**를 선택합니다.
 2. **Channel** 단계에서 다음을 입력합니다.
-   - **이름**: 사람들이 알림 방법과 온콜 규칙에서 보는 이름입니다. 예: `CorpoApp`.
+   - **이름**: 사람들이 알림 방법과 ‘나에게 연락하는 방법’에서 보는 이름입니다. 예: `CorpoApp`.
    - **Webhook URL**: OneUptime이 각 호출을 보내는 곳입니다. 사설 네트워크에 있어도 됩니다.
    - **서명 시크릿**: OneUptime이 대신 만들어 줍니다. 서비스에 복사해 두면 서비스가 이 값으로 모든 요청을 검사합니다. 채널을 편집하면 다시 볼 수 있습니다.
 3. **Delivery** 단계에서 저장한 다음 **테스트 보내기**를 선택해 서비스에 [테스트 요청](#테스트-요청)을 보냅니다.
 
-**Delivery** 단계에서 **Page everyone through this channel**은 켜져 있습니다. 그러면 OneUptime은 모든 프로젝트에 있는 모든 사람의 온콜 규칙과, 나중에 프로젝트에 합류하는 모든 사람의 규칙에 채널을 추가하고, 발생한 일에 대한 규칙이 없는 응답자에게 연락할 때도 이 채널을 사용합니다. 사람들이 직접 자기 규칙에 채널을 추가하게 하려면 끄세요.
+**Delivery** 단계에서 **Page everyone through this channel**은 켜져 있습니다. 그러면 OneUptime은 모든 프로젝트에 있는 모든 사람의 ‘나에게 연락하는 방법’과, 나중에 프로젝트에 합류하는 모든 사람의 ‘나에게 연락하는 방법’에 채널을 추가하고, 발생한 일에 대한 단계가 없는 응답자에게 연락할 때도 이 채널을 사용합니다. 사람들이 직접 자신의 ‘나에게 연락하는 방법’에 채널을 추가하게 하려면 끄세요.
 
-사람들은 **사용자 설정**, **알림 방법**, **사용자 지정 채널** 순서로 열어 **테스트 보내기** 버튼과 함께 채널을 보고, 온콜 규칙에서는 `Custom Channel: CorpoApp`으로 고릅니다. 따로 설정할 것은 없습니다. 각 호출이 누구를 위한 것인지는 서비스에 전달됩니다.
+사람들은 **사용자 설정**, **알림 방법**, **사용자 지정 채널** 순서로 열어 **테스트 보내기** 버튼과 함께 채널을 보고, ‘나에게 연락하는 방법’에서는 `Custom Channel: CorpoApp`으로 고릅니다. 따로 설정할 것은 없습니다. 각 호출이 누구를 위한 것인지는 서비스에 전달됩니다.
 
 누구의 규칙도 바꾸지 않고 전송을 멈추려면 채널의 ⋯ 메뉴에서 **비활성화**를 선택하거나, 채널을 편집해 **켜짐**을 끄세요. 같은 메뉴의 **활성화**로 다시 켤 수 있습니다. 이 채널로 갔을 호출은 온콜 로그에 전송되지 않음으로 기록됩니다. 활성화하면 **Page everyone through this channel**이 켜져 있는 경우 채널이 꺼져 있는 동안 프로젝트에 합류한 사람에게 채널이 추가되고, 다른 모든 사람의 규칙은 그대로 유지됩니다. 채널을 삭제하면 그 채널을 사용하는 온콜 규칙이 모두 삭제됩니다.
 
@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | 이벤트. 예: `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=`와, 채널의 서명 비밀 값으로 만든 원본 본문의 16진수 HMAC-SHA256 |
 
-```json title="An incident page"
+```json title="인시던트 호출"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | 그 사람이 맡을 수 없을 때입니다. 온콜 정책의 다음 단계를 즉시 호출하고 그 사람에 대한 호출을 멈춥니다 |
 | `resolve` | 그 사람의 권한이 허용하면 인시던트, 경고 또는 에피소드를 해결합니다 |
 
-```bash title="Acknowledge a page"
+```bash title="호출 확인하기"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 응답은 무슨 일이 있었는지 앱에서 그대로 보여 줄 수 있는 문구로 알려 줍니다.
 
-```json title="The answer"
+```json title="응답"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 알림은 켜져 있는 모든 채널로 가며, 채널마다 요청 하나씩 `event`가 `notification`으로 설정되어 전송됩니다.
 
-```json title="A notification"
+```json title="알림"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 Admin Dashboard의 페이지나 각자의 알림 방법에 있는 **테스트 보내기**는 `event`를 `test`로, 버튼을 누른 사람을 `user`로, `notificationId`, `record`, `actions`를 `null`로 설정한 요청을 보냅니다. 실제 호출이 오기 전에 서비스를 시험해 보는 데 사용하세요.
 
-## MQTT Broker Transport
+## MQTT 브로커 전송
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+사용자 지정 채널은 HTTP 웹훅 외에, HTTP를 MQTT로 바꾸는 사이드카 브리지를 배포하지 않고도 내부 **MQTT** 브로커(Mosquitto, EMQX, HiveMQ, VerneMQ 등)에 직접 게시할 수 있습니다.
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. **Admin Dashboard > 설정 > 알림 > 사용자 지정 채널**에서 **추가**를 선택하고 **전송**을 **MQTT 브로커**로 설정하세요.
+2. **MQTT 브로커** 단계에서 다음을 구성하세요:
+   - **브로커 URL**: `mqtt://`, `mqtts://`, `ws://` 또는 `wss://` 주소(사설 네트워크 주소에는 OneUptime의 사설 네트워크 웹훅 허용 목록이 적용됩니다).
+   - **토픽 템플릿**: 기본값은 `oneuptime/pages/{{user.email}}`입니다. 지원되는 변수는 `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, `{{channel.id}}`입니다. 채워 넣는 값에서 MQTT 와일드카드(`+`, `#`), 슬래시(`/`), 제어 문자는 자동으로 정리됩니다.
+   - **사용자 이름**과 **비밀번호**: 선택 사항인 브로커 자격 증명으로, 저장 시 암호화됩니다.
+3. **추가 필드**를 펼쳐 **QoS 수준**(`0`, 기본값 `1`, 또는 `2`), **메시지 유지**, **클라이언트 ID 접두사**, 상호 TLS(mTLS)를 위한 **클라이언트 인증서 (PEM)** / **클라이언트 개인 키 (PEM)**, 그리고 클러스터의 `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`와 함께 신뢰할 채널별 **CA 인증서 (PEM)**(선택 사항)를 설정하세요.
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime은 HTTP 웹훅과 완전히 같은 표준 JSON v1 페이로드(7일 동안 유효한 서명된 `actions.acknowledge`, `actions.escalate`, `actions.resolve` URL 포함)를 게시합니다. MQTT 5.0 브로커에서는 `X-OneUptime-Signature`(`sha256=<hex>`)와 `X-OneUptime-Event`가 MQTT 5.0 사용자 속성으로 첨부되므로, 구독자는 HTTP 웹훅과 같은 HMAC-SHA256 검사로 진위를 확인할 수 있습니다. MQTT 5.0을 지원하지 않는 브로커에서는 OneUptime이 자동으로 MQTT 3.1.1로 전환합니다.
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+Google Play 서비스, Firebase/FCM, 크로스 플랫폼 런타임이 금지된 규제 대상 Android 기기나 Google 서비스를 제거한 Android 기기라면, 코드를 감사할 수 있고 MDM에 바로 쓸 수 있는 순수 Kotlin [Android MQTT On-Call Companion 템플릿](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)을 참고하세요(내부 CA TLS/mTLS, `X-OneUptime-Signature` HMAC 검증, `app_restrictions.xml` 관리 구성, 그리고 기기에 API 키를 저장하지 않고 탭 1번으로 끝나는 Acknowledge, Escalate, Resolve 알림 작업을 지원합니다).
 
 ## 라이선스가 없을 때
 

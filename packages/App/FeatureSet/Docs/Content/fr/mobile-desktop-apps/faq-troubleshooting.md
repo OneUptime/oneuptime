@@ -28,7 +28,7 @@ Oui. L'application enregistre le téléphone dans chaque projet dont vous êtes 
 :::
 
 :::details Puis-je me connecter sur plusieurs téléphones ?
-Oui. Chaque téléphone ou tablette est un appareil push à part entière, avec ses propres règles d'astreinte et son propre réglage d'alertes critiques.
+Oui. Chaque téléphone ou tablette est un appareil push à part entière, avec ses propres étapes dans « Comment me joindre » et son propre réglage d'alertes critiques.
 :::
 
 :::details Que puis-je faire dans l'application ?
@@ -50,7 +50,7 @@ L'application ne parle à votre OneUptime qu'en HTTPS. Votre connexion est gard�
 :::
 
 :::details L'application fonctionne-t-elle hors ligne ?
-Non. Sans connexion, elle affiche **No internet connection** en haut de l'écran, et reprend dès que la connexion revient.
+En partie seulement. Sans connexion, elle affiche **No internet connection** en haut de l'écran et ne peut rien charger de nouveau. Ce que vous faites pendant ce temps avec **Acknowledge**, **Resolve** ou **Add Note** est gardé sur le téléphone et envoyé dès que la connexion revient.
 :::
 
 ## Questions sur l'application de bureau
@@ -100,6 +100,8 @@ L'application enregistre le téléphone à chaque démarrage, quand vous vous co
 
 Un navigateur peut lui aussi cesser de recevoir des notifications, quand son abonnement push expire. Le tableau de bord le renouvelle quand il le peut ; si le navigateur reste marqué, enregistrez-le de nouveau avec **Enregistrer l'appareil** dans ce navigateur.
 
+Un téléphone Android sans le service push de Google reçoit ses alertes par une application de push, comme ntfy. Si l'application de push est supprimée ou met fin à l'enregistrement du téléphone, le téléphone affiche une notification disant que les alertes ne lui parviennent plus et ce qu'il faut faire. Voir [Alerter les téléphones sans Google](/docs/self-hosted/push-notifications#push-en-réseau-isolé-avec-unifiedpush).
+
 ## Dépannage
 
 ### Connexion
@@ -125,6 +127,7 @@ Les clés d'accès demandent une adresse de votre OneUptime qui commence par `ht
 :::details Aucune notification sur le téléphone
 - Vérifiez que le téléphone autorise les notifications de OneUptime On-Call, et que Ne pas déranger ou un mode de concentration ne les retient pas.
 - Dans **Paramètres utilisateur → Méthodes de notification**, onglet **Notifications push**, vérifiez que le téléphone est listé, et envoyez-lui une **Notification de test**.
+- Sur un téléphone Android sans le service push de Google, ouvrez **Settings** dans l'application : vous y voyez s'il manque une application de push, comme ntfy.
 - S'il est marqué **Ne reçoit pas de notifications**, ouvrez l'application en étant connecté : voir [Quand un téléphone doit se réenregistrer](#quand-un-téléphone-doit-se-réenregistrer).
 - Vérifiez vos règles d'astreinte sous **Paramètres utilisateur → Comment me joindre** : elles décident quelles alertes atteignent quelle méthode.
 - Sur un OneUptime auto-hébergé, vérifiez que le serveur joint son relais push : voir [Notifications push](/docs/self-hosted/push-notifications#accès-réseau).
@@ -136,6 +139,8 @@ Réglez l'utilisation de la batterie de l'application sur **Sans restriction** d
 
 :::details Les alertes critiques ne sonnent pas malgré le mode silencieux
 Ouvrez **Settings** dans l'application : la ligne sous **Critical On-Call Alerts** indique ce qui manque sur ce téléphone. Vérifiez ensuite, sous **Paramètres utilisateur → Comment me joindre**, que la règle d'astreinte qui a envoyé l'alerte est réglée sur **Alerte critique**, et non sur **Standard**. Chaque téléphone a son propre interrupteur.
+
+Sur Android, mettez aussi l'application à jour : jusqu'à la version 1.8.0, une alerte critique reste silencieuse sur un téléphone en vibreur ou en silencieux. Un téléphone Samsung doit être sur **Son**, avec **Ne pas déranger** pour une nuit calme : consultez [Sonner malgré le mode silencieux](/docs/mobile-desktop-apps/android-installation#sonner-malgré-le-mode-silencieux).
 :::
 
 ### Application de bureau

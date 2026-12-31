@@ -18,15 +18,19 @@ templates/openshift-scc.yaml creates (kubernetes-agent.nodeServiceAccounts).
 They read the cluster as the main one does: the ClusterRoleBinding below binds
 them to the same ClusterRole.
 */}}
-{{- if eq (include "kubernetes-agent.nodeServiceAccounts" .) "true" }}
-{{- if eq (include "kubernetes-agent.daemonSetEnabled" .) "true" }}
+{{- $nodeSaNeeded := and .Values.serviceAccount.create (eq (include "kubernetes-agent.daemonSetEnabled" .) "true") (or (eq (include "kubernetes-agent.nodeServiceAccounts" .) "true") (eq (include "kubernetes-agent.kubeletPodsThroughNodesProxy" .) "true")) -}}
+{{- $costPromSaNeeded := and .Values.serviceAccount.create (eq (include "kubernetes-agent.costEngineBundled" .) "true") (eq (include "kubernetes-agent.costPrometheusThroughNodesProxy" .) "true") -}}
+{{- if $nodeSaNeeded }}
 ---
 {{ include "kubernetes-agent.nodeServiceAccount" (dict "root" . "name" (include "kubernetes-agent.nodeCollectorServiceAccountName" .)) }}
 {{- end }}
-{{- if eq (include "kubernetes-agent.ebpfPodsEnabled" .) "true" }}
+{{- if $costPromSaNeeded }}
+---
+{{ include "kubernetes-agent.nodeServiceAccount" (dict "root" . "name" (include "kubernetes-agent.costPrometheusServiceAccountName" .)) }}
+{{- end }}
+{{- if and (eq (include "kubernetes-agent.nodeServiceAccounts" .) "true") (eq (include "kubernetes-agent.ebpfPodsEnabled" .) "true") }}
 ---
 {{ include "kubernetes-agent.nodeServiceAccount" (dict "root" . "name" (include "kubernetes-agent.ebpfServiceAccountName" .)) }}
-{{- end }}
 {{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -35,12 +39,6 @@ metadata:
   name: {{ include "kubernetes-agent.fullname" . }}
   labels:
     {{- include "kubernetes-agent.labels" . | nindent 4 }}
-    {{- with include "kubernetes-agent.nodesProxyReasons" . }}
-    # Why the rule at the end grants nodes/proxy: the cluster's Compliance
-    # page reads it to say why this role fails CIS Kubernetes Benchmark
-    # 5.1.10, and how to drop it.
-    oneuptime.com/nodes-proxy: {{ . | quote }}
-    {{- end }}
     {{- with .Values.installedAs }}
     # How the agent was installed (installedAs): on the Amazon EKS add-on the
     # Compliance page names the add-on's configuration value that drops
@@ -215,21 +213,6 @@ rules:
       - endpointslices
     verbs: ["get", "list", "watch"]
 {{- end }}
-{{- with include "kubernetes-agent.nodesProxyReasons" . }}
-  # nodes/proxy reaches the whole kubelet API - a GET on it can run commands
-  # in any container of the node - and CIS Kubernetes Benchmark 5.1.10 fails
-  # every binding that grants it. Granted only where nothing narrower works,
-  # as the oneuptime.com/nodes-proxy label above says:
-  #   - kubelet-pods: a kubelet older than Kubernetes 1.33 lets the node
-  #     collector read its pod list only with it (kubeletstats.nodesProxy);
-  #   - cost-prometheus: the bundled cost Prometheus reads cAdvisor through
-  #     the API server's node proxy, as EKS Fargate needs
-  #     (cost.prometheus.nodesProxy).
-  - apiGroups: [""]
-    resources:
-      - nodes/proxy
-    verbs: ["get"]
-{{- end }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -245,15 +228,72 @@ subjects:
   - kind: ServiceAccount
     name: {{ include "kubernetes-agent.serviceAccountName" . }}
     namespace: {{ .Release.Namespace }}
-{{- if eq (include "kubernetes-agent.nodeServiceAccounts" .) "true" }}
-{{- if eq (include "kubernetes-agent.daemonSetEnabled" .) "true" }}
+{{- if $nodeSaNeeded }}
   - kind: ServiceAccount
     name: {{ include "kubernetes-agent.nodeCollectorServiceAccountName" . }}
     namespace: {{ .Release.Namespace }}
 {{- end }}
-{{- if eq (include "kubernetes-agent.ebpfPodsEnabled" .) "true" }}
+{{- if $costPromSaNeeded }}
+  - kind: ServiceAccount
+    name: {{ include "kubernetes-agent.costPrometheusServiceAccountName" . }}
+    namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- if and (eq (include "kubernetes-agent.nodeServiceAccounts" .) "true") (eq (include "kubernetes-agent.ebpfPodsEnabled" .) "true") }}
   - kind: ServiceAccount
     name: {{ include "kubernetes-agent.ebpfServiceAccountName" . }}
     namespace: {{ .Release.Namespace }}
+{{- end }}
+{{- with include "kubernetes-agent.nodesProxyReasons" . }}
+---
+# Dedicated ClusterRole for nodes/proxy, bound ONLY to the workload ServiceAccount(s)
+# that actually require it (node collector and/or cost Prometheus), never to the
+# cluster-collector Deployment or other workloads.
+# nodes/proxy reaches the whole kubelet API - a GET on it can run commands in any
+# container of the node - and CIS Kubernetes Benchmark 5.1.10 fails every binding
+# that grants it. Granted only where nothing narrower works:
+#   - kubelet-pods: a kubelet older than Kubernetes 1.33 lets the node collector
+#     read its pod list only with it (kubeletstats.nodesProxy);
+#   - cost-prometheus: the bundled cost Prometheus reads cAdvisor through the API
+#     server's node proxy, as EKS Fargate needs (cost.prometheus.nodesProxy).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ include "kubernetes-agent.fullname" $ }}-nodes-proxy
+  labels:
+    {{- include "kubernetes-agent.labels" $ | nindent 4 }}
+    oneuptime.com/nodes-proxy: {{ . | quote }}
+    {{- with $.Values.installedAs }}
+    oneuptime.com/installed-as: {{ . | quote }}
+    {{- end }}
+rules:
+  - apiGroups: [""]
+    resources:
+      - nodes/proxy
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ include "kubernetes-agent.fullname" $ }}-nodes-proxy
+  labels:
+    {{- include "kubernetes-agent.labels" $ | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ include "kubernetes-agent.fullname" $ }}-nodes-proxy
+subjects:
+{{- $kubeletProxy := eq (include "kubernetes-agent.kubeletPodsThroughNodesProxy" $) "true" }}
+{{- $costProxy := eq (include "kubernetes-agent.costPrometheusThroughNodesProxy" $) "true" }}
+{{- $nodeSa := include "kubernetes-agent.nodeCollectorServiceAccountName" $ }}
+{{- $costSa := include "kubernetes-agent.costPrometheusServiceAccountName" $ }}
+{{- if $kubeletProxy }}
+  - kind: ServiceAccount
+    name: {{ $nodeSa }}
+    namespace: {{ $.Release.Namespace }}
+{{- end }}
+{{- if and $costProxy (or (not $kubeletProxy) (ne $costSa $nodeSa)) }}
+  - kind: ServiceAccount
+    name: {{ $costSa }}
+    namespace: {{ $.Release.Namespace }}
 {{- end }}
 {{- end }}

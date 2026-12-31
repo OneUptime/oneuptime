@@ -1,13 +1,15 @@
 //! The records of a project as whoever asks may read them: what Node's routes read with `findBy`,
 //! `countBy` and `aggregateBy` and the caller's props.
 
-use super::parse_uuid;
 use super::rbac::{enriched_props, pg_service_for};
+use super::{assert_can_read, parse_uuid};
 use crate::state::CoreDomainState;
 use crate::DomainError;
 use axum::Json;
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{relation_id, AggregateBy, FindBy, InteractionProps, NamedSql, PgRow, PgService};
+use ou_db_pg::{
+    relation_id, AggregateBy, FindBy, InteractionProps, NamedSql, PgRow, PgService, RbacEngine,
+};
 use ou_schema_ir::PgTableDescriptor;
 use serde::Serialize;
 use serde_json::{json, Map, Number, Value};
@@ -18,6 +20,9 @@ use uuid::Uuid;
 
 /// The most records one read takes (`LIMIT_PER_PROJECT`).
 pub(super) const LIMIT_PER_PROJECT: u32 = 10_000;
+
+/// The permission to read the project's monitor statuses.
+const READ_STATUSES: &str = "ReadProjectMonitorStatus";
 
 /// Reads the records of one project.
 pub(super) struct ProjectReads {
@@ -79,6 +84,25 @@ impl ProjectReads {
             props: InteractionProps::root(),
             project_id: self.project_id.clone(),
         }
+    }
+
+    /// The reads of the project's monitor statuses. Whoever reads a site or a device reads the
+    /// status it is in, whether or not the statuses' own list is theirs, so the server reads them
+    /// for every page - but not for somebody whom a block keeps from reading the statuses.
+    pub(super) fn of_statuses(&self) -> Result<Self, DomainError> {
+        let held = RbacEngine::held_permissions_for(&self.props, Some(&self.project_id));
+        match held.block_clause(&[READ_STATUSES]) {
+            Some(clause) => Err(DomainError::NotAuthorized(format!(
+                "You are not authorized to read Monitor Status because {clause}."
+            ))),
+            None => Ok(self.of_server()),
+        }
+    }
+
+    /// Whether the caller may read records of `table` at all. A page leaves what it says of other
+    /// records than its own out for who may not.
+    pub(super) fn may_read(&self, table: &str) -> bool {
+        assert_can_read(table, &self.props).is_ok()
     }
 
     /// The project's records among those `query` asks for.
@@ -179,6 +203,7 @@ impl ProjectReads {
             "isOfflineState": true,
         });
         let rows = self
+            .of_statuses()?
             .rows("MonitorStatus", Rows::of(json!({}), select))
             .await?;
         Ok(rows
@@ -210,6 +235,27 @@ pub(super) struct MonitorStatus {
     pub is_operational_state: bool,
     /// The worst of the ladder. A degraded status is neither operational nor offline.
     pub is_offline_state: bool,
+}
+
+/// How whatever has a status is, from the best to the worst.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum StatusHealth {
+    Operational,
+    /// Not operational, but not offline either.
+    Degraded,
+    Offline,
+}
+
+impl MonitorStatus {
+    pub(super) fn health(&self) -> StatusHealth {
+        if self.is_operational_state {
+            StatusHealth::Operational
+        } else if self.is_offline_state {
+            StatusHealth::Offline
+        } else {
+            StatusHealth::Degraded
+        }
+    }
 }
 
 /// The project's statuses by their ids.

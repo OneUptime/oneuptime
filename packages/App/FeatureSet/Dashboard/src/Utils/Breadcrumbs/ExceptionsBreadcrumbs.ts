@@ -35,7 +35,6 @@ export function getExceptionsBreadcrumbs(
       "Project",
       "Exceptions",
       "Exception",
-      "Overview",
     ]),
     ...BuildBreadcrumbLinksByTitles(PageMap.EXCEPTIONS_VIEW_STACK_TRACE, [
       "Project",

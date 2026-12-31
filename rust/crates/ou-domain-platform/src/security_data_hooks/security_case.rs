@@ -211,8 +211,12 @@ fn format_case_number_with_prefix(prefix: Option<&str>, counter: i64) -> String 
 
 /// Whether the detection ingest opens the case, and no person.
 fn is_opened_by_detection(create_by: &CreateBy) -> bool {
-    let mark = create_by.misc_data_props.get(OPENED_BY_DETECTION_KEY);
-    mark.and_then(Value::as_bool).unwrap_or(false)
+    create_by.props.is_root
+        && create_by
+            .misc_data_props
+            .get(OPENED_BY_DETECTION_KEY)
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
 }
 
 /// The setup test's case, which nobody is told about and whose targets are never set
@@ -1511,8 +1515,10 @@ impl ModelHooks for SecurityCaseHooks {
             .get("closingNote")
             .and_then(Value::as_str)
             .map(str::to_string);
+        let is_root = update_by.props.is_root;
         let props = &update_by.misc_data_props;
-        let is_set = |key: &str| props.get(key).and_then(Value::as_bool).unwrap_or(false);
+        let is_set =
+            |key: &str| is_root && props.get(key).and_then(Value::as_bool).unwrap_or(false);
         let update = CaseUpdate {
             new_status_id,
             new_priority_id,
@@ -1521,7 +1527,9 @@ impl ModelHooks for SecurityCaseHooks {
             requested_verdict,
             closing_note,
             actor_user_id: update_by.props.user_id.clone(),
-            playbook_name: truthy_text_of(props, PLAYBOOK_NAME_KEY).map(str::to_string),
+            playbook_name: is_root
+                .then(|| truthy_text_of(props, PLAYBOOK_NAME_KEY).map(str::to_string))
+                .flatten(),
             by_oneuptime_ai: is_set(AI_ACTOR_KEY),
             by_step_checks: is_set(CONTAINED_BY_CHECKS_KEY),
         };

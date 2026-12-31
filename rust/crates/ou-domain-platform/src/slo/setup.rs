@@ -6,6 +6,7 @@ use crate::slo_evaluator::event_accumulation_fingerprint;
 use crate::state::{SliType, SloRecord};
 use crate::PlatformError;
 use chrono::{DateTime, Utc};
+use ou_model_hooks::service_hours::ServiceHours;
 use serde_json::Value;
 use sqlx::{PgPool, Row};
 use uuid::Uuid;
@@ -100,6 +101,8 @@ pub(crate) struct SloSetup {
     /// Which requests it counts, when it does not count them all.
     pub(crate) request_filter: Option<String>,
     metric: Option<Value>,
+    /// The hours it is measured over; `None` around the clock.
+    pub(super) service_hours: Option<ServiceHours>,
     first_counted: Option<DateTime<Utc>>,
     counted_until: Option<DateTime<Utc>>,
     counted_for: Option<String>,
@@ -124,6 +127,7 @@ impl SloSetup {
                       "latencyThresholdInMilliseconds"::float8 AS "latencyThreshold",
                       "firstAccumulatedBucketStartAt", "lastAccumulatedBucketEndAt",
                       "eventAccumulationFingerprint",
+                      "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId",
                       ARRAY(SELECT "serviceId" FROM "ServiceLevelObjectiveService"
                             WHERE "serviceLevelObjectiveId" = $1) AS "serviceIds"
                FROM "ServiceLevelObjective"
@@ -149,6 +153,7 @@ impl SloSetup {
                 .filter(|threshold| *threshold >= 1.0),
             request_filter: row.try_get("requestFilter").map_err(failed)?,
             metric: row.try_get("metricQueryConfig").map_err(failed)?,
+            service_hours: ServiceHours::of_row(pool, &row).await.map_err(failed)?,
             first_counted: row
                 .try_get("firstAccumulatedBucketStartAt")
                 .map_err(failed)?,

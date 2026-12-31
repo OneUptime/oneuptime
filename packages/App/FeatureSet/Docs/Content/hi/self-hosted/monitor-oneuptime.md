@@ -96,6 +96,7 @@ OneUptime एंडपॉइंट में `/v1/traces`, `/v1/metrics` और 
 | — | `openTelemetryExporter.existingSecret.name` | आपका एक Secret जिसमें हेडर रहते हैं, ताकि वे किसी पॉड स्पेक में न रहें |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime प्रोजेक्ट के लिए `delta`; Prometheus और ज़्यादातर दूसरे बैकएंड के लिए खाली, यानी चलते हुए कुल योग |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | उन अनुरोधों, जॉब और शेड्यूल किए गए रन का हिस्सा जिनके ट्रेस भेजे जाते हैं, `0` से `1` तक |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` होने पर वर्कफ़्लो रन के मेट्रिक्स वर्कफ़्लो का नाम बताते हैं, `workflow.id` और `workflow.name` के रूप में |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus एंडपॉइंट का पोर्ट: [Prometheus और Grafana](#prometheus-और-grafana) देखें |
 
 ## इसे कहाँ भेजें
@@ -131,7 +132,7 @@ Prometheus, OneUptime के मेट्रिक्स दो में से
 - **वह उन्हें स्क्रेप करता है।** OneUptime की हर सेवा अपने मेट्रिक्स Prometheus के फ़ॉर्मैट में `/metrics` पर परोसती है, उस पोर्ट पर जिसे `OPENTELEMETRY_PROMETHEUS_PORT` बताता है (Helm चार्ट में `metrics.prometheus`)। चार्ट एक ServiceMonitor, नीचे दिए अलर्ट और एक Grafana डैशबोर्ड जोड़ सकता है। इसके लिए किसी OTLP एंडपॉइंट की ज़रूरत नहीं होती।
 - **OneUptime उन्हें भेजता है।** Prometheus 3 को `--web.enable-otlp-receiver` के साथ शुरू करें, और OneUptime के एंडपॉइंट को `http://prometheus:9090/api/v1/otlp` पर, उसके हेडर को `none` पर, और मेट्रिक्स टेम्पोरैलिटी को खाली सेट करें। तब Prometheus हर मेट्रिक की इकाई उसके नाम में जोड़ता है, `http.server.request.duration` के लिए `http_server_request_duration_milliseconds_bucket`, और `1` इकाई वाला गेज `_ratio` पर ख़त्म होता है। उसका `job` लेबल सेवा का नाम होता है। नीचे दिए अलर्ट और डैशबोर्ड स्क्रेप किए गए नाम पढ़ते हैं: इस तरह पढ़ने के लिए हर नाम में इकाई जोड़ें।
 
-स्क्रेप किए गए नाम मेट्रिक्स के ही नाम होते हैं, हर `.` की जगह `_` के साथ। काउंटर `_total` पर ख़त्म होता है, हिस्टोग्राम `_bucket`, `_sum` और `_count` होता है, और इकाई नाम में नहीं होती: `worker.job.count` से `worker_job_count_total` बनता है, और `http.server.request.duration` से `http_server_request_duration_bucket`। हर मेट्रिक के एट्रिब्यूट उसके लेबल होते हैं, उनमें भी `.` की जगह `_` के साथ। `target_info` में सेवा के अपने एट्रिब्यूट होते हैं, जैसे `service_name`। काउंटर और हिस्टोग्राम चलते हुए कुल योग होते हैं, मेट्रिक्स टेम्पोरैलिटी चाहे जो कहे। हर मेट्रिक हर सेवा में अधिकतम 5,000 सीरीज़ रखता है, जैसा OTLP एक्सपोर्ट भी करता है। What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+स्क्रेप किए गए नाम मेट्रिक्स के ही नाम होते हैं, हर `.` की जगह `_` के साथ। काउंटर `_total` पर ख़त्म होता है, हिस्टोग्राम `_bucket`, `_sum` और `_count` होता है, और इकाई नाम में नहीं होती: `worker.job.count` से `worker_job_count_total` बनता है, और `http.server.request.duration` से `http_server_request_duration_bucket`। हर मेट्रिक के एट्रिब्यूट उसके लेबल होते हैं, उनमें भी `.` की जगह `_` के साथ। `target_info` में सेवा के अपने एट्रिब्यूट होते हैं, जैसे `service_name`। काउंटर और हिस्टोग्राम चलते हुए कुल योग होते हैं, मेट्रिक्स टेम्पोरैलिटी चाहे जो कहे। हर मेट्रिक हर सेवा में अधिकतम 5,000 सीरीज़ रखता है, जैसा OTLP एक्सपोर्ट भी करता है। उनके बाद जो आता है, वह एक और सीरीज़ में गिना जाता है, `otel_metric_overflow="true"` (OTLP पर `otel.metric.overflow`), इसलिए कुल योग सही रहते हैं। हर सेवा ये सीरीज़ रीस्टार्ट होने तक मेमोरी में रखती है, चाहे एक्सपोर्टर हो या न हो।
 
 यह पोर्ट कभी सार्वजनिक नहीं होता। Helm चार्ट इसे हर वर्कलोड की अपनी एक ClusterIP Service, `<release>-<workload>-metrics`, के ज़रिए परोसता है, जिसे कोई ingress, Gateway route या LoadBalancer नहीं परोसता। Docker Compose इसके लिए कोई पोर्ट प्रकाशित नहीं करता।
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 हर वह मेट्रिक जो OneUptime अपने बारे में दर्ज करता है, इस हिसाब से कि वह क्या मापता है। नाम OpenTelemetry के हैं; स्क्रेप करने पर `.` की जगह `_` होता है, जैसा [Prometheus और Grafana](#prometheus-और-grafana) में है। काउंटर सिर्फ़ बढ़ता है: उसकी दर पढ़ें। हिस्टोग्राम मानों को बकेट में गिनता है: उसके पर्सेंटाइल पढ़ें। गेज, और अप-डाउन काउंटर, कोई मान है जैसा वह अभी है; Prometheus के फ़ॉर्मैट में, अप-डाउन काउंटर एक गेज होता है।
 
-हर एट्रिब्यूट कुछ गिने-चुने मानों में से एक रखता है, जैसे किसी क्यू का नाम या किसी रूट का पैटर्न, कभी कोई व्यक्ति या रिकॉर्ड नहीं। अपवाद हैं `oneuptime.telemetry.ingest.dropped.count`, जो प्रोजेक्ट और ड्रॉप फ़िल्टर का नाम बताता है, और सूचना मेट्रिक्स, जो किसी कस्टम चैनल का नाम बताते हैं। हर मेट्रिक में सेवा के अपने एट्रिब्यूट भी होते हैं: `service.name`, और Kubernetes पर उसका पॉड, नेमस्पेस और नोड।
+हर एट्रिब्यूट कुछ गिने-चुने मानों में से एक रखता है, जैसे किसी क्यू का नाम या किसी रूट का पैटर्न, कभी कोई व्यक्ति या रिकॉर्ड नहीं। अपवाद हैं `oneuptime.telemetry.ingest.dropped.count`, जो प्रोजेक्ट और ड्रॉप फ़िल्टर का नाम बताता है, और सूचना मेट्रिक्स, जो किसी कस्टम चैनल का नाम बताते हैं। जब तक `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` का मान `true` है, वर्कफ़्लो रन के मेट्रिक्स वर्कफ़्लो का नाम भी बताते हैं, इसलिए उनमें इस OneUptime के हर प्रोजेक्ट के वर्कफ़्लो के नाम होते हैं, और हर एक के लिए एक सीरीज़। हर मेट्रिक में सेवा के अपने एट्रिब्यूट भी होते हैं: `service.name`, और Kubernetes पर उसका पॉड, नेमस्पेस और नोड।
 
 कोई मेट्रिक तब दिखता है जब OneUptime उसे पहली बार दर्ज करता है: प्रोब का मेट्रिक सिर्फ़ प्रोब में, और जॉब का मेट्रिक तब जब कोई जॉब चलता है।
 
@@ -342,7 +343,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### HTTP अनुरोध
 
-हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं। `http.request.method` is one of HTTP's methods, or `_OTHER`.
+हर वह अनुरोध जिसका जवाब OneUptime सर्वर देता है, और हर वह अनुरोध जो वह किसी दूसरे सर्वर को भेजता है। `http.route` रूट का पैटर्न है, जैसे `/api/monitor/:id`, या उस अनुरोध के लिए `unmatched` जिसे किसी रूट ने नहीं लिया: पता ख़ुद कभी नहीं। `http.request.method` HTTP के मेथड में से एक होता है, या `_OTHER`।
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ OneUptime की हर प्रोसेस इन्हें दर्ज �
 
 | मेट्रिक | प्रकार | इकाई | एट्रिब्यूट | यह क्या मापता है |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | काउंटर | `1` | `outcome`, `mode` | वर्कफ़्लो रन, `outcome` और `mode` के हिसाब से |
-| `oneuptime.workflow.run.duration` | हिस्टोग्राम | `ms` | `outcome`, `mode` | हर रन में कितना समय लगा |
+| `oneuptime.workflow.run.count` | काउंटर | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | वर्कफ़्लो रन, `outcome` और `mode` के हिसाब से, और [चालू](#सेटिंग्स) होने पर वर्कफ़्लो के हिसाब से भी |
+| `oneuptime.workflow.run.duration` | हिस्टोग्राम | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | हर रन में कितना समय लगा |
 | `oneuptime.workflow.component.count` | काउंटर | `1` | `workflow.component.id`, `outcome` | चलाए गए वर्कफ़्लो कंपोनेंट, `workflow.component.id` और `outcome` के हिसाब से |
 | `oneuptime.workflow.component.duration` | हिस्टोग्राम | `ms` | `workflow.component.id`, `outcome` | हर एक में कितना समय लगा |
 | `oneuptime.runbook.execution.count` | काउंटर | `1` | `outcome` | रनबुक रन, `outcome` के हिसाब से |

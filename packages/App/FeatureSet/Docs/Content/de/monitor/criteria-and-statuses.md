@@ -168,7 +168,7 @@ flowchart TB
 - **Ein übergeordneter Monitor, der ausgefallen ist.** Auf der Seite **Konfiguration → Abhängigkeiten** eines Monitors nennt **Hängt von Monitoren ab** die Monitore, auf die er angewiesen ist. Solange einer davon in einem Status ist, der unter **Unterdrücken, wenn der übergeordnete Status ist** steht (jeder Offline-Status, wenn das leer bleibt), öffnet der Monitor keine Vorfälle oder Warnungen. Sein Status ändert sich weiterhin, und was offen ist, wird weiterhin behoben.
 - **Geplante Wartung.** Ein Monitor in einem laufenden Wartungsereignis wird nicht geprüft, daher laufen seine Kriterien nicht. Siehe [Geplante Wartung – Übersicht](/docs/scheduled-maintenance/index).
 
-Um zu sehen, wie eine Prüfung bewertet wurde, öffnen Sie die **Übersicht** des Monitors: Die Karte **Monitor-Zusammenfassung** zeigt, welches Kriterium zutraf und was jedes getan hat, einschließlich eines Vorfalls, der übersprungen wurde, weil schon einer offen war.
+Um zu sehen, wie eine Prüfung bewertet wurde, öffnen Sie die **Übersicht** des Monitors: Die Karte **Monitor-Zusammenfassung** zeigt, welches Kriterium zutraf und was jedes getan hat, einschließlich eines Vorfalls, der übersprungen wurde, weil schon einer offen war. Bei einem Monitor, der Metriken prüft (ein Metrik-Monitor oder ein Monitor für einen Host, Kubernetes, Docker, Proxmox oder andere Infrastruktur), zeichnet die Karte oben in der Übersicht diese Metriken als Diagramm, mit dem Wert jedes Kriteriums als Linie. So sehen Sie, wie nah sie einem Treffer sind.
 
 ## Wer benachrichtigt wird, wenn der Monitor ausfällt
 
@@ -185,7 +185,7 @@ Es ermittelt die Kette so, wie ein echter Vorfall oder eine echte Warnung sie du
 | **Privat** | Warum es privat ist: eine Datenschutzregel oder die Kriterien. Ein privater Vorfall erscheint auf keiner Statusseite und benachrichtigt keine Abonnenten, und nur seine Eigentümer, die Projektinhaber und die Projektadministratoren können ihn sehen. |
 | **Beschriftungsregeln** | Die Beschriftungsregeln, deren Beschriftungen ändern, welche Bereitschaftsregeln alarmieren. |
 | **Bereitschaftsregeln** | Die Bereitschaftsregeln, die darauf passen. Bei einer Regel, die auf die Eigentümer einer Warnung prüft, steht, welcher Eigentümer sie passen lässt. |
-| **Bereitschaftsrichtlinie** | Jede Richtlinie, die diese Regeln ausführen: wen ihre erste Eskalationsregel gerade erreicht und auf welchem Weg, und wen sie nicht erreicht, und warum. |
+| **Bereitschaftsrichtlinie** | Jede Richtlinie, die diese Regeln ausführen: wen ihre erste und ihre späteren Eskalationsregeln gerade erreichen und auf welchem Weg, ob sie sich wiederholt, und wen sie nicht erreicht, und warum. |
 | **Statusseiten** | Die Statusseiten, die es zeigen, jede mit der Monitor-Gruppe, über die sie den Monitor zeigt. |
 | **Chat-Kanäle** | Passende Slack-, Microsoft Teams-, Mattermost- und Matrix-Benachrichtigungsregeln, die bei Statusänderungen, Vorfällen oder Warnungen senden. |
 | **Gruppierungsregel** | Die Warnungs- oder Vorfalls-Gruppierungsregel, die den Vorfall oder die Warnung zu einer Episode gruppiert, und wen diese Episode alarmiert: die Episoden-Bereitschaftsregeln, die darauf passen, die Episoden-Beschriftungsregeln, deren Beschriftungen sie passen lassen, und jede Richtlinie, über die sie alarmiert, mit den Personen, die diese gerade erreicht. Die Zeile sagt auch, wen die eigene E-Mail zur Erstellung der Episode erreicht, welche Episoden-Eigentümerregeln ihre Eigentümer hinzufügen und welche Chat-Benachrichtigungsregeln über sie posten. Eine Regel, die die Episode erst öffnet, wenn mehrere passende Vorfälle oder Warnungen offen sind, nennt, wie viele. Ist bei einer Warnungs-Gruppierungsregel **Bei Episode statt jeder einzelnen Warnung benachrichtigen** eingeschaltet, sagt die Zeile auch, dass die Warnungen in der Episode nicht selbst alarmieren, keine E-Mails an Eigentümer senden und nichts im Chat posten. Ist bei einer Vorfalls-Gruppierungsregel **Episoden auf der Statusseite anzeigen** eingeschaltet, sagt die Zeile auch, welche Statusseiten die Episode zeigen, oder dass keine sie zeigt, weil sie privat ist. |
@@ -251,6 +251,25 @@ Wenn eine Auswertung für ihren Monitor zu lange dauert, warnt Sie ihre Zusammen
 
 Ein Zehntel lässt einem Monitor Raum, um das Zehnfache zu wachsen, bevor seine Prüfungen einander in die Quere kommen und in Rückstand geraten, sodass Sie es früh erfahren. Unter 5 Sekunden ist eine Prüfung in Ordnung, wie groß sie auch ist: 16.000 Reihen zu beurteilen dauert etwa 2,5 Sekunden. Über eine Minute belegt sie so lange einen Worker und die Datenbanken, die sie liest, unabhängig von ihrem Intervall. Um sie zu beschleunigen, grenzen Sie die Filter ihrer Abfragen ein, gruppieren Sie nach weniger Attributen oder prüfen Sie seltener.
 
+## Wann Sonden prüfen
+
+Eine Sonde prüft nicht alle ihre Monitore im selben Moment. Jeder Monitor hat seine eigene Minute in seinem Intervall, berechnet aus der ID des Monitors: Einer, der alle 5 Minuten geprüft wird, ist zum Beispiel um :01, :06 und :11 an der Reihe, ein anderer um :03, :08 und :13. So hat eine Sonde in jeder Minute etwa gleich viele Monitore zu prüfen, statt viermal pro Stunde alle auf einmal, die alle 15 Minuten geprüft werden. Die Minute bleibt dieselbe, wenn OneUptime neu startet und nach einem Upgrade, und alle Sonden eines Monitors prüfen ihn in derselben Minute, damit sie sich über seinen Status einig werden können.
+
+Jeder Monitor behält sein Intervall: Seine Prüfungen liegen genau so weit auseinander wie zuvor. Was sich verschiebt, ist, wann in seinem Intervall sie laufen, und zwar um weniger als eine Stunde: Ein Monitor, der jeden Tag geprüft wird, wird in der ersten Stunde nach Mitternacht UTC geprüft. Ein Monitor, der jede Minute geprüft wird, hat keine andere Minute, in die er rücken könnte, für ihn ändert sich nichts. Die **Übersicht** des Monitors zeigt, wann seine nächste Prüfung fällig ist.
+
+Soll ein Monitor zu genauen Zeiten geprüft werden, setzen Sie sein Intervall über die [API](/docs/api-reference/api-reference) oder [Terraform](/docs/terraform/quick-start) auf einen Cron-Ausdruck, der sie nennt, in UTC. OneUptime hält ihn genau so ein, wie er geschrieben ist:
+
+| Cron-Ausdruck | Wann der Monitor geprüft wird |
+| --- | --- |
+| `0,15,30,45 * * * *` | Jede Stunde um :00, :15, :30 und :45 |
+| `0 0-23 * * *` | Jede Stunde, zur vollen Stunde |
+| `0 0 * * 0-6` | Jeden Tag um 00:00 |
+| `0 9 * * 1-5` | Montag bis Freitag um 09:00 |
+
+Einer, der nur sagt, wie oft, wird verteilt, denn ihn setzt die Intervallliste im Dashboard: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` oder `0 0 * * *`.
+
+Direkt nach dem Upgrade auf eine Version von OneUptime, die diese Prüfungen verteilt, wird jeder Monitor noch einmal zu der Zeit geprüft, zu der ihn der alte Zeitplan fällig hatte, und von da an in seiner eigenen Minute.
+
 ## Wann Telemetrie-Monitore prüfen
 
 Monitore, die Telemetrie lesen, etwa Logs-, Metriken-, Traces-, Kubernetes-, Host- und Docker-Monitore, werden nicht alle im selben Moment geprüft. Jeder hat seinen eigenen Moment in seinem Intervall, berechnet aus der ID des Monitors: Ein Monitor, der jede Minute geprüft wird, läuft in derselben Sekunde jeder Minute, einer, der alle 5 Minuten geprüft wird, im selben Moment jedes 5-Minuten-Abschnitts, und einer, der stündlich oder seltener geprüft wird, in den ersten 5 Minuten der Stunde oder des Tages, die sein Intervall nennt. Der Moment bleibt derselbe, wenn OneUptime neu startet, und auf jedem Server, sodass der Telemetriespeicher über die Minute verteilt nach und nach gelesen wird statt von allen Monitoren gleichzeitig.
@@ -308,6 +327,7 @@ Die Liste ist eine Reihenfolge. Wo Monitore gemeinsam angezeigt werden, gewinnt 
 | Die Liste **Monitore** | Den aktuellen Status jedes Monitors. **Nicht betriebsbereit** listet die Monitore in jedem Status außer dem betriebsbereiten, mit einer roten Zahl daneben. Monitore mit ausgeschalteter Überwachung fehlen dort: Nichts prüft sie, und **Deaktiviert** listet sie. **Deaktiviert** steht im Seitenmenü unter **Alle Monitore**, mit einer grauen Zahl: Die Überwachung auszuschalten ist eine Entscheidung, kein Fehler. Neben **Nicht betriebsbereit**, unter **Aufmerksamkeit erforderlich**, listet **Sonden getrennt** die Monitore, deren aktivierte Sonden alle getrennt sind, und **Keine Sonde aktiviert** die Monitore, die keine aktivierte Sonde prüft: Ihre Sonden sind alle deaktiviert, oder sie haben keine. |
 | Statusseiten | Die Farbe jeder Zeile und ihre Verfügbarkeit: Nur die Status in **Zählt als Ausfallzeit** der Seite zählen dagegen. Eine neue Statusseite beginnt mit jedem Status außer dem betriebsbereiten. Siehe [Auswählen, was auf der Seite angezeigt wird](/docs/status-pages/index#auswählen-was-auf-der-seite-erscheint). |
 | Monitor-Gruppen | Den Status der Gruppe: den schlimmsten ihrer Monitore. Siehe [Monitor-Gruppen](/docs/monitor/monitor-groups). |
+| Netzwerkstandorte | Die Integrität des Standorts, an dem der Monitor ist: Sein Status zählt dort neben den Netzwerkgeräten. Siehe [Monitore an einem Standort](/docs/monitor/network-sites#monitore-an-einem-standort). |
 | SLOs | Die Ausfallzeit, die ein SLO zählt, aus seiner eigenen Liste von Status. Siehe [Welche Status als Ausfallzeit zählen](/docs/slo/introduction#welche-status-als-ausfallzeit-zählen). |
 | Abhängigkeiten | Ob ein übergeordneter Monitor die Vorfälle und Warnungen seiner abhängigen Monitore zurückhält: standardmäßig, solange er in einem Offline-Status ist. |
 

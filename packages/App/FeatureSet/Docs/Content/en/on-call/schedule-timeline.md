@@ -33,7 +33,7 @@ A team owns a schedule when it is listed on the schedule's **Owners** page. Sche
 | A faded bar | A shift in the past. |
 | A bar marked **⇄** | An override: someone is covering a shift. The thin lane below it names the person whose shift is covered, struck through. |
 | A thin bar with a policy's name | Several on-call policies use this schedule, and that policy has an override of its own: it pages this person, while the others page whoever is on call on the row. |
-| A hatched amber block | A coverage gap: nobody is on call. An alert that escalates to that schedule then pages nobody. A schedule that covers only its layers' active hours has gaps only inside those hours. |
+| A hatched amber block | A coverage gap: nobody is on call. An alert that escalates to that schedule then pages nobody. A schedule that covers only its layers' active hours has gaps only inside those hours. Click it and choose **Edit schedule layers** to fill it: an override only changes who has a shift, and a gap has none. |
 | The red line | Now. |
 | The line under a schedule's name | Who is on call now, or **No one on call now**. A schedule outside its [on-call hours](/docs/on-call/schedules#on-call-hours) says **Off hours**. |
 

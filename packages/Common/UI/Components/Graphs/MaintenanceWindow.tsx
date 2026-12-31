@@ -13,6 +13,8 @@ export interface ComponentProps {
    * (UptimeMaintenanceUtil.getWindowText). The reader's clock without one.
    */
   timezone?: string | undefined;
+  // Says the year too, on the reader's clock.
+  showYear?: boolean | undefined;
   dataTestId?: string | undefined;
   style?: CSSProperties | undefined;
 }
@@ -35,6 +37,7 @@ const MaintenanceWindow: FunctionComponent<ComponentProps> = (
       startsAt: props.startsAt,
       endsAt: props.endsAt,
       timezone: props.timezone,
+      showYear: props.showYear,
     });
 
   if (!text) {

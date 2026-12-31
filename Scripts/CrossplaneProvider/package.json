@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/crossplane-provider-generator",
-  "version": "19.0.0",
+  "version": "19.1.0",
   "description": "Generates the OneUptime Crossplane provider from the Terraform provider",
   "private": true,
   "repository": {
@@ -24,9 +24,9 @@
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
     },
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "test-exclude": {
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     }
   }
 }

@@ -230,7 +230,7 @@ Verbindungen zu Loopback (`localhost`, `127.0.0.1`), Link-Local- und Cloud-Metad
 
 ## Paging
 
-Personen aus einem Workflow alarmieren: Jede Person erhält einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es ihre eigenen Bereitschaftsregeln vorsehen, bis jemand bestätigt. Es gibt einen Baustein für jede Art zu sagen, wer alarmiert wird. Suchen Sie im Bereich **Komponente hinzufügen** nach `page`.
+Personen aus einem Workflow alarmieren: Jede Person erhält einen Anruf, eine SMS, eine Push-Benachrichtigung oder eine E-Mail, wie es bei ihr unter „Wie ich erreichbar bin“ steht, bis jemand bestätigt. Es gibt einen Baustein für jede Art zu sagen, wer alarmiert wird. Suchen Sie im Bereich **Komponente hinzufügen** nach `page`.
 
 | Baustein                    | Wen er alarmiert |
 | --------------------------- | ---------------- |
@@ -258,13 +258,13 @@ Wenn Sie einen Workflow anlegen, halten die Vorlagen unter **Bereitschaft** dies
 | **Titel** und **Nachricht** | Für eine neue Warnung. OneUptime legt daraus eine Warnung an, und sie bleibt wie jede andere bei Ihren Warnungen. |
 | **Vorfall-ID** oder **Warnungs-ID** | Für einen Vorfall oder eine Warnung, die es schon gibt, meist die, mit der der Workflow begonnen hat: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Alarmieren als** | Für einen Vorfall oder eine Warnung, die es schon gibt, unter **Weitere Felder**. **Bearbeiter** übernehmen ihn. **Beobachter** werden auf dem Laufenden gehalten, während andere reagieren: Bestätigen sie ihre Alarmierung, heißt das nur, dass sie sie gesehen haben, und der Vorfall oder die Warnung wird dadurch nicht bestätigt. |
-| **Schweregrad** | Für eine neue Warnung, unter **Weitere Felder**. Sie entscheidet, welche Bereitschaftsregeln jeder Person sie alarmieren. Bleibt sie leer, ist es der höchste Schweregrad des Projekts. |
+| **Schweregrad** | Für eine neue Warnung, unter **Weitere Felder**. Er entscheidet, welche Schritte unter „Wie ich erreichbar bin“ die jeweilige Person alarmieren. Bleibt er leer, ist es der höchste Schweregrad des Projekts. |
 
 Ein Baustein, der zu einem Workflow hinzugefügt wird, der mit einem Vorfall oder einer Warnung beginnt, ist schon darauf eingestellt, zu diesem Datensatz zu alarmieren, sodass er nur noch fragt, wer alarmiert wird.
 
-**Erfolg** läuft, sobald mindestens eine Person alarmiert ist oder eine Richtlinie gestartet wurde. **Fehler** läuft, wenn niemand alarmiert wurde, und der Wert **Fehler** des Bausteins sagt, warum, zum Beispiel, dass im Plan niemand in Bereitschaft ist. **Zusammenfassung** sagt in einem Satz, wer alarmiert wurde und wer ausgelassen wurde, fertig zum Posten in einem Kanal, und **Alarmierte Benutzer** listet die alarmierten Personen auf.
+**Erfolg** läuft, sobald mindestens eine Person alarmiert ist oder eine Richtlinie gestartet wurde. **Fehler** läuft, wenn niemand alarmiert wurde, und der Wert **Fehler** des Bausteins sagt, warum, zum Beispiel, dass im Bereitschaftsplan niemand in Bereitschaft ist. **Zusammenfassung** sagt in einem Satz, wer alarmiert wurde und wer ausgelassen wurde, fertig zum Posten in einem Kanal, und **Alarmierte Benutzer** listet die alarmierten Personen auf.
 
-Wer abwesend ist, wird nicht alarmiert: Stattdessen wird alarmiert, wen die Benutzervertretung der Person als Vertretung nennt. Wen eine Bereitschaftsrichtlinie oder eine andere Alarmierung dazu schon alarmiert, wird nicht noch einmal alarmiert und steht trotzdem unter **Alarmierte Benutzer**: Endet diese Alarmierung ohne seine Antwort, alarmiert ihn die Alarmierung des Bausteins selbst. Eine Alarmierung nennt höchstens 100 Personen, Teams und Pläne. Siehe [Wie jede Person erreicht wird](/docs/on-call/escalation-rules#wie-jede-person-erreicht-wird).
+Wer abwesend ist, wird nicht alarmiert: Stattdessen wird alarmiert, wen die Benutzervertretung der Person als Vertretung nennt. Wen eine Bereitschaftsrichtlinie oder eine andere Alarmierung dazu schon alarmiert, wird nicht noch einmal alarmiert und steht trotzdem unter **Alarmierte Benutzer**: Endet diese Alarmierung ohne seine Antwort, alarmiert ihn die Alarmierung des Bausteins selbst. Eine Alarmierung nennt höchstens 100 Personen, Teams und Bereitschaftspläne. Siehe [Wie jede Person erreicht wird](/docs/on-call/escalation-rules#wie-jede-person-erreicht-wird).
 
 Eine Alarmierung ohne Bereitschaftsrichtlinie dahinter wird bei den Läufen der Richtlinien als **Direkte Alarmierung** aufgeführt: in den Bereitschaftsprotokollen des Vorfalls oder der Warnung, in deren Feed und Slack- oder Microsoft-Teams-Kanal und in den Protokollen jeder alarmierten Person. Sie bleibt 30 Minuten offen und danach so lange, wie noch Alarmierungen hinausgehen. Hat bis dahin niemand bestätigt, endet sie, ohne jemand anderen zu alarmieren.
 
@@ -280,11 +280,11 @@ Ein paar Zeilen JavaScript ausführen, wenn die anderen Bausteine nicht können,
 | **JavaScript-Code** | Ihr Code. Was er mit `return` zurückgibt, wird der **Wert** des Bausteins. Er kann `await` verwenden.                                             |
 | **Argumente**       | Ein JSON-Objekt mit Werten für den Code, der sie als `args` liest. Setzen Sie Variablen und Werte aus früheren Bausteinen hierhin; der Code selbst kann sie nicht lesen. |
 
-```json title="Arguments"
+```json title="Argumente"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Ein paar Zeilen JavaScript ausführen und dann je nach Rückgabe **Ja** oder **N
 | **JavaScript-Code** | Ihr Code. `return true` nimmt **Ja**. Um auch Werte weiterzugeben, geben Sie ein Objekt mit `proceed: true`, den Werten und einem `reason` zurück. |
 | **Argumente**       | Ein JSON-Objekt mit Werten für den Code, der sie als `args` liest, wie bei **Eigenes JavaScript ausführen**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Fügen Sie nach dem Trigger **Dateien aus Markdown abrufen** hinzu. Setzen Sie *
 
 Fügen Sie an seinem Ausgang **Erfolg** **Eigenes JavaScript ausführen** hinzu, mit diesen **Argumente**:
 
-```json title="Arguments"
+```json title="Argumente"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Fügen Sie an seinem Ausgang **Erfolg** **Eigenes JavaScript ausführen** hinzu,
 
 Der Code richtet jede Adresse eines Bildes auf seinen Anhang (`cid:` und seine `contentId`) und hängt das Bild unter derselben ID eingebettet an:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Er kann keine Dateien auflisten und keine über ihre ID lesen: Er liest nur, was
 
 Um die Dateien an die E-Mail über Microsoft Graph aus dem [Beispiel oben](#beispiel-eingebettete-bilder-in-einer-e-mail-über-microsoft-graph) anzuhängen, fügen Sie **Anhänge aus Datensatz abrufen** nach **Dateien aus Markdown abrufen** hinzu, ergänzen Sie die **Argumente** des Codes um `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` und hängen Sie jede Datei mit `isInline: false` an:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-Code"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

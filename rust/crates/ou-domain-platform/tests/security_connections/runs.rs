@@ -768,7 +768,7 @@ async fn late_sweep_invalid_settings_test_and_enqueue_refusal_paths() -> TestRes
     };
     let report = server
         .connections(&untouched_api)
-        .test(&invalid, None, false)
+        .test(server.project, &invalid, None, false)
         .await;
     assert_eq!(report.status, CheckStatus::Fail);
     assert!(untouched_api.requests().is_empty());

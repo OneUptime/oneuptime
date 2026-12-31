@@ -8,6 +8,12 @@ import {
 import { escapeRegExp } from "Common/Utils/RegExpEscape";
 import fs from "fs/promises";
 import path from "path";
+import {
+  DrawnStrip,
+  openScreenAtScale,
+  readDrawnStrips,
+  ScreenAtScale,
+} from "../SuiteHelpers/DayBarPixels";
 import { withSpacesShown, withUnit } from "../SuiteHelpers/NoBreakSpaces";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
@@ -186,7 +192,8 @@ interface OpenOptions {
 const pageErrors: Map<Page, Array<string>> = new Map();
 const abortedRequests: Map<Page, Array<string>> = new Map();
 
-test.beforeEach(async ({ page }: { page: Page }) => {
+// Nothing may leave the fixture server.
+async function fenceIn(page: Page): Promise<void> {
   const errors: Array<string> = [];
   const aborted: Array<string> = [];
   pageErrors.set(page, errors);
@@ -195,7 +202,6 @@ test.beforeEach(async ({ page }: { page: Page }) => {
     errors.push(error.message);
   });
 
-  // Nothing may leave the fixture server.
   await page.route("**/*", async (route: PlaywrightRoute) => {
     const target: URL = new URL(route.request().url());
     if (target.hostname === "127.0.0.1" && target.port === PORT) {
@@ -205,9 +211,9 @@ test.beforeEach(async ({ page }: { page: Page }) => {
     aborted.push(route.request().url());
     await route.abort();
   });
-});
+}
 
-test.afterEach(async ({ page }: { page: Page }) => {
+async function expectCleanRun(page: Page): Promise<void> {
   expect(pageErrors.get(page) || [], "uncaught page errors").toEqual([]);
   expect(
     abortedRequests.get(page) || [],
@@ -230,6 +236,14 @@ test.afterEach(async ({ page }: { page: Page }) => {
       "requests the fixture does not model",
     ).toEqual([]);
   }
+}
+
+test.beforeEach(async ({ page }: { page: Page }) => {
+  await fenceIn(page);
+});
+
+test.afterEach(async ({ page }: { page: Page }) => {
+  await expectCleanRun(page);
 });
 
 /*
@@ -1274,11 +1288,12 @@ test.describe("probe checks", () => {
       page.getByTestId("monitor-overview-secondary-badge"),
     ).toHaveText(["Checks overdue"]);
     /*
-     * Counted from the check that never came: the first run of the
-     * five-minute schedule after the 11:22 result, at 11:25.
+     * Counted from the check that never came: every five minutes, at the
+     * monitor's own minute of the five, so the one after the 11:22 result
+     * is due at 11:27.
      */
     await expect(page.getByTestId("monitor-overview-overdue")).toHaveText(
-      "Overdue by 35m",
+      "Overdue by 33m",
     );
     await expect(page.getByTestId("monitor-overview-explanation")).toHaveText(
       "No result for 38m, but this monitor checks every 5 minutes. A probe may be overloaded or offline.",
@@ -3278,6 +3293,84 @@ test.describe("monitoring logs", () => {
  */
 
 test.describe("responsive", () => {
+  /*
+   * Read off the painted page, on a screen's own scale (#14992): 90 bars that
+   * share out the card's width come out a pixel wider here than there.
+   * StatusPageTheme/StatusPageDayBars.spec.ts has the scales in between.
+   */
+  for (const scale of [1, 1.25, 2]) {
+    test(`every day bar as wide as the next, on a screen at ${scale * 100}%`, async ({
+      baseURL,
+    }: {
+      baseURL: string | undefined;
+    }) => {
+      const windowScreen: ScreenAtScale = await openScreenAtScale({
+        scale: scale,
+        width: 1440,
+        height: 1000,
+        baseURL: baseURL!,
+      });
+
+      try {
+        const page: Page = windowScreen.page;
+
+        await fenceIn(page);
+        await openReady(page);
+        await expectSettled(page);
+
+        for (const width of [1440, 1200, 1024, 768]) {
+          await windowScreen.resizeTo({ width: width, height: 1000 });
+          await page
+            .getByTestId("monitor-uptime-strip")
+            .scrollIntoViewIfNeeded();
+
+          const message: string = `a window ${width} pixels wide`;
+          const strips: Array<DrawnStrip> = await readDrawnStrips(page);
+
+          expect(strips, message).toEqual([
+            {
+              barCount: 90,
+              barWidths: [expect.any(Number)],
+              gapWidths: [expect.any(Number)],
+              blurredPixels: 0,
+              start: expect.any(Number),
+              end: expect.any(Number),
+            },
+          ]);
+
+          /*
+           * The two pixels asked for, in whole pixels of the screen: two or
+           * three at 125%, where they are two and a half.
+           */
+          expect(
+            Math.abs(strips[0]!.gapWidths[0]! - 2 * scale),
+            message,
+          ).toBeLessThanOrEqual(0.5);
+
+          // The first day's date starts, and "Today" ends, with the bars.
+          const strip: Locator = page.getByTestId("monitor-uptime-strip");
+          const [firstDay, today] = (await boxesInOneFrame([
+            strip.getByText("Jun 24", { exact: true }),
+            strip.getByText("Today", { exact: true }),
+          ])) as [FrameBox, FrameBox];
+
+          expect(
+            Math.abs(firstDay.x * scale - strips[0]!.start),
+            message,
+          ).toBeLessThanOrEqual(1);
+          expect(
+            Math.abs((today.x + today.width) * scale - strips[0]!.end),
+            message,
+          ).toBeLessThanOrEqual(1);
+        }
+
+        await expectCleanRun(page);
+      } finally {
+        await windowScreen.close();
+      }
+    });
+  }
+
   test("responsive 390", async ({ page }: { page: Page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await openReady(page);
@@ -3318,10 +3411,10 @@ test.describe("responsive", () => {
       startLabel,
       todayLabel,
     ])) as [FrameBox, FrameBox, FrameBox, FrameBox];
-    expect(Math.abs(startBox.x - firstBar.x)).toBeLessThanOrEqual(2);
+    expect(Math.abs(startBox.x - firstBar.x)).toBeLessThan(0.1);
     expect(
       Math.abs(todayBox.x + todayBox.width - (lastBar.x + lastBar.width)),
-    ).toBeLessThanOrEqual(2);
+    ).toBeLessThan(0.1);
     // Scrolls the page to the strip; the strip itself stays at today.
     await strip.scrollIntoViewIfNeeded();
     await expect(todayLabel).toBeInViewport();

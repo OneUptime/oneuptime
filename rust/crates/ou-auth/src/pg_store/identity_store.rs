@@ -6,6 +6,7 @@ use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::member_set_up::{accepted_invitations_on, verified_address_on};
 use ou_db_pg::announce_update;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::settling_credentials::{is_settling, TOTP_SECRETS_MIGRATION};
 
 /// How many backup codes the account `$1` has left.
 const COUNT_UNUSED_BACKUP_CODES: &str = r#"SELECT count(*) FROM "UserTwoFactorBackupCode"
@@ -34,6 +35,29 @@ impl PgIdentityStore {
         let mut write = self.pool.begin().await.map_err(failed)?;
         if let Some(token) = spends {
             if !delete_email_token(&mut *write, token).await? {
+                return Ok(false);
+            }
+        }
+        // When consuming a password-reset token, atomically claim it inside the same
+        // transaction so concurrent submissions with the same link cannot both succeed.
+        if let (Some(reset_hash), None) = (
+            read.reset_password_token.as_deref(),
+            &changed.reset_password_token,
+        ) {
+            let claimed = sqlx::query(
+                r#"UPDATE "User"
+                   SET "resetPasswordToken" = NULL, "resetPasswordExpires" = NULL
+                   WHERE "_id" = $1
+                     AND "resetPasswordToken" = $2
+                     AND "resetPasswordExpires" > now()
+                     AND "deletedAt" IS NULL"#,
+            )
+            .bind(user)
+            .bind(reset_hash)
+            .execute(&mut *write)
+            .await
+            .map_err(failed)?;
+            if claimed.rows_affected() == 0 {
                 return Ok(false);
             }
         }
@@ -282,10 +306,8 @@ impl IdentityStore for PgIdentityStore {
         read: &UserRecord,
         changed: &UserRecord,
         told: Option<&JobWithRecord>,
-    ) -> Result<(), AuthError> {
-        self.write_password((read, changed), None, told)
-            .await
-            .map(|_| ())
+    ) -> Result<bool, AuthError> {
+        self.write_password((read, changed), None, told).await
     }
 
     async fn has_been_signed_in_to(&self, user_id: &str) -> Result<bool, AuthError> {
@@ -507,11 +529,27 @@ impl IdentityStore for PgIdentityStore {
             }
         }
         verified_address_on(&mut write, id).await.map_err(failed)?;
+        let mut ended_sessions: Vec<Uuid> = Vec::new();
         if !previous_email.eq_ignore_ascii_case(&normalized) {
             user.reset_password_token = None;
             user.reset_password_expires_at = None;
             user.magic_link_token = None;
             user.magic_link_expires_at = None;
+            ended_sessions = sqlx::query_scalar(
+                r#"UPDATE "UserSession"
+                   SET "isRevoked" = true,
+                       "revokedAt" = now(),
+                       "revokedReason" = 'Email changed',
+                       "updatedAt" = now()
+                   WHERE "userId" = $1
+                     AND "isRevoked" = false
+                     AND "deletedAt" IS NULL
+                   RETURNING "_id""#,
+            )
+            .bind(id)
+            .fetch_all(&mut *write)
+            .await
+            .map_err(failed)?;
         }
         user.email = normalized;
         user.is_email_verified = true;
@@ -523,23 +561,10 @@ impl IdentityStore for PgIdentityStore {
             job.queue_on(&mut write).await.map_err(failed)?;
         }
         write.commit().await.map_err(failed)?;
+        if !ended_sessions.is_empty() {
+            self.end_sessions_everywhere(ended_sessions, None).await;
+        }
         Ok(Some(change))
-    }
-
-    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError> {
-        let Some(id) = id_of(user_id) else {
-            return Ok(false);
-        };
-        let exists: Option<i32> = sqlx::query_scalar(
-            r#"SELECT 1 FROM "TeamMember"
-               WHERE "userId" = $1 AND "hasAcceptedInvitation" = false AND "deletedAt" IS NULL
-               LIMIT 1"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(exists.is_some())
     }
 
     async fn upgrade_password_hash(
@@ -694,22 +719,30 @@ impl IdentityStore for PgIdentityStore {
         refresh_token: &str,
         renewal: &SessionRenewal,
     ) -> Result<Option<UserSessionRecord>, AuthError> {
-        // `renewSessionWithNewRefreshToken`: the token that follows, live for
-        // the idle window from now, with the activity the renewal decided, in
-        // one conditional update.
+        // `renewSessionWithNewRefreshToken`: rotate the current token (`$12`) to its successor
+        // (`$1`) and advance expiry/`updatedAt`. A grace-window retry of the superseded token
+        // (where the DB already holds `$1`) returns the successor without resetting `updatedAt`
+        // or extending `refreshTokenExpiresAt`, preventing unbounded sliding-window replay.
         let renewed = self.successor(refresh_token);
         let sql = format!(
-            r#"UPDATE "UserSession" SET "refreshToken" = $1, "refreshTokenExpiresAt" = $2,
-               "lastActiveAt" = $3, "userAgent" = COALESCE($4, "userAgent"),
-               "ipAddress" = COALESCE($5, "ipAddress"),
-               "deviceName" = COALESCE($6, "deviceName"),
-               "deviceType" = COALESCE($7, "deviceType"),
-               "deviceOS" = COALESCE($8, "deviceOS"),
-               "deviceBrowser" = COALESCE($9, "deviceBrowser"),
-               "additionalInfo" = COALESCE("additionalInfo", '{{}}'::jsonb)
-                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean),
-               "updatedAt" = now(), "version" = "version" + 1
-               WHERE "_id" = $11::uuid AND "refreshToken" IN ($1, $12)
+            r#"UPDATE "UserSession" SET "refreshToken" = $1,
+               "refreshTokenExpiresAt" = CASE WHEN "refreshToken" = $12 THEN $2 ELSE "refreshTokenExpiresAt" END,
+               "lastActiveAt" = CASE WHEN "refreshToken" = $12 THEN $3 ELSE "lastActiveAt" END,
+               "userAgent" = CASE WHEN "refreshToken" = $12 THEN COALESCE($4, "userAgent") ELSE "userAgent" END,
+               "ipAddress" = CASE WHEN "refreshToken" = $12 THEN COALESCE($5, "ipAddress") ELSE "ipAddress" END,
+               "deviceName" = CASE WHEN "refreshToken" = $12 THEN COALESCE($6, "deviceName") ELSE "deviceName" END,
+               "deviceType" = CASE WHEN "refreshToken" = $12 THEN COALESCE($7, "deviceType") ELSE "deviceType" END,
+               "deviceOS" = CASE WHEN "refreshToken" = $12 THEN COALESCE($8, "deviceOS") ELSE "deviceOS" END,
+               "deviceBrowser" = CASE WHEN "refreshToken" = $12 THEN COALESCE($9, "deviceBrowser") ELSE "deviceBrowser" END,
+               "additionalInfo" = CASE WHEN "refreshToken" = $12 THEN
+                   COALESCE("additionalInfo", '{{}}'::jsonb)
+                   || jsonb_build_object('reportsActivityWhileInUse', $10::boolean)
+                   ELSE "additionalInfo" END,
+               "updatedAt" = CASE WHEN "refreshToken" = $12 THEN now() ELSE "updatedAt" END,
+               "version" = CASE WHEN "refreshToken" = $12 THEN "version" + 1 ELSE "version" END
+               WHERE "_id" = $11::uuid
+               AND ("refreshToken" = $12
+                    OR ("refreshToken" = $1 AND "updatedAt" > now() - make_interval(hours => $13)))
                AND "isRevoked" = false AND "deletedAt" IS NULL
                RETURNING {SESSION_COLUMNS}"#
         );
@@ -741,6 +774,7 @@ impl IdentityStore for PgIdentityStore {
             .bind(renewal.reports_activity_while_in_use)
             .bind(session_id)
             .bind(self.hash(refresh_token))
+            .bind(REPLACED_REFRESH_TOKEN_HOURS)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed)?;
@@ -1053,7 +1087,12 @@ impl IdentityStore for PgIdentityStore {
             .await
             .map_err(failed)?;
         rows.iter()
-            .map(totp_of)
+            .map(|row| {
+                let mut rec = totp_of(row)?;
+                rec.secret = self.decrypt(rec.secret);
+                rec.otp_url = self.decrypt(rec.otp_url);
+                Ok(rec)
+            })
             .collect::<Result<_, _>>()
             .map_err(failed)
     }
@@ -1068,10 +1107,21 @@ impl IdentityStore for PgIdentityStore {
                 "An authenticator's IDs must be UUIDs.".to_string(),
             ));
         };
-        let otp_url = if authenticator.is_verified {
-            ""
+        let is_settling = is_settling(&self.pool, TOTP_SECRETS_MIGRATION)
+            .await
+            .map_err(failed)?;
+        let stored = |value: &str| {
+            if is_settling {
+                value.to_owned()
+            } else {
+                self.encrypt(value)
+            }
+        };
+        let stored_secret = stored(&authenticator.secret);
+        let stored_otp_url = if authenticator.is_verified || authenticator.otp_url.is_empty() {
+            String::new()
         } else {
-            authenticator.otp_url.as_str()
+            stored(&authenticator.otp_url)
         };
         sqlx::query(
             r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
@@ -1086,8 +1136,8 @@ impl IdentityStore for PgIdentityStore {
         .bind(id)
         .bind(user)
         .bind(&authenticator.name)
-        .bind(&authenticator.secret)
-        .bind(otp_url)
+        .bind(&stored_secret)
+        .bind(&stored_otp_url)
         .bind(authenticator.is_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)
@@ -1614,6 +1664,23 @@ impl IdentityStore for PgIdentityStore {
 
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError> {
         self.pg_find_reseller(reseller_id).await
+    }
+
+    async fn update_reseller_password(
+        &self,
+        reseller_id: &str,
+        new_password: &str,
+    ) -> Result<(), AuthError> {
+        self.pg_update_reseller_password(reseller_id, new_password)
+            .await
+    }
+
+    async fn find_status_page_master_password_hash(
+        &self,
+        status_page_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        self.pg_find_status_page_master_password_hash(status_page_id)
+            .await
     }
 
     async fn find_private_resource(

@@ -143,8 +143,8 @@ Meddelelsen lyder for eksempel "This Bash step has no Runner. Bash steps run on 
 Meddelelsen begynder med "This step names variables it cannot use, so it was not run:" og fortæller for hver variabel, hvad der er galt, og hvor det rettes: der findes ingen variabel med det navn, hemmeligheden har ingen værdi, eller trinnets Runner må ikke bruge den. Opret variablen eller ret dens navn i trinnet, eller lad Runneren bruge hemmeligheden, og kør derefter runbooket igen. Se [Runbook-variabler](/docs/runbooks/variables).
 :::
 
-:::details Et trin fejlede, fordi ingen runbook-agent tog det
-Meddelelsen lyder "No runbook agent picked up this step before the wait window expired." Trinnets Runner overtog ikke jobbet inden for sin claim timeout. Kontrollér under **Runbooks → Runbook-agenter**, at Runneren er **Forbundet**, og at **Kører runbooks** er slået til. Se [Runbook-agenter](/docs/runbooks/agents#fejlfinding). Et trin på en global Runner melder i stedet "No global Runner picked up this step before the wait window expired.": Kør runbooket igen, hæv trinnets claim timeout, eller vælg en af dine egne Runnere.
+:::details Et trin fejlede, fordi ingen Runner tog det
+Meddelelsen lyder "No Runner picked up this step before the wait window expired." Trinnets Runner overtog ikke jobbet inden for sin claim timeout. Kontrollér under **Runbooks → Runnere**, at Runneren er **Forbundet**, og at **Kører runbooks** er slået til. Se [Runnere](/docs/runbooks/agents#fejlfinding). Et trin på en global Runner melder i stedet "No global Runner picked up this step before the wait window expired.": Kør runbooket igen, hæv trinnets claim timeout, eller vælg en af dine egne Runnere.
 :::
 
 :::details Kørslen har ventet i timevis
@@ -160,5 +160,5 @@ Den OneUptime Worker, der kørte trinnet, genstartede eller holdt op med at svar
 :::cards
 - [Skriv et runbook](/docs/runbooks/authoring): Tilføj Manual-trin og godkendelser, hvor en person skal beslutte.
 - [Runbook-regler](/docs/runbooks/rules): Start kørsler automatisk ved nye hændelser.
-- [Runbook-agenter](/docs/runbooks/agents): Hold de Runners, dine trin har brug for, online.
+- [Runnere](/docs/runbooks/agents): Hold de Runners, dine trin har brug for, online.
 :::

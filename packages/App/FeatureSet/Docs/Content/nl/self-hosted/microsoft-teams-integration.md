@@ -77,7 +77,7 @@ Open in je app-registratie **API permissions**, kies **Add a permission** en kie
 - **Channel.ReadBasic.All** - Nodig om te controleren of kanalen bestaan en hun details op te halen
 - **TeamsAppInstallation.ReadForTeam.All** - Nodig voor diagnose. Hiermee leest OneUptime welk app-pakket werkelijk in een team is geïnstalleerd en vergelijkt het dat met de client-ID van deze installatie, zodat een mislukte verzending je kan vertellen *welke* van de mogelijke oorzaken het is. Zonder deze machtiging kan OneUptime "niet geïnstalleerd" niet onderscheiden van "geïnstalleerd, maar het pakket van iemand anders", en meldt het alleen wat Microsoft zei. Dat is de belangrijkste reden dat het debuggen van deze integratie dagen kost in plaats van minuten. Verleen hem.
 - **Chat.ReadBasic.WhereInstalled** - Optioneel. Hiermee leest OneUptime de naam van elke chat waarin de OneUptime-app zit. Zonder deze machtiging verleent elke chat dat via de manifestmachtiging **ChatSettings.Read.Chat** (hieronder), die een chat die met een ouder manifest is toegevoegd pas heeft nadat de app daarin is bijgewerkt.
-- **TeamworkTag.ReadWrite.All** - Optioneel. Hiermee houdt OneUptime de tag van een team gelijk aan wie er dienst heeft in de schema's die de tag volgt (zie [Tags voor bereikbaarheid](/docs/workspace-connections/microsoft-teams#tags-voor-bereikbaarheid)). Zonder deze machtiging zegt de kaart van het schema dat uw organisatie OneUptime nog geen tags laat beheren.
+- **TeamworkTag.ReadWrite.All** - Optioneel. Hiermee houdt OneUptime de tag van een team gelijk aan wie er dienst heeft in de roosters die de tag volgt (zie [Tags voor bereikbaarheid](/docs/workspace-connections/microsoft-teams#tags-voor-bereikbaarheid)). Zonder deze machtiging zegt de kaart van het rooster dat uw organisatie OneUptime nog geen tags laat beheren.
 
 `ChannelMessage.Send` is alleen een gedelegeerde machtiging; er bestaat geen variant als toepassingsmachtiging in de [naslag van Microsoft Graph-machtigingen](https://learn.microsoft.com/en-us/graph/permissions-reference#channelmessagesend). Laat hem in de lijst met gedelegeerde machtigingen hierboven staan.
 
@@ -217,7 +217,7 @@ Staat je Microsoft 365-tenant in een van de clouds van de Amerikaanse overheid v
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Maak voor GCC High en DoD de app-registratie en de Azure Bot in Azure Government: gebruik in stap 1 tot en met 5 het [Azure Government-portal](https://portal.azure.us) in plaats van het Azure-portal. Al het andere blijft hetzelfde. Voer `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` uit om te zien welke cloud de server gebruikt: hij noemt de cloud en de hosts ervan.
+Maak voor GCC High en DoD de app-registratie en de Azure Bot in Azure Government: gebruik in stap 1 tot en met 5 het [Azure Government-portal](https://portal.azure.us) in plaats van het Azure-portal. Al het andere blijft hetzelfde. Log in als hoofdbeheerder en open `https://your-oneuptime-domain.com/api/microsoft-bot/test` in dezelfde browser om te zien welke cloud de server gebruikt: het antwoord noemt de cloud en de hosts ervan.
 
 Een waarde die geen cloud noemt, stopt elk Microsoft Teams-verzoek met een fout die `MICROSOFT_TEAMS_CLOUD` noemt, zodat de aanmeldingen van je tenant nooit naar de commerciële cloud gaan. Microsoft Teams dat door 21Vianet in China wordt beheerd, wordt niet ondersteund.
 
@@ -334,8 +334,10 @@ Een groepschat die in Teams geen naam heeft, wordt bewust vermeld met de namen v
 
 ### De botconfiguratie van deze installatie controleren
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Log in als hoofdbeheerder en open dit adres in dezelfde browser:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Dit meldt wat OneUptime lokaal kan zien: of `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` en `MICROSOFT_TEAMS_APP_TENANT_ID` zijn ingesteld, de tenant waarbij mensen zich aanmelden als ze hun account verbinden, het berichten-endpoint dat deze installatie verwacht en, het nuttigst, de **bot-ID** die je Teams-app-pakket moet bevatten.

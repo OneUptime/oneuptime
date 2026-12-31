@@ -46,12 +46,10 @@ Indeni giver et oversigtskort det samlede antal, det tidsrum oversigten dækker,
 Hver sektion har én række pr. ressource i stedet for én række pr. hændelse:
 
 - **Rækkerne viser, hvor en ressource endte.** Blev en hændelse oprettet, så kvitteret og så løst, er det én enkelt række i den seneste tilstand, hvilket gør oversigten _mere_ aktuel, end tre separate e-mails ville have været.
-- **Tallene stemmer.** Hver række har tidspunktet for den seneste opdatering, og en række, der har opsuget flere, siger hvor mange, så sektionerne og oversigtskortet altid giver samme total.
+- **Tallene stemmer.** Hver række har tidspunktet for den seneste opdatering, og en række, der har opsuget flere, siger hvor mange, for eksempel `3 updates · latest 12:04 UTC`, så sektionerne og oversigtskortet altid giver samme total.
 - **Alvorlighed og tilstand vises.** Kort for advarsler og hændelser viser alvorlighed og tilstand fra den seneste notifikation, inklusive egne navne. Ældre notifikationer i kø uden disse oplysninger vises stadig, blot uden de manglende etiketter.
 
 Tidspunkter vises i UTC, også med dato, når en oversigt spænder over mere end én dag.
-
-![En oversigts-e-mail med femten notifikationer](/docs/static/images/NotificationRollupEmail.png)
 
 ## Det, der aldrig samles
 
@@ -64,7 +62,7 @@ Aldrig forsinket og aldrig talt med:
 | Vagtkald | Hvert kald fra en eskaleringspolitik og hver anmodning om kvittering |
 | Vagttider | "Du har vagt nu", "du har vagt som den næste", "din vagt begynder snart", "din vagt blev omfordelt" |
 | Kontosikkerhed | Nulstilling af adgangskode, bekræftelse af e-mail, adgangskode ændret, backupkode til tofaktorgodkendelse brugt eller genereret igen |
-| Administrative meddelelser om din konto | En administrator har ændret dine notifikationsmetoder eller dine vagtregler |
+| Administrative meddelelser om din konto | En administrator har ændret dine notifikationsmetoder eller dit »Sådan når man mig« |
 | Fakturering og saldo | Fakturaer, forfaldent abonnement, "vi kunne ikke kalde nogen, fordi kortet blev afvist" |
 | Instansens tilstand | Advarsler om Postgres, Valkey og ClickHouse til instansens administratorer |
 | Abonnenter på statussider | Hver e-mail, din statusside sender til dine egne abonnenter |

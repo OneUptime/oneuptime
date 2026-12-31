@@ -213,6 +213,24 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 Jede Anfrage ist ein POST mit der Version von OneUptime und nichts weiter. Oben auf **OneUptime-Zustand** im Admin Dashboard steht, wann die letzte gesendet wurde und was die URL geantwortet hat.
 
+Wenn das Projekt des Monitors [bei jeder Anfrage ein Geheimnis verlangt](/docs/monitor/incoming-request-monitor#bei-jeder-anfrage-ein-geheimnis-verlangen) oder ein anderer Dienst ein Bearer-Token erwartet, setzen Sie auch dieses Geheimnis. Jede Anfrage trägt es dann als `Authorization: Bearer`, und keine andere Adresse bekommt es:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+Ohne Geheimnis oder mit einem falschen antwortet ein solches Projekt mit `401`, und **OneUptime-Zustand** meldet es.
+
+Die URL enthält den Schlüssel des Monitors. Das Chart bewahrt sie deshalb wie das Geheimnis in einem Secret auf, und die Pods von OneUptime lesen beides dort. Möchten Sie stattdessen ein eigenes Secret verwenden, legen Sie die URL darin unter dem Schlüssel `heartbeatUrl` ab und das Geheimnis, falls es eines gibt, unter `heartbeatSecret`. Nennen Sie dann nur dieses Secret:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
+
 Richten Sie außerdem einen HTTP-Monitor auf `https://<host>/status/health`. Er antwortet mit `200`, solange auf **OneUptime-Zustand** nichts zu beheben ist, und mit `503`, solange etwas zu beheben ist oder OneUptime es nicht sagen kann. Er braucht keine Anmeldung und sagt daher nicht mehr als `ok`, `degraded` oder `unknown`. `/status/database`, `/status/global-cache` und `/status/analytics-database` antworten mit `200`, solange PostgreSQL, Valkey und ClickHouse antworten.
 
 ## Fehlerbehebung

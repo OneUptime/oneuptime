@@ -26,7 +26,7 @@ Die Adresse wird von der eigenen Sonde Ihres Servers geprüft, daher muss sie vo
 :::steps
 ### Die geführte Einrichtung öffnen
 
-![Die Startseite fragt „Was möchten Sie zuerst tun?“, „Wissen, wenn meine Website oder API ausfällt“ ist angehakt](screen:home-goal-website)
+![Das Ziel „Wissen, wenn meine Website oder API ausfällt“ auf der Startseite, angehakt](screen:home-goal-website)
 
 Die **Startseite** eines neuen Projekts fragt zunächst **Was möchten Sie zuerst tun?**: Haken Sie **Wissen, wenn meine Website oder API ausfällt** an und klicken Sie auf **Weiter**. Klicken Sie dann in der Checkliste **Willkommen bei OneUptime 👋** auf **Ersten Monitor erstellen**. Zeigt die Checkliste diesen Schritt nicht, drücken Sie `Ctrl+K` (`Cmd+K` auf einem Mac), geben Sie `website down` ein und wählen Sie **Wissen, wenn meine Website oder API ausfällt**. **Monitore** bietet sie auch an: **Geführte Einrichtung** in der leeren Liste und unter **So funktioniert es**, und eine Zeile in **Monitor erstellen**, sobald Sie **Website** oder **API** wählen. Oder klicken Sie auf **Stattdessen beschreiben**: KI fragen öffnet sich mit der Aufgabe in seinem Eingabefeld, bereit zum Senden.
 
@@ -46,7 +46,7 @@ Was Sie unter **Wer soll informiert werden?** sehen, hängt vom Projekt ab:
 
 - Gibt es noch keine Bereitschaftsrichtlinie und keine Bereitschaftsregel, stehen Sie bereits in **Wer alarmiert wird**. Klicken Sie auf **Teammitglieder hinzufügen**, um Personen hinzuzufügen, die schon im Projekt sind, und dann auf **Speichern und weiter**. Dabei wird die **Standard-Bereitschaftsrichtlinie** angelegt, die alle diese Personen bei jedem neuen Vorfall und jeder neuen Warnung im Projekt alarmiert. Jede Person wird so alarmiert, wie es ihr **Wie ich erreichbar bin** festlegt: Der Link öffnet Ihres in einem neuen Tab.
 - Gibt es schon eine Bereitschaftsrichtlinie oder -regel, entscheiden die eigenen Regeln des Projekts, wer alarmiert wird: Klicken Sie auf **Weiter**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Als Mitglied dürfen Sie keine Alarmierung einrichten, aber der Monitor gehört Ihnen. Die E-Mail für **Überwachungsstatus geändert** ist standardmäßig ausgeschaltet: Ist sie es auch bei Ihnen, sagt der Schritt das und bietet an, sie gleich dort einzuschalten, bevor Sie auf **Weiter** klicken. Lassen Sie sie ausgeschaltet, erhalten Sie keine E-Mail, wenn sich der Status des Monitors ändert.
 
 ### Sich selbst einen Test senden
 

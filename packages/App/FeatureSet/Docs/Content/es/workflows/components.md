@@ -230,7 +230,7 @@ Las conexiones a direcciones de loopback (`localhost`, `127.0.0.1`), de enlace l
 
 ## Paging
 
-Avisa a personas desde un flujo de trabajo: cada una recibe una llamada, un SMS, una notificación push o un correo, según indiquen sus propias reglas de guardia, hasta que alguien reconoce el aviso. Hay un bloque para cada forma de decir a quién avisar. En el panel **Añadir componente**, busca `page`.
+Avisa a personas desde un flujo de trabajo: cada una recibe una llamada, un SMS, una notificación push o un correo, como dice su «Cómo contactarme», hasta que alguien reconoce el aviso. Hay un bloque para cada forma de decir a quién avisar. En el panel **Añadir componente**, busca `page`.
 
 | Bloque                      | A quién avisa |
 | --------------------------- | ------------- |
@@ -258,7 +258,7 @@ Al crear un flujo de trabajo, las plantillas de **Guardia** tienen este ya prepa
 | **Título** y **Mensaje** | Para una alerta nueva. OneUptime crea una alerta con ellos, y se queda entre tus alertas como cualquier otra. |
 | **ID del incidente** o **ID de la alerta** | Para un incidente o una alerta que ya existe, normalmente aquel con el que empezó el flujo de trabajo: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Avisar como** | Para un incidente o una alerta que ya existe, en **Más campos**. Los **Respondedores** se hacen cargo. Los **Observadores** se mantienen informados mientras otros responden: confirmar su aviso solo indica que lo han visto, y el incidente o la alerta no se confirma. |
-| **Gravedad** | Para una alerta nueva, en **Más campos**. Decide cuáles de las reglas de guardia de cada persona le avisan. Si se deja vacía, es la más grave del proyecto. |
+| **Gravedad** | Para una alerta nueva, en **Más campos**. Decide qué pasos del «Cómo contactarme» de cada persona le avisan. Si se deja vacía, es la más grave del proyecto. |
 
 Un bloque añadido a un flujo de trabajo que empieza con un incidente o una alerta ya está configurado para avisar sobre ese registro, así que solo pregunta a quién avisar.
 
@@ -280,11 +280,11 @@ Ejecuta unas pocas líneas de JavaScript cuando los demás bloques no pueden hac
 | **Código JavaScript** | Tu código. Lo que devuelva con `return` se convierte en el **Valor** del bloque. Puede usar `await`.                                |
 | **Argumentos**       | Un objeto JSON de valores que pasar al código, que los lee como `args`. Pon aquí las variables y los valores de bloques anteriores; el propio código no puede leerlos. |
 
-```json title="Arguments"
+```json title="Argumentos"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Ejecuta unas líneas de JavaScript y toma **Sí** o **No** según lo que devuelv
 | **Código JavaScript** | Tu código. `return true` toma **Sí**. Para pasar también valores, devuelve un objeto con `proceed: true`, los valores y un `reason`. |
 | **Argumentos**       | Un objeto JSON de valores que pasar al código, que los lee como `args`, igual que en **Ejecutar JavaScript personalizado**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Añada **Obtener archivos del Markdown** después del disparador. Ponga **Tipo d
 
 Añada **Ejecutar JavaScript personalizado** a su salida **Éxito**, con estos **Argumentos**:
 
-```json title="Arguments"
+```json title="Argumentos"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Añada **Ejecutar JavaScript personalizado** a su salida **Éxito**, con estos *
 
 El código hace que cada dirección de una imagen apunte a su adjunto (`cid:` y su `contentId`) y adjunta la imagen incrustada con el mismo ID:
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ No puede listar archivos ni leer uno por su ID: solo lee lo que contiene el regi
 
 Para adjuntar los archivos al correo enviado con Microsoft Graph del [ejemplo anterior](#ejemplo-imágenes-incrustadas-en-un-correo-enviado-con-microsoft-graph), añada **Obtener adjuntos del registro** después de **Obtener archivos del Markdown**, añada `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` a los **Argumentos** del código y agregue cada uno con `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

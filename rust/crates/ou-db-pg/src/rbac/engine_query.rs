@@ -581,6 +581,14 @@ impl RbacEngine {
             Some(filter) => Some(projects_the_filter_keeps(table, &filter)?),
             None => None,
         };
+        // Whatever roles they have in a project: an owner asks for their own here too. Each
+        // project's query below names its project, and no longer says that this one named none.
+        if !props.is_multi_tenant_request
+            && Self::reads_as_oneself(table, props)
+            && current_user_column(table.table_name).is_some()
+        {
+            Self::keep_to_current_user(table, props, DatabaseRequestType::Read, &mut query)?;
+        }
 
         let mut branches = Vec::new();
         let mut withholding = ColumnWithholdingPlan::default();
@@ -589,11 +597,13 @@ impl RbacEngine {
             if kept.as_ref().is_some_and(|kept| !kept.keeps(tid)) {
                 continue;
             }
-            // Skip projects awaiting SSO sign-in (except Project table itself so UI can show SSO prompt).
-            let is_awaited = props
+            // Skip projects awaiting SSO sign-in or missing resolved tenant standing (blocked
+            // or unverified projects fail closed), except on the Project table itself so UI can
+            // display the SSO prompt / project picker.
+            let is_allowed_tenant = props
                 .tenant_access(tid)
-                .is_some_and(|access| access.is_sso_sign_in_awaited);
-            if is_awaited && table.table_name != "Project" {
+                .is_some_and(|access| !access.is_sso_sign_in_awaited);
+            if !is_allowed_tenant && table.table_name != "Project" {
                 continue;
             }
             if self.is_held_to_a_plan(table, DatabaseRequestType::Read)
@@ -774,7 +784,7 @@ impl RbacEngine {
     /// Whether a read of `table` that names no project is a person's, of a kind everybody reads
     /// as themselves: their notification methods and rules, their on-call log. It reads what is
     /// theirs in each of their projects (Node's `TenantPermission.addTenantScopeToQuery`).
-    fn reads_as_oneself(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
+    pub fn reads_as_oneself(table: &PgTableDescriptor, props: &InteractionProps) -> bool {
         table.tenant_column.is_some()
             && !table.allow_user_query_without_tenant
             && props.user_id.is_some()
@@ -857,6 +867,16 @@ impl RbacEngine {
         if !writes_what_it_reads && !Self::is_granted_only_as_current_user(table, op, held) {
             return Ok(());
         }
+        Self::keep_to_current_user(table, props, op, query)
+    }
+
+    /// Keeps `query` to the caller's own rows; refused where it names another user.
+    fn keep_to_current_user(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        query: &mut Map<String, Value>,
+    ) -> Result<(), DbError> {
         let (column, user_id) = Self::current_user_scope(table, props, op)?;
         if query
             .get(column)
@@ -960,19 +980,32 @@ impl RbacEngine {
         });
         if let Some((parent_rule, parent_table)) = parent {
             self.check_parent_read(table, parent_table, props, op, held)?;
-            let parent_preds = self.build_record_scope_predicates(
-                parent_table,
-                props,
-                DatabaseRequestType::Read,
-                held,
-            )?;
-            predicates.extend(parent_condition(table, &parent_rule, parent_preds));
+            let read = DatabaseRequestType::Read;
+            // The rows on the record of another kind, which they are read through instead.
+            let other = other_parent_rule(table)
+                .and_then(|rule| find_table(&rule.parent_table).map(|kind| (rule, kind)));
+            let or_on_other = |on_parent, narrowed: &dyn Fn(&PgTableDescriptor) -> _| match &other {
+                Some((rule, kind)) => {
+                    let of_other = reads_some_of(kind, held).then(|| narrowed(kind));
+                    on_either_parent(rule, on_parent, of_other)
+                }
+                None => on_parent,
+            };
+            let parent_preds =
+                self.build_record_scope_predicates(parent_table, props, read, held)?;
+            predicates.extend(or_on_other(
+                parent_condition(table, &parent_rule, parent_preds),
+                &|kind| Self::own_record_scope_predicates(kind, props, read, held),
+            ));
             // Node's `BasePermission.addParentAccessToQuery`: an update also keeps to the parents
             // the caller may update - their update grants on the parent's table limited to
             // labels or to owned records, and their blocks with labels on updating it.
             if op == DatabaseRequestType::Update {
                 let update_preds = Self::own_record_scope_predicates(parent_table, props, op, held);
-                predicates.extend(parent_condition(table, &parent_rule, update_preds));
+                predicates.extend(or_on_other(
+                    parent_condition(table, &parent_rule, update_preds),
+                    &|kind| Self::own_record_scope_predicates(kind, props, op, held),
+                ));
             }
         }
 
@@ -1022,6 +1055,27 @@ impl RbacEngine {
         props: &InteractionProps,
         permissions: &[&str],
     ) -> Vec<ScopePredicate> {
+        Self::records_grants_reach(table, props, DatabaseRequestType::Update, permissions)
+    }
+
+    /// [`Self::reach_of_grants`], for an action that only picks one of `table`'s records: those a
+    /// read by such a grant would find. One scoped to Owned finds every record of a kind that
+    /// others are set up with, such as a probe.
+    pub fn choice_of_grants(
+        &self,
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        permissions: &[&str],
+    ) -> Vec<ScopePredicate> {
+        Self::records_grants_reach(table, props, DatabaseRequestType::Read, permissions)
+    }
+
+    fn records_grants_reach(
+        table: &PgTableDescriptor,
+        props: &InteractionProps,
+        op: DatabaseRequestType,
+        permissions: &[&str],
+    ) -> Vec<ScopePredicate> {
         if props.is_root || props.is_master_admin {
             return Vec::new();
         }
@@ -1029,8 +1083,7 @@ impl RbacEngine {
         if held.matching_allow_rows(permissions, None).is_empty() {
             return vec![ScopePredicate::False];
         }
-        let update = DatabaseRequestType::Update;
-        Self::record_scope_predicates_by(table, props, update, &held, (permissions, None))
+        Self::record_scope_predicates_by(table, props, op, &held, (permissions, None))
     }
 
     /// [`Self::own_record_scope_predicates`], by the grants and blocks of `accepted` and of
@@ -1167,6 +1220,7 @@ impl RbacEngine {
                     positive_branches.push(owned_records_condition(
                         table,
                         props,
+                        op,
                         user_uuid,
                         grant_team_ids.into_iter().collect(),
                     ));

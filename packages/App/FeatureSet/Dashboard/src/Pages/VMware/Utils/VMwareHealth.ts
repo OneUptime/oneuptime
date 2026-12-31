@@ -1,5 +1,6 @@
 import VMwareResource from "Common/Models/DatabaseModels/VMwareResource";
 import Route from "Common/Types/API/Route";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import { VMwareResourceKind } from "Common/Types/Monitor/MonitorStepVMwareMonitor";
@@ -30,6 +31,14 @@ import {
   hasVMwareReadingHeldFor,
   readVMwareHealthReadings,
 } from "Common/Types/VMware/VMwareHealthReadings";
+import {
+  VMwareDefaultAlarm,
+  VMwareProblem,
+  VMwareProblemReport,
+  VMwareProblemSeverity,
+  VMwareProblemType,
+  readVMwareProblemReport,
+} from "Common/Types/VMware/VMwareProblems";
 import { VMwareSwapRateSource } from "Common/Types/VMware/VMwareSwapRates";
 import { getReadingsCountedTo } from "Common/Types/Probe/ProbeReadings";
 import {
@@ -61,20 +70,37 @@ import { VMWARE_METRIC_STALE_MS } from "./VMwareHostData";
  *
  *   Critical - broken, or about to be:
  *     an ESXi host vCenter cannot reach (not responding); a host, a cluster
- *     or a datastore beyond that with a critical (red) alarm in vCenter's
- *     own roll-up; a datastore more than 90% full; a VM whose memory the
- *     host is swapping out to disk now.
+ *     or a datastore vCenter itself reports a critical (red) problem on; a
+ *     datastore more than 90% full; a VM whose memory the host is swapping
+ *     out to disk now.
  *   Warning - needs a look soon:
- *     a host whose CPU or memory is more than 90% busy; a host with a
- *     warning (yellow) alarm; a host vCenter reports no usage for, when
- *     vCenter does not say whether it is down or powered off; a cluster
- *     with hosts that are not effective (in maintenance mode, disconnected
- *     or not responding) or without the memory to lose a host; a datastore
- *     more than 80% full; a VM the host takes memory back from (ballooning)
- *     or that waits for a free CPU (CPU ready over 10%); a VM reading
- *     swapped memory back faster than 1 MiB/s, or holding more than 1 GiB
- *     of it from earlier; a VM with a critical alarm; a resource pool whose
- *     memory the host is swapping out.
+ *     a host whose CPU or memory is more than 90% busy; a host, a cluster or
+ *     a datastore vCenter reports a warning (yellow) on; a host vCenter
+ *     reports no usage for, when vCenter does not say whether it is down or
+ *     powered off; a cluster with hosts that are not effective (in
+ *     maintenance mode, disconnected or not responding) or without the
+ *     memory to lose a host; a datastore more than 80% full; a VM the host
+ *     takes memory back from (ballooning) or that waits for a free CPU (CPU
+ *     ready over 10%); a VM reading swapped memory back faster than 1 MiB/s,
+ *     or holding more than 1 GiB of it from earlier; a VM vCenter reports a
+ *     critical problem on; a resource pool whose memory the host is swapping
+ *     out.
+ *
+ * WHAT VCENTER ITSELF REPORTS (#21623). A problem is an alarm triggered on
+ * the part, or a configuration issue vCenter lists on it, which is never
+ * called an alarm (Common/Types/VMware/VMwareProblems). A probe reads each
+ * by name; the VMware agent is told how many alarms a host or a datastore
+ * has; an older agent or probe says nothing per part, and only the
+ * datacenter's row counts the hosts, VMs and clusters vCenter marks. So:
+ *
+ *   - a part is named with what vCenter reports on it, as far as its row
+ *     says, and the datacenter's row counts only the ones no row names;
+ *   - what a rule above already says is not said again in vCenter's words: a
+ *     host that is not responding has critical connection alarms, a busy one
+ *     alarms for its CPU and memory, and how full a datastore is has rules
+ *     of its own;
+ *   - a VM's warnings are left to its own page: a vCenter of thousands of
+ *     VMs always has some.
  *
  * SWAPPED MEMORY IS NOT SWAPPING (#11157). vcenter.vm.memory.swapped is how
  * much of a VM's memory sits in the host's swap file, and ESXi leaves a page
@@ -239,6 +265,88 @@ export interface VMwareAssessment {
    * hold (#11469); none for findings judged on the latest report.
    */
   since?: Date | undefined;
+  /*
+   * What vCenter itself reports on the part, where that is among the reasons
+   * (#21623): how bad it is, and which of the reasons say it, the worst
+   * first. Needs attention names the first and counts the others.
+   */
+  vcenter?: VMwareVCenterReasons | undefined;
+}
+
+export interface VMwareVCenterReasons {
+  severity: ResourceAttentionSeverity;
+  reasons: Array<ResourceAttentionText>;
+}
+
+// One thing wrong with a part, before a part's findings are put in order.
+interface VMwareFinding {
+  severity: ResourceAttentionSeverity;
+  reason: ResourceAttentionText;
+  // When a rule that waited began to hold (#11469).
+  since?: Date | null | undefined;
+  isFromVCenter?: boolean | undefined;
+}
+
+function countedReason(
+  reason: CountedReason,
+  count: number,
+): ResourceAttentionText {
+  return {
+    text: reason.other,
+    values: { count: String(count) },
+    plural: { one: reason.one, count: count },
+  };
+}
+
+/*
+ * A part's findings as its judgement: the critical ones first, and otherwise
+ * in the order they are handed.
+ */
+function toVMwareAssessment(findings: Array<VMwareFinding>): VMwareAssessment {
+  const critical: Array<VMwareFinding> = findings.filter(
+    (finding: VMwareFinding): boolean => {
+      return finding.severity === ResourceAttentionSeverity.Critical;
+    },
+  );
+  const rest: Array<VMwareFinding> = findings.filter(
+    (finding: VMwareFinding): boolean => {
+      return finding.severity !== ResourceAttentionSeverity.Critical;
+    },
+  );
+  const ordered: Array<VMwareFinding> = [...critical, ...rest];
+  const fromVCenter: Array<VMwareFinding> = ordered.filter(
+    (finding: VMwareFinding): boolean => {
+      return finding.isFromVCenter === true;
+    },
+  );
+
+  const reasonsOf: (
+    list: Array<VMwareFinding>,
+  ) => Array<ResourceAttentionText> = (
+    list: Array<VMwareFinding>,
+  ): Array<ResourceAttentionText> => {
+    return list.map((finding: VMwareFinding): ResourceAttentionText => {
+      return finding.reason;
+    });
+  };
+
+  return {
+    severity: ordered[0]?.severity || null,
+    reasons: reasonsOf(ordered),
+    since: earliestOf(
+      ordered.map((finding: VMwareFinding): Date | null => {
+        return finding.since || null;
+      }),
+    ),
+    ...(fromVCenter[0]
+      ? {
+          vcenter: {
+            severity: fromVCenter[0].severity,
+            reasons: reasonsOf(fromVCenter),
+          },
+        }
+      : {}),
+  };
 }
 
 /*
@@ -374,21 +482,65 @@ const REASON_HOSTS_NOT_RESPONDING: { one: string; other: string } = {
   one: translationKey("{{count}} host not responding"),
   other: translationKey("{{count}} hosts not responding"),
 };
-const REASON_HOSTS_CRITICAL_ALARM: { one: string; other: string } = {
-  one: translationKey("{{count}} host with a critical alarm"),
-  other: translationKey("{{count}} hosts with a critical alarm"),
+
+interface CountedReason {
+  one: string;
+  other: string;
+}
+
+/*
+ * A datacenter's count of the parts vCenter marks red or yellow: a problem
+ * or a warning, never an alarm - it may be a configuration issue, and the
+ * count does not say. "More" where Needs attention names some of them.
+ */
+const REASON_HOSTS_CRITICAL_PROBLEM: CountedReason = {
+  one: translationKey("{{count}} host with a critical problem"),
+  other: translationKey("{{count}} hosts with a critical problem"),
 };
-const REASON_HOSTS_WARNING_ALARM: { one: string; other: string } = {
-  one: translationKey("{{count}} host with a warning alarm"),
-  other: translationKey("{{count}} hosts with a warning alarm"),
+const REASON_MORE_HOSTS_CRITICAL_PROBLEM: CountedReason = {
+  one: translationKey("{{count}} more host with a critical problem"),
+  other: translationKey("{{count}} more hosts with a critical problem"),
 };
-const REASON_VMS_CRITICAL_ALARM: { one: string; other: string } = {
-  one: translationKey("{{count}} VM with a critical alarm"),
-  other: translationKey("{{count}} VMs with a critical alarm"),
+const REASON_HOSTS_WARNING: CountedReason = {
+  one: translationKey("{{count}} host with a warning"),
+  other: translationKey("{{count}} hosts with a warning"),
 };
-const REASON_CLUSTERS_CRITICAL_ALARM: { one: string; other: string } = {
-  one: translationKey("{{count}} cluster with a critical alarm"),
-  other: translationKey("{{count}} clusters with a critical alarm"),
+const REASON_MORE_HOSTS_WARNING: CountedReason = {
+  one: translationKey("{{count}} more host with a warning"),
+  other: translationKey("{{count}} more hosts with a warning"),
+};
+const REASON_VMS_CRITICAL_PROBLEM: CountedReason = {
+  one: translationKey("{{count}} VM with a critical problem"),
+  other: translationKey("{{count}} VMs with a critical problem"),
+};
+const REASON_MORE_VMS_CRITICAL_PROBLEM: CountedReason = {
+  one: translationKey("{{count}} more VM with a critical problem"),
+  other: translationKey("{{count}} more VMs with a critical problem"),
+};
+const REASON_CLUSTERS_CRITICAL_PROBLEM: CountedReason = {
+  one: translationKey("{{count}} cluster with a critical problem"),
+  other: translationKey("{{count}} clusters with a critical problem"),
+};
+
+/*
+ * What vCenter reports on one part (#21623): an alarm by its name, a
+ * configuration issue in vCenter's own words - a sentence of its own, so it
+ * takes no word of ours - or how many alarms, where only that is known.
+ */
+const REASON_ALARM: string = translationKey("Alarm: {{name}}");
+const REASON_CONFIGURATION_ISSUE: string = "{{issue}}";
+const REASON_CRITICAL_ALARMS: CountedReason = {
+  one: translationKey("{{count}} critical alarm"),
+  other: translationKey("{{count}} critical alarms"),
+};
+const REASON_WARNING_ALARMS: CountedReason = {
+  one: translationKey("{{count}} warning alarm"),
+  other: translationKey("{{count}} warning alarms"),
+};
+// The reasons a row of Needs attention has no room for, counted.
+const REASON_MORE: CountedReason = {
+  one: translationKey("+{{count}} more"),
+  other: translationKey("+{{count}} more"),
 };
 
 const STATUS_CONNECTED: string = translationKey("Connected");
@@ -524,15 +676,23 @@ export function getVMwareDatastorePercent(
   return (used / total) * 100;
 }
 
+/*
+ * The figures of a reason, in the reader's digits (formatReaderFigure): each
+ * goes into a sentence of the reader's language.
+ */
+
 // "91%": a share as a reason says it, rounded to a whole percent.
 export function formatVMwareReasonPercent(percent: number): string {
-  return `${Math.round(percent)}%`;
+  return formatReaderFigure(Math.round(percent), {
+    decimals: 0,
+    isPercent: true,
+  });
 }
 
 // "1.5 GiB": an amount of memory as a reason says it.
 export function formatVMwareReasonBytes(bytes: number): string {
   if (bytes < 1024) {
-    return `${Math.round(bytes)}\u00A0B`;
+    return `${formatReaderFigure(Math.round(bytes), { decimals: 0 })}\u00A0B`;
   }
   const units: Array<string> = ["KiB", "MiB", "GiB", "TiB", "PiB"];
   let value: number = bytes / 1024;
@@ -541,7 +701,9 @@ export function formatVMwareReasonBytes(bytes: number): string {
     value /= 1024;
     index++;
   }
-  return `${value.toFixed(value >= 100 ? 0 : 1)}\u00A0${units[index]}`;
+  return `${formatReaderFigure(value, {
+    decimals: value >= 100 ? 0 : 1,
+  })}\u00A0${units[index]}`;
 }
 
 // "3.1 MiB/s": a rate of memory moved, as a reason says it.
@@ -712,9 +874,30 @@ export function getVMwareHostState(data: {
     return VMwareHostState.NotReporting;
   }
   if (reportsNoVMwareHostUsage(data.host)) {
-    return getNoUsageHostState(data.datacenter, data.now);
+    const state: VMwareHostState = getNoUsageHostState(
+      data.datacenter,
+      data.now,
+    );
+    /*
+     * Where the counts cannot tell, vCenter's own alarm for a host it cannot
+     * reach does (#21623). It is never raised for a host in standby.
+     */
+    return state === VMwareHostState.NoUsage &&
+      hasVMwareConnectionAlarm(data.host)
+      ? VMwareHostState.NotResponding
+      : state;
   }
   return VMwareHostState.Connected;
+}
+
+function hasVMwareConnectionAlarm(host: VMwareResource): boolean {
+  return (readVMwareProblemReport(host)?.problems || []).some(
+    (problem: VMwareProblem): boolean => {
+      return (
+        problem.systemName === VMwareDefaultAlarm.HostConnectionAndPowerState
+      );
+    },
+  );
 }
 
 // Whether a host in this state runs workloads and reports how busy it is.
@@ -755,6 +938,213 @@ export function knowsVMwareHostVirtualMachineStates(
   );
 }
 
+// ---- What vCenter itself reports on a part (#21623) --------------------------
+
+/*
+ * An alarm vCenter ships whose news a page already tells - by a rule of
+ * ours, or by the part's status - so it is not told twice. `percent` is the
+ * reading both judge: where only the number of a part's alarms is known, one
+ * at the level that reading reaches is taken for this alarm.
+ */
+interface VMwareToldAlarm {
+  alarm: VMwareDefaultAlarm;
+  percent?: number | null | undefined;
+}
+
+/*
+ * The alarms vCenter raises when it loses contact with a host, or when a
+ * host is powered off: what the host's status says already.
+ */
+const VMWARE_CONNECTION_ALARMS: ReadonlyArray<VMwareToldAlarm> = [
+  { alarm: VMwareDefaultAlarm.HostConnectionAndPowerState },
+  { alarm: VMwareDefaultAlarm.HostConnectionFailure },
+  { alarm: VMwareDefaultAlarm.VSphereHaHostStatus },
+];
+
+/*
+ * Where vCenter's own usage alarms turn yellow and red, unless somebody
+ * changed them.
+ */
+const VCENTER_USAGE_ALARM_LEVELS: Partial<
+  Record<VMwareDefaultAlarm, { warning: number; critical: number }>
+> = {
+  [VMwareDefaultAlarm.HostCpuUsage]: { warning: 75, critical: 90 },
+  [VMwareDefaultAlarm.HostMemoryUsage]: { warning: 90, critical: 95 },
+  [VMwareDefaultAlarm.DatastoreUsageOnDisk]: { warning: 75, critical: 85 },
+};
+
+/*
+ * As much of a problem's name as a reason shows. An alarm's nearly always
+ * fits; a configuration issue is a message of vCenter's, a sentence or two
+ * long, and the part's own page has all of it.
+ */
+const PROBLEM_NAME_SHOWN: number = 60;
+
+function shortenProblemName(name: string): string {
+  const characters: Array<string> = Array.from(name);
+  if (characters.length <= PROBLEM_NAME_SHOWN) {
+    return name;
+  }
+  const shown: string = characters.slice(0, PROBLEM_NAME_SHOWN).join("");
+  // At the end of a word, in a language that parts its words with spaces.
+  const lastSpace: number = shown.lastIndexOf(" ");
+  return `${shown
+    .slice(0, lastSpace > PROBLEM_NAME_SHOWN / 2 ? lastSpace : undefined)
+    .replace(/[\s.,;:]+$/, "")}…`;
+}
+
+function toProblemReason(problem: VMwareProblem): ResourceAttentionText {
+  const name: string = shortenProblemName(problem.name);
+  return problem.type === VMwareProblemType.ConfigurationIssue
+    ? { text: REASON_CONFIGURATION_ISSUE, values: { issue: name } }
+    : { text: REASON_ALARM, values: { name: name } };
+}
+
+function toVMwareProblemAttention(
+  problem: VMwareProblem,
+): ResourceAttentionSeverity {
+  return problem.severity === VMwareProblemSeverity.Critical
+    ? ResourceAttentionSeverity.Critical
+    : ResourceAttentionSeverity.Warning;
+}
+
+/*
+ * How urgent vCenter takes an alarm to be that a page tells in words of its
+ * own, or null when that alarm is not triggered.
+ */
+function getVMwareToldAlarmSeverity(
+  report: VMwareProblemReport | null,
+  told: VMwareToldAlarm,
+): ResourceAttentionSeverity | null {
+  if (!report) {
+    return null;
+  }
+  if (report.problems) {
+    const problem: VMwareProblem | undefined = report.problems.find(
+      (entry: VMwareProblem): boolean => {
+        return entry.systemName === told.alarm;
+      },
+    );
+    return problem ? toVMwareProblemAttention(problem) : null;
+  }
+
+  const levels: { warning: number; critical: number } | undefined =
+    VCENTER_USAGE_ALARM_LEVELS[told.alarm];
+  if (!levels || told.percent === null || told.percent === undefined) {
+    return null;
+  }
+  if (told.percent >= levels.critical && report.criticalCount > 0) {
+    return ResourceAttentionSeverity.Critical;
+  }
+  return told.percent >= levels.warning && report.warningCount > 0
+    ? ResourceAttentionSeverity.Warning
+    : null;
+}
+
+/*
+ * What vCenter reports on a part as findings, the worst first: each problem
+ * by name, but for the alarms the page tells already (`told`). Where only
+ * the counts are known, how many critical alarms there are, or how many
+ * warning ones - always vCenter's own number, and none when what the page
+ * tells accounts for all of them.
+ */
+function getVMwareProblemFindings(
+  report: VMwareProblemReport | null,
+  told: ReadonlyArray<VMwareToldAlarm> = [],
+): Array<VMwareFinding> {
+  if (!report) {
+    return [];
+  }
+
+  if (report.problems) {
+    return report.problems
+      .filter((problem: VMwareProblem): boolean => {
+        return !told.some((entry: VMwareToldAlarm): boolean => {
+          return entry.alarm === problem.systemName;
+        });
+      })
+      .map((problem: VMwareProblem): VMwareFinding => {
+        return {
+          severity: toVMwareProblemAttention(problem),
+          reason: toProblemReason(problem),
+          isFromVCenter: true,
+        };
+      });
+  }
+
+  const countTold: (severity: ResourceAttentionSeverity) => number = (
+    severity: ResourceAttentionSeverity,
+  ): number => {
+    return told.filter((entry: VMwareToldAlarm): boolean => {
+      return getVMwareToldAlarmSeverity(report, entry) === severity;
+    }).length;
+  };
+
+  if (report.criticalCount > countTold(ResourceAttentionSeverity.Critical)) {
+    return [
+      {
+        severity: ResourceAttentionSeverity.Critical,
+        reason: countedReason(REASON_CRITICAL_ALARMS, report.criticalCount),
+        isFromVCenter: true,
+      },
+    ];
+  }
+  if (report.warningCount > countTold(ResourceAttentionSeverity.Warning)) {
+    return [
+      {
+        severity: ResourceAttentionSeverity.Warning,
+        reason: countedReason(REASON_WARNING_ALARMS, report.warningCount),
+        isFromVCenter: true,
+      },
+    ];
+  }
+  return [];
+}
+
+function getVMwareHostProblemFindings(
+  host: VMwareResource,
+  state: VMwareHostState,
+  told: ReadonlyArray<VMwareToldAlarm> = [],
+): Array<VMwareFinding> {
+  if (
+    state === VMwareHostState.NoDataYet ||
+    state === VMwareHostState.NotReporting
+  ) {
+    return [];
+  }
+  const report: VMwareProblemReport | null = readVMwareProblemReport(host);
+  const saysNotRunning: boolean =
+    state === VMwareHostState.NotResponding ||
+    state === VMwareHostState.PoweredOff ||
+    state === VMwareHostState.Standby ||
+    state === VMwareHostState.PoweredOffOrStandby;
+
+  if (!saysNotRunning) {
+    return getVMwareProblemFindings(report, told);
+  }
+  /*
+   * How many alarms such a host has says nothing: its connection alarms are
+   * among them, and the count does not tell them apart.
+   */
+  return report?.problems
+    ? getVMwareProblemFindings(report, VMWARE_CONNECTION_ALARMS)
+    : [];
+}
+
+/*
+ * Only what vCenter reports on a host: what a list says under the status of
+ * a host that is not running, which already says that it is not.
+ */
+export function assessVMwareHostProblems(data: {
+  host: VMwareResource;
+  datacenter: VMwareResource | null;
+  now: Date;
+}): VMwareAssessment {
+  return toVMwareAssessment(
+    getVMwareHostProblemFindings(data.host, getVMwareHostState(data)),
+  );
+}
+
 export function assessVMwareHost(data: {
   host: VMwareResource;
   datacenter: VMwareResource | null;
@@ -763,67 +1153,109 @@ export function assessVMwareHost(data: {
 }): VMwareAssessment {
   const rules: VMwareHealthRules = getVMwareRulesOf(data.rules, data.host);
   const state: VMwareHostState = getVMwareHostState(data);
+  const findings: Array<VMwareFinding> = [];
+  // How busy the host is, and the alarms of vCenter's that say the same.
+  const usage: Array<VMwareFinding> = [];
+  const told: Array<VMwareToldAlarm> = [];
 
   if (state === VMwareHostState.NotResponding) {
-    return {
+    findings.push({
       severity: ResourceAttentionSeverity.Critical,
-      reasons: [{ text: STATUS_NOT_RESPONDING }],
-    };
+      reason: { text: STATUS_NOT_RESPONDING },
+    });
   }
   if (state === VMwareHostState.NoUsage) {
-    return {
+    findings.push({
       severity: ResourceAttentionSeverity.Warning,
-      reasons: [{ text: REASON_NO_USAGE }],
+      reason: { text: REASON_NO_USAGE },
+    });
+  }
+
+  if (state === VMwareHostState.Connected) {
+    const report: VMwareProblemReport | null = readVMwareProblemReport(
+      data.host,
+    );
+    const readings: Array<VMwareHealthReading> = readVMwareHealthReadings(
+      data.host.healthReadings,
+    );
+    const cpu: number | null = toVMwareNumber(data.host.latestCpuPercent);
+    const memory: number | null = toVMwareNumber(data.host.latestMemoryPercent);
+
+    /*
+     * A warning, or critical when vCenter's own alarm for it is: told once,
+     * and never as less than vCenter takes it for.
+     */
+    const addUsage: (
+      alarm: VMwareToldAlarm,
+      reason: ResourceAttentionText,
+      since: Date | null | undefined,
+    ) => void = (
+      alarm: VMwareToldAlarm,
+      reason: ResourceAttentionText,
+      since: Date | null | undefined,
+    ): void => {
+      told.push(alarm);
+      usage.push({
+        severity:
+          getVMwareToldAlarmSeverity(report, alarm) ||
+          ResourceAttentionSeverity.Warning,
+        reason: reason,
+        since: since,
+      });
     };
-  }
-  if (state !== VMwareHostState.Connected) {
-    return { severity: null, reasons: [] };
-  }
 
-  const reasons: Array<ResourceAttentionText> = [];
-  const sinces: Array<Date | null> = [];
-  const cpu: number | null = toVMwareNumber(data.host.latestCpuPercent);
-  const memory: number | null = toVMwareNumber(data.host.latestMemoryPercent);
-  const readings: Array<VMwareHealthReading> = readVMwareHealthReadings(
-    data.host.healthReadings,
-  );
-
-  const cpuCheck: VMwareRuleCheck = checkVMwareRule({
-    rules,
-    key: "hostCpuWarningPercent",
-    reading: cpu,
-    threshold: rules.hostCpuWarningPercent,
-    readings,
-    field: "cpu",
-  });
-  if (cpuCheck.isPast) {
-    reasons.push({
-      text: REASON_CPU_AT,
-      values: { percent: formatVMwareReasonPercent(cpu!) },
+    const cpuCheck: VMwareRuleCheck = checkVMwareRule({
+      rules,
+      key: "hostCpuWarningPercent",
+      reading: cpu,
+      threshold: rules.hostCpuWarningPercent,
+      readings,
+      field: "cpu",
     });
-    sinces.push(cpuCheck.since);
-  }
-  const memoryCheck: VMwareRuleCheck = checkVMwareRule({
-    rules,
-    key: "hostMemoryWarningPercent",
-    reading: memory,
-    threshold: rules.hostMemoryWarningPercent,
-    readings,
-    field: "mem",
-  });
-  if (memoryCheck.isPast) {
-    reasons.push({
-      text: REASON_MEMORY_AT,
-      values: { percent: formatVMwareReasonPercent(memory!) },
+    if (cpuCheck.isPast) {
+      addUsage(
+        { alarm: VMwareDefaultAlarm.HostCpuUsage, percent: cpu },
+        {
+          text: REASON_CPU_AT,
+          values: { percent: formatVMwareReasonPercent(cpu!) },
+        },
+        cpuCheck.since,
+      );
+    }
+    const memoryCheck: VMwareRuleCheck = checkVMwareRule({
+      rules,
+      key: "hostMemoryWarningPercent",
+      reading: memory,
+      threshold: rules.hostMemoryWarningPercent,
+      readings,
+      field: "mem",
     });
-    sinces.push(memoryCheck.since);
+    if (memoryCheck.isPast) {
+      addUsage(
+        { alarm: VMwareDefaultAlarm.HostMemoryUsage, percent: memory },
+        {
+          text: REASON_MEMORY_AT,
+          values: { percent: formatVMwareReasonPercent(memory!) },
+        },
+        memoryCheck.since,
+      );
+    }
   }
 
-  return {
-    severity: reasons.length > 0 ? ResourceAttentionSeverity.Warning : null,
-    reasons: reasons,
-    since: earliestOf(sinces),
+  // Something broken comes before a host that is only busy.
+  const isCritical: (finding: VMwareFinding) => boolean = (
+    finding: VMwareFinding,
+  ): boolean => {
+    return finding.severity === ResourceAttentionSeverity.Critical;
   };
+  return toVMwareAssessment([
+    ...findings,
+    ...usage.filter((finding: VMwareFinding): boolean => {
+      return !isCritical(finding);
+    }),
+    ...getVMwareHostProblemFindings(data.host, state, told),
+    ...usage.filter(isCritical),
+  ]);
 }
 
 // The ESXi host a VM runs on, from the hosts' rows.
@@ -979,18 +1411,34 @@ export function assessVMwareVirtualMachine(data: {
 }): VMwareAssessment {
   const vm: VMwareResource = data.vm;
   const rules: VMwareHealthRules = getVMwareRulesOf(data.rules, vm);
-  if (
-    vm.isTemplate === true ||
-    vm.isPoweredOn !== true ||
-    !hasFreshVMwareReadings(vm, data.now) ||
-    isVMwareVirtualMachineDisconnected(data)
-  ) {
+  if (!hasFreshVMwareReadings(vm, data.now)) {
     return { severity: null, reasons: [] };
   }
 
-  const reasons: Array<ResourceAttentionText> = [];
-  const severities: Array<ResourceAttentionSeverity> = [];
-  const sinces: Array<Date | null> = [];
+  /*
+   * What vCenter reports as critical on the VM is a warning here: one VM's
+   * trouble, whatever the VM is doing - vSphere HA could not start it again,
+   * say, and it is off. Before the rules' own warnings, after a VM whose
+   * memory the host swaps out.
+   */
+  const findings: Array<VMwareFinding> = getVMwareProblemFindings(
+    readVMwareProblemReport(vm),
+  )
+    .filter((finding: VMwareFinding): boolean => {
+      return finding.severity === ResourceAttentionSeverity.Critical;
+    })
+    .map((finding: VMwareFinding): VMwareFinding => {
+      return { ...finding, severity: ResourceAttentionSeverity.Warning };
+    });
+
+  if (
+    vm.isTemplate === true ||
+    vm.isPoweredOn !== true ||
+    isVMwareVirtualMachineDisconnected(data)
+  ) {
+    return toVMwareAssessment(findings);
+  }
+
   const ballooned: number | null = toVMwareNumber(vm.memoryBalloonedBytes);
   const ready: number | null = toVMwareNumber(vm.cpuReadinessPercent);
   const readings: Array<VMwareHealthReading> = readVMwareHealthReadings(
@@ -1003,9 +1451,11 @@ export function assessVMwareVirtualMachine(data: {
     readings,
   });
   if (swap.severity) {
-    reasons.push(...swap.reasons);
-    severities.push(swap.severity);
-    sinces.push(swap.since || null);
+    findings.push({
+      severity: swap.severity,
+      reason: swap.reasons[0]!,
+      since: swap.since,
+    });
   }
   const balloonCheck: VMwareRuleCheck = checkVMwareRule({
     rules,
@@ -1016,12 +1466,14 @@ export function assessVMwareVirtualMachine(data: {
     field: "bl",
   });
   if (balloonCheck.isPast) {
-    reasons.push({
-      text: REASON_BALLOONED,
-      values: { amount: formatVMwareReasonBytes(ballooned!) },
+    findings.push({
+      severity: ResourceAttentionSeverity.Warning,
+      reason: {
+        text: REASON_BALLOONED,
+        values: { amount: formatVMwareReasonBytes(ballooned!) },
+      },
+      since: balloonCheck.since,
     });
-    severities.push(ResourceAttentionSeverity.Warning);
-    sinces.push(balloonCheck.since);
   }
   const readyCheck: VMwareRuleCheck = checkVMwareRule({
     rules,
@@ -1032,19 +1484,46 @@ export function assessVMwareVirtualMachine(data: {
     field: "rd",
   });
   if (readyCheck.isPast) {
-    reasons.push({
-      text: REASON_CPU_READY,
-      values: { percent: formatVMwareReasonPercent(ready!) },
+    findings.push({
+      severity: ResourceAttentionSeverity.Warning,
+      reason: {
+        text: REASON_CPU_READY,
+        values: { percent: formatVMwareReasonPercent(ready!) },
+      },
+      since: readyCheck.since,
     });
-    severities.push(ResourceAttentionSeverity.Warning);
-    sinces.push(readyCheck.since);
   }
 
-  return {
-    severity: mergeResourceAttentionSeverity(severities),
-    reasons: reasons,
-    since: earliestOf(sinces),
-  };
+  return toVMwareAssessment(findings);
+}
+
+/*
+ * What vCenter reports on a datastore besides how full it is: that has rules
+ * of its own here, at the lines the project chose.
+ */
+export function assessVMwareDatastoreProblems(data: {
+  datastore: VMwareResource;
+  now: Date;
+}): VMwareAssessment {
+  return toVMwareAssessment(getVMwareDatastoreProblemFindings(data));
+}
+
+function getVMwareDatastoreProblemFindings(data: {
+  datastore: VMwareResource;
+  now: Date;
+}): Array<VMwareFinding> {
+  const report: VMwareProblemReport | null = readVMwareProblemReport(
+    data.datastore,
+  );
+  if (!report || !hasFreshVMwareReadings(data.datastore, data.now)) {
+    return [];
+  }
+  return getVMwareProblemFindings(report, [
+    {
+      alarm: VMwareDefaultAlarm.DatastoreUsageOnDisk,
+      percent: getVMwareDatastorePercent(data.datastore),
+    },
+  ]);
 }
 
 export function assessVMwareDatastore(data: {
@@ -1056,9 +1535,11 @@ export function assessVMwareDatastore(data: {
   if (!hasFreshVMwareReadings(data.datastore, data.now)) {
     return { severity: null, reasons: [] };
   }
+  const problems: Array<VMwareFinding> =
+    getVMwareDatastoreProblemFindings(data);
   const percent: number | null = getVMwareDatastorePercent(data.datastore);
   if (percent === null) {
-    return { severity: null, reasons: [] };
+    return toVMwareAssessment(problems);
   }
   const reason: ResourceAttentionText = {
     text: REASON_PERCENT_FULL,
@@ -1076,11 +1557,14 @@ export function assessVMwareDatastore(data: {
     field: "disk",
   });
   if (critical.isPast) {
-    return {
-      severity: ResourceAttentionSeverity.Critical,
-      reasons: [reason],
-      since: critical.since || undefined,
-    };
+    return toVMwareAssessment([
+      {
+        severity: ResourceAttentionSeverity.Critical,
+        reason: reason,
+        since: critical.since,
+      },
+      ...problems,
+    ]);
   }
   const warning: VMwareRuleCheck = checkVMwareRule({
     rules,
@@ -1091,13 +1575,16 @@ export function assessVMwareDatastore(data: {
     field: "disk",
   });
   if (warning.isPast) {
-    return {
-      severity: ResourceAttentionSeverity.Warning,
-      reasons: [reason],
-      since: warning.since || undefined,
-    };
+    return toVMwareAssessment([
+      {
+        severity: ResourceAttentionSeverity.Warning,
+        reason: reason,
+        since: warning.since,
+      },
+      ...problems,
+    ]);
   }
-  return { severity: null, reasons: [] };
+  return toVMwareAssessment(problems);
 }
 
 /*
@@ -1342,17 +1829,25 @@ export function assessVMwareCluster(data: {
   datacenters: Array<VMwareResource>;
   now: Date;
 }): VMwareAssessment {
+  return toVMwareAssessment(getVMwareClusterFindings(data));
+}
+
+function getVMwareClusterFindings(data: {
+  cluster: VMwareResource;
+  hosts: Array<VMwareResource>;
+  datacenters: Array<VMwareResource>;
+  now: Date;
+}): Array<VMwareFinding> {
   if (!hasFreshVMwareReadings(data.cluster, data.now)) {
-    return { severity: null, reasons: [] };
+    return [];
   }
-  const reasons: Array<ResourceAttentionText> = [];
+  const findings: Array<VMwareFinding> = [];
   const notEffective: number = getVMwareClusterUnexplainedNotEffective(data);
 
   if (notEffective > 0) {
-    reasons.push({
-      text: REASON_HOSTS_NOT_EFFECTIVE.other,
-      values: { count: String(notEffective) },
-      plural: { one: REASON_HOSTS_NOT_EFFECTIVE.one, count: notEffective },
+    findings.push({
+      severity: ResourceAttentionSeverity.Warning,
+      reason: countedReason(REASON_HOSTS_NOT_EFFECTIVE, notEffective),
     });
   }
 
@@ -1363,13 +1858,16 @@ export function assessVMwareCluster(data: {
     now: data.now,
   });
   if (headroom && !headroom.canLoseAHost) {
-    reasons.push({ text: REASON_CANNOT_LOSE_A_HOST });
+    findings.push({
+      severity: ResourceAttentionSeverity.Warning,
+      reason: { text: REASON_CANNOT_LOSE_A_HOST },
+    });
   }
 
-  return {
-    severity: reasons.length > 0 ? ResourceAttentionSeverity.Warning : null,
-    reasons: reasons,
-  };
+  return [
+    ...findings,
+    ...getVMwareProblemFindings(readVMwareProblemReport(data.cluster)),
+  ];
 }
 
 /*
@@ -1386,10 +1884,10 @@ export function assessVMwareClusterWithHosts(data: {
   datacenters: Array<VMwareResource>;
   now: Date;
 }): VMwareAssessment {
-  const own: VMwareAssessment = assessVMwareCluster(data);
   if (!hasFreshVMwareReadings(data.cluster, data.now)) {
-    return own;
+    return { severity: null, reasons: [] };
   }
+  const own: Array<VMwareFinding> = getVMwareClusterFindings(data);
   const notResponding: number = getVMwareHostsOfCluster(
     data.hosts,
     data.cluster,
@@ -1403,133 +1901,319 @@ export function assessVMwareClusterWithHosts(data: {
     );
   }).length;
 
-  if (notResponding === 0) {
-    return own;
-  }
-
-  const severities: Array<ResourceAttentionSeverity> = [
-    ResourceAttentionSeverity.Critical,
-  ];
-  if (own.severity) {
-    severities.push(own.severity);
-  }
-  return {
-    severity: mergeResourceAttentionSeverity(severities),
-    reasons: [
-      {
-        text: REASON_HOSTS_NOT_RESPONDING.other,
-        values: { count: String(notResponding) },
-        plural: { one: REASON_HOSTS_NOT_RESPONDING.one, count: notResponding },
-      },
-      ...own.reasons,
-    ],
-  };
+  return toVMwareAssessment(
+    notResponding === 0
+      ? own
+      : [
+          {
+            severity: ResourceAttentionSeverity.Critical,
+            reason: countedReason(REASON_HOSTS_NOT_RESPONDING, notResponding),
+          },
+          ...own,
+        ],
+  );
 }
 
 /*
- * What a datacenter's counts say beyond what its hosts' own rows say: hosts
- * vCenter lost contact with that no host row names (a host row with no
- * usage says it itself), hosts with a critical alarm for another reason
- * (a host vCenter cannot reach has its critical "connection" alarm), hosts
- * with a warning alarm, VMs and clusters with a critical alarm.
+ * The parts of one kind and severity in a datacenter that Needs attention
+ * lists for what vCenter reports on them: how many it names, and how many it
+ * leaves to the datacenter's row to count (VMWARE_PROBLEM_PARTS_NAMED).
+ */
+export interface VMwareListedParts {
+  named: number;
+  folded: number;
+}
+
+export interface VMwareDatacenterListedParts {
+  criticalHosts?: VMwareListedParts | undefined;
+  warningHosts?: VMwareListedParts | undefined;
+  criticalVirtualMachines?: VMwareListedParts | undefined;
+}
+
+// The parts of a kind in a datacenter whose own report may still be judged.
+function getVMwareReportingPartsOf(data: {
+  rows: Array<VMwareResource>;
+  kind: VMwareResourceKind;
+  datacenter: VMwareResource;
+  now: Date;
+}): Array<VMwareResource> {
+  const name: string = getVMwareDisplayName(data.datacenter);
+  return data.rows.filter((row: VMwareResource): boolean => {
+    return (
+      row.kind === data.kind &&
+      sameName(row.datacenterName, name) &&
+      hasFreshVMwareReadings(row, data.now)
+    );
+  });
+}
+
+function hasCriticalVMwareProblem(row: VMwareResource): boolean {
+  return (readVMwareProblemReport(row)?.criticalCount || 0) > 0;
+}
+
+/*
+ * How many parts of a datacenter vCenter marks that no part's own row says
+ * (#21623): its counts, less the parts whose rows name a problem or say that
+ * vCenter cannot reach them. All of them where the agent or probe says
+ * nothing per part; none where a probe names each.
+ */
+export interface VMwareUnnamedParts {
+  notRespondingHosts: number;
+  criticalHosts: number;
+  warningHosts: number;
+  criticalVirtualMachines: number;
+  criticalClusters: number;
+}
+
+export function getVMwareUnnamedParts(data: {
+  datacenter: VMwareResource;
+  hosts: Array<VMwareResource>;
+  virtualMachines?: Array<VMwareResource> | undefined;
+  clusters?: Array<VMwareResource> | undefined;
+  now: Date;
+}): VMwareUnnamedParts {
+  const datacenter: VMwareResource = data.datacenter;
+  if (!hasFreshVMwareReadings(datacenter, data.now)) {
+    return {
+      notRespondingHosts: 0,
+      criticalHosts: 0,
+      warningHosts: 0,
+      criticalVirtualMachines: 0,
+      criticalClusters: 0,
+    };
+  }
+
+  // What is left of a count once `named` of it are told on their own rows.
+  const left: (value: unknown, named: number) => number = (
+    value: unknown,
+    named: number,
+  ): number => {
+    return Math.max(0, Math.trunc(toVMwareNumber(value) ?? 0) - named);
+  };
+  const reportingOf: (
+    rows: Array<VMwareResource> | undefined,
+    kind: VMwareResourceKind,
+  ) => Array<VMwareResource> = (
+    rows: Array<VMwareResource> | undefined,
+    kind: VMwareResourceKind,
+  ): Array<VMwareResource> => {
+    return getVMwareReportingPartsOf({
+      rows: rows || [],
+      kind: kind,
+      datacenter: datacenter,
+      now: data.now,
+    });
+  };
+
+  let notResponding: number = 0;
+  let critical: number = 0;
+  let warning: number = 0;
+  for (const host of reportingOf(data.hosts, VMwareResourceKind.Host)) {
+    const isNotResponding: boolean =
+      getVMwareHostState({
+        host: host,
+        datacenter: datacenter,
+        now: data.now,
+      }) === VMwareHostState.NotResponding;
+    if (isNotResponding) {
+      notResponding++;
+    }
+    // vCenter marks a host it cannot reach red for that alone.
+    if (isNotResponding || hasCriticalVMwareProblem(host)) {
+      critical++;
+    } else if ((readVMwareProblemReport(host)?.warningCount || 0) > 0) {
+      warning++;
+    }
+  }
+
+  const unnamedNotResponding: number = left(
+    datacenter.notRespondingHostCount,
+    notResponding,
+  );
+  return {
+    notRespondingHosts: unnamedNotResponding,
+    criticalHosts: left(
+      datacenter.criticalHostCount,
+      critical + unnamedNotResponding,
+    ),
+    warningHosts: left(datacenter.warningHostCount, warning),
+    criticalVirtualMachines: left(
+      datacenter.criticalVmCount,
+      reportingOf(
+        data.virtualMachines,
+        VMwareResourceKind.VirtualMachine,
+      ).filter(hasCriticalVMwareProblem).length,
+    ),
+    criticalClusters: left(
+      datacenter.criticalClusterCount,
+      reportingOf(data.clusters, VMwareResourceKind.Cluster).filter(
+        hasCriticalVMwareProblem,
+      ).length,
+    ),
+  };
+}
+
+// The lists whose parts vCenter may mark without the row saying so.
+export type VMwareUnnamedPartKind =
+  | VMwareResourceKind.Host
+  | VMwareResourceKind.VirtualMachine
+  | VMwareResourceKind.Cluster;
+
+/*
+ * The parts of a list vCenter reports a problem on: how many no row names -
+ * what the list says above its rows, so nobody looks for the hosts Needs
+ * attention counted among the ones that seem well (#21623) - and how many
+ * the rows do.
+ */
+export function countVMwareMarkedParts(data: {
+  kind: VMwareUnnamedPartKind;
+  rows: Array<VMwareResource>;
+  datacenters: Array<VMwareResource>;
+  now: Date;
+}): { unnamed: number; named: number } {
+  let unnamed: number = 0;
+  for (const datacenter of data.datacenters) {
+    const parts: VMwareUnnamedParts = getVMwareUnnamedParts({
+      datacenter: datacenter,
+      hosts: data.rows,
+      virtualMachines: data.rows,
+      clusters: data.rows,
+      now: data.now,
+    });
+    switch (data.kind) {
+      case VMwareResourceKind.VirtualMachine:
+        unnamed += parts.criticalVirtualMachines;
+        break;
+      case VMwareResourceKind.Cluster:
+        unnamed += parts.criticalClusters;
+        break;
+      default:
+        unnamed += parts.criticalHosts + parts.warningHosts;
+    }
+  }
+
+  const named: number = data.rows.filter((row: VMwareResource): boolean => {
+    const report: VMwareProblemReport | null = readVMwareProblemReport(row);
+    return (
+      report !== null &&
+      hasFreshVMwareReadings(row, data.now) &&
+      report.criticalCount + report.warningCount > 0
+    );
+  }).length;
+
+  return { unnamed: unnamed, named: named };
+}
+
+/*
+ * What a datacenter's counts say beyond what its parts' own rows say
+ * (getVMwareUnnamedParts), and the parts Needs attention counts on its row
+ * because it names enough like them: hosts vCenter lost contact with, hosts,
+ * VMs and clusters it reports a critical problem on, hosts with a warning.
  */
 export function getVMwareDatacenterFindings(data: {
   datacenter: VMwareResource;
   hosts: Array<VMwareResource>;
+  virtualMachines?: Array<VMwareResource> | undefined;
+  clusters?: Array<VMwareResource> | undefined;
+  listed?: VMwareDatacenterListedParts | undefined;
   now: Date;
 }): Array<VMwareDatacenterFinding> {
-  const datacenter: VMwareResource = data.datacenter;
-  if (!hasFreshVMwareReadings(datacenter, data.now)) {
-    return [];
-  }
+  const unnamed: VMwareUnnamedParts = getVMwareUnnamedParts(data);
 
-  const count: (value: unknown) => number = (value: unknown): number => {
-    return Math.max(0, Math.trunc(toVMwareNumber(value) ?? 0));
+  /*
+   * "4 hosts with a critical problem" - or "4 more", where Needs attention
+   * names some hosts with one.
+   */
+  const toFinding: (finding: {
+    severity: ResourceAttentionSeverity;
+    count: number;
+    reason: CountedReason;
+    more?: CountedReason;
+    listed?: VMwareListedParts | undefined;
+  }) => Array<VMwareFinding> = (finding: {
+    severity: ResourceAttentionSeverity;
+    count: number;
+    reason: CountedReason;
+    more?: CountedReason;
+    listed?: VMwareListedParts | undefined;
+  }): Array<VMwareFinding> => {
+    const count: number = finding.count + (finding.listed?.folded || 0);
+    if (count === 0) {
+      return [];
+    }
+    return [
+      {
+        severity: finding.severity,
+        reason: countedReason(
+          finding.more && (finding.listed?.named || 0) > 0
+            ? finding.more
+            : finding.reason,
+          count,
+        ),
+      },
+    ];
   };
 
-  const name: string = getVMwareDisplayName(datacenter);
-  const namedNotResponding: number = data.hosts.filter(
-    (host: VMwareResource): boolean => {
-      return (
-        host.kind === VMwareResourceKind.Host &&
-        sameName(host.datacenterName, name) &&
-        getVMwareHostState({
-          host: host,
-          datacenter: datacenter,
-          now: data.now,
-        }) === VMwareHostState.NotResponding
-      );
-    },
-  ).length;
-
-  const notResponding: number = count(datacenter.notRespondingHostCount);
-  const unnamedNotResponding: number = Math.max(
-    0,
-    notResponding - namedNotResponding,
-  );
-  const otherCriticalHosts: number = Math.max(
-    0,
-    count(datacenter.criticalHostCount) - notResponding,
-  );
-  const warningHosts: number = count(datacenter.warningHostCount);
-  const criticalVms: number = count(datacenter.criticalVmCount);
-  const criticalClusters: number = count(datacenter.criticalClusterCount);
-
-  const plural: (
-    template: { one: string; other: string },
-    value: number,
-  ) => ResourceAttentionText = (
-    template: { one: string; other: string },
-    value: number,
-  ): ResourceAttentionText => {
-    return {
-      text: template.other,
-      values: { count: String(value) },
-      plural: { one: template.one, count: value },
-    };
-  };
-
-  const findings: Array<VMwareDatacenterFinding> = [];
-
-  const hostReasons: Array<ResourceAttentionText> = [];
-  const hostSeverities: Array<ResourceAttentionSeverity> = [];
-  if (unnamedNotResponding > 0) {
-    hostReasons.push(plural(REASON_HOSTS_NOT_RESPONDING, unnamedNotResponding));
-    hostSeverities.push(ResourceAttentionSeverity.Critical);
-  }
-  if (otherCriticalHosts > 0) {
-    hostReasons.push(plural(REASON_HOSTS_CRITICAL_ALARM, otherCriticalHosts));
-    hostSeverities.push(ResourceAttentionSeverity.Critical);
-  }
-  if (warningHosts > 0) {
-    hostReasons.push(plural(REASON_HOSTS_WARNING_ALARM, warningHosts));
-    hostSeverities.push(ResourceAttentionSeverity.Warning);
-  }
-  if (hostReasons.length > 0) {
-    findings.push({
+  const groups: Array<{
+    group: VMwareDatacenterGroup;
+    findings: Array<VMwareFinding>;
+  }> = [
+    {
       group: "hosts",
-      severity: mergeResourceAttentionSeverity(hostSeverities),
-      reasons: hostReasons,
-    });
-  }
-
-  if (criticalVms > 0) {
-    findings.push({
+      findings: [
+        ...toFinding({
+          severity: ResourceAttentionSeverity.Critical,
+          count: unnamed.notRespondingHosts,
+          reason: REASON_HOSTS_NOT_RESPONDING,
+        }),
+        ...toFinding({
+          severity: ResourceAttentionSeverity.Critical,
+          count: unnamed.criticalHosts,
+          reason: REASON_HOSTS_CRITICAL_PROBLEM,
+          more: REASON_MORE_HOSTS_CRITICAL_PROBLEM,
+          listed: data.listed?.criticalHosts,
+        }),
+        ...toFinding({
+          severity: ResourceAttentionSeverity.Warning,
+          count: unnamed.warningHosts,
+          reason: REASON_HOSTS_WARNING,
+          more: REASON_MORE_HOSTS_WARNING,
+          listed: data.listed?.warningHosts,
+        }),
+      ],
+    },
+    {
       group: "virtual-machines",
-      severity: ResourceAttentionSeverity.Warning,
-      reasons: [plural(REASON_VMS_CRITICAL_ALARM, criticalVms)],
-    });
-  }
-
-  if (criticalClusters > 0) {
-    findings.push({
+      findings: toFinding({
+        severity: ResourceAttentionSeverity.Warning,
+        count: unnamed.criticalVirtualMachines,
+        reason: REASON_VMS_CRITICAL_PROBLEM,
+        more: REASON_MORE_VMS_CRITICAL_PROBLEM,
+        listed: data.listed?.criticalVirtualMachines,
+      }),
+    },
+    {
       group: "clusters",
-      severity: ResourceAttentionSeverity.Critical,
-      reasons: [plural(REASON_CLUSTERS_CRITICAL_ALARM, criticalClusters)],
-    });
-  }
+      findings: toFinding({
+        severity: ResourceAttentionSeverity.Critical,
+        count: unnamed.criticalClusters,
+        reason: REASON_CLUSTERS_CRITICAL_PROBLEM,
+      }),
+    },
+  ];
 
-  return findings;
+  return groups
+    .filter((entry: { findings: Array<VMwareFinding> }): boolean => {
+      return entry.findings.length > 0;
+    })
+    .map(
+      (entry: {
+        group: VMwareDatacenterGroup;
+        findings: Array<VMwareFinding>;
+      }): VMwareDatacenterFinding => {
+        return { group: entry.group, ...toVMwareAssessment(entry.findings) };
+      },
+    );
 }
 
 // ---- What each part shows ---------------------------------------------------
@@ -1542,6 +2226,13 @@ function toneOf(severity: ResourceAttentionSeverity | null): ResourcePartTone {
     return "warning";
   }
   return "positive";
+}
+
+// A part that is off, or not judged: gray, unless vCenter reports a problem.
+function quietToneOf(
+  severity: ResourceAttentionSeverity | null,
+): ResourcePartTone {
+  return severity ? toneOf(severity) : "neutral";
 }
 
 function notReportingStatus(): ResourcePartStatus {
@@ -1577,25 +2268,25 @@ export function getVMwareHostStatus(data: {
     case VMwareHostState.PoweredOff:
       return {
         label: STATUS_POWERED_OFF,
-        tone: "neutral",
+        tone: quietToneOf(assessVMwareHost(data).severity),
         description: DESCRIPTION_POWERED_OFF,
       };
     case VMwareHostState.Standby:
       return {
         label: STATUS_STANDBY,
-        tone: "neutral",
+        tone: quietToneOf(assessVMwareHost(data).severity),
         description: DESCRIPTION_STANDBY,
       };
     case VMwareHostState.PoweredOffOrStandby:
       return {
         label: STATUS_POWERED_OFF_OR_STANDBY,
-        tone: "neutral",
+        tone: quietToneOf(assessVMwareHost(data).severity),
         description: DESCRIPTION_POWERED_OFF_OR_STANDBY,
       };
     case VMwareHostState.NoUsage:
       return {
         label: STATUS_NO_USAGE,
-        tone: "warning",
+        tone: toneOf(assessVMwareHost(data).severity),
         description: DESCRIPTION_NO_USAGE,
       };
     default:
@@ -1615,8 +2306,10 @@ export function getVMwareVirtualMachineStatus(data: {
   rules?: VMwareHealthRulesInput | undefined;
 }): ResourcePartStatus {
   const vm: VMwareResource = data.vm;
+  const severity: ResourceAttentionSeverity | null =
+    assessVMwareVirtualMachine(data).severity;
   if (vm.isTemplate === true) {
-    return { label: STATUS_TEMPLATE, tone: "neutral" };
+    return { label: STATUS_TEMPLATE, tone: quietToneOf(severity) };
   }
   if (!toVMwareDate(vm.metricsUpdatedAt)) {
     return noDataYetStatus();
@@ -1627,20 +2320,17 @@ export function getVMwareVirtualMachineStatus(data: {
   if (isVMwareVirtualMachineDisconnected(data)) {
     return {
       label: STATUS_DISCONNECTED,
-      tone: "neutral",
+      tone: quietToneOf(severity),
       description: DESCRIPTION_VM_DISCONNECTED,
     };
   }
   if (vm.isPoweredOn === false) {
-    return { label: STATUS_POWERED_OFF, tone: "neutral" };
+    return { label: STATUS_POWERED_OFF, tone: quietToneOf(severity) };
   }
   if (vm.isPoweredOn !== true) {
     return noDataYetStatus();
   }
-  return {
-    label: STATUS_RUNNING,
-    tone: toneOf(assessVMwareVirtualMachine(data).severity),
-  };
+  return { label: STATUS_RUNNING, tone: toneOf(severity) };
 }
 
 export function getVMwareDatastoreStatus(data: {
@@ -1655,14 +2345,32 @@ export function getVMwareDatastoreStatus(data: {
     return notReportingStatus();
   }
   const percent: number | null = getVMwareDatastorePercent(data.datastore);
+  const severity: ResourceAttentionSeverity | null =
+    assessVMwareDatastore(data).severity;
   if (percent === null) {
-    return noDataYetStatus();
+    return { ...noDataYetStatus(), tone: quietToneOf(severity) };
   }
   return {
     label: STATUS_PERCENT_USED,
     values: { percent: formatVMwareReasonPercent(percent) },
-    tone: toneOf(assessVMwareDatastore(data).severity),
+    tone: toneOf(severity),
   };
+}
+
+/*
+ * A part that has no state of its own, by what needs attention on it: a
+ * cluster, and a datastore beside its bar in a list.
+ */
+export function getVMwareHealthStatusOf(
+  severity: ResourceAttentionSeverity | null,
+): ResourcePartStatus {
+  if (severity === ResourceAttentionSeverity.Critical) {
+    return { label: STATUS_UNHEALTHY, tone: "danger" };
+  }
+  if (severity === ResourceAttentionSeverity.Warning) {
+    return { label: STATUS_DEGRADED, tone: "warning" };
+  }
+  return { label: STATUS_HEALTHY, tone: "positive" };
 }
 
 export function getVMwareClusterStatus(data: {
@@ -1677,15 +2385,7 @@ export function getVMwareClusterStatus(data: {
   if (!hasFreshVMwareReadings(data.cluster, data.now)) {
     return notReportingStatus();
   }
-  const severity: ResourceAttentionSeverity | null =
-    assessVMwareClusterWithHosts(data).severity;
-  if (severity === ResourceAttentionSeverity.Critical) {
-    return { label: STATUS_UNHEALTHY, tone: "danger" };
-  }
-  if (severity === ResourceAttentionSeverity.Warning) {
-    return { label: STATUS_DEGRADED, tone: "warning" };
-  }
-  return { label: STATUS_HEALTHY, tone: "positive" };
+  return getVMwareHealthStatusOf(assessVMwareClusterWithHosts(data).severity);
 }
 
 // ---- Needs attention ---------------------------------------------------------
@@ -1759,8 +2459,154 @@ const DATACENTER_GROUP_LIST_KINDS: Record<
 };
 
 /*
+ * How many hosts, or VMs, of one datacenter Needs attention names for
+ * nothing but what vCenter reports on them, at one severity. SSH left on
+ * marks every host of a vCenter yellow, and two hundred rows that say so
+ * bury the one that matters: the rest are counted on the datacenter's row,
+ * which opens the list where they come first. Never one alone: it takes no
+ * more room named.
+ */
+export const VMWARE_PROBLEM_PARTS_NAMED: number = 3;
+
+/*
+ * Why, as a row of Needs attention says it: every finding of our rules, a
+ * word or two each, and the worst of what vCenter reports, whose names are
+ * as long as somebody wrote them. The part's own page lists them all.
+ */
+function getVMwareAttentionReasons(
+  assessment: VMwareAssessment,
+): Array<ResourceAttentionText> {
+  const others: Array<ResourceAttentionText> = (
+    assessment.vcenter?.reasons || []
+  ).slice(1);
+  if (others.length === 0) {
+    return assessment.reasons;
+  }
+  return [
+    ...assessment.reasons.filter((reason: ResourceAttentionText): boolean => {
+      return !others.includes(reason);
+    }),
+    countedReason(REASON_MORE, others.length),
+  ];
+}
+
+// A part Needs attention may list, before some are left to a count.
+interface VMwareAttentionEntry {
+  row: VMwareResource;
+  assessment: VMwareAssessment;
+  item: ResourceAttentionItem;
+  isFolded: boolean;
+}
+
+/*
+ * Marks the parts the datacenter's row counts instead (see
+ * VMWARE_PROBLEM_PARTS_NAMED). `entries` are of one datacenter.
+ */
+function foldAlikeEntries(entries: Array<VMwareAttentionEntry>): void {
+  for (const kind of [
+    VMwareResourceKind.Host,
+    VMwareResourceKind.VirtualMachine,
+  ]) {
+    for (const severity of [
+      ResourceAttentionSeverity.Critical,
+      ResourceAttentionSeverity.Warning,
+    ]) {
+      const alike: Array<VMwareAttentionEntry> = entries.filter(
+        (entry: VMwareAttentionEntry): boolean => {
+          return (
+            entry.row.kind === kind &&
+            entry.assessment.severity === severity &&
+            // Nothing but what vCenter reports.
+            entry.assessment.vcenter?.reasons.length ===
+              entry.assessment.reasons.length
+          );
+        },
+      );
+      if (alike.length <= VMWARE_PROBLEM_PARTS_NAMED + 1) {
+        continue;
+      }
+      const namedKeys: Set<string> = new Set(
+        sortResourceAttention(
+          alike.map((entry: VMwareAttentionEntry): ResourceAttentionItem => {
+            return entry.item;
+          }),
+        )
+          .slice(0, VMWARE_PROBLEM_PARTS_NAMED)
+          .map((item: ResourceAttentionItem): string => {
+            return item.key;
+          }),
+      );
+      for (const entry of alike) {
+        entry.isFolded = !namedKeys.has(entry.item.key);
+      }
+    }
+  }
+}
+
+// How many parts of a kind and severity are named for vCenter's report, and how many counted.
+function countListedParts(
+  entries: Array<VMwareAttentionEntry>,
+  kind: VMwareResourceKind,
+  severity: ResourceAttentionSeverity,
+): VMwareListedParts {
+  const listed: VMwareListedParts = { named: 0, folded: 0 };
+  for (const entry of entries) {
+    if (
+      entry.row.kind === kind &&
+      entry.assessment.vcenter?.severity === severity
+    ) {
+      if (entry.isFolded) {
+        listed.folded++;
+      } else {
+        listed.named++;
+      }
+    }
+  }
+  return listed;
+}
+
+/*
+ * The rows in the order they are read: the most urgent first
+ * (sortResourceAttention), and a datacenter's "12 more hosts" right after
+ * the last of the hosts it adds to, never before them.
+ */
+function sortVMwareAttention(
+  items: Array<ResourceAttentionItem>,
+  // The key of a datacenter's row -> the keys of the parts named beside it.
+  namedBeside: Map<string, Set<string>>,
+): Array<ResourceAttentionItem> {
+  const sorted: Array<ResourceAttentionItem> = sortResourceAttention(
+    items,
+    VMWARE_ATTENTION_KIND_ORDER,
+  );
+  for (const [key, namedKeys] of namedBeside) {
+    const from: number = sorted.findIndex(
+      (item: ResourceAttentionItem): boolean => {
+        return item.key === key;
+      },
+    );
+    const counts: ResourceAttentionItem | undefined = sorted[from];
+    if (!counts) {
+      continue;
+    }
+    let lastNamed: number = -1;
+    sorted.forEach((item: ResourceAttentionItem, index: number): void => {
+      if (item.severity === counts.severity && namedKeys.has(item.key)) {
+        lastNamed = index;
+      }
+    });
+    if (lastNamed > from) {
+      sorted.splice(from, 1);
+      sorted.splice(lastNamed, 0, counts);
+    }
+  }
+  return sorted;
+}
+
+/*
  * Everything in the vCenter that needs attention, most urgent first: each
- * part by its rules, and each datacenter's counts that no part's row says.
+ * part by its rules and by what vCenter reports on it, and each datacenter's
+ * counts that no part's row says.
  * `rows` is the inventory as a page read it: a page that reads only some
  * VMs (the ones that may need attention) hands those. `contextRows` are
  * read to judge the listed ones - a host's datacenter, a cluster's hosts -
@@ -1779,7 +2625,6 @@ export function getVMwareAttentionItems(data: {
    */
   rules?: VMwareHealthRulesInput | undefined;
 }): Array<ResourceAttentionItem> {
-  const items: Array<ResourceAttentionItem> = [];
   const known: Array<VMwareResource> = [
     ...data.rows,
     ...(data.contextRows || []),
@@ -1795,33 +2640,11 @@ export function getVMwareAttentionItems(data: {
     },
   );
 
+  const entries: Array<VMwareAttentionEntry> = [];
+
   for (const row of data.rows) {
     const kind: VMwareResourceKind = row.kind as VMwareResourceKind;
     const externalId: string = row.externalId || "";
-
-    if (kind === VMwareResourceKind.Datacenter) {
-      for (const finding of getVMwareDatacenterFindings({
-        datacenter: row,
-        hosts: hosts,
-        now: data.now,
-      })) {
-        if (!finding.severity) {
-          continue;
-        }
-        items.push({
-          key: `${getVMwareAttentionKey(kind, externalId)}:${finding.group}`,
-          kind: KIND_DATACENTER,
-          icon: getVMwareKindIcon(kind),
-          name: getVMwareDisplayName(row),
-          severity: finding.severity,
-          reasons: finding.reasons,
-          route: data.listRouteFor
-            ? data.listRouteFor(DATACENTER_GROUP_LIST_KINDS[finding.group])
-            : undefined,
-        });
-      }
-      continue;
-    }
 
     let assessment: VMwareAssessment;
     switch (kind) {
@@ -1864,6 +2687,7 @@ export function getVMwareAttentionItems(data: {
           rules: data.rules,
         });
         break;
+      // A datacenter's counts are judged below, beside its parts.
       default:
         continue;
     }
@@ -1872,30 +2696,125 @@ export function getVMwareAttentionItems(data: {
       continue;
     }
 
-    items.push({
-      key: getVMwareAttentionKey(kind, externalId),
-      kind: kindWordOf(kind),
-      icon: getVMwareKindIcon(kind),
-      name: getVMwareDisplayName(row),
-      detail: detailOf(row),
-      severity: assessment.severity,
-      reasons: assessment.reasons,
-      // A rule that waited says when it began to hold (#11469).
-      ...(assessment.since
-        ? { since: { at: assessment.since, template: SINCE_RULE_BEGAN } }
-        : {}),
-      route:
-        kind === VMwareResourceKind.ResourcePool
-          ? data.listRouteFor
-            ? data.listRouteFor(kind)
-            : undefined
-          : externalId
-            ? data.routeFor(kind, externalId)
-            : undefined,
+    entries.push({
+      row: row,
+      assessment: assessment,
+      isFolded: false,
+      item: {
+        key: getVMwareAttentionKey(kind, externalId),
+        kind: kindWordOf(kind),
+        icon: getVMwareKindIcon(kind),
+        name: getVMwareDisplayName(row),
+        detail: detailOf(row),
+        severity: assessment.severity,
+        reasons: getVMwareAttentionReasons(assessment),
+        // A rule that waited says when it began to hold (#11469).
+        ...(assessment.since
+          ? { since: { at: assessment.since, template: SINCE_RULE_BEGAN } }
+          : {}),
+        route:
+          kind === VMwareResourceKind.ResourcePool
+            ? data.listRouteFor
+              ? data.listRouteFor(kind)
+              : undefined
+            : externalId
+              ? data.routeFor(kind, externalId)
+              : undefined,
+      },
     });
   }
 
-  return sortResourceAttention(items, VMWARE_ATTENTION_KIND_ORDER);
+  const countItems: Array<ResourceAttentionItem> = [];
+  const namedBeside: Map<string, Set<string>> = new Map();
+
+  for (const datacenter of data.rows) {
+    if (datacenter.kind !== VMwareResourceKind.Datacenter) {
+      continue;
+    }
+    const name: string = getVMwareDisplayName(datacenter);
+    const inside: Array<VMwareAttentionEntry> = entries.filter(
+      (entry: VMwareAttentionEntry): boolean => {
+        return sameName(entry.row.datacenterName, name);
+      },
+    );
+    // Counted on a row that opens the list where they are, or not at all.
+    if (data.listRouteFor && hasFreshVMwareReadings(datacenter, data.now)) {
+      foldAlikeEntries(inside);
+    }
+
+    for (const finding of getVMwareDatacenterFindings({
+      datacenter: datacenter,
+      hosts: hosts,
+      virtualMachines: data.rows,
+      clusters: data.rows,
+      listed: {
+        criticalHosts: countListedParts(
+          inside,
+          VMwareResourceKind.Host,
+          ResourceAttentionSeverity.Critical,
+        ),
+        warningHosts: countListedParts(
+          inside,
+          VMwareResourceKind.Host,
+          ResourceAttentionSeverity.Warning,
+        ),
+        criticalVirtualMachines: countListedParts(
+          inside,
+          VMwareResourceKind.VirtualMachine,
+          ResourceAttentionSeverity.Warning,
+        ),
+      },
+      now: data.now,
+    })) {
+      if (!finding.severity) {
+        continue;
+      }
+      const listKind: VMwareResourceKind =
+        DATACENTER_GROUP_LIST_KINDS[finding.group];
+      const key: string = `${getVMwareAttentionKey(
+        VMwareResourceKind.Datacenter,
+        datacenter.externalId || "",
+      )}:${finding.group}`;
+      countItems.push({
+        key: key,
+        kind: KIND_DATACENTER,
+        icon: getVMwareKindIcon(VMwareResourceKind.Datacenter),
+        name: name,
+        severity: finding.severity,
+        reasons: finding.reasons,
+        route: data.listRouteFor ? data.listRouteFor(listKind) : undefined,
+      });
+      namedBeside.set(
+        key,
+        new Set(
+          inside
+            .filter((entry: VMwareAttentionEntry): boolean => {
+              return (
+                entry.row.kind === listKind &&
+                entry.assessment.vcenter !== undefined
+              );
+            })
+            .map((entry: VMwareAttentionEntry): string => {
+              return entry.item.key;
+            }),
+        ),
+      );
+    }
+  }
+
+  return sortVMwareAttention(
+    [
+      ...entries
+        .filter((entry: VMwareAttentionEntry): boolean => {
+          return !entry.isFolded;
+        })
+        .map((entry: VMwareAttentionEntry): ResourceAttentionItem => {
+          return entry.item;
+        }),
+      ...countItems,
+    ],
+    namedBeside,
+  );
 }
 
 export function getVMwareHealth(

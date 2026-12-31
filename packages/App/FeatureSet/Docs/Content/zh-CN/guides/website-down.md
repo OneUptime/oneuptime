@@ -26,7 +26,7 @@ flowchart TB
 :::steps
 ### 打开引导式设置
 
-![首页询问“您想先做什么？”，已勾选“在我的网站或 API 宕机时知道”](screen:home-goal-website)
+![首页上已勾选的目标“在我的网站或 API 宕机时知道”](screen:home-goal-website)
 
 新项目的 **首页** 会先问 **您想先做什么？**：勾选 **在我的网站或 API 宕机时知道** 并点击 **继续**。然后点击 **欢迎使用 OneUptime 👋** 清单中的 **创建您的第一个监视器**。如果清单中没有这一步，请按 `Ctrl+K`（Mac 上为 `Cmd+K`），输入 `website down` 并选择 **在我的网站或 API 宕机时知道**。**监视器** 也提供它：空列表和 **工作原理** 中都有 **引导式设置**，选择 **网站** 或 **API** 后，**创建监视器** 上也会出现一行提示。也可以点击 **改为用一句话描述**：询问 AI 会打开，输入框中已写好这项任务，可以直接发送。
 
@@ -46,7 +46,7 @@ flowchart TB
 
 - 如果还没有值班策略或值班规则，你已经在 **呼叫对象** 中。点击 **添加团队成员**，添加已在项目中的人员，然后点击 **保存并继续**。这会创建 **默认值班策略**，它会在项目中每个新事件和警报发生时呼叫他们。每个人都会按其 **如何联系我** 的设置被呼叫：该链接会在新标签页中打开你自己的设置。
 - 如果已有值班策略或规则，则由项目自己的规则决定呼叫谁：点击 **继续**。
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- 作为成员，你不能设置呼叫，但监视器归你所有。**监视器状态已更改** 邮件默认关闭：如果你没有开启它，这一步会告诉你，并让你在点击 **继续** 之前就地开启；如果保持关闭，监视器的状态变化时你不会收到电子邮件。
 
 ### 给自己发送测试
 

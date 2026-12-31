@@ -152,7 +152,7 @@ RUN apk add --no-cache musl-dev gcc g++ cmake make perl linux-headers
 WORKDIR /src
 COPY ./rust /src/rust
 WORKDIR /src/rust
-RUN cargo build --release --bin oneuptime-home
+RUN cargo build --release --locked --bin oneuptime-home
 
 # ---------------------------------------------------------------------------
 # The image that ships: minimal Alpine runtime with ca-certificates, git (for

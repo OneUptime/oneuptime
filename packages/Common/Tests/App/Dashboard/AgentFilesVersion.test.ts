@@ -109,8 +109,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DockerSwarmAgent/otel-collector-config.yaml",
       "agents/DockerSwarmAgent/inventory-snapshot.sh",
     ],
-    version: "0.167.2",
-    digest: "31b3f49bda838305fafe46f98ca1ed4e48b57b36790578831ad222353ff0a896",
+    version: "0.167.4",
+    digest: "6e31dc4c177b3704650624518782585b3c588a7f5385a9680a1277710a5b62df",
   },
   /*
    * 0.165.1: the compose file hands the AI agent beside the collector its
@@ -131,8 +131,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/DatabaseAgent/docker-compose.yml",
       "agents/DatabaseAgent/configs",
     ],
-    version: "0.167.1",
-    digest: "2f4425d272115c7bac365eb86f56a1f7163abc938ada41fe78c07f257fd92802",
+    version: "0.167.2",
+    digest: "86882d7920275d9430ef3a1f6210745abec4687e67232711e12c892f8a992141",
   },
   /*
    * The Proxmox, OpenStack, Ceph and VMware agents' compose files (and
@@ -157,8 +157,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/ProxmoxAgent/docker-compose.yml",
       "agents/ProxmoxAgent/otel-collector-config.yaml",
     ],
-    version: "0.167.1",
-    digest: "ce819149b02e51de2fc65f7e59d1fc72aa6f77707abaac04e88abec9dba2f65b",
+    version: "0.167.2",
+    digest: "afd97cd9a4e85069d8184848884ebfb18c063ddaab29989fdbc83cee8cebd35e",
   },
   /*
    * The logs and traces profiles' compose files and collector configs, on
@@ -186,8 +186,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/OpenStackAgent/docker-compose.traces.yml",
       "agents/OpenStackAgent/otel-collector-traces.yaml",
     ],
-    version: "0.167.1",
-    digest: "e3df93cb00ecc2fcfefd710eaee8878a37a0ce72874e61e6d4832264eb75f9a6",
+    version: "0.167.2",
+    digest: "e25a82f0da274a1bd8c41f6b92b0b6ba486f7d39af269c9a558ab8a0121238d9",
   },
   {
     kind: AgentKind.CephAgent,
@@ -196,9 +196,14 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/CephAgent/docker-compose.yml",
       "agents/CephAgent/otel-collector-config.yaml",
     ],
-    version: "0.167.1",
-    digest: "fb83f42397ad7b3dbb7148f30f607f9ee0e01642438a66a12a02a9948bfe47aa",
+    version: "0.167.2",
+    digest: "6ef49b1172243e3b0b21f8e49be38ef647aa2ab38c34aac71de4950390e99de8",
   },
+  /*
+   * 0.167.2: how many alarms vCenter has triggered on each host and
+   * datastore (vcenter.host.alarm.count, vcenter.datastore.alarm.count,
+   * #21623).
+   */
   {
     kind: AgentKind.VMwareAgent,
     directory: "VMwareAgent",
@@ -206,8 +211,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       "agents/VMwareAgent/docker-compose.yml",
       "agents/VMwareAgent/otel-collector-config.yaml",
     ],
-    version: "0.167.1",
-    digest: "bae3806b82c0a5507e34b083c032e7ca72416b907b5950ba8cf03f8c2f2de4b3",
+    version: "0.167.3",
+    digest: "f4e324706f1bf03984a1762f2c0c4e2d21386cc106e7a5e68d3ca963dc63ef46",
   },
   /*
    * 0.165.1: NetApp ONTAP, Dell PowerStore and Dell PowerScale beside Pure
@@ -246,8 +251,8 @@ const AGENT_FILES: Array<AgentFilesPin> = [
       // Dell PowerScale's, over SNMP (#11233).
       "agents/StorageArrayAgent/otel-collector-config.powerscale.yaml",
     ],
-    version: "0.167.1",
-    digest: "a752b5c0958c996009aa6b55055d4511a6cbf1552008c83fd6be8babae69ac31",
+    version: "0.167.2",
+    digest: "a6cfd8e16bb4308563ec1ac56f2bd290926723a8be8e732e7c1033ea4f7d23ca",
   },
   /*
    * Its files first ship in 18.0.0 (17.3.0 has no XCP-ng agent), so a change
@@ -555,13 +560,13 @@ describe("a pinned-collector agent's files report the version they shipped as", 
  * is one log, where files of 0.167.0 make several logs of it.
  */
 describe("the Docker Swarm agent after #5076's config change, the task labels and the swarm's state", () => {
-  test("its files report 0.167.2 and run collector 0.167.0", () => {
+  test("its files report 0.167.4 and run collector 0.167.0", () => {
     const compose: string = fs.readFileSync(
       path.join(REPO_ROOT, "agents", "DockerSwarmAgent", "docker-compose.yml"),
       "utf8",
     );
 
-    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.167.2");
+    expect(DOCKER_SWARM_AGENT_VERSION).toBe("0.167.4");
     expect(DOCKER_SWARM_AGENT_COLLECTOR_VERSION).toBe("0.167.0");
     expect(compose).toContain(
       `image: otel/opentelemetry-collector-contrib:${DOCKER_SWARM_AGENT_COLLECTOR_VERSION}`,
@@ -571,7 +576,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
     );
   });
 
-  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - of the 0.165 line - 0.165.0 to 0.165.5 - of the 0.166 line or on 0.167.0 to 0.167.1 is told to upgrade", () => {
+  test("a Swarm on any set of files of the 0.161 line - 0.161.0 to 0.161.4 - of the 0.165 line - 0.165.0 to 0.165.5 - of the 0.166 line or on 0.167.0 to 0.167.3 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -588,6 +593,8 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.166.1",
       "0.167.0",
       "0.167.1",
+      "0.167.2",
+      "0.167.3",
     ]) {
       expect(
         getAgentVersionState({
@@ -597,7 +604,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.2",
+        latestVersion: "0.167.4",
       });
     }
   });
@@ -607,19 +614,19 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       expect(
         getAgentVersionState({
           kind: AgentKind.DockerSwarmAgent,
-          agentVersion: "0.167.2",
+          agentVersion: "0.167.4",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);
     }
   });
 
-  test("Ceph's and VMware's files report 0.167.1 on collector 0.167.0", () => {
-    expect(CEPH_AGENT_VERSION).toBe("0.167.1");
-    expect(VMWARE_AGENT_VERSION).toBe("0.167.1");
+  test("Ceph's files report 0.167.2 and VMware's 0.167.3 on collector 0.167.0", () => {
+    expect(CEPH_AGENT_VERSION).toBe("0.167.2");
+    expect(VMWARE_AGENT_VERSION).toBe("0.167.3");
   });
 
-  test("a Ceph or VMware agent on any files of collector 0.161.0, 0.165.0, 0.166.0 or 0.167.0 is told to upgrade", () => {
+  test("a Ceph or VMware agent on any earlier files of collector 0.161.0, 0.165.0, 0.166.0 or 0.167.0 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.165.0",
@@ -627,6 +634,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.166.0",
       "0.166.1",
       "0.167.0",
+      "0.167.1",
     ]) {
       expect(
         getAgentVersionState({
@@ -636,7 +644,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.1",
+        latestVersion: "0.167.2",
       });
     }
     for (const agentVersion of [
@@ -647,6 +655,8 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
       "0.166.0",
       "0.166.1",
       "0.167.0",
+      "0.167.1",
+      "0.167.2",
     ]) {
       expect(
         getAgentVersionState({
@@ -656,7 +666,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.1",
+        latestVersion: "0.167.3",
       });
     }
   });
@@ -677,7 +687,7 @@ describe("the Docker Swarm agent after #5076's config change, the task labels an
  * the deprecated batch processor into the exporter's sending_queue.batch.
  */
 describe("the Proxmox agent after #6844 reads the cluster from another node when PVE_HOST's goes down", () => {
-  test("its files report 0.167.1 and run collector 0.167.0", () => {
+  test("its files report 0.167.2 and run collector 0.167.0", () => {
     const compose: string = fs.readFileSync(
       path.join(REPO_ROOT, "agents", "ProxmoxAgent", "docker-compose.yml"),
       "utf8",
@@ -692,7 +702,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
       "utf8",
     );
 
-    expect(PROXMOX_AGENT_VERSION).toBe("0.167.1");
+    expect(PROXMOX_AGENT_VERSION).toBe("0.167.2");
     expect(PROXMOX_AGENT_COLLECTOR_VERSION).toBe("0.167.0");
     expect(compose).toContain(
       `image: otel/opentelemetry-collector-contrib:${PROXMOX_AGENT_COLLECTOR_VERSION}`,
@@ -703,7 +713,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
     );
   });
 
-  test("a cluster on any files of the 0.161 line - 0.161.0 to 0.161.2 - of the 0.165 line - 0.165.0 and 0.165.1 - of 0.166 or on 0.167.0 is told to upgrade", () => {
+  test("a cluster on any files of the 0.161 line - 0.161.0 to 0.161.2 - of the 0.165 line - 0.165.0 and 0.165.1 - of 0.166 or on 0.167.0 to 0.167.1 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -713,6 +723,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
       "0.166.0",
       "0.166.1",
       "0.167.0",
+      "0.167.1",
     ]) {
       expect(
         getAgentVersionState({
@@ -722,7 +733,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.1",
+        latestVersion: "0.167.2",
       });
     }
   });
@@ -732,7 +743,7 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
       expect(
         getAgentVersionState({
           kind: AgentKind.ProxmoxAgent,
-          agentVersion: "0.167.1",
+          agentVersion: "0.167.2",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);
@@ -757,8 +768,8 @@ describe("the Proxmox agent after #6844 reads the cluster from another node when
  * the deprecated batch processor into the exporter's sending_queue.batch.
  */
 describe("the Database agent after its readings of Galera and Data Observability's settings", () => {
-  test("its files report 0.167.1 and run collector 0.167.0", () => {
-    expect(DATABASE_AGENT_VERSION).toBe("0.167.1");
+  test("its files report 0.167.2 and run collector 0.167.0", () => {
+    expect(DATABASE_AGENT_VERSION).toBe("0.167.2");
     expect(AGENT_KINDS[AgentKind.DatabaseAgent].collectorVersion).toBe(
       "0.167.0",
     );
@@ -789,7 +800,7 @@ describe("the Database agent after its readings of Galera and Data Observability
     }
   });
 
-  test("an agent on any files of the 0.161 line - 0.161.0 to 0.161.2 - of the 0.165 line - 0.165.0 to 0.165.3 - of 0.166 or on 0.167.0 is told to upgrade", () => {
+  test("an agent on any files of the 0.161 line - 0.161.0 to 0.161.2 - of the 0.165 line - 0.165.0 to 0.165.3 - of 0.166 or on 0.167.0 to 0.167.1 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.161.1",
@@ -801,6 +812,7 @@ describe("the Database agent after its readings of Galera and Data Observability
       "0.166.0",
       "0.166.1",
       "0.167.0",
+      "0.167.1",
     ]) {
       expect(
         getAgentVersionState({
@@ -810,7 +822,7 @@ describe("the Database agent after its readings of Galera and Data Observability
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.1",
+        latestVersion: "0.167.2",
       });
     }
   });
@@ -820,7 +832,7 @@ describe("the Database agent after its readings of Galera and Data Observability
       expect(
         getAgentVersionState({
           kind: AgentKind.DatabaseAgent,
-          agentVersion: "0.167.1",
+          agentVersion: "0.167.2",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);
@@ -843,8 +855,8 @@ describe("the Database agent after its readings of Galera and Data Observability
  * into the exporter's sending_queue.batch.
  */
 describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell PowerScale", () => {
-  test("its files report 0.167.1 and run collector 0.167.0", () => {
-    expect(STORAGE_ARRAY_AGENT_VERSION).toBe("0.167.1");
+  test("its files report 0.167.2 and run collector 0.167.0", () => {
+    expect(STORAGE_ARRAY_AGENT_VERSION).toBe("0.167.2");
     expect(STORAGE_ARRAY_AGENT_COLLECTOR_VERSION).toBe("0.167.0");
     expect(AGENT_KINDS[AgentKind.StorageArrayAgent].collectorVersion).toBe(
       STORAGE_ARRAY_AGENT_COLLECTOR_VERSION,
@@ -869,7 +881,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
    * without a new version: every config stamps the one version, whichever
    * platform's runs.
    */
-  test("every collector config it ships stamps 0.167.1, PowerStore's syslog collector's too", () => {
+  test("every collector config it ships stamps 0.167.2, PowerStore's syslog collector's too", () => {
     const agentDirectory: string = path.join(
       REPO_ROOT,
       "agents",
@@ -903,7 +915,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
     }
   });
 
-  test("an agent on collector 0.161.0's files, on any of the 0.165 line, on 0.166.0 or on 0.167.0 is told to upgrade", () => {
+  test("an agent on collector 0.161.0's files, on any of the 0.165 line, on 0.166.0 or on 0.167.0 to 0.167.1 is told to upgrade", () => {
     for (const agentVersion of [
       "0.161.0",
       "0.165.0",
@@ -914,6 +926,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
       "0.165.5",
       "0.166.0",
       "0.167.0",
+      "0.167.1",
     ]) {
       expect(
         getAgentVersionState({
@@ -923,7 +936,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
         }),
       ).toEqual({
         status: AgentVersionStatus.Outdated,
-        latestVersion: "0.167.1",
+        latestVersion: "0.167.2",
       });
     }
   });
@@ -933,7 +946,7 @@ describe("the Storage Array agent after NetApp ONTAP, Dell PowerStore and Dell P
       expect(
         getAgentVersionState({
           kind: AgentKind.StorageArrayAgent,
-          agentVersion: "0.167.1",
+          agentVersion: "0.167.2",
           serverVersion: serverVersion,
         }).status,
       ).toBe(AgentVersionStatus.UpToDate);

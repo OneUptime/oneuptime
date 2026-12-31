@@ -5,6 +5,8 @@ import IoTDevice from "Common/Models/DatabaseModels/IoTDevice";
 import IoTFleet from "Common/Models/DatabaseModels/IoTFleet";
 import {
   formatPercent,
+  formatSignalStrength,
+  formatTemperature,
   routeParamFromExternalId,
 } from "../Utils/IoTDeviceUtils";
 import {
@@ -268,7 +270,13 @@ const IoTFleetDevices: FunctionComponent<
               }
               return (
                 <span className="text-sm text-gray-700">
-                  {`${Number(item.latestSignalStrengthDbm).toFixed(0)}\u00A0dBm`}
+                  <bdi>
+                    {getValueOrQuietDash(
+                      formatSignalStrength(
+                        Number(item.latestSignalStrengthDbm),
+                      ),
+                    )}
+                  </bdi>
                 </span>
               );
             },
@@ -290,7 +298,11 @@ const IoTFleetDevices: FunctionComponent<
               }
               return (
                 <span className="text-sm text-gray-700">
-                  {`${Number(item.latestTemperatureCelsius).toFixed(1)}\u00A0°C`}
+                  <bdi>
+                    {getValueOrQuietDash(
+                      formatTemperature(Number(item.latestTemperatureCelsius)),
+                    )}
+                  </bdi>
                 </span>
               );
             },

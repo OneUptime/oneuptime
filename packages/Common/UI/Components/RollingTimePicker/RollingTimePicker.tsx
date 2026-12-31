@@ -1,7 +1,7 @@
 import React, { FunctionComponent, ReactElement } from "react";
 import Dropdown, { DropdownOption, DropdownValue } from "../Dropdown/Dropdown";
-import DropdownUtil from "../../Utils/Dropdown";
 import RollingTime from "../../../Types/RollingTime/RollingTime";
+import { ROLLING_TIME_LABELS } from "../../../Types/RollingTime/RollingTimeLabels";
 
 export interface ComponentProps {
   value?: RollingTime | undefined;
@@ -11,8 +11,12 @@ export interface ComponentProps {
 const RollingTimePicker: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
-  const dropdownOptions: Array<DropdownOption> =
-    DropdownUtil.getDropdownOptionsFromEnum(RollingTime);
+  // Each window by its name, which the Dropdown looks up.
+  const dropdownOptions: Array<DropdownOption> = Object.values(RollingTime).map(
+    (rollingTime: RollingTime): DropdownOption => {
+      return { value: rollingTime, label: ROLLING_TIME_LABELS[rollingTime] };
+    },
+  );
 
   const currentDropdownOption: DropdownOption | undefined =
     dropdownOptions.find((option: DropdownOption) => {

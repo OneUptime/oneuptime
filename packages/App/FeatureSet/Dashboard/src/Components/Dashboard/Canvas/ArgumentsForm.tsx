@@ -5,6 +5,7 @@ import React, {
   FunctionComponent,
   ReactElement,
   useEffect,
+  useId,
   useRef,
   useState,
 } from "react";
@@ -36,7 +37,12 @@ import {
   TableGroupByAttribute,
   TableThresholdStyle,
 } from "Common/Types/Dashboard/DashboardComponents/DashboardTableComponent";
-import { readTableThresholdStyle } from "Common/Utils/Dashboard/TableThresholds";
+import { DashboardValueMappings } from "Common/Types/Dashboard/DashboardValueMapping";
+import {
+  getTableColumnDisplay,
+  readTableThresholdStyle,
+} from "Common/Utils/Dashboard/TableThresholds";
+import findMetricType from "Common/Utils/Metrics/FindMetricType";
 import DictionaryForm from "Common/UI/Components/Dictionary/Dictionary";
 import { DictionaryEntryValue } from "Common/UI/Components/Dictionary/DictionaryFilterOperator";
 import Dropdown, {
@@ -59,6 +65,10 @@ import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import TraceChartQueryEditor from "./TraceChartQueryEditor";
 import LogChartQueryEditor from "./LogChartQueryEditor";
 import DataSourceQueryEditor from "./DataSourceQueryEditor";
+import DataSourceTableColumnsEditor from "./DataSourceTableColumnsEditor";
+import DataSourceTableResult from "Common/Types/DataSource/DataSourceTableResult";
+import { DataSourceTableColumnSetting } from "Common/Types/Dashboard/DashboardComponents/DashboardDataSourceTableComponent";
+import { readStoredDataSourceTableColumns } from "Common/Utils/Dashboard/DataSourceTableColumns";
 import MetricUtil from "../../Metrics/Utils/Metrics";
 import API from "Common/UI/Utils/API/API";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -68,6 +78,7 @@ import {
   DashboardWidgetSortColumns,
 } from "Common/Types/Dashboard/DashboardWidgetSort";
 import { withDashboardWidgetSavedSort } from "Common/Utils/Dashboard/DashboardWidgetSorts";
+import ValueMappingsEditor from "./ValueMappingsEditor";
 import WidgetSortEditor from "./WidgetSortEditor";
 import {
   SORT_SETTING_SECTION_NAME,
@@ -79,6 +90,7 @@ import {
   supportsWidgetQueryModeSwitch,
   switchWidgetQueryMode,
 } from "../Utils/WidgetQueryMode";
+import { EmptyWidgetQuery } from "../Utils/UseWhyWidgetIsEmpty";
 
 // Each added metric query's header: "Query 2", and its Remove.
 export const METRIC_QUERY_ROW_HEADER_TEST_ID: string =
@@ -101,6 +113,10 @@ export interface ComponentProps {
    * table, a trace table) can be sorted by, as its live preview reports it.
    */
   widgetSortColumns?: DashboardWidgetSortColumns | null | undefined;
+  // What a Data Source table's query returned, as its live preview reports it.
+  widgetTableResult?: DataSourceTableResult | null | undefined;
+  // A Data Source widget's queries that came back empty, as it reports them.
+  widgetEmptyQueries?: ReadonlyArray<EmptyWidgetQuery> | undefined;
 }
 
 interface SectionGroup {
@@ -112,6 +128,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const fieldsId: string = useId();
   const variables: Array<DashboardVariable> | undefined = props.variables;
   const formRefs: React.MutableRefObject<
     Record<string, FormProps<FormValues<JSONObject>> | null>
@@ -528,6 +545,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
           isMultiSelect={isMultiSelect}
           value={currentValue}
           placeholder={arg.placeholder}
+          ariaLabelledby={componentProps.ariaLabelledby}
           onChange={(newValue: string | Array<string> | null) => {
             if (componentProps.onChange) {
               componentProps.onChange(newValue);
@@ -536,6 +554,37 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
         />
       );
     };
+  };
+
+  /*
+   * The unit a Value widget's mappings are typed in: the one its number is
+   * shown in, and its thresholds are compared in (ValueWidgetView). A usage
+   * sent as a fraction of 1 is a percent there.
+   */
+  const getValueWidgetUnit: () => string | undefined = ():
+    | string
+    | undefined => {
+    const widgetArguments: JSONObject =
+      (component.arguments as JSONObject) || {};
+
+    if (isDataSourceWidget) {
+      return getTableColumnDisplay({
+        metricUnit: widgetArguments["unit"] as string | undefined,
+      }).unit;
+    }
+
+    const queryConfig: MetricQueryConfigData | undefined = widgetArguments[
+      "metricQueryConfig"
+    ] as unknown as MetricQueryConfigData | undefined;
+    const metricName: string =
+      queryConfig?.metricQueryData?.filterData?.metricName?.toString() || "";
+
+    return getTableColumnDisplay({
+      metricUnit:
+        queryConfig?.metricAliasData?.legendUnit ||
+        findMetricType(props.metrics.metricTypes, metricName)?.unit,
+      metricName: metricName,
+    }).unit;
   };
 
   type GetCustomElementFunction = (
@@ -587,6 +636,27 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
             value={value[arg.id as string] as string | undefined}
             onChange={(next: string) => {
               return componentProps.onChange?.(next);
+            }}
+          />
+        );
+      };
+    }
+    if (arg.type === ComponentInputType.ValueMappings) {
+      // eslint-disable-next-line react/display-name
+      return (
+        value: FormValues<JSONObject>,
+        componentProps: CustomElementProps,
+      ): ReactElement => {
+        return (
+          <ValueMappingsEditor
+            value={
+              value[arg.id as string] as unknown as
+                | DashboardValueMappings
+                | undefined
+            }
+            unit={getValueWidgetUnit()}
+            onChange={(next: DashboardValueMappings | undefined): void => {
+              componentProps.onChange?.(next);
             }}
           />
         );
@@ -702,6 +772,9 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                 arg.dropdownOptions,
               ),
               getCustomElement: getCustomElement(arg),
+              // Its section's heading names it already.
+              customElementDrawsOwnLabel:
+                arg.type === ComponentInputType.ValueMappings,
             };
           },
         )}
@@ -1120,6 +1193,84 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
       },
     );
 
+  /*
+   * How a table colors a value past a column's threshold (issue #5231).
+   * Asked under the columns once one of them shown is colored by thresholds;
+   * the default (Text) is stored as nothing at all.
+   */
+  const thresholdStyle: TableThresholdStyle = readTableThresholdStyle(
+    (component.arguments as JSONObject | undefined)?.["thresholdStyle"],
+  );
+
+  const writeThresholdStyle: (next: TableThresholdStyle) => void = (
+    next: TableThresholdStyle,
+  ): void => {
+    const cleaned: JSONObject = {
+      ...((component.arguments as JSONObject) || {}),
+    };
+
+    if (next === TableThresholdStyle.Background) {
+      cleaned["thresholdStyle"] = next;
+    } else {
+      delete cleaned["thresholdStyle"];
+    }
+
+    commitComponent({
+      ...component,
+      arguments: cleaned,
+    });
+  };
+
+  // The columns a Data Source table's query returns (issue #22006).
+  const renderDataSourceTableColumns: () => ReactElement = (): ReactElement => {
+    const storedColumns: unknown = (
+      component.arguments as JSONObject | undefined
+    )?.["columns"];
+    const settings: Array<DataSourceTableColumnSetting> =
+      readStoredDataSourceTableColumns(storedColumns) || [];
+    const hasThresholdColumn: boolean = settings.some(
+      (setting: DataSourceTableColumnSetting): boolean => {
+        return setting.isHidden !== true && Boolean(setting.thresholds);
+      },
+    );
+
+    return (
+      <div className="mt-3">
+        <CollapsibleSection
+          title="Columns"
+          description="Choose which columns to show and drag them into the order you want."
+          variant="bordered"
+          defaultCollapsed={false}
+        >
+          <div>
+            <DataSourceTableColumnsEditor
+              value={storedColumns}
+              result={props.widgetTableResult}
+              thresholdStyle={thresholdStyle}
+              onChange={(next: Array<DataSourceTableColumnSetting>): void => {
+                commitComponent({
+                  ...component,
+                  arguments: {
+                    ...((component.arguments as JSONObject) || {}),
+                    columns: next as any,
+                  },
+                });
+              }}
+            />
+            {hasThresholdColumn ? (
+              <TableThresholdStylePicker
+                value={thresholdStyle}
+                onChange={writeThresholdStyle}
+              />
+            ) : (
+              <></>
+            )}
+          </div>
+        </CollapsibleSection>
+      </div>
+    );
+  };
+
   const renderTableDataSection: () => ReactElement | null =
     (): ReactElement | null => {
       if (!hasTableColumnsArg && !hasTableGroupByArg) {
@@ -1248,38 +1399,11 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
         });
       };
 
-      /*
-       * How the table colors a value past a column's threshold (issue
-       * #5231). Asked under the columns once one of them shown is colored
-       * by thresholds; the default (Text) is stored as nothing at all.
-       */
-      const thresholdStyle: TableThresholdStyle = readTableThresholdStyle(
-        args["thresholdStyle"],
-      );
       const hasThresholdColumn: boolean = columns.some(
         (column: TableColumn): boolean => {
           return column.showAsColumn !== false && Boolean(column.thresholds);
         },
       );
-
-      const writeThresholdStyle: (next: TableThresholdStyle) => void = (
-        next: TableThresholdStyle,
-      ): void => {
-        const cleaned: JSONObject = {
-          ...((component.arguments as JSONObject) || {}),
-        };
-
-        if (next === TableThresholdStyle.Background) {
-          cleaned["thresholdStyle"] = next;
-        } else {
-          delete cleaned["thresholdStyle"];
-        }
-
-        commitComponent({
-          ...component,
-          arguments: cleaned,
-        });
-      };
 
       const sectionName: string =
         tableColumnsArg?.section?.name ||
@@ -1300,7 +1424,10 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
             <div>
               {hasTableGroupByArg && (
                 <div className="mb-4">
-                  <label className="block text-sm font-medium text-gray-700">
+                  <label
+                    htmlFor={`${fieldsId}-group-by`}
+                    className="block text-sm font-medium text-gray-700"
+                  >
                     {translator.translateText(
                       tableGroupByArg?.name || "Group By Attributes",
                     )}
@@ -1312,6 +1439,7 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                   )}
                   <div className="mt-2">
                     <Dropdown
+                      inputId={`${fieldsId}-group-by`}
                       options={attributeOptions}
                       isMultiSelect={true}
                       value={selectedAttributeOptions}
@@ -1349,7 +1477,10 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
 
                   {groupByAttributes.length > 0 && (
                     <div className="mt-3 space-y-2">
-                      <p className="text-xs font-medium text-gray-600">
+                      <p
+                        id={`${fieldsId}-headers`}
+                        className="text-xs font-medium text-gray-600"
+                      >
                         {translator.translateText("Column headers")}
                       </p>
                       {groupByAttributes.map(
@@ -1362,11 +1493,16 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
                               key={attr.key}
                               className="flex items-center gap-2"
                             >
-                              <span className="text-xs text-gray-500 font-mono whitespace-nowrap min-w-[10rem]">
+                              <span
+                                id={`${fieldsId}-header-${index}`}
+                                className="text-xs text-gray-500 font-mono whitespace-nowrap min-w-[10rem]"
+                              >
                                 {attr.key}
                               </span>
                               <div className="flex-1">
                                 <Input
+                                  // "Column headers service.name"
+                                  ariaLabelledby={`${fieldsId}-headers ${fieldsId}-header-${index}`}
                                   type={InputType.TEXT}
                                   value={attr.header || ""}
                                   placeholder={attr.key}
@@ -1556,8 +1692,11 @@ const ArgumentsForm: FunctionComponent<ComponentProps> = (
           variables={variables}
           metricTypes={props.metrics.metricTypes}
           telemetryAttributes={props.metrics.telemetryAttributes}
+          emptyQueries={props.widgetEmptyQueries}
         />
       )}
+      {componentType === DashboardComponentType.DataSourceTable &&
+        renderDataSourceTableColumns()}
 
       {sectionGroups.map((sectionGroup: SectionGroup, index: number) => {
         const isFirstSection: boolean = index === 0;

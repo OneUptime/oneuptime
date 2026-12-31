@@ -543,6 +543,49 @@ async fn a_database_that_cannot_be_reached_is_unavailable() -> TestResult {
     Ok(())
 }
 
+/// Whoever is in a team or invited to one, which the sign-up page mails the link of their account
+/// to while sign-up is off (#14611): a membership joined at once and one that waits both count, a
+/// removed one and somebody else's do not.
+#[tokio::test]
+async fn whoever_is_in_a_team_or_invited_to_one_has_a_membership() -> TestResult {
+    let (_database, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let store = PgIdentityStore::new(pool.clone(), &config());
+    let ada = store.upsert_user(account()).await?;
+    let grace = store
+        .upsert_user(UserRecord {
+            email: "grace@example.com".to_string(),
+            ..account()
+        })
+        .await?;
+    let [project, team] = [(); 2].map(|()| Uuid::new_v4().to_string());
+    store
+        .seed_project(&project, std::slice::from_ref(&team), None)
+        .await?;
+    assert!(!store.has_any_membership(&ada.id).await?);
+
+    for has_joined in [true, false] {
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES (1, $1::uuid, $2::uuid, $3::uuid, $4)"#,
+        )
+        .bind(&project)
+        .bind(&team)
+        .bind(&ada.id)
+        .bind(has_joined)
+        .execute(&pool)
+        .await?;
+        assert!(store.has_any_membership(&ada.id).await?, "{has_joined}");
+        assert!(!store.has_any_membership(&grace.id).await?);
+
+        sqlx::query(r#"UPDATE "TeamMember" SET "deletedAt" = now()"#)
+            .execute(&pool)
+            .await?;
+        assert!(!store.has_any_membership(&ada.id).await?, "{has_joined}");
+    }
+    assert!(!store.has_any_membership("nobody").await?);
+    Ok(())
+}
+
 /// A project that a provider of the server's own is attached to with teams of another project is
 /// named with how many they are: not its own teams, nor one that was deleted, nor an attachment
 /// that is off.
@@ -577,6 +620,8 @@ async fn the_attached_projects_with_teams_of_another_project_are_found() -> Test
             sign_out_of_identity_provider: false,
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: "certificate".to_string(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: vec![
@@ -644,6 +689,8 @@ async fn private_sso_session_binding_enforces_provider_lifecycle_and_sso_only_in
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: "-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----"
                 .to_string(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: Vec::new(),
@@ -1103,6 +1150,8 @@ async fn a_providers_address_saved_without_https_is_completed() -> TestResult {
             sign_out_of_identity_provider: true,
             issuer_url: "https://idp.example.com".to_string(),
             public_certificate_pem: "certificate".to_string(),
+            signature_method: None,
+            digest_method: None,
             default_team_ids: Vec::new(),
             disable_sign_up_with_sso: false,
             global_attachments: Vec::new(),

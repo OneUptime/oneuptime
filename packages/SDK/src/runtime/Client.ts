@@ -136,13 +136,60 @@ function numberOf(value: unknown, fallback: number): number {
   return typeof value === "number" ? value : fallback;
 }
 
+interface ParsedRuntimeUrl {
+  readonly protocol: string;
+  readonly origin: string;
+}
+
+type RuntimeUrlConstructor = new (input: string) => ParsedRuntimeUrl;
+
+const HTTP_ORIGIN_PATTERN: RegExp = /^(https?):\/\/([^/?#@\s\\]+)(?:\/|$)/i;
+
+function hasControlChar(value: string): boolean {
+  for (let i: number = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function parseHttpOrigin(rawUrl: string, errorLabel: string): string {
+  const GlobalUrl: RuntimeUrlConstructor | undefined = (
+    globalThis as { URL?: RuntimeUrlConstructor | undefined }
+  ).URL;
+  if (GlobalUrl) {
+    let parsed: ParsedRuntimeUrl;
+    try {
+      parsed = new GlobalUrl(rawUrl);
+    } catch {
+      throw new OneUptimeSdkError(`Invalid ${errorLabel}: ${rawUrl}`);
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      throw new OneUptimeSdkError(
+        `OneUptime client URL must use http: or https: (got ${parsed.protocol}).`,
+      );
+    }
+    return parsed.origin;
+  }
+
+  const match: RegExpExecArray | null = HTTP_ORIGIN_PATTERN.exec(rawUrl);
+  if (!match) {
+    throw new OneUptimeSdkError(`Invalid ${errorLabel}: ${rawUrl}`);
+  }
+  return `${match[1]!.toLowerCase()}://${match[2]!.toLowerCase()}`;
+}
+
 export class OneUptimeClient {
   private readonly url: string;
   private readonly options: ClientOptions;
   private readonly registry: ModelRegistry;
 
   public constructor(options: ClientOptions) {
-    this.url = options.url.replace(TRAILING_SLASHES, "");
+    const trimmed: string = options.url.replace(TRAILING_SLASHES, "");
+    parseHttpOrigin(trimmed, "OneUptime client URL");
+    this.url = trimmed;
     this.options = options;
     this.registry = createModelRegistry(options.models || []);
   }
@@ -212,8 +259,21 @@ export class OneUptimeClient {
 
     Object.assign(headers, this.options.headers, request.headers);
 
+    if (
+      !request.path.startsWith("/") ||
+      request.path.startsWith("//") ||
+      request.path.startsWith("/\\") ||
+      hasControlChar(request.path)
+    ) {
+      throw new OneUptimeSdkError(
+        `Request path must start with a single '/': ${request.path}`,
+      );
+    }
+
+    const targetUrl: string = `${this.url}${request.path}${queryString(request.params || {})}`;
+
     const response: FetchResponse = await fetchFunction(
-      `${this.url}${request.path}${queryString(request.params || {})}`,
+      targetUrl,
       request.body === undefined
         ? { method: request.method, headers: headers }
         : {
@@ -368,6 +428,15 @@ export class ModelClient<
     return answer["count"];
   }
 
+  private encodeId(id: string): string {
+    const trimmed: string = id.trim();
+    if (trimmed.length === 0 || trimmed === "." || trimmed === "..") {
+      throw new OneUptimeSdkError(`Invalid record id: ${id}`);
+    }
+
+    return encodeURIComponent(id);
+  }
+
   /*
    * The record with this id, its selected fields; null when there is none
    * the caller may read (the API answers both 404).
@@ -380,7 +449,7 @@ export class ModelClient<
       const answer: unknown = await this.client.request({
         ...options,
         method: "POST",
-        path: `${this.path}/${encodeURIComponent(id)}/get-item`,
+        path: `${this.path}/${this.encodeId(id)}/get-item`,
         body: { select: options?.select || {} },
       });
 
@@ -403,7 +472,7 @@ export class ModelClient<
     await this.client.request({
       ...options,
       method: "PUT",
-      path: `${this.path}/${encodeURIComponent(id)}`,
+      path: `${this.path}/${this.encodeId(id)}`,
       body: {
         data: this.encode(data),
         miscDataProps: options?.miscDataProps || {},
@@ -416,7 +485,7 @@ export class ModelClient<
     await this.client.request({
       ...options,
       method: "DELETE",
-      path: `${this.path}/${encodeURIComponent(id)}`,
+      path: `${this.path}/${this.encodeId(id)}`,
       ...(options?.miscDataProps
         ? { body: { miscDataProps: options.miscDataProps } }
         : {}),

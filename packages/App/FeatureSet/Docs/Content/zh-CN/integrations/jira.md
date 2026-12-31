@@ -1,9 +1,9 @@
 # Jira
 
-让 [Jira](https://www.atlassian.com/software/jira) 问题与你的 OneUptime 事件和警报双向保持同步。现成的工作流模板会为每个事件或警报创建一个问题，随记录的进展移动该问题，并把备注作为评论复制过去。另一些模板会根据新问题声明事件，并把状态变更、评论和编辑同步回来。无需安装插件：工作流调用 Jira 的 REST API，Jira 调用工作流的 Webhook URL。
+让 [Jira](https://www.atlassian.com/software/jira) 问题与你的 OneUptime 事件和警报双向保持同步。现成的工作流模板会为每个事件或警报创建一个问题，随记录的进展移动该问题，并把备注作为评论复制过去。另一些模板会根据新问题声明事件，并把状态变更、评论和编辑同步回来。另有两个模板会为事后分析的每个行动项创建问题，并在问题完成后关闭该行动项。无需安装插件：工作流调用 Jira 的 REST API，Jira 调用工作流的 Webhook URL。
 
 :::cards
-- [从模板开始](#从模板开始): 17 个模板、它们需要的设置，以及如何设置。
+- [从模板开始](#从模板开始): 19 个模板、它们需要的设置，以及如何设置。
 - [模板的工作方式](#模板的工作方式): 问题和记录如何保持关联，而不会形成循环。
 - [自己构建](#自己构建): 模板不适用时，手动构建每个方向。
 - [故障排除](#故障排除): Jira 的各种回应是什么意思。
@@ -36,7 +36,7 @@ flowchart TB
 
 ## 从模板开始
 
-**创建工作流** 对话框的类别列表中，**Jira** 下有 17 个 Jira 模板：先是 9 个事件模板，然后是 8 个警报模板，每组都在自己的标题下。它们遵循同一个约定，即 Jira 问题上的标签，因此任意组合都能一起工作。
+**创建工作流** 对话框的类别列表中，**Jira** 下有 19 个 Jira 模板：9 个事件模板、8 个警报模板和 2 个行动项模板，每组都在自己的标题下。它们遵循同一个约定，即 Jira 问题上的标签，因此任意组合都能一起工作。
 
 ### 事件模板
 
@@ -71,7 +71,20 @@ flowchart TB
 | Add Jira comments to the alert as private notes | 把关联问题上的每条评论作为私密备注复制到警报中。 | 站点 URL、API URL、API 令牌，以及用于 **Comment created** 的 Jira Webhook |
 | Add Jira issue changes to the alert as private notes | 把对关联问题的每次编辑（优先级、经办人、摘要等）作为私密备注记录到警报中。状态变更交给上面的模板处理。 | 站点 URL，以及用于 **Issue updated** 的 Jira Webhook |
 
-OneUptime → Jira 模板都不会把标记为 [**私密事件**](/docs/incidents/declaring-incidents#第-1-步事件详情) 的事件或标记为 **私密警报** 的警报发送到 Jira：记录本身、它的状态、备注和编辑都不会发送。参见 [限制](#限制)。
+### 行动项模板
+
+这两个模板用于 [事后分析的行动项](/docs/incidents/postmortems#跟踪行动项)。它们通过行动项的 **链接** 找到彼此，该链接就是问题的地址，因此请给两个模板填写相同的 **Jira Site URL**。
+
+| 模板 | 作用 | 需要的设置 |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | 为每个新的行动项创建一个问题，在描述中写明所有者、优先级和截止日期，并把问题的地址填入行动项的 **链接**。已有链接的行动项会被跳过。 | 站点 URL、API URL、API 令牌、项目键、问题类型、OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | 当问题移动到 Done 状态时，把链接到它的未完成行动项标记为已完成。如果问题被拒绝或取消，则改为标记为 **不处理**。 | 站点 URL，以及用于 **Issue updated** 的 Jira Webhook |
+
+工作何时完成由 Jira 决定：在 OneUptime 中关闭行动项，它的问题保持不变。
+
+OneUptime → Jira 模板都不会把标记为 [**私密事件**](/docs/incidents/declaring-incidents#第-1-步事件详情) 的事件或标记为 **私密警报** 的警报发送到 Jira：记录本身、它的状态、备注、编辑和行动项都不会发送。参见 [限制](#限制)。
 
 ### 警报有何不同
 
@@ -94,14 +107,14 @@ OneUptime → Jira 模板都不会把标记为 [**私密事件**](/docs/incident
 
 ### 模板需要的设置
 
-创建向导的 **配置** 步骤最多询问五个值。上面的表格列出了每个模板需要哪些值。
+创建向导的 **配置** 步骤最多询问六个值。上面的表格列出了每个模板需要哪些值。
 
 - **Jira Site URL** — 你打开 Jira 的地址，例如 `https://your-domain.atlassian.net`。在 Jira Data Center 上，是它的基础 URL，例如 `https://jira.example.com:8443` 或 `https://example.com/jira`。把 Jira 带入 OneUptime 的模板会在它们写入的描述或备注中链接问题，而且无论事件内容如何，这个链接总是指向这个站点。因此该字段只接受站点地址：协议、主机、端口（如果有），以及在 Data Center 上 Jira 运行的路径。它会拒绝站点中某个页面的地址、查询或用户名，并告诉你应改为输入什么。末尾带斜杠没关系。如果之后清空了该变量，问题会以不带链接的方式给出。
 - **Jira API URL** — 工作流发送 Jira 请求的地址：你的站点，例如 `https://your-domain.atlassian.net`，末尾不带斜杠。使用带作用域的 API 令牌（包括所有服务账户令牌）时，请改用 `https://api.atlassian.com/ex/jira/<cloudId>`。你的 `cloudId` 位于 `https://your-domain.atlassian.net/_edge/tenant_info` 返回的 JSON 中。使用经典令牌时，它与 **Jira Site URL** 是同一个地址，因此在同时询问两者的模板中，在你自己输入之前，向导会用 **Jira Site URL** 填充它。
 - **Jira API Token (base64 of email:token)** — 不是令牌本身，而是把账户的电子邮件和令牌编码在一起的值，这是 Jira Cloud 接受 Basic 身份验证的方式。具体做法见 [创建 API 令牌](#创建-api-令牌)。令牌会过期，默认在创建一年后过期，所以请把日期记下来。
 - **Jira Project Key** — 创建新问题的项目（空间）：`OPS-123` 中的 `OPS`。
 - **Jira Issue Type** — 要创建的问题类型，拼写与该项目中的完全一致，例如 `Task`、`Bug` 或 `Incident`。
-- **OneUptime URL** — 你打开 OneUptime 的地址：`https://oneuptime.com` 或你自己的主机。问题的描述用它链接回事件或警报。
+- **OneUptime URL** — 你打开 OneUptime 的地址：`https://oneuptime.com` 或你自己的主机。问题的描述用它链接回事件、警报或事后分析。
 
 ### 创建 API 令牌
 
@@ -135,7 +148,7 @@ OneUptime → Jira 模板都不会把标记为 [**私密事件**](/docs/incident
 
 ### 连接 Webhook 模板
 
-Jira → OneUptime 模板（4 个事件模板和 4 个警报模板）从 [Webhook 触发器](/docs/workflows/triggers#webhook) 启动，因此必须告诉 Jira 把事件发送到哪里。请按以下顺序操作：
+Jira → OneUptime 模板（4 个事件模板、4 个警报模板和 1 个行动项模板）从 [Webhook 触发器](/docs/workflows/triggers#webhook) 启动，因此必须告诉 Jira 把事件发送到哪里。请按以下顺序操作：
 
 1. 创建工作流，并且 **先启用它**。处于关闭状态的工作流会以 `400` 回应 Jira，而 Jira 不会重试以 `4xx` 被拒绝的投递。在启用之前发送的事件会丢失，不会排队。
 2. 打开工作流的 **生成器**，点击 **Webhook** 触发器块（`webhook-1`），然后点击其设置顶部的 **复制 URL**。URL 的样子如下：
@@ -158,6 +171,8 @@ Jira → OneUptime 模板（4 个事件模板和 4 个警报模板）从 [Webhoo
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **行动项** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 把 `OPS` 替换为你的项目键。两个创建记录的模板上的过滤器，让 OneUptime 创建的问题根本不会到达它们：即使到达，它们也会跳过，但从未到达的事件不占用运行次数。只用 `labels != oneuptime` 会把所有没有标签的问题也排除掉，所以才加上 `labels is EMPTY`。其他模板只处理已关联的问题，因此对它们来说，`project = OPS AND labels = oneuptime` 是更严格的过滤器。
 
@@ -199,6 +214,8 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 - 事件用 `oneuptime-incident-<incident id>`，警报用 `oneuptime-alert-<alert id>`，用来指明记录。ID 是记录在仪表板中地址的最后一部分：`/dashboard/<project id>/incidents/<incident id>`。
 
 两个创建问题的模板在创建问题时添加这两个标签，两个根据 Jira 问题创建记录的模板在记录创建后立即添加这两个标签。其他所有模板都通过它们找到对方：OneUptime → Jira 模板在 Jira 中搜索记录的标签，Jira → OneUptime 模板从问题的标签中读取记录的 ID。所以不要重命名或删除它们。要关联一个手动创建的问题，请自己添加这两个标签，但前提是该记录还没有问题。
+
+行动项自己保存关联：它的 **链接** 就是问题的地址，例如 `https://your-domain.atlassian.net/browse/OPS-17`，而问题只带有 `oneuptime`。要关联一个手动创建的问题，请把它的地址粘贴到那里。
 
 **一个问题只关联到一个事件或一个警报，不会同时关联两者。** 创建记录的模板会跳过任何带有 `oneuptime`、或带有以 `oneuptime-incident-` 或 `oneuptime-alert-` 开头的标签的问题；一类模板会忽略关联到另一类记录的问题。手动关联问题时，只给它一个记录标签，不要两种各给一个。
 
@@ -428,7 +445,7 @@ Jira 管理员也可以改为添加一个短文本自定义字段，例如命名
 启用它，然后让 Jira 通过自动化规则或 Webhook 调用它：
 
 :::tabs
-@tab Automation rule
+@tab 自动化规则
 1. 在 Jira 中打开项目的自动化：**Space settings → Automation**，旧站点上为 **Project settings → Automation**。如果涉及多个项目，请使用 **Settings → System → Global automation**。
 2. 用 **Work item transitioned** 触发器（旧站点上为 **Issue transitioned**）创建一条规则，设置为在状态变为 **Done** 时运行。**Work item updated** 触发器不包括状态变更。
 3. 添加 **Send web request** 操作：**Web request URL** 为工作流的 URL，**HTTP method** 为 `POST`，一个 `Content-Type: application/json` 请求头，以及一个 **Custom data** 主体：
@@ -448,7 +465,7 @@ Jira 管理员也可以改为添加一个短文本自定义字段，例如命名
 为确保请求来自你的规则，请添加第二个请求头 `X-OneUptime-Secret`，值由你自己设定，并对它使用该操作的 **Hide** 选项。在工作流中，在更新之前放一个 **如果 / 否则** 块：**要检查的值** 为 `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`，**比较** 为 **等于**，**比较对象** 为同一个值，保存在一个密钥全局变量中。
 
 Send web request 只调用端口 80、8080、443、6017、8443、8444、7990、8090、8085、8060、8900 和 9900。Jira Cloud 会把规则运行次数计入取决于你套餐的每月额度，因此对一个繁忙项目的每次转换都运行的规则，次数会累积得很快。
-@tab Jira webhook
+@tab Jira Webhook
 1. 以 Jira 管理员身份前往 **Settings → System → WebHooks**（位于 **Advanced** 下），点击 **Create a WebHook**。
 2. 粘贴工作流的 URL，勾选 **Issue updated**，并输入一个 JQL 过滤器，例如 `project = OPS AND labels = oneuptime`。
 3. 在工作流中读取 Jira 自己的负载：`issue` 包含问题，`changelog.items` 包含每个已变更字段变更前后的值。对于状态变更，取 `field` 为 `status` 的那一项。读取它最简单的方式是用 **运行自定义 JavaScript** 块。

@@ -12,7 +12,6 @@ import {
 } from "./SloHealth";
 import SloUtil, { CalendarMonthWindow } from "./SloUtil";
 import { SLO_NOT_EVALUATED_TEXT } from "./SloWidgetFormat";
-import { NO_BREAK_SPACE } from "../../Types/NoBreakSpaces";
 
 /**
  * "Where is this error budget heading?" — the forward-looking numbers on the
@@ -120,12 +119,6 @@ const getRollingWindowDays: GetRollingWindowDaysFunction = (
   return days;
 };
 
-type PluralizeDaysFunction = (days: number) => string;
-
-const pluralizeDays: PluralizeDaysFunction = (days: number): string => {
-  return `${days}${NO_BREAK_SPACE}${days === 1 ? "day" : "days"}`;
-};
-
 /**
  * The calendar month containing `now` in the SLO's timezone, through the
  * worker's own SloUtil.getCalendarMonthWindow so the overview's "resets in"
@@ -164,6 +157,7 @@ export interface SloRollingWindowFillData {
   targetPercentage?: number | undefined | null;
   errorBudgetTotalSeconds?: number | undefined | null;
   multiMonitorMode?: SloMultiMonitorMode | undefined | null;
+  hasServiceHours?: boolean | undefined;
 }
 
 /**
@@ -174,9 +168,9 @@ export interface SloRollingWindowFillData {
  * (read its comment for why): `errorBudgetTotalSeconds` is prorated to the
  * data that exists, so dividing it by the full-window budget is exactly the
  * share of the window that has filled. Calendar months (budget fixed at the
- * full period from day one) and Monitor Seconds Average (budget summed
- * across monitors, so it cannot be compared with one window) are null — a
- * missing hint beats a wrong one.
+ * full period from day one), Monitor Seconds Average (budget summed across
+ * monitors, so it cannot be compared with one window) and service hours
+ * (only they add to it) are null — a missing hint beats a wrong one.
  */
 export type GetRollingWindowFillFractionFunction = (
   data: SloRollingWindowFillData,
@@ -189,6 +183,10 @@ export const getRollingWindowFillFraction: GetRollingWindowFillFractionFunction 
     }
 
     if (data.multiMonitorMode === SloMultiMonitorMode.MonitorSecondsAverage) {
+      return null;
+    }
+
+    if (data.hasServiceHours) {
       return null;
     }
 
@@ -329,6 +327,11 @@ export interface SloBudgetRunwayData {
   multiMonitorMode?: SloMultiMonitorMode | undefined | null;
   errorBudgetRemainingSeconds?: number | undefined | null;
   currentBurnRate?: number | undefined | null;
+  /*
+   * How much of a week counts, for an SLO measured during service hours
+   * (WorkingHours.getShareOfWeek): 1, or left out, around the clock.
+   */
+  shareOfTimeCounted?: number | undefined | null;
   now: Date;
 }
 
@@ -355,6 +358,10 @@ export interface SloBudgetRunwayData {
  *   wall-clock rate would be wrong by the monitor count. Not projected, for
  *   the same "missing hint beats a wrong one" reason as the window fill.
  * - Every figure is labelled with the burn-rate lookback it came from.
+ * - Service hours (#1599): the budget is of service time, and so is the
+ *   runway - 9 hours of it can be today and tomorrow. It is compared with the
+ *   service time of the window, or of what is left of the month, as the hours
+ *   of an ordinary week share it out, and is named for what it is.
  */
 export type GetSloBudgetRunwayFunction = (
   data: SloBudgetRunwayData,
@@ -461,9 +468,14 @@ export const getSloBudgetRunway: GetSloBudgetRunwayFunction = (
   const runwaySeconds: number =
     remainingSeconds / (burnRate * allowedBadFraction);
 
+  const shareOfTimeCounted: number = data.shareOfTimeCounted || 1;
+
   const atBurnRateText: string = `at the burn rate of the last ${burnRateWindowText}`;
 
-  if (secondsUntilReset !== null && runwaySeconds >= secondsUntilReset) {
+  if (
+    secondsUntilReset !== null &&
+    runwaySeconds >= secondsUntilReset * shareOfTimeCounted
+  ) {
     return {
       kind: SloBudgetRunwayKind.LastsUntilReset,
       tone: SloProjectionTone.Good,
@@ -482,7 +494,10 @@ export const getSloBudgetRunway: GetSloBudgetRunwayFunction = (
      * window on paper — is not reported as "~29d 23h" because of the float
      * error in the allowed fraction.
      */
-    if (runwaySeconds >= windowDays * SECONDS_PER_DAY * (1 - FLOAT_TOLERANCE)) {
+    if (
+      runwaySeconds >=
+      windowDays * SECONDS_PER_DAY * shareOfTimeCounted * (1 - FLOAT_TOLERANCE)
+    ) {
       return {
         kind: SloBudgetRunwayKind.Sustainable,
         tone: SloProjectionTone.Good,
@@ -505,7 +520,9 @@ export const getSloBudgetRunway: GetSloBudgetRunwayFunction = (
       runwaySeconds < 60
         ? "Under 1m"
         : `~${formatDurationCompact(runwaySeconds)}`,
-    description: `Until exhausted, ${atBurnRateText}${resetSuffix}`,
+    description: `${
+      shareOfTimeCounted < 1 ? "Of service hours until" : "Until"
+    } exhausted, ${atBurnRateText}${resetSuffix}`,
     runwaySeconds: runwaySeconds,
     secondsUntilReset: secondsUntilReset,
   };
@@ -789,90 +806,6 @@ export const isBurnRateAtOrAboveThreshold: IsBurnRateAtOrAboveThresholdFunction 
 
     return burnRate >= threshold;
   };
-
-/*
- * ---------------------------------------------------------------------------
- * Allowed downtime
- * ---------------------------------------------------------------------------
- */
-
-/*
- * `1 - target / 100` is never exact in binary floating point: 99.9% of 30
- * days computes as 2591.9999999999995 seconds, and the duration formatters
- * floor, so the card read "43m 11s" for exactly 43m 12s. Rounding to the
- * microsecond removes that error without touching a genuinely fractional
- * allowance (99.999% of one day is 0.864 s).
- */
-const ALLOWED_DOWNTIME_DECIMALS: number = 6;
-
-export interface SloAllowedDowntime {
-  /** Downtime the target allows over one whole window. */
-  seconds: number;
-  /** "per rolling 30 days" / "this calendar month". */
-  periodText: string;
-}
-
-/**
- * The target restated as a duration ("43m 12s per rolling 30 days"), which
- * is how most people actually reason about 99.9%.
- *
- * Calendar months use THIS month's real length in the SLO's timezone — the
- * worker's budget denominator — so February and a DST month read their true
- * allowance. Null when the target leaves no budget, or a calendar SLO's
- * timezone is unknown.
- */
-export type GetSloAllowedDowntimeFunction = (data: {
-  targetPercentage: number | undefined | null;
-  windowType?: SloWindowType | undefined | null;
-  windowDays?: number | undefined | null;
-  timezone?: string | undefined | null;
-  now: Date;
-}) => SloAllowedDowntime | null;
-
-export const getSloAllowedDowntime: GetSloAllowedDowntimeFunction = (data: {
-  targetPercentage: number | undefined | null;
-  windowType?: SloWindowType | undefined | null;
-  windowDays?: number | undefined | null;
-  timezone?: string | undefined | null;
-  now: Date;
-}): SloAllowedDowntime | null => {
-  const allowedBadFraction: number | null = getAllowedBadFraction(
-    data.targetPercentage,
-  );
-
-  if (allowedBadFraction === null) {
-    return null;
-  }
-
-  if (data.windowType === SloWindowType.CalendarMonth) {
-    const calendarWindow: CalendarMonthWindow | null = getCalendarWindow(
-      data.timezone,
-      data.now,
-    );
-
-    if (!calendarWindow) {
-      return null;
-    }
-
-    return {
-      seconds: roundToDecimals(
-        allowedBadFraction * calendarWindow.totalSecondsInFullPeriod,
-        ALLOWED_DOWNTIME_DECIMALS,
-      ),
-      periodText: "this calendar month",
-    };
-  }
-
-  const windowDays: number = getRollingWindowDays(data.windowDays);
-
-  return {
-    seconds: roundToDecimals(
-      allowedBadFraction * windowDays * SECONDS_PER_DAY,
-      ALLOWED_DOWNTIME_DECIMALS,
-    ),
-    periodText: `per rolling ${pluralizeDays(windowDays)}`,
-  };
-};
 
 /*
  * ---------------------------------------------------------------------------

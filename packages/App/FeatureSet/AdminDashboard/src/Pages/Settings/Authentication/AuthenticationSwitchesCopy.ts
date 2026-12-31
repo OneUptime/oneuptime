@@ -5,8 +5,8 @@ import { ModelSwitchConfirmation } from "Common/UI/Components/ModelSwitch/ModelS
  * so App/Tests can read them (see Index.tsx for the switches themselves).
  *
  * The Sign Up, Sign-In Links, Two-Factor Authentication for Master Admins,
- * Project Creation and Invite Suggestions cards read the page's own locale
- * keys, pages.settings.authentication.*. Require
+ * Project Creation, Invite Suggestions and Adding People to Teams cards read
+ * the page's own locale keys, pages.settings.authentication.*. Require
  * SSO to Sign In lives on Settings > Single Sign-On now, beside the
  * providers it depends on (../SSO/SsoSettingsCopy).
  */
@@ -24,6 +24,8 @@ export const MAGIC_LINK_SSO_REQUIRED_TEST_ID: string =
   "admin-magic-link-sso-required";
 export const INVITE_SUGGESTIONS_SWITCH_TEST_ID: string =
   "admin-invite-suggestions-switch";
+export const JOIN_WITHOUT_INVITATION_SWITCH_TEST_ID: string =
+  "admin-join-without-invitation-switch";
 export const MASTER_ADMIN_TWO_FACTOR_SWITCH_TEST_ID: string =
   "admin-master-admin-two-factor-switch";
 
@@ -48,6 +50,29 @@ export const getInviteSuggestionsSwitchConfirmation: (
   isTurningOn: boolean,
 ): ModelSwitchConfirmation | undefined => {
   return isTurningOn ? TURN_ON_INVITE_SUGGESTIONS_CONFIRMATION : undefined;
+};
+
+/*
+ * Asked before Add Team Members Without an Invitation is turned on (#14611,
+ * GlobalConfig.addTeamMembersWithoutInvitation): what it lets a project's
+ * people do with everybody else's accounts, and who it suits. Turning it off
+ * asks nothing: people join by invitation again from then on.
+ */
+export const TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION: ModelSwitchConfirmation =
+  {
+    title: "Add people without an invitation?",
+    description:
+      "Anyone who may add people to a team can then add any account here without asking. Turn this on only if every account here belongs to one organization.",
+    submitButtonText: "Add Without Invitation",
+  };
+
+// The confirmation for a move of the switch: only when it turns on.
+export const getJoinWithoutInvitationSwitchConfirmation: (
+  isTurningOn: boolean,
+) => ModelSwitchConfirmation | undefined = (
+  isTurningOn: boolean,
+): ModelSwitchConfirmation | undefined => {
+  return isTurningOn ? TURN_ON_JOIN_WITHOUT_INVITATION_CONFIRMATION : undefined;
 };
 
 /*

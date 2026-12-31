@@ -23,7 +23,7 @@ use http::header::HeaderValue;
 use http::{HeaderMap, Method, StatusCode};
 use ou_config::TextRoom;
 use ou_connect::{
-    ending_before, in_nodes_order, time_left, NotConnected, TunnelRefused, Unreached,
+    ending_before, got_no_answer, in_nodes_order, time_left, NotConnected, TunnelRefused, Unreached,
 };
 use ou_runtime::answer_memory;
 use ou_runtime::job_places::WaitsOutside;
@@ -621,6 +621,11 @@ async fn send_pinned(
         let _ = ServerName::try_from(sni)
             .map_err(|err| not_sent(format!("Invalid TLS servername '{sni}': {err}")))?;
         if tls::IS_NAMED_BY_THE_URL {
+            if proxy.is_some() && !sni.eq_ignore_ascii_case(&host) {
+                return Err(not_sent(format!(
+                    "Custom TLS servername '{sni}' cannot differ from validated target host '{host}' when routing through an outbound proxy."
+                )));
+            }
             if !headers.contains_key(http::header::HOST) {
                 let orig_authority = match validated_url.port() {
                     Some(explicit_port) => format!("{raw_host}:{explicit_port}"),
@@ -992,10 +997,9 @@ pub fn unanswered_code(error: &reqwest::Error) -> Option<String> {
     // A name's failed lookup has no kind of its own: getaddrinfo's words tell it.
     let words = chain_words(error);
     if words.contains("dns error") {
-        let code = if words.contains("Temporary failure in name resolution") {
-            "EAI_AGAIN"
-        } else {
-            "ENOTFOUND"
+        let code = match got_no_answer(&words) {
+            true => "EAI_AGAIN",
+            false => "ENOTFOUND",
         };
         return Some(code.to_string());
     }
@@ -1672,9 +1676,7 @@ mod tests {
         );
 
         // 3. All addresses refused across multiple IPs -> Unanswered::Refused.
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed_listener.local_addr()?.port();
-        drop(closed_listener);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let closed_url = format!("http://multi.test:{closed_port}/");
         let all_refused = send_pinned(
             &policy,

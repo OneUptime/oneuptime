@@ -9,7 +9,8 @@ use super::settings::DatabaseTlsMode;
 use super::types::DbError;
 use crate::trust::agent_roots;
 use ou_http_kit::{
-    connect_to_one_of, node_tls_config_with, tls_error, CertificateCheck, ClientTls, TrustRoots,
+    connect_to_one_of, got_no_answer, look_up, node_tls_config_with, tls_error, CertificateCheck,
+    ClientTls, TrustRoots,
 };
 use std::error::Error;
 use std::net::{IpAddr, SocketAddr};
@@ -75,8 +76,7 @@ pub fn io_failure(err: &std::io::Error, endpoint: &str) -> DbError {
 
 /// A name lookup failure, as Node's `getaddrinfo` names it.
 pub fn lookup_failure(host: &str, err: &std::io::Error) -> DbError {
-    let text = err.to_string().to_lowercase();
-    if text.contains("temporary failure") || text.contains("try again") {
+    if got_no_answer(&err.to_string()) {
         DbError::coded("EAI_AGAIN", format!("getaddrinfo EAI_AGAIN {host}"))
     } else {
         DbError::coded("ENOTFOUND", format!("getaddrinfo ENOTFOUND {host}"))
@@ -88,10 +88,9 @@ pub async fn connect_tcp(host: &str, port: u16) -> Result<tokio::net::TcpStream,
     let endpoint = super::settings::format_database_endpoint(host, port);
     let addresses: Vec<SocketAddr> = match host.parse::<IpAddr>() {
         Ok(ip) => vec![SocketAddr::new(ip, port)],
-        Err(_) => match tokio::net::lookup_host((host, port)).await {
-            Ok(addresses) => addresses.collect(),
-            Err(err) => return Err(lookup_failure(host, &err)),
-        },
+        Err(_) => look_up(host, port)
+            .await
+            .map_err(|err| lookup_failure(host, &err))?,
     };
     if addresses.is_empty() {
         let words = format!("getaddrinfo ENOTFOUND {host}");

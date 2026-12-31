@@ -54,7 +54,7 @@ Klicken Sie unter **Benachrichtigen** auf **Empfänger hinzufügen**, suchen Sie
 | Empfänger | Wer alarmiert wird, wenn die Stufe ausgelöst wird |
 | --- | --- |
 | Ein **Bereitschaftsplan** | Wer gerade Bereitschaft hat, wenn die Stufe ausgelöst wird, nicht eine feste Person. |
-| Die **Nächste in der Rotation** eines Plans | Die Person nach der, die darin gerade Bereitschaft hat, aus derselben Rotation. Siehe [Zur nächsten Person in der Rotation eskalieren](#zur-nächsten-person-in-der-rotation-eskalieren). |
+| Die **Nächste in der Rotation** eines Bereitschaftsplans | Die Person nach der, die darin gerade Bereitschaft hat, aus derselben Rotation. Siehe [Zur nächsten Person in der Rotation eskalieren](#zur-nächsten-person-in-der-rotation-eskalieren). |
 | Ein **Team** | Jedes Mitglied des Teams. |
 | Eine **Person** | Diese Person, direkt. |
 
@@ -86,7 +86,7 @@ Erreicht ein Vorfall oder eine Warnung die Richtlinie, alarmiert **Level 1** sei
 
 Ein Vorfall, eine Warnung oder eine Episode, die bereits bestätigt oder behoben erstellt wird – also nachträglich erfasst –, führt keine ihrer Richtlinien aus: Niemand wird alarmiert, und ihr Feed vermerkt das und nennt die Richtlinien. Siehe [Bereits bestätigt oder behoben gemeldet](/docs/incidents/declaring-incidents#bereits-bestätigt-oder-behoben-gemeldet).
 
-Eine Stufe, die beim Erreichen niemanden zu alarmieren hat, wird sofort übersprungen: Die nächste Stufe wird gleich alarmiert, ohne die Wartezeit abzuwarten. Das ist eine Stufe ohne Empfänger und eine, bei der über ihre Empfänger in diesem Moment niemand zu alarmieren ist: ein Team ohne Mitglieder, ein Plan, in dem niemand Bereitschaft hat, oder Personen, die abwesend sind, ohne dass jemand sie vertritt, die das Projekt verlassen haben oder gar nicht erreichbar sind. Hat keine Stufe jemanden zu alarmieren, hört die Richtlinie sofort auf und wird nicht wiederholt.
+Eine Stufe, die beim Erreichen niemanden zu alarmieren hat, wird sofort übersprungen: Die nächste Stufe wird gleich alarmiert, ohne die Wartezeit abzuwarten. Das ist eine Stufe ohne Empfänger und eine, bei der über ihre Empfänger in diesem Moment niemand zu alarmieren ist: ein Team ohne Mitglieder, ein Bereitschaftsplan, in dem niemand Bereitschaft hat, oder Personen, die abwesend sind, ohne dass jemand sie vertritt, die das Projekt verlassen haben oder gar nicht erreichbar sind. Hat keine Stufe jemanden zu alarmieren, hört die Richtlinie sofort auf und wird nicht wiederholt.
 
 Eine Stufe, von deren Alarmierungen keine zugestellt wurde, wird ebenfalls sofort übersprungen. Meldet der Netzbetreiber, der Push-Dienst oder der Maildienst, dass jede Alarmierung einer Stufe fehlgeschlagen ist (eine nicht zugestellte SMS, ein fehlgeschlagener Anruf, eine Push-Benachrichtigung, die das Telefon nie bekam, eine unzustellbar zurückgekommene E-Mail), und haben die alarmierten Personen nichts mehr zu senden, wird die nächste Stufe gleich alarmiert, ohne die Wartezeit der Stufe abzuwarten. Der Feed des Vorfalls oder der Warnung vermerkt das. Die Stufe wartet wie bisher, solange eine ihrer Alarmierungen noch jemanden erreichen kann:
 
@@ -118,7 +118,7 @@ flowchart TB
     schedule -->|"wer Bereitschaft hat"| person["Alarmierte Person"]
     team -->|"jedes Mitglied"| person
     user -->|"direkt"| person
-    person --> rules["Ihre Bereitschaftsregeln"]
+    person --> rules["„Wie ich erreichbar bin“<br/>der Person"]
     rules --> methods["Ihre Benachrichtigungsmethoden"]
 ```
 
@@ -197,27 +197,27 @@ Eine Stufe kann die nächste Person in der Rotation eines Bereitschaftsplans ala
 
 | Stufe | Benachrichtigen | Wer alarmiert wird |
 | --- | --- | --- |
-| **Level 1** | Der Plan Payments primary | Wer darin gerade Bereitschaft hat, etwa Alex |
-| **Level 2** | Die **Nächste in der Rotation** desselben Plans | Die Person nach Alex in der Rotation, etwa Sam |
+| **Level 1** | Der Bereitschaftsplan Payments primary | Wer darin gerade Bereitschaft hat, etwa Alex |
+| **Level 2** | Die **Nächste in der Rotation** desselben Bereitschaftsplans | Die Person nach Alex in der Rotation, etwa Sam |
 | **Level 3** | Das Team Platform | Jedes Mitglied des Teams |
 
 :::steps
 1. Stellen Sie sicher, dass die erste Stufe der Richtlinie, **Level 1**, den Bereitschaftsplan benachrichtigt.
-2. Klicken Sie auf **Eskalationsregel hinzufügen**, dann auf **Empfänger hinzufügen**, und wählen Sie denselben Plan unter **Nächste in der Rotation**. Legen Sie **Alarmiert nach (in Minuten)** fest und klicken Sie auf **Regel erstellen**.
+2. Klicken Sie auf **Eskalationsregel hinzufügen**, dann auf **Empfänger hinzufügen**, und wählen Sie denselben Bereitschaftsplan unter **Nächste in der Rotation**. Legen Sie **Alarmiert nach (in Minuten)** fest und klicken Sie auf **Regel erstellen**.
 3. Fügen Sie eine weitere Stufe für das Team oder die Führungskraft hinzu, die als Nächstes Bescheid bekommen soll.
 :::
 
-Die nächste Person wird ermittelt, wenn die Stufe ausgelöst wird, und zwar aus dem Plan, wie er in diesem Moment ist:
+Die nächste Person wird ermittelt, wenn die Stufe ausgelöst wird, und zwar aus dem Bereitschaftsplan, wie er in diesem Moment ist:
 
 - Es ist die Person nach der, die gerade Bereitschaft hat, in der Reihenfolge, in der sich die Personen der Rotation abwechseln. Nach der letzten Person kommt wieder die erste.
 - Abwesende Personen werden übersprungen, ob jemand sie vertritt oder nicht, ebenso wer gerade für jemand anderen Bereitschaft hat.
 - Es ist immer jemand aus derselben Rotation: bei mehreren Ebenen aus der Ebene, aus der die Person in Bereitschaft kommt. Eine Rotation, in der sonst niemand ist oder alle anderen abwesend sind, hat keine nächste Person; die Stufe alarmiert dort dann niemanden und vermerkt das.
-- Hat im Plan überhaupt niemand Bereitschaft, gibt es auch keine nächste Person, und die Stufe alarmiert dort niemanden.
+- Hat im Bereitschaftsplan überhaupt niemand Bereitschaft, gibt es auch keine nächste Person, und die Stufe alarmiert dort niemanden.
 
-Die Nachricht des Laufs in Slack und Microsoft Teams, der Feed des Vorfalls und die **Zeitachse der Ausführung** zeigen, wer als nächste Person in der Rotation alarmiert wurde und aus welchem Plan: „Sam Lee (next in the Payments primary rotation)“.
+Die Nachricht des Laufs in Slack und Microsoft Teams, der Feed des Vorfalls und die **Zeitachse der Ausführung** zeigen, wer als nächste Person in der Rotation alarmiert wurde und aus welchem Bereitschaftsplan: „Sam Lee (next in the Payments primary rotation)“.
 
 > [!TIP]
-> Ein Plan genügt: Es gibt keinen zweiten Backup-Plan, den Sie mit dem ersten abgleichen müssen, und die Abwesenheiten, die seine Personen eintragen, gelten für beide Stufen.
+> Ein Bereitschaftsplan genügt: Es gibt keinen zweiten Backup-Plan, den Sie mit dem ersten abgleichen müssen, und die Abwesenheiten, die seine Personen eintragen, gelten für beide Stufen.
 
 ## Eine Alarmierung eskalieren
 
@@ -270,13 +270,13 @@ Die Karte jeder Regel hat **Regel bearbeiten** und ein **⋯**-Menü mit den üb
 
 ## Regeln mit der API oder Terraform anlegen
 
-Eskalationsregeln sind die Ressource `/api/on-call-duty-policy-escalation-rule`; die Personen, Teams und Pläne, die eine Regel alarmiert, sind die Ressourcen `/api/on-call-duty-policy-escalation-rule-user`, `-team` und `-schedule`.
+Eskalationsregeln sind die Ressource `/api/on-call-duty-policy-escalation-rule`; die Personen, Teams und Bereitschaftspläne, die eine Regel alarmiert, sind die Ressourcen `/api/on-call-duty-policy-escalation-rule-user`, `-team` und `-schedule`.
 
 - Eine ohne `name` angelegte Regel heißt wie im Dashboard nach ihrer Stufe: **Level 3** für eine Regel, die die dritte Stufe ihrer Richtlinie wird.
 - `escalateAfterInMinutes` hat außerhalb des Dashboards keinen Standardwert. Eine ohne diesen Wert angelegte Regel wartet nicht: Die nächste Stufe wird alarmiert, sobald diese gelaufen ist. Setzen Sie ihn ausdrücklich — 30 ist der Vorschlag des Dashboards.
 - Eine Regel, die mit `onCallSchedules`, `teams` oder `users` (Listen von IDs) in ihren `miscDataProps` angelegt wird, bekommt diese Empfänger; so sendet sie auch die Auswahl **Benachrichtigen** des Dashboards. Eine Regel ohne diese Angaben alarmiert niemanden, bis Sie über die obigen Ressourcen Empfänger hinzufügen.
-- Eine Regel, die mit `nextInRotationSchedules` (einer Liste von Plan-IDs) in ihren `miscDataProps` angelegt wird, alarmiert die nächste Person in der Rotation jedes dieser Pläne. In der Ressource `-schedule` bewirkt eine Zeile, deren `pageNextInRotation` auf `true` steht, dasselbe; der Wert wird beim Anlegen der Zeile gesetzt.
-- Eine Regel alarmiert jede Person, jedes Team und jeden Plan einmal, und einen Plan einmal für jede Art, wie sie ihn alarmiert. Fügen Sie über die obigen Ressourcen oder Terraform einen Empfänger hinzu, den die Regel schon alarmiert, wird das mit einem Fehler abgewiesen, der den Empfänger und die Regel nennt, und nichts ändert sich. Eine ID, die zweimal in einer Liste in `miscDataProps` steht, wird einmal hinzugefügt.
+- Eine Regel, die mit `nextInRotationSchedules` (einer Liste von Plan-IDs) in ihren `miscDataProps` angelegt wird, alarmiert die nächste Person in der Rotation jedes dieser Bereitschaftspläne. In der Ressource `-schedule` bewirkt eine Zeile, deren `pageNextInRotation` auf `true` steht, dasselbe; der Wert wird beim Anlegen der Zeile gesetzt.
+- Eine Regel alarmiert jede Person, jedes Team und jeden Bereitschaftsplan einmal, und einen Plan einmal für jede Art, wie sie ihn alarmiert. Fügen Sie über die obigen Ressourcen oder Terraform einen Empfänger hinzu, den die Regel schon alarmiert, wird das mit einem Fehler abgewiesen, der den Empfänger und die Regel nennt, und nichts ändert sich. Eine ID, die zweimal in einer Liste in `miscDataProps` steht, wird einmal hinzugefügt.
 - Regeln, die nach ihrer Stufe heißen, werden umbenannt, wenn Sie Regeln im Dashboard verschieben oder löschen. Eine Änderung von `order` über die API oder Terraform ändert nur die Reihenfolge.
 - Wird eine Bereitschaftsrichtlinie über `/api/on-call-duty-policy` mit `onCallSchedules`, `teams` oder `users` (Listen von IDs) in ihren `miscDataProps` angelegt, bekommt sie wie im Dashboard ihre erste Eskalationsregel: **Level 1**, die diese alarmiert, mit einem `escalateAfterInMinutes` von 30. Jede ID muss zum Projekt gehören, und der Aufrufer muss Eskalationsregeln anlegen dürfen, sonst wird die Richtlinie nicht angelegt. Ohne diese Angaben hat die Richtlinie wie bisher keine Regeln; die Terraform-Ressource für Richtlinien sendet sie nicht.
 

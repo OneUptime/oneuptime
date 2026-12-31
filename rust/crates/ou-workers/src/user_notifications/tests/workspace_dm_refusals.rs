@@ -11,7 +11,7 @@ use axum::response::IntoResponse;
 use axum::Json;
 use ou_config::EnvSource;
 use ou_http_kit::testing::TestError;
-use ou_notifications::another_try::AnotherTry;
+use ou_notifications::another_try::{AnotherTry, DATABASE_NOT_READ};
 use ou_notifications::custom_channel::webhook_ssrf_policy;
 use ou_notifications::slack::SlackClient;
 use ou_notifications::teams::fake_microsoft::{FakeMicrosoft, BOT_SIGN_IN};
@@ -228,12 +228,9 @@ async fn a_page_with_no_connection_says_where_to_connect() -> TestResult {
     sqlx::query(r#"ALTER TABLE "WorkspaceProjectAuthToken" RENAME TO "NotReadable""#)
         .execute(&pool)
         .await?;
-    for (workspace, name) in WORKSPACES {
+    for (workspace, _) in WORKSPACES {
         let told = on_call.told_by(&dispatcher, workspace, ACCOUNT).await?;
-        assert_eq!(
-            told,
-            format!("{AGAIN}OneUptime could not read this project's connection to {name}.")
-        );
+        assert_eq!(told, format!("{AGAIN}{DATABASE_NOT_READ}"));
     }
     assert!(on_call.chat.asked().is_empty());
     Ok(())

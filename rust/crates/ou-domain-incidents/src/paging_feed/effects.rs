@@ -5,8 +5,9 @@
 //! - the feed of the incident, alert or episode the run is for hears of each step whose status
 //!   is news - paged, acknowledged, escalated, failed, paged nobody, merged
 //!   (`addToIncidentOrAlertFeed`) - once, when its status changes;
-//! - and of a notification its person's rules sent later, one that could not be sent, and a
-//!   call not answered, each channel once a page (`addNotificationToFeed`);
+//! - and of a notification its person's rules sent later, one that was held and went out in a
+//!   summary, one that could not be sent, and a call not answered, each channel once a page
+//!   (`addNotificationToFeed`);
 //! - the step keeps the channels its page went out by (`refreshNotificationChannels`), for the
 //!   run's Execution Timeline, whoever can read the run;
 //! - the run's live Slack and Microsoft Teams message is drawn again
@@ -21,6 +22,7 @@ use super::channels::{
     is_out_or_sending, notification_news, OnCallPageChannel, OnCallPageNotification,
     OnCallPageNotificationEvent, PageAnswer, CHANNEL_COLUMNS,
 };
+use super::own_entry;
 use super::runs::{
     news_of_status_change, recover_pending_initial_feed_entry,
     recover_started_feed_entry_for_escalation, recover_waiting_feed_entry, tell_run, RunFeedNews,
@@ -49,6 +51,7 @@ use ou_model_hooks::incident_episode_feed::IncidentEpisodeFeedEventType;
 use ou_model_hooks::incident_feed::IncidentFeedEventType;
 use ou_model_hooks::record_entries::{RecordEntry, RecordFeeds};
 use ou_model_hooks::DashboardUrl;
+use ou_notifications::held_messages::SENT_IN_SUMMARY;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::{PgPool, Row};
@@ -416,11 +419,13 @@ pub async fn notifications_created(deps: PagingFeedDeps<'_>, ids: &[Uuid]) {
 }
 
 /// What the record's feed is told of a notification an update gives `status`: one that could
-/// not be sent, or a call not answered; none for any other status (`getFeedEventOfStatus`).
+/// not be sent, a call not answered, or one that was held and goes out now, in a summary; none
+/// for any other status (`getFeedEventOfStatus`).
 pub fn feed_event_of_status(status: &str) -> Option<OnCallPageNotificationEvent> {
     match status {
         "Error" => Some(OnCallPageNotificationEvent::Failed),
         "Not Answered" => Some(OnCallPageNotificationEvent::NotAnswered),
+        SENT_IN_SUMMARY => Some(OnCallPageNotificationEvent::SentLater),
         _ => None,
     }
 }
@@ -470,6 +475,7 @@ async fn add_notification_row_to_feed(
     if notification.channels.is_empty() {
         return;
     }
+    own_entry::written().await;
     add_notification_to_feed(deps, step_id, notification.id, event).await;
 }
 
@@ -1000,7 +1006,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn only_a_failure_and_a_call_not_answered_are_news_of_an_update() {
+    fn a_failure_a_call_not_answered_and_a_summary_are_news_of_an_update() {
         assert_eq!(
             feed_event_of_status("Error"),
             Some(OnCallPageNotificationEvent::Failed)
@@ -1009,7 +1015,19 @@ mod tests {
             feed_event_of_status("Not Answered"),
             Some(OnCallPageNotificationEvent::NotAnswered)
         );
-        for status in ["Sent", "Sending", "Acknowledged", "Passed On", "Skipped"] {
+        // The feed said nothing of it while it was held.
+        assert_eq!(
+            feed_event_of_status("Sent in Summary"),
+            Some(OnCallPageNotificationEvent::SentLater)
+        );
+        for status in [
+            "Sent",
+            "Sending",
+            "Held",
+            "Acknowledged",
+            "Passed On",
+            "Skipped",
+        ] {
             assert_eq!(feed_event_of_status(status), None);
         }
     }

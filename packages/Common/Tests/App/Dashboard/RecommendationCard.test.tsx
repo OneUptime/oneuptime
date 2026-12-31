@@ -23,6 +23,7 @@ import MonitorStep from "../../../Types/Monitor/MonitorStep";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import RecommendationType from "../../../Types/Recommendation/RecommendationType";
 import Route from "../../../Types/API/Route";
+import { PermissionGateResult } from "../../../UI/Utils/PermissionGate";
 import getJestMockFunction, { MockFunction } from "../../MockType";
 
 /*
@@ -137,6 +138,9 @@ interface CardOptions {
   isSelected?: boolean | undefined;
   isDisabled?: boolean | undefined;
   monitorRoute?: Route | undefined;
+  // Whoever may, unless a test says otherwise.
+  dismissGate?: PermissionGateResult | undefined;
+  restoreGate?: PermissionGateResult | undefined;
 }
 
 type RenderCardFunction = (options: CardOptions) => RenderResult;
@@ -148,6 +152,8 @@ const renderCard: RenderCardFunction = (options: CardOptions): RenderResult => {
       isSelected={options.isSelected === true}
       isDisabled={options.isDisabled}
       monitorRoute={options.monitorRoute}
+      dismissGate={options.dismissGate || { isAllowed: true }}
+      restoreGate={options.restoreGate || { isAllowed: true }}
       onSelectChange={onSelectChange}
       onDismiss={onDismiss}
       onRestore={onRestore}
@@ -640,6 +646,101 @@ describe("RecommendationCard", () => {
    * it, leaving a hand's width of white space next to "Alert when Kubernetes
    * jobs fail."
    */
+  /*
+   * Whoever may not dismiss or bring back a recommendation finds the control
+   * where it is for everybody else, faded, with the permission it takes: under
+   * the mouse, on a tap, from the keyboard and to a screen reader (#22148).
+   */
+  describe("for somebody who may not dismiss", () => {
+    const DISMISS_LOCK_REASON: string =
+      "You do not have permission to dismiss suggestions. You need this permission: Create Monitor.";
+    const RESTORE_LOCK_REASON: string =
+      "You do not have permission to restore suggestions. You need this permission: Create Monitor.";
+
+    const LOCKED: {
+      dismissGate: PermissionGateResult;
+      restoreGate: PermissionGateResult;
+    } = {
+      dismissGate: { isAllowed: false, disabledReason: DISMISS_LOCK_REASON },
+      restoreGate: { isAllowed: false, disabledReason: RESTORE_LOCK_REASON },
+    };
+
+    // What Tab and a tap reach around a locked button, which takes neither.
+    const wrapperOf: (button: HTMLElement) => HTMLElement = (
+      button: HTMLElement,
+    ): HTMLElement => {
+      return button.closest<HTMLElement>('[tabindex="0"]')!;
+    };
+
+    test("dismissing stays in its place, locked, and says what it takes", () => {
+      renderCard({
+        viewModel: buildViewModel({ status: RecommendationStatus.Available }),
+        ...LOCKED,
+      });
+
+      const button: HTMLElement = queryDismissButton() as HTMLElement;
+
+      expect(button).toBeDisabled();
+      expect(wrapperOf(button)).toHaveAccessibleDescription(
+        DISMISS_LOCK_REASON,
+      );
+
+      fireEvent.click(button);
+
+      expect(onDismiss).not.toHaveBeenCalled();
+    });
+
+    test("restoring stays in its place, locked, and says what it takes", () => {
+      renderCard({
+        viewModel: buildViewModel({
+          status: RecommendationStatus.Dismissed,
+          dismissalReason: DISMISSAL_REASON,
+        }),
+        ...LOCKED,
+      });
+
+      const button: HTMLElement = queryRestoreButton() as HTMLElement;
+
+      expect(button).toBeDisabled();
+      expect(wrapperOf(button)).toHaveAccessibleDescription(
+        RESTORE_LOCK_REASON,
+      );
+
+      fireEvent.click(button);
+
+      expect(onRestore).not.toHaveBeenCalled();
+    });
+
+    test("nothing is drawn while their permissions are on their way", () => {
+      const loading: PermissionGateResult = { isAllowed: false };
+
+      renderCard({
+        viewModel: buildViewModel({ status: RecommendationStatus.Available }),
+        dismissGate: loading,
+        restoreGate: loading,
+      });
+      renderCard({
+        viewModel: buildViewModel({ status: RecommendationStatus.Dismissed }),
+        dismissGate: loading,
+        restoreGate: loading,
+      });
+
+      expect(queryDismissButton()).not.toBeInTheDocument();
+      expect(queryRestoreButton()).not.toBeInTheDocument();
+    });
+
+    test("whoever may dismiss finds a plain button, with no lock around it", () => {
+      renderCard({
+        viewModel: buildViewModel({ status: RecommendationStatus.Available }),
+      });
+
+      const button: HTMLElement = queryDismissButton() as HTMLElement;
+
+      expect(button).toBeEnabled();
+      expect(wrapperOf(button)).toBeNull();
+    });
+  });
+
   describe("description clamping", () => {
     /*
      * The two fixtures are meant to sit either side of the threshold, one
@@ -898,7 +999,7 @@ describe("RecommendationCard", () => {
       expect(queryDescriptionToggle()).not.toBeInTheDocument();
     });
 
-    test("a dismissed card's summary is greyed with the rest of it", () => {
+    test("a dismissed card's summary reads as well as any other", () => {
       renderCard({
         viewModel: buildViewModel({
           status: RecommendationStatus.Dismissed,
@@ -908,9 +1009,8 @@ describe("RecommendationCard", () => {
         }),
       });
 
-      expect((querySummary() as HTMLElement).className).toContain(
-        "text-gray-400",
-      );
+      // Its title, its border and its badge say that it is dismissed.
+      expect(querySummary()).toHaveClass("text-gray-500");
     });
 
     test("without a summary the card reads as it always has", () => {

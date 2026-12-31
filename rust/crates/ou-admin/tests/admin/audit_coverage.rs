@@ -444,6 +444,9 @@ async fn admin_health_routes_and_state_builders_cover_connected_paths() -> TestR
         .with_app_version("18.8.0-test")
         .with_health_settings(health_settings)
         .with_auth_resolver(auth.clone())
+        .with_session_confirmation(Arc::new(StubSessionConfirmation {
+            allow: AtomicBool::new(true),
+        }))
         .with_clickhouse(ch)
         .with_cache(valkey)
         .with_scheduled_jobs(Arc::new(StubScheduledJobs { fail: false }))

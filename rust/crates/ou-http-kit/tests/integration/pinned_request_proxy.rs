@@ -21,9 +21,7 @@ use std::time::Duration;
 use axum::routing::get;
 use axum::Router;
 use http::{HeaderMap, Method, StatusCode};
-use ou_http_kit::testing::run_again;
-#[cfg(feature = "openssl")]
-use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy};
+use ou_http_kit::testing::{is_behind_a_proxy, run_again, run_behind_a_proxy};
 use ou_http_kit::{
     send_pinned_request, send_pinned_request_direct, AllowlistEntry, CertificateCheck,
     PinnedRequest, RetryConfig, SsrfPolicy, StepCertificateCheck, StepRequest, TlsOptions,
@@ -239,9 +237,7 @@ async fn a_request_says_that_the_proxy_was_not_reached() -> TestResult {
         }
         return Ok(());
     }
-    let closed = TcpListener::bind("127.0.0.1:0").await?;
-    let refuses = format!("http://{}", closed.local_addr()?);
-    drop(closed);
+    let refuses = format!("http://{}", ou_runtime::testing::address_of_its_own()?);
     for proxy in [refuses.as_str(), "http://nowhere.invalid:3128"] {
         let mut set = vec![(CHILD_TARGET_PORT, "8443".into())];
         set.extend(PROXY_VARIABLES.map(|variable| (variable, proxy.into())));
@@ -252,8 +248,8 @@ async fn a_request_says_that_the_proxy_was_not_reached() -> TestResult {
 }
 
 /// The name a request asks for in the handshake is said there alone. The proxy is asked for the
-/// host whose addresses were checked.
-#[cfg(feature = "openssl")]
+/// host whose addresses were checked — or on backends where SNI overrides the URL host (rustls),
+/// a mismatched custom servername is refused before contacting the proxy.
 #[tokio::test]
 async fn a_server_name_of_the_request_s_own_is_not_whom_the_proxy_is_asked_for() -> TestResult {
     if is_behind_a_proxy() {
@@ -275,7 +271,14 @@ async fn a_server_name_of_the_request_s_own_is_not_whom_the_proxy_is_asked_for()
     }
     let test = "pinned_request_proxy::a_server_name_of_the_request_s_own_is_not_whom_the_proxy_is_asked_for";
     let asked = run_behind_a_proxy(test, "").await?;
-    assert_eq!(asked, ["CONNECT pinned.test:443"]);
+    if cfg!(feature = "openssl") {
+        assert_eq!(asked, ["CONNECT pinned.test:443"]);
+    } else {
+        assert!(
+            asked.is_empty(),
+            "rustls backend must refuse mismatched servername before connecting to proxy, got {asked:?}"
+        );
+    }
     Ok(())
 }
 

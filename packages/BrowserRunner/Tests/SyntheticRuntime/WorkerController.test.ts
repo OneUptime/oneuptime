@@ -13,6 +13,7 @@ import {
 import WorkerController from "../../src/SyntheticRuntime/WorkerController";
 import { SandboxExecutionResult } from "../../src/SyntheticRuntime/RpcProtocol";
 import { approveOnLoopback } from "./Fixtures/OutboundProxyFixture";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 
 jest.setTimeout(120_000);
 
@@ -40,7 +41,7 @@ describe("SyntheticRuntime WorkerController", () => {
   let browser: Browser;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   afterAll(async () => {
@@ -551,7 +552,7 @@ describe("SyntheticRuntime WorkerController", () => {
     async (browserType: "Chromium" | "Firefox") => {
       const ownsBrowser: boolean = browserType === "Firefox";
       const stateBrowser: Browser = ownsBrowser
-        ? await firefox.launch({ headless: true })
+        ? await launchRunnerBrowser(firefox)
         : browser;
       const browserContext: BrowserContext = await stateBrowser.newContext({
         viewport: { width: 800, height: 600 },
@@ -1443,7 +1444,7 @@ describe("SyntheticRuntime WorkerController", () => {
   });
 
   test("uses the same copy-only runtime in Firefox", async () => {
-    const firefoxBrowser: Browser = await firefox.launch({ headless: true });
+    const firefoxBrowser: Browser = await launchRunnerBrowser(firefox);
     const firefoxContext: BrowserContext = await firefoxBrowser.newContext();
     const page: Page = await firefoxContext.newPage();
 

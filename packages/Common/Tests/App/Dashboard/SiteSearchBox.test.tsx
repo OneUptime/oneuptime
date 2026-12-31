@@ -571,7 +571,7 @@ describe("what a result row shows", () => {
     expect(dot).toHaveStyle({ backgroundColor: "#22c55e" });
     expect(dot).not.toHaveClass("border");
     expect(
-      within(option("site-kc")).queryByTitle("Not reporting"),
+      within(option("site-kc")).queryByTitle("No status yet"),
     ).not.toBeInTheDocument();
   });
 
@@ -587,13 +587,13 @@ describe("what a result row shows", () => {
     expect(dot).not.toHaveClass("border");
   });
 
-  test("a site that is not reporting gets a hollow ring instead of a dot", async () => {
+  test("a site with no status yet gets a hollow ring instead of a dot", async () => {
     renderBox();
     fireEvent.focus(searchInput());
     await searchFor("unit", THREE_ROWS);
 
     const ring: HTMLElement = within(option("site-unit-104822")).getByTitle(
-      "Not reporting",
+      "No status yet",
     );
     expect(ring).toHaveClass("border");
     expect(ring.style.backgroundColor).toBe("");
@@ -620,7 +620,7 @@ describe("what a result row shows", () => {
     const bare: HTMLElement = option("site-bare");
     expect(within(bare).getByText("Unnamed site")).toBeInTheDocument();
     expect(within(bare).getByText("Other")).toBeInTheDocument();
-    expect(within(bare).getByTitle("Not reporting")).toBeInTheDocument();
+    expect(within(bare).getByTitle("No status yet")).toBeInTheDocument();
     expect(screen.queryByText("No id at all")).not.toBeInTheDocument();
     expect(screen.getAllByRole("option")).toHaveLength(2);
   });

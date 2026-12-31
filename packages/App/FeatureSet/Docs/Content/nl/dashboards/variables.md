@@ -71,11 +71,11 @@ Kies bestaande projectlabels om als vervolgkeuzelijst op het dashboard aan te bi
 
 Het dashboard slaat de ID's en weergavenamen van de gekozen labels op. Filteren gebruikt de ID's, dus het hernoemen van een projectlabel verbreekt de koppeling niet. Weergavenamen worden met het dashboard opgeslagen; selecteer een hernoemd label opnieuw in de variabele-editor om de weergavenaam bij te werken. Openbare dashboards tonen dezelfde opgeslagen keuzes.
 
-Open in een widget **Monitorlijst** **Filters → Labelvariabele** en selecteer `UNIT`. Als je dan `0660` kiest, zie je de monitors met dat label. Andere widgets worden niet beïnvloed, tenzij ze de variabele uitdrukkelijk ondersteunen en koppelen: de **SLO-lijst** heeft dezelfde instelling **Labelvariabele**.
+Open in een widget **Monitorlijst** **Filters → Labelvariabele** en selecteer `UNIT`. Als je dan `0660` kiest, zie je de monitoren met dat label. Andere widgets worden niet beïnvloed, tenzij ze de variabele uitdrukkelijk ondersteunen en koppelen: de **SLO-lijst** heeft dezelfde instelling **Labelvariabele**.
 
 Vaste widgetfilters blijven gelden. Met een vast label `network` en `UNIT` ingesteld op `0660` moet een monitor bijvoorbeeld beide labels hebben. Meerdere geselecteerde eenheden komen overeen met elk van die eenheden. **Alle** kiezen verwijdert alleen de voorwaarde van de variabele, en behoudt de vaste filters op label, status en monitortype.
 
-Een ontbrekende variabele of een selectie buiten de ingestelde keuzes toont een fout. Een gekozen label zonder overeenkomende monitors toont de lege lijst. Verwijder de koppeling van de widget uitdrukkelijk als die niet meer nodig is.
+Een ontbrekende variabele of een selectie buiten de ingestelde keuzes toont een fout. Een gekozen label zonder overeenkomende monitoren toont de lege lijst. Verwijder de koppeling van de widget uitdrukkelijk als die niet meer nodig is.
 
 ### Custom List en Text Input
 
@@ -105,7 +105,7 @@ De [SLO-widget](/docs/dashboards/widgets#slo) kan een Telemetry Attribute-variab
 
 De link van de pagina draagt de keuze van elke variabele als `?var-<name>=<value>`, meerdere waarden gescheiden door komma's, dus een link die je kopieert opent met dezelfde selectie, ook een expliciete **Alle**. Een link als deze opent op de service payments:
 
-```text title="A dashboard link with a variable"
+```text title="Een dashboardlink met een variabele"
 https://oneuptime.com/dashboard/<project-id>/dashboards/<dashboard-id>?var-service=payments
 ```
 

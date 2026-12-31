@@ -96,6 +96,7 @@ OneUptime tilføjer selv `/v1/traces`, `/v1/metrics` og `/v1/logs` til endpointe
 | — | `openTelemetryExporter.existingSecret.name` | Et Secret, du ejer, der indeholder headerne, så ingen pod-spec gør det |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` til et OneUptime-projekt; tom, løbende totaler, til Prometheus og de fleste andre backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | Den andel af anmodninger, job og planlagte kørsler, hvis traces sendes, fra `0` til `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` nævner arbejdsgangen i metrikkerne for kørsler af arbejdsgange, som `workflow.id` og `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus-endpointets port: se [Prometheus og Grafana](#prometheus-og-grafana) |
 
 ## Hvor den skal sendes hen
@@ -131,7 +132,7 @@ Prometheus læser OneUptimes metrikker på en af to måder:
 - **Den scraper dem.** Hver OneUptime-tjeneste udstiller sine metrikker i Prometheus' format på `/metrics`, på den port, `OPENTELEMETRY_PROMETHEUS_PORT` nævner (`metrics.prometheus` i Helm-chartet). Chartet kan tilføje en ServiceMonitor, advarslerne nedenfor og et Grafana-dashboard. Det kræver intet OTLP-endpoint.
 - **OneUptime sender dem.** Start Prometheus 3 med `--web.enable-otlp-receiver`, og sæt OneUptimes endpoint til `http://prometheus:9090/api/v1/otlp`, dens headere til `none` og metrikkernes temporalitet til tom. Prometheus tilføjer så hver metriks enhed til dens navn, `http_server_request_duration_milliseconds_bucket` for `http.server.request.duration`, og en måler i `1` ender på `_ratio`. Dens `job`-label er tjenestens navn. Advarslerne og dashboardet nedenfor læser de scrapede navne: tilføj enheden til hvert navn for at læse dem på denne måde.
 
-De scrapede navne er metrikkernes navne med `_` for hvert `.`. En tæller ender på `_total`, et histogram er `_bucket`, `_sum` og `_count`, og enheden er ikke med i navnet: `worker.job.count` er `worker_job_count_total`, og `http.server.request.duration` er `http_server_request_duration_bucket`. Hver metriks attributter er dens labels, også med `_` for `.`. `target_info` indeholder tjenestens egne attributter, f.eks. `service_name`. Tællere og histogrammer er løbende totaler, uanset hvad metrikkernes temporalitet siger. Hver metrik beholder højst 5.000 serier i hver tjeneste, ligesom OTLP-eksporten gør. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+De scrapede navne er metrikkernes navne med `_` for hvert `.`. En tæller ender på `_total`, et histogram er `_bucket`, `_sum` og `_count`, og enheden er ikke med i navnet: `worker.job.count` er `worker_job_count_total`, og `http.server.request.duration` er `http_server_request_duration_bucket`. Hver metriks attributter er dens labels, også med `_` for `.`. `target_info` indeholder tjenestens egne attributter, f.eks. `service_name`. Tællere og histogrammer er løbende totaler, uanset hvad metrikkernes temporalitet siger. Hver metrik beholder højst 5.000 serier i hver tjeneste, ligesom OTLP-eksporten gør. Det, der kommer efter dem, tælles i én serie mere, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), så totalerne stadig passer. En tjeneste holder serierne i hukommelsen, indtil den genstarter, med eller uden en eksportør.
 
 Porten er aldrig offentlig. Helm-chartet udstiller den gennem en ClusterIP-Service for hver workload, `<release>-<workload>-metrics`, som ingen ingress, Gateway-rute eller LoadBalancer udstiller. Docker Compose publicerer ingen port til den.
 
@@ -334,7 +335,7 @@ Den læser `up`, som Prometheus registrerer for hver scrape, så et OneUptime-pr
 
 Hver metrik, OneUptime registrerer om sig selv, efter hvad den måler. Navnene er OpenTelemetrys; scrapet er et `.` et `_`, som i [Prometheus og Grafana](#prometheus-og-grafana). En tæller vokser kun: læs dens rate. Et histogram tæller værdier i buckets: læs dets percentiler. En måler, og en op-ned-tæller, er en værdi, som den er nu; i Prometheus' format er en op-ned-tæller en måler.
 
-Hver attribut har en af nogle få værdier, f.eks. en køs navn eller en rutes mønster, aldrig en person eller en post. Undtagelserne er `oneuptime.telemetry.ingest.dropped.count`, som nævner projektet og drop-filteret, og notifikationsmetrikkerne, som nævner en brugerdefineret kanal. Hver metrik har også tjenestens egne attributter: `service.name` og på Kubernetes dens pod, namespace og node.
+Hver attribut har en af nogle få værdier, f.eks. en køs navn eller en rutes mønster, aldrig en person eller en post. Undtagelserne er `oneuptime.telemetry.ingest.dropped.count`, som nævner projektet og drop-filteret, og notifikationsmetrikkerne, som nævner en brugerdefineret kanal. Når `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` er `true`, nævner metrikkerne for kørsler af arbejdsgange også arbejdsgangen, så de indeholder navnene på arbejdsgangene i alle projekter på denne OneUptime, med en serie for hver. Hver metrik har også tjenestens egne attributter: `service.name` og på Kubernetes dens pod, namespace og node.
 
 En metrik dukker op, så snart OneUptime registrerer den første gang: en sondes kun i sonderne, og et jobs, så snart et job kører.
 
@@ -342,7 +343,7 @@ Denne udgivelse registrerer dem alle, undtagen dem, som noten over en tabel udel
 
 ### HTTP-anmodninger
 
-Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til en anden server. `http.route` er rutens mønster, f.eks. `/api/monitor/:id`, eller `unmatched` for en anmodning, ingen rute tog: aldrig selve adressen. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+Hver anmodning, en OneUptime-server besvarer, og hver anmodning, den sender til en anden server. `http.route` er rutens mønster, f.eks. `/api/monitor/:id`, eller `unmatched` for en anmodning, ingen rute tog: aldrig selve adressen. `http.request.method` er en af HTTP's metoder eller `_OTHER`.
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ Denne udgivelse registrerer de tilsluttede sider og det, de følger, anmodninger
 
 | Metrik | Type | Enhed | Attributter | Hvad den måler |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Tæller | `1` | `outcome`, `mode` | Kørsler af arbejdsgange, efter `outcome` og `mode` |
-| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode` | Hvor lang tid hver kørsel tog |
+| `oneuptime.workflow.run.count` | Tæller | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Kørsler af arbejdsgange, efter `outcome` og `mode`, og efter arbejdsgang, når det er [slået til](#indstillingerne) |
+| `oneuptime.workflow.run.duration` | Histogram | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Hvor lang tid hver kørsel tog |
 | `oneuptime.workflow.component.count` | Tæller | `1` | `workflow.component.id`, `outcome` | Kørte arbejdsgangskomponenter, efter `workflow.component.id` og `outcome` |
 | `oneuptime.workflow.component.duration` | Histogram | `ms` | `workflow.component.id`, `outcome` | Hvor lang tid hver tog |
 | `oneuptime.runbook.execution.count` | Tæller | `1` | `outcome` | Runbook-kørsler, efter `outcome` |

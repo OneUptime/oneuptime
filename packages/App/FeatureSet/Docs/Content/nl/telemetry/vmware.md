@@ -1,6 +1,6 @@
 # VMware-agent
 
-De OneUptime VMware-agent bewaakt VMware vSphere: vCenter Server, ESXi-hosts, virtuele machines, datastores, clusters, resourcepools en vSAN. Het is een standaard OpenTelemetry Collector waarvan de [receiver `vcenter`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/vcenterreceiver) de vSphere-API leest met een alleen-lezen gebruiker, elke metric stempelt met de naam van je vCenter en die naar OneUptime stuurt: geen plugin op vCenter en niets binnen de VM's. [VMware-monitors](/docs/monitor/vmware-monitor) waarschuwen op wat er binnenkomt.
+De OneUptime VMware-agent bewaakt VMware vSphere: vCenter Server, ESXi-hosts, virtuele machines, datastores, clusters, resourcepools en vSAN. Het is een standaard OpenTelemetry Collector waarvan de [receiver `vcenter`](https://github.com/open-telemetry/opentelemetry-collector-contrib/tree/main/receiver/vcenterreceiver) de vSphere-API leest met een alleen-lezen gebruiker, elke metric stempelt met de naam van je vCenter en die naar OneUptime stuurt: geen plugin op vCenter en niets binnen de VM's. [VMware-monitoren](/docs/monitor/vmware-monitor) waarschuwen op wat er binnenkomt.
 
 :::cards
 - [De agent installeren](#de-agent-installeren): Een alleen-lezen gebruiker, daarna het installatiescript, Docker Compose of systemd.
@@ -217,10 +217,10 @@ Bij elk `VCENTER_COLLECTION_INTERVAL` doorloopt de receiver de hele vSphere-inve
 | --- | --- | --- |
 | Datacenter | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | Cluster | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (doorvoer, operaties, latentie, congesties) |
-| ESXi-host | + `vcenter.host.name` (en `vcenter.cluster.name` als de host in een cluster zit) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| ESXi-host | + `vcenter.host.name` (en `vcenter.cluster.name` als de host in een cluster zit) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | Virtuele machine | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (instance-UUID); `vcenter.resource_pool.*` of `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; alleen ingeschakelde VM's: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | VM-sjabloon | `vcenter.vm_template.name`, `vcenter.vm_template.id` | alleen `vcenter.vm.disk.usage` |
-| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | Resourcepool | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 Tel- en capaciteitsmetrics waaieren uit over **datapuntattributen**, en precies daarop filter en groepeer je in monitorcriteria:
@@ -230,6 +230,7 @@ Tel- en capaciteitsmetrics waaieren uit over **datapuntattributen**, en precies 
 | `direction` | `read` / `write` voor schijven, `transmitted` / `received` voor het netwerk | Schijflatentie en -doorvoer, netwerkdoorvoer en pakketsnelheden |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (de algemene status van het object in vSphere) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | Hosts: `on` / `off` / `standby` / `unknown`; VM's: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (opgeslagen als strings) | `vcenter.cluster.host.count` |
 | `object` | De NIC-, schijf- of vCPU-instantie (zoals `vmnic0`) | Schijf- en netwerkseries per apparaat van hosts en VM's |
@@ -240,7 +241,7 @@ De eenheden zijn de eigen OTLP-eenheden van de receiver, die OneUptime voor weer
 
 OneUptime schrijft ook de swapsnelheden waarop het elke VM en elke resourcepool beoordeelt, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, op basis van wat de receiver stuurt: zie [Geswapt geheugen betekent niet dat er geswapt wordt](#geswapt-geheugen-betekent-niet-dat-er-geswapt-wordt).
 
-`vcenter.host.memory.capacity` staat upstream standaard uit; de meegeleverde configuratie zet hem aan, omdat OneUptime erdoor deelt voor de geheugenbenutting van hosts. Een opmerking in `otel-collector-config.yaml` noemt de andere optionele metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): zet er een van aan op dezelfde manier.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` en `vcenter.datastore.alarm.count` staan upstream standaard uit; de meegeleverde configuratie zet ze aan. OneUptime deelt door de eerste voor de geheugenbenutting van hosts, en de andere twee zeggen welke hosts en datastores een alarm in vCenter hebben: ze kwamen met versie 0.167.2 van de agent, en een oudere vertelt OneUptime alleen hoeveel hosts van een datacenter een probleem hebben. Een opmerking in `otel-collector-config.yaml` noemt de andere optionele metrics (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): zet er een van aan op dezelfde manier.
 
 ### Aan/uit-status van VM's
 
@@ -248,11 +249,11 @@ De receiver stuurt geen metric voor de aan/uit-status van een VM. Hij stuurt `vc
 
 ## Het vCenter in OneUptime
 
-![Het vCenter-overzicht met de aantallen datacenters, clusters, ESXi-hosts, virtuele machines en datastores naast host-CPU, hostgeheugen, datastoregebruik en VM-CPU-ready](/docs/static/images/VMwareVCenterOverview.png)
+![De bovenkant van het overzicht van een vCenter: het is verbonden maar ongezond, met de aantallen en wat aandacht vraagt, het dringendste eerst](screen:vcenter-overview)
 
 De pagina **Overzicht** beantwoordt eerst de vraag "is dit vCenter gezond". De kop zegt of er gegevens binnenkomen en hoe het met het vCenter gaat: **Gezond**, **Verminderd** zolang iets een blik nodig heeft, **Ongezond** zolang iets nu iemand nodig heeft, of **Gezondheid onbekend** zolang het vCenter niet verbonden is, omdat zijn laatste melding dan niet meer de waarheid is. De chips tellen de datacenters, de clusters, de ESXi-hosts die vCenter bereikt van het totaal, de ingeschakelde VM's van het totaal, de sjablonen en de datastores, en alle behalve de datacenters openen hun lijst.
 
-Daarna komt **Vraagt aandacht**: alles wat iemand nodig heeft, het dringendste eerst, elk met de reden en één stap van zijn pagina. Een ESXi-host die vCenter niet bereikt, een datastore die voor meer dan 90 % vol is en een VM waarvan de host het geheugen nu uitswapt, zijn kritiek. Een host die voor meer dan 90 % bezet is, een datastore die voor meer dan 80 % vol is, een VM die op een vrije CPU wacht, waarvan de host geheugen terugneemt, of die geswapt geheugen terugleest of er meer dan 1 GiB van houdt, een cluster met hosts die niet effectief zijn of zonder het geheugen om er een te verliezen, en de alarmen die vCenter in elk datacenter telt, hebben een blik nodig. Elke drempel kan je project wijzigen of uitzetten: zie [Gezondheidsregels](#gezondheidsregels). Als niets aandacht vraagt, is er geen kaart.
+Daarna komt **Vraagt aandacht**: alles wat iemand nodig heeft, het dringendste eerst, elk met de reden en één stap van zijn pagina. Een ESXi-host die vCenter niet bereikt, een datastore die voor meer dan 90 % vol is en een VM waarvan de host het geheugen nu uitswapt, zijn kritiek. Een host die voor meer dan 90 % bezet is, een datastore die voor meer dan 80 % vol is, een VM die op een vrije CPU wacht, waarvan de host geheugen terugneemt, of die geswapt geheugen terugleest of er meer dan 1 GiB van houdt, en een cluster met hosts die niet effectief zijn of zonder het geheugen om er een te verliezen, hebben een blik nodig. Wat vCenter zelf over een object meldt, staat er ook bij: zie [Problemen die vCenter meldt](#problemen-die-vcenter-meldt). Elke drempel kan je project wijzigen of uitzetten: zie [Gezondheidsregels](#gezondheidsregels). Als niets aandacht vraagt, is er geen kaart.
 
 Daaronder staan de effectieve hosts, host-CPU en -geheugen gewogen naar capaciteit, de volste datastore en de slechtste CPU-ready-tijd van een VM, met hun grafieken; **ESXi-hosts**, de status en belasting van elke host op één stap van zijn pagina; en de grootste verbruikers.
 
@@ -262,13 +263,27 @@ vCenter meldt het CPU- en geheugengebruik van een host alleen zolang de host ver
 
 | Status | Wanneer |
 | --- | --- |
-| **Verbonden** | vCenter bereikt hem en hij meldt wat hij gebruikt. Hij heeft een blik nodig zolang zijn CPU of geheugen voor meer dan 90 % bezet is. |
+| **Verbonden** | vCenter bereikt hem en hij meldt wat hij gebruikt. Hij heeft een blik nodig zolang zijn CPU of geheugen voor meer dan 90 % bezet is of vCenter er een probleem op meldt. |
 | **Reageert niet** | vCenter heeft het contact met hem verloren: hij crashte, verloor stroom of zijn beheernetwerk, of werd losgekoppeld. Kritiek: zijn VM's tonen **Verbinding verbroken** en liggen plat, tenzij vSphere HA ze elders opnieuw heeft gestart. |
 | **Uitgeschakeld** | Iemand heeft hem via vCenter uitgeschakeld. Op zich geen probleem. |
 | **In stand-by** | vSphere DPM heeft hem in stand-by gezet om stroom te besparen, en wekt hem wanneer het cluster hem nodig heeft. Op zich geen probleem. |
 | **Uitgeschakeld of in stand-by** | Hij meldt geen gebruik, en zijn datacenter heeft uitgeschakelde hosts en andere in stand-by. |
 | **Geen gebruik gemeld** | Hij meldt geen gebruik, en wat zijn datacenter telt, zegt niet waarom. Hij heeft een blik nodig. |
 | **Rapporteert niet** | vCenter heeft hem al meer dan 15 minuten niet gemeld. |
+
+### Problemen die vCenter meldt
+
+vCenter geeft alarmen op hosts, VM's, clusters en datastores, en noemt configuratieproblemen, zoals SSH dat is blijven aanstaan of een cluster dat geen failover kan doen. **Vraagt aandacht** noemt het object en het probleem, de lijst zegt het onder de status van het object met de getroffen objecten bovenaan, en de pagina van het object noemt ze allemaal onder **Problemen in vCenter**. Hoeveel er te zeggen valt, hangt af van wat het vCenter verzamelt:
+
+| Verzameld door | Wat OneUptime zegt |
+| --- | --- |
+| Een sonde, vanaf versie 19.1.0 | Elk probleem bij naam, of het een alarm of een configuratieprobleem is, kritiek of een waarschuwing, sinds wanneer, en of iemand het in vCenter heeft bevestigd |
+| De VMware-agent, vanaf versie 0.167.2 | Hoeveel kritieke alarmen en waarschuwingsalarmen elke host en elke datastore heeft; bij VM's en clusters alleen hoeveel er in een datacenter een kritiek probleem hebben |
+| Een oudere agent of sonde | Hoeveel hosts, VM's en clusters in een datacenter een probleem hebben |
+
+Waar OneUptime niet weet welke het zijn, zeggen de lijst en de pagina van het object hoe je erachter komt: upgrade de agent, [laat een sonde het vCenter verzamelen](/docs/telemetry/vmware-agentless), of kijk in de vSphere Client onder _Monitor → Issues and Alarms_. De rol Read-Only is voor dit alles genoeg.
+
+Wat OneUptime al zegt, wordt niet twee keer gezegd: de alarmen van een host die vCenter niet bereikt, de CPU- en geheugenalarmen van een drukke host en het gebruiksalarm van een volle datastore staan alleen onder **Problemen in vCenter**, net als de waarschuwingen van een VM. OneUptime leest alarmen alleen: bevestig of reset ze in vCenter.
 
 ### Geswapt geheugen betekent niet dat er geswapt wordt
 
@@ -289,7 +304,7 @@ OneUptime schrijft de snelheid waarop het beoordeelt als eigen metrieken, `oneup
 
 ### Gezondheidsregels
 
-Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project, tenzij het [eigen regels](#regels-voor-één-vcenter-cluster-host-of-vm) heeft: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de alarmen die vCenter telt.
+Elke drempel hierboven is een regel die je project kan wijzigen: open **Producten → Infrastructuur → VMware**, en daarna **Instellingen → Gezondheidsregels**. De regels gelden voor elk vCenter van het project, tenzij het [eigen regels](#regels-voor-één-vcenter-cluster-host-of-vm) heeft: **Vraagt aandacht**, de pagina van elk object, de kolom Status en de balken van de lijsten, en de Topologie. De tegels van het Overzicht die over hosts of VM's middelen, houden hun eigen drempels. Laat een drempel leeg om zijn regel uit te zetten. Wat geen drempel heeft, wordt altijd getoond: een host die vCenter niet bereikt, een cluster zonder het geheugen om een host te verliezen, en de problemen die vCenter meldt.
 
 | Kaart | Regel | Standaard |
 | --- | --- | --- |
@@ -301,7 +316,7 @@ Elke drempel hierboven is een regel die je project kan wijzigen: open **Producte
 | **Ballooning en CPU Ready van VM's** | Door ballooning teruggenomen geheugen, CPU ready | Een waarschuwing boven 0 MiB (elke ballooning), boven 10 % |
 | **Swapping van resourcepools** | Nu uitswappen | Een waarschuwing boven 0 KiB/s: elk uitswappen |
 
-De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitors, die hun eigen criteria houden.
+De standaardwaarden zijn de drempels waarbij de [waarschuwingstemplates](/docs/monitor/vmware-monitor#kant-en-klare-waarschuwingstemplates) afgaan: VM Memory Swapping gaat af zolang de host het geheugen van een VM uitswapt, en VM Swapped Memory High bij meer dan 1 GiB dat in het swapbestand is achtergebleven. Een regel wijzigen verandert wat de pagina's markeren, niet je monitoren, die hun eigen criteria houden.
 
 **Minimale duur.** Elke kaart kan wachten voordat ze een object markeert: open **Meer velden** op de kaart en stel **Minimale duur (minuten)** in. Een object wordt dan pas gemarkeerd als elke melding over die tijd boven de drempel lag, zodat een host die één melding lang druk is, niet wordt aangemerkt als een host die de hele tijd druk is. Bij 0, de standaardwaarde, telt alleen de laatste melding; de langste wachttijd is 30 minuten. **Vraagt aandacht** zegt bij een regel met een minimale duur sinds wanneer de voorwaarde geldt.
 
@@ -312,8 +327,6 @@ Onder **Overschrijvingen**, onderaan dezelfde pagina, geeft **Overschrijving toe
 Regel voor regel wint de meest specifieke overschrijving: die van een VM boven die van zijn host, die van een host boven die van zijn cluster, die van een cluster boven die van zijn vCenter, en die van een vCenter boven de regels van het project. De regels van een cluster beoordelen ook zijn hosts, hun VM's en zijn resourcepools, en de regels van een host beoordelen zijn VM's; een datastore volgt die van zijn vCenter. Elke rij van **Overschrijvingen** zegt waarvoor ze geldt, in welk vCenter, en wat ze wijzigt. Verwijder er een om het object terug te geven aan de algemenere regels.
 
 ### ESXi-hosts
-
-![De pagina Hosts met elke ESXi-host en zijn cluster, datacenter en CPU- en geheugenbenutting](/docs/static/images/VMwareHosts.png)
 
 De lijst **Hosts** geeft de status van elke host, met daaronder waarom hij een blik nodig heeft, en zijn CPU en geheugen, oranje boven 90 %. Selecteer een host om zijn pagina te openen. Die beantwoordt wat de pagina van een host buiten VMware beantwoordt, met wat vCenter over een hypervisor weet:
 
@@ -328,17 +341,13 @@ De zes hostwaarschuwingen (een host die niet reageert, CPU- en geheugenverzadigi
 
 ### Virtuele machines
 
-![De pagina Virtuele machines met elke VM en haar host, aan/uit-status, cluster, resourcepool, CPU-ready, CPU en geheugen](/docs/static/images/VMwareVirtualMachines.png)
-
-Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
+De lijst **Virtuele machines** geeft van elke VM de status, de host, het cluster en de resourcepool, en de CPU ready, de CPU, het geheugen en de opslag. Uitgeschakelde virtuele machines en sjablonen staan er ook bij. vCenter meldt CPU-counters alleen voor ingeschakelde VM's, dus hun CPU-kolommen tonen N/A in plaats van een misleidende nul.
 
 De pagina van een VM zegt wat die doet (**Actief**, **Uitgeschakeld**, **Sjabloon**, of **Verbinding verbroken** zolang vCenter zijn host niet bereikt) en waar die draait, met zijn host en cluster op één stap. Het **Overzicht** heeft **Vraagt aandacht** voor de VM, zijn CPU, CPU ready, geheugen en schijf, de open incidenten en waarschuwingen van de VM, welke van de acht VM-waarschuwingen aan staan, en zijn details, met hoeveel van zijn geheugen geswapt is en of de host het nu verplaatst (**Swapping nu**). **Metrieken** heeft zijn grafieken.
 
 ### Datastores
 
-![De pagina Datastores met elke datastore en zijn gebruikte en totale capaciteit en een benuttingsbalk](/docs/static/images/VMwareDatastores.png)
-
-De pagina van een datastore zegt hoe vol hij is, rood boven 90 % en oranje boven 80 %, hoeveel er vrij is en, zolang hij groeit, hoeveel dagen er over zijn tot hij vol is. Hij toont de open incidenten en waarschuwingen van de datastore, en welke van zijn twee capaciteitswaarschuwingen aan staan.
+De lijst **Datastores** geeft van elke datastore het datacenter, de capaciteit en hoeveel daarvan in gebruik is. De pagina van een datastore zegt hoe vol hij is, rood boven 90 % en oranje boven 80 %, hoeveel er vrij is en, zolang hij groeit, hoeveel dagen er over zijn tot hij vol is. Hij toont de open incidenten en waarschuwingen van de datastore, en welke van zijn twee capaciteitswaarschuwingen aan staan.
 
 ### Clusters
 

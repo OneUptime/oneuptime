@@ -220,7 +220,6 @@ mod tests {
     use ou_sandbox::{MAX_CAPTURED_METRICS, MAX_LOG_MESSAGES};
     use serde_json::{json, Value};
     use std::sync::Arc;
-    use tokio::net::TcpListener;
     use tokio::sync::Mutex as AsyncMutex;
 
     async fn run(script: &str) -> CustomCodeMonitorResponse {
@@ -750,9 +749,7 @@ mod tests {
             }),
         );
         let addr = serve(app).await?;
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed.local_addr()?.port();
-        drop(closed);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
 
         let policy = crate::test_support::loopback_ssrf_policy();
 

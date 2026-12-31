@@ -54,6 +54,7 @@ jobs:
           - Android Agent Test
           - App Test
           - Browser Recorder Test
+          - Browser Runner Test
           - Build
           - CLI Test
           - CodeQL Advanced
@@ -71,6 +72,8 @@ jobs:
           - Kubernetes Agent eBPF E2E
           - Mobile Recorder Native Consumer Build
           - Mobile Recorder Test
+          - MobileApp Android Modules
+          - MobileApp iOS Modules
           - MobileApp Test
           - Nginx Test
           - OpenAPI Spec Generation

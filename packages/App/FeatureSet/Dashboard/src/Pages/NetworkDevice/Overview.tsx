@@ -70,6 +70,7 @@ import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparato
 import ProductShowcase from "../../Components/ProductOnboarding/ProductShowcase";
 import { ProductKey } from "../../Components/ProductOnboarding/ProductOnboarding";
 import EmptyValue from "Common/UI/Components/Detail/EmptyValue";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const RECENT_SCAN_LIMIT: number = 5;
 
@@ -335,7 +336,7 @@ const NetworkOverview: FunctionComponent<
           value={
             <div className="mt-1">
               <div className="text-3xl font-semibold text-gray-900">
-                {fleet.total}
+                {formatReaderNumber(fleet.total)}
               </div>
               <div className="mt-2 text-sm">
                 <span className="font-medium text-emerald-600">
@@ -423,7 +424,7 @@ const NetworkOverview: FunctionComponent<
           value={
             <div className="mt-1">
               <div className="text-3xl font-semibold text-gray-900">
-                {siteCount}
+                {formatReaderNumber(siteCount)}
               </div>
               <div className="mt-2 text-sm">
                 {unhealthySiteCount > 0 ? (
@@ -458,7 +459,7 @@ const NetworkOverview: FunctionComponent<
           value={
             <div className="mt-1">
               <div className="text-3xl font-semibold text-gray-900">
-                {endpointCount}
+                {formatReaderNumber(endpointCount)}
               </div>
               <div className="mt-2 text-sm text-gray-500">
                 {/*

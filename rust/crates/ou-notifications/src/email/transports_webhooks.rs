@@ -261,16 +261,27 @@ pub fn extract_x509_cert_public_key_bitstring(cert_der: &[u8]) -> Option<&[u8]> 
     extract_spki_bitstring(tbs_rest)
 }
 
-/// Verifies SendGrid Signed Event Webhook (ECDSA P-256 SHA-256 over `timestamp + raw_body`).
+/// Verifies SendGrid Signed Event Webhook (ECDSA P-256 SHA-256 over `timestamp + raw_body`)
+/// with ±300s timestamp freshness enforcement to prevent replay attacks.
 pub fn verify_sendgrid_event(
     verification_key: &str,
     signature_b64: Option<&str>,
     timestamp: Option<&str>,
     raw_body: &str,
+    now_secs: i64,
 ) -> EmailEventVerification {
     let (Some(sig_raw), Some(ts_raw)) = (signature_b64, timestamp) else {
         return EmailEventVerification::refused("SendGrid signature headers are missing.");
     };
+    let ts_trimmed = ts_raw.trim();
+    let Ok(ts_secs) = ts_trimmed.parse::<i64>() else {
+        return EmailEventVerification::refused("SendGrid timestamp header is not valid.");
+    };
+    if now_secs.saturating_sub(ts_secs).abs() > DEFAULT_TIMESTAMP_TOLERANCE_SECS {
+        return EmailEventVerification::refused(
+            "SendGrid webhook timestamp is outside the allowed tolerance window.",
+        );
+    }
     let key_trimmed = verification_key.trim();
     if key_trimmed.is_empty() || key_trimmed.len() > MAX_SIGNED_TEXT_LENGTH {
         return EmailEventVerification::refused("Invalid SendGrid verification key.");
@@ -300,7 +311,7 @@ pub fn verify_sendgrid_event(
         return EmailEventVerification::refused("SendGrid signature is not valid base64.");
     };
 
-    let signed_payload = format!("{}{raw_body}", ts_raw.trim());
+    let signed_payload = format!("{ts_trimmed}{raw_body}");
     let pub_key = UnparsedPublicKey::new(&ECDSA_P256_SHA256_ASN1, ec_point);
     if pub_key
         .verify(signed_payload.as_bytes(), &sig_bytes)
@@ -312,8 +323,13 @@ pub fn verify_sendgrid_event(
     }
 }
 
-/// Verifies Mailgun webhook `signature: { timestamp, token, signature }` (HMAC-SHA256 hex).
-pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerification {
+/// Verifies Mailgun webhook `signature: { timestamp, token, signature }` (HMAC-SHA256 hex)
+/// with ±300s timestamp freshness enforcement to prevent replay attacks.
+pub fn verify_mailgun_event(
+    signing_key: &str,
+    body: &Value,
+    now_secs: i64,
+) -> EmailEventVerification {
     let Some(sig_obj) = body.get("signature").and_then(Value::as_object) else {
         return EmailEventVerification::refused("Mailgun event missing signature object.");
     };
@@ -324,8 +340,16 @@ pub fn verify_mailgun_event(signing_key: &str, body: &Value) -> EmailEventVerifi
     ) else {
         return EmailEventVerification::refused("Mailgun signature fields missing.");
     };
-    if ts.len() + tok.len() > MAX_SIGNED_TEXT_LENGTH || sig_hex.len() != 64 {
+    if ts.len() + tok.len() > MAX_SIGNED_TEXT_LENGTH || tok.is_empty() || sig_hex.len() != 64 {
         return EmailEventVerification::refused("Malformed Mailgun signature.");
+    }
+    let Ok(ts_secs) = ts.trim().parse::<i64>() else {
+        return EmailEventVerification::refused("Mailgun signature timestamp is not valid.");
+    };
+    if now_secs.saturating_sub(ts_secs).abs() > DEFAULT_TIMESTAMP_TOLERANCE_SECS {
+        return EmailEventVerification::refused(
+            "Mailgun webhook timestamp is outside the allowed tolerance window.",
+        );
     }
     let Ok(presented) = hex::decode(sig_hex) else {
         return EmailEventVerification::refused("Mailgun signature is not valid hex.");

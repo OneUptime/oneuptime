@@ -2,6 +2,8 @@ import { describe, expect, test } from "@jest/globals";
 import MonitorType, {
   MonitorTypeHelper,
 } from "Common/Types/Monitor/MonitorType";
+import MonitorCheckScheduleUtil from "Common/Utils/Monitor/MonitorCheckScheduleUtil";
+import MonitoringIntervalUtil from "Common/Utils/Monitor/MonitoringIntervalUtil";
 import MonitoringInterval, {
   getMonitoringIntervalLabel,
   getMonitoringIntervalOptions,
@@ -321,6 +323,20 @@ describe("getMonitoringIntervalLabel", () => {
     expect(getMonitoringIntervalLabel("0 0 * * 0")).toBe("Every Week");
   });
 
+  /*
+   * The monitor's Overview words the interval itself. It used to say "Every
+   * day at 00:00 (UTC)" of a monitor that has a minute of its own (#14333).
+   */
+  test("says the same as the interval in words, for every option", () => {
+    for (const value of ALL_VALUES) {
+      const inWords: string = MonitorCheckScheduleUtil.describeInterval(value);
+
+      expect(inWords.replace("\u00A0", " ").toLowerCase()).toBe(
+        getMonitoringIntervalLabel(value)?.toLowerCase(),
+      );
+    }
+  });
+
   test("puts an interval the list does not have in words, instead of nothing", () => {
     expect(getMonitoringIntervalLabel("*/3 * * * *")).toBe(
       "Every 3\u00A0minutes",
@@ -332,6 +348,20 @@ describe("getMonitoringIntervalLabel", () => {
 
   test("reads an old spelling as the option it means", () => {
     expect(getMonitoringIntervalLabel("5m")).toBe("Every 5 Minutes");
+  });
+
+  /*
+   * Common keeps the labels too, for an interval someone wrote in words
+   * ("Every 5 Minutes" sent to the API): it must mean what the dropdown means.
+   */
+  test("is read back as the interval it stands for, for every option", () => {
+    expect(MonitoringInterval).toHaveLength(ALL_VALUES.length);
+
+    for (const option of MonitoringInterval) {
+      expect(MonitoringIntervalUtil.toCronOrNull(option.label)).toBe(
+        option.value,
+      );
+    }
   });
 
   test("is undefined for no interval", () => {

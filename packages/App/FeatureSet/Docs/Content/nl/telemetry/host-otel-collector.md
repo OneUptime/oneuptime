@@ -1,6 +1,6 @@
 # OpenTelemetry-collector op de host
 
-Draai de OpenTelemetry Collector op een Linux-, macOS- of Windows-machine om de metrics, processen, logs en servicestatussen ervan naar OneUptime te sturen. De machine verschijnt onder **Producten → Infrastructuur → Hosts** met eigen pagina's, zonder OneUptime-agent om te installeren: de collector is de upstream-release `otelcol-contrib`. [Host-monitors](/docs/monitor/host-monitor) waarschuwen op basis van wat hij stuurt.
+Draai de OpenTelemetry Collector op een Linux-, macOS- of Windows-machine om de metrics, processen, logs en servicestatussen ervan naar OneUptime te sturen. De machine verschijnt onder **Producten → Infrastructuur → Hosts** met eigen pagina's, zonder OneUptime-agent om te installeren: de collector is de upstream-release `otelcol-contrib`. [Host-monitoren](/docs/monitor/host-monitor) waarschuwen op basis van wat hij stuurt.
 
 > [!TIP]
 > Laat OneUptime de collector voor je installeren en configureren: [Hosts](/docs/telemetry/hosts) voegt een machine toe met één opdracht en houdt de configuratie actueel. Deze pagina is voor het draaien van de collector met een `config.yaml` die je zelf op de machine bijhoudt.
@@ -1354,7 +1354,7 @@ processors:
         - 'not (name == "system.cpu.utilization" or name == "system.memory.utilization" or name == "system.filesystem.utilization")'
 ```
 
-Een allowlist is een grove hamer: alles wat je vergeet te noemen, is weg, samen met de monitors die erop zijn gebouwd. Laat liever de paar metrics vallen die je niet wilt, of laat de scraper weg die ze maakt: een metric die nooit wordt verzameld, kost niets om te filteren.
+Een allowlist is een grove hamer: alles wat je vergeet te noemen, is weg, samen met de monitoren die erop zijn gebouwd. Laat liever de paar metrics vallen die je niet wilt, of laat de scraper weg die ze maakt: een metric die nooit wordt verzameld, kost niets om te filteren.
 
 Voeg daarna de processor toe aan zijn pipeline:
 
@@ -1514,7 +1514,7 @@ service:
 Voeg weer een `logs`-pipeline toe, met een smalle `filelog`- of `journald`-receiver, wanneer je die nodig hebt.
 
 > [!CAUTION]
-> Let op wat je wegsnoeit. Een logmonitor heeft zijn logs nodig, dus het wegfilteren van een severity of een kanaal legt de monitors die ernaar kijken het zwijgen op, en de Host-waarschuwingssjablonen hebben de metrics `*.utilization` nodig. Snoei de gegevens waarop je niet handelt, niet de gegevens waarnaar een monitor kijkt, en controleer de daling onder **Projectinstellingen → Telemetrie & APM → Gebruik** een dag of twee later (gebruik wordt per dag geteld) voordat je aan de volgende hefboom trekt.
+> Let op wat je wegsnoeit. Een logmonitor heeft zijn logs nodig, dus het wegfilteren van een severity of een kanaal legt de monitoren die ernaar kijken het zwijgen op, en de Host-waarschuwingssjablonen hebben de metrics `*.utilization` nodig. Snoei de gegevens waarop je niet handelt, niet de gegevens waarnaar een monitor kijkt, en controleer de daling onder **Projectinstellingen → Telemetrie & APM → Gebruik** een dag of twee later (gebruik wordt per dag geteld) voordat je aan de volgende hefboom trekt.
 
 ## Op een cloud-VM
 

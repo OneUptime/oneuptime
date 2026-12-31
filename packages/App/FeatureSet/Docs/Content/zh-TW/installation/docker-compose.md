@@ -13,7 +13,7 @@
 
 Docker Compose 會把 OneUptime 的每個部分當作容器在你的伺服器上執行。所有流量都從 `ingress` 容器進入，再由它轉送到 `app`。應用程式把資料保存在 PostgreSQL 和 ClickHouse 中。內建的探測器會執行監控的檢查，並透過 ingress 回報結果。
 
-```mermaid title="The Docker Compose deployment"
+```mermaid title="Docker Compose 部署"
 flowchart TB
     Users["使用者與代理程式"]
     Proxy["你的反向代理<br/>（選用）"]
@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | `probe-1` 執行合成監測器所用的瀏覽器：Chromium 和 Firefox。只有 `probe-1` 能連到它。你自己執行的探測器需要自己的 `browser-runner`：請參閱[執行合成監測器](/docs/probe/custom-probe#執行合成監測器)。 |
 | `global-runner` | `oneuptime/runner` | 內建的全域 Runner，為所有專案執行運行手冊的 JavaScript 步驟與 OneUptime AI 的程式碼修正。 |
 | `postgres` | `postgres:17` | 設定與狀態：監控、事件、使用者。儲存在 `postgres` 磁碟區中。 |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遙測資料：日誌、指標、追蹤與例外。儲存在 `clickhouse` 磁碟區中。 |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | 遙測資料：日誌、指標、追蹤與例外。儲存在 `clickhouse` 磁碟區中。 |
 | `valkey` | `valkey/valkey:9.1-alpine` | 供多台 OneUptime 伺服器共用的快取。只有一個 `app` 時，快取保存在它自己的處理程序中，因此這個服務不會自動啟動：`COMPOSE_PROFILES` 中的 `ha` 設定檔會啟動它，擴展覆寫設定的任一設定檔也會啟動它。 |
 
 新安裝會執行 `postgres:17`：`npm start` 會在 PostgreSQL 第一次啟動前，在 `config.env` 中設定 `POSTGRES_VERSION=17`。`config.env` 中沒有 `POSTGRES_VERSION` 的安裝會執行 `postgres:15`，直到 `npm run upgrade-postgres` 把它移到 PostgreSQL 17 和 `postgres-17` 磁碟區為止，如[將 PostgreSQL 移到較新的主要版本](#將-postgresql-移到較新的主要版本)所述。獨立快速開始執行 `postgres:15`。
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1774,7 +1779,13 @@ npm run --silent doctor -- --quiet
 
 每個請求都是一個 POST，內容只有伺服器執行的 OneUptime 版本。Admin Dashboard 中 **OneUptime 健康狀態** 的頂端會顯示上一個請求的傳送時間，以及該 URL 的回應。`SELF_HEARTBEAT_URL` 為空白時，OneUptime 不會傳送任何請求。
 
-這些請求不帶任何密鑰標頭，因此請在沒有[要求每個請求都攜帶密鑰](/docs/monitor/incoming-request-monitor#要求每個請求都攜帶密鑰)的專案中建立監測器：有此要求的專案會以 `401` 回應它們。
+如果該監測器的專案[要求每個請求都攜帶密鑰](/docs/monitor/incoming-request-monitor#要求每個請求都攜帶密鑰)，或其他服務要求 Bearer 權杖，請一併設定該密鑰：
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+此後每個請求都會以 `Authorization: Bearer` 攜帶它，而且不會傳送到其他位址。沒有密鑰或密鑰錯誤時，這樣的專案會回應 `401`，**OneUptime 健康狀態** 會指出這一點。
 
 ### 檢查它的位址
 
@@ -1952,7 +1963,7 @@ OneUptime 前面的代理伺服器可以在 `X-Request-Id` 中傳送自己的 id
 
 :::cards
 - [完成伺服器設定](/docs/installation/self-hosting-guide#完成伺服器設定): 先是電子郵件，然後是簡訊和電話，每一項都附測試。
-- [快速開始](/docs/introduction/quickstart): 你的第一個監測器、第一個值班政策和第一個狀態頁面。
+- [快速開始](/docs/introduction/quickstart): 你的第一個監測器、第一個待命策略和第一個狀態頁面。
 - [升級 OneUptime](/docs/installation/upgrading): 每個主要版本需要你做的事。
 - [自行託管架構](/docs/self-hosted/architecture): 各元件如何搭配運作。
 :::

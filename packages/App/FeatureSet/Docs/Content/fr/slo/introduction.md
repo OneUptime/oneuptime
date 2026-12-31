@@ -81,6 +81,7 @@ Les champs sous **Plus de champs** :
 | **Type de fenêtre** | **Glissante** : les N derniers jours, qui se rétablissent à mesure que l'ancienne indisponibilité sort de la fenêtre. **Mois calendaire** : chaque mois pris à part, remis à zéro le 1er. | **Glissante** |
 | **Fenêtre (jours)** | Fenêtres glissantes uniquement : combien de jours regarder en arrière, de 1 à 366. 28 ou 30 sont courants. | 30 |
 | **Fuseau horaire** | Mois calendaires uniquement : le fuseau horaire dans lequel chaque mois commence et se termine. | UTC |
+| **Heures de service** | Les heures qui comptent : **24 h/24**, ou **Uniquement pendant les heures de service**, par exemple du lundi au vendredi de 09:00 à 17:00. Voir [Heures de service](#heures-de-service). | **24 h/24** |
 | **Étiquettes** | Des étiquettes pour organiser et filtrer les SLO. | Aucune |
 
 Tout ce qui détermine la façon dont le SLO mesure part d'une valeur par défaut que vous modifiez ensuite :
@@ -101,6 +102,7 @@ Tout ce qui détermine la façon dont le SLO mesure part d'une valeur par défau
 | Moniteurs ou services | D'où vient le SLI : des moniteurs, rattachés à la main ou avec des règles de moniteurs (voir [Moniteurs et règles de moniteurs](/docs/slo/monitor-rules)), ou les services dont un SLO de requêtes compte les requêtes. |
 | Objectif | La part de bon temps que le SLO promet, supérieure à 0 et au plus égale à 99,999. |
 | Fenêtre de conformité | La durée sur laquelle le SLI et le budget sont mesurés : une fenêtre glissante de 1 à 366 jours, ou un mois calendaire. |
+| Heures de service | Les heures de cette durée qui comptent : toutes, ou seulement celles où vous servez vos clients. |
 | Seuil à risque | La part du budget restant à laquelle le SLO passe **À risque**. |
 | Statuts d'indisponibilité | Les statuts de moniteur qui comptent comme indisponibilité. |
 | Mode multi-moniteurs | La façon dont l'indisponibilité de plusieurs moniteurs se combine. |
@@ -118,6 +120,21 @@ Chaque SLO a sa propre liste de statuts de moniteur qui comptent comme indisponi
 | --- | --- |
 | **Glissante** | Regarde un nombre fixe de jours en arrière à partir de maintenant. L'ancienne indisponibilité sort de la fenêtre, donc le budget revient peu à peu. |
 | **Mois calendaire** | Mesure à partir du premier du mois, dans le fuseau horaire du SLO (UTC par défaut). Tout le budget revient au début de chaque mois. |
+
+### Heures de service
+
+Un SLO compte chaque heure de chaque jour, sauf si vous lui donnez des heures de service : les heures pendant lesquelles vous promettez à vos clients que le service fonctionne, par exemple du lundi au samedi de 08:00 à 20:00 et le dimanche de 09:00 à 19:00. Une panne de nuit ne coûte alors rien au budget d'erreur, et une nuit calme ne rattrape pas une panne à midi.
+
+Choisissez **Uniquement pendant les heures de service** sous **Heures de service**, dans **Plus de champs** à la création du SLO, ou plus tard dans **Paramètres** → **Heures de service**. Les heures commencent du lundi au vendredi de 09:00 à 17:00 dans votre propre fuseau horaire. Changez les jours et les horaires, cliquez sur **Ajouter d'autres heures** pour les jours aux horaires différents, et choisissez un calendrier de jours fériés sous **Jours fériés** pour que ses jours fériés ne comptent pas : voir [Jours fériés](/docs/on-call/schedules#jours-fériés).
+
+- **Les heures de service mesurent, elles ne font jamais taire.** Les vérifications, les incidents, les alertes et l'astreinte continuent 24 h/24.
+- **Chaque chiffre porte sur les heures de service** : le SLI, le budget d'erreur, le taux de consommation, les graphiques et le [Rapport mensuel](#le-rapport-mensuel). Une ligne à côté dit sur quelles heures ils portent.
+- **La fenêtre garde sa longueur.** Une fenêtre glissante de 30 jours couvre toujours les 30 derniers jours, et le budget est une part des heures de service qu'elle contient : voir [Le budget des heures de service](/docs/slo/error-budget#le-budget-des-heures-de-service).
+- **En dehors, le SLO ne bouge pas.** Ses chiffres, son statut et ses alertes de taux de consommation ouvertes restent tels qu'ils étaient à la fin des heures de service, et reprennent avec les suivantes.
+- **Vous pouvez les changer à tout moment.** Le SLO et son rapport sont mesurés à nouveau sur les nouvelles heures. Les points déjà présents sur ses graphiques d'historique restent.
+- **Un [contrôle de déploiement](/docs/slo/release-checks) les ignore**, car un déploiement peut aussi mal tourner la nuit.
+
+Avec l'API ou Terraform, les heures sont `serviceHours`, sous la même forme que les heures ouvrées d'une règle d'astreinte, avec `serviceHoursTimezone` et `serviceHoursHolidayCalendarId` : voir [Valeurs écrites en JSON](/docs/api-reference/api-reference#valeurs-écrites-en-json).
 
 ### Plusieurs moniteurs sur un SLO
 
@@ -139,7 +156,7 @@ OneUptime donne un statut à chaque SLO évalué :
 | **Sain** | Il reste plus que le seuil à risque du budget. |
 | **À risque** | Le budget restant est tombé au seuil à risque ou en dessous : 20 % par défaut. |
 | **Budget épuisé** | Le budget est entièrement consommé, voire dépassé. |
-| **En attente** | Rien n'a encore vérifié ses moniteurs : un moniteur créé il y a une minute, ou une sonde auto-hébergée qui n'est pas connectée. Il est mesuré à partir de leur première vérification. |
+| **En attente** | Rien n'a encore vérifié ses moniteurs : un moniteur créé il y a une minute, ou une sonde auto-hébergée qui n'est pas connectée. Il est mesuré à partir de leur première vérification. Un SLO qui n'a été mesuré qu'en dehors de ses [heures de service](#heures-de-service) attend les suivantes. |
 | **Mal configuré** | Le SLO ne peut pas être mesuré : il n'a aucun moniteur, ses moniteurs n'existent plus ou n'ont encore enregistré aucun statut dans sa fenêtre, ou son objectif est hors limites. Un SLO de requêtes est mal configuré sans services, sans seuil de latence, ou tant que ses services n'ont servi aucune requête dans sa fenêtre. |
 | **En pause** | Chaque moniteur qu'il mesure est archivé ou a la surveillance active désactivée, à la main, par un incident manuel ou par une maintenance planifiée. Il reprend tout seul dès que l'un d'eux est de nouveau surveillé. |
 
@@ -172,7 +189,7 @@ Ouvrez un SLO pour voir ses pages dans le menu latéral :
 | **Règles de taux de consommation** | Les règles qui déclenchent des alertes et déclarent des incidents quand le budget se consomme trop vite. |
 | **Politique de budget d'erreur** | Ce que l'équipe s'est engagée à faire à mesure que le budget d'erreur diminue, et les alertes et incidents que déclenche chaque palier de la politique. Voir [Politique de budget d'erreur](/docs/slo/error-budget-policy). |
 | **Propriétaires** | Les utilisateurs et les équipes informés de ses changements de statut. |
-| **Paramètres** | Ce qu'il mesure, l'objectif, la période de conformité, le calcul de l'indisponibilité, l'interrupteur d'évaluation et la carte d'archivage. |
+| **Paramètres** | Ce qu'il mesure, l'objectif, la période de conformité, les heures de service, le calcul de l'indisponibilité, l'interrupteur d'évaluation et la carte d'archivage. |
 | **Journaux d'audit** | Qui a modifié le SLO, ses règles et ses propriétaires, et quand. |
 | **Supprimer le SLO** | Supprime définitivement le SLO et résout les alertes et incidents de taux de consommation qu'il avait ouverts. |
 
@@ -209,11 +226,12 @@ La page **Paramètres** regroupe la façon dont un SLO mesure, une carte chacun 
 | **Ce qui est mesuré** | **Ce qui est mesuré**, **Services**, **Seuil de latence (ms)**, **Filtre de requêtes** et **Métrique**, avec **Modifier ce qui est mesuré**. | Après une modification, un SLO de requêtes recompte ses requêtes depuis le début. |
 | **Objectif** | **Cible (%)** et **Seuil à risque (%)**, avec **Modifier l'objectif**. | Affiche l'indisponibilité que l'objectif autorise, par exemple « 43 min 12 s d'indisponibilité par fenêtre de 30 jours ». |
 | **Période de conformité** | **Type de fenêtre**, **Fenêtre (jours)** et **Fuseau horaire**, avec **Modifier la période**. | Les règles de taux de consommation gardent leurs seuils quand la fenêtre change, revoyez-les donc ensuite. |
+| **Heures de service** | Les heures qui comptent, leur **Fuseau horaire des heures de service** et les **Jours fériés** qui ne comptent pas, avec **Modifier les heures de service**. | 24 h/24 tant que vous ne le changez pas. Voir [Heures de service](#heures-de-service). |
 | **Calcul de l'indisponibilité** | **Mode multi-moniteurs** et **Statuts de moniteur d'indisponibilité**, avec **Modifier le calcul de l'indisponibilité**. | SLO de disponibilité des moniteurs uniquement. Des statuts vides comptent tous les statuts non opérationnels, y compris ceux ajoutés plus tard. |
 | **Évaluation** | L'interrupteur **Évaluer ce SLO**, qui enregistre dès que vous le basculez. | Le désactiver demande d'abord confirmation, car cela résout aussi les alertes et incidents de taux de consommation ouverts du SLO. |
 | **Archiver : SLO** | **Archiver** ou **Désarchiver**. | Voir [Archiver un SLO](#archiver-un-slo). |
 
-Après une modification de ce qu'il mesure, de l'objectif, de la période ou du calcul de l'indisponibilité, OneUptime réévalue le SLO à son exécution suivante.
+Après une modification de ce qu'il mesure, de l'objectif, de la période, des heures de service ou du calcul de l'indisponibilité, OneUptime réévalue le SLO à son exécution suivante.
 
 ### Le rapport mensuel
 
@@ -229,7 +247,7 @@ Le **Rapport mensuel** montre comment le SLO s'est comporté chaque mois calenda
 
 La ligne **Total** mesure toute la période d'un seul tenant. Un SLO à plusieurs moniteurs a aussi un tableau **Par moniteur** : le SLI propre à chaque moniteur pour chaque mois, le moniteur qui a le plus coûté au SLO en premier. **Télécharger le CSV** enregistre le rapport dans un fichier pour un tableur.
 
-Rien de plus n'est stocké pour le rapport. Chaque mois est calculé à partir de l'historique de statut des moniteurs à l'ouverture du rapport, avec les moniteurs, les statuts d'indisponibilité et l'objectif du SLO tels qu'ils sont aujourd'hui : il remonte donc avant la création du SLO. Les mois d'un SLO de requêtes viennent des requêtes que OneUptime a comptées pour lui, et ceux d'un SLO de métrique des événements de sa métrique, conservés 400 jours. Les mois suivent le fuseau horaire du SLO, ou UTC s'il n'en a pas.
+Rien de plus n'est stocké pour le rapport. Chaque mois est calculé à partir de l'historique de statut des moniteurs à l'ouverture du rapport, avec les moniteurs, les statuts d'indisponibilité et l'objectif du SLO tels qu'ils sont aujourd'hui : il remonte donc avant la création du SLO. Les mois d'un SLO de requêtes viennent des requêtes que OneUptime a comptées pour lui, et ceux d'un SLO de métrique des événements de sa métrique, conservés 400 jours. Les mois suivent le fuseau horaire du SLO, ou UTC s'il n'en a pas. Pour un SLO avec des [heures de service](#heures-de-service), seules celles-ci comptent chaque mois, et la page et le fichier disent quelles heures ce sont.
 
 L'API renvoie le même rapport :
 
@@ -238,7 +256,7 @@ curl -sS "https://oneuptime.com/api/service-level-objective/<slo-id>/monthly-rep
   -H "ApiKey: $ONEUPTIME_API_KEY"
 ```
 
-Demandez avec `months` de 1 à 24 mois se terminant par le mois en cours, ou une année civile avec `year`, par exemple `year=2025`.
+Demandez avec `months` de 1 à 24 mois se terminant par le mois en cours, ou une année civile avec `year`, par exemple `year=2025`. Pour un SLO avec des heures de service, la réponse le dit aussi, avec `serviceHours` et `serviceHoursTimezone`, et `serviceHoursExceptHolidays` quand les jours fériés sont exclus.
 
 ## Archiver un SLO
 
@@ -277,7 +295,7 @@ Le menu latéral d'un moniteur a lui aussi une page **SLO** : les SLO qui mesure
 
 Un SLO à fenêtre glissante plus jeune que sa fenêtre est mesuré sur les données qui existent jusqu'ici : un SLO de 30 jours créé hier a un jour de données. Son budget d'erreur commence petit et grandit à mesure que la fenêtre se remplit, ses premiers chiffres bougent donc plus qu'ils ne le feront ensuite.
 
-Tant que c'est le cas, la **Vue d'ensemble** le dit : le résumé affiche une pastille **Fenêtre remplie à 23 %** (**Fenêtre remplie à moins de 1 %** le premier jour), et la tuile **Budget d'erreur restant** la reprend sous son chiffre. Les deux disparaissent une fois la fenêtre pleine. Les SLO par mois calendaire ne les affichent jamais, car leur budget couvre tout le mois dès le premier jour, pas plus que les SLO en mode **Moyenne des secondes des moniteurs**, dont le budget est compté sur l'ensemble des moniteurs. Un SLO de requêtes les affiche tant qu'OneUptime compte encore les requêtes plus anciennes de ses services : voir [SLO de requêtes et de latence](/docs/slo/request-slos#comment-les-requêtes-sont-comptées).
+Tant que c'est le cas, la **Vue d'ensemble** le dit : le résumé affiche une pastille **Fenêtre remplie à 23 %** (**Fenêtre remplie à moins de 1 %** le premier jour), et la tuile **Budget d'erreur restant** la reprend sous son chiffre. Les deux disparaissent une fois la fenêtre pleine. Les SLO par mois calendaire ne les affichent jamais, car leur budget couvre tout le mois dès le premier jour, pas plus que les SLO en mode **Moyenne des secondes des moniteurs**, dont le budget est compté sur l'ensemble des moniteurs. Un SLO de requêtes les affiche tant qu'OneUptime compte encore les requêtes plus anciennes de ses services : voir [SLO de requêtes et de latence](/docs/slo/request-slos#comment-les-requêtes-sont-comptées). Un SLO avec des [heures de service](#heures-de-service) n'affiche ni l'un ni l'autre.
 
 ## Dépannage
 
@@ -288,6 +306,7 @@ Un bandeau en haut des pages du SLO dit ce qui l'empêche de mesurer :
 | **Aucun moniteur rattaché** | Le SLO n'a aucun moniteur, il n'y a donc rien à mesurer. | Rattachez des moniteurs ou créez une règle de moniteurs. |
 | **En attente de l'évaluation du SLO** | Des moniteurs sont rattachés, mais la dernière évaluation n'avait aucune donnée de statut venant d'eux. | Vérifiez que les moniteurs sont bien vérifiés. Les chiffres apparaissent après la prochaine évaluation qui a des données. |
 | **En attente de la première vérification** | Des moniteurs sont rattachés, mais rien ne les a encore vérifiés : un moniteur créé il y a une minute, ou une sonde auto-hébergée qui n'est pas connectée. | Rien : le SLO est mesuré à partir de leur première vérification. Si elle n'arrive pas, ouvrez les moniteurs pour voir pourquoi. |
+| **En attente des heures de service** | Rien n'a encore été mesuré pendant les [heures de service](#heures-de-service) du SLO : il a par exemple été créé après leur fin pour la journée. | Rien : il est mesuré à partir des suivantes. |
 | **La mesure est en pause** | Chaque moniteur qu'il mesure est archivé ou a la surveillance active désactivée. | Réactivez la surveillance d'au moins un moniteur, ou attendez la fin de la maintenance. |
 | **L'objectif est hors limites** | L'objectif n'est pas supérieur à 0 et inférieur à 100. | Fixez un objectif comme 99,9 dans **Paramètres** → **Objectif**. |
 | **Ce SLO est désactivé** | L'évaluation est désactivée. | Cliquez sur **Activer l'évaluation**. |

@@ -57,7 +57,7 @@ curl http://localhost/version
 git checkout release
 npm run update
 ```
-`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并启动新版本。在新版本就绪之前，正在运行的版本会继续提供服务。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。拉取失败时，它会在 Docker 的错误下方说明这一点：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是新版本的了。等 Docker 能够拉取镜像后，再次运行 `npm run update`。 On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` 会把新设置添加到你的 `config.env` 中而不更改你已有的设置，每个新设置都放在 `config.example.env` 中解释它的那条注释下方，并打印它们的名称。它会拉取新镜像并启动新版本。在新版本就绪之前，正在运行的版本会继续提供服务。在检查了正在运行的版本之后，它还会更新此文件夹中的文件：如果这次更新会跳过某个主要版本，它会在做出任何更改之前停止，并依次打印每个主要版本的命令。拉取失败时，它会在 Docker 的错误下方说明这一点：原来运行的版本仍在运行，而此文件夹中的文件和 `config.env` 已经是新版本的了。等 Docker 能够拉取镜像后，再次运行 `npm run update`。在 18.1.0 之前的版本上，`npm run update` 不检查是否跳过了主要版本（而在 14.0.89 之前，它会运行 `git pull` 并启动最新版本，但不合并 `config.env`），因此请先运行 `git pull`，以便使用新版本的检查，并且一次只升级一个主要版本。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -180,6 +180,7 @@ npm run upgrade
 
 | 版本 | 数据存储 | 安装方式 | 原版本 | 新版本 |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | Helm（使用 CloudNativePG） | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose 和 Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ npm run upgrade
 更换版本对升级以及回滚意味着什么：
 
 - PostgreSQL 不会在另一个主要版本（无论更旧还是更新）生成的数据上启动。更换它的主要版本需要转储和恢复，没有任何版本会替你完成，因此跨越这样的更换回滚，需要使用更换之前的备份。Docker Compose 从 7.0.738 起一直运行 15。
-- ClickHouse 能读取较旧的 ClickHouse 写入的内容，但较旧的 ClickHouse 可能无法读取较新的 ClickHouse 写入的内容。跨越一次到较新版本的更换回滚（例如从 11.6.1 回滚到它之前的版本），可能需要使用升级前的 ClickHouse 备份。从 `26.7.38.18` 回滚到 `26.7` 仍在同一个版本之内。
+- ClickHouse 能读取较旧的 ClickHouse 写入的内容，但较旧的 ClickHouse 可能无法读取较新的 ClickHouse 写入的内容。跨越一次到较新版本的更换回滚（例如从 11.6.1 回滚到它之前的版本），可能需要使用升级前的 ClickHouse 备份。从 `26.7.38.18` 回滚到 `26.7` 仍在同一个版本之内；从 `26.8.80.15` 回滚到 `26.7.38.18` 也可行：较旧的版本能读取较新的版本写入的全部内容。
 - Valkey 保存的是缓存的值，在 19.0.0 之前的版本中还有任务队列，而不是记录，它在引擎更换时会以空数据启动，如[从 OneUptime 12 → 13 升级](#从-oneuptime-12-13-升级)所述。回滚到较旧的引擎只会丢失它保存的任务，仅此而已。
 
 `npm run rollback` 和 `helm rollback` 会把数据存储的镜像与其余部分一起回滚，因此跨越表中某一行回滚时，会在较新镜像留下的数据上启动较旧的镜像。
@@ -226,7 +227,7 @@ postgresql:
 
 #### 你自己的数据存储
 
-外部的 PostgreSQL、ClickHouse 或 Valkey，即 OneUptime 连接的、而不是它自己运行的数据存储（在 Helm 上为 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不会随 OneUptime 一起更换版本。请运行表中最新几行指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.7.38.18` 或更高的 26.7 版本，以及 Valkey 9.1，或者按[如果你运行自己的缓存](#如果你运行自己的缓存)所述使用 Redis 或托管缓存。当某次升级更换了自带的数据存储时，请在升级之前更换你自己的。
+外部的 PostgreSQL、ClickHouse 或 Valkey，即 OneUptime 连接的、而不是它自己运行的数据存储（在 Helm 上为 `externalPostgres`、`externalClickhouse` 和 `externalValkey`），不会随 OneUptime 一起更换版本。请运行表中最新几行指定的版本：PostgreSQL 15 或更新版本、ClickHouse `26.8.80.15` 或更高的 26.8 版本，以及 Valkey 9.1，或者按[如果你运行自己的缓存](#如果你运行自己的缓存)所述使用 Redis 或托管缓存。当某次升级更换了自带的数据存储时，请在升级之前更换你自己的。
 
 #### 支持的版本
 
@@ -235,11 +236,11 @@ postgresql:
 | 数据存储 | OneUptime 支持的最旧版本 | 经过测试的最新版本 | 新安装运行的版本 |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - 比最旧版本还旧的版本是需要修复的问题：OneUptime 健康状况会指出它，以及 OneUptime 支持的最旧版本。
-- 从某个版本生命周期结束（即其项目停止修复它的那一天）之前六个月起，OneUptime 健康状况会发出警告，并给出那一天以及应更换到的版本；过了那一天也会继续警告。按照 [PostgreSQL 的版本策略](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命周期于 2027 年 11 月 11 日结束，16 于 2028 年 11 月 9 日结束，17 于 2029 年 11 月 8 日结束。
+- 从某个版本生命周期结束（即其项目停止修复它的那一天）之前六个月起，OneUptime 健康状况会发出警告，并给出那一天以及应更换到的版本；过了那一天也会继续警告。按照 [PostgreSQL 的版本策略](https://www.postgresql.org/support/versioning/)，PostgreSQL 15 的生命周期于 2027 年 11 月 11 日结束，16 于 2028 年 11 月 9 日结束，17 于 2029 年 11 月 8 日结束。ClickHouse 已于 2026 年 10 月 24 日停止修复 26.7：[它的安全策略](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md)列出了它仍在修复的版本。
 - 比经过测试的最新版本还新的版本值得了解，但无需修复：就目前所知，OneUptime 可以在它上面运行。
 
 代替 Valkey 的 Redis 或托管缓存不会报告 Valkey 版本，OneUptime 健康状况也不会对此作出任何说明。
@@ -249,6 +250,8 @@ postgresql:
 - 在 Docker Compose 上，`npm run upgrade-postgres` 会把 OneUptime 自己的 PostgreSQL 从 15 升级到 17，并保留旧数据，如[将 PostgreSQL 升级到更新的主要版本](/docs/installation/docker-compose#将-postgresql-升级到更新的主要版本)所述。新安装从一开始就运行 17：`npm start` 会在 PostgreSQL 首次启动之前在 `config.env` 中设置 `POSTGRES_VERSION=17`。
 - 在 Kubernetes 上，对于已有数据的安装，chart 自带的 PostgreSQL 会保持在 15，因为 PostgreSQL 17 无法在这些数据上启动。使用 `postgresOperator.cnpg.migrateFrom: standalone` 把它转到运行 17 的 CloudNativePG 时，会通过转储和恢复来复制数据，因此也可以跨越主要版本，如 [chart 的指南](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md)所述。新安装可以在首次启动之前设置 `postgresql.image.tag: "17"`。
 - 你自己的 PostgreSQL 按其提供商的说明升级。请先备份。
+
+要把你自己的 ClickHouse 从 26.7 升级到 26.8，请先备份，然后在 26.7 留下的数据上启动 26.8，副本逐个升级。这不需要转储和恢复；如果必须回滚，26.7 可以在这些数据上重新启动。
 
 ### 发布通道
 
@@ -275,6 +278,12 @@ OneUptime 发布频繁，次要版本也可能带有破坏性变更。请选择�
 | Docker Compose | `npm run rollback` | 数据库，包括较新的架构和升级以来写入的内容。包含你的值的 `config.env`，以及 ClickHouse 中的遥测。 | 当 `npm run rollback` 停止并指出较旧版本做的某个备份时，或者某个主要版本的说明要求这样做时：`ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
 | 使用 Helm 的 Kubernetes | `helm rollback my-oneuptime` | 数据库（保持较新版本的迁移 Job 留下的状态），以及每个持久卷。 | 当某个主要版本的说明要求这样做时：恢复你在升级前做的卷快照或 PostgreSQL 备份。 |
 | 使用 Helm 和 CloudNativePG 的 Kubernetes | `helm rollback my-oneuptime` | CloudNativePG 集群及其数据：chart 从不删除它的 `Cluster`。 | 当某个主要版本的说明要求这样做时：CloudNativePG 会把卷快照恢复为一个从该快照启动的新集群（`bootstrap.recovery`）。 |
+
+还不认识以下内容的版本会以不同的方式处理它们。请在回滚之前先处理好：
+
+- **只针对一个值班排班的覆盖**，在 19.1.0 之前的版本中会适用于所有策略和所有值班排班：代班的人会收到不在岗者的全部呼叫，而被跳过且无人代班的人在覆盖结束前完全不会被呼叫。请在每个值班排班的 **覆盖** 中删除尚未结束的覆盖，仍然需要的请改为添加到策略上。
+- **等待摘要的短信和电话** ：在通过 **值班 → 设置 → 短信和电话上限** 限制它们的项目中，19.1.0 之前的版本不会发送它们，因为那样的版本不认识摘要。请在回滚前半小时关闭该限制，这样就不会有内容仍在等待。
+- **身份验证器应用的代码** ：19.1.0 运行一天之后，19.1.0 之前的版本就不再接受它们，因为从那时起，它们的密钥会加密存储。请在一天之内回滚。过了一天，使用这类代码登录的人要改用备用代码或安全密钥，或者由主管理员关闭其双因素身份验证，直到你再次升级。
 
 #### 在 Docker Compose 上回滚
 
@@ -317,7 +326,7 @@ helm rollback my-oneuptime
 19.0.0 之前的版本运行在 Node.js 上，不会去查看之后的版本存放稍后才到期的工作的地方。按计划运行的工作流、Runbook 计划、维护窗口、公告和提醒会继续。以下内容不会：
 
 - **正在等待的工作流运行**，无论是停在 **暂停** 块上还是在等待批准，都不会再被唤醒。每个都会停留在 **正在等待**，并在到期 10 分钟后以 **错误** 结束，剩余的步骤不会执行。`npm run rollback` 会在回滚之前列出它们，**工作流 → 运行记录** 会显示各个项目自己的运行。请手动重新运行这些工作流。
-- **切换前最后一分钟内的事件**，可能在宣布后最多 6 分钟才呼叫值班人员。
+- **切换前最后一分钟内的事件**，可能在声明后最多 6 分钟才呼叫值班人员。
 - **按计划运行的工作流可能运行两次**：在 Kubernetes 上，两个版本的 Pod 同时运行的那一分钟里会出现这种情况。
 - **升级以来创建或更改的工作流计划**，如果较旧的版本把队列放在单独的 Valkey 中（`VALKEY_QUEUE_HOST`），最多可能晚一小时开始。要让它准时开始，请在回滚之前删除该 Valkey 中的键 `queue:schedules-reconciled:*`。
 - **正在进行的运行手册执行**不会被任何进程接手，每一个都会在其步骤的时间用完后以失败结束。请在回退之前让它们结束，或者手动重新运行这些运行手册。**运行手册 → 执行** 会列出它们。
@@ -387,7 +396,7 @@ Enterprise Edition 现在会检查自己的许可证：
 
 ## 从 OneUptime 18 → 19 升级
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 用 Rust 而不是 Node.js 运行服务器、探测器、Runner、CLI 和代理，把后台作业保存在 PostgreSQL 中，并在单独的 `browser-runner` 容器中运行合成监视器的浏览器。请从 18 升级——如果你仍在使用 17，请先完成 17 → 18。
 
 ### 你需要为 19 做什么
 
@@ -418,14 +427,19 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 8. **如果你设置了每日摄取预算，请在升级前将其与遥测用量进行比较。** 从 19.0.0 起，预算计算的是存储遥测数据的行，与 **遥测用量** 和计费相同。在 18.7 及之前，它计算的是到达的数据。在一个请求中，服务或主机的属性对其所有记录只出现一次；存储之后，每一行都会重复这些属性。因此，同样的遥测数据可能会被计为以前的许多倍，原本够用一天的预算可能到中午就用完。随后该信号会被拒绝，直到预算重置，而被拒绝的数据会丢失。Admin Dashboard 中的[遥测用量](/docs/telemetry/usage)一直计算的就是存储的数据：请从中找出每个信号数据量最大的一天，并在 **设置 → 服务器 → 摄取预算** 或项目自己的 **摄取预算** 页面上提高比它小的预算。摄取密钥、团队和标签的预算也以同样的方式计算。速率限制仍然计算到达的数据。
 9. **如果你自己的仪表板或警报读取只有 Node.js 才有的指标，请更改它。** OneUptime 不再运行在 Node.js 上，因此从 19.0.0 起不再记录 `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`、`oneuptime.process.uncaught_exception.count` 和 `oneuptime.process.unhandled_rejection.count`。针对其中任何一个指标的警报都不会再触发。请改为对照容器的内存限制关注 `process.runtime.nodejs.memory.rss`。其他指标保留原名：请参阅[监控 OneUptime](/docs/self-hosted/monitor-oneuptime)。
 10. **如果人们拨打 Twilio 号码来联系值班人员，请在升级后更改该号码。** 从 19.0.0 起，Twilio 会告诉 OneUptime 通话何时结束，因此在朗读消息期间挂断的来电者会立即被记为未接来电。此后你添加到来电策略中的号码会为此完成设置。此前添加的每个号码都需要手动设置：在 Twilio Console 中打开它，将 **Call status changes** 设置为 `https://<your host>/notification/incoming-call/ended`，方法为 HTTP POST。在此之前，策略的所有者要在 26 小时之后才会得知这样的来电。请参阅[来电策略](/docs/on-call/incoming-call-policy)。
+11. **如果你运行 SIP 语音网关，请在升级到 19.1.0 之前检查它的两项设置。** 没有 `SIP_VOICE_GATEWAY_SECRET`，它不再拨出电话；没有 `SIP_INBOUND_ALLOWED_IPS`，它不再接听电话：此前，任何能访问它的人都可以让它拨打电话，或打电话进来。请将第一项设置为 OneUptime 为请求签名所用的密钥，将第二项设置为你的电话系统的地址，地址之间用英文逗号分隔。在 Helm chart 中，它们是 `sipVoiceGateway.gatewaySecret` 和 `sipVoiceGateway.inbound.allowedIps`。网关启动时，日志会说明这两项中缺少哪一项。
 
 ### 19 中的其他变更
 
-These change how OneUptime behaves after the upgrade. Read them if you update from a Node.js release with queued jobs, run the app on a read-only root file system, send RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+这些变更会改变升级后 OneUptime 的行为。如果你从队列中仍有任务的 Node.js 版本更新、使用 Helm chart 安装、基于探测器的镜像构建自己的镜像、发送 RFC 3164 syslog 或使用 MySQL 或 SQL Server 连接、在脚本中使用 CLI 或 MCP 服务器，或者运行 Kubernetes 代理或基础设施代理，请阅读它们。
 
 :::details 阅读 19 中的其他变更
 - **从运行在 Node.js 上的版本（18.7 及之前）更新时，请先让它完成排队的任务。** 那些版本把后台任务保存在 Valkey（BullMQ）中；OneUptime 现在把它们保存在 PostgreSQL 中。在 Docker Compose 上，`npm run update` 和 `npm run upgrade` 最多等待两分钟让旧版本清空队列，说明还剩下什么，并且在终端中会先询问再继续。对于前一天的事件、警报、片段和维护，尚未完成的工作（例如呼叫值班人员）由新版本自行完成。它还会继续处理仍在旧 Valkey 中排队的遥测数据和工作流运行：即 `VALKEY_HOST` 所指明的那个，或者在 Docker Compose 上由旧版本保持运行的那个。留在其他任何队列中的任务不会运行。当那个 Valkey 中没有剩余内容时，`npm start` 会删除其容器。对于独立快速开始，需要你自己删除它：请参阅[更新快速开始](/docs/installation/docker-compose#更新快速开始)。在 Kubernetes 上，[该 chart 的升级说明](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes)中有显示队列是否为空的命令。队列清空后，运行 `helm upgrade`。在逐个替换 Pod 的过程中，新服务器会把计划任务留给旧服务器，直到旧服务器停止，因此不会有任务运行两次。只有当队列在 chart 之外有自己的 Valkey（`externalValkey.queue.host`）时，才需要为该次升级添加 `deployment.updateStrategy.type: Recreate`：在那种情况下，新服务器看不到旧服务器。
-- **From 19.0.0, the app keeps the telemetry it accepts on disk until ClickHouse has stored it.** Docker Compose gives it a volume for that, and on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by default (an `emptyDir` on the node's disk that survives a container restart), `memory`, `claim`, or `""` (inside the container, where a restart begins an empty log and loses what ClickHouse has not stored yet). In a container whose file system is read-only, as with `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a volume (`disk`, `memory` or `claim`) or mount one of your own at the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has not stored when the container stops.
+- **从 19.0.0 起，应用会把接收到的遥测数据保留在磁盘上，直到 ClickHouse 将其存储。** Docker Compose 为此提供一个卷；在 Helm 上，`telemetryWal.volume` 决定每个 Pod 把数据保留在哪里：默认为 `disk`（节点磁盘上的 `emptyDir`，容器重启后仍会保留），也可以是 `memory`、`claim` 或 `""`（Pod 的 `/tmp`）。如果你自行在只读根文件系统上运行应用容器，请在 `TELEMETRY_WAL_DIR` 指定的目录挂载一个卷。没有卷时，应用最多在内存中保留 24 MiB，并在日志中说明这一点；容器停止时，ClickHouse 尚未存储的数据会丢失。
+- **从 19.1.0 起，Helm chart 会拿走其容器不需要的权限。** 容器以自己的用户而不是 root 运行，不会获得更多权限，只保留所使用的能力，在 `RuntimeDefault` seccomp 配置文件下、在只读根文件系统上运行，并且不持有 Kubernetes API 的令牌。PostgreSQL 和 ClickHouse 仍以 root 启动，以便把你现有的数据交给它们自己的用户：升级会将数据库重启一次，不会移动任何数据。你自己设置的内容保持不变。只有在你向这些 Pod 添加过内容时才需要操作：为使用 Kubernetes API 的容器设置 `automountServiceAccountToken: true`，为写入 OneUptime 镜像的内容设置 `<service>.containerSecurityContext.readOnlyRootFilesystem: false`。设置 `platform.preset: none` 可恢复到之前版本的 Pod。[每个容器能做什么](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)列出了所有容器。
+- **从 19.1.0 起，探测器的镜像只包含探测器会启动的程序。** 它不再有 shell、包管理器、`dig`、`nslookup`、`kinit` 或 `klist`，因此你的漏洞扫描器不再列出它们带来的内容。所有检查都像以前一样工作，包括对使用 Windows 集成身份验证的 SQL Server 的检查。只有当你在探测器的容器中运行命令，或基于它的镜像构建自己的镜像时，才需要操作。[从探测器内部测试](/docs/probe/custom-probe#从探测器内部测试)列出了在那里可用的命令：`oneuptime lookup` 取代了 `nslookup`。你自己镜像的 Dockerfile 仍然可以复制文件，但不能再运行命令：请把你的证书颁发机构的证书复制到 `/etc/ssl/certs/`。
+- **从 19.1.0 起，ingress 不再把地址中包含的密钥写入自己的日志。** 心跳、工作流 Webhook 或密码重置链接的地址，只要拿到就能使用，而 ingress 曾把它完整写入访问日志，并在应用没有响应时写入错误日志。现在访问日志会用 `[REDACTED]` 代替密钥，错误日志则不记录这些地址。升级之前的日志仍然包含这些密钥：如果不应拥有它们的人能够读取那些日志，请更换密钥。你自己放在 OneUptime 前面的代理、WAF 或 CDN 仍会记录完整的地址，除非你将其配置为不记录。
+- **从 19.1.0 起，OneUptime 自己的 ClickHouse 运行 26.8，这是一个长期支持版本。** ClickHouse 对 26.8 的修复持续一年，对 26.7 的修复已在 10 月停止。你无需做任何事：升级会在现有数据上把 ClickHouse 重启一次，也可以回滚到之前的版本。另外，ClickHouse 现在会在停止之前让正在运行的查询执行完，在 Docker Compose 上最多 45 秒，在 Kubernetes 上最多 90 秒，因此重启不会中断正在保存的数据。如果你读取 ClickHouse 自身的指标（在 `system.asynchronous_metrics` 中或通过它的 Prometheus 端点），每个 CPU 核心、磁盘和网络接口的指标有了新名称：在它的配置中把 `asynchronous_metrics_key_values_mode` 设为 `legacy_names`，即可保留旧名称。你自己的 ClickHouse 在你升级它之前保持不变：参见[你自己的数据存储](#你自己的数据存储)。
 - **从 19.0.0 起，如果 syslog 消息的时间没有指明时区，并且与到达时间相差超过 5 分钟，则以到达时间存储。** 这指的是发送到 `/syslog/v1/logs` 的 RFC 3164 消息（`Feb  5 17:32:18`）。在 18.7 及之前，其时间按 UTC 读取，因此设置为本地时间的设备，其日志存储的时间会偏差数小时。设备的时间保留在 `syslog.deviceTime` 中。如果你自己的中继在消息写出 5 分钟之后才发送，请让它发送 RFC 5424，其时间会指明时区并被保留。
 - **如果你运行过 2026 年 12 月的 `enterprise-test` 镜像并开启了审计日志导出，请更换工作流中的密钥和令牌。** 从 2026 年 12 月 14 日起，该镜像会把工作流的步骤按输入的原样写入审计日志，包括标头、正文、地址和脚本，还会写入 Runbook 步骤输出的内容。导出会把这些全部发送出去。没有任何正式版本这样做过。审计日志现在只说明哪些步骤发生了变化，绝不说明其中输入了什么，该镜像写入的条目在发送时也不包含这些内容。请更换输入到步骤中的每个密钥、令牌和密码，把新的保存在机密的[工作流变量](/docs/workflows/variables)中，并删除你的目标端中那段时间的数据。
 - **2026 年 12 月的 `enterprise-test` 镜像为审计日志导出写入的文件使用其他名称。** 该镜像将它们命名为 `audit-<first entry id>-<16 characters>.ndjson`，不进行压缩，并按天存放，没有按小时的文件夹。没有任何正式版本这样做过。文件按照[审计日志导出](/docs/configuration/audit-log-export)所述命名和压缩，导出会从它发送的最后一个条目之后继续。如果某个作业按名称加载文件，请让它按那段时间文件自己的名称再加载一次。
@@ -434,10 +448,22 @@ These change how OneUptime behaves after the upgrade. Read them if you update fr
 - **从 19.0.0 起，`oneuptime` CLI 在 JSON 和 YAML 中把日期输出为对象，与 API 发送的一致。** 在 18.7 及之前，它是文本。记录的 `"createdAt": "2026-10-14T09:12:44.000Z"` 现在是 `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}`，因此请让你的脚本读取 `.createdAt.value`：`oneuptime incident list -o json | jq -r '.[].createdAt.value'`。使用 `jq -r '.[] | .createdAt.value? // .createdAt'`，脚本可以读取两种 CLI 的日期。
 - **从 19.0.0 起，`oneuptime` CLI 的 `list` 和 `get` 会省略机密字段。** 在 18.7 及之前，它们会输出这些字段：摄取密钥的 `secretKey`、LLM 提供商的 `apiKey`、单点登录的 `clientSecret`。读取此类字段的脚本需要指明其名称：`oneuptime llm-provider list --fields name,apiKey -o json`。
 - **代理和 `oneuptime` 命令会说明它们所拒绝的证书有什么问题。** 当它们信任签发证书的机构或证书本身时，会接受今天有效并且指明了所连接地址的证书。它们信任所在机器或容器所信任的内容，以及 `NODE_EXTRA_CA_CERTS` 所指明的 PEM 文件中的内容。在你设置了 `ONEUPTIME_AI_DATABASE_CA_FILE` 的地方，数据库的 AI 代理只信任该文件。仅出现在 Common Name 中的名称也有效，X.509 版本 1 的证书也有效。只有 XCP-ng 的证书必须在其 subjectAltName 中列出地址。代理会把需要更改的内容写入日志，并告诉 OneUptime AI。上面步骤中的 `openssl` 命令会生成一个会被接受的证书。
-- **从 18.7.0 之后的版本起，Kubernetes 代理从 `oneuptime/agent` 镜像运行其日志读取器、成本代理和 AI 代理。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 镜像不再构建：18.7.0 是它们的最后一个版本。如果你的节点通过镜像源或镜像允许列表拉取，请在升级 chart 之前把 `oneuptime/agent` 加入其中。如果某次升级仍会运行其中一个旧镜像，例如 `helm upgrade --reuse-values` 使用已安装 chart 的值时，它会在更改任何内容之前停止，并给出指明相应设置的消息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。请改用 `--reset-then-reuse-values` 进行升级；如果你曾把其中一个设置为旧镜像的镜像源，请把它设置为 `oneuptime/agent` 的镜像源。
-- **从 18.7.0 之后的版本起，基础设施代理不再面向 Arch Linux、Termux 发布，也不再以预构建的 OpenBSD 软件包发布。** 它面向 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 发布，安装方式见[服务器 / 虚拟机监控](/docs/monitor/server-monitor)页面，并会自动选择 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（从源代码构建时）。在 Arch Linux 上，运行代理的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 删除其软件包，然后用安装脚本安装它，并再次运行 `configure` 和 `start`。在 Termux 上，请保留 18.7.0 的代理，它会继续上报，但不会再得到修复。
-- **从 18.7.6 之后的版本起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
+- **从 19.0.0 起，Kubernetes 代理从 `oneuptime/agent` 镜像运行其日志读取器、成本代理和 AI 代理。** `kubernetes-log-tailer`、`kubernetes-cost-agent` 和 `kubernetes-ai-agent` 镜像不再构建：18.7.0 是它们的最后一个版本。如果你的节点通过镜像源或镜像允许列表拉取，请在升级 chart 之前把 `oneuptime/agent` 加入其中。如果某次升级仍会运行其中一个旧镜像，例如 `helm upgrade --reuse-values` 使用已安装 chart 的值时，它会在更改任何内容之前停止，并给出指明相应设置的消息：`logs.api.image.repository`、`cost.agent.image.repository` 或 `aiAgent.image.repository`。请改用 `--reset-then-reuse-values` 进行升级；如果你曾把其中一个设置为旧镜像的镜像源，请把它设置为 `oneuptime/agent` 的镜像源。
+- **从 19.0.0 起，基础设施代理不再面向 Arch Linux、Termux 发布，也不再以预构建的 OpenBSD 软件包发布。** 它面向 Linux（`.tar.gz`、`.deb`、`.rpm` 和 Alpine `.apk`）、FreeBSD（x86-64 `.tar.gz`）、macOS 和 Windows 发布，安装方式见[服务器 / 虚拟机监控](/docs/monitor/server-monitor)页面，并会自动选择 systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD `rc.d` 或 OpenBSD `rc.d`/`rcctl`（从源代码构建时）。在 Arch Linux 上，运行代理的 `stop` 和 `uninstall`，用 `sudo pacman -R oneuptime-infrastructure-agent` 删除其软件包，然后用安装脚本安装它，并再次运行 `configure` 和 `start`。在 Termux 上，请保留 18.7.0 的代理，它会继续上报，但不会再得到修复。
+- **从 19.0.0 起，账号的电子邮件地址不能再保存为空或错误的地址。请为此前丢失地址的账号重新填写地址。** 在 18.7.1 至 18.7.6 中，通过 API 保存空的电子邮件地址会让账号失去地址，此后再也没有人能登录该账号。要找到这样的账号，请将 **管理员仪表板 → 用户** 下的列表按 **电子邮件** 排序：它们排在最前面，没有地址。逐个打开，选择 **编辑用户**，然后重新输入其地址。
 - **从 19.0.0 起，MCP 服务器的 `get_` 和 `list_` 工具会省略机密字段。** 在 18.7 及之前，它们会在回答中包含这些字段：工作流的 `webhookSecretKey`、监视器的 `incomingRequestSecretKey`、状态页的 `embeddedOverallStatusToken`。需要此类字段的代理在 `select` 中指明其名称。
+- **从 19.1.0 起，每个监视器都在其间隔内自己的分钟检查。** 以前，所有每 15 分钟检查一次的监视器都在 :00、:15、:30 和 :45 到期，因此探测器每小时要四次同时检查它们全部。现在检查会分散在整个间隔内：检查之间的间隔完全不变，运行时间比以前晚不到一小时。必须在精确时间检查的监视器，可以用写明这些时间的 cron 表达式保留它们：请参阅 [探测器何时检查](/docs/monitor/criteria-and-statuses#探测器何时检查)。
+- **从 19.1.0 起，仪表板上的 PromQL 按指标页面给出的名称查找你的项目的指标。** 以前，小部件不知道指标的单位：名称带上任何单位都能找到指标，而 `{__name__=~"system_memory_.+"}` 这样的名称模式匹配的是不带单位的名称。现在两者都以指标自己的单位为准，例如 `system_memory_usage_bytes`，不带单位的名称仍然能找到它。如果小部件的查询写的是别的单位，升级后它就没有数据，并且会说明这一点：请参阅 [查询什么也没找到时](/docs/telemetry/promql#查询什么也没找到时)。
+- **从 19.1.0 起，有几处需要重新登录。** 带密码的状态页或仪表板的访问者，在升级后要再输入一次密码。更改电子邮件地址的人会在所有地方退出登录。经销商的令牌有效期为一小时，而不是一年，之前的令牌不再有效。
+- **从 19.1.0 起，在移动应用中使用单点登录需要较新版本的应用。** 较旧的应用会收到更新提示。
+- **从 19.1.0 起，更改地址时需要重新输入凭据。** 当你更改已保存凭据的发送目标时，例如网络设备的主机名、OpenID Connect 提供商的签发者或 LLM 提供商的基础 URL，请同时输入凭据，否则更改会被拒绝。
+- **从 19.1.0 起，只有项目所有者和项目管理员能通过 API 获得探测器或 AI 代理的密钥**，也只有他们可以自行指定密钥。其他有权创建的人需要向他们索取密钥。创建请求的响应不包含调用者无权读取的内容。
+- **从 19.1.0 起，主管理员的某些操作会再次确认你的身份**：重试或舍弃队列中的作业、查询控制台，以及恢复或删除备份。使用 API 密钥的脚本不能再执行这些操作。
+- **从 19.1.0 起，触及数据库之外的 SQL 会被拒绝**，适用于 SQL 监视器、数据检查和已保存的查询：包括读取服务器文件或向其他服务器查询的函数，以及解除限制的 ClickHouse 设置。使用这类查询的 SQL 监视器会变为离线，并说明原因。
+- **从 19.1.0 起，事件或警报上的 AI 会先询问再执行操作。** 它的讨论以 **执行前询问** 模式开始，而不是 **自动执行** 。已经选择过模式的人保留原来的模式。
+- **从 19.1.0 起，Kubernetes 代理会检查 etcd 的证书。** 如果你用 `https://` 地址设置了 `controlPlane.etcd`，请向它提供签发该证书的 CA。
+- **从 19.1.0 起，TypeScript SDK 会拒绝空的或相对的 OneUptime 地址**，也会拒绝不以 `/` 开头的路径。
+- **从 19.1.0 起，仪表板上的 `$__rate_interval` 取决于指标的发送频率。** 以前，在较短的时间范围内，它对所有指标都是一分钟，因此对于每分钟发送一次的指标，`rate()` 只能找到一个数据点，或者一个也找不到。现在，它是指标数据点间隔的四倍，并且至少为一分钟。原来有空缺或没有数据的图表，升级后会有线条。对于每 30 秒发送一次的指标，这个窗口是两分钟：`rate()` 的线条更平滑，而 `increase()` 统计的时间是原来的两倍，因此数值也大约是原来的两倍。每 15 秒或更频繁地发送的指标没有任何变化。如果要保留原来的窗口，请把它写进查询：`rate(http_requests_total[1m])`。
 :::
 
 ## 从 OneUptime 17 → 18 升级
@@ -469,7 +495,7 @@ OneUptime 18 可以监控 XCP-ng：在 Xen Orchestra 旁运行的代理会添加
 
 ## 从 OneUptime 16 → 17 升级
 
-OneUptime 17 让 Terraform 和 OpenTofu 只需一次 apply 就能为列表编号。有五个列表按 `order` 编号：状态页的组和资源、值班策略的升级规则、值班计划的层，以及层中的人员。以前，写入某一行的 `order` 会移动该行，它经过的行会让到一旁。Terraform 和 OpenTofu 为列表编号时每行写入一次，且没有固定顺序，因此 apply 永远无法收敛：下一次计划总会显示新的差异，其中包括使用同一个编号的两行。现在，写入 `order` 只放置它自己这一行，而移动一行是一个单独的请求。请从 16 升级——如果你仍在 15，请先完成 15 → 16。
+OneUptime 17 让 Terraform 和 OpenTofu 只需一次 apply 就能为列表编号。有五个列表按 `order` 编号：状态页的组和资源、值班策略的升级规则、值班排班的层，以及层中的人员。以前，写入某一行的 `order` 会移动该行，它经过的行会让到一旁。Terraform 和 OpenTofu 为列表编号时每行写入一次，且没有固定顺序，因此 apply 永远无法收敛：下一次计划总会显示新的差异，其中包括使用同一个编号的两行。现在，写入 `order` 只放置它自己这一行，而移动一行是一个单独的请求。请从 16 升级——如果你仍在 15，请先完成 15 → 16。
 
 Terraform 和 OpenTofu 无需任何更改：提供程序只发送发生了变化的属性，因此已经发布的提供程序版本在服务器升级后也会收敛。下一次 apply 会把每一行放到配置的编号上，之后的计划为空。在仪表板中移动行的效果与以前相同。
 
@@ -639,7 +665,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 - **原样再次保存机密不会改变任何内容。** 监视器机密、工作流变量、运行手册机密或凭据、LLM 提供商的 API 密钥、OIDC 客户端密钥，以及 OneUptime 加密存储的其他值，每次保存都会重新加密，因此原样回传其中之一的保存看起来像是一次更改：它会运行记录的 **On Update** 工作流，把记录发送到打开的仪表板，并在审计日志中添加一个条目。原样写回的值现在视为未更改；新值仍会做这三件事，并且仍以加密方式存储。
 - **在 OneUptime Cloud 上，API 密钥在低于其套餐时停止工作，SCIM 只会移除人员。** 项目的 API 密钥需要 **Growth**，其 SCIM 连接（项目及其状态页的连接）需要 **Scale**。到目前为止，试用期结束或项目转到较低套餐后它们仍会继续工作。现在，使用项目的某个 API 密钥发出的每个请求——REST API、Terraform、CLI、使用 API 密钥连接的 MCP 客户端——都会以 `402` 和一条说明所需套餐的消息被拒绝，而每个会添加或更改人员或组的 SCIM 请求都会以 SCIM 错误格式的 `402` 被拒绝。SCIM 在每个套餐上仍会停用、删除和移除人员，因此离开的人仍会失去访问权限。不会删除任何内容：一旦项目回到该套餐，它们会在一分钟内按原样完全恢复工作。套餐变更使它们停止时，项目的所有者会收到一封电子邮件，而已经低于这些套餐的项目的所有者会在此次升级后收到一封电子邮件，说明哪些功能停止了以及如何重新启用。**项目设置** > **账单和发票** > **账单** 会说明较低套餐会停止或限制多少个。登录的人员、通过登录连接的 MCP 客户端、遥测接收密钥、探测器密钥和代理密钥不受影响，自托管安装（没有套餐）不会看到任何变化。请参阅 [低于其套餐的 API 密钥和 SCIM](/docs/api-reference/api-reference#低于其套餐时的-api-密钥和-scim)。
 - **以文本形式写入的开关就是被存储的开关，不改变任何内容的保存不会触发任何东西。** API、Terraform 和工作流可以用文本或数字发送开/关字段：`"true"`、`"yes"`、`"on"`、`"1"` 或 `1` 表示开，`"false"`、`"no"`、`"off"`、`"0"` 或 `0` 表示关。数据库一直把它们存储为开或关，但 OneUptime 自身读取的是文本：以 `"isVisibleOnStatusPage": "true"` 发送的维护事件会出现在其状态页上，但其图片仍为私有，因此在那里无法加载；以 `"isArchived": "false"` 发送的监视器保持未归档，却被标记了是谁在何时归档了它。现在，在 OneUptime 读取它们的每个地方，这些值都是数据库所存储的开或关。数据库无法存储的值，例如 `"maybe"`、`""` 或 `2`，会以 `400` 和一条指明字段的消息（`isEnabled must be true or false.`）被拒绝，而不是服务器错误；这也包括 SLO 消耗速率规则的警报和事件选项的 `""`，过去它会被当作默认值读取。用记录已有的值写回记录——以关闭发送的关闭开关、以 0 发送的 0 计数、顺序不同的相同标签——不再运行其 **On Update** 工作流，不再发送实时更新，也不再在审计日志中添加条目；真实更改的条目只列出更改了的字段。工作流的 **Fields to watch** 现在只感知更新所更改的字段，并感知这些字段的每次更改：监听某个开关的工作流在该开关被关闭时也会运行，而过去它会错过这一点。请参阅 [开关](/docs/api-reference/api-reference#开关)。
-- **Runner 已从项目设置移到运行手册。** Runner 现在位于 **运行手册 → Runbook 代理**（`…/runbooks/runners`），Runner 凭据位于 **运行手册 → Runbook 代理 → 凭据**（`…/runbooks/runner-credentials`），就在它们为之运行步骤的运行手册旁边。旧的 URL `…/settings/runners` 和 `…/settings/runner-credentials` 会重定向，因此书签仍然有效。其他一切不变：Runner 保留其 ID、密钥、能力和权限，并且仍然运行 AI 代码修复和 AI 补救命令。早于此版本的 Runner 镜像仍会在其日志消息中写"Project Settings > Runners"；请将其理解为运行手册 → Runbook 代理。
+- **Runner 已从项目设置移到运行手册。** Runner 现在位于 **运行手册 → Runner**（`…/runbooks/runners`），Runner 凭据位于 **运行手册 → Runner → 凭据**（`…/runbooks/runner-credentials`），就在它们为之运行步骤的运行手册旁边。旧的 URL `…/settings/runners` 和 `…/settings/runner-credentials` 会重定向，因此书签仍然有效。其他一切不变：Runner 保留其 ID、密钥、能力和权限，并且仍然运行 AI 代码修复和 AI 补救命令。早于此版本的 Runner 镜像仍会在其日志消息中写"Project Settings > Runners"；请将其理解为运行手册 → Runner。
 - **实时更新随打开它们的登录一起结束，并要求与每个请求相同的条件。** 打开的页面的实时更新——页眉中的计数、实时日志、AI 聊天——现在会在其登录结束时停止：登出、更改密码、被阻止，或 15 分钟的访问令牌过期时。在令牌过期前一分钟，页面会续订其登录并自行重新连接，因此其实时更新会继续；无法续订的登录会把用户带到登录页面，和以前一样。要求 SSO 的项目或实例只向通过 SSO 登录的页面提供实时更新，并让没有 SSO 登录的页面去用 SSO 登录，正如其请求早已做到的那样——包括启用该要求时已经打开的页面。某人的权限更改、被阻止或失去主管理员角色，会立即到达其打开的页面，而且是在每个应用服务器上，而不只是做出更改的那个服务器：每个应用服务器都会额外保持一个到 Valkey 的连接，订阅频道 `oneuptime:realtime:access-changes`。当该频道无法访问时，服务器会在 30 秒内追上权限变化，在一分钟内追上阻止，在访问令牌的 15 分钟内追上会话或新要求的 SSO 登录。请参阅 [用户、团队和权限](/docs/permissions/index)。
 - **关闭或删除项目的 SSO 提供商，会结束它所授予的登录。** 在要求 SSO 的地方，通过被关闭或删除的 SAML 或 OIDC 提供商登录的人员，必须在下一个请求时重新用 SSO 登录，他们打开的页面不再接收实时更新，他们用该登录连接的 MCP 客户端需要重新连接。重新开启该提供商不会恢复这些登录，而在升级时已经关闭的提供商视为在升级时关闭。新的证书或客户端密钥会让所有人保持登录。只要项目要求 SSO，在关闭"Require SSO to Sign In"之前，其最后一个提供商以及它所要求的提供商都无法关闭或删除；当整个服务器都要求 SSO 时，在另一个提供商开启之前，项目的最后一个提供商无法关闭或删除。请参阅 [SSO](/docs/identity/sso#关闭或删除提供商)。
 - **全局 SSO 提供商和状态页 SSO 提供商以同样的方式结束其登录，而开启"Require SSO to Sign In"需要一个提供商。** 关闭或删除全局 SAML 或 OIDC 提供商，会像项目的提供商那样结束它所授予的登录，重新开启也不会恢复这些登录；在升级时已经关闭的全局提供商视为在升级时关闭。对全局提供商或其关联项目的更改，如果会让要求 SSO 的项目（自己要求，或因为整个服务器要求）没有可用于登录的提供商，就会被拒绝，并指出这些项目。为项目或整个服务器开启"Require SSO to Sign In"，只要没有任何提供商能让人员在那里登录，就会被拒绝；消息会说明需要先配置什么。关闭或删除状态页的 SSO 或 OIDC 提供商，会让它登录的私有用户登出，要求 SSO 的状态页也不再保持以密码开始的会话。只通过 SSO 登录过的私有用户在升级后需要再登录一次。请参阅 [全局 SSO](/docs/identity/global-sso#关闭或删除提供商) 和 [状态页](/docs/status-pages/index#sso-和-oidc)。
@@ -663,7 +689,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
   请参阅 [让订阅者选择资源和事件类型](/docs/status-pages/subscribers#让订阅者自己选资源和事件类型)、[对现有资源运行规则](/docs/configuration/run-rules-now#开始之前) 和 [用户、团队和权限](/docs/permissions/index)。
 - **资源的所有者，以及保存凭据的设置，只有能读取它们的人才能指定。** 每种资源（值班策略和排班、监视器组、仪表板、来电策略、工作流、运行手册、探测器、主机和集群、SLO 等）的所有者，现在都像监视器、状态页和服务的所有者一样，通过它们所拥有的资源来列出、读取、添加和移除：限定到标签的角色或 API 密钥能触及带有其标签的资源的所有者，对读取资源的带标签阻止会排除其所有者，而只针对所有者的权限则触及不到任何所有者。来电策略的所有者现在遵循策略自身的角色（`SettingsAdmin`、`SettingsMember`、`SettingsViewer`），而不是值班角色。指定 SMTP 服务器、通话和短信提供商、运行手册凭据、SNMP 凭据、视频通话连接或 API 密钥的创建或更改——状态页的 SMTP 服务器或通话和短信提供商、来电策略的提供商、Kubernetes 集群提供给 OneUptime AI 的凭据、网络设备或站点的 SNMP 凭据、视频通话的连接、API 密钥权限的密钥、运行手册 SSH 和 Kubernetes 步骤的凭据——需要读取该类设置的权限，否则会以指明字段和 ID 的 `400` 被拒绝；保留记录已指定设置的更改不会被检查。可以编辑状态页但不能读取项目的 SMTP 服务器或通话和短信提供商的角色（例如 `StatusPageAdmin`）不再能为状态页选择它们；运行手册作者需要 `ReadRunbookCredential` 才能在步骤中指定凭据。搜索要购买的号码，以及列出通话和短信提供商拥有的号码，需要对所指定的提供商具有同样的读取权限。项目是在哪里购买的——其经销商、经销商套餐和许可证——只由 OneUptime 设置：发送 `resellerId`、`resellerPlanId`、`resellerLicenseId` 或其关系的项目创建，会以指明字段的 `400` 被拒绝，就像对它们的更改早已如此。请参阅 [请求所指定的记录](/docs/api-reference/api-reference#请求所指定的记录) 和 [用户、团队和权限](/docs/permissions/index)。
 - **添加和移除所有者遵循 `Owned` 范围。** 添加和移除资源所有者的权限（例如 `MonitorAdmin`、`MonitorMember` 或 `ProjectMember`，直接或通过自定义角色授予团队）若限定为 `Owned` 范围，现在只会在其成员或其团队拥有的资源上添加和移除所有者，无论他们还能读取多少其他资源。以前它会触及他们能读取的所有资源的所有者。所有者仍通过资源来读取，覆盖整个项目的权限、API 密钥和工作流步骤可以添加和移除任何所有者。对于需要管理并非自己拥有的资源的所有者的人，请将该权限授予整个项目，或限定到标签。请参阅 [用户、团队和权限](/docs/permissions/index)。
-- **每个有所有者的资源都受 `Owned` 范围收窄。** 监视器组、值班计划、警报和事件的片段、来电策略、事件和维护模板、探测器、Runner 和 AI 代理也有所有者，限定为 `Owned` 范围的权限（例如 `MonitorAdmin`、`OnCallMember` 或 `ProjectMember`）现在只会更改和删除其成员或其团队拥有的那些，也只在这些上面添加和移除所有者。属于其中某一项的内容随之而行：值班计划的层、层中的人员及其共享日历链接，来电策略的升级规则，片段的备注、状态变更和角色成员，以及监视器组中的监视器。事件和警报无论逐个还是一次多个加入片段，都只能加入此人或其团队拥有的那些。监视器组、片段和来电策略此外也只在你拥有时才能读取；探测器、Runner、AI 代理、值班计划和模板仍会被完整读取，以便可以选用，只有 Runner 的密钥仅在你拥有时才显示。用限定为 `Owned` 范围的权限创建其中某一项的人会成为它的所有者；没有所有者的那些只能由覆盖整个项目的权限更改，所以请把你的团队设为他们负责的那些的所有者；分组规则打开的片段会采用该规则的片段所有者。请参阅 [用户、团队和权限](/docs/permissions/index)。
+- **每个有所有者的资源都受 `Owned` 范围收窄。** 监视器组、值班排班、警报和事件的片段、来电策略、事件和维护模板、探测器、Runner 和 AI 代理也有所有者，限定为 `Owned` 范围的权限（例如 `MonitorAdmin`、`OnCallMember` 或 `ProjectMember`）现在只会更改和删除其成员或其团队拥有的那些，也只在这些上面添加和移除所有者。属于其中某一项的内容随之而行：值班排班的层、层中的人员及其共享日历链接，来电策略的升级规则，片段的备注、状态变更和角色成员，以及监视器组中的监视器。事件和警报无论逐个还是一次多个加入片段，都只能加入此人或其团队拥有的那些。监视器组、片段和来电策略此外也只在你拥有时才能读取；探测器、Runner、AI 代理、值班排班和模板仍会被完整读取，以便可以选用，只有 Runner 的密钥仅在你拥有时才显示。用限定为 `Owned` 范围的权限创建其中某一项的人会成为它的所有者；没有所有者的那些只能由覆盖整个项目的权限更改，所以请把你的团队设为他们负责的那些的所有者；分组规则打开的片段会采用该规则的片段所有者。请参阅 [用户、团队和权限](/docs/permissions/index)。
 - **每项授权和范围都会收窄其所触及的内容，而按 ID 读取你无权读取的记录会返回 `404`。** 同一规则现在也适用于此前尚未覆盖的地方：
   - 按 ID 读取一条记录（`POST /api/<resource>/<id>/get-item`）时，如果记录不存在、位于另一个项目中，或是调用方无权读取的记录，则返回 `404`——每种情况都给出相同的回答，就像按 ID 更改或删除早已如此。过去它会返回 `200` 和空的正文。仪表板会和以前一样把这样的记录显示为未找到。MCP 工具会以指向列表工具的未找到错误进行响应，CLI 以代码 `3` 退出。Terraform 提供程序在刷新时会把它无法再读取的资源从其状态中移除，下一个计划会再次创建它：请为 Terraform 使用的 API 密钥授予读取其所管理的每个资源所需的权限和标签（请参阅 [故障排除](/docs/terraform/troubleshooting#资源离开-state下一次-apply-又创建了它)）。
   - 限定到标签的 **All Operational Resources** 权限（`ReadAllOperationalResources`、`EditAllOperationalResources`、`DeleteAllOperationalResources`）过去无论标签如何，都会触及项目的每个监视器、事件、状态页和其他运营资源。现在它触及带有其某个标签的资源，就像每种资源自身限定到相同标签的权限一样，而对它的带标签阻止会把带有这些标签的资源从它所授予的范围中去掉。需要所有资源的团队或 API 密钥，应以 **全部** 范围持有该权限。
@@ -705,7 +731,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 - **全局 Runner 负责 OneUptime AI 的代码修复，共享 Runner 已移除。** 内置的全局 Runner，以及主管理员添加的每个全局 Runner，现在都会在每个在 **全局 Runner** 上工作的代码存储库中工作：即在使用全局 Runner 的项目中，Code 里的 Runner 设置选择了它的存储库，或在没有默认 Runner 的项目中没有选择 Runner 的存储库。关闭了全局 Runner 的项目，以及选择了自己 Runner 的存储库，不受影响。在全局 Runner 上，修复从不运行存储库自己的设置、构建和测试命令，代码代理也没有运行命令的工具：修复会被写好并打开供审查，验证显示为跳过，与之前在共享 Runner 上一样。你自己的 Runner 仍会构建并测试修复：请参阅[运行你自己的 Runner](/docs/ai/ai-agent#运行你自己的-runner)。全局 Runner 只通过 HTTPS 访问互联网上的 Git 服务器；但在自托管的 OneUptime 上，它可以访问服务器本身可以访问的私有 Git 服务器。它仍然从不运行 Bash、SSH 或 kubectl 步骤、OneUptime AI 的命令，或需要凭据的步骤。全局 Runner 只为它接手的那个修复工作：只有在处理该修复期间，它才会获得该修复的详细信息及其存储库的令牌。在每个 Runner 上，修复为 GitHub 存储库获得的令牌现在只能访问那一个存储库，而不是 GitHub App 能访问的每个存储库，并且修复结束时 Runner 会撤销它。上面的说明称为内置 Runner 的那个独立的共享 Runner 已移除。Docker Compose 不再有 `runner` 服务，也不再使用 `ONEUPTIME_RUNNER_KEY`、`ONEUPTIME_RUNNER_PORT` 或 `ONEUPTIME_RUNNER_ONEUPTIME_URL`：`npm run update` 会删除旧容器（如果你手动运行 Compose，则由 `docker compose up -d --remove-orphans` 删除），你可以从 `config.env` 中删除这三行。Helm chart 不再有 `runner` 部署，并会忽略 `runner.*` 值；它的 schema 仍然接受这些值，以便旧的 values 文件继续可用：请从你的 values 中删除 `runner:`，并把 `runner.keda` 移到字段相同的 `globalRunner.keda`。仍以共享 Runner 方式启动（`ONEUPTIME_RUNNER_SHARED` 设为 `true`）的 Runner，现在会在日志中说明共享 Runner 已移除，然后停止运行：请把它从你的部署中删除。如果你设置了 `GLOBAL_RUNNER_REPLICAS=0` 或 `globalRunner.enabled: false`，现在这也会停止在 **全局 Runner** 上工作的存储库中的 AI 代码修复：请重新开启全局 Runner，或在 Code 中为这些存储库选择你自己的 Runner。管理员仪表板中位于 **设置 → 人工智能** 下的全局 AI 代理页面已移除：要管理全局 Runner，请依次打开 **设置** 、 **全局 Runner** 。用该页面上某个全局 AI 代理的 ID 和密钥启动的 Runner 不再接收工作，并会说明这一点：请改用全局 Runner 的 ID 和密钥启动它。项目在 12.0 之前创建的 AI 代理会照常工作。请参阅[全局 Runner](/docs/runbooks/agents#全局-runner)。
 - **探测器和 Runner 的错误密钥会被计数。** 一个地址在一刻钟内，针对同一个探测器、Runner 或 AI 代理最多只能发送十个不同的错误密钥，针对 `REGISTER_PROBE_KEY` 最多只能发送十个不同的错误值。超过之后，在这一刻钟结束前，它对该探测器、Runner 或代理的请求以及它的注册都会收到 `429`，即使密钥正确也一样。仍在发送重置前旧密钥的探测器或 Runner，无论调用多少次，都只算一个错误密钥，因此永远不会因此被拒绝。从私有网络地址（也就是内置探测器和 Runner 发起调用的地方）发送的密钥完全不计数，因此在它们旁边发送的任何内容都无法让它们被拒绝。
 - **每个安装都运行自己的全局 Runner。** Docker Compose 中新的 `global-runner` 服务，以及 Helm chart 中的 `globalRunner` 部署，会运行所有未选择自己 Runner 的项目的 JavaScript 步骤，每个步骤都在只能访问互联网的沙箱中运行。它持有自己的密钥 `GLOBAL_RUNNER_KEY`（`npm start` 和 `npm run update` 会为它设置随机值，chart 也会生成它），不持有服务器的任何其他东西。选择了 Runner 的步骤会保留它，而现有的 Runbook 密钥只有在你打开其 **全局 Runner 可以使用** 开关后才会交给它。要关闭它，请在 `config.env` 中设置 `GLOBAL_RUNNER_REPLICAS=0`，或在 chart 中将 `globalRunner.enabled` 设为 `false`。参见 [全局 Runner](/docs/runbooks/agents#全局-runner)。
-- **Runbook 机密和 Runbook 步骤使用的凭据已成为 Runbook 变量。** Runbook 像工作流一样拥有变量：每个 Runbook 都能使用的全局变量位于 **运行手册 → 设置 → 全局变量** ，Runbook 自己的变量位于其 **设置 → 变量** 。变量是普通值或机密，机密会被加密、无法读回，并在步骤输出中被隐藏。每个 Runbook 机密现在都是同名的机密全局变量，保留其值、Runner 和全局 Runner 开关（现在称为 **全局 Runner 可以使用** ），`{{runbookSecrets.NAME}}` 仍会读取它。SSH 步骤现在运行 bash 脚本并用机密变量登录，Kubernetes 步骤现在是 kubectl 步骤，使用 kubeconfig 变量运行由 kubectl 命令组成的脚本。每个已保存的步骤都已迁移到这种形式，其凭据保存的内容已复制到机密全局变量中，并且行为保持不变。凭据曾保留在 **运行手册 → Runbook 代理** 下的 **AI Access** 页面，供 OneUptime AI 自己的命令使用，迁移后的 Kubernetes 步骤也曾保留其凭据和操作，因此早于此版本的 Runner 仍像以前一样运行它，直到 [Runbook 凭据被移除](#runbook-凭据已移除)。新的 kubectl 步骤，以及脚本或 kubeconfig 被更改后的迁移步骤，需要此版本的 Runner：较旧的 Runner 会让这样的步骤失败并说明原因，因此请更新你的 Runner。参见 [Runbook 变量](/docs/runbooks/variables)。
+- **Runbook 机密和 Runbook 步骤使用的凭据已成为 Runbook 变量。** Runbook 像工作流一样拥有变量：每个 Runbook 都能使用的全局变量位于 **运行手册 → 设置 → 全局变量** ，Runbook 自己的变量位于其 **设置 → 变量** 。变量是普通值或机密，机密会被加密、无法读回，并在步骤输出中被隐藏。每个 Runbook 机密现在都是同名的机密全局变量，保留其值、Runner 和全局 Runner 开关（现在称为 **全局 Runner 可以使用** ），`{{runbookSecrets.NAME}}` 仍会读取它。SSH 步骤现在运行 bash 脚本并用机密变量登录，Kubernetes 步骤现在是 kubectl 步骤，使用 kubeconfig 变量运行由 kubectl 命令组成的脚本。每个已保存的步骤都已迁移到这种形式，其凭据保存的内容已复制到机密全局变量中，并且行为保持不变。凭据曾保留在 **运行手册 → Runner** 下的 **AI Access** 页面，供 OneUptime AI 自己的命令使用，迁移后的 Kubernetes 步骤也曾保留其凭据和操作，因此早于此版本的 Runner 仍像以前一样运行它，直到 [Runbook 凭据被移除](#runbook-凭据已移除)。新的 kubectl 步骤，以及脚本或 kubeconfig 被更改后的迁移步骤，需要此版本的 Runner：较旧的 Runner 会让这样的步骤失败并说明原因，因此请更新你的 Runner。参见 [Runbook 变量](/docs/runbooks/variables)。
 - **在更多部署中，访问者保留自己的地址。** OneUptime 按访问者连接时所用的地址来计算访问者，用于登录限制、其他按地址的限制以及 IP 允许列表。它的 ingress 现在除 IPv4 外也监听 IPv6，并且可以在 `docker-compose.override.yml` 中为 Docker Compose 的网络开启 IPv6（需要 Docker Engine 27 或更高版本），这样通过 IPv6 来的访问者会保留自己的地址，而不是 Docker 转交时所用的地址。如果入口是同一台服务器上你自己的反向代理，请只在 `127.0.0.1` 上发布 ingress（`ONEUPTIME_HTTP_PORT=127.0.0.1:8080`），让访问者只能通过代理访问 OneUptime。只要 ingress 仍在所有地址上发布，`npm start` 就会提示。使用 Helm 时，`nginx.service.externalTrafficPolicy: Local` 会让每个访问者的地址穿过会传递地址的负载均衡器后仍然保留；在未设置之前，`helm install` 和 `helm upgrade` 会提示这一点。**管理员仪表板 → OneUptime 健康状况** 会在多人从同一个私有网络地址登录时给出提示。在你设置其中某一项之前，网络和 Service 保持不变。nginx 以前对任何取值都会拒绝的 `NGINX_LISTEN_OPTIONS` 现在可以使用了。参见[访问者地址](/docs/installation/docker-compose#访问者地址)。
 - **代码存储库会选择自己的 Runner，Runner 不再有 AI 代码修复开关。** 存储库在代码中的设置会选择 AI 在其中工作所用的 Runner，没有选择的存储库在其项目使用全局 Runner 时在全局 Runner 上工作。升级会沿用每个项目的选择：它的存储库会选择它曾开启 **Runs AI Code Fixes** 的那个 Runner（最近一次有响应的那个），该开关随即移除。现在 Runner 只领取选择了它的存储库的代码工作，也只有它会获得这些存储库的令牌；没有被任何存储库选择的 Runner 不领取任何工作。参见 [选择存储库的 Runner](/docs/ai/ai-agent#选择存储库的-runner)。
 - **OneUptime AI 可以用任意运行手册修复，或只用规则允许的运行手册修复，规则会选择自己的 Runner。** 自动补救规则不再询问 **修复方式**：OneUptime AI 通过受影响集群或主机上的 AI 代理修复它所匹配的内容，可以运行项目中合适的运行手册（任意运行手册，或只运行规则在 **更多字段** 中指定的 **运行手册**），并在规则在那里选择的 **Runner** 上运行自有命令。没有规则时，OneUptime AI 也会为每个新事件或警报提出合适的运行手册，供您批准。以 **修复方式** 为 **运行手册** 保存的规则会继续在每次匹配时启动其运行手册（**每次都运行**）。Runner 不再有 **执行 AI 补救命令** 开关：为规则或为 Kubernetes 集群的 AI 访问选择 Runner，才能让 OneUptime AI 的命令在其上运行，选择持有 SSH 凭据的 Runner 需要读取运行手册凭据的权限。升级会让每条规则继续做它原来做的事：由 AI 编写命令且未指定 Runner 的规则，会指定其项目中它运行过的 Runner；如果只有一个，就选择那个 Runner。任何 Runner 的开关都不会改变，因此绑定到开关关闭的 Runner 的集群，会在其 AI 代理页面上请您重新选择该 Runner。参见 [哪些事件会被调查和修复](/docs/ai/ai-sre#哪些事件会被调查和修复)。
@@ -727,7 +753,7 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 - 创建、更改或删除团队、团队成员、团队权限、自定义角色或 API 密钥权限的步骤会被拒绝，无论它要授予什么，包括 **项目所有者** 和 **项目管理员**：工作流步骤不会改变谁能访问项目。这些更改由管理项目团队和 API 密钥的人来做。
 - 编辑或删除动态条目、写入通知日志、设置 OneUptime 自行维护的值（已验证的 CNAME、团队的保护开关、主要事件角色、通知和提醒字段、当前谁在值班、SLO 的结果、私有用户的密码重置令牌……）或把记录移到另一个上级之下的步骤会被拒绝。完整列表见该页面。
-- 通过发送 `createdIncidentTemplateId` 从模板声明事件的 **Create One Incident** 步骤会被拒绝。请改为在该步骤的 **事件模板** 设置中选择模板，并从其 **JSON Object** 中去掉 `createdIncidentTemplateId`。这样该步骤就会像仪表板那样从模板声明事件——步骤设置的所有内容优先，包括状态——添加模板的所有者，并记录该模板。仍在发送该列的步骤，其运行日志会指向该设置。请参阅 [从模板声明事件](/docs/workflows/components#根据模板宣布事件)。
+- 通过发送 `createdIncidentTemplateId` 从模板声明事件的 **Create One Incident** 步骤会被拒绝。请改为在该步骤的 **事件模板** 设置中选择模板，并从其 **JSON Object** 中去掉 `createdIncidentTemplateId`。这样该步骤就会像仪表板那样从模板声明事件——步骤设置的所有内容优先，包括状态——添加模板的所有者，并记录该模板。仍在发送该列的步骤，其运行日志会指向该设置。请参阅 [从模板声明事件](/docs/workflows/components#根据模板声明事件)。
 - 选择探测器或 AI 代理由谁创建的步骤会被拒绝。
 - 指定 SMTP 服务器、通话和短信提供商、SNMP 凭据、视频通话连接、API 密钥或运行手册凭据的步骤会被拒绝——例如设置状态页 SMTP 服务器的步骤，或向 API 密钥授予权限的步骤。步骤永远不会借用保存凭据的设置的读取权限：必须由能读取它们的人进行该更改。保留记录已指定的设置或将其清空的步骤不会被拒绝。
 - 在 OneUptime Cloud 上，创建或更改项目套餐不包含的内容的步骤会被拒绝，并说明所需的套餐，就像仪表板一样。
@@ -805,7 +831,7 @@ Kubernetes 集群或基础设施资源上的调查和修复，现在是 AI 代�
 
 ### Runbook 凭据已移除
 
-**运行手册 → Runbook 代理** 下的 **AI Access** 页面已删除，它保存的 Runbook 凭据也随之删除。OneUptime AI 自己的命令曾通过这些凭据经 SSH 访问服务器，或从集群外的 Runner 访问 Kubernetes 集群。主机和 Kubernetes 集群现在都有自己的 AI 代理，它们用自己的访问权限运行 OneUptime AI 的命令，而 Runbook 步骤使用 [Runbook 变量](/docs/runbooks/variables) 登录。
+**运行手册 → Runner** 下的 **AI Access** 页面已删除，它保存的 Runbook 凭据也随之删除。OneUptime AI 自己的命令曾通过这些凭据经 SSH 访问服务器，或从集群外的 Runner 访问 Kubernetes 集群。主机和 Kubernetes 集群现在都有自己的 AI 代理，它们用自己的访问权限运行 OneUptime AI 的命令，而 Runbook 步骤使用 [Runbook 变量](/docs/runbooks/variables) 登录。
 
 升级后的变化：
 
@@ -815,7 +841,7 @@ Kubernetes 集群或基础设施资源上的调查和修复，现在是 AI 代�
 - **四项 Runbook Credential 权限会被移除。** 每个拥有它们的团队、API 密钥和自定义角色都会失去这些权限，它们拥有的其他内容不变。
 - **API 和 Terraform。** `RunbookCredential` 和 Terraform 资源 `oneuptime_runbook_credential` 已移除，Kubernetes 集群的 `aiAccessCredentialId`（`ai_access_credential_id`）也已移除。为 Runbook 步骤指定 `credentialId` 的保存会被拒绝：请将该步骤写成使用变量登录的脚本。
 
-**AI Access** 页面的旧地址会打开 **运行手册 → Runbook 代理** 。
+**AI Access** 页面的旧地址会打开 **运行手册 → Runner** 。
 
 ### 启用 AI 是唯一的 AI 开关
 
@@ -1073,7 +1099,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
   -d oneuptime/runner:{{RUNNER_IMAGE_TAG}}
 ```
 
-（或者在 **运行手册 → Runbook 代理** 中打开该 Runner，使用 **显示设置说明** 获取预先填好的命令。）
+（或者在 **运行手册 → Runner** 中打开该 Runner，使用 **显示设置说明** 获取预先填好的命令。）
 
 如果你用环境变量调整过代理，请重命名它们——新镜像会 **悄悄忽略** 旧名称：
 
@@ -1091,7 +1117,7 @@ docker run --name oneuptime-runner --restart unless-stopped \
 **设置 → 人工智能 → AI 代理** 页面已经移除，`oneuptime/ai-agent` 镜像也不再构建。如果你自己安装过 AI Agent 容器，请用 Runner 替换它：
 
 :::steps
-1. 在 **运行手册 → Runbook 代理** 下创建一个 Runner，并使用 **显示设置说明** 提供的命令安装它。
+1. 在 **运行手册 → Runner** 下创建一个 Runner，并使用 **显示设置说明** 提供的命令安装它。
 2. 在该 Runner 上开启 **Runs AI Code Fixes**。更改会在下一次心跳时生效。
 :::
 
@@ -1139,7 +1165,7 @@ compose 服务 `ai-agent` 现在是 `runner`。如果你使用标准的 `npm run
 
 运行手册机密仍在原处，位于运行手册 → 设置 → 机密下。
 
-这些就是 12 和 13 中页面所在的位置。在 14 中，两个 Runner 页面再次移动，移到了 **运行手册 → Runbook 代理**（`…/runbooks/runners`）和 **运行手册 → Runbook 代理 → 凭据**（`…/runbooks/runner-credentials`）；表中 12 和 13 的 URL 会重定向到那里。请参阅 [14 中的其他变更](#14-中的其他变更)。
+这些就是 12 和 13 中页面所在的位置。在 14 中，两个 Runner 页面再次移动，移到了 **运行手册 → Runner**（`…/runbooks/runners`）和 **运行手册 → Runner → 凭据**（`…/runbooks/runner-credentials`）；表中 12 和 13 的 URL 会重定向到那里。请参阅 [14 中的其他变更](#14-中的其他变更)。
 
 ### 12 中的新功能，不会意外开启
 

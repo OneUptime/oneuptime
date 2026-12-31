@@ -226,5 +226,5 @@ Beide lezen de reeksen die de inventarispoller van de agent verstuurt vanaf vers
 - [Docker Swarm-agent](/docs/telemetry/docker-swarm): De agent installeren en bijwerken die deze monitor leest.
 - [Docker-monitor](/docs/monitor/docker-monitor): De containers van één Docker-host bewaken.
 - [Incidenten – Overzicht](/docs/incidents/index): Wat er gebeurt nadat een criterium een incident heeft gemeld.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Bepalen wie wordt opgeroepen als een taak stukgaat.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Bepalen wie wordt opgeroepen als een taak stukgaat.
 :::

@@ -79,7 +79,7 @@ Edit a dashboard, click **Add Widget** and pick a widget of the External Data So
 - Pick the **Data Source** and write the **Query**. The editor names the query language and shows an example for the type.
 - On a chart, **Add Query** overlays more queries on the same axes, and **Legend (optional)** names each series from its labels: `{{instance}} — errors` writes the series' `instance` label in front.
 - On a value or a gauge, **Reduce** turns the points into one number: the last value (the default), the first, the average, the sum, the minimum or the maximum. **Unit** adds a suffix, and scales the known ones: `Bytes` reads as 1.5 MB, `ms` as 2.4 s.
-- On a table, any read-only query works, and its rows show as they come back.
+- On a table, any read-only query works, and its rows show as they come back. Under **Columns**, untick a column to hide it, drag the columns into the order you want, and open one to name it, to set the decimals and the unit of its numbers, or to color them by thresholds or [value mappings](/docs/dashboards/widgets#value-mappings). A hidden column still sorts the rows. A new table hides the `timestamp` column of a PromQL query, which is the same on every row.
 
 ## Write a query
 
@@ -141,6 +141,8 @@ Prometheus and Loki receive the dashboard's time range with every request, so th
 
 SQL macros are written in UTC, so run your database sessions in UTC, or convert in the query.
 
+PromQL also takes Grafana's `$__interval`, `$__rate_interval` and `$__range`. From 19.1.0, `rate(http_requests_total[$__rate_interval])` on this project's metrics looks back at least four times as far as the metric's points are apart, so it finds enough of them over any time range. On a Prometheus of your own, they are taken to be 15 seconds apart, as in Grafana. Once an hour, OneUptime looks up how often a metric of this project is sent. For about an hour after you change that, its charts use the old window, and can have gaps if the metric is sent less often now.
+
 ### Dashboard variables
 
 Write `{{name}}` anywhere in a query, and the widget puts the variable's value there before it sends the query. A query on this project's metrics or on a Prometheus is filled as Grafana's Prometheus data source fills it: in `job=~"{{job}}"`, several values of a multi-select variable match any one of them, each as written, and a variable with nothing picked matches every value. In any other query, several values are joined with `|`, which is what a LogQL regular expression matcher needs, and a variable with nothing picked is left as written, so the error names it. [Dashboard Variables & Filters](/docs/dashboards/variables) shows how to add one.
@@ -179,6 +181,10 @@ The query does not start with `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` or
 
 :::details "Query contains a keyword that is not allowed"
 A word that writes appears outside a string, often as a column name, such as `delete` or `set`. Quote it as the database does: `"delete"` in PostgreSQL, `[delete]` in SQL Server, and in backticks in MySQL and ClickHouse.
+:::
+
+:::details A widget says that it has no data
+On **This project's metrics (PromQL)** the widget says why: a metric or a label that does not exist, or nothing in the time range. Its settings say it under the query, where you can correct it: see [When a query finds nothing](/docs/telemetry/promql#when-a-query-finds-nothing). For an outside system, run the query in that system.
 :::
 
 :::details The chart stays empty, but the table shows rows

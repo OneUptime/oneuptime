@@ -27,11 +27,27 @@
  * "Målinger" (#8691). Russian and Traditional Chinese named the runbook
  * Runner three ways, two of them with the runbook word they dropped
  * (агент сценария, 操作手冊代理程式), where 200 of their strings say
- * "Runner" (#8706).
+ * "Runner" (#8706). Twelve more languages still said "runbook agent", the
+ * Runner's name before release 12, in the menu and on the page it opens,
+ * French nearly everywhere (#22161).
  * Norwegian called two-factor authentication "totrinnsbekreftelse" on
  * the docs page that turns it on, and "totrinnsautentisering" in three
  * Dashboard strings, where the Dashboard's page and 12 strings say
  * "tofaktorautentisering" (#8701).
+ *
+ * Some said a word that names something else (#22195): Dutch read Discard
+ * as "ignore", Russian, French, Italian, Korean and Hindi as "cancel", and
+ * Dutch declared an incident as one explains a thing. Danish, Norwegian and
+ * Hindi named an on-call schedule two ways, as Hindi did an owner, Russian
+ * and both Chinese a private note, and Simplified Chinese declaring an
+ * incident.
+ *
+ * Eleven more languages named the on-call schedule two ways, six of them in
+ * hundreds of texts: with a name of its own, and with the word of a report's
+ * or a backup's schedule. German said Bereitschaftsplan, Zeitplan and
+ * Dienstplan, Portuguese escala and agendamento, Dutch rooster and schema,
+ * Korean 스케줄 and 일정, Chinese 排班 and 计划 (排程). Traditional Chinese also
+ * said on call two ways, 待命 and 值班, and Dutch an on-call policy four.
  *
  * Each language now says one word. A word like 알림 or "overvågning" also
  * has a meaning of its own (a notification, the act of monitoring), so a
@@ -41,7 +57,8 @@
  * locale folder (LOCALE_FOLDERS: the Admin Dashboard, the status pages, the
  * sign-in pages, the public dashboards, the API reference and the server's
  * emails and messages) are held to these rules (OneWordInSentencesPerThing),
- * and so is every setup guide's words (SetupGuideDocumentationInLocale):
+ * and so is every setup guide's words (SetupGuideDocumentationInLocale) and
+ * the Data Observability guide's (DataObservabilityDocumentationInLocale):
  * one list, so a rename reaches them all.
  */
 
@@ -113,6 +130,191 @@ const INGESTION_KEY: RegExp = /\bingestion[ -]keys?\b/i;
 
 // A Runner's English that names another agent, AWS's App Runner or the migrations' runner.
 const NOT_THE_RUNNER: RegExp = /\bagent|app runner|proxy|migration/i;
+
+/*
+ * THE RUNNER'S OLD NAME, "RUNBOOK AGENT", IN EACH LANGUAGE (#22161).
+ *
+ * Release 12 renamed the Runbook Agent to Runner, and every sentence written
+ * since says "Runner" in every language, in the form its sentence gives it:
+ * Runnere, Runnern, Runner-ы, Runner를. The older sentences kept the old
+ * name, so a German reader opened "Runbook-Agents" in the menu and picked a
+ * "Runner" in a step. No text of any app says it now, whatever its English
+ * says (RunnersLiveUnderRunbooks). Arabic is not here: it translates the
+ * Runner (المشغّل) and has no other name for it.
+ */
+export const RUNNER_OLD_NAMES: Readonly<Record<string, RegExp>> = {
+  da: /runbook[- ]?agent/i,
+  de: /runbook[- ]?agent/i,
+  es: /agentes? de (?:los )?runbooks?/i,
+  fa: /عامل(?:‌?های?)? رانبوک/,
+  fr: /agents? (?:de |des )?runbooks?/i,
+  hi: /(?:runbook|रनबुक) एजेंट/i,
+  it: /agent[ei] (?:di |dei )?runbook/i,
+  ja: /(?:runbook|ランブック) ?エージェント/i,
+  ko: /(?:runbook|런북) ?에이전트/i,
+  nl: /runbook[- ]?agent/i,
+  no: /runbook[- ]?agent/i,
+  pt: /agentes? (?:de|dos?) runbooks?/i,
+  // Not "агентные сценарии", a coding assistant's agent workflows.
+  ru: /агент(?:а|у|ом|е|ы|ов|ам|ами|ах)? (?:runbook|ранбук|сборник|сценари)/i,
+  sv: /runbook[- ]?agent/i,
+  "zh-CN": /(?:runbook|运行手册) ?代理/i,
+  "zh-TW": /(?:runbook|運行手冊|操作手冊) ?代理/i,
+};
+
+// "Runner" in a language's own letters, which its docs keep for a workflow's or a CI's runner.
+const RUNNER_IN_OWN_LETTERS: Readonly<Record<string, RegExp>> = {
+  fa: /اجراکننده/,
+  hi: /रनर/,
+  ja: /ランナー/,
+  ko: /러너/,
+  "zh-CN": /运行器/,
+};
+
+/*
+ * DISCARD, AS WHAT IT DOES (#22195).
+ *
+ * Discard throws away what was not saved: the changes of a dashboard, a
+ * schedule or a form. Its buttons stand beside a dialog's Cancel, which goes
+ * back and keeps them. Five languages said "cancel" for it, so the two
+ * buttons of one dialog read alike, and Dutch and Persian said "ignore",
+ * which reads as if the changes stayed. Each says its word for throwing
+ * away. A text that names cancelling or ignoring too keeps the word for it.
+ */
+const DISCARD_WORDS: Readonly<
+  Record<string, { word: RegExp; dropped: RegExp }>
+> = {
+  fa: {
+    word: /دور ?(?:ریخ|ریز|بریز|می‌ریز|می‌انداز|انداخ)/,
+    dropped: /نادیده/,
+  },
+  fr: { word: /abandonn/i, dropped: /annul/i },
+  hi: { word: /छोड़/, dropped: /रद्द/ },
+  it: { word: /scart/i, dropped: /annull/i },
+  ko: { word: /버리|버려|버린|버릴|버림|폐기/, dropped: /취소/ },
+  nl: {
+    word: /verwerp|verworpen/i,
+    dropped: /\bneg(?:eer|eren|eert)|genegeerd/i,
+  },
+  ru: { word: /отбр[оа]/i, dropped: /отмен/i },
+};
+
+const DISCARD_RULES: ReadonlyArray<SentenceRule> = Object.keys(
+  DISCARD_WORDS,
+).map((language: string): SentenceRule => {
+  return {
+    language,
+    thing: "Discard",
+    english: /\bdiscard/i,
+    except: /cancel|ignor/i,
+    ...DISCARD_WORDS[language]!,
+  };
+});
+
+/*
+ * AN ON-CALL SCHEDULE, BY ITS OWN NAME.
+ *
+ * Who is on call when is not when a report runs. English says "schedule" for
+ * both, and so do some languages; the others have a word for each, and their
+ * on-call pages said now one, now the other. Each says its word for the
+ * on-call one: German Bereitschaftsplan, which says what it is about, where
+ * Dienstplan is a shift roster and Zeitplan any schedule.
+ *
+ * A text names an on-call schedule where it speaks of being on call, a
+ * rotation, a shift, a layer, a roster, an override, a handoff or an
+ * escalation too. One that says "schedule" alone is held by the page that
+ * draws it (OneMeaningPerKey).
+ */
+const ON_CALL_SCHEDULE: RegExp =
+  /^(?=.*(?<![{/.])\bschedules?\b(?!\}\}))(?=.*(?:\bon[- ]call\b|escalat|\brotation|\bshifts?\b|\blayers?\b|\broster|\boverrid|hand-?offs?))/is;
+
+/*
+ * Another schedule beside such a word: what runs on one, a calendar app's
+ * own, a layer's rotation schedule (its form's section), and the verb.
+ */
+const ANOTHER_SCHEDULE: RegExp =
+  /\b(?:runs?|checks it|pinged) on (?:a|its) schedule\b|\b(?:own|with its|rotation) schedules?\b|\bschedules? (?:maintenance|on-call shifts)\b/i;
+
+const ON_CALL_SCHEDULE_WORDS: Readonly<
+  Record<string, { word: RegExp; dropped: RegExp; besides?: RegExp }>
+> = {
+  da: { word: /vagtplan/i, dropped: /tidsplan|vagtordningsplan/i },
+  de: { word: /bereitschaftspl[aä]n/i, dropped: /(?:zeit|dienst)pl[aä]n/i },
+  // Not el horario de guardia, the hours of a schedule, nor el horario laboral.
+  es: {
+    word: /programaci[oó]n/i,
+    dropped:
+      /calendarios? de guardias?|\b(?:el|un|del|este) horario(?!s? (?:de|del|laboral|\())/i,
+  },
+  // برنامه is also an app.
+  fa: {
+    word: /زمان‌بندی/,
+    dropped: /برنامه(?!‌ریز|(?:‌ها)?(?:ی|‌ی)? RUM)/,
+    besides: /\bapps?\b/i,
+  },
+  fr: { word: /planning/i, dropped: /planification/i },
+  // Not turni di reperibilità, on-call shifts.
+  it: {
+    word: /pianificazion/i,
+    dropped: /calendari[oi] (?:di |dei )?(?:turni|reperibilit)/i,
+  },
+  // 일정 is a calendar's event, as in a calendar feed.
+  ko: { word: /스케줄/, dropped: /일정(?!한)/, besides: /\bevents?\b/i },
+  nl: { word: /rooster/i, dropped: /schema/i },
+  no: { word: /vaktplan/i, dropped: /tidsplan|vakttjenesteplan/i },
+  pt: { word: /\bescalas?\b/i, dropped: /agendamento|cronograma/i },
+  ru: { word: /расписани/i, dropped: /график/i },
+  // 计划 and 計畫 are also a plan: Terraform's, and one for incidents.
+  "zh-CN": {
+    word: /排班/,
+    dropped: /计划(?!内|维护)|排班表|值班表|排程/,
+    besides: /\bplan\b/i,
+  },
+  "zh-TW": {
+    word: /排班/,
+    dropped: /排程(?!維護)|排班表|值班表|計畫/,
+    besides: /\bplan\b/i,
+  },
+};
+
+const ON_CALL_SCHEDULE_RULES: ReadonlyArray<SentenceRule> = Object.keys(
+  ON_CALL_SCHEDULE_WORDS,
+).map((language: string): SentenceRule => {
+  const { word, dropped, besides } = ON_CALL_SCHEDULE_WORDS[language]!;
+
+  return {
+    language,
+    thing: "On-Call Schedules",
+    english: ON_CALL_SCHEDULE,
+    except: besides
+      ? new RegExp(`${ANOTHER_SCHEDULE.source}|${besides.source}`, "i")
+      : ANOTHER_SCHEDULE,
+    word,
+    dropped,
+  };
+});
+
+// The Runner's rule in each language that has no wider one below (Russian, Traditional Chinese).
+const RUNNER_RULES: ReadonlyArray<SentenceRule> = Object.keys(RUNNER_OLD_NAMES)
+  .filter((language: string): boolean => {
+    return !["ru", "zh-TW"].includes(language);
+  })
+  .map((language: string): SentenceRule => {
+    const oldName: RegExp = RUNNER_OLD_NAMES[language]!;
+    const ownLetters: RegExp | undefined = RUNNER_IN_OWN_LETTERS[language];
+
+    return {
+      language,
+      thing: "Runners",
+      english: /\brunners?\b/i,
+      except: NOT_THE_RUNNER,
+      word: /Runner/,
+      dropped: ownLetters
+        ? new RegExp(`${oldName.source}|${ownLetters.source}`, "i")
+        : oldName,
+      docsEnglish: /\bRunners?\b/,
+    };
+  });
 
 export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
   {
@@ -400,6 +602,8 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     dropped: /(?<!AI )代理|執行器/,
     docsEnglish: /\bRunners?\b/,
   },
+  // The other languages' Runner, whose old name was "runbook agent" (#22161).
+  ...RUNNER_RULES,
   /*
    * A node or a host that stopped reporting is Offline, and a cluster or an
    * agent whose connection dropped is Disconnected: two states the Proxmox
@@ -473,14 +677,33 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
    * 3,500 times do; the noun der Alarm goes. The verb alarmieren and its
    * Alarmierung (paging) stay, and so does a real alarm the English names
    * (an optic's alarm threshold, the phone's alarm sound, a CloudWatch alarm).
+   * A page to somebody on call is ein Alarm too, so a text about a phone's
+   * critical alerts, which is how a page rings, keeps it.
    */
   {
     language: "de",
     thing: "Alerts",
     english: /\balerts?\b/i,
-    except: /alertmanager|\balarm/i,
+    except: /alertmanager|\balarm|\bcritical alerts?/i,
     word: /Warnung/,
     dropped: /\bAlarm(?!ier)/,
+  },
+  /*
+   * A state, Up: aktiv, as German says an API, a port or an interface that
+   * is up, beside Ausgefallen, its Down (#21832). The network map's key, a
+   * device's page and a monitor's probes read "Up". What another program
+   * prints stays as it prints it - Ceph's up and in, the Up docker ps lists
+   * a container with, a map's PDF, which is written in English - and so
+   * does a name: the alert template VM Not Backed Up, Docker's Compose Up.
+   */
+  {
+    language: "de",
+    thing: "Up",
+    english: /\bUp\b(?!-)/,
+    except:
+      /\bOSDs? Up\b|\bUp(?:\/in| or down, in)\b|\blisted and Up\b|\b(?:Backed|Compose) Up\b|\(Up, Down or Unknown\)/,
+    word: /\baktiv/i,
+    dropped: /\bUp\b(?!-)/,
   },
   {
     language: "sv",
@@ -515,13 +738,13 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
    * the alert grouping strings of #13428 said (#13441). The verb alarmere
    * (alarmerer, alarmér) and its alarmering (alerting) stay, and so does a
    * real alarm the English names (the phone's alarm sound, a CloudWatch
-   * alarm).
+   * alarm), and a page, in a text about a phone's critical alerts.
    */
   {
     language: "da",
     thing: "Alerts",
     english: /\balerts?\b/i,
-    except: /alertmanager|\balarm/i,
+    except: /alertmanager|\balarm|\bcritical alerts?/i,
     word: /advars(?:el|l)/i,
     dropped: /\balarm(?!ér|er(?:e|er|ede|et|es)\b|ering)/i,
   },
@@ -669,7 +892,154 @@ export const ONE_WORD_RULES: ReadonlyArray<SentenceRule> = [
     word: /इवेंट/,
     dropped: /ईवेंट/,
   },
+  ...DISCARD_RULES,
+  /*
+   * Declaring an incident opens it for everybody to see. Dutch says melden,
+   * as its Declare Incident button does; 13 strings and 41 docs lines said
+   * verklaren, to explain, so a pill read "explained". Code that declares a
+   * resource is declareren, a word of its own (#22195).
+   */
+  {
+    language: "nl",
+    thing: "Declare",
+    english: /\bdeclar(?:e|es|ed|ing|ation)\b/i,
+    word: /meld/i,
+    dropped: /verkla(?:ar|ren|rt)/i,
+  },
+  /*
+   * Simplified Chinese says 声明, as its Declare Incident button and 141
+   * strings do, not 宣布 or 宣告, to announce, which an announcement of a
+   * status page keeps (#22195).
+   */
+  {
+    language: "zh-CN",
+    thing: "Declare",
+    english: /\bdeclar(?:e|es|ed|ing|ation)\b/i,
+    except: /\bannounc/i,
+    word: /声明/,
+    dropped: /宣布|宣告/,
+  },
+  /*
+   * Hindi says an owner स्वामी, as its Owners pages and 535 strings do;
+   * 276 strings and 480 docs lines said मालिक, or ओनर in Latin's sound.
+   * मालिकाना (proprietary) and Android's device owner, डिवाइस ओनर, are
+   * words of their own (#22195).
+   */
+  {
+    language: "hi",
+    thing: "Owners",
+    english: /\bowner(?:s|ship)?\b/i,
+    word: /स्वामी|स्वामित्व/,
+    dropped: /मालिक(?!ाना)|(?<!डिवाइस )ओनर/,
+  },
+  /*
+   * A private note, as the button that adds one names it: the timeline, its
+   * form and its settings said it another way (#22195). An internal note,
+   * which the docs explain it with, keeps its own word.
+   */
+  {
+    language: "zh-CN",
+    thing: "Private Notes",
+    english: /\bprivate notes?\b/i,
+    word: /私密备注/,
+    dropped: /私有备注|私人备注|私[密有人]注释/,
+  },
+  {
+    language: "zh-TW",
+    thing: "Private Notes",
+    english: /\bprivate notes?\b/i,
+    word: /私人備註/,
+    dropped: /私人註記|私[密有]備註/,
+  },
+  {
+    language: "ru",
+    thing: "Private Notes",
+    english: /\bprivate notes?\b/i,
+    word: /приватн\p{L}* заметк/iu,
+    dropped: /(?<!\p{L})(?:личн|закрыт|частн)\p{L}* замет/iu,
+  },
+  ...ON_CALL_SCHEDULE_RULES,
+  /*
+   * Hindi says every schedule शेड्यूल, as its docs' sentences and its other
+   * schedules do; the on-call pages were named अनुसूची, a list. अनुसूचित
+   * (scheduled, as maintenance is) is a word of its own (#22195).
+   */
+  {
+    language: "hi",
+    thing: "Schedules",
+    english: /\bschedules?\b/i,
+    word: /शेड्यूल/,
+    dropped: /अनुसूच(?:ी|ि(?!त))/,
+  },
+  /*
+   * Traditional Chinese says on call 待命, as the menu, the On-Call pages and
+   * 990 strings do; 65 strings and 116 docs lines said 值班, on duty, which
+   * is Simplified Chinese's word for it.
+   */
+  {
+    language: "zh-TW",
+    thing: "On-Call",
+    english: /\bon[- ]call\b/i,
+    word: /待命/,
+    dropped: /值班/,
+  },
+  /*
+   * A Dutch on-call policy is bereikbaarheidsbeleid, as its page's title and
+   * 370 strings say; the others said bereikbaarheidsdienstbeleid,
+   * oproepdienstbeleid, piketbeleid and dienstbeleid.
+   */
+  {
+    language: "nl",
+    thing: "On-Call Policies",
+    english: /\bon-call polic(?:y|ies)\b/i,
+    word: /bereikbaarheidsbeleid/i,
+    dropped: /dienst(?:rooster)?beleid|piketbeleid/i,
+  },
 ];
+
+const CODE_SPAN: RegExp = /`[^`\n]+`/g;
+
+/*
+ * What a guide's words quote rather than say: code, a link (its text is the
+ * title of the page it opens), a quote, an address and a placeholder - as
+ * the docs check reads a docs line (OneWordInSentencesPerThing). Its bold
+ * runs are its words: a Dashboard word among them is held to the locale by
+ * the guide's own test.
+ */
+const QUOTED: RegExp =
+  /`[^`]*`|\[[^\]]*\]\([^)]*\)|«[^»]*»|“[^”]*”|„[^“”]*[“”]|「[^」]*」|『[^』]*』|"[^"]*"|https?:\/\/\S+|\{\{[^}]*\}\}/g;
+
+/*
+ * The rules of `language` a piece of a guide in the Dashboard breaks (a
+ * setup guide's step, a line of the Data Observability documentation): its
+ * English names the thing (in its words, not its code) and its words still
+ * say the word the language dropped for it. A bold run that is the locale's
+ * word for something the Dashboard draws (`localeWords`) names that thing,
+ * as the locale words it - the Device Registry is Italian's Registro dei
+ * dispositivi - and is held to the locale by its own check.
+ */
+export function droppedWordsIn(
+  english: string,
+  translated: string,
+  language: string,
+  localeWords: ReadonlySet<string>,
+): Array<SentenceRule> {
+  const named: string = english.replace(CODE_SPAN, " ");
+  const said: string = translated
+    .replace(/\*\*([^*]+)\*\*/g, (run: string, words: string): string => {
+      return localeWords.has(words) ? " " : run;
+    })
+    .replace(QUOTED, " ");
+
+  return ONE_WORD_RULES.filter((rule: SentenceRule): boolean => {
+    return (
+      rule.language === language &&
+      rule.english.test(named) &&
+      !(rule.except && rule.except.test(named)) &&
+      rule.dropped.test(said)
+    );
+  });
+}
 
 /*
  * Each language's word for an ingestion key, in all 17: every Dashboard and

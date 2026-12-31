@@ -63,7 +63,7 @@ Elke gebruiker, host en elk adres dat een zaak of een gebeurtenis noemt, wordt o
 
 - De signalen, elk geopend op het record en de periode van de zaak: **Logboeken**, **Traces** en **Metrieken**, de **Uitzonderingen** van een service, de **Kubernetes-gebeurtenissen** van een cluster, de **Topologie** van het record en het item in **Inventaris** als de inventaris er een heeft.
 - De incidenten en waarschuwingen die er nu openstaan, en de monitoren die het bewaken, elk met een eigen pagina. Een monitor toont zijn status naast zijn naam, en zijn **Logboeken** zijn wat hij bij elke controle zag.
-- De bereikbaarheidsschema's van een lid, met **Nu in dienst** naast de schema's waarvoor het lid nu dienst heeft, en de teams waarin het zit.
+- De bereikbaarheidsroosters van een lid, met **Nu in dienst** naast de roosters waarvoor het lid nu dienst heeft, en de teams waarin het zit.
 - Wat er in de periode is veranderd: de deploys van een service, de rollouts van een cluster en de oplossingen van een host.
 
 | Waar | Periode |
@@ -91,7 +91,7 @@ Onder de records doorzoekt Verbonden signalen uw logboeken en traces, over hetze
 
 - Verbonden signalen en de kaart **Beveiliging** van een record vereisen een rol die beveiligingsgebeurtenissen mag lezen: Beveiligingsbeheerder, Beveiligingslid, Beveiligingskijker, Projecteigenaar of Projectbeheerder. Niemand anders ziet op enige pagina beveiligingsgegevens. Zie [Rollen](/docs/permissions/reference#rollen).
 - De kaart **Beveiliging** van een incident vereist een rol die beveiligingszaken mag lezen.
-- Elk record wordt gelezen met uw eigen rol, en wat erop staat ook: een rol die geen bereikbaarheidsschema's mag lezen, ziet die van een lid niet. Een soort record dat uw rol niet mag lezen, wordt weggelaten en de pagina zegt dat; een soort dat zojuist niet kon worden gelezen, zegt dat ook, met **Opnieuw proberen**.
+- Elk record wordt gelezen met uw eigen rol, en wat erop staat ook: een rol die geen bereikbaarheidsroosters mag lezen, ziet die van een lid niet. Een soort record dat uw rol niet mag lezen, wordt weggelaten en de pagina zegt dat; een soort dat zojuist niet kon worden gelezen, zegt dat ook, met **Opnieuw proberen**.
 - De pagina van een record toont de kaart **Beveiliging** alleen in een project dat Beveiligingsgebeurtenissen gebruikt: een project dat in de afgelopen 7 dagen een beveiligingsgebeurtenis heeft ontvangen.
 
 ## Incidenten die een zaak meldt
@@ -100,7 +100,7 @@ Onder de records doorzoekt Verbonden signalen uw logboeken en traces, over hetze
 
 ## OneUptime AI
 
-De triage van een zaak door OneUptime AI leest de verbonden signalen ervan: wat openstaat en wat er is veranderd op de hosts, services, monitoren en leden die de zaak noemt, de bereikbaarheidsschema's en teams van een lid, en waar de waarden ervan in uw logboeken en traces voorkomen. Het onderzoek van een incident leest de beveiligingszaak die het meldde en de open zaken die noemen wat het raakt. Zie [OneUptime AI in beveiliging](/docs/telemetry/security-ai).
+De triage van een zaak door OneUptime AI leest de verbonden signalen ervan: wat openstaat en wat er is veranderd op de hosts, services, monitoren en leden die de zaak noemt, de bereikbaarheidsroosters en teams van een lid, en waar de waarden ervan in uw logboeken en traces voorkomen. Het onderzoek van een incident leest de beveiligingszaak die het meldde en de open zaken die noemen wat het raakt. Zie [OneUptime AI in beveiliging](/docs/telemetry/security-ai).
 
 ## Problemen oplossen
 

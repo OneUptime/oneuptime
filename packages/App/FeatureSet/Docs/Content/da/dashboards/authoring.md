@@ -47,7 +47,7 @@ Hver infrastrukturskabelon viser kun sin egen slags ressource gennem sin variabe
 
 ## Rediger og gem
 
-Et dashboard åbner i visningstilstand, til læsning. For at ændre det åbner du menuen **⋯** i dets værktøjslinje og vælger **Rediger dashboard**. Værktøjslinjen viser **Redigerer** ved siden af navnet og bytter tidsintervallet og de andre kontroller ud med **Tilføj widget**, **Variabler**, **Annuller** og **Gem ændringer**, med en række nedenunder til dashboardets **Standardtidsrum** og **Standard automatisk opdatering**.
+Et dashboard åbner i visningstilstand, til læsning. For at ændre det åbner du menuen **⋯** i dets værktøjslinje og vælger **Rediger dashboard**. Værktøjslinjen viser **Redigerer** ved siden af navnet og bytter tidsintervallet og de andre kontroller ud med **Tilføj widget**, **Variabler**, **Annuller** og **Gem ændringer**, med en række nedenunder til dashboardets **Standardtidsrum**, **Standard automatisk opdatering** og **Rækkehøjde**.
 
 ```mermaid title="Fra at læse et dashboard til at ændre det, og tilbage"
 flowchart TB
@@ -60,7 +60,7 @@ flowchart TB
 
 Dine ændringer er kun dine, indtil du gemmer dem. Intet gemmes, mens du redigerer, så andre ser stadig dashboardet, som det var. Så snart du ændrer noget, viser værktøjslinjen **Ikke-gemte ændringer**, hvor der stod **Redigerer**.
 
-- **Gem ændringer** gemmer widgets, deres placeringer og størrelser, variablerne samt standardtidsrummet og den automatiske standardopdatering på én gang og går tilbage til visningstilstand. Hvis gemningen afvises, for eksempel fordi du har mistet tilladelsen i mellemtiden, bliver du i redigeringstilstand med dine ændringer, og årsagen står over gitteret.
+- **Gem ændringer** gemmer widgets, deres placeringer og størrelser, variablerne, standardtidsrummet, den automatiske standardopdatering og rækkehøjden på én gang og går tilbage til visningstilstand. Hvis gemningen afvises, for eksempel fordi du har mistet tilladelsen i mellemtiden, bliver du i redigeringstilstand med dine ændringer, og årsagen står over gitteret.
 - **Annuller** går tilbage til visningstilstand. Hvis du har ændret noget, spørger den først, fordi den smider dine ændringer væk: **Kassér ændringer** går tilbage til dashboardet, som det blev gemt, og **Fortsæt med at redigere** fører dig tilbage til dit arbejde.
 
 At forlade dashboardet med ikke-gemte ændringer spørger også først. Et link i sidemenuen, brødkrummestien eller topbjælken, eller browserens Tilbage- og Frem-knapper, åbner **Forlad uden at gemme?** med tre valg: **Gem ændringer** gemmer dashboardet og fortsætter derefter til den side, du var ved at åbne, **Fortsæt med at redigere** bliver på dashboardet med dine ændringer, og **Kassér ændringer** fortsætter uden at gemme. Bliver gemningen afvist, bliver du på dashboardet, og spørgsmålet fortæller hvorfor. Lukker eller genindlæser du fanen, spørger browseren med sin egen dialog. Et dashboard, du åbnede til redigering og ikke ændrede, spørger ikke om noget, og det gør et, du lige har gemt, heller ikke.
@@ -93,9 +93,11 @@ Træk widgetten for at flytte den, og træk i dens kanter eller hjørner for at 
 
 Lærredet er et gitter, der er tolv kolonner bredt. Widgets klikker fast i det, og siden vokser nedad, efterhånden som du tilføjer rækker. Mens du trækker en widget, viser en stiplet kontur, hvor den lander, med dens kolonne og række; mens du ændrer størrelsen på en, viser konturen dens størrelse i gitterenheder. Widgets, der er i vejen, flytter sig, så to widgets aldrig overlapper hinanden.
 
-Hver slags widget har en mindste størrelse, så det, den tegner, forbliver læseligt: et diagram er mindst seks kolonner bredt og tre rækker højt, mens et enkelt tal passer i én celle.
+Hver slags widget har en mindste størrelse, så det, den tegner, forbliver læseligt: et diagram, en liste eller en tabel har brug for tre kolonner og to rækker, mens et enkelt tal passer i én celle. I en lille widget kommer det, den er der for, først: et diagram udelader sin søgning og sortering, og en liste eller en tabel rulles inde i widgetten.
 
 Gitteret er lige så bredt som skærmen. På en smallere skærm bliver dets kolonner smallere, og dets rækker beholder deres højde. På en telefon vises widgets under hinanden, hver lige så bred som skærmen, i den rækkefølge de står i gitteret: række for række fra toppen og, inden for en række, fra venstre mod højre. Et diagram tegnes højere dér, så dets kurve har plads. Når du redigerer på en telefon, ser du gitteret, som kan rulles sidelæns.
+
+På en bredere skærm vokser rækkerne med kolonnerne, så alle widgets tegnes større. Vil du i stedet se flere rækker på én gang dér, så sæt **Rækkehøjde** til **Kompakt**, mens du redigerer: en række er så lige så lav på alle skærme som på en bærbar computer, for alle, der åbner dashboardet, og også på dets offentlige side. Med **Standard**, som alle dashboards har, indtil du ændrer det, vokser rækkerne med skærmen.
 
 For at ændre en widget senere klikker du på den, mens du redigerer. Dens indstillinger åbner igen, med to knapper mere nederst:
 
@@ -114,9 +116,9 @@ Tidsintervalvælgeren, variablerne og den automatiske opdatering vises, så snar
 
 ### Dashboardets standarder
 
-Mens du redigerer dashboardet, angiver rækken under værktøjslinjens knapper, hvad alle åbner det med: **Standardtidsrum**, en forudindstilling fra de seneste 5 minutter til de seneste 3 måneder, og **Standard automatisk opdatering**. **Gem ændringer** gemmer dem sammen med resten af dashboardet, både for dit team og for de besøgende på dets offentlige link. En brugerdefineret start og slutning kan ikke være en standard: dashboardet ville blive stående på det øjeblik for altid. Rækken vises, så snart dashboardet har en widget.
+Mens du redigerer dashboardet, angiver rækken under værktøjslinjens knapper, hvad alle åbner det med: **Standardtidsrum**, en forudindstilling fra de seneste 5 minutter til de seneste 3 måneder, **Standard automatisk opdatering** og [**Rækkehøjde**](#widgets-i-gitteret). **Gem ændringer** gemmer dem sammen med resten af dashboardet, både for dit team og for de besøgende på dets offentlige link. En brugerdefineret start og slutning kan ikke være en standard: dashboardet ville blive stående på det øjeblik for altid. Rækken vises, så snart dashboardet har en widget.
 
-Dashboards, der er gemt før disse indstillinger, åbner på den seneste time med den automatiske opdatering, de havde. Gennem API'et og Terraform ligger begge i dashboardets `dashboardViewConfig`: `timeRange`, en forudindstilling stavet som i API-referencen, for eksempel `Past 1 Day`, og `refreshInterval`, for eksempel `1m`. Enhver anden værdi afvises.
+Dashboards, der er gemt før disse indstillinger, åbner på den seneste time med den automatiske opdatering, de havde, og rækker i standardhøjde. Gennem API'et og Terraform ligger alle tre i dashboardets `dashboardViewConfig`: `timeRange`, en forudindstilling stavet som i API-referencen, for eksempel `Past 1 Day`, `refreshInterval`, for eksempel `1m`, og `rowHeight`, som er `Standard` eller `Compact`. Enhver anden værdi afvises.
 
 ### Dine egne valg
 

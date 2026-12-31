@@ -50,6 +50,8 @@ import Email from "../../../../Types/Email";
 import IconProp from "../../../../Types/Icon/IconProp";
 import Name from "../../../../Types/Name";
 import PeopleAvatar, {
+  AvatarIcon,
+  PeopleAvatarSize,
   getPeopleAvatarPalette,
   getPeopleInitials,
 } from "../../../../UI/Components/PeoplePicker/PeopleAvatar";
@@ -57,15 +59,15 @@ import {
   PeopleList,
   PeopleListFromIds,
 } from "../../../../UI/Components/PeoplePicker/PeopleList";
-import {
-  PEOPLE_PICKER_KIND_DEFINITIONS,
-  PeoplePickerAvatarStyle,
-} from "../../../../UI/Components/PeoplePicker/PeoplePickerKinds";
 import { PeoplePickerKind } from "../../../../UI/Components/PeoplePicker/PeoplePickerTypes";
 
 const PROJECT_ID: string = "11111111-1111-4111-8111-111111111111";
 const ADA: string = "0000000e-0000-4000-8000-000000000001";
 const PLATFORM: string = "0000000b-0000-4000-8000-000000000001";
+
+// Tailwind's classes of a size, such as h-5 and w-5.
+const FIXED_HEIGHT: RegExp = /^h-[\d.]+$/;
+const WIDTH_OR_HEIGHT: RegExp = /^[hw]-/;
 
 describe("getPeopleInitials", () => {
   test("takes the first and last name's first letters", () => {
@@ -187,27 +189,110 @@ describe("PeopleAvatar", () => {
   });
 
   test("draws a kind that is not a person or a group as its icon", () => {
-    const original: PeoplePickerAvatarStyle =
-      PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar;
+    const { container } = render(
+      <PeopleAvatar
+        item={{ kind: PeoplePickerKind.OnCallSchedule, name: "Primary" }}
+      />,
+    );
 
-    // A kind like an on-call schedule would be defined this way.
-    PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar = {
-      type: "icon",
-      icon: IconProp.Calendar,
-    };
+    expect(container).not.toHaveTextContent("P");
+    expect(container.querySelector("svg")).not.toBeNull();
+  });
 
-    try {
+  /*
+   * Icon draws its svg in a box of its own. Half of a box as wide as the
+   * circle put a schedule's icon at the circle's left edge (#14304), so the
+   * icon has a size of its own and its box is no wider.
+   */
+  test.each([
+    ["lg", "h-14", "h-7", "w-7"],
+    ["md", "h-11", "h-5", "w-5"],
+    ["sm", "h-8", "h-4", "w-4"],
+    ["xs", "h-7", "h-3.5", "w-3.5"],
+    ["chip", "h-6", "h-3.5", "w-3.5"],
+    ["mini", "h-4", "h-2.5", "w-2.5"],
+  ] as Array<[PeopleAvatarSize, string, string, string]>)(
+    "a schedule's icon at size %s stands in the middle of its circle",
+    (size: PeopleAvatarSize, circle: string, height: string, width: string) => {
       const { container } = render(
         <PeopleAvatar
-          item={{ kind: PeoplePickerKind.Team, name: "Primary" }}
+          item={{
+            kind: PeoplePickerKind.OnCallSchedule,
+            name: "Primary",
+          }}
+          size={size}
         />,
       );
+      const tile: HTMLElement = container.firstElementChild as HTMLElement;
 
-      expect(container).not.toHaveTextContent("P");
-      expect(container.querySelector("svg")).not.toBeNull();
-    } finally {
-      PEOPLE_PICKER_KIND_DEFINITIONS[PeoplePickerKind.Team].avatar = original;
-    }
+      expect(tile).toHaveClass("items-center", "justify-center", circle);
+      expect(tile.querySelector("svg")).toHaveClass(height, width);
+    },
+  );
+
+  /*
+   * What is no person and no team, where one stands among them: a schedule
+   * that is paged, an API key that acknowledged an alert (#21627). The icon
+   * was given half the tile's size in percent, which the box around every
+   * icon does not have: it hung at the top left of its tile. So it has a
+   * size of its own, in every size of tile.
+   */
+  describe("the icon tile of what is no person", () => {
+    const SIZES: Array<PeopleAvatarSize> = [
+      "lg",
+      "md",
+      "sm",
+      "xs",
+      "chip",
+      "mini",
+    ];
+
+    test.each(SIZES)(
+      "%s: an icon of a size of its own in the middle",
+      (size: PeopleAvatarSize) => {
+        const { container } = render(
+          <AvatarIcon icon={IconProp.Key} size={size} />,
+        );
+        const tile: HTMLElement = container.firstElementChild as HTMLElement;
+        const icon: SVGElement = container.querySelector("svg") as SVGElement;
+
+        expect(tile).toHaveClass("items-center", "justify-center");
+        // The words beside it say what it is.
+        expect(tile).toHaveAttribute("aria-hidden", "true");
+        expect(container.innerHTML).not.toContain("h-1/2");
+        expect(
+          Array.from(icon.classList).some((className: string): boolean => {
+            return FIXED_HEIGHT.test(className);
+          }),
+        ).toBe(true);
+      },
+    );
+
+    test("is as large as the picture of a person beside it", () => {
+      const sizeOf: (container: HTMLElement) => Array<string> = (
+        container: HTMLElement,
+      ): Array<string> => {
+        return Array.from(
+          container.querySelector(".rounded-full")!.classList,
+        ).filter((className: string): boolean => {
+          return WIDTH_OR_HEIGHT.test(className);
+        });
+      };
+
+      for (const size of SIZES) {
+        const person: HTMLElement = render(
+          <PeopleAvatar
+            item={{ kind: PeoplePickerKind.User, name: "Ada Lovelace" }}
+            size={size}
+          />,
+        ).container;
+        const key: HTMLElement = render(
+          <AvatarIcon icon={IconProp.Key} size={size} />,
+        ).container;
+
+        expect(sizeOf(key)).toEqual(sizeOf(person));
+      }
+    });
   });
 
   /*

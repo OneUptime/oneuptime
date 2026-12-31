@@ -3,15 +3,14 @@ import DashboardClockComponentType, {
   ClockWidgetFace,
 } from "Common/Types/Dashboard/DashboardComponents/DashboardClockComponent";
 import { DashboardBaseComponentProps } from "./DashboardBaseComponent";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import JSONFunctions from "Common/Types/JSONFunctions";
 import {
   ClockHandAngles,
   ClockWidgetDisplay,
   CLOCK_SECONDARY_FONT_SCALE,
+  fitClockDisplay,
   getClockAnalogDialSizeInPx,
   getClockDigitalFontSizeInPx,
   getClockGmtOffsetText,
@@ -247,12 +246,8 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
    */
   const now: Date = useClockTick(showSeconds);
 
-  /*
-   * The date and the AM/PM in the reader's language, its digits too
-   * (#7093). A public dashboard's page is English whatever its visitor's
-   * browser speaks, and so is its clock (getWidgetPageLanguage).
-   */
-  const language: string = getWidgetPageLanguage(translator.language);
+  // The date and the AM/PM in the reader's language, its digits too (#7093).
+  const language: string = translator.language;
 
   const display: ClockWidgetDisplay = useMemo(() => {
     return getClockWidgetDisplay({
@@ -277,14 +272,24 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
     props.component.arguments.showTimezoneAbbreviation,
   ]);
 
+  const clockFace: ClockWidgetFace = resolveClockFace(
+    props.component.arguments.clockFace,
+  );
+  const isAnalog: boolean = clockFace === ClockWidgetFace.Analog;
+
+  // The same clock with the lines this tile has room for (issue #22008).
+  const fitted: ClockWidgetDisplay = fitClockDisplay({
+    display: display,
+    clockFace: clockFace,
+    widthInPx: props.dashboardComponentWidthInPx,
+    heightInPx: props.dashboardComponentHeightInPx,
+    isEditMode: props.isEditMode,
+  });
+
   const isDaytime: boolean = isDaytimeAtClock({
     date: now,
     timezone: display.timezone,
   });
-
-  const isAnalog: boolean =
-    resolveClockFace(props.component.arguments.clockFace) ===
-    ClockWidgetFace.Analog;
 
   /*
    * The caption is the place someone named or the zone's city: English on
@@ -292,7 +297,7 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
    * own end - the board's way cut off the start that names the place.
    */
   const captionRow: ReactElement = (
-    <div className="flex items-center justify-center gap-1 max-w-full">
+    <div className="flex min-w-0 max-w-full items-center justify-center gap-1">
       <DayNightGlyph isDaytime={isDaytime} />
       <DashboardWidgetLine
         as="span"
@@ -310,24 +315,24 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
 
   const secondaryRows: ReactElement = (
     <>
-      {display.dateText ? (
+      {fitted.dateText ? (
         <div
           className="text-xs text-gray-500 text-center truncate max-w-full"
           data-testid={CLOCK_DATE_TEST_ID}
         >
-          {display.dateText}
+          {fitted.dateText}
         </div>
       ) : (
         <></>
       )}
-      {display.zoneAbbreviation ? (
+      {fitted.zoneAbbreviation ? (
         <div className="text-xs text-gray-500 text-center tabular-nums truncate max-w-full">
-          {display.zoneAbbreviation}
+          {fitted.zoneAbbreviation}
         </div>
       ) : (
         <></>
       )}
-      {display.isFallbackTimezone ? (
+      {fitted.isFallbackTimezone ? (
         <div className="text-xs text-amber-500 text-center truncate max-w-full">
           {translator.translateText("Unknown timezone — showing yours")}
         </div>
@@ -341,7 +346,7 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
     const dialSizeInPx: number = getClockAnalogDialSizeInPx({
       widthInPx: props.dashboardComponentWidthInPx,
       heightInPx: props.dashboardComponentHeightInPx,
-      display: display,
+      display: fitted,
       isEditMode: props.isEditMode,
     });
 
@@ -350,8 +355,13 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
       timezone: display.timezone,
     });
 
+    // In a tile too short for a line under the dial, the place is beside it.
     return (
-      <div className="w-full h-full flex flex-col items-center justify-center gap-1 overflow-hidden">
+      <div
+        className={`w-full h-full flex items-center justify-center overflow-hidden ${
+          fitted.label ? "flex-col gap-1" : "gap-2"
+        }`}
+      >
         {captionRow}
         <AnalogFace
           sizeInPx={dialSizeInPx}
@@ -366,7 +376,7 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
   const timeFontPx: number = getClockDigitalFontSizeInPx({
     widthInPx: props.dashboardComponentWidthInPx,
     heightInPx: props.dashboardComponentHeightInPx,
-    display: display,
+    display: fitted,
     isEditMode: props.isEditMode,
   });
 
@@ -374,7 +384,8 @@ const DashboardClockComponentElement: FunctionComponent<ComponentProps> = (
 
   return (
     <div className="w-full h-full flex flex-col items-center justify-center gap-1 overflow-hidden">
-      {captionRow}
+      {/* While the board is edited, a short clock's place is in its drag bar. */}
+      {fitted.label ? captionRow : <></>}
 
       <div
         className="flex items-baseline justify-center font-bold text-gray-900 tabular-nums whitespace-nowrap"

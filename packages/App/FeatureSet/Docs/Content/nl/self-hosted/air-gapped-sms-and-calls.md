@@ -134,7 +134,7 @@ De containerimage bevat zowel de neurale **Piper ONNX**-TTS-binary (`piper`) als
 
 1. Download de stempakketparen op een staging-host met internettoegang (elk `.onnx`-model vereist zijn bijbehorende `.onnx.json`-metadatabestand):
 
-```bash title="Stage multilingual Piper voices"
+```bash title="Meertalige Piper-stemmen klaarzetten"
 mkdir -p ./piper-voices
 # French (fr_FR), German (de_DE), and English (en_US) medium neural voices
 curl -fsSLO --output-dir ./piper-voices https://huggingface.co/rhasspy/piper-voices/resolve/main/fr/fr_FR/siwis/medium/fr_FR-siwis-medium.onnx
@@ -225,7 +225,7 @@ Staat een interne sms- of spraakgateway geen statische, langlevende API-sleutels
 
 Tokens worden per providerconfiguratie in de cache bewaard en 30 seconden voordat ze verlopen vernieuwd. Komen er veel waarschuwingen tegelijk, dan delen ze één tokenverzoek, en antwoordt het eindpunt voor sms of oproepen met HTTP `401`, dan wordt het bewaarde token automatisch weggegooid en wordt het één keer opnieuw geprobeerd. Alle tokenverzoeken volgen `customCaPem` en de `ssl.trustedCaBundle` van het cluster, en zowel clientgeheimen als uitgegeven tokens worden uit logboeken en foutmeldingen verwijderd.
 
-```json title="Keycloak OAuth 2.0 client_credentials example (providerConfig)"
+```json title="Voorbeeld van Keycloak OAuth 2.0 client_credentials (providerConfig)"
 {
   "url": "https://sms-api.internal.example.com/v1/messages",
   "tokenAuthMode": "oauth2-client-credentials",
@@ -237,7 +237,7 @@ Tokens worden per providerconfiguratie in de cache bewaard en 30 seconden voorda
 }
 ```
 
-```json title="Wazo wazo-auth custom-login example (providerConfig)"
+```json title="Voorbeeld van Wazo wazo-auth custom-login (providerConfig)"
 {
   "url": "https://wazo.internal.example.com/api/chatd/1.0/sms",
   "authUsername": "oneuptime-bot",

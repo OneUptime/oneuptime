@@ -30,7 +30,7 @@ En mottaker er alle en vaktpolicy kan tilkalle: en person som er nevnt i en eska
 
 | Status | Hva den betyr |
 | --- | --- |
-| **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel som virker for hver alvorlighetsgrad, på hver fane i vaktreglene sine. |
+| **Klar** | Personen har en verifisert metode på en kanal prosjektet har slått på, og en regel som virker for hver alvorlighetsgrad, på hver fane i sin «Slik når man meg». |
 | **Må settes opp** | Personen kan nås, men noen alvorlighetsgrader har ingen regel som virker, eller de siste tilkallingene som ble sendt til en av metodene, ble ikke levert. Raden teller hullene, eller sier **Ikke levert**. |
 | **Utilgjengelig** | Ingenting når personen: ingen verifisert metode, hver verifisert metode er på en kanal prosjektet har slått av eller de siste tilkallingene til den ble ikke levert, eller personen er ikke medlem av prosjektet. |
 
@@ -56,7 +56,7 @@ Over listen teller flisene **Mottakere**, **Klar**, **Må settes opp** og **Util
 | **Status** | **Klar**, **Utilgjengelig**, hvor mange hull personen har, eller **Ikke levert**. |
 | **Kanaler** | Ett segment per kanal: fylt for en verifisert metode, hult for en som ikke er verifisert ennå. |
 | **Dekning** | Hvor mange alvorlighetsgrader som har en regel, på hver fane, av alle. |
-| **Nås via** | Hvordan policyene når personen: hvert team som tilkaller personen gjennom en eskaleringsregel, med navnet sitt, eller **Direkte**, **Tidsplan** eller **Overstyring**. |
+| **Nås via** | Hvordan policyene når personen: hvert team som tilkaller personen gjennom en eskaleringsregel, med navnet sitt, eller **Direkte**, **Vaktplan** eller **Overstyring**. |
 
 **Dekning** i en rad viser varslingsmetodene til personen, hvorfor personen har statusen sin, og et rutenett over hver alvorlighetsgrad med eller uten regel. Trakten filtrerer listen etter **Mottaker**, **Status**, **Team** eller **Nås via**. Svaret kan være et minutt gammelt: **Oppdater** fastsetter det på nytt.
 

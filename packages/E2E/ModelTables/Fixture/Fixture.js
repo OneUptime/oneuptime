@@ -15,6 +15,9 @@
  *                                                the alerts list, each
  *                                                monitor named once, in
  *                                                Affected Resources
+ *   /dashboard/<project>/alerts/settings/state  Alerts > Settings > Alert
+ *                                                State, a list put in order
+ *                                                by dragging its rows
  *   /dashboard/<project>/monitors               Monitors
  *   /dashboard/<project>/status-pages           Status Pages
  *   /dashboard/<project>/settings/teams         Settings > Teams
@@ -61,7 +64,9 @@
  * Steered by the query string:
  *   - data=rich       more incidents, monitors and status pages: labels,
  *                     owners, a private incident, several resources
- *   - data=long       long titles, names and resources with nowhere to break
+ *   - data=long       long titles, names and resources with nowhere to break,
+ *                     and who created each incident, alert, monitor and
+ *                     status page, for whoever switches that column on
  *   - data=empty      every list is empty
  *   - data=labels     the Monitors list of OneUptime issues #5187 and #5183:
  *                     monitors labelled the way that customer numbers their
@@ -69,6 +74,17 @@
  *                     Website", ... "10.Owner=..."), each monitor's handed
  *                     over in a scrambled order, one label longer than a
  *                     column may grow, five labels on one monitor
+ *   - data=creators   the Monitors list of OneUptime issue #22020: a
+ *                     monitor for each way a record is created - by a
+ *                     person, someone who has left the project since, an
+ *                     API key, a workflow, an MCP client for a person,
+ *                     OneUptime itself, and one from before that was kept
+ *   - names=long      with data=creators: long names for a monitor and for
+ *                     who created it, and labels and owners beside them
+ *   - states=certificates  the project of OneUptime issue #13775: the steps
+ *                     of a certificate's renewal are alert states between
+ *                     Acknowledged and Resolved, for the alerts labelled
+ *                     "certificate" alone, which two more alerts are
  *   - rows=<n>        n more rows on every list (pagination, a long page)
  *   - role=viewer     a member who may read but not create, edit or delete
  *   - role=none       a member whose teams grant nothing beyond what every
@@ -121,6 +137,7 @@ import { followLanguageForDates } from "Common/UI/Utils/DateDisplayLanguage";
 import { initReactI18next } from "react-i18next";
 import IncidentsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Incidents";
 import AlertsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Alerts";
+import AlertStatesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Alerts/Settings/AlertState";
 import MonitorsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Monitor/Monitors";
 import StatusPagesPage from "../../../App/FeatureSet/Dashboard/src/Pages/StatusPages/StatusPages";
 import TeamsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Teams/Index";
@@ -159,6 +176,9 @@ import StatusPageOwnerUser from "Common/Models/DatabaseModels/StatusPageOwnerUse
 import Team from "Common/Models/DatabaseModels/Team";
 import Label from "Common/Models/DatabaseModels/Label";
 import UserModel from "Common/Models/DatabaseModels/User";
+import TeamMember from "Common/Models/DatabaseModels/TeamMember";
+import ApiKey from "Common/Models/DatabaseModels/ApiKey";
+import Workflow from "Common/Models/DatabaseModels/Workflow";
 import KubernetesCluster from "Common/Models/DatabaseModels/KubernetesCluster";
 import DatabaseServer from "Common/Models/DatabaseModels/DatabaseServer";
 import Service from "Common/Models/DatabaseModels/Service";
@@ -193,16 +213,22 @@ import Color from "Common/Types/Color";
 import Email from "Common/Types/Email";
 import Name from "Common/Types/Name";
 import ObjectID from "Common/Types/ObjectID";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import Permission from "Common/Types/Permission";
 import MonitorType from "Common/Types/Monitor/MonitorType";
 import { MONITOR_LIST_TELEMETRY_PATH } from "Common/Types/Monitor/MonitorListTelemetry";
+import FilterGroups, {
+  FilterGroupsMatch,
+} from "Common/Types/BaseDatabase/FilterGroups";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
+import IncludesNoneOrNull from "Common/Types/BaseDatabase/IncludesNoneOrNull";
 import MultiSearch from "Common/Types/BaseDatabase/MultiSearch";
 import Search from "Common/Types/BaseDatabase/Search";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { sortLabels } from "Common/Utils/LabelOrder";
+import { FormType } from "Common/UI/Components/Forms/ModelForm";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
 import API from "Common/UI/Utils/API/API";
 import Navigation from "Common/UI/Utils/Navigation";
@@ -226,6 +252,8 @@ const isRich = dataKind === "rich" || dataKind === "long";
 const isLong = dataKind === "long";
 const isEmpty = dataKind === "empty";
 const isNumberedLabels = dataKind === "labels";
+const isCreators = dataKind === "creators";
+const isLongNamed = isCreators && params.get("names") === "long";
 /*
  * ?services=1: the first alert is linked to a service as well as the cluster
  * (exercising AffectedResourcesCell's +N popover), and the second to that
@@ -233,7 +261,15 @@ const isNumberedLabels = dataKind === "labels";
  * beside the others' icons, #6740 / #13644).
  */
 const isWithService = params.get("services") === "1";
+// ?states=certificates: alert states for one label alone (#13775).
+const isWithCertificates = params.get("states") === "certificates";
 const extraRows = Math.max(0, Number(params.get("rows") || 0));
+/*
+ * A list drawn across the window, as the Dashboard draws it: with room for
+ * every value whole on a window wide enough, where the gallery's column
+ * (1500px) has it give way.
+ */
+const isAsWideAsTheWindow = params.get("wide") === "1";
 const role = params.get("role") || "owner";
 const delay = Number(params.get("delay") || 40);
 const ownersDelay = Number(params.get("ownersDelay") || 0);
@@ -310,12 +346,15 @@ const NUMBERED_LABELS = {
   ),
 };
 
+const CERTIFICATE_LABEL = label(6, "certificate", "#0d9488");
+
 const LABELS = [
   label(1, "Production", "#ef4444"),
   label(2, "Payments", "#6366f1"),
   label(3, "EU West", "#10b981"),
   label(4, "Customer facing", "#f59e0b"),
   label(5, "Database", "#0ea5e9"),
+  ...(isWithCertificates ? [CERTIFICATE_LABEL] : []),
   ...(isNumberedLabels ? Object.values(NUMBERED_LABELS) : []),
 ];
 
@@ -334,7 +373,7 @@ const PEOPLE = [
   user(2, "Grace Hopper", "grace@acme-commerce.example"),
   user(3, "Alan Turing", "alan@acme-commerce.example"),
   // A name longer than its column's 20rem, for the people gallery.
-  ...(isLong
+  ...(isLong || isLongNamed
     ? [
         user(
           4,
@@ -345,6 +384,30 @@ const PEOPLE = [
     : []),
 ];
 
+// Created a monitor, and has left the project since (data=creators).
+const FORMER_MEMBER = user(
+  9,
+  "Katherine Johnson",
+  "katherine@acme-commerce.example",
+);
+
+/*
+ * The project's memberships, which every people picker, and a chip that
+ * picks a person (ProjectUserFacetOptions), finds its people by: one for
+ * each team a person is in.
+ */
+const TEAM_MEMBERS = PEOPLE.flatMap((person, index) => {
+  return (index === 0 ? [1, 3] : [3]).map((teamIndex) => {
+    const record = withProject(new TeamMember());
+    record._id = uuid("51000000", index * 10 + teamIndex);
+    record.teamId = new ObjectID(uuid("50000000", teamIndex));
+    record.userId = new ObjectID(person._id);
+    record.user = person;
+    record.hasAcceptedInvitation = true;
+    return record;
+  });
+});
+
 function team(index, name, description, isTeamDeleteable) {
   const record = withProject(new Team());
   record._id = uuid("50000000", index);
@@ -353,6 +416,22 @@ function team(index, name, description, isTeamDeleteable) {
   record.isTeamDeleteable = isTeamDeleteable;
   record.isPermissionsEditable = isTeamDeleteable;
   return record;
+}
+
+/*
+ * Who acknowledged a record, and since when, as the server keeps it on the
+ * record (#21627): a person, or what acknowledged it that is none.
+ */
+function acknowledge(record, by) {
+  if (!by) {
+    return;
+  }
+  record.acknowledgedAt = new Date(by.at);
+  record.acknowledgedByActorType = by.type || RecordActorType.User;
+  if (by.person) {
+    record.acknowledgedByUser = by.person;
+    record.acknowledgedByUserId = new ObjectID(by.person._id);
+  }
 }
 
 const TEAMS = isEmpty
@@ -518,39 +597,171 @@ const NUMBERED_LABEL_MONITORS = [
   ),
 ];
 
+/*
+ * data=creators: who created a monitor, as the server keeps it - the person,
+ * and what created it, with the key's or the workflow's id.
+ */
+const TERRAFORM = withProject(new ApiKey());
+TERRAFORM._id = uuid("52000000", 1);
+TERRAFORM.name = isLongNamed
+  ? "terraform-production-eu-west-1-platform-reliability-guild"
+  : "Terraform";
+
+const ONBOARDING = withProject(new Workflow());
+ONBOARDING._id = uuid("53000000", 1);
+ONBOARDING.name = isLongNamed
+  ? "Customer onboarding for every retail tenant of the partner programme"
+  : "Customer onboarding";
+
+function createdBy(record, createdAt, type, creator) {
+  record.createdAt = new Date(createdAt);
+  record.createdByActorType = type;
+  if (creator instanceof UserModel) {
+    record.createdByUser = creator;
+    record.createdByUserId = new ObjectID(creator._id);
+  } else if (creator) {
+    record.createdByActorId = new ObjectID(creator._id);
+  }
+  return record;
+}
+
+const CREATOR_MONITORS = [
+  createdBy(
+    monitor(
+      1,
+      isLongNamed
+        ? "Checkout API - request saturation across every replica of the public gateway in eu-west-1 and us-east-2"
+        : "Checkout API",
+      "The payment path",
+      MonitorType.API,
+      DEGRADED,
+      { labels: isLongNamed ? LABELS.slice(0, 5) : [] },
+    ),
+    "2026-10-14T09:12:00.000Z",
+    RecordActorType.User,
+    PEOPLE[isLongNamed ? 3 : 0],
+  ),
+  createdBy(
+    monitor(
+      2,
+      "Marketing Website",
+      "www, from three regions",
+      MonitorType.Website,
+      OPERATIONAL,
+    ),
+    "2026-10-12T15:40:00.000Z",
+    RecordActorType.User,
+    PEOPLE[1],
+  ),
+  createdBy(
+    monitor(
+      3,
+      "Primary Database Ping",
+      "The writer's address",
+      MonitorType.Ping,
+      OPERATIONAL,
+    ),
+    "2026-10-09T07:05:00.000Z",
+    RecordActorType.ApiKey,
+    TERRAFORM,
+  ),
+  createdBy(
+    monitor(
+      4,
+      "Acme Retail status API",
+      "Added for a new customer",
+      MonitorType.API,
+      OPERATIONAL,
+    ),
+    "2026-10-08T11:30:00.000Z",
+    RecordActorType.Workflow,
+    ONBOARDING,
+  ),
+  createdBy(
+    monitor(
+      5,
+      "Orders queue depth",
+      "Messages waiting",
+      MonitorType.API,
+      OPERATIONAL,
+    ),
+    "2026-10-06T16:22:00.000Z",
+    RecordActorType.McpClient,
+    PEOPLE[0],
+  ),
+  createdBy(
+    monitor(
+      6,
+      "prod-web-01 is reporting",
+      "Added when the host was found",
+      MonitorType.Server,
+      OPERATIONAL,
+    ),
+    "2026-10-02T03:14:00.000Z",
+    RecordActorType.System,
+  ),
+  createdBy(
+    monitor(
+      7,
+      "Payments webhook",
+      "Callbacks from the provider",
+      MonitorType.API,
+      OFFLINE,
+    ),
+    "2026-09-21T13:48:00.000Z",
+    RecordActorType.User,
+    FORMER_MEMBER,
+  ),
+  createdBy(
+    monitor(
+      8,
+      "Legacy status page",
+      "From before creators were kept",
+      MonitorType.Website,
+      OPERATIONAL,
+    ),
+    "2025-03-04T10:00:00.000Z",
+    null,
+  ),
+];
+
 const MONITORS = isEmpty
   ? []
-  : isNumberedLabels
-    ? NUMBERED_LABEL_MONITORS
-    : [
-        SATURATION_MONITOR,
-        monitor(
-          2,
-          "Checkout API",
-          "The payment path customers use",
-          MonitorType.API,
-          OPERATIONAL,
-          { labels: isRich ? [LABELS[0], LABELS[1]] : [] },
-        ),
-        monitor(
-          3,
-          "Marketing Website",
-          "www, from three regions",
-          MonitorType.Website,
-          OPERATIONAL,
-          { labels: isRich ? [LABELS[3]] : [] },
-        ),
-        monitor(
-          4,
-          "Primary Database Ping",
-          "The writer's address",
-          MonitorType.Ping,
-          isRich ? OFFLINE : OPERATIONAL,
-          {
-            labels: isRich ? [LABELS[0], LABELS[2], LABELS[3], LABELS[4]] : [],
-          },
-        ),
-      ];
+  : isCreators
+    ? CREATOR_MONITORS
+    : isNumberedLabels
+      ? NUMBERED_LABEL_MONITORS
+      : [
+          SATURATION_MONITOR,
+          monitor(
+            2,
+            "Checkout API",
+            "The payment path customers use",
+            MonitorType.API,
+            OPERATIONAL,
+            { labels: isRich ? [LABELS[0], LABELS[1]] : [] },
+          ),
+          monitor(
+            3,
+            "Marketing Website",
+            "www, from three regions",
+            MonitorType.Website,
+            OPERATIONAL,
+            { labels: isRich ? [LABELS[3]] : [] },
+          ),
+          monitor(
+            4,
+            "Primary Database Ping",
+            "The writer's address",
+            MonitorType.Ping,
+            isRich ? OFFLINE : OPERATIONAL,
+            {
+              labels: isRich
+                ? [LABELS[0], LABELS[2], LABELS[3], LABELS[4]]
+                : [],
+            },
+          ),
+        ];
 
 function kubernetesCluster(index, name) {
   const record = withProject(new KubernetesCluster());
@@ -612,6 +823,7 @@ function incident(index, data) {
   record.declaredAt = new Date(data.declaredAt);
   record.createdAt = new Date(data.declaredAt);
   record.isPrivate = Boolean(data.isPrivate);
+  acknowledge(record, data.acknowledgedBy);
   return record;
 }
 
@@ -650,6 +862,7 @@ if (isRich) {
       monitors: [MONITORS[1]],
       declaredAt: "2026-10-16T09:12:00.000Z",
       labels: [LABELS[1], LABELS[3]],
+      acknowledgedBy: { person: PEOPLE[1], at: "2026-10-16T09:15:00.000Z" },
     }),
     incident(4, {
       title: "Primary database unreachable from the EU West workers",
@@ -660,6 +873,7 @@ if (isRich) {
       declaredAt: "2026-10-12T22:40:00.000Z",
       labels: [LABELS[0], LABELS[2], LABELS[3], LABELS[4]],
       isPrivate: true,
+      acknowledgedBy: { person: PEOPLE[0], at: "2026-10-12T22:43:00.000Z" },
     }),
     incident(3, {
       title: "Marketing site serves an old build",
@@ -709,25 +923,73 @@ const INCIDENT_TIMELINE = INCIDENTS.filter((record) => {
 
 // ---------------------------------------------------------------- alerts
 
-function alertState(index, name, color, flags) {
+// Described as a new project's states are (ou-domain-core's project_defaults).
+function alertState(index, name, description, color, flags) {
   const record = withProject(new AlertState());
   record._id = uuid("45000000", index);
   record.name = name;
+  record.description = description;
   record.color = new Color(color);
   record.order = index;
   record.isCreatedState = Boolean(flags && flags.created);
   record.isAcknowledgedState = Boolean(flags && flags.acknowledged);
   record.isResolvedState = Boolean(flags && flags.resolved);
+  record.onlyForLabels = [];
   return record;
 }
 
-const ALERT_CREATED = alertState(1, "Created", "#ef4444", { created: true });
-const ALERT_ACKNOWLEDGED = alertState(2, "Acknowledged", "#f59e0b", {
-  acknowledged: true,
-});
-const ALERT_RESOLVED = alertState(3, "Resolved", "#10b981", {
-  resolved: true,
-});
+const ALERT_CREATED = alertState(
+  1,
+  "Created",
+  "When an alert is created, it belongs to this state",
+  "#ef4444",
+  { created: true },
+);
+const ALERT_ACKNOWLEDGED = alertState(
+  2,
+  "Acknowledged",
+  "When an alert is acknowledged, it belongs to this state.",
+  "#f59e0b",
+  { acknowledged: true },
+);
+const ALERT_RESOLVED = alertState(
+  3,
+  "Resolved",
+  "When an alert is resolved, it belongs to this state.",
+  "#10b981",
+  { resolved: true },
+);
+
+/*
+ * The steps of a certificate's renewal (?states=certificates), each offered
+ * on the alerts labelled "certificate" alone; the states above are for every
+ * alert, as the built-in ones always are. Resolved stays the last.
+ */
+const CERTIFICATE_STATES = isWithCertificates
+  ? [
+      [
+        "CSR sent to customer",
+        "The customer has our signing request and orders the certificate.",
+        "#8b5cf6",
+      ],
+      [
+        "Certificate received",
+        "The new certificate is here and waits for its change window.",
+        "#3b82f6",
+      ],
+      [
+        "Certificate deployed",
+        "It is on the load balancers; the monitor checks it next.",
+        "#14b8a6",
+      ],
+    ].map(([name, description, color], index) => {
+      const record = alertState(4 + index, name, description, color);
+      record.order = 3 + index;
+      record.onlyForLabels = [CERTIFICATE_LABEL];
+      return record;
+    })
+  : [];
+ALERT_RESOLVED.order = 3 + CERTIFICATE_STATES.length;
 
 function alertSeverity(index, name, color) {
   const record = withProject(new AlertSeverity());
@@ -814,6 +1076,7 @@ function alertRecord(index, data) {
   record.labels = data.labels || [];
   record.createdAt = new Date(data.createdAt);
   record.isPrivate = false;
+  acknowledge(record, data.acknowledgedBy);
   return record;
 }
 
@@ -829,6 +1092,25 @@ function alertRecord(index, data) {
 const ALERTS = isEmpty
   ? []
   : [
+      ...(isWithCertificates
+        ? [
+            alertRecord(12, {
+              title: "Certificate of pay.acme-commerce.example ends in 21 days",
+              state: ALERT_ACKNOWLEDGED,
+              severity: LOW_ALERT,
+              labels: [CERTIFICATE_LABEL],
+              createdAt: "2026-10-16T05:32:00.000Z",
+            }),
+            alertRecord(11, {
+              title:
+                "Certificate of shop.acme-commerce.example ends in 14 days",
+              state: CERTIFICATE_STATES[0],
+              severity: LOW_ALERT,
+              labels: [CERTIFICATE_LABEL, LABELS[0]],
+              createdAt: "2026-10-16T05:31:00.000Z",
+            }),
+          ]
+        : []),
       alertRecord(10, {
         title: "High Node Memory Utilization",
         state: ALERT_CREATED,
@@ -854,6 +1136,10 @@ const ALERTS = isEmpty
         monitor: ALERT_MONITORS[2],
         kubernetesClusters: [TEST_CLUSTER],
         createdAt: "2026-10-16T03:10:00.000Z",
+        acknowledgedBy: {
+          person: PEOPLE[isLong ? 3 : 1],
+          at: "2026-10-16T03:14:00.000Z",
+        },
       }),
       alertRecord(7, {
         title: "HPA Saturated at Max Replicas",
@@ -862,6 +1148,7 @@ const ALERTS = isEmpty
         monitor: ALERT_MONITORS[3],
         kubernetesClusters: [TEST_CLUSTER],
         createdAt: "2026-10-15T22:40:00.000Z",
+        acknowledgedBy: { person: PEOPLE[0], at: "2026-10-15T22:52:00.000Z" },
       }),
       alertRecord(6, {
         title: "ClickHouse disk filling up",
@@ -875,6 +1162,11 @@ const ALERTS = isEmpty
         state: ALERT_ACKNOWLEDGED,
         severity: LOW_ALERT,
         createdAt: "2026-10-15T09:30:00.000Z",
+        // By a script, with one of the project's API keys.
+        acknowledgedBy: {
+          type: RecordActorType.ApiKey,
+          at: "2026-10-15T09:31:00.000Z",
+        },
       }),
       alertRecord(4, {
         title: "Checkout API latency above 1500ms",
@@ -943,7 +1235,17 @@ const MONITOR_OWNERS = isRich
         PEOPLE[0],
       ),
     ]
-  : [];
+  : isLongNamed
+    ? PEOPLE.slice(0, 3).map((person, index) => {
+        return ownerUser(
+          MonitorOwnerUser,
+          "monitorId",
+          21 + index,
+          uuid("60000000", 1),
+          person,
+        );
+      })
+    : [];
 
 // ----------------------------------------------------------- status pages
 
@@ -1257,6 +1559,21 @@ const PROJECT_DEFAULT_COLUMNS =
       }
     : null;
 
+/*
+ * data=long: who created each record, a long name among them, for whoever
+ * switches that column on (#22020). A list that does not show it is not
+ * sent it.
+ */
+if (isLong) {
+  [INCIDENTS, ALERTS, MONITORS, STATUS_PAGES].forEach((records) => {
+    records.forEach((record, index) => {
+      record.createdByActorType = RecordActorType.User;
+      record.createdByUser = PEOPLE[(index + 3) % PEOPLE.length];
+      record.createdByUserId = new ObjectID(record.createdByUser._id);
+    });
+  });
+}
+
 const PROJECT = (() => {
   const project = new Project();
   project._id = PROJECT_ID;
@@ -1288,7 +1605,12 @@ const RECORDS = {
   IncidentOwnerUser: INCIDENT_OWNERS,
   IncidentOwnerTeam: [],
   Alert: ALERTS,
-  AlertState: [ALERT_CREATED, ALERT_ACKNOWLEDGED, ALERT_RESOLVED],
+  AlertState: [
+    ALERT_CREATED,
+    ALERT_ACKNOWLEDGED,
+    ...CERTIFICATE_STATES,
+    ALERT_RESOLVED,
+  ],
   AlertSeverity: [HIGH_ALERT, LOW_ALERT],
   AlertStateTimeline: ALERT_TIMELINE,
   AlertOwnerUser: [],
@@ -1303,10 +1625,17 @@ const RECORDS = {
   StatusPageOwnerUser: STATUS_PAGE_OWNERS,
   StatusPageOwnerTeam: [],
   Team: TEAMS,
+  TeamMember: TEAM_MEMBERS,
   TeamOwnerUser: [],
   TeamOwnerTeam: [],
   Label: LABELS,
   User: PEOPLE,
+  ...(isCreators
+    ? {
+        ApiKey: [TERRAFORM],
+        Workflow: [ONBOARDING],
+      }
+    : {}),
   NetworkDeviceRole: DEVICE_ROLES,
   Runbook: RUNBOOKS,
   RunbookOwnerUser: [],
@@ -1331,7 +1660,6 @@ const EMPTY_TABLES = [
   "MonitorCustomField",
   "MonitorProbe",
   "StatusPageCustomField",
-  "TeamMember",
   "TeamPermission",
   "ProjectUser",
   "MonitorTemplate",
@@ -1364,7 +1692,19 @@ function matchesCondition(record, key, condition) {
     }
     return wanted.includes(idOf(value));
   }
-  if (condition instanceof IncludesNone) {
+  if (condition instanceof FilterGroups) {
+    const isOneMatched = condition.groups.some((group) => {
+      return matchesQuery(record, group);
+    });
+    return condition.match === FilterGroupsMatch.NoneOf
+      ? !isOneMatched
+      : isOneMatched;
+  }
+  // An empty column holds none of them, as an empty text matches none here.
+  if (
+    condition instanceof IncludesNone ||
+    condition instanceof IncludesNoneOrNull
+  ) {
     const unwanted = condition.values.map(idOf);
     if (Array.isArray(value)) {
       return !value.some((item) => unwanted.includes(idOf(item)));
@@ -1382,6 +1722,10 @@ function matchesCondition(record, key, condition) {
   }
   if (typeof condition === "number") {
     return Number(value) === condition;
+  }
+  // A condition on a related record's own columns ({ user: { name } }).
+  if (Object.getPrototypeOf(condition) === Object.prototype) {
+    return Boolean(value) && matchesQuery(value, condition);
   }
   return true;
 }
@@ -1411,10 +1755,39 @@ function sortValue(value) {
   return value;
 }
 
+/*
+ * By who created them: the people by name, first or last to first, and what
+ * is no person after them all, a kind at a time. What a row does not hold
+ * comes last, as the database has it.
+ */
+function sortByCreator(rows, sort) {
+  const byName = sort.createdByUser.name;
+  const direction =
+    (byName.direction || byName) === SortOrder.Descending ? -1 : 1;
+  const compare = (first, second, way) => {
+    if (!first || !second) {
+      return first ? -1 : second ? 1 : 0;
+    }
+    return first === second ? 0 : first < second ? -way : way;
+  };
+  return [...rows].sort((first, second) => {
+    return (
+      compare(
+        sortValue(first.createdByUser),
+        sortValue(second.createdByUser),
+        direction,
+      ) || compare(first.createdByActorType, second.createdByActorType, 1)
+    );
+  });
+}
+
 function sortRows(rows, sort) {
   const [field, order] = Object.entries(sort || {})[0] || [];
   if (!field) {
     return rows;
+  }
+  if (field === "createdByUser") {
+    return sortByCreator(rows, sort);
   }
   const direction = order === SortOrder.Descending ? -1 : 1;
   return [...rows].sort((first, second) => {
@@ -1563,6 +1936,7 @@ ModelAPI.getList = async (options) => {
   window.__fixture.listRequests.push({
     tableName,
     query: serialize(options.query),
+    select: serialize(options.select),
     sort: serialize(options.sort),
     skip,
     limit,
@@ -1710,6 +2084,12 @@ ModelAPI.updateById = async (options) => {
             return idOf(value._id) === idOf(options.data[idColumn]);
           }) || record[link];
       }
+    }
+    // So are the labels a state is for, which its form writes by their ids.
+    if (options.data && options.data.onlyForLabels) {
+      record.onlyForLabels = options.data.onlyForLabels.map((written) => {
+        return LABELS.find((known) => idOf(known) === idOf(written));
+      });
     }
   }
 };
@@ -1869,6 +2249,27 @@ ModelAPI.create = async (options) => {
 
   RECORDS[tableName].push(model);
   return { data: model };
+};
+
+/*
+ * What a form saves with: a new record is created, and an edited one is
+ * written under its id, with the columns its form sent.
+ */
+ModelAPI.createOrUpdate = async (options) => {
+  if (options.formType === FormType.Create) {
+    return await ModelAPI.create(options);
+  }
+
+  await ModelAPI.updateById({
+    modelType: options.modelType,
+    id: options.model._id,
+    data: Object.fromEntries(
+      Object.entries(options.model).filter(([column, value]) => {
+        return column !== "_id" && value !== undefined;
+      }),
+    ),
+  });
+  return { data: options.model };
 };
 
 /*
@@ -2594,7 +2995,9 @@ function Shell(props) {
   Navigation.setParams(useParams());
   const Page = props.page;
   return (
-    <main className="mx-auto max-w-[1500px] px-4 py-8 sm:px-8">
+    <main
+      className={`mx-auto px-4 py-8 sm:px-8 ${isAsWideAsTheWindow ? "max-w-full" : "max-w-[1500px]"}`}
+    >
       <div className="mb-7 text-sm text-gray-500" data-testid="fixture-trail">
         {props.trail}
       </div>
@@ -2668,6 +3071,15 @@ createRoot(document.getElementById("root")).render(
       <PageRoute
         path={`${BASE}/alerts`}
         element={<Shell page={AlertsPage} trail="Alerts" />}
+      />
+      <PageRoute
+        path={`${BASE}/alerts/settings/state`}
+        element={
+          <Shell
+            page={AlertStatesPage}
+            trail="Alerts / Settings / Alert State"
+          />
+        }
       />
       <PageRoute
         path={`${BASE}/alerts/:modelId`}

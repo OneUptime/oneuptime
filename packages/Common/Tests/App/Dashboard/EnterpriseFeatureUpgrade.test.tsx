@@ -624,6 +624,7 @@ describe("EnterpriseFeatureUpgrade", () => {
     expect(openMock).toHaveBeenCalledWith(
       "https://oneuptime.com/pricing",
       "_blank",
+      "noopener,noreferrer",
     );
   });
 
@@ -654,6 +655,7 @@ describe("EnterpriseFeatureUpgrade", () => {
     expect(openMock).toHaveBeenCalledWith(
       "https://oneuptime.com/docs/self-hosted/enterprise",
       "_blank",
+      "noopener,noreferrer",
     );
   });
 

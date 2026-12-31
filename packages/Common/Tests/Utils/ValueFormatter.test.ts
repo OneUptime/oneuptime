@@ -7,7 +7,11 @@ import {
   XcpNgMetricDefinition,
   getAllXcpNgMetrics,
 } from "../../Types/Monitor/XcpNgMetricCatalog";
-import { getNumberLocale } from "../../Types/DateLanguage";
+import {
+  getNumberLocale,
+  inEnglishDates,
+  setDateDisplayLanguage,
+} from "../../Types/DateLanguage";
 
 describe("ValueFormatter", () => {
   describe("formatValue - bytes", () => {
@@ -926,8 +930,9 @@ describe("ValueFormatter", () => {
    * tile's "۹۹٫۹٪". Given the reader's language, a number is written the
    * way that language writes it: its digits, its decimal sign, its minus,
    * its percent sign and the space before it, keeping exactly the
-   * decimals and the scale letter it was written with. No language, or
-   * English, writes every number exactly as it always was.
+   * decimals and the scale letter it was written with. English writes every
+   * number exactly as it always was, and a caller that names no language
+   * writes the page's (#22160).
    */
   describe("in the reader's language", () => {
     const NBSP: string = String.fromCharCode(0xa0);
@@ -1106,6 +1111,115 @@ describe("ValueFormatter", () => {
           }).toEqual({ ...languageCase, written, latin: false });
         }
       }
+    });
+
+    /*
+     * THE PAGE'S LANGUAGE, WHEN A CALLER NAMES NONE (#22160). Left out, the
+     * language was English: a metric's row, a chart Ask AI drew and a
+     * Database Health check's summary read "1.54 MB" on a German page and
+     * in Latin digits on a Persian one. It is the page's now, as
+     * formatReaderFigure's is, so no caller has to think of it; English is
+     * named where a figure has to stay English.
+     */
+    describe("with no language named", () => {
+      afterEach(() => {
+        setDateDisplayLanguage("en");
+      });
+
+      const NO_LANGUAGE: Array<[string, ValueFormatterOptions | undefined]> = [
+        ["no options", undefined],
+        ["options that name none", {}],
+        ["a language left undefined", { language: undefined }],
+      ];
+
+      test.each(NO_LANGUAGE)(
+        "%s: every figure is written in the page's language",
+        (_name: string, options: ValueFormatterOptions | undefined) => {
+          for (const pageLanguage of DASHBOARD_LANGUAGES) {
+            setDateDisplayLanguage(pageLanguage);
+
+            for (const languageCase of CASES) {
+              const given: ValueFormatterOptions | undefined =
+                languageCase.options || options
+                  ? { ...languageCase.options, ...options }
+                  : undefined;
+              const named: ValueFormatterOptions = {
+                ...languageCase.options,
+                language: pageLanguage,
+              };
+
+              expect({
+                ...languageCase,
+                pageLanguage,
+                parts: ValueFormatter.formatValueInParts(
+                  languageCase.value,
+                  languageCase.unit,
+                  given,
+                ),
+                compact: ValueFormatter.formatValueCompact(
+                  languageCase.value,
+                  languageCase.unit,
+                  given,
+                ),
+                whole: ValueFormatter.formatValue(
+                  languageCase.value,
+                  languageCase.unit,
+                  given,
+                ),
+              }).toEqual({
+                ...languageCase,
+                pageLanguage,
+                parts: ValueFormatter.formatValueInParts(
+                  languageCase.value,
+                  languageCase.unit,
+                  named,
+                ),
+                compact: ValueFormatter.formatValueCompact(
+                  languageCase.value,
+                  languageCase.unit,
+                  named,
+                ),
+                whole: ValueFormatter.formatValue(
+                  languageCase.value,
+                  languageCase.unit,
+                  named,
+                ),
+              });
+            }
+          }
+        },
+      );
+
+      test("a tile, a chart and a span of time on a German and a Persian page", () => {
+        setDateDisplayLanguage("de");
+
+        expect(ValueFormatter.formatValue(1536000, "By")).toBe(`1,54${NBSP}MB`);
+        expect(ValueFormatter.formatValue(73.4, "%")).toBe(`73,40${NBSP}%`);
+        expect(ValueFormatter.formatValue(5400, "s")).toBe(`1,5${NBSP}Stunden`);
+
+        setDateDisplayLanguage("fa");
+
+        expect(ValueFormatter.formatValue(1536000, "By")).toBe(`۱٫۵۴${NBSP}MB`);
+        expect(ValueFormatter.formatValue(73.4, "%")).toBe("۷۳٫۴۰٪");
+        expect(ValueFormatter.formatValue(5400, "s")).toBe(`۱٫۵${NBSP}ساعت`);
+      });
+
+      test("a language a caller names is written, whatever the page's", () => {
+        setDateDisplayLanguage("fa");
+
+        expect(
+          ValueFormatter.formatValue(1536000, "By", { language: "de" }),
+        ).toBe(`1,54${NBSP}MB`);
+        // What stays English - an export, a value that is compared - says so.
+        expect(
+          ValueFormatter.formatValue(1536000, "By", { language: "en" }),
+        ).toBe(`1.54${NBSP}MB`);
+        expect(
+          inEnglishDates((): string => {
+            return ValueFormatter.formatValue(1536000, "By");
+          }),
+        ).toBe(`1.54${NBSP}MB`);
+      });
     });
 
     test("in Persian a negative number keeps its minus before its digits, on a page read from the right too", () => {
@@ -1679,6 +1793,38 @@ describe("ValueFormatter", () => {
 
         expect(ValueFormatter.isUnitSetApart(parts)).toBe(
           parts.unit !== "" && parts.unit !== "%",
+        );
+      }
+    });
+  });
+
+  describe("getShownDecimals", () => {
+    test("a number rounded to them is the number formatValue writes", () => {
+      for (const value of [
+        0, 1, 1.234, 9.996, 9.994, 10.04, 10.06, 99.94, 99.96, 100.4, 100.6,
+        999, 0.5, 0.999, 0.0149, 0.00012345, -1.239, -12.36, -0.0678,
+      ]) {
+        const factor: number = Math.pow(
+          10,
+          ValueFormatter.getShownDecimals(value, false),
+        );
+
+        expect(Math.round(value * factor) / factor).toBeCloseTo(
+          Number(ValueFormatter.formatValue(value, "")),
+          10,
+        );
+      }
+    });
+
+    test("a percentage keeps two, however large it is", () => {
+      for (const value of [0, 0.123, 7.129, 79.996, 100, 436.641]) {
+        const factor: number = Math.pow(
+          10,
+          ValueFormatter.getShownDecimals(value, true),
+        );
+
+        expect(`${(Math.round(value * factor) / factor).toFixed(2)}%`).toBe(
+          ValueFormatter.formatValue(value, "%"),
         );
       }
     });

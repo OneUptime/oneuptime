@@ -152,7 +152,7 @@ async function openRunbook(
 
 function desktopMenu(page: Page): Locator {
   return page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
 }
 
@@ -268,7 +268,7 @@ test.describe("a runbook's side menu", () => {
       await page.keyboard.press("Tab");
       const stop: string | null = await page.evaluate((): string | null => {
         const focused: Element | null = document.activeElement;
-        if (!focused?.closest("aside[role='navigation']")) {
+        if (!focused?.closest("[data-testid='side-menu']")) {
           return null;
         }
         return (
@@ -281,8 +281,13 @@ test.describe("a runbook's side menu", () => {
       reached.push(stop);
     }
 
-    // Basic's two rows, then the three folded sections' titles: nothing else.
-    expect(reached).toEqual([RUNBOOK_PATH, `${RUNBOOK_PATH}/steps`, ...FOLDED]);
+    // Basic's two rows, the three folded sections' titles and the menu's own button: nothing else.
+    expect(reached).toEqual([
+      RUNBOOK_PATH,
+      `${RUNBOOK_PATH}/steps`,
+      ...FOLDED,
+      "Collapse sidebar",
+    ]);
     for (const advancedPath of ADVANCED_PATHS) {
       expect(reached).not.toContain(advancedPath);
     }

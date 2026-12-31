@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | En del af `app` | `criticalWorker` (slået til fra skaleringsprofilen medium og op) | Vagttilkald og eskaleringer, sondernes resultater, telemetrimonitorernes evalueringer og nye hændelsers opfølgninger i deres egne pods, så en strøm af telemetri ikke kan sinke dem. |
 | Telemetry writer | En del af `app` | `telemetryWriter` (slået fra som standard) | Et lag af fast størrelse, der udfører hver ClickHouse-indsættelse, så indsættelserne holdes begrænsede, uanset hvor langt workerne skalerer. |
 | Probe | `probe-1` | `probes` | Kører monitortjek og sender resultaterne tilbage. Hver medfølgende sonde er en global sonde, som alle projekter kan bruge. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` for hver af `probes` | De browsere, en sonde kører sine syntetiske monitorer i, ved siden af sonden. Kun den sonde når den. |
 | Global Runner | `global-runner` | `globalRunner` | En [global Runner](/docs/runbooks/agents#globale-runnere): den kører JavaScript-trinnene i alle projekter, der ikke vælger deres egen Runner, hvert i en sandkasse, der kun når internettet, og OneUptime AI's koderettelser i hvert koderepositorie, der ikke vælger nogen. Den har sin egen nøgle og intet andet fra serveren. Bash-, SSH- og kubectl-trin kører på [Runnere](/docs/runbooks/agents), som du installerer der, hvor de skal køre. |
 | PostgreSQL | `postgres` | `postgresql` eller `postgresOperator.cnpg` | Projekter, monitorer, hændelser, brugere og alle andre indstillinger og tilstande. Baggrundsjobbenes køer. |
 | ClickHouse | `clickhouse` | `clickhouse` eller `clickhouseOperator.altinity` | Logs, metrikker, traces, undtagelser, profiler og monitorlogs. |
@@ -173,12 +173,13 @@ Sådan får du alle dele over på én udgivelse og de samme indstillinger:
 
 ## Forbindelser ud af dit netværk
 
-Fire forbindelser oprettes, medmindre du ændrer en indstilling:
+Fem forbindelser oprettes, medmindre du ændrer en indstilling:
 
 - Én gang om dagen spørger appen GitHubs API (`api.github.com`), om der er kommet en nyere udgivelse. Den læser også de sikkerhedsmeddelelser, som OneUptime har offentliggjort, så dine masteradministratorer får besked, når en af dem berører den version, du kører ([Opdaterings- og sikkerhedstjek](/docs/self-hosted/update-checks)). Du slår det fra med `updateCheck.disabled: true` i Helm-chartet eller med `DISABLE_UPDATE_CHECK=true` i `config.env` på Docker Compose.
 - Én gang om dagen fortæller appen `oneuptime.com` din installations adresse og hvilken version den kører, så OneUptime ved, hvilke installationer der stadig kører en udgivelse med et sikkerhedsproblem. Der sendes intet om dine brugere, projekter eller overvågningsdata. Du slår det fra med `instanceCheckIn.disabled: true` i Helm-chartet eller med `DISABLE_INSTANCE_CHECK_IN=true` i `config.env` på Docker Compose.
 - Tilmelder nogen sig med »Underret mig om sikkerhedsrettelser og nye udgivelser« markeret, som den er fra start, sendes personens navn og e-mail, et eventuelt firma og telefonnummer samt din installations adresse og version til `oneuptime.com`. Fjern markeringen på et netværk uden internetadgang. Når det daglige kald ovenfor er slået fra, tilbyder formularen den ikke længere, og intet sendes.
 - På Kubernetes falder sonder tilbage på de offentlige resolvere `8.8.8.8` og `1.1.1.1` efter din klynges egen DNS. Sæt `dnsConfig.nameservers` til `[]` for at holde alle opslag på din egen DNS.
+- Hver sonde spørger google.com, facebook.com, microsoft.com, youtube.com og apple.com, om den stadig når internettet: når den starter, hvert tiende minut og efter et fejlet tjek af en offentlig adresse ([Når en sonde mister sin internetadgang](/docs/probe/custom-probe#når-en-sonde-mister-sin-internetadgang)). Du slår det fra med `probes.<name>.internetAccessCheckEnabled: false` i Helm-chartet eller med `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` i `config.env` på Docker Compose.
 
 Alt andet forbinder sig kun udad, når du slår det til, og hver har en side, der nævner de præcise adresser, der skal tillades:
 
@@ -186,11 +187,12 @@ Alt andet forbinder sig kun udad, når du slår det til, og hver har en side, de
 | --- | --- | --- |
 | E-mail (SMTP eller SendGrids API) | Notifikationer og invitationer | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms og telefonopkald | [Twilio-integration](/docs/self-hosted/twilio-integration) |
-| OneUptimes push-relay eller Expo | Mobile push-notifikationer | [Push-notifikationer](/docs/self-hosted/push-notifications) |
+| OneUptimes push-relay, Expo eller push-serveren for en telefon uden Google | Mobile push-notifikationer | [Push-notifikationer](/docs/self-hosted/push-notifications) |
 | Slack og Microsoft Teams | Notifikationer og handlinger i arbejdsområdet | [Slack-integration](/docs/self-hosted/slack-integration) |
 | En LLM-udbyder som OpenAI, Anthropic, Microsoft Foundry eller en model, du selv kører | OneUptime AI | [LLM-udbydere](/docs/ai/llm-provider) |
 | `oneuptime.com` | Aktivering af en Enterprise-licens online | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certifikater, som OneUptime selv bestiller: til din installations adresse med `PROVISION_SSL=true` (`ssl.provision` i Helm-chartet) og til statussiders egne domæner | [Statussidecertifikater](/docs/status-pages/branding-and-domains#ssl-certifikater) |
+| Udstederen af et certifikat, på den adresse, certifikatet angiver | At spørge, om den har tilbagekaldt certifikatet for en `https`-adresse, som en af dine monitorer tjekker | [SSL-certifikat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | ClamAV's signaturopdateringer, fra `database.clamav.net` | Malwarescanning af de filer, folk sender, når du slår den ClamAV til, der følger med OneUptime | [Malwarescanning](/docs/forms/sharing-and-security#malwarescanning) |
 | Den heartbeat-URL, du angiver, f.eks. den fra en Indgående anmodning-monitor på OneUptime Cloud | At fortælle nogen uden for OneUptime, når den, dens databaser eller dens workers stopper | [Hold øje med OneUptime udefra](/docs/installation/docker-compose#hold-øje-med-oneuptime-udefra) |
 

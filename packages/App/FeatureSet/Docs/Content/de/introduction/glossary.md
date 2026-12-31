@@ -86,9 +86,9 @@ Eine Stufe einer Bereitschaftsrichtlinie: wer alarmiert wird und wie lange auf e
 
 Siehe [Eskalationsregeln](/docs/on-call/escalation-rules).
 
-### Bereitschaftszeitplan
+### Bereitschaftsplan
 
-Wer zu jedem Zeitpunkt Bereitschaft hat: Personen wechseln sich ab, und jede übergibt an die nächste. Eine Eskalationsregel, die einen Plan alarmiert, alarmiert die Person, die darin gerade Bereitschaft hat.
+Wer zu jedem Zeitpunkt Bereitschaft hat: Personen wechseln sich ab, und jede übergibt an die nächste. Eine Eskalationsregel, die einen Bereitschaftsplan alarmiert, alarmiert die Person, die darin gerade Bereitschaft hat.
 
 Auch genannt: **Rotation**, **Bereitschaftsplan der Richtlinie**. Siehe [Bereitschaftspläne](/docs/on-call/schedules).
 
@@ -231,6 +231,12 @@ Auch genannt: **Service Level Objective**. Siehe [SLOs – Übersicht](/docs/slo
 Die Ausfallzeit, die das Ziel eines SLO erlaubt: bei 99,9 % über 30 Tage 43 Minuten und 12 Sekunden. Bleibt viel davon übrig, können Sie Risiken eingehen; bleibt wenig, treten Sie kürzer und investieren in Stabilität.
 
 Siehe [Fehlerbudgets](/docs/slo/error-budget).
+
+### Servicezeiten
+
+Die Stunden, in denen ein Dienst funktioniert, wie Sie es Ihren Kunden versprechen. Ein SLO oder eine Statusseite mit Servicezeiten wird nur über diese gemessen, während Prüfungen, Vorfälle und Warnungen rund um die Uhr weiterlaufen.
+
+Auch genannt: **Geschäftszeiten**, **Öffnungszeiten**. Siehe [SLOs – Übersicht](/docs/slo/introduction#servicezeiten).
 
 ## An einem Problem arbeiten
 

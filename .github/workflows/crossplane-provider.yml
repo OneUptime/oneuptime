@@ -144,18 +144,31 @@ jobs:
       - name: Install helm and kubectl if missing
         run: |
           set -euo pipefail
-          command -v helm >/dev/null || curl -fsSL --retry 5 https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          case "${RUNNER_ARCH}" in
+            X64)
+              arch=amd64
+              helm_sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea"
+              kubectl_sha="ab209d0c5134b61486a0486585604a616a5bb2fc07df46d304b3c95817b2d79f"
+              ;;
+            ARM64)
+              arch=arm64
+              helm_sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d"
+              kubectl_sha="6c2c91e760efbf3fa111a5f0b99ba8975fb1c58bb3974eca88b6134bcf3717e2"
+              ;;
+            *)
+              echo "::error title=Unsupported arch::Unsupported runner arch ${RUNNER_ARCH}."
+              exit 1
+              ;;
+          esac
+          if ! command -v helm >/dev/null; then
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.22.1-linux-${arch}.tar.gz"
+            echo "${helm_sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
+            sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
+          fi
           if ! command -v kubectl >/dev/null; then
-            case "${RUNNER_ARCH}" in
-              X64) arch=amd64 ;;
-              ARM64) arch=arm64 ;;
-              *)
-                echo "::error title=No kubectl::No kubectl is downloaded for ${RUNNER_ARCH}."
-                exit 1
-                ;;
-            esac
-            ver="$(curl -fsSL --retry 5 https://dl.k8s.io/release/stable.txt)"
-            curl -fsSL --retry 5 -o "$RUNNER_TEMP/kubectl" "https://dl.k8s.io/release/${ver}/bin/linux/${arch}/kubectl"
+            curl -fsSL --retry 5 -o "$RUNNER_TEMP/kubectl" "https://dl.k8s.io/release/v1.32.3/bin/linux/${arch}/kubectl"
+            echo "${kubectl_sha}  $RUNNER_TEMP/kubectl" | sha256sum -c -
             sudo install -m 0755 "$RUNNER_TEMP/kubectl" /usr/local/bin/kubectl
           fi
           helm version --short
@@ -210,11 +223,13 @@ jobs:
 
       - name: Install Rust toolchain
         if: ${{ inputs.provider_artifact == '' }}
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo registry & build artifacts
         if: ${{ inputs.provider_artifact == '' }}
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
 
@@ -296,7 +311,7 @@ jobs:
       # on a 4-core runner took 51 to 55m on 2026-12-25, and an attempt that is
       # stopped starts it again.
       - name: Start OneUptime services
-        uses: nick-fields/retry@v3
+        uses: nick-fields/retry@ce71cc2ab81d554ebbe88c79ab5975992d79ba08 # v3
         with:
           timeout_minutes: 90
           max_attempts: 3

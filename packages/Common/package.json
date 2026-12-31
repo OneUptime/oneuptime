@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/common",
-  "version": "19.0.0",
+  "version": "19.1.0",
   "description": "",
   "repository": {
     "type": "git",
@@ -153,10 +153,10 @@
     "engine.io-client": {
       "ws": "^8.23.0"
     },
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "test-exclude": {
       ".": "^7.0.2",
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     },
     "parse5": "^8.1.1"
   }

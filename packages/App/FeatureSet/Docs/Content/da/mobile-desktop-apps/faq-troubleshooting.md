@@ -28,7 +28,7 @@ Ja. Appen registrerer telefonen i hvert projekt, du er medlem af, så hvert proj
 :::
 
 :::details Kan jeg logge ind på mere end én telefon?
-Ja. Hver telefon eller tablet er sin egen push-enhed, med sine egne vagtregler og sin egen indstilling for kritiske advarsler.
+Ja. Hver telefon eller tablet er sin egen push-enhed, med sine egne trin i »Sådan når man mig« og sin egen indstilling for kritiske advarsler.
 :::
 
 :::details Hvad kan jeg gøre i appen?
@@ -50,7 +50,7 @@ Appen taler kun med dit OneUptime over HTTPS. Dit login gemmes i appens eget lag
 :::
 
 :::details Virker appen offline?
-Nej. Uden forbindelse viser den **No internet connection** øverst på skærmen og fortsætter, så snart forbindelsen er tilbage.
+Kun delvist. Uden forbindelse viser den **No internet connection** øverst på skærmen og kan ikke hente noget nyt. Det, du imens gør med **Acknowledge**, **Resolve** eller **Add Note**, gemmes på telefonen og sendes, så snart forbindelsen er tilbage.
 :::
 
 ## Spørgsmål om desktop-appen
@@ -100,6 +100,8 @@ Appen registrerer telefonen, hver gang den starter, når du logger ind, og når 
 
 En browser kan også holde op med at få notifikationer, når dens push-abonnement udløber. Dashboardet fornyer det, når det kan; forbliver browseren markeret, så registrer den igen med **Registrer enhed** i den browser.
 
+En Android-telefon uden Googles push-tjeneste får i stedet sine alarmer gennem en push-app, for eksempel ntfy. Fjernes push-appen, eller afslutter den telefonens registrering, viser telefonen en notifikation om, at alarmer ikke længere når den, og hvad der skal gøres. Se [Nå telefoner uden Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
+
 ## Fejlfinding
 
 ### Login
@@ -125,6 +127,7 @@ Adgangsnøgler kræver, at dit OneUptimes adresse starter med `https://`, og en 
 :::details Ingen notifikationer på telefonen
 - Tjek, at telefonen tillader notifikationer fra OneUptime On-Call, og at Forstyr ikke eller et Fokus ikke holder dem tilbage.
 - Tjek under **Brugerindstillinger → Notifikationsmetoder** på fanen **Push-notifikationer**, at telefonen står på listen, og send den en **Testnotifikation**.
+- På en Android-telefon uden Googles push-tjeneste skal du åbne appens **Settings**: De siger til, når der mangler en push-app, for eksempel ntfy.
 - Er den markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind: se [Når en telefon skal registreres igen](#når-en-telefon-skal-registreres-igen).
 - Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**: de bestemmer, hvilke alarmer der når hvilken metode.
 - På et selv-hostet OneUptime skal du tjekke, at serveren kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).
@@ -136,6 +139,8 @@ Sæt appens batteriforbrug til **Ubegrænset** i Androids indstillinger for OneU
 
 :::details Kritiske advarsler ringer ikke igennem lydløs
 Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler på den telefon. Tjek derefter under **Brugerindstillinger → Sådan når man mig**, at den vagtregel, der sendte advarslen, er sat til **Kritisk advarsel**, ikke **Normal**. Hver telefon har sin egen kontakt.
+
+På Android skal du også opdatere appen: til og med version 1.8.0 forbliver en kritisk advarsel tavs på en telefon sat til vibration eller lydløs. En Samsung-telefon skal stå på **Lyd**, med **Forstyr ikke** til en stille nat: se [Ring igennem lydløs](/docs/mobile-desktop-apps/android-installation#ring-igennem-lydløs).
 :::
 
 ### Desktop-app

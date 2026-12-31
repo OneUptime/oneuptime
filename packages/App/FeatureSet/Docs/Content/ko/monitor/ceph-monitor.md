@@ -118,7 +118,7 @@ flowchart TB
 | Cluster Health Error | 심각 | `ceph_health_status`, Max, 최근 1분 | 2 이상: `HEALTH_ERR` | 1.8 미만: `HEALTH_WARN` 또는 더 나은 상태 |
 | Cluster Health Warning | 경고 | `ceph_health_status`, Max | 1 이상: `HEALTH_WARN` 또는 더 나쁜 상태 | 0.9 미만: `HEALTH_OK` |
 | Monitor Quorum Degraded | 심각 | `ceph_mon_quorum_status`, `ceph_daemon`별 Min, 최근 1분 | 모니터가 1 아래로 떨어져 쿼럼에서 빠짐. 모니터마다 인시던트 하나 | 다시 1 |
-| Slow Operations | 경고 | `ceph_healthcheck_slow_ops`, Max | 0 초과: 클러스터의 `SLOW_OPS` 체크가 활성 상태 | At 0 or the check clears |
+| Slow Operations | 경고 | `ceph_healthcheck_slow_ops`, Max | 0 초과: 클러스터의 `SLOW_OPS` 체크가 활성 상태 | 0이거나 검사가 사라질 때 |
 | Daemon Slow Operations | 경고 | `type = SLOW_OPS`인 `ceph_daemon_health_metrics`, `ceph_daemon`별 Max | 0 초과. OSD 또는 모니터마다 인시던트 하나 | 시리즈가 사라짐 |
 | Daemon Crash | 심각 | `name = RECENT_CRASH`인 `ceph_health_detail`, Max | 체크가 활성 상태: 보관되지 않은 데몬 크래시가 있음. mgr에는 `ceph_crash_*` 메트릭이 없으므로 이것이 유일한 크래시 신호 | 크래시가 보관됨 |
 | Monitor Clock Skew | 경고 | `name = MON_CLOCK_SKEW`인 `ceph_health_detail`, Max | 체크가 활성 상태: 모니터 시계가 허용된 편차(기본값 0.05초)를 넘어 어긋남 | 체크가 사라짐 |
@@ -188,10 +188,10 @@ flowchart TB
 | `ceph_osd_in` | 개수 | OSD가 데이터 분산에 포함되어 있으면 1. |
 | `ceph_osd_apply_latency_ms` | ms | 작업을 백엔드 저장소에 적용하는 데 걸린 시간. |
 | `ceph_osd_commit_latency_ms` | ms | 작업을 저널이나 WAL에 커밋하는 데 걸린 시간. |
-| `ceph_osd_stat_bytes` | 바이트 | OSD 장치의 원시 용량. |
+| `ceph_osd_stat_bytes` | 바이트 | OSD 디바이스의 원시 용량. |
 | `ceph_osd_stat_bytes_used` | 바이트 | OSD에서 사용 중인 원시 바이트. 전체 용량과 비교하면 고르지 않거나 거의 가득 찬 OSD를 찾을 수 있습니다. |
 | `ceph_osd_numpg` | 개수 | OSD에 있는 배치 그룹. |
-| `ceph_osd_metadata` | 개수 | OSD 메타데이터(호스트 이름, 장치 클래스, 버전). OSD가 보고하는 동안 항상 1. 합계는 매분의 스크레이프를 모두 더하므로 OSD 수가 아닙니다. |
+| `ceph_osd_metadata` | 개수 | OSD 메타데이터(호스트 이름, 디바이스 클래스, 버전). OSD가 보고하는 동안 항상 1. 합계는 매분의 스크레이프를 모두 더하므로 OSD 수가 아닙니다. |
 
 ### 풀 메트릭
 

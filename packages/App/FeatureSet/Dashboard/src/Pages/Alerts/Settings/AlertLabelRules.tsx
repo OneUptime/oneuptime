@@ -7,6 +7,7 @@ import {
   getLabelRuleActionFields,
   getLabelRuleFormSteps,
 } from "../../../Utils/Form/ResourceRuleForm";
+import getMonitorTypeConditionField from "../../../Utils/Form/MonitorTypeConditionField";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import ObjectID from "Common/Types/ObjectID";
@@ -183,6 +184,7 @@ const AlertRulesTable: FunctionComponent<RulesTableProps> = (
           required: false,
           placeholder: "Select Monitor Labels",
         },
+        getMonitorTypeConditionField<AlertLabelRule>(),
         {
           field: { alertTitlePattern: true },
           title: "Alert Title",

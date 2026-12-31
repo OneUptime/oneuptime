@@ -8,6 +8,7 @@ OneUptime larmar personer i telefonen via mobilappen **OneUptime On-Call**, och 
 - [Ring igenom tyst läge](#kritiska-jourlarm-åsidosätter-tyst-läge): Låt jourlarm höras på en telefon som är ljudlös.
 - [Åtgärda pushar som aldrig kommer fram](#felsökning): Vad vart och ett av Expos fel betyder.
 - [Stäng av push](#stänga-av-push-för-hela-servern): Skicka ingenting via Expo, reläet eller webbläsare.
+- [Larma telefoner utan Google](#air-gapped-push-med-unifiedpush): Via en push-app som ntfy, i ditt eget nätverk.
 :::
 
 ## Så fungerar det
@@ -101,8 +102,9 @@ Sätt `vapid.privateKey` eller `vapid.existingSecret.name`, inte båda: chartet 
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | Direkt mobil push när `EXPO_ACCESS_TOKEN` är satt. |
 | OneUptime → webbläsarens push-tjänst | HTTPS-slutpunkten som lagras i webbläsarens push-prenumeration | HTTPS / normalt TCP 443 | Web Push. |
 | Mobilapp eller webbläsare → OneUptime | Ditt värdnamn för OneUptime | HTTPS / TCP 443 | Logga in, registrera enheten och öppna aviseringslänkar. |
+| OneUptime och telefonerna → din push-server för UnifiedPush | Adressen till push-servern du driver | HTTPS eller HTTP / push-serverns port | Push till Android-telefoner via UnifiedPush. |
 
-Om du ändrar `PUSH_NOTIFICATION_RELAY_URL` tillåter du dess målvärdnamn och den konfigurerade porten. Ett eget relä måste implementera OneUptimes relä-API. Dessa standardvärden och växlingen mellan relä och direkt leverans definieras i [OneUptimes konfiguration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) och [push-tjänsten](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts). Direkta Expo-begäranden använder den slutpunkt som dokumenteras i [Expos guide för att skicka](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime läser leveranskvitton från reläet på samma adress, med `/receipts` i stället för `/send`. Ett relä utan den routen levererar fortfarande pushar; en enhet vars app har tagits bort upptäcks då först när en senare push till den avvisas.
+Om du ändrar `PUSH_NOTIFICATION_RELAY_URL` tillåter du dess målvärdnamn och den konfigurerade porten. Ett eget relä måste implementera OneUptimes relä-API. Dessa standardvärden och växlingen mellan relä och direkt leverans definieras i [OneUptimes konfiguration](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) och [push-tjänsten](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs). Direkta Expo-begäranden använder den slutpunkt som dokumenteras i [Expos guide för att skicka](https://docs.expo.dev/push-notifications/sending-notifications/). OneUptime läser leveranskvitton från reläet på samma adress, med `/receipts` i stället för `/send`. Ett relä utan den routen levererar fortfarande pushar; en enhet vars app har tagits bort upptäcks då först när en senare push till den avvisas.
 
 En egeninstallerad OneUptime-server vidarebefordrar pushar åt andra servrar bara med `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` och en egen `EXPO_ACCESS_TOKEN`; utan inställningen svarar den 404 på den adressen. Slå bara på den på servern som dina andra OneUptime-servrar skickar genom, och låt bara de servrarna nå den adressen.
 
@@ -130,12 +132,12 @@ Om ingenting får lämna ditt nätverk via Expo, push-reläet eller en webbläsa
 
 Så länge push är avstängt:
 
-- Ingenting pushas till telefoner eller webbläsare, i något projekt.
-- Ingen enhet kan registreras. Fliken **Push-aviseringar** under **Användarinställningar > Aviseringsmetoder** visar för varje person att push är avstängt, och jourregler erbjuder inga push-enheter.
+- Ingenting pushas till telefoner eller webbläsare, i något projekt. Det gäller även telefoner som får sina larm via [UnifiedPush](#air-gapped-push-med-unifiedpush).
+- Ingen enhet kan registreras. Fliken **Push-aviseringar** under **Användarinställningar > Aviseringsmetoder** visar för varje person att push är avstängt, och ”Så når man mig” erbjuder inga push-enheter.
 - Ett larm via en push-regel skickas inte. Personens jourlogg säger `Push notification not sent: Push notifications are turned off on this server.`
 - Beredskapen räknar push-enheter som oanvändbara, och reservlösningen hoppar över dem. Den vars enda verifierade metod är en push-enhet visas som onåbar.
 
-För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal](/docs/self-hosted/custom-notification-channels) för din egen app eller gateway. Varje OneUptime-server läser reglaget igen inom 10 sekunder efter en ändring. När push slås på igen registreras enheterna igen från mobilappen nästa gång den startar, eller från webbläsaren. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+För att fortsätta nå personer i telefonen lägger du till en [anpassad kanal](/docs/self-hosted/custom-notification-channels) för din egen app eller gateway. Varje OneUptime-server läser reglaget igen inom 10 sekunder efter en ändring. När push slås på igen registreras enheterna igen från mobilappen nästa gång den startar, eller från webbläsaren. Anpassade kanaler i Enterprise Edition har inbyggt stöd för både HTTP-webhooks och [MQTT-mäklare](/docs/self-hosted/custom-notification-channels#transport-via-mqtt-mäklare) för air-gapped leverans av mobila pushar.
 
 ## Kritiska jourlarm (åsidosätter tyst läge)
 
@@ -187,24 +189,34 @@ På ett bygge utan entitlementet visar iOS varken fråga eller reglage, och appe
 @tab Android
 Android har inget godkännandesteg hos tillverkaren, men förbikoppling av Stör ej beviljas av användaren på en systemskärm i stället för via en fråga i appen. När en person slår på inställningen öppnar appen **Settings > Notifications > Do Not Disturb access** åt personen och kontrollerar igen när personen kommer tillbaka.
 
-Två mekanismer är i spel, och de täcker olika fall:
+I versioner nyare än 1.8.0 spelar appen upp ett kritiskt larm som ett **alarm**, med telefonens alarmvolym. Om det hörs beror på hur telefonen har tystats:
 
-- Varje kritisk aviseringskanal – `oncall_critical` och kanalen för varje larmljud – begär `bypassDnd`, vilket täcker Stör ej och kräver den åtkomst som beskrivs ovan.
-- Samma kanaler använder ljudströmmen **alarm**, som hörs på en telefon vars ringsignal bara är avstängd. Den halvan behöver ingen behörighet alls.
+| Telefonen står på | De flesta Android-telefoner | Samsung-telefoner |
+| --- | --- | --- |
+| Stör ej, eller ett läge som slår på det | Ringer | Ringer, när telefonen står på Ljud |
+| Vibrera eller Tyst | Ringer | Förblir tyst |
+| Stör ej som också tystar alarm | Kan förbli tyst | Kan förbli tyst |
 
-Android fryser en kanals inställningar när kanalen skapas första gången, så de kan inte ändras med en appuppdatering – bara genom att leverera ett nytt kanal-id.
+- **Samsung**: på Vibrera och på Tyst spelar telefonen inga aviseringsljud alls, så inget larm ringer. För en lugn natt låter du den stå på Ljud och slår på Stör ej, eller ett läge som Sömn.
+- **Stör ej** släpper igenom alarm, om inte någon har stängt av dem där. Där de är avstängda ringer ett larm ändå med den åtkomst som beskrivs ovan, så länge telefonen står på Ljud och läget inte har en egen lista över tillåtna appar.
+
+Appens inställningsskärm talar om när något på telefonen skulle hålla ett larm tyst, och vad du gör åt det. Till och med version 1.8.0 ringer ett kritiskt larm bara igenom Stör ej, och förblir tyst på Vibrera och på Tyst på alla telefoner.
+
+Servern behöver inte uppdateras för detta. Den anger aviseringskanalen `oncall_critical`, eller det valda larmets egen, som tidigare, och appen spelar upp larmet på den alarmkanal den har för det. Android fryser en kanals ljud när kanalen skapas första gången, så uppdateringen kommer med nya kanaler och behåller den prioritet, den vibration och det ljud som någon hade valt för de gamla.
 :::
 
-För att kontrollera att det fungerar skickar du en testavisering till enheten från **Användarinställningar > Aviseringsmetoder > Push-aviseringar**. När enheten har kritiska larm aktiverade skickas även testet som ett kritiskt larm – så stäng av ljudet på telefonen först, så hör du om ett riktigt larm skulle nå dig. Samma lista visar om varje enhet har kritiska larm aktiverade och, för en telefon som inte har det, hur du slår på dem.
+För att kontrollera att det fungerar skickar du en testavisering till enheten från **Användarinställningar > Aviseringsmetoder > Push-aviseringar**. När enheten har kritiska larm aktiverade skickas även testet som ett kritiskt larm – så tysta telefonen först, på samma sätt som på natten, så hör du om ett riktigt larm skulle nå dig. Samma lista visar om varje enhet har kritiska larm aktiverade och, för en telefon som inte har det, hur du slår på dem.
 
 ### Välja larmljud
 
 Ett kritiskt larm spelar telefonens eget ljud för kritiska larm, om inte personen väljer ett annat. I appen erbjuder **Settings > Notifications > Alarm Sound**, som visas när Critical On-Call Alerts är på, fem kraftigare larm som är gjorda för att väcka: Klaxon, Siren, Digital alarm, Smoke alarm och Rising alarm, som börjar svagt och blir allt starkare. Vart och ett kan spelas upp innan det väljs. Valet hör till enheten och lagras i `UserPush.criticalAlertSound`, och testaviseringen spelar det också.
 
 - **iOS**: larmet anger ljudet, och iOS spelar det från appen genom tyst läge med den volym som valts på samma skärm: 25 %, 50 %, 75 % eller 100 %, som är standard. Volymen lagras i `UserPush.criticalAlertVolume`.
-- **Android**: varje larm har en egen aviseringskanal (`oncall_critical_klaxon`, `oncall_critical_siren` och så vidare), eftersom Android låser en kanals ljud när kanalen skapas. Servern skickar larmet på det valda larmets kanal, och det spelas med telefonens alarmvolym.
+- **Android**: varje larm har en egen aviseringskanal, eftersom Android låser en kanals ljud när kanalen skapas. Servern anger det valda larmets kanal (`oncall_critical_klaxon`, `oncall_critical_siren` och så vidare), och larmet spelas med telefonens alarmvolym.
 
 En enhet behåller systemljudet tills den kör en version av appen som erbjuder valet, så en äldre app får aldrig ett larm som den inte har.
+
+På Android låter **Ring Until Answered** under Alarm Sound, i versioner nyare än 1.8.0, ett kritiskt larm ringa tills personen öppnar eller avfärdar det, i upp till 10 minuter. Det är av tills personen slår på det, och valet stannar på telefonen: servern skickar larmet som förut. iOS spelar ett larms ljud en gång.
 
 ### Upprepa ett larm tills det bekräftas
 
@@ -231,7 +243,9 @@ En push-regel kan skicka sitt larm igen tills någon bekräftar det. Under **Anv
 - Kontrollera att reglaget är på för **den** enheten – inställningen gäller per enhet, och en ominstallation eller en ny telefon som konfigurerats från början skapar en ny enhetsregistrering (en telefon som konfigurerats från en säkerhetskopia av den gamla tar över den gamla telefonens registrering så snart den inte längre tar emot aviseringar, med den inställning appen hade)
 - Kontrollera jourregeln för den allvarlighetsgraden under **Användarinställningar > Så når man mig**: en push-regel på ”Normal” följer telefonens ljudinställningar, oavsett vad enhetens reglage säger
 - **iOS**: bekräfta att bygget har Apples entitlement för kritiska larm (se ovan), och att Critical Alerts är tillåtet under iOS Settings > Notifications > OneUptime On-Call
-- **Android**: bekräfta att appen har åtkomst till Stör ej under Settings > Notifications > Do Not Disturb access
+- **Android**: uppdatera OneUptime On-Call. Till och med version 1.8.0 förblir ett kritiskt larm tyst på en telefon som står på vibration eller tyst, oavsett appens inställningar
+- **Samsung**: låt telefonen stå på Ljud. På Vibrera och på Tyst spelar den inga aviseringsljud alls, oavsett appens inställningar; Stör ej, eller ett läge som Sömn, håller natten lugn och låter larm ringa
+- **Android**: bekräfta att appen har åtkomst till Stör ej under Settings > Notifications > Do Not Disturb access, och att alarm är tillåtna i Stör ej och i varje läge som slår på det
 - **Android**: om du har valt ett larmljud måste även dess egen aviseringskanal få åsidosätta Stör ej; appens skärm Alarm Sound talar om när den inte får det
 - Inställningsskärmen anger vilken av dessa som saknas; den läser tillbaka det aktuella tillståndet från operativsystemet i stället för att lita på vad appen senast begärde, och berättar för servern vad den hittar
 
@@ -260,18 +274,28 @@ Om inget av detta hjälper kan du kontakta oss på [hello@oneuptime.com](mailto:
 
 Admin Dashboard säger att push misslyckas när serverns egna push-aviseringar har slutat skickas: push-reläet, Expo Push eller Web Push avvisade dem, eller gick inte att nå. Det står också där när ett leveranskvitto säger att Apple eller Google avvisade push-inloggningsuppgifterna, trots att Expo fortsätter att ta emot pusharna. Det står sedan när, och vad som svarades eller vad du ska göra. En push som en enda enhet avvisade, till exempel en till en app som avinstallerats, räknas inte. Så snart en push skickas igen visas push som fungerande; efter avvisade inloggningsuppgifter först när ett kvitto säger att en push till den sortens telefon, iPhone eller Android, levererades, ungefär 15 minuter efter att den skickades. Skicka en test-push för att kontrollera.
 
-## Air-Gapped Push with UnifiedPush
+## Air-gapped push med UnifiedPush
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+Web Push i webbläsaren (VAPID) levereras fortfarande via webbläsarleverantörernas push-servrar i molnet (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` och `notify.windows.com`), så Web Push i webbläsaren är inte air-gapped.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+En Android-telefon utan Google Play Services, eller i ett nätverk utan väg till internet, kan få sina larm via [UnifiedPush](https://unifiedpush.org) i stället. En push-app i telefonen, till exempel [ntfy](https://docs.ntfy.sh), gör det som Googles push-tjänst annars gör: den håller kontakten med en push-server som du själv driver, och OneUptime skickar larmen till den servern. Telefonen behöver en version av OneUptime On-Call som är nyare än 1.8.0.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. Kör en push-server, till exempel en egen `ntfy`, där både OneUptime och telefonerna når den. Ange din OneUptime-server i `visitor-request-limit-exempt-hosts`, så att push-servern tar emot många larm på en gång.
+2. Är åtkomsten till din `ntfy`-server begränsad låter du alla skriva till de ämnen den använder för UnifiedPush: `ntfy access '*' 'up*' write-only`. Lägg till en användare för telefonerna, som kan läsa dem: `ntfy user add phones` och `ntfy access phones 'up*' read-only`.
+3. Har push-servern en privat adress tillåter du OneUptime att skicka till den: `webhooks.allowPrivateNetwork: true` i Helm eller `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` i Docker Compose. Är certifikatet signerat av din egen certifikatutfärdare ställer du också in `ssl.trustedCaBundle` eller `TRUSTED_CA_CERTIFICATES_FILE`.
+4. Installera `ntfy`-appen på varje telefon och öppna den en gång. Gör din server till standardserver i appens inställningar, och lägg till användaren där om åtkomsten är begränsad. Stäng av batterioptimering för appen.
+5. Installera OneUptime On-Call, logga in och tillåt aviseringar. I en telefon utan Googles push-tjänst registrerar appen sig själv hos push-appen. En telefon som har Googles push-tjänst men inte når den behöver appen byggd utan Google: `EXPO_ANDROID_DEGOOGLED=true`, se `packages/MobileApp/RELEASING.md`.
+6. Stäng appen och skicka ett test till telefonen med **Testavisering**, under **Användarinställningar > Aviseringsmetoder > Push-aviseringar**.
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+Larmen ser ut och ringer som via Google, med kritiska larm och med knappar för att bekräfta och eskalera. En OneUptime-server till och med 19.0.0 skickar dem som vanliga aviseringar, utan knapparna. Efter en omstart får en telefon inga larm förrän den har låsts upp en gång.
+
+Varje larm är krypterat för telefonen det ska till (RFC 8291, `aes128gcm`), så push-servern och push-appen kan inte läsa det. OneUptime skickar ingen VAPID-nyckel, och en push-server som kräver en kan inte användas.
+
+Svarar push-servern HTTP `404` eller `410` markerar OneUptime enheten som en som inte tar emot aviseringar och behåller dess jourregler. Tas push-appen bort, eller avslutar den telefonens registrering, visar telefonen en avisering om att larm inte längre når den och vad som ska göras.
+
+För miljöer som helt förbjuder plattformsoberoende mobila runtimes kombinerar du [anpassade aviseringskanaler](/docs/self-hosted/custom-notification-channels#transport-via-mqtt-mäklare) i Enterprise Edition via MQTT med [mallen Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), skriven helt i Kotlin, eller använder en intern [SMS- och samtalsgateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Nästa steg
 

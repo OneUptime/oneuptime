@@ -221,6 +221,26 @@ describe("once the record is read, the trail names it", () => {
     expect(name).toHaveAttribute("title", longName);
     expect(name).toHaveClass("truncate", "max-w-xs");
   });
+
+  /*
+   * On a right-to-left page the whole line reads from the right, so an
+   * English name was cut short at its start: which exception it was went
+   * first. Set apart in its own direction, it is cut at its end.
+   */
+  test.each([
+    ["Website: acme.com (eu-west-1)", "ltr"],
+    ["وب‌سایت پرداخت (تهران)", "rtl"],
+  ])(
+    "%s reads its own way, whatever the page's",
+    async (typed: string, direction: string) => {
+      getItemMock.mockResolvedValue(monitorNamed(typed));
+      await renderPageAt(CRITERIA_PAGE, criteriaTrail());
+
+      const name: HTMLElement = screen.getByTestId("breadcrumb-record-name");
+      expect(name.tagName).toBe("BDI");
+      expect(name).toHaveAttribute("dir", direction);
+    },
+  );
 });
 
 describe("the browser tab says which record it is", () => {
@@ -229,7 +249,7 @@ describe("the browser tab says which record it is", () => {
     await renderPageAt(CRITERIA_PAGE, criteriaTrail());
 
     expect(document.title).toBe(
-      "OneUptime | Project - Monitors - Website: acme.com - Criteria",
+      "Website: acme.com | Criteria | Monitors | OneUptime",
     );
   });
 
@@ -242,10 +262,8 @@ describe("the browser tab says which record it is", () => {
     getItemMock.mockResolvedValue(monitorNamed("API: payments"));
     await renderPageAt(MONITOR_PAGE, monitorTrail());
 
-    expect(first).toBe("OneUptime | Project - Monitors - Website: acme.com");
-    expect(document.title).toBe(
-      "OneUptime | Project - Monitors - API: payments",
-    );
+    expect(first).toBe("Website: acme.com | Monitors | OneUptime");
+    expect(document.title).toBe("API: payments | Monitors | OneUptime");
   });
 });
 
@@ -277,9 +295,7 @@ describe("a record's name is drawn as typed", () => {
       "Monitors",
       "Kriterien",
     ]);
-    expect(document.title).toBe(
-      "OneUptime | Projekt - Monitore - Monitors - Kriterien",
-    );
+    expect(document.title).toBe("Monitors | Kriterien | Monitore | OneUptime");
   });
 });
 
@@ -302,7 +318,7 @@ describe("until the name is known, the trail says what it always said", () => {
     await renderPageAt(CRITERIA_PAGE, criteriaTrail());
 
     expect(document.title).toBe(
-      "OneUptime | Project - Monitors - View Monitor - Criteria",
+      "Criteria | View Monitor | Monitors | OneUptime",
     );
   });
 

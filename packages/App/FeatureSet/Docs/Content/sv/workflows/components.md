@@ -230,7 +230,7 @@ Anslutningar till loopback- (`localhost`, `127.0.0.1`), link-local- och molnmeta
 
 ## Paging
 
-Larma personer från ett arbetsflöde: varje person får ett samtal, ett sms, en pushavisering eller ett e-postmeddelande, så som personens egna jourregler säger, tills någon bekräftar. Det finns ett block för varje sätt att säga vem som ska larmas. Sök efter `page` i panelen **Lägg till komponent**.
+Larma personer från ett arbetsflöde: varje person får ett samtal, ett sms, en pushavisering eller ett e-postmeddelande, så som personens ”Så når man mig” säger, tills någon bekräftar. Det finns ett block för varje sätt att säga vem som ska larmas. Sök efter `page` i panelen **Lägg till komponent**.
 
 | Block                       | Vem det larmar |
 | --------------------------- | -------------- |
@@ -258,7 +258,7 @@ När du skapar ett arbetsflöde har mallarna under **Jour** det här färdigt, o
 | **Titel** och **Meddelande** | För ett nytt larm. OneUptime skapar ett larm av dem, och det finns kvar bland dina larm som alla andra. |
 | **Incident-ID** eller **Larm-ID** | För en incident eller ett larm som redan finns, oftast det som arbetsflödet startade på: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Larma som** | För en incident eller ett larm som redan finns, under **Fler fält**. **Mottagare** tar sig an den. **Observatörer** hålls informerade medan andra hanterar den: när de bekräftar sitt larm betyder det bara att de har sett det, och incidenten eller larmet bekräftas inte. |
-| **Allvarlighetsgrad** | För ett nytt larm, under **Fler fält**. Den avgör vilka av varje persons jourregler som larmar personen. Lämnas den tom är det projektets allvarligaste. |
+| **Allvarlighetsgrad** | För ett nytt larm, under **Fler fält**. Den avgör vilka steg i varje persons ”Så når man mig” som larmar personen. Lämnas den tom är det projektets allvarligaste. |
 
 Ett block som läggs till i ett arbetsflöde som startar på en incident eller ett larm är redan inställt på att larma om den posten, så det frågar bara vem som ska larmas.
 
@@ -280,11 +280,11 @@ Kör några rader JavaScript när de andra blocken inte kan göra det du behöve
 | **JavaScript-kod** | Din kod. Det den returnerar med `return` blir blockets **Värde**. Den kan använda `await`.                                          |
 | **Argument**       | Ett JSON-objekt med värden till koden, som läser dem som `args`. Lägg variabler och värden från tidigare block här; själva koden kan inte läsa dem. |
 
-```json title="Arguments"
+```json title="Argument"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Kör några rader JavaScript och ta sedan **Ja** eller **Nej** efter vad de retu
 | **JavaScript-kod** | Din kod. `return true` tar **Ja**. För att också lämna vidare värden returnerar du ett objekt med `proceed: true`, värdena och en `reason`. |
 | **Argument**       | Ett JSON-objekt med värden till koden, som läser dem som `args`, som i **Kör egen JavaScript**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Lägg till **Hämta filer från Markdown** efter utlösaren. Ställ in **Posttyp
 
 Lägg till **Kör egen JavaScript** på dess utgång **Framgång**, med de här **Argument**:
 
-```json title="Arguments"
+```json title="Argument"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Lägg till **Kör egen JavaScript** på dess utgång **Framgång**, med de här 
 
 Koden låter varje adress till en bild peka på dess bilaga (`cid:` och dess `contentId`) och bifogar bilden inbäddad under samma ID:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Den kan inte lista filer eller läsa en via dess ID: den läser bara det som pos
 
 För att bifoga filerna i e-postmeddelandet via Microsoft Graph i [exemplet ovan](#exempel-inbäddade-bilder-i-ett-e-postmeddelande-via-microsoft-graph) lägger du till **Hämta bilagor från post** efter **Hämta filer från Markdown**, lägger till `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` i kodens **Argument** och lägger till var och en av dem med `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-kod"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

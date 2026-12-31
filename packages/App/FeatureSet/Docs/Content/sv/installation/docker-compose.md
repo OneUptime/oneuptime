@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | Webbläsarna som `probe-1` kör syntetiska monitorer i: Chromium och Firefox. Bara `probe-1` når den. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer). |
 | `global-runner` | `oneuptime/runner` | Den medföljande globala Runnern, som kör runbooks JavaScript-steg och OneUptime AI:s kodkorrigeringar för alla projekt. |
 | `postgres` | `postgres:17` | Konfiguration och tillstånd: monitorer, incidenter, användare. Lagras i volymen `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: loggar, mätvärden, traces och undantag. Lagras i volymen `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetri: loggar, mätvärden, traces och undantag. Lagras i volymen `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | En cache som flera OneUptime-servrar delar. En ensam `app` har sin cache i sin egen process, så tjänsten startar inte av sig själv: profilen `ha` i `COMPOSE_PROFILES` startar den, och det gör även alla profiler i skalningsöverlägget. |
 
 En ny installation kör `postgres:17`: `npm start` sätter `POSTGRES_VERSION=17` i `config.env` innan PostgreSQL startar första gången. En installation vars `config.env` saknar `POSTGRES_VERSION` kör `postgres:15` tills `npm run upgrade-postgres` flyttar den till PostgreSQL 17 och volymen `postgres-17`, som [Flytta PostgreSQL till en nyare huvudversion](#flytta-postgresql-till-en-nyare-huvudversion) beskriver. Den fristående snabbstarten kör `postgres:15`.
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1273,7 +1278,7 @@ Många servrar kör OneUptime för ett enda jobb, till exempel att övervaka web
 - **Förinställningar** sätter alla brytare med ett klick: **Övervakning och statussidor** behåller Monitorer, Incidenter, Jour, Statussidor och Schemalagt underhåll; **Incidenthantering** lägger till Larm, SLOs, Arbetsflöden och Runbooks; **Allt** behåller alla produkter. **Välj produkter en i taget** slår om en enskild produkt. Användare, Team och Projektinställningar är alltid på.
 - En produkt som är avstängd försvinner från menyn **Produkter** i varje projekt, från Hem och från Sök, och **Projektinställningar > Produkter** visar den som avstängd. En länk till en av dess sidor säger att produkten är avstängd på den här servern och vem som kan slå på den.
 - API:t, arbetsflöden och apparna för Slack, Microsoft Teams, Mattermost och Matrix vägrar att skapa, ändra eller ta bort produktens poster, och Fråga AI utelämnar den. Läsning fungerar fortfarande, eftersom produkter som förblir på visar andras poster: en incident nämner sina monitorer.
-- OneUptime AI startar inget arbete på produkten: ingen undersökning, inget utkast till efteranalys, ingen åtgärd, ingen kodfix och ingen insikt. Medan Runbooks är avstängt körs en runbook fortfarande enligt sitt eget schema, sin webhook och sina regler, och inget annat startar en: varken en person, automatisk åtgärd, OneUptime AI eller en säkerhetsplaybook.
+- OneUptime AI startar inget arbete på produkten: ingen undersökning, inget utkast till efteranalys, ingen åtgärd, ingen kodfix och ingen insikt. Medan Runbooks är avstängt körs en runbook fortfarande enligt sitt eget schema, sin webhook och sina regler, och inget annat startar en: varken en person, automatisk åtgärd, OneUptime AI, en säkerhetsplaybook eller ett arbetsflöde.
 - Ingenting tas bort, och det som redan körs fortsätter att köras: monitorer fortsätter att kontrollera, publicerade statussidor förblir uppe och telemetri fortsätter att komma in, om du inte också stoppar inläsningen. En produkt som slås på igen kommer tillbaka som den var.
 
 För att ange produkterna som kod sätter du `SERVER_PRODUCTS` i `config.env` (Helm: `products.onThisServer`) till `everything`, `monitoring-and-status-pages`, `incident-response` eller de produkter som ska förbli på, efter nyckel, till exempel `monitors,incidents,on-call,status-pages`. Det är ett startvärde: så snart en administratör sparar **Inställningar > Produkter** gäller det som hen sparade.
@@ -1774,7 +1779,13 @@ På den fristående snabbstarten lägger du samma rad i filen `.env` bredvid `co
 
 Varje förfrågan är en POST av den OneUptime-version som servern kör, och inget annat. Överst på **OneUptime-hälsa** i administratörspanelen står när den senaste skickades och vad URL:en svarade. Med `SELF_HEARTBEAT_URL` tom skickar OneUptime inga.
 
-Förfrågningarna har ingen hemlig header, så skapa monitorn i ett projekt som inte [kräver en hemlighet vid varje begäran](/docs/monitor/incoming-request-monitor#kräv-en-hemlighet-vid-varje-begäran): ett som gör det svarar dem med `401`.
+När monitorns projekt [kräver en hemlighet vid varje begäran](/docs/monitor/incoming-request-monitor#kräv-en-hemlighet-vid-varje-begäran), eller en annan tjänst vill ha en bearer-token, anger du även den hemligheten:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Varje begäran har den då med som `Authorization: Bearer`, och ingen annan adress får den. Utan en hemlighet, eller med en felaktig, svarar ett sådant projekt `401`, och **OneUptime-hälsa** säger det.
 
 ### Kontrollera dess adress
 

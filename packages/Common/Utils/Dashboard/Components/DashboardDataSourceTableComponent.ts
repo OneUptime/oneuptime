@@ -9,6 +9,7 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 
 const DisplaySection: ComponentArgumentSection = {
   name: "Display Options",
@@ -26,8 +27,7 @@ export default class DashboardDataSourceTableComponentUtil extends DashboardBase
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 4,
+      ...getWidgetMinimumSize(DashboardComponentType.DataSourceTable),
       arguments: {
         query: {
           id: ObjectID.generate().toString(),
@@ -35,6 +35,13 @@ export default class DashboardDataSourceTableComponentUtil extends DashboardBase
           dataSourceId: PROJECT_METRICS_DATA_SOURCE_ID,
           query: "",
         },
+        /*
+         * No column is set up yet. A table saved before columns could be
+         * has no list at all, and shows every column its query returns; one
+         * with a list leaves out the time a query was run at when all its
+         * rows say the same (DataSourceTableColumns, issue #22006).
+         */
+        columns: [],
       },
     };
   }

@@ -3,10 +3,9 @@ import OneUptimeDate from "../../../Types/Date";
 import {
   OverrideEventMeta,
   UserOverrideRecord,
+  UserOverrideScope,
 } from "../../../Types/OnCallDutyPolicy/UserOverrideUtil";
 import {
-  OVERRIDE_TITLE_MARKER,
-  OverrideScopeKind,
   OverrideSummaryRow,
   OverrideUserDisplayInfo,
   UNKNOWN_USER_LABEL,
@@ -15,7 +14,6 @@ import {
   describeOverrideScope,
   describeShiftOverride,
   describeSubstituteCoverage,
-  formatOverrideEventTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/OverridePresentation";
 
 /*
@@ -30,6 +28,7 @@ import {
 
 const POLICY_ID: string = "policy-1";
 const OTHER_POLICY_ID: string = "policy-2";
+const SCHEDULE_ID: string = "schedule-1";
 
 const ALICE: string = "user-alice";
 const BOB: string = "user-bob";
@@ -57,6 +56,7 @@ function record(data: {
   startHour: number;
   endHour: number;
   policyId?: string | null | undefined;
+  scheduleId?: string | undefined;
 }): UserOverrideRecord {
   return {
     overrideUserId: data.from,
@@ -64,6 +64,7 @@ function record(data: {
     startsAt: at(data.startHour),
     endsAt: at(data.endHour),
     onCallDutyPolicyId: data.policyId ?? null,
+    onCallDutyPolicyScheduleId: data.scheduleId,
   };
 }
 
@@ -71,6 +72,7 @@ function meta(data: {
   from: string;
   to: string;
   policyId?: string | null | undefined;
+  scheduleId?: string | undefined;
 }): OverrideEventMeta {
   return {
     isOverride: true,
@@ -79,17 +81,38 @@ function meta(data: {
     overrideStartsAt: at(9),
     overrideEndsAt: at(17),
     onCallDutyPolicyId: data.policyId ?? null,
+    onCallDutyPolicyScheduleId: data.scheduleId,
   };
 }
 
 describe("describeOverrideScope", () => {
-  test("a global override says so, and says it reaches every policy", () => {
-    const scope: ReturnType<typeof describeOverrideScope> =
-      describeOverrideScope({ onCallDutyPolicyId: null });
+  test("an override on the schedule says it is this schedule's, and changes no other", () => {
+    /*
+     * Only overrides that change the schedule on screen are listed there, so
+     * the one with a schedule of its own is always this one (issue #16273).
+     */
+    expect(
+      describeOverrideScope({
+        onCallDutyPolicyId: null,
+        onCallDutyPolicyScheduleId: SCHEDULE_ID,
+      }),
+    ).toEqual({
+      kind: UserOverrideScope.Schedule,
+      label: "This schedule",
+      reach: "No other schedule",
+      detail:
+        "This override is for this schedule only: it applies whichever on-call policy escalates here, and changes nothing else.",
+    });
+  });
 
-    expect(scope.kind).toBe(OverrideScopeKind.Global);
-    expect(scope.label).toBe("Global override");
-    expect(scope.detail).toContain("every on-call policy");
+  test("a global override says it is for all policies, and that it reaches every schedule", () => {
+    expect(describeOverrideScope({ onCallDutyPolicyId: null })).toEqual({
+      kind: UserOverrideScope.Global,
+      label: "All policies",
+      reach: "Every schedule and policy",
+      detail:
+        "This is a global override, so it applies to every on-call policy and every schedule.",
+    });
   });
 
   test("undefined is treated as global, exactly as null is", () => {
@@ -99,10 +122,16 @@ describe("describeOverrideScope", () => {
      * policy" that describe themselves differently would put two different
      * sentences on two screens looking at the same override.
      */
-    expect(describeOverrideScope({}).kind).toBe(OverrideScopeKind.Global);
+    expect(describeOverrideScope({}).kind).toBe(UserOverrideScope.Global);
     expect(describeOverrideScope({ onCallDutyPolicyId: undefined })).toEqual(
       describeOverrideScope({ onCallDutyPolicyId: null }),
     );
+    expect(
+      describeOverrideScope({
+        onCallDutyPolicyId: null,
+        onCallDutyPolicyScheduleId: null,
+      }),
+    ).toEqual(describeOverrideScope({}));
   });
 
   test("a scoped override names the policy it is limited to", () => {
@@ -112,9 +141,11 @@ describe("describeOverrideScope", () => {
         policyName: "Database On-Call",
       });
 
-    expect(scope.kind).toBe(OverrideScopeKind.Policy);
+    expect(scope.kind).toBe(UserOverrideScope.Policy);
     expect(scope.label).toBe("Only for Database On-Call");
     expect(scope.detail).toContain("Database On-Call");
+    // On this schedule's page: it is not this schedule's alone.
+    expect(scope.reach).toBe("Every schedule it uses");
   });
 
   test("a scoped override with an unreadable policy stays scoped, never global", () => {
@@ -127,52 +158,11 @@ describe("describeOverrideScope", () => {
     const scope: ReturnType<typeof describeOverrideScope> =
       describeOverrideScope({ onCallDutyPolicyId: POLICY_ID });
 
-    expect(scope.kind).toBe(OverrideScopeKind.Policy);
+    expect(scope.kind).toBe(UserOverrideScope.Policy);
     expect(scope.label).toBe("Policy override");
-    expect(scope.label).not.toContain("Global");
+    expect(scope.label).not.toContain("All policies");
     expect(scope.detail).toContain("one on-call policy");
-  });
-});
-
-describe("formatOverrideEventTitle", () => {
-  test("leads with the swap marker, then the substitute, then whose shift it was", () => {
-    const title: string = formatOverrideEventTitle({
-      substituteName: "Bob Covering",
-      originalName: "Alice Scheduled",
-    });
-
-    expect(title).toBe("⇄ Bob Covering (covering Alice Scheduled)");
-  });
-
-  test("the marker is the first character, so it survives truncation", () => {
-    /*
-     * A week-view column clips the label from the right. Any cue placed after
-     * the names is the first thing to disappear on exactly the narrow screens
-     * where the reader most needs it, which is why the marker is a prefix.
-     */
-    const title: string = formatOverrideEventTitle({
-      substituteName: "Bob Covering",
-      originalName: "Alice Scheduled",
-    });
-
-    expect(title.startsWith(OVERRIDE_TITLE_MARKER)).toBe(true);
-    expect(title.slice(0, 6)).toContain(OVERRIDE_TITLE_MARKER);
-  });
-
-  test("the substitute is named before the person they are covering", () => {
-    const title: string = formatOverrideEventTitle({
-      substituteName: "Bob Covering",
-      originalName: "Alice Scheduled",
-    });
-
-    /*
-     * Order carries meaning here: the block's job is still "who is on call in
-     * this slot". Reversing it would read as Alice being on call with Bob as a
-     * footnote - the precise misreading that gets the wrong person called.
-     */
-    expect(title.indexOf("Bob Covering")).toBeLessThan(
-      title.indexOf("Alice Scheduled"),
-    );
+    expect(scope.reach).toBe("Every schedule it uses");
   });
 });
 
@@ -329,30 +319,50 @@ describe("buildOverrideSummaryRows", () => {
     expect(rows[0]!.substituteName).toBe(UNKNOWN_USER_LABEL);
   });
 
-  test("two overrides differing only in scope get distinct keys", () => {
+  test("overrides differing only in scope get distinct keys, and each names its own", () => {
     /*
-     * Same pair, same window, one global and one scoped, is a legal
-     * configuration. Colliding keys would make React drop one row - hiding a
-     * substitution the reader has to know about.
+     * Same pair, same window, one global, one on a policy and one on the
+     * schedule, is a legal configuration. Colliding keys would make React
+     * drop a row - hiding a substitution the reader has to know about.
      */
+    const window: {
+      from: string;
+      to: string;
+      startHour: number;
+      endHour: number;
+    } = { from: ALICE, to: BOB, startHour: 9, endHour: 17 };
     const rows: Array<OverrideSummaryRow> = buildOverrideSummaryRows({
       records: [
-        record({ from: ALICE, to: BOB, startHour: 9, endHour: 17 }),
-        record({
-          from: ALICE,
-          to: BOB,
-          startHour: 9,
-          endHour: 17,
-          policyId: POLICY_ID,
-        }),
+        record(window),
+        record({ ...window, policyId: POLICY_ID }),
+        record({ ...window, scheduleId: SCHEDULE_ID }),
       ],
       userInfoById: USERS,
       policyNameById: POLICY_NAMES,
       now: at(12),
     });
 
-    expect(rows).toHaveLength(2);
-    expect(rows[0]!.key).not.toBe(rows[1]!.key);
+    expect(
+      new Set(
+        rows.map((row: OverrideSummaryRow): string => {
+          return row.key;
+        }),
+      ).size,
+    ).toBe(3);
+    // What its Edit asks permission on.
+    expect(
+      rows.map((row: OverrideSummaryRow): Array<string> => {
+        return [
+          row.scope.label,
+          row.onCallDutyPolicyId,
+          row.onCallDutyPolicyScheduleId,
+        ];
+      }),
+    ).toEqual([
+      ["All policies", "", ""],
+      ["Only for Database On-Call", POLICY_ID, ""],
+      ["This schedule", "", SCHEDULE_ID],
+    ]);
   });
 });
 
@@ -442,7 +452,19 @@ describe("describeShiftOverride", () => {
         policyNameById: POLICY_NAMES,
       });
 
-    expect(described.scope.kind).toBe(OverrideScopeKind.Global);
+    expect(described.scope.kind).toBe(UserOverrideScope.Global);
+  });
+
+  test("one on the schedule reads as this schedule's", () => {
+    const described: ReturnType<typeof describeShiftOverride> =
+      describeShiftOverride({
+        override: meta({ from: ALICE, to: BOB, scheduleId: SCHEDULE_ID }),
+        userInfoById: USERS,
+        policyNameById: POLICY_NAMES,
+      });
+
+    expect(described.scope.label).toBe("This schedule");
+    expect(described.coveringLabel).toBe("Covering for Alice Scheduled");
   });
 
   test("a policy id with no name in the map does not borrow another policy's name", () => {

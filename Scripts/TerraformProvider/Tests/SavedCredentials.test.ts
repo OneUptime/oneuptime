@@ -11,6 +11,7 @@ import {
   SignInSettings,
 } from "Common/Utils/SavedCredentials";
 import { ResourceGenerator } from "../Core/ResourceGenerator";
+import { StringUtils } from "../Core/StringUtils";
 import { OpenAPISpec } from "../Core/Types";
 
 /*
@@ -174,8 +175,9 @@ async function updateOf(
 const SENT_ALONG: string =
   "// A saved credential is only sent to the address it was entered for";
 
+// The field of the provider's Go struct: discoveryURL is discovery_url, and DiscoveryUrl.
 function goName(column: string): string {
-  return column.charAt(0).toUpperCase() + column.slice(1);
+  return StringUtils.toPascalCase(StringUtils.toSnakeCase(column));
 }
 
 beforeAll(() => {

@@ -6,6 +6,7 @@ import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import { APP_API_URL } from "Common/UI/Config";
 import Button, {
   ButtonSize,
@@ -52,6 +53,7 @@ import {
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { joinList } from "Common/UI/Utils/ListSeparator";
 import ErrorSentence from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * THE READINESS WARNING, ON THE PAGE RATHER THAN IN THE MODAL.
@@ -1390,7 +1392,10 @@ const getMethodSummary: (
             return `${NotificationMethodUtil.getMethodName(
               translator,
               method.methodType,
-            )} ${method.maskedIdentifier}`.trim();
+            )} ${phoneNumberInLine(
+              method.maskedIdentifier,
+              translator.language,
+            )}`.trim();
           }),
         ),
       })}
@@ -1662,7 +1667,7 @@ export const RuleReadinessDetails: FunctionComponent<
       submitButtonText={
         remindableUserIds.length > 1
           ? translator.translateTemplate("Remind all {{count}}", {
-              count: remindableUserIds.length,
+              count: formatReaderNumber(remindableUserIds.length),
             })
           : undefined
       }
@@ -1685,8 +1690,8 @@ export const RuleReadinessDetails: FunctionComponent<
               </span>
               <span className="text-xs font-medium tabular-nums text-gray-500">
                 {translator.translateTemplate("{{count}} of {{total}}", {
-                  count: report.unreachable.length,
-                  total: report.responderCount,
+                  count: formatReaderNumber(report.unreachable.length),
+                  total: formatReaderNumber(report.responderCount),
                 })}
               </span>
             </div>

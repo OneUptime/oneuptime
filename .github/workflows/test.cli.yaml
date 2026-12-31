@@ -29,7 +29,9 @@ jobs:
   build-and-test:
     name: Build and test Rust oneuptime-cli
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # 20 to 30 minutes, as fast as the machine is: at a limit of 30 a run
+    # whose tests had all passed was cut off while it saved its cache.
+    timeout-minutes: 45
     env:
       CARGO_TERM_COLOR: always
       CARGO_INCREMENTAL: "0"
@@ -42,8 +44,9 @@ jobs:
         run: echo "version=$(tr -d '[:space:]' < VERSION)" >> "$GITHUB_OUTPUT"
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: x86_64-unknown-linux-musl
 
       # The release's Linux builds are static (musl): build this one as they

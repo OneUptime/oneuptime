@@ -52,7 +52,9 @@ import Route from "../../../Types/API/Route";
 import HTTPErrorResponse from "../../../Types/API/HTTPErrorResponse";
 import HTTPResponse from "../../../Types/API/HTTPResponse";
 import { JSONObject } from "../../../Types/JSON";
+import OneUptimeDate from "../../../Types/Date";
 import ObjectID from "../../../Types/ObjectID";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
 import API from "../../../UI/Utils/API/API";
 import { followLanguageForDates } from "../../../UI/Utils/DateDisplayLanguage";
@@ -184,6 +186,26 @@ function answer(report: SloMonthlyReport): HTTPResponse<JSONObject> {
     200,
     JSON.parse(JSON.stringify(sloMonthlyReportToJSON(report))) as JSONObject,
     {},
+  );
+}
+
+// As the server answers for an SLO of service hours (#1599).
+function answerWithServiceHours(report: SloMonthlyReport): void {
+  const plain: HTTPResponse<JSONObject> = answer(report);
+
+  apiGet.mockResolvedValueOnce(
+    new HTTPResponse<JSONObject>(
+      200,
+      {
+        ...plain.data,
+        serviceHours: WorkingHours.getDefaultHours({
+          timezone: "Europe/London",
+        }).toJSON(),
+        serviceHoursTimezone: "Europe/London",
+        serviceHoursExceptHolidays: true,
+      },
+      {},
+    ) as never,
   );
 }
 
@@ -507,6 +529,68 @@ describe("by monitor", () => {
     await opened();
 
     expect(screen.queryByText("By Monitor")).not.toBeInTheDocument();
+  });
+});
+
+/*
+ * A report of an SLO that is measured during service hours (#1599) says so
+ * over its months, over By Monitor, and in every row of its file.
+ */
+describe("service hours", () => {
+  const HOURS: string =
+    "Mon–Fri 09:00–17:00 (Europe/London), except on holidays";
+
+  beforeEach(() => {
+    jest
+      .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
+      .mockReturnValue(false);
+  });
+
+  test("are said over the months and over each monitor's", async () => {
+    answerWithServiceHours(MONITOR_REPORT);
+
+    await opened();
+
+    expect(
+      screen
+        .getAllByTestId("service-hours-note")
+        .map((note: HTMLElement): string => {
+          return (note.textContent || "").replace(/\u2060/g, "");
+        }),
+    ).toEqual([
+      `Measured during service hours: ${HOURS}`,
+      `Measured during service hours: ${HOURS}`,
+    ]);
+  });
+
+  test("are a column of the file", async () => {
+    answerWithServiceHours(MONITOR_REPORT);
+
+    await opened();
+
+    fireEvent.click(screen.getByRole("button", { name: "Download CSV" }));
+
+    const rows: Array<string> = (
+      mockDownloadFile.mock.calls[0]![0] as { content: string }
+    ).content.split("\r\n");
+
+    expect(rows[0]).toBe(
+      "Month,Month to date,SLI (%),Target (%),Measured (seconds),Downtime (seconds),Error budget used (%),Result,Service hours,Payments SLI (%),Search SLI (%)",
+    );
+
+    for (const row of rows.slice(1)) {
+      expect(row).toContain(
+        ',"Mon-Fri 09:00-17:00 (Europe/London), except on holidays",',
+      );
+    }
+  });
+
+  test("are not mentioned by a report around the clock", async () => {
+    answerWith(MONITOR_REPORT);
+
+    await opened();
+
+    expect(screen.queryByTestId("service-hours-note")).toBeNull();
   });
 });
 

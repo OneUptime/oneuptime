@@ -557,6 +557,7 @@ impl<'a> ZipReader<'a> {
     fn walk_local_headers(&self) -> Result<Vec<ZipEntry>, ZipError> {
         let mut entries = Vec::new();
         let mut offset = 0usize;
+        let mut walked_inflated_total = 0usize;
         while offset.saturating_add(LOCAL_HEADER_LENGTH) <= self.bytes.len()
             && self.read_u32(offset) == Some(LOCAL_HEADER_SIGNATURE)
         {
@@ -604,14 +605,51 @@ impl<'a> ZipReader<'a> {
             let data_end = if !size_in_descriptor {
                 data_start.saturating_add(raw_comp as usize)
             } else if method == METHOD_DEFLATED && (flags & FLAG_ENCRYPTED) == 0 {
-                let Ok(measured) = inflate_raw_bounded(
+                let remaining = self
+                    .limits
+                    .max_total_bytes
+                    .saturating_sub(walked_inflated_total);
+                if remaining == 0 {
+                    return Err(ZipError::bomb(format!(
+                        "The archive inflates beyond the {} byte scan budget while indexing local headers: it is refused as a zip bomb.",
+                        self.limits.max_total_bytes
+                    )));
+                }
+                let entry_limit = self.limits.max_entry_bytes.min(remaining);
+                let measured = match inflate_raw_bounded(
                     self.bytes.get(data_start..).unwrap_or(&[]),
-                    self.limits.max_entry_bytes,
+                    entry_limit,
                     false,
-                ) else {
-                    entries.push(entry);
-                    break;
+                ) {
+                    Ok(m) => m,
+                    Err(InflateErr::TooLarge) if remaining <= self.limits.max_entry_bytes => {
+                        return Err(ZipError::bomb(format!(
+                            "The archive inflates beyond the {} byte scan budget while indexing local headers: it is refused as a zip bomb.",
+                            self.limits.max_total_bytes
+                        )));
+                    }
+                    Err(InflateErr::TooLarge) | Err(InflateErr::Corrupt) => {
+                        entries.push(entry);
+                        break;
+                    }
                 };
+                if measured.consumed > 0 && !measured.output.is_empty() {
+                    let ratio = (measured.output.len() as f64) / (measured.consumed as f64);
+                    if ratio > MAX_DEFLATE_RATIO {
+                        return Err(ZipError::bomb(format!(
+                            "{} inflates {} times its size while indexing local headers, more than deflate can: the archive is a zip bomb.",
+                            entry.name,
+                            ratio.round() as u64
+                        )));
+                    }
+                }
+                walked_inflated_total = walked_inflated_total.saturating_add(measured.output.len());
+                if walked_inflated_total > self.limits.max_total_bytes {
+                    return Err(ZipError::bomb(format!(
+                        "The archive inflates beyond the {} byte scan budget while indexing local headers: it is refused as a zip bomb.",
+                        self.limits.max_total_bytes
+                    )));
+                }
                 let end = data_start.saturating_add(measured.consumed);
                 if end < self.bytes.len() {
                     entry.compressed_size = Some(measured.consumed);
@@ -1221,5 +1259,41 @@ mod tests {
         cd_zip64_entry[cd_off3 + 20..cd_off3 + 24].copy_from_slice(&ZIP64_MARKER_32.to_le_bytes());
         assert!(ZipReader::open(&cd_zip64_entry)?.is_truncated());
         Ok(())
+    }
+
+    #[test]
+    fn truncated_data_descriptor_walk_stops_cumulative_zip_bomb() {
+        // Build a truncated (no central directory) archive with 30 deflated entries using data
+        // descriptors (flag bit 3), each inflating to 4096 zero bytes from a tiny compressed stream.
+        // With max_total_bytes = 20_000, walking local headers must stop as a bomb instead of
+        // inflating all 30 * 4096 = 122_880 bytes.
+        let payload = vec![0u8; 4096];
+        let mut entries_storage = Vec::new();
+        for i in 0..30 {
+            entries_storage.push((format!("f{i}.txt"), payload.clone()));
+        }
+        let test_entries: Vec<TestEntry<'_>> = entries_storage
+            .iter()
+            .map(|(name, data)| TestEntry {
+                name: name.as_str(),
+                data: data.as_slice(),
+                method: METHOD_DEFLATED,
+                flags: FLAG_DATA_DESCRIPTOR,
+                declared_uncompressed: Some(0),
+                override_local_offset: None,
+                data_descriptor: Some(true),
+            })
+            .collect();
+        let bytes = build_zip(&test_entries, false, None);
+        let limits = ZipLimits {
+            max_entries: 100,
+            max_entry_bytes: 8 * 1024,
+            max_total_bytes: 20_000,
+        };
+        let err = ZipReader::open_with_limits(&bytes, limits);
+        assert!(err.is_err());
+        if let Err(err) = err {
+            assert!(err.is_zip_bomb, "expected bomb error, got: {err}");
+        }
     }
 }

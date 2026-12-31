@@ -271,8 +271,8 @@ describe("Network dashboard template", () => {
 
       expect(map.widthInDashboardUnits).toBeGreaterThanOrEqual(6);
       expect(map.heightInDashboardUnits).toBeGreaterThanOrEqual(4);
-      expect(map.minWidthInDashboardUnits).toBe(4);
-      expect(map.minHeightInDashboardUnits).toBe(4);
+      expect(map.minWidthInDashboardUnits).toBe(3);
+      expect(map.minHeightInDashboardUnits).toBe(2);
     });
 
     it("places the map in the top band, above every section header below it", () => {

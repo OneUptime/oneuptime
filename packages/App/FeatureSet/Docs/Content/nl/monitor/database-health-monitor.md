@@ -268,18 +268,18 @@ De databasegrootte wordt intussen gewoon verzameld, omdat dat de enige metric va
 
 ## Verzamelde metrics
 
-Eenenveertig reeksen in acht categorieën. Engines noemt de engines die de reeks echt kunnen leveren; op elke andere engine ontbreekt hij gewoon. Group is de verzamelgroep waartoe de reeks behoort: wat je aan- of uitzet en wat samen uitvalt.
+Eenenveertig reeksen in acht categorieën. Engines noemt de engines die de reeks echt kunnen leveren; op elke andere engine ontbreekt hij gewoon. Groep is de verzamelgroep waartoe de reeks behoort: wat je aan- of uitzet en wat samen uitvalt.
 
 ### Beschikbaarheid
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Looptijd** (s) | `oneuptime.monitor.database.uptime.seconds` | Verbindingen | PostgreSQL, MySQL, SQL Server |
 | **Mislukte metriekgroepen** | `oneuptime.monitor.database.metric.groups.failed` | Verbindingen | PostgreSQL, MySQL, SQL Server |
 
 ### Verbindingen
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Verbindingen** | `oneuptime.monitor.database.connections.total` | Verbindingen | PostgreSQL, MySQL, SQL Server |
 | **Actieve verbindingen** | `oneuptime.monitor.database.connections.active` | Verbindingen | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Eenenveertig reeksen in acht categorieën. Engines noemt de engines die de reeks
 
 ### Doorvoer
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Transacties** | `oneuptime.monitor.database.transactions.total` | Doorvoer | PostgreSQL, SQL Server |
 | **Query's** | `oneuptime.monitor.database.queries.total` | Doorvoer | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Eenenveertig reeksen in acht categorieën. Engines noemt de engines die de reeks
 
 ### Vergrendelingen en blokkeringen
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Geblokkeerde sessies** | `oneuptime.monitor.database.sessions.blocked` | Vergrendelingen en blokkeringen | PostgreSQL, MySQL, SQL Server |
 | **Wachten op vergrendelingen** | `oneuptime.monitor.database.locks.waiting` | Vergrendelingen en blokkeringen | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ Standaard-MySQL biedt geen enkele deadlockteller, daarom bestaat **Deadlocks** a
 
 ### Cache en I/O
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Cachetrefferverhouding** (%) | `oneuptime.monitor.database.cache.hit.percent` | Doorvoer | PostgreSQL, MySQL, SQL Server |
 | **Schijfleesbewerkingen** | `oneuptime.monitor.database.disk.reads.total` | Doorvoer | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL meet de lees- en schrijftijd van I/O alleen als `track_io_timing` aan
 
 ### Opslag
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Databasegrootte** (bytes) | `oneuptime.monitor.database.size.bytes` | Opslag | PostgreSQL, MySQL, SQL Server |
 | **Geschreven tijdelijke bytes** (bytes) | `oneuptime.monitor.database.temp.bytes.total` | Opslag | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL meet de lees- en schrijftijd van I/O alleen als `track_io_timing` aan
 
 ### Replicatie
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Verbonden replica's** | `oneuptime.monitor.database.replica.count` | Replicatie | PostgreSQL, SQL Server |
 | **Replicatieachterstand** (s) | `oneuptime.monitor.database.replication.lag.seconds` | Replicatie | PostgreSQL, MySQL |
@@ -345,13 +345,13 @@ PostgreSQL meet de lees- en schrijftijd van I/O alleen als `track_io_timing` aan
 | **In herstel** | `oneuptime.monitor.database.is.in.recovery` | Replicatie | PostgreSQL |
 | **Inactieve replicatieslots** | `oneuptime.monitor.database.replication.slots.inactive` | Replicatie | PostgreSQL |
 
-Replicatiemetrics worden gerapporteerd vanaf de kant van de koppeling waarmee de monitor verbonden is. Richt een monitor op de primaire server om verbonden replica's en de verzendwachtrij te zien; richt er een op elke standby om te zien hoe ver die standby echt achterloopt.
+Replicatiemetrics worden gerapporteerd vanaf de kant van de link waarmee de monitor verbonden is. Richt een monitor op de primaire server om verbonden replica's en de verzendwachtrij te zien; richt er een op elke standby om te zien hoe ver die standby echt achterloopt.
 
 De vertraging in seconden staat op een inactieve primaire server op nul, ook als een replica ver achterloopt, omdat er niets nieuws is geschreven. **Replicatieachterstand (bytes)** heeft die blinde vlek niet, dus alarmeer op allebei.
 
 ### Onderhoud
 
-| Metric | Reeks | Group | Engines |
+| Metric | Reeks | Groep | Engines |
 |---|---|---|---|
 | **Gebruikte transactie-ID's** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | Onderhoud | PostgreSQL |
 | **Dode tuples** | `oneuptime.monitor.database.dead.tuples` | Onderhoud | PostgreSQL |

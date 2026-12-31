@@ -5,10 +5,12 @@ import React from "react";
 import SloBudgetBar from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloBudgetBar";
 import SloKpiStrip from "../../../../App/FeatureSet/Dashboard/src/Components/Slo/SloKpiStrip";
 import ServiceLevelObjective from "../../../Models/DatabaseModels/ServiceLevelObjective";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
+import Timezone from "../../../Types/Timezone";
 
 /*
  * The SLO overview's headline numbers, RENDERED.
@@ -43,6 +45,11 @@ const buildSlo: BuildSloFunction = (
   slo.multiMonitorMode = SloMultiMonitorMode.AnyDown;
   Object.assign(slo, overrides);
   return slo;
+};
+
+const SERVICE_HOURS: Partial<ServiceLevelObjective> = {
+  serviceHours: WorkingHours.getDefaultHours({ timezone: "Europe/London" }),
+  serviceHoursTimezone: Timezone.EuropeLondon,
 };
 
 type GetTileFunction = (id: string) => HTMLElement;
@@ -752,6 +759,65 @@ describe("SloKpiStrip", () => {
     },
   );
 
+  /*
+   * Service hours (#1599): Monday to Friday, 09:00 to 17:00 are 40 of the
+   * 168 hours of a week, so 30 days hold about 7.1 days of them.
+   */
+  test("an SLO of service hours has a runway of them, and no window that looks half empty", () => {
+    render(
+      <SloKpiStrip
+        slo={buildSlo({
+          ...SERVICE_HOURS,
+          currentSliPercentage: 99.95,
+          errorBudgetRemainingPercentage: 50,
+          errorBudgetRemainingSeconds: 306,
+          errorBudgetTotalSeconds: 612,
+          currentBurnRate: 2,
+          sloStatus: SloStatus.Healthy,
+          lastEvaluatedAt: NOW,
+        })}
+        lowestEnabledBurnRateThreshold={6}
+        now={NOW}
+      />,
+    );
+
+    expect(
+      within(getTile("slo-kpi-budget")).getByText("5m 6s left of 10m 12s"),
+    ).toBeInTheDocument();
+
+    // 306s / (2 x 0.001) = 153,000s of service hours.
+    const runway: HTMLElement = getTile("slo-kpi-runway");
+    expect(within(runway).getByText("~1d 18h")).toBeInTheDocument();
+    expect(
+      within(runway).getByText(
+        "Of service hours until exhausted, at the burn rate of the last 1h",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  test("a full budget of service hours, spent at less than 1x, outlasts the window", () => {
+    render(
+      <SloKpiStrip
+        slo={buildSlo({
+          ...SERVICE_HOURS,
+          currentSliPercentage: 100,
+          errorBudgetRemainingPercentage: 100,
+          errorBudgetRemainingSeconds: 612,
+          errorBudgetTotalSeconds: 612,
+          currentBurnRate: 0.9,
+          sloStatus: SloStatus.Healthy,
+          lastEvaluatedAt: NOW,
+        })}
+        lowestEnabledBurnRateThreshold={6}
+        now={NOW}
+      />,
+    );
+
+    expect(
+      within(getTile("slo-kpi-runway")).getByText("Sustainable"),
+    ).toBeInTheDocument();
+  });
+
   test("Monitor Seconds Average SLOs show no runway rather than a wrong one", () => {
     render(
       <SloKpiStrip
@@ -876,6 +942,28 @@ describe("SloKpiStrip - a request SLO", () => {
     expect(within(getTile("slo-kpi-runway")).getByText("~7h 30m")).toHaveClass(
       "text-red-700",
     );
+  });
+
+  test("one that counts the requests of its service hours has a runway of them", () => {
+    render(
+      <SloKpiStrip
+        slo={buildRequestSlo({
+          ...SERVICE_HOURS,
+          errorBudgetRemainingPercentage: 15,
+          errorBudgetRemainingEvents: 150,
+          errorBudgetTotalEvents: 1000,
+          currentBurnRate: 2.4,
+          sloStatus: SloStatus.AtRisk,
+        })}
+        lowestEnabledBurnRateThreshold={14.4}
+        now={NOW}
+      />,
+    );
+
+    // 15% of 0.1% of 30 days x 40/168 = 92.57s; / (2.4 x 0.001) = 38,571s.
+    expect(
+      within(getTile("slo-kpi-runway")).getByText("~10h 42m"),
+    ).toBeInTheDocument();
   });
 
   test("an overspent budget says by how many requests, on the budget and the runway", () => {

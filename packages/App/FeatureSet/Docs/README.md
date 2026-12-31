@@ -316,7 +316,8 @@ flowchart LR
 ### Code
 
 Always declare the language — it picks the highlighting and the label, and a
-fence without one is shown as plain text. A title names the file:
+fence without one is shown as plain text. A title names the file, or says in
+the page's language what the sample is ("The answer", « La réponse »):
 
 ````markdown
 ```yaml title="values.yaml"
@@ -328,8 +329,14 @@ oneuptime:
 ### Screenshots
 
 A picture of the real screen, drawn from the Dashboard's own pages by the
-offline fixtures in every docs language (#6823). Name the shot as the
-address of a Markdown image, and describe it in the page's own words:
+offline fixtures in every docs language (#6823). Show one where words fall
+short: whether the reader is on the right screen, a map, how things are at
+a glance. A list or a card whose fields a sentence can name needs none.
+Never make a picture by hand: it is in one language for every reader, and
+nothing says when it is out of date (#22147, `DocsScreenList` fails it).
+
+Name the shot as the address of a Markdown image, and describe it in the
+page's own words:
 
 ```markdown
 ### Enter the address
@@ -341,8 +348,8 @@ The docs show the shot in the language the page is written in, or in
 English where it is not drawn in that language. Put it on the first line
 under a step's heading, where it answers "am I in the right place?"; every
 translation keeps the same address on the same line and writes its own alt
-text, never the English (`screenAlt`). The shots, how to add one and how
-they are kept current are in
+text, never the English (`DocsScreenList` fails one that does). The shots, how
+to add one and how they are kept current are in
 [packages/E2E/DocsScreens/README.md](../../../E2E/DocsScreens/README.md).
 
 ## Style
@@ -379,15 +386,18 @@ Every page exists in every language in `Content/` (`da`, `de`, `es`, `fa`,
 page with no translation is served in English.
 
 - Translate the prose, headings, table text, tab labels, card descriptions,
-  callout bodies and Mermaid labels.
+  callout bodies, Mermaid labels, and the caption of a diagram or a code
+  sample. Do it in the same change as the English: `npm run i18n:validate`
+  names each sentence, label and caption that is still English. A few stay so,
+  because the server, the Dashboard or another product says them in English;
+  `STAYS_ENGLISH` in `Scripts/I18n/DocsEnglish.js` lists them with the reason.
 - Keep as written: code, commands, file names, URLs, environment variables,
   API fields, `{{PLACEHOLDERS}}`, the callout markers (`[!NOTE]`), component
   names (`:::steps`, `@tab`) and Mermaid node ids and keywords.
 - Give each line the facts of the English line in its place: the same numbers,
   the same code, the same products (OpenStack, BigQuery) and as many names in
   bold. Write a number as the language does: `۳۰`, `10.000`, `1万`, `18:00`
-  for 6 PM, and up to twelve also in words. A line that is not translated yet
-  holds the English line word for word.
+  for 6 PM, and up to twelve also in words.
 - Name dashboard screens and buttons exactly as the dashboard shows them in
   that language — the strings are in
   `../Dashboard/src/Locales/<language>.json`. Several tests check this.
@@ -442,7 +452,7 @@ breaks callouts, containers and code samples, so do not format a page with it.
 # Every docs test: content, translations, diagrams, rendering and the views.
 cd packages/App && npx jest Tests/FeatureSet/Docs
 
-# In-page anchors in every language.
+# Links to a heading, on the same page or another, in every language.
 npm run docs:check-anchors
 
 # Anchors in translations that still name English headings (add -- --apply).
@@ -455,10 +465,11 @@ npm run i18n:validate
 ### The content rules
 
 Every page, in every language, keeps these rules. `npm run i18n:validate`
-checks the nav, the titles, the components, and that a translation keeps its
-English page's shape and the facts of each line; `DocsLinksResolve` checks the
-links of the English pages, and `npm run docs:check-anchors` the links within
-every page.
+checks the nav, the titles, the components, and that a translation is in its
+own language and keeps its English page's shape and the facts of each line;
+`DocsLinksResolve` checks the links of the English pages, and
+`npm run docs:check-anchors` the headings that the links of every page name, on
+that page or another.
 
 - the nav and the files agree, and each page has one title, on its first
   line;
@@ -478,6 +489,8 @@ every page.
   page's shape: the same heading levels, code languages, components (with
   their tabs and steps), callouts, `{{PLACEHOLDERS}}`, linked pages and
   images;
+- a translation has no sentence, diagram label or caption in English, unless
+  `STAYS_ENGLISH` (`Scripts/I18n/DocsEnglish.js`) says why it stays;
 - each translated line gives the numbers, the code and the products of its
   English line, and as many names in bold. The check
   (`Scripts/I18n/DocsFacts.js`) names the line and what differs: look in the

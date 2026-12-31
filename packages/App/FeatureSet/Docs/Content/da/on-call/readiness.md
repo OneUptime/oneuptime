@@ -30,7 +30,7 @@ En modtager er enhver, en vagtpolitik kan tilkalde: en person, der er nævnt i e
 
 | Status | Hvad den betyder |
 | --- | --- |
-| **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en virkende regel for hver alvorlighed, på hver fane i sine vagtregler. |
+| **Klar** | Personen har en bekræftet metode på en kanal, projektet har slået til, og en virkende regel for hver alvorlighed, på hver fane i sit »Sådan når man mig«. |
 | **Kræver opsætning** | Personen kan nås, men nogle alvorligheder har ingen virkende regel, eller de seneste tilkald, der blev sendt til en af personens metoder, blev ikke leveret. Rækken tæller hullerne eller siger **Ikke leveret**. |
 | **Utilgængelig** | Intet når personen: ingen bekræftet metode, hver bekræftet metode er på en kanal, projektet har slået fra, eller dens seneste tilkald blev ikke leveret, eller personen er ikke medlem af projektet. |
 
@@ -56,7 +56,7 @@ Over listen tæller felterne **Modtagere**, **Klar**, **Kræver opsætning** og 
 | **Status** | **Klar**, **Utilgængelig**, hvor mange huller personen har, eller **Ikke leveret**. |
 | **Kanaler** | Et segment pr. kanal: udfyldt for en bekræftet metode, hult for en, der ikke er bekræftet endnu. |
 | **Dækning** | Hvor mange alvorligheder der har en regel, på hver fane, ud af dem alle. |
-| **Nås via** | Hvordan politikkerne når personen: hvert team, der tilkalder personen via en eskaleringsregel, med dets navn, eller **Direkte**, **Tidsplan** eller **Tilsidesættelse**. |
+| **Nås via** | Hvordan politikkerne når personen: hvert team, der tilkalder personen via en eskaleringsregel, med dets navn, eller **Direkte**, **Vagtplan** eller **Tilsidesættelse**. |
 
 **Dækning** i en række viser personens notifikationsmetoder, hvorfor personen har sin status, og et gitter over hver alvorlighed med eller uden regel. Tragten filtrerer listen efter **Modtager**, **Status**, **Team** eller **Nås via**. Svaret kan være et minut gammelt: **Opdater** fastlægger det igen.
 

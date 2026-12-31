@@ -1,4 +1,5 @@
 import BadDataException from "Common/Types/Exception/BadDataException";
+import { ONLY_FOR_LABELS_SELECT } from "Common/Utils/StateLabels";
 import { StateListType } from "Common/Utils/StateOrder";
 import ResolvedStateUtil from "Common/Utils/ResolvedState";
 import AcknowledgedStateUtil from "Common/Utils/AcknowledgedState";
@@ -34,15 +35,15 @@ import Toast from "Common/UI/Utils/Toast";
 import Exception from "Common/Types/Exception/Exception";
 import ErrorLine from "Common/UI/Components/ErrorMessage/ErrorLine";
 import { Black } from "Common/Types/BrandColors";
-import IconProp from "Common/Types/Icon/IconProp";
-import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import IncidentNoteTemplate from "Common/Models/DatabaseModels/IncidentNoteTemplate";
 import EventStatusPanel, {
   EventPanelAction,
   EventStateAction,
-  EventStateItem,
   EventStatusFact,
 } from "../EventView/EventStatusPanel";
+import { getEventHeaderStateActions } from "../EventView/EventHeaderStateActions";
+import { getEventHeaderStates } from "../EventView/EventHeaderStates";
+import { EventStateKind } from "../EventView/EventStateKinds";
 import { loadIncidentSeverityOptions } from "../EventView/EventSeverityLoader";
 import { EventSeverityOption } from "../EventView/EventSeverityPicker";
 import useEventTriageShortcuts from "../EventView/useEventTriageShortcuts";
@@ -60,7 +61,11 @@ import {
   getEpisodeTiming,
   getLatestTimelineStateId,
 } from "../EpisodeView/EpisodeTiming";
-import { EventStateTimelineDate } from "../../Utils/EventDuration";
+import {
+  EVENT_STATE_ROW_AUTHOR_SELECT,
+  EventStateEntry,
+  getEventStateEntries,
+} from "../../Utils/EventStateSteps";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import {
   TemplateValue,
@@ -198,7 +203,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
           id: props.episodeId,
           select: {
             _id: true,
-            title: true,
             episodeNumber: true,
             episodeNumberWithPrefix: true,
             isPrivate: true,
@@ -206,7 +210,18 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             createdAt: true,
             resolvedAt: true,
             lastIncidentAddedAt: true,
+            // Who opened it: a person, or a grouping rule by itself.
+            isManuallyCreated: true,
+            createdByUser: {
+              name: true,
+              email: true,
+              profilePictureId: true,
+            },
             currentIncidentStateId: true,
+            // A state may be only for others (Common/Utils/StateLabels).
+            labels: {
+              _id: true,
+            },
             incidentSeverity: {
               _id: true,
               name: true,
@@ -236,6 +251,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
                 color: true,
                 order: true,
                 isArchived: true,
+                ...ONLY_FOR_LABELS_SELECT,
               },
               sort: {
                 order: SortOrder.Ascending,
@@ -255,6 +271,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
                 _id: true,
                 incidentStateId: true,
                 startsAt: true,
+                ...EVENT_STATE_ROW_AUTHOR_SELECT,
               },
               sort: {
                 startsAt: SortOrder.Ascending,
@@ -338,15 +355,12 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     });
   };
 
-  const timelineDates: Array<EventStateTimelineDate> =
-    episodeStateTimelines.map(
-      (timeline: IncidentEpisodeStateTimeline): EventStateTimelineDate => {
-        return {
-          stateId: timeline.incidentStateId?.toString(),
-          startsAt: timeline.startsAt,
-        };
-      },
-    );
+  const stateEntries: Array<EventStateEntry> = getEventStateEntries(
+    episodeStateTimelines,
+    (row: IncidentEpisodeStateTimeline): ObjectID | undefined => {
+      return row.incidentStateId;
+    },
+  );
 
   /*
    * The timeline is what the state-change modal writes, so its latest entry
@@ -354,7 +368,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
    * column covers an episode whose timeline could not be read.
    */
   const currentStateId: string | undefined =
-    getLatestTimelineStateId(timelineDates) ||
+    getLatestTimelineStateId(stateEntries) ||
     episode?.currentIncidentStateId?.toString();
 
   const currentIncidentState: IncidentState | undefined = incidentStates.find(
@@ -385,19 +399,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
       stateId: stateId,
     });
   };
-
-  // Where Resolve moves the episode: the project's resolved state.
-  const resolvedState: IncidentState | undefined =
-    ResolvedStateUtil.getResolvedState({
-      list: StateListType.IncidentState,
-      states: incidentStates,
-    }) || undefined;
-
-  const isResolved: boolean = ResolvedStateUtil.isResolved({
-    list: StateListType.IncidentState,
-    states: incidentStates,
-    stateId: currentStateId,
-  });
 
   const canChangeState: boolean = PermissionGate.check(
     PRIVATE_RECORD_STATE_TIMELINE,
@@ -510,20 +511,18 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
     setShowModal(true);
   };
 
+  const actions: Array<EventStateAction> = getEventHeaderStateActions({
+    kind: EventStateKind.IncidentEpisode,
+    states: incidentStates,
+    currentStateId: currentStateId,
+    labels: episode?.labels,
+    translator: translator,
+  });
+
   useEventTriageShortcuts({
     isEnabled: hasLoaded && !error && !showModal && !isAcknowledging,
-    onAcknowledge:
-      canChangeState && ackState?.id && !isAcknowledgedStateId(currentStateId)
-        ? () => {
-            openModalForState(ackState.id!.toString());
-          }
-        : undefined,
-    onResolve:
-      canChangeState && resolvedState?.id && !isResolved
-        ? () => {
-            openModalForState(resolvedState.id!.toString());
-          }
-        : undefined,
+    stateActions: canChangeState ? actions : [],
+    onStateAction: openModalForState,
     onPostUpdate: props.onPostUpdate,
   });
 
@@ -533,39 +532,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
 
   if (!hasLoaded) {
     return <EpisodeHeaderSkeleton loadingText="Loading episode" />;
-  }
-
-  const actions: Array<EventStateAction> = [];
-
-  if (ackState && !isAcknowledgedStateId(currentStateId)) {
-    actions.push({
-      stateId: ackState.id?.toString() || "",
-      label: "Acknowledge",
-      icon: IconProp.Check,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "episode-acknowledge-btn",
-      shortcutKey: "A",
-    });
-
-    if (resolvedState) {
-      actions.push({
-        stateId: resolvedState.id?.toString() || "",
-        label: "Resolve",
-        icon: IconProp.CheckCircle,
-        buttonStyle: ButtonStyleType.OUTLINE,
-        id: "episode-resolve-btn",
-        shortcutKey: "R",
-      });
-    }
-  } else if (resolvedState && !isResolved) {
-    actions.push({
-      stateId: resolvedState.id?.toString() || "",
-      label: "Resolve",
-      icon: IconProp.CheckCircle,
-      buttonStyle: ButtonStyleType.PRIMARY,
-      id: "episode-resolve-btn",
-      shortcutKey: "R",
-    });
   }
 
   const timing: EpisodeTiming = getEpisodeTiming({
@@ -582,7 +548,7 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         isResolvedState: state.isResolvedState,
       };
     }),
-    timelines: timelineDates,
+    timelines: stateEntries,
   });
 
   /*
@@ -655,14 +621,11 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
   return (
     <>
       <EventStatusPanel
-        states={incidentStates.map((state: IncidentState): EventStateItem => {
-          return {
-            id: state.id?.toString() || "",
-            name: state.name || "",
-            color: state.color || Black,
-            order: state.order,
-            isArchived: Boolean(state.isArchived),
-          };
+        states={getEventHeaderStates<IncidentState>({
+          states: incidentStates,
+          labels: episode?.labels,
+          currentStateId: currentStateId,
+          timeline: stateEntries,
         })}
         stateList={StateListType.IncidentState}
         /*
@@ -686,7 +649,25 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
           episode?.episodeNumberWithPrefix ||
           (episode?.episodeNumber ? "#" + episode.episodeNumber : undefined)
         }
-        title={episode?.title || translator.translateText("Untitled episode")}
+        progress={{
+          entries: stateEntries,
+          startWords: "declared",
+          startedAt: timing.durationStartsAt,
+          openedBy: {
+            user: episode?.createdByUser,
+            /*
+             * A grouping rule opened it. A manual episode whose creator is
+             * not on record says nothing rather than Automatically.
+             */
+            isCreatedAutomatically: episode?.isManuallyCreated === false,
+          },
+          resolvedStateIds: ResolvedStateUtil.getResolvedStateIds({
+            list: StateListType.IncidentState,
+            states: incidentStates,
+          }).map((stateId: ObjectID): string => {
+            return stateId.toString();
+          }),
+        }}
         currentStateId={currentIncidentState?.id?.toString()}
         severity={
           episode?.incidentSeverity
@@ -724,12 +705,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
             : undefined
         }
         isPrivate={episode?.isPrivate === true}
-        /*
-         * "Lasted", not "Resolved in": the pill runs to the CURRENT
-         * resolution, while the stat bar's "Resolved in" counts to the FIRST
-         * one. For an episode that was reopened and resolved again the two
-         * differ, and the same label with two numbers reads as a contradiction.
-         */
         durationPrefix={
           timing.durationStartsAt
             ? timing.isResolved
@@ -744,7 +719,6 @@ const ChangeEpisodeState: FunctionComponent<ComponentProps> = (
         onStateSelect={openModalForState}
         isDisabled={isAcknowledging}
         secondaryActions={props.secondaryActions}
-        moreMenuTitle={translationKey("Move episode to")}
         facts={[
           ...(props.peopleFacts || []),
           ...getEpisodeHeaderFacts(

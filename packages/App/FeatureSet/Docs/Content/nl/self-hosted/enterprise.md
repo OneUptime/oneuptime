@@ -157,13 +157,13 @@ De installatie verifieert het token zelf, tegen de ondertekeningssleutels van On
 > [!IMPORTANT]
 > **Offline activeren vereist een release die de licentie-ondertekeningssleutel van OneUptime vertrouwt.** Bevat uw release die sleutel nog niet, dan mislukt de activering met "this build does not trust the key that signed this token". Activeer in dat geval online, of upgrade naar een release die de sleutel bevat.
 
-### Declarative GitOps offline licensing
+### Declaratieve offline licenties met GitOps
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+Afgeschermde installaties die met ArgoCD, Flux, Sealed Secrets of de External Secrets Operator worden beheerd, kunnen een ondertekend offline licentietoken declaratief aanleveren in plaats van het in het Admin Dashboard te plakken. OneUptime verifieert het token met exact dezelfde controles van de Ed25519-handtekening en de `instanceId`, geeft het voorrang op elke licentie die in PostgreSQL is opgeslagen, en blokkeert handmatige wijzigingen op Instellingen > Licentie die ermee botsen.
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+Maak een Secret aan met het ondertekende token en verwijs ernaar in uw `values.yaml`:
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+De chart koppelt het Secret alleen-lezen in de runtime-pods op `/etc/oneuptime/license/token` en stelt `ENTERPRISE_LICENSE_TOKEN_FILE` in. OneUptime leest het gekoppelde bestand elke 60 seconden opnieuw. Werkt u het Secret bij, dan wordt de licentie dus op elke replica vervangen of verlengd, zonder downtime en zonder pods te herstarten.
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+Koppel het bestand met het ondertekende token in de container `app` en stel `ENTERPRISE_LICENSE_TOKEN_FILE` in (aanbevolen), of geef het token door met `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+Zijn beide variabelen ingesteld, dan heeft `ENTERPRISE_LICENSE_TOKEN_FILE` voorrang op `ENTERPRISE_LICENSE_TOKEN`. Kan een ingesteld bestand niet worden gelezen, of bevat het een ongeldig, verlopen of niet-passend token, dan behandelt OneUptime de licentie als ongeldig, zonder het token zelf in logs of HTTP-antwoorden te zetten.
 :::
 
-### Non-production, DR failover, and seat counting
+### Omgevingen buiten productie, failover bij noodherstel en het tellen van plaatsen
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- Omgevingen buiten productie (Dev en Staging): elk offline token is cryptografisch gebonden aan de `instanceId` van één installatie. Vraag daarom voor elke afgeschermde Dev- of Staging-installatie een eigen offline token aan. Tokens die met de optionele omgevingsclaim `non-production` zijn uitgegeven, tonen op Instellingen > Licentie een label dat zegt dat ze niet voor productie zijn.
+- Failover bij noodherstel: de `instanceId` van een installatie staat in PostgreSQL, in `GlobalConfig`. Zet u een PostgreSQL-back-up terug op een vervangend cluster, dan blijft die `instanceId` behouden, dus het bestaande offline token van productie blijft direct na het terugzetten geldig. Een warme standby met een eigen, onafhankelijke PostgreSQL-database heeft ook zijn eigen `instanceId`. Hij heeft daarom een eigen offline token nodig, totdat hij vanuit een back-up of replica van productie wordt gepromoveerd. Zie [Noodherstel](/docs/installation/disaster-recovery#de-offline-enterprise-licentie-blijven-gebruiken-bij-noodherstel).
+- Plaatsen tellen: elk gebruikersaccount van OneUptime (`User`) telt als een gelicentieerde plaats. Lezers van privéstatuspagina's (`StatusPagePrivateUser`) tellen nooit als plaats.
 
 ### Wat de dagelijkse licentiesynchronisatie verstuurt
 
@@ -252,7 +252,7 @@ Wat stopt als een licentie afloopt:
 Wat **niet** stopt:
 
 - **Single sign-on.** Aanmelden met SAML en OIDC voor projecten, privé-statuspagina's, de hele instantie (globale SSO) en de mobiele apps, en "Require SSO to sign in", horen bij elke editie. Een verlopen licentie verandert daar niets aan, en de configuratie van single sign-on blijft bewerkbaar.
-- **De kernmonitoring wordt nooit geraakt**: monitors, alerts, incidenten, piketdienst, statuspagina's en telemetrie blijven allemaal werken. Oproepen gaan nog steeds uit via e-mail, sms, telefoon, pushmelding en chat.
+- **De kernmonitoring wordt nooit geraakt**: monitoren, alerts, incidenten, piketdienst, statuspagina's en telemetrie blijven allemaal werken. Oproepen gaan nog steeds uit via e-mail, sms, telefoon, pushmelding en chat.
 - **Hoofdbeheerders kunnen zich altijd aanmelden met hun wachtwoord.**
 - **Aangepaste rollen, IP-toelatingslijsten en toegangsbeheer voor statuspagina's blijven gelden.** U kunt ze verwijderen, maar niet aanmaken of wijzigen.
 - **De sessieduur blijft gelden.** U kunt die verwijderen, maar niet instellen of wijzigen.

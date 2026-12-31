@@ -25,7 +25,12 @@ const fn noun(kind: Kind) -> &'static str {
 }
 
 /// Deletes the row that moved the record to `state`, as the State Timeline page does.
-async fn take_back(w: &OnCallWorld, kind: Kind, record: Uuid, state: State) -> TestResult {
+pub(crate) async fn take_back(
+    w: &OnCallWorld,
+    kind: Kind,
+    record: Uuid,
+    state: State,
+) -> TestResult {
     let (table, record_column, state_column) = kind.state_timeline();
     let row: Uuid = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
         r#"SELECT "_id" FROM "{table}"

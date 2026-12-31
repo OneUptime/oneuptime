@@ -638,6 +638,10 @@
       "vcenter.vm.disk.throughput",
       "vcenter.vm.network.usage"
     ],
+    "{alarms}": [
+      "vcenter.datastore.alarm.count",
+      "vcenter.host.alarm.count"
+    ],
     "{clusters}": [
       "vcenter.datacenter.cluster.count"
     ],
@@ -667,6 +671,12 @@
       "vcenter.vm.network.multicast.packet.rate",
       "vcenter.vm.network.packet.drop.rate",
       "vcenter.vm.network.packet.rate"
+    ],
+    "{problems}": [
+      "vcenter.cluster.problem",
+      "vcenter.datastore.problem",
+      "vcenter.host.problem",
+      "vcenter.vm.problem"
     ],
     "{shares}": [
       "vcenter.resource_pool.cpu.shares",

@@ -615,23 +615,15 @@ describe("Security Events > Hunts", () => {
     ).toHaveAttribute("dir", "ltr");
 
     /*
-     * The description is cut to two lines in its own direction, so the
-     * ellipsis ends it: on a Persian page an English one lost its first
-     * letter to an ellipsis on its left ("…s attackers"). It lines up
-     * under the name as the page reads.
+     * The description is cut to two lines. How it reads on a page that reads
+     * the other way is SecurityHuntCellsReadingDirection's.
      */
     const description: HTMLElement = within(name).getByText(
       "PowerShell started with an encoded command.",
     );
 
     expect(description.tagName).toBe("P");
-    expect(description).toHaveAttribute("dir", "auto");
-    expect(description).toHaveClass(
-      "line-clamp-2",
-      "break-words",
-      "[text-align:left]",
-      "rtl:[text-align:right]",
-    );
+    expect(description).toHaveClass("line-clamp-2", "break-words");
     cleanup();
 
     const schedule: HTMLElement = drawCell("Schedule", hunt());

@@ -1,5 +1,4 @@
 import React, { FunctionComponent, ReactElement } from "react";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import OneUptimeDate from "Common/Types/Date";
 import IconProp from "Common/Types/Icon/IconProp";
 import Link from "Common/UI/Components/Link/Link";
@@ -17,6 +16,10 @@ import { ResourcePartAttention } from "../ResourcePart/ResourcePartTypes";
 import { OpenIssueRecord } from "../ResourceTopology/ResourceTopologyIssues";
 import { formatRelativeTime } from "../Home/HomeRelativeTime";
 import ObjectID from "Common/Types/ObjectID";
+import {
+  formatContainerBytes,
+  formatContainerPercent,
+} from "./ContainerHostFigures";
 import {
   ContainerHostAssessment,
   ContainerHostContainer,
@@ -67,26 +70,6 @@ export interface ComponentProps {
   routes: ContainerHostRoutes;
   readAt: Date;
   refreshToken?: number | undefined;
-}
-
-function formatPercent(value: number | null): string {
-  return value === null || !Number.isFinite(value)
-    ? EMPTY_VALUE_MARK
-    : `${value.toFixed(1)}%`;
-}
-
-function formatBytes(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) {
-    return "0 B";
-  }
-  const units: Array<string> = ["B", "KB", "MB", "GB", "TB"];
-  let value: number = bytes;
-  let index: number = 0;
-  while (value >= 1024 && index < units.length - 1) {
-    value /= 1024;
-    index++;
-  }
-  return `${value.toFixed(value >= 100 || index === 0 ? 0 : 1)}\u00A0${units[index]}`;
 }
 
 const ContainerHostContainerOverview: FunctionComponent<ComponentProps> = (
@@ -191,7 +174,7 @@ const ContainerHostContainerOverview: FunctionComponent<ComponentProps> = (
     detailRows.push({
       key: "network-rx",
       label: "Network RX (total)",
-      value: formatBytes(container.networkRxBytes),
+      value: formatContainerBytes(container.networkRxBytes),
       description: CONTAINER_HOST_METRIC_DESCRIPTIONS.containerNetworkRx,
     });
   }
@@ -200,7 +183,7 @@ const ContainerHostContainerOverview: FunctionComponent<ComponentProps> = (
     detailRows.push({
       key: "network-tx",
       label: "Network TX (total)",
-      value: formatBytes(container.networkTxBytes),
+      value: formatContainerBytes(container.networkTxBytes),
       description: CONTAINER_HOST_METRIC_DESCRIPTIONS.containerNetworkTx,
     });
   }
@@ -245,7 +228,7 @@ const ContainerHostContainerOverview: FunctionComponent<ComponentProps> = (
             title="CPU"
             icon={IconProp.CPUChip}
             iconColor="sky"
-            value={formatPercent(cpuPercent)}
+            value={formatContainerPercent(cpuPercent)}
             sublabel="of one CPU core"
             percent={cpuPercent === null ? null : Math.min(100, cpuPercent)}
             tone={
@@ -259,12 +242,12 @@ const ContainerHostContainerOverview: FunctionComponent<ComponentProps> = (
             title="Memory"
             icon={IconProp.SquareStack}
             iconColor="violet"
-            value={formatPercent(memoryPercent)}
+            value={formatContainerPercent(memoryPercent)}
             sublabel={
               container.memoryBytes !== null
                 ? translator.translateTemplate(
                     "{{used}} in use",
-                    { used: formatBytes(container.memoryBytes) },
+                    { used: formatContainerBytes(container.memoryBytes) },
                     // "96.0 MB" reads as written in a Persian sentence.
                     { setsValuesApart: true },
                   )

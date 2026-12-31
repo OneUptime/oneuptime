@@ -1,9 +1,9 @@
 # Jira
 
-Hold [Jira](https://www.atlassian.com/software/jira)-sager i takt med dine OneUptime-hændelser og -advarsler, begge veje. Færdige arbejdsgangsskabeloner opretter en sag for hver hændelse eller advarsel, flytter den, efterhånden som posten bevæger sig, og kopierer noter ind i den som kommentarer. Andre erklærer hændelser ud fra nye sager og bringer statusændringer, kommentarer og redigeringer tilbage. Der er intet plugin: arbejdsgangene kalder Jiras REST API, og Jira kalder deres webhook-URL'er.
+Hold [Jira](https://www.atlassian.com/software/jira)-sager i takt med dine OneUptime-hændelser og -advarsler, begge veje. Færdige arbejdsgangsskabeloner opretter en sag for hver hændelse eller advarsel, flytter den, efterhånden som posten bevæger sig, og kopierer noter ind i den som kommentarer. Andre erklærer hændelser ud fra nye sager og bringer statusændringer, kommentarer og redigeringer tilbage. To andre opretter en sag for hvert handlingspunkt i dine postmortems og lukker handlingspunktet, når dets sag er færdig. Der er intet plugin: arbejdsgangene kalder Jiras REST API, og Jira kalder deres webhook-URL'er.
 
 :::cards
-- [Start fra en skabelon](#start-fra-en-skabelon): De 17 skabeloner, hvad de beder om, og hvordan du sætter dem op.
+- [Start fra en skabelon](#start-fra-en-skabelon): De 19 skabeloner, hvad de beder om, og hvordan du sætter dem op.
 - [Sådan fungerer skabelonerne](#sådan-fungerer-skabelonerne): Hvordan sager og poster forbliver forbundet, uden løkker.
 - [Byg det selv](#byg-det-selv): Hver retning i hånden, når en skabelon ikke passer.
 - [Fejlfinding](#fejlfinding): Hvad Jiras svar betyder.
@@ -36,7 +36,7 @@ Alt på denne side er skrevet til **Jira Cloud**. [Jira Data Center](#jira-data-
 
 ## Start fra en skabelon
 
-Dialogboksen **Opret en arbejdsgang** har 17 Jira-skabeloner under **Jira** i sin kategoriliste: ni til hændelser og derefter otte til advarsler, hver gruppe under sin egen overskrift. De deler én konvention, etiketter på Jira-sagen, så enhver kombination af dem fungerer sammen.
+Dialogboksen **Opret en arbejdsgang** har 19 Jira-skabeloner under **Jira** i sin kategoriliste: ni til hændelser, otte til advarsler og to til handlingspunkter, hver gruppe under sin egen overskrift. De deler én konvention, etiketter på Jira-sagen, så enhver kombination af dem fungerer sammen.
 
 ### Skabeloner til hændelser
 
@@ -71,7 +71,20 @@ Skabelonerne til advarsler gør det samme arbejde for advarsler. Der er én mind
 | Add Jira comments to the alert as private notes | Kopierer hver kommentar fra en forbundet sag over på advarslen som en privat note. | Site URL, API URL, API token og en Jira-webhook til **Comment created** |
 | Add Jira issue changes to the alert as private notes | Noterer hver redigering af en forbundet sag, f.eks. prioriteten, den ansvarlige eller resuméet, på advarslen som en privat note. Statusændringer overlades til skabelonen ovenfor. | Site URL og en Jira-webhook til **Issue updated** |
 
-Ingen af skabelonerne OneUptime → Jira sender en hændelse markeret som [**Privat hændelse**](/docs/incidents/declaring-incidents#trin-1-hændelsesdetaljer) eller en advarsel markeret som **Privat advarsel** til Jira: hverken posten, dens tilstand, dens noter eller dens redigeringer. Se [Begrænsninger](#begrænsninger).
+### Skabeloner til handlingspunkter
+
+Disse to er til [handlingspunkterne i en postmortem](/docs/incidents/postmortems#følg-op-på-handlingspunkter). De finder hinanden via handlingspunktets **Link**, som indeholder sagens adresse, så giv dem begge den samme **Jira Site URL**.
+
+| Skabelon | Hvad den gør | Hvad den beder om |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Opretter en sag for hvert nyt handlingspunkt med dets ejer, prioritet og frist i beskrivelsen og sætter sagens adresse ind som handlingspunktets **Link**. Et handlingspunkt, der allerede har et link, springes over. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | Når sagen flyttes til en Done-status, markeres de åbne handlingspunkter, der linker til den, som udført. Blev sagen afvist eller annulleret, markeres de som **Udføres ikke** i stedet. | Site URL og en Jira-webhook til **Issue updated** |
+
+Det er Jira, der siger, hvornår arbejdet er færdigt: Lukker du handlingspunktet i OneUptime, forbliver sagen, som den er.
+
+Ingen af skabelonerne OneUptime → Jira sender en hændelse markeret som [**Privat hændelse**](/docs/incidents/declaring-incidents#trin-1-hændelsesdetaljer) eller en advarsel markeret som **Privat advarsel** til Jira: hverken posten, dens tilstand, dens noter, dens redigeringer eller dens handlingspunkter. Se [Begrænsninger](#begrænsninger).
 
 ### Hvad der er anderledes for advarsler
 
@@ -94,14 +107,14 @@ En advarsel, der tager **Nej**-siden, afslutter kørslen der, og der oprettes in
 
 ### Hvad skabelonerne beder om
 
-Trinnet **Konfigurer** i oprettelsesguiden beder om op til fem værdier. Tabellerne ovenfor viser, hvilke hver skabelon har brug for.
+Trinnet **Konfigurer** i oprettelsesguiden beder om op til seks værdier. Tabellerne ovenfor viser, hvilke hver skabelon har brug for.
 
 - **Jira Site URL** — den adresse, du åbner Jira på, f.eks. `https://your-domain.atlassian.net`. På Jira Data Center dens basis-URL, f.eks. `https://jira.example.com:8443` eller `https://example.com/jira`. Skabelonerne, der bringer Jira ind i OneUptime, linker til sagen i den beskrivelse eller note, de skriver, og det link går altid til dette websted, uanset hvad begivenheden siger. Derfor accepterer feltet et websteds adresse og intet andet: et skema, en vært, en port, hvis der er en, og på Data Center den sti, Jira kører under. Det afviser adressen på en side på webstedet, en forespørgsel eller et brugernavn og siger, hvad du skal skrive i stedet. En skråstreg til sidst er i orden. Hvis variablen senere tømmes, nævnes sagen uden link.
 - **Jira API URL** — hvor arbejdsgangen sender sine Jira-anmodninger hen: dit websted, f.eks. `https://your-domain.atlassian.net`, uden skråstreg til sidst. Med et API-token med scopes, hvilket omfatter ethvert token til en tjenestekonto, bruger du `https://api.atlassian.com/ex/jira/<cloudId>` i stedet. Dit `cloudId` står i JSON'en på `https://your-domain.atlassian.net/_edge/tenant_info`. Med et klassisk token er det den samme adresse som **Jira Site URL**, så i de skabeloner, der beder om begge, udfylder guiden den ud fra **Jira Site URL**, indtil du selv skriver i den.
 - **Jira API Token (base64 of email:token)** — ikke tokenet alene, men kontoens e-mail og tokenet kodet sammen, sådan som Jira Cloud tager imod Basic-godkendelse. [Opret API-tokenet](#opret-api-tokenet) viser hvordan. Tokens udløber, som standard et år efter oprettelsen, så skriv datoen ned et sted.
 - **Jira Project Key** — det projekt (område), nye sager oprettes i: `OPS` i `OPS-123`.
 - **Jira Issue Type** — den type sag, der skal oprettes, stavet præcis som i det projekt, f.eks. `Task`, `Bug` eller `Incident`.
-- **OneUptime URL** — den adresse, du åbner OneUptime på: `https://oneuptime.com` eller din egen vært. Sagens beskrivelse linker med den tilbage til hændelsen eller advarslen.
+- **OneUptime URL** — den adresse, du åbner OneUptime på: `https://oneuptime.com` eller din egen vært. Sagens beskrivelse linker med den tilbage til hændelsen, advarslen eller hændelsens postmortem.
 
 ### Opret API-tokenet
 
@@ -135,7 +148,7 @@ Hver arbejdsgang har sin egen kopi af disse værdier. Når du udskifter tokenet,
 
 ### Forbind webhook-skabelonerne
 
-Skabelonerne Jira → OneUptime, fire til hændelser og fire til advarsler, starter fra en [Webhook-trigger](/docs/workflows/triggers#webhook), så Jira skal have at vide, hvor det skal sende sine begivenheder hen. Gør det i denne rækkefølge:
+Skabelonerne Jira → OneUptime, fire til hændelser, fire til advarsler og en til handlingspunkter, starter fra en [Webhook-trigger](/docs/workflows/triggers#webhook), så Jira skal have at vide, hvor det skal sende sine begivenheder hen. Gør det i denne rækkefølge:
 
 1. Opret arbejdsgangen, og **slå den til først**. En arbejdsgang, der er slået fra, svarer Jira med `400`, og Jira prøver ikke en levering igen, der blev afvist med en `4xx`. Begivenheder, der sendes, før du slår den til, går tabt og sættes ikke i kø.
 2. Åbn arbejdsgangens **Bygger**, klik på triggerblokken **Webhook** (`webhook-1`), og klik på **Kopiér URL** øverst i dens indstillinger. URL'en ser sådan ud:
@@ -158,6 +171,8 @@ Skabelonerne Jira → OneUptime, fire til hændelser og fire til advarsler, star
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Handlingspunkter** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Erstat `OPS` med din projektnøgle. Filteret på de to skabeloner, der opretter en post, holder de sager, OneUptime har oprettet, helt væk fra dem: de ville springe dem over alligevel, men en begivenhed, der aldrig kommer frem, koster ingen kørsel. `labels != oneuptime` alene ville også udelade alle sager uden etiketter, og derfor er `labels is EMPTY` med. De andre skabeloner handler kun på forbundne sager, så `project = OPS AND labels = oneuptime` er et strammere filter til dem.
 
@@ -199,6 +214,8 @@ Jira holder forbindelsen. En sag, der hører til en hændelse eller en advarsel,
 - `oneuptime-incident-<incident id>` for en hændelse, eller `oneuptime-alert-<alert id>` for en advarsel, som nævner posten. ID'et er den sidste del af postens adresse i dashboardet: `/dashboard/<project id>/incidents/<incident id>`.
 
 De to skabeloner, der opretter en sag, tilføjer begge etiketter, når de opretter sagen, og de to skabeloner, der opretter en post ud fra en Jira-sag, tilføjer dem, så snart posten findes. Alle andre skabeloner krydser over via dem: dem fra OneUptime → Jira søger i Jira efter postens etiket, og dem fra Jira → OneUptime læser postens ID ud fra sagens etiketter. Så omdøb eller fjern dem ikke. For at forbinde en sag, der er oprettet i hånden, tilføjer du selv de to etiketter, men kun når posten endnu ikke har en sag.
+
+Et handlingspunkt holder selv forbindelsen: Dets **Link** er sagens adresse, f.eks. `https://your-domain.atlassian.net/browse/OPS-17`, og sagen har kun etiketten `oneuptime`. For at forbinde en sag, der er oprettet i hånden, indsætter du dens adresse der.
 
 **En sag er forbundet med en hændelse eller en advarsel, aldrig begge.** Skabelonerne, der opretter en post, springer enhver sag over, der har `oneuptime` eller en etiket, der begynder med `oneuptime-incident-` eller `oneuptime-alert-`, og skabelonerne af den ene slags ignorerer sager, der er forbundet med den anden. Når du forbinder en sag i hånden, så giv den én postetiket, ikke én af hver.
 
@@ -428,7 +445,7 @@ Byg først den modtagende arbejdsgang:
 Slå det til, og få derefter Jira til at kalde det, fra en automatiseringsregel eller fra en webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Åbn projektets automatisering i Jira: **Space settings → Automation**, eller **Project settings → Automation** på ældre websteder. Til flere projekter bruger du **Settings → System → Global automation**.
 2. Opret en regel med triggeren **Work item transitioned** (**Issue transitioned** på ældre websteder), sat til at køre, når statussen flytter til **Done**. Triggeren **Work item updated** udelader statusændringer.
 3. Tilføj handlingen **Send web request**: **Web request URL** arbejdsgangens URL, **HTTP method** `POST`, en `Content-Type: application/json`-header og en **Custom data**-brødtekst:
@@ -448,7 +465,7 @@ Slå det til, og få derefter Jira til at kalde det, fra en automatiseringsregel
 For at være sikker på, at en anmodning kommer fra din regel, tilføjer du en ekstra header, `X-OneUptime-Secret`, med en værdi, du selv finder på, og bruger handlingens indstilling **Hide** på den. Sæt i arbejdsgangen en **Hvis / Ellers**-blok før opdateringen: **Værdi, der skal tjekkes** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Sammenligning** **er lig med** og **Sammenlign med** den samme værdi, gemt i en hemmelig global variabel.
 
 Send web request kalder kun portene 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 og 9900. Jira Cloud trækker regelkørsler fra en månedlig kvote, der afhænger af dit abonnement, så en regel på hver overgang i et travlt projekt løber op.
-@tab Jira webhook
+@tab Jira-webhook
 1. Gå som Jira-administrator til **Settings → System → WebHooks** (under **Advanced**), og klik på **Create a WebHook**.
 2. Indsæt arbejdsgangens URL, sæt flueben ved **Issue updated**, og angiv et JQL-filter, f.eks. `project = OPS AND labels = oneuptime`.
 3. Læs Jiras egen payload i arbejdsgangen: `issue` indeholder sagen, og `changelog.items` indeholder hvert ændret felt, før og efter. Ved en statusændring tager du det element, hvis `field` er `status`. En **Kør egen JavaScript**-blok er den nemmeste måde at læse det på.

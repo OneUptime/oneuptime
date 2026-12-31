@@ -1,12 +1,12 @@
 # Datadog
 
-Stuur waarschuwingen van [Datadog](https://www.datadoghq.com)-monitors naar OneUptime, zodat elke waarschuwing een incident of een waarschuwing wordt, je bereikbaarheidsteam oproept wanneer het urgent is en wordt opgelost wanneer de Datadog-monitor herstelt. Datadog stuurt zijn waarschuwingen via zijn [Webhooks-integratie](https://docs.datadoghq.com/integrations/webhooks/), dus aan geen van beide kanten hoef je iets te installeren.
+Stuur waarschuwingen van [Datadog](https://www.datadoghq.com)-monitoren naar OneUptime, zodat elke waarschuwing een incident of een waarschuwing wordt, je bereikbaarheidsteam oproept wanneer het urgent is en wordt opgelost wanneer de Datadog-monitor herstelt. Datadog stuurt zijn waarschuwingen via zijn [Webhooks-integratie](https://docs.datadoghq.com/integrations/webhooks/), dus aan geen van beide kanten hoef je iets te installeren.
 
 :::cards
 - [Kiezen hoe OneUptime waarschuwingen ontvangt](#kiezen-hoe-oneuptime-waarschuwingen-ontvangt): Een workflowsjabloon of een monitor voor inkomende verzoeken.
 - [Beginnen met het sjabloon](#beginnen-met-het-sjabloon): Kies wie je oproept, kopieer de URL en zie wat elke waarschuwing doet.
 - [Waarschuwingen ontvangen met een monitor](#waarschuwingen-ontvangen-met-een-monitor): Eén incident per waarschuwing, opgelost bij herstel.
-- [Datadog configureren](#datadog-configureren): Een webhook, en de monitors die hem melden.
+- [Datadog configureren](#datadog-configureren): Een webhook, en de monitoren die hem melden.
 - [Problemen oplossen](#problemen-oplossen): Wanneer waarschuwingen niet aankomen of incidenten open blijven.
 :::
 
@@ -26,7 +26,7 @@ Een Datadog-monitor meldt de webhooks die zijn bericht noemt wanneer hij van sta
 
 ## Voordat je begint
 
-- Een Datadog-account waarin je integraties kunt configureren en monitors kunt bewerken.
+- Een Datadog-account waarin je integraties kunt configureren en monitoren kunt bewerken.
 - In OneUptime het recht om workflows te maken, of monitoren als je die weg kiest. In OneUptime Cloud hebben workflows het abonnement **Growth** of hoger nodig.
 
 ## Kiezen hoe OneUptime waarschuwingen ontvangt
@@ -93,9 +93,9 @@ Een [monitor voor inkomende verzoeken](/docs/monitor/incoming-request-monitor) g
 
 Ga naar **Monitoren** en klik op **Monitor maken**. Kies **Inkomende aanvraag** onder **Monitortype**, noem hem `Datadog` en klik op **Volgende**.
 
-### Een incident declareren voor elke waarschuwing
+### Een incident melden voor elke waarschuwing
 
-Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor offline zet. Zet het filter op **Verzoeklichaam**, **Bevat**, `"transition":"Triggered"`. Dit criterium declareert al een incident wanneer het filter overeenkomt. Vul het incident in:
+Open in de stap **Criteria** het eerste criterium, het criterium dat de monitor offline zet. Zet het filter op **Verzoeklichaam**, **Bevat**, `"transition":"Triggered"`. Dit criterium meldt al een incident wanneer het filter overeenkomt. Vul het incident in:
 
 - **Incidenttitel**: `{{requestBody.title}}`.
 - **Incidentbeschrijving**, onder **Beschrijving**: `{{requestBody.body}}`, en daarna `Datadog: {{requestBody.link}}` op een eigen regel.
@@ -140,7 +140,7 @@ De payload hieronder zet `alert_key` op de ID van de Datadog-monitor en de tags 
 
 Open in Datadog de [tegel van de Webhooks-integratie](https://app.datadoghq.com/integrations/webhooks) en installeer die als dat nog niet is gebeurd. Voeg een webhook met deze instellingen toe en sla hem op:
 
-- **Name**: `oneuptime`. Monitors noemen de webhook bij deze naam, als `@webhook-oneuptime`.
+- **Name**: `oneuptime`. Monitoren noemen de webhook bij deze naam, als `@webhook-oneuptime`.
 - **URL**: de URL die je uit OneUptime hebt gekopieerd.
 - **Payload**:
 
@@ -159,7 +159,7 @@ Open in Datadog de [tegel van de Webhooks-integratie](https://app.datadoghq.com/
   }
   ```
 
-### De webhook noemen in je monitors
+### De webhook noemen in je monitoren
 
 Voeg in elke Datadog-monitor die via OneUptime moet oproepen `@webhook-oneuptime` toe aan het meldingsbericht van de monitor, en sla de monitor op. Datadog stuurt dan de waarschuwingen en herstelmeldingen van die monitor naar OneUptime.
 :::
@@ -218,7 +218,7 @@ Open de uitvoering in **Uitvoeringen**. De vermelding `read-event-1` in de **Sta
 :::
 
 :::details De dienst wordt niet opgeroepen
-- Alleen P1- en P2-monitors en monitors zonder prioriteit roepen op. Zie [Prioriteiten en oproepen](#prioriteiten-en-oproepen).
+- Alleen P1- en P2-monitoren en monitoren zonder prioriteit roepen op. Zie [Prioriteiten en oproepen](#prioriteiten-en-oproepen).
 - Een melding voor een waarschuwing die al een incident heeft, roept niemand opnieuw op.
 - Als in het dialoogvenster **Een workflow maken** niemand is gekozen, heeft de workflow geen stap die oproept.
 :::

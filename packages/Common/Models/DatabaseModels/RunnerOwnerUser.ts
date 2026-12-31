@@ -65,8 +65,8 @@ import Permission from "../../Types/Permission";
   tableName: "RunnerOwnerUser",
   singularName: "Runner User Owner",
   pluralName: "Runner User Owners",
-  icon: IconProp.Terminal,
-  tableDescription: "Add users as owners to your runbook agents.",
+  icon: IconProp.Server,
+  tableDescription: "Add users as owners to your Runners.",
 })
 @UniqueColumnsTogether(
   ["runnerId", "userId", "projectId"],

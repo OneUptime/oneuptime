@@ -41,7 +41,7 @@ Cliquez sur **Créer une clé d'ingestion**. La fenêtre a déjà rempli le nom 
 
 La nouvelle clé s'ouvre sur sa propre page. Copiez sa **Clé secrète** : c'est le `YOUR_SERVICE_TOKEN` de la configuration ci-dessous.
 
-![La page d'une clé d'ingestion de télémétrie, avec sa clé secrète](/docs/static/images/TelemetryIngestionKeyView.png)
+![La page de la nouvelle clé, avec « Cliquez pour afficher » entouré sous « Clé secrète »](screen:ingestion-key-server)
 :::
 
 ## Configurer Fluentd
@@ -190,7 +190,7 @@ Cette configuration reçoit des enregistrements par le protocole forward de Flue
 
 Avec `bind 0.0.0.0` et sans section `<security>`, quiconque atteint le port `24224` peut envoyer des logs à OneUptime avec votre clé d'ingestion. Pour recevoir des enregistrements de Fluentd ou de Fluent Bit sur d'autres hôtes, écoutez sur toutes les adresses, demandez à chaque expéditeur une clé partagée et utilisez TLS. Remplacez la section `<source>` de l'exemple complet par :
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf sur cet hôte"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Avec `bind 0.0.0.0` et sans section `<security>`, quiconque atteint le port `242
 
 `cert_path` et `private_key_path` sont un certificat pour le nom de cet hôte, ici `fluentd.example.com`, et sa clé, que l'utilisateur de Fluentd doit pouvoir lire. Fluentd avertit quand la clé n'a pas de phrase secrète ; `private_key_passphrase` en définit une. Remplacez `YOUR_SHARED_KEY` par un secret long et aléatoire, par exemple tiré de `openssl rand -base64 32`, et donnez le même à chaque expéditeur :
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf sur chaque expéditeur"
 <match **>
   @type forward
   transport tls

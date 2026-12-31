@@ -127,7 +127,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.UNRESOLVED_INCIDENT_EPISODES] as Route,
             ),
           },
-          icon: IconProp.Alert,
+          icon: IconProp.BellAlert,
           badgeType: BadgeType.DANGER,
           modelType: IncidentEpisode,
           countQuery: {
@@ -164,7 +164,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_AI_LOGS] as Route,
             ),
           },
-          icon: IconProp.QueueList,
+          icon: IconProp.Bolt,
         },
         {
           link: {
@@ -300,7 +300,7 @@ const DashboardSideMenu: FunctionComponent<ComponentProps> = (
               RouteMap[PageMap.INCIDENTS_SETTINGS_RULES_AUDIT_LOGS] as Route,
             ),
           },
-          icon: IconProp.List,
+          icon: IconProp.ClipboardDocumentList,
         },
       ],
     },

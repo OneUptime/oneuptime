@@ -14,11 +14,12 @@ use std::collections::BTreeMap;
 /// Registers all Wave 4 `#14429` network lifecycle `ModelHooks`:
 /// - `NetworkSiteHooks` (materializedPath, depth, cycle/self-parent/cross-project/type validation, subtree move)
 /// - `NetworkDeviceHooks` (MAC normalization, site default probe, OID limits, monitor-backed guard, policy sync/cleanup)
+/// - `MonitorSiteHooks` (the health of the site a monitor is at follows it)
 /// - `NetworkAlertPolicyHooks` (template, scope and caller checks, a job that syncs a saved policy, cleanup on delete)
 /// - `NetworkDiscoveryScanHooks` (target, probe, credentials and schedule checks, a changed sweep queued again)
 ///
-/// Wire into `ou-domain-core/src/hooks.rs::register_model_hooks_with_billing`:
-/// `crate::network_sites::register_network_hooks(registry)?;`
+/// Without a check of the plans, for tests. `register_model_hooks_with_deps` leaves these hooks out:
+/// the server registers them beside it, with [`register_network_hooks_with_plans`].
 #[cfg(any(test, feature = "testkit"))]
 pub fn register_network_hooks(registry: &mut PgHookRegistry) -> Result<(), HookRegistryError> {
     register_network_hooks_with_plans(registry, Arc::new(MonitorPlanCheck::off()))
@@ -34,6 +35,7 @@ pub fn register_network_hooks_with_plans(
         "NetworkDevice",
         Arc::new(NetworkDeviceHooks::new(Arc::clone(&plans))),
     )?;
+    registry.register_additional("Monitor", Arc::new(MonitorSiteHooks))?;
     registry.register(
         "NetworkAlertPolicy",
         Arc::new(NetworkAlertPolicyHooks::new(plans)),
@@ -104,8 +106,9 @@ fn poll_now(update_by: &mut UpdateBy) {
 }
 
 /// What a device's site is rolled up from besides the status of the device, so that no change of
-/// status tells of a write of it (`ROLLUP_INPUT_KEYS`).
-const ROLLUP_INPUT_COLUMNS: [&str; 2] = ["isArchived", "monitoringMethod"];
+/// status tells of a write of it (`ROLLUP_INPUT_KEYS`). Its monitor is one: at the same site, it
+/// is counted while it is not the device's.
+const ROLLUP_INPUT_COLUMNS: [&str; 3] = ["isArchived", "monitorId", "monitoringMethod"];
 
 /// Whether a probe polls a device at all, once that is not for a monitor to say.
 const IS_POLLED_COLUMNS: [&str; 2] = ["isPollingEnabled", "probeId"];
@@ -245,7 +248,7 @@ fn sites_to_roll_up(update_by: &UpdateBy, before: &[DeviceBefore]) -> Vec<(Uuid,
             .flat_map(|device| [device.site_id, joined].map(|site| (device.project_id, site)))
             .collect();
     }
-    let reaches_all = writes(update_by, &["isArchived"]);
+    let reaches_all = writes(update_by, &["isArchived", "monitorId"]);
     let writes_method = writes(update_by, &["monitoringMethod"]);
     let is_to_monitor = has_monitor_method(&update_by.data);
     before

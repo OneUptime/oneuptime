@@ -56,6 +56,11 @@ import { formatJson } from "../../../Types/Code/JsonSyntax";
 import Color from "../../../Types/Color";
 import DatabaseProperty from "../../../Types/Database/DatabaseProperty";
 import OneUptimeDate from "../../../Types/Date";
+import {
+  getDateDisplayLanguage,
+  getNumberLocale,
+  isEnglishDateLanguage,
+} from "../../../Types/DateLanguage";
 import Dictionary from "../../../Types/Dictionary";
 import BadDataException from "../../../Types/Exception/BadDataException";
 import GenericObject from "../../../Types/GenericObject";
@@ -64,7 +69,10 @@ import IsolatedTextList from "../IsolatedText/IsolatedTextList";
 import PhoneNumberText from "../PhoneNumber/PhoneNumberText";
 import PhoneNumberTextList from "../PhoneNumber/PhoneNumberTextList";
 import { getPhoneNumbersOfValue } from "../../../Types/PhoneNumberDirection";
-import React, { ReactElement, useEffect, useState } from "react";
+import useIsBelowWidth, {
+  PHONE_BELOW_WIDTH_IN_PX,
+} from "../../Utils/UseIsBelowWidth";
+import React, { ReactElement } from "react";
 
 export enum DetailStyle {
   /*
@@ -161,21 +169,8 @@ const Detail: DetailFunction = <T extends GenericObject>(
 ): ReactElement => {
   const { translateString, translateValue } = useTranslateValue();
   const translator: Translator = useTranslator();
-  // Track mobile view for responsive behavior
-  const [isMobile, setIsMobile] = useState<boolean>(false);
-
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < 768); // md breakpoint
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
+  // A phone leaves out the fields marked hideOnMobile, from its first frame on.
+  const isPhone: boolean = useIsBelowWidth(PHONE_BELOW_WIDTH_IN_PX);
 
   type GetMarkdownViewerFunction = (text: string) => ReactElement;
 
@@ -474,7 +469,8 @@ const Detail: DetailFunction = <T extends GenericObject>(
    * An amount, read like the values around it: "$12.50 USD", the number in
    * the value's weight and the currency after it in grey. It was a green box
    * with a coin icon - louder than the card's name - and a zero balance
-   * showed a bare "0" outside it.
+   * showed a bare "0" outside it. Another language writes its number its own
+   * way and names the currency once: "12,50 USD" in German (#22160).
    */
   const getUSDCentsField: GetUSDCentsFieldFunction = (
     usdCents: number | null,
@@ -483,17 +479,20 @@ const Detail: DetailFunction = <T extends GenericObject>(
       return "";
     }
 
-    const formattedAmount: string = (usdCents / 100).toLocaleString("en-US", {
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    });
+    const language: string = getDateDisplayLanguage();
+    const amount: string = (usdCents / 100).toLocaleString(
+      getNumberLocale(language),
+      { minimumFractionDigits: 2, maximumFractionDigits: 2 },
+    );
 
     return (
       <span
         className="inline-flex items-baseline gap-1.5"
         data-testid="detail-usd-value"
       >
-        <span className="font-medium tabular-nums">${formattedAmount}</span>
+        <span className="font-medium tabular-nums">
+          {isEnglishDateLanguage(language) ? `$${amount}` : amount}
+        </span>
         <span className="text-xs font-medium text-gray-500">USD</span>
       </span>
     );
@@ -1302,8 +1301,7 @@ const Detail: DetailFunction = <T extends GenericObject>(
 
   const shownFields: Array<Field<T>> = (props.fields || []).filter(
     (field: Field<T>) => {
-      // Filter out fields with hideOnMobile on mobile devices
-      if (field.hideOnMobile && isMobile) {
+      if (field.hideOnMobile && isPhone) {
         return false;
       }
 

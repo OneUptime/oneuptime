@@ -187,7 +187,7 @@ async function openAccount(page: Page, query: string = ""): Promise<Locator> {
 }
 
 function desktopMenu(page: Page): Locator {
-  return page.locator("aside[role='navigation']");
+  return page.locator("[data-testid='side-menu']");
 }
 
 // The side menu's Recommendations entry, with the count it shows.
@@ -226,6 +226,33 @@ async function showEveryRecommendation(page: Page): Promise<void> {
   await page
     .getByRole("button", { name: /^Show all \d+ recommendations$/ })
     .click();
+}
+
+/*
+ * What stands in place of the list for somebody who may not see monitors,
+ * and that the page asked for none of what a monitor is made with.
+ */
+async function expectNoMonitorsToSee(page: Page): Promise<void> {
+  const note: Locator = page.getByTestId("recommendations-no-access");
+  await expect(note).toBeVisible({ timeout: 60000 });
+  await expect(note).toContainText("Read Monitor");
+  await expect(
+    page.getByText("Recommended Monitors", { exact: true }),
+  ).toBeVisible();
+
+  const read: Array<string> = (await recorded(page)).listRequests.map(
+    (request: { modelName: string }): string => {
+      return request.modelName;
+    },
+  );
+  expect(read).not.toContain("MonitorStatus");
+  expect(read).not.toContain("IncidentSeverity");
+  expect(read).not.toContain("OnCallDutyPolicy");
+}
+
+// What holds a locked button: it takes the pointer and the focus, and says why.
+function lockedBy(button: Locator): Locator {
+  return button.locator("xpath=..");
 }
 
 test.describe("an account's Recommendations", () => {
@@ -532,6 +559,26 @@ test.describe("an account's Recommendations", () => {
   });
 
   /*
+   * A Cloud role brings every page of an account and no monitor to see: the
+   * list says which permission it takes, where the refusal of the first
+   * read used to stand in red (#22175).
+   */
+  test("somebody with a Cloud role alone is told which permission the list takes", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize(LAPTOP);
+    await open(page, `${ACCOUNT}?role=cloud`);
+    await expectNoMonitorsToSee(page);
+    await screenshot(page, "cloud-account-recommendations-no-access-1280");
+
+    await page.setViewportSize(PHONE);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "cloud-account-recommendations-no-access-390");
+  });
+
+  /*
    * A read that fails keeps the page's frame - its title and what it is for
    * - and says why inside it, with Refresh to read it again.
    */
@@ -758,6 +805,71 @@ test.describe("a cloud resource's Recommendations", () => {
         "Low Free Storage and Connections Near the Limit are offered once the account's inventory lists the instance.",
       ),
     ).toBeVisible();
+  });
+
+  /*
+   * Dismiss and Restore take what the monitor does (#22148): for whoever may
+   * only look they are locked and say so, as Create is.
+   */
+  test("a member who may not create monitors sees what was dismissed, and why they may neither dismiss nor restore", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize(LAPTOP);
+    await open(
+      page,
+      `${resourcePage(ORDERS_DB, "recommendations")}?role=viewer&coverage=some`,
+    );
+
+    const cross: Locator = page.getByRole("button", {
+      name: "Dismiss Connections Near the Limit",
+    });
+    await expect(cross).toBeDisabled({ timeout: 60000 });
+    await lockedBy(cross).hover();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "You do not have permission to dismiss suggestions.",
+    );
+    await screenshot(page, "cloud-resource-recommendations-viewer-1280");
+
+    await page.getByTestId("recommendation-stat-Dismissed").click();
+    const restore: Locator = page.getByRole("button", { name: "Restore" });
+    await expect(restore).toBeDisabled();
+    // From the keyboard too: the lock takes the focus the button cannot.
+    await lockedBy(restore).focus();
+    await expect(page.getByRole("tooltip")).toContainText(
+      "You do not have permission to restore suggestions.",
+    );
+
+    await page.setViewportSize(PHONE);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "cloud-resource-recommendations-viewer-390");
+  });
+
+  test("somebody with a Cloud role alone is told which permission the list takes", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await page.setViewportSize(LAPTOP);
+    await open(
+      page,
+      `${resourcePage(WEB_1, "recommendations")}?role=cloud&theme=dark`,
+    );
+    await expectNoMonitorsToSee(page);
+    await screenshot(
+      page,
+      "cloud-resource-recommendations-no-access-1280-dark",
+    );
+
+    await page.setViewportSize(PHONE);
+    await open(
+      page,
+      `${resourcePage(WEB_1, "recommendations")}?role=cloud&lang=fa`,
+    );
+    await expect(page.locator("html")).toHaveAttribute("dir", "rtl");
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "cloud-resource-recommendations-no-access-390-fa");
   });
 
   test("a type with none says so, and points at its Metrics tab", async ({

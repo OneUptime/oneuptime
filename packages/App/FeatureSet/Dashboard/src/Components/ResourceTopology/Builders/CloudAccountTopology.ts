@@ -25,6 +25,7 @@ import {
   getCloudReadingPeriodSeconds,
   readCloudResourceReadings,
 } from "Common/Types/Cloud/CloudResourceHealth";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import ObjectID from "Common/Types/ObjectID";
 import {
   getGlobalTranslator,
@@ -189,8 +190,8 @@ export function getCloudResourceParents(
 
 /*
  * A count as a card shows it: whole under a thousand (one decimal under
- * ten), then "12.4k", "3.1M", "2B". Written as code writes numbers, as
- * every topology's figures are.
+ * ten), then "12.4k", "3.1M", "2B", in the reader's digits and decimal sign
+ * with the scale letter kept, as every topology's figures are ("12,4k").
  */
 export function formatCloudTopologyCount(value: number): string {
   const magnitude: number = Math.abs(value);
@@ -203,12 +204,18 @@ export function formatCloudTopologyCount(value: number): string {
   for (const [size, suffix] of scaled) {
     if (magnitude >= size) {
       const amount: number = value / size;
-      return `${Math.abs(amount) >= 100 ? Math.round(amount) : Math.round(amount * 10) / 10}${suffix}`;
+      return `${formatReaderFigure(
+        Math.abs(amount) >= 100
+          ? Math.round(amount)
+          : Math.round(amount * 10) / 10,
+        { decimals: 1, dropTrailingZeros: true },
+      )}${suffix}`;
     }
   }
 
-  return String(
+  return formatReaderFigure(
     magnitude >= 10 ? Math.round(value) : Math.round(value * 10) / 10,
+    { decimals: 1, dropTrailingZeros: true },
   );
 }
 

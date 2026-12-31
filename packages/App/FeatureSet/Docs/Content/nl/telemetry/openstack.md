@@ -1,6 +1,6 @@
 # OpenStack-agent
 
-De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents, hypervisors, instanties, netwerken, routers, volumes, opslagpools, images en projecten, in elke regio. Hij leest de API's van de cloud met een referentie die u zelf kiest en stuurt wat hij vindt naar OneUptime, waar de cloud verschijnt met zijn regio's, hypervisors en projecten. [OpenStack-monitors](/docs/monitor/openstack-monitor) waarschuwen over wat binnenkomt, en een [sonde](/docs/telemetry/openstack-agentless) kan een cloud verzamelen zonder dat er iets geïnstalleerd hoeft te worden.
+De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents, hypervisors, instanties, netwerken, routers, volumes, opslagpools, images en projecten, in elke regio. Hij leest de API's van de cloud met een referentie die u zelf kiest en stuurt wat hij vindt naar OneUptime, waar de cloud verschijnt met zijn regio's, hypervisors en projecten. [OpenStack-monitoren](/docs/monitor/openstack-monitor) waarschuwen over wat binnenkomt, en een [sonde](/docs/telemetry/openstack-agentless) kan een cloud verzamelen zonder dat er iets geïnstalleerd hoeft te worden.
 
 :::cards
 - [Sonde of agent?](/docs/telemetry/openstack-agentless#sonde-of-agent): Welke u kiest, voor een cloud die met beide kan.
@@ -24,11 +24,11 @@ De OneUptime OpenStack-agent bewaakt een OpenStack-cloud: de services en agents,
 
 De agent bestaat uit twee vastgepinde upstream-programma's en hun configuratie, op één machine: [openstack-exporter](https://github.com/openstack-exporter/openstack-exporter) leest de API's van de cloud en zet ze om in `openstack_*`-reeksen, en een OpenTelemetry Collector vraagt hem om één OpenStack-service tegelijk, voorziet elke reeks van de cloud en regio waar die vandaan komt en stuurt ze naar OneUptime. Er draait niets op uw controllers of compute-nodes, tenzij u het optionele [logboekprofiel](#servicelogboeken) toevoegt, dat hun logboeken leest.
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="Van een cloud naar OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"leest met<br/>uw referentie"| apis
+    collector["Collector"] -->|"één service tegelijk,<br/>elke 2 of 5 minuten"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ Elke OneUptime serveert het installatiescript en de bestanden van de agent voor 
 Kies het niveau dat u hebt gekozen. Elk maakt een application credential aan, dat een `id` en een `secret` toont: het secret wordt maar één keer getoond. Geef het een vervaldatum en nooit `--unrestricted`, want daarmee kan het meer referenties aanmaken.
 
 :::tabs
-@tab Level 1: Full view
+@tab Niveau 1: Volledig zicht
 Maak als admin een project en een account voor de agent aan:
 
 ```bash
@@ -198,7 +198,7 @@ Op de services die een cloud misschien niet draait, verschilt wat elk niveau op 
 Keystone heeft niets nodig. Met de afgestemde regels, `service_type` ingesteld en de API's herstart, werd elke lezing beantwoord met `200` en elke schrijfactie met `401`, op elke release die we vastleggen. De exporter krijgt wat een admin krijgt, behalve Keystones gebruikers en groepen, met opzet. Dat geldt ook voor de services die een cloud misschien niet draait: vastgelegd op DevStack kreeg niveau 1 van elke service die de exporter leest dezelfde reeksen als de referentie van een admin, en elke schrijfactie werd beantwoord met `401`.
 
 Als u die wijziging niet wilt doorvoeren, maak dan dezelfde referentie zonder `--access-rules`: een gewoon admin application credential. Het werkt en het kan schrijven, dus het diagnostische script labelt het als zodanig.
-@tab Level 2: Infrastructure only
+@tab Niveau 2: Alleen infrastructuur
 Maak als admin de rol, een project dat niets bevat en nul quota heeft, en een account aan:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 De rol op een echt project zetten om de volumes en routers ervan te zien laat het account daar ook schrijven, op een cloud waar Cinder `enforce_new_defaults` uit heeft. Het diagnostische script waarschuwt wanneer het project van de referentie iets bevat.
-@tab Level 3: Project view
+@tab Niveau 3: Projectzicht
 Geef een account de gewone rol `reader` op het project en maak daarna, ingelogd als dat account op dat project, de referentie aan:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Zonder Docker
 Op Linux (x86_64 of arm64) met systemd 235 of nieuwer en glibc 2.34 of nieuwer draait het installatiescript de upstream-releases van dezelfde twee programma's als systemd-services. RHEL 8 en verwanten hebben een oudere glibc, waarop de release van de exporter niet kan draaien: het script zegt dat en wijzigt niets, gebruik dus Docker daar.
 
 ```bash
@@ -348,15 +348,11 @@ Open **Producten → Infrastructuur → OpenStack**. De cloud verschijnt onder z
 
 Het **Overzicht** van de cloud zegt of de gegevens OneUptime bereiken, wat het eerst aandacht nodig heeft en hoe elke service het doet:
 
-![Het Overzicht van een OpenStack-cloud: of de gegevens verbonden zijn, de aantallen van wat hij meldt, de mislukte instantie en het mislukte volume die aandacht nodig hebben, en zijn API's, hypervisors, vCPU's, geheugen en opslag](/docs/static/images/OpenStackCloudOverview.png)
+![De bovenkant van het overzicht van een OpenStack-cloud: hij is verbonden maar ongezond, met de aantallen en wat aandacht vraagt, het dringendste eerst](screen:openstack-cloud-overview)
 
-**Hypervisors** zegt wat Nova en Placement op elke compute-host hebben beloofd:
+**Hypervisors** toont elke compute-host met zijn status, zijn aggregates en zijn regio, en wat Nova en Placement erop hebben beloofd: vCPU's, geheugen en schijf.
 
-![De pagina Hypervisors met een compute-host, zijn status, de vCPU's, het geheugen en de schijf die erop zijn toegewezen, zijn aggregates en zijn regio](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanties** toont elke instantie met zijn status in Nova's eigen woorden, zijn project, flavor en hypervisor:
-
-![De pagina Instanties met vijf instanties en hun status, project, flavor, hypervisor en regio, waarvan één in ERROR en één SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanties** toont elke instantie met zijn status in Nova's eigen woorden, zijn project, flavor en hypervisor.
 
 ## Omgevingsvariabelen
 
@@ -737,9 +733,9 @@ De pagina **Topologie** van een cloud tekent hem regio voor regio: beschikbaarhe
 
 Voorbij 5.000 onderdelen leest de kaart wat is mislukt en wat dat meeneemt in plaats van alles, opent op de hosts die zijn mislukt en zegt wat hij heeft weggelaten. **Vraagt aandacht** beperkt hem tot al de rest. [Infrastructuur](/docs/telemetry/topology) tekent de cloud naast uw hosts en clusters.
 
-Met `nova-compute` gestopt op een host wordt de host rood met zijn instanties eronder, en telt de pagina het open incident en de open waarschuwing:
+Met `nova-compute` gestopt op een host toont **Vraagt aandacht** de host in het rood met zijn instanties, en de service die is gestopt:
 
-![De pagina Topologie met nova-compute gestopt: de host is rood en leest Down, zijn instanties staan eronder en hebben aandacht nodig, en één incident en één waarschuwing zijn open](/docs/static/images/OpenStackTopologyComputeDown.png)
+![De pagina Topologie beperkt tot "Vraagt aandacht": de host is rood en uitgevallen, zijn instanties vragen aandacht en nova-compute is uitgevallen](screen:openstack-topology-compute-down)
 
 Het impactgebied van een onderdeel is wat het meeneemt, naar aantal en naar project:
 
@@ -760,13 +756,13 @@ Veel clouds worden voor anderen beheerd. Wanneer een host uitvalt, willen ze pre
 
 ### Een statuspagina in één stap
 
-**Statuspagina maken** toont eerst wat het zal aanmaken, monitor voor monitor, en maakt niets aan totdat u het zegt. Elke regio is een groep, en elke service die de regio draait is een rij: Compute, Networking, Block Storage, Images, Identity en Load Balancing, elk ondersteund door de monitors die zeggen of het werkt. Een service die uw cloud niet draait heeft geen rij.
+**Statuspagina maken** toont eerst wat het zal aanmaken, monitor voor monitor, en maakt niets aan totdat u het zegt. Elke regio is een groep, en elke service die de regio draait is een rij: Compute, Networking, Block Storage, Images, Identity en Load Balancing, elk ondersteund door de monitoren die zeggen of het werkt. Een service die uw cloud niet draait heeft geen rij.
 
 Een monitor die al een rij bewaakt wordt gebruikt zoals hij is, dus één storing opent nog steeds één incident. Op een cloud met meerdere regio's kan een monitor die u voor de hele cloud maakte niet de rij van één regio zijn, omdat een storing elders hem rood zou maken. Die rij krijgt een eigen monitor, die alleen zegt hoe de rij leest, en de uwe blijft het incident openen.
 
 De pagina is privé totdat u anders zegt. Het is een gewone statuspagina: zijn groepen, rijen en wie hem kan lezen staan allemaal op zijn eigen pagina's.
 
-**Doelstellingen aanmaken** maakt één doelstelling per rij, in [Service Level Objectives](/docs/slo/introduction): 99,9% van de laatste 30 dagen, uit de uptime van zijn monitors en, waar een [controle van buitenaf](#de-cloud-van-buitenaf-controleren) aan staat, ook de monitor van die controle. Voer het opnieuw uit en het laat de al gemaakte met rust.
+**Doelstellingen aanmaken** maakt één doelstelling per rij, in [Service Level Objectives](/docs/slo/introduction): 99,9% van de laatste 30 dagen, uit de uptime van zijn monitoren en, waar een [controle van buitenaf](#de-cloud-van-buitenaf-controleren) aan staat, ook de monitor van die controle. Voer het opnieuw uit en het laat de al gemaakte met rust.
 
 ### Wie een incident noemt
 
@@ -799,7 +795,7 @@ Elk bericht gaat hoogstens eenmaal uit. Als een worker halverwege het versturen 
 
 **Privépagina aanmaken**, op de pagina van een project, maakt een privéstatuspagina voor de mensen die dat project gebruiken: een rij voor elke service die het gebruikt, in elke regio waarin het zit. Een rij wordt alleen rood wanneer een storing dat project bereikt, en een aankondiging zegt wat er gebeurde, in dezelfde woorden als een bericht gebruikt.
 
-Niemand kan hem lezen totdat u ze toevoegt onder zijn **Privégebruikers**, en een sessie op de pagina van het ene project leest die van geen ander. De pagina toont alleen monitors van zichzelf, waarop nooit een incident staat, dus er is niets over een ander project te lezen, noch op de pagina noch via zijn API.
+Niemand kan hem lezen totdat u ze toevoegt onder zijn **Privégebruikers**, en een sessie op de pagina van het ene project leest die van geen ander. De pagina toont alleen monitoren van zichzelf, waarop nooit een incident staat, dus er is niets over een ander project te lezen, noch op de pagina noch via zijn API.
 
 ### Gepland werk aan een host of zone
 
@@ -1319,8 +1315,6 @@ workers = 1
 De Nova-chart van OpenStack-Helm zet beide al op 1 en schaalt via pods.
 
 ### Een verzoek traceren
-
-![De pagina Traces van een cloud: wanneer de laatste span aankwam, welke services in een trace hebben gezeten en welke niet, en de opdrachten die een verzoek op deze cloud ondertekenen](/docs/static/images/OpenStackTraces.png)
 
 **Een verzoek traceren**, op de pagina **Traces** van uw cloud, heeft de opdrachten voor deze cloud. Ze vragen om uw sleutel zonder hem te tonen, wat hem uit de geschiedenis van uw shell en de procestabel van de machine houdt:
 

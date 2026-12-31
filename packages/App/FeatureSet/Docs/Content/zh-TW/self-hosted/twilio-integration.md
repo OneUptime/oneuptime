@@ -45,7 +45,7 @@
 1. 前往 **專案設定 > 通知 > 通知管道**，展開 **更多設定**。
 2. 在 **Twilio 設定** 中選擇 **建立 Twilio 設定**。
 3. 輸入名稱，並在 **此帳戶用於** 中選擇該帳戶傳送的內容：**通話與簡訊**、**僅簡訊** 或 **僅通話**。接著輸入 **Twilio 帳戶 SID**、**Twilio 驗證權杖**，以及所選用途需要的號碼：通話需要 **Twilio 主要電話號碼**，**僅簡訊** 需要 **Twilio 簡訊電話號碼**。如有需要，在 **更多欄位** 中為其他國家輸入以逗號分隔的 **Twilio 次要電話號碼**；如果您的號碼無法傳送簡訊，再輸入 **Twilio 簡訊電話號碼**。
-4. 專案的第一個設定會預設開啟 **設為專案預設**，因此傳給專案成員的簡訊和電話（包括值班通知）在儲存後立即透過它傳送。如果這個帳戶只用於狀態頁面或來電，請關閉它。之後新增的設定開關預設關閉：開啟開關，或在該設定列的選單中選擇 **設為專案預設**，即可把這些訊息轉到它上面。省略 `isProjectDefault` 的 API 要求也以同樣方式處理。對於只會接管簡訊或只會接管電話的設定，選單會註明是哪一種： **設為簡訊的專案預設** 或 **設為通話的專案預設**。
+4. 專案的第一個設定會預設開啟 **設為專案預設**，因此傳給專案成員的簡訊和電話（包括待命通知）在儲存後立即透過它傳送。如果這個帳戶只用於狀態頁面或來電，請關閉它。之後新增的設定開關預設關閉：開啟開關，或在該設定列的選單中選擇 **設為專案預設**，即可把這些訊息轉到它上面。省略 `isProjectDefault` 的 API 要求也以同樣方式處理。對於只會接管簡訊或只會接管電話的設定，選單會註明是哪一種： **設為簡訊的專案預設** 或 **設為通話的專案預設**。
 5. 儲存。一個專案有一個簡訊預設設定和一個通話預設設定，因此選擇了 **僅簡訊** 的設定和選擇了 **僅通話** 的設定可以同時作為預設：請參閱 [僅用於簡訊或僅用於通話的帳戶](#僅用於簡訊或僅用於通話的帳戶)。狀態頁面使用明確指派給各個狀態頁面的設定。
 
 > [!IMPORTANT]
@@ -224,8 +224,8 @@ sequenceDiagram
 | --- | --- |
 | 送出簡訊 | 否。不過傳送狀態更新需要回呼。 |
 | 簡單的測試語音電話 | 否。OneUptime 在輸出 API 要求中附帶語音指令。 |
-| 得知值班電話是否有人接聽 | 是。Twilio 會回報每通電話的結束方式，以及接聽的是人還是語音信箱，事件的 Feed 因此能寫出有人未接聽。沒有它，電話也會照常撥出。 |
-| 按 1 確認值班警示 | 是。Twilio 把按鍵輸入送給 OneUptime。 |
+| 得知待命電話是否有人接聽 | 是。Twilio 會回報每通電話的結束方式，以及接聽的是人還是語音信箱，事件的 Feed 因此能寫出有人未接聽。沒有它，電話也會照常撥出。 |
+| 按 1 確認待命警示 | 是。Twilio 把按鍵輸入送給 OneUptime。 |
 | 來電原則 | 是。Twilio 要求通話指令並回報撥號結果。 |
 
 以下是經過 OneUptime Nginx 閘道的外部路徑。預留位置因通知而異：
@@ -234,7 +234,7 @@ sequenceDiagram
 | --- | --- | --- |
 | POST | `/notification/sms/status-callback/:smsLogId/:token` | 簡訊傳送狀態 |
 | POST | `/notification/call/status-callback/:callLogId/:token` | 通話結果 |
-| POST | `/notification/call/amd-callback/:callLogId/:token` | 值班電話是由人還是語音信箱接聽 |
+| POST | `/notification/call/amd-callback/:callLogId/:token` | 待命電話是由人還是語音信箱接聽 |
 | POST | `/api/user-notification-log-timeline/call/gather-input/:itemId?token=...` | 按鍵確認 |
 | POST | `/notification/incoming-call/voice` | 選用：來電指令 |
 | POST | `/notification/incoming-call/dial-status/:callLogId/:callLogItemId` | 選用：來電路由結果 |
@@ -274,8 +274,8 @@ Twilio 一般 webhook 的來源位址會變化，因此不要把 SIP 或媒體 I
 
 :::steps
 1. 在公司網路和 VPN 之外，確認回呼主機名稱解析到公開閘道並提供有效的 TLS 憑證。瀏覽器發出的 GET 無法測試這些 POST 回呼。
-2. 在專案的 Twilio 設定上使用 **發送測試簡訊** 和 **發送測試通話**，並在目的地電話上確認收到。兩者都需要新增 Twilio 設定的權限：**專案擁有者**、**專案管理員**，或自訂角色中的 **Create Call and SMS** 和 **Read Call and SMS**。
-3. 為使用者設定已驗證的簡訊或電話聯絡方式和通知規則，然後觸發一次受控的值班警示。按 1，並在 OneUptime 中確認已被確認。如果您使用來電原則，請撥打設定的號碼，並檢查其路由和通話記錄。
+2. 在專案的 Twilio 設定上使用 **發送測試簡訊** 和 **發送測試通話**，並在目的地電話上確認收到。兩者都需要新增 Twilio 設定的權限：**專案擁有者**、**專案管理員**，或自訂角色中的 **Create Call and SMS** 和 **Read Call and SMS**。一個人每小時可以傳送 20 次測試，包括測試呼叫。
+3. 為使用者設定已驗證的簡訊或電話聯絡方式和通知規則，然後觸發一次受控的待命警示。按 1，並在 OneUptime 中確認已被確認。如果您使用來電原則，請撥打設定的號碼，並檢查其路由和通話記錄。
 4. 在 OneUptime 的[通知日誌](/docs/notifications/notification-logs)和 Twilio 的訊息記錄中確認簡訊的傳送狀態。傳送被接受並不代表已送達；[Twilio 會透過回呼回報之後的狀態變化](https://www.twilio.com/docs/messaging/guides/track-outbound-message-status)。
 :::
 
@@ -318,7 +318,7 @@ Admin Dashboard 也會追蹤整個安裝共用帳戶的簡訊和電話在 Twilio
 ## 後續步驟
 
 :::cards
-- [來電原則](/docs/on-call/incoming-call-policy): 讓來電者透過 Twilio 號碼聯絡到您的值班工程師。
+- [來電原則](/docs/on-call/incoming-call-policy): 讓來電者透過 Twilio 號碼聯絡到您的待命工程師。
 - [升級規則](/docs/on-call/escalation-rules): 決定每一級透過簡訊、電話或其他方式通知誰。
 - [簡訊與電話閘道](/docs/self-hosted/sms-and-call-gateway): 透過您自己的供應商而非 Twilio 傳送簡訊與撥打電話。
 - [SMTP](/docs/emails/smtp): 也透過您自己的郵件伺服器傳送電子郵件。

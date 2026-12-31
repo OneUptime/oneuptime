@@ -7,9 +7,14 @@ import DashboardValueComponent, {
   DashboardValueTrendDirection,
 } from "../../../Types/Dashboard/DashboardComponents/DashboardValueComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
+import {
+  getStatusMonitorArgument,
+  getValueMappingsArgument,
+} from "./DashboardWidgetStateArguments";
 
 const DataSourceSection: ComponentArgumentSection = {
   name: "Data Source",
@@ -41,8 +46,7 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 1,
-      minWidthInDashboardUnits: 1,
+      ...getWidgetMinimumSize(DashboardComponentType.Value),
       arguments: {
         title: "",
         metricQueryConfig: {
@@ -118,7 +122,7 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
 
     componentArguments.push({
       name: "Warning Threshold",
-      description: "Yellow background when value exceeds this",
+      description: "Yellow background from this value up",
       required: false,
       type: ComponentInputType.Number,
       id: "warningThreshold",
@@ -128,13 +132,18 @@ export default class DashboardValueComponentUtil extends DashboardBaseComponentU
 
     componentArguments.push({
       name: "Critical Threshold",
-      description: "Red background when value exceeds this",
+      description: "Red background from this value up",
       required: false,
       type: ComponentInputType.Number,
       id: "criticalThreshold",
       isAdvanced: true,
       section: ThresholdsSection,
     });
+
+    componentArguments.push(
+      getValueMappingsArgument({ sectionOrder: 4 }),
+      getStatusMonitorArgument({ sectionOrder: 5 }),
+    );
 
     return componentArguments;
   }

@@ -131,7 +131,7 @@ postgresOperator:
 helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
-با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید. [Disaster Recovery](/docs/installation/disaster-recovery) says how much each way can lose, and how to rehearse a restore.
+با این زمان‌بندی، هر روز ساعت 03:00 از PostgreSQL پشتیبان گرفته می‌شود. CloudNativePG اسنپ‌شات‌های قدیمی حجم را پاک نمی‌کند، پس آن‌هایی را که دیگر لازم ندارید خودتان پاک کنید. [بازیابی از فاجعه](/docs/installation/disaster-recovery) می‌گوید هر روش ممکن است چقدر داده از دست بدهد و چگونه یک بازیابی را تمرین کنید.
 
 ### به OneUptime از نسخه‌های پشتیبانتان خبر دهید
 
@@ -212,6 +212,24 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 ```
 
 هر درخواست یک POST است که نسخهٔ OneUptime را می‌فرستد و هیچ چیز دیگری را. بالای **سلامت OneUptime** در داشبورد مدیریت نشان می‌دهد آخرین درخواست کی فرستاده شد و آن نشانی چه پاسخی داد.
+
+اگر پروژهٔ مانیتور [در هر درخواست راز را الزامی کند](/docs/monitor/incoming-request-monitor#الزامی-کردن-راز-در-هر-درخواست)، یا سرویس دیگری توکن bearer بخواهد، آن راز را هم تنظیم کنید. از آن پس هر درخواست آن را به شکل `Authorization: Bearer` همراه دارد، و به هیچ نشانی دیگری فرستاده نمی‌شود:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+بدون راز، یا با رازی نادرست، چنین پروژه‌ای پاسخ `401` می‌دهد، و **سلامت OneUptime** آن را نشان می‌دهد.
+
+این URL کلید مانیتور را در خود دارد، پس چارت آن را، مانند راز، در یک Secret نگه می‌دارد، و پادهای OneUptime هر دو را از آنجا می‌خوانند. برای استفاده از یک Secret خودتان به‌جای آن، URL را زیر کلید `heartbeatUrl` و راز را، اگر هست، زیر `heartbeatSecret` در آن بگذارید. سپس فقط نام آن Secret را بنویسید:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
 
 هدف یک مانیتور HTTP را هم `https://<host>/status/health` بگذارید. تا وقتی در **سلامت OneUptime** چیزی به رفع نیاز ندارد `200` پاسخ می‌دهد، و تا وقتی چیزی نیاز دارد، یا OneUptime نمی‌تواند تشخیص دهد، `503`. به ورود نیازی ندارد، پس چیزی بیش از `ok`، `degraded` یا `unknown` نمی‌گوید. `/status/database`، `/status/global-cache` و `/status/analytics-database` تا وقتی PostgreSQL، Valkey و ClickHouse پاسخ می‌دهند `200` پاسخ می‌دهند.
 

@@ -454,13 +454,11 @@ describe("the whole Persian file, old keys included", () => {
   });
 
   test("Persian's baseline counts no string untranslated", () => {
-    const progress: { baseline: { keys: number; untranslated: number } } =
-      readJson<{ baseline: { keys: number; untranslated: number } }>(
-        path.join(DASHBOARD, "i18n/Progress/fa.json"),
-      );
+    const progress: { baseline: { untranslated: number } } = readJson<{
+      baseline: { untranslated: number };
+    }>(path.join(DASHBOARD, "i18n/Progress/fa.json"));
 
     expect(progress.baseline.untranslated).toBe(0);
-    expect(progress.baseline.keys).toBeGreaterThan(50000);
   });
 
   test("the check finds a text set back to English, a key left English, and leaves a kept name alone (control)", () => {
@@ -2220,18 +2218,33 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
     `${LOAD_BALANCER_WITH_HAMZA}|${DISTRIBUTOR}`,
     "g",
   );
+  const A_DISTRIBUTOR: RegExp = /\bdistributors?\b/i;
 
-  // What a docs page says for a load balancer outside fenced code that the glossary does not, each with its line's number.
-  const loadBalancersSpeltOtherwiseOn: (markdown: string) => Array<string> = (
+  /*
+   * What a docs page says for a load balancer outside fenced code that the
+   * glossary does not, each with its line's number. UnifiedPush has
+   * distributors of its own, the apps that receive its pushes: beside an
+   * English line that names one, the word is right.
+   */
+  const loadBalancersSpeltOtherwiseOn: (
     markdown: string,
-  ): Array<string> => {
+    english: string,
+  ) => Array<string> = (markdown: string, english: string): Array<string> => {
+    const englishLines: Array<string> = english.split("\n");
+
     return proseLinesOf(markdown).flatMap(
       ([line, text]: [number, string]): Array<string> => {
-        return (text.match(LOAD_BALANCER_SPELT_OTHERWISE) || []).map(
-          (spelling: string): string => {
-            return `${line}: ${spelling}`;
-          },
+        const namesADistributor: boolean = A_DISTRIBUTOR.test(
+          englishLines[line - 1] ?? "",
         );
+
+        return (text.match(LOAD_BALANCER_SPELT_OTHERWISE) || [])
+          .filter((spelling: string): boolean => {
+            return !(namesADistributor && spelling === DISTRIBUTOR);
+          })
+          .map((spelling: string): string => {
+            return `${line}: ${spelling}`;
+          });
       },
     );
   };
@@ -2239,7 +2252,7 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
   test("the Persian docs spell a load balancer as the Dashboard does: never with the ezafe mark, never as a distributor", () => {
     const found: Array<string> = DOCS_PAGES.flatMap(
       ([page, markdown]: [string, string]): Array<string> => {
-        return loadBalancersSpeltOtherwiseOn(markdown).map(
+        return loadBalancersSpeltOtherwiseOn(markdown, englishPageOf(page)).map(
           (at: string): string => {
             return `${page}:${at}`;
           },
@@ -2268,7 +2281,7 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
     expect(persianPage("monitor/ip-monitor.md")).toContain(LOAD_BALANCER);
   });
 
-  test("the docs check finds a load balancer with the ezafe mark or as a distributor, and leaves fenced code alone (control)", () => {
+  test("the docs check finds a load balancer with the ezafe mark or as a distributor, and leaves fenced code and UnifiedPush's distributors alone (control)", () => {
     expect(
       loadBalancersSpeltOtherwiseOn(
         [
@@ -2278,9 +2291,25 @@ describe("OpenStack's load balancers, floating IPs, pools and shares, in Persian
           LOAD_BALANCER_WITH_HAMZA,
           "```",
           `پراکسی یا یک ${DISTRIBUTOR}${ch(0x654)} بار`,
+          `یک ${DISTRIBUTOR} UnifiedPush`,
+          `یک ${DISTRIBUTOR} پشت یک ${LOAD_BALANCER_WITH_HAMZA}`,
+        ].join("\n"),
+        [
+          "An external load balancer",
+          "A load balancer or load balancers",
+          "```text",
+          "a load balancer",
+          "```",
+          "A proxy or a load balancer",
+          "A UnifiedPush distributor",
+          "A distributor behind a load balancer",
         ].join("\n"),
       ),
-    ).toEqual([`1: ${LOAD_BALANCER_WITH_HAMZA}`, `6: ${DISTRIBUTOR}`]);
+    ).toEqual([
+      `1: ${LOAD_BALANCER_WITH_HAMZA}`,
+      `6: ${DISTRIBUTOR}`,
+      `8: ${LOAD_BALANCER_WITH_HAMZA}`,
+    ]);
   });
 });
 

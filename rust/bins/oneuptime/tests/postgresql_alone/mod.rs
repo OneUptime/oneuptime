@@ -75,9 +75,7 @@ struct Server {
 
 impl Server {
     fn start(settings: &[(&str, String)]) -> TestResult<Self> {
-        let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let port = free.local_addr()?.port();
-        drop(free);
+        let port = ou_runtime::testing::port_of_its_own()?;
         let mut process = Command::new(env!("CARGO_BIN_EXE_oneuptime"))
             .args(["--role", "all", "--port", &port.to_string()])
             .envs(settings.iter().map(|(name, value)| (*name, value)))

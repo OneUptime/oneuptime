@@ -697,17 +697,26 @@ describe("every new user-visible string is translatable", () => {
   );
 
   /*
-   * The superseded keys stay: they are still referenced by the probe and
-   * AI-agent pages and by the older Runner strings elsewhere, and removing a
-   * key from only some files is a parity failure the validator does catch.
+   * "Agent Version" stays beside "Runner Version": the pages of the Docker,
+   * Ceph and VMware agents show it. The sentences that called a Runner a
+   * runbook agent are gone from every language: no page said them (#22161).
    */
-  test("the pre-existing runbook-agent keys are untouched", () => {
-    const en: Record<string, string> = readLocale("en");
+  test.each(LOCALE_CODES)(
+    "%s.json keeps the agents' version, and no sentence about a runbook agent",
+    (code: string) => {
+      const locale: Record<string, string> = readLocale(code);
 
-    expect(en["Here are more details for this runbook agent."]).toBeDefined();
-    expect(en["No runbook agents."]).toBeDefined();
-    expect(en["Agent Version"]).toBe("Agent Version");
-  });
+      expect(locale["Agent Version"]).toBeTruthy();
+
+      for (const gone of [
+        "Here are more details for this runbook agent.",
+        "Here is more details on the connection status for this runbook agent.",
+        "No runbook agents.",
+      ]) {
+        expect({ gone, text: locale[gone] }).toEqual({ gone, text: undefined });
+      }
+    },
+  );
 });
 
 describe("the status labels reuse the existing translations", () => {

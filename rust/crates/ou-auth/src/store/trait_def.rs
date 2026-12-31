@@ -71,15 +71,16 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<bool, AuthError>;
     /// [`IdentityStore::set_password_and_end_sessions`] of a password no registration token is
     /// spent for, with `told` queued in the same write: the email that tells the account's owner.
+    /// Returns `false` if a reset-password token was being consumed and had already been used or
+    /// expired concurrently.
     async fn set_password_and_tell(
         &self,
         read: &UserRecord,
         changed: &UserRecord,
         _told: Option<&JobWithRecord>,
-    ) -> Result<(), AuthError> {
+    ) -> Result<bool, AuthError> {
         self.set_password_and_end_sessions(read, changed, None)
             .await
-            .map(|_| ())
     }
     /// Whether anybody has ever signed in to `user_id`'s account, a session that has ended
     /// since included.
@@ -141,8 +142,6 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
     ) -> Result<Option<ConfirmedEmailChange>, AuthError> {
         self.confirm_user_email_change(user_id, new_email).await
     }
-    /// Returns `true` when `user_id` has at least one pending (unaccepted) team invitation.
-    async fn has_pending_team_invitation(&self, user_id: &str) -> Result<bool, AuthError>;
     /// Stores `user_id`'s password again as `hash` with `salt`, if it is still
     /// `stored_hash` with `stored_salt`, as Node's `verifyHashedColumnValue`
     /// stores a password proved under an old hash: one UPDATE that runs no
@@ -504,6 +503,25 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
 
     /// Reseller lookup.
     async fn find_reseller(&self, reseller_id: &str) -> Result<Option<ResellerRecord>, AuthError>;
+
+    /// Upgrades a reseller's stored password hash in-place when a legacy plaintext row
+    /// authenticates successfully.
+    async fn update_reseller_password(
+        &self,
+        _reseller_id: &str,
+        _new_password: &str,
+    ) -> Result<(), AuthError> {
+        Ok(())
+    }
+
+    /// Reads the stored `StatusPage.masterPassword` hash when master-password protection is
+    /// enabled, used exclusively to validate the `pwv` version tag on master-password cookies.
+    async fn find_status_page_master_password_hash(
+        &self,
+        _status_page_id: &str,
+    ) -> Result<Option<String>, AuthError> {
+        Ok(None)
+    }
 
     /// Private resource (StatusPage / Dashboard / Form) lookups & session management.
     async fn find_private_resource(

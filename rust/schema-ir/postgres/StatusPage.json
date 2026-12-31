@@ -3841,6 +3841,68 @@
       "volatile": true
     },
     {
+      "name": "sendReportsToNewSubscribers",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "true",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": {
+        "create": "Growth",
+        "read": "Free",
+        "update": "Growth"
+      },
+      "description": "Whether a new email subscriber gets this status page's reports when nobody chooses for them. Each subscriber can change it for themselves, and those who are subscribed already keep what they have.",
+      "title": "Send Reports to New Subscribers",
+      "defaultOnCreate": true,
+      "documentedDefault": "true"
+    },
+    {
       "name": "sendSubscriberNotifications",
       "sqlType": "boolean",
       "columnType": "Boolean",
@@ -3897,6 +3959,175 @@
       "title": "Send Notifications to Subscribers",
       "defaultOnCreate": true,
       "documentedDefault": "true"
+    },
+    {
+      "name": "serviceHours",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "When the services on this status page are promised to work: daily or weekly windows, in the same form as an on-call schedule layer's restriction times, read in the time zone of the service hours. Only this time counts for the uptime the page shows, its percentages and daily bars, and for its report. Incidents, their updates and the current status show around the clock. Empty: around the clock.",
+      "title": "Service Hours"
+    },
+    {
+      "name": "serviceHoursHolidayCalendarId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The ID of a holiday calendar whose holidays are outside the service hours: nothing on them counts. Empty: the service hours of every day count.",
+      "title": "Service Hours Holiday Calendar ID"
+    },
+    {
+      "name": "serviceHoursTimezone",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {
+          "name": "projectId"
+        }
+      ],
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The IANA time zone the service hours are in: Europe/London. Written without the service hours, a new zone keeps them on its clock: 09:00 to 17:00 stays 09:00 to 17:00, on the same days.",
+      "title": "Service Hours Timezone",
+      "example": "Europe/London"
     },
     {
       "name": "showAnnouncementHistoryInDays",
@@ -5628,6 +5859,46 @@
       }
     },
     {
+      "propertyName": "serviceHoursHolidayCalendar",
+      "relationType": "many-to-one",
+      "targetTable": "HolidayCalendar",
+      "joinColumn": "serviceHoursHolidayCalendarId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "SET NULL",
+      "description": "The holiday calendar whose holidays are outside the service hours.",
+      "title": "Service Hours Holiday Calendar",
+      "manyToOneRelationColumn": "serviceHoursHolidayCalendarId",
+      "accessControl": {
+        "create": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "CreateProjectStatusPage"
+        ],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "StatusPageViewer",
+          "ReadProjectStatusPage"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "StatusPageAdmin",
+          "StatusPageMember",
+          "EditProjectStatusPage"
+        ]
+      }
+    },
+    {
       "propertyName": "smtpConfig",
       "relationType": "many-to-one",
       "targetTable": "ProjectSMTPConfig",
@@ -5833,6 +6104,10 @@
     "theme",
     "visualTheme",
     "downtimeMonitorStatuses",
+    "serviceHours",
+    "serviceHoursTimezone",
+    "serviceHoursHolidayCalendar",
+    "serviceHoursHolidayCalendarId",
     "forms",
     "subscriberTimezones",
     "isReportEnabled",
@@ -5842,6 +6117,7 @@
     "reportDataInDays",
     "reportPeriodType",
     "reportTimezone",
+    "sendReportsToNewSubscribers",
     "showOverallUptimePercentOnStatusPage",
     "overallUptimePercentPrecision",
     "subscriberEmailNotificationFooterText",

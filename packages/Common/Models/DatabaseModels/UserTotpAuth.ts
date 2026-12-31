@@ -56,6 +56,7 @@ class UserTotpAuth extends BaseModel {
   })
   @TableColumn({
     secret: true,
+    encrypted: true,
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: false,
     title: "TOTP Auth Secret",
@@ -70,6 +71,7 @@ class UserTotpAuth extends BaseModel {
   })
   @TableColumn({
     secret: true,
+    encrypted: true,
     type: TableColumnType.VeryLongText,
     canReadOnRelationQuery: false,
     title: "TOTP Auth OTP URL",

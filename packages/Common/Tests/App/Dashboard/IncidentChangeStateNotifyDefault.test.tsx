@@ -265,7 +265,6 @@ const renderHeader: (
     <ChangeIncidentState
       incidentId={new ObjectID(INCIDENT_ID)}
       eventNumber="INC-42"
-      title="Checkout latency above 2s"
       eventStartsAt={START}
       onActionComplete={jest.fn<() => void>()}
       notifyStatusPageSubscribersByDefault={
@@ -277,10 +276,7 @@ const renderHeader: (
 
 const waitForHeader: () => Promise<HTMLElement> =
   async (): Promise<HTMLElement> => {
-    return screen.findByRole("heading", {
-      level: 2,
-      name: "Checkout latency above 2s",
-    });
+    return screen.findByTestId("event-header");
   };
 
 const lastModalProps: () => StateChangeModalProps =
@@ -323,8 +319,8 @@ const clickResolve: OpenModalFunction = (): void => {
   fireEvent.click(document.getElementById("incident-resolve-btn")!);
 };
 
-const chooseInvestigatingFromMoreActions: OpenModalFunction = (): void => {
-  fireEvent.click(screen.getByRole("button", { name: "More actions" }));
+const chooseInvestigatingFromStateMenu: OpenModalFunction = (): void => {
+  fireEvent.click(screen.getByRole("button", { name: "Change State" }));
 
   const choice: HTMLElement | undefined = Array.from(
     screen.getByRole("menu").querySelectorAll<HTMLElement>('[role="menuitem"]'),
@@ -337,7 +333,7 @@ const chooseInvestigatingFromMoreActions: OpenModalFunction = (): void => {
     });
 
   if (!choice) {
-    throw new Error("Investigating is not offered under More actions");
+    throw new Error("Investigating is not in the main button's menu");
   }
 
   fireEvent.click(choice);
@@ -361,8 +357,8 @@ const OPEN_CASES: Array<OpenCase> = [
     resolves: true,
   },
   {
-    label: "a state from More actions",
-    open: chooseInvestigatingFromMoreActions,
+    label: "a state from the main button's menu",
+    open: chooseInvestigatingFromStateMenu,
     expectedTitle: "Mark Incident as Investigating",
     expectedStateId: INVESTIGATING_STATE_ID,
     resolves: false,
@@ -781,7 +777,6 @@ describe("ChangeIncidentState: the default follows the page", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(INCIDENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={false}
@@ -829,7 +824,6 @@ describe("ChangeIncidentState on a private incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(INCIDENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         isPrivate={isPrivate}
@@ -982,7 +976,7 @@ describe("ChangeIncidentState on a private incident", () => {
     renderPrivateHeader(false, true);
     await waitForHeader();
 
-    chooseInvestigatingFromMoreActions();
+    chooseInvestigatingFromStateMenu();
 
     const props: StateChangeModalProps = lastModalProps();
 
@@ -1004,7 +998,6 @@ describe("ChangeIncidentState on a private incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(INCIDENT_ID)}
         eventNumber="INC-42"
-        title="Checkout latency above 2s"
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         isPrivate={true}

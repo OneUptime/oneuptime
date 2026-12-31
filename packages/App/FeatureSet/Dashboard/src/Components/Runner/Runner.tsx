@@ -31,7 +31,7 @@ const RunnerElement: FunctionComponent<ComponentProps> = (
       >
         <RecordLinkName
           name={props.runner.name}
-          icon={props.showIcon ? IconProp.Terminal : undefined}
+          icon={props.showIcon ? IconProp.Server : undefined}
         />
       </AppLink>
     );

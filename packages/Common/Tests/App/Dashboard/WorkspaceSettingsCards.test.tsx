@@ -1107,6 +1107,7 @@ describe("User Settings > Microsoft Teams", () => {
     expect(open.mock.calls[0]).toEqual([
       `https://teams.microsoft.com/l/app/${TEAMS_CLIENT_ID}`,
       "_blank",
+      "noopener,noreferrer",
     ]);
     expect(deleteItemMock).not.toHaveBeenCalled();
   });

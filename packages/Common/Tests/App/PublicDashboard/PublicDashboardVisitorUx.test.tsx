@@ -8,7 +8,7 @@ import {
   waitFor,
 } from "@testing-library/react";
 import fs from "fs";
-import { createInstance, i18n } from "i18next";
+import i18next, { createInstance, i18n } from "i18next";
 import path from "path";
 import React, { ReactElement } from "react";
 import { I18nextProvider, initReactI18next } from "react-i18next";
@@ -100,6 +100,31 @@ jest.mock(
   },
 );
 
+// The widgets' words, from the Dashboard's own files, without importing 5 MB.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Utils/I18nLocaleLoader",
+  () => {
+    const { readDashboardLocale: readLocaleFile } = jest.requireActual(
+      "../../Helpers/DashboardLocales",
+    ) as { readDashboardLocale: (language: string) => Record<string, string> };
+
+    return {
+      __esModule: true,
+      isLazyLoadableLanguageCode: (language: string): boolean => {
+        return language !== "en";
+      },
+      loadLocale: async (
+        language: string,
+      ): Promise<{
+        resource: Record<string, string>;
+        noBreakSpacesSet: boolean;
+      }> => {
+        return { resource: readLocaleFile(language), noBreakSpacesSet: true };
+      },
+    };
+  },
+);
+
 jest.mock("../../../UI/Components/Date/RangeStartAndEndDateView", () => {
   return {
     __esModule: true,
@@ -129,7 +154,10 @@ import {
   LANGUAGE_SWITCHER_TEST_ID,
   getLanguageChoiceTestId,
 } from "../../../../App/FeatureSet/PublicDashboard/src/Components/LanguageSwitcher";
-import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "../../../../App/FeatureSet/PublicDashboard/src/Utils/i18n";
+// The page's own set-up, which the language switcher switches.
+import "../../../../App/FeatureSet/PublicDashboard/src/Utils/i18n";
+import { PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY } from "../../../Types/Dashboard/DashboardLanguage";
+import { readDashboardLocale } from "../../Helpers/DashboardLocales";
 
 const DASHBOARD_ID: ObjectID = new ObjectID(
   "11111111-1111-4111-8111-111111111111",
@@ -370,12 +398,12 @@ describe("Public Dashboard localized toolbar and LanguageSwitcher", () => {
   test("translates toolbar labels and switches language via LanguageSwitcher", async () => {
     apiPostMock.mockResolvedValue(successDashboardResponse());
 
-    const i18nInstance: i18n = await createI18nForTest("en");
     const german: Record<string, string> = readLocale("de");
 
+    // The page's own instance: the one its switcher switches.
     await act(async () => {
       render(
-        <I18nextProvider i18n={i18nInstance}>
+        <I18nextProvider i18n={i18next}>
           <DashboardViewPage dashboardId={DASHBOARD_ID} />
         </I18nextProvider>,
       );
@@ -407,9 +435,21 @@ describe("Public Dashboard localized toolbar and LanguageSwitcher", () => {
     expect(
       window.localStorage.getItem(PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY),
     ).toBe("de");
-    expect(
-      screen.getByTestId(PUBLIC_FULLSCREEN_BUTTON_TEST_ID),
-    ).toHaveAttribute("aria-label", german["Full Screen"]);
+    await waitFor(() => {
+      expect(
+        screen.getByTestId(PUBLIC_FULLSCREEN_BUTTON_TEST_ID),
+      ).toHaveAttribute("aria-label", german["Full Screen"]);
+    });
+
+    // The board's widgets change with it: their words came first (#22102).
+    expect(i18next.t("No incidents found")).toBe(
+      readDashboardLocale("de")["No incidents found"],
+    );
+    expect(document.documentElement.lang).toBe("de");
+
+    await act(async () => {
+      await i18next.changeLanguage("en");
+    });
   });
 
   test("all 18 PublicDashboard locales translate the new error and toolbar strings", () => {

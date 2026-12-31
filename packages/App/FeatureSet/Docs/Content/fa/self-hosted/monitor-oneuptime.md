@@ -96,6 +96,7 @@ OneUptime خودش `/v1/traces`، `/v1/metrics` و `/v1/logs` را به نقطه
 | — | `openTelemetryExporter.existingSecret.name` | یک Secret از خودتان که سرآیندها را نگه می‌دارد، تا هیچ مشخصات پادی آن‌ها را در خود نداشته باشد |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` برای یک پروژهٔ OneUptime؛ خالی، یعنی مجموع‌های جاری، برای Prometheus و بیشتر بک‌اندهای دیگر |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | سهم درخواست‌ها، کارها و اجراهای زمان‌بندی‌شده‌ای که ترِیس‌هایشان فرستاده می‌شود، از `0` تا `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | با `true`، متریک‌های اجراهای گردش کار خود گردش کار را هم نام می‌برند، با `workflow.id` و `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | پورت نقطه پایانی Prometheus: [Prometheus و Grafana](#prometheus-و-grafana) را ببینید |
 
 ## به کجا بفرستید
@@ -131,7 +132,7 @@ Prometheus متریک‌های OneUptime را به یکی از دو روش می�
 - **آن‌ها را اسکرپ می‌کند.** هر سرویس OneUptime متریک‌هایش را در قالب Prometheus در `/metrics` ارائه می‌دهد، روی پورتی که `OPENTELEMETRY_PROMETHEUS_PORT` نام می‌برد (`metrics.prometheus` در چارت Helm). چارت می‌تواند یک ServiceMonitor، هشدارهای زیر و یک داشبورد Grafana اضافه کند. این روش به هیچ نقطه پایانی OTLP نیاز ندارد.
 - **OneUptime آن‌ها را می‌فرستد.** Prometheus 3 را با `--web.enable-otlp-receiver` اجرا کنید، و نقطه پایانی OneUptime را روی `http://prometheus:9090/api/v1/otlp`، سرآیندهایش را روی `none` و زمان‌مندی متریک‌ها را خالی بگذارید. آن‌گاه Prometheus واحد هر متریک را به نامش اضافه می‌کند، `http_server_request_duration_milliseconds_bucket` برای `http.server.request.duration`، و نام گِیجی با واحد `1` به `_ratio` ختم می‌شود. برچسب `job` هر متریک نام سرویس است. هشدارها و داشبورد زیر نام‌های اسکرپ‌شده را می‌خوانند: برای خواندن آن‌ها به این روش، واحد را به هر نام اضافه کنید.
 
-نام‌های اسکرپ‌شده همان نام‌های متریک‌ها هستند با `_` به‌جای هر `.`. نام یک شمارنده به `_total` ختم می‌شود، یک هیستوگرام `_bucket`، `_sum` و `_count` است، و واحد در نام نیست: `worker.job.count` همان `worker_job_count_total` است، و `http.server.request.duration` همان `http_server_request_duration_bucket`. ویژگی‌های هر متریک برچسب‌های آن هستند، آن‌ها هم با `_` به‌جای `.`. `target_info` ویژگی‌های خود سرویس را نگه می‌دارد، مانند `service_name`. شمارنده‌ها و هیستوگرام‌ها، هر چه زمان‌مندی متریک‌ها بگوید، مجموع‌های جاری‌اند. هر متریک در هر سرویس حداکثر ۵٬۰۰۰ سری نگه می‌دارد، همان‌طور که ارسال OTLP نگه می‌دارد. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+نام‌های اسکرپ‌شده همان نام‌های متریک‌ها هستند با `_` به‌جای هر `.`. نام یک شمارنده به `_total` ختم می‌شود، یک هیستوگرام `_bucket`، `_sum` و `_count` است، و واحد در نام نیست: `worker.job.count` همان `worker_job_count_total` است، و `http.server.request.duration` همان `http_server_request_duration_bucket`. ویژگی‌های هر متریک برچسب‌های آن هستند، آن‌ها هم با `_` به‌جای `.`. `target_info` ویژگی‌های خود سرویس را نگه می‌دارد، مانند `service_name`. شمارنده‌ها و هیستوگرام‌ها، هر چه زمان‌مندی متریک‌ها بگوید، مجموع‌های جاری‌اند. هر متریک در هر سرویس حداکثر ۵٬۰۰۰ سری نگه می‌دارد، همان‌طور که ارسال OTLP نگه می‌دارد. آنچه پس از آن‌ها می‌آید در یک سری دیگر شمرده می‌شود، `otel_metric_overflow="true"` (`otel.metric.overflow` در OTLP)، پس مجموع‌ها درست می‌مانند. هر سرویس این سری‌ها را تا راه‌اندازی دوباره‌اش در حافظه نگه می‌دارد، چه صادرکننده‌ای باشد و چه نباشد.
 
 این پورت هرگز عمومی نیست. چارت Helm آن را از راه یک Service از نوع ClusterIP مخصوص هر بار کاری، `<release>-<workload>-metrics`، ارائه می‌دهد که هیچ ingress، مسیر Gateway یا LoadBalancer آن را ارائه نمی‌دهد. Docker Compose هیچ پورتی برای آن منتشر نمی‌کند.
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 همهٔ متریک‌هایی که OneUptime دربارهٔ خودش ثبت می‌کند، بر اساس آنچه می‌سنجند. نام‌ها نام‌های OpenTelemetry هستند؛ در نام‌های اسکرپ‌شده، هر `.` یک `_` است، مانند [Prometheus و Grafana](#prometheus-و-grafana). یک شمارنده فقط بالا می‌رود: نرخ آن را بخوانید. یک هیستوگرام مقدارها را در باکت‌ها می‌شمارد: صدک‌هایش را بخوانید. یک گِیج، و یک شمارنده بالا-پایین، مقداری است همان‌طور که اکنون هست؛ در قالب Prometheus، یک شمارنده بالا-پایین یک گِیج است.
 
-هر ویژگی یکی از چند مقدار معدود را می‌گیرد، مانند نام یک صف یا الگوی یک مسیر، و هرگز یک شخص یا یک رکورد را. استثناها `oneuptime.telemetry.ingest.dropped.count` هستند، که پروژه و فیلتر حذف را نام می‌برد، و متریک‌های اعلان، که یک کانال سفارشی را نام می‌برند. هر متریک ویژگی‌های خود سرویس را هم دارد: `service.name`، و در Kubernetes پاد، فضای نام و گره آن.
+هر ویژگی یکی از چند مقدار معدود را می‌گیرد، مانند نام یک صف یا الگوی یک مسیر، و هرگز یک شخص یا یک رکورد را. استثناها `oneuptime.telemetry.ingest.dropped.count` هستند، که پروژه و فیلتر حذف را نام می‌برد، و متریک‌های اعلان، که یک کانال سفارشی را نام می‌برند. تا وقتی `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` برابر `true` است، متریک‌های اجراهای گردش کار خود گردش کار را هم نام می‌برند، پس نام گردش‌های کار همهٔ پروژه‌های این OneUptime را در خود دارند، با یک سری برای هر کدام. هر متریک ویژگی‌های خود سرویس را هم دارد: `service.name`، و در Kubernetes پاد، فضای نام و گره آن.
 
 یک متریک وقتی ظاهر می‌شود که OneUptime نخستین بار آن را ثبت کند: متریک یک پراب فقط در پراب‌ها، و متریک یک کار وقتی کاری اجرا شود.
 
@@ -342,7 +343,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 ### درخواست‌های HTTP
 
-هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+هر درخواستی که یک سرور OneUptime پاسخ می‌دهد، و هر درخواستی که به سرور دیگری می‌فرستد. `http.route` الگوی مسیر است، مانند `/api/monitor/:id`، یا `unmatched` برای درخواستی که هیچ مسیری آن را نگرفت: هرگز خود نشانی نیست. `http.request.method` یکی از متدهای HTTP است، یا `_OTHER`.
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ PostgreSQL، ClickHouse و Valkey خود OneUptime. `db.system.name` پایگا�
 
 | متریک | نوع | واحد | ویژگی‌ها | آنچه می‌سنجد |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | شمارنده | `1` | `outcome`، `mode` | اجراهای گردش کار، بر اساس `outcome` و `mode` |
-| `oneuptime.workflow.run.duration` | هیستوگرام | `ms` | `outcome`، `mode` | هر اجرا چقدر طول کشید |
+| `oneuptime.workflow.run.count` | شمارنده | `1` | `outcome`، `mode`، `workflow.id`، `workflow.name` | اجراهای گردش کار، بر اساس `outcome` و `mode`، و وقتی [روشن](#تنظیمات) باشد بر اساس خود گردش کار |
+| `oneuptime.workflow.run.duration` | هیستوگرام | `ms` | `outcome`، `mode`، `workflow.id`، `workflow.name` | هر اجرا چقدر طول کشید |
 | `oneuptime.workflow.component.count` | شمارنده | `1` | `workflow.component.id`، `outcome` | اجزای گردش کار که اجرا شدند، بر اساس `workflow.component.id` و `outcome` |
 | `oneuptime.workflow.component.duration` | هیستوگرام | `ms` | `workflow.component.id`، `outcome` | هر کدام چقدر طول کشید |
 | `oneuptime.runbook.execution.count` | شمارنده | `1` | `outcome` | اجراهای رانبوک، بر اساس `outcome` |

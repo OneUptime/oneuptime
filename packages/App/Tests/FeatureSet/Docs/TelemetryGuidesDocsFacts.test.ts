@@ -59,9 +59,42 @@ function numbersIn(line: string): Array<string> {
   return line.match(/\d+/g) || [];
 }
 
+/*
+ * The guides that have the reader create an ingestion key, each with the shot
+ * of that key's page: a collector sends with a Server key, a web page with a
+ * Browser key, and the browser guide says never to mix them up.
+ */
+const KEY_PAGE_SHOTS: ReadonlyArray<[string, string]> = [
+  ["telemetry/open-telemetry", "ingestion-key-server"],
+  ["telemetry/fluentd", "ingestion-key-server"],
+  ["telemetry/fluentbit", "ingestion-key-server"],
+  ["telemetry/serilog", "ingestion-key-server"],
+  ["telemetry/profiles", "ingestion-key-server"],
+  ["rum/browser-setup", "ingestion-key-browser"],
+];
+
 describe.each(DOCS_LANGUAGES)(
   "The telemetry guides, in %s",
   (language: string) => {
+    test.each(KEY_PAGE_SHOTS)(
+      "%s shows the page of the key it has the reader create, and where its secret waits",
+      (page: string, shot: string) => {
+        const picture: string = lineOf(
+          language,
+          page,
+          (line: string): boolean => {
+            return line.includes("](screen:ingestion-key-");
+          },
+        );
+
+        expect(picture).toContain(`](screen:${shot})`);
+
+        for (const label of ["Click to reveal", "Secret Key"]) {
+          expect(picture).toContain(drawnDashboardLabel(language, label));
+        }
+      },
+    );
+
     test("the Python device keeps its connection alive, and signs off when it ends", () => {
       const example: string = PYTHON_EXAMPLE.exec(
         readPage(language, "telemetry/iot-devices"),
@@ -122,6 +155,13 @@ describe.each(DOCS_LANGUAGES)(
 
       expect(text).toContain(bold(language, "More fields"));
       expect(text).not.toContain(bold(language, "Advanced"));
+    });
+
+    // Eleven pages quoted it in English while the key's page drew it so (#21832).
+    test("a key that is turned off reads the status its own page draws", () => {
+      expect(readPage(language, "telemetry/ingestion-keys")).toContain(
+        bold(language, "Disabled — telemetry refused"),
+      );
     });
 
     test("a profile's samples are a count", () => {

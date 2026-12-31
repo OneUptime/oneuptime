@@ -1,6 +1,10 @@
 import DashboardChartType from "../../../Types/Dashboard/Chart/ChartType";
 import DashboardBaseComponent from "../../../Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import { DataSourceValueReduce } from "../../../Types/Dashboard/DashboardComponents/DashboardDataSourceValueComponent";
+import {
+  DashboardValueMapping,
+  DashboardValueMappingMatch,
+} from "../../../Types/Dashboard/DashboardValueMapping";
 import DashboardVariable, {
   DashboardVariableType,
 } from "../../../Types/Dashboard/DashboardVariable";
@@ -70,6 +74,10 @@ import {
   getGrafanaPanelUnit,
   scaleQuery,
 } from "./GrafanaUnits";
+import {
+  GrafanaValueMappings,
+  convertGrafanaValueMappings,
+} from "./GrafanaValueMappings";
 
 /*
  * A GRAFANA DASHBOARD, AS A ONEUPTIME DASHBOARD (issue #7697).
@@ -168,7 +176,7 @@ export const PANEL_BAR_GAUGE_AS_TABLE: string = translationKey(
 );
 
 export const PANEL_PIE_FROM_CHART: string = translationKey(
-  "Grafana's {{type}} panel is drawn as OneUptime's {{chart}} chart.",
+  "Grafana's {{type}} panel is drawn as OneUptime's {{chart}}.",
 );
 
 export const PANEL_ROW_FOLDED: string = translationKey(
@@ -1152,9 +1160,34 @@ const readReducer: (panel: ImportObject) => {
   };
 };
 
-// The notes every panel gets: repeats, transformations, overrides, mappings.
-const panelNotes: (panel: ImportObject) => Array<ImportNote> = (
+/*
+ * Whether a panel shows some of its values as text. That no value reads as
+ * some words is not said of a widget without a place for them.
+ */
+const hasValueMappings: (panel: ImportObject) => boolean = (
   panel: ImportObject,
+): boolean => {
+  const { mappings, isWhole }: GrafanaValueMappings =
+    convertGrafanaValueMappings({ panel, multiplyBy: 1 });
+
+  return (
+    !isWhole ||
+    mappings.some((mapping: DashboardValueMapping): boolean => {
+      return mapping.match !== DashboardValueMappingMatch.NoData;
+    })
+  );
+};
+
+/*
+ * The notes every panel gets: repeats, transformations, overrides, and its
+ * value mappings, unless its widget keeps them.
+ */
+const panelNotes: (
+  panel: ImportObject,
+  keepsValueMappings?: boolean,
+) => Array<ImportNote> = (
+  panel: ImportObject,
+  keepsValueMappings: boolean = false,
 ): Array<ImportNote> => {
   const notes: Array<ImportNote> = [];
   const repeat: string = textField(panel, "repeat");
@@ -1226,20 +1259,7 @@ const panelNotes: (panel: ImportObject) => Array<ImportNote> = (
     notes.push({ kind: ImportNoteKind.Info, text: PANEL_STYLE_OVERRIDES });
   }
 
-  // Value mappings, but for the usual "no value reads N/A".
-  const mappings: Array<unknown> = arrayField(
-    objectField(objectField(panel, "fieldConfig"), "defaults"),
-    "mappings",
-  ).filter((mapping: unknown): boolean => {
-    const object: ImportObject | undefined = asObject(mapping);
-    const options: ImportObject | undefined = objectField(object, "options");
-    return !(
-      textField(object, "type") === "special" &&
-      ["null", "nan", "null+nan"].includes(textField(options, "match"))
-    );
-  });
-
-  if (mappings.length > 0) {
+  if (!keepsValueMappings && hasValueMappings(panel)) {
     notes.push({
       kind: ImportNoteKind.Approximation,
       text: PANEL_VALUE_MAPPINGS,
@@ -1584,7 +1604,24 @@ const convertPanel: (data: {
     });
   }
 
-  const notes: Array<ImportNote> = [...panelNotes(panel), ...converted.notes];
+  // An old singlestat drawn as a gauge says so, with its range.
+  const legacyGauge: ImportObject | undefined =
+    type === "singlestat" ? objectField(panel, "gauge") : undefined;
+  const isLegacyGauge: boolean = booleanField(legacyGauge, "show") === true;
+
+  // A Value widget has value mappings of its own (issue #22006).
+  const valueMappings: GrafanaValueMappings = convertGrafanaValueMappings({
+    panel,
+    multiplyBy: unit.multiplyBy,
+  });
+  const keepsValueMappings: boolean =
+    valueMappings.isWhole &&
+    (type === "stat" || (type === "singlestat" && !isLegacyGauge));
+
+  const notes: Array<ImportNote> = [
+    ...panelNotes(panel, keepsValueMappings),
+    ...converted.notes,
+  ];
 
   if (unit.note) {
     notes.push(unit.note);
@@ -1640,7 +1677,8 @@ const convertPanel: (data: {
       notes.push({
         kind: ImportNoteKind.Approximation,
         text: PANEL_PIE_FROM_CHART,
-        values: { type, chart: chart.chartType },
+        values: { type },
+        chose: { chart: chart.chartType },
       });
     }
 
@@ -1700,11 +1738,7 @@ const convertPanel: (data: {
       criticalThreshold: thresholds.critical,
     };
 
-    // An old singlestat drawn as a gauge says so, with its range.
-    const legacyGauge: ImportObject | undefined =
-      type === "singlestat" ? objectField(panel, "gauge") : undefined;
-
-    if (legacyGauge && booleanField(legacyGauge, "show") === true) {
+    if (isLegacyGauge) {
       const scale: (value: number | undefined) => number | undefined = (
         value: number | undefined,
       ): number | undefined => {
@@ -1734,7 +1768,10 @@ const convertPanel: (data: {
           }) ?? (isPercent ? 100 : undefined),
       });
     } else {
-      component = buildValueWidget(valueData);
+      component = buildValueWidget({
+        ...valueData,
+        valueMappings: keepsValueMappings ? valueMappings.mappings : [],
+      });
     }
   }
 
@@ -1785,7 +1822,8 @@ const readTimeRange: (
   notes.push({
     kind: ImportNoteKind.Approximation,
     text: DASHBOARD_TIME_RANGE_NEAREST,
-    values: { from, to, range: nearest.range },
+    values: { from, to },
+    chose: { range: nearest.range },
   });
 
   return nearest.range;

@@ -18,7 +18,8 @@ a language, and the rules the guard test enforces.
   have small locale files of their own, and so does PublicDashboard, in its
   visitor's browser language (Common/UI/Utils/VisitorLanguage). They
   render the same shared components, so a shared component's sentence reads
-  English there unless that app's file has the key.
+  English there unless that app's file has the key. The widgets on a public
+  dashboard are the Dashboard's, and read the files here.
 - **A sentence is translated whole, or not at all.** A sentence with a value in
   it is one key with a `{{placeholder}}` (`"Delete {{itemName}}"`). A locale
   moves the placeholder wherever its grammar puts it (`"{{itemName}} löschen"`).
@@ -106,6 +107,11 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   sentence's subject takes ("3 Tage"). Word a translation so the duration
   stands where that case is right: German "{{headline}} · {{duration}}",
   never "seit {{duration}}", which needs "3 Tagen".
+- **A sentence that ends in a value.** Write its full stop, whatever the
+  value: where the value ends in one of its own ("14 сек.", "5 Min.",
+  "9:49 a. m."), the translator writes one full stop, not two
+  (`withOneFullStop` in `Common/Types/Translator`, held for every sentence
+  by `OneFullStopAtASentencesEnd`).
 - **A moment in a sentence.** A security case's sentence names a moment
   with no preposition ("Blocked {{until}}"), and the moment brings its own
   words, from keys of its own (`Common/Utils/MomentPhrases.ts`): "at
@@ -163,6 +169,15 @@ OneUptimeDate.fromNow(date) })`), or draw a time component in a
   language switch loads the new language's core and the words of every area
   opened so far before it switches. A development build ships each language
   whole.
+- **On a public dashboard.** Its build ships each language but English as one
+  small file (#22102): the sentences that its own code spells, read from a
+  first build of the bundle, about 3,700 of the 67,000 and 50 KB on the wire
+  (`onlySpelled` in `Common/UI/esbuild-locales.js`,
+  `PublicDashboard/widget-locales.js`). The page loads its visitor's language
+  with the board (`PublicDashboard/src/Utils/WidgetWords.ts`), so a new
+  sentence of a widget is there with nothing to add, once it is translated
+  here. Spell it whole where the widget looks it up: a key put together while
+  the page runs is not in that file, and reads English there.
 
 Everything above lives in `Common/UI/Utils/TranslateTemplate.ts`, which has a
 `Translator` with `translateText`, `translateTemplate`, `translatePlural`,
@@ -318,11 +333,11 @@ npm run i18n:extract                             # new keys -> en.json, English 
 npm run i18n:check                               # every file sound, no translation lost
 ```
 
-Then commit `src/Locales/*.json` with your code. The new keys are untranslated
-(English) in every locale, and that is expected. Stage 3 translates them, and
-the guard test allows untranslated keys to grow by exactly the keys you added.
-Routing never needs `i18n:baseline`. Leave `i18n/Progress/` to the
-translators.
+The new keys hold English in every locale now, and `i18n:check` counts them as
+"more untranslated" until each language has its own words: write them with
+`npm run i18n:apply` (stage 3), then commit `src/Locales/*.json` with your
+code. A sentence that comes with its translations never needs `i18n:baseline`,
+which is for the translators of what was left before.
 
 `npm run i18n:hardcoded -- --summary` counts what is left per directory. The
 three columns are element text (`text`), plain HTML attributes such as `title`,
@@ -581,11 +596,11 @@ fails when any of these breaks:
 - Every locale has every `en.json` key and nothing else. Every value is a
   non-empty string with the English `{{placeholders}}`, and the keys follow
   `en.json`'s order. `npm run i18n:extract` restores the order.
-- **No translation is ever lost.** Each locale's untranslated count may exceed
-  its recorded baseline only by the number of keys added since the baseline:
-  `untranslated - baseline.untranslated <= keys - baseline.keys`. Translating
+- **No translation is ever lost, and a new sentence comes with its own.** No
+  locale has more untranslated keys than its recorded baseline. Translating
   lowers the count. `npm run i18n:baseline` records the lower count, and it
-  refuses to record a higher one without `--force`.
+  refuses to record a higher one without `--force`. The baseline does not say
+  how many keys there are, so a new sentence changes no progress file.
 - The same-as-English lists are sorted, have no repeats, and name only English
   that `en.json` has.
 - A plural's `_one` form is worded wherever its general form is: it differs
@@ -598,7 +613,7 @@ fails when any of these breaks:
   `npm run i18n:extract`.
 
 `Scripts/I18n/ValidateLocales.js` (the repository-wide validator) checks the
-same key parity and placeholders.
+same key parity, placeholders and baseline.
 
 What ships is tested apart from the files.
 `packages/Common/Tests/UI/EsbuildLocales.test.ts` builds the real locale files
@@ -670,34 +685,33 @@ it to the list.
 
 ## Merging and conflicts
 
-`npm run i18n:extract` is deterministic. Existing keys keep their place, and new
-flat keys go **at the end of `en.json`, sorted**. A new nested object goes after
-the last one. Every locale mirrors `en.json`'s order. Running it twice changes
-nothing.
+`npm run i18n:extract` is deterministic. Existing keys keep their place, and a
+new flat key goes **right after the existing key that sorts immediately before
+it**. A new nested object goes after the last one. Every locale mirrors
+`en.json`'s order. Running it twice changes nothing.
 
-Two branches that both add keys therefore meet at the end of `en.json` and of
-every locale file, and git reports a conflict. To resolve it, run extract during
-the merge:
+Two branches that both add keys therefore rarely meet, and git merges them by
+itself. Where both added one after the same key, git reports a conflict in
+`en.json` and every locale file. To resolve it, run extract during the merge:
 
 ```sh
-git fetch origin main && git merge origin/main    # conflicts in src/Locales/*.json
+git fetch origin main && git merge origin/main    # conflicts in src/Locales/*.json or i18n/Progress/*.json
 cd packages/App/FeatureSet/Dashboard
 npm run i18n:extract    # reads git's merge stages (or the conflict markers) and merges both sides
 npm run i18n:check
-git add src/Locales && git commit --no-edit
+git add src/Locales i18n && git commit --no-edit
 ```
 
-The merged files hold both branches' keys, their new keys at the end in sorted
+The merged files hold both branches' keys, those after the same key in sorted
 order. A key one branch moved (into its feature's block, say) stays where that
 branch put it, and the keys that branch added after it go with it. When both
 branches moved the same key, the branch being merged into wins. Otherwise the
 files come out the same whichever branch is merged into which.
 
 When both sides changed one value, a translation wins over an English
-placeholder. Otherwise the branch being merged into wins. A conflict in a
-progress file (`i18n/Progress/<code>.json`) only happens if two branches
-translated the same locale. Take either side, then run
-`npm run i18n:baseline -- --locale <code>`.
+placeholder. Otherwise the branch being merged into wins. A progress file
+(`i18n/Progress/<code>.json`) keeps what either side lists as the same as
+English, and the lower of the two untranslated counts.
 
 ## Files
 
@@ -752,13 +766,11 @@ translated the same locale. Take either side, then run
   Metric Groups switch does, says why in the reader's words and keeps the
   database's own error as written (`Common/Utils/Monitor/DatabaseCollectionIssueReading`,
   #8609); the translated docs name the groups the same way.
-- "Up", "Down", "Manual", "Not evaluated yet", "Interfaces" and "Security
-  Events" are still English in some languages, the monitor overview's
-  verdicts among them. The translated docs quote each label as that
-  language's Dashboard draws it, so a label is translated in the same change
-  as the docs pages that quote it. The labels the resource showcases draw
-  (Stale, Devices, Broker health, Queries, Page loads and the rest) were
-  translated that way.
+- The translated docs quote each label as that language's Dashboard draws
+  it, so a label is translated in the same change as the docs pages that
+  quote it. The labels the resource showcases draw (Stale, Devices, Broker
+  health, Queries, Page loads and the rest) and German's "Up" (Aktiv,
+  #21832) were translated that way.
 - A chart's legend draws its series names as given, because most series
   are named by data (a service, a container, eth0). `ChartCard` translates
   the lines it plots, which the overviews name in the product's words, and

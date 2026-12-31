@@ -64,7 +64,7 @@ Seleziona la scheda **Provider SMS**, scegli il tuo provider, inserisci i dettag
 Seleziona la scheda **Provider delle chiamate**, scegli lo stesso provider o un provider vocale diverso, inserisci le relative credenziali e fai clic su **Salva**.
 
 ### Testa la consegna
-Usa **Invia SMS di prova** e **Fai una chiamata di prova** nella pagina per verificare la consegna end-to-end prima di instradare i turni di reperibilità di produzione.
+Usa **Invia SMS di prova** e **Fai una chiamata di prova** nella pagina per verificare la consegna end-to-end prima di instradare le pianificazioni di reperibilità di produzione.
 :::
 
 ### Sostituzioni per progetto
@@ -107,9 +107,9 @@ Valori validi per `GLOBAL_CALL_PROVIDER`: `twilio`, `gateway`, `http-template`, 
 > [!NOTE]
 > Nel chart Helm, i valori inline `smsProvider.secretsJson` e `callProvider.secretsJson` vengono archiviati nel Secret `<release>-integrations` e iniettati tramite `secretKeyRef` anziché come semplici variabili d'ambiente del pod. Per i cluster di produzione, passa un Secret gestito esternamente con `existingSecret.name`.
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### Autenticazione con OAuth 2.0 e scambio di token per i modelli HTTP
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+Per i gateway REST per SMS e voce sovrani o regolamentati che richiedono token di breve durata (come `client_credentials` di OAuth 2.0 in **Keycloak** o i token di login di **Wazo `wazo-auth`**), configura `tokenAuthMode` (`oauth2-client-credentials` o `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath` e `tokenHeaderName` in **Avanzato**, nel provider **Modello HTTP**. Vedi [SMS e chiamate in rete isolata](/docs/self-hosted/air-gapped-sms-and-calls#autenticazione-con-oauth2-e-scambio-di-token-modello-http) per esempi JSON completi.
 
 ## Callback di consegna
 
@@ -126,7 +126,7 @@ I provider cloud e locali inviano in modo asincrono lo stato di consegna e i tas
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | Non applicabile | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+Per **AWS End User Messaging / SNS** e **Azure Communication Services**, OneUptime genera automaticamente il segreto per i rapporti di consegna (`<token>`) quando salvi il provider (oppure puoi impostare un tuo **Segreto per i rapporti di consegna** in **Avanzato**). Apri le impostazioni del provider salvato per copiare l'URL di callback completo, oppure passa `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
 
 L'Admin Dashboard legge questi rapporti per il provider proprio del server. Quando entro un'ora cinque SMS verso tre o più numeri non sono stati consegnati, benché il provider li avesse accettati, dice che gli SMS sono in errore, finché non ne viene consegnato uno dallo stesso numero. Le chiamate che non è stato possibile collegare contano allo stesso modo. Per Twilio conta anche il codice di errore: vedi [Verificare separatamente consegna e callback](/docs/self-hosted/twilio-integration#4-verificare-separatamente-consegna-e-callback).
 

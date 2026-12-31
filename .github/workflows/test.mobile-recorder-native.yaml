@@ -90,7 +90,7 @@ jobs:
           cache: npm
           cache-dependency-path: packages/MobileApp/package-lock.json
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-home-cache-strict-match: true
 
@@ -142,7 +142,7 @@ jobs:
         with:
           node-version: 26
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           gradle-version: "8.3"
           gradle-home-cache-strict-match: true

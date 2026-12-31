@@ -119,6 +119,13 @@ const DECLARED_TITLES: Array<string> = [
   "Labels",
 ];
 
+/*
+ * "Created By" and "Created", which every list of records is offered after
+ * its own columns, off (RecordCreatorColumns): a layout saved from the
+ * picker names them so.
+ */
+const RECORD_CREATOR_COLUMN_IDS: Array<string> = ["createdByUser", "createdAt"];
+
 // The project's default for this list: Labels first, Description off.
 const PROJECT_DEFAULT: JSONObject = {
   order: ["labels", "name", "description", "currentMonitorStatus"],
@@ -493,8 +500,14 @@ describe("someone who may not set the project's default", () => {
       ]);
     });
     expect(readOwnLayout()).toEqual({
-      order: ["labels", "name", "description", "currentMonitorStatus"],
-      hidden: [],
+      order: [
+        "labels",
+        "name",
+        "description",
+        "currentMonitorStatus",
+        ...RECORD_CREATOR_COLUMN_IDS,
+      ],
+      hidden: RECORD_CREATOR_COLUMN_IDS,
     });
     expect(updates).toEqual([]);
   });
@@ -555,8 +568,14 @@ describe("a Project Owner or Admin", () => {
       {
         defaultTableColumns: {
           [PREFS_KEY]: {
-            order: ["name", "description", "currentMonitorStatus", "labels"],
-            hidden: ["labels"],
+            order: [
+              "name",
+              "description",
+              "currentMonitorStatus",
+              "labels",
+              ...RECORD_CREATOR_COLUMN_IDS,
+            ],
+            hidden: ["labels", ...RECORD_CREATOR_COLUMN_IDS],
           },
           "alerts-table": OTHER_LIST_DEFAULT,
         },
@@ -568,8 +587,14 @@ describe("a Project Owner or Admin", () => {
     // The project the page holds has it: every list drawn from here reads it.
     expect((heldProject?.defaultTableColumns as JSONObject)[PREFS_KEY]).toEqual(
       {
-        order: ["name", "description", "currentMonitorStatus", "labels"],
-        hidden: ["labels"],
+        order: [
+          "name",
+          "description",
+          "currentMonitorStatus",
+          "labels",
+          ...RECORD_CREATOR_COLUMN_IDS,
+        ],
+        hidden: ["labels", ...RECORD_CREATOR_COLUMN_IDS],
       },
     );
   });
@@ -592,8 +617,14 @@ describe("a Project Owner or Admin", () => {
         defaultTableColumns: {
           "incidents-table": OTHER_LIST_DEFAULT,
           [PREFS_KEY]: {
-            order: ["name", "description", "currentMonitorStatus", "labels"],
-            hidden: ["labels"],
+            order: [
+              "name",
+              "description",
+              "currentMonitorStatus",
+              "labels",
+              ...RECORD_CREATOR_COLUMN_IDS,
+            ],
+            hidden: ["labels", ...RECORD_CREATOR_COLUMN_IDS],
           },
         },
       },
@@ -610,6 +641,11 @@ describe("a Project Owner or Admin", () => {
 
     for (let move: number = 0; move < 3; move++) {
       await click(screen.getByTestId("column-move-down-labels"));
+    }
+
+    // Two that are off as the list declares them, and last.
+    for (const columnId of RECORD_CREATOR_COLUMN_IDS) {
+      await click(screen.getByTestId(`column-toggle-${columnId}`));
     }
 
     await click(everyoneCheckbox());

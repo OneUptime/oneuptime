@@ -613,10 +613,13 @@ async fn a_new_account_verified_since_is_told_so() -> TestResult {
     for token in [&token, &later] {
         assert_eq!(resend(&app, token).await?, reply(false, true, 0));
     }
-    // So is the link it was verified with.
+    // Once consumed by verify-email, the one-time verification token cannot be replayed on resend.
     let body = json!({ "data": { "verificationToken": welcome } });
     let (status, _, answer) = app.post(RESEND, body).await?;
-    assert_eq!((status, answer), reply(false, true, 0));
+    assert_eq!(
+        (status, answer),
+        (StatusCode::BAD_REQUEST, json!({ "error": INVALID }))
+    );
     // An account that had signed up is sent its email whether or not its
     // address is verified: that is not what the sign-up asked about.
     let taken = app

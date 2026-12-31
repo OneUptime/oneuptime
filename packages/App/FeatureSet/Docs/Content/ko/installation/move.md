@@ -1,6 +1,6 @@
 # OneUptime 이전
 
-자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+자체 호스팅 OneUptime을 사용자, 모니터, 인시던트, 저장된 자격 증명, 프로브와 함께 옮기세요. 새 Docker Compose 서버로, Docker Compose에서 Kubernetes로, 새 Kubernetes 클러스터로, 또는 번들 PostgreSQL에서 클라우드 제공업체가 운영하는 PostgreSQL로 옮길 수 있습니다. 이 페이지의 각 경로는 스크립트와 Helm 차트까지 포함해 OneUptime 19.0.0에서 처음부터 끝까지 실행해 보았습니다.
 
 :::cards
 - [이전하기 전에](#이전하기-전에): 모든 이전이 지키는 순서와 그 이유.
@@ -451,14 +451,14 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `REGISTER_PROBE_KEY` | `registerProbeKey` |
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
-| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword` 또는 `externalPostgres.password` |
 | `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
-| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, or `externalClickhouse.password` |
+| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password` 또는 `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
-| `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
+| `VALKEY_PASSWORD` | `valkey.auth.password` 또는 `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
 | `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | 엔터프라이즈 에디션의 `APP_TAG` 또는 `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |

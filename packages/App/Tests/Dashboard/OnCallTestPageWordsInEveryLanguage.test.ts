@@ -45,11 +45,11 @@ const WORDS_ON_THE_PAGES: Array<{ key: string; file: string }> = [
   },
   {
     key: "Test page: no incident or alert",
-    file: "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",
+    file: "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunTrigger.tsx",
   },
   {
     key: "Test page",
-    file: "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/ExecutionLogsTable.tsx",
+    file: "packages/App/FeatureSet/Dashboard/src/Components/OnCallPolicy/ExecutionLogs/RunStatus.tsx",
   },
 ];
 

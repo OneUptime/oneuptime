@@ -121,6 +121,9 @@ pub enum ScopePredicate {
     /// What every reader of a subject may read of the rows (`read_audience`): a run of
     /// OneUptime's own whose writing all of them read reads only those.
     ReadAudience(crate::read_audience::AudienceCondition),
+    /// Whose the open incidents, alerts or episodes the rows are, for one person
+    /// (`whose_record`).
+    Whose(crate::whose_record::WhoseRecord),
     /// Excludes `User` rows whose accounts only have pending (unaccepted) invitations in the
     /// reader's projects (`PendingInviteeProfiles.getNotPendingCondition`).
     NotPendingInvitee(crate::pending_invitee_profiles::ProfileReader),
@@ -519,6 +522,7 @@ impl ScopePredicate {
             Self::PrivateRecord(condition) => condition.compile(alias, binder),
             Self::AiRun(condition) => condition.compile(alias, binder),
             Self::ReadAudience(condition) => condition.compile(alias, binder),
+            Self::Whose(condition) => condition.compile(alias, binder),
             Self::NotPendingInvitee(reader) => Ok(
                 crate::pending_invitee_profiles::not_pending_sql(alias, *reader, binder),
             ),
@@ -770,6 +774,12 @@ pub struct ScopedQueryBranch {
     pub scope_predicates: Vec<ScopePredicate>,
 }
 
+/// Maximum nesting depth of related-record filter objects (`{ a: { b: { c: ... } } }`).
+pub(crate) const MAX_FILTER_RELATION_DEPTH: usize = 3;
+
+/// Maximum total nested relation `EXISTS` subqueries per branch of a compiled `WHERE` clause.
+const MAX_FILTER_RELATION_SUBQUERIES: usize = 64;
+
 /// Options governing `WHERE` compilation.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct WhereOptions {
@@ -777,6 +787,8 @@ pub struct WhereOptions {
     pub include_deleted: bool,
     /// Internal guard forbidding `MultiSearch` inside nested relation filters.
     pub in_nested_relation: bool,
+    /// Current nesting depth of relation `EXISTS` filters (0 at top level).
+    pub relation_depth: usize,
     /// Internal guard restricting `FilterGroups` to scalar-only filters.
     pub scalar_only: bool,
     /// In a read across projects, the project of the branch: whose grants say which related
@@ -830,6 +842,7 @@ pub fn compile_branches_where(
         let mut compiled = Vec::with_capacity(branches.len());
         for branch in branches {
             let opts = opts(branch);
+            binder.start_relation_count();
             let frag = compile_single_branch_where(table, alias, branch, props, opts, binder)?;
             compiled.push(format!("({frag})"));
         }
@@ -989,6 +1002,8 @@ fn composite_key(key: &str, own_key: &str, filter: &str) -> Result<(), DbError> 
     )))
 }
 
+const MAX_MULTI_SEARCH_FIELDS: usize = 32;
+
 fn compile_multi_search(
     table: &PgTableDescriptor,
     alias: &str,
@@ -1005,14 +1020,23 @@ fn compile_multi_search(
             "MultiSearch requires at least one field.".to_string(),
         ));
     }
+    if fields.len() > MAX_MULTI_SEARCH_FIELDS {
+        return Err(DbError::BadData(format!(
+            "MultiSearch cannot specify more than {MAX_MULTI_SEARCH_FIELDS} fields."
+        )));
+    }
     let like_val = format!("%{}%", escape_like_literal(&term));
     let p = binder.push(SqlParam::Text(like_val));
+    let mut seen: HashSet<&str> = HashSet::with_capacity(fields.len());
     let mut parts = Vec::with_capacity(fields.len());
     for f in fields {
         let name = f.as_str().ok_or_else(|| {
             DbError::BadData("MultiSearch field name must be string.".to_string())
         })?;
         let col = find_column(table, name).ok_or_else(|| filter_refusal(table, name, false))?;
+        if !seen.insert(col.name) {
+            continue;
+        }
         let col_expr = column_expr_sql(table.table_name, col.name, alias)?;
         parts.push(format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"));
     }
@@ -1106,6 +1130,14 @@ fn compile_held_relation_filter(
                 rel.property_name
             ))
         })?;
+        let next_depth = opts.relation_depth + 1;
+        if next_depth > MAX_FILTER_RELATION_DEPTH {
+            return Err(DbError::BadData(format!(
+                "Filter relation nesting cannot exceed {MAX_FILTER_RELATION_DEPTH} levels (at '{}').",
+                rel.property_name
+            )));
+        }
+        binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
         let target = relation_target(rel)?;
         let sub_alias = binder.next_alias("m2o");
         let target_ident = quote_table_ident(target.table_name)?;
@@ -1118,6 +1150,7 @@ fn compile_held_relation_filter(
             props,
             WhereOptions {
                 in_nested_relation: true,
+                relation_depth: next_depth,
                 project: opts.project,
                 ..WhereOptions::default()
             },
@@ -1220,8 +1253,13 @@ fn compile_held_relation_filter(
                         if ids.is_empty() {
                             return Ok("TRUE".to_string());
                         }
+                        let mut seen = HashSet::with_capacity(ids.len());
                         let mut parts = Vec::with_capacity(ids.len());
                         for id in ids {
+                            if !seen.insert(id) {
+                                continue;
+                            }
+                            binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
                             let sub = binder.next_alias("m2m");
                             let p = binder.push(SqlParam::Uuid(id));
                             parts.push(format!(
@@ -1245,6 +1283,7 @@ fn compile_held_relation_filter(
                                 group_sql.push("FALSE".to_string());
                                 continue;
                             }
+                            binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
                             let sub = binder.next_alias("m2m");
                             let p = binder.push(SqlParam::UuidArray(ids));
                             group_sql.push(format!(
@@ -1263,6 +1302,14 @@ fn compile_held_relation_filter(
             }
 
             // Nested target table predicate via EXISTS (JOIN target)
+            let next_depth = opts.relation_depth + 1;
+            if next_depth > MAX_FILTER_RELATION_DEPTH {
+                return Err(DbError::BadData(format!(
+                    "Filter relation nesting cannot exceed {MAX_FILTER_RELATION_DEPTH} levels (at '{}').",
+                    rel.property_name
+                )));
+            }
+            binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
             let target = relation_target(rel)?;
             let sub_jt = binder.next_alias("m2m");
             let sub_t = binder.next_alias("tgt");
@@ -1275,6 +1322,7 @@ fn compile_held_relation_filter(
                 props,
                 WhereOptions {
                     in_nested_relation: true,
+                    relation_depth: next_depth,
                     project: opts.project,
                     ..WhereOptions::default()
                 },

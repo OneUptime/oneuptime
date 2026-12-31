@@ -230,7 +230,7 @@ Le connessioni agli indirizzi di loopback (`localhost`, `127.0.0.1`), link-local
 
 ## Paging
 
-Chiama delle persone da un flusso di lavoro: ognuna riceve una telefonata, un SMS, una notifica push o un'email, come dicono le sue regole di reperibilità, finché qualcuno conferma. C'è un blocco per ogni modo di dire chi chiamare. Nel pannello **Aggiungi componente**, cerca `page`.
+Chiama delle persone da un flusso di lavoro: ognuna riceve una telefonata, un SMS, una notifica push o un'email, come dice il suo «Come contattarmi», finché qualcuno conferma. C'è un blocco per ogni modo di dire chi chiamare. Nel pannello **Aggiungi componente**, cerca `page`.
 
 | Blocco                      | Chi chiama |
 | --------------------------- | ---------- |
@@ -258,7 +258,7 @@ Quando crei un flusso di lavoro, i modelli sotto **Reperibilità** hanno questo 
 | **Titolo** e **Messaggio** | Per un nuovo avviso. OneUptime ne crea un avviso, che resta tra i tuoi avvisi come qualsiasi altro. |
 | **ID incidente** o **ID avviso** | Per un incidente o un avviso che esiste già, di solito quello da cui è partito il flusso di lavoro: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Chiama come** | Per un incidente o un avviso che esiste già, sotto **Altri campi**. I **Destinatari** se ne occupano. Gli **Osservatori** vengono tenuti informati mentre altri rispondono: confermare la loro chiamata dice solo che l'hanno vista, e l'incidente o l'avviso non viene confermato. |
-| **Gravità** | Per un nuovo avviso, sotto **Altri campi**. Decide quali regole di reperibilità di ciascuna persona la chiamano. Lasciata vuota, è la più grave del progetto. |
+| **Gravità** | Per un nuovo avviso, sotto **Altri campi**. Decide quali passaggi del «Come contattarmi» di ciascuna persona la chiamano. Lasciata vuota, è la più grave del progetto. |
 
 Un blocco aggiunto a un flusso di lavoro che parte da un incidente o da un avviso è già impostato per chiamare riguardo a quel record, quindi chiede soltanto chi chiamare.
 
@@ -280,11 +280,11 @@ Esegui qualche riga di JavaScript quando gli altri blocchi non possono fare ciò
 | **Codice JavaScript** | Il tuo codice. Ciò che restituisce con `return` diventa il **Valore** del blocco. Può usare `await`.                                 |
 | **Argomenti**       | Un oggetto JSON di valori da passare al codice, che li legge come `args`. Mettici le variabili e i valori dei blocchi precedenti; il codice da solo non può leggerli. |
 
-```json title="Arguments"
+```json title="Argomenti"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Codice JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Esegui qualche riga di JavaScript, poi prendi **Sì** o **No** in base a ciò ch
 | **Codice JavaScript** | Il tuo codice. `return true` prende **Sì**. Per passare anche dei valori, restituisci un oggetto con `proceed: true`, i valori e una `reason`. |
 | **Argomenti**       | Un oggetto JSON di valori da passare al codice, che li legge come `args`, come in **Esegui JavaScript personalizzato**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Codice JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Aggiungi **Ottieni i file dal Markdown** dopo il trigger. Imposta **Tipo di reco
 
 Aggiungi **Esegui JavaScript personalizzato** alla sua uscita **Successo**, con questi **Argomenti**:
 
-```json title="Arguments"
+```json title="Argomenti"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Aggiungi **Esegui JavaScript personalizzato** alla sua uscita **Successo**, con 
 
 Il codice fa puntare ogni indirizzo di un'immagine al suo allegato (`cid:` e il suo `contentId`) e allega l'immagine incorporata con lo stesso ID:
 
-```javascript title="JavaScript Code"
+```javascript title="Codice JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Non può elencare i file né leggerne uno dal suo ID: legge solo ciò che il rec
 
 Per allegare i file all'e-mail inviata con Microsoft Graph dell'[esempio sopra](#esempio-immagini-incorporate-in-une-mail-inviata-con-microsoft-graph), aggiungi **Ottieni gli allegati dal record** dopo **Ottieni i file dal Markdown**, aggiungi `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` agli **Argomenti** del codice e aggiungi ciascuno con `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="Codice JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

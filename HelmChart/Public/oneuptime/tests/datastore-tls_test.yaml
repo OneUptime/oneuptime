@@ -831,7 +831,7 @@ tests:
 
   - it: refuses an existingSecret no key is read from
     templates:
-      - templates/nginx.yaml
+      - templates/migrate-job.yaml
     set:
       <<: *external
       externalValkey:
@@ -848,7 +848,7 @@ tests:
 
   - it: refuses a client certificate without its key
     templates:
-      - templates/nginx.yaml
+      - templates/migrate-job.yaml
     set:
       <<: *external
       externalClickhouse:

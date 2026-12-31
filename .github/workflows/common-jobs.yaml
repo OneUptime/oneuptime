@@ -23,8 +23,10 @@ jobs:
   # cheapest-first -- lint, then the cluster-free helm-unittest suites, then the
   # ones that need a real API server (secrets-lifecycle installs and upgrades the
   # chart on a throwaway KinD cluster; no images are pulled, since the release
-  # goes up without --wait and without hooks). A failing suite does not stop the
-  # rest, so one run reports everything that is broken.
+  # goes up without --wait and without hooks. container-hardening runs the
+  # databases there too, with the rights the chart leaves them, and pulls their
+  # images from mirror.gcr.io). A failing suite does not stop the rest, so one
+  # run reports everything that is broken.
   helm-test:
     runs-on: ubuntu-latest
     env:
@@ -38,7 +40,16 @@ jobs:
       - uses: ./.github/actions/docker-hub-mirror
       - name: Install Helm
         run: |
-          curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in
+            X64) arch=amd64; sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea" ;;
+            ARM64) arch=arm64; sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d" ;;
+            *) echo "Unsupported arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.22.1-linux-${arch}.tar.gz"
+          echo "${sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
       # The unit suite needs the helm-unittest plugin, which used to come from
       # `helm plugin install`: its install hook downloads the plugin from
       # GitHub's release CDN with a single unretried curl, and a burst of 500/504s
@@ -193,4 +204,4 @@ jobs:
         run: npm run docs:check-anchors
       - name: Show how to fix translation sync failures
         if: ${{ failure() }}
-        run: echo "Run 'npm run i18n:validate' to see locale, frontend key, Docs, API Reference, or setup-guide translation sync/mistranslation failures; 'npm run i18n:server-check' (fix with 'npm run i18n:server-sync') for server locales; and 'npm run docs:check-anchors' for broken in-page doc anchors."
+        run: echo "Run 'npm run i18n:validate' to see locale, frontend key, Docs, API Reference, or setup-guide translation sync/mistranslation failures; 'npm run i18n:server-check' (fix with 'npm run i18n:server-sync') for server locales; and 'npm run docs:check-anchors' for docs links whose anchor names no heading."

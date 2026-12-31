@@ -217,10 +217,10 @@ AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 | --- | --- | --- |
 | 資料中心 | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`、`vcenter.datacenter.host.count`、`vcenter.datacenter.vm.count`、`vcenter.datacenter.datastore.count`、`vcenter.datacenter.disk.space`、`vcenter.datacenter.cpu.limit`、`vcenter.datacenter.memory.limit` |
 | 叢集 | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`、`vcenter.cluster.cpu.limit`、`vcenter.cluster.memory.effective`、`vcenter.cluster.memory.limit`、`vcenter.cluster.host.count`、`vcenter.cluster.vm.count`、`vcenter.cluster.vm_template.count`、`vcenter.cluster.vsan.*`（輸送量、作業、延遲、壅塞） |
-| ESXi 主機 | + `vcenter.host.name`（主機在叢集中時還有 `vcenter.cluster.name`） | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`、`vcenter.host.memory.usage` / `.utilization` / `.capacity`、`vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`、`vcenter.host.vsan.*` |
+| ESXi 主機 | + `vcenter.host.name`（主機在叢集中時還有 `vcenter.cluster.name`） | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`、`vcenter.host.memory.usage` / `.utilization` / `.capacity`、`vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`、`vcenter.host.vsan.*`、`vcenter.host.alarm.count` |
 | 虛擬機器 | + `vcenter.host.name`、`vcenter.vm.name`、`vcenter.vm.id`（執行個體 UUID）；`vcenter.resource_pool.*` 或 `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`、`vcenter.vm.disk.utilization`、`vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`；僅限已開機的 VM：`vcenter.vm.cpu.usage`、`vcenter.vm.cpu.readiness`、`vcenter.vm.cpu.utilization`、`vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.vm.network.*`、`vcenter.vm.vsan.*` |
 | VM 範本 | `vcenter.vm_template.name`、`vcenter.vm_template.id` | 僅 `vcenter.vm.disk.usage` |
-| 資料存放區 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`、`vcenter.datastore.disk.utilization` |
+| 資料存放區 | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`、`vcenter.datastore.disk.utilization`、`vcenter.datastore.alarm.count` |
 | 資源集區 | + `vcenter.resource_pool.name`、`vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`、`vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 計數和容量類指標會依 **資料點屬性** 展開，而這正是你在監控條件中用來篩選和分組的依據：
@@ -230,6 +230,7 @@ AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 | `direction` | 磁碟為 `read` / `write`，網路為 `transmitted` / `received` | 磁碟延遲和輸送量、網路輸送量和封包速率 |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`、`vcenter.vm.disk.usage`、`vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray`（物件在 vSphere 中的整體狀態） | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`、`vcenter.datastore.alarm.count` |
 | `power_state` | 主機：`on` / `off` / `standby` / `unknown`；VM：`on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`、`vcenter.cluster.vm.count` |
 | `effective` | `true` / `false`（以字串儲存） | `vcenter.cluster.host.count` |
 | `object` | 網路卡、磁碟或 vCPU 執行個體（例如 `vmnic0`） | 主機和 VM 依裝置劃分的磁碟和網路序列 |
@@ -240,7 +241,7 @@ AI 代理程式自己的設定請見 [AI 代理程式](#ai-代理程式)。
 
 OneUptime 也會根據接收器傳送的資料，寫入它用來判斷每個 VM 和資源集區的置換速率：`oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` 和 `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`。請參閱 [已置換出的記憶體不等於正在置換](#已置換出的記憶體不等於正在置換)。
 
-`vcenter.host.memory.capacity` 在上游預設為關閉；隨附的設定會將其開啟，因為 OneUptime 計算主機記憶體使用率時要除以它。`otel-collector-config.yaml` 中的一則註解列出了其他選用指標（`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`）：可以用相同方式開啟其中任何一個。
+`vcenter.host.memory.capacity`、`vcenter.host.alarm.count` 和 `vcenter.datastore.alarm.count` 在上游預設為關閉；隨附的設定會將它們開啟。OneUptime 計算主機記憶體使用率時要除以第一個，另外兩個說明哪些主機和資料存放區在 vCenter 中有警報：它們隨代理程式的 0.167.2 版本加入，更早的代理程式只告訴 OneUptime 資料中心裡有多少台主機存在問題。`otel-collector-config.yaml` 中的一則註解列出了其他選用指標（`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`）：可以用相同方式開啟其中任何一個。
 
 ### VM 電源狀態
 
@@ -248,11 +249,11 @@ OneUptime 也會根據接收器傳送的資料，寫入它用來判斷每個 VM 
 
 ## OneUptime 中的 vCenter
 
-![vCenter 概覽，顯示資料中心、叢集、ESXi 主機、虛擬機器和資料存放區的數量，以及主機 CPU、主機記憶體、資料存放區使用量和 VM CPU 就緒](/docs/static/images/VMwareVCenterOverview.png)
+![vCenter 概覽的頂部：已連線但不健康，顯示各項數量以及需要注意的內容，最緊急的排在最前面](screen:vcenter-overview)
 
 **概覽** 頁面會先回答「這個 vCenter 是否健康」。它的標題區會顯示資料是否持續送達，以及 vCenter 的狀況：**健康**；有需要查看的問題時為 **效能下降**；有需要立即有人處理的問題時為 **不健康**；vCenter 中斷連線期間則為 **健康狀態不明**，因為它最後一次的回報已不再反映實際情況。它的標籤會統計資料中心、叢集、vCenter 能連線到的 ESXi 主機占全部主機的數量、已開機的 VM 占全部 VM 的數量、範本和資料存放區，除了資料中心以外，每個標籤都會開啟對應的清單。
 
-接下來是 **需要注意**：所有需要有人處理的問題，最緊急的排在最前面，每一項都附上原因，而且一步就能開啟它的頁面。vCenter 無法連線的 ESXi 主機、使用率超過 90% 的資料存放區，以及記憶體正被主機置換出的 VM 屬於嚴重問題。忙碌度超過 90% 的主機、使用率超過 80% 的資料存放區、在等待空閒 CPU 的 VM、記憶體被主機收回的 VM、正在讀回已置換出記憶體或已置換出記憶體超過 1 GiB 的 VM、有未生效主機或沒有足夠記憶體承受失去一台主機的叢集，以及 vCenter 在每個資料中心統計的警報，都需要查看。每個閾值都可以由你的專案變更或關閉：請參閱 [健康規則](#健康規則)。沒有需要注意的問題時，不會顯示這張卡片。
+接下來是 **需要注意**：所有需要有人處理的問題，最緊急的排在最前面，每一項都附上原因，而且一步就能開啟它的頁面。vCenter 無法連線的 ESXi 主機、使用率超過 90% 的資料存放區，以及記憶體正被主機置換出的 VM 屬於嚴重問題。忙碌度超過 90% 的主機、使用率超過 80% 的資料存放區、在等待空閒 CPU 的 VM、記憶體被主機收回的 VM、正在讀回已置換出記憶體或已置換出記憶體超過 1 GiB 的 VM，以及有未生效主機或沒有足夠記憶體承受失去一台主機的叢集，都需要查看。vCenter 自身就某個物件回報的情況也會列在這裡：請參閱 [vCenter 回報的問題](#vcenter-回報的問題)。每個閾值都可以由你的專案變更或關閉：請參閱 [健康規則](#健康規則)。沒有需要注意的問題時，不會顯示這張卡片。
 
 再往下是有效主機、依容量加權的主機 CPU 和記憶體、最滿的資料存放區以及 VM 最差的 CPU 就緒時間，並附上它們的圖表；**ESXi 主機** 顯示每台主機的狀態和負載，一步就能開啟它的頁面；最後是資源消耗最多的物件。
 
@@ -262,13 +263,27 @@ vCenter 只會在主機已連線並在執行時回報它的 CPU 和記憶體使�
 
 | 狀態 | 條件 |
 | --- | --- |
-| **已連線** | vCenter 能連線到它，它也在回報自己的使用量。當它的 CPU 或記憶體忙碌度超過 90% 時，需要查看。 |
+| **已連線** | vCenter 能連線到它，它也在回報自己的使用量。當它的 CPU 或記憶體忙碌度超過 90%，或 vCenter 回報它存在問題時，需要查看。 |
 | **沒有回應** | vCenter 與它失去了聯繫：它當機了、斷電或管理網路中斷，或已中斷連線。嚴重：它上面的 VM 會顯示 **已中斷**，並且已經停止，除非 vSphere HA 在別處重新啟動了它們。 |
 | **已關機** | 有人透過 vCenter 關閉了它。這本身不是問題。 |
 | **待命** | vSphere DPM 為了節能讓它進入待命狀態，並會在叢集需要時喚醒它。這本身不是問題。 |
 | **已關機或待命** | 它不回報任何使用量，而它所在的資料中心既有已關機的主機，也有待命的主機。 |
 | **未回報使用量** | 它不回報任何使用量，而它所在資料中心的統計無法說明原因。需要查看。 |
 | **未回報** | vCenter 已超過 15 分鐘沒有回報它。 |
+
+### vCenter 回報的問題
+
+vCenter 會在主機、VM、叢集和資料存放區上觸發警報，並列出設定問題，例如一直開著的 SSH，或無法進行容錯移轉的叢集。**需要注意** 會說出物件和問題的名稱，它的清單在物件的狀態下方說明問題，並把受影響的物件排在最前面，物件的頁面則在 **vCenter 中的問題** 下列出全部。能說明多少，取決於由什麼來收集該 vCenter：
+
+| 由什麼收集 | OneUptime 能說明什麼 |
+| --- | --- |
+| 探測器（19.1.0 版起） | 每個問題的名稱、是警報還是設定問題、嚴重還是警告、從何時開始，以及是否有人在 vCenter 中確認過 |
+| VMware 代理程式（0.167.2 版起） | 每台主機和每個資料存放區有多少嚴重警報和警告警報；對於 VM 和叢集，只有資料中心裡有多少存在嚴重問題 |
+| 更早的代理程式或探測器 | 資料中心裡有多少主機、VM 和叢集存在問題 |
+
+當 OneUptime 不知道是哪些時，清單和物件的頁面會說明如何查明：升級代理程式、[讓探測器收集該 vCenter](/docs/telemetry/vmware-agentless)，或在 vSphere Client 的 _Monitor → Issues and Alarms_ 中查看。這一切只需要 Read-Only 角色。
+
+OneUptime 已經說明的內容不會再說一遍：vCenter 無法連線的主機的警報、忙碌主機的 CPU 和記憶體警報，以及已滿資料存放區的使用量警報只出現在 **vCenter 中的問題** 下，VM 的警告也是如此。OneUptime 只讀取警報：請在 vCenter 中確認或重設它們。
 
 ### 已置換出的記憶體不等於正在置換
 
@@ -289,7 +304,7 @@ vCenter 只會在主機已連線並在執行時回報它的 CPU 和記憶體使�
 
 ### 健康規則
 
-上面的每個閾值都是你的專案可以變更的規則：開啟 **產品 → 基礎設施 → VMware**，然後開啟 **設定 → 健康規則**。這些規則適用於專案的每個 vCenter，除非某個 vCenter 有 [自己的規則](#單一-vcenter叢集主機或-vm-的規則)：**需要注意**、每個物件的頁面、清單的狀態欄和長條，以及拓撲。概覽中對主機或 VM 取平均值的圖塊保留各自的閾值。將閾值留空即可關閉其規則。沒有閾值的情況一律會顯示：vCenter 無法連線的主機、沒有足夠記憶體承受失去一台主機的叢集，以及 vCenter 統計的警報。
+上面的每個閾值都是你的專案可以變更的規則：開啟 **產品 → 基礎設施 → VMware**，然後開啟 **設定 → 健康規則**。這些規則適用於專案的每個 vCenter，除非某個 vCenter 有 [自己的規則](#單一-vcenter叢集主機或-vm-的規則)：**需要注意**、每個物件的頁面、清單的狀態欄和長條，以及拓撲。概覽中對主機或 VM 取平均值的圖塊保留各自的閾值。將閾值留空即可關閉其規則。沒有閾值的情況一律會顯示：vCenter 無法連線的主機、沒有足夠記憶體承受失去一台主機的叢集，以及 vCenter 回報的問題。
 
 | 卡片 | 規則 | 預設值 |
 | --- | --- | --- |
@@ -313,8 +328,6 @@ vCenter 只會在主機已連線並在執行時回報它的 CPU 和記憶體使�
 
 ### ESXi 主機
 
-![主機頁面，列出每台 ESXi 主機及其叢集、資料中心、CPU 和記憶體使用率](/docs/static/images/VMwareHosts.png)
-
 **主機** 清單會列出每台主機的狀態，下方註明它需要查看的原因，以及它的 CPU 和記憶體，超過 90% 時顯示為琥珀色。選擇一台主機即可開啟它的頁面。它回答 VMware 之外主機頁面所回答的問題，所用的是 vCenter 對 Hypervisor 所知的資訊：
 
 - **概覽**：主機及其執行的 VM 的 **需要注意**；所選時間範圍內的 CPU、記憶體、最慢磁碟的延遲和網路輸送量，以圖塊和圖表顯示（在圖表上拖曳即可放大）；主機上未解決的事件和警示；最忙碌的虛擬機器，並標出正在等待實體 CPU 的虛擬機器；實體網路介面卡和儲存裝置，並標出封包錯誤和慢速磁碟；哪些主機警示已開啟；以及主機的詳細資料。
@@ -328,17 +341,13 @@ vCenter 只會在主機已連線並在執行時回報它的 CPU 和記憶體使�
 
 ### 虛擬機器
 
-![虛擬機器頁面，列出每個 VM 及其主機、電源狀態、叢集、資源集區、CPU 就緒、CPU 和記憶體](/docs/static/images/VMwareVirtualMachines.png)
-
-已關機的虛擬機器和範本也會列出。vCenter 只為已開機的 VM 回報 CPU 計數器，因此它們的 CPU 欄位會顯示 N/A，而不是一個容易誤導的零。
+**虛擬機器** 清單會列出每個 VM 的狀態、所在的主機、叢集和資源集區，以及它的 CPU Ready、CPU、記憶體和儲存空間。已關機的虛擬機器和範本也會列出。vCenter 只為已開機的 VM 回報 CPU 計數器，因此它們的 CPU 欄位會顯示 N/A，而不是一個容易誤導的零。
 
 VM 的頁面會顯示它在做什麼（**執行中**、**已關機**、**範本**，或在 vCenter 無法連線到其主機期間顯示 **已中斷**）以及它在哪裡執行，一步就能開啟它的主機和叢集。它的 **概覽** 包含該 VM 的 **需要注意**、它的 CPU、CPU 就緒、記憶體和磁碟、它上面未解決的事件和警示、八個 VM 警示中哪些已開啟，以及它的詳細資料，其中包含它有多少記憶體已置換出，以及主機目前是否正在移動這些記憶體（**目前置換**）。**指標** 包含它的圖表。
 
 ### 資料存放區
 
-![資料存放區頁面，列出每個資料存放區及其已用容量、總容量和使用率長條](/docs/static/images/VMwareDatastores.png)
-
-資料存放區的頁面會顯示它有多滿（超過 90% 為紅色，超過 80% 為琥珀色）、還有多少可用空間，以及在持續成長時還剩幾天會被寫滿。它也會列出它上面未解決的事件和警示，以及它的兩個容量警示中哪些已開啟。
+**資料存放區** 清單會列出每個資料存放區所在的資料中心、容量以及已用的部分。資料存放區的頁面會顯示它有多滿（超過 90% 為紅色，超過 80% 為琥珀色）、還有多少可用空間，以及在持續成長時還剩幾天會被寫滿。它也會列出它上面未解決的事件和警示，以及它的兩個容量警示中哪些已開啟。
 
 ### 叢集
 

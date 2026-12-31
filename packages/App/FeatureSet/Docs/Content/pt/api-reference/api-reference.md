@@ -266,7 +266,7 @@ Os dois nomes são verificados da mesma forma. As regras sobre o registro que vo
 
 #### Nomes que outro registro já tem
 
-Cada equipe, rótulo, política de plantão e agendamento de plantão tem um nome só seu em um projeto, sem diferenciar maiúsculas de minúsculas nem espaços: `Primary`, ` primary` e `PRIMARY` são um só nome. Uma criação, ou uma atualização que renomeia um deles, para um nome que outro do mesmo tipo já tem é recusada com um `400` que diz isso:
+Cada equipe, rótulo, política de plantão e escala de plantão tem um nome só seu em um projeto, sem diferenciar maiúsculas de minúsculas nem espaços: `Primary`, ` primary` e `PRIMARY` são um só nome. Uma criação, ou uma atualização que renomeia um deles, para um nome que outro do mesmo tipo já tem é recusada com um `400` que diz isso:
 
 ```text
 There is already an on-call policy called Primary in this project. Pick another name.
@@ -285,7 +285,7 @@ Ao lado da mensagem, cada recusa desse tipo traz um `refusalCode` que diz o que 
 
 Cada recusa desse tipo também traz `takenById`, o ID do registro que tem o nome, quando sua chave pode lê-lo, para que um programa possa abrir esse registro, ou importá-lo para o Terraform, em vez de procurá-lo. Se sua chave não puder ler o registro, a recusa diz apenas que o nome já está em uso.
 
-Uma atualização que envia de novo o próprio nome de um registro, em maiúsculas ou minúsculas, não é uma renomeação, então registros que compartilhavam um nome antes ainda podem ser alterados, e renomeados para se diferenciarem, mas nunca para o nome de outro registro. Para equipes, rótulos, políticas de plantão e agendamentos de plantão, `GET /api/shared-names/team` (ou `label`, `on-call-policy`, `on-call-schedule`) responde quais compartilham um nome: `{"groups": [["<id>", "<id>"]]}`, cada grupo com os IDs, que a sua chave pode ler, dos registros cujos nomes se leem igual. Rótulos e políticas de plantão arquivados ficam de fora.
+Uma atualização que envia de novo o próprio nome de um registro, em maiúsculas ou minúsculas, não é uma renomeação, então registros que compartilhavam um nome antes ainda podem ser alterados, e renomeados para se diferenciarem, mas nunca para o nome de outro registro. Para equipes, rótulos, políticas de plantão e escalas de plantão, `GET /api/shared-names/team` (ou `label`, `on-call-policy`, `on-call-schedule`) responde quais compartilham um nome: `{"groups": [["<id>", "<id>"]]}`, cada grupo com os IDs, que a sua chave pode ler, dos registros cujos nomes se leem igual. Rótulos e políticas de plantão arquivados ficam de fora.
 
 Um projeto que exige nomes únicos, como faz um projeto novo, aplica a mesma regra à maioria dos outros tipos que você nomeia, entre eles monitores, grupos de monitores, sondas, modelos, chaves de API e pipelines, com os mesmos códigos. O `requireUniqueNames` do projeto diz se ele faz isso, e um Proprietário do projeto ou um Administrador do projeto o muda nas configurações do projeto, no painel:
 
@@ -322,7 +322,7 @@ Uma atualização que grava os valores de um registro como eles já estão não 
 
 ### Valores escritos como JSON
 
-Alguns campos guardam um valor JSON com uma forma própria, como `rotation` e `restrictionTimes` de uma camada de um agendamento de plantão; a referência da API mostra cada forma entre os seus tipos de dados. O OneUptime lê apenas as chaves dessa forma, então um valor que omite a chave que diz o que ele significa, escreve essa chave de outra maneira ou dá a ela um valor que o OneUptime não conhece é recusado com um `400` que nomeia a chave, em vez de ser salvo como um valor que não faz nada:
+Alguns campos guardam um valor JSON com uma forma própria, como `rotation` e `restrictionTimes` de uma camada de uma escala de plantão; a referência da API mostra cada forma entre os seus tipos de dados. O OneUptime lê apenas as chaves dessa forma, então um valor que omite a chave que diz o que ele significa, escreve essa chave de outra maneira ou dá a ela um valor que o OneUptime não conhece é recusado com um `400` que nomeia a chave, em vez de ser salvo como um valor que não faz nada:
 
 ```text
 restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
@@ -330,7 +330,7 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 
 Uma chave que é renomeada continua sendo lida pelo nome antigo: o tipo de restrição de uma camada é escrito em `restrictionType`, ou na grafia antiga `restictionType`, e uma resposta traz as duas. A grafia antiga está obsoleta nas respostas: elas a trazem até a primeira versão principal lançada em 1º de junho de 2027 ou depois. As escritas sempre a leem.
 
-Um valor também tem de corresponder ao que diz. A janela semanal de uma camada fica de plantão nos dias que nomeia, então seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário do agendamento. Uma janela datada em outros dias é recusada com um `400` que nomeia a janela e dá um horário no dia nomeado para enviar no lugar:
+Um valor também tem de corresponder ao que diz. A janela semanal de uma camada fica de plantão nos dias que nomeia, então seus `startTime` e `endTime` devem cair em seus `startDay` e `endDay` no fuso horário da escala. Uma janela datada em outros dias é recusada com um `400` que nomeia a janela e dá um horário no dia nomeado para enviar no lugar:
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
@@ -341,6 +341,8 @@ O `workingHours` de uma regra de plantão e o `activeHours` de um critério de m
 ```text
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
+
+O `serviceHours` de um SLO e o de uma página de status guardam as mesmas janelas, e têm de corresponder aos seus dias no `serviceHoursTimezone`. `null` mede 24 horas por dia, e um horário que nunca abre é recusado.
 
 ### Onde um projeto foi comprado
 

@@ -31,7 +31,7 @@ flowchart TB
 
 ## Quem pode ver um painel
 
-Abra o painel e escolha **⋯ → Partilhar**, ou abra **Compartilhamento** no menu lateral do painel. O cartão **Quem pode ver este painel** é uma escolha única:
+Abra o painel e escolha **⋯ → Compartilhar**, ou abra **Compartilhamento** no menu lateral do painel. O cartão **Quem pode ver este painel** é uma escolha única:
 
 - **Apenas pessoas deste projeto** (o padrão): os membros veem o painel quando entram no OneUptime. Ele não tem link público: o endereço público dele mostra a mesma página de não encontrado que um endereço sem painel, e nada sobre o painel, nem mesmo o nome.
 - **Qualquer pessoa com o link**: o painel é público. Quem tiver o link dele pode vê-lo, sem entrar.
@@ -55,6 +55,7 @@ Um painel público:
 - Permite que os visitantes [ordenem as listas e tabelas dele](/docs/dashboards/widgets#ordenar-listas-e-tabelas) clicando no cabeçalho de uma coluna, como a sua equipe faz. O navegador de cada visitante lembra a própria ordenação, e o OneUptime ordena a lista inteira por conta própria, sempre por uma das colunas do próprio widget.
 - Usa a marca que você define na página **Marca** do painel: título da página, descrição, logotipo, tema, favicon.
 - Permite que cada visitante alterne entre o painel claro e o escuro com um botão de sol ou de lua na barra de ferramentas; [Tema](#tema) explica como.
+- Fala o idioma de cada visitante: o do navegador dele, ou o que ele escolhe com o botão de globo na barra de ferramentas e que o navegador lembra. A partir da 19.1.0, os widgets também falam esse idioma, com as suas datas e números. O que você mesmo digitou, como títulos, textos e unidades próprias, fica como você escreveu.
 
 Trate compartilhar um painel como publicar uma página na web. Todo widget nele passa a ser legível por qualquer pessoa com o link. Veja o que está na tela antes de compartilhá-lo.
 

@@ -67,6 +67,7 @@ mod tests {
             body_limit: DEFAULT_REQUEST_BODY_BYTES,
             body_limit_json_values: DEFAULT_REQUEST_BODY_JSON_VALUES,
             hsts: None,
+            host: None,
         };
         let app = wrap(Router::new().route("/api/anything", post(echo)), &settings);
         let sent = r#"{"hours": 10.0, "days": 1e1, "share": 10.5, "name": "1.0"}"#;

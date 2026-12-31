@@ -47,23 +47,23 @@ Chaque modèle d'infrastructure n'affiche que son propre genre de ressource, par
 
 ## Modifier et enregistrer
 
-Un tableau de bord s'ouvre en mode lecture. Pour le modifier, ouvrez le menu **⋯** de sa barre d'outils et choisissez **Modifier le tableau de bord**. La barre d'outils affiche **Modification** à côté du nom et remplace la plage temporelle et ses autres contrôles par **Ajouter un widget**, **Variables**, **Annuler** et **Enregistrer les modifications**, avec en dessous une ligne pour la **Période par défaut** et l'**Actualisation automatique par défaut** du tableau de bord.
+Un tableau de bord s'ouvre en mode lecture. Pour le modifier, ouvrez le menu **⋯** de sa barre d'outils et choisissez **Modifier le tableau de bord**. La barre d'outils affiche **Modification** à côté du nom et remplace la plage temporelle et ses autres contrôles par **Ajouter un widget**, **Variables**, **Annuler** et **Enregistrer les modifications**, avec en dessous une ligne pour la **Période par défaut**, l'**Actualisation automatique par défaut** et la **Hauteur des lignes** du tableau de bord.
 
 ```mermaid title="De la lecture d'un tableau de bord à sa modification, et retour"
 flowchart TB
     view["Lecture : le tableau<br/>de bord s'ouvre ici"] -->|"⋯ → Modifier le<br/>tableau de bord"| edit["Modification : ajouter,<br/>changer, déplacer et<br/>redimensionner"]
     edit -->|"Enregistrer les<br/>modifications"| saved["Tout le monde voit<br/>les modifications"]
-    edit -->|"Annuler, puis Annuler<br/>les modifications"| dropped["Rien ne change"]
+    edit -->|"Annuler, puis Abandonner<br/>les modifications"| dropped["Rien ne change"]
     saved --> back["Retour en lecture"]
     dropped --> back
 ```
 
 Vos modifications ne concernent que vous tant que vous ne les enregistrez pas. Rien n'est enregistré pendant la modification, donc les autres continuent de voir le tableau de bord tel qu'il était. Dès que vous changez quelque chose, la barre d'outils affiche **Modifications non enregistrées** à la place de **Modification**.
 
-- **Enregistrer les modifications** enregistre les widgets, leurs places et leurs tailles, les variables, ainsi que la période et l'actualisation automatique par défaut, tout à la fois, et revient en lecture. Si l'enregistrement est refusé, par exemple parce que vous avez perdu l'autorisation entre-temps, vous restez en modification avec vos changements, et la raison s'affiche au-dessus de la grille.
-- **Annuler** revient en mode lecture. Si vous avez changé quelque chose, il demande d'abord, car cela jette vos modifications : **Annuler les modifications** revient au tableau de bord tel qu'il a été enregistré, et **Continuer la modification** vous ramène à votre travail.
+- **Enregistrer les modifications** enregistre les widgets, leurs places et leurs tailles, les variables, la période et l'actualisation automatique par défaut, ainsi que la hauteur des lignes, tout à la fois, et revient en lecture. Si l'enregistrement est refusé, par exemple parce que vous avez perdu l'autorisation entre-temps, vous restez en modification avec vos changements, et la raison s'affiche au-dessus de la grille.
+- **Annuler** revient en mode lecture. Si vous avez changé quelque chose, il demande d'abord, car cela jette vos modifications : **Abandonner les modifications** revient au tableau de bord tel qu'il a été enregistré, et **Continuer la modification** vous ramène à votre travail.
 
-Quitter le tableau de bord avec des modifications non enregistrées demande aussi d'abord. Un lien du menu latéral, du fil d'Ariane ou de la barre supérieure, ou les boutons Précédent et Suivant de votre navigateur, ouvrent **Quitter sans enregistrer ?** avec trois choix : **Enregistrer les modifications** enregistre le tableau de bord puis poursuit vers la page que vous ouvriez, **Continuer la modification** reste sur le tableau de bord avec vos modifications, et **Annuler les modifications** poursuit sans enregistrer. Si l'enregistrement est refusé, vous restez sur le tableau de bord, et la question dit pourquoi. Fermer ou recharger l'onglet demande confirmation dans la boîte de dialogue de votre navigateur. Un tableau de bord ouvert en modification et laissé tel quel ne demande rien, pas plus qu'un tableau de bord que vous venez d'enregistrer.
+Quitter le tableau de bord avec des modifications non enregistrées demande aussi d'abord. Un lien du menu latéral, du fil d'Ariane ou de la barre supérieure, ou les boutons Précédent et Suivant de votre navigateur, ouvrent **Quitter sans enregistrer ?** avec trois choix : **Enregistrer les modifications** enregistre le tableau de bord puis poursuit vers la page que vous ouvriez, **Continuer la modification** reste sur le tableau de bord avec vos modifications, et **Abandonner les modifications** poursuit sans enregistrer. Si l'enregistrement est refusé, vous restez sur le tableau de bord, et la question dit pourquoi. Fermer ou recharger l'onglet demande confirmation dans la boîte de dialogue de votre navigateur. Un tableau de bord ouvert en modification et laissé tel quel ne demande rien, pas plus qu'un tableau de bord que vous venez d'enregistrer.
 
 Pendant la modification, l'actualisation automatique est en pause, et une plage temporelle zoomée revient à la plage que vous aviez choisie.
 
@@ -80,7 +80,7 @@ Cliquez dessus. Le widget se place au premier emplacement libre de la grille qui
 
 ### Définir ce qu'il affiche
 
-La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour annuler les modifications de ce widget.
+La boîte de dialogue des paramètres affiche un **Aperçu en direct** du widget au-dessus de ses paramètres, et l'aperçu suit chacune de vos modifications. Choisissez ce que lit le widget (une requête de métriques, un filtre, un texte) et son apparence, puis cliquez sur **Appliquer** pour conserver vos modifications ou sur **Annuler** pour abandonner les modifications de ce widget.
 
 ### Le mettre en place
 
@@ -93,9 +93,11 @@ Faites glisser le widget pour le déplacer, et faites glisser ses bords ou ses c
 
 Le canevas est une grille de douze colonnes. Les widgets s'y alignent, et la page s'allonge vers le bas à mesure que vous ajoutez des lignes. Pendant que vous faites glisser un widget, un contour en pointillés montre où il va se poser, avec sa colonne et sa ligne ; pendant que vous en redimensionnez un, le contour montre sa taille en unités de grille. Les widgets gênants se décalent, si bien que deux widgets ne se chevauchent jamais.
 
-Chaque type de widget a une taille minimale, pour que ce qu'il dessine reste lisible : un graphique fait au moins six colonnes de large et trois lignes de haut, tandis qu'un nombre seul tient dans une cellule.
+Chaque type de widget a une taille minimale, pour que ce qu'il dessine reste lisible : un graphique, une liste ou un tableau a besoin de trois colonnes et de deux lignes, tandis qu'un nombre seul tient dans une cellule. Dans un petit widget, ce pour quoi il est là passe d'abord : un graphique laisse de côté sa recherche et son tri, et une liste ou un tableau défile à l'intérieur du widget.
 
 La grille est aussi large que l'écran. Sur un écran plus étroit, ses colonnes se resserrent et ses lignes gardent leur hauteur. Sur un téléphone, les widgets s'affichent les uns sous les autres, chacun aussi large que l'écran, dans l'ordre où ils se trouvent sur la grille : ligne par ligne depuis le haut, et de gauche à droite dans une ligne. Un graphique y est dessiné plus haut, pour que sa courbe ait de la place. En modification sur un téléphone, vous voyez la grille, qui défile horizontalement.
+
+Sur un écran plus large, les lignes grandissent avec les colonnes, si bien que chaque widget est dessiné plus grand. Pour y voir plutôt plus de lignes à la fois, réglez **Hauteur des lignes** sur **Compacte** pendant la modification : une ligne est alors aussi basse sur tous les écrans que sur un ordinateur portable, pour toutes les personnes qui ouvrent le tableau de bord et sur sa page publique aussi. Avec **Standard**, que chaque tableau de bord a tant que vous n'y touchez pas, les lignes grandissent avec l'écran.
 
 Pour modifier un widget plus tard, cliquez dessus pendant la modification. Ses paramètres s'ouvrent à nouveau, avec deux boutons de plus en bas :
 
@@ -114,9 +116,9 @@ Le sélecteur de plage temporelle, les variables et l'actualisation automatique 
 
 ### Les valeurs par défaut du tableau de bord
 
-Pendant que vous modifiez le tableau de bord, la ligne sous les boutons de la barre d'outils fixe ce sur quoi tout le monde l'ouvre : **Période par défaut**, un préréglage des 5 dernières minutes aux 3 derniers mois, et **Actualisation automatique par défaut**. **Enregistrer les modifications** les enregistre avec le reste du tableau de bord, pour votre équipe comme pour les visiteurs de son lien public. Un début et une fin personnalisés ne peuvent pas servir de valeur par défaut : le tableau de bord resterait figé sur ce moment. La ligne apparaît dès que le tableau de bord a un widget.
+Pendant que vous modifiez le tableau de bord, la ligne sous les boutons de la barre d'outils fixe ce sur quoi tout le monde l'ouvre : **Période par défaut**, un préréglage des 5 dernières minutes aux 3 derniers mois, **Actualisation automatique par défaut** et [**Hauteur des lignes**](#les-widgets-sur-la-grille). **Enregistrer les modifications** les enregistre avec le reste du tableau de bord, pour votre équipe comme pour les visiteurs de son lien public. Un début et une fin personnalisés ne peuvent pas servir de valeur par défaut : le tableau de bord resterait figé sur ce moment. La ligne apparaît dès que le tableau de bord a un widget.
 
-Les tableaux de bord enregistrés avant ces réglages s'ouvrent sur la dernière heure, avec l'actualisation automatique qu'ils avaient. Par l'API et Terraform, les deux se trouvent dans le `dashboardViewConfig` du tableau de bord : `timeRange`, un préréglage écrit comme dans la référence de l'API, par exemple `Past 1 Day`, et `refreshInterval`, par exemple `1m`. Toute autre valeur est refusée.
+Les tableaux de bord enregistrés avant ces réglages s'ouvrent sur la dernière heure, avec l'actualisation automatique qu'ils avaient et des lignes de hauteur standard. Par l'API et Terraform, les trois se trouvent dans le `dashboardViewConfig` du tableau de bord : `timeRange`, un préréglage écrit comme dans la référence de l'API, par exemple `Past 1 Day`, `refreshInterval`, par exemple `1m`, et `rowHeight`, qui vaut `Standard` ou `Compact`. Toute autre valeur est refusée.
 
 ### Vos propres choix
 

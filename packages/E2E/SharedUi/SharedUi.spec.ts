@@ -896,10 +896,9 @@ function expectIconBesideTheLastWord(reading: HelpSwitchTitleReading): void {
  *
  * A locked button keeps its reason in a tooltip, and a locked switch keeps
  * its reason behind the help icon after its title. Both opened on hover
- * alone, and a tap ends with the pointer leaving - Chrome sends mouseleave
- * as the finger lifts - so the reason showed for a moment and went: a
- * locked switch or button just looked broken. Now a tap shows the reason
- * and keeps it until the next tap. Real touch events, at a phone's width.
+ * alone, so after a tap the reason showed for a moment and went: a locked
+ * switch or button just looked broken. Now a tap shows the reason and keeps
+ * it until the next tap. Real touch events, at a phone's width.
  */
 test.describe("a locked button or switch says why on a tap", () => {
   test.use({
@@ -2640,7 +2639,7 @@ test.describe("keyboard only", () => {
     await page.keyboard.press("Enter");
 
     const item: Locator = page.getByRole("button", {
-      name: "2 Active Incidents",
+      name: "2 Unacknowledged Incidents",
     });
 
     await page.keyboard.press("Tab");
@@ -2648,9 +2647,7 @@ test.describe("keyboard only", () => {
     expect(await focusRingOf(item)).not.toBe("none");
 
     await page.keyboard.press("Enter");
-    await expect(page.getByTestId("keyboard-log")).toHaveText(
-      "bell:active-incidents",
-    );
+    await expect(page.getByTestId("keyboard-log")).toHaveText("bell:incidents");
     await expect(item).toBeHidden();
 
     // Open again, and leave with Escape: the focus is back on the bell.
@@ -2693,21 +2690,16 @@ test.describe("keyboard only", () => {
           ),
         ).toHaveText("Nothing can reach you yet.");
 
-        // Under On-Call, after the duty it is about.
+        // Under On-Call.
         const onCallHeading: Locator = page.getByText("On-Call", {
           exact: true,
         });
-        const onCallItem: Locator = page.getByRole("button", {
-          name: "You are on call",
-        });
-        const [headingBox, onCallItemBox, setupBox] = (await boxesInOneFrame([
+        const [headingBox, setupBox] = (await boxesInOneFrame([
           onCallHeading,
-          onCallItem,
           box,
-        ])) as [FrameBox, FrameBox, FrameBox];
+        ])) as [FrameBox, FrameBox];
 
-        expect(onCallItemBox.y).toBeGreaterThan(headingBox.y);
-        expect(setupBox.y).toBeGreaterThan(onCallItemBox.y);
+        expect(setupBox.y).toBeGreaterThan(headingBox.y);
 
         // Hide is a button of its own, a finger's size under a finger, inside the panel.
         const hide: Locator = page.getByTestId(
@@ -2761,7 +2753,7 @@ test.describe("keyboard only", () => {
 
         await page.getByRole("button", { name: "View notifications" }).click();
         await expect(
-          page.getByRole("button", { name: "2 Active Incidents" }),
+          page.getByRole("button", { name: "2 Unacknowledged Incidents" }),
         ).toBeVisible();
         await expectNoAxeViolations(page, {
           include: ['[data-testid="bell-holder"]'],

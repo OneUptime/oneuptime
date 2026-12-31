@@ -24,6 +24,7 @@
 import { JSONObject, JSONValue } from "../JSON";
 import IconProp from "../Icon/IconProp";
 import HuntressSeverity from "../Huntress/HuntressSeverity";
+import PostmortemActionItemStatus from "../Incident/PostmortemActionItemStatus";
 import ComponentID from "./ComponentID";
 import { ComponentType, NodeType } from "./Component";
 import { ConditionOperator, ConditionValueType } from "./Components/Condition";
@@ -359,8 +360,9 @@ export interface WorkflowTemplate {
   /**
    * Splits a large category into parts the picker shows under headings of
    * their own: the Jira templates come in an incident and an alert version,
-   * and seventeen of them in one run read as one long list. Absent on the
-   * categories that are short enough to read at a glance.
+   * with two for action items, and nineteen of them in one run read as one
+   * long list. Absent on the categories that are short enough to read at a
+   * glance.
    */
   subcategory?: string | undefined;
   icon: IconProp;
@@ -1048,24 +1050,25 @@ const JIRA_ISSUE_TYPE: WorkflowTemplateVariable = {
 };
 
 type OneUptimeUrlVariableFunction = (
-  kind: TemplateRecordKind,
-  /** What links back to the record: "the Jira issue", "the Dynamics 365 case". */
+  /** What the link goes back to: "incident", "alert", "postmortem". */
+  linkedTo: string,
+  /** What links back to it: "the Jira issue", "the Dynamics 365 case". */
   linkedFrom: string,
 ) => WorkflowTemplateVariable;
 
 /*
- * Only the wording differs between the two kinds, and between the systems
+ * Only the wording differs between the records, and between the systems
  * that link back. The name, and with it whether the value is required or
  * secret, is the same everywhere.
  */
 const oneUptimeUrlVariable: OneUptimeUrlVariableFunction = (
-  kind: TemplateRecordKind,
+  linkedTo: string,
   linkedFrom: string,
 ): WorkflowTemplateVariable => {
   return {
     name: "oneuptimeUrl",
     title: "OneUptime URL",
-    description: `The address you open OneUptime at, used to link ${linkedFrom} back to the ${kind.noun} — https://oneuptime.com, or your own host.`,
+    description: `The address you open OneUptime at, used to link ${linkedFrom} back to the ${linkedTo} — https://oneuptime.com, or your own host.`,
     placeholder: "https://oneuptime.com",
     required: true,
     isSecret: false,
@@ -1757,6 +1760,27 @@ return {
 };
 
 /*
+ * Keeps a jira:issue_updated webhook only when the issue's status moved. The
+ * script it stands in has read the request's body into `payload`; what
+ * follows it finds the issue in `issue`, `fields` and `issueKey`.
+ */
+const JIRA_STATUS_MOVED_SOURCE: string = String.raw`const event = asText(payload.webhookEvent);
+const issue = payload.issue || {};
+const fields = issue.fields || {};
+const issueKey = asText(issue.key);
+
+if (event !== 'jira:issue_updated') {
+  return skip(event ? 'Ignored a ' + event + ' event: this workflow only handles jira:issue_updated.' : 'The request was not a Jira webhook event, so it was ignored.');
+}
+if (!ISSUE_KEY.test(issueKey)) return skip('The event did not name a Jira issue key.');
+
+// The status item is not always first: resolving an issue lists the resolution before it.
+const items = payload.changelog && Array.isArray(payload.changelog.items) ? payload.changelog.items : [];
+const moved = items.some((item) => item && (asText(item.fieldId) === 'status' || asText(item.field).toLowerCase() === 'status'));
+if (!moved) return skip('Jira issue ' + issueKey + ' changed, but its status did not.');
+`;
+
+/*
  * Jira -> OneUptime: keeps a jira:issue_updated webhook only when the issue's
  * status moved and the issue is linked to a record of this kind, and says
  * what the move means for the record: a state's name, or acknowledge or
@@ -1782,21 +1806,7 @@ const CATEGORY_TO_STATE_FLAG = { indeterminate: 'isAcknowledgedState', done: 'is
 const FLAG_TO_WHAT_HAPPENED = { isAcknowledgedState: 'acknowledge', isResolvedState: 'resolve' };
 
 const payload = readJson(args) || {};
-const event = asText(payload.webhookEvent);
-const issue = payload.issue || {};
-const fields = issue.fields || {};
-const issueKey = asText(issue.key);
-
-if (event !== 'jira:issue_updated') {
-  return skip(event ? 'Ignored a ' + event + ' event: this workflow only handles jira:issue_updated.' : 'The request was not a Jira webhook event, so it was ignored.');
-}
-if (!ISSUE_KEY.test(issueKey)) return skip('The event did not name a Jira issue key.');
-
-// The status item is not always first: resolving an issue lists the resolution before it.
-const items = payload.changelog && Array.isArray(payload.changelog.items) ? payload.changelog.items : [];
-const moved = items.some((item) => item && (asText(item.fieldId) === 'status' || asText(item.field).toLowerCase() === 'status'));
-if (!moved) return skip('Jira issue ' + issueKey + ' changed, but its status did not.');
-
+${JIRA_STATUS_MOVED_SOURCE}
 const ${r}Id = ${r}IdFromLabels(fields.labels);
 if (!${r}Id) {
   return skip('Jira issue ' + issueKey + ' is not linked to an ${r}: it has no ' + ${kind.upper}_LABEL_PREFIX + '<id> label.');
@@ -1826,6 +1836,95 @@ return {
 `,
   );
 };
+
+/*
+ * Both action item templates know an item's issue by the address in its
+ * link, so neither has anything to do without the site that address is on.
+ */
+const JIRA_SITE_OR_STOP_SOURCE: string = String.raw`const site = siteOfSetting(args.jiraSiteUrl);
+if (!site) throw new Error('The Jira Site URL is not the address of a Jira site, such as https://your-company.atlassian.net.');
+`;
+
+/*
+ * OneUptime -> Jira: shapes a postmortem's new action item into an issue's
+ * summary and description. An item with a link is tracked somewhere already:
+ * its link came with the postmortem's text, or somebody filled it in.
+ */
+const JIRA_PREPARE_ACTION_ITEM_ISSUE_SCRIPT: string = jiraScript(
+  INCIDENT_KIND,
+  String.raw`
+// Turns the new action item into the Jira issue's summary and description.
+// Edit the wording here. The issue's other fields are in the "Create Jira issue" step.
+
+const item = readJson(args.actionItem) || {};
+const incident = item.incident || {};
+
+// The link says where the work is tracked, so an item that has one needs no second issue.
+const link = oneLine(valueOf(item.link));
+if (link) return skip('The action item has a link already, so no issue was created: ' + link);
+
+// The issue's address, on this site, becomes the item's link in the last step.
+${JIRA_SITE_OR_STOP_SOURCE}
+const number = numbered(incident.incidentNumberWithPrefix) || 'an incident';
+const incidentTitle = oneLine(incident.title);
+const lines = ['Action item from the postmortem of ' + number + (incidentTitle ? ': ' + incidentTitle : '') + '.'];
+
+const priority = oneLine(item.priority);
+if (priority) lines.push('Priority: ' + priority);
+const owner = oneLine(displayName(item.ownerUser));
+if (owner) lines.push('Owner: ' + owner);
+// A due date is the start of its day where it was picked. Thirteen hours later it is that day in
+// UTC too, whether it was picked in Honolulu or in Auckland.
+const dueAt = Date.parse(valueOf(item.dueDate));
+if (!Number.isNaN(dueAt)) lines.push('Due: ' + new Date(dueAt + 13 * 60 * 60 * 1000).toISOString().slice(0, 10));
+
+const description = clean(item.description).trim();
+if (description) lines.push('', description);
+
+let oneUptimeUrl = oneLine(args.oneuptimeUrl).replace(/\/+$/, '');
+if (!/^https?:\/\//i.test(oneUptimeUrl)) oneUptimeUrl = 'https://' + oneUptimeUrl;
+
+return {
+  proceed: true,
+  // Jira rejects a summary over 255 characters or with a line break in it.
+  summary: limit(defuse(oneLine(item.title) || 'Untitled action item'), 255),
+  description: limit(defuse(lines.join('\n')), 30000),
+  postmortemUrl: oneUptimeUrl + '/dashboard/' + valueOf(item.projectId) + '/incidents/' + valueOf(item.incidentId) + '/postmortem',
+  jiraSite: site,
+};
+`,
+);
+
+/*
+ * Jira -> OneUptime: keeps a jira:issue_updated webhook only when the issue
+ * moved to a Done status, and gives the address the action item's link holds.
+ */
+const JIRA_READ_ACTION_ITEM_DONE_SCRIPT: string = jiraScript(
+  INCIDENT_KIND,
+  String.raw`
+// Reads a Jira "issue updated" event and keeps it only if the issue moved to a Done status.
+// An issue closed without being done says so in its resolution or in its status's name: words
+// like these mark the action item Won't Do. Add your site's own words here.
+const NOT_DONE = /won.?t|declin|reject|cancel/i;
+
+const payload = readJson(args.payload) || {};
+${JIRA_STATUS_MOVED_SOURCE}
+const status = fields.status || {};
+const statusName = oneLine(status.name);
+if (!status.statusCategory || status.statusCategory.key !== 'done') {
+  return skip('Jira issue ' + issueKey + ' moved to ' + (statusName || 'a new status') + ', which is not a Done status.');
+}
+
+// The action items whose link is this issue's address are the ones to close.
+${JIRA_SITE_OR_STOP_SOURCE}
+const resolution = fields.resolution ? oneLine(fields.resolution.name) : '';
+return {
+  proceed: true,
+  link: site + '/browse/' + issueKey,
+  status: NOT_DONE.test(resolution) || NOT_DONE.test(statusName) ? ${JSON.stringify(PostmortemActionItemStatus.WontDo)} : ${JSON.stringify(PostmortemActionItemStatus.Done)},
+};
+`,
+);
 
 /*
  * Jira -> OneUptime: turns a comment_created webhook into the text of a
@@ -2000,7 +2099,7 @@ const jiraCreateIssueTemplate: JiraTemplateFunction = (
       JIRA_BASIC_AUTH_TOKEN,
       JIRA_PROJECT_KEY,
       JIRA_ISSUE_TYPE,
-      oneUptimeUrlVariable(kind, "the Jira issue"),
+      oneUptimeUrlVariable(kind.noun, "the Jira issue"),
     ],
     graph: columnGraph([
       {
@@ -2706,14 +2805,191 @@ const jiraIssueChangesToNoteTemplate: JiraTemplateFunction = (
   };
 };
 
+/* ---------------------- Postmortem action items ---------------------- */
+
+/*
+ * A postmortem's action items are work, and work is often tracked in Jira.
+ * Between an item and its issue the link is in OneUptime: the item's Link
+ * holds the issue's address, which is what the postmortem opens and what a
+ * link pasted by hand or read from the postmortem's text looks like too. So
+ * the issue carries no label with the item's id. It does carry
+ * JIRA_LINK_LABEL, or a template that opens records from new issues would
+ * declare an incident for the work one left behind.
+ */
+
+/** The record both templates are about, as its steps' ids name it. */
+const ACTION_ITEM_COMPONENT: string = "incident-postmortem-action-item";
+
+const jiraCreateIssueForActionItemTemplate: () => TemplateDefinition =
+  (): TemplateDefinition => {
+    const trigger: string = `${ACTION_ITEM_COMPONENT}-on-create-1`;
+    const prepared: (key: string) => string = (key: string): string => {
+      return `{{local.components.prepare-issue-1.returnValues.returnValue.${key}}}`;
+    };
+
+    return {
+      id: "jira-create-issue-for-action-item",
+      name: "Create a Jira issue when a postmortem action item is added",
+      description:
+        "Files a Jira issue for every new action item, and puts the issue's address in the action item's link.",
+      teaches:
+        "How to write what another system answers back to the record that started the run.",
+      category: WorkflowTemplateCategory.Jira,
+      icon: IconProp.Ticket,
+      workflowName: "Create Jira issue for new action item",
+      workflowDescription:
+        "Creates a Jira issue whenever an action item is added to a postmortem, and puts the issue's address in the action item's link. Action items that have a link already are skipped.",
+      variables: [
+        JIRA_SITE_URL,
+        JIRA_BASE_URL,
+        JIRA_BASIC_AUTH_TOKEN,
+        JIRA_PROJECT_KEY,
+        JIRA_ISSUE_TYPE,
+        oneUptimeUrlVariable("postmortem", "the Jira issue"),
+      ],
+      graph: columnGraph([
+        {
+          componentId: trigger,
+          metadataId: `${ACTION_ITEM_COMPONENT}-on-create`,
+          componentType: ComponentType.Trigger,
+          args: {
+            select: {
+              _id: true,
+              projectId: true,
+              incidentId: true,
+              title: true,
+              description: true,
+              priority: true,
+              dueDate: true,
+              link: true,
+              ownerUser: { name: true },
+              incident: { title: true, incidentNumberWithPrefix: true },
+            },
+          },
+        },
+        {
+          componentId: "prepare-issue-1",
+          metadataId: ComponentID.JavaScriptCheck,
+          componentType: ComponentType.Component,
+          from: "success",
+          args: {
+            code: JIRA_PREPARE_ACTION_ITEM_ISSUE_SCRIPT,
+            arguments: jsonText({
+              jiraSiteUrl: "{{local.variables.jiraSiteUrl}}",
+              oneuptimeUrl: "{{local.variables.oneuptimeUrl}}",
+              actionItem: `{{local.components.${trigger}.returnValues.model}}`,
+            }),
+          },
+        },
+        {
+          componentId: "create-issue-1",
+          metadataId: ComponentID.ApiPost,
+          componentType: ComponentType.Component,
+          from: JAVASCRIPT_CHECK_PORT_IDS.yes,
+          args: {
+            url: "{{local.variables.jiraBaseUrl}}/rest/api/3/issue",
+            "request-headers": jiraHeaders(),
+            "request-body": jsonText({
+              fields: {
+                project: { key: "{{local.variables.jiraProjectKey}}" },
+                issuetype: { name: "{{local.variables.jiraIssueType}}" },
+                summary: prepared("summary"),
+                labels: [JIRA_LINK_LABEL],
+                description: adfDocument([
+                  adfParagraph(prepared("description")),
+                  adfParagraph(
+                    "Open the postmortem in OneUptime",
+                    prepared("postmortemUrl"),
+                  ),
+                ]),
+              },
+            }),
+          },
+        },
+        {
+          componentId: "save-link-1",
+          metadataId: `${ACTION_ITEM_COMPONENT}-update-one`,
+          componentType: ComponentType.Component,
+          from: "success",
+          args: {
+            query: {
+              _id: `{{local.components.${trigger}.returnValues.model._id}}`,
+            },
+            data: {
+              link: `${prepared("jiraSite")}/browse/{{local.components.create-issue-1.returnValues.response-body.key}}`,
+            },
+          },
+        },
+      ]),
+    };
+  };
+
+/*
+ * Three steps: the Webhook Jira calls, the script that keeps an issue that
+ * moved to Done, and Update Many, which closes every open action item whose
+ * link is that issue. An item somebody closed already stays as it was
+ * closed, and an issue that is no action item's changes nothing.
+ */
+const jiraStatusToActionItemTemplate: () => TemplateDefinition =
+  (): TemplateDefinition => {
+    const read: (key: string) => string = (key: string): string => {
+      return `{{local.components.read-event-1.returnValues.returnValue.${key}}}`;
+    };
+
+    return {
+      id: "jira-status-to-action-item",
+      name: "Close the postmortem action item when its Jira issue is done",
+      description:
+        "When a Jira issue moves to Done, the action item that links to it is marked Done, or Won't Do if that is how Jira resolved it.",
+      teaches:
+        "How to change records by a value they hold, without looking them up first.",
+      category: WorkflowTemplateCategory.Jira,
+      icon: IconProp.ClipboardDocumentCheck,
+      workflowName: "Close action items from Jira",
+      workflowDescription:
+        "Closes the open action items whose link is a Jira issue when that issue moves to Done. Enable it, copy the URL from the Webhook trigger, and register it in Jira under Settings > System > WebHooks for the Issue updated event.",
+      variables: [JIRA_SITE_URL],
+      graph: columnGraph([
+        {
+          componentId: "webhook-1",
+          metadataId: ComponentID.Webhook,
+          componentType: ComponentType.Trigger,
+        },
+        {
+          componentId: "read-event-1",
+          metadataId: ComponentID.JavaScriptCheck,
+          componentType: ComponentType.Component,
+          from: "out",
+          args: {
+            code: JIRA_READ_ACTION_ITEM_DONE_SCRIPT,
+            arguments: jiraLinkingEventArguments(),
+          },
+        },
+        {
+          componentId: "close-action-items-1",
+          metadataId: `${ACTION_ITEM_COMPONENT}-update-many`,
+          componentType: ComponentType.Component,
+          from: JAVASCRIPT_CHECK_PORT_IDS.yes,
+          args: {
+            query: {
+              link: read("link"),
+              status: PostmortemActionItemStatus.Open,
+            },
+            data: { status: read("status") },
+          },
+        },
+      ]),
+    };
+  };
+
 type JiraTemplatesForKindFunction = (
   kind: TemplateRecordKind,
 ) => Array<TemplateDefinition>;
 
 /*
  * One kind's set, OneUptime -> Jira first. Public notes exist only on
- * incidents. Each is filed under its kind ("Incidents" or "Alerts"), which is
- * how the picker splits the seventeen into two lists.
+ * incidents. Each is filed under its kind ("Incidents" or "Alerts"), which,
+ * with "Action Items", is how the picker splits the nineteen into three lists.
  */
 const jiraTemplatesForKind: JiraTemplatesForKindFunction = (
   kind: TemplateRecordKind,
@@ -2736,6 +3012,12 @@ const jiraTemplatesForKind: JiraTemplatesForKindFunction = (
 const JIRA_TEMPLATE_DEFINITIONS: Array<TemplateDefinition> = [
   ...jiraTemplatesForKind(INCIDENT_KIND),
   ...jiraTemplatesForKind(ALERT_KIND),
+  ...[
+    jiraCreateIssueForActionItemTemplate(),
+    jiraStatusToActionItemTemplate(),
+  ].map((definition: TemplateDefinition): TemplateDefinition => {
+    return { ...definition, subcategory: "Action Items" };
+  }),
 ];
 
 /* --------------------------- Dynamics 365 --------------------------- */
@@ -4171,7 +4453,7 @@ const dynamicsCreateCaseTemplate: DynamicsTemplateFunction = (
     variables: [
       ...DYNAMICS_VARIABLES,
       DYNAMICS_CUSTOMER,
-      oneUptimeUrlVariable(kind, "the Dynamics 365 case"),
+      oneUptimeUrlVariable(kind.noun, "the Dynamics 365 case"),
       DYNAMICS_CONFIGURATION_ITEM_COLUMN,
     ],
     oauth2Variables: [DYNAMICS_ACCESS_TOKEN],

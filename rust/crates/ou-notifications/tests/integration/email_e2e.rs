@@ -871,16 +871,18 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
     let sg_pem = pem_encode("PUBLIC KEY", &spki_der);
     let sg_b64_key = STANDARD.encode(&spki_der);
     let ts = "1700000000";
+    let sg_now = 1_700_000_000i64;
     let body = r#"[{"event":"bounce","email":"x@example.com"}]"#;
     let payload = format!("{ts}{body}");
     let sig = kp.sign(&rng, payload.as_bytes())?;
     let sig_b64 = STANDARD.encode(sig.as_ref());
 
-    assert!(verify_sendgrid_event(&sg_pem, Some(&sig_b64), Some(ts), body).verified);
-    assert!(verify_sendgrid_event(&sg_b64_key, Some(&sig_b64), Some(ts), body).verified);
-    assert!(!verify_sendgrid_event(&sg_pem, Some(&sig_b64), Some(ts), "tampered").verified);
-    assert!(!verify_sendgrid_event(&sg_pem, None, Some(ts), body).verified);
-    assert!(!verify_sendgrid_event("", Some(&sig_b64), Some(ts), body).verified);
+    assert!(verify_sendgrid_event(&sg_pem, Some(&sig_b64), Some(ts), body, sg_now).verified);
+    assert!(verify_sendgrid_event(&sg_b64_key, Some(&sig_b64), Some(ts), body, sg_now).verified);
+    assert!(!verify_sendgrid_event(&sg_pem, Some(&sig_b64), Some(ts), "tampered", sg_now).verified);
+    assert!(!verify_sendgrid_event(&sg_pem, None, Some(ts), body, sg_now).verified);
+    assert!(!verify_sendgrid_event("", Some(&sig_b64), Some(ts), body, sg_now).verified);
+    assert!(!verify_sendgrid_event(&sg_pem, Some(&sig_b64), Some(ts), body, sg_now + 301).verified);
 
     // 2. Mailgun HMAC-SHA256
     let mg_key = "mg-signing-key";
@@ -892,9 +894,10 @@ fn all_five_email_delivery_event_webhook_verifiers() -> TestResult {
     let mg_body = json!({
         "signature": { "timestamp": mg_ts, "token": mg_tok, "signature": mg_sig }
     });
-    assert!(verify_mailgun_event(mg_key, &mg_body).verified);
-    assert!(!verify_mailgun_event("wrong-key", &mg_body).verified);
-    assert!(!verify_mailgun_event(mg_key, &json!({})).verified);
+    assert!(verify_mailgun_event(mg_key, &mg_body, sg_now).verified);
+    assert!(!verify_mailgun_event("wrong-key", &mg_body, sg_now).verified);
+    assert!(!verify_mailgun_event(mg_key, &json!({}), sg_now).verified);
+    assert!(!verify_mailgun_event(mg_key, &mg_body, sg_now + 302).verified);
 
     // 3. Postmark constant-time Basic Auth
     let pm_auth = format!("Basic {}", STANDARD.encode("pmuser:pmpass"));

@@ -476,12 +476,25 @@ pub struct SamlProviderConfig {
     pub issuer_url: String,
     /// IdP X.509 signing certificate PEM.
     pub public_certificate_pem: String,
+    /// Configured XML-DSig signature method (`RSA-SHA256`, `RSA-SHA384`, `RSA-SHA512`, or legacy `RSA-SHA1`).
+    #[serde(default)]
+    pub signature_method: Option<String>,
+    /// Configured XML-DSig digest method (`SHA256`, `SHA384`, `SHA512`, or legacy `SHA1`).
+    #[serde(default)]
+    pub digest_method: Option<String>,
     /// Default teams to join (Project SSO).
     pub default_team_ids: Vec<String>,
     /// Disable sign-up via this Global SSO provider.
     pub disable_sign_up_with_sso: bool,
     /// Global SSO attached projects.
     pub global_attachments: Vec<GlobalSsoAttachment>,
+}
+
+impl SamlProviderConfig {
+    /// What this SAML provider may sign with.
+    pub fn algorithm_policy(&self) -> crate::xml_dsig::XmlDsigAlgorithmPolicy {
+        crate::xml_dsig::XmlDsigAlgorithmPolicy::of_a_saved_provider()
+    }
 }
 
 /// Configured OIDC Identity Provider (Project, Global, StatusPage, Dashboard, or Form).

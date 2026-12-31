@@ -33,6 +33,59 @@ export interface MarkdownContentProps {
   variant?: "primary" | "secondary";
 }
 
+// Links that are for somebody: an email address, or a phone number.
+const RECIPIENT_SCHEME_REGEX: RegExp = /^(?:mailto|tel|sms):(.*)$/is;
+
+const ALLOWED_EXTERNAL_SCHEME_REGEX: RegExp = /^(https?|mailto|tel|sms):/i;
+
+function stripControlChars(value: string): string {
+  let result: string = "";
+
+  for (let i: number = 0; i < value.length; i += 1) {
+    const code: number = value.charCodeAt(i);
+    if (code > 0x1f && code !== 0x7f) {
+      result += value[i];
+    }
+  }
+
+  return result;
+}
+
+/**
+ * Validates that a Markdown link targets an explicitly allowed external URI
+ * scheme (`https:`, `http:`, `mailto:`, `tel:`, or `sms:`; the last two open
+ * the phone's dialer and messages, and call or send nothing). Blocks arbitrary
+ * custom schemes (`oneuptime://`, `intent://`, `file:`, `javascript:`,
+ * `data:`) from being dispatched to the OS via `Linking.openURL`.
+ */
+export function sanitizeExternalMarkdownUrl(rawHref: string): string | null {
+  const cleaned: string = stripControlChars(rawHref).trim();
+
+  if (!cleaned || !ALLOWED_EXTERNAL_SCHEME_REGEX.test(cleaned)) {
+    return null;
+  }
+
+  const recipient: string | undefined =
+    RECIPIENT_SCHEME_REGEX.exec(cleaned)?.[1];
+
+  if (recipient !== undefined) {
+    return recipient.trim() ? cleaned : null;
+  }
+
+  try {
+    const parsed: URL = new URL(cleaned);
+    if (
+      (parsed.protocol === "https:" || parsed.protocol === "http:") &&
+      parsed.hostname.length > 0
+    ) {
+      return cleaned;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 class OneUptimeMarkdownRenderer extends Renderer implements RendererInterface {
   private openLink(href: string): void {
     /*
@@ -65,12 +118,22 @@ class OneUptimeMarkdownRenderer extends Renderer implements RendererInterface {
   }
 
   private openExternal(href: string): void {
+    const safeHref: string | null = sanitizeExternalMarkdownUrl(href);
+
+    if (!safeHref) {
+      Alert.alert(
+        "Link not opened",
+        "Only web (http/https), email, phone and SMS links can be opened from Markdown content.",
+      );
+      return;
+    }
+
     /*
      * openURL rejects whenever nothing on the handset claims the scheme.
      * Surface that failure rather than leaving an incident responder tapping
      * a runbook link that appears to do nothing.
      */
-    void Linking.openURL(href).catch((): void => {
+    void Linking.openURL(safeHref).catch((): void => {
       Alert.alert(
         "Could not open link",
         "Nothing on this device could open that link.",

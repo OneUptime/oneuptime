@@ -79,7 +79,7 @@ flowchart TB
 - 选择 **数据源** 并编写 **查询** 。编辑器会显示查询语言的名称，并给出该类型的示例。
 - 在图表上， **添加查询** 会在同一坐标轴上叠加更多查询，而 **Legend (optional)** 设置会根据标签为每条序列命名： `{{instance}} — errors` 会把序列的 `instance` 标签写在最前面。
 - 在值或仪表上， **汇总** 会把数据点归约为一个数字：最新值（默认）、第一个值、平均值、总和、最小值或最大值。 **单位** 会添加后缀，并换算已知单位： `Bytes` 显示为 1.5 MB， `ms` 显示为 2.4 s。
-- 在表格上，任何只读查询都可以使用，行会按返回的样子显示。
+- 在表格上，任何只读查询都可以使用，行会按返回的样子显示。在 **列** 下，取消勾选某一列即可隐藏它，拖动各列即可排成你想要的顺序，打开某一列即可为它命名、设置其数字的小数位数和单位，或者按阈值或 [值映射](/docs/dashboards/widgets#值映射) 为它着色。隐藏的列仍会用来对行排序。新表格会隐藏 PromQL 查询的 `timestamp` 列，因为它在每一行都相同。
 
 ## 编写查询
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="请求"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus 和 Loki 在每次请求时都会收到仪表板的时间范围，因
 | `$__rangeSeconds` | 范围的长度（秒） | SQL |
 
 SQL 宏以 UTC 写入，因此请让数据库会话以 UTC 运行，或在查询中进行转换。
+
+PromQL 也支持 Grafana 的 `$__interval`、`$__rate_interval` 和 `$__range`。从 19.1.0 起，对于本项目的指标，`rate(http_requests_total[$__rate_interval])` 回看的时间至少是指标数据点间隔的四倍，因此在任何时间范围内都能找到足够的数据点。对于你自己的 Prometheus，则像 Grafana 一样按 15 秒的间隔计算。OneUptime 每小时查看一次本项目的指标多久发送一次。更改发送频率后，大约一小时内，它的图表仍使用原来的窗口；如果指标现在发送得更少，图表中可能会有空缺。
 
 ### 仪表板变量
 
@@ -179,6 +181,10 @@ Prometheus 和 Loki 的范围查询会在整个时间范围内请求大约 250 �
 
 :::details "Query contains a keyword that is not allowed"
 一个会写入的词出现在字符串之外，通常是列名，例如 `delete` 或 `set` 。请按数据库的方式为它加引号：PostgreSQL 中用 `"delete"` ，SQL Server 中用 `[delete]` ，MySQL 和 ClickHouse 中用反引号。
+:::
+
+:::details 小部件提示没有数据
+使用 **此项目的指标（PromQL）** 时，小部件会说明原因：某个指标或标签不存在，或者该时间范围内什么也没有。它的设置会在查询下方显示原因，你可以就地更正查询：参见 [查询什么也没找到时](/docs/telemetry/promql#查询什么也没找到时)。如果是外部系统，请在该系统中运行查询。
 :::
 
 :::details 图表一直为空，但表格显示了行

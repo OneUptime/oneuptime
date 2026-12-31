@@ -293,9 +293,10 @@ function installEnvironment(composeFile, overrides = {}) {
 
 /*
  * The status page API, its cached reads, what is sent to its forms and the
- * public dashboard API, on each of the three servers.
+ * public dashboard API, on each of the three servers (12), plus the two
+ * plain-HTTP custom-domain CNAME/readiness exception locations on 7849 (2).
  */
-const RATE_LIMITED_LOCATIONS = 12;
+const RATE_LIMITED_LOCATIONS = 14;
 
 // The rate and every burst of a rendered config's rate limit.
 function rateLimitOf(rendered) {
@@ -531,7 +532,7 @@ test(
 
       // The public dashboard API is held to the same limit, per address.
       assert.equal(
-        await statusOf(nginx.port, "/public-dashboard-api/limited"),
+        await statusOf(nginx.port, "/public-dashboard-api/overview/limited"),
         429,
       );
     } finally {

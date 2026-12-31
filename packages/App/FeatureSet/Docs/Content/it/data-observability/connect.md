@@ -19,7 +19,7 @@ Anche un database già collegato per Sicurezza dei dati viene sorvegliato, senza
 
 ## Database che potresti collegare
 
-**Database che potresti collegare**, in **Database**, elenca ciò che il tuo progetto già conosce e nessuno ha collegato: database con cui parlano i tuoi trace, database nei tuoi account cloud e database che Database Monitoring sorveglia. **Collega** avvia il modulo a partire da ciò che si sa di ciascuno, con una stringa di connessione da compilare. **Nascondi** impedisce che uno ricompaia. Non si legge nulla finché non lo colleghi.
+**Database che potresti collegare**, in **Database**, elenca ciò che il tuo progetto già conosce e nessuno ha collegato: database con cui parlano i tuoi trace, database nei tuoi account cloud e database che Database Monitoring sorveglia. **Collega** avvia il modulo a partire da ciò che si sa di ciascuno, con una stringa di connessione da compilare. **Ignora** impedisce che uno ricompaia. Non si legge nulla finché non lo colleghi.
 
 ## Tramite un Database Agent
 
@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Richiede PostgreSQL 10 o versioni successive. La stringa di connessione: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime legge `pg_class`, `pg_stat_user_tables` e `pg_attribute`: una tabella è cambiata quando si sono mossi i suoi contatori di inserimenti, aggiornamenti o eliminazioni, ed è stata letta quando si sono mossi i suoi contatori di scansioni.
-@tab MySQL and MariaDB
+@tab MySQL e MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

@@ -6,7 +6,7 @@
 use chrono::{DateTime, Datelike, Duration, Timelike, Utc, Weekday};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
-use ou_model_hooks::monitoring_interval::next_check_after;
+use ou_model_hooks::monitoring_interval::next_probe_check_after;
 use ou_monitor::claimed_monitor::PROBE_MONITOR_STEPS_VERSION;
 use ou_monitor::probe_store::{
     canonical_address, canonical_version, claim_limit, handed_out_everything_due,
@@ -16,6 +16,7 @@ use ou_monitor::probe_store::{
 use ou_testkit::TestPgDatabase;
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -524,7 +525,11 @@ async fn registers_global_probes_as_node_does() -> TestResult {
         stored_key.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX),
         "the key is kept encrypted"
     );
-    assert_eq!(ou_crypto::decrypt(&stored_key, &secret())?, key);
+    assert_eq!(
+        ou_crypto::decrypt_strict(&stored_key, &secret())
+            .ok_or("not encrypted with this secret")?,
+        key
+    );
     assert_eq!(row.try_get::<String, _>("name")?, "Frankfurt");
     assert_eq!(
         row.try_get::<Option<String>, _>("description")?.as_deref(),
@@ -713,6 +718,81 @@ async fn set_by_its_environment(
         .await
 }
 
+/// A probe had every monitor of an interval to check at once, at the minutes of its cron (#14333).
+/// They are due so one last time after an upgrade. From then on each has its own minute, the same
+/// for all its probes, whether the interval is new to the process that hands it out or not.
+#[tokio::test]
+async fn the_monitors_of_an_interval_are_due_at_their_own_minutes() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let project_id = project(pool, Uuid::new_v4()).await?;
+    let status_id = monitor_status(pool, project_id).await?;
+    let probes = [
+        probe(pool, "k1", "P1", true).await?,
+        probe(pool, "k2", "P2", true).await?,
+    ];
+    let every_15_minutes = "*/15 * * * *";
+    let written_out = "0,15,30,45 * * * *";
+    let due_before_the_upgrade = Utc::now() - Duration::minutes(1);
+    let mut rows = Vec::new();
+    // Three for each of the fifteen minutes, by the end of their ids.
+    for number in 0..45 {
+        let id = Uuid::from_u128((Uuid::new_v4().as_u128() & !0xffff) | number);
+        for (id, interval) in [(id, every_15_minutes), (Uuid::new_v4(), written_out)] {
+            let seed = MonitorSeed {
+                id,
+                project_id,
+                status_id,
+                monitor_type: "Port",
+                interval: Some(interval),
+                steps: json!(null),
+            };
+            let monitor = monitor(pool, seed).await?;
+            for probe in probes {
+                let due = Some(due_before_the_upgrade);
+                let row = monitor_probe(pool, project_id, probe, monitor, due).await?;
+                rows.push((monitor, interval, row));
+            }
+        }
+    }
+
+    clear_of_the_minute_turn().await;
+    let mut by_minute: BTreeMap<(&str, DateTime<Utc>), usize> = BTreeMap::new();
+    for probe in probes {
+        let probe = probe.to_string();
+        assert_eq!(
+            fx.store
+                .claim_monitors(&probe, 100, None)
+                .await?
+                .monitors
+                .len(),
+            90
+        );
+    }
+    for (monitor, interval, row) in rows {
+        let (last, next) = pings_of(pool, row).await?;
+        let (last, next) = (last.ok_or("handed out")?, next.ok_or("due again")?);
+        assert_eq!(Some(next), next_probe_check_after(monitor, interval, last));
+        assert!(
+            next > last && next <= last + Duration::minutes(15),
+            "{next}"
+        );
+        *by_minute.entry((interval, next)).or_default() += 1;
+    }
+    let due_at_once = |of: &str| {
+        let counts = by_minute
+            .iter()
+            .filter(|((interval, _), _)| *interval == of);
+        counts.map(|(_, count)| *count).collect::<Vec<_>>()
+    };
+    // Three monitors in each of the next fifteen minutes, by both probes.
+    assert_eq!(due_at_once(every_15_minutes), [6; 15]);
+    assert_eq!(due_at_once(written_out), [90]);
+    Ok(())
+}
+
 #[tokio::test]
 async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let Some(fx) = fixture().await? else {
@@ -880,7 +960,8 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let (last, next) = pings_of(pool, every_five_row).await?;
     let last = last.ok_or("handed out")?;
     assert!(last >= now - Duration::seconds(1));
-    assert_eq!(next, next_check_after("*/5 * * * *", last));
+    let scheduled = next_probe_check_after(every_five, "*/5 * * * *", last);
+    assert_eq!(next, scheduled);
     for row in [no_interval_row, unreadable_row] {
         let (last, next) = pings_of(pool, row).await?;
         assert_eq!(next, last.map(|last| last + Duration::minutes(1)));
@@ -888,7 +969,7 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let (last, next) = pings_of(pool, cadence_row).await?;
     assert_eq!(
         next,
-        last.and_then(|last| next_check_after("*/10 * * * *", last))
+        last.and_then(|last| next_probe_check_after(cadence, "*/10 * * * *", last))
     );
     assert_eq!(pings_of(pool, later_row).await?.0, None);
 
@@ -930,7 +1011,7 @@ async fn claims_the_due_monitors_a_probe_may_probe() -> TestResult {
     let (last, next) = pings_of(pool, every_five_row).await?;
     assert_eq!(
         next,
-        last.and_then(|last| next_check_after("*/5 * * * *", last))
+        last.and_then(|last| next_probe_check_after(every_five, "*/5 * * * *", last))
     );
 
     // When it next comes due: the earliest of the rows it may be handed.

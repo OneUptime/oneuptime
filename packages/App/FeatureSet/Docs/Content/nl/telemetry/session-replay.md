@@ -604,7 +604,7 @@ const replaySessionSpanProcessor = {
 
 Een spanprocessor markeert elke span met de id die gold toen de span begon. De id in plaats daarvan in `resource.attributes` schrijven zou spans die nog in de exportbatch wachten opnieuw labelen wanneer de sessie wisselt. Anders dan bij de automatische headers krijgt de luisteraar de id zodra de recorder start, vóór toestemming of een trigger, dus maak het markeren afhankelijk van je eigen toestemmingsstatus als dat ertoe doet. [Browserconfiguratie](/docs/rum/browser-setup#traces-koppelen-aan-de-sessieherhaling) toont waar dit in een volledige configuratie hoort.
 
-### Waar de koppelingen zitten
+### Waar de links zitten
 
 Een uitzondering in het dashboard toont een kaart **Bekijk wat de gebruiker zag** wanneer er een opname bestaat van een sessie die die fout had, en opent de speler tien seconden vóór de uitzondering met het tabblad Errors geselecteerd. De details van een span bieden **Sessie bij deze span bekijken**; de details van een logrij bieden **View session replay** op het moment van de regel wanneer de log zelf de sessie-id draagt, en een log die via trace-id is gekoppeld, bereikt de opname via zijn trace. In de andere richting linkt elke netwerk-, log-, trace- en foutrij van de speler naar de traceweergave, de logverkenner beperkt tot de sessie op dat moment, of de uitzonderingsgroep.
 
@@ -638,7 +638,7 @@ De toestanden van de badge Opname:
 
 ```mermaid title="Hoe de badge Opname van een sessie tot rust komt"
 flowchart TB
-    now["Recording now"] -->|"Elk tabblad is beëindigd,<br/>een minuut later"| ended["Recording ended"]
+    now["Wordt nu opgenomen"] -->|"Elk tabblad is beëindigd,<br/>een minuut later"| ended["Opname beëindigd"]
     ended -->|"Afgerond"| final{"Is elke chunk<br/>aangekomen?"}
     now -->|"Niets van de browser:<br/>10 tot 15 minuten na<br/>de laatste chunk"| final
     final -->|"Ja"| playable["Playable"]
@@ -834,7 +834,7 @@ Onder de diagnose zet de pagina een opname uiteen in vier fasen — **Recorder g
 
 ### Waarschuwingen voor het opslagbudget
 
-De twee opslagbudgetten — de dagelijkse uploadlimiet van het project en het optionele **Maandbudget (GB)** van een applicatie — worden stil afgedwongen: zodra er een op is, krijgen recorders opdracht te stoppen en komen opnamen gewoon niet meer binnen. Zodat iemand ervan hoort, liefst voordat het gebeurt, schrijft OneUptime elke 5 minuten als metrieken weg hoeveel er van elk is gebruikt, en gewone [Metrics-monitors](/docs/monitor/metrics-monitor) waarschuwen daarop.
+De twee opslagbudgetten — de dagelijkse uploadlimiet van het project en het optionele **Maandbudget (GB)** van een applicatie — worden stil afgedwongen: zodra er een op is, krijgen recorders opdracht te stoppen en komen opnamen gewoon niet meer binnen. Zodat iemand ervan hoort, liefst voordat het gebeurt, schrijft OneUptime elke 5 minuten als metrieken weg hoeveel er van elk is gebruikt, en gewone [Metrics-monitoren](/docs/monitor/metrics-monitor) waarschuwen daarop.
 
 **Ze instellen.** Vier kant-en-klare waarschuwingen bewaken deze budgetten, op het tabblad **Aanbevelingen** van de applicatie onder **Sessieherhaling**:
 
@@ -876,7 +876,7 @@ Het dagpaar draagt alleen `projectId`: het cijfer is dat van het project, en nie
 - De gebruikstellers kunnen niet uit Valkey worden gelezen. Een onbekend cijfer wordt nooit als 0 geschreven, net zoals de pagina Health **onbekend** toont in plaats van 0. Open waarschuwingen worden opgelost zodra hun venster geen punt meer bevat, en gaan weer open, met een nieuwe melding, wanneer de tellers weer leesbaar zijn en het budget nog boven de drempel zit.
 - Sessieherhaling staat uit voor de applicatie (**Herhalingsbeleid**) of voor het hele project (**Real User Monitoring → Instellingen → Sessieherhaling**).
 - De applicatie heeft nog nooit een herhaling opgenomen.
-- De applicatie heeft geen maandbudget: er wordt niets geteld tegen een budget dat niet is ingesteld, dus er is helemaal geen maandpaar. Het budget verwijderen dempt de maandmonitors ervan, en het maandcijfer telt alleen uploads die worden gedaan terwijl er een budget is ingesteld: een budget dat midden in de maand voor het eerst wordt ingesteld, telt vanaf dat moment, niet vanaf de 1e, terwijl een budget dat in dezelfde maand wordt verwijderd en opnieuw ingesteld de eerdere telling van die maand oppakt.
+- De applicatie heeft geen maandbudget: er wordt niets geteld tegen een budget dat niet is ingesteld, dus er is helemaal geen maandpaar. Het budget verwijderen dempt de maandmonitoren ervan, en het maandcijfer telt alleen uploads die worden gedaan terwijl er een budget is ingesteld: een budget dat midden in de maand voor het eerst wordt ingesteld, telt vanaf dat moment, niet vanaf de 1e, terwijl een budget dat in dezelfde maand wordt verwijderd en opnieuw ingesteld de eerdere telling van die maand oppakt.
 
 **Je eigen monitor maken.** Een [Metrics-monitor](/docs/monitor/metrics-monitor) die je zelf maakt, heeft dezelfde instellingen nodig als de aanbevelingen:
 
@@ -884,7 +884,7 @@ Het dagpaar draagt alleen `projectId`: het cijfer is dat van het project, en nie
 - Stel het [rollende tijdvenster](/docs/monitor/metrics-monitor#voortschrijdend-tijdvenster) in op 15 minuten of meer. Er komt elke 5 minuten een punt, dus een korter venster kan één punt of geen bevatten, en een leeg venster lost de waarschuwing op: één late ronde zou haar laten flapperen.
 - Stel de aggregatie van de query in op **Max.** en die van het criterium op **Maximale waarde**. **Som** telt metingen op — de kopieën van het dagcijfer, één per applicatie die opneemt, en in het criterium elke meting in het venster — en **Aantal** telt de metingen in plaats van hun waarden te gebruiken.
 - Filter het maandpaar op `rumApplicationId` om één applicatie te bewaken, of [groepeer erop](/docs/monitor/metrics-monitor#waarschuwingen-per-reeks-group-by) voor één waarschuwing per applicatie. Het dagpaar heeft geen filter nodig: één monitor dekt het project.
-- Laat **Als geen gegevens** (onder **Meer velden** van het criterium) op **Ignore** staan. Gaten zijn hier normaal — er wordt niets geschreven vóór de eerste upload van de dag of de maand, of zolang de tellers niet leesbaar zijn — en **Trigger** zou bij elk ervan waarschuwen. On a criterion that only brings the monitor back, as each recommendation's Healthy does, set it to **Treat As Zero** instead: an empty window then counts as 0%, so once the day's or the month's count starts again, the monitor is back on its default status when the alert resolves. On **Ignore**, an empty window meets no criterion: the alert resolves, but the monitor keeps the status it took when the alert opened, until the next upload.
+- Laat **Als geen gegevens** (onder **Meer velden** van het criterium) op **Ignore** staan. Gaten zijn hier normaal — er wordt niets geschreven vóór de eerste upload van de dag of de maand, of zolang de tellers niet leesbaar zijn — en **Trigger** zou bij elk ervan waarschuwen. Bij een criterium dat alleen dient om de monitor terug te brengen, zoals "Healthy" in elke aanbeveling, zet je de instelling in plaats daarvan op **Treat As Zero**: een leeg venster telt dan als 0%. Zodra de telling van de dag of de maand opnieuw begint, staat de monitor dus weer op zijn standaardstatus wanneer de waarschuwing wordt opgelost. Met **Ignore** voldoet een leeg venster aan geen enkel criterium: de waarschuwing wordt opgelost, maar de monitor houdt tot de volgende upload de status die hij kreeg toen de waarschuwing openging.
 - Waarschuw op het percentage, niet op de bytes. De limieten worden in binaire eenheden geteld — de «GB» van de pagina Health is 1024³ bytes — terwijl grafieken bytes in decimale eenheden schalen, dus een dag die de standaardlimiet van 1 GB opmaakt, staat in de grafiek als ongeveer 1,07 GB.
 
 **Wanneer waarschuwingen openen en worden opgelost.** Een overschrijding wordt bij de volgende ronde van 5 minuten geschreven, dus een waarschuwing gaat binnen ongeveer 6 minuten open. Ze wordt 10 tot 15 minuten nadat de waarde weer onder de drempel zakt opgelost, zodra de laatste meting op of boven de drempel het venster van 15 minuten heeft verlaten: de dagwaarschuwingen vanzelf rond 00:10–00:15 UTC, de maandwaarschuwingen op hetzelfde tijdstip op de 1e van de maand, of 10 tot 15 minuten nadat het budget is verhoogd. Een daglimiet die in de laatste minuten vóór 00:00 UTC opraakt, geeft misschien helemaal geen waarschuwing: de dag eindigt voordat de volgende ronde het kan schrijven.

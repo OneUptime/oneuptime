@@ -55,10 +55,10 @@ O relatório conta o que foi criado, convidado e não trazido, e lista cada item
 | --- | --- | --- |
 | Usuários | Membros do projeto | Associados pelo endereço de e-mail. Quem ainda não está no projeto é convidado para a equipe que você escolher. |
 | Equipes | Equipes | Criadas com seus membros. Uma equipe cujo nome o projeto já tem é usada como está, e seus membros não são alterados. Se duas equipes têm o mesmo nome, o segundo item vem com um número, por exemplo `Platform 2`, e o relatório diz o nome com que foi criado. |
-| Rotações | Agendamentos de plantão | Cada rotação vira um agendamento pertencente à sua equipe, e cada um de seus turnos uma camada com as mesmas pessoas, o mesmo início, a mesma passagem de turno e os mesmos dias e horários de plantão. Quem está de plantão agora no Splunk On-Call também está no OneUptime. Se duas rotações têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
+| Rotações | Escalas de plantão | Cada rotação vira uma escala pertencente à sua equipe, e cada um de seus turnos uma camada com as mesmas pessoas, o mesmo início, a mesma passagem de turno e os mesmos dias e horários de plantão. Quem está de plantão agora no Splunk On-Call também está no OneUptime. Se duas rotações têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
 | Políticas de escalonamento | Políticas de plantão | Pertencentes à equipe da política. Cada etapa vira uma regra de escalonamento que aciona as mesmas rotações e usuários. O tempo limite de uma etapa vira a espera antes dela, e etapas sem tempo limite entre si acionam juntas. Se duas políticas de escalonamento têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
 
-Turnos de uma rotação que estão de plantão ao mesmo tempo viram, cada um, um agendamento do OneUptime, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava a rotação aciona todos eles. O agendamento mantém o fuso horário do primeiro turno da rotação, e um turno definido em outro fuso horário tem seus horários convertidos para ele.
+Turnos de uma rotação que estão de plantão ao mesmo tempo viram, cada um, uma escala do OneUptime, porque uma escala do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava a rotação aciona todos eles. A escala mantém o fuso horário do primeiro turno da rotação, e um turno definido em outro fuso horário tem seus horários convertidos para ele.
 
 ## O que não é trazido
 
@@ -70,7 +70,7 @@ Turnos de uma rotação que estão de plantão ao mesmo tempo viram, cada um, um
 
 ## Limites
 
-Uma importação cria no máximo 2.000 registros: no máximo 500 pessoas, 200 equipes, 200 agendamentos de plantão e 200 políticas de plantão. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
+Uma importação cria no máximo 2.000 registros: no máximo 500 pessoas, 200 equipes, 200 escalas de plantão e 200 políticas de plantão. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
 
 No OneUptime Cloud, registros que o seu plano não inclui aparecem como não trazidos, com o plano de que precisam.
 
@@ -79,8 +79,8 @@ Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pod
 ## Conclua a troca
 
 :::steps
-### Confira os agendamentos de plantão
-Abra cada agendamento em **Plantão** > **Agendamentos de plantão** e confira quem está de plantão agora e quem vem a seguir.
+### Confira as escalas de plantão
+Abra cada escala em **Plantão** > **Escalas de plantão** e confira quem está de plantão agora e quem vem a seguir.
 
 ### Garanta que todos possam ser acionados
 As pessoas convidadas aceitam o convite e depois adicionam um número de telefone, um endereço de e-mail ou o aplicativo móvel para serem acionadas. **Plantão** > **Prontidão** mostra quem ainda não pode ser alcançado.
@@ -115,7 +115,7 @@ Cada um diz o motivo: um nome que o projeto já tem, algo que uma importação a
 ## Próximos passos
 
 :::cards
-- [Agendamentos de plantão](/docs/on-call/schedules): Camadas, restrições e passagens de turno.
+- [Escalas de plantão](/docs/on-call/schedules): Camadas, restrições e passagens de turno.
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Como as políticas de plantão acionam as pessoas.
 - [Migrar do PagerDuty](/docs/moving-to-oneuptime/pagerduty): Traga uma equipe do PagerDuty.
 :::

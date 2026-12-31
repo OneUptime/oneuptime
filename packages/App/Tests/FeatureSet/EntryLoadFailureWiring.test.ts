@@ -1,4 +1,7 @@
-import { DASHBOARD_LANGUAGE_STORAGE_KEY } from "Common/Types/Dashboard/DashboardLanguage";
+import {
+  DASHBOARD_LANGUAGE_STORAGE_KEY,
+  PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,
+} from "Common/Types/Dashboard/DashboardLanguage";
 import {
   STATUS_PAGE_LANGUAGE_STORAGE_KEY,
   STATUS_PAGE_LANGUAGE_USER_CHOICE_KEY,
@@ -80,18 +83,24 @@ const FRONTENDS: Array<Frontend> = [
   {
     name: "PublicDashboard",
     entry: "/public-dashboard/dist/Index.js",
-    options: { storageKey: "", choiceKey: "", usesPageLanguage: false },
-    why: "the browser's languages: a public dashboard keeps no language (Common/UI/Utils/VisitorLanguage)",
+    options: {
+      storageKey: "public-dashboard-language",
+      choiceKey: "",
+      usesPageLanguage: false,
+    },
+    why: "the language the visitor picked in the toolbar (#22102), then the browser's",
   },
 ];
 
 /*
  * The keys live in Common, where signing out can name them too (UI/Utils/
  * KeptAfterSignOut.ts): the value of the constant an app's i18n.ts assigns
- * to one of its own names.
+ * to one of its own names, or, on a public dashboard, hands on as its
+ * storageKey.
  */
 const COMMON_LANGUAGE_KEYS: Record<string, string> = {
   DASHBOARD_LANGUAGE_STORAGE_KEY,
+  PUBLIC_DASHBOARD_LANGUAGE_STORAGE_KEY,
   STATUS_PAGE_LANGUAGE_STORAGE_KEY,
   STATUS_PAGE_LANGUAGE_USER_CHOICE_KEY,
 };
@@ -101,7 +110,7 @@ const keyTheAppKeeps: (i18n: string, name: string) => string | undefined = (
   name: string,
 ): string | undefined => {
   const assigned: RegExpExecArray | null = new RegExp(
-    `export const ${name}: string =\\s*(\\w+);`,
+    `(?:export const ${name}: string =|\\bstorageKey:)\\s*(\\w+)[;,]`,
   ).exec(i18n);
 
   return assigned ? COMMON_LANGUAGE_KEYS[assigned[1] as string] : undefined;
@@ -193,15 +202,6 @@ describe.each(FRONTENDS)("the $name's page", (frontend: Frontend) => {
   });
 
   test("the language it keeps is the one the frontend's own app keeps", () => {
-    if (!frontend.options.storageKey) {
-      expect(
-        fs.existsSync(
-          path.join(FEATURE_SET_DIR, frontend.name, "src", "Utils", "i18n.ts"),
-        ),
-      ).toBe(true);
-      return;
-    }
-
     const i18n: string = fs.readFileSync(
       path.join(FEATURE_SET_DIR, frontend.name, "src", "Utils", "i18n.ts"),
       "utf8",

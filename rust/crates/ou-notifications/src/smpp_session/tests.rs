@@ -847,9 +847,7 @@ async fn smpp_session_debug_status_names_receipt_states_and_closed_errors() -> T
     assert!(!dbg.contains("secret-pass"));
 
     // Connect refused against closed loopback port
-    let dead = TcpListener::bind("127.0.0.1:0").await?;
-    let dead_port = dead.local_addr()?.port();
-    drop(dead);
+    let dead_port = ou_runtime::testing::port_of_its_own()?;
     let dead_acc = account(dead_port, "esme-dead");
     let err = acquire(&dead_acc, &loopback(), None).await;
     assert!(err.is_err());

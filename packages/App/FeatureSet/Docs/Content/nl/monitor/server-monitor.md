@@ -3,7 +3,7 @@
 Een Server- / VM-monitor bewaakt één machine via de OneUptime-infrastructuuragent (`oneuptime-infrastructure-agent`), een kleine service die elke 30 seconden CPU, geheugen, schijven, belasting, netwerk en draaiende processen aan OneUptime rapporteert. Deze pagina laat zien hoe u de agent aan een Server- / VM-monitor koppelt, wat de agent rapporteert en hoe u de criteria schrijft die bepalen wanneer de server online of offline is.
 
 > [!IMPORTANT]
-> **Monitor maken** biedt **Server / VM** niet meer aan. Server- / VM-monitors die u al hebt, blijven werken, en alles op deze pagina geldt voor ze. Om een nieuwe server te bewaken, maakt u in plaats daarvan een [host-monitor](/docs/monitor/host-monitor): die waarschuwt op de hostmetrieken die de [OpenTelemetry-collector op de host](/docs/telemetry/host-otel-collector) verstuurt.
+> **Monitor maken** biedt **Server / VM** niet meer aan. Server- / VM-monitoren die u al hebt, blijven werken, en alles op deze pagina geldt voor ze. Om een nieuwe server te bewaken, maakt u in plaats daarvan een [host-monitor](/docs/monitor/host-monitor): die waarschuwt op de hostmetrieken die de [OpenTelemetry-collector op de host](/docs/telemetry/host-otel-collector) verstuurt.
 
 :::cards
 - [De agent koppelen](#de-agent-koppelen): Installeren, de geheime sleutel van de monitor meegeven en starten.
@@ -29,9 +29,9 @@ flowchart TB
 ## Voordat u begint
 
 - Een Server- / VM-monitor in uw project.
-- Toestemming om monitors te bewerken. De geheime sleutel, en de installatieopdrachten die hem bevatten, worden alleen getoond aan wie monitors mag bewerken.
+- Toestemming om monitoren te bewerken. De geheime sleutel, en de installatieopdrachten die hem bevatten, worden alleen getoond aan wie monitoren mag bewerken.
 - Root-rechten (Linux, macOS) of beheerdersrechten (Windows) op de server. De agent installeert zichzelf als systeemservice.
-- Linux (systemd, OpenRC, or SysV init), FreeBSD (x86-64), macOS, or Windows on the server, on x86-64 or ARM64 ([Supported systems](#supported-systems)).
+- Linux (systemd, OpenRC of SysV init), FreeBSD (x86-64), macOS of Windows op de server, op x86-64 of ARM64 ([Ondersteunde systemen](#ondersteunde-systemen)).
 - Uitgaand HTTPS van de server naar uw OneUptime-URL, rechtstreeks of via een HTTP-proxy.
 
 ## De agent koppelen
@@ -153,11 +153,11 @@ Voer `sudo oneuptime-infrastructure-agent status` uit (zonder `sudo` op Windows)
 
 ## Naslag van de agent
 
-### Supported systems
+### Ondersteunde systemen
 
-The agent runs as a service on Linux (systemd, OpenRC on Alpine/Gentoo/Artix, or SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl` when built from source), macOS (`launchd`), and Windows (Windows service), on x86-64 and ARM64 (x86-64 for FreeBSD prebuilt archives). Releases also publish `.apk` packages for Alpine Linux alongside `.deb` and `.rpm`. On any other system (such as Termux/Android or a container without an init system), the install script stops before it downloads anything, and `configure` before it saves anything, each saying why the agent does not run there.
+De agent draait als service op Linux (systemd, OpenRC op Alpine/Gentoo/Artix, of SysV init), FreeBSD (`rc.d`), OpenBSD (`rc.d`/`rcctl`, als hij vanuit de broncode is gebouwd), macOS (`launchd`) en Windows (Windows-service), op x86-64 en ARM64 (alleen x86-64 bij de kant-en-klare archieven voor FreeBSD). Releases bevatten naast `.deb` en `.rpm` ook `.apk`-pakketten voor Alpine Linux. Op elk ander systeem (zoals Termux/Android of een container zonder init-systeem) stopt het installatiescript voordat het iets downloadt, en `configure` voordat het iets opslaat. Beide zeggen waarom de agent daar niet draait.
 
-Prebuilt archives are published for Linux (x86-64 and ARM64, static musl binaries plus `.deb`, `.rpm`, and `.apk`), FreeBSD (x86-64), macOS (x86-64 and ARM64), and Windows (x86-64 and ARM64). OpenBSD hosts can build `oneuptime-agent` from source and manage it natively with `rcctl`, while Termux/Android hosts can keep the agent of 18.7.0 (which gets no further fixes): see [Upgrading](/docs/installation/upgrading).
+Er zijn kant-en-klare archieven voor Linux (x86-64 en ARM64, statische musl-binaries plus `.deb`, `.rpm` en `.apk`), FreeBSD (x86-64), macOS (x86-64 en ARM64) en Windows (x86-64 en ARM64). Op OpenBSD-hosts kunt u `oneuptime-agent` vanuit de broncode bouwen en met het eigen `rcctl` van het systeem beheren. Termux-/Android-hosts kunnen de agent van 18.7.0 houden, die geen verdere fixes krijgt: zie [Upgraden](/docs/installation/upgrading).
 
 ### Opdrachten
 

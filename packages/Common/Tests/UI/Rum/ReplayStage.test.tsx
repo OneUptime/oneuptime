@@ -282,6 +282,22 @@ describe("ReplayStage mounting", () => {
     expect(engine.host.parentElement).toBeNull();
   });
 
+  /*
+   * The recorded page is scaled from its top-left corner and placed by a
+   * distance from the left. On a page read from the right (Arabic, Persian)
+   * it was laid out from the stage's right edge, so its left part stood
+   * outside the stage.
+   */
+  it("lays the recorded page out from the left in every language", () => {
+    render(
+      <div dir="rtl">
+        <ReplayStage engine={new FakeEngine()} />
+      </div>,
+    );
+
+    expect(stageElement()).toHaveAttribute("dir", "ltr");
+  });
+
   it("exposes the engine phase for the E2E hooks and marks busy phases", () => {
     const engine: FakeEngine = new FakeEngine({ phase: "buffering" });
 

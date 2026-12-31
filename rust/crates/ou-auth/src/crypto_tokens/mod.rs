@@ -254,6 +254,60 @@ impl PasswordHash {
         })
     }
 
+    /// Verifies `plain` against a compact self-contained scrypt reseller password hash
+    /// (`scrypt:v1:<b64url-16B-salt>:<b64url-32B-dk>`, 76 chars, fitting `varchar(100)`),
+    /// or falls back to constant-time comparison for legacy plaintext rows (signalling
+    /// `needs_upgrade = true` so callers upgrade on login).
+    pub fn hash_reseller_password(plain: &str, secret: &str) -> Result<String, AuthError> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+        let mut salt = [0u8; 16];
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        let salt_b64 = URL_SAFE_NO_PAD.encode(salt);
+        let dk = ou_crypto::scrypt_derive_key(plain, &salt_b64, secret)?;
+        Ok(format!(
+            "scrypt:v1:{salt_b64}:{}",
+            URL_SAFE_NO_PAD.encode(dk)
+        ))
+    }
+
+    /// Verifies `plain` against a stored reseller password (`scrypt:v1:...` or legacy plaintext).
+    /// Returns `(matched, needs_upgrade)`.
+    pub fn verify_reseller_password(
+        plain: &str,
+        stored: &str,
+        secret: &str,
+        previous_secret: Option<&str>,
+    ) -> Result<(bool, bool), AuthError> {
+        use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+        use base64::Engine as _;
+        if plain.is_empty() || stored.is_empty() {
+            return Ok((false, false));
+        }
+        if let Some(rest) = stored.strip_prefix("scrypt:v1:") {
+            let Some((salt_b64, expected_b64)) = rest.split_once(':') else {
+                return Ok((false, false));
+            };
+            let Ok(expected) = URL_SAFE_NO_PAD.decode(expected_b64) else {
+                return Ok((false, false));
+            };
+            let dk = ou_crypto::scrypt_derive_key(plain, salt_b64, secret)?;
+            if ou_crypto::constant_time_eq_bytes(&dk, &expected) {
+                return Ok((true, false));
+            }
+            if let Some(prev) = previous_secret.filter(|p| !p.is_empty() && *p != secret) {
+                let dk_prev = ou_crypto::scrypt_derive_key(plain, salt_b64, prev)?;
+                if ou_crypto::constant_time_eq_bytes(&dk_prev, &expected) {
+                    return Ok((true, true));
+                }
+            }
+            return Ok((false, false));
+        }
+        let matched = Self::timing_safe_equal(plain, stored);
+        Self::spend_single_derivation(plain, secret)?;
+        Ok((matched, matched))
+    }
+
     /// Anti-enumeration dummy work for sign-ins with no account or no password set:
     /// spends 1 scrypt derivation (or 2 while `ENCRYPTION_SECRET_PREVIOUS` is active).
     pub fn spend_verification_time(
@@ -491,6 +545,10 @@ pub struct FormPrivateUserSessionClaims {
 pub struct ResellerClaims {
     /// Reseller UUID.
     pub reseller_id: String,
+    /// Keyed credential version tag bound to `Reseller.password` so rotating the reseller
+    /// password immediately invalidates existing bearer tokens.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pwv: Option<String>,
 }
 
 /// Decoded HS256 JWT payload plus timestamps.

@@ -35,7 +35,39 @@ name: CodeQL Advanced
 # so new packages and top-level directories are covered automatically. Once
 # the sharded categories upload on main, delete the superseded
 # /language:javascript-typescript configuration in Security > Code scanning >
-# Tool status so pull requests do not report it as missing.
+# Tool status so pull requests do not report it as missing. The same goes for
+# /language:rust, whose runs on main all failed.
+#
+# Rust, which default setup never scanned, is split into four parts by crate
+# (#22122), for memory rather than time. CodeQL's extractor keeps each file it
+# has read, with its macros expanded, until it has read the whole workspace,
+# and has no option that limits this: --ram and --threads do not reach it. One
+# job for all of the code outgrew the runner's 16 GB, and GitHub ended the
+# runner with "The runner has received a shutdown signal" and no reason. A
+# part starts at 6 GB for the workspace itself, whichever crates it reads, and
+# adds about 1.6 GB for each million lines.
+#
+# Each part has its own config file, codeql-config-rust-<part>.yml, which
+# names its crates, and its own category (/language:rust/shard:<part>). The
+# "other" part names none and leaves out only the other parts' own crates, so
+# a crate or program added later is covered automatically.
+#
+# CodeQL follows a value from one crate into another only when one part reads
+# both, and knows a query or an outgoing request by the function called. So
+# the crates that the others reach the database, the network and the values of
+# a request through are read by every part: one without them would find
+# nothing there, and stay green. SHARED_RUST_CRATES in
+# Tests/Ops/CodeQlWorkflow.test.js says for each what CodeQL would not see.
+# The rest is cut where the fewest calls cross. What CodeQL no longer follows
+# is a value on its way between two parts, such as from the workers (other) to
+# the notifications (domain), or from a domain crate to the AI agent (ai), and
+# one in a field of a struct that a crate the part does not read defines.
+#
+# The parts leave out test code, which does not ship and is nearly half of the
+# lines: the crates' tests folders by path, and what is behind #[cfg(test)] in
+# src by the extractor's own option, at the analysis step below. No name
+# pattern stands in for the second: files such as provider_test.rs and
+# connection_tests.rs are product code.
 #
 # It runs nothing until the default setup is switched off - GitHub refuses an
 # advanced setup's results while default setup is on, and only after the
@@ -127,13 +159,33 @@ jobs:
             config-file: ./.github/codeql/codeql-config.yml
             category: /language:python
           - language: rust
+            shard: domain
+            name: rust / domain
             build-mode: none
-            config-file: ./.github/codeql/codeql-config.yml
-            category: /language:rust
+            config-file: ./.github/codeql/codeql-config-rust-domain.yml
+            category: /language:rust/shard:domain
+          - language: rust
+            shard: ai
+            name: rust / ai
+            build-mode: none
+            config-file: ./.github/codeql/codeql-config-rust-ai.yml
+            category: /language:rust/shard:ai
+          - language: rust
+            shard: telemetry
+            name: rust / telemetry
+            build-mode: none
+            config-file: ./.github/codeql/codeql-config-rust-telemetry.yml
+            category: /language:rust/shard:telemetry
+          - language: rust
+            shard: other
+            name: rust / other
+            build-mode: none
+            config-file: ./.github/codeql/codeql-config-rust-other.yml
+            category: /language:rust/shard:other
     steps:
       - uses: actions/checkout@v4
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v4
+        uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -141,9 +193,29 @@ jobs:
           # and overlay analysis stay as default setup had them.
           config-file: ${{ matrix.config-file }}
       # Unsharded languages keep default setup's /language:<lang> category;
-      # each JS/TS shard uses its own /language:javascript-typescript/shard:<shard>
-      # category so parallel SARIF uploads never overwrite each other.
+      # each JS/TS shard and Rust part uses its own
+      # /language:<lang>/shard:<shard> category so parallel SARIF uploads never
+      # overwrite each other.
       - name: Perform CodeQL Analysis
-        uses: github/codeql-action/analyze@v4
+        id: analysis
+        uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4
+        env:
+          # Only the Rust extractor reads this. It compiles with cfg(test) on
+          # unless told otherwise, and would then read the test modules inside
+          # src as product code and keep their expanded macros in memory.
+          CODEQL_EXTRACTOR_RUST_OPTION_CARGO_CFG_OVERRIDES: "-test"
         with:
           category: ${{ matrix.category }}
+      # CodeQL passes a part in which it recognises nothing any more. Its default
+      # suite also counts the database queries and the values from outside it has
+      # recognised, and a part with none of either fails here.
+      - name: Check that CodeQL sees database queries and values from outside
+        if: matrix.language == 'rust'
+        env:
+          RESULTS: ${{ steps.analysis.outputs.sarif-output }}/rust.sarif
+        run: |
+          jq -e '[.runs[].properties.metricResults[]?
+              | select(.message.text | IN("SqlInjection", "Taint sources - active"))
+              | {(.message.text): .value}]
+            | add
+            | ., (length == 2 and all(.[]; . > 0))' "$RESULTS"

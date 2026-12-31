@@ -143,24 +143,32 @@ export const getAffectedResourcesSectionClassName: GetColumnsClassNameFunction =
   };
 
 /*
- * The resource elements wrap their name in a flex span (or a flex row, for
- * services), and text inside a flex container cannot be ellipsised from out
- * here. Turning those spans into truncating blocks keeps a long name on one
- * line with an ellipsis; the item's title shows it in full on hover.
+ * A name too long for the column goes on to a second line: beside the feed of
+ * an alert the column is some 25 letters wide, and this card is where the
+ * page says which monitor raised it (#22021). What two lines do not hold ends
+ * in "...", and the item's title shows it whole on hover.
+ *
+ * The resource elements wrap their name in a flex span, and text inside a
+ * flex container cannot be cut from out here: those spans are drawn as the
+ * line's own words.
  *
  * The rest stretches the element's link over its whole row (the row is
  * positioned, the link's ::after fills it), so the row that lights up on
  * hover is also the row that opens the resource, not just the name inside
- * it. The link's own focus outline would be clipped by the truncation, so a
+ * it. The link's own focus outline would be clipped with the name, so a
  * keyboard focus ring is drawn around the row instead.
  *
  * An item that draws a name alone is a line that reads the way the name
- * does (IsolatedLine): the bare name's block takes the item's dir and its
- * alignment, so an English monitor name on an Arabic page ends in "..." at
- * its own end, and a short one still starts where the page's lines do.
+ * does (IsolatedLine): it takes the item's dir and its alignment, so an
+ * English monitor name on an Arabic page wraps from its own start and ends in
+ * "..." at its own end, and a short one still starts where the page's lines
+ * do.
  */
+export const AFFECTED_RESOURCE_NAME_CLASS_NAME: string =
+  "min-w-0 line-clamp-2 break-words";
+
 export const AFFECTED_RESOURCE_ITEM_CLASS_NAME: string =
-  "min-w-0 truncate [&_span.flex]:block [&_span.flex]:truncate [&_a]:after:absolute [&_a]:after:inset-0 [&_a]:after:rounded-md [&_a:focus-visible]:outline-none [&_a:focus-visible]:after:ring-2 [&_a:focus-visible]:after:ring-indigo-500";
+  "min-w-0 line-clamp-2 break-words [&_span.flex]:inline [&_a]:after:absolute [&_a]:after:inset-0 [&_a]:after:rounded-md [&_a:focus-visible]:outline-none [&_a:focus-visible]:after:ring-2 [&_a:focus-visible]:after:ring-indigo-500";
 
 export const AFFECTED_RESOURCE_ITEM_TEST_ID: string = "affected-resource-item";
 
@@ -275,7 +283,7 @@ function CategorySection<T extends NamedResource>(
                 </div>
               ) : (
                 /*
-                 * The name is the item's one line, read the way it is
+                 * The name is all the item draws, read the way it is
                  * written: on an Arabic or Persian page an English name too
                  * long for the sidebar was cut where the page's lines end,
                  * at its start ("...Utilization on AllNodesInEuWest1").
@@ -793,14 +801,13 @@ const AffectedResourcesDisplay: FunctionComponent<ComponentProps> = (
             itemsDrawTheirOwnLines={true}
             renderItem={(service: Service) => {
               /*
-               * Its colour, then its name on a line of its own, read the
-               * way it is written (IsolatedLine) and cut short at its own
-               * end.
+               * Its colour, then its name beside it, read the way it is
+               * written (IsolatedLine), on two lines at most.
                */
               return (
                 <ServiceElement
                   service={service}
-                  serviceNameClassName="min-w-0 truncate"
+                  serviceNameClassName={AFFECTED_RESOURCE_NAME_CLASS_NAME}
                 />
               );
             }}

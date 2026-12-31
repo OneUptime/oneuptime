@@ -29,7 +29,7 @@ flowchart TB
 
 ## 啟用它們
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 將它指向一個 OneUptime 專案，並使用該專案的 Server [擷取金鑰](/docs/telemetry/ingestion-keys)，或指向任何透過 HTTP 接收 OTLP 的後端。無論是否有匯出器，Admin Dashboard 中 OneUptime 健康狀態下的「傳遞」頁面都會計算每個專案過去一天的訊息，以及它們失敗的原因。
+沒有匯出器時不會傳送任何內容：每個服務只會把指標的總數保存在記憶體中，直到重新啟動，每個指標最多 5,000 個序列。若要傳送，OneUptime 需要一個 OpenTelemetry 匯出器。將它指向一個 OneUptime 專案，並使用該專案的 Server [擷取金鑰](/docs/telemetry/ingestion-keys)，或指向任何透過 HTTP 接收 OTLP 的後端。無論是否有匯出器，Admin Dashboard 中 OneUptime 健康狀態下的「傳遞」頁面都會計算每個專案過去一天的訊息，以及它們失敗的原因。
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ### 傳送耗時
 
-`notification.time_to_send` 從呼叫的觸發開始，到提供者接受通知為止。它只為呼叫開始時就到期的通知計時：第一條上報規則中的人員依其不需等待的待命規則收到的通知，以及呼叫因沒有聯絡到任何人而立即轉入的任何層級。待命設定要求的等待不是平台的延遲，因此不計入：它們計入[傳送延遲](#傳送延遲)。只有提供者接受的通知才會計時；失敗會顯示在 `notification.send.count` 中。
+`notification.time_to_send` 從呼叫的觸發開始，到提供者接受通知為止。它只為呼叫開始時就到期的通知計時：第一條上報規則中的人員依其「如何聯絡我」中不需等待的步驟收到的通知，以及呼叫因沒有聯絡到任何人而立即轉入的任何層級。待命設定要求的等待不是平台的延遲，因此不計入：它們計入[傳送延遲](#傳送延遲)。只有提供者接受的通知才會計時；失敗會顯示在 `notification.send.count` 中。
 
 | 屬性 | 值 |
 | --- | --- |

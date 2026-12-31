@@ -1,0 +1,534 @@
+{{- if (.Values.networkPolicy).enabled }}
+# =============================================================================
+# Opt-in Kubernetes NetworkPolicies isolating OneUptime datastores (PostgreSQL,
+# CloudNativePG, PgBouncer, ClickHouse, Altinity ClickHouse, ClickHouse Keeper,
+# Valkey, ClamAV) and allowing public ingress only to Nginx.
+#
+# Selectors match the actual pod template labels rendered by this chart
+# (app: <release>-<service>, cnpg.io/cluster, clickhouse.altinity.com/chi,
+# app.kubernetes.io/name: clickhouse-keeper). Untrusted/edge workloads such as
+# probe-*, global-runner, home, test-server, and sip-voice-gateway are excluded
+# from datastore ingress.
+# =============================================================================
+{{- $rel := .Release.Name }}
+{{- $ns := .Release.Namespace }}
+{{- $extraPeers := (.Values.networkPolicy).extraIngressPeers }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-postgresql-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-postgresql
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 5432
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+                  - {{ $rel }}-telemetry-writer
+                  - {{ $rel }}-migrate
+                  - {{ $rel }}-rotate-encryption-secret
+                  - {{ $rel }}-pgbouncer
+                  - {{ $rel }}-nginx
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - doctor
+                  - storage-sync
+                  - postgresql-backup-report
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-postgresql-cnpg-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $rel }}-postgresql-cnpg
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 5432
+      from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $rel }}-postgresql-cnpg
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+                  - {{ $rel }}-telemetry-writer
+                  - {{ $rel }}-migrate
+                  - {{ $rel }}-rotate-encryption-secret
+                  - {{ $rel }}-pgbouncer
+                  - {{ $rel }}-nginx
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - doctor
+                  - storage-sync
+                  - postgresql-backup-report
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    - ports:
+        - protocol: TCP
+          port: 8000
+      from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $rel }}-postgresql-cnpg
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-pgbouncer-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-pgbouncer
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 6432
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+                  - {{ $rel }}-telemetry-writer
+                  - {{ $rel }}-rotate-encryption-secret
+                  - {{ $rel }}-nginx
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - doctor
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-clickhouse-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-clickhouse
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8123
+        - protocol: TCP
+          port: 9000
+        - protocol: TCP
+          port: 9009
+        - protocol: TCP
+          port: 9181
+        - protocol: TCP
+          port: 9182
+        - protocol: TCP
+          port: 9234
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-clickhouse
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+                  - {{ $rel }}-telemetry-writer
+                  - {{ $rel }}-migrate
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - doctor
+                  - storage-sync
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-clickhouse-altinity-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      clickhouse.altinity.com/chi: {{ $rel }}-clickhouse-altinity
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 8123
+        - protocol: TCP
+          port: 9000
+        - protocol: TCP
+          port: 9009
+      from:
+        - podSelector:
+            matchLabels:
+              clickhouse.altinity.com/chi: {{ $rel }}-clickhouse-altinity
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+                  - {{ $rel }}-telemetry-writer
+                  - {{ $rel }}-migrate
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - doctor
+                  - storage-sync
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-clickhouse-keeper-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: clickhouse-keeper
+      app.kubernetes.io/instance: {{ $rel }}
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 2181
+      from:
+        - podSelector:
+            matchLabels:
+              clickhouse.altinity.com/chi: {{ $rel }}-clickhouse-altinity
+        - podSelector:
+            matchLabels:
+              app: {{ $rel }}-clickhouse
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: clickhouse-keeper
+              app.kubernetes.io/instance: {{ $rel }}
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    - ports:
+        - protocol: TCP
+          port: 9444
+      from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: clickhouse-keeper
+              app.kubernetes.io/instance: {{ $rel }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-valkey-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-valkey
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 6379
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+                  - {{ $rel }}-telemetry-writer
+                  - {{ $rel }}-migrate
+        - podSelector:
+            matchLabels:
+              appname: oneuptime
+            matchExpressions:
+              - key: app.kubernetes.io/component
+                operator: In
+                values:
+                  - doctor
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-clamav-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-clamav
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 3310
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-vllm-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-vllm
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.vllm.ports.http }}
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-telemetry-writer-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-telemetry-writer
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ .Values.telemetryWriter.ports.http }}
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-ingest
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-sip-voice-gateway-ingress
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-sip-voice-gateway
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: {{ int (default 3500 (.Values.sipVoiceGateway | default dict).port) }}
+      from:
+        - podSelector:
+            matchExpressions:
+              - key: app
+                operator: In
+                values:
+                  - {{ $rel }}-app
+                  - {{ $rel }}-worker
+                  - {{ $rel }}-critical-worker
+    {{- with $extraPeers }}
+        {{- toYaml . | nindent 8 }}
+    {{- end }}
+    {{- $sipInbound := ((.Values.sipVoiceGateway | default dict).inbound | default dict) }}
+    {{- if $sipInbound.enabled }}
+    {{- $sipInboundPort := int (default 5060 $sipInbound.listenPort) }}
+    {{- $sipInboundTransport := default "both" $sipInbound.transport }}
+    - ports:
+        {{- if or (eq $sipInboundTransport "udp") (eq $sipInboundTransport "both") }}
+        - protocol: UDP
+          port: {{ $sipInboundPort }}
+        {{- end }}
+        {{- if or (eq $sipInboundTransport "tcp") (eq $sipInboundTransport "both") }}
+        - protocol: TCP
+          port: {{ $sipInboundPort }}
+        {{- end }}
+    {{- end }}
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $rel }}-ingress-public
+  namespace: {{ $ns }}
+  labels:
+    app.kubernetes.io/part-of: oneuptime
+    app.kubernetes.io/managed-by: Helm
+    appname: oneuptime
+spec:
+  podSelector:
+    matchLabels:
+      app: {{ $rel }}-nginx
+  policyTypes:
+    - Ingress
+  ingress:
+    - ports:
+        - protocol: TCP
+          port: 7849
+        - protocol: TCP
+          port: 7850
+        - protocol: TCP
+          port: 4317
+        - protocol: TCP
+          port: 7851
+{{- end }}

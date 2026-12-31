@@ -473,6 +473,8 @@ export const AI_ACTION_LINES: {
   invitationsToTeam: string;
   invitationsJoinTeam: string;
   invitationsWithoutEmail: string;
+  joinTeamAtOnce: string;
+  joinWithoutEmail: string;
   alreadyInProject: string;
   invitedPagedOnceTheyJoin: string;
   invitedEarlierPagedOnceTheyJoin: string;
@@ -554,10 +556,10 @@ export const AI_ACTION_LINES: {
     "You own this monitor, so you are emailed when its status changes.",
   ),
   monitorOwnerEmailOff: translationKey(
-    "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+    'You own this monitor, but "Monitor status changed" is off in your notification settings, so you are not emailed when its status changes.',
   ),
   monitorOwnerEmailTurnedOn: translationKey(
-    "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.",
+    'You own this monitor, and this turns on "Monitor status changed" email for you so you are emailed when its status changes.',
   ),
   /*
    * What a monitor the plan sets up adds to the bill (#9995), on each
@@ -674,6 +676,13 @@ export const AI_ACTION_LINES: {
   // The invite dialogs' own sentence (Dashboard Utils/ServerEmail), said as they say it.
   invitationsWithoutEmail: translationKey(
     "This server cannot send email yet, so they get no invitation email. The invitation is still created: ask your server's admin to set up email.",
+  ),
+  // On a server that adds people to a team without an invitation (#14611).
+  joinTeamAtOnce: translationKey(
+    "They join the {{team}} team at once, and each gets an email that says so.",
+  ),
+  joinWithoutEmail: translationKey(
+    "This server cannot send email yet, so they get no email about it. They are still added: ask your server's admin to set up email.",
   ),
   alreadyInProject: translationKey(
     "Already in this project, so not invited: {{names}}.",
@@ -1204,6 +1213,7 @@ export const AI_ACTION_CARD_KINDS: {
   statusPage: string;
   howToReachMe: string;
   invitation: string;
+  member: string;
   slo: string;
   setupHealthFix: string;
 } = {
@@ -1219,6 +1229,8 @@ export const AI_ACTION_CARD_KINDS: {
   howToReachMe: translationKey("How to Reach Me"),
   // People invited to the project (#7242).
   invitation: translationKey("Invitation"),
+  // People who joined at once, with no invitation to accept (#14611).
+  member: translationKey("Member"),
   // SLOs and Setup Health fixes (#11669).
   slo: translationKey("SLO"),
   setupHealthFix: translationKey("Setup Health"),
@@ -1257,6 +1269,8 @@ export const AI_ACTION_CARD_LINES: {
   reachAtOnce: string;
   invitedToTeam: string;
   invitedToTeamWithoutEmail: string;
+  addedToTeam: string;
+  addedToTeamWithoutEmail: string;
   opensAlertsForTeam: string;
   sloCreated: string;
   channelEnabled: string;
@@ -1344,6 +1358,10 @@ export const AI_ACTION_CARD_LINES: {
   invitedToTeam: translationKey("Invited to the {{team}} team, email sent"),
   invitedToTeamWithoutEmail: translationKey(
     "Invited to the {{team}} team, no email sent",
+  ),
+  addedToTeam: translationKey("Added to the {{team}} team, email sent"),
+  addedToTeamWithoutEmail: translationKey(
+    "Added to the {{team}} team, no email sent",
   ),
   opensAlertsForTeam: translationKey("Opens alerts for your team"),
   sloCreated: translationKey("Target {{target}} over {{days}} days"),
@@ -2472,6 +2490,84 @@ export function isKnownAIActionCardWords(
 }
 
 /*
+ * Stored sentences with each one `getCurrent` knows in the words it has now,
+ * or null when it knows none of them. Only a sentence with nothing to fill
+ * is looked up: its words are all it says.
+ */
+const withCurrentSentences: (
+  sentences: ReadonlyArray<unknown>,
+  getCurrent: (template: string) => string | undefined,
+) => Array<unknown> | null = (
+  sentences: ReadonlyArray<unknown>,
+  getCurrent: (template: string) => string | undefined,
+): Array<unknown> | null => {
+  let hasRetiredLine: boolean = false;
+
+  const current: Array<unknown> = sentences.map(
+    (sentence: unknown): unknown => {
+      const template: string | undefined =
+        isPlainObject(sentence) &&
+        typeof sentence["template"] === "string" &&
+        sentence["values"] === undefined &&
+        sentence["count"] === undefined
+          ? getCurrent(sentence["template"])
+          : undefined;
+
+      if (!template) {
+        return sentence;
+      }
+
+      hasRetiredLine = true;
+
+      return aiActionSentence(template);
+    },
+  );
+
+  return hasRetiredLine ? current : null;
+};
+
+/*
+ * A line an action saved before its words changed may hold, and what the
+ * action says now. The two that name the notification setting "Monitor
+ * status changed" did so without quotation marks (#21832), and one sentence
+ * that is not the module's makes a whole action read as the English it
+ * stored. Plain English, not keys, as RETIRED_CARD_LINES.
+ */
+const RETIRED_ACTION_LINES: ReadonlyMap<string, string> = new Map<
+  string,
+  string
+>([
+  [
+    "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+    AI_ACTION_LINES.monitorOwnerEmailOff,
+  ],
+  [
+    "You own this monitor, and this turns on Monitor status changed email for you so you are emailed when its status changes.",
+    AI_ACTION_LINES.monitorOwnerEmailTurnedOn,
+  ],
+]);
+
+/*
+ * A stored action's words with each retired line of its description
+ * (RETIRED_ACTION_LINES) as it is said now; anything else as stored. For an
+ * action read from a conversation's saved JSON, before isKnownAIActionWords.
+ */
+export function withCurrentAIActionLines(value: unknown): unknown {
+  if (!isPlainObject(value) || !Array.isArray(value["description"])) {
+    return value;
+  }
+
+  const description: Array<unknown> | null = withCurrentSentences(
+    value["description"],
+    (template: string): string | undefined => {
+      return RETIRED_ACTION_LINES.get(template);
+    },
+  );
+
+  return description ? { ...value, description } : value;
+}
+
+/*
  * A line a card saved before its words changed may hold, by the kind of
  * record the card is about, and the line that kind's card says now. "Private
  * note added, for your team only" said a team, which read as one of
@@ -2514,27 +2610,14 @@ export function withCurrentAIActionCardLines(value: unknown): unknown {
     return value;
   }
 
-  let hasRetiredLine: boolean = false;
+  const line: Array<unknown> | null = withCurrentSentences(
+    value["line"],
+    (template: string): string | undefined => {
+      return RETIRED_CARD_LINES.get(template)?.get(kind.term);
+    },
+  );
 
-  const line: Array<unknown> = value["line"].map((part: unknown): unknown => {
-    const current: string | undefined =
-      isPlainObject(part) &&
-      typeof part["template"] === "string" &&
-      part["values"] === undefined &&
-      part["count"] === undefined
-        ? RETIRED_CARD_LINES.get(part["template"])?.get(kind.term)
-        : undefined;
-
-    if (!current) {
-      return part;
-    }
-
-    hasRetiredLine = true;
-
-    return aiActionSentence(current);
-  });
-
-  return hasRetiredLine ? { ...value, line } : value;
+  return line ? { ...value, line } : value;
 }
 
 /*

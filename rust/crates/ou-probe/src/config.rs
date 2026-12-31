@@ -221,6 +221,10 @@ pub struct ProbeConfig {
     /// checks of public addresses until it is back (`PROBE_HOLD_RESULTS_WHEN_OFFLINE`,
     /// default `true`), so their monitors keep their status.
     pub hold_results_when_offline: bool,
+    /// Whether the probe asks sites on the internet whether it is online itself
+    /// (`PROBE_INTERNET_ACCESS_CHECK_ENABLED`, default `true`). Off, for a network kept off
+    /// the internet, it contacts none of them and reports every failed check as it is.
+    pub internet_access_check_enabled: bool,
     /// Maximum concurrent traceroute executions (`PROBE_MAX_CONCURRENT_TRACEROUTES`, default `8`).
     pub max_concurrent_traceroutes: usize,
     /// Timeout for forwarding incoming requests (`PROBE_INGRESS_FORWARD_TIMEOUT_MS`, default `10_000`).
@@ -1062,6 +1066,12 @@ impl ProbeConfig {
             false,
             &mut warnings,
         );
+        let internet_access_check_enabled = env.parse_switch(
+            "PROBE_INTERNET_ACCESS_CHECK_ENABLED",
+            true,
+            false,
+            &mut warnings,
+        );
         let is_hosted_global_probe = register_probe_key.is_some() && billing_enabled;
         let private_network = PrivateNetworkPolicy::new(
             env.get(private_network::SETTING),
@@ -1169,6 +1179,7 @@ impl ProbeConfig {
             private_network,
             billing_enabled,
             hold_results_when_offline,
+            internet_access_check_enabled,
             max_concurrent_traceroutes,
             ingress_forward_timeout_ms,
             ingress_forward_retry_limit,
@@ -1279,10 +1290,10 @@ impl ProbeConfig {
         self.register_probe_key.is_some() || self.billing_enabled
     }
 
-    /// Returns `true` when this probe is an auto-registered global probe on a
-    /// billing-enabled multi-tenant cloud instance.
+    /// Returns `true` when this probe runs on a billing-enabled multi-tenant cloud
+    /// instance, failing closed even if registered manually without `REGISTER_PROBE_KEY`.
     pub fn is_multi_tenant_global_probe(&self) -> bool {
-        self.register_probe_key.is_some() && self.billing_enabled
+        self.billing_enabled
     }
 
     /// Returns the refusal hint appended when a monitor targets a private network
@@ -1308,6 +1319,7 @@ impl ProbeConfig {
             "apiSlowRequestThresholdMs": self.api_slow_request_threshold_ms,
             "allowPrivateNetworkMonitors": self.allow_private_network_monitors,
             "holdResultsWhenOffline": self.hold_results_when_offline,
+            "internetAccessCheckEnabled": self.internet_access_check_enabled,
             "sendRecentLogs": self.send_recent_logs,
             "configEnvPrefix": self.config_env_prefix,
             "helmDeployment": self.helm_deployment,
@@ -1633,6 +1645,7 @@ mod tests {
         assert_eq!(cfg.monitor_retry_limit, 3);
         assert!(!cfg.billing_enabled);
         assert!(cfg.hold_results_when_offline);
+        assert!(cfg.internet_access_check_enabled);
         Ok(())
     }
 
@@ -1748,6 +1761,7 @@ mod tests {
         assert!(long.billing_enabled);
         let reporting = with(&[("PROBE_HOLD_RESULTS_WHEN_OFFLINE", "false")])?;
         assert!(!reporting.hold_results_when_offline);
+        assert!(reporting.internet_access_check_enabled);
         // An API timeout past what a timer holds leaves the deadline at the most it can be.
         let huge = with(&[("PROBE_API_REQUEST_TIMEOUT_IN_MS", "9000000000")])?;
         assert_eq!(huge.monitor_check_timeout_ms, MAX_TIMER_DELAY_MS);
@@ -1765,6 +1779,42 @@ mod tests {
         assert_eq!(longest.monitor_check_timeout_ms, MAX_TIMER_DELAY_MS);
         let past = with(&[("PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS", "2147363648")])?;
         assert_eq!(past.synthetic_script_timeout_ms, 60_000);
+        Ok(())
+    }
+
+    #[test]
+    fn the_internet_check_is_on_unless_it_is_turned_off() -> Result<(), Box<dyn std::error::Error>>
+    {
+        const SETTING: &str = "PROBE_INTERNET_ACCESS_CHECK_ENABLED";
+        let with = |value: &'static str| {
+            ProbeConfig::from_env(
+                &EnvSource::from_pairs([
+                    ("ONEUPTIME_URL", "https://oneuptime.example.com/"),
+                    ("PROBE_KEY", "a-long-random-production-probe-key-12345"),
+                    (SETTING, value),
+                ]),
+                None,
+            )
+        };
+        for (value, is_enabled) in [
+            ("false", false),
+            (" False ", false),
+            ("true", true),
+            // Docker Compose hands on an empty line for a setting config.env leaves empty.
+            ("", true),
+        ] {
+            let cfg = with(value)?;
+            assert_eq!(cfg.internet_access_check_enabled, is_enabled, "{value:?}");
+            assert_eq!(
+                cfg.startup_settings_json()["internetAccessCheckEnabled"],
+                json!(is_enabled)
+            );
+            assert!(!cfg.warnings.iter().any(|warning| warning.key == SETTING));
+        }
+        // A value nobody can read leaves it on, and the probe's log says so.
+        let cfg = with("off")?;
+        assert!(cfg.internet_access_check_enabled);
+        assert!(cfg.warnings.iter().any(|warning| warning.key == SETTING));
         Ok(())
     }
 

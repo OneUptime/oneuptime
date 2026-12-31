@@ -109,14 +109,14 @@ Een **episode** groepeert gerelateerde incidenten, of gerelateerde waarschuwinge
 
 ## Bereikbaarheid
 
-Een **bereikbaarheidsbeleid** bepaalt wie wordt opgeroepen over een incident of waarschuwing, en wie de volgende is als niemand reageert. De **escalatieregels** zijn de niveaus: elk niveau roept zijn mensen op en wacht tot iemand bevestigt, voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een **bereikbaarheidsschema** oproepen, een rooster dat op elk moment weet wie dienst heeft.
+Een **bereikbaarheidsbeleid** bepaalt wie wordt opgeroepen over een incident of waarschuwing, en wie de volgende is als niemand reageert. De **escalatieregels** zijn de niveaus: elk niveau roept zijn mensen op en wacht tot iemand bevestigt, voordat het volgende niveau wordt opgeroepen. Een niveau kan mensen, teams of een **bereikbaarheidsrooster** oproepen, een rotatie die op elk moment weet wie dienst heeft.
 
 Hoe iemand bereikt wordt, bepaalt die persoon zelf. In de **Gebruikersinstellingen** legt ieder vast hoe OneUptime hem kan bereiken, zoals e-mail, sms, oproepen, pushmeldingen, Slack of Microsoft Teams, en welke daarvan bij een oproep worden gebruikt.
 
 :::cards
 - [Bereikbaarheid – Overzicht](/docs/on-call/index): Hoe een oproep iemand bereikt en waar elk onderdeel staat.
 - [Escalatieregels](/docs/on-call/escalation-rules): Mensen niveau voor niveau oproepen tot iemand reageert.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Roosters, lagen en overdrachten.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Rotaties, lagen en overdrachten.
 - [Hoe OneUptime je bereikt](/docs/notifications/index): De methoden, regels en instellingen die bepalen hoe iedereen wordt bereikt.
 :::
 
@@ -196,7 +196,7 @@ Veel dingen in OneUptime heten een regel. Elke regel neemt één beslissing voor
 | Wat erop draait | **Runbook-regels** starten runbooks, en **AI-regels** bepalen wat OneUptime AI onderzoekt en oplost |
 | Wanneer opvolgen | **SLA-regels** houden reactie- en oplostijden bij, en **Herinneringsregels** herinneren eigenaren eraan zolang het openstaat |
 
-De eigen regels van een monitor zijn zijn criteria. De bereikbaarheidsregels onder **Gebruikersinstellingen** zijn weer iets anders: ze zijn van elke persoon zelf en bepalen hoe een oproep die persoon bereikt.
+De eigen regels van een monitor zijn zijn criteria. "Hoe ik bereikbaar ben", onder **Gebruikersinstellingen**, is weer iets anders: de eigen stappen van elke persoon, die bepalen hoe een oproep die persoon bereikt.
 
 :::cards
 - [Incidentinstellingen en automatisering](/docs/incidents/settings#regels-die-draaien-als-een-incident-wordt-aangemaakt): De regels die worden uitgevoerd wanneer een incident wordt aangemaakt, op volgorde.

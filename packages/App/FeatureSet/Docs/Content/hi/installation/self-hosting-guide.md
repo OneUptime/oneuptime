@@ -149,7 +149,7 @@ npm run doctor
 चार्ट की डायग्नोस्टिक स्क्रिप्ट अपने OneUptime से डाउनलोड करें और अपने क्लस्टर पर चलाएँ, जैसा [अपने इंस्टॉलेशन की जाँच करें](/docs/installation/kubernetes#अपने-इंस्टॉलेशन-की-जाँच-करें) में बताया गया है। वह सिर्फ़ पढ़ती है, और जो मिला उसके सारांश के साथ ख़त्म होती है, सबसे गंभीर पहले।
 :::
 
-**काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। On Kubernetes, the diagnostics script exits the same way: with `0` when its summary has no `CRITICAL` finding and every check ran, `1` when something needs fixing, and `2` when it could not run a check, which its summary lists under `COULD NOT CHECK`.
+**काम कर गया जब** doctor **Everything looks right.** के साथ ख़त्म हो और `0` के साथ बाहर निकले। कुछ ठीक करना हो तो वह `1` के साथ, और जाँच न चला पाए तो `2` के साथ बाहर निकलता है। Kubernetes पर, डायग्नोस्टिक स्क्रिप्ट भी इसी तरह बाहर निकलती है: `0` के साथ, जब उसके सारांश में कोई `CRITICAL` निष्कर्ष न हो और हर जाँच चली हो, `1` के साथ, जब कुछ ठीक करना हो, और `2` के साथ, जब वह कोई जाँच न चला पाई हो, जिसे उसका सारांश `COULD NOT CHECK` के नीचे सूचीबद्ध करता है।
 
 ## कुछ मॉनिटर करें और अलर्ट पाएँ
 

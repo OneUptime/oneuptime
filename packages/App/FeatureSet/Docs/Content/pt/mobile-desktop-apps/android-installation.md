@@ -32,6 +32,8 @@ Para um celular sem Google Play. O APK é compilado a partir do mesmo código pa
 3. Abra o OneUptime On-Call nos seus apps.
 
 Um APK não se atualiza sozinho: de vez em quando, instale o mais recente por cima. O seu login e as suas configurações são mantidos.
+
+Um celular sem o serviço de push do Google recebe os acionamentos por um aplicativo de push, como o [ntfy](https://docs.ntfy.sh/subscribe/phone/): instale um, abra-o uma vez e depois abra o OneUptime On-Call. Isso exige uma versão mais nova que a 1.8.0. Veja [Alerte celulares sem Google](/docs/self-hosted/push-notifications#push-em-redes-isoladas-com-o-unifiedpush).
 :::
 
 ## Fazer login
@@ -43,7 +45,7 @@ flowchart TB
     SignIn["Você faz login: senha,<br/>Google, Microsoft,<br/>chave de acesso ou SSO"]
     Allow["Você permite<br/>as notificações"]
     Register["O aplicativo registra<br/>o celular em cada<br/>um dos seus projetos"]
-    Rules["Cada projeto lista o<br/>celular, com as regras<br/>de plantão padrão"]
+    Rules["Cada projeto adiciona<br/>o celular ao seu<br/>“Como me contatar”"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +66,7 @@ Com a autenticação de dois fatores ativada, digite o código de seis dígitos 
 ### Permitir as notificações
 Quando o Android perguntar se o OneUptime On-Call pode enviar notificações, toque em **Permitir**. O Android 13 e posteriores perguntam; as versões anteriores as permitem enquanto você não as desativar.
 
-Depois, o aplicativo registra o celular em cada um dos seus projetos. Cada projeto o lista entre os seus dispositivos push, com as regras de plantão padrão, para que os seus acionamentos cheguem a ele daqui em diante.
+Depois, o aplicativo registra o celular em cada um dos seus projetos. Cada projeto o lista entre os seus dispositivos push e o adiciona ao seu “Como me contatar”, para que os seus acionamentos cheguem a ele daqui em diante.
 :::
 
 O aplicativo mostra um projeto por vez: toque no nome do projeto no topo de uma tela para trocar. Um projeto que exige login único aparece como **SSO Required** em **Settings → Manage Projects** até você tocar ali em **Authenticate with SSO**.
@@ -110,9 +112,19 @@ O Android abre a lista **Acesso ao Não perturbe**. Ative o acesso para o OneUpt
 
 ### Escolher um som de alarme
 Toque em **Alarm Sound** abaixo da chave. Além do som do próprio celular, ele oferece Klaxon, Siren, Digital alarm, Smoke alarm e Rising alarm, que começa baixo e vai aumentando. Toque em reproduzir ao lado de um som para ouvi-lo. Um acionamento crítico toca no volume de alarme do celular, então mantenha-o alto.
+
+### Tocar até você responder
+Um acionamento toca o som uma vez. Ative **Ring Until Answered** abaixo do som de alarme e ele continua tocando até você abri-lo ou dispensá-lo, por até 10 minutos.
 :::
 
-Só os acionamentos de plantão tocam mesmo assim, e só os de regras de plantão em **Alerta crítico**, o padrão. Uma regra em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado para ouvir o que um acionamento fará.
+Só os acionamentos de plantão tocam mesmo assim, e só os de etapas de “Como me contatar” em **Alerta crítico**, o padrão. Uma etapa em **Normal** segue as configurações do celular, diga o que disser a chave, assim você pode ser acordado por um incidente crítico e acionado em silêncio por um menor. Envie uma **Notificação de teste** com o celular silenciado do jeito que você o silencia à noite, para ouvir o que um acionamento fará.
+
+Nas versões posteriores à 1.8.0, um acionamento crítico toca como um alarme, então você também o ouve num celular em vibração ou no silencioso. Até a 1.8.0 ele só toca através do Não Perturbe: atualize o aplicativo.
+
+**Ring Until Answered** também exige uma versão posterior à 1.8.0. O acionamento também para de tocar quando você abre ou usa o aplicativo ou puxa a aba de notificações, e quando a notificação de outro aplicativo emite um som. Depois de 10 minutos, ele fica na aba de notificações sem tocar.
+
+> [!IMPORTANT]
+> Um celular Samsung não toca nenhum som de notificação em **Mudo** ou em **Vibrar**, então nenhum acionamento toca nessa hora. Para uma noite tranquila, deixe-o em **Som** e ative o **Não Perturbe**, ou um modo como o de dormir, com os alarmes permitidos nele. A tela **Settings** do aplicativo avisa enquanto o celular está em Mudo ou em Vibrar.
 
 ## Evitar que os acionamentos cheguem atrasados
 
@@ -129,7 +141,7 @@ Ative **Biometric Unlock** em **Settings** no aplicativo, e ele pedirá a sua di
 ## Atualizar, sair ou desinstalar
 
 - **Atualizar.** O Google Play atualiza o aplicativo. Com o APK, instale o mais recente por cima. A versão do aplicativo aparece no fim da tela **Settings** dele.
-- **Sair.** **Settings → Sign Out** faz você sair e remove o celular dos seus dispositivos push em todos os projetos, junto com as regras de plantão dele. Se você entrar de novo, ele volta com as regras padrão.
+- **Sair.** **Settings → Sign Out** faz você sair e remove o celular dos seus dispositivos push em todos os projetos, junto com as etapas dele em “Como me contatar”. Se você entrar de novo, ele volta com as etapas padrão.
 - **Desinstalar.** Remova o aplicativo como qualquer outro. Se você ainda estava conectado, o celular continua na sua lista até um push para ele falhar: o OneUptime então o marca como **Não está recebendo notificações**. Exclua essa entrada com **Excluir**: se você reinstalar o aplicativo e entrar, o celular é adicionado como uma entrada nova, com as regras padrão.
 
 ## Solução de problemas
@@ -141,13 +153,17 @@ O aplicativo não conseguiu chegar a `https://<your-oneuptime>/api/status`. Veri
 :::details Nenhuma notificação chega
 - Verifique nas configurações do Android se as notificações do aplicativo estão ativadas, e se o Não Perturbe está desativado ou os alertas críticos ativados.
 - Verifique se o celular aparece em **Notificações push** em **Configurações do usuário → Métodos de notificação**, e envie a ele uma **Notificação de teste**.
+- Num celular sem o serviço de push do Google, abra **Settings** no aplicativo: ali aparece quando falta um aplicativo de push, como o ntfy.
 - Se o celular está marcado como **Não está recebendo notificações**, abra o aplicativo estando conectado. Ele registra o celular de novo; veja [Quando um celular precisa se registrar de novo](/docs/mobile-desktop-apps/faq-troubleshooting#quando-um-celular-precisa-se-registrar-de-novo).
 - Verifique as suas regras de plantão em **Configurações do usuário → Como me contatar**.
 - Num OneUptime auto-hospedado, verifique se o seu servidor chega ao relay push dele: veja [Notificações push](/docs/self-hosted/push-notifications#acesso-de-rede).
 :::
 
-:::details Os alertas críticos ficam mudos no Não Perturbe
-Abra **Settings** no aplicativo: a linha abaixo de **Critical On-Call Alerts** diz o que falta. Normalmente o acesso ao Não Perturbe não foi permitido: permita-o em **Configurações → Notificações → Acesso ao Não perturbe** e volte ao aplicativo. Se você escolheu um som de alarme, o canal de notificação desse som também precisa poder ignorar o Não Perturbe.
+:::details Os alertas críticos ficam mudos num celular silenciado
+- Atualize o aplicativo: até a versão 1.8.0, um acionamento crítico fica em silêncio num celular em vibração ou no silencioso.
+- Abra **Settings** no aplicativo: as linhas abaixo de **Critical On-Call Alerts** dizem o que deixa os acionamentos mudos e abrem a configuração certa. Muitas vezes o acesso ao Não Perturbe não foi permitido: permita-o em **Configurações → Notificações → Acesso ao Não perturbe** e volte ao aplicativo. Se você escolheu um som de alarme, o canal de notificação desse som também precisa poder ignorar o Não Perturbe.
+- Permita alarmes no Não Perturbe e em cada modo que o ativa.
+- Deixe um celular Samsung em **Som**, não em **Mudo** nem em **Vibrar**.
 :::
 
 :::details “App não instalado” ao instalar o APK

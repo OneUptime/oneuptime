@@ -5,6 +5,7 @@
 use crate::otlp_bridge::kv_str;
 use crate::otlp_fields;
 use crate::wire::{ProtoReader, WireCodecError};
+use ou_runtime::turns::out_of_the_way;
 use ou_telemetry::otlp_codec::{
     ExponentialBuckets, ExponentialHistogramDataPoint, HistogramDataPoint, InstrumentationScope,
     KeyValue, NumberDataPoint, NumberValue, OtlpExemplar, OtlpMetric, OtlpMetricData,
@@ -186,6 +187,8 @@ pub(crate) fn is_prometheus_v2(content_type: &str) -> Option<bool> {
 #[derive(Debug)]
 pub(crate) struct PrometheusRequest {
     is_v2: bool,
+    /// How long its protobuf was.
+    bytes: usize,
     series: Vec<RawPromSeries>,
     /// What 1.0 says of families of metrics; 2.0 says it with each series.
     families: Vec<(String, PromMetadata)>,
@@ -193,6 +196,21 @@ pub(crate) struct PrometheusRequest {
 }
 
 impl PrometheusRequest {
+    /// Whether a request holds any series, found without reading them. One that cannot be read
+    /// that far holds none.
+    pub(crate) fn holds_series(proto_bytes: &[u8], is_v2: bool) -> bool {
+        let series = if is_v2 { 5 } else { 1 };
+        let mut reader = ProtoReader::new(proto_bytes);
+        while reader.has_remaining() {
+            match reader.read_tag() {
+                Ok((field, _)) if field == series => return true,
+                Ok((_, wire_type)) if reader.skip_field(wire_type).is_ok() => {}
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// Reads the protobuf bytes of a request in version 1.0 or 2.0.
     pub(crate) fn read(proto_bytes: &[u8], is_v2: bool) -> Result<Self, WireCodecError> {
         let mut unpacked = Unpacked::default();
@@ -204,6 +222,7 @@ impl PrometheusRequest {
         };
         Ok(Self {
             is_v2,
+            bytes: proto_bytes.len(),
             series,
             families,
             unpacked,
@@ -222,7 +241,8 @@ impl PrometheusRequest {
         } else {
             types.known_with(project_id, &self.families).await
         };
-        Ok(translate_prometheus_series(self, &known)?)
+        let bytes = self.bytes;
+        Ok(out_of_the_way(bytes, || translate_prometheus_series(self, &known)).await?)
     }
 }
 

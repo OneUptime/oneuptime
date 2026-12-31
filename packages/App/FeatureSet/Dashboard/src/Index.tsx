@@ -1,4 +1,4 @@
-import App from "./App";
+import App, { fetchHomeIfFirst } from "./App";
 import getRecordHistoryRoute from "./Components/AuditLogs/RecordHistoryRoute";
 import { DASHBOARD_RECORD_PAGES } from "./Components/UniqueNames/RecordPages";
 import RecordPageContext from "Common/UI/Components/RecordPage/RecordPageContext";
@@ -43,6 +43,13 @@ import { BrowserRouter } from "react-router-dom";
  * ForeignDomMutationGuard).
  */
 ForeignDomMutationGuard.install();
+
+/*
+ * Home's code, for whoever starts there: a file of its own (App.tsx), asked
+ * for now, beside the reader's language and the list of projects, rather
+ * than once both are in and App draws it.
+ */
+fetchHomeIfFirst(window.location.pathname);
 
 /*
  * When the person last clicked, typed or scrolled, in any tab: every renewal

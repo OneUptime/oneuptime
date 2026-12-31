@@ -25,7 +25,7 @@ import { getNotesCopy, NotesCopy } from "./EventNotesUtil";
  */
 
 export interface PrivateEventNotesCopy {
-  // "Add Public Note" locked, and the Public Notes page where its composer was.
+  // "Public" locked in the feed's composer, and the Public Notes page's own place for one.
   refusal: string;
   /*
    * The same, for a reader who may not add a private note either - on a

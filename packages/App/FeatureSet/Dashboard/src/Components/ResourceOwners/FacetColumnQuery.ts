@@ -251,7 +251,7 @@ export const buildFacetColumnQuery: BuildFacetColumnQueryFunction = (data: {
 
   if (isValueless && !facet.handlesValuelessOperators) {
     return {
-      field: field,
+      field: facet.emptinessQueryField || field,
       value: operator === "is_empty" ? new IsNull() : new NotNull(),
     };
   }

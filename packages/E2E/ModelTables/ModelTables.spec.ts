@@ -267,18 +267,20 @@ function contrast(foreground: string, background: string): number {
 
 test.describe("the Incidents list of the screenshot", () => {
   /*
-   * Wide enough for every column whole. Narrower - at 1280px, in the
-   * fixture's 1214px card, now that its dates are short - the list gives
-   * way to fit its card instead of scrolling, its header's names breaking
-   * between their words before a value is cut short (see "a table gives
-   * way before its rows scroll").
+   * Wide enough for every column whole, who acknowledged each one among them
+   * (#21627): drawn across the window (wide=1), as the Dashboard draws it,
+   * the gallery's own column of 1500px being too narrow for it. Narrower -
+   * at 1280px, in the fixture's 1214px card, now that its dates are short -
+   * the list gives way to fit its card instead of scrolling, its header's
+   * names breaking between their words before a value is cut short (see "a
+   * table gives way before its rows scroll").
    */
   test("its header row is one quiet line: 'Incident Number' no longer breaks", async ({
     page,
   }: {
     page: Page;
   }) => {
-    await open(page, INCIDENTS, 1600);
+    await open(page, `${INCIDENTS}?wide=1`, 1760);
 
     const titles: Array<string> = (await header(page).allInnerTexts()).map(
       (title: string): string => {
@@ -292,6 +294,7 @@ test.describe("the Incidents list of the screenshot", () => {
         "Title",
         "State",
         "Severity",
+        "Acknowledged By",
         "Affected Resources",
         "Declared",
         "Duration",
@@ -334,7 +337,7 @@ test.describe("the Incidents list of the screenshot", () => {
       expect(cell.lines).toBeLessThanOrEqual(1);
     }
 
-    await screenshot(page, "incidents-1600");
+    await screenshot(page, "incidents-1760");
   });
 
   test("a row's values read in the reading size on a 24px line; the number is the row's name", async ({
@@ -457,7 +460,7 @@ test.describe("the Incidents list of the screenshot", () => {
     const bar: Locator = page.getByTestId("facet-filter-bar");
 
     await expect(bar).toBeVisible();
-    await expect(bar.getByTestId("filter-chip")).toHaveCount(6);
+    await expect(bar.getByTestId("filter-chip")).toHaveCount(7);
 
     const style: {
       borderTopWidth: string;
@@ -670,7 +673,10 @@ test.describe("the Alerts list of the screenshot", () => {
     await open(page, ALERTS, 1600);
 
     expect(await columnTitles(page)).toEqual(ALERT_COLUMNS);
-    await expect(page.getByTestId("table-folded-value")).toHaveCount(0);
+    // Under another column only who acknowledged an alert (#21627), below.
+    await expect(page.getByTestId("table-folded-value")).toHaveCount(
+      await page.getByTestId("acknowledged-by").count(),
+    );
     await screenshot(page, "alerts-1600");
   });
 
@@ -729,7 +735,8 @@ test.describe("the Alerts list of the screenshot", () => {
 
     /*
      * Uniform single-line row height: Affected Resources stays on one 24px line,
-     * matching single-resource rows (ALT-9 and ALT-7).
+     * so the row is as tall as ALT-9's, which has one resource and, like it,
+     * nobody who acknowledged it and a duration of one line.
      */
     const listBox: Box = await box(
       resourcesCell.locator('[data-table-list="true"]'),
@@ -740,7 +747,6 @@ test.describe("the Alerts list of the screenshot", () => {
     const heights: Array<number> = await rowHeights(rows(page));
 
     expect(Math.abs(heights[0]! - heights[1]!)).toBeLessThanOrEqual(1);
-    expect(Math.abs(heights[0]! - heights[3]!)).toBeLessThanOrEqual(1);
 
     // Clicking +1 opens the popover without navigating the row.
     await moreButton.click();
@@ -1772,12 +1778,13 @@ test.describe("the Alerts list of the screenshot", () => {
 
   /*
    * On a phone the chips fold away behind "Filter" (FacetFilterBar). An
-   * alerts list's chips - seven here, nine with two custom fields - wrapped
+   * alerts list's chips - eight here, ten with two custom fields - wrapped
    * onto a line each or two under the search, Saved Views and Create, and
    * pushed the first alert down the list someone paged at night opens. The
-   * seventh is Episode, whether an alert is in one (#13515).
+   * seventh is Episode, whether an alert is in one (#13515), and the eighth
+   * Acknowledged By (#21627).
    */
-  const ALERT_CHIPS: number = 7;
+  const ALERT_CHIPS: number = 8;
 
   // The chips the row draws, by what they say.
   async function drawnChips(bar: Locator): Promise<Array<string>> {
@@ -5093,6 +5100,69 @@ test.describe("a table fits its own card", () => {
     expect(Math.round((await box(unowned)).height)).toBe(unownedHeight);
   });
 
+  /*
+   * "Loading..." is wider than the column's name, and a table holds each
+   * value at the width it measured: the Owners column stood too wide with
+   * the owners in it, and gave the room back at the next measuring - the
+   * window sized, a row that came in - moving every column beside it
+   * (#22201).
+   */
+  test("owners on their way leave every column where it is, and as wide", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const columns: () => Promise<Array<string>> = async (): Promise<
+      Array<string>
+    > => {
+      return page
+        .locator("thead th")
+        .evaluateAll((headers: Array<Element>): Array<string> => {
+          return headers.map((header: Element): string => {
+            const drawn: DOMRect = header.getBoundingClientRect();
+
+            return `${header.textContent}: ${Math.round(drawn.width)}px at ${Math.round(drawn.x)}`;
+          });
+        });
+    };
+
+    for (const { name, list } of [
+      { name: "monitors", list: MONITORS },
+      { name: "status-pages", list: STATUS_PAGES },
+    ]) {
+      await open(page, `${list}?data=rich&ownersDelay=3000`, 1440);
+      await expect(
+        page.locator("thead th").filter({ hasText: "Owners" }),
+      ).toBeVisible();
+
+      const onTheirWay: Locator = page.locator("[data-table-loading]");
+
+      await expect(onTheirWay.first()).toBeVisible();
+      const drawnFirst: Array<string> = await columns();
+      await screenshot(page, `${name}-owners-on-their-way-1440`);
+
+      await expect(onTheirWay).toHaveCount(0, { timeout: 10000 });
+      expect(await columns()).toEqual(drawnFirst);
+
+      // Measured again: the window a little wider, and back.
+      for (const width of [1460, 1440]) {
+        await page.setViewportSize({ width, height: 900 });
+        await page.evaluate((): Promise<void> => {
+          return new Promise((resolve: () => void): void => {
+            window.requestAnimationFrame((): void => {
+              window.requestAnimationFrame((): void => {
+                window.requestAnimationFrame(resolve);
+              });
+            });
+          });
+        });
+      }
+
+      expect(await columns()).toEqual(drawnFirst);
+      await screenshot(page, `${name}-owners-in-1440`);
+    }
+  });
+
   test("as cards, a list is sorted from the band over them: it says its order, and a column picked asks the server for it", async ({
     page,
   }: {
@@ -5624,11 +5694,12 @@ test.describe("default columns per project", () => {
         {
           defaultTableColumns: {
             /*
-             * Labels, switched off here, and Resolved, off until someone
-             * turns it on (#13650): the project keeps both off.
+             * Labels, switched off here, and three that are off until
+             * someone turns them on: Resolved (#13650), and Created By and
+             * Created (#22020). The project keeps all four off.
              */
             "incidents-table": expect.objectContaining({
-              hidden: ["resolvedAt", "labels"],
+              hidden: ["resolvedAt", "labels", "createdByUser", "createdAt"],
             }),
           },
         },
@@ -5953,7 +6024,9 @@ test.describe("a list's Resolved column", () => {
     await open(page, ALERTS, 1600);
 
     expect(await titles(page)).not.toContain("Resolved");
-    await expect(page.getByTestId("table-folded-title")).toHaveCount(0);
+    await expect(
+      page.getByTestId("table-folded-title").filter({ hasText: /^Resolved$/ }),
+    ).toHaveCount(0);
 
     const picker: Locator = await openColumns(page);
 
@@ -5964,7 +6037,9 @@ test.describe("a list's Resolved column", () => {
 
     await open(page, RICH_INCIDENTS, 1600);
     expect(await titles(page)).not.toContain("Resolved");
-    await expect(page.getByTestId("table-folded-title")).toHaveCount(0);
+    await expect(
+      page.getByTestId("table-folded-title").filter({ hasText: /^Resolved$/ }),
+    ).toHaveCount(0);
   });
 
   test("switched on, a resolved alert's time goes under when it was created, named, above how long it lasted; an alert still open has no such line", async ({
@@ -6196,6 +6271,419 @@ test.describe("a list's Resolved column", () => {
     ).toHaveCount(1);
     await expectNoSidewaysScroll(page);
     await screenshot(page, "incidents-resolved-column-1920");
+  });
+});
+
+/*
+ * Who acknowledged each alert (#21627): the list said that one was
+ * acknowledged and never by whom, so a responder opened one after another to
+ * see what a colleague already had. The Acknowledged By column is on for
+ * everyone, and the first to give way (TableFit's FirstFolded): where the
+ * list is full, its name goes under the alert's state and every other column
+ * stays where it was.
+ *
+ * In the fixture Grace Hopper acknowledged Pod Stuck in Pending; Ada
+ * Lovelace HPA Saturated at Max Replicas, resolved since; a script, with an
+ * API key, Check the on-call handover notes; and nobody High Node Memory
+ * Utilization.
+ */
+test.describe("a list's Acknowledged By column", () => {
+  const BY_GRACE: string = "Pod Stuck in Pending";
+  const BY_ADA_AND_RESOLVED: string = "HPA Saturated at Max Replicas";
+  const BY_API_KEY: string = "Check the on-call handover notes";
+  const BY_NOBODY: string = "High Node Memory Utilization";
+  const GRACE_ID: string = "81000000-0000-4000-8000-000000000002";
+  // The list's columns before it had this one, from the narrowest window with room for them all.
+  const COLUMNS_BEFORE: Array<string> = [
+    "Alert Number",
+    "Title",
+    "State",
+    "Severity",
+    "Affected Resources",
+    "Created",
+    "Duration",
+    "Episode",
+    "Labels",
+    "Owners",
+  ];
+
+  async function titles(page: Page): Promise<Array<string>> {
+    return (await header(page).allInnerTexts())
+      .map((title: string): string => {
+        return title.trim();
+      })
+      .filter((title: string): boolean => {
+        return (
+          title.length > 0 && !["Select all items", "Actions"].includes(title)
+        );
+      });
+  }
+
+  function row(page: Page, title: string): Locator {
+    return bodyRows(page, "alerts-table").filter({ hasText: title });
+  }
+
+  // The cell of a row under the column of that name.
+  async function cell(
+    page: Page,
+    title: string,
+    column: string,
+  ): Promise<Locator> {
+    const index: number = (await header(page).allInnerTexts())
+      .map((text: string): string => {
+        return text.trim();
+      })
+      .indexOf(column);
+
+    expect(index).toBeGreaterThan(-1);
+
+    return row(page, title).locator("> td").nth(index);
+  }
+
+  // Under Columns, other columns switched off: room for this one.
+  async function makeRoom(page: Page): Promise<void> {
+    await page.getByRole("button", { name: "More options" }).first().click();
+    await page.getByRole("menuitem", { name: "Columns", exact: true }).click();
+
+    const picker: Locator = page.getByTestId("column-customization-modal");
+
+    await expect(picker).toBeVisible();
+    await expect(page.getByTestId("modal")).toHaveCSS("opacity", "1");
+
+    for (const title of ["Episode", "Labels", "Owners"]) {
+      await picker
+        .getByRole("checkbox", { name: title, exact: true })
+        .uncheck();
+    }
+
+    await page.getByTestId("modal-footer-submit-button").click();
+    await expect(picker).toHaveCount(0);
+    await expect(
+      header(page).filter({ hasText: /^Acknowledged By$/ }),
+    ).toHaveCount(1);
+    await expect(
+      page.locator('[data-testid="table-content"][data-settling="true"]'),
+    ).toHaveCount(0);
+    await finishFirstPaintTransitions(page);
+  }
+
+  test("with room for it, it is a column beside the severity: a picture and a name on the row's one line, an icon for an API key, a dash for nobody", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1600);
+    await makeRoom(page);
+
+    const drawn: Array<string> = await titles(page);
+
+    expect(drawn.indexOf("Acknowledged By")).toBe(
+      drawn.indexOf("Severity") + 1,
+    );
+    await expect(page.getByTestId("table-folded-value")).toHaveCount(0);
+
+    // A person: their picture (their initials here) and their name.
+    const person: Locator = await cell(page, BY_GRACE, "Acknowledged By");
+
+    await expect(person.getByTestId("acknowledged-by-name")).toHaveText(
+      "Grace Hopper",
+    );
+    await expect(person.getByTestId("acknowledged-by")).toContainText("GH");
+
+    // No person: an icon in the middle of its tile, and what it is.
+    const key: Locator = await cell(page, BY_API_KEY, "Acknowledged By");
+
+    await expect(key).toHaveText("API key");
+
+    const [tile, icon] = (await boxesInOneFrame([
+      key.locator(".rounded-full"),
+      key.locator(".rounded-full svg"),
+    ])) as [FrameBox, FrameBox];
+
+    expect(
+      Math.abs(tile.x + tile.width / 2 - (icon.x + icon.width / 2)),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs(tile.y + tile.height / 2 - (icon.y + icon.height / 2)),
+    ).toBeLessThanOrEqual(1);
+
+    // Nobody: the quiet dash, which a screen reader is told in words.
+    const nobody: Locator = await cell(page, BY_NOBODY, "Acknowledged By");
+
+    await expect(nobody.getByTestId("table-empty-value")).toHaveCount(1);
+    await expect(nobody.locator(".sr-only")).toHaveText(
+      "Nobody acknowledged it",
+    );
+
+    // Each row as tall as any other list's.
+    for (const height of await rowHeights(bodyRows(page, "alerts-table"))) {
+      expect(height).toBeLessThanOrEqual(49);
+    }
+
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-acknowledged-by-1600");
+  });
+
+  test("where the list is full, it alone goes under the state: every column the list had stays, on every visit", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    /*
+     * More than once: measured twice before it was drawn anew, the table
+     * went a step too far on one visit in four, and folded five columns
+     * more (useTableFit).
+     */
+    for (let visit: number = 1; visit <= 4; visit++) {
+      await open(page, ALERTS, 1600);
+      expect(await titles(page), `visit ${visit}`).toEqual(COLUMNS_BEFORE);
+    }
+
+    const acknowledged: Locator = await cell(page, BY_GRACE, "State");
+
+    await expect(acknowledged.getByTestId("table-folded-value")).toHaveCount(1);
+    await expect(acknowledged.getByTestId("acknowledged-by-name")).toHaveText(
+      "Grace Hopper",
+    );
+    // "Acknowledged" is right above it: only a screen reader needs the title.
+    await expect(acknowledged.getByTestId("table-folded-title")).toHaveCount(0);
+    await expect(
+      acknowledged.getByTestId("table-folded-value").locator(".sr-only"),
+    ).toHaveText("Acknowledged By");
+
+    // Under "Resolved" a bare name reads as whoever resolved it.
+    const resolved: Locator = await cell(page, BY_ADA_AND_RESOLVED, "State");
+
+    await expect(resolved.getByTestId("table-folded-title")).toHaveText(
+      "Acknowledged By",
+    );
+    await expect(resolved.getByTestId("acknowledged-by-name")).toHaveText(
+      "Ada Lovelace",
+    );
+
+    // Nobody: no line under the state, and the row as tall as it was.
+    await expect(
+      (await cell(page, BY_NOBODY, "State")).getByTestId("table-folded-value"),
+    ).toHaveCount(0);
+    expect((await rowHeights(row(page, BY_NOBODY)))[0]).toBeLessThanOrEqual(49);
+
+    await expect(page.getByTestId("table-scroll")).toHaveAttribute(
+      "data-overflowing",
+      "false",
+    );
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-acknowledged-by-folded-1600");
+  });
+
+  test("a long name wraps once under the state, then ends in '...', and does not widen the column", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1600);
+
+    const before: Box = await box(await cell(page, BY_GRACE, "State"));
+
+    // The same alert, acknowledged by someone with a much longer name.
+    await open(page, `${ALERTS}?data=long`, 1600);
+
+    const state: Locator = await cell(page, BY_GRACE, "State");
+    const name: Locator = state.getByTestId("acknowledged-by-name");
+    const lines: { height: number; lineHeight: number; isCut: boolean } =
+      await name.evaluate((element: Element) => {
+        return {
+          height: element.getBoundingClientRect().height,
+          lineHeight: parseFloat(getComputedStyle(element).lineHeight),
+          isCut: element.scrollHeight > element.clientHeight + 1,
+        };
+      });
+
+    expect(lines.isCut).toBe(true);
+    expect(Math.round(lines.height / lines.lineHeight)).toBe(2);
+    expect((await box(state)).width).toBeLessThanOrEqual(before.width + 2);
+    await expectNoSidewaysScroll(page);
+  });
+
+  test("under a state as short as the German 'Bestätigt' the name is one line in the state's own width: its picture gives way, not the column", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?lang=de`, 1280);
+
+    const state: Locator = row(page, BY_GRACE)
+      .locator("> td")
+      .filter({ has: page.getByTestId("acknowledged-by") });
+    const line: Locator = state.getByTestId("table-folded-value").filter({
+      has: page.getByTestId("acknowledged-by"),
+    });
+
+    await expect(line.getByTestId("acknowledged-by-name")).toHaveText(
+      "Grace Hopper",
+    );
+    await expect(line.locator(".rounded-full")).toBeHidden();
+    expect(Math.round((await box(line)).height)).toBe(24);
+
+    // As wide as the state's own pill needs, and the cell's padding (2 x 24px).
+    const [pill, column] = (await boxesInOneFrame([
+      state.locator("[data-table-folded-main] > *").first(),
+      state,
+    ])) as [FrameBox, FrameBox];
+
+    expect(column.width).toBeLessThanOrEqual(pill.width + 48 + 2);
+    await screenshot(page, "alerts-acknowledged-by-folded-german-1280");
+  });
+
+  test("the pointer says who it was, and when", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1600);
+    await (await cell(page, BY_GRACE, "State"))
+      .getByTestId("acknowledged-by")
+      .hover();
+
+    const tooltip: Locator = page.locator('.tippy-box[data-state="visible"]');
+
+    await expect(tooltip).toContainText("Grace Hopper");
+    await expect(tooltip).toContainText(/Acknowledged .*2026/);
+    await screenshot(page, "alerts-acknowledged-by-tooltip-1600");
+  });
+
+  test("the chip finds what one person acknowledged, drawn as the list draws them", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 1600);
+
+    const inTheList: string = await (
+      await cell(page, BY_GRACE, "State")
+    )
+      .getByTestId("acknowledged-by")
+      .locator(".rounded-full")
+      .evaluate((element: Element): string => {
+        return getComputedStyle(element).backgroundColor;
+      });
+    const bar: Locator = page.getByTestId("facet-filter-bar");
+
+    await bar
+      .getByRole("button", { name: "Acknowledged By", exact: true })
+      .click();
+
+    const option: Locator = page.getByRole("option", { name: "Grace Hopper" });
+
+    await expect(option).toBeVisible();
+    expect(
+      await option
+        .locator(".rounded-full")
+        .first()
+        .evaluate((element: Element): string => {
+          return getComputedStyle(element).backgroundColor;
+        }),
+    ).toBe(inTheList);
+
+    await option.click();
+    await page.getByTestId("fixture-trail").click();
+    await expect(page.getByRole("listbox")).toHaveCount(0);
+
+    await expect(bodyRows(page, "alerts-table")).toHaveCount(1);
+    await expect(row(page, BY_GRACE)).toHaveCount(1);
+
+    const reads: Array<{ tableName: string; query: Record<string, unknown> }> =
+      (await fixture(page)).listRequests.filter(
+        (request: { tableName: string }): boolean => {
+          return request.tableName === "Alert";
+        },
+      );
+
+    expect(
+      reads[reads.length - 1]!.query["acknowledgedByUserId"],
+    ).toMatchObject({ _type: "Includes" });
+    expect(
+      JSON.stringify(reads[reads.length - 1]!.query["acknowledgedByUserId"]),
+    ).toContain(GRACE_ID);
+  });
+
+  test("on a phone, a card says who has the alert, and says nothing where nobody has", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, ALERTS, 390, 900);
+
+    const card: (title: string) => Locator = (title: string): Locator => {
+      return page
+        .locator("#alerts-table-body > div")
+        .filter({ hasText: title });
+    };
+    const field: (of: Locator) => Locator = (of: Locator): Locator => {
+      return of.locator("dt").filter({ hasText: /^Acknowledged By$/ });
+    };
+
+    await expect(field(card(BY_GRACE))).toHaveCount(1);
+    await expect(card(BY_GRACE).getByTestId("acknowledged-by-name")).toHaveText(
+      "Grace Hopper",
+    );
+    await expect(field(card(BY_NOBODY))).toHaveCount(0);
+    await expectNoSidewaysScroll(page);
+    await screenshot(page, "alerts-acknowledged-by-390");
+  });
+
+  test("in the dark theme the name reads at WCAG AA, in the row and under the pointer", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, `${ALERTS}?theme=dark`, 1600);
+
+    const trigger: Locator = (await cell(page, BY_GRACE, "State")).getByTestId(
+      "acknowledged-by",
+    );
+    const colours: { color: string; background: string } = await trigger
+      .getByTestId("acknowledged-by-name")
+      .evaluate((element: Element) => {
+        return {
+          color: getComputedStyle(element).color,
+          background: getComputedStyle(element.closest("tr") as Element)
+            .backgroundColor,
+        };
+      });
+
+    expect(contrast(colours.color, colours.background)).toBeGreaterThanOrEqual(
+      4.5,
+    );
+
+    await trigger.hover();
+
+    const tooltip: Locator = page.locator('.tippy-box[data-state="visible"]');
+
+    await expect(tooltip).toContainText("Grace Hopper");
+
+    for (const words of await tooltip
+      .locator("div, span")
+      .filter({ hasText: /^(Grace Hopper|Acknowledged .*)$/ })
+      .evaluateAll((elements: Array<Element>) => {
+        return elements
+          .filter((element: Element): boolean => {
+            return element.children.length === 0;
+          })
+          .map((element: Element) => {
+            return {
+              color: getComputedStyle(element).color,
+              background: getComputedStyle(
+                element.closest(".tippy-box") as Element,
+              ).backgroundColor,
+            };
+          });
+      })) {
+      expect(contrast(words.color, words.background)).toBeGreaterThanOrEqual(
+        4.5,
+      );
+    }
+
+    await screenshot(page, "alerts-acknowledged-by-1600-dark");
   });
 });
 

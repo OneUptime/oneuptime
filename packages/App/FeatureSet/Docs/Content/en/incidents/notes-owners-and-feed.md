@@ -75,7 +75,7 @@ Leave **Notify status page subscribers** ticked to notify subscribers, or untick
 Click **Post update**, or press Ctrl+Enter (⌘+Enter on a Mac). The note appears at the top of the list, with a badge that tracks its notification.
 :::
 
-The same composer opens in a dialog from **Add Public Note** in the **Actions** menu of the incident feed (see [The incident feed](#the-incident-feed)), so a note is written the same way from either place.
+The same composer opens at the top of the incident feed, on the incident's **Overview** page (see [The incident feed](#the-incident-feed)), so a note is written the same way from either place.
 
 | Control                            | Purpose                                                                                                                                       |
 | ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -85,6 +85,8 @@ The same composer opens in a dialog from **Add Public Note** in the **Actions** 
 | **Attach**                         | Files shared with subscribers on the status page. Optional.                                                                                   |
 | **Posted now**                     | When the note says it was posted: the moment you post it, unless you choose an earlier time here, in your current timezone.                   |
 | **Notify status page subscribers** | Checkbox. On by default, unless the incident was declared without notifying subscribers — then it starts off. Turn it off to publish quietly. |
+
+**A note you start is kept until you post it.** While you write, the composer says **Draft saved**: your browser keeps the note's text, its posting time and your choice about subscribers, apart for each incident and each kind of note. **Close** folds the composer without asking, and you can leave the page or close the tab and go on where you stopped, from the feed or from the notes page. The draft goes when you post it, when you choose **Discard draft**, when you sign out, and by itself seven days after your last change. Files added with **Attach** are not kept: after a reload, add them again.
 
 **Quiet incidents stay quiet.** If an incident was declared with **Notify Status Page Subscribers** turned off (or as a private incident), its subscribers were never told about it, so a public note should not be the first thing they hear. On such an incident the checkbox starts off, with a line under it explaining why. You can still tick it to notify subscribers about that note. Notes posted without an explicit choice follow the same rule: Slack and Microsoft Teams notes, workflows, and API requests that leave out `shouldStatusPageSubscribersBeNotifiedOnNoteCreated`. An explicit `true` or `false` is always kept. Public notes on [maintenance events](/docs/status-pages/subscribers#maintenance-events) and [incident episodes](/docs/status-pages/subscribers#incident-episodes) follow a similar rule, based on whether the event or episode itself notified subscribers when it was created. A private incident or episode takes no public notes at all.
 
@@ -99,7 +101,7 @@ Each note shows who wrote it, its posting time, the rendered Markdown with its a
 
 ## Posting a private note
 
-**Notes → Private Notes** is deliberately plainer. It is the same composer, saying **Private · Only people who can see this incident can read this**, with the note, **Templates**, **Draft with AI** and **Attach** for files, which only the people who can read the note can open. **Add Private Note** in the incident feed's **Actions** menu opens it in a dialog. Through the API, private notes are `/api/incident-internal-note`.
+**Notes → Private Notes** is deliberately plainer. It is the same composer, saying **Private · Only people who can see this incident can read this**, with the note, **Templates**, **Draft with AI** and **Attach** for files, which only the people who can read the note can open. The line **Write a private note…** at the top of the incident feed opens it there. Through the API, private notes are `/api/incident-internal-note`.
 
 No posting time, no subscriber checkbox — the note is stamped when it is created.
 
@@ -109,7 +111,7 @@ Both kinds of note are written in the Markdown editor, which nests list items wi
 
 A private incident is on no status page and tells no subscriber (see [Keeping an incident off the status page](/docs/incidents/states-and-severities#keeping-an-incident-off-the-status-page)), so a public note on it would reach nobody it was written for. OneUptime does not offer one:
 
-- **Its public notes page** says "This incident is private, so public notes cannot be added to it. Use a private note." where the composer was, with an **Add Private Note** button that opens its private notes. **Add Public Note** in the feed's **Actions** menu is locked, and says the same.
+- **Its public notes page** says "This incident is private, so public notes cannot be added to it. Use a private note." where the composer was, with an **Add Private Note** button that opens its private notes. In the composer at the top of its feed, **Public** is locked, and says the same.
 - **Changing its state** folds a private note under **Add a private note** in the dialog, in place of the public one, and does not ask about subscribers. The **Change State** bulk action adds its note to each private incident it moves as a private note, and notifies nobody about them.
 - **In Slack and Microsoft Teams**, a 📣 or 📢 on a message in its channel saves the message as a private note, and the confirmation says why.
 - **Through the API, workflows and OneUptime AI**, a public note on it is refused with the same sentence, and a state change sent with one is refused whole, so the state does not change. An SLA rule's public note reminders wait until it is public again; its private reminders are posted as usual.
@@ -140,7 +142,7 @@ Reading a note through the API, Terraform or a workflow lists only the attachmen
 
 ## Generating a note with AI
 
-The composer has a **Draft with AI** button, on both note pages and in the feed's **Add Public Note** and **Add Private Note** dialogs. It sends the incident to your project's [LLM provider](/docs/ai/llm-provider) and drops the generated Markdown into the note, where you edit it before posting — nothing is published automatically.
+The composer has a **Draft with AI** button, on both note pages and at the top of the feed. It sends the incident to your project's [LLM provider](/docs/ai/llm-provider) and drops the generated Markdown into the note, where you edit it before posting — nothing is published automatically.
 
 | Dialog                             | What it writes                                                       | Templates                                                         |
 | ---------------------------------- | -------------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -153,7 +155,7 @@ What is sent is the incident's text. An image or a file embedded in it — a scr
 
 ## Note templates
 
-If your team writes the same three updates every outage, save them once. The composer's **Templates** menu lists them, on both note pages and in the feed's note dialogs, and picking one puts it into the note.
+If your team writes the same three updates every outage, save them once. The composer's **Templates** menu lists them, on both note pages and at the top of the feed, and picking one puts it into the note.
 
 Templates are shared between public and private notes: a single template list serves both, and the same template can be inserted into either kind of note.
 
@@ -274,16 +276,19 @@ The feed records each step as a `PublicNoteApproval` entry: a note sent for appr
 
 The **Incident Feed** card sits at the bottom of the left column on the incident **Overview** page. It's the story of the incident as a timeline. Each day has a heading with its date, says when it is today or yesterday, and names the time zone the times are in: the one in your user settings, or else your browser's. Every item shows the time it happened, unless the item above it happened in the same minute, and for the last hour how long ago; point at the time for the full date and time. Beside the time are the icon of the item's kind and a sentence that starts with the avatar and name of whoever caused it. What someone wrote, such as a note or a root cause, is set apart in a card under that sentence. Three or more items of the same kind in a row within five minutes, such as on-call updates, owner or subscriber notifications or rules that ran, fold under the first one, behind a button that shows the rest. By default the newest items are at the top.
 
-Some items carry extra detail — an owner notification lists everyone who was mailed, for example, and a subscriber notification lists each status page it went to, with the number of messages sent and failed on each channel and the subject its email went out with, followed, when it sent any, by the custom field values it put into a message, under **Custom fields sent**. That detail unfolds under the item: **Show who was notified** on an owner notification, **Show the full report** on the root cause an AI investigation posted, and **Show details** on the others. **Hide details** folds it away again.
+Some items carry extra detail — an owner notification names the owners it reached and the ones it did not, with the reason, for example, and a subscriber notification lists each status page it went to, with the number of messages sent and failed on each channel and the subject its email went out with, followed, when it sent any, by the custom field values it put into a message, under **Custom fields sent**. That detail unfolds under the item: **Show owners** on an owner notification, **Show the full report** on the root cause an AI investigation posted, and **Show details** on the others. **Hide details** folds it away again.
+
+A note is written at the top of the card, in the composer of the notes pages, so the incident and its timeline stay in sight while you write:
+
+- **Write a private note…** — the **Private Notes** page's composer, opened from the line that says so: write the note, then **Add note**.
+- **Add Public Note** — the **Public Notes** page's composer, opened beside that line or with **Post Update** at the top of the page: write the note, then **Post update**. Templates, **Draft with AI**, attachments, **Notify status page subscribers** with who it will reach, and **Preview** are all there. The note is posted now; to backdate it, choose **Posted now**.
+
+The open composer always says which of the two you are writing. **Private** and **Public** in it make what you wrote the other kind, unless you have already started a note of that kind: then they go to that draft, and your text stays where it was. Someone who may write only one kind is offered that one. For someone who may write neither, **Post Update** is locked, naming the missing permission. After a note is posted, the composer folds and the feed shows it.
 
 The card header also has an **Actions** menu so you can act without leaving the timeline:
 
 - **Execute Runbook** — start a [runbook](/docs/runbooks/index) against this incident.
 - **Execute On-Call Policy** — page one or more policies on demand. Each policy you pick pages its people until one of them answers or the incident is resolved, even when somebody acknowledged the incident already. It is turned off on a resolved incident, and archived policies, which page no one, are not offered. Turn on **Page them as observers** to keep the policies' people informed instead: their answer only says they have seen the page, and the incident is not acknowledged.
-- **Add Public Note** — the **Public Notes** page's composer, in a dialog: write the note, then **Post update**. Templates, **Draft with AI**, attachments, **Notify status page subscribers** with who it will reach, and **Preview** are all there. The note is posted now; to backdate it, choose **Posted now**.
-- **Add Private Note** — the **Private Notes** page's composer, in a dialog: write the note, then **Add note**.
-
-Both note actions are locked, naming the missing permission, for someone who may not write notes. After a note is posted the dialog closes and the feed shows it.
 
 Everything else is behind the **⋯** button next to it, the same **More options** button a table's card header has, so the header shows as few buttons as possible:
 
@@ -373,7 +378,9 @@ Five jobs notify owners, each running once a minute:
 
 Each notification goes out on the channels the person turned on in **User Settings → Notification Settings** — email, SMS, voice call, push, WhatsApp, Telegram, Slack, Microsoft Teams, Mattermost or webhook — which decide what actually gets sent. Every recipient can turn off each of these individually — the per-user settings are worded as sending you the incident created, note posted, state changed, owner added, member assigned, and still-open reminder notifications. Somebody who only wants a call for state changes can have exactly that. See [Incident States & Severities](/docs/incidents/states-and-severities) for what a state change means. If OneUptime stops while it is sending a notification, the people it had not got to yet get it once OneUptime is back, a few minutes late, and nobody gets it twice.
 
-**Ownerless incidents are not silent.** If an incident has no owners at all, the notification jobs fall back to the Project Owners, so nothing is dropped on the floor. The **Incident created** notification waits for the incident's owners first: it goes out about a minute after the incident is declared, to every owner it has by then, including owners a script, a workflow or the API adds right after creating it, and to the Project Owners only if it still has none. Someone the incident's on-call page has reached already is not notified again. If OneUptime restarts while the incident is being declared, the notification still goes out, a few minutes late at most. Every person notified is also appended to the matching feed item, so you can see afterwards exactly who was told and at which address.
+**Ownerless incidents are not silent.** If an incident has no owners at all, the notification jobs fall back to the Project Owners, so nothing is dropped on the floor. The **Incident created** notification waits for the incident's owners first: it goes out about a minute after the incident is declared, to every owner it has by then, including owners a script, a workflow or the API adds right after creating it, and to the Project Owners only if it still has none. Someone the incident's on-call page has reached already is not notified again. If OneUptime restarts while the incident is being declared, the notification still goes out, a few minutes late at most.
+
+**The feed says afterwards who was told.** Under **Show owners**, the notification's entry names the owners it reached and the ones it did not, with the reason, such as the notification being off in their settings. When it reached nobody, the entry says so. A notification that is off by default, such as the one about a note, leaves no entry while no owner has turned it on. The **Who Was Told** card on the **Overview** says on which channel each was told, and what failed.
 
 ## Next steps
 

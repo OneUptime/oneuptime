@@ -18,6 +18,21 @@ const SETTINGS: &str = include_str!("../../src/rule_criteria_fields_by_model.jso
 const EMPTY_SETTINGS: &str =
     include_str!("../../../ou-db-pg/migrations/1809358640000-EmptySettingsBesideConditions.sql");
 
+/// The settings that a kind of rule was given after [`EMPTY_SETTINGS`], with the migration that adds
+/// them. No rule had one when it ran, and what is written to a rule since empties them.
+const SETTINGS_SINCE: [(&str, &str, &str); 6] = [
+    ("AlertLabelRule", "monitorType", LABEL_BY_MONITOR_TYPE),
+    ("IncidentLabelRule", "monitorType", LABEL_BY_MONITOR_TYPE),
+    ("AlertOwnerRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+    ("IncidentOwnerRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+    ("AlertPrivacyRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+    ("IncidentPrivacyRule", "monitorType", OWNERS_BY_MONITOR_TYPE),
+];
+const LABEL_BY_MONITOR_TYPE: &str =
+    include_str!("../../../ou-db-pg/migrations/1809359051000-LabelByMonitorType.sql");
+const OWNERS_BY_MONITOR_TYPE: &str =
+    include_str!("../../../ou-db-pg/migrations/1809359190000-OwnersAndPrivacyByMonitorType.sql");
+
 /// What an older Dashboard, and a trigger, wrote into a rule's first pattern beside its conditions.
 const NEVER_MATCHES: &str = "(?!)";
 
@@ -380,10 +395,18 @@ async fn conditions_given_to_any_rule_leave_no_other_setting_beside_them() -> Te
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn an_update_of_the_server_empties_what_stood_beside_conditions() -> TestResult {
     let rules = ou_testkit::or_skip!(Rules::new().await?);
+    for (table, setting, migration) in SETTINGS_SINCE {
+        let adds = format!("\"{table}\"\n    ADD COLUMN IF NOT EXISTS \"{setting}\"");
+        assert!(migration.contains(&adds), "{table}.{setting}");
+    }
     let mut stored = Vec::new();
     for rule in every_rule() {
-        let all = rules.settings(rule)?;
         let table = rule.table_name;
+        let mut all = rules.settings(rule)?;
+        all.retain(|setting| {
+            let mut since = SETTINGS_SINCE.iter();
+            !since.any(|(kind, field, _)| *kind == table && *field == setting.field)
+        });
         for given in [criteria_of(rule, &[]), Value::Null] {
             let id = rules.add(rule, "Incident", given.clone()).await?;
             for setting in &all {

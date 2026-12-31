@@ -31,6 +31,19 @@ somebody looks for it, with as few decisions as possible:
 the Dashboard serialises it for the API), so the assertions check what the page sent
 as well as what it drew.
 
+The same fixture draws On-Call Duty -> Settings -> SMS & Call Limits
+(`Pages/OnCallDuty/Settings/MessageLimits.tsx`, issue #14381: how many SMS messages
+and calls an alert storm may send one person), beside on-call's own side menu.
+`OnCallMessageLimits.spec.ts` pins what only a browser shows of it:
+
+- off, it is one switch; on, it is filled in, and each change is saved on its own,
+  recorded on `window.__fixture.updates`
+- its three numbers are one line on a laptop and two to a line on a phone, a long
+  severity stays inside its picker, and nothing scrolls sideways, in German and in
+  Persian too
+- a change the server refuses goes back with the reason; someone who may only read it
+  sees it locked; with SMS and calls off in the project it says so
+
 ## Run it
 
 ```
@@ -51,4 +64,6 @@ node AcknowledgementTimeout/Fixture/server.js
 then open
 `http://127.0.0.1:4241/dashboard/10000000-0000-4000-8000-0000000000d1/on-call-duty/policies/20000000-0000-4000-8000-0000000000d1/escalation`,
 optionally with `?timeout=30` (the policy pages again after 30 minutes),
-`?fail=save` (the next save is refused), `?lang=de` or `?theme=dark`.
+`?fail=save` (the next save is refused), `?lang=de` or `?theme=dark`. SMS & Call Limits is at
+`http://127.0.0.1:4241/dashboard/10000000-0000-4000-8000-0000000000d1/on-call-duty/settings/sms-and-call-limits`,
+optionally with `?limit=on`, `?channels=off`, `?role=member` or `?lang=fa`.

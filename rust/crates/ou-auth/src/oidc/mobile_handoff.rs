@@ -142,6 +142,12 @@ impl MobileSsoHandOff {
         let claimed = relay_state.and_then(|rs| rs.strip_prefix("mobile:"));
         let intent = intent_cookie.filter(|v| !v.is_empty() && *v != "true");
         let Some(claimed_id) = claimed else {
+            if protocol.is_https()
+                && relay_state.is_some_and(|rs| rs.trim().eq_ignore_ascii_case("mobile"))
+                && intent_cookie.filter(|v| !v.is_empty()).is_none()
+            {
+                return Some(MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER.to_string());
+            }
             return intent.map(ToString::to_string);
         };
         if protocol.is_https() && intent != Some(claimed_id) {
@@ -302,43 +308,6 @@ impl MobileSsoHandOff {
         Ok(sign_in)
     }
 
-    /// Builds a clamped mobile SSO error deep link (`oneuptime://sso-callback?error=...`).
-    /// Builds the legacy mobile deep link carrying session tokens directly
-    /// (`buildMobileSsoSuccessUrl` in `MobileSso.ts`), used ONLY when the mobile
-    /// app started with `?mobile=true` without PKCE hand-off parameters.
-    pub fn build_legacy_success_url(sign_in: &MobileSsoSignIn) -> String {
-        let mut qs = url::form_urlencoded::Serializer::new(String::new());
-        qs.append_pair("accessToken", &sign_in.access_token);
-        qs.append_pair("refreshToken", &sign_in.refresh_token);
-        qs.append_pair("refreshTokenExpiresAt", &sign_in.refresh_token_expires_at);
-        qs.append_pair("userId", &sign_in.user_id);
-        qs.append_pair("email", &sign_in.email);
-        qs.append_pair("name", &sign_in.name);
-        qs.append_pair(
-            "isMasterAdmin",
-            if sign_in.is_master_admin {
-                "true"
-            } else {
-                "false"
-            },
-        );
-        if let Some(global) = sign_in
-            .global_sso_token
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            qs.append_pair("globalSsoToken", global);
-        }
-        if let (Some(sso), Some(project_id)) = (
-            sign_in.sso_token.as_deref().filter(|s| !s.is_empty()),
-            sign_in.project_id.as_deref().filter(|s| !s.is_empty()),
-        ) {
-            qs.append_pair("ssoToken", sso);
-            qs.append_pair("projectId", project_id);
-        }
-        format!("{MOBILE_SSO_CALLBACK_URL}?{}", qs.finish())
-    }
-
     /// Builds `oneuptime://sso-callback?error=...&errorDescription=...` (clamped to 512 chars).
     pub fn build_error_url(error: &str, error_description: Option<&str>) -> String {
         let clamp = |s: &str| -> String { s.chars().take(512).collect() };
@@ -411,5 +380,40 @@ impl MobileSsoHandOff {
             .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))?;
         serde_json::from_slice(&plaintext)
             .map_err(|_| AuthError::BadData(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolve_flow_id_blocks_bare_mobile_relay_state_without_intent_cookie_on_https() {
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(None, Some("mobile"), None, HttpProtocol::Https),
+            Some(MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER.to_string())
+        );
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(
+                None,
+                Some("  MOBILE "),
+                Some(""),
+                HttpProtocol::Https
+            ),
+            Some(MOBILE_SSO_FLOW_OF_ANOTHER_BROWSER.to_string())
+        );
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(
+                None,
+                Some("mobile"),
+                Some("true"),
+                HttpProtocol::Https
+            ),
+            None
+        );
+        assert_eq!(
+            MobileSsoHandOff::resolve_flow_id(None, Some("mobile"), None, HttpProtocol::Http),
+            None
+        );
     }
 }

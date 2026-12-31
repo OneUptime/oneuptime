@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | Браузеры, в которых `probe-1` выполняет синтетические мониторы: Chromium и Firefox. Доступ к нему есть только у `probe-1`. Зонду, который вы запускаете сами, нужен собственный: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов). |
 | `global-runner` | `oneuptime/runner` | Встроенный глобальный Runner, который выполняет шаги JavaScript runbook-ов и исправления кода от OneUptime AI для всех проектов. |
 | `postgres` | `postgres:17` | Конфигурация и состояние: мониторы, инциденты, пользователи. Хранится в томе `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Телеметрия: логи, метрики, трассировки и исключения. Хранится в томе `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Телеметрия: логи, метрики, трассировки и исключения. Хранится в томе `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | Кэш, который используют сообща несколько серверов OneUptime. Один `app` держит кэш в собственном процессе, поэтому этот сервис сам не запускается: его запускает профиль `ha` в `COMPOSE_PROFILES` или любой профиль оверлея масштабирования. |
 
 Новая установка запускает `postgres:17`: `npm start` задаёт `POSTGRES_VERSION=17` в `config.env` до первого запуска PostgreSQL. Установка, в `config.env` которой нет `POSTGRES_VERSION`, запускает `postgres:15`, пока `npm run upgrade-postgres` не переведёт её на PostgreSQL 17 и том `postgres-17`, как описано в разделе [Перенесите PostgreSQL на новую основную версию](#перенесите-postgresql-на-новую-основную-версию). Автономный быстрый старт запускает `postgres:15`.
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1774,7 +1779,13 @@ Heartbeat — это запрос, который OneUptime отправляет
 
 Каждый запрос — это POST с версией OneUptime, на которой работает сервер, и больше ничего. Вверху страницы **Состояние OneUptime** в Admin Dashboard показано, когда был отправлен последний запрос и что ответил URL. Если `SELF_HEARTBEAT_URL` пуст, OneUptime их не отправляет.
 
-Запросы не несут секретного заголовка, поэтому создайте монитор в проекте, который не [требует секрет в каждом запросе](/docs/monitor/incoming-request-monitor#требовать-секрет-в-каждом-запросе): такой проект отвечает на них `401`.
+Если проект монитора [требует секрет в каждом запросе](/docs/monitor/incoming-request-monitor#требовать-секрет-в-каждом-запросе) или другой сервис просит bearer-токен, задайте и этот секрет:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Тогда каждый запрос несёт его как `Authorization: Bearer`, и ни на какой другой адрес он не отправляется. Без секрета или с неверным такой проект отвечает `401`, и **Состояние OneUptime** об этом сообщает.
 
 ### Проверка его адреса
 

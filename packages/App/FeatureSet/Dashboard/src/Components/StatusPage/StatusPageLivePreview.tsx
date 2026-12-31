@@ -75,6 +75,11 @@ import StatusPageTheme, {
 import StatusPageVisualTheme, {
   parseStatusPageVisualTheme,
 } from "Common/Types/StatusPage/StatusPageVisualTheme";
+import DayBars, {
+  DAY_BAR_CLASS_NAME,
+  DayBarsColumn,
+  getDayBarStyle,
+} from "Common/UI/Components/Graphs/DayBars";
 import Icon, { ThickProp } from "Common/UI/Components/Icon/Icon";
 import Modal, { ModalWidth } from "Common/UI/Components/Modal/Modal";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
@@ -82,6 +87,7 @@ import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import Skeleton from "Common/UI/Components/Skeleton/Skeleton";
 import { STATUS_PAGE_URL } from "Common/UI/Config";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
+import { PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME } from "Common/UI/Utils/PageTop";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { loadTailwindRuntimeFor } from "Common/UI/Utils/TailwindRuntime";
@@ -142,6 +148,12 @@ export const STATUS_PAGE_LIVE_PREVIEW_SAMPLE_NOTICE_TEST_ID: string =
 
 const PREVIEW_SCOPE_CLASS: string = "status-page-live-preview-scope";
 const PREVIEW_DARK_CLASS: string = "status-page-live-preview-dark";
+
+/*
+ * Between two day bars, whatever the window's width: the preview's phone is
+ * drawn in a wide one.
+ */
+const STRIP_GAP_IN_PX: number = 2;
 
 const BASE_PREVIEW_CSS: string = getPreviewThemeStyleSheet({
   scopeClass: PREVIEW_SCOPE_CLASS,
@@ -1063,6 +1075,21 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
       "--ou-hero-accent": heroState.accentHex,
     };
 
+    /*
+     * How many bars each strip has, or none when no resource shows one: what
+     * the rows and the dates are lined up with, as on the page itself.
+     */
+    const stripBarCount: number =
+      resourceModel.sections
+        .flatMap(
+          (section: PreviewResourceSection): Array<PreviewResourceItem> => {
+            return section.resources;
+          },
+        )
+        .find((item: PreviewResourceItem): boolean => {
+          return item.showHistoryChart;
+        })?.bars.length || 0;
+
     const renderResourceRow: (
       item: PreviewResourceItem,
       isLast: boolean,
@@ -1094,104 +1121,110 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
             isCompact ? "px-3 py-2" : "px-3.5 py-2.5"
           } ${isLast ? "" : "status-page-card-divider border-b"}`}
         >
-          <div
-            className={`${
-              item.showHistoryChart ? (isCompact ? "mb-1.5" : "mb-2") : ""
-            } flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1`}
-          >
-            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-              <span className="status-page-resource-title truncate text-xs font-medium">
-                {resourceTitle}
-              </span>
-              {item.isUnderMaintenance ? (
+          <DayBarsColumn barCount={stripBarCount} gapInPx={STRIP_GAP_IN_PX}>
+            <div
+              className={`${
+                item.showHistoryChart ? (isCompact ? "mb-1.5" : "mb-2") : ""
+              } flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1`}
+            >
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <span className="status-page-resource-title truncate text-xs font-medium">
+                  {resourceTitle}
+                </span>
+                {item.isUnderMaintenance ? (
+                  <span
+                    className="status-page-event-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
+                    style={
+                      {
+                        "--sp-badge-accent": MAINTENANCE_ACCENT_HEX,
+                        "--sp-badge-text": "#1d4ed8",
+                        "--sp-badge-dark-text": "#bfdbfe",
+                      } as CssVariableStyle
+                    }
+                  >
+                    <Icon icon={IconProp.Wrench} className="h-2.5 w-2.5" />
+                    <span>
+                      {tx(StatusPageLivePreviewCopy.underMaintenance)}
+                    </span>
+                  </span>
+                ) : (
+                  <></>
+                )}
+              </div>
+
+              {item.showCurrentStatus || item.showUptimePercent ? (
                 <span
-                  className="status-page-event-badge inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-xs font-medium"
-                  style={
-                    {
-                      "--sp-badge-accent": MAINTENANCE_ACCENT_HEX,
-                      "--sp-badge-text": "#1d4ed8",
-                      "--sp-badge-dark-text": "#bfdbfe",
-                    } as CssVariableStyle
-                  }
+                  className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums"
+                  style={{ color: statusTextColor }}
                 >
-                  <Icon icon={IconProp.Wrench} className="h-2.5 w-2.5" />
-                  <span>{tx(StatusPageLivePreviewCopy.underMaintenance)}</span>
+                  <span
+                    aria-hidden="true"
+                    className="h-1.5 w-1.5 flex-none rounded-full"
+                    style={{ backgroundColor: item.statusColorHex }}
+                  />
+                  <span>
+                    {item.isOperational && item.showUptimePercent
+                      ? uptimeLabel
+                      : statusText}
+                  </span>
                 </span>
               ) : (
                 <></>
               )}
             </div>
 
-            {item.showCurrentStatus || item.showUptimePercent ? (
-              <span
-                className="inline-flex shrink-0 items-center gap-1.5 text-xs font-medium tabular-nums"
-                style={{ color: statusTextColor }}
-              >
-                <span
-                  aria-hidden="true"
-                  className="h-1.5 w-1.5 flex-none rounded-full"
-                  style={{ backgroundColor: item.statusColorHex }}
-                />
-                <span>
-                  {item.isOperational && item.showUptimePercent
-                    ? uptimeLabel
-                    : statusText}
-                </span>
-              </span>
+            {item.description ? (
+              <p className="status-page-resource-desc mb-1.5 truncate text-xs">
+                {item.description}
+              </p>
             ) : (
               <></>
             )}
-          </div>
 
-          {item.description ? (
-            <p className="status-page-resource-desc mb-1.5 truncate text-xs">
-              {item.description}
-            </p>
-          ) : (
-            <></>
-          )}
-
-          {item.showHistoryChart ? (
-            <div
-              className="flex items-center gap-[2px]"
-              dir="ltr"
-              aria-hidden="true"
-            >
-              {item.bars.map(
-                (bar: PreviewBarSegment, barIdx: number): ReactElement => {
-                  const edgeColor: string | null = getPreviewBarEdgeColor(
-                    bar.colorHex,
-                    isDark,
-                  );
-                  return (
-                    <span
-                      key={barIdx}
-                      className={`status-page-uptime-bar relative overflow-hidden ${
-                        isCompact ? "h-3" : "h-4"
-                      } flex-1 rounded-none`}
-                      style={{
-                        backgroundColor: bar.colorHex,
-                        ...(edgeColor
-                          ? { boxShadow: `inset 0 0 0 1px ${edgeColor}` }
-                          : {}),
-                      }}
-                    >
-                      {bar.isMaintenance ? (
-                        <span
-                          className="absolute inset-x-0 top-0 h-[3px]"
-                          style={{ backgroundColor: MAINTENANCE_ACCENT_HEX }}
-                        />
-                      ) : (
-                        <></>
-                      )}
-                    </span>
-                  );
-                },
-              )}
-            </div>
-          ) : (
-            <></>
-          )}
+            {item.showHistoryChart ? (
+              <DayBars
+                barCount={item.bars.length}
+                gapInPx={STRIP_GAP_IN_PX}
+                className="flex items-center gap-[2px]"
+                aria-hidden="true"
+              >
+                {item.bars.map(
+                  (bar: PreviewBarSegment, barIdx: number): ReactElement => {
+                    const edgeColor: string | null = getPreviewBarEdgeColor(
+                      bar.colorHex,
+                      isDark,
+                    );
+                    return (
+                      <span
+                        key={barIdx}
+                        className={`${DAY_BAR_CLASS_NAME} status-page-uptime-bar relative overflow-hidden ${
+                          isCompact ? "h-3" : "h-4"
+                        } flex-1 rounded-none`}
+                        style={{
+                          ...getDayBarStyle(barIdx),
+                          backgroundColor: bar.colorHex,
+                          ...(edgeColor
+                            ? { boxShadow: `inset 0 0 0 1px ${edgeColor}` }
+                            : {}),
+                        }}
+                      >
+                        {bar.isMaintenance ? (
+                          <span
+                            className="absolute inset-x-0 top-0 h-[3px]"
+                            style={{ backgroundColor: MAINTENANCE_ACCENT_HEX }}
+                          />
+                        ) : (
+                          <></>
+                        )}
+                      </span>
+                    );
+                  },
+                )}
+              </DayBars>
+            ) : (
+              <></>
+            )}
+          </DayBarsColumn>
         </div>
       );
     };
@@ -1752,19 +1785,27 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
 
                         {hasHistoryChart ? (
                           <div
-                            className={`status-page-uptime-axis flex items-center justify-between gap-2 text-xs ${
+                            className={
                               isCompact ? "px-3 pb-2" : "px-3.5 pb-2.5"
-                            }`}
-                            dir="ltr"
+                            }
                           >
-                            <span className="shrink-0">{daysAgoLabel}</span>
-                            <span
-                              aria-hidden="true"
-                              className="status-page-uptime-axis-line h-px flex-1"
-                            />
-                            <span className="shrink-0">
-                              {tx(StatusPageLivePreviewCopy.today)}
-                            </span>
+                            <DayBarsColumn
+                              barCount={stripBarCount}
+                              gapInPx={STRIP_GAP_IN_PX}
+                              className="status-page-uptime-axis flex items-center justify-between gap-2 text-xs"
+                              dir="ltr"
+                            >
+                              <span className="shrink-0" dir="auto">
+                                {daysAgoLabel}
+                              </span>
+                              <span
+                                aria-hidden="true"
+                                className="status-page-uptime-axis-line h-px flex-1"
+                              />
+                              <span className="shrink-0">
+                                {tx(StatusPageLivePreviewCopy.today)}
+                              </span>
+                            </DayBarsColumn>
                           </div>
                         ) : (
                           <></>
@@ -1919,7 +1960,7 @@ const StatusPageLivePreview: FunctionComponent<ComponentProps> = (
     <>
       <div
         data-testid={STATUS_PAGE_LIVE_PREVIEW_TEST_ID}
-        className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm xl:sticky xl:top-6"
+        className={`overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm ${PANEL_BESIDE_PAGE_FROM_XL_CLASS_NAME}`}
       >
         {/* Top title & utility actions row */}
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-gray-200 bg-gray-50 px-4 py-3">

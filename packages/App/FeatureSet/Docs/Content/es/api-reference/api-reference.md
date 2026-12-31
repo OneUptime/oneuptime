@@ -155,7 +155,7 @@ Se puede agrupar por un campo con pocos valores: el ID de otro registro, un inte
 
 ### Funciones que tu plan no incluye
 
-En OneUptime Cloud, algunos recursos se venden en un plan: los proveedores de inicio de sesión único y las conexiones SCIM en **Scale**; las claves de API, los calendarios de guardia y las reglas de notificación y resúmenes de Slack y Microsoft Teams en **Growth**, entre otros. Crear uno, cambiarlo o activarlo requiere ese plan. Por debajo, la solicitud se rechaza con `402 Payment Required`, y el mensaje nombra el plan.
+En OneUptime Cloud, algunos recursos se venden en un plan: los proveedores de inicio de sesión único y las conexiones SCIM en **Scale**; las claves de API, las programaciones de guardia y las reglas de notificación y resúmenes de Slack y Microsoft Teams en **Growth**, entre otros. Crear uno, cambiarlo o activarlo requiere ese plan. Por debajo, la solicitud se rechaza con `402 Payment Required`, y el mensaje nombra el plan.
 
 Algunos ajustes de un recurso se venden en un plan de la misma forma. Por ejemplo: una página de estado privada, que oculta una de sus listas o que tiene HTML, CSS o JavaScript personalizados, informes por correo electrónico, suscriptores de SMS, Slack, Microsoft Teams o webhook, o una lista de IP permitidas; un panel compartido públicamente, o su lista de IP permitidas; la lista de IP permitidas de un formulario; los registros de auditoría de un proyecto. La guía de cada uno, y el panel junto al ajuste, nombran el plan que necesita. Un ajuste así necesita su plan siempre que se escribe - tanto cuando el recurso se crea con él como cuando se cambia más tarde -, así que una creación que activa uno por debajo del plan también se rechaza con `402`. Un ajuste que se deja en su valor por defecto, o que se devuelve a él, funciona en todos los planes: una creación que no toca estos ajustes sale adelante, y también una configuración de Terraform que no los define.
 
@@ -163,7 +163,7 @@ Lo que un proyecto ya tiene sigue siendo gestionable sea cual sea su plan, por e
 
 - puedes eliminar esos registros;
 - puedes desactivar uno, en un recurso con un campo `isEnabled`, enviando `"isEnabled": false` y nada más;
-- puedes enumerar y leer los que un proyecto tiene que encontrar después de que baje el plan - para desactivarlos, o para ver qué se ha detenido: proveedores de inicio de sesión único, conexiones SCIM, claves de API y sus permisos, calendarios de guardia, y reglas de notificación y resúmenes de Slack y Microsoft Teams.
+- puedes enumerar y leer los que un proyecto tiene que encontrar después de que baje el plan - para desactivarlos, o para ver qué se ha detenido: proveedores de inicio de sesión único, conexiones SCIM, claves de API y sus permisos, programaciones de guardia, y reglas de notificación y resúmenes de Slack y Microsoft Teams.
 
 Los permisos habituales siguen decidiendo quién puede hacer cada cosa, exactamente igual que con el plan. Leer los demás recursos que vende un plan, como plantillas, campos personalizados, grupos de monitores, registros de guardia y envíos de formularios, sigue necesitando el plan: leerlos es usar la función. Los permisos de una clave de API no se eliminan uno a uno por debajo de **Growth**, porque eliminar un permiso de bloqueo daría más acceso a la clave; elimina la clave en su lugar.
 
@@ -341,6 +341,8 @@ El `workingHours` de una regla de guardia y el `activeHours` de un criterio de m
 ```text
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
+
+El `serviceHours` de un SLO y el de una página de estado contienen las mismas franjas y se ciñen a sus días en la `serviceHoursTimezone`. `null` mide las 24 horas, y un horario que nunca abre se rechaza.
 
 ### Dónde se compró un proyecto
 

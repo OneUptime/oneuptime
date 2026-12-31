@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import {
   clearAllSsoTokens,
   getCachedGlobalSsoToken,
@@ -106,11 +107,15 @@ function expiredToken(subject: string): string {
 }
 
 function setItemMock(): jest.Mock {
-  return AsyncStorage.setItem as unknown as jest.Mock;
+  return SecureStore.setItemAsync as unknown as jest.Mock;
+}
+
+function deleteItemMock(): jest.Mock {
+  return SecureStore.deleteItemAsync as unknown as jest.Mock;
 }
 
 async function persistedSsoTokens(): Promise<Record<string, unknown>> {
-  const raw: string | null = await AsyncStorage.getItem(STORAGE_KEY);
+  const raw: string | null = await SecureStore.getItemAsync(STORAGE_KEY);
 
   if (!raw) {
     return {};
@@ -120,15 +125,17 @@ async function persistedSsoTokens(): Promise<Record<string, unknown>> {
 }
 
 /*
- * The AsyncStorage mock in src/__tests__/setup.ts is a module-level Map that
- * survives between tests, and ssoTokens.ts holds its own in-memory caches that
- * survive with it. Both have to be reset, or a test inherits the previous
- * test's signed-in state.
+ * The SecureStore and AsyncStorage mocks in src/__tests__/setup.ts are
+ * module-level Maps that survive between tests, and ssoTokens.ts holds its own
+ * in-memory caches that survive with it. Both have to be reset, or a test
+ * inherits the previous test's signed-in state.
  */
 beforeEach(async () => {
   await AsyncStorage.clear();
   await clearAllSsoTokens();
   setItemMock().mockClear();
+  deleteItemMock().mockClear();
+  (AsyncStorage.setItem as unknown as jest.Mock).mockClear();
   (AsyncStorage.removeItem as unknown as jest.Mock).mockClear();
 });
 
@@ -181,12 +188,25 @@ describe("per-project tokens round-trip", () => {
     expect(await getSsoTokens()).toEqual({});
   });
 
-  test("tokens are persisted under the key the app has always used", async () => {
+  test("tokens are persisted in SecureStore under the key the app has always used, never AsyncStorage", async () => {
     const token: string = liveToken("project-1");
 
     await storeSsoToken("project-1", token);
 
     expect(await persistedSsoTokens()).toEqual({ "project-1": token });
+    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
+  });
+
+  test("migrates legacy AsyncStorage project tokens into SecureStore and clears plaintext", async () => {
+    const token: string = liveToken("project-legacy");
+    await AsyncStorage.setItem(
+      STORAGE_KEY,
+      JSON.stringify({ "project-legacy": token }),
+    );
+
+    expect(await getSsoTokens()).toEqual({ "project-legacy": token });
+    expect(await persistedSsoTokens()).toEqual({ "project-legacy": token });
+    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 });
 
@@ -203,7 +223,7 @@ describe("the global token round-trips", () => {
     expect(await getGlobalSsoToken()).toBeNull();
   });
 
-  test("the global token is stored raw, not wrapped in JSON", async () => {
+  test("the global token is stored raw in SecureStore, not wrapped in JSON or AsyncStorage", async () => {
     /*
      * It goes out on the x-global-sso-token header verbatim. A JSON-quoted
      * value would be rejected by the server as a malformed JWT.
@@ -212,7 +232,8 @@ describe("the global token round-trips", () => {
 
     await storeGlobalSsoToken(token);
 
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBe(token);
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBe(token);
+    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBeNull();
   });
 
   test("the global token lives in its own key, clear of the per-project map", async () => {
@@ -256,7 +277,7 @@ describe("the synchronous caches the API client reads from", () => {
      */
     const token: string = liveToken("project-1");
 
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": token }),
     );
@@ -271,7 +292,7 @@ describe("the synchronous caches the API client reads from", () => {
   test("getGlobalSsoToken refreshes a cache that never saw the write", async () => {
     const token: string = liveToken("global");
 
-    await AsyncStorage.setItem(GLOBAL_STORAGE_KEY, token);
+    await SecureStore.setItemAsync(GLOBAL_STORAGE_KEY, token);
 
     expect(getCachedGlobalSsoToken()).toBeNull();
 
@@ -282,7 +303,7 @@ describe("the synchronous caches the API client reads from", () => {
 
   test("getSsoTokens empties a cache whose backing store has gone", async () => {
     await storeSsoToken("project-1", liveToken("project-1"));
-    await AsyncStorage.removeItem(STORAGE_KEY);
+    await SecureStore.deleteItemAsync(STORAGE_KEY);
 
     await getSsoTokens();
 
@@ -292,7 +313,7 @@ describe("the synchronous caches the API client reads from", () => {
 
 describe("expired tokens are evicted on read", () => {
   test("an expired project token is not returned", async () => {
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": expiredToken("project-1") }),
     );
@@ -306,7 +327,7 @@ describe("expired tokens are evicted on read", () => {
      * the next cold start and the app would be stuck in the same 406 loop
      * forever. It has to actually leave the disk.
      */
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": expiredToken("project-1") }),
     );
@@ -320,7 +341,7 @@ describe("expired tokens are evicted on read", () => {
     const live1: string = liveToken("project-1");
     const live3: string = liveToken("project-3");
 
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({
         "project-1": live1,
@@ -342,7 +363,7 @@ describe("expired tokens are evicted on read", () => {
   test("the cache is left holding only the live tokens too", async () => {
     const live1: string = liveToken("project-1");
 
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({
         "project-1": live1,
@@ -361,7 +382,7 @@ describe("expired tokens are evicted on read", () => {
      * when it died - so it is treated identically rather than being sent and
      * rejected.
      */
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": "definitely-not-a-jwt" }),
     );
@@ -371,7 +392,7 @@ describe("expired tokens are evicted on read", () => {
   });
 
   test("an empty-string token counts as expired", async () => {
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": "" }),
     );
@@ -386,7 +407,7 @@ describe("expired tokens are evicted on read", () => {
      * a half-written file would otherwise reach axios as a header value and
      * throw inside the interceptor.
      */
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": 42, "project-2": null }),
     );
@@ -401,7 +422,7 @@ describe("expired tokens are evicted on read", () => {
      * clock crosses `exp` does not come back rejected. Ten seconds of life left
      * is therefore no life at all.
      */
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": mintJwt(10, "project-1") }),
     );
@@ -416,7 +437,7 @@ describe("expired tokens are evicted on read", () => {
      */
     const neverExpires: string = mintJwt(null, "project-1");
 
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": neverExpires }),
     );
@@ -434,7 +455,7 @@ describe("expired tokens are evicted on read", () => {
     const live1: string = liveToken("project-1");
     const live2: string = liveToken("project-2");
 
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({ "project-1": live1, "project-2": live2 }),
     );
@@ -454,7 +475,7 @@ describe("expired tokens are evicted on read", () => {
   test("an eviction does write back, exactly once", async () => {
     const live1: string = liveToken("project-1");
 
-    await AsyncStorage.setItem(
+    await SecureStore.setItemAsync(
       STORAGE_KEY,
       JSON.stringify({
         "project-1": live1,
@@ -473,17 +494,17 @@ describe("expired tokens are evicted on read", () => {
   });
 
   test("an expired global token reads as absent", async () => {
-    await AsyncStorage.setItem(GLOBAL_STORAGE_KEY, expiredToken("global"));
+    await SecureStore.setItemAsync(GLOBAL_STORAGE_KEY, expiredToken("global"));
 
     expect(await getGlobalSsoToken()).toBeNull();
   });
 
   test("an expired global token is deleted from storage", async () => {
-    await AsyncStorage.setItem(GLOBAL_STORAGE_KEY, expiredToken("global"));
+    await SecureStore.setItemAsync(GLOBAL_STORAGE_KEY, expiredToken("global"));
 
     await getGlobalSsoToken();
 
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBeNull();
   });
 
   test("an expired global token also clears the cache the interceptor reads", async () => {
@@ -499,10 +520,10 @@ describe("expired tokens are evicted on read", () => {
   });
 
   test("a global value that is not a JWT is evicted too", async () => {
-    await AsyncStorage.setItem(GLOBAL_STORAGE_KEY, "garbage");
+    await SecureStore.setItemAsync(GLOBAL_STORAGE_KEY, "garbage");
 
     expect(await getGlobalSsoToken()).toBeNull();
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBeNull();
   });
 
   test("a missing global key is not needlessly removed again", async () => {
@@ -512,9 +533,7 @@ describe("expired tokens are evicted on read", () => {
      */
     await getGlobalSsoToken();
 
-    expect(
-      AsyncStorage.removeItem as unknown as jest.Mock,
-    ).not.toHaveBeenCalled();
+    expect(deleteItemMock()).not.toHaveBeenCalled();
   });
 
   test("a live global token survives a read untouched", async () => {
@@ -522,12 +541,11 @@ describe("expired tokens are evicted on read", () => {
 
     await storeGlobalSsoToken(token);
     setItemMock().mockClear();
+    deleteItemMock().mockClear();
 
     expect(await getGlobalSsoToken()).toBe(token);
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBe(token);
-    expect(
-      AsyncStorage.removeItem as unknown as jest.Mock,
-    ).not.toHaveBeenCalled();
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBe(token);
+    expect(deleteItemMock()).not.toHaveBeenCalled();
   });
 });
 
@@ -584,7 +602,7 @@ describe("removing tokens", () => {
 
     expect(await getGlobalSsoToken()).toBeNull();
     expect(getCachedGlobalSsoToken()).toBeNull();
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBeNull();
   });
 
   test("removeGlobalSsoToken leaves per-project tokens signed in", async () => {
@@ -605,34 +623,31 @@ describe("clearAllSsoTokens", () => {
     await storeSsoToken("project-1", liveToken("project-1"));
     await storeGlobalSsoToken(liveToken("global"));
     const failure: Error = new Error("Project token storage unavailable");
-    (AsyncStorage.removeItem as unknown as jest.Mock).mockRejectedValueOnce(
-      failure,
-    );
+    deleteItemMock().mockRejectedValueOnce(failure);
 
     await expect(clearAllSsoTokens()).rejects.toBe(failure);
 
     expect(getCachedSsoTokens()).toEqual({});
     expect(getCachedGlobalSsoToken()).toBeNull();
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBeNull();
   });
 
   test("both memory caches are cleared even when deleting the global token fails", async () => {
     await storeSsoToken("project-1", liveToken("project-1"));
     await storeGlobalSsoToken(liveToken("global"));
     const failure: Error = new Error("Global token storage unavailable");
-    const removeItem: jest.Mock =
-      AsyncStorage.removeItem as unknown as jest.Mock;
-    const removeStoredItem: (key: string) => Promise<void> =
-      removeItem.getMockImplementation() as (key: string) => Promise<void>;
-    removeItem
-      .mockImplementationOnce(removeStoredItem)
+    const deleteItem: jest.Mock = deleteItemMock();
+    const deleteStoredItem: (key: string) => Promise<void> =
+      deleteItem.getMockImplementation() as (key: string) => Promise<void>;
+    deleteItem
+      .mockImplementationOnce(deleteStoredItem)
       .mockRejectedValueOnce(failure);
 
     await expect(clearAllSsoTokens()).rejects.toBe(failure);
 
     expect(getCachedSsoTokens()).toEqual({});
     expect(getCachedGlobalSsoToken()).toBeNull();
-    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(STORAGE_KEY)).toBeNull();
   });
 
   test("clears both stores and both caches", async () => {
@@ -650,8 +665,8 @@ describe("clearAllSsoTokens", () => {
     expect(getCachedGlobalSsoToken()).toBeNull();
     expect(await getSsoTokens()).toEqual({});
     expect(await getGlobalSsoToken()).toBeNull();
-    expect(await AsyncStorage.getItem(STORAGE_KEY)).toBeNull();
-    expect(await AsyncStorage.getItem(GLOBAL_STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(STORAGE_KEY)).toBeNull();
+    expect(await SecureStore.getItemAsync(GLOBAL_STORAGE_KEY)).toBeNull();
   });
 
   test("is safe to call when nothing was ever stored", async () => {
@@ -677,7 +692,7 @@ describe("corrupt storage is survivable", () => {
   ])(
     "%s yields no tokens instead of throwing",
     async (_label: string, stored: string): Promise<void> => {
-      await AsyncStorage.setItem(STORAGE_KEY, stored);
+      await SecureStore.setItemAsync(STORAGE_KEY, stored);
 
       await expect(getSsoTokens()).resolves.toEqual({});
     },
@@ -685,7 +700,7 @@ describe("corrupt storage is survivable", () => {
 
   test("corrupt storage empties the cache rather than leaving it stale", async () => {
     await storeSsoToken("project-1", liveToken("project-1"));
-    await AsyncStorage.setItem(STORAGE_KEY, "{not json at all");
+    await SecureStore.setItemAsync(STORAGE_KEY, "{not json at all");
 
     await getSsoTokens();
 
@@ -699,7 +714,7 @@ describe("corrupt storage is survivable", () => {
      */
     const token: string = liveToken("project-1");
 
-    await AsyncStorage.setItem(STORAGE_KEY, "{not json at all");
+    await SecureStore.setItemAsync(STORAGE_KEY, "{not json at all");
 
     await storeSsoToken("project-1", token);
 

@@ -79,7 +79,7 @@ Edita un panel, haz clic en **Añadir widget** y elige un widget del grupo Fuent
 - Elige la **Fuente de datos** y escribe la **Consulta**. El editor indica el lenguaje de consulta y muestra un ejemplo para el tipo.
 - En un gráfico, **Añadir consulta** superpone más consultas en los mismos ejes, y **Leyenda (opcional)** nombra cada serie a partir de sus etiquetas: `{{instance}} — errors` escribe delante la etiqueta `instance` de la serie.
 - En un valor o un indicador, **Reducir** convierte los puntos en un solo número: el último valor (el predeterminado), el primero, la media, la suma, el mínimo o el máximo. **Unidad** añade un sufijo, y escala las unidades conocidas: `Bytes` se lee como 1.5 MB, y `ms` como 2.4 s.
-- En una tabla, cualquier consulta de solo lectura funciona, y sus filas se muestran tal como llegan.
+- En una tabla, cualquier consulta de solo lectura funciona, y sus filas se muestran tal como llegan. En **Columnas**, desmarca una columna para ocultarla, arrastra las columnas al orden que quieras y abre una para ponerle nombre, para fijar los decimales y la unidad de sus números, o para colorearla por umbrales o [asignaciones de valores](/docs/dashboards/widgets#asignaciones-de-valores). Una columna oculta sigue ordenando las filas. Una tabla nueva oculta la columna `timestamp` de una consulta PromQL, que es igual en todas las filas.
 
 ## Escribir una consulta
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Solicitud"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus y Loki reciben el intervalo de tiempo del panel con cada petición, a
 | `$__rangeSeconds` | La duración del intervalo, en segundos | SQL |
 
 Las macros SQL se escriben en UTC, así que ejecuta las sesiones de tu base de datos en UTC, o haz la conversión en la consulta.
+
+PromQL también admite `$__interval`, `$__rate_interval` y `$__range` de Grafana. Desde la 19.1.0, `rate(http_requests_total[$__rate_interval])` mira atrás, en las métricas de este proyecto, al menos cuatro veces lo que separa los puntos de la métrica, así que encuentra suficientes en cualquier intervalo de tiempo. En un Prometheus propio se supone que están separados 15 segundos, como en Grafana. Una vez por hora, OneUptime comprueba cada cuánto se envía una métrica de este proyecto. Durante más o menos una hora después de cambiarlo, sus gráficos usan la ventana anterior y pueden tener huecos si la métrica se envía ahora con menos frecuencia.
 
 ### Variables del panel
 
@@ -179,6 +181,10 @@ La consulta no empieza por `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` o `DE
 
 :::details "Query contains a keyword that is not allowed"
 Una palabra que escribe aparece fuera de una cadena, a menudo como nombre de columna, como `delete` o `set`. Ponla entre comillas como lo hace la base de datos: `"delete"` en PostgreSQL, `[delete]` en SQL Server, y entre acentos graves en MySQL y ClickHouse.
+:::
+
+:::details Un widget dice que no tiene datos
+Con **Métricas de este proyecto (PromQL)**, el widget dice por qué: una métrica o una etiqueta que no existe, o nada en el intervalo de tiempo. Sus ajustes lo dicen debajo de la consulta, donde puedes corregirla: consulta [Cuando una consulta no encuentra nada](/docs/telemetry/promql#cuando-una-consulta-no-encuentra-nada). Si es un sistema externo, ejecuta la consulta en ese sistema.
 :::
 
 :::details El gráfico sigue vacío, pero la tabla muestra filas

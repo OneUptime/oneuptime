@@ -123,6 +123,7 @@ fn required(table: &str) -> &'static [(&'static str, &'static str)] {
             ("repositoryName", "'backend'"),
         ],
         "UserWebhook" => &[PROJECT, ("name", "'Bridge'")],
+        "UserTotpAuth" => &[("name", "'Authenticator'"), ("userId", "gen_random_uuid()")],
         "StatusPageSubscriber" => &[PROJECT, ("statusPageId", "gen_random_uuid()")],
         "OpenStackProjectNotice" => &[
             PROJECT,
@@ -312,7 +313,7 @@ async fn a_day_after_the_upgrade_every_credential_stored_as_written_is_encrypted
     // A day later each is encrypted where it is, a deleted row's too, and reads the same.
     upgraded(&pool, Duration::hours(25)).await?;
     let first = run_job(&server, JOB, JobDeadline::none()).await?;
-    assert_eq!(first.records_processed, 2 * 40);
+    assert_eq!(first.records_processed, 2 * 42);
     for target in columns() {
         for id in [live[target.table], deleted[target.table]] {
             let value = stored(&pool, &target, id).await?;

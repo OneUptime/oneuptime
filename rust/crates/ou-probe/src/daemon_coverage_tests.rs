@@ -156,12 +156,8 @@ async fn daemon_covers_pending_work_refresh_slow_tick_and_diagnostics() -> TestR
     assert_eq!(ProbePendingWorkFeature::parse("unknown"), None);
 
     // 5. Dedicated Prometheus scrape listener (`OPENTELEMETRY_PROMETHEUS_PORT`) in daemon/runtime.rs
-    let prom_probe_l = TcpListener::bind("127.0.0.1:0").await?;
-    let prom_port = prom_probe_l.local_addr()?.port();
-    drop(prom_probe_l);
-    let main_probe_l = TcpListener::bind("127.0.0.1:0").await?;
-    let main_port = main_probe_l.local_addr()?.port();
-    drop(main_probe_l);
+    let prom_port = ou_runtime::testing::port_of_its_own()?;
+    let main_port = ou_runtime::testing::port_of_its_own()?;
     let mut prom_env = BTreeMap::new();
     prom_env.insert(
         "PROBE_ID".to_string(),

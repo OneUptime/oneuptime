@@ -1104,7 +1104,10 @@
                 },
                 "sslProtocols": {
                     "type": "string",
-                    "enum": ["TLSv1.2 TLSv1.3", "TLSv1.3"]
+                    "enum": [
+                        "TLSv1.2 TLSv1.3",
+                        "TLSv1.3"
+                    ]
                 },
                 "sslEcdhCurve": {
                     "type": "string"
@@ -5119,6 +5122,40 @@
                         "string",
                         "null"
                     ]
+                },
+                "heartbeatSecret": {
+                    "type": [
+                        "string",
+                        "null"
+                    ],
+                    "description": "The secret sent with each heartbeat, as Authorization: Bearer, for a monitor that requires one. No address but heartbeatUrl's is sent it."
+                },
+                "existingSecret": {
+                    "type": "object",
+                    "description": "A Secret of yours that holds the heartbeat's URL (#22198) and, for a monitor that requires one, its secret (#16330), in place of heartbeatUrl and heartbeatSecret.",
+                    "properties": {
+                        "name": {
+                            "type": [
+                                "string",
+                                "null"
+                            ]
+                        },
+                        "heartbeatUrlKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds the URL. Empty: heartbeatUrl."
+                        },
+                        "heartbeatSecretKey": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "description": "The key that holds the secret. Empty: heartbeatSecret."
+                        }
+                    },
+                    "additionalProperties": false
                 }
             },
             "additionalProperties": false
@@ -5309,6 +5346,13 @@
                         "description": {
                             "type": "string"
                         },
+                        "oneuptimeUrl": {
+                            "type": [
+                                "string",
+                                "null"
+                            ],
+                            "pattern": "^$|^https?://[^\\s]+$"
+                        },
                         "monitoringWorkers": {
                             "type": "integer"
                         },
@@ -5398,6 +5442,20 @@
                                 "null"
                             ],
                             "description": "Whether this probe holds the results of failed checks of public addresses while it has lost the internet access it had. Unset uses the probe's own default (true). Set to false to report every failed check as it is."
+                        },
+                        "internetAccessCheckEnabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether this probe checks that it reaches the internet, by asking google.com and four other well-known sites. Unset uses the probe's own default (true). Set to false on a network that is kept off the internet: the probe then asks none of them, and reports every failed check as it is."
+                        },
+                        "certificateRevocationCheckEnabled": {
+                            "type": [
+                                "boolean",
+                                "null"
+                            ],
+                            "description": "Whether this probe asks a certificate's issuer whether it has revoked the certificate, when a monitor checks an https address. Unset uses the probe's own default (true). Set to false where the probe reaches no issuer: each one it cannot reach costs a check a few seconds."
                         },
                         "sendRecentLogs": {
                             "type": [
@@ -6254,6 +6312,10 @@
                     "type": "boolean",
                     "description": "Record the prompts and answers of OneUptime AI's own calls in this telemetry (OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT). Off by default: they hold incident details, logs and private Ask AI chats."
                 },
+                "workflowAttributes": {
+                    "type": "boolean",
+                    "description": "Name the workflow in OneUptime's own metrics of workflow runs, as workflow.id and workflow.name (OPENTELEMETRY_WORKFLOW_ATTRIBUTES). Off by default: they then hold the names of the workflows of every project on this server, and a series for each."
+                },
                 "skipAgentPodLogs": {
                     "type": "boolean",
                     "description": "While this exporter sends OneUptime's telemetry, annotate the pods that run OneUptime's code oneuptime.com/pod-logs: \"false\", so the OneUptime Kubernetes agent does not send their logs a second time. On by default."
@@ -6395,6 +6457,13 @@
                 "null"
             ]
         },
+        "automountServiceAccountToken": {
+            "type": [
+                "boolean",
+                "null"
+            ],
+            "description": "Whether the pods that ask the Kubernetes API nothing get their service account's token. Empty: only those that run as a service account you name."
+        },
         "platform": {
             "type": "object",
             "description": "Pod Security for every pod the chart renders (#12859).",
@@ -6405,9 +6474,10 @@
                         "",
                         "restricted",
                         "openshift",
-                        "gke-autopilot"
+                        "gke-autopilot",
+                        "none"
                     ],
-                    "description": "restricted: Kubernetes Pod Security restricted. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. Empty runs the pods as before."
+                    "description": "Empty: each container has what it needs and no more. restricted: Kubernetes Pod Security restricted, the datastores and the probe included. openshift: the same, with each pod's user, group and fsGroup left to OpenShift's restricted-v2 SCC. gke-autopilot: the same as restricted, for GKE Autopilot. none: no security settings of the chart's own, as in earlier releases."
                 }
             },
             "additionalProperties": false
@@ -10530,6 +10600,17 @@
             },
             "additionalProperties": false
         },
+        "securityEventConnections": {
+            "type": "object",
+            "description": "Security Events > Connections: what the connections of every project may use of this server.",
+            "properties": {
+                "allowServerAwsIdentity": {
+                    "type": "boolean",
+                    "description": "Whether an AWS Security Hub connection may sign in as this server's own AWS identity instead of with an access key. Everyone who can add a connection can then read the findings that identity may read."
+                }
+            },
+            "additionalProperties": false
+        },
         "gitHubApp": {
             "type": "object",
             "properties": {
@@ -12933,6 +13014,26 @@
                 }
             },
             "additionalProperties": false
+        },
+        "networkPolicy": {
+            "type": "object",
+            "description": "Opt-in Kubernetes NetworkPolicies isolating OneUptime datastores and internal backend services.",
+            "additionalProperties": false,
+            "properties": {
+                "enabled": {
+                    "type": "boolean",
+                    "default": false,
+                    "description": "Create NetworkPolicy resources restricting pod-to-pod ingress."
+                },
+                "extraIngressPeers": {
+                    "type": "array",
+                    "default": [],
+                    "description": "Additional NetworkPolicyPeer entries permitted to reach OneUptime pods.",
+                    "items": {
+                        "type": "object"
+                    }
+                }
+            }
         }
     },
     "additionalProperties": false

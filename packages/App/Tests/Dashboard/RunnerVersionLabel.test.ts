@@ -260,10 +260,10 @@ describe("locale coverage for the new label", () => {
   });
 
   /*
-   * Every translated locale already renders "Runner" as "runbook agent" in the
-   * sibling Runner* keys. A value left as the raw English string would pass the
-   * CI parity validator (it only reports identical values as info) but ship an
-   * untranslated label, so require an actual translation here.
+   * Every translated locale words the sibling Runner* keys. A value left as
+   * the raw English string would pass the CI parity validator (it only
+   * reports identical values as info) but ship an untranslated label, so
+   * require an actual translation here.
    */
   test.each(TRANSLATED_LOCALES)(
     "%s.json actually translates it",

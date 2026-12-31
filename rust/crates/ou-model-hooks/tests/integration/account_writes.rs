@@ -248,6 +248,27 @@ impl World {
             .header("content-type", "application/json")
             .header("authorization", format!("Bearer {}", person.token))
             .body(Body::from(serde_json::to_vec(&body)?))?;
+        self.answer(request).await
+    }
+
+    /// The same, asked with an API key in place of a session.
+    async fn ask_with_key(
+        &self,
+        key: &str,
+        method: Method,
+        path: &str,
+        body: Value,
+    ) -> TestResult<Answer> {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/api/{path}"))
+            .header("content-type", "application/json")
+            .header("apikey", key)
+            .body(Body::from(serde_json::to_vec(&body)?))?;
+        self.answer(request).await
+    }
+
+    async fn answer(&self, request: Request<Body>) -> TestResult<Answer> {
         let response =
             tokio::time::timeout(Duration::from_secs(60), self.app.clone().oneshot(request))
                 .await??;
@@ -506,13 +527,15 @@ async fn a_new_address_is_asked_for_five_times_an_hour(world: &World) -> TestRes
 async fn an_address_an_admin_or_an_identity_provider_writes_is_not_counted(
     world: &World,
 ) -> TestResult {
-    let (admin, person) = (world.person(true).await?, world.person(false).await?);
-    world.confirms(&admin).await?;
+    let (mut admin, mut person) = (world.person(true).await?, world.person(false).await?);
     let users = find_table("User").ok_or("User table")?;
     for nth in 1..=6 {
-        for whose in [&admin.id, &person.id] {
+        for whose in [person.id.clone(), admin.id.clone()] {
+            // A new address ends the sessions of whoever has it, the admin's own too.
+            (admin.session, admin.token) = world.session_of(&admin.id, true).await?;
+            world.confirms(&admin).await?;
             let new_address = json!({ "email": format!("{nth}-{whose}@example.com") });
-            let written = world.change(&admin, whose, new_address).await?;
+            let written = world.change(&admin, &whose, new_address).await?;
             assert_eq!(written.status, StatusCode::OK, "{nth} {written:?}");
         }
         let provisioned = format!("scim-{nth}-{}@example.com", person.id);
@@ -524,6 +547,7 @@ async fn an_address_an_admin_or_an_identity_provider_writes_is_not_counted(
         assert_eq!(world.service.update_by(users, update).await?, 1);
         assert_eq!(world.addresses(&person.id).await?.0, provisioned);
     }
+    (person.session, person.token) = world.session_of(&person.id, false).await?;
     world.confirms(&person).await?;
     let new_address = json!({ "email": format!("own-{}@example.com", person.id) });
     let asked = world.change(&person, &person.id, new_address).await?;
@@ -854,6 +878,108 @@ async fn the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(
     Ok(())
 }
 
+/// Adding people to teams without an invitation is a decision about the whole server (#14611):
+/// a master admin's, in a session of theirs that has confirmed it's them. Nobody who runs a
+/// project turns it on, and no API key does, the server's own included.
+async fn adding_people_without_an_invitation_is_a_confirmed_master_admins_to_turn_on(
+    world: &World,
+) -> TestResult {
+    let (admin, owner) = (world.person(true).await?, world.person(false).await?);
+    let config = format!("global-config/{GLOBAL_CONFIG_ID}");
+    let switch = |on: bool| json!({ "data": { "addTeamMembersWithoutInvitation": on } });
+    let is_on = || async {
+        let on: bool = sqlx::query_scalar(
+            r#"SELECT "addTeamMembersWithoutInvitation" FROM "GlobalConfig" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(GLOBAL_CONFIG_ID)
+        .fetch_one(&world.pool)
+        .await?;
+        TestResult::Ok(on)
+    };
+    assert!(!is_on().await?, "off until somebody turns it on");
+
+    // The owner of a project, and that project's API key with an owner's rights.
+    let (project, team) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    let (project_key, master_key) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    sqlx::query(
+        r#"WITH project AS (
+             INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1::uuid, 1, 'Theirs', $1)
+           ), team AS (
+             INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+             VALUES ($2::uuid, 1, $1::uuid, 'Owners', $2)
+           ), right_of_team AS (
+             INSERT INTO "TeamPermission" ("_id", "version", "projectId", "teamId", "permission", "isBlockPermission")
+             VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, 'ProjectOwner', false)
+           ), member AS (
+             INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId", "hasAcceptedInvitation")
+             VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, $3::uuid, true)
+           ), key AS (
+             INSERT INTO "ApiKey" ("_id", "version", "projectId", "name", "slug", "expiresAt", "apiKey", "isEnabled")
+             VALUES (gen_random_uuid(), 1, $1::uuid, 'Provisioning', $1, now() + interval '1 day', $4, true)
+             RETURNING "_id"
+           )
+           INSERT INTO "ApiKeyPermission" ("_id", "version", "apiKeyId", "projectId", "permission", "isBlockPermission")
+           SELECT gen_random_uuid(), 1, key."_id", $1::uuid, 'ProjectOwner', false FROM key"#,
+    )
+    .bind(&project)
+    .bind(&team)
+    .bind(&owner.id)
+    .bind(ou_crypto::legacy_hash_bare(&project_key, SECRET))
+    .execute(&world.pool)
+    .await?;
+    sqlx::query(
+        r#"UPDATE "GlobalConfig" SET "isMasterApiKeyEnabled" = true, "masterApiKey" = $2
+           WHERE "_id" = $1::uuid"#,
+    )
+    .bind(GLOBAL_CONFIG_ID)
+    .bind(ou_crypto::legacy_hash_bare(&master_key, SECRET))
+    .execute(&world.pool)
+    .await?;
+
+    // Confirming it's them gives the owner no more than they have.
+    world.confirms(&owner).await?;
+    let by_the_owner = world
+        .ask(&owner, Method::PUT, &config, switch(true))
+        .await?;
+    let by_their_key = world
+        .ask_with_key(&project_key, Method::PUT, &config, switch(true))
+        .await?;
+    for refused in [&by_the_owner, &by_their_key] {
+        assert!(refused.status.is_client_error(), "{refused:?}");
+        assert!(!refused.asks_to_confirm("AdminChange"), "{refused:?}");
+    }
+    // The master API key is root in every project, but it is nobody who could confirm.
+    let by_the_master_key = world
+        .ask_with_key(&master_key, Method::PUT, &config, switch(true))
+        .await?;
+    assert_eq!(
+        by_the_master_key.status,
+        StatusCode::BAD_REQUEST,
+        "{by_the_master_key:?}"
+    );
+    let asked = world
+        .ask(&admin, Method::PUT, &config, switch(true))
+        .await?;
+    assert!(asked.asks_to_confirm("AdminChange"), "{asked:?}");
+    assert!(!is_on().await?, "nobody has turned it on yet");
+
+    world.confirms(&admin).await?;
+    let saved = world
+        .ask(&admin, Method::PUT, &config, switch(true))
+        .await?;
+    assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
+    assert!(is_on().await?);
+
+    // Going back to invitations takes nothing from anybody, so it asks nothing.
+    let another = world.person(true).await?;
+    let turned_off = world
+        .ask(&another, Method::PUT, &config, switch(false))
+        .await?;
+    assert_eq!(turned_off.status, StatusCode::OK, "{turned_off:?}");
+    assert!(!is_on().await?);
+    Ok(())
+}
+
 /// While single sign-on manages how somebody signs in - every project they are in requires it
 /// and manages their sign-in - no password is set for them and no authenticator app added,
 /// confirmed or not (Node's `SsoManagedSignIn.assertMayChangeLocalSignIn`).
@@ -946,7 +1072,8 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
     no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(&world).await?;
-    the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await
+    the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await?;
+    adding_people_without_an_invitation_is_a_confirmed_master_admins_to_turn_on(&world).await
 }
 
 #[derive(Debug)]
@@ -1043,26 +1170,6 @@ async fn global_config_singleton_rejects_api_create_delete_and_ignores_shadow_ro
     .execute(&world.pool)
     .await?;
 
-    let ask_master_key = |method: Method, path: &str, body: Value| {
-        let app = world.app.clone();
-        let key = master_key.clone();
-        let uri = format!("/api/{path}");
-        async move {
-            let request = Request::builder()
-                .method(method)
-                .uri(uri)
-                .header("content-type", "application/json")
-                .header("apikey", key)
-                .body(Body::from(serde_json::to_vec(&body)?))?;
-            let response =
-                tokio::time::timeout(Duration::from_secs(60), app.oneshot(request)).await??;
-            let status = response.status();
-            let bytes = response.into_body().collect().await?.to_bytes();
-            let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
-            Ok::<Answer, Box<dyn std::error::Error>>(Answer { status, body })
-        }
-    };
-
     let shadow_payload = json!({
         "data": {
             "disableSignup": true,
@@ -1112,7 +1219,7 @@ async fn global_config_singleton_rejects_api_create_delete_and_ignores_shadow_ro
             json!({ "data": { "requireTwoFactorAuthForMasterAdmins": false } }),
         ),
     ] {
-        let refused = ask_master_key(method, path, body).await?;
+        let refused = world.ask_with_key(&master_key, method, path, body).await?;
         assert!(
             refused.status.is_client_error(),
             "master API key {path} must fail with 4xx: {refused:?}"

@@ -432,12 +432,14 @@ pub(super) fn parse_aggregate_request(
             "Invalid aggregateColumnName: {aggregate_column_name}"
         )));
     }
-    if table
-        .find_column(&aggregation_timestamp_column_name)
-        .is_none()
-    {
+    let Some(ts_col) = table.find_column(&aggregation_timestamp_column_name) else {
         return Err(AnalyticsApiError::BadData(format!(
             "Invalid aggregationTimestampColumnName: {aggregation_timestamp_column_name}"
+        )));
+    };
+    if !matches!(ts_col.column_type, "Date" | "DateTime64") {
+        return Err(AnalyticsApiError::BadData(format!(
+            "Invalid aggregationTimestampColumnName: {aggregation_timestamp_column_name} must be a date or datetime column."
         )));
     }
     // The statement has one name for the time of a bucket and one for its value. A count is the

@@ -36,7 +36,10 @@ import {
   mergeSpanMessages,
   nanosToMs,
 } from "./LlmSpanLogEvents";
-import { getReaderNumberLocale } from "Common/Types/DateLanguage";
+import {
+  formatReaderDollars,
+  getReaderNumberLocale,
+} from "Common/Types/DateLanguage";
 
 export interface ComponentProps {
   attributes: JSONObject | undefined;
@@ -337,7 +340,7 @@ const LlmSpanPanel: FunctionComponent<ComponentProps> = (
   metrics.push({
     label: "Cost",
     value: display.hasCost
-      ? `$${display.cost.toFixed(6)}`
+      ? formatReaderDollars(display.cost, { decimals: 6 })
       : translator.translateText("not reported by SDK") || "",
   });
   if (props.durationLabel) {

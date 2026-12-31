@@ -26,6 +26,9 @@ pub(crate) struct Series {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Unreadable;
 
+/// Maximum number of `RRULE` properties permitted on a single `VEVENT`.
+const MAX_RRULES_PER_EVENT: usize = 32;
+
 impl Series {
     /// The series of `event`, which starts at `start`.
     pub(crate) fn read(
@@ -33,10 +36,13 @@ impl Series {
         start: &Time,
         zones: &Zones<'_>,
     ) -> Result<Self, Unreadable> {
-        let rules: Vec<Rule> = event
-            .all("rrule")
-            .map(|property| Rule::parse(&property.value).ok_or(Unreadable))
-            .collect::<Result<_, _>>()?;
+        let mut rules = Vec::new();
+        for property in event.all("rrule") {
+            if rules.len() >= MAX_RRULES_PER_EVENT {
+                return Err(Unreadable);
+            }
+            rules.push(Rule::parse(&property.value).ok_or(Unreadable)?);
+        }
         let mut listed = Vec::new();
         for property in event.all("rdate") {
             // A list of periods of time is no list of starts.

@@ -78,10 +78,33 @@ Trascinate una riga dalla maniglia per spostarla; il nuovo ordine viene salvato 
 
 Uno stato che aggiungete non ha flag, quindi è la sua posizione a dargli significato. Mettete un passaggio di mitigazione tra **Riconosciuto** e **Risolto**, e un passaggio di triage sopra **Riconosciuto**. Uno stato posto sotto **Risolto** conta come risolto ovunque.
 
-Portate un avviso in uno stato vostro dal menu **⋯** nell'intestazione dell'avviso, sotto **Cambia stato in**, che elenca ogni stato successivo a quello attuale. La sua conferma si intitola **Segna l'avviso come {{state}}**, con il nome dello stato al suo interno.
+Portate un avviso in uno stato vostro dall'intestazione dell'avviso. Una volta riconosciuto l'avviso, il pulsante principale è lo stato successivo nel vostro ordine, **Segna come {{state}}**, con **Risolvi** accanto, e la freccia del pulsante principale elenca ogni altro stato successivo a quello attuale, sotto **Cambia stato in**. La sua conferma si intitola **Segna l'avviso come {{state}}**, con il nome dello stato al suo interno.
 
 > [!NOTE]
 > Su OneUptime Cloud, aggiungere o modificare stati e gravità degli avvisi richiede il piano **Growth** o superiore. Ogni piano può leggerli, usarli ed eliminare uno stato che avete aggiunto.
+
+## Limitare uno stato ad alcuni avvisi
+
+Alcuni passaggi appartengono a un solo tipo di avviso: «Rinnovo richiesto» significa qualcosa per un certificato in scadenza e nulla per un disco pieno. Date un'etichetta a uno stato del genere e verrà proposto solo sugli avvisi che hanno quell'etichetta.
+
+:::steps
+### Etichettare gli avvisi
+
+Andate in **Avvisi → Regole → Regole etichette** e create una regola. Nel passaggio **Corrispondenza**, scegliete **Solo gli avvisi che soddisfano le condizioni** e impostate la condizione su **Tipo di monitor**, **Uguale a**, **Certificato SSL**. Nel passaggio **Etichette**, scegliete l'etichetta da aggiungere. Una regola può altrettanto bene corrispondere a un singolo monitor o alle etichette di un monitor: vedete [Regole per etichette e proprietari](/docs/configuration/label-and-owner-rules).
+
+### Dare l'etichetta allo stato
+
+Andate in **Avvisi → Impostazioni → Stati e gravità → Stato avviso** e modificate lo stato. Sotto **Altri campi**, scegliete l'etichetta in **Solo per gli avvisi con queste etichette**; se le etichette sono diverse, a un avviso ne basta una. L'elenco mostra ora la colonna **Proposto su** con le etichette di ogni stato, oppure **Tutti gli avvisi** per uno stato che non ne ha.
+:::
+
+A un avviso senza l'etichetta lo stato non viene più proposto: né dai pulsanti e dalla barra di avanzamento della sua pagina, né da **Cambia stato** nell'elenco, né nella sua cronologia, né in Slack, Microsoft Teams, Mattermost o nell'app mobile. Una modifica in blocco lascia un avviso del genere com'è e dice perché. Quando create un avviso, **Stato iniziale** propone lo stato non appena avete scelto l'etichetta.
+
+- **Gli stati integrati valgono per tutti gli avvisi.** Riconoscere e risolvere, a mano o automaticamente, funziona da qualsiasi stato.
+- **Un avviso resta nello stato in cui si trova**, anche se perde l'etichetta, e prosegue da lì.
+- **I filtri elencano ancora tutti gli stati**, così trovate gli avvisi in ognuno di essi.
+- **Un episodio segue le proprie etichette**, che una regola della scheda **Regole degli episodi** può aggiungere. I suoi avvisi cambiano stato con lui, qualunque etichetta abbiano.
+- **Se eliminate l'etichetta**, sparisce anche dallo stato. Uno stato rimasto senza etichette viene di nuovo proposto su tutti gli avvisi.
+- **Le etichette decidono che cosa viene proposto, non che cosa è permesso.** L'API, Terraform e i flussi di lavoro possono portare un avviso in qualsiasi stato successivo. Nell'API, le etichette sono il campo `onlyForLabels` dello stato.
 
 ## L'ordine è obbligatorio
 
@@ -129,13 +152,13 @@ Archivia uno stato o una gravità che il tuo team non deve più usare, invece di
 
 | Modo                             | Dove                                                                                      | Che cosa chiede                                                                                                                      |
 | -------------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Pulsanti dell'intestazione**   | L'intestazione dell'avviso: **Riconosci**, **Risolvi** e **Cambia stato in** nel suo menu **⋯** | Una breve conferma, **Riconosci avviso**, **Risolvi avviso** o **Segna l'avviso come {{state}}**, con una nota facoltativa sotto **Aggiungi una nota privata**. Una risoluzione comprime anche una causa principale facoltativa sotto **Aggiungi la causa principale**. |
+| **Pulsanti dell'intestazione**   | L'intestazione dell'avviso: **Riconosci**, **Segna come {{state}}** e **Risolvi**, e **Cambia stato in** sotto la freccia del pulsante principale | Una breve conferma, **Riconosci avviso**, **Risolvi avviso** o **Segna l'avviso come {{state}}**, con una nota facoltativa sotto **Aggiungi una nota privata**. Una risoluzione comprime anche una causa principale facoltativa sotto **Aggiungi la causa principale**. |
 | **Cronologia di stato**               | **Cronologia stato** nel menu laterale dell'avviso                                        | Una riga che aggiungete a mano, con **Stato dell'avviso** e **Inizia il**.                                                            |
 | **Riga dell'elenco** | Il menu **⋯** sulla riga di un avviso nell'elenco degli avvisi: **Riconosci**, **Risolvi** e **Cambia stato** | La conferma dell'intestazione, con il nome dell'avviso. Un avviso che un'altra modifica ha già spostato resta com'è, e la finestra dice perché. Non chiede la causa principale. |
 | **Modifica in blocco**           | **Riconosci**, **Risolvi** o **Cambia stato** su una selezione nell'elenco degli avvisi                                | Lo stato, e una nota privata aggiunta a ogni avviso. Gli avvisi già in quello stato o oltre vengono saltati.                         |
 | **Automaticamente**              | Un monitor, un episodio, un incidente collegato o il vostro codice                       | **Risoluzione automatica dell'avviso** nei criteri di un monitor, il cambio di stato di un episodio, gli interruttori degli incidenti su [Avvisi collegati](/docs/incidents/linked-alerts), o una riga creata su `/api/alert-state-timeline`. |
 
-L'intestazione offre **Riconosci** e **Risolvi** finché l'avviso non è ancora riconosciuto, e solo **Risolvi** dopo. Un avviso risolto non mostra nessuno dei due. Chi, con il proprio ruolo, non può cambiare lo stato dell'avviso vede i pulsanti bloccati e nessun menu degli altri stati: puntandone uno, compaiono le autorizzazioni che glielo permetterebbero.
+L'intestazione offre **Riconosci** e **Risolvi** finché l'avviso non è ancora riconosciuto. Dopo, il pulsante principale è lo stato successivo nel vostro ordine, con **Risolvi** accanto, oppure solo **Risolvi** quando nessun altro stato viene prima. Un avviso risolto non mostra né **Riconosci** né **Risolvi**. Chi, con il proprio ruolo, non può cambiare lo stato dell'avviso vede i pulsanti bloccati e nessun menu degli altri stati: puntandone uno, compaiono le autorizzazioni che glielo permetterebbero.
 
 ## Che cosa fa il riconoscimento
 
@@ -143,7 +166,8 @@ Un avviso è riconosciuto dal momento in cui passa al vostro stato riconosciuto,
 
 - **La reperibilità smette di chiamare per esso.** Le sue policy di reperibilità non chiamano il livello successivo.
 - **Riconosci non viene più offerto**, né nell'intestazione né in Slack e Microsoft Teams, dove un pulsante premuto troppo tardi dice chi è arrivato prima e quando, come «Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM.» Chi risponde alla propria chiamata dopo quel momento vede la chiamata riconosciuta, e l'avviso resta dov'è.
-- **Il tempo di riconoscimento viene fissato**, dal primo di questi passaggi: il primo riquadro della **Panoramica**, e una misurazione che termina quando **L'avviso viene riconosciuto**.
+- **Il tempo di riconoscimento viene fissato**, dal primo di questi passaggi: ciò che l'intestazione dice sotto quello stato, e una misurazione che termina quando **L'avviso viene riconosciuto**.
+- **L'elenco degli avvisi dice chi lo ha riconosciuto**, nella colonna **Riconosciuto da** o, dove l'elenco non ha spazio per essa, sotto lo stato dell'avviso: chi ha fatto quel primo passaggio, dalla dashboard, dall'app mobile, da una chiamata, da Slack o da Microsoft Teams. Una chiave API, un flusso di lavoro o OneUptime stesso sono indicati come tali. Un avviso risolto prima che qualcuno lo riconoscesse indica la persona che lo ha risolto, o nessuno se non è stata una persona, e uno di nuovo aperto non indica nessuno. Il filtro **Riconosciuto da** sopra l'elenco trova gli avvisi riconosciuti da una persona.
 
 ## Che cosa fa la risoluzione
 

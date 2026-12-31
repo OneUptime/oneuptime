@@ -41,6 +41,7 @@ const getItemMock: MockFunction = getJestMockFunction();
 const getListMock: MockFunction = getJestMockFunction();
 const countMock: MockFunction = getJestMockFunction();
 const fetchSiteSummaryMock: MockFunction = getJestMockFunction();
+const fetchSiteMonitorHealthMock: MockFunction = getJestMockFunction();
 const fetchMaintenanceWindowsMock: MockFunction = getJestMockFunction();
 const modelTableMock: MockFunction = getJestMockFunction();
 
@@ -71,6 +72,9 @@ jest.mock(
       __esModule: true,
       fetchSiteSummary: (...args: Array<unknown>): unknown => {
         return fetchSiteSummaryMock(...args);
+      },
+      fetchSiteMonitorHealth: (...args: Array<unknown>): unknown => {
+        return fetchSiteMonitorHealthMock(...args);
       },
     };
   },
@@ -123,6 +127,7 @@ import SiteStatusHero, {
   SiteHeroTileTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteStatusHero";
 import SiteSummaryCards from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteSummaryCards";
+import { SiteMonitorHealthResponse } from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
 import {
   SITE_SUMMARY_TILES,
   SiteSummaryTile,
@@ -257,6 +262,21 @@ function site(): NetworkSite {
   return row;
 }
 
+// How the monitors at a site are, as the server answers it: all operational.
+function siteMonitors(total: number): SiteMonitorHealthResponse {
+  return {
+    monitorStats: {
+      total: total,
+      healthy: total,
+      down: 0,
+      degraded: 0,
+      unknown: 0,
+    },
+    notOperational: [],
+    isTruncated: false,
+  };
+}
+
 function heroModelAPI(): void {
   getItemMock.mockResolvedValue(site());
   getListMock.mockImplementation((request: unknown): unknown => {
@@ -293,10 +313,12 @@ beforeEach(() => {
   getListMock.mockReset();
   countMock.mockReset();
   fetchSiteSummaryMock.mockReset();
+  fetchSiteMonitorHealthMock.mockReset();
   fetchMaintenanceWindowsMock.mockReset();
   modelTableMock.mockReset();
 
   fetchMaintenanceWindowsMock.mockResolvedValue([]);
+  fetchSiteMonitorHealthMock.mockResolvedValue(siteMonitors(0));
   // The site's status history is read here as the table it can be shown as.
   showStatusTimelinesAsTable();
 });
@@ -348,6 +370,24 @@ describe("the site Overview hero", () => {
         return `About ${title}`;
       }),
     );
+  });
+
+  test("a site with monitors has a tile for them, after Devices, with its own (i) (#22009)", async () => {
+    heroModelAPI();
+    fetchSiteMonitorHealthMock.mockResolvedValue(siteMonitors(4));
+
+    await renderAndSettle(<SiteStatusHero modelId={new ObjectID(SITE_ID)} />);
+
+    expect(infoButtonNames()).toEqual([
+      "About Health",
+      "About Uptime (24h)",
+      "About Uptime (30d)",
+      "About Devices",
+      "About Monitors",
+      "About Child Sites",
+      "About Discovered Devices",
+    ]);
+    await expectExplained("Monitors", DESCRIPTIONS.monitors);
   });
 
   test.each(HERO_TILES)(

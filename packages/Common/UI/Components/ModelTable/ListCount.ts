@@ -10,10 +10,12 @@
  * A list now asks for its count up to LIST_COUNT_UP_TO records (the API's
  * countUpTo; BaseAPI.getList). Fewer match: the count is exact, as before.
  * More match: the server stops counting and says so (isCountCapped), the
- * line reads "Showing 1-10 of 10,000+ incidents", and the list pages by
- * previous and next - a numbered last page would claim an end it does not
- * know. A capped count also says records follow the page it was read
- * with: the server counts at least to that page's end.
+ * line reads "Showing 1-10 of 10,000+ incidents", and the page numbers end
+ * in a gap - a last one would claim an end the list does not know. A capped
+ * count also says records follow the page it was read with: the server
+ * counts at least to that page's end. A page past the last one is counted
+ * whole: that is how a list that is asked for page 99,999 learns which one
+ * to show instead (PaginationUtil.getPageBeforeEmptyPage).
  *
  * A live read of a list already at "10,000+" does not count again: it asks
  * only as far as its own page (countUpTo 1, which the server raises to the
@@ -101,9 +103,9 @@ export const getNextListCount: (input: {
 };
 
 /*
- * Whether records follow the page, for a list that pages by previous and
- * next: always, for a capped count (the server counted past the page's
- * end and found more); otherwise what the read said (an analytics list's
+ * Whether records follow the page, for a list that does not know its last
+ * one: always, for a capped count (the server counted past the page's end
+ * and found more); otherwise what the read said (an analytics list's
  * hasMore), or undefined - the list pages by its exact count.
  */
 export const getListHasMore: (input: {

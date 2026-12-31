@@ -1216,12 +1216,12 @@ const TraceProcessorForm: FunctionComponent<ComponentProps> = (
                   onChange={setCategoryTargetKey}
                 />
               </div>
-              <p className="mt-1 text-[11px] text-gray-400">
+              <p className="mt-1 text-xs text-gray-500">
                 <TranslatedSentence
                   template="The category will be accessible as {{key}} on spans."
                   slots={{
                     key: (
-                      <code className="text-gray-500">
+                      <code className="text-gray-600">
                         attributes.{categoryTargetKey || "span_category"}
                       </code>
                     ),

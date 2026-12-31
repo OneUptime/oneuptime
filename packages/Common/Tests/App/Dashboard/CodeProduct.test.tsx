@@ -20,7 +20,7 @@ import RouteMap, {
   RouteUtil,
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import { getRepositorySettingsRoute } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodePaths";
-import { CodeRepositorySetting } from "../../../../App/FeatureSet/Dashboard/src/Components/Code/CodeRepositorySettingsCopy";
+import { CodeRepositorySetting } from "../../../Types/CodeRepository/CodeRepositorySetting";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
 import Navigation from "../../../UI/Utils/Navigation";

@@ -368,8 +368,20 @@ describe("how tall the menu's card may be (getFittedMenuHeight)", () => {
   });
 });
 
+/*
+ * The room the window has from there, and never more than it has under what
+ * covers its top: the slim bar of an incident's page moves the card down
+ * with no scroll to have it fitted again (UI/Utils/PageTop, #22181).
+ */
+function fittedFrom(cardTop: number): string {
+  const room: number =
+    window.innerHeight - cardTop - SIDE_MENU_BOTTOM_GAP_IN_PX;
+
+  return `max(${SIDE_MENU_MIN_HEIGHT_IN_PX}px, min(${room}px, calc(100vh - var(--app-header-height, 0px) - 3rem)))`;
+}
+
 describe("fitting the card (fitSideMenuCard)", () => {
-  test("sets the card's max height in pixels from where it is", () => {
+  test("sets the card's max height from where it is, and never more than fits under what covers the window's top", () => {
     const card: HTMLDivElement = document.createElement("div");
     card.style.maxHeight = "calc(100vh - 3rem)";
     card.getBoundingClientRect = (): DOMRect => {
@@ -378,9 +390,7 @@ describe("fitting the card (fitSideMenuCard)", () => {
 
     fitSideMenuCard(card);
 
-    expect(card.style.maxHeight).toBe(
-      `${window.innerHeight - 200 - SIDE_MENU_BOTTOM_GAP_IN_PX}px`,
-    );
+    expect(card.style.maxHeight).toBe(fittedFrom(200));
   });
 
   test("does nothing without a card", () => {
@@ -762,14 +772,12 @@ describe("the side menu scrolls its lit entry into sight", () => {
     });
 
     const card: HTMLElement = document.querySelector(
-      "aside[role='navigation'] div.sticky > div",
+      "[data-testid='side-menu'] div.sticky > div",
     ) as HTMLElement;
 
     expect(card).not.toBeNull();
 
-    expect(card.style.maxHeight).toBe(
-      `${window.innerHeight - 200 - SIDE_MENU_BOTTOM_GAP_IN_PX}px`,
-    );
+    expect(card.style.maxHeight).toBe(fittedFrom(200));
 
     // The page scrolls; the card sticks 88px from the top.
     cardTop = 88;
@@ -778,9 +786,7 @@ describe("the side menu scrolls its lit entry into sight", () => {
     });
 
     await waitFor(() => {
-      expect(card.style.maxHeight).toBe(
-        `${window.innerHeight - 88 - SIDE_MENU_BOTTOM_GAP_IN_PX}px`,
-      );
+      expect(card.style.maxHeight).toBe(fittedFrom(88));
     });
   });
 
@@ -835,12 +841,10 @@ describe("the side menu scrolls its lit entry into sight", () => {
       });
 
       const card: HTMLElement = document.querySelector(
-        "aside[role='navigation'] div.sticky > div",
+        "[data-testid='side-menu'] div.sticky > div",
       ) as HTMLElement;
 
-      expect(card.style.maxHeight).toBe(
-        `${window.innerHeight - 200 - SIDE_MENU_BOTTOM_GAP_IN_PX}px`,
-      );
+      expect(card.style.maxHeight).toBe(fittedFrom(200));
 
       const pageWatch:
         | { notify: () => void; targets: Array<Element> }
@@ -859,9 +863,7 @@ describe("the side menu scrolls its lit entry into sight", () => {
       });
 
       await waitFor(() => {
-        expect(card.style.maxHeight).toBe(
-          `${window.innerHeight - 320 - SIDE_MENU_BOTTOM_GAP_IN_PX}px`,
-        );
+        expect(card.style.maxHeight).toBe(fittedFrom(320));
       });
     } finally {
       if (ownResizeObserver === undefined) {

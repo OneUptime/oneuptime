@@ -27,6 +27,11 @@ import { beforeAll, describe, expect, test } from "@jest/globals";
  * every browser module for a number printed any other way, so the next
  * one cannot come back unseen.
  *
+ * A masked address is read for the same way (#21832): the dots of "•••mple"
+ * went to its other end, "mple•••", on the readiness matrix, in the on-call
+ * setup and in an escalation rule's list of methods, where only the numbers
+ * were set apart.
+ *
  * And for a PhoneNumberText spaced by its start or end: its isolate reads
  * left to right, so a start margin (ml-2, or space-x-2 on its row, both
  * margin-inline-start here) is its left on a Persian page too. An incoming
@@ -98,6 +103,9 @@ describe("every browser module", () => {
         "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/IncomingCallPolicies.tsx",
         "packages/App/FeatureSet/Dashboard/src/Components/NotificationMethods/VerificationCodeModal.tsx",
         "packages/App/FeatureSet/AdminDashboard/src/Components/ServerSetup/ServerTestSendButton.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/GuidedSetup/OnCall/OnCallGuidedSetup.tsx",
+        "packages/App/FeatureSet/Dashboard/src/Components/UserSettings/SetupChecklist/ChecklistModel.ts",
+        "packages/App/FeatureSet/Dashboard/src/Pages/OnCallDuty/Readiness.tsx",
         "packages/Common/UI/Components/Table/TableRow.tsx",
         "packages/Common/UI/Components/Detail/Detail.tsx",
       ]),
@@ -167,6 +175,66 @@ describe("the code this issue was about is found", () => {
       `),
     ).toEqual([
       `${PhoneNumberPrintKind.SentenceValue}: destination: verifiedBySmsItem.phone?.toString() || ""`,
+    ]);
+  });
+});
+
+describe("a masked address printed as it is is found (#21832)", () => {
+  test("the setup's line of methods, put together outside JSX", () => {
+    // OnCallGuidedSetup and EscalationRuleReadiness before the fix.
+    expect(
+      sitesOf(`
+        const line = list.map((method) => {
+          return method.maskedIdentifier
+            ? \`\${channel} · \${method.maskedIdentifier}\`
+            : channel;
+        });
+        const trimmed = \`\${name} \${method.maskedIdentifier}\`.trim();
+      `),
+    ).toEqual([
+      `${PhoneNumberPrintKind.JoinedText}: \`\${channel} · \${method.maskedIdentifier}\``,
+      `${PhoneNumberPrintKind.JoinedText}: \`\${name} \${method.maskedIdentifier}\``,
+    ]);
+  });
+
+  test("the readiness matrix's chip and its sentence", () => {
+    // Readiness before the fix.
+    expect(
+      sitesOf(`
+        const chip = <span>{method.maskedIdentifier}</span>;
+        const words = translator.translateTemplate("{{identifier}} (unverified)", {
+          identifier: method.maskedIdentifier,
+        });
+      `),
+    ).toEqual([
+      `${PhoneNumberPrintKind.Child}: {method.maskedIdentifier}`,
+      `${PhoneNumberPrintKind.SentenceValue}: identifier: method.maskedIdentifier`,
+    ]);
+  });
+
+  test("one set apart only where it is a phone number", () => {
+    // ChecklistModel before the fix: an email address was left as it is.
+    expect(
+      sitesOf(`
+        const identifier = isPhoneNumberMethod(method.methodType)
+          ? phoneNumberInLine(method.maskedIdentifier, translator.language)
+          : method.maskedIdentifier;
+      `),
+    ).toEqual([
+      `${PhoneNumberPrintKind.JoinedText}: identifier = isPhoneNumberMethod(method.methodType)
+          ? phoneNumberInLine(method.maskedIdentifier, translator.language)
+          : method.maskedIdentifier`,
+    ]);
+  });
+
+  test("a line is one finding where it is drawn at once", () => {
+    expect(
+      sitesOf(
+        "const e = <span title={`Call ${phone}`}>{`To ${phone}`}</span>;",
+      ),
+    ).toEqual([
+      `${PhoneNumberPrintKind.Title}: title={\`Call \${phone}\`}`,
+      `${PhoneNumberPrintKind.Child}: {\`To \${phone}\`}`,
     ]);
   });
 });
@@ -521,6 +589,25 @@ describe("what does not", () => {
     ]);
   });
 
+  test("a masked address set apart in a line, and as an element", () => {
+    expect(
+      sitesOf(`
+        const address = phoneNumberInLine(method.maskedIdentifier, translator.language);
+        const line = address ? \`\${channel} · \${address}\` : channel;
+        const other = \`\${name} \${phoneNumberInLine(method.maskedIdentifier, language)}\`;
+        const chip = <IsolatedText text={method.maskedIdentifier} />;
+      `),
+    ).toEqual([]);
+  });
+
+  test("a key React knows a list's items by, which nobody reads", () => {
+    expect(
+      sitesOf(
+        "const e = <li key={`${line.label}-${line.phoneNumber}`}><b>x</b></li>;",
+      ),
+    ).toEqual([]);
+  });
+
   test("a sentence's number set apart for its line", () => {
     expect(
       sitesOf(`
@@ -566,6 +653,8 @@ describe("a name that holds a phone number", () => {
     "legacyPhoneNumber",
     "routingPhoneNumber",
     "phoneNumberText",
+    "maskedIdentifier",
+    "maskedAddress",
   ])("%s does", (name: string) => {
     expect(isPhoneNumberName(name)).toBe(true);
   });
@@ -585,6 +674,8 @@ describe("a name that holds a phone number", () => {
     "phoneNumberPlaceholder",
     "phoneNumberPurchasedAt",
     "phoneNumberCountryCode",
+    "maskedColumns",
+    "identifier",
     "email",
     "name",
   ])("%s does not", (name: string) => {

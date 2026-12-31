@@ -32,6 +32,8 @@ Til en telefon uden Google Play. APK'en bygges fra den samme kode til hver OneUp
 3. Åbn OneUptime On-Call fra dine apps.
 
 En APK opdaterer ikke sig selv: installer den nyeste oven på den en gang imellem. Dit login og dine indstillinger bevares.
+
+En telefon uden Googles push-tjeneste får sine alarmer gennem en push-app, for eksempel [ntfy](https://docs.ntfy.sh/subscribe/phone/): Installer en, åbn den én gang, og åbn så OneUptime On-Call. Det kræver en version nyere end 1.8.0. Se [Nå telefoner uden Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 :::
 
 ## Log ind
@@ -43,7 +45,7 @@ flowchart TB
     SignIn["Du logger ind:<br/>adgangskode, Google,<br/>Microsoft, adgangsnøgle<br/>eller SSO"]
     Allow["Du tillader notifikationer"]
     Register["Appen registrerer<br/>telefonen i hvert<br/>af dine projekter"]
-    Rules["Hvert projekt viser<br/>telefonen, med<br/>standardvagtreglerne"]
+    Rules["Hvert projekt føjer<br/>telefonen til dit<br/>»Sådan når man mig«"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +66,7 @@ Med tofaktorgodkendelse slået til indtaster du den sekscifrede kode fra din god
 ### Tillad notifikationer
 Når Android spørger, om OneUptime On-Call må sende notifikationer, trykker du på **Tillad**. Android 13 og nyere spørger; ældre versioner tillader dem, så længe du ikke slår dem fra.
 
-Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt viser den blandt dine push-enheder med standardvagtreglerne, så dine alarmer når den fra nu af.
+Appen registrerer derefter telefonen i hvert af dine projekter. Hvert projekt viser den blandt dine push-enheder og føjer den til dit »Sådan når man mig«, så dine alarmer når den fra nu af.
 :::
 
 Appen viser ét projekt ad gangen: tryk på projektets navn øverst på en skærm for at skifte. Et projekt, der kræver single sign-on, står som **SSO Required** under **Settings → Manage Projects**, indtil du trykker på **Authenticate with SSO** dér.
@@ -110,9 +112,19 @@ Android åbner sin liste **Adgang til Forstyr ikke**. Slå adgangen til for OneU
 
 ### Vælg en alarmlyd
 Tryk på **Alarm Sound** under kontakten. Ud over telefonens egen lyd tilbyder appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter blødt og bliver højere. Tryk på afspil ud for en lyd for at høre den. En kritisk alarm spiller med telefonens alarmlydstyrke, så hold den skruet op.
+
+### Lad den ringe, til du svarer
+En advarsel spiller sin lyd én gang. Slå **Ring Until Answered** til under alarmlyden, så bliver den ved med at ringe, til du åbner eller afviser den, i op til 10 minutter.
 :::
 
-Kun vagtalarmer ringer igennem, og kun fra vagtregler sat til **Kritisk advarsel**, standarden. En regel sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen på lydløs for at høre, hvad en advarsel vil gøre.
+Kun vagtalarmer ringer igennem, og kun fra trin i »Sådan når man mig«, der er sat til **Kritisk advarsel**, standarden. Et trin sat til **Normal** følger telefonens indstillinger, uanset hvad kontakten siger, så du kan blive vækket af en kritisk hændelse og tilkaldt stille for en mindre. Send en **Testnotifikation** med telefonen gjort lydløs på samme måde som om natten for at høre, hvad en advarsel vil gøre.
+
+I versioner nyere end 1.8.0 ringer en kritisk advarsel som en alarm, så du også hører den på en telefon sat til vibration eller lydløs. Til og med 1.8.0 ringer den kun igennem Forstyr ikke: opdater appen.
+
+**Ring Until Answered** kræver også en version nyere end 1.8.0. Advarslen holder også op med at ringe, når du åbner eller bruger appen eller trækker notifikationspanelet ned, og når en anden apps notifikation giver lyd. Efter 10 minutter bliver den liggende i panelet uden at ringe.
+
+> [!IMPORTANT]
+> En Samsung-telefon afspiller slet ingen notifikationslyde på **Lydløs** eller **Vibration**, så dér ringer ingen advarsel. Vil du have en stille nat, så lad den stå på **Lyd**, og slå **Forstyr ikke** eller en tilstand som Søvn til, med alarmer tilladt i den. Appens **Settings** siger det, mens telefonen står på Lydløs eller Vibration.
 
 ## Undgå, at alarmer kommer for sent
 
@@ -129,7 +141,7 @@ Slå **Biometric Unlock** til under **Settings** i appen, så spørger appen om 
 ## Opdater, log ud eller afinstaller
 
 - **Opdater.** Google Play opdaterer appen. Til APK'en installerer du den nyeste oven på. Appens version står nederst på dens skærm **Settings**.
-- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner telefonen fra dine push-enheder i alle projekter, sammen med dens vagtregler. Logger du ind igen, kommer den tilbage med standardreglerne.
+- **Log ud.** **Settings → Sign Out** logger dig ud og fjerner telefonen fra dine push-enheder i alle projekter, sammen med dens trin i »Sådan når man mig«. Logger du ind igen, kommer den tilbage med standardtrinnene.
 - **Afinstaller.** Fjern appen som enhver anden. Var du stadig logget ind, bliver telefonen på din liste, indtil et push til den mislykkes: OneUptime markerer den så som **Modtager ikke notifikationer**. Slet den post med **Slet**: installerer du appen igen og logger ind, tilføjes telefonen som en ny post med standardreglerne.
 
 ## Fejlfinding
@@ -141,13 +153,17 @@ Appen kunne ikke nå `https://<your-oneuptime>/api/status`. Tjek adressen, inklu
 :::details Der kommer ingen notifikationer
 - Tjek i Androids indstillinger, at notifikationer er slået til for appen, og at Forstyr ikke er slået fra eller kritiske advarsler slået til.
 - Tjek, at telefonen står under **Push-notifikationer** i **Brugerindstillinger → Notifikationsmetoder**, og send den en **Testnotifikation**.
+- På en telefon uden Googles push-tjeneste skal du åbne appens **Settings**: De siger til, når der mangler en push-app, for eksempel ntfy.
 - Er telefonen markeret som **Modtager ikke notifikationer**, så åbn appen, mens du er logget ind. Den registrerer telefonen igen; se [Når en telefon skal registreres igen](/docs/mobile-desktop-apps/faq-troubleshooting#når-en-telefon-skal-registreres-igen).
 - Tjek dine vagtregler under **Brugerindstillinger → Sådan når man mig**.
 - På et selv-hostet OneUptime skal du tjekke, at din server kan nå sit push-relæ: se [Push-notifikationer](/docs/self-hosted/push-notifications#netværksadgang).
 :::
 
-:::details Kritiske advarsler er tavse i Forstyr ikke
-Åbn **Settings** i appen: linjen under **Critical On-Call Alerts** siger, hvad der mangler. Oftest blev adgang til Forstyr ikke ikke tilladt: tillad den under **Indstillinger → Notifikationer → Adgang til Forstyr ikke**, og gå tilbage til appen. Har du valgt en alarmlyd, skal den lyds notifikationskanal også have lov til at tilsidesætte Forstyr ikke.
+:::details Kritiske advarsler er tavse på en lydløs telefon
+- Opdater appen: til og med version 1.8.0 forbliver en kritisk advarsel tavs på en telefon sat til vibration eller lydløs.
+- Åbn **Settings** i appen: linjerne under **Critical On-Call Alerts** siger, hvad der holder advarsler tavse, og åbner den rigtige indstilling. Ofte blev adgang til Forstyr ikke ikke tilladt: tillad den under **Indstillinger → Notifikationer → Adgang til Forstyr ikke**, og gå tilbage til appen. Har du valgt en alarmlyd, skal den lyds notifikationskanal også have lov til at tilsidesætte Forstyr ikke.
+- Tillad alarmer i Forstyr ikke og i alle tilstande, der slår det til.
+- Lad en Samsung-telefon stå på **Lyd**, ikke på **Lydløs** eller **Vibration**.
 :::
 
 :::details »Appen blev ikke installeret«, når du installerer APK'en

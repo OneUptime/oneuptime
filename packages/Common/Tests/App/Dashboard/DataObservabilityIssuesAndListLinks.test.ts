@@ -282,6 +282,7 @@ describe("the Issues page's filters", () => {
       }),
     ).toEqual({});
     expect(readIssuesFilter({ owner: "user:not-an-id" })).toEqual({});
+    expect(readIssuesFilter({ isDismissed: "yes" })).toEqual({});
     expect(readIssuesFilter(null)).toEqual({});
     expect(readIssuesFilter([DataAttentionKind.TableLate])).toEqual({});
   });
@@ -297,6 +298,8 @@ describe("the Issues page's filters", () => {
     expect(
       hasIssuesFilter({ alert: DataObservabilityIssueAlertFilter.Open }),
     ).toBe(true);
+    // The dismissed issues are another list, which nothing narrows.
+    expect(hasIssuesFilter({ isDismissed: true })).toBe(false);
   });
 
   test("the address carries only what is set, and nothing when nothing is", () => {
@@ -318,6 +321,7 @@ describe("the Issues page's filters", () => {
       dataStoreId: STORE,
       owner: DATA_OBSERVABILITY_NO_OWNER_FILTER,
       alert: DataObservabilityIssueAlertFilter.None,
+      isDismissed: true,
     };
 
     expect(readIssuesFilter(toIssuesFilterState(filter))).toEqual(filter);
@@ -354,6 +358,16 @@ describe("what the Issues page asks the server for", () => {
     });
   });
 
+  test("the dismissed ones, only when they are what is open", () => {
+    expect(
+      toIssuesRequest({
+        filter: { isDismissed: true },
+        page: 1,
+        itemsOnPage: 25,
+      }),
+    ).toEqual({ isDismissed: true, skip: 0, limit: 25 });
+  });
+
   test("a page or a size that makes no sense is the first page, of the usual size", () => {
     expect(toIssuesRequest({ filter: {}, page: 0, itemsOnPage: 0 })).toEqual({
       skip: 0,
@@ -388,6 +402,7 @@ describe("the answer as the page reads it", () => {
       items: [],
       count: 0,
       totalCount: 0,
+      dismissedCount: 0,
       skip: 0,
       limit: DEFAULT_DATA_OBSERVABILITY_ISSUES_PAGE,
       stores: [],
@@ -407,6 +422,7 @@ describe("the answer as the page reads it", () => {
       items: [],
       count: 30,
       totalCount: 41,
+      dismissedCount: 5,
       skip: 25,
       limit: 25,
       stores: [],

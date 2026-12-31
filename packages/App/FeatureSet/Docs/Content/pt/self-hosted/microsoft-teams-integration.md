@@ -77,7 +77,7 @@ No registro do app, abra **API permissions**, selecione **Add a permission** e e
 - **Channel.ReadBasic.All** - Necessária para verificar se os canais existem e obter os detalhes deles
 - **TeamsAppInstallation.ReadForTeam.All** - Necessária para o diagnóstico. Permite que o OneUptime leia qual pacote de app está de fato instalado em uma equipe e o compare com o ID de cliente desta instância, para que um envio com falha possa dizer *qual* das possíveis causas ocorreu. Sem ela, o OneUptime não consegue distinguir "não instalado" de "instalado, mas é o pacote de outra pessoa", e se limita a relatar o que a Microsoft disse, que é o principal motivo pelo qual depurar esta integração leva dias em vez de minutos. Conceda-a.
 - **Chat.ReadBasic.WhereInstalled** - Opcional. Permite que o OneUptime leia o nome de cada chat em que o app do OneUptime está. Sem ela, cada chat concede isso pela permissão **ChatSettings.Read.Chat** do manifesto (abaixo), que um chat adicionado com um manifesto anterior só tem depois que o app é atualizado nele.
-- **TeamworkTag.ReadWrite.All** - Opcional. Permite que o OneUptime mantenha a marca de uma equipe igual a quem está de plantão nos agendamentos que ela segue (veja [Marcas de plantão](/docs/workspace-connections/microsoft-teams#marcas-de-plantão)). Sem ela, o cartão do agendamento diz que a sua organização ainda não permitiu que o OneUptime gerencie marcas.
+- **TeamworkTag.ReadWrite.All** - Opcional. Permite que o OneUptime mantenha a marca de uma equipe igual a quem está de plantão nas escalas que ela segue (veja [Marcas de plantão](/docs/workspace-connections/microsoft-teams#marcas-de-plantão)). Sem ela, o cartão da escala diz que a sua organização ainda não permitiu que o OneUptime gerencie marcas.
 
 `ChannelMessage.Send` é apenas uma permissão delegada; não existe uma variante como permissão de aplicativo na [referência de permissões do Microsoft Graph](https://learn.microsoft.com/en-us/graph/permissions-reference#channelmessagesend). Mantenha-a na lista de permissões delegadas acima.
 
@@ -217,7 +217,7 @@ Se o seu locatário do Microsoft 365 estiver em uma das nuvens do governo dos EU
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Para GCC High e DoD, crie o registro de app e o Azure Bot no Azure Government: nos passos 1 a 5, use o [portal do Azure Government](https://portal.azure.us) em vez do portal do Azure. Todo o resto é igual. Para conferir qual nuvem o servidor usa, execute `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`: ele informa a nuvem e os hosts dela.
+Para GCC High e DoD, crie o registro de app e o Azure Bot no Azure Government: nos passos 1 a 5, use o [portal do Azure Government](https://portal.azure.us) em vez do portal do Azure. Todo o resto é igual. Para conferir qual nuvem o servidor usa, entre como administrador mestre e abra `https://your-oneuptime-domain.com/api/microsoft-bot/test` no mesmo navegador: ele informa a nuvem e os hosts dela.
 
 Um valor que não nomeia nenhuma nuvem interrompe cada solicitação do Microsoft Teams com um erro que nomeia `MICROSOFT_TEAMS_CLOUD`, para que os logins do seu locatário nunca sejam enviados à nuvem comercial. O Microsoft Teams operado pela 21Vianet, na China, não é compatível.
 
@@ -334,8 +334,10 @@ Um chat em grupo que não tem nome no Teams aparece com os nomes dos membros, po
 
 ### Verificar a configuração do bot desta instância
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Entre como administrador mestre e abra este endereço no mesmo navegador:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Isso informa o que o OneUptime consegue ver localmente: se `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` e `MICROSOFT_TEAMS_APP_TENANT_ID` estão definidos, o locatário em que as pessoas entram ao conectar a conta, o endpoint de mensagens que esta instância espera e, o mais útil, o **ID do bot** que o seu pacote de app do Teams precisa levar.

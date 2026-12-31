@@ -131,6 +131,8 @@ Ogni barra è un giorno. Passa il puntatore su una barra o fai clic su di essa (
 
 Ogni barra è un giorno nel fuso orario del lettore, lo stesso in cui la pagina mostra tutti gli altri orari, quindi l'ultima barra è il suo oggi. La barra di un gruppo di monitor mostra per quanto tempo il gruppo stesso è rimasto in ciascuno stato quel giorno: in ogni momento il gruppo ha lo stato peggiore tra i suoi monitor, quindi gli stati di un giorno sommano il tempo in cui almeno uno dei suoi monitor veniva controllato, e mai più del giorno.
 
+**Orario di servizio.** Il tempo di attività si misura 24 ore su 24, a meno che tu non dia alla pagina un orario di servizio, per esempio dal lunedì al sabato dalle 08:00 alle 20:00, in **Altre impostazioni** → **Orario di servizio** nella stessa pagina **Impostazioni**. Ogni percentuale e ogni barra sono allora solo di quell'orario, e una riga sopra le risorse dice ai visitatori qual è. Ogni barra è un giorno nel fuso orario dell'orario di servizio, lo stesso per ogni visitatore. Un giorno che non ne ha, come una domenica di chiusura o una festività, ha una barra grigia che riporta **Fuori dall'orario di servizio**: né attivo né inattivo, e i suoi incidenti restano elencati. Controlli, incidenti, avvisi e notifiche agli iscritti continuano 24 ore su 24. Gli SLO hanno un [orario di servizio](/docs/slo/introduction#orario-di-servizio) proprio.
+
 ## Gruppi
 
 Alla maggior parte dei gruppi serve solo un nome.
@@ -160,7 +162,7 @@ I due campi sono **Nome gruppo** (`name`) e **Gruppo padre** (`parentStatusPageG
   - **Descrizione gruppo** (`description`): Markdown facoltativo, mostrato sotto l'intestazione. Un'immagine al suo interno viene mostrata a ogni visitatore.
   - **Espandi sulla pagina di stato per impostazione predefinita** (`isExpandedByDefault`): attivo per impostazione predefinita; indica se la sezione parte aperta o chiusa per i visitatori.
   - **Mostra stato attuale del gruppo** (`showCurrentStatus`): attivo per impostazione predefinita. Mostra uno stato accanto all'intestazione del gruppo.
-  - **Aggregazione dello stato** (`statusAggregation`): **Stato peggiore** per impostazione predefinita; indica come il gruppo aggrega gli stati delle sue risorse (**Stato peggiore**, **Interruzione parziale**, **Soglia offline** o **Stato migliore**), con **Offline Threshold (%)** (`offlineThresholdPercent`) quando si sceglie **Soglia offline**.
+  - **Aggregazione dello stato** (`statusAggregation`): **Stato peggiore** per impostazione predefinita; indica come il gruppo aggrega gli stati delle sue risorse (**Stato peggiore**, **Interruzione parziale**, **Soglia offline** o **Stato migliore**), con **Soglia offline (%)** (`offlineThresholdPercent`) quando si sceglie **Soglia offline**.
   - **Mostra % di uptime** (`showUptimePercent`): disattivo per impostazione predefinita, con **Seleziona precisione del tempo di attività** quando è attivo.
 
 Per modificare un gruppo, usate **Modifica gruppo** nell'intestazione del riquadro, oppure **Edit group** nel menu della riga del navigatore: si apre **Modifica gruppo della pagina di stato**, con un pulsante **Salva modifiche**. L'intestazione del riquadro mostra dei chip per le impostazioni attive (**Griglia**, **Compresso per impostazione predefinita**, **Uptime %**), così vedete come è configurato un gruppo senza aprire il modulo.

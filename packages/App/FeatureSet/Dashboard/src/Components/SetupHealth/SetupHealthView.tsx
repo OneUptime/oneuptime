@@ -1,11 +1,13 @@
+import DismissalButton from "../Recommendations/DismissalButton";
 import SetupHealthApi from "./SetupHealthApi";
+import { getFindingDismissalGates } from "./SetupHealthDismissalGate";
 import {
-  DISMISS_CLASS_NAME,
+  FindingDismiss,
   FindingFix,
   FindingIcon,
-  FindingSentence,
   SetupHealthDismissModal,
 } from "./SetupHealthFindingParts";
+import FindingSentence from "./SetupHealthFindingSentence";
 import {
   DISMISSED_ICON_BOX,
   LEVEL_LOOK,
@@ -37,8 +39,6 @@ import {
   SetupHealthLevel,
   SetupHealthRecord,
 } from "Common/Types/SetupHealth/SetupHealth";
-import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
-import { getHandDrawnButtonStateClassName } from "Common/UI/Components/Button/ButtonStates";
 import Card from "Common/UI/Components/Card/Card";
 import OtherSystemDetails from "Common/UI/Components/ErrorMessage/OtherSystemDetails";
 import ErrorSentence, {
@@ -49,7 +49,6 @@ import Link from "Common/UI/Components/Link/Link";
 import API from "Common/UI/Utils/API/API";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import Navigation from "Common/UI/Utils/Navigation";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import ProductEvents from "Common/UI/Utils/ProductEvents";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -109,18 +108,6 @@ const RELATED_CHIP_CLASS_NAME: string =
   "inline-flex min-w-0 max-w-full items-center gap-1 rounded-md bg-gray-50 px-1.5 py-0.5 text-xs font-medium text-gray-700 ring-1 ring-inset ring-gray-200";
 
 const RELATED_LINK_CLASS_NAME: string = `${RELATED_CHIP_CLASS_NAME} transition hover:bg-gray-100 hover:text-gray-900 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500`;
-
-/*
- * A link drawn as a button that works for a while (Restore): busy then, it
- * keeps its look without its hover, as a busy Button does
- * (getHandDrawnButtonStateClassName); its hover otherwise.
- */
-function getBusyLinkClassName(isBusy: boolean): string {
-  return `${LINK_BASE_CLASS_NAME} ${getHandDrawnButtonStateClassName({
-    isBusy: isBusy,
-    hoverClassName: LINK_HOVER_CLASS_NAME,
-  })}`.trim();
-}
 
 // Where the page was opened from, for setup_health/opened.
 function getSource(): string {
@@ -206,16 +193,13 @@ const RelatedRecords: FunctionComponent<{
 // One finding: what it is about, what is wrong, what it reaches, and the fix.
 const FindingRow: FunctionComponent<{
   finding: SetupHealthFinding;
-  canDismiss: boolean;
   onDismiss: (finding: SetupHealthFinding) => void;
   onFixed: () => void;
 }> = (props: {
   finding: SetupHealthFinding;
-  canDismiss: boolean;
   onDismiss: (finding: SetupHealthFinding) => void;
   onFixed: () => void;
 }): ReactElement => {
-  const translator: Translator = useTranslator();
   const look: SetupHealthLevelLook = LEVEL_LOOK[props.finding.level];
 
   return (
@@ -251,20 +235,7 @@ const FindingRow: FunctionComponent<{
             onApplied={props.onFixed}
           />
           <FindingFix finding={props.finding} />
-          {props.canDismiss ? (
-            <button
-              type="button"
-              className={DISMISS_CLASS_NAME}
-              data-testid="setup-health-dismiss"
-              onClick={() => {
-                props.onDismiss(props.finding);
-              }}
-            >
-              {translator.translateText(SETUP_HEALTH_WORDS_PAGE.dismiss)}
-            </button>
-          ) : (
-            <></>
-          )}
+          <FindingDismiss finding={props.finding} onDismiss={props.onDismiss} />
         </div>
       </div>
     </li>
@@ -275,13 +246,11 @@ const FindingRow: FunctionComponent<{
 const FindingGroup: FunctionComponent<{
   groupKey: string;
   findings: Array<SetupHealthFinding>;
-  canDismiss: boolean;
   onDismiss: (finding: SetupHealthFinding) => void;
   onFixed: () => void;
 }> = (props: {
   groupKey: string;
   findings: Array<SetupHealthFinding>;
-  canDismiss: boolean;
   onDismiss: (finding: SetupHealthFinding) => void;
   onFixed: () => void;
 }): ReactElement => {
@@ -303,7 +272,6 @@ const FindingGroup: FunctionComponent<{
             <FindingRow
               key={finding.key}
               finding={finding}
-              canDismiss={props.canDismiss}
               onDismiss={props.onDismiss}
               onFixed={props.onFixed}
             />
@@ -339,12 +307,10 @@ const FindingGroup: FunctionComponent<{
 // One dismissed finding: what it said, who hid it and why, and Restore.
 const DismissedRow: FunctionComponent<{
   item: DismissedSetupHealthFinding;
-  canRestore: boolean;
   isRestoring: boolean;
   onRestore: (item: DismissedSetupHealthFinding) => void;
 }> = (props: {
   item: DismissedSetupHealthFinding;
-  canRestore: boolean;
   isRestoring: boolean;
   onRestore: (item: DismissedSetupHealthFinding) => void;
 }): ReactElement => {
@@ -384,23 +350,20 @@ const DismissedRow: FunctionComponent<{
                 { setsValuesApart: true },
               )}
         </p>
-        {props.canRestore ? (
-          <div className="mt-2">
-            <button
-              type="button"
-              className={getBusyLinkClassName(Boolean(props.isRestoring))}
-              disabled={props.isRestoring}
-              data-testid="setup-health-restore"
-              onClick={() => {
-                props.onRestore(props.item);
-              }}
-            >
-              {translator.translateText(SETUP_HEALTH_WORDS_PAGE.restore)}
-            </button>
-          </div>
-        ) : (
-          <></>
-        )}
+        <div className="mt-2">
+          <DismissalButton
+            gate={getFindingDismissalGates(props.item.finding).restore}
+            className={LINK_BASE_CLASS_NAME}
+            hoverClassName={LINK_HOVER_CLASS_NAME}
+            isBusy={props.isRestoring}
+            dataTestId="setup-health-restore"
+            onClick={() => {
+              props.onRestore(props.item);
+            }}
+          >
+            {translator.translateText(SETUP_HEALTH_WORDS_PAGE.restore)}
+          </DismissalButton>
+        </div>
       </div>
     </li>
   );
@@ -418,20 +381,6 @@ const SetupHealthView: FunctionComponent = (): ReactElement => {
   const [isDismissedOpen, setIsDismissedOpen] = useState<boolean>(false);
   const requestRef: React.MutableRefObject<number> = useRef<number>(0);
   const hasSentOpened: React.MutableRefObject<boolean> = useRef<boolean>(false);
-
-  /*
-   * Whether the person may hide a finding for everyone, and bring one
-   * back: as the dismissals' table allows. Not offered while the
-   * permission snapshot loads.
-   */
-  const canDismiss: boolean = PermissionGate.check(
-    new RecommendationDismissal(),
-    ModelAction.Create,
-  ).isAllowed;
-  const canRestore: boolean = PermissionGate.check(
-    new RecommendationDismissal(),
-    ModelAction.Delete,
-  ).isAllowed;
 
   const load: (refresh: boolean) => Promise<void> = useCallback(
     async (refresh: boolean): Promise<void> => {
@@ -550,10 +499,7 @@ const SetupHealthView: FunctionComponent = (): ReactElement => {
                     key={group.key}
                     groupKey={group.key}
                     findings={group.findings}
-                    canDismiss={canDismiss}
-                    onDismiss={(finding: SetupHealthFinding) => {
-                      setDismissTarget(finding);
-                    }}
+                    onDismiss={setDismissTarget}
                     onFixed={() => {
                       void afterFix();
                     }}
@@ -607,7 +553,6 @@ const SetupHealthView: FunctionComponent = (): ReactElement => {
                     <DismissedRow
                       key={item.finding.key}
                       item={item}
-                      canRestore={canRestore}
                       isRestoring={restoringKey === item.finding.key}
                       onRestore={(
                         target: DismissedSetupHealthFinding,

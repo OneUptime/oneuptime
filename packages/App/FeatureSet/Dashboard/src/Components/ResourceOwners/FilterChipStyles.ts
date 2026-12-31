@@ -31,6 +31,9 @@ export const FACET_FILTER_BAR_CLASS_NAME: string =
 export const FACET_FILTER_BAR_FOLDED_CLASS_NAME: string =
   "[&>*:has([data-filter-chip-set=false])]:hidden";
 
+// The folded row, for a chip in it: FacetFilterBar says so on the row.
+export const FACET_FILTER_BAR_FOLDED_SELECTOR: string = '[data-folded="true"]';
+
 /*
  * The pill: shape, border, fill and hover. The colours come from below.
  * Never wider than the place it is given (max-w-full): a dropdown chip's
@@ -54,14 +57,14 @@ export const FILTER_CHIP_TRIGGER_CLASSES: string =
   "group -m-px inline-flex min-w-0 items-center gap-1.5 rounded-full border border-transparent px-2.5 py-1 text-xs font-medium transition-all focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-400 focus-visible:ring-offset-1";
 
 /*
- * Where a dropdown chip sits in the bar (FilterChipDropdown): its popover
- * hangs from it, and it is never wider than the bar. A chosen value can be
- * long - "Monitor · oneuptime-test - High Node Memory Utilization", picked
- * on the alerts list - and the chip ran past the card's edge on a phone,
- * the whole page scrolling sideways with it.
+ * Where a dropdown chip sits in the bar (FilterChipDropdown): never wider
+ * than the bar. A chosen value can be long - "Monitor · oneuptime-test -
+ * High Node Memory Utilization", picked on the alerts list - and the chip
+ * ran past the card's edge on a phone, the whole page scrolling sideways
+ * with it.
  */
 export const FILTER_CHIP_PLACE_CLASSES: string =
-  "relative inline-block min-w-0 max-w-full";
+  "inline-block min-w-0 max-w-full";
 
 /*
  * What a dropdown chip says - its name, and the value picked: on one line,
@@ -78,13 +81,12 @@ export const FILTER_CHIP_INACTIVE_CLASSES: string =
   "border-gray-200 bg-white text-gray-600 hover:border-gray-300 hover:bg-gray-50";
 
 /*
- * The popover hangs from the chip's left edge. It is never wider than the
- * screen less the page's margins (a 24rem date range on a 390px phone), and
- * one that would cross the screen's right edge moves left to keep inside it
- * (useChipPopoverShift, FilterChipPopoverPlacement).
+ * The popover's look; where it is drawn is FilterChipPopover's. It is never
+ * wider than the screen less the page's margins (a 24rem date range on a
+ * 390px phone).
  */
 export const FILTER_CHIP_POPOVER_CLASSES: string =
-  "absolute left-0 top-full z-20 mt-2 max-w-[calc(100vw-2rem)] origin-top-left overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl ring-1 ring-black/5";
+  "max-w-[calc(100vw-2rem)] overflow-hidden rounded-lg border border-gray-200 bg-white shadow-xl ring-1 ring-black/5";
 
 /*
  * The empty place the chip's button keeps at its end for the clear button,

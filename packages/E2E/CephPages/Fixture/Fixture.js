@@ -483,7 +483,6 @@ const store = {
   Monitor: [],
   // The golden charts read the metrics' units: none recorded yet.
   MetricType: [],
-  RecommendationDismissal: [],
   Label: [],
 };
 

@@ -194,7 +194,7 @@ const VMwareVCenterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.QueueList}
+          icon={IconProp.Bolt}
         />
         <SideMenuItem
           link={{
@@ -204,7 +204,7 @@ const VMwareVCenterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Automation}
+          icon={IconProp.Brain}
         />
       </SideMenuSection>
 
@@ -217,7 +217,7 @@ const VMwareVCenterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -404,7 +404,7 @@ const VMwareVCenterSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

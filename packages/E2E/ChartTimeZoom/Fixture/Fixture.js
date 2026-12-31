@@ -202,7 +202,6 @@ import Monitor from "Common/Models/DatabaseModels/Monitor";
 import PodmanHost from "Common/Models/DatabaseModels/PodmanHost";
 import PodmanResource from "Common/Models/DatabaseModels/PodmanResource";
 import Project from "Common/Models/DatabaseModels/Project";
-import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintenance";
 import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMaintenanceState";
 import ProjectMilestone from "Common/Models/DatabaseModels/ProjectMilestone";
@@ -705,7 +704,6 @@ table(Incident);
 table(Alert);
 table(ScheduledMaintenance);
 table(Monitor);
-table(RecommendationDismissal);
 
 [
   ["Created", false],
@@ -3178,7 +3176,8 @@ function analyticsRows(modelType, query, kind) {
  * row was there (hasMore), and sends a lower bound as `count`, the rows up
  * to the page's last plus one while more follow. A page that ends the list
  * so proves its own total, and an explorer only counts (below) when rows
- * follow its page.
+ * follow its page. A page past the end is the one the server counts for: its
+ * `count` is how many rows there are, which says what the last page is.
  */
 AnalyticsModelAPI.getList = async (options) => {
   const modelName = tableName(options.modelType);
@@ -3232,7 +3231,10 @@ AnalyticsModelAPI.getList = async (options) => {
     data: page.map((item) => {
       return projectRecord(options.modelType, item, options.select);
     }),
-    count: skip + page.length + (hasMore ? 1 : 0),
+    count:
+      page.length === 0
+        ? records.length
+        : skip + page.length + (hasMore ? 1 : 0),
     skip,
     limit,
     hasMore,

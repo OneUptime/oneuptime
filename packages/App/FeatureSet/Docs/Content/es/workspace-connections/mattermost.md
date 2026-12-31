@@ -60,7 +60,7 @@ Ve a **Incidentes** > **Espacio de trabajo** > **Mattermost** y crea una regla. 
 
 El token de acceso del bot se guarda solo en el servidor de OneUptime, cifrado junto con los demás secretos del proyecto, y no se vuelve a mostrar nunca. La dirección del servidor, los equipos y el nombre de usuario del bot se muestran a todos en el proyecto, en la página de ajustes de Mattermost.
 
-Un proyecto está conectado a un solo servidor de Mattermost. Para moverlo a otro servidor, desconéctalo primero: **Ajustes del proyecto** > **Espacio de trabajo** > **Mattermost**, y luego **⋯** > **Desconectar Mattermost**. Al desconectarlo se desconecta también la cuenta de Mattermost de cada miembro, y se quitan sus métodos de notificación de Mattermost y las reglas de guardia que los usan. Tus reglas de notificación y resúmenes se conservan para cuando vuelvas a conectar.
+Un proyecto está conectado a un solo servidor de Mattermost. Para moverlo a otro servidor, desconéctalo primero: **Ajustes del proyecto** > **Espacio de trabajo** > **Mattermost**, y luego **⋯** > **Desconectar Mattermost**. Al desconectarlo se desconecta también la cuenta de Mattermost de cada miembro, y se quitan sus métodos de notificación de Mattermost y los pasos de «Cómo contactarme» que los usan. Tus reglas de notificación y resúmenes se conservan para cuando vuelvas a conectar.
 
 ## Más de un equipo
 
@@ -109,6 +109,8 @@ Una regla de notificación indica qué eventos se publican en Mattermost, y dón
 Un canal que crea una regla lleva el nombre de su registro: el incidente INC-42 recibe `inc-42`. Mattermost admite letras minúsculas, números, `-` y `_`, hasta 64 caracteres, empezando y terminando con una letra o un número, y el formulario de la regla muestra el nombre mientras escribes. Si ya existe un canal con ese nombre, como uno archivado, OneUptime añade `-2`, `-3` y así sucesivamente. Un incidente, una alerta o un episodio privado recibe un canal privado.
 
 Un canal que una regla crea para un incidente, una alerta, un episodio o un evento de mantenimiento dice en su encabezado en qué punto está el registro, como un canal de Slack lo dice en su tema: consulte [Temas de canal](/docs/workspace-connections/slack#temas-de-canal). Mattermost anota en el canal cada cambio del encabezado. Para dejar el encabezado a las personas, desactive **Mantener actualizado el encabezado del canal** en **Más campos**, en el paso **Destino** de la regla.
+
+El mensaje que anuncia un registro incluye su descripción entera. Para que las largas no lleguen a un canal, elija **Primeras líneas** o **Sin descripción** en **Descripción en los mensajes** de la regla: consulte [Descripciones en los mensajes](/docs/workspace-connections/slack#descripciones-en-los-mensajes).
 
 Para publicar en un canal existente, introduce su nombre tal como aparece en su dirección, como `incidents` para `chat.example.com/team/channels/incidents`, o su nombre visible. OneUptime se une por sí mismo a un canal público la primera vez que publica en él. Añade el bot a un canal privado en Mattermost antes de que una regla publique en él. Cuando el bot está en más de un equipo, una regla también elige el equipo en el que están sus canales: consulta [Más de un equipo](#más-de-un-equipo).
 

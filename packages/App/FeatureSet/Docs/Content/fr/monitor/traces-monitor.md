@@ -137,8 +137,8 @@ Un moniteur de traces créé via l'API ou Terraform n'a que les critères que vo
 
 | Critère | Filtre | Effet |
 | --- | --- | --- |
-| Check if … is offline | **Nombre de spans** **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
-| Check if … is online | **Nombre de spans** **Supérieur à** `0` | Passe le moniteur en ligne |
+| Vérifier si … est hors ligne | **Nombre de spans** **Égal à** `0` | Passe le moniteur hors ligne et déclare un incident, résolu automatiquement |
+| Vérifier si … est en ligne | **Nombre de spans** **Supérieur à** `0` | Passe le moniteur en ligne |
 
 ## Exemple : des requêtes de checkout en échec
 

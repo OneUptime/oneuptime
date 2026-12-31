@@ -11,7 +11,7 @@ Quando um banco de dados cai, vinte monitores podem gerar vinte alertas em pouco
 
 ## Como o agrupamento funciona
 
-O agrupamento é executado uma vez para cada novo alerta, logo depois que suas políticas de plantão são executadas. O alerta é comparado com suas regras de agrupamento habilitadas, de cima para baixo na lista, e a primeira regra que corresponde a ele decide seu episódio. Um alerta ao qual nenhuma regra corresponde fica sozinho.
+O agrupamento é executado uma vez para cada novo alerta, logo antes de suas políticas de plantão serem executadas. O alerta é comparado com suas regras de agrupamento habilitadas, de cima para baixo na lista, e a primeira regra que corresponde a ele decide seu episódio. Um alerta ao qual nenhuma regra corresponde fica sozinho.
 
 ```mermaid title="Para onde vai um novo alerta"
 flowchart TB
@@ -188,7 +188,7 @@ Um episódio que você cria não tem regra de agrupamento, então a lista mostra
 | **Desenvolvedores** | **Terraform**, **Crossplane**, **API**, **CLI**, **Assistentes de IA** |
 | **Avançado** | **Registros de auditoria**, **Excluir episódio** |
 
-**Desenvolvedores** e **Avançado** começam recolhidas. Na **Visão geral**, o cabeçalho mostra os **Proprietários** do episódio, equipes primeiro, e o primeiro bloco, **Criado**, diz quando o episódio foi criado — **Automaticamente**, quando uma regra de agrupamento o abriu. O cartão **O que aconteceu** abre a página — a descrição do episódio e a sua **Causa raiz** — depois **Alertas neste episódio** e o **Feed do episódio**, ao lado do cartão **Detalhes do episódio**: seu número, estado, gravidade, quantidade de alertas, regra de agrupamento e políticas de plantão. Seu cabeçalho tem **Confirmar** e **Resolver**, e **Mover episódio para** no menu **⋯**.
+**Desenvolvedores** e **Avançado** começam recolhidas. Na **Visão geral**, o cabeçalho mostra os **Proprietários** do episódio, equipes primeiro, e diz abaixo de cada um dos seus estados quando o episódio chegou a ele e quem o levou até lá — **Automaticamente** abaixo do primeiro, quando uma regra de agrupamento o abriu. O cartão **O que aconteceu** abre a página — a descrição do episódio e a sua **Causa raiz** — depois **Alertas neste episódio** e o **Feed do episódio**, ao lado do cartão **Detalhes do episódio**: seu número, quantidade de alertas, regra de agrupamento e políticas de plantão. Seu cabeçalho tem **Confirmar** e **Resolver**, e **Marcar como {{state}}** para os seus próprios estados, como o de um alerta.
 
 A página **Causa raiz** traça as métricas por trás do episódio ao lado da sua causa raiz: as do seu primeiro alerta, o criado mais cedo, como o cartão de telemetria da sua **Visão geral** as traça, em torno do início do episódio e com os seus momentos marcados, para que você possa lê-las em qualquer intervalo em torno dele enquanto escreve por que ele aconteceu. Quando esse alerta não guardou nenhum instantâneo de uma verificação de métricas (um criado à mão em um monitor de métricas, por exemplo), a página traça as métricas desse monitor como o monitor as lê agora, e avisa.
 

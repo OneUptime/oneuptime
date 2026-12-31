@@ -23,10 +23,16 @@ export interface ComponentProps {
   onRefresh: () => Promise<void> | void;
   /*
    * The feed's main action, shown as a button beside the ⋯ - an incident
-   * feed's Actions menu (notes, runbooks, on-call policies). A feed with
-   * nothing to do but read shows the ⋯ alone.
+   * feed's Actions menu (runbooks, on-call policies). A feed with nothing to
+   * do but read shows the ⋯ alone.
    */
   actions?: ReactElement | undefined;
+  /*
+   * Where the feed is written to: one line that opens into a composer, first
+   * in the body, above everything it adds to. None on a feed nobody writes
+   * to by hand, or for a reader who may not.
+   */
+  composer?: ReactElement | null | undefined;
   // When true, shows a quiet pulsing "Live" indicator in the card header.
   isLive?: boolean | undefined;
   // The feed itself: its loader, error, items and More button.
@@ -40,7 +46,8 @@ export interface ComponentProps {
  * in the same places:
  *
  *   header   [main action]  [⋯]      the ⋯ holds sort, filter and Refresh
- *   body     the filter box, while the feed is filtered
+ *   body     the line a note is written from, where one can be
+ *            the filter box, while the feed is filtered
  *            the feed itself
  *
  * The filter dialog opens from the ⋯ menu and from the box's Edit Filters.
@@ -143,6 +150,7 @@ const FeedCard: FunctionComponent<ComponentProps> = (
   return (
     <Card title={props.title} description={props.description} buttons={buttons}>
       <div>
+        {props.composer ? <div className="mb-6">{props.composer}</div> : <></>}
         <FeedFilterSummary
           value={options}
           eventTypeOptions={props.feedOptions.eventTypeOptions}

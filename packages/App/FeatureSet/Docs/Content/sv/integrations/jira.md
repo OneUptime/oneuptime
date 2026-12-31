@@ -1,9 +1,9 @@
 # Jira
 
-Håll [Jira](https://www.atlassian.com/software/jira)-ärenden i takt med dina OneUptime-incidenter och -larm, åt båda hållen. Färdiga arbetsflödesmallar skapar ett ärende för varje incident eller larm, flyttar det i takt med posten och kopierar anteckningar till det som kommentarer. Andra deklarerar incidenter från nya ärenden och hämtar tillbaka statusändringar, kommentarer och redigeringar. Det finns inget plugin: arbetsflödena anropar Jiras REST API, och Jira anropar deras webhook-URL:er.
+Håll [Jira](https://www.atlassian.com/software/jira)-ärenden i takt med dina OneUptime-incidenter och -larm, åt båda hållen. Färdiga arbetsflödesmallar skapar ett ärende för varje incident eller larm, flyttar det i takt med posten och kopierar anteckningar till det som kommentarer. Andra deklarerar incidenter från nya ärenden och hämtar tillbaka statusändringar, kommentarer och redigeringar. Två till skapar ett ärende för varje åtgärdspunkt i dina efteranalyser och stänger åtgärdspunkten när dess ärende är klart. Det finns inget plugin: arbetsflödena anropar Jiras REST API, och Jira anropar deras webhook-URL:er.
 
 :::cards
-- [Börja från en mall](#börja-från-en-mall): De 17 mallarna, vad de frågar efter och hur du ställer in dem.
+- [Börja från en mall](#börja-från-en-mall): De 19 mallarna, vad de frågar efter och hur du ställer in dem.
 - [Så fungerar mallarna](#så-fungerar-mallarna): Hur ärenden och poster förblir kopplade, utan loopar.
 - [Bygg det själv](#bygg-det-själv): Varje riktning för hand, när en mall inte passar.
 - [Felsökning](#felsökning): Vad Jiras svar betyder.
@@ -36,7 +36,7 @@ Allt på den här sidan är skrivet för **Jira Cloud**. [Jira Data Center](#jir
 
 ## Börja från en mall
 
-Dialogrutan **Skapa ett arbetsflöde** har 17 Jira-mallar under **Jira** i kategorilistan: nio för incidenter och sedan åtta för larm, varje grupp under sin egen rubrik. De delar en konvention, etiketter på Jira-ärendet, så alla kombinationer av dem fungerar tillsammans.
+Dialogrutan **Skapa ett arbetsflöde** har 19 Jira-mallar under **Jira** i kategorilistan: nio för incidenter, åtta för larm och två för åtgärdspunkter, varje grupp under sin egen rubrik. De delar en konvention, etiketter på Jira-ärendet, så alla kombinationer av dem fungerar tillsammans.
 
 ### Mallar för incidenter
 
@@ -71,7 +71,20 @@ Mallarna för larm gör samma jobb för larm. Det finns en färre, eftersom larm
 | Add Jira comments to the alert as private notes | Kopierar varje kommentar från ett kopplat ärende till larmet som en privat anteckning. | Site URL, API URL, API token och en Jira-webhook för **Comment created** |
 | Add Jira issue changes to the alert as private notes | Antecknar varje redigering av ett kopplat ärende, t.ex. prioriteten, den ansvariga eller sammanfattningen, på larmet som en privat anteckning. Statusändringar lämnas åt mallen ovan. | Site URL och en Jira-webhook för **Issue updated** |
 
-Ingen av mallarna OneUptime → Jira skickar en incident markerad som [**Privat incident**](/docs/incidents/declaring-incidents#steg-1-incidentdetaljer), eller ett larm markerat som **Privat larm**, till Jira: varken posten, dess status, dess anteckningar eller dess redigeringar. Se [Begränsningar](#begränsningar).
+### Mallar för åtgärdspunkter
+
+De här två är för [åtgärdspunkterna i en efteranalys](/docs/incidents/postmortems#följ-upp-åtgärdspunkter). De hittar varandra via åtgärdspunktens **Länk**, som innehåller ärendets adress, så ge båda samma **Jira Site URL**.
+
+| Mall | Vad den gör | Vad den frågar efter |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Skapar ett ärende för varje ny åtgärdspunkt, med dess ägare, prioritet och förfallodatum i beskrivningen, och sätter in ärendets adress som åtgärdspunktens **Länk**. En åtgärdspunkt som redan har en länk hoppas över. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | När ärendet flyttas till en Done-status markeras de öppna åtgärdspunkter som länkar till det som klara. Avvisades eller avbröts ärendet markeras de som **Görs inte** i stället. | Site URL och en Jira-webhook för **Issue updated** |
+
+Det är Jira som säger när arbetet är klart: stänger du åtgärdspunkten i OneUptime förblir dess ärende som det är.
+
+Ingen av mallarna OneUptime → Jira skickar en incident markerad som [**Privat incident**](/docs/incidents/declaring-incidents#steg-1-incidentdetaljer), eller ett larm markerat som **Privat larm**, till Jira: varken posten, dess status, dess anteckningar, dess redigeringar eller dess åtgärdspunkter. Se [Begränsningar](#begränsningar).
 
 ### Vad som skiljer sig för larm
 
@@ -94,14 +107,14 @@ Ett larm som tar **Nej**-sidan avslutar körningen där, och inget ärende skapa
 
 ### Vad mallarna frågar efter
 
-Steget **Konfigurera** i skapandeguiden frågar efter upp till fem värden. Tabellerna ovan visar vilka varje mall behöver.
+Steget **Konfigurera** i skapandeguiden frågar efter upp till sex värden. Tabellerna ovan visar vilka varje mall behöver.
 
 - **Jira Site URL** — adressen du öppnar Jira på, t.ex. `https://your-domain.atlassian.net`. På Jira Data Center dess bas-URL, t.ex. `https://jira.example.com:8443` eller `https://example.com/jira`. Mallarna som tar in Jira i OneUptime länkar till ärendet i den beskrivning eller anteckning de skriver, och den länken går alltid till den här webbplatsen, oavsett vad händelsen säger. Därför godtar fältet en webbplats adress och inget annat: ett schema, en värd, en port om det finns en, och på Data Center sökvägen som Jira körs under. Det avvisar adressen till en sida på webbplatsen, en fråga eller ett användarnamn, och säger vad du ska skriva i stället. Ett snedstreck på slutet går bra. Om variabeln senare töms nämns ärendet utan länk.
 - **Jira API URL** — vart arbetsflödet skickar sina Jira-begäranden: din webbplats, t.ex. `https://your-domain.atlassian.net`, utan snedstreck på slutet. Med en API-token med scopes, vilket omfattar alla tokens för tjänstkonton, använder du `https://api.atlassian.com/ex/jira/<cloudId>` i stället. Ditt `cloudId` finns i JSON:en på `https://your-domain.atlassian.net/_edge/tenant_info`. Med en klassisk token är det samma adress som **Jira Site URL**, så i mallarna som frågar efter båda fyller guiden i den från **Jira Site URL** tills du skriver i den själv.
 - **Jira API Token (base64 of email:token)** — inte token ensam, utan kontots e-postadress och token kodade tillsammans, vilket är så Jira Cloud tar emot Basic-autentisering. [Skapa API-token](#skapa-api-token) visar hur. Tokens löper ut, som standard ett år efter att de skapades, så anteckna datumet någonstans.
 - **Jira Project Key** — projektet (utrymmet) som nya ärenden skapas i: `OPS` i `OPS-123`.
 - **Jira Issue Type** — ärendetypen som ska skapas, stavad exakt som i det projektet, t.ex. `Task`, `Bug` eller `Incident`.
-- **OneUptime URL** — adressen du öppnar OneUptime på: `https://oneuptime.com`, eller din egen värd. Ärendets beskrivning länkar med den tillbaka till incidenten eller larmet.
+- **OneUptime URL** — adressen du öppnar OneUptime på: `https://oneuptime.com`, eller din egen värd. Ärendets beskrivning länkar med den tillbaka till incidenten, larmet eller efteranalysen.
 
 ### Skapa API-token
 
@@ -135,7 +148,7 @@ Varje arbetsflöde har sin egen kopia av de här värdena. När du byter ut toke
 
 ### Anslut webhook-mallarna
 
-Mallarna Jira → OneUptime, fyra för incidenter och fyra för larm, startar från en [Webhook-utlösare](/docs/workflows/triggers#webhook), så Jira måste få veta vart händelserna ska skickas. Gör det i den här ordningen:
+Mallarna Jira → OneUptime, fyra för incidenter, fyra för larm och en för åtgärdspunkter, startar från en [Webhook-utlösare](/docs/workflows/triggers#webhook), så Jira måste få veta vart händelserna ska skickas. Gör det i den här ordningen:
 
 1. Skapa arbetsflödet och **slå på det först**. Ett arbetsflöde som är avstängt svarar Jira med `400`, och Jira försöker inte igen med en leverans som nekats med en `4xx`. Händelser som skickas innan du slår på det går förlorade och köas inte.
 2. Öppna arbetsflödets **Byggare**, klicka på utlösarblocket **Webhook** (`webhook-1`) och klicka på **Kopiera URL** högst upp i dess inställningar. URL:en ser ut så här:
@@ -158,6 +171,8 @@ Mallarna Jira → OneUptime, fyra för incidenter och fyra för larm, startar fr
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Åtgärdspunkter** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Ersätt `OPS` med din projektnyckel. Filtret på de två mallar som skapar en post håller ärendena som OneUptime skapade helt borta från dem: de skulle hoppa över dem ändå, men en händelse som aldrig kommer fram kostar ingen körning. `labels != oneuptime` ensamt skulle också utesluta alla ärenden utan etiketter, och därför finns `labels is EMPTY` med. De andra mallarna agerar bara på kopplade ärenden, så `project = OPS AND labels = oneuptime` är ett snävare filter för dem.
 
@@ -199,6 +214,8 @@ Jira håller kopplingen. Ett ärende som hör till en incident eller ett larm ha
 - `oneuptime-incident-<incident id>` för en incident, eller `oneuptime-alert-<alert id>` för ett larm, som namnger posten. ID:t är den sista delen av postens adress i instrumentpanelen: `/dashboard/<project id>/incidents/<incident id>`.
 
 De två mallar som skapar ett ärende lägger till båda etiketterna när de skapar ärendet, och de två mallar som skapar en post från ett Jira-ärende lägger till dem så snart posten finns. Alla andra mallar korsar över via dem: de från OneUptime → Jira söker i Jira efter postens etikett, och de från Jira → OneUptime läser postens ID från ärendets etiketter. Så byt inte namn på dem och ta inte bort dem. För att koppla ett ärende som skapats för hand lägger du till de två etiketterna själv, men bara när posten inte har något ärende än.
+
+En åtgärdspunkt håller själv i kopplingen: dess **Länk** är ärendets adress, till exempel `https://your-domain.atlassian.net/browse/OPS-17`, och ärendet har bara etiketten `oneuptime`. För att koppla ett ärende som skapats för hand klistrar du in dess adress där.
 
 **Ett ärende är kopplat till en incident eller ett larm, aldrig båda.** Mallarna som skapar en post hoppar över alla ärenden som har `oneuptime`, eller en etikett som börjar med `oneuptime-incident-` eller `oneuptime-alert-`, och mallarna av det ena slaget ignorerar ärenden som är kopplade till det andra. När du kopplar ett ärende för hand ger du det en postetikett, inte en av varje.
 
@@ -428,7 +445,7 @@ Bygg först det mottagande arbetsflödet:
 Slå på det och låt sedan Jira anropa det, från en automatiseringsregel eller från en webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Öppna projektets automatisering i Jira: **Space settings → Automation**, eller **Project settings → Automation** på äldre webbplatser. För flera projekt använder du **Settings → System → Global automation**.
 2. Skapa en regel med utlösaren **Work item transitioned** (**Issue transitioned** på äldre webbplatser), inställd att köras när statusen flyttas till **Done**. Utlösaren **Work item updated** utelämnar statusändringar.
 3. Lägg till åtgärden **Send web request**: **Web request URL** arbetsflödets URL, **HTTP method** `POST`, en `Content-Type: application/json`-rubrik och ett **Custom data**-innehåll:
@@ -448,7 +465,7 @@ Slå på det och låt sedan Jira anropa det, från en automatiseringsregel eller
 För att vara säker på att en begäran kommer från din regel lägger du till en andra rubrik, `X-OneUptime-Secret`, med ett värde du hittar på, och använder åtgärdens alternativ **Hide** på den. Placera ett **Om / Annars**-block före uppdateringen i arbetsflödet: **Värde att kontrollera** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Jämförelse** **är lika med** och **Jämför med** samma värde, sparat i en hemlig global variabel.
 
 Send web request anropar bara portarna 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 och 9900. Jira Cloud räknar regelkörningar mot en månatlig kvot som beror på ditt abonnemang, så en regel på varje övergång i ett livligt projekt blir snabbt många.
-@tab Jira webhook
+@tab Jira-webhook
 1. Gå som Jira-administratör till **Settings → System → WebHooks** (under **Advanced**) och klicka på **Create a WebHook**.
 2. Klistra in arbetsflödets URL, kryssa i **Issue updated** och ange ett JQL-filter, t.ex. `project = OPS AND labels = oneuptime`.
 3. Läs Jiras egen payload i arbetsflödet: `issue` innehåller ärendet, och `changelog.items` innehåller varje ändrat fält, före och efter. För en statusändring tar du elementet vars `field` är `status`. Ett **Kör egen JavaScript**-block är det enklaste sättet att läsa det.

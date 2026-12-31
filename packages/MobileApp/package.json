@@ -1,6 +1,6 @@
 {
   "name": "mobileapp",
-  "version": "19.0.0",
+  "version": "19.1.0",
   "license": "Apache-2.0",
   "main": "index.ts",
   "scripts": {
@@ -45,6 +45,7 @@
     "expo-linking": "~57.0.14",
     "expo-local-authentication": "~57.0.2",
     "expo-notifications": "~57.0.26",
+    "expo-secure-store": "~57.0.4",
     "expo-splash-screen": "~57.0.12",
     "expo-status-bar": "~57.0.1",
     "expo-system-ui": "~57.0.3",
@@ -61,7 +62,7 @@
     "react-native-worklets": "0.10.1"
   },
   "devDependencies": {
-    "@playwright/test": "1.63.0",
+    "@playwright/test": "1.66.1",
     "@testing-library/react-native": "^14.0.1",
     "@types/jest": "^29.5.14",
     "@types/react": "~19.2.0",
@@ -80,13 +81,13 @@
       "js-yaml": "^4.3.2"
     },
     "domutils": "^4.1.2",
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "test-exclude": {
       ".": "^7.0.2",
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     },
     "@expo/fingerprint": {
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     },
     "css-select": {
       "css-what": "^8.1.0"

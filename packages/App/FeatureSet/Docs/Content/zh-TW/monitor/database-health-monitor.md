@@ -248,14 +248,14 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 | 失敗的環節 | 監測器狀態 | 你會看到 |
 |---|---|---|
-| **連線**或探測查詢——認證資訊錯誤、連線被拒、TLS 失敗、連線逾時 | **離線** | `Database Is Online` 為 false，你為它附加的事件和值班政策會被觸發。 |
+| **連線**或探測查詢——認證資訊錯誤、連線被拒、TLS 失敗、連線逾時 | **離線** | `Database Is Online` 為 false，你為它附加的事件和待命策略會被觸發。 |
 | **某個群組**——缺少權限、`performance_schema` 被停用、陳述式逾時 | **保持上線** | 該群組無法讀取的指標是**缺漏的**，而不是零。圖表上不會畫線，針對這些序列的臨界值都不會符合，也不會因它們產生事件。這次檢查會記錄一個收集問題，寫明群組、原因以及（如果有的話）要執行的確切 `GRANT`；它會顯示在監測器摘要中，並計入 **失敗的指標群組**。 |
 | **引擎根本無法提供某個指標**——標準 MySQL 沒有死結計數器；SQL Server 預設不限制連線上限，因此「已用百分比」沒有意義 | **保持上線** | 該指標只是不存在。這**不是**收集問題，不會計入 **失敗的指標群組**，也不需要修正。請參閱[收集的指標](#收集的指標)中的 Engines 欄。 |
 
 缺漏就是缺漏。未測量的值永遠不會回報為 `0`，因為滿是捏造的零的圖表比空缺更糟——空缺至少你看得見。
 
 > [!TIP]
-> 若要在失去可見度時收到警示，請使用 `Database Collection Error`，或針對 **失敗的指標群組** 設定臨界值。請把兩者都設為警示而不是事件：被撤銷的權限應該開工單處理，而不是呼叫值班人員。
+> 若要在失去可見度時收到警示，請使用 `Database Collection Error`，或針對 **失敗的指標群組** 設定臨界值。請把兩者都設為警示而不是事件：被撤銷的權限應該開工單處理，而不是呼叫待命人員。
 
 ### "The user does not have permission to perform this action"
 
@@ -268,18 +268,18 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ## 收集的指標
 
-八個類別，共四十一個序列。Engines 列出的是真正能提供該序列的引擎；在其他任何引擎上，該序列都不存在。Group 是該序列所屬的收集群組，也就是你開關的單位，以及會一起降級的單位。
+八個類別，共四十一個序列。「引擎」列出的是真正能提供該序列的引擎；在其他任何引擎上，該序列都不存在。「群組」是該序列所屬的收集群組，也就是你開關的單位，以及會一起降級的單位。
 
 ### 可用性
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **運行時間** (s) | `oneuptime.monitor.database.uptime.seconds` | 連線 | PostgreSQL, MySQL, SQL Server |
 | **失敗的指標群組** | `oneuptime.monitor.database.metric.groups.failed` | 連線 | PostgreSQL, MySQL, SQL Server |
 
 ### 連線
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **連線** | `oneuptime.monitor.database.connections.total` | 連線 | PostgreSQL, MySQL, SQL Server |
 | **活動連線** | `oneuptime.monitor.database.connections.active` | 連線 | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 輸送量
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **交易** | `oneuptime.monitor.database.transactions.total` | 輸送量 | PostgreSQL, SQL Server |
 | **查詢** | `oneuptime.monitor.database.queries.total` | 輸送量 | MySQL, SQL Server |
@@ -302,7 +302,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 鎖與阻塞
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **被阻塞的工作階段** | `oneuptime.monitor.database.sessions.blocked` | 鎖與阻塞 | PostgreSQL, MySQL, SQL Server |
 | **鎖等待** | `oneuptime.monitor.database.locks.waiting` | 鎖與阻塞 | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 快取與 I/O
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **快取命中率** (%) | `oneuptime.monitor.database.cache.hit.percent` | 輸送量 | PostgreSQL, MySQL, SQL Server |
 | **磁碟讀取** | `oneuptime.monitor.database.disk.reads.total` | 輸送量 | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 儲存空間
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **資料庫大小** (位元組) | `oneuptime.monitor.database.size.bytes` | 儲存空間 | PostgreSQL, MySQL, SQL Server |
 | **寫入的臨時位元組** (位元組) | `oneuptime.monitor.database.temp.bytes.total` | 儲存空間 | PostgreSQL |
@@ -337,7 +337,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 複寫
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **已連線的副本** | `oneuptime.monitor.database.replica.count` | 複寫 | PostgreSQL, SQL Server |
 | **複寫延遲** (s) | `oneuptime.monitor.database.replication.lag.seconds` | 複寫 | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### 維護
 
-| 指標 | 序列 | Group | Engines |
+| 指標 | 序列 | 群組 | 引擎 |
 |---|---|---|---|
 | **已用交易 ID** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | 維護 | PostgreSQL |
 | **死元群組** | `oneuptime.monitor.database.dead.tuples` | 維護 | PostgreSQL |
@@ -416,7 +416,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 條件會依由上而下的順序評估，第一個符合的條件生效，所以請把警示條件放在前面，把健康條件放在最後。
 
-為離線條件附加一個值班政策，而由 **失敗的指標群組** 或 `Database Collection Error` 衍生的條件都保持為警示，不附加值班政策。
+為離線條件附加一個待命策略，而由 **失敗的指標群組** 或 `Database Collection Error` 衍生的條件都保持為警示，不附加待命策略。
 
 ## 注意事項
 

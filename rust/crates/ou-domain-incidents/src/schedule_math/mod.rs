@@ -359,7 +359,44 @@ pub struct LayerInput {
     pub holidays: Vec<HolidayDates>,
 }
 
+/// What a turn is asked about for: the on-call schedule it is in, and the on-call policy that
+/// pages it. An override meant for one of the two counts only where that one is asked about
+/// ([`UserOverrideRecord::applies_in`]), so whoever resolves a schedule says which one it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct OverrideContext<'a> {
+    /// The on-call schedule; `None` for a person whom a policy names itself, or through a team.
+    pub schedule_id: Option<&'a str>,
+    /// The on-call policy; `None` when it is asked for no policy in particular.
+    pub policy_id: Option<&'a str>,
+}
+
+impl<'a> OverrideContext<'a> {
+    /// A turn in the schedule `schedule_id`, for no policy in particular.
+    pub fn in_schedule(schedule_id: &'a str) -> Self {
+        Self {
+            schedule_id: Some(schedule_id),
+            policy_id: None,
+        }
+    }
+
+    /// A person whom the policy `policy_id` names itself, or through a team: no schedule.
+    pub fn of_policy(policy_id: Option<&'a str>) -> Self {
+        Self {
+            schedule_id: None,
+            policy_id,
+        }
+    }
+
+    /// The same turn, for the policy `policy_id`.
+    pub fn for_policy(self, policy_id: Option<&'a str>) -> Self {
+        Self { policy_id, ..self }
+    }
+}
+
 /// One user override (either named cover or skip when `route_alerts_to_user_id` is `None`).
+///
+/// It is for one on-call schedule, for one on-call policy, or - naming neither, a global
+/// override - for every policy. Never for both: the server and the database refuse one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UserOverrideRecord {
@@ -367,58 +404,80 @@ pub struct UserOverrideRecord {
     pub override_user_id: String,
     /// Replacement user (`None` or empty means **skip** override).
     pub route_alerts_to_user_id: Option<String>,
-    /// Optional policy scope (`None` means global override).
+    /// The one on-call policy it is for, if any.
     pub on_call_duty_policy_id: Option<String>,
+    /// The one on-call schedule it is for, if any: the person's turns in it, whichever policies
+    /// page it (#16273).
+    #[serde(default)]
+    pub on_call_duty_policy_schedule_id: Option<String>,
     /// Override start (UTC).
     pub starts_at: DateTime<Utc>,
     /// Override end (UTC).
     pub ends_at: DateTime<Utc>,
+    /// Whoever it names to cover has not joined the project, or has left it: nothing pages them, so
+    /// whoever is away keeps their turns, unless another override names somebody who can be paged
+    /// (#22214). The store says so as it reads the override.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cover_is_no_member: bool,
+}
+
+/// The id that an override names, when it names one: an empty id is none, as Node reads it.
+fn named(id: Option<&String>) -> Option<&str> {
+    id.map(String::as_str).filter(|id| !id.is_empty())
 }
 
 impl UserOverrideRecord {
     /// Returns `true` when this override is a skip (no replacement user): no id, or an
     /// empty one, as Node's `UserOverrideUtil.isSkip` (`!routeAlertsToUserId`) reads it.
     pub fn is_skip(&self) -> bool {
-        self.route_alerts_to_user_id
-            .as_deref()
-            .is_none_or(str::is_empty)
+        named(self.route_alerts_to_user_id.as_ref()).is_none()
     }
 
-    /// Precedence rank (`UserOverrideUtil.getPrecedence`, lower wins):
-    /// - `0`: Policy-scoped cover
-    /// - `1`: Policy-scoped skip
-    /// - `2`: Global cover
-    /// - `3`: Global skip
+    /// The on-call policy it is for, when it is for one.
+    pub fn policy_id(&self) -> Option<&str> {
+        named(self.on_call_duty_policy_id.as_ref())
+    }
+
+    /// The on-call schedule it is for, when it is for one.
+    pub fn schedule_id(&self) -> Option<&str> {
+        named(self.on_call_duty_policy_schedule_id.as_ref())
+    }
+
+    /// Precedence rank (`UserOverrideUtil.getPrecedence`, lower wins), the narrowest first:
+    /// - `0`: Cover on the schedule
+    /// - `1`: Skip on the schedule
+    /// - `2`: Cover on the policy
+    /// - `3`: Skip on the policy
+    /// - `4`: Global cover
+    /// - `5`: Global skip
     ///
-    /// Policy-scoped when it has a policy id that is not empty, as Node reads it.
+    /// The schedule's own comes before the policy's: it is about this very turn, while the
+    /// policy's is about whatever pages of the policy would reach the person. So who has a turn
+    /// that a schedule override is on is the same whichever policy pages it, and the schedule's
+    /// roster, calendar, feeds, reminders and hand-offs all say what paging does.
     pub fn precedence(&self) -> u8 {
-        let is_policy = self
-            .on_call_duty_policy_id
-            .as_deref()
-            .is_some_and(|s| !s.is_empty());
-        let is_skip = self.is_skip();
-        match (is_policy, is_skip) {
-            (true, false) => 0,
-            (true, true) => 1,
-            (false, false) => 2,
-            (false, true) => 3,
-        }
+        let scope = match (self.schedule_id(), self.policy_id()) {
+            (Some(_), _) => 0,
+            (None, Some(_)) => 2,
+            (None, None) => 4,
+        };
+        scope + u8::from(self.is_skip())
     }
 
-    /// Checks whether this override applies for `policy_id`:
-    /// - Policy-blind callers (`policy_id == None`) apply ONLY global overrides.
-    /// - Policy-scoped callers apply matching policy overrides AND global overrides.
+    /// Whether this override counts in `context`: a global one always does, and one on a
+    /// schedule or on a policy only where that very schedule or policy is asked about. So one on
+    /// a schedule never stands in for its person where a policy names them outright.
     ///
-    /// Ids - of policies here, of people wherever overrides are matched to turns - are
-    /// compared ignoring ASCII case, where Node compares them as they are: they are UUIDs,
+    /// Ids - of policies and schedules here, of people wherever overrides are matched to turns -
+    /// are compared ignoring ASCII case, where Node compares them as they are: they are UUIDs,
     /// which Postgres always hands Node in lower case, so this gives Node's answer for every
     /// id Node sees, and the same answer for one a caller holds in upper case.
-    pub fn applies_to_policy(&self, policy_id: Option<&str>) -> bool {
-        match (self.on_call_duty_policy_id.as_deref(), policy_id) {
-            (None | Some(""), _) => true,
-            (Some(ov_pid), Some(caller_pid)) => ov_pid.eq_ignore_ascii_case(caller_pid),
-            (Some(_), None) => false,
-        }
+    pub fn applies_in(&self, context: OverrideContext<'_>) -> bool {
+        let is_for = |named: Option<&str>, asked: Option<&str>| {
+            named.is_none_or(|id| asked.is_some_and(|asked| id.eq_ignore_ascii_case(asked)))
+        };
+        is_for(self.schedule_id(), context.schedule_id)
+            && is_for(self.policy_id(), context.policy_id)
     }
 }
 
@@ -430,7 +489,7 @@ pub struct OverrideMeta {
     pub original_user_id: String,
     /// Whether this rewrite came from a skip (`true`) or named cover (`false`).
     pub is_skip: bool,
-    /// Precedence rank (`0..=3`) of the winning override.
+    /// Precedence rank (`0..=5`) of the winning override.
     pub precedence: u8,
     /// The override's own start timestamp (UTC), not the split segment's (`overrideStartsAt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -438,9 +497,12 @@ pub struct OverrideMeta {
     /// The override's own end timestamp (UTC), not the split segment's (`overrideEndsAt`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub override_ends_at: Option<DateTime<Utc>>,
-    /// Policy scope of the winning override (`None` when global).
+    /// The policy the winning override is for (`None` when it is global, or for a schedule).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub on_call_duty_policy_id: Option<String>,
+    /// The schedule the winning override is for (`None` when it is global, or for a policy).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_call_duty_policy_schedule_id: Option<String>,
 }
 
 /// One resolved on-call schedule event slice.

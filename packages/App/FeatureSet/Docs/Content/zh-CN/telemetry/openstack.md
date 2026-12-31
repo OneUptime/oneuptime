@@ -24,11 +24,11 @@ OneUptime OpenStack 代理用于监控 OpenStack 云：它的服务和代理、H
 
 代理由两个固定版本的上游程序及其配置组成，运行在同一台机器上：[openstack-exporter](https://github.com/openstack-exporter/openstack-exporter) 读取云的 API 并将其转换为 `openstack_*` 序列，OpenTelemetry Collector 每次向它请求一个 OpenStack 服务，为每个序列标记其所属的云和区域，再发送到 OneUptime。除非你添加会读取日志的可选[日志配置档](#服务日志)，否则控制器或计算节点上不会运行任何东西。
 
-```mermaid title="From a cloud to OneUptime"
+```mermaid title="从云到 OneUptime"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"]
-    exporter["openstack-exporter"] -->|"reads with<br/>your credential"| apis
-    collector["Collector"] -->|"one service at a time,<br/>every 2 or 5 minutes"| exporter
+    exporter["openstack-exporter"] -->|"使用你的凭据<br/>读取"| apis
+    collector["Collector"] -->|"一次一个服务，<br/>每 2 或 5 分钟"| exporter
     collector -->|"OTLP"| oneuptime["OneUptime"]
 ```
 
@@ -134,7 +134,7 @@ OpenStack 没有全局只读角色，这是监控它最困难的一点：
 选择你选定的级别。每个级别都会创建一个应用凭据，并输出一个 `id` 和一个 `secret`：secret 只显示一次。请给它设置过期时间，并且绝不要使用 `--unrestricted`，它会让该凭据能够创建更多凭据。
 
 :::tabs
-@tab Level 1: Full view
+@tab 级别 1：完整视图
 以 admin 身份，为代理创建一个项目和一个账户：
 
 ```bash
@@ -198,7 +198,7 @@ service_type = compute
 Keystone 不需要任何设置。在规则调整完成、`service_type` 设置好并重启 API 之后，在我们记录的每个版本上，每次读取都返回 `200`，每次写入都返回 `401`。exporter 得到的内容与 admin 相同，只是有意不包含 Keystone 的用户和组。对于云可能没有运行的服务同样如此：在 DevStack 上的记录显示，对 exporter 读取的每个服务，级别 1 得到的序列与 admin 凭据相同，且每次写入都返回 `401`。
 
 如果你不愿做这项更改，可以不带 `--access-rules` 创建同样的凭据：即普通的 admin 应用凭据。它可以正常工作，但也可以写入，所以诊断脚本会将其标记为这种凭据。
-@tab Level 2: Infrastructure only
+@tab 级别 2：仅基础设施
 以 admin 身份，创建角色、一个不含任何内容且配额为零的项目，以及一个账户：
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 在 Cinder 的 `enforce_new_defaults` 关闭的云上，为了查看某个真实项目的卷和路由器而把该角色加到该项目上，也会让该账户能在那里写入。当凭据所在的项目中有内容时，诊断脚本会发出警告。
-@tab Level 3: Project view
+@tab 级别 3：项目视图
 给一个账户授予该项目上的普通 `reader` 角色，然后以该账户登录到该项目，创建凭据：
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab 不使用 Docker
 在 systemd 235 或更高版本、glibc 2.34 或更高版本的 Linux（x86_64 或 arm64）上，安装脚本会把同样这两个程序的上游发行版作为 systemd 服务运行。RHEL 8 及其相近发行版的 glibc 较旧，exporter 的发行版无法在其上运行：脚本会说明这一点并且不做任何更改，所以在那里请使用 Docker。
 
 ```bash
@@ -348,15 +348,11 @@ Everything is ready. Begin running and processing data.
 
 云的 **概览** 会告诉你它的数据是否已到达 OneUptime、首先需要关注什么，以及每个服务的状况：
 
-![OpenStack 云的概览：数据是否已连接、它所报告内容的数量、需要关注的失败实例和卷，以及它的 API、Hypervisor、vCPU、内存和存储](/docs/static/images/OpenStackCloudOverview.png)
+![OpenStack 云概览的顶部：已连接但不健康，显示各项数量以及需要关注的内容，最紧急的排在最前](screen:openstack-cloud-overview)
 
-**Hypervisor** 显示 Nova 和 Placement 在每台计算主机上承诺了什么：
+**Hypervisor** 列出每台计算主机，包括其状态、聚合和区域，以及 Nova 和 Placement 在其上承诺的 vCPU、内存和磁盘。
 
-![Hypervisor 页面列出一台计算主机，包括其状态、其上分配的 vCPU、内存和磁盘、它的聚合以及所属区域](/docs/static/images/OpenStackHypervisors.png)
-
-**实例** 列出每个实例，包括以 Nova 自己的用语表示的状态、所属项目、规格和 Hypervisor：
-
-![实例页面列出五个实例及其状态、项目、规格、Hypervisor 和区域，其中一个处于 ERROR，另一个处于 SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**实例** 列出每个实例，包括以 Nova 自己的用语表示的状态、所属项目、规格和 Hypervisor。
 
 ## 环境变量
 
@@ -737,9 +733,9 @@ OneUptime 在它们到达时把两者转换成同一组序列，与原始序列�
 
 当部分超过 5,000 个时，地图读取的是已失败的内容及其连带影响，而不是全部，它会在失败的主机上打开，并说明它省略了什么。**需要关注** 会把它缩小到其余的全部内容。[基础设施](/docs/telemetry/topology)会把云与你的主机和集群并排绘制。
 
-当主机上的 `nova-compute` 停止时，该主机会变红，其下是它的实例，页面会统计未解决的事件和警报：
+当主机上的 `nova-compute` 停止时，**需要关注** 会以红色显示该主机及其实例，并显示已停止的服务：
 
-![nova-compute 已停止的拓扑页面：主机为红色并显示为宕机，其下的实例需要关注，并且有一个事件和一个警报未解决](/docs/static/images/OpenStackTopologyComputeDown.png)
+![缩小到“需要关注”的拓扑页面：主机为红色且已宕机，其实例需要关注，nova-compute 也已停止](screen:openstack-topology-compute-down)
 
 某个部分的爆炸半径是它连带影响的内容，按数量和项目统计：
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helm 的 Nova chart 已经把两者设为 1，并通过 Pod 来扩展。
 
 ### 追踪请求
-
-![云的追踪页面：上一个 span 何时到达、哪些服务已出现在追踪中而哪些没有，以及在这朵云上对请求签名的命令](/docs/static/images/OpenStackTraces.png)
 
 你的云的 **追踪** 页面上的 **追踪请求** 提供了适用于这朵云的命令。它们会在不回显的情况下询问你的密钥，这样可以避免它进入你 shell 的历史记录和机器的进程列表：
 

@@ -146,7 +146,7 @@ Abaixo de alguns campos, o formulário acrescenta uma linha de ajuda para o prov
 
 Quando você salva uma nova variável OAuth 2.0, o OneUptime obtém o primeiro token dela na hora e diz o que o provedor respondeu. Um erro de digitação no secret ou na URL aparece nesse momento, não horas depois em uma execução com falha. Obter um token grava na variável, então isso exige permissão para editar variáveis de workflow; se você pode criar variáveis mas não editá-las, a primeira execução de workflow que usar a variável obtém o token dela.
 
-A página da variável (clique em **Ver** na linha dela) tem um cartão **Configurações do OAuth 2.0**. **Editar definições** percorre as mesmas etapas **Provedor** (URL do token), **Credenciais** (client ID) e **Avançado** (escopo, parâmetros adicionais, autenticação do cliente). **Próximo** avança e **Salvar alterações** fica na última etapa. Todas as etapas já vêm preenchidas, então a lista de etapas ao lado do formulário abre qualquer uma delas: altere uma configuração na etapa dela, depois abra a última etapa e salve. O tipo de concessão fica fixo depois de salvo. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar a URL do token faz com que ela seja pedida novamente.
+A página da variável (clique em **Ver** na linha dela) tem um cartão **Configurações do OAuth 2.0**. **Editar configurações** percorre as mesmas etapas **Provedor** (URL do token), **Credenciais** (client ID) e **Avançado** (escopo, parâmetros adicionais, autenticação do cliente). **Próximo** avança e **Salvar alterações** fica na última etapa. Todas as etapas já vêm preenchidas, então a lista de etapas ao lado do formulário abre qualquer uma delas: altere uma configuração na etapa dela, depois abra a última etapa e salve. O tipo de concessão fica fixo depois de salvo. Uma credencial salva só é enviada para o endereço para o qual foi informada: alterar a URL do token faz com que ela seja pedida novamente.
 
 ### O cartão Token de acesso
 
@@ -225,7 +225,7 @@ Dentro de um campo de texto, você pode repetir um trecho de texto para cada ite
 
 Por exemplo, este **Texto da mensagem** lista todos os alertas que um webhook enviou:
 
-```text title="Message Text"
+```text title="Texto da mensagem"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Se a credencial for um token de acesso OAuth 2.0, você não precisa montar nada
 
 Envie `PUT /api/workflow-variable/<variable-id>` com um cabeçalho `ApiKey` e — esta é a parte em que as pessoas tropeçam — os campos que você quer alterar **dentro de um objeto `data`**:
 
-```json title="Request Body"
+```json title="Corpo da Requisição"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

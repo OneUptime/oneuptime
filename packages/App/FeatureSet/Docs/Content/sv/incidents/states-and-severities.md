@@ -66,8 +66,8 @@ Tre tillstånd skapas med projektet, i den här ordningen. Skapandet är idempot
 | Flagga                | Syfte                                                                                                                                                                                                |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `isCreatedState`      | Tillståndet som en incident får när ingen har valt något — utom när projektet låter incidenter som deklareras för hand börja som bekräftade och ingen jourpolicy larmar för en sådan incident: se [Incidenter som deklareras för hand](#incidenter-som-deklareras-för-hand). Har inget tillstånd i projektet den här flaggan misslyckas skapandet av en incident med ett fel som ber dig lägga till ett skapandetillstånd för incidenter från inställningarna. |
-| `isAcknowledgedState` | Markerar projektets bekräftade tillstånd: det som **Bekräfta** flyttar en incident till och som nyckeltalsrutan för bekräftelse är uppkallad efter. En incident i det, i ett senare tillstånd, eller löst, är bekräftad — **Bekräfta** erbjuds inte längre för den, jouren slutar larma för den, och dess SLA markeras som besvarad. |
-| `isResolvedState`     | Markerar projektets lösta tillstånd: det som **Lös** flyttar en incident till och som nyckeltalsrutan för lösning visar. En incident i det, eller i ett senare tillstånd, är löst — den försvinner från **Aktiva incidenter** och från den aktiva delen av en statussida, och dess SLA markeras som löst. |
+| `isAcknowledgedState` | Markerar projektets bekräftade tillstånd: det som **Bekräfta** flyttar en incident till. En incident i det, i ett senare tillstånd, eller löst, är bekräftad — **Bekräfta** erbjuds inte längre för den, jouren slutar larma för den, och dess SLA markeras som besvarad. |
+| `isResolvedState`     | Markerar projektets lösta tillstånd: det som **Lös** flyttar en incident till. En incident i det, eller i ett senare tillstånd, är löst — den försvinner från **Aktiva incidenter** och från den aktiva delen av en statussida, och dess SLA markeras som löst. |
 
 Ett projekt har ett tillstånd med varje flagga. De tre tillstånden med flaggor har märket **Inbyggd** på inställningssidan; håll muspekaren över det (eller tabba till det) för att läsa vad OneUptime gör med tillståndet. De kan byta namn och färg och dras, men:
 
@@ -75,7 +75,7 @@ Ett projekt har ett tillstånd med varje flagga. De tre tillstånden med flaggor
 - **De kan inte tas bort.** Deras **Ta bort** finns kvar i radens meny, låst, med orsaken. En massborttagning hoppar över dem och nämner dem som inte borttagna. API:t vägrar också att ta bort ett projekts sista skapande-, bekräftade eller lösta tillstånd.
 - **De behåller sin flagga, och inget annat tillstånd får den.** En ändring som skickas genom API:t, Terraform eller ett arbetsflöde och som skulle ta bort flaggan, eller även ge den till ett annat tillstånd, avvisas med orsaken: byt i stället namn på tillståndet med flaggan. I ett projekt som sedan tidigare har två tillstånd med samma flagga gäller det första i ordningen. Båda kan fortfarande byta namn och färg och flyttas, och flaggan kan tas bort från ett av dem.
 
-Eftersom gränssnittet läser tillståndsnamn dynamiskt ändrar ett namnbyte det du ser överallt — nyckeltalsrutorna (**Bekräftad efter** och **Löst efter** med de förskapade namnen), bekräftelsen **Markera incident som …** för ett eget tillstånd och märket i listan över incidenter följer alla namnet som du gav raden.
+Eftersom gränssnittet läser tillståndsnamn dynamiskt ändrar ett namnbyte det du ser överallt — raden av tillstånd i en incidents rubrik, bekräftelsen **Markera incident som …** för ett eget tillstånd och märket i listan över incidenter följer alla namnet som du gav raden.
 
 ## Incidenter som deklareras för hand
 
@@ -124,6 +124,7 @@ Dra en rad i dess grepp för att flytta den. Den nya ordningen sparas när du sl
 | **Namn**        | Ja            | Minst två tecken. Platshållaren föreslår något i stil med "Investigating".                                                                                                                                                                                     |
 | **Beskrivning** | Nej           | Fri text som förklarar när en incident står i det här tillståndet.                                                                                                                                                                                             |
 | **Färg**        | Ja            | Redan vald när formuläret öppnas: en färg som inget av tillstånden i listan använder än, så att ett nytt tillstånd aldrig får samma röda färg som det ovanför. Välj en annan från raden med namngivna färger (Röd, Orange, Limegrön, Grön, Blågrön, Blå, Indigo, Lila, Magenta, Rosa), eller använd **Anpassad färg** för en exakt varumärkesfärg som `#fd625e`. |
+| **Endast för incidenter med dessa etiketter** | Nej | Under **Fler fält**, för ett tillstånd som du har lagt till. Med etiketter erbjuds tillståndet bara på incidenter som har en av dem; tomt erbjuds det på alla incidenter. Se [Begränsa ett tillstånd till vissa incidenter](#begränsa-ett-tillstånd-till-vissa-incidenter). |
 
 Färgen färgar tillståndets märke och pricken före dess namn i varje tillståndsväljare: deklarations- och mallformulären, massåtgärden **Ändra tillstånd**, rubrikens tillståndsmeny och villkoren i regler och filter. Var och en av de väljarna visar tillstånden i den ordning som den här sidan sätter dem i.
 
@@ -131,13 +132,36 @@ Du kan inte sätta de tre flaggorna från det här formuläret — de hör till 
 
 - **Var det står avgör vad det räknas som.** Kolumnen **Räknas som** visar det och ändras medan du drar: ovanför det bekräftade tillståndet är en incident i det **Inte bekräftad**; från det bekräftade tillståndet och nedåt räknas den som **Bekräftad**, så jourpolicyerna slutar eskalera den; från det lösta tillståndet och nedåt räknas den som **Löst**, så statussidor slutar visa den som aktiv.
 - **Ovanför det lösta tillståndet håller det incidenten aktiv.** **Aktiva incidenter** innehåller incidenterna vars aktuella tillstånd står ovanför det lösta tillståndet, så ett tillstånd som du lägger till där håller incidenten kvar i den aktiva listan och i räknaren i sidofältet. Ett tillstånd som har dragits under det lösta tillståndet räknas som löst överallt — i de aktiva listorna, på statussidor, i påminnelser och för SLA:n — och att flytta en incident in i det från **Löst** är inte en andra lösning.
-- **Du flyttar in en incident i det från rubrikens meny.** Rubrikens knappar är bara **Bekräfta** och **Lös**; ett eget tillstånd finns under **Ändra tillstånd till** i menyn **⋯** bredvid dem, som visar varje tillstånd efter det aktuella. Dess bekräftelse heter **Markera incident som `<state name>`**, med en skicka-knapp **Markera som `<state name>`**.
+- **Du flyttar in en incident i det från rubriken.** När en incident är bekräftad är rubrikens huvudknapp nästa tillstånd i din ordning, så ett eget tillstånd ovanför det lösta visas som **Markera som `<state name>`**, med **Lös** bredvid. Pilen på huvudknappen visar varje annat tillstånd efter det aktuella, under **Ändra tillstånd till**. Bekräftelsen heter **Markera incident som `<state name>`**, med en skicka-knapp **Markera som `<state name>`**.
 
 > [!TIP]
 > En vanlig form är ett lindringssteg mellan det bekräftade och det lösta tillståndet — skapa "Mitigated", så hamnar det precis ovanför **Löst**, efter **Bekräftad**, och räknas som bekräftat. För ett triagesteg innan någon har bekräftat incidenten drar du det ovanför **Bekräftad**.
 
 > [!NOTE]
 > På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra incidentstatusar och allvarlighetsgrader. Alla planer kan läsa dem, använda dem och ta bort dem som du har lagt till.
+
+## Begränsa ett tillstånd till vissa incidenter
+
+Vissa steg hör till ett enda slags incident: "Myndigheten underrättad" betyder något för en dataläcka, och ingenting för en långsam sida. Ge ett sådant tillstånd en etikett, så erbjuds det bara på incidenter som har den etiketten.
+
+:::steps
+### Sätt etikett på incidenterna
+
+Den som deklarerar incidenten kan välja etiketten, eller så lägger en regel till den: under **Incidenter → Regler → Etikettregler** kan en regel matcha en incident på dess rubrik, dess allvarlighetsgrad, dess monitorer, deras etiketter eller deras **Monitortyp**. Se [Etikett- och ägarregler](/docs/configuration/label-and-owner-rules).
+
+### Ge tillståndet etiketten
+
+Gå till **Incidenter → Inställningar → Statusar och allvarlighetsgrad → Incidentstatus** och redigera tillståndet. Välj under **Fler fält** etiketten i **Endast för incidenter med dessa etiketter**; av flera etiketter behöver en incident bara en. Listan visar nu kolumnen **Erbjuds på** med varje tillstånds etiketter, eller **Alla incidenter** för ett tillstånd utan några.
+:::
+
+En incident utan etiketten erbjuds inte längre tillståndet: inte av knapparna och förloppsindikatorn på dess sida, inte av **Ändra tillstånd** i listan, inte på dess tidslinje och inte i Slack, Microsoft Teams, Mattermost eller mobilappen. En massändring lämnar en sådan incident som den är och säger varför. När du deklarerar en incident erbjuder **Inledande tillstånd** tillståndet så snart du har valt etiketten.
+
+- **De inbyggda tillstånden gäller alla incidenter.** Att bekräfta och lösa, för hand eller automatiskt, fungerar från alla tillstånd.
+- **En incident stannar i det tillstånd den är i**, även om den förlorar etiketten, och går vidare därifrån.
+- **Filter listar fortfarande alla tillstånd**, så att du kan hitta incidenterna i vart och ett av dem.
+- **En episod går efter sina egna etiketter**, som en regel på fliken **Episodregler** kan lägga till. Dess incidenter flyttas med den, vilka etiketter de än har.
+- **Tar du bort etiketten** försvinner den även från tillståndet. Ett tillstånd som blir utan etiketter erbjuds på alla incidenter igen.
+- **Etiketterna avgör vad som erbjuds, inte vad som är tillåtet.** API:et, Terraform och arbetsflöden kan flytta en incident till vilket senare tillstånd som helst. I API:et är etiketterna tillståndets `onlyForLabels`.
 
 ## Ordningen är en verklig begränsning, inte en visningspreferens
 
@@ -204,13 +228,13 @@ Det finns fem sätt som en incident byter tillstånd på:
 
 | Sätt                | Var                                                                                         | Vad det frågar efter                                                                                                                                                                                         |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knappar i rubriken** | Incidentens rubrik: **Bekräfta** och **Lös**, och **Ändra tillstånd till** i dess meny **⋯**  | En kort bekräftelse — **Bekräfta incident** eller **Lös incident** — med **Meddela statussideprenumeranter** och, hopfällt under **Lägg till en offentlig anteckning**, den valfria **Offentlig anteckning** med väljaren **Välj anteckningsmall** (när projektet har anteckningsmallar). En lösning fäller även ihop en valfri rotorsak under **Lägg till rotorsaken**. |
+| **Knappar i rubriken** | Incidentens rubrik: **Bekräfta**, **Markera som `<state name>`** och **Lös**, och **Ändra tillstånd till** under pilen på huvudknappen | En kort bekräftelse — **Bekräfta incident** eller **Lös incident** — med **Meddela statussideprenumeranter** och, hopfällt under **Lägg till en offentlig anteckning**, den valfria **Offentlig anteckning** med väljaren **Välj anteckningsmall** (när projektet har anteckningsmallar). En lösning fäller även ihop en valfri rotorsak under **Lägg till rotorsaken**. |
 | **Tillståndstidslinje** | **Tillståndstidslinje** i incidentens sidomeny                                          | En rad som läggs till för hand, med **Incidentstatus**, **Börjar den** och **Meddela statussideprenumeranter**.                                                                                             |
 | **Rad i listan** | Menyn **⋯** på en incidents rad i listan över incidenter: **Bekräfta**, **Lös** och **Ändra tillstånd** | Bekräftelsen från sidhuvudet, med incidentens namn. En incident som en annan ändring har flyttat under tiden lämnas som den är, och dialogen säger varför. Den frågar inte efter rotorsaken. |
 | **Massändring**     | **Bekräfta**, **Lös** eller **Ändra tillstånd** på ett urval i listan över incidenter                                   | En sida med tillståndet, **Meddela statussideprenumeranter** och samma hopfällda **Lägg till en offentlig anteckning**.                                                                                     |
 | **Automatiskt**     | Ett monitorkriterium eller din egen kod                                                     | Ett kriterium med **Lös incident automatiskt** påslaget löser sin incident när kriteriet inte längre uppfylls. API:t ändrar tillståndet genom att skapa en rad på `/api/incident-state-timeline`.            |
 
-Står det aktuella tillståndet före det bekräftade tillståndet erbjuder rubriken **Bekräfta** och **Lös**; står det mellan de två, bara **Lös**. Bekräftelse stoppar också all eskalering från jouren för incidenten. Den som med sin roll inte får ändra incidentens tillstånd ser knapparna låsta och ingen meny med andra tillstånd: pekar du på en nämner den behörigheterna som skulle tillåta det.
+Står det aktuella tillståndet före det bekräftade tillståndet erbjuder rubriken **Bekräfta** och **Lös**. Efter det är huvudknappen nästa tillstånd i din ordning, med **Lös** bredvid, eller bara **Lös** när inget annat tillstånd kommer först. Bekräftelse stoppar också all eskalering från jouren för incidenten. Den som med sin roll inte får ändra incidentens tillstånd ser knapparna låsta och ingen meny med andra tillstånd: pekar du på en nämner den behörigheterna som skulle tillåta det.
 
 Var och en av dem skriver en tidslinjerad. En tillståndsändring gör också några saker som du inte behöver be om: den skriver en post i incidentens flöde, tilldelar en Incidentansvarig om incidenten inte har någon än, och uppdaterar SLA-klockan. Att öppna en löst incident igen startar en ny SLA-post från tidpunkten då den öppnades igen.
 
@@ -221,8 +245,9 @@ En incident är bekräftad från det ögonblick den går in i ditt bekräftade t
 - **Bekräfta erbjuds inte längre.** Inte i incidentens rubrik, inte i mobilappen (dess knapp och dess svepning), inte i Slack eller Microsoft Teams och inte via `acknowledge_incident` på OneUptime MCP-servern. Att bekräfta den ändå — från en larmsida, Slack eller Teams — flyttar den inte uppåt i listan igen: svaret säger vem som kom först och när, till exempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Jouren slutar larma för den.** En jourhavande som bekräftar sitt larm efter att en kollega har bekräftat incidenten, eller flyttat den vidare, får sitt larm bekräftat, och incidenten stannar där den är.
 - **SLA:n markeras som besvarad** vid den första sådana flytten; att gå vidare genom senare tillstånd behåller den tidpunkten.
-- **Tiden till bekräftelse löper till den första flytten** — nyckeltalsrutan på incidentens **Översikt**, mätvärdet **Time to Acknowledge**, en mätning som slutar när **Incidenten bekräftas**, och MTTA i sammanfattningarna i Slack och Microsoft Teams. En incident som gick direkt från **Identifierad** till **Investigating** bekräftades då; en som löstes direkt bekräftades när den löstes.
+- **Tiden till bekräftelse löper till den första flytten** — tiden under det tillståndet i incidentens rubrik, mätvärdet **Time to Acknowledge**, en mätning som slutar när **Incidenten bekräftas**, och MTTA i sammanfattningarna i Slack och Microsoft Teams. En incident som gick direkt från **Identifierad** till **Investigating** bekräftades då; en som löstes direkt bekräftades när den löstes.
 - **Ett filter Bekräftad** — på en instrumentpanels widget med en incidentlista till exempel — visar incidenterna i ditt bekräftade tillstånd och i varje senare tillstånd, fram till löst.
+- **Incidentlistan säger vem som bekräftade den**, i kolumnen **Bekräftad av** eller, där listan inte har plats för den, under incidentens tillstånd: den som gjorde den första flytten, från instrumentpanelen, mobilappen, ett larm, Slack eller Microsoft Teams. En API-nyckel, ett arbetsflöde eller OneUptime självt nämns som just det. En incident som löstes innan någon bekräftade den nämner personen som löste den, eller ingen när det inte var en person, och en som är öppen igen nämner ingen. Filtret **Bekräftad av** ovanför listan hittar de incidenter som en person har bekräftat.
 
 Larm och episoder följer samma regel, med dina larmtillstånd.
 
@@ -269,7 +294,7 @@ Posten i sidomenyn har ett rött märke med en räknare som använder samma frå
 
 Den praktiska följden: ett eget tillstånd som du lägger till ovanför det lösta tillståndet håller incidenter kvar i den här listan — "Mitigated" är inte "klart" — och ett som du placerar efter det tar ut dem, som det lösta tillståndet gör. Larm och episoder följer samma regel med sina egna tillstånd, och räknarna i sidomenyn, påminnelserna, statussidorna och mobilappen läser alla den.
 
-**Alla projekt**, överst i den här listan när du tillhör mer än ett projekt, öppnar den för alla projekt du tillhör på en gång, med varje incidents projekt bredvid. Aviseringsklockan och **Aktiva incidenter** i kommandopaletten öppnar den också. Varje projekts incidenter följer projektets egna tillstånd, varje incident öppnas i sitt eget projekt, och du ser det du kunde se i det projektet: ingenting från ett projekt där din roll inte får läsa incidenter, eller som kräver enkel inloggning tills du loggar in med den, och en privat incident bara om den ägs av dig eller ett av dina team. **Inte bekräftad** begränsar listan till de incidenter som fortfarande är i sitt projekts skapandetillstånd. Det är dem klockan räknar, och den öppnar listan på dem.
+**Alla projekt**, överst i den här listan när du tillhör mer än ett projekt, öppnar den för alla projekt du tillhör på en gång, med varje incidents projekt bredvid. Aviseringsklockan och **Aktiva incidenter** i kommandopaletten öppnar den också. Varje projekts incidenter följer projektets egna tillstånd, varje incident öppnas i sitt eget projekt, och du ser det du kunde se i det projektet: ingenting från ett projekt där din roll inte får läsa incidenter, eller som kräver enkel inloggning tills du loggar in med den, och en privat incident bara om den ägs av dig eller ett av dina team. **Inte bekräftad** begränsar listan till de incidenter som fortfarande är i sitt projekts skapandetillstånd. **Väntar på dig** och **Väntar på andra** delar upp dem efter vem som ska ta hand om dem, som klockan gör: se [Vad klockan räknar](/docs/introduction/home#vad-klockan-räknar).
 
 ## Meddela statussidans prenumeranter om en tillståndsändring
 

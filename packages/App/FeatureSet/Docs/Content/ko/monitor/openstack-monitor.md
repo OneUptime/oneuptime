@@ -216,11 +216,7 @@ OneUptime은 흔한 OpenStack 문제를 위한 템플릿 120개를 제공하며,
 
 `nova-compute`가 중지되면 클라우드의 **서비스** 페이지에서 해당 행이 몇 분 안에 중단으로 바뀝니다.
 
-![호스트의 nova-compute가 10분 동안 중단되어 있고 다른 모든 서비스와 API는 가동 중인 서비스 페이지](/docs/static/images/OpenStackServicesComputeDown.png)
-
 이 상태가 템플릿의 윈도우 전체에 걸쳐 지속되면 **Compute Service Down**이 호스트 이름이 담긴 인시던트 하나를 열고, 서비스가 복구되면 저절로 해결됩니다.
-
-![Compute Service Down 템플릿의 인시던트: 호스트, 서비스, 지역이 표시되고 발생한 일이 설명되며, 영향받는 리소스 아래에 모니터와 클라우드가 있음](/docs/static/images/OpenStackIncidentComputeDown.png)
 
 ### 서비스가 알려 주는 것
 

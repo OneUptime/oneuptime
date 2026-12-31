@@ -250,7 +250,7 @@ describe("compose.quickstart.yml's Rust services use their image entrypoints and
     expect(quickstart.services["global-runner"].environment).toEqual(
       expect.objectContaining({
         ONEUPTIME_RUNNER_KEY_FILE:
-          "/run/oneuptime-agent-secrets/GLOBAL_RUNNER_KEY",
+          "/run/oneuptime-runner-secrets/GLOBAL_RUNNER_KEY",
       }),
     );
   });

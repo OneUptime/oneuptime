@@ -7,7 +7,17 @@
 use super::execution::{is_project_member, why_over};
 use super::*;
 use crate::live_notifications::{sent_right_now, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
+#[cfg(test)]
+use crate::policy_runs::page_endings::{acknowledged_reason, deleted_reason, resolved_reason};
 use ou_runtime::job_failures::one_failed;
+
+/// Why a notification is not sent again, after "because". One whose page is over says why that is
+/// ([`because_over`]).
+const PAGE_IS_DELETED: &str = "the page was deleted";
+const PAGE_IS_ANSWERED: &str = "the page was answered";
+const PAGE_IS_ABOUT_NOTHING: &str = "the page names no incident, alert or episode";
+const PERSON_LEFT: &str = "the person is no longer a member of the project";
+const OUT_OF_TIME: &str = "OneUptime tried for a day";
 
 /// How long a notification is tried.
 pub(super) const TRIED_FOR_HOURS: i32 = 24;
@@ -155,7 +165,11 @@ fn waiting_of(row: &PgRow) -> Result<Waiting, sqlx::Error> {
     })
 }
 
-async fn read_pages(pool: &PgPool, ids: &[Uuid]) -> Result<HashMap<Uuid, PgRow>, sqlx::Error> {
+/// The pages `ids`, each with its run.
+pub(super) async fn read_pages(
+    pool: &PgPool,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, PgRow>, sqlx::Error> {
     sqlx::query(sqlx::AssertSqlSafe(format!(
         r#"{PAGE_WITH_ITS_RUN} AND u."_id" = ANY($1)"#
     )))
@@ -178,14 +192,14 @@ async fn look_after(
     let worked = async {
         let ctx = page.and_then(|row| PendingLogCtx::from_row(row, page_id, Utc::now()));
         let why_not = match &ctx {
-            Some(ctx) => why_not_needed(deps, ctx).await?,
-            None => Some("the page was deleted".to_string()),
+            Some(ctx) => why_not_needed(deps.pool, ctx).await?,
+            None => Some(PAGE_IS_DELETED.to_string()),
         };
         let mut again = Vec::new();
         for one in waiting {
             let because = match &why_not {
                 Some(because) => because.as_str(),
-                None if one.is_out_of_time => "OneUptime tried for a day",
+                None if one.is_out_of_time => OUT_OF_TIME,
                 None => {
                     again.push(one.due.clone());
                     continue;
@@ -215,33 +229,68 @@ async fn look_after(
     report
 }
 
-/// Why nobody needs the notifications of a page any more; none while somebody does.
-async fn why_not_needed(
-    deps: &UserOnCallPendingDeps<'_>,
-    ctx: &PendingLogCtx,
-) -> Result<Option<String>, sqlx::Error> {
-    let is_answered = ctx.acknowledged_at.is_some()
+/// Whether the person of a page acknowledged or escalated it.
+pub(super) fn is_answered(ctx: &PendingLogCtx) -> bool {
+    ctx.acknowledged_at.is_some()
         || matches!(
             parse_page_status(&ctx.status_str),
             UserOnCallPageStatus::Acknowledged
                 | UserOnCallPageStatus::Escalated
                 | UserOnCallPageStatus::PassedOn
-        );
-    if is_answered {
-        return Ok(Some("the page was answered".to_string()));
+        )
+}
+
+/// Why nobody needs the notifications of a page any more; none while somebody does.
+async fn why_not_needed(pool: &PgPool, ctx: &PendingLogCtx) -> Result<Option<String>, sqlx::Error> {
+    if is_answered(ctx) {
+        return Ok(Some(PAGE_IS_ANSWERED.to_string()));
     }
-    if !is_project_member(deps.pool, ctx).await? {
-        let why = "the person is no longer a member of the project";
-        return Ok(Some(why.to_string()));
+    if !is_project_member(pool, ctx).await? {
+        return Ok(Some(PERSON_LEFT.to_string()));
     }
     let Some((kind, record)) = ctx.record_ref() else {
-        let why = "the page names no incident, alert or episode";
-        return Ok(Some(why.to_string()));
+        return Ok(Some(PAGE_IS_ABOUT_NOTHING.to_string()));
     };
-    let lifecycle = record_lifecycle_state(deps.pool, ctx.project_id, kind, record).await?;
-    let reason = why_over(ctx, kind, lifecycle);
-    Ok(reason.map(|reason| match reason.strip_prefix(kind.noun()) {
-        Some(_) => format!("the {reason}"),
-        None => reason,
-    }))
+    let lifecycle = record_lifecycle_state(pool, ctx.project_id, kind, record).await?;
+    Ok(why_over(ctx, kind, lifecycle).map(|reason| because_over(kind, reason)))
+}
+
+/// The `reason` a page is over ([`why_over`]), after "because": "the incident is resolved".
+fn because_over(kind: PendingRecordKind, reason: String) -> String {
+    if reason.starts_with(kind.noun()) {
+        format!("the {reason}")
+    } else {
+        reason
+    }
+}
+
+/// Every reason not to send a notification again, for the test of what the Dashboard reads
+/// (`escalation/log_lines_tests.rs`).
+#[cfg(test)]
+pub(crate) fn every_because() -> Vec<String> {
+    let mut all = [
+        PAGE_IS_DELETED,
+        PAGE_IS_ANSWERED,
+        PAGE_IS_ABOUT_NOTHING,
+        PERSON_LEFT,
+        OUT_OF_TIME,
+    ]
+    .map(str::to_string)
+    .to_vec();
+    all.extend([0, 1].map(|page_again| {
+        because_over(
+            PendingRecordKind::Incident,
+            answered_reason(page_again).to_string(),
+        )
+    }));
+    for kind in [
+        PendingRecordKind::Incident,
+        PendingRecordKind::Alert,
+        PendingRecordKind::IncidentEpisode,
+        PendingRecordKind::AlertEpisode,
+    ] {
+        let over = [deleted_reason, resolved_reason, acknowledged_reason];
+        all.extend(over.map(|reason| because_over(kind, reason(kind.noun()))));
+    }
+    all
 }

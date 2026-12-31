@@ -266,7 +266,7 @@ Conflicting Monitor references were provided. monitorId and monitor are names fo
 
 #### 其他记录已在使用的名称
 
-团队、标签、值班策略和值班计划在项目中各自拥有独一无二的名称，不区分大小写和空格：`Primary`、` primary` 和 `PRIMARY` 是同一个名称。以同类其他记录已有的名称创建记录，或通过更新重命名为这样的名称，都会被拒绝，并返回一个说明此情况的 `400`：
+团队、标签、值班策略和值班排班在项目中各自拥有独一无二的名称，不区分大小写和空格：`Primary`、` primary` 和 `PRIMARY` 是同一个名称。以同类其他记录已有的名称创建记录，或通过更新重命名为这样的名称，都会被拒绝，并返回一个说明此情况的 `400`：
 
 ```text
 There is already an on-call policy called Primary in this project. Pick another name.
@@ -285,7 +285,7 @@ Incident Severity with the same name already exists.
 
 每个这类拒绝还包含 `takenById`，即占用该名称的记录的 ID，前提是你的密钥可以读取该记录，这样程序就可以直接打开该记录，或将其导入 Terraform，而不必去查找它。对于你的密钥无法读取的记录，拒绝只会说明该名称已被占用。
 
-以任意大小写再次发送记录自身名称的更新不算重命名，因此此前同名的记录仍然可以修改，也可以重命名以区分开来，但绝不能改成其他记录的名称。对于团队、标签、值班策略和值班计划，`GET /api/shared-names/team`（或 `label`、`on-call-policy`、`on-call-schedule`）会回答哪些记录同名：`{"groups": [["<id>", "<id>"]]}`，每个分组是名称读起来相同的记录中你的密钥可以读取的那些记录的 ID。已归档的标签和值班策略不计在内。
+以任意大小写再次发送记录自身名称的更新不算重命名，因此此前同名的记录仍然可以修改，也可以重命名以区分开来，但绝不能改成其他记录的名称。对于团队、标签、值班策略和值班排班，`GET /api/shared-names/team`（或 `label`、`on-call-policy`、`on-call-schedule`）会回答哪些记录同名：`{"groups": [["<id>", "<id>"]]}`，每个分组是名称读起来相同的记录中你的密钥可以读取的那些记录的 ID。已归档的标签和值班策略不计在内。
 
 要求名称唯一的项目（新项目默认如此）会以相同的代码对你命名的大多数其他类型执行同样的规则，包括监视器、监视器组、探测器、模板、API 密钥和管道。项目的 `requireUniqueNames` 说明是否如此，项目所有者或项目管理员可以在仪表板的项目设置中更改它：
 
@@ -322,7 +322,7 @@ isVisibleOnStatusPage must be true or false.
 
 ### 以 JSON 编写的值
 
-有些字段保存具有自身结构的 JSON 值，例如值班计划中层的 `rotation` 和 `restrictionTimes`；API 参考在其数据类型中列出了每种结构。OneUptime 只读取该结构中的键，因此一个值如果漏掉了说明其含义的键、用别的拼写写了该键，或给了 OneUptime 不认识的值，就会被拒绝并返回指明该键的 `400`，而不是被保存为一个毫无作用的值：
+有些字段保存具有自身结构的 JSON 值，例如值班排班中层的 `rotation` 和 `restrictionTimes`；API 参考在其数据类型中列出了每种结构。OneUptime 只读取该结构中的键，因此一个值如果漏掉了说明其含义的键、用别的拼写写了该键，或给了 OneUptime 不认识的值，就会被拒绝并返回指明该键的 `400`，而不是被保存为一个毫无作用的值：
 
 ```text
 restrictionTimes.value.restrictionType is missing. Set it to None (on call around the clock), Daily or Weekly.
@@ -330,7 +330,7 @@ restrictionTimes.value.restrictionType is missing. Set it to None (on call aroun
 
 改名的键仍会按旧名读取：层的限制类型写在 `restrictionType` 下，或写在其旧拼写 `restictionType` 下，响应中两者都有。旧拼写在响应中已弃用：响应会一直带有它，直到 2027 年 6 月 1 日当天或之后发布的第一个主要版本。写入时始终会读取它。
 
-值也必须与其所述相符。层的每周时段在其指定的星期几值班，因此按计划的时区，其 `startTime` 和 `endTime` 必须分别落在 `startDay` 和 `endDay` 上。日期落在其他日子的时段会被拒绝，返回的 `400` 会指明该时段，并给出可改为发送的、落在指定那天的时间：
+值也必须与其所述相符。层的每周时段在其指定的星期几值班，因此按排班的时区，其 `startTime` 和 `endTime` 必须分别落在 `startDay` 和 `endDay` 上。日期落在其他日子的时段会被拒绝，返回的 `400` 会指明该时段，并给出可改为发送的、落在指定那天的时间：
 
 ```text
 restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the schedule's time zone, but its startDay is Monday. A window is on call on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
@@ -341,6 +341,8 @@ restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:0
 ```text
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
+
+SLO 和状态页的 `serviceHours` 保存的是同样的时段，并且必须在 `serviceHoursTimezone` 中与其指定的日子相符。`null` 表示全天候衡量，而从不开始的时间会被拒绝。
 
 ### 项目的购买渠道
 

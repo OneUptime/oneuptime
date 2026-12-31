@@ -802,6 +802,8 @@ describe.each(PAGES)("$name", (pageCase: PageCase) => {
   test("Table shows the table it was, the switch beside its title; Timeline brings the timeline back", async () => {
     await renderPage(pageCase);
 
+    const timelineProps: RecordedProps = recordedTimelineProps!;
+
     fireEvent.click(
       within(screen.getByTestId("model-status-timeline")).getByRole("button", {
         name: "Table",
@@ -811,6 +813,8 @@ describe.each(PAGES)("$name", (pageCase: PageCase) => {
     expect(screen.queryByTestId("model-status-timeline")).toBeNull();
     expect(recordedTableProps!.modelType).toBe(pageCase.modelType);
     expect(recordedTableProps!.cardProps?.title).toBe(pageCase.cardTitle);
+    // One Create form for both: the same fields, in the same order.
+    expect(recordedTableProps!.formFields).toBe(timelineProps.formFields);
 
     const table: HTMLElement = screen.getByTestId("model-table");
 
@@ -840,8 +844,6 @@ describe.each(PAGES)("$name", (pageCase: PageCase) => {
     expect(Boolean(tableProps.isCreateable)).toBe(pageCase.isCreateable);
     expect(Boolean(timelineProps.isDeleteable)).toBe(pageCase.isDeleteable);
     expect(Boolean(tableProps.isDeleteable)).toBe(pageCase.isDeleteable);
-    // One Create form for both: the same fields, in the same order.
-    expect(timelineProps.formFields).toBe(tableProps.formFields);
     // View Cause and View Logs, where the table had them.
     expect(timelineProps.causeColumn).toBe(pageCase.causeColumn);
     expect(timelineProps.logColumn).toBe(pageCase.logColumn);

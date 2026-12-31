@@ -38,6 +38,9 @@ import {
  *  - anything else by the name the column shows, A to Z ascending;
  *  - a column of many records (labels, monitors) not at all.
  *
+ * A column of the record's own says itself which way its first click goes
+ * (firstSortOrder): an action item's priority, High first (#16786).
+ *
  * Pinned here on the models themselves, then on a table that is clicked.
  */
 
@@ -1071,6 +1074,36 @@ describe("a list's relation headers sort the whole list", () => {
     expect(header("State")).toHaveAttribute("aria-sort", "descending");
   });
 
+  test("a column of the record's own goes the way its page says on its first click", async () => {
+    const calls: Array<ListCall> = [];
+    const [title, ...others] = INCIDENT_COLUMNS as unknown as Array<AnyColumn>;
+
+    renderIncidents(calls, {
+      sortBy: "createdAt",
+      sortOrder: DESC,
+      columns: [
+        { ...title, firstSortOrder: DESC },
+        ...others,
+      ] as unknown as Columns<Incident>,
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Checkout is down")).not.toBeNull();
+    });
+    expect(lastCall(calls).sort).toEqual({ createdAt: DESC });
+
+    // The list runs descending: without a say of its own, a click turns it round.
+    clickHeader("Title");
+    await waitFor(() => {
+      expect(lastCall(calls).sort).toEqual({ title: DESC });
+    });
+
+    clickHeader("Title");
+    await waitFor(() => {
+      expect(lastCall(calls).sort).toEqual({ title: ASC });
+    });
+  });
+
   test("a name column's first click turns the list's direction round, as any other column's does", async () => {
     const calls: Array<ListCall> = [];
 
@@ -1085,6 +1118,8 @@ describe("a list's relation headers sort the whole list", () => {
     await waitFor(() => {
       expect(lastCall(calls).sort).toEqual({
         createdByUser: { name: DESC_NULLS_LAST },
+        // What is no person comes after the people, a kind at a time.
+        createdByActorType: SortOrder.Ascending,
       });
     });
 
@@ -1097,7 +1132,10 @@ describe("a list's relation headers sort the whole list", () => {
     clickHeader("Created By");
 
     await waitFor(() => {
-      expect(lastCall(calls).sort).toEqual({ createdByUser: { name: ASC } });
+      expect(lastCall(calls).sort).toEqual({
+        createdByUser: { name: ASC },
+        createdByActorType: SortOrder.Ascending,
+      });
     });
   });
 

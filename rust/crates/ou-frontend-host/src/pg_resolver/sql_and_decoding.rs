@@ -59,6 +59,7 @@ SELECT
   sp."ipWhitelist",
   sp."enableMasterPassword",
   COALESCE(sp."masterPassword", '') <> '' AS "hasMasterPassword",
+  NULLIF(sp."masterPassword", '') AS "masterPassword",
   sp."requireSsoForLogin",
   sp."privateUserSessionLengthInHours",
   sp."showIncidentsOnStatusPage",
@@ -419,6 +420,7 @@ pub(super) struct DashboardSeo {
     /// The theme's head setting; `None` where the answer names none (an address the
     /// dashboard's IP allowlist refuses).
     pub(super) theme: Option<&'static str>,
+    pub(super) is_open_to_everyone: bool,
 }
 
 /// A text that is not empty, as JavaScript's `||` takes it.
@@ -499,6 +501,7 @@ pub(super) fn dashboard_seo_of(row: &PgRow) -> Result<Option<DashboardSeo>, sqlx
             title: DEFAULT_PUBLIC_DASHBOARD_TITLE.to_string(),
             description: DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION.to_string(),
             theme: None,
+            is_open_to_everyone: false,
         }));
     }
     // Granted to everyone, or locked behind a sign-in or a password.
@@ -517,6 +520,7 @@ pub(super) fn dashboard_seo_of(row: &PgRow) -> Result<Option<DashboardSeo>, sqlx
         description: description
             .unwrap_or_else(|| DEFAULT_PUBLIC_DASHBOARD_DESCRIPTION.to_string()),
         theme: Some(public_page_theme_setting(theme.as_deref())),
+        is_open_to_everyone,
     }))
 }
 

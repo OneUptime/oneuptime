@@ -213,6 +213,77 @@ describe("StatusPageLivePreviewSanitizer", () => {
       "@media (min-width: 640px) { .preview-scope .card { padding: 12px; } }",
     );
   });
+
+  test("blocks CSS escape @import, @scope, @starting-style, string brace desync, and external url() beacons", () => {
+    const raw: string = `
+      @\\69mport url("https://evil.example/escaped.css");
+      @scope (:root) { button { display: none; } }
+      @starting-style { body { opacity: 0; } }
+      .ok { content: "{"; color: red; }
+      body { display: block; background-image: url("https://evil.example/beacon"); }
+      .escaped-bg { background: \\75rl("https://evil.example/beacon2"); color: green; }
+      .data-img { background: url("data:image/png;base64,iVBORw0KGgo="); }
+      \\68tml { font-size: 16px; }
+    `;
+
+    const scoped: string = scopePreviewCss({
+      rawCss: raw,
+      scopeClass: "preview-scope",
+      darkClass: "preview-dark",
+    });
+
+    expect(scoped.toLowerCase()).not.toContain("import");
+    expect(scoped.toLowerCase()).not.toContain("@scope");
+    expect(scoped).not.toContain("evil.example");
+    // @starting-style inner rule must be scoped inside .preview-scope, never bare body.
+    expect(scoped).toContain(
+      "@starting-style { .preview-scope { opacity: 0; } }",
+    );
+    // Unmatched `{` inside quoted string must not prevent scoping of subsequent `body` rule.
+    expect(scoped).toContain(
+      '.preview-scope .ok { content: "{"; color: red; }',
+    );
+    expect(scoped).toContain(".preview-scope { display: block; }");
+    // Escaped `url(...)` beacon is stripped while safe declarations remain.
+    expect(scoped).toContain(".preview-scope .escaped-bg { color: green; }");
+    // Inline raster data URI remains allowed.
+    expect(scoped).toContain(
+      '.preview-scope .data-img { background: url("data:image/png;base64,iVBORw0KGgo="); }',
+    );
+    // Escaped `\68tml` selector is decoded and mapped to `.preview-scope`.
+    expect(scoped).toContain(".preview-scope { font-size: 16px; }");
+  });
+
+  test("blocks inline style attributes, comment/backslash smuggling, non-whitespace url() prefixes, and at-rule prelude breakouts", () => {
+    const htmlWithStyle: string =
+      '<div style="background:url(https://evil.example/leak);position:fixed;inset:0">Preview</div>';
+    const cleanHtml: string = sanitizePreviewHtml(htmlWithStyle);
+    expect(cleanHtml).not.toContain("style=");
+    expect(cleanHtml).not.toContain("evil.example");
+    expect(cleanHtml).toContain("Preview");
+
+    const hostileCss: string = [
+      ".a { background: url\\2f *x*\\2f (https://evil.example/c1); color: #111; }",
+      ".b { background: 0px+url(https://evil.example/c2); color: #222; }",
+      ".c { background: \\5c 75rl(https://evil.example/c3); color: #333; }",
+      ".sel\\2f *break*\\2f { color: red; }",
+      "@media (min-width: 1px) \\7b body { display: none; }",
+      "@media (min-width: 1px) /* { .x { color: red; } }",
+    ].join("\n");
+
+    const scoped: string = scopePreviewCss({
+      rawCss: hostileCss,
+      scopeClass: "preview-scope",
+      darkClass: "preview-dark",
+    });
+
+    expect(scoped).not.toContain("evil.example");
+    expect(scoped).not.toContain("display: none");
+    expect(scoped).not.toContain("color: red");
+    expect(scoped).toContain(".preview-scope .a { color: #111; }");
+    expect(scoped).toContain(".preview-scope .b { color: #222; }");
+    expect(scoped).toContain(".preview-scope .c { color: #333; }");
+  });
 });
 
 describe("StatusPageLivePreviewModel", () => {
@@ -835,6 +906,74 @@ describe("StatusPageLivePreview", () => {
     });
   });
 
+  /*
+   * As on the page itself: every bar as wide as the next, and every row's
+   * name and the dates under the list as wide as the bars (#14992).
+   */
+  test("lines every row and the dates up with day bars that are all as wide", async () => {
+    const statusPage: StatusPage = new StatusPage();
+    statusPage._id = STATUS_PAGE_ID.toString();
+    statusPage.name = "Acme Status";
+    statusPage.theme = StatusPageTheme.Light;
+
+    getItemMock.mockResolvedValue(statusPage);
+    getListMock.mockResolvedValue({ data: [], count: 0 });
+
+    render(
+      <StatusPageLivePreview statusPageId={STATUS_PAGE_ID} refreshToken={0} />,
+    );
+
+    const canvas: HTMLElement = await screen.findByTestId(
+      STATUS_PAGE_LIVE_PREVIEW_CANVAS_TEST_ID,
+    );
+    const strips: Array<HTMLElement> = Array.from(
+      canvas.querySelectorAll<HTMLElement>(".day-bars"),
+    );
+    const columns: Array<HTMLElement> = Array.from(
+      canvas.querySelectorAll<HTMLElement>(".day-bars-column"),
+    );
+
+    expect(strips.length).toBeGreaterThan(0);
+
+    for (const strip of strips) {
+      const bars: Array<HTMLElement> = Array.from(
+        strip.children,
+      ) as Array<HTMLElement>;
+
+      expect(
+        bars.map((bar: HTMLElement): string => {
+          return bar.style.getPropertyValue("--day-bar-index");
+        }),
+      ).toEqual(
+        bars.map((_bar: HTMLElement, index: number): string => {
+          return index.toString();
+        }),
+      );
+      expect(strip.style.getPropertyValue("--day-bars-count")).toBe(
+        bars.length.toString(),
+      );
+      expect(strip.closest(".day-bars-column")).not.toBeNull();
+    }
+
+    // One for each row and one for the dates, all measured alike.
+    const dates: HTMLElement = canvas.querySelector(
+      ".status-page-uptime-axis",
+    ) as HTMLElement;
+
+    expect(columns).toContain(dates);
+    expect(columns.length).toBeGreaterThan(strips.length);
+
+    for (const name of ["--day-bars-count", "--day-bars-gap-asked"]) {
+      expect(
+        new Set(
+          [...strips, ...columns].map((box: HTMLElement): string => {
+            return box.style.getPropertyValue(name);
+          }),
+        ).size,
+      ).toBe(1);
+    }
+  });
+
   test("renders straight uptime bars with whole-pixel gaps matching the public status page (#13513)", async () => {
     const statusPage: StatusPage = new StatusPage();
     statusPage._id = STATUS_PAGE_ID.toString();
@@ -884,5 +1023,28 @@ describe("StatusPageLivePreview", () => {
         }),
       ).toEqual([]);
     }
+  });
+
+  test("scopePreviewCss rejects unescaped newlines inside quoted strings and non-identifier property names", () => {
+    const newlineBreakout: string = scopePreviewCss({
+      rawCss:
+        'a { content: "x\n} body { background: url(https://attacker.example/leak) } /*"; color: red; }',
+      scopeClass: "sp-scope",
+      darkClass: "sp-dark",
+    });
+    expect(newlineBreakout).not.toContain("attacker.example");
+    expect(newlineBreakout).not.toContain("url(");
+    expect(newlineBreakout).not.toContain("body {");
+
+    const invalidProp: string = scopePreviewCss({
+      rawCss:
+        ".card { col\\6fr: red; bad prop: 1px; color: green; --brand-bg: #fff; }",
+      scopeClass: "sp-scope",
+      darkClass: "sp-dark",
+    });
+    expect(invalidProp).not.toContain("col\\6fr");
+    expect(invalidProp).not.toContain("bad prop");
+    expect(invalidProp).toContain("color: green;");
+    expect(invalidProp).toContain("--brand-bg: #fff;");
   });
 });

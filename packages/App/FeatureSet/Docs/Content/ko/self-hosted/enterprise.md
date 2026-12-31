@@ -157,13 +157,13 @@ OneUptime이 라이선스를 발급하면 라이선스의 각 연락처에 라�
 > [!IMPORTANT]
 > **오프라인 활성화에는 OneUptime의 라이선스 서명 키를 신뢰하는 릴리스가 필요합니다.** 릴리스에 아직 그 키가 없으면 활성화가 "this build does not trust the key that signed this token"과 함께 실패합니다. 이 경우 온라인으로 활성화하거나 키가 포함된 릴리스로 업그레이드하십시오.
 
-### Declarative GitOps offline licensing
+### 선언적 GitOps 오프라인 라이선싱
 
-Air-gapped deployments managed with ArgoCD, Flux, Sealed Secrets, or External Secrets Operator can supply a signed offline license token declaratively instead of pasting it in the Admin Dashboard. OneUptime verifies the token with the exact same Ed25519 signature and `instanceId` checks, takes precedence over any license stored in PostgreSQL, and disables conflicting manual updates on Settings > License.
+ArgoCD, Flux, Sealed Secrets 또는 External Secrets Operator로 관리하는 에어갭 배포에서는 서명된 오프라인 라이선스 토큰을 Admin Dashboard에 붙여 넣는 대신 선언적으로 제공할 수 있습니다. OneUptime은 똑같은 Ed25519 서명 및 `instanceId` 검사로 토큰을 검증하고, PostgreSQL에 저장된 라이선스보다 이 토큰을 우선하며, 설정 > 라이선스에서 이와 충돌하는 수동 업데이트를 막습니다.
 
 :::tabs
 @tab Kubernetes
-Create a Secret holding the signed token and reference it in your `values.yaml`:
+서명된 토큰을 담은 Secret을 만들고 `values.yaml`에서 참조하십시오:
 
 ```bash
 kubectl create secret generic oneuptime-offline-license \
@@ -179,22 +179,22 @@ enterpriseLicense:
       key: token
 ```
 
-The chart mounts the Secret read-only into runtime pods at `/etc/oneuptime/license/token` and sets `ENTERPRISE_LICENSE_TOKEN_FILE`. OneUptime re-reads the mounted file on its 60-second refresh cycle, so updating the Secret rotates or renews the license across every replica with zero downtime and no pod restarts.
+차트는 Secret을 런타임 파드의 `/etc/oneuptime/license/token`에 읽기 전용으로 마운트하고 `ENTERPRISE_LICENSE_TOKEN_FILE`을 설정합니다. OneUptime은 60초의 새로 고침 주기마다 마운트된 파일을 다시 읽으므로, Secret을 업데이트하면 다운타임이나 파드 재시작 없이 모든 레플리카에서 라이선스가 교체되거나 갱신됩니다.
 @tab Docker Compose
-Mount the signed token file into the `app` container and set `ENTERPRISE_LICENSE_TOKEN_FILE` (recommended), or pass the token via `ENTERPRISE_LICENSE_TOKEN` in `config.env`:
+서명된 토큰 파일을 `app` 컨테이너에 마운트하고 `ENTERPRISE_LICENSE_TOKEN_FILE`을 설정하거나(권장), `config.env`의 `ENTERPRISE_LICENSE_TOKEN`으로 토큰을 전달하십시오:
 
 ```bash title="config.env"
 ENTERPRISE_LICENSE_TOKEN_FILE=/run/secrets/oneuptime_license_token
 ```
 
-If both variables are set, `ENTERPRISE_LICENSE_TOKEN_FILE` takes precedence over `ENTERPRISE_LICENSE_TOKEN`. If a configured file cannot be read or contains an invalid, expired, or mismatched token, OneUptime fails closed without writing the raw token to logs or HTTP responses.
+두 변수가 모두 설정되어 있으면 `ENTERPRISE_LICENSE_TOKEN_FILE`이 `ENTERPRISE_LICENSE_TOKEN`보다 우선합니다. 설정한 파일을 읽을 수 없거나, 그 안의 토큰이 유효하지 않거나 만료되었거나 이 설치의 것이 아니면, OneUptime은 라이선스를 인정하지 않으며(fail closed) 토큰 원문을 로그나 HTTP 응답에 쓰지 않습니다.
 :::
 
-### Non-production, DR failover, and seat counting
+### 비프로덕션, 재해 복구 장애 조치, 좌석 계산
 
-- Non-production environments (Dev and Staging): because every offline token is cryptographically bound to a single installation's `instanceId`, request a dedicated offline token for each air-gapped Dev or Staging installation. Tokens issued with the optional `non-production` environment claim display a non-production label on Settings > License.
-- Disaster recovery failover: an installation's `instanceId` is stored in PostgreSQL `GlobalConfig`. Restoring a PostgreSQL backup onto a replacement cluster preserves that `instanceId`, so the existing production offline token remains valid immediately after restore. A warm standby running an independent PostgreSQL database has its own `instanceId` and needs its own offline token until promoted from a production backup or replica. See [Disaster Recovery](/docs/installation/disaster-recovery#offline-enterprise-license-continuity-during-dr).
-- Seat counting: every OneUptime user account (`User`) counts as a licensed seat. Private status page readers (`StatusPagePrivateUser`) are never counted as seats.
+- 비프로덕션 환경(개발 및 스테이징): 모든 오프라인 토큰은 설치 하나의 `instanceId`에 암호학적으로 묶여 있으므로, 에어갭 개발 또는 스테이징 설치마다 전용 오프라인 토큰을 요청하십시오. 선택 사항인 `non-production` 환경 클레임을 넣어 발급된 토큰은 설정 > 라이선스에 비프로덕션 레이블이 표시됩니다.
+- 재해 복구 장애 조치: 설치의 `instanceId`는 PostgreSQL의 `GlobalConfig`에 저장됩니다. PostgreSQL 백업을 대체 클러스터에 복원하면 그 `instanceId`가 유지되므로, 기존 프로덕션 오프라인 토큰은 복원 직후에도 그대로 유효합니다. 독립된 PostgreSQL 데이터베이스로 실행되는 웜 스탠바이는 자체 `instanceId`를 가지며, 프로덕션 백업이나 레플리카에서 승격될 때까지 자체 오프라인 토큰이 필요합니다. [재해 복구](/docs/installation/disaster-recovery#재해-복구-중-오프라인-엔터프라이즈-라이선스-유지)를 참조하십시오.
+- 좌석 계산: 모든 OneUptime 사용자 계정(`User`)은 라이선스 좌석으로 계산됩니다. 비공개 상태 페이지 열람자(`StatusPagePrivateUser`)는 절대 좌석으로 계산되지 않습니다.
 
 ### 매일 라이선스 동기화가 보내는 것
 

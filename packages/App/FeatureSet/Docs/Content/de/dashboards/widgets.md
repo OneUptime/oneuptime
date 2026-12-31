@@ -80,6 +80,24 @@ Schwellenwerte lesen die Zahl, die die Tabelle zeigt: Eine Auslastungsmetrik, di
 
 Nutzen Sie sie für eine Aufschlüsselung statt eines Trends: die lautesten Hosts, die Fehler pro Dienst, die Anfragen pro Endpunkt.
 
+### Wertzuordnungen
+
+Eine Zahl kann sagen, was sie bedeutet. Legen Sie unter **Wertzuordnungen**, in den Einstellungen eines Werts oder der Spalte einer Tabelle, fest, wie einige ihrer Werte erscheinen: `DOWN` in Rot bei 101, Grün von 0 bis 80 oder `UNKNOWN` in Grau, wenn nichts ankommt. Jede Zuordnung gilt für eines von dreien:
+
+- **Wert**: eine Zahl oder ein Text, etwa 101 oder `failed`.
+- **Bereich**: jede Zahl von einer bis zu einer anderen, beide eingeschlossen. Lassen Sie ein Ende leer, wenn es auf dieser Seite keine Grenze gibt.
+- **Keine Daten**: Es gibt gar keinen Wert.
+
+Geben Sie ihr einen Text, eine Farbe oder beides. Mit einer Farbe allein bleibt die Zahl stehen, in dieser Farbe. Ein Text tritt an die Stelle der Zahl, außer Sie schalten **Wert neben seinem Text anzeigen** ein. Wie Schwellenwerte lesen Zuordnungen die Zahl, die das Widget zeigt, und die Farbe einer Zuordnung geht der eines Schwellenwerts vor.
+
+Passen zwei auf denselben Wert, gilt die erste in der Liste; ziehen Sie sie in die gewünschte Reihenfolge. Bei Bereichen von 0 bis 80 und von 80 bis 95 liegt ein Messwert von 80 im ersten.
+
+### Einem Monitor folgen
+
+Eine Zahl kann gut aussehen, während das, was sie misst, ausgefallen ist. Wählen Sie unter **Monitor-Status**, in den Einstellungen eines Werts oder eines Diagramms, einen Monitor, und das Widget sagt es, solange dieser Monitor nicht betriebsbereit ist. Ein Wert zeigt den Status des Monitors, etwa „Offline“, in der Farbe des Status, mit der Zahl daneben. Ein Diagramm zeigt den Status neben seinem Titel und behält seine Linien. Sobald der Monitor wieder betriebsbereit ist, wechselt das Widget bei seiner nächsten Aktualisierung von selbst zurück.
+
+Wer den Monitor nicht sehen darf, sieht das Widget ohne den Status.
+
 ## Text, Uhr und HTML
 
 Diese Widgets brauchen keine Datenquelle.
@@ -207,11 +225,13 @@ Nutzen Sie sie für eine Seite, die den Zustand Ihrer Infrastruktur mit der Tele
 
 ### Netzwerkkarte
 
-Ihre Netzwerkstandorte auf der Weltkarte, jeder an seinem eigenen Breiten- und Längengrad angeheftet und nach dem darauf zusammengefassten Monitorstatus gefärbt. Nahe beieinander liegende Standorte teilen sich eine Markierung mit der Anzahl darin; eine Markierung, die für genau einen Standort steht, öffnet diesen Standort, wenn Sie darauf klicken.
+Ihre Netzwerkstandorte auf der Weltkarte, jeder an seinem eigenen Breiten- und Längengrad angeheftet und danach gefärbt, wie es um ihn steht. Nahe beieinander liegende Standorte teilen sich eine Markierung mit der Anzahl darin. Zeigen Sie auf eine Markierung, um zu lesen, wie es um jeden ihrer Standorte steht, den schlimmsten zuerst. Klicken Sie darauf, um ihren Standort zu öffnen oder, wenn sie für mehrere steht, einen aus deren Liste zu wählen. Auf einem öffentlichen Dashboard sagt eine Markierung dasselbe und öffnet keine Seite.
 
-Die Karte rahmt sich auf die Standorte ein, die sie gezeichnet hat — ein Bestand innerhalb eines Landes füllt den Rahmen mit diesem Land, einer über Kontinente hinweg öffnet sich mit der Welt. Es gibt keine Zoom- oder Verschiebeelemente: Eine Dashboard-Kachel ist ein Bild, und die Seite Netzwerkkarte unter Netzwerk ist der Ort, an dem Sie die Hierarchie durchlaufen.
+Eine Markierung ist rot, wenn ein Standort darin offline ist, bernsteinfarben, wenn keiner offline, aber einer beeinträchtigt ist, grün, wenn jeder Standort darin, der einen Status hat, betriebsbereit ist, und grau, wenn noch keiner einen Status hat. Ein Standort ohne Status ändert die Farbe einer Markierung nie: Zeigen Sie auf die Markierung, um zu lesen, wie viele ihrer Standorte noch keinen haben. Die Legende unter der Karte nennt die Farben, und das (i) an ihrem Ende sagt, wann eine Markierung welche annimmt.
 
-Über der Karte steht, wie viele Standorte ausgefallen sind, denn einen zwei Pixel großen roten Punkt unter zweihundert grünen liest niemand aus Dashboard-Entfernung. Darunter sagt eine Abdeckungszeile, was die Karte nicht zeigt: Standorte ohne Koordinaten und ob die Zeilenobergrenze erreicht wurde.
+Die Karte rahmt sich auf die Standorte ein, die sie gezeichnet hat — ein Bestand innerhalb eines Landes füllt den Rahmen mit diesem Land, einer über Kontinente hinweg öffnet sich mit der Welt. Nah genug zeichnet sie auch die Grenzen von Bundesstaaten und Provinzen. Es gibt keine Zoom- oder Verschiebeelemente: Eine Dashboard-Kachel ist ein Bild, und die Seite Netzwerkkarte unter Netzwerk ist der Ort, an dem Sie hineinzoomen und die Hierarchie durchlaufen.
+
+Über der Karte steht, wie viele Standorte offline und wie viele beeinträchtigt sind, denn einen zwei Pixel großen roten Punkt unter zweihundert grünen liest niemand aus Dashboard-Entfernung. Darunter sagt eine Abdeckungszeile, was die Karte nicht zeigt: Standorte ohne Koordinaten und ob die Zeilenobergrenze erreicht wurde.
 
 **Einstellungen**: Titel, Karten- oder Listenansicht, maximal gezeichnete Standorte, ob Standortnamen angezeigt werden, und Filter nach Standorttyp und Status. Standortnamen verschwinden automatisch, wenn die Karte zu voll wird, um sie zu lesen; der Tooltip nennt trotzdem jede Markierung.
 
@@ -232,7 +252,7 @@ Die Zahlen sind in der Währung, in der Kosten sie zeigt: der, in der die meiste
 
 ## Externe Datenquellen
 
-Die Gruppe External Data Sources zeichnet ein **Diagramm**, einen **Wert**, einen **Messwert** oder eine **Tabelle** aus einem System, das nicht OneUptime gehört: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch oder eine beliebige REST-API. Sie verbinden das System einmal und schreiben dann die Abfrage jedes Widgets in der eigenen Sprache dieses Systems. [Externe Datenquellen](/docs/dashboards/data-sources) zeigt, wie.
+Die Gruppe External Data Sources zeichnet ein **Diagramm**, einen **Wert**, einen **Messwert** oder eine **Tabelle** aus einem System, das nicht OneUptime gehört: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch oder eine beliebige REST-API. Sie verbinden das System einmal und schreiben dann die Abfrage jedes Widgets in der eigenen Sprache dieses Systems. [Externe Datenquellen](/docs/dashboards/data-sources) zeigt, wie. Ein Wert und eine Tabelle können auch [Wertzuordnungen](#wertzuordnungen) haben, und ein Wert und ein Diagramm können [einem Monitor folgen](#einem-monitor-folgen).
 
 ## Listen und Tabellen sortieren
 
@@ -267,6 +287,8 @@ Ein [öffentliches Dashboard](/docs/dashboards/sharing) zeichnet die meisten Wid
 
 - **Protokolldiagramm**, **Trace-Diagramm**, **Trace-Tabelle**, **Sicherheitsereignisse**, **Fluss der Sicherheitsereignisse**, **Trichter**, **Benutzerbindung** und **Cloud-Kosten** sagen an ihrer Stelle, dass sie auf öffentlichen Dashboards nicht verfügbar sind.
 - Die Widgets der Gruppe External Data Sources zeigen ihre Daten, wenn sie **Metriken dieses Projekts (PromQL)** lesen, nie ihre Abfragen. Ein Widget mit externer Datenquelle wird aus einem öffentlichen Dashboard ganz weggelassen.
+- Ein Widget, das [einem Monitor folgt](#einem-monitor-folgen), zeigt Besuchern Namen und Farbe des Status, solange der Monitor nicht betriebsbereit ist, und sonst nichts über den Monitor.
+- Eine Spalte, die in einer Tabelle der Gruppe External Data Sources ausgeblendet ist, wird nie an Besucher gesendet, auch dann nicht, wenn die Tabelle nach ihr sortiert ist.
 
 ## Wenn ein Widget nicht angezeigt werden kann
 

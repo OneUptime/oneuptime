@@ -45,7 +45,7 @@ const mockCritical: {
     isBusy: boolean;
     error: string;
     statusMessage: string;
-    offInPhoneSettings: {
+    phoneNotice: {
       title: string;
       message: string;
       place: CriticalAlertSettingsPlace;
@@ -59,7 +59,7 @@ const mockCritical: {
     isBusy: false,
     error: "",
     statusMessage: "iOS has not granted critical alerts to this app.",
-    offInPhoneSettings: null,
+    phoneNotice: null,
   },
 };
 
@@ -179,7 +179,7 @@ beforeEach(() => {
     isBusy: false,
     error: "",
     statusMessage: "iOS has not granted critical alerts to this app.",
-    offInPhoneSettings: null,
+    phoneNotice: null,
   };
   mockTestPage.current = { kind: "idle" };
   mockProject.current = { _id: "project-1", name: "Acme" };
@@ -282,6 +282,29 @@ describe("notifications turned off in the phone's settings", () => {
   });
 });
 
+describe("notifications allowed on a phone without Google, and no push app", () => {
+  test("says what is missing, with no button that would not help", async () => {
+    setPlatform("android");
+    mockNotifications.current = {
+      state: NotificationPermissionState.NoPushApp,
+      isAsking: false,
+    };
+
+    await render(<GetReadyScreen />);
+
+    expect(textOf("get-ready-step-notifications-detail")).toBe(
+      GET_READY_TEXT.noPushApp,
+    );
+    expect(
+      screen.queryByTestId("get-ready-step-notifications-action"),
+    ).toBeNull();
+    // Notifications are allowed: critical alerts do not wait for them.
+    expect(
+      screen.queryByTestId("get-ready-step-critical_alerts-detail"),
+    ).toBeNull();
+  });
+});
+
 describe("ringing through silent mode", () => {
   beforeEach(() => {
     mockNotifications.current = {
@@ -332,7 +355,7 @@ describe("ringing through silent mode", () => {
   test("turned off in the phone's settings: why, and the button that opens them", async () => {
     mockCritical.current = {
       ...mockCritical.current,
-      offInPhoneSettings: {
+      phoneNotice: {
         title: "Off in iOS Settings.",
         message:
           "On-call pages will not ring through silent mode or Do Not Disturb. Turn on Critical Alerts under Notifications.",
@@ -358,7 +381,7 @@ describe("ringing through silent mode", () => {
   test("an app the App Store has to update: no button to a switch that is not there", async () => {
     mockCritical.current = {
       ...mockCritical.current,
-      offInPhoneSettings: {
+      phoneNotice: {
         title: "This version of the app cannot receive critical alerts.",
         message:
           "On-call pages will not ring through silent mode or Do Not Disturb. Update OneUptime On-Call from the App Store.",

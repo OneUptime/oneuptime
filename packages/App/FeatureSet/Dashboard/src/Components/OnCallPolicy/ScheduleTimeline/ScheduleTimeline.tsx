@@ -1,8 +1,5 @@
 import ScheduleTimelineAPI from "./ScheduleTimelineAPI";
-import {
-  TimelineGapFillRequest,
-  TimelineShiftOverrideRequest,
-} from "./TimelineBar";
+import { TimelineShiftOverrideRequest } from "./TimelineBar";
 import TimelineGrid from "./TimelineGrid";
 import { LABEL_COLUMN_WIDTH } from "./TimelineRow";
 import TimelineLegend from "./TimelineLegend";
@@ -14,9 +11,13 @@ import PersonColorScope, {
   useExtendedPersonColors,
 } from "../OnCallScheduleLayer/PersonColorScope";
 import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
+import ScheduleOverrideFormModal from "../UserOverrides/ScheduleOverrideFormModal";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
 } from "../UserOverrides/UserOverrideFormModal";
+import useScheduleOverrideScopes, {
+  ScheduleOverrideScopes,
+} from "../UserOverrides/UseScheduleOverrideScopes";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import TimelineModel, {
@@ -66,6 +67,7 @@ import React, {
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import "./ScheduleTimeline.css";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * Every on-call schedule, side by side, over a week or a month: who is on
@@ -237,15 +239,18 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         request: TimelineShiftOverrideRequest;
       }
     | {
-        kind: "gap";
-        request: TimelineGapFillRequest;
-      }
-    | {
         kind: "edit";
         target: UserOverrideEditTarget;
       }
     | null
   >(null);
+
+  // The schedule whose shift the open dialog adds an override for.
+  const dialogScheduleId: string | null =
+    overrideDialog?.kind === "shift" ? overrideDialog.request.scheduleId : null;
+
+  const addable: ScheduleOverrideScopes =
+    useScheduleOverrideScopes(dialogScheduleId);
 
   const canCreateOverride: boolean = useMemo(() => {
     return (
@@ -261,12 +266,20 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
       setOverrideDialog({ kind: "shift", request });
     }, []);
 
-  const handleFillGap: (request: TimelineGapFillRequest) => void = useCallback(
-    (request: TimelineGapFillRequest): void => {
-      setOverrideDialog({ kind: "gap", request });
-    },
-    [],
-  );
+  // Added or edited: the timeline, and every card that shows them, reads them again.
+  const handleOverrideSaved: () => void = (): void => {
+    setOverrideDialog(null);
+    notifyScheduleUserOverridesChanged();
+    setReloadCounter((count: number): number => {
+      return count + 1;
+    });
+  };
+
+  const handleEditOverride: (target: UserOverrideEditTarget) => void = (
+    target: UserOverrideEditTarget,
+  ): void => {
+    setOverrideDialog({ kind: "edit", target });
+  };
 
   const range: TimelineRange = useMemo(() => {
     return ScheduleTimelineLayout.getRange({ mode, anchor, timezone });
@@ -659,7 +672,6 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
           onToggleHighlight={toggleHighlight}
           canCreateOverride={canCreateOverride}
           onOverrideShift={handleOverrideShift}
-          onFillGap={handleFillGap}
           body={gridBody}
         />
         {data && !isInitialLoad && (
@@ -787,15 +799,15 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
                   ? translator.translateTemplate(
                       "Showing the first {{shown}} of {{total}} schedules this team owns, by name.",
                       {
-                        shown: data.schedules.length,
-                        total: data.totalScheduleCount,
+                        shown: formatReaderNumber(data.schedules.length),
+                        total: formatReaderNumber(data.totalScheduleCount),
                       },
                     )
                   : translator.translateTemplate(
                       "Showing the first {{shown}} of {{total}} schedules, by name. Open a team's On-Call Schedules page to see just the schedules that team owns.",
                       {
-                        shown: data.schedules.length,
-                        total: data.totalScheduleCount,
+                        shown: formatReaderNumber(data.schedules.length),
+                        total: formatReaderNumber(data.totalScheduleCount),
                       },
                     )}
               </span>
@@ -838,65 +850,33 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
         </div>
       </Card>
 
-      {overrideDialog && (
-        <UserOverrideFormModal
-          key={
-            overrideDialog.kind === "edit"
-              ? `edit-${overrideDialog.target.id}`
-              : overrideDialog.kind === "shift"
-                ? `shift-${overrideDialog.request.scheduleId}-${overrideDialog.request.userId}-${overrideDialog.request.startsAt.getTime()}`
-                : `gap-${overrideDialog.request.scheduleId}-${overrideDialog.request.startsAt.getTime()}`
+      {overrideDialog?.kind === "shift" && (
+        <ScheduleOverrideFormModal
+          onCallDutyPolicyScheduleId={
+            new ObjectID(overrideDialog.request.scheduleId)
           }
-          overrideToEdit={
-            overrideDialog.kind === "edit" ? overrideDialog.target : undefined
-          }
-          initialAwayUserId={
-            overrideDialog.kind === "shift"
-              ? overrideDialog.request.userId
-              : undefined
-          }
-          initialTimes={
-            overrideDialog.kind === "edit"
-              ? undefined
-              : {
-                  startsAt: overrideDialog.request.startsAt,
-                  endsAt: overrideDialog.request.endsAt,
-                }
-          }
-          timezone={
-            overrideDialog.kind === "edit"
-              ? timezone
-              : overrideDialog.request.scheduleTimezone || timezone
-          }
-          beforeFormElement={
-            overrideDialog.kind !== "edit" &&
+          scopes={addable.scopes}
+          initialAwayUserId={overrideDialog.request.userId}
+          initialTimes={{
+            startsAt: overrideDialog.request.startsAt,
+            endsAt: overrideDialog.request.endsAt,
+          }}
+          timezone={overrideDialog.request.scheduleTimezone || timezone}
+          context={
             overrideDialog.request.scheduleName ? (
               <div
                 data-testid="timeline-override-modal-context"
                 className="mb-4 flex items-center gap-2 rounded-lg border border-gray-200 bg-gray-50 px-3 py-2 text-xs text-gray-700"
               >
                 <Icon
-                  icon={
-                    overrideDialog.kind === "gap"
-                      ? IconProp.Alert
-                      : IconProp.Calendar
-                  }
-                  className={`h-4 w-4 shrink-0 ${
-                    overrideDialog.kind === "gap"
-                      ? "text-amber-600"
-                      : "text-indigo-500"
-                  }`}
+                  icon={IconProp.Calendar}
+                  className="h-4 w-4 shrink-0 text-indigo-500"
                 />
                 <span className="min-w-0 truncate">
-                  {overrideDialog.kind === "gap"
-                    ? translator.translateTemplate(
-                        "Filling coverage gap on {{schedule}}",
-                        { schedule: overrideDialog.request.scheduleName },
-                      )
-                    : translator.translateTemplate(
-                        "Overriding shift on {{schedule}}",
-                        { schedule: overrideDialog.request.scheduleName },
-                      )}
+                  {translator.translateTemplate(
+                    "Overriding shift on {{schedule}}",
+                    { schedule: overrideDialog.request.scheduleName },
+                  )}
                 </span>
               </div>
             ) : undefined
@@ -904,16 +884,21 @@ const ScheduleTimeline: FunctionComponent<ComponentProps> = (
           onClose={() => {
             setOverrideDialog(null);
           }}
-          onSaved={() => {
+          onSaved={handleOverrideSaved}
+          onEditOverride={handleEditOverride}
+        />
+      )}
+
+      {overrideDialog?.kind === "edit" && (
+        <UserOverrideFormModal
+          key={overrideDialog.target.id}
+          overrideToEdit={overrideDialog.target}
+          timezone={timezone}
+          onClose={() => {
             setOverrideDialog(null);
-            notifyScheduleUserOverridesChanged();
-            setReloadCounter((count: number): number => {
-              return count + 1;
-            });
           }}
-          onEditOverride={(target: UserOverrideEditTarget) => {
-            setOverrideDialog({ kind: "edit", target });
-          }}
+          onSaved={handleOverrideSaved}
+          onEditOverride={handleEditOverride}
         />
       )}
     </div>

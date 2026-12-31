@@ -46,12 +46,10 @@ Inuti ger ett sammanfattningskort totalen, tidsfönstret som sammanfattningen t�
 Varje sektion har en rad per resurs i stället för en rad per händelse:
 
 - **Raderna visar var en resurs hamnade.** Om en incident skapades, sedan kvitterades och sedan löstes är det en enda rad i det senaste tillståndet, vilket gör sammanfattningen _mer_ aktuell än tre separata mejl hade varit.
-- **Siffrorna går ihop.** Varje rad har tiden för sin senaste uppdatering, och en rad som har tagit upp flera anger hur många, så att sektionerna och sammanfattningskortet alltid ger samma total.
+- **Siffrorna går ihop.** Varje rad har tiden för sin senaste uppdatering, och en rad som har tagit upp flera anger hur många, till exempel `3 updates · latest 12:04 UTC`, så att sektionerna och sammanfattningskortet alltid ger samma total.
 - **Allvarlighetsgrad och tillstånd visas.** Kort för larm och incidenter visar allvarlighetsgrad och tillstånd från den senaste aviseringen, även egna namn. Äldre aviseringar i kö utan de uppgifterna visas ändå, utan de etiketter som saknas.
 
 Tider visas i UTC, med datum dessutom när en sammanfattning spänner över mer än en dag.
-
-![Ett sammanfattningsmejl med femton aviseringar](/docs/static/images/NotificationRollupEmail.png)
 
 ## Det som aldrig sammanfattas
 
@@ -64,7 +62,7 @@ Aldrig fördröjt och aldrig medräknat:
 | Jourlarm | Varje larm från en eskaleringspolicy och varje begäran om kvittering |
 | Jourtider | ”Du har jour nu”, ”du har jour härnäst”, ”ditt pass börjar snart”, ”ditt pass har tilldelats om” |
 | Kontosäkerhet | Återställning av lösenord, verifiering av e-post, lösenord ändrat, reservkod för tvåfaktor använd eller återskapad |
-| Administrativa meddelanden om ditt konto | En administratör har ändrat dina aviseringsmetoder eller dina jourregler |
+| Administrativa meddelanden om ditt konto | En administratör har ändrat dina aviseringsmetoder eller ”Så når man mig” |
 | Fakturering och saldo | Fakturor, förfallen prenumeration, ”vi kunde inte larma någon eftersom kortet nekades” |
 | Instansens hälsa | Varningar om Postgres, Valkey och ClickHouse till instansens administratörer |
 | Prenumeranter på statussidor | Varje mejl som din statussida skickar till dina egna prenumeranter |

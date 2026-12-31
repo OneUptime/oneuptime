@@ -1592,18 +1592,21 @@ async fn base_api_mounts_all_654_crud_models_and_conditional_routes(
         mount_prefix: "/api".into(),
     });
     assert_eq!(summary.total_pg_models, 707);
-    assert_eq!(summary.mounted_crud_models, 654);
+    assert_eq!(summary.mounted_crud_models, 651);
     assert_eq!(summary.markdown_files_models, 80);
     assert_eq!(summary.record_ownership_models, 44);
     assert_eq!(summary.move_in_list_models, 45);
 
-    // The sessions people sign in with, and the links to a license, have no routes of their own.
+    // The sessions people sign in with, one-time verification/2FA backup tokens, and license links
+    // have no BaseAPI CRUD routes of their own.
     for path in [
         "dashboard-private-user-session",
+        "email-verification-token",
         "enterprise-license-access-link",
         "form-private-user-session",
         "status-page-private-user-session",
         "user-session",
+        "user-two-factor-backup-code",
     ] {
         for (method, uri) in [
             (Method::POST, format!("/api/{path}")),

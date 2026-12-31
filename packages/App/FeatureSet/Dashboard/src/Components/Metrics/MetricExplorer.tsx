@@ -89,6 +89,7 @@ import {
 } from "Common/UI/Components/Charts/TimeRangeZoom/TimeRangeZoomContext";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 const AUTO_REFRESH_STORAGE_KEY: string =
   "metric-explorer-auto-refresh-interval";
@@ -858,8 +859,9 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
                   />
                 }
               />
+              {/* On a phone the five take two lines, inside the toolbar. */}
               <div
-                className="inline-flex items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm"
+                className="inline-flex max-w-full flex-wrap items-center gap-0.5 rounded-lg border border-gray-200 bg-white p-0.5 shadow-sm"
                 aria-label={translator.translateText(
                   "Related telemetry signals",
                 )}
@@ -951,7 +953,7 @@ const MetricExplorer: FunctionComponent = (): ReactElement => {
                     <span>{translator.translateText("Events")}</span>
                     {showEvents && eventMarkerCount > 0 ? (
                       <span className="rounded-full bg-indigo-100 px-1.5 text-[11px] font-semibold text-indigo-700">
-                        {eventMarkerCount}
+                        {formatReaderNumber(eventMarkerCount)}
                       </span>
                     ) : null}
                   </button>

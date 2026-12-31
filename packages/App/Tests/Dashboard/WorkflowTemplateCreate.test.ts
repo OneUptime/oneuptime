@@ -12,11 +12,13 @@
 
 import { describe, expect, test } from "@jest/globals";
 import ObjectID from "Common/Types/ObjectID";
+import PostmortemActionItemStatus from "Common/Types/Incident/PostmortemActionItemStatus";
 import { JSONObject } from "Common/Types/JSON";
 import ColumnLength from "Common/Types/Database/ColumnLength";
 import Workflow from "Common/Models/DatabaseModels/Workflow";
 import WorkflowVariable from "Common/Models/DatabaseModels/WorkflowVariable";
 import {
+  JIRA_LINK_LABEL,
   WorkflowTemplate,
   WorkflowTemplateCategory,
   WorkflowTemplateVariable,
@@ -1111,7 +1113,8 @@ describe("buildWorkflowVariables", () => {
  * Every Jira template comes in an incident and an alert version, built from
  * one set of builders, so most of what follows is checked once for each kind.
  * A template is named here by the part it plays, which is also how an alert
- * template is paired with its incident counterpart.
+ * template is paired with its incident counterpart. The two for a
+ * postmortem's action items have no counterpart, and are tested by name.
  */
 
 type JiraTemplateRole =
@@ -1236,15 +1239,25 @@ const templateIdsOf: TemplateIdsOfFunction = (
   return ids;
 };
 
-/** Every Jira template, in the order the picker shows them: incidents, then alerts. */
+/** Files an issue for a new action item, and puts the issue's address on it. */
+const ACTION_ITEM_ISSUE_TEMPLATE_ID: string =
+  "jira-create-issue-for-action-item";
+
+/** Closes the action items whose link is an issue that is done. */
+const ACTION_ITEM_DONE_TEMPLATE_ID: string = "jira-status-to-action-item";
+
+/** Every Jira template, in the order the picker shows them: incidents, alerts, then action items. */
 const JIRA_TEMPLATE_IDS: Array<string> = [
   ...templateIdsOf(INCIDENT_JIRA_KIND),
   ...templateIdsOf(ALERT_JIRA_KIND),
+  ACTION_ITEM_ISSUE_TEMPLATE_ID,
+  ACTION_ITEM_DONE_TEMPLATE_ID,
 ];
 
 const JIRA_WEBHOOK_ONLY_TEMPLATE_IDS: Array<string> = [
   ...templateIdsOf(INCIDENT_JIRA_KIND, JIRA_WEBHOOK_ONLY_ROLES),
   ...templateIdsOf(ALERT_JIRA_KIND, JIRA_WEBHOOK_ONLY_ROLES),
+  ACTION_ITEM_DONE_TEMPLATE_ID,
 ];
 
 const JIRA_TOKEN_VARIABLE: string = "jiraBasicAuthToken";
@@ -1547,9 +1560,9 @@ const textOf: TemplateTextFunction = (
 };
 
 describe("Jira templates", () => {
-  test("the Jira category holds the seventeen Jira templates, the incident ones first", () => {
+  test("the Jira category holds the nineteen Jira templates, the incident ones first", () => {
     expect(idsOf(jiraTemplates())).toEqual(JIRA_TEMPLATE_IDS);
-    expect(JIRA_TEMPLATE_IDS).toHaveLength(17);
+    expect(JIRA_TEMPLATE_IDS).toHaveLength(19);
   });
 
   /*
@@ -1805,6 +1818,214 @@ describe("Jira templates", () => {
           });
         }
       }
+    });
+  });
+
+  /*
+   * An action item and its issue find each other by the item's link: the
+   * first template writes it, and the second looks for it. Written any other
+   * way than it is looked for, no item would ever close, and no run would
+   * say so.
+   */
+  describe("the action item templates", () => {
+    type StepFunction = (templateId: string, componentId: string) => JSONObject;
+
+    const argsOf: StepFunction = (
+      templateId: string,
+      componentId: string,
+    ): JSONObject => {
+      const node: BuiltNode | undefined = builtNodesOf(
+        buildJiraWorkflow(templateById(templateId)),
+      ).find((candidate: BuiltNode) => {
+        return candidate.componentId === componentId;
+      });
+
+      if (!node) {
+        throw new Error(`${templateId} has no step ${componentId}.`);
+      }
+
+      return node.args;
+    };
+
+    type ScriptFunction = (
+      templateId: string,
+      componentId: string,
+    ) => (args: JSONObject) => JSONObject;
+
+    /*
+     * A step's script, as a workflow runs it: a function's body, handed its
+     * arguments. The server's own tests run it in the sandbox it ships with
+     * (rust/crates/ou-workflow/tests/integration/template_runs.rs).
+     */
+    const scriptOf: ScriptFunction = (
+      templateId: string,
+      componentId: string,
+    ): ((args: JSONObject) => JSONObject) => {
+      // eslint-disable-next-line no-new-func
+      return new Function(
+        "args",
+        argsOf(templateId, componentId)["code"] as string,
+      ) as (args: JSONObject) => JSONObject;
+    };
+
+    const prepare: (actionItem: JSONObject) => JSONObject = (
+      actionItem: JSONObject,
+    ): JSONObject => {
+      return scriptOf(
+        ACTION_ITEM_ISSUE_TEMPLATE_ID,
+        "prepare-issue-1",
+      )({
+        jiraSiteUrl: `${JIRA_SITE_URL_VALUE}/`,
+        oneuptimeUrl: "https://oneuptime.com/",
+        actionItem: JSON.stringify(actionItem),
+      });
+    };
+
+    const readEvent: (issue: JSONObject) => JSONObject = (
+      issue: JSONObject,
+    ): JSONObject => {
+      return scriptOf(
+        ACTION_ITEM_DONE_TEMPLATE_ID,
+        "read-event-1",
+      )({
+        jiraSiteUrl: JIRA_SITE_URL_VALUE,
+        payload: JSON.stringify({
+          webhookEvent: "jira:issue_updated",
+          issue: { key: "OPS-7", fields: issue },
+          changelog: { items: [{ field: "status", fieldId: "status" }] },
+        }),
+      });
+    };
+
+    const DONE: JSONObject = {
+      name: "Done",
+      statusCategory: { key: "done" },
+    };
+
+    test("the link one writes is the link the other looks for", () => {
+      const site: string = prepare({ title: "Raise the pool" })[
+        "jiraSite"
+      ] as string;
+      const written: string = (
+        argsOf(ACTION_ITEM_ISSUE_TEMPLATE_ID, "save-link-1")[
+          "data"
+        ] as JSONObject
+      )["link"] as string;
+
+      expect(
+        written
+          .replace(
+            "{{local.components.prepare-issue-1.returnValues.returnValue.jiraSite}}",
+            site,
+          )
+          .replace(
+            "{{local.components.create-issue-1.returnValues.response-body.key}}",
+            "OPS-7",
+          ),
+      ).toBe(readEvent({ status: DONE })["link"]);
+      expect(readEvent({ status: DONE })["link"]).toBe(
+        `${JIRA_SITE_URL_VALUE}/browse/OPS-7`,
+      );
+      expect(
+        argsOf(ACTION_ITEM_DONE_TEMPLATE_ID, "close-action-items-1")["query"],
+      ).toEqual({
+        link: "{{local.components.read-event-1.returnValues.returnValue.link}}",
+        // One somebody closed already stays as they closed it.
+        status: PostmortemActionItemStatus.Open,
+      });
+    });
+
+    test("the issue is linked, so no template declares an incident for it", () => {
+      const body: JSONObject = JSON.parse(
+        argsOf(ACTION_ITEM_ISSUE_TEMPLATE_ID, "create-issue-1")[
+          "request-body"
+        ] as string,
+      ) as JSONObject;
+
+      expect((body["fields"] as JSONObject)["labels"]).toEqual([
+        JIRA_LINK_LABEL,
+      ]);
+    });
+
+    test("an action item that has a link gets no second issue", () => {
+      expect(
+        prepare({
+          title: "Raise the pool",
+          link: { _type: "URL", value: "https://tracker.example.com/OPS-1" },
+        }),
+      ).toEqual({
+        proceed: false,
+        reason:
+          "The action item has a link already, so no issue was created: https://tracker.example.com/OPS-1",
+      });
+    });
+
+    /*
+     * A due date is kept as the start of its day where it was picked, which
+     * is the day before in UTC for half the world.
+     */
+    test.each([
+      ["Honolulu", "2027-01-15T10:00:00.000Z"],
+      ["London", "2027-01-15T00:00:00.000Z"],
+      ["Kolkata", "2027-01-14T18:30:00.000Z"],
+      ["Auckland", "2027-01-14T11:00:00.000Z"],
+    ])(
+      "a due date picked in %s is the same day in Jira",
+      (_city: string, dueDate: string) => {
+        expect(
+          prepare({
+            title: "Raise the pool",
+            dueDate: { _type: "DateTime", value: dueDate },
+          })["description"],
+        ).toContain("Due: 2027-01-15");
+      },
+    );
+
+    test.each([
+      ["Done", { status: DONE }, PostmortemActionItemStatus.Done],
+      [
+        "Done, resolved as Fixed",
+        { status: DONE, resolution: { name: "Fixed" } },
+        PostmortemActionItemStatus.Done,
+      ],
+      [
+        "Done, resolved as Won't Do",
+        { status: DONE, resolution: { name: "Won't Do" } },
+        PostmortemActionItemStatus.WontDo,
+      ],
+      [
+        "Cancelled",
+        { status: { ...DONE, name: "Cancelled" } },
+        PostmortemActionItemStatus.WontDo,
+      ],
+    ])(
+      "an issue that is %s closes its action items the same way",
+      (
+        _moved: string,
+        issue: JSONObject,
+        status: PostmortemActionItemStatus,
+      ) => {
+        expect(readEvent(issue)).toEqual({
+          proceed: true,
+          link: `${JIRA_SITE_URL_VALUE}/browse/OPS-7`,
+          status: status,
+        });
+      },
+    );
+
+    test("an issue that is not done closes nothing", () => {
+      expect(
+        readEvent({
+          status: {
+            name: "In Progress",
+            statusCategory: { key: "indeterminate" },
+          },
+        }),
+      ).toEqual({
+        proceed: false,
+        reason:
+          "Jira issue OPS-7 moved to In Progress, which is not a Done status.",
+      });
     });
   });
 

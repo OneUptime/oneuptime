@@ -35,6 +35,28 @@ pub fn reauthentication_confirmed_key(session_id: &str) -> String {
     )
 }
 
+/// Checks whether a stored `reauthentication:confirmed:<sessionId>` JSON payload
+/// confirms `user_id` within `REAUTHENTICATION_WINDOW_IN_MINUTES` of `now_ms`.
+pub fn is_confirmed_record_valid(raw: &str, user_id: &str, now_ms: i64) -> bool {
+    let Ok(kept) = serde_json::from_str::<Value>(raw) else {
+        return false;
+    };
+    let Some(confirmed_at) = kept["confirmedAt"].as_f64() else {
+        return false;
+    };
+    if !confirmed_at.is_finite() {
+        return false;
+    }
+    let matches_user = kept["userId"]
+        .as_str()
+        .is_some_and(|kept_user| kept_user.eq_ignore_ascii_case(user_id));
+    if !matches_user {
+        return false;
+    }
+    let window_ms = REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
+    (confirmed_at as i64).saturating_add(window_ms) > now_ms
+}
+
 /// Checks whether `session_id` has an active in-place reauthentication
 /// confirmation for `user_id` within `REAUTHENTICATION_WINDOW_IN_MINUTES`
 /// in `store` (Valkey / `ChallengeStore`, #13891). Propagates cache errors so
@@ -49,23 +71,7 @@ pub async fn is_reauthentication_confirmed(
     let Some(raw) = store.get(&key).await? else {
         return Ok(false);
     };
-    let Ok(kept) = serde_json::from_str::<Value>(&raw) else {
-        return Ok(false);
-    };
-    let Some(confirmed_at) = kept["confirmedAt"].as_f64() else {
-        return Ok(false);
-    };
-    if !confirmed_at.is_finite() {
-        return Ok(false);
-    }
-    let matches_user = kept["userId"]
-        .as_str()
-        .is_some_and(|kept_user| kept_user.eq_ignore_ascii_case(user_id));
-    if !matches_user {
-        return Ok(false);
-    }
-    let window_ms = REAUTHENTICATION_WINDOW_IN_MINUTES * 60 * 1000;
-    Ok((confirmed_at as i64).saturating_add(window_ms) > now_ms)
+    Ok(is_confirmed_record_valid(&raw, user_id, now_ms))
 }
 
 /// `REAUTHENTICATION_MESSAGES.passkeyNotAccepted`.

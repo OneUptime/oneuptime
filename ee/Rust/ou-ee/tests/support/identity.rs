@@ -113,6 +113,25 @@ impl Identities {
         self.session_of(&Uuid::new_v4().to_string(), true)
     }
 
+    /// A signed-in master admin whose session has recently confirmed reauthentication in `cache`.
+    pub async fn confirmed_master_admin(
+        &self,
+        cache: &dyn ou_cache::ServerCache,
+    ) -> IdentityResult<Header> {
+        let user_id = Uuid::new_v4().to_string();
+        let session_id = Uuid::new_v4().to_string();
+        let key = ou_auth::reauthentication::reauthentication_confirmed_key(&session_id);
+        let now_ms = chrono::Utc::now().timestamp_millis();
+        cache
+            .set(
+                &key,
+                json!({ "userId": user_id, "confirmedAt": now_ms }).to_string(),
+                std::time::Duration::from_secs(600),
+            )
+            .await?;
+        self.session_with_id(&user_id, &session_id, true)
+    }
+
     /// A signed-in person who is not a master admin, and in no project.
     pub fn user(&self) -> IdentityResult<Header> {
         self.session_of(&Uuid::new_v4().to_string(), false)

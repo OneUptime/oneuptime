@@ -14,14 +14,10 @@ import {
   SLO_CURRENT_BURN_RATE_WINDOW_MINUTES,
   SLO_EVALUATION_CADENCE_MINUTES,
 } from "Common/Utils/Slo/SloEvaluation";
-import {
-  DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
-  DEFAULT_ROLLING_WINDOW_DAYS,
-} from "Common/Utils/Slo/SloHealth";
+import { DEFAULT_ROLLING_WINDOW_DAYS } from "Common/Utils/Slo/SloHealth";
 import {
   getSloHeadline,
   SloHeadlineData,
-  SloWindowTextData,
 } from "Common/Utils/Slo/SloOverviewText";
 import {
   getSliDelta,
@@ -42,19 +38,20 @@ import {
 /*
  * The SLO overview's own words for a setting, in the reader's language.
  *
- * Common/Utils/Slo/SloOverviewText words each setting in English, once, for
- * every caller - the worker's feed among them - and the overview glued its
- * English into sentences of its own, so a German reader met "the last 30
- * days" and "12 monitors" inside German words. These are the same phrases,
- * each looked up whole and counted the way the reader's language counts.
- * React-free, so a unit test reads them without a renderer.
- *
- * Without a translator they read exactly as SloOverviewText does - what the
- * tests compare them with.
+ * Each phrase is looked up whole and counted the way the reader's language
+ * counts: glued together from English pieces, a German reader met "the last
+ * 30 days" and "12 monitors" inside German words. React-free, so a unit test
+ * reads them without a renderer. Without a translator they read in English.
  */
 const ENGLISH: Translator = createTranslator(undefined, undefined, {
   drawsOnPage: true,
 });
+
+export interface SloWindowTextData {
+  windowType?: SloWindowType | undefined | null;
+  windowDays?: number | undefined | null;
+  timezone?: string | undefined | null;
+}
 
 // The worker's and SloHealth's fallback: the column's default.
 const getWindowDays: (windowDays: number | undefined | null) => number = (
@@ -135,14 +132,6 @@ export const getSloMonitorCountInLanguage: (
   );
 };
 
-export const sloMonitorCountValue: (count: number) => TemplateValue = (
-  count: number,
-): TemplateValue => {
-  return composedValue((sentence: Translator): string => {
-    return getSloMonitorCountInLanguage(count, sentence);
-  });
-};
-
 /*
  * A duration put into a sentence ("1h", "1 Std."): written in the
  * sentence's language, and read back as the English "1h" when the reader's
@@ -181,6 +170,7 @@ export const SLO_OVERVIEW_FIXED_TEXTS: ReadonlyArray<string> = [
   translationKey("Archived — not being measured"),
   translationKey("Disabled — not being measured"),
   translationKey("Waiting for the first check"),
+  translationKey("Waiting for service hours"),
   translationKey("Cannot be evaluated"),
   translationKey("Measurement paused"),
   translationKey("Waiting for the first evaluation"),
@@ -189,22 +179,6 @@ export const SLO_OVERVIEW_FIXED_TEXTS: ReadonlyArray<string> = [
   translationKey("Error budget running low"),
   translationKey("Error budget exhausted"),
   translationKey("Status unknown"),
-  // getSloMultiMonitorModeText
-  translationKey("Averaged across monitors"),
-  translationKey(
-    "Each monitor's downtime counts on its own, so one monitor down out of four spends a quarter of the budget an outage of all four would.",
-  ),
-  translationKey("Down when any monitor is down"),
-  translationKey(
-    "A moment counts against the budget whenever at least one monitor is in a downtime status.",
-  ),
-  // getSliTypeText
-  translationKey("Metric"),
-  translationKey("Monitor uptime"),
-  translationKey("Request success"),
-  translationKey("Request latency"),
-  // getSloDowntimeStatusesText([])
-  translationKey("Every non-operational status"),
   // getSloBudgetRemainingText
   translationKey("Budget exceeded"),
   translationKey("No budget left"),
@@ -224,65 +198,6 @@ export const getSloHeadlineInLanguage: (
   const headline: string = getSloHeadline(data);
 
   return translator.translateText(headline) || headline;
-};
-
-/** "When 20% or less of the error budget is left". */
-export const getSloAtRiskTextInLanguage: (
-  atRiskThresholdPercentage: number | undefined | null,
-  translator?: Translator,
-) => string = (
-  atRiskThresholdPercentage: number | undefined | null,
-  translator: Translator = ENGLISH,
-): string => {
-  const threshold: number =
-    typeof atRiskThresholdPercentage === "number" &&
-    isFinite(atRiskThresholdPercentage)
-      ? atRiskThresholdPercentage
-      : DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE;
-
-  return translator.translateTemplate(
-    "When {{percent}} or less of the error budget is left",
-    { percent: formatSloPercent(threshold, undefined, translator) || "" },
-  );
-};
-
-/*
- * "43m 12s of downtime allowed per rolling 30 days" / "... this calendar
- * month": the target restated as the downtime it allows, the duration
- * written in the sentence's language.
- */
-export const getSloAllowedDowntimeTextInLanguage: (
-  data: {
-    seconds: number;
-    windowType?: SloWindowType | undefined | null;
-    windowDays?: number | undefined | null;
-  },
-  translator?: Translator,
-) => string = (
-  data: {
-    seconds: number;
-    windowType?: SloWindowType | undefined | null;
-    windowDays?: number | undefined | null;
-  },
-  translator: Translator = ENGLISH,
-): string => {
-  const duration: TemplateValue = sloDurationValue(data.seconds);
-
-  if (data.windowType === SloWindowType.CalendarMonth) {
-    return translator.translateTemplate(
-      "{{duration}} of downtime allowed this calendar month",
-      { duration: duration },
-    );
-  }
-
-  return translator.translatePlural(
-    {
-      one: "{{duration}} of downtime allowed per rolling {{count}} day",
-      other: "{{duration}} of downtime allowed per rolling {{count}} days",
-    },
-    getWindowDays(data.windowDays),
-    { duration: duration },
-  );
 };
 
 /*
@@ -491,6 +406,8 @@ export interface SloBudgetRunwayTextData {
   runway: SloBudgetRunway;
   errorBudgetRemainingSeconds: number | undefined | null;
   windowDays: number | undefined | null;
+  // The SLO is measured during service hours (#1599), and the runway is of them.
+  hasServiceHours?: boolean | undefined;
 }
 
 /*
@@ -610,7 +527,9 @@ export const getSloBudgetRunwayTextInLanguage: (
             : `~${formatDurationCompactInLanguage(seconds, translator.language)}`,
         description: withReset(
           translator.translateTemplate(
-            "Until exhausted, at the burn rate of the last {{window}}",
+            data.hasServiceHours
+              ? "Of service hours until exhausted, at the burn rate of the last {{window}}"
+              : "Until exhausted, at the burn rate of the last {{window}}",
             { window: lookbackValue },
             options,
           ),

@@ -19,7 +19,7 @@
 
 ## 可以連接的資料庫
 
-**資料庫** 下的 **可連接的資料庫** 會列出你的專案已經知道、但還沒有人連接的資料庫：你的追蹤所呼叫的資料庫、你的雲端帳戶中的資料庫，以及資料庫監控所監看的資料庫。**連線** 會根據每個資料庫已知的資訊開啟表單，並附上一個要填寫的連線字串。**隱藏** 可以讓某一個不再出現。在你連接它之前，不會讀取任何內容。
+**資料庫** 下的 **可連接的資料庫** 會列出你的專案已經知道、但還沒有人連接的資料庫：你的追蹤所呼叫的資料庫、你的雲端帳戶中的資料庫，以及資料庫監控所監看的資料庫。**連線** 會根據每個資料庫已知的資訊開啟表單，並附上一個要填寫的連線字串。**忽略** 可以讓某一個不再出現。在你連接它之前，不會讀取任何內容。
 
 ## 透過 Database Agent
 
@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 需要 PostgreSQL 10 或更新版本。連線字串：`postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`。OneUptime 會讀取 `pg_class`、`pg_stat_user_tables` 和 `pg_attribute`：資料表的插入、更新或刪除計數器有所變動時，資料表即為已變更；掃描計數器有所變動時，資料表即為已讀取。
-@tab MySQL and MariaDB
+@tab MySQL 和 MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

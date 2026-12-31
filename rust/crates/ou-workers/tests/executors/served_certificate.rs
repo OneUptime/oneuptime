@@ -278,9 +278,7 @@ async fn a_refused_certificate_is_told_to_the_master_admins_once_and_resolved_on
     assert_eq!(health_log(&pool).await?.len(), 1);
 
     // HOST cannot be opened from inside the network: what was told holds.
-    let closed = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
-    let closed_port = closed.local_addr()?.port();
-    drop(closed);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     run_job(
         &server(&pool, &mailbox, &https_at(closed_port, &[])),
         JOB,

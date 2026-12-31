@@ -32,7 +32,7 @@ Een type waarvan de controle één adres geldt, vraagt dat direct na het type: d
 
 ### De monitor een naam geven
 
-Vul de **Naam** in. Na een adres vult die zich vanzelf in, bijvoorbeeld met `example.com`, totdat u er zelf een schrijft. Die wordt gebruikt in waarschuwingen en in de titels van incidenten. **Beschrijving** en **Labels** zijn optioneel en wachten onder **Meer velden**.
+Vul de **Naam** in. Na een adres vult die zich vanzelf in, bijvoorbeeld met `example.com`, totdat u er zelf een schrijft. Die wordt gebruikt in waarschuwingen en in de titels van incidenten. **Beschrijving** en **Labels** zijn optioneel en wachten onder **Meer velden**. In een project dat Netwerk gebruikt, staat daar ook **Netwerklocatie**: die zegt waar de monitor is, en [de gezondheid van de locatie telt hem mee](/docs/monitor/network-sites#monitoren-op-een-locatie).
 
 Een **Handmatig**-monitor heeft niets meer nodig, dus **Monitor maken** staat op deze stap. Klik bij elk ander type op **Volgende**.
 :::
@@ -91,7 +91,7 @@ Houd de geselecteerde **Sondes** of kies andere. Een monitor zonder sondes wordt
 
 ### Kiezen hoe vaak er gecontroleerd wordt
 
-Kies een **Bewakingsinterval**, van **Elke minuut** tot **Elke week**. Monitoren van het type Synthetische monitor, Aangepaste JavaScript-code en SSL-certificaat krijgen intervallen van 5 minuten of langer aangeboden. Een sonde geeft elke controle 90% van het interval: een mislukte poging wordt alleen herhaald als er nog tijd is voor een even lange, en een poging van een controle van het type Website, API, Ping, IP, Poort of SSL-certificaat krijgt alleen de resterende tijd als haar time-out langer is. Een sonde controleert een monitor nooit twee keer tegelijk: loopt een controle langer dan het interval, dan begint de volgende zodra ze klaar is.
+Kies een **Bewakingsinterval**, van **Elke minuut** tot **Elke week**. Monitoren van het type Synthetische monitor, Aangepaste JavaScript-code en SSL-certificaat krijgen intervallen van 5 minuten of langer aangeboden. Een sonde geeft elke controle 90% van het interval: een mislukte poging wordt alleen herhaald als er nog tijd is voor een even lange, en een poging van een controle van het type Website, API, Ping, IP, Poort of SSL-certificaat krijgt alleen de resterende tijd als haar time-out langer is. Een sonde controleert een monitor nooit twee keer tegelijk: loopt een controle langer dan het interval, dan begint de volgende zodra ze klaar is. Elke monitor wordt gecontroleerd in zijn eigen minuut van zijn interval, zodat een sonde ze niet allemaal tegelijk hoeft te controleren: zie [Wanneer sondes controleren](/docs/monitor/criteria-and-statuses#wanneer-sondes-controleren).
 
 ### De monitor maken
 

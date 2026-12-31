@@ -1257,8 +1257,8 @@ describe("Swiping a row to acknowledge it", () => {
 
     await waitFor(() => {
       expect(mockAlertDialog).toHaveBeenCalledWith(
-        "Error",
-        "Failed to acknowledge this incident. It is still unacknowledged.",
+        "Could not acknowledge this incident",
+        "Network request failed",
       );
     });
   });

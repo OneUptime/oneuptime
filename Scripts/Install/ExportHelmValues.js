@@ -405,6 +405,7 @@ const SETTINGS = {
     as: asBoolean,
   },
   SELF_HEARTBEAT_URL: { path: "selfMonitoring.heartbeatUrl" },
+  SELF_HEARTBEAT_SECRET: { path: "selfMonitoring.heartbeatSecret" },
   DISABLE_TELEMETRY_FOR_APP: {
     path: [
       "app.disableTelemetryCollection",
@@ -789,6 +790,14 @@ const SETTINGS = {
     path: "probes.one.holdResultsWhenOffline",
     as: asBoolean,
   },
+  GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED: {
+    path: "probes.one.internetAccessCheckEnabled",
+    as: asBoolean,
+  },
+  GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED: {
+    path: "probes.one.certificateRevocationCheckEnabled",
+    as: asBoolean,
+  },
   GLOBAL_PROBE_1_SEND_RECENT_LOGS: {
     path: "probes.one.sendRecentLogs",
     as: asBoolean,
@@ -820,6 +829,8 @@ const SETTINGS = {
   GLOBAL_PROBE_2_NO_PROXY: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_PROXY_URL: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED: { reason: PROBE_TWO },
+  GLOBAL_PROBE_2_CERTIFICATE_REVOCATION_CHECK_ENABLED: { reason: PROBE_TWO },
   GLOBAL_PROBE_2_SEND_RECENT_LOGS: { reason: PROBE_TWO },
   GLOBAL_RUNNER_KEY: { path: "globalRunner.key", always: true },
   GLOBAL_RUNNER_REPLICAS: { path: "globalRunner.replicaCount", as: asInteger },
@@ -1196,6 +1207,10 @@ const SETTINGS = {
     path: "openTelemetryExporter.captureAiMessageContent",
     as: asBoolean,
   },
+  OPENTELEMETRY_WORKFLOW_ATTRIBUTES: {
+    path: "openTelemetryExporter.workflowAttributes",
+    as: asBoolean,
+  },
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: {
     path: "browserOpenTelemetryExporter.endpoint",
   },
@@ -1228,6 +1243,10 @@ const SETTINGS = {
   CLOUD_CONNECT_AWS_ACCESS_KEY_ID: { path: "cloudConnect.aws.accessKeyId" },
   CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY: {
     path: "cloudConnect.aws.secretAccessKey",
+  },
+  SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY: {
+    path: "securityEventConnections.allowServerAwsIdentity",
+    as: asBoolean,
   },
   GITHUB_APP_ID: { path: "gitHubApp.id" },
   GITHUB_APP_NAME: { path: "gitHubApp.name" },

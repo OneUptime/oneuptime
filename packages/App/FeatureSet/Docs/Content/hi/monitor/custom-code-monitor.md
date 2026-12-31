@@ -61,7 +61,7 @@ sequenceDiagram
 
 स्क्रिप्ट एक `async` फ़ंक्शन की body है: आप सबसे ऊपरी स्तर पर `await` कर सकते हैं, `return` से परिणाम लौटा सकते हैं, और `throw` से जाँच को विफल कर सकते हैं। यह उदाहरण लॉग इन करता है, मिले हुए टोकन के साथ एक endpoint को कॉल करता है, और अपेक्षित response न मिलने पर विफल होता है:
 
-```javascript title="Custom code monitor script"
+```javascript title="कस्टम कोड मॉनिटर की स्क्रिप्ट"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",
@@ -171,7 +171,7 @@ return {
 - `oneuptime.` या `resource.` namespaces में मौजूद सब कुछ — इनमें वे पहचानकर्ता होते हैं जो OneUptime डेटा ग्रहण करते समय लगाता है।
 - संसाधन पहचान attributes: `service.name`, `host.name`, `k8s.cluster.name`, `iot.fleet.name`, `proxmox.cluster.name`, `openstack.cloud.name`, `vmware.vcenter.name`, `xcp_ng.pool.id`, `ceph.cluster.name`, `storage.array.name` और `docker.swarm.cluster.name`।
 
-ये नाम सिर्फ़ लेबल नहीं हैं — OneUptime इन्हें इस दावे के रूप में वापस पढ़ता है कि कोई डेटा पॉइंट किस संसाधन का है। `service.name: payments-api` वाला मेट्रिक उस सेवा के मेट्रिक्स टैब पर दिखेगा, और अगर आप बाद में `service.name` के अनुसार समूहित एक मेट्रिक मॉनिटर बनाते, तो उसके अलर्ट उस सेवा से जुड़ जाते, उस सेवा के मालिकों को पेज करते, और उस पर रखरखाव विंडो के दौरान चुप रहते। किसी मॉनिटर को किसी सेवा या होस्ट से जोड़ने के लिए इसके बजाय मॉनिटर के अपने लेबल का उपयोग करें।
+ये नाम सिर्फ़ लेबल नहीं हैं — OneUptime इन्हें इस दावे के रूप में वापस पढ़ता है कि कोई डेटा पॉइंट किस संसाधन का है। `service.name: payments-api` वाला मेट्रिक उस सेवा के मेट्रिक्स टैब पर दिखेगा, और अगर आप बाद में `service.name` के अनुसार समूहित एक मेट्रिक मॉनिटर बनाते, तो उसके अलर्ट उस सेवा से जुड़ जाते, उस सेवा के स्वामियों को पेज करते, और उस पर रखरखाव विंडो के दौरान चुप रहते। किसी मॉनिटर को किसी सेवा या होस्ट से जोड़ने के लिए इसके बजाय मॉनिटर के अपने लेबल का उपयोग करें।
 
 ## मानदंड
 

@@ -12,6 +12,7 @@
 //! - Throttled incremental progress uploads (`isPartial: true`, SHA-256 host-list deduplication)
 //!   and sweep deadline enforcement (`PROBE_DISCOVERY_SCAN_TIMEOUT_IN_MS`)
 
+mod lookup;
 mod resolvers;
 mod scanner;
 mod status_message;
@@ -27,6 +28,7 @@ use crate::monitors::snmp::{
     poll_snmp_monitor, read_scanned_hardware, ScannedHardware, SnmpPollConfig, SnmpV3AuthProtocol,
     SnmpV3PollAuth, SnmpV3PrivProtocol, SnmpVersion,
 };
+use crate::packet_capture::runner::{current_process_privileges, ProcessPrivilegeInfo};
 use crate::unreadable;
 use crate::wire::SnmpSecurityLevel;
 use futures::stream::{self, StreamExt};
@@ -50,6 +52,7 @@ use tokio::net::UdpSocket;
 use tokio::process::Command;
 use tokio::sync::Notify;
 
+pub use lookup::look_up;
 pub use resolvers::{
     attach_netbios_names, attach_reverse_dns_hostnames, get_icmp_batch_interval_ms,
     get_netbios_total_budget_ms, get_reverse_dns_total_budget_ms, get_segment_size,
@@ -543,7 +546,7 @@ impl DiscoveredHost {
 }
 
 /// One resolved SNMP credential set tried during a discovery sweep.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct DiscoverySnmpConfig {
     pub id: String,
     pub label: String,
@@ -551,6 +554,19 @@ pub struct DiscoverySnmpConfig {
     pub community: String,
     pub port: u16,
     pub v3_auth: Option<SnmpV3PollAuth>,
+}
+
+impl std::fmt::Debug for DiscoverySnmpConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiscoverySnmpConfig")
+            .field("id", &self.id)
+            .field("label", &self.label)
+            .field("version", &self.version)
+            .field("community", &"[REDACTED]")
+            .field("port", &self.port)
+            .field("v3_auth", &self.v3_auth)
+            .finish()
+    }
 }
 
 fn parse_discovery_snmp_version(raw: Option<&str>) -> (SnmpVersion, &'static str) {

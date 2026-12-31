@@ -60,15 +60,17 @@ Los informes, las cronologías y otros archivos van en la tarjeta **Publicación
 
 No hay botón de guardar: cada cambio se conserva mientras se escribe. La nota de post mortem del incidente se actualiza tres segundos después de cada pausa al escribir, y al menos cada 20 segundos mientras se sigue escribiendo, para que la página de estado, OneUptime AI y la API lean lo que escribió su equipo. Las primeras palabras pasan el estado del post mortem de **No iniciado** a **Borrador**: consulte [Cómo avanza un post mortem](#cómo-avanza-un-post-mortem).
 
-Una sesión de edición termina cuando nadie ha editado el post mortem durante dos minutos. Una sesión que lo cambió queda registrada una vez en el feed del incidente, con el post mortem tal como está en ese momento, y se publica en el canal de Slack o de Microsoft Teams del incidente si tiene uno. También se conserva como versión: consulte [Historial de versiones](#historial-de-versiones). Mientras el post mortem no esté publicado, ningún suscriptor de la página de estado sabe de él. The entry is one line with a link to the postmortem, rather than the postmortem itself.
+Una sesión de edición termina cuando nadie ha editado el post mortem durante dos minutos. Una sesión que lo cambió queda registrada una vez en el feed del incidente y se publica en el canal de Slack o de Microsoft Teams del incidente si tiene uno. La entrada del feed es una sola línea con un enlace al post mortem, no el post mortem en sí. La sesión también se conserva como versión: consulte [Historial de versiones](#historial-de-versiones). Mientras el post mortem no esté publicado, ningún suscriptor de la página de estado sabe de él.
 
 Escribir un post mortem requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso Edit Incident. Quien puede leer el incidente puede leer su post mortem. Quien no puede escribirlo ve **Solo lectura** en la cabecera de la tarjeta, y el post mortem tal como está escrito.
 
-Para escribir sin nada más en la pantalla, haga clic en **Pantalla completa**, el botón cuadrado junto a **⋯** en la cabecera de la tarjeta, o en el menú **⋯**. El post mortem ocupa entonces la ventana, bajo una barra que nombra el incidente y mantiene a la vista quién más lo tiene abierto, si sus cambios se conservan, los comentarios y el menú **⋯**. En una pantalla ancha, los comentarios se quedan junto al post mortem mientras se desplaza. Nada se vuelve a abrir al entrar ni al salir: las palabras que estaba leyendo se quedan donde estaban, y también un comentario que estaba escribiendo. **Salir de pantalla completa**, o Esc, lo devuelve a la página; un Esc que cierra un menú, un diálogo o la lista `/` solo hace eso. Quien puede leer el post mortem puede leerlo en pantalla completa.
+Para escribir sin nada más en la pantalla, haga clic en **Pantalla completa**, el botón cuadrado junto a **⋯** en la cabecera de la tarjeta, o en el menú **⋯**. El post mortem ocupa entonces la ventana, bajo una barra que nombra el incidente y mantiene a la vista quién más lo tiene abierto, si sus cambios se conservan, los comentarios y el menú **⋯**. En una pantalla ancha, los comentarios se quedan junto al post mortem y se desplazan con él. Nada se vuelve a abrir al entrar ni al salir: las palabras que estaba leyendo se quedan donde estaban, y también un comentario que estaba escribiendo. **Salir de pantalla completa**, o Esc, lo devuelve a la página; un Esc que cierra un menú, un diálogo o la lista `/` solo hace eso. Quien puede leer el post mortem puede leerlo en pantalla completa.
 
 ## Comentar y mencionar a personas
 
 Debata el post mortem donde se escribe. **Comentarios**, junto al post mortem en una pantalla ancha y debajo de él en las demás, muestra los hilos abiertos: primero los que tratan palabras del post mortem, en el orden en que aparecen esas palabras, y después los del post mortem completo. Este panel aparece mientras haya hilos abiertos, y el botón de la cabecera de la tarjeta que los cuenta, **Mostrar comentarios** u **Ocultar comentarios**, lo muestra y lo oculta.
+
+Junto a un post mortem largo, los comentarios se desplazan a medida que lee: los hilos sobre el texto que está en pantalla quedan a la vista, con una línea en su borde. Si desplaza los comentarios o abre un hilo, se quedan donde están hasta que vuelva a desplazar el post mortem; una respuesta que esté escribiendo sigue a la vista hasta que la publique. **3 hilos más arriba** y **4 hilos más abajo**, encima y debajo de la lista, cuentan los hilos abiertos que no se ven, y un clic lleva a ellos.
 
 - Para comentar unas palabras, selecciónelas y haga clic en **Comentario** en el menú que aparece encima de ellas. Las palabras siguen resaltadas mientras el hilo está abierto: haga clic en ellas para abrir el hilo, o haga clic en el hilo para encontrarlas: aparecen en pantalla y se iluminan un momento.
 - Para comentar el post mortem completo, haga clic en **Comentar el post mortem**, el botón + de la parte superior de **Comentarios**. En un post mortem que todavía nadie ha comentado, **Mostrar comentarios** abre **Comentarios** con el cuadro de texto para el primer comentario.
@@ -78,7 +80,7 @@ Debata el post mortem donde se escribe. **Comentarios**, junto al post mortem en
 Para mencionar a alguien, escriba `@` y parte de su nombre, en el post mortem o en un comentario, y elija a la persona entre las del proyecto. Se le avisa por correo electrónico y notificación push, con las palabras que rodean la mención y un enlace al post mortem, salvo que cambie su ajuste **Mencionado en un post mortem** en **Ajustes de usuario → Ajustes de notificaciones**, en la pestaña **Incidentes**.
 
 - Un comentario avisa a las personas que menciona en menos de un minuto, a cada una una sola vez, aunque se edite después.
-- El post mortem les avisa cuando termina su sesión de edición, así que un nombre escrito y borrado de nuevo no avisa a nadie, y a quien ya mencionaba antes no se le vuelve a avisar. The message names the person who mentioned them, even when others edited the postmortem after them.
+- El post mortem les avisa cuando termina su sesión de edición, así que un nombre escrito y borrado de nuevo no avisa a nadie, y a quien ya mencionaba antes no se le vuelve a avisar. El mensaje nombra a la persona que los mencionó, aunque otras hayan editado el post mortem después de ella.
 - Solo se avisa a los miembros del proyecto que pueden leer el incidente, nunca a la persona que los mencionó.
 
 Comentar requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso correspondiente sobre los comentarios de post mortem: Create Postmortem Comment para comentar y responder, Edit Postmortem Comment para editar sus propios comentarios y para resolver o reabrir hilos, y Delete Postmortem Comment para eliminar los suyos. Leer los comentarios requiere lo mismo que leer el incidente. Igual que el incidente, los comentarios de un incidente privado solo son visibles para sus usuarios propietarios, los miembros de sus equipos propietarios, los Administradores del proyecto y los Propietarios del proyecto.
@@ -214,21 +216,24 @@ Para cambiar muchos a la vez, selecciónelos y abra **Acciones masivas**: **Camb
 
 ## Controlar las acciones de seguimiento
 
-Las acciones de seguimiento de un post mortem son lo que su equipo hará para que el incidente no vuelva a ocurrir. Cada una es un registro en el incidente, con un propietario, una fecha de vencimiento y un estado, para que ninguna se quede en una línea de la nota a la que nadie da seguimiento. La tarjeta **Acciones de seguimiento** está debajo de la tarjeta **Post mortem**, en la página **Post mortem** del incidente.
+Las acciones de seguimiento de un post mortem son lo que su equipo hará para que el incidente no vuelva a ocurrir. Cada una es un registro en el incidente, con un propietario, una prioridad, una fecha de vencimiento y un estado, para que ninguna se quede en una línea de la nota a la que nadie da seguimiento. La tarjeta **Acciones de seguimiento** está debajo de la tarjeta **Post mortem**, en la página **Post mortem** del incidente.
 
 - Para añadir una, escríbala en la línea que hay debajo de la lista y haga clic en **Añadir acción**.
 - Para darle un propietario, elija **Asignarme** o **Asignar a otra persona** en su menú **⋯**.
 - Para darle una fecha de vencimiento, elija **Editar acción** en su menú **⋯** y fije su **Fecha de vencimiento**. Una acción abierta cuya fecha de vencimiento ya pasó indica en rojo que está vencida.
+- Para indicar cuáles importan más, fije su **Prioridad** en el mismo cuadro de diálogo: **Alta**, **Media** o **Baja**. Es opcional.
+- Para indicar dónde se sigue el trabajo, por ejemplo en un ticket de Jira o ServiceNow, ponga su dirección en **Enlace**, en el mismo cuadro de diálogo. La acción la muestra entonces como un enlace que se abre en una pestaña nueva. [Un flujo de trabajo puede rellenarlo](#mantener-jira-o-servicenow-al-día).
 - Para cerrar una, marque su casilla cuando esté hecha. **Marcar como «No se hará»** en su menú **⋯** la cierra cuando el equipo decide no hacerla, y **Reabrir** la vuelve a abrir. Cada acción cerrada indica quién la cerró y cuándo.
 
 La tarjeta indica cuántas están hechas, sin contar las marcadas como **No se hará**. Añadir, cerrar y reasignar una acción queda registrado en el feed del incidente.
 
 ### Controlar las acciones que enumera la nota
 
-El borrador de OneUptime AI y todas las plantillas de post mortem terminan con una sección de acciones de seguimiento: una lista de verificación, o una tabla con las columnas `Owner` y `Due Date`. Cuando la nota tiene una, la tarjeta nombra los puntos que el incidente aún no controla, con un botón para controlarlos todos. Cada uno se convierte en una acción de seguimiento:
+El borrador de OneUptime AI y todas las plantillas de post mortem terminan con una sección de acciones de seguimiento: una lista de verificación, o una tabla con las columnas `Owner`, `Priority` y `Due Date`. Cuando la nota tiene una, la tarjeta nombra los puntos que el incidente aún no controla, con un botón para controlarlos todos. Cada uno se convierte en una acción de seguimiento:
 
 - una casilla marcada se registra como hecha;
 - una fecha de vencimiento que la nota escribe como fecha, por ejemplo 2026-11-20, pasa a ser su fecha de vencimiento, en su zona horaria;
+- una prioridad `High`, `Medium` o `Low` pasa a ser su prioridad, y el primer enlace que contiene pasa a ser su enlace;
 - un punto que ya se controla, según su título, se omite, así que volver a hacerlo no añade nada.
 
 El encabezado de la sección puede ser `Action Items`, `Follow-ups`, `Next Steps` o `How We Prevent It`, o las mismas palabras en otro de los idiomas del panel.
@@ -251,9 +256,36 @@ En un incidente privado, la tarea y su pull request solo las leen quienes pueden
 
 ### Ver todas las acciones de seguimiento
 
-**Incidentes → Acciones de seguimiento** reúne las acciones de seguimiento de todos los post mortem del proyecto, primero la que vence antes, con el incidente, el propietario, la fecha de vencimiento y el estado de cada una. Filtre la lista por **Estado**, **Propietario** y **Fecha de vencimiento**, y **Ver** en una fila abre la página **Post mortem** del incidente.
+**Incidentes → Acciones de seguimiento** reúne las acciones de seguimiento de todos los post mortem del proyecto, primero la que vence antes, con el incidente, el propietario, la prioridad, la fecha de vencimiento, el estado y el enlace de cada una. Haga clic en la columna **Prioridad** para poner arriba las más importantes. Filtre la lista por **Estado**, **Propietario**, **Prioridad** y **Fecha de vencimiento**, y **Ver** en una fila abre la página **Post mortem** del incidente.
 
 Leer las acciones de seguimiento requiere lo mismo que leer el incidente. Añadirlas, cambiarlas y eliminarlas requiere el rol Propietario del proyecto, Administrador del proyecto, Miembro del proyecto, Administrador de incidentes o Miembro de incidentes, o un rol personalizado con el permiso correspondiente sobre las acciones de seguimiento. Igual que el incidente, las acciones de seguimiento de un incidente privado solo son visibles para sus usuarios propietarios, los miembros de sus equipos propietarios, los Administradores del proyecto y los Propietarios del proyecto.
+
+### Mantener Jira o ServiceNow al día
+
+Si su equipo sigue su trabajo en otra herramienta, un [flujo de trabajo](/docs/workflows/index) abre allí un ticket por cada acción y pone la dirección del ticket en su **Enlace**. OneUptime no tiene sincronización propia: nada sale de él a menos que lo envíe un flujo de trabajo que usted active.
+
+Para Jira, parta de dos plantillas, en **Jira** dentro del diálogo **Crear un flujo de trabajo**:
+
+- **Create a Jira issue when a postmortem action item is added** abre una incidencia por cada acción nueva.
+- **Close the postmortem action item when its Jira issue is done** cierra la acción en OneUptime cuando el trabajo está terminado en Jira.
+
+[Plantillas para acciones de seguimiento](/docs/integrations/jira#plantillas-para-acciones-de-seguimiento) indica qué necesita cada una.
+
+Para ServiceNow, o cualquier otra herramienta con una API, cree el flujo de trabajo con tres bloques:
+
+1. El disparador **Al crear Acción de post mortem**. En **Campos que pasar**, haga clic en **Añadir campo** y elija lo que necesita el ticket, como **Descripción** y **Prioridad**.
+2. Un bloque **Llamada a API POST (JSON)** que crea el ticket, como muestra [ServiceNow](/docs/integrations/servicenow#crear-el-registro) para un incidente. Ponga su **Identificador** en `create-ticket`.
+3. Un bloque **Actualizar Acción de post mortem (individual)** que devuelve la dirección del ticket. Ponga su **Consulta** en `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, y sus **Datos (objeto JSON)** en:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+Para cerrar la acción desde la otra herramienta, haga que esta llame a un segundo flujo de trabajo con un disparador **Webhook**, que encuentra la acción por su `link`, como hace la segunda plantilla de Jira.
+
+Ningún flujo de trabajo se inicia con las acciones de seguimiento de un incidente privado, así que se quedan en OneUptime.
 
 ## Post mortem de los episodios
 
@@ -281,7 +313,7 @@ Escribir `showPostmortemOnStatusPage` como `true` sobre una `postmortemNote` esc
 
 Los comentarios de un post mortem son registros propios, en `/api/incident-postmortem-comment`: cada uno con su `incidentId`, su `note`, el `threadId` del comentario al que responde, el `quotedText` sobre el que se dejó, los `mentionedUserIds` a los que avisa y, en el comentario que inicia un hilo, `isResolved`. Sus versiones están en `/api/incident-postmortem-version`: cada una con su `incidentId`, `markdown`, `name` y `kind` (`Saved`, `EditingSession` o `BeforeReplace`). Una versión que usted crea conserva el post mortem tal como está en ese momento, sea cual sea el `markdown` que envíe.
 
-Las acciones de seguimiento de un post mortem son registros propios, en `/api/incident-postmortem-action-item`: cada una con su `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` y `status` (`Open`, `Done` o `WontDo`). Los flujos de trabajo pueden iniciarse cuando se crea, se cambia o se elimina una.
+Las acciones de seguimiento de un post mortem son registros propios, en `/api/incident-postmortem-action-item`: cada una con su `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` o `Low`), `dueDate`, `link` (una dirección `http` o `https`) y `status` (`Open`, `Done` o `WontDo`). Los flujos de trabajo pueden iniciarse cuando se crea, se cambia o se elimina una. Un flujo de trabajo también puede rellenar estos campos.
 
 ## Solución de problemas
 

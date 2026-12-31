@@ -25,10 +25,10 @@ use crate::another_try::AnotherTry;
 use crate::email_log::clip_text;
 use crate::installation_brand::installation_brand;
 use crate::messaging_push::{
-    expo_device_gone_message, is_expo_push_token, parse_unified_push_subscription,
-    scrub_expo_push_tokens, send_unified_push, send_web_push, ExpoPlatform, ExpoPushClient,
-    ExpoPushTarget, MessagingError, PushDeliveryLevel, PushEndpointOutcome,
-    EXPO_DEVICE_NOT_REGISTERED, PUSH_NOTIFICATION_CATEGORIES,
+    build_unified_push_message_json, expo_device_gone_message, is_expo_push_token,
+    parse_unified_push_subscription, scrub_expo_push_tokens, send_unified_push, send_web_push,
+    ExpoPlatform, ExpoPushClient, ExpoPushTarget, MessagingError, PushDeliveryLevel,
+    PushEndpointOutcome, EXPO_DEVICE_NOT_REGISTERED, PUSH_NOTIFICATION_CATEGORIES,
 };
 use crate::sending_health::{
     ServerSendingChannel, ServerSendingFailureScope, ServerSendingOutcome,
@@ -523,10 +523,12 @@ impl SinglePushDispatchResult {
         }
     }
 
-    /// The push did not go to a browser: the server's keys for it could not be read.
+    /// The push did not go to a browser: the server's keys for it could not be read. Why is for
+    /// the server's log.
     pub fn without_browser_keys(error: &MessagingError) -> Self {
-        let why = format!("Could not read this server's keys for browser push: {error}");
-        Self::failed("Web Push", &clip_text(&why, 500), error.another_try())
+        tracing::error!(%error, "This server's keys for browser push could not be read");
+        let why = "OneUptime could not read this server's keys for browser push.";
+        Self::failed("Web Push", why, error.another_try())
     }
 
     /// The device takes no more pushes at this address.
@@ -581,12 +583,10 @@ pub fn push_failure_reason(result: &SinglePushDispatchResult) -> Option<String> 
     })
 }
 
-/// Default icon URL for Browser Web Push and UnifiedPush notifications
-/// (`PushNotificationUtil.DEFAULT_ICON`).
+/// Default icon URL for Browser Web Push notifications (`PushNotificationUtil.DEFAULT_ICON`).
 pub const DEFAULT_WEB_PUSH_ICON: &str = "/dashboard/assets/img/OneUptimePNG/1.png";
 
-/// Default badge URL for Browser Web Push and UnifiedPush notifications
-/// (`PushNotificationUtil.DEFAULT_BADGE`).
+/// Default badge URL for Browser Web Push notifications (`PushNotificationUtil.DEFAULT_BADGE`).
 pub const DEFAULT_WEB_PUSH_BADGE: &str = "/dashboard/assets/img/OneUptimePNG/6.png";
 
 /// Input for sending one push notification to any `UserPush` device type.
@@ -627,6 +627,22 @@ impl DevicePushMessage<'_> {
             "high"
         } else {
             "normal"
+        }
+    }
+
+    /// What the On-Call app is sent, through Expo or UnifiedPush.
+    fn for_phone(&self, platform: ExpoPlatform) -> ExpoPushTarget {
+        ExpoPushTarget {
+            to: self.device_token.to_owned(),
+            title: self.title.to_owned(),
+            body: self.body.to_owned(),
+            url: self.url.map(str::to_owned),
+            level: self.level,
+            sound_name: self.sound_name.map(str::to_owned),
+            volume: self.volume,
+            platform,
+            category_id: self.category_id.map(str::to_owned),
+            data: self.data.clone(),
         }
     }
 }
@@ -778,18 +794,7 @@ async fn send_through_its_service(
             } else {
                 ExpoPlatform::Android
             };
-            let target = ExpoPushTarget {
-                to: msg.device_token.to_owned(),
-                title: msg.title.to_owned(),
-                body: msg.body.to_owned(),
-                url: msg.url.map(str::to_owned),
-                level: msg.level,
-                sound_name: msg.sound_name.map(str::to_owned),
-                volume: msg.volume,
-                platform,
-                category_id: msg.category_id.map(str::to_owned),
-                data: msg.data.clone(),
-            };
+            let target = msg.for_phone(platform);
             send_expo_push_to_device(&target, expo_client).await
         }
     }
@@ -889,27 +894,7 @@ async fn send_unified_push_to_device(
             );
         }
     };
-    let icon = msg
-        .icon
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEB_PUSH_ICON);
-    let badge = msg
-        .badge
-        .filter(|s| !s.is_empty())
-        .unwrap_or(DEFAULT_WEB_PUSH_BADGE);
-    let tag = msg.tag.filter(|s| !s.is_empty()).unwrap_or(msg.title);
-    let mut payload = json!({
-        "title": msg.title,
-        "body": msg.body,
-        "icon": icon,
-        "badge": badge,
-        "data": msg.data,
-        "tag": tag,
-        "requireInteraction": msg.require_interaction,
-    });
-    if let Some(u) = msg.url.filter(|s| !s.is_empty()) {
-        payload["url"] = Value::String(u.to_owned());
-    }
+    let payload = build_unified_push_message_json(&msg.for_phone(ExpoPlatform::Android));
     let payload_bytes = payload.to_string().into_bytes();
     let checked = allowed_webhook_target(
         unified_push_ssrf_policy,

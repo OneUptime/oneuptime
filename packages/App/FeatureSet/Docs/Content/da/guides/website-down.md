@@ -26,7 +26,7 @@ Adressen tjekkes fra din servers egen sonde, så den skal kunne nås derfra. For
 :::steps
 ### Åbn den guidede opsætning
 
-![Hjem spørger »Hvad vil du gøre først?«, med »Vide, når mit website eller API er nede« markeret](screen:home-goal-website)
+![Målet »Vide, når mit website eller API er nede« på Hjem, markeret](screen:home-goal-website)
 
 Siden **Hjem** i et nyt projekt spørger først **Hvad vil du gøre først?**: sæt flueben ved **Vide, når mit website eller API er nede**, og klik på **Fortsæt**. Klik derefter på **Opret din første monitor** i tjeklisten **Velkommen til OneUptime 👋**. Mangler trinnet i tjeklisten, så tryk på `Ctrl+K` (`Cmd+K` på en Mac), skriv `website down`, og vælg **Vide, når mit website eller API er nede**. **Monitorer** tilbyder den også: **Guidet opsætning** på den tomme liste og under **Sådan fungerer det**, og en linje på **Opret monitor**, når du vælger **Websted** eller **API**. Eller klik på **Beskriv det i stedet**: Spørg AI åbner med opgaven skrevet i feltet, klar til at sende.
 
@@ -46,7 +46,7 @@ Under **Hvem skal have besked?** afhænger det af projektet, hvad du ser:
 
 - Har projektet endnu ingen vagtpolitik eller vagtregel, er du allerede med i **Hvem der tilkaldes**. Klik på **Tilføj teammedlemmer** for at tilføje personer, der allerede er med i projektet, og klik derefter på **Gem og fortsæt**. Dermed oprettes **Standardvagtpolitik**, som tilkalder dem ved hver ny hændelse og advarsel i projektet. Hver person tilkaldes, som deres **Sådan når man mig** siger: linket åbner dit i en ny fane.
 - Har projektet en vagtpolitik eller vagtregel, afgør projektets egne regler, hvem der tilkaldes: klik på **Fortsæt**.
-- As a member, who may not set up paging, you own the monitor. **Monitor status changed** email starts off by default: if it is off for you, the step says so and offers to turn it on there before you click **Continue**; if you keep it off, you are not emailed when the monitor changes status.
+- Som medlem må du ikke sætte tilkaldelse op, men monitoren er din. E-mailen **Monitorstatus ændret** er som standard slået fra: er den også slået fra for dig, siger trinnet det og tilbyder at slå den til med det samme, før du klikker på **Fortsæt**; lader du den være slået fra, får du ingen e-mail, når monitorens status ændrer sig.
 
 ### Send dig selv en test
 

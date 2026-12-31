@@ -78,10 +78,33 @@ Dra en rad i dess handtag för att flytta den; den nya ordningen sparas när du 
 
 Ett tillstånd som du lägger till har ingen flagga, så var det står är vad det betyder. Placera ett begränsningssteg mellan **Bekräftad** och **Löst**, och ett triagesteg ovanför **Bekräftad**. Ett tillstånd som placeras under **Löst** räknas som löst överallt.
 
-Du flyttar ett larm till ett eget tillstånd från menyn **⋯** i larmets sidhuvud, under **Ändra tillstånd till**, som listar varje tillstånd efter det nuvarande. Dess bekräftelse har rubriken **Markera larm som {{state}}**, med tillståndets namn i.
+Du flyttar ett larm till ett eget tillstånd från larmets sidhuvud. När larmet är bekräftat är huvudknappen nästa tillstånd i din ordning, **Markera som {{state}}**, med **Lös** bredvid, och pilen på huvudknappen listar varje annat tillstånd efter det nuvarande, under **Ändra tillstånd till**. Dess bekräftelse har rubriken **Markera larm som {{state}}**, med tillståndets namn i.
 
 > [!NOTE]
 > På OneUptime Cloud krävs planen **Growth** eller högre för att lägga till eller ändra larmtillstånd och allvarlighetsgrader. Alla planer kan läsa dem, använda dem och ta bort ett tillstånd som du har lagt till.
+
+## Begränsa ett tillstånd till vissa larm
+
+Vissa steg hör till ett enda slags larm: "Förnyelse beställd" betyder något för ett certifikat som går ut, och ingenting för en full disk. Ge ett sådant tillstånd en etikett, så erbjuds det bara på larm som har den etiketten.
+
+:::steps
+### Sätt etikett på larmen
+
+Gå till **Larm → Regler → Etikettregler** och skapa en regel. Välj i steget **Matcha** alternativet **Endast larm som uppfyller villkoren** och sätt villkoret till **Monitortyp**, **Lika med**, **SSL-certifikat**. Välj i steget **Etiketter** den etikett som ska läggas till. En regel kan lika gärna matcha en enskild monitor eller en monitors etiketter: se [Etikett- och ägarregler](/docs/configuration/label-and-owner-rules).
+
+### Ge tillståndet etiketten
+
+Gå till **Larm → Inställningar → Statusar och allvarlighetsgrad → Larmstatus** och redigera tillståndet. Välj under **Fler fält** etiketten i **Endast för larm med dessa etiketter**; av flera etiketter behöver ett larm bara en. Listan visar nu kolumnen **Erbjuds på** med varje tillstånds etiketter, eller **Alla larm** för ett tillstånd utan några.
+:::
+
+Ett larm utan etiketten erbjuds inte längre tillståndet: inte av knapparna och förloppsindikatorn på dess sida, inte av **Ändra tillstånd** i listan, inte på dess tidslinje och inte i Slack, Microsoft Teams, Mattermost eller mobilappen. En massändring lämnar ett sådant larm som det är och säger varför. När du skapar ett larm erbjuder **Inledande tillstånd** tillståndet så snart du har valt etiketten.
+
+- **De inbyggda tillstånden gäller alla larm.** Att bekräfta och lösa, för hand eller automatiskt, fungerar från alla tillstånd.
+- **Ett larm stannar i det tillstånd det är i**, även om det förlorar etiketten, och går vidare därifrån.
+- **Filter listar fortfarande alla tillstånd**, så att du kan hitta larmen i vart och ett av dem.
+- **En episod går efter sina egna etiketter**, som en regel på fliken **Episodregler** kan lägga till. Dess larm flyttas med den, vilka etiketter de än har.
+- **Tar du bort etiketten** försvinner den även från tillståndet. Ett tillstånd som blir utan etiketter erbjuds på alla larm igen.
+- **Etiketterna avgör vad som erbjuds, inte vad som är tillåtet.** API:et, Terraform och arbetsflöden kan flytta ett larm till vilket senare tillstånd som helst. I API:et är etiketterna tillståndets `onlyForLabels`.
 
 ## Ordningen upprätthålls
 
@@ -129,13 +152,13 @@ Arkivera en status eller allvarlighetsgrad som ditt team inte längre ska använ
 
 | Sätt                 | Var                                                                                       | Vad det frågar efter                                                                                                                 |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knappar i sidhuvudet** | Larmets sidhuvud: **Bekräfta**, **Lös** och **Ändra tillstånd till** i dess meny **⋯**     | En kort bekräftelse, **Bekräfta larm**, **Lös larm** eller **Markera larm som {{state}}**, med en valfri anteckning under **Lägg till en privat anteckning**. En lösning fäller även ihop en valfri rotorsak under **Lägg till rotorsaken**. |
+| **Knappar i sidhuvudet** | Larmets sidhuvud: **Bekräfta**, **Markera som {{state}}** och **Lös**, och **Ändra tillstånd till** under pilen på huvudknappen | En kort bekräftelse, **Bekräfta larm**, **Lös larm** eller **Markera larm som {{state}}**, med en valfri anteckning under **Lägg till en privat anteckning**. En lösning fäller även ihop en valfri rotorsak under **Lägg till rotorsaken**. |
 | **Tillståndstidslinje**   | **Tillståndstidslinje** i larmets sidomeny                                                | En rad som du lägger till manuellt, med **Larmstatus** och **Börjar den**.                                                            |
 | **Rad i listan** | Menyn **⋯** på ett larms rad i larmlistan: **Bekräfta**, **Lös** och **Ändra tillstånd** | Bekräftelsen från sidhuvudet, med larmets namn. Ett larm som en annan ändring har flyttat under tiden lämnas som det är, och dialogen säger varför. Den frågar inte efter rotorsaken. |
 | **Massändring**      | **Bekräfta**, **Lös** eller **Ändra tillstånd** på ett urval i larmlistan                                             | Tillståndet, och en privat anteckning som läggs till på varje larm. Larm som redan är i eller efter tillståndet hoppas över.           |
 | **Automatiskt**      | En monitor, en episod, en länkad incident eller din egen kod                              | **Lös larm automatiskt** i en monitors kriterier, en episods tillståndsändring, incidentreglagen på [Länkade larm](/docs/incidents/linked-alerts) eller en rad som skapas på `/api/alert-state-timeline`. |
 
-Sidhuvudet erbjuder **Bekräfta** och **Lös** medan larmet inte är bekräftat ännu, och bara **Lös** när det är det. Ett löst larm visar ingen av dem. Den som med sin roll inte får ändra larmets tillstånd ser knapparna låsta och ingen meny med andra tillstånd: pekar du på en nämner den behörigheterna som skulle tillåta det.
+Sidhuvudet erbjuder **Bekräfta** och **Lös** medan larmet inte är bekräftat ännu. När det är det är huvudknappen nästa tillstånd i din ordning, med **Lös** bredvid, eller bara **Lös** när inget annat tillstånd kommer först. Ett löst larm visar varken **Bekräfta** eller **Lös**. Den som med sin roll inte får ändra larmets tillstånd ser knapparna låsta och ingen meny med andra tillstånd: pekar du på en nämner den behörigheterna som skulle tillåta det.
 
 ## Vad bekräftelse gör
 
@@ -143,7 +166,8 @@ Ett larm är bekräftat från det ögonblick det flyttas till ditt bekräftade t
 
 - **Jouren slutar larma för det.** Dess jourpolicyer larmar inte nästa nivå.
 - **Bekräfta erbjuds inte längre**, varken i sidhuvudet eller i Slack och Microsoft Teams, där en knapp som trycks in för sent säger vem som kom först och när, till exempel "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Den som svarar på sitt larmanrop efter det får larmanropet bekräftat, och larmet stannar där det är.
-- **Tiden till bekräftelse sätts**, från det första sådana bytet: den första rutan i **Översikt**, och en mätning som slutar när **Larmet bekräftas**.
+- **Tiden till bekräftelse sätts**, från det första sådana bytet: det sidhuvudet säger under det tillståndet, och en mätning som slutar när **Larmet bekräftas**.
+- **Larmlistan säger vem som bekräftade det**, i kolumnen **Bekräftad av** eller, där listan inte har plats för den, under larmets tillstånd: den som gjorde det första bytet, från instrumentpanelen, mobilappen, ett larmanrop, Slack eller Microsoft Teams. En API-nyckel, ett arbetsflöde eller OneUptime självt nämns som just det. Ett larm som löstes innan någon bekräftade det nämner personen som löste det, eller ingen när det inte var en person, och ett som är öppet igen nämner ingen. Filtret **Bekräftad av** ovanför listan hittar de larm som en person har bekräftat.
 
 ## Vad lösning gör
 

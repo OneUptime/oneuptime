@@ -7,7 +7,6 @@ use ou_http_kit::Hosts;
 use ou_security_connectors::testing::{answer, path_of, query_of, with_header, FakeApi};
 use ou_security_connectors::transport::HttpRequest;
 use std::net::{IpAddr, Ipv4Addr};
-use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -279,7 +278,7 @@ async fn the_readers_requests_go_out_through_the_guarded_client() -> TestResult 
         ])
     );
 
-    let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let closed = ou_runtime::testing::address_of_its_own()?;
     let request = HttpRequest::new(Method::GET, format!("http://{closed}/"), REQUEST_TIMEOUT);
     let refused = ConnectorTransport::send(&client, request).await.err();
     assert_eq!(

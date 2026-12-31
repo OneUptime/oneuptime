@@ -6,11 +6,14 @@ import RestrictionTimes, {
   RestrictionType,
   WeeklyResctriction,
 } from "Common/Types/OnCallDutyPolicy/RestrictionTimes";
+import ScheduleTimelineLayout from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
 import WeeklyWindowDays from "Common/Types/OnCallDutyPolicy/WeeklyWindowDays";
 import WorkingHours, {
   SimpleWorkingHours,
 } from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import { JSONObject } from "Common/Types/JSON";
+import Timezone from "Common/Types/Timezone";
+import { describeDays, formatClock } from "Common/UI/Utils/HoursText";
 import {
   getGlobalTranslator,
   PluralTemplate,
@@ -21,7 +24,6 @@ import {
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import { formatCompactDuration } from "../../../Utils/Milliseconds";
-import { describeDays, formatClock } from "../../OnCallRule/WorkingHoursText";
 
 /*
  * Small, pure helpers that turn the layer's rotation / restriction / start-time
@@ -355,6 +357,46 @@ export function formatHeadlineHandOffInstant(
     timezone,
     showWeekday: true,
     hideYear: OneUptimeDate.isSameYearInTimezone(date, now, timezone),
+  });
+}
+
+/*
+ * When a shift ends, on the line under the one that says when it starts
+ * (formatHeadlineHandOffInstant): "Starts Mon, Nov 9, 9:00 AM GMT", then
+ * "Until 5:00 PM", or "Until Mon, Nov 16, 9:00 AM". What the start said is
+ * not said again - its day, its year, its zone - unless the end's is another
+ * one. The zone's other name matters there: a week the clocks change in ends
+ * at "9:00 AM EST" after it started at "9:00 AM EDT", which is why it lasts
+ * "7d 1h".
+ */
+export function formatHandOffEnd(data: {
+  start: Date;
+  end: Date;
+  timezone: string | undefined;
+}): string {
+  const timezone: Timezone = (data.timezone ||
+    OneUptimeDate.getCurrentTimezone()) as Timezone;
+  const isInTheStartsZone: boolean =
+    OneUptimeDate.getZoneAbbrByTimezone(timezone, data.start) ===
+    OneUptimeDate.getZoneAbbrByTimezone(timezone, data.end);
+  const isOnTheStartsDay: boolean =
+    ScheduleTimelineLayout.getDayKey(data.start, timezone) ===
+    ScheduleTimelineLayout.getDayKey(data.end, timezone);
+
+  if (isInTheStartsZone && isOnTheStartsDay) {
+    return OneUptimeDate.getTimeStringInTimezone(data.end, { timezone });
+  }
+
+  return OneUptimeDate.getDateAsFormattedStringInTimezone({
+    date: data.end,
+    timezone,
+    showWeekday: true,
+    hideYear: OneUptimeDate.isSameYearInTimezone(
+      data.start,
+      data.end,
+      timezone,
+    ),
+    hideZone: isInTheStartsZone,
   });
 }
 

@@ -230,7 +230,7 @@ Webhook の URL は [シークレットのグローバル変数](/docs/workflows
 
 ## Paging
 
-ワークフローから人を呼び出します。呼び出された人には、それぞれのオンコールルールに従って電話、SMS、プッシュ通知、メールが届き、誰かが確認するまで続きます。誰を呼び出すかの指定方法ごとにブロックがあります。 **コンポーネントを追加** パネルで `page` を検索してください。
+ワークフローから人を呼び出します。呼び出された人には、それぞれの「私への連絡方法」に従って電話、SMS、プッシュ通知、メールが届き、誰かが確認するまで続きます。誰を呼び出すかの指定方法ごとにブロックがあります。 **コンポーネントを追加** パネルで `page` を検索してください。
 
 | ブロック                    | 呼び出す相手 |
 | --------------------------- | ------------ |
@@ -258,7 +258,7 @@ flowchart TB
 | **タイトル** と **メッセージ** | 新しいアラート用です。OneUptime がこの 2 つからアラートを作成し、ほかのアラートと同じようにアラート一覧に残ります。 |
 | **インシデント ID** または **アラート ID** | 既存のインシデントまたはアラート用です。通常はワークフローの開始元のもので、`{{local.components.incident-on-create-1.returnValues.model._id}}` のように指定します。 |
 | **呼び出しの役割** | 既存のインシデントまたはアラート用で、 **その他の項目** の下にあります。 **対応者** は対応を引き受けます。 **オブザーバー** はほかの人が対応する間、状況を知らされます。呼び出しを確認しても見たことを示すだけで、インシデントやアラートは確認済みになりません。 |
-| **重大度** | 新しいアラート用で、 **その他の項目** の下にあります。各人のオンコールルールのうち、どれで呼び出すかを決めます。空のままにすると、プロジェクトで最も重大な重大度になります。 |
+| **重大度** | 新しいアラート用で、 **その他の項目** の下にあります。各人の「私への連絡方法」のうち、どのステップで呼び出すかを決めます。空のままにすると、プロジェクトで最も重大な重大度になります。 |
 
 インシデントまたはアラートから始まるワークフローに追加したブロックは、あらかじめそのレコードについて呼び出すよう設定されているので、あとは誰を呼び出すかを指定するだけです。
 
@@ -280,11 +280,11 @@ flowchart TB
 | **JavaScript コード** | あなたのコード。`return` で返したものがブロックの **値** になります。`await` を使えます。                                        |
 | **引数**       | コードに渡す値の JSON オブジェクトで、コードはそれを `args` として読みます。変数や前のブロックの値はここに入れてください。コード自体はそれらを読めません。 |
 
-```json title="Arguments"
+```json title="引数"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript コード"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **JavaScript コード** | あなたのコード。 `return true` で **はい** に進みます。値も渡すには、 `proceed: true` と値、 `reason` を持つオブジェクトを返します。 |
 | **引数**       | コードに渡す値の JSON オブジェクト。コードはそれを `args` として読みます。 **カスタム JavaScript を実行** と同じです。 |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript コード"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Microsoft Entra ID にアプリケーションを登録し、アプリケーシ�
 
 その **成功** 出力に **カスタム JavaScript を実行** を追加し、**引数** を次のようにします。
 
-```json title="Arguments"
+```json title="引数"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Microsoft Entra ID にアプリケーションを登録し、アプリケーシ�
 
 コードは、画像のアドレスをすべて添付ファイル (`cid:` と画像の `contentId`) に向け、画像を同じ ID でインライン添付します。
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript コード"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph は `202 Accepted` を返し、ブロックは **成功** に進
 
 [上の例](#例-microsoft-graph-で送るメールにインライン画像を入れる) の Microsoft Graph のメールにファイルを添付するには、**Markdown からファイルを取得** の後に **レコードから添付ファイルを取得** を追加し、コードの **引数** に `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` を加えて、それぞれを次のように `isInline: false` で追加します。
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript コード"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

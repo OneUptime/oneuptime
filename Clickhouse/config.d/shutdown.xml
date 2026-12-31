@@ -1,0 +1,26 @@
+<?xml version="1.0"?>
+<!--
+  How the bundled ClickHouse stops: on an update, a restart or
+  `docker compose down` (#22080).
+
+  - shutdown_wait_unfinished_queries: let the queries that run end. By default
+    ClickHouse cancels them, so each stop answered the insert of telemetry that
+    ran with an error, and OneUptime sent its rows again. ClickHouse drops rows
+    it stored before. With several shards it does not know them when it had
+    stored them together with another OneUptime server's: then they are there
+    twice.
+  - shutdown_wait_unfinished: for how many seconds, 120 by default since 26.8
+    and 5 before. Three quarters of the 60 seconds Docker gives the container
+    (stop_grace_period in docker-compose.base.yml), so that ClickHouse ends by
+    itself before Docker kills it. What takes longer is dropped: OneUptime sends
+    an insert again. When nothing runs that long, ClickHouse stops within a few
+    seconds.
+
+  The Helm chart sets both too, from the pod's own grace period
+  (oneuptime.clickhouse.shutdownWaitSeconds), and
+  Tests/Ops/ClickhouseShutdown.test.js holds them together.
+-->
+<clickhouse>
+    <shutdown_wait_unfinished>45</shutdown_wait_unfinished>
+    <shutdown_wait_unfinished_queries>1</shutdown_wait_unfinished_queries>
+</clickhouse>

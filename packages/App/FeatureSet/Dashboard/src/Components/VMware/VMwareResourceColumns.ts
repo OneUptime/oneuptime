@@ -26,11 +26,15 @@ import {
   getVMwareRulesOf,
   getVMwareThresholdLine,
   assessVMwareClusterWithHosts,
+  assessVMwareDatastore,
+  assessVMwareDatastoreProblems,
   assessVMwareHost,
+  assessVMwareHostProblems,
   assessVMwareResourcePool,
   assessVMwareVirtualMachine,
   findVMwareDatacenter,
   getVMwareClusterStatus,
+  getVMwareHealthStatusOf,
   getVMwareHostState,
   getVMwareHostStatus,
   getVMwareVirtualMachineStatus,
@@ -166,8 +170,8 @@ export function toVMwareListResource(
       /*
        * A host that is not running reports 0% CPU and no memory: drawn as
        * no reading, never as an idle host. Its status says what it is ("Not
-       * responding"), with no reason under it to say the same again; a
-       * running host's reason says what on it is busy ("CPU at 94%").
+       * responding"), so under it is only what else vCenter reports on it;
+       * a running host's reason says what on it is busy ("CPU at 94%") too.
        */
       const isRunning: boolean = isVMwareHostRunning(state);
       const shown: InfrastructureResource = isRunning
@@ -191,7 +195,11 @@ export function toVMwareListResource(
               now: context.now,
               rules: context.rules,
             })
-          : null,
+          : assessVMwareHostProblems({
+              host: row,
+              datacenter: datacenter,
+              now: context.now,
+            }),
       );
     }
     case VMwareResourceKind.VirtualMachine: {
@@ -268,6 +276,23 @@ export function toVMwareListResource(
         }),
       );
     }
+    case VMwareResourceKind.Datastore: {
+      /*
+       * How full it is, is its bar's to say: under its status is what else
+       * vCenter reports on it (#21623).
+       */
+      return withStatus(
+        resource,
+        getVMwareHealthStatusOf(
+          assessVMwareDatastore({
+            datastore: row,
+            now: context.now,
+            rules: context.rules,
+          }).severity,
+        ),
+        assessVMwareDatastoreProblems({ datastore: row, now: context.now }),
+      );
+    }
     case VMwareResourceKind.ResourcePool: {
       const assessment: VMwareAssessment = assessVMwareResourcePool({
         pool: row,
@@ -284,13 +309,34 @@ export function toVMwareListResource(
   }
 }
 
+// Broken before needs a look before everything else.
+function attentionRankOf(resource: InfrastructureResource): number {
+  if (resource.statusTone === "danger") {
+    return 0;
+  }
+  return resource.statusTone === "warning" ||
+    (resource.statusReasons || []).length > 0
+    ? 1
+    : 2;
+}
+
+/*
+ * A list's rows, the ones that need attention first and otherwise in the
+ * order they were read: somebody who comes from "2 hosts with a critical
+ * problem" sees those two at the top, not somewhere among eighty (#21623).
+ * A column the reader sorts by orders them all.
+ */
 export function toVMwareListResources(
   rows: Array<VMwareResource>,
   context: VMwareListContext,
 ): Array<InfrastructureResource> {
-  return rows.map((row: VMwareResource): InfrastructureResource => {
-    return toVMwareListResource(row, context);
-  });
+  return rows
+    .map((row: VMwareResource): InfrastructureResource => {
+      return toVMwareListResource(row, context);
+    })
+    .sort((a: InfrastructureResource, b: InfrastructureResource): number => {
+      return attentionRankOf(a) - attentionRankOf(b);
+    });
 }
 
 // A VM's CPU Ready cell: amber past its rule (10%), as Needs attention.

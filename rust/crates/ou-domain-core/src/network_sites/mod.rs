@@ -33,6 +33,7 @@ mod deleted_devices;
 mod device_values;
 mod discovery_scan_hooks;
 mod hooks;
+mod monitor_site_hooks;
 mod site_hooks;
 mod site_probe;
 mod site_tree_turn;
@@ -45,6 +46,7 @@ pub use discovery_scan_hooks::{
     NetworkDiscoveryScanHooks, NetworkDiscoveryScanWakeProbeHooks,
 };
 pub use hooks::*;
+pub use monitor_site_hooks::MonitorSiteHooks;
 pub use site_hooks::NetworkSiteHooks;
 pub(crate) use site_tree_turn::SiteTreeTurn;
 

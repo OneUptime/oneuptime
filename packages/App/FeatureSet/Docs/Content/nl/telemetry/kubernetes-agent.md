@@ -1,6 +1,6 @@
 # Kubernetes-agent
 
-De OneUptime Kubernetes-agent is een Helm-chart die de metrics, events en podlogs van je cluster verzamelt en, met eBPF, de traces, requestmetrics, servicegraaf en netwerkflows van elke pod, zonder codewijzigingen en zonder SDK's. Hij draait ook de [Kubernetes-AI-agent](#kubernetes-ai-agent), waarmee OneUptime AI alleen-lezen `kubectl` uitvoert terwijl die een incident of waarschuwing onderzoekt. Eén `helm install` zet hem neer; [Kubernetes-monitors](/docs/monitor/kubernetes-monitor) waarschuwen op basis van wat hij stuurt.
+De OneUptime Kubernetes-agent is een Helm-chart die de metrics, events en podlogs van je cluster verzamelt en, met eBPF, de traces, requestmetrics, servicegraaf en netwerkflows van elke pod, zonder codewijzigingen en zonder SDK's. Hij draait ook de [Kubernetes-AI-agent](#kubernetes-ai-agent), waarmee OneUptime AI alleen-lezen `kubectl` uitvoert terwijl die een incident of waarschuwing onderzoekt. Eén `helm install` zet hem neer; [Kubernetes-monitoren](/docs/monitor/kubernetes-monitor) waarschuwen op basis van wat hij stuurt.
 
 > [!NOTE]
 > Deze pagina is de volledige hoofdreferentie voor de OneUptime Kubernetes Agent Helm-chart. Installeert u deze voor het eerst? [Kubernetes-agent (Helm-installatie)](/docs/monitor/kubernetes-agent) doorloopt dezelfde chart stap voor stap met een preset voor uw platform.
@@ -579,7 +579,7 @@ Match op patroon in plaats van op exacte naam:
 
 - `regexp` is niet verankerd: `system.cpu` matcht ook `system.cpu.time`. Veranker hem (`^system\.cpu$`) als je precies één metric bedoelt.
 - RE2 kent geen lookahead, dus `^(?!container_)` compileert niet. Druk "alles behalve" uit met `include`, niet met een negatief patroon.
-- `include` geldt voor alle receivers tegelijk. Een allowlist die een metric vergeet, verwijdert ongemerkt de monitors die erop zijn gebouwd, dus geef de voorkeur aan `exclude`, tenzij je een gesloten set wilt.
+- `include` geldt voor alle receivers tegelijk. Een allowlist die een metric vergeet, verwijdert ongemerkt de monitoren die erop zijn gebouwd, dus geef de voorkeur aan `exclude`, tenzij je een gesloten set wilt.
 - Gebruik `--set-json` (of een values-bestand) voor lijsten: een gewone `--set` vervangt een lijst in plaats van eraan toe te voegen.
 
 > [!WARNING]
@@ -598,8 +598,8 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 Dat behoudt één trace op de tien en laat de andere negen bij de agent vallen, voordat ze je cluster verlaten.
 
 - **Je krijgt hele traces, geen fragmenten.** De beslissing is een hash van de trace-ID, geen muntworp per span, dus alle spans van een trace worden samen behouden of weggelaten, en de traces die overblijven, zijn van begin tot eind te lezen.
-- **Je op metrics gebaseerde monitors veranderen niet.** OBI berekent de eBPF RED-metrics (requestrate, foutpercentage, duur) uit elk request, en die gaan door de metrics-pipeline, waar de sampler niet in zit. Bij 10% krijg je een tiende van de traces en exacte rate, fouten en latentie.
-- **Je op spans gebaseerde monitors wel.** Alles wat OneUptime uit de spans zelf telt, daalt mee met de rate: zie de waarschuwing hieronder.
+- **Je op metrics gebaseerde monitoren veranderen niet.** OBI berekent de eBPF RED-metrics (requestrate, foutpercentage, duur) uit elk request, en die gaan door de metrics-pipeline, waar de sampler niet in zit. Bij 10% krijg je een tiende van de traces en exacte rate, fouten en latentie.
+- **Je op spans gebaseerde monitoren wel.** Alles wat OneUptime uit de spans zelf telt, daalt mee met de rate: zie de waarschuwing hieronder.
 
 | Sleutel | Betekenis |
 | --- | --- |
@@ -614,7 +614,7 @@ Dat behoudt één trace op de tien en laat de andere negen bij de agent vallen, 
 - Podlogs worden nooit gesampled, dus met `ebpf.logToTraceCorrelation: true` draagt elk logrecord nog steeds een trace-ID terwijl alleen het behouden deel van die traces bestaat. Ongeveer (100 − `percentage`)% van de logrecords verwijst dan naar een trace die er niet is; van een trace naar zijn logs gaan, wordt niet beïnvloed.
 
 > [!WARNING]
-> Stel je op spans gebaseerde monitors bij als je dit instelt. Sampling vermindert de spans die OneUptime bereiken, dus alles wat ze telt, telt minder: een monitor **Traces** op `Span Count` en een monitor **Uitzonderingen** op `Exception Count` zien ongeveer `percentage`% van het volume van gisteren. Een drempel die op ongesampled verkeer is afgesteld, wordt ongemerkt niet meer overschreden: de monitor geeft geen fout, hij wordt gewoon stil. Deel die drempels door dezelfde factor; de rate geldt voor het hele cluster, dus geen enkele service kan worden uitgezonderd. Foutgroepering verslechtert meer dan lineair: een veelvoorkomende uitzondering verschijnt nog steeds, maar een zeldzaam incident verdwijnt eerder helemaal dan dat het een tiende zo vaak verschijnt.
+> Stel je op spans gebaseerde monitoren bij als je dit instelt. Sampling vermindert de spans die OneUptime bereiken, dus alles wat ze telt, telt minder: een monitor **Traces** op `Span Count` en een monitor **Uitzonderingen** op `Exception Count` zien ongeveer `percentage`% van het volume van gisteren. Een drempel die op ongesampled verkeer is afgesteld, wordt ongemerkt niet meer overschreden: de monitor geeft geen fout, hij wordt gewoon stil. Deel die drempels door dezelfde factor; de rate geldt voor het hele cluster, dus geen enkele service kan worden uitgezonderd. Foutgroepering verslechtert meer dan lineair: een veelvoorkomende uitzondering verschijnt nog steeds, maar een zeldzaam incident verdwijnt eerder helemaal dan dat het een tiende zo vaak verschijnt.
 
 > [!NOTE]
 > Waarom er geen log- of metric-sampling is: de sampler van de collector kan metrics helemaal niet samplen. Logs kan hij wel samplen, maar hij haalt zijn willekeur uit de trace-ID, die podlogs niet hebben, dus elk logrecord zou dezelfde hash krijgen, en een lograte zou afhankelijk van de seed alles behouden of alles verwijderen. In plaats van een instelling aan te bieden die ongemerkt je logs verwijdert, biedt de chart er geen. Dun logs uit met [Filteren op log-severity](#filteren-op-log-severity) en [Namespacefiltering](#namespacefiltering), die precies zeggen wat ze verwijderen.
@@ -1020,7 +1020,7 @@ Er zijn drie manieren om het volume te verlagen, en het is goed om te weten welk
 - **Bij de filter-processor**: de gegevens worden verzameld en daarna weggelaten voordat ze worden verstuurd. `filters.logs.minSeverity`, `filters.metrics.*` en `namespaceFilters.rules` met de scopes `metrics` of `traces`. Iets meer CPU in de collector, maar het werkt over receivers heen en kan uitdrukken wat een receiver niet kan.
 - **Bij de sampler**: de gegevens worden verzameld, en daarna wordt een representatief deel behouden. `sampling.traces.percentage`. De andere twee verwijderen een hele categorie telemetrie; sampling behoudt elke categorie en dunt die uit, dus wat overblijft, is nog steeds volledig en representatief.
 
-Alle drie zijn onomkeerbaar: wat je laat vallen, bereikt OneUptime nooit, en alle drie kunnen een monitor stil maken. De eerste twee maken een monitor stil door weg te halen waar hij naar kijkt. Sampling is nauwer: de eBPF RED-metrics worden vóór de sampler berekend, dus metricmonitors blijven exact, maar monitors die spans tellen (**Traces** op `Span Count`, **Uitzonderingen** op `Exception Count`) zien naar verhouding minder en hebben bijgestelde drempels nodig. Om later te beslissen, laat je gegevens in plaats daarvan in OneUptime vallen (**Logboeken → Instellingen → Drop-filters**, **Metrieken → Instellingen → Pipelineregels**): dat kost nog steeds egress, maar je wijzigt het zonder opnieuw te deployen.
+Alle drie zijn onomkeerbaar: wat je laat vallen, bereikt OneUptime nooit, en alle drie kunnen een monitor stil maken. De eerste twee maken een monitor stil door weg te halen waar hij naar kijkt. Sampling is nauwer: de eBPF RED-metrics worden vóór de sampler berekend, dus metricmonitoren blijven exact, maar monitoren die spans tellen (**Traces** op `Span Count`, **Uitzonderingen** op `Exception Count`) zien naar verhouding minder en hebben bijgestelde drempels nodig. Om later te beslissen, laat je gegevens in plaats daarvan in OneUptime vallen (**Logboeken → Instellingen → Drop-filters**, **Metrieken → Instellingen → Pipelineregels**): dat kost nog steeds egress, maar je wijzigt het zonder opnieuw te deployen.
 
 ### Eerst podlogs verminderen
 
@@ -1051,7 +1051,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
   --set logs.enabled=false
 ```
 
-Dit stopt alleen podlogs. Node-, pod- en containermetrics blijven stromen, en de monitors die erop zijn gebouwd (crashloops, nodes die niet gereed zijn, pods die tegen hun limieten aan zitten, volle nodeschijven) blijven werken: de nodecollector blijft, hij stopt alleen met het lezen van `/var/log/pods`. Hetzelfde geldt voor `logs.mode: api` en `logs.mode: disabled`.
+Dit stopt alleen podlogs. Node-, pod- en containermetrics blijven stromen, en de monitoren die erop zijn gebouwd (crashloops, nodes die niet gereed zijn, pods die tegen hun limieten aan zitten, volle nodeschijven) blijven werken: de nodecollector blijft, hij stopt alleen met het lezen van `/var/log/pods`. Hetzelfde geldt voor `logs.mode: api` en `logs.mode: disabled`.
 
 ### eBPF-auto-instrumentatie inperken
 
@@ -1106,9 +1106,9 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
 
 Kardinaliteit, het aantal verschillende series, telt even zwaar als frequentie, omdat elke serie afzonderlijk wordt opgeslagen en gefactureerd.
 
-- cAdvisor heeft bewust een allowlist. De cAdvisor-receiver (standaard uit) kan honderden metrics uitgeven; de chart stuurt alleen de tellers voor CPU-throttling en OOM-kills in `cadvisor.metricsAllowlist` door, voor je eigen grafieken en metric-monitors: geen ingebouwd sjabloon leest ze. Houd de lijst kort: elke vermelding wordt per container behouden, dus één metric meer vermenigvuldigt zich met het aantal containers in het cluster. kube-state-metrics staat standaard uit; zet je het aan (`kubeStateMetrics.enabled=true`), dan werkt zijn `kubeStateMetrics.metricsAllowlist` op dezelfde manier, en moet elke vermelding de hele naam van een metric dekken.
+- cAdvisor heeft bewust een allowlist. De cAdvisor-receiver (standaard uit) kan honderden metrics uitgeven; de chart stuurt alleen de tellers voor CPU-throttling en OOM-kills in `cadvisor.metricsAllowlist` door, voor je eigen grafieken en metric-monitoren: geen ingebouwd sjabloon leest ze. Houd de lijst kort: elke vermelding wordt per container behouden, dus één metric meer vermenigvuldigt zich met het aantal containers in het cluster. kube-state-metrics staat standaard uit; zet je het aan (`kubeStateMetrics.enabled=true`), dan werkt zijn `kubeStateMetrics.metricsAllowlist` op dezelfde manier, en moet elke vermelding de hele naam van een metric dekken.
 - Volumemetrics (`kubeletstats.volumeMetrics.enabled`, standaard aan) geven vijf series voor elk volume met gegevens in elke pod (een claim, een emptyDir, een hostPath), vullen het gebruik, de vrije ruimte en de capaciteit op de pagina's van de Persistent Volume Claims en de sjabloon PVC Almost Full, en zetten een bijna volle claim onder Vraagt aandacht van het cluster. De configMap-, secret-, downwardAPI- en serviceaccounttokenvolumes van een pod, die het grootste deel van deze series waren, worden op de node weggelaten. Nog steeds veel op stateful workloads (Kafka, databases) met duizenden PVC's: zet ze daar uit als je de schijfruimte van PVC's niet bewaakt, met `--set kubeletstats.volumeMetrics.enabled=false`.
-- Verzadigingsmetrics (`kubeletstats.utilizationMetrics.enabled`, standaard aan) voegen 8 afgeleide families "% van request of limit" toe. Ze kosten geen extra scrape, maar gebruik je de monitors voor CPU en geheugen ten opzichte van de limit niet, laat ze dan vallen met `--set kubeletstats.utilizationMetrics.enabled=false`.
+- Verzadigingsmetrics (`kubeletstats.utilizationMetrics.enabled`, standaard aan) voegen 8 afgeleide families "% van request of limit" toe. Ze kosten geen extra scrape, maar gebruik je de monitoren voor CPU en geheugen ten opzichte van de limit niet, laat ze dan vallen met `--set kubeletstats.utilizationMetrics.enabled=false`.
 - Laat metrics op naam vallen met `filters.metrics.exclude`, dat over alle receivers heen werkt, voor alles wat de allowlists van de receivers niet kunnen uitdrukken (zie [Metrics op naam opnemen of uitsluiten](#metrics-op-naam-opnemen-of-uitsluiten)):
 
 ```bash
@@ -1151,7 +1151,7 @@ helm upgrade kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_AGENT_CHART
   --set sampling.traces.percentage=10
 ```
 
-Dat is 90% minder tracevolume, en de traces die je behoudt zijn compleet, terwijl je RED-metrics exact blijven. Wat je opgeeft, zijn vooral voorbeeldtraces: als een monitor afgaat, heb je er een tiende zoveel om te openen. Op een cluster met duizenden identieke requests per seconde is dat meestal een goede ruil; op een rustig cluster niet, omdat je misschien geen voorbeeld hebt van het zeldzame request dat misging. Controleer eerst de monitors die spans tellen (zie [Trace-sampling](#trace-sampling)), en zet liever eBPF-functies uit als je helemaal wilt stoppen met het instrumenteren van iets.
+Dat is 90% minder tracevolume, en de traces die je behoudt zijn compleet, terwijl je RED-metrics exact blijven. Wat je opgeeft, zijn vooral voorbeeldtraces: als een monitor afgaat, heb je er een tiende zoveel om te openen. Op een cluster met duizenden identieke requests per seconde is dat meestal een goede ruil; op een rustig cluster niet, omdat je misschien geen voorbeeld hebt van het zeldzame request dat misging. Controleer eerst de monitoren die spans tellen (zie [Trace-sampling](#trace-sampling)), en zet liever eBPF-functies uit als je helemaal wilt stoppen met het instrumenteren van iets.
 
 ### Een slank startpunt
 
@@ -1207,7 +1207,7 @@ helm upgrade --install kubernetes-agent oneuptime/kubernetes-agent{{KUBERNETES_A
 Scherp verder aan als dat nodig is: verhoog `minSeverity` naar `ERROR`, voeg `metrics` toe aan de scopes van een namespaceregel, of stel `ebpf.enabled=false` in als je al traces vanuit OpenTelemetry-SDK's stuurt.
 
 > [!CAUTION]
-> Let op wat je wegsnoeit. Sommige monitors hangen af van bepaalde signalen: `kubeletstats.utilizationMetrics` uitzetten legt de twee sjablonen stil die pods tegen hun containerlimieten afzetten, logs uitzetten verwijdert op logs gebaseerde waarschuwingen, `kubeletstats.volumeMetrics` uitzetten legt de sjabloon PVC Almost Full stil en laat de pagina's van de claims zonder hun gebruik, en `cadvisor` uitzetten verwijdert de reeksen voor throttling en OOM-kills die je eigen grafieken en metric-monitors kunnen lezen. `sampling.traces.percentage` verwijdert geen monitor, maar schaalt de op spans gebaseerde monitors omlaag (**Traces** op `Span Count`, **Uitzonderingen** op `Exception Count`), dus stel hun drempels bij. Snoei de signalen waarop je niet handelt, niet de signalen waar een monitor naar kijkt.
+> Let op wat je wegsnoeit. Sommige monitoren hangen af van bepaalde signalen: `kubeletstats.utilizationMetrics` uitzetten legt de twee sjablonen stil die pods tegen hun containerlimieten afzetten, logs uitzetten verwijdert op logs gebaseerde waarschuwingen, `kubeletstats.volumeMetrics` uitzetten legt de sjabloon PVC Almost Full stil en laat de pagina's van de claims zonder hun gebruik, en `cadvisor` uitzetten verwijdert de reeksen voor throttling en OOM-kills die je eigen grafieken en metric-monitoren kunnen lezen. `sampling.traces.percentage` verwijdert geen monitor, maar schaalt de op spans gebaseerde monitoren omlaag (**Traces** op `Span Count`, **Uitzonderingen** op `Exception Count`), dus stel hun drempels bij. Snoei de signalen waarop je niet handelt, niet de signalen waar een monitor naar kijkt.
 
 ### Het effect meten
 

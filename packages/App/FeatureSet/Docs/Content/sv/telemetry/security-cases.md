@@ -152,7 +152,7 @@ En bock säger att någon har utfört ett steg. OneUptime kontrollerar också sj
 - När ett utfört steg inte längre håller säger planen det överst, ärendets **Tidslinje** säger vad OneUptime såg, och de som är på ärendet får veta det: se [Aviseringar](#aviseringar).
 - OneUptime kan inte se en adress begäranden när din app inte skickar spår eller loggar till det, när dess spår inte säger vilken adress varje begäran kom från, eller när de bär adresserna från Cloudflare eller en lastbalanserare framför din app i stället för dina besökares. Registrera anslutningens egen adress och headern `X-Forwarded-For` på din apps serverspann, och se till att proxyn framför den är en som Säkerhetshändelser litar på: se [Vilken adress en händelse nämner](/docs/telemetry/security-events#vilken-adress-en-händelse-nämner).
 - OneUptime läser konton och värdar via projektets anslutningar till de produkter som har dem, samma som [Agera genom OneUptime](#agera-genom-oneuptime) använder. Utan någon kan det inte säga det.
-- En produkt som inte svarar, eller en läsning som misslyckas, räknas aldrig som ett steg som inte är utfört: steget säger att OneUptime inte kunde kontrollera det just nu, och OneUptime försöker igen om några minuter.
+- En produkt som inte svarar, eller en läsning som misslyckas, räknas aldrig som ett steg som inte är utfört: steget säger att OneUptime inte kunde kontrollera det just nu, och OneUptime försöker igen om några minuter, därefter efter dubbelt så lång tid varje gång det fortfarande inte går, och minst en gång i timmen. En adress begäranden till din app räknas en gång, en kvart i taget, när kvarten är en timme gammal. Varje kontroll läser därför bara ungefär den senaste timmen av dina spår och loggar, hur mycket din app än skickar: ett spår eller en loggrad som når OneUptime mer än en timme efter sin begäran räknas inte. Ett ärende vars begäranden ännu inte är räknade, till exempel ett som var öppet innan du uppgraderade, räknas en timmes begäranden i taget, med en ny kontroll varje minut. Fram till dess säger dess steg att OneUptime inte kunde läsa din apps begäranden just nu.
 - En åtgärd av en rutt kontrolleras först när själva attacken avvisas: en driftsättning ensam är ingen åtgärd. OneUptime väntar på så många avvisade attacker sedan åtgärden driftsattes att minst en nästan säkert (95 %) skulle ha kommit igenom i den takt de kom igenom tidigare, om inget hade ändrats, och aldrig färre än 3. Steget säger hur många det väntar på och bevakar rutten i 7 dagar efter att åtgärden har driftsatts, som i "Bevakar /api/search fram till 27 november". När nästan inga kom igenom tidigare kan attackerna inte visa att en åtgärd fungerade, och steget stannar på **Ser utfört ut** så att du kan bekräfta det.
 - OneUptime ser att en åtgärd driftsätts när det ser tjänstens driftsättningar: skicka dem till OneUptime, eller rapportera `service.version` i din apps telemetri (se [Driftsättningar och ändringar](/docs/telemetry/change-events)). En pull request som **Fix the code with AI** öppnade sparas i ärendet, och dess driftsättning matchas mot dess commit. Begäranden som stoppades vid kanten, till exempel av Cloudflare, nådde aldrig din app, så de säger inget om åtgärden.
 - Har du åtgärdat rutten i en egen pull request? **Länka pull request**, på ruttens åtgärdssteg, tar dess adress. OneUptime följer den som det följer sina egna: det ser när den slås ihop, matchar dess merge-commit mot driftsättningen som tog ut den, och steget säger sedan "Sedan v2.4.1 driftsattes ..." med pull requesten ett klick bort. Dess arkiv måste vara anslutet under Kod (GitHub, GitLab, Forgejo eller Gitea) så att OneUptime kan läsa den; en pull request någon annanstans avvisas med en förklaring, och åtgärden räknas ändå när en driftsättning av tjänsten har registrerats. Att länka en kräver en roll som kan arbeta med ärendets uppgifter; alla som kan se ärendet ser länkarna och, när de sker, utan att ladda om, en länk som läggs till eller tas bort, dess sammanfogning och driftsättningen som levererade den. Ärendets **Tidslinje** säger vem som länkade en, när den driftsattes och vem som tog bort en.
@@ -364,45 +364,45 @@ OneUptime sparar det som ett ärende ska starta tillsammans med ärendet. Om dat
 
 | Kategori | Steg | Vad det gör |
 | --- | --- | --- |
-| Ärende | Assign the case | Ger ärendet till en person, ett team eller båda |
-| Ärende | Set the priority | Höjer eller sänker ärendets prioritet |
-| Ärende | Set the status | Flyttar ärendet till en annan av projektets statusar, med den bedömning du väljer när den statusen stänger det |
-| Ärende | Add a note | Skriver en anteckning i ärendet, till exempel kontext för analytikern |
-| Ärende | Add labels | Märker ärendet med etiketter |
-| Ärende | Add tasks | Lägger till uppgifter i ärendets checklista, för en person eller för den som arbetar med ärendet |
-| Utredning | Check entities against threat intel | Slår upp varje entitet i dina hotunderrättelser och kan höja prioriteten vid en träff |
-| Utredning | Look up entity activity | Räknar varje entitets säkerhetshändelser under ett fönster bakåt i tiden och antecknar resultatet i ärendet |
-| Utredning | Preserve the evidence | Behåller händelserna bakom ärendets detektioner och sessionsinspelningarna av dess förfrågningar och antecknar deras spår och undantag i ärendet |
-| Avisering | Email people | Mejlar användare och team en sammanfattning av ärendet, med en länk till det |
-| Avisering | Notify data store owners | Mejlar ägarna till varje datalager som ärendet gäller, med en länk till ärendet |
-| Avisering | Post to Slack | Postar en sammanfattning av ärendet i en Slack-kanal |
-| Avisering | Post to Microsoft Teams | Postar en sammanfattning av ärendet i en Microsoft Teams-kanal |
-| Avisering | Post a status page announcement | Publicerar ett meddelande du har skrivit på de statussidor du väljer |
-| Eskalering | Page on-call | Kör en jourpolicy |
-| Eskalering | Declare an incident | Öppnar en OneUptime-incident som är länkad till ärendet |
-| Begränsning | Suspend the user in Okta | Stänger av användaren som ärendet handlar om i Okta |
-| Begränsning | End the user's Okta sessions | Loggar ut användaren som ärendet handlar om från Okta och återkallar användarens tokens |
-| Begränsning | Contain the host in CrowdStrike | Isolerar värden som ärendet handlar om från nätverket med CrowdStrike Falcon |
-| Begränsning | Isolate the device in Microsoft Defender | Isolerar värden som ärendet handlar om med Microsoft Defender for Endpoint |
-| Begränsning | Quarantine the container in NeuVector | Sätter containern eller Kubernetes-podden som ärendet handlar om i karantän i NeuVector och blockerar all nätverkstrafik |
-| Begränsning | Disable the user in Microsoft Entra ID | Inaktiverar i Microsoft Entra ID kontot för användaren som ärendet handlar om |
-| Begränsning | Sign the user out of Microsoft Entra ID | Loggar ut användaren som ärendet handlar om från Microsoft Entra ID överallt och återkallar användarens uppdateringstoken |
-| Begränsning | Suspend the user in Google Workspace | Stänger av användaren som ärendet handlar om i Google Workspace |
-| Begränsning | Sign the user out of Google Workspace | Loggar ut användaren som ärendet handlar om från Google Workspace i alla webbläsare och på alla enheter |
-| Begränsning | Unsuspend the user in Okta | Återaktiverar användaren som ärendet handlar om i Okta |
-| Begränsning | Lift containment in CrowdStrike | Häver CrowdStrike Falcons nätverksisolering av värden som ärendet handlar om |
-| Begränsning | Release the device in Microsoft Defender | Frigör värden som ärendet handlar om från isoleringen i Microsoft Defender for Endpoint |
-| Begränsning | Release the container in NeuVector | Släpper containern eller Kubernetes-podden som ärendet handlar om ur karantän i NeuVector |
-| Begränsning | Enable the user in Microsoft Entra ID | Aktiverar kontot för användaren som ärendet handlar om i Microsoft Entra ID igen |
-| Begränsning | Unsuspend the user in Google Workspace | Häver i Google Workspace avstängningen av användaren som ärendet handlar om |
+| Ärende | Tilldela ärendet | Ger ärendet till en person, ett team eller båda |
+| Ärende | Ange prioriteten | Höjer eller sänker ärendets prioritet |
+| Ärende | Ange status | Flyttar ärendet till en annan av projektets statusar, med den bedömning du väljer när den statusen stänger det |
+| Ärende | Lägg till en anteckning | Skriver en anteckning i ärendet, till exempel kontext för analytikern |
+| Ärende | Lägg till etiketter | Märker ärendet med etiketter |
+| Ärende | Lägg till uppgifter | Lägger till uppgifter i ärendets checklista, för en person eller för den som arbetar med ärendet |
+| Utredning | Kontrollera entiteter mot hotinformation | Slår upp varje entitet i dina hotunderrättelser och kan höja prioriteten vid en träff |
+| Utredning | Slå upp entitetsaktivitet | Räknar varje entitets säkerhetshändelser under ett fönster bakåt i tiden och antecknar resultatet i ärendet |
+| Utredning | Bevara bevisen | Behåller händelserna bakom ärendets detektioner och sessionsinspelningarna av dess förfrågningar och antecknar deras spår och undantag i ärendet |
+| Avisering | Mejla personer | Mejlar användare och team en sammanfattning av ärendet, med en länk till det |
+| Avisering | Meddela datalagerägare | Mejlar ägarna till varje datalager som ärendet gäller, med en länk till ärendet |
+| Avisering | Posta i Slack | Postar en sammanfattning av ärendet i en Slack-kanal |
+| Avisering | Posta i Microsoft Teams | Postar en sammanfattning av ärendet i en Microsoft Teams-kanal |
+| Avisering | Publicera ett meddelande på statussidan | Publicerar ett meddelande du har skrivit på de statussidor du väljer |
+| Eskalering | Larma jouren | Kör en jourpolicy |
+| Eskalering | Deklarera en incident | Öppnar en OneUptime-incident som är länkad till ärendet |
+| Begränsning | Stäng av användaren i Okta | Stänger av användaren som ärendet handlar om i Okta |
+| Begränsning | Avsluta användarens Okta-sessioner | Loggar ut användaren som ärendet handlar om från Okta och återkallar användarens tokens |
+| Begränsning | Begränsa värden i CrowdStrike | Isolerar värden som ärendet handlar om från nätverket med CrowdStrike Falcon |
+| Begränsning | Isolera enheten i Microsoft Defender | Isolerar värden som ärendet handlar om med Microsoft Defender for Endpoint |
+| Begränsning | Sätt containern i karantän i NeuVector | Sätter containern eller Kubernetes-podden som ärendet handlar om i karantän i NeuVector och blockerar all nätverkstrafik |
+| Begränsning | Inaktivera användaren i Microsoft Entra ID | Inaktiverar i Microsoft Entra ID kontot för användaren som ärendet handlar om |
+| Begränsning | Logga ut användaren från Microsoft Entra ID | Loggar ut användaren som ärendet handlar om från Microsoft Entra ID överallt och återkallar användarens uppdateringstoken |
+| Begränsning | Stäng av användaren i Google Workspace | Stänger av användaren som ärendet handlar om i Google Workspace |
+| Begränsning | Logga ut användaren från Google Workspace | Loggar ut användaren som ärendet handlar om från Google Workspace i alla webbläsare och på alla enheter |
+| Begränsning | Häv avstängningen av användaren i Okta | Återaktiverar användaren som ärendet handlar om i Okta |
+| Begränsning | Häv begränsning i CrowdStrike | Häver CrowdStrike Falcons nätverksisolering av värden som ärendet handlar om |
+| Begränsning | Släpp enheten i Microsoft Defender | Frigör värden som ärendet handlar om från isoleringen i Microsoft Defender for Endpoint |
+| Begränsning | Släpp containern fri i NeuVector | Släpper containern eller Kubernetes-podden som ärendet handlar om ur karantän i NeuVector |
+| Begränsning | Aktivera användaren i Microsoft Entra ID | Aktiverar kontot för användaren som ärendet handlar om i Microsoft Entra ID igen |
+| Begränsning | Häv avstängningen av användaren i Google Workspace | Häver i Google Workspace avstängningen av användaren som ärendet handlar om |
 | Begränsning | Blockera offentlig åtkomst till datalager | Blockerar offentlig åtkomst till varje bucket eller lagringskonto som ärendet handlar om, via dess molnanslutning |
 | Begränsning | Återkalla delning av datalager | Slutar dela ögonblicksbilderna av varje databas som ärendet handlar om utanför dina konton, via dess molnanslutning |
 | Begränsning | Blockera adressen | Blockerar eller utmanar adressen som ärendet gäller hos varje mål som tillämpar din blocklista |
 | Begränsning | Häv blockeringen av adressen | Häver blockeringen av adressen som ärendet gäller |
-| Automatisering | Send a webhook | Postar ärendet som JSON till en URL |
-| Automatisering | Run a workflow | Startar ett OneUptime-arbetsflöde med ärendet som indata |
-| Automatisering | Run a runbook | Startar en av dina OneUptime-runbooks med ärendet som indata |
-| Automatisering | Fix the code with AI | Ber OneUptime AI om en pull request som åtgärdar undantagen som ärendets förfrågningar orsakade |
+| Automatisering | Skicka en webhook | Postar ärendet som JSON till en URL |
+| Automatisering | Kör ett arbetsflöde | Startar ett OneUptime-arbetsflöde med ärendet som indata |
+| Automatisering | Kör en runbook | Startar en av dina OneUptime-runbooks med ärendet som indata |
+| Automatisering | Åtgärda koden med AI | Ber OneUptime AI om en pull request som åtgärdar undantagen som ärendets förfrågningar orsakade |
 | Flödeskontroll | Stoppa körningen | Avslutar körningen där som klar: stegen efter det körs inte |
 
 En playbook har högst 25 steg. De körs i ordning, vart och ett när det föregående är klart. Varje steg har också de här inställningarna:
@@ -442,7 +442,7 @@ Fyra steg agerar genom resten av OneUptime i stället för genom en ansluten pro
 - **Run a runbook** startar en av dina [runbooks](/docs/runbooks/index) med ärendet som indata, som ett Bash-steg läser som miljövariabler (se [Anropa webhooken](/docs/runbooks/triggers#anropa-webhooken)). `ONEUPTIME_INPUT_IP`, `ONEUPTIME_INPUT_USER` och `ONEUPTIME_INPUT_HOST` är adressen, användaren och värden som ärendet gäller, valda enligt samma regel som för ett begränsningssteg, och tomma när det inte gäller någon. `ONEUPTIME_INPUT_IPS`, `ONEUPTIME_INPUT_USERS` och `ONEUPTIME_INPUT_HOSTS` listar som JSON alla som ärendet nämner, och `ONEUPTIME_INPUT_CASE_NUMBER`, `ONEUPTIME_INPUT_CASE_TITLE` och `ONEUPTIME_INPUT_CASE_URL` anger vilket ärende det är. En skyddad användare eller värd finns aldrig bland dem. Runbookens körning visar att den startades av **Security playbook** för ärendet.
 - **Preserve the evidence** sparar den senaste händelsen för var och en av ärendets detektioner, upp till 100, som den är nu, på ärendets sida **Bevis**, behåller sessionsinspelningarna av förfrågningarna bakom ärendet längre än deras lagringstid och skriver en anteckning i ärendet som länkar till varje förfrågans spår, varje inspelning och varje undantag. Loggar och spår kan inte sparas längre än projektet sparar telemetri, så exportera det du behöver innan dess.
 - **Post a status page announcement** publicerar det du skrev, som du skrev det, på de statussidor du väljer. Inget från ärendet läggs till. Deras prenumeranter meddelas bara när **Avisera prenumeranter** är påslaget.
-- **Fix the code with AI** ber OneUptime AI om en pull request som åtgärdar varje undantag som ärendets förfrågningar orsakade, upp till tre. Steget kräver att OneUptime AI är påslaget, ett repository med koden som är anslutet via GitHub-appen och en runner. Utan dem hoppas steget över och säger vad som saknas. Varje pull request sparas i ärendet, och Responsplanens åtgärdssteg läser om den driftsattes och avvisade attacken: se [Så kontrollerar OneUptime ett steg](#så-kontrollerar-oneuptime-ett-steg). I ett datasäkerhetsärende åtgärdar den i stället ärendets problem i koden, vart och ett beställt så som **Åtgärda med AI** beställer det: den enda pull request som åtgärdar orsaken till de problem som ett enda fel orsakade, och för varje annat problem, upp till fem, en egen pull request i det repository där koden som deklarerar dess datalager finns, eller, för en läcka i en tjänsts telemetri, tjänstens enda pull request för dess läckor, i det repository där de skrivs. Ett datalager som skapades i konsolen har ingen kod att åtgärda: steget lämnar det åt en person och säger varför. Det ändrar aldrig ett datalager via dess molnanslutning (se [Problem med en orsak](/docs/data-security/checks-and-issues#problem-med-en-orsak)).
+- **Fix the code with AI** ber OneUptime AI om en pull request som åtgärdar varje undantag som ärendets förfrågningar orsakade, upp till tre. Steget kräver att OneUptime AI är påslaget, ett repository med koden som är anslutet via GitHub-appen och en Runner. Utan dem hoppas steget över och säger vad som saknas. Varje pull request sparas i ärendet, och Responsplanens åtgärdssteg läser om den driftsattes och avvisade attacken: se [Så kontrollerar OneUptime ett steg](#så-kontrollerar-oneuptime-ett-steg). I ett datasäkerhetsärende åtgärdar den i stället ärendets problem i koden, vart och ett beställt så som **Åtgärda med AI** beställer det: den enda pull request som åtgärdar orsaken till de problem som ett enda fel orsakade, och för varje annat problem, upp till fem, en egen pull request i det repository där koden som deklarerar dess datalager finns, eller, för en läcka i en tjänsts telemetri, tjänstens enda pull request för dess läckor, i det repository där de skrivs. Ett datalager som skapades i konsolen har ingen kod att åtgärda: steget lämnar det åt en person och säger varför. Det ändrar aldrig ett datalager via dess molnanslutning (se [Problem med en orsak](/docs/data-security/checks-and-issues#problem-med-en-orsak)).
 
 ### Begränsning
 
@@ -450,12 +450,12 @@ Begränsningsstegen agerar via en anslutning som behöver mer än läsbehörighe
 
 | Steg | Anslutning | Behöver |
 | --- | --- | --- |
-| Suspend the user in Okta, End the user's Okta sessions, Unsuspend the user in Okta | Okta System Log | En API-token som får hantera användare |
-| Contain the host in CrowdStrike, Lift containment in CrowdStrike | CrowdStrike Falcon | En API-klient med skrivbehörighet i scopet Hosts |
-| Isolate the device in Microsoft Defender, Release the device in Microsoft Defender | Microsoft Defender XDR | En app med behörigheten Machine.Isolate |
-| Quarantine the container in NeuVector, Release the container in NeuVector | NeuVector | En controller-URL och en API-nyckel eller ett användarkonto med behörighet att visa och sätta arbetslaster i karantän |
-| Disable the user in Microsoft Entra ID, Sign the user out of Microsoft Entra ID, Enable the user in Microsoft Entra ID | Microsoft Entra ID | En app med programbehörigheterna User.Read.All, User.EnableDisableAccount.All och User.RevokeSessions.All |
-| Suspend the user in Google Workspace, Sign the user out of Google Workspace, Unsuspend the user in Google Workspace | Google Workspace | Domänomfattande delegering med omfången admin.directory.user och admin.directory.user.security, för en administratör som hanterar användaren |
+| Stäng av användaren i Okta, Avsluta användarens Okta-sessioner, Häv avstängningen av användaren i Okta | Okta System Log | En API-token som får hantera användare |
+| Begränsa värden i CrowdStrike, Häv begränsning i CrowdStrike | CrowdStrike Falcon | En API-klient med skrivbehörighet i scopet Hosts |
+| Isolera enheten i Microsoft Defender, Släpp enheten i Microsoft Defender | Microsoft Defender XDR | En app med behörigheten Machine.Isolate |
+| Sätt containern i karantän i NeuVector, Släpp containern fri i NeuVector | NeuVector | En controller-URL och en API-nyckel eller ett användarkonto med behörighet att visa och sätta arbetslaster i karantän |
+| Inaktivera användaren i Microsoft Entra ID, Logga ut användaren från Microsoft Entra ID, Aktivera användaren i Microsoft Entra ID | Microsoft Entra ID | En app med programbehörigheterna User.Read.All, User.EnableDisableAccount.All och User.RevokeSessions.All |
+| Stäng av användaren i Google Workspace, Logga ut användaren från Google Workspace, Häv avstängningen av användaren i Google Workspace | Google Workspace | Domänomfattande delegering med omfången admin.directory.user och admin.directory.user.security, för en administratör som hanterar användaren |
 | Blockera offentlig åtkomst till datalager, Återkalla delning av datalager | Datalagrets molnanslutning | **Datasäkerhetsrespons** påslaget, och dess installationskommando kört igen |
 
 Ett steg för användare eller värdar agerar bara på de användare eller värdar som ärendet handlar om, aldrig på alla som det nämner:

@@ -317,8 +317,14 @@ fn with_json_format(statement: &str) -> String {
 pub struct ClickHouseHttpApi {
     connection: ClickHouseConnection,
     retry: DataSourceHttpRetry,
-    /// When the user profile has `readonly=1`, skip `readonly=2` and `max_execution_time`.
-    skip_settings: bool,
+    /// `Some(1)` tries `readonly=1` first (blocking inline `SETTINGS` inside queries),
+    /// falling back to `Some(2)` if the ClickHouse profile already forces `readonly=2`,
+    /// or `None` if the profile forbids setting `readonly`.
+    readonly_mode: Option<u8>,
+    /// Whether `max_execution_time` is attached independently of `readonly`.
+    has_execution_timeout: bool,
+    /// Whether the profile's supported settings have already been probed via static `SELECT 1`.
+    readonly_probed: bool,
 }
 
 impl ClickHouseHttpApi {
@@ -326,7 +332,9 @@ impl ClickHouseHttpApi {
         Self {
             connection,
             retry: DataSourceHttpRetry::new(transport, classify_clickhouse_answer, "ClickHouse"),
-            skip_settings: false,
+            readonly_mode: Some(1),
+            has_execution_timeout: true,
+            readonly_probed: false,
         }
     }
 
@@ -368,16 +376,83 @@ impl ClickHouseHttpApi {
         params: &[String],
         operation: &str,
     ) -> Result<Vec<Map<String, Value>>, EngineError> {
-        let first = self
-            .execute_once(statement, params, operation, !self.skip_settings)
-            .await;
-        match first {
-            Ok(rows) => Ok(rows),
-            Err(err) if !self.skip_settings && is_readonly_refusal(&err.message) => {
-                self.skip_settings = true;
-                self.execute_once(statement, params, operation, false).await
+        self.query_with_fallback(statement, params, operation, true)
+            .await
+    }
+
+    /// Runs a user-supplied custom SQL statement without ever letting errors from the user's
+    /// SQL downgrade `readonly_mode` or `max_execution_time` (probes static `SELECT 1` first).
+    pub async fn query_user_sql(
+        &mut self,
+        statement: &str,
+        params: &[String],
+        operation: &str,
+    ) -> Result<Vec<Map<String, Value>>, EngineError> {
+        if !self.readonly_probed {
+            let _ = self
+                .query_with_fallback("SELECT 1", &[], "probing ClickHouse settings", true)
+                .await;
+            self.readonly_probed = true;
+        }
+        // The check lets a query set how it is read (`SETTINGS final = 1`), which `readonly=1`
+        // refuses. `readonly=2` still holds it to reading.
+        let sets_something = statement.to_ascii_lowercase().contains("settings");
+        if sets_something && self.readonly_mode == Some(1) {
+            self.readonly_mode = Some(2);
+            let answer = self
+                .query_with_fallback(statement, params, operation, false)
+                .await;
+            self.readonly_mode = Some(1);
+            return answer;
+        }
+        self.query_with_fallback(statement, params, operation, false)
+            .await
+    }
+
+    async fn query_with_fallback(
+        &mut self,
+        statement: &str,
+        params: &[String],
+        operation: &str,
+        allow_settings_fallback: bool,
+    ) -> Result<Vec<Map<String, Value>>, EngineError> {
+        loop {
+            let mode = self.readonly_mode;
+            let with_timeout = self.has_execution_timeout;
+            match self
+                .execute_once(statement, params, operation, mode, with_timeout)
+                .await
+            {
+                Ok(rows) => {
+                    self.readonly_probed = true;
+                    return Ok(rows);
+                }
+                Err((err, exc_code, exc_msg))
+                    if allow_settings_fallback
+                        && is_authoritative_setting_refusal(exc_code, &exc_msg) =>
+                {
+                    let lower = exc_msg.to_ascii_lowercase();
+                    if mode.is_some()
+                        && (lower.contains("'readonly'")
+                            || (exc_code == Some(164) && !lower.contains("max_execution_time")))
+                    {
+                        self.readonly_mode = match mode {
+                            Some(1) => Some(2),
+                            _ => None,
+                        };
+                    } else if with_timeout {
+                        self.has_execution_timeout = false;
+                    } else if mode.is_some() {
+                        self.readonly_mode = match mode {
+                            Some(1) => Some(2),
+                            _ => None,
+                        };
+                    } else {
+                        return Err(err);
+                    }
+                }
+                Err((err, _, _)) => return Err(err),
             }
-            Err(err) => Err(err),
         }
     }
 
@@ -386,11 +461,14 @@ impl ClickHouseHttpApi {
         statement: &str,
         params: &[String],
         operation: &str,
-        include_settings: bool,
-    ) -> Result<Vec<Map<String, Value>>, EngineError> {
+        readonly_mode: Option<u8>,
+        has_execution_timeout: bool,
+    ) -> Result<Vec<Map<String, Value>>, (EngineError, Option<i64>, String)> {
         let mut query_pairs: Vec<(String, String)> = Vec::new();
-        if include_settings {
-            query_pairs.push(("readonly".to_string(), "2".to_string()));
+        if let Some(readonly) = readonly_mode {
+            query_pairs.push(("readonly".to_string(), readonly.to_string()));
+        }
+        if has_execution_timeout {
             query_pairs.push((
                 "max_execution_time".to_string(),
                 CLICKHOUSE_STATEMENT_TIMEOUT_IN_SECONDS.to_string(),
@@ -429,7 +507,13 @@ impl ClickHouseHttpApi {
                 async move { Ok(req) }
             })
             .await
-            .map_err(|err| unreached_error("ClickHouse", operation, &err.message, &secrets))?;
+            .map_err(|err| {
+                (
+                    unreached_error("ClickHouse", operation, &err.message, &secrets),
+                    None,
+                    String::new(),
+                )
+            })?;
 
         let response = &exchange.response;
         if response.status >= 400 {
@@ -445,29 +529,44 @@ impl ClickHouseHttpApi {
                 error_code.clone(),
                 chrono::Utc::now().timestamp_millis(),
             );
-            return Err(failed_answer_error(&FailedAnswer {
-                provider: "ClickHouse",
-                status_code: response.status,
-                error_code: error_code.as_deref(),
-                operation,
-                message: &exception.message,
-                attempts: exchange.attempts,
-                request_id: request_id.as_deref(),
-                request_id_label: Some("Query ID"),
-                refused_who: Some("the login"),
-                refused_advice: None,
-                is_refusal: false,
-                secrets: &secrets,
-                busy,
-            }));
+            return Err((
+                failed_answer_error(&FailedAnswer {
+                    provider: "ClickHouse",
+                    status_code: response.status,
+                    error_code: error_code.as_deref(),
+                    operation,
+                    message: &exception.message,
+                    attempts: exchange.attempts,
+                    request_id: request_id.as_deref(),
+                    request_id_label: Some("Query ID"),
+                    refused_who: Some("the login"),
+                    refused_advice: None,
+                    is_refusal: false,
+                    secrets: &secrets,
+                    busy,
+                }),
+                exception.code,
+                exception.message,
+            ));
         }
 
-        let parsed: Value = serde_json::from_str(&response.body_text)
-            .map_err(|_| EngineError::plain("ClickHouse did not answer with rows."))?;
+        let parsed: Value = serde_json::from_str(&response.body_text).map_err(|_| {
+            (
+                EngineError::plain("ClickHouse did not answer with rows."),
+                None,
+                String::new(),
+            )
+        })?;
         let data = parsed
             .get("data")
             .and_then(Value::as_array)
-            .ok_or_else(|| EngineError::plain("ClickHouse did not answer with rows."))?;
+            .ok_or_else(|| {
+                (
+                    EngineError::plain("ClickHouse did not answer with rows."),
+                    None,
+                    String::new(),
+                )
+            })?;
         Ok(data
             .iter()
             .filter_map(|item| item.as_object().cloned())
@@ -475,9 +574,17 @@ impl ClickHouseHttpApi {
     }
 }
 
-fn is_readonly_refusal(message: &str) -> bool {
+/// Returns `true` only for authoritative ClickHouse settings-refusal codes (`164` READONLY or
+/// `452` SETTING_CONSTRAINT_VIOLATION) accompanied by ClickHouse's setting-modification message,
+/// rejecting user-controlled exception codes such as `395` (`throwIf`).
+fn is_authoritative_setting_refusal(code: Option<i64>, message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
-    lower.contains("(readonly)") || lower.contains("in readonly mode")
+    match code {
+        Some(164) => lower.contains("in readonly mode") || lower.contains("(readonly)"),
+        Some(452) => true,
+        None => lower.starts_with("cannot modify") && lower.contains("in readonly mode"),
+        Some(_) => false,
+    }
 }
 
 /// ClickHouse table kind (`readClickHouseKind`).
@@ -1055,7 +1162,10 @@ impl CatalogSession for ClickHouseCatalog {
         params: &[String],
         _limits: Option<&CheckLimits>,
     ) -> Result<Vec<Row>, EngineError> {
-        let rows = self.api.query(sql, params, "running a check").await?;
+        let rows = self
+            .api
+            .query_user_sql(sql, params, "running a check")
+            .await?;
         Ok(rows.iter().map(json_map_to_row).collect())
     }
 
@@ -1264,9 +1374,9 @@ mod tests {
         assert_eq!(view_edges.len(), 1);
         assert_eq!(view_edges[0].upstream_database.as_deref(), Some("raw"));
 
-        // ClickHouseHttpApi: readonly=1 fallback retry, non-JSON error, HTTP error with query-id, transport error.
+        // ClickHouseHttpApi: readonly=1 -> readonly=2 -> no-settings fallback retry, non-JSON error, HTTP error with query-id, transport error.
         let ch_mock: Arc<dyn ConnectorTransport> = FakeApi::new(|req, before| {
-            if req.url.contains("readonly=2") && before == 0 {
+            if (req.url.contains("readonly=1") || req.url.contains("readonly=2")) && before < 2 {
                 Ok(HttpResponse::new(
                     403,
                     "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode. (READONLY)",

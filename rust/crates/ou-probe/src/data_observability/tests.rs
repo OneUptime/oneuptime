@@ -461,6 +461,7 @@ async fn clickhouse_http_collector_handles_readonly_fallback_and_assembles_snaps
     #[derive(Clone, Default)]
     struct MockCh {
         seen_queries: Arc<Mutex<Vec<(String, String)>>>,
+        rejected_readonly1: Arc<Mutex<bool>>,
         rejected_readonly2: Arc<Mutex<bool>>,
     }
     let state = MockCh::default();
@@ -478,7 +479,16 @@ async fn clickhouse_http_collector_handles_readonly_fallback_and_assembles_snaps
                         .lock()
                         .push((query_str.clone(), body.clone()));
 
-                    // First request triggers readonly=1 fallback like a locked-down profile.
+                    // First requests trigger readonly=1 -> readonly=2 -> no-setting fallback
+                    // like a locked-down ClickHouse readonly profile.
+                    if query_str.contains("readonly=1") {
+                        *s.rejected_readonly1.lock() = true;
+                        return (
+                            StatusCode::FORBIDDEN,
+                            "Code: 164. DB::Exception: Cannot modify 'readonly' setting in readonly mode (READONLY)",
+                        )
+                            .into_response();
+                    }
                     if query_str.contains("readonly=2") {
                         *s.rejected_readonly2.lock() = true;
                         return (
@@ -571,6 +581,7 @@ async fn clickhouse_http_collector_handles_readonly_fallback_and_assembles_snaps
     .await
     .ok_or("expected report")?;
 
+    assert!(*state.rejected_readonly1.lock());
     assert!(*state.rejected_readonly2.lock());
     assert!(
         report.error.is_none(),

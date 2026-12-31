@@ -195,9 +195,7 @@ async fn why_postgresql_does_not_answer_is_said_with_its_fix() -> TestResult {
     };
 
     // Nothing listens where OneUptime's pool connects.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let closed_port = closed.local_addr()?.port();
-    drop(closed);
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let nowhere = PgPoolOptions::new()
         .max_connections(2)
         .acquire_timeout(std::time::Duration::from_secs(10))

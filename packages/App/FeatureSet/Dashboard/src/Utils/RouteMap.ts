@@ -274,6 +274,7 @@ export const SloRoutePath: Dictionary<string> = {
 export const NetworkSiteRoutePath: Dictionary<string> = {
   [PageMap.NETWORK_SITE_VIEW]: `view/${RouteParams.ModelID}`,
   [PageMap.NETWORK_SITE_VIEW_DEVICES]: `view/${RouteParams.ModelID}/devices`,
+  [PageMap.NETWORK_SITE_VIEW_MONITORS]: `view/${RouteParams.ModelID}/monitors`,
   [PageMap.NETWORK_SITE_VIEW_CHILD_SITES]: `view/${RouteParams.ModelID}/child-sites`,
   [PageMap.NETWORK_SITE_VIEW_ENDPOINTS]: `view/${RouteParams.ModelID}/endpoints`,
   [PageMap.NETWORK_SITE_VIEW_TRAFFIC]: `view/${RouteParams.ModelID}/traffic`,
@@ -1822,6 +1823,8 @@ export const OnCallDutyRoutePath: Dictionary<string> = {
   [PageMap.ON_CALL_DUTY_SETTINGS_INCOMING_CALL_POLICY_OWNER_RULE_VIEW]: `settings/owner-rules/incoming-call-policies/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SETTINGS_SCHEDULE_OWNER_RULE_VIEW]: `settings/owner-rules/schedules/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULE_VIEW]: `settings/owner-rules/${RouteParams.ModelID}`,
+  [PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS]:
+    "settings/sms-and-call-limits",
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW]: `schedules/${RouteParams.ModelID}`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_DELETE]: `schedules/${RouteParams.ModelID}/delete`,
   [PageMap.ON_CALL_DUTY_SCHEDULE_VIEW_LAYERS]: `schedules/${RouteParams.ModelID}/layers`,
@@ -4476,6 +4479,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.NETWORK_SITE_VIEW_DEVICES]: new Route(
     `/dashboard/${RouteParams.ProjectID}/network-sites/${
       NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_DEVICES]
+    }`,
+  ),
+
+  [PageMap.NETWORK_SITE_VIEW_MONITORS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/network-sites/${
+      NetworkSiteRoutePath[PageMap.NETWORK_SITE_VIEW_MONITORS]
     }`,
   ),
 
@@ -8992,6 +9001,12 @@ const RouteMap: Dictionary<Route> = {
   [PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULE_VIEW]: new Route(
     `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
       OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SETTINGS_OWNER_RULE_VIEW]
+    }`,
+  ),
+
+  [PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS]: new Route(
+    `/dashboard/${RouteParams.ProjectID}/on-call-duty/${
+      OnCallDutyRoutePath[PageMap.ON_CALL_DUTY_SETTINGS_MESSAGE_LIMITS]
     }`,
   ),
 

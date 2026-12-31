@@ -99,7 +99,7 @@ const DASHBOARD_TRACKING: string = path.join(
 );
 
 interface LocaleProgressFile {
-  baseline: { keys: number; untranslated: number };
+  baseline: { untranslated: number };
   sameAsEnglish: Array<string>;
 }
 
@@ -529,7 +529,6 @@ describe("the Dashboard, translated through", () => {
 
   test("its progress baseline counts nothing untranslated, so a translation turned back into English fails", () => {
     expect(progress.baseline.untranslated).toBe(0);
-    expect(progress.baseline.keys).toBeGreaterThan(40000);
   });
 
   /*
@@ -644,7 +643,8 @@ describe("the Dashboard's most-used words, in Arabic", () => {
       "Root cause": "السبب الجذري",
       "AI root cause analysis": "تحليل السبب الجذري بالذكاء الاصطناعي",
       "What happened": "ما الذي حدث",
-      "By {{name}}": "بواسطة {{name}}",
+      Automatically: "تلقائيًا",
+      "{{duration}} after it was declared": "بعد {{duration}} من الإعلان",
       "{{duration}} after impact began": "بعد {{duration}} من بدء التأثير",
       "Time to acknowledge": "وقت الإقرار",
       "Video Call": "مكالمة الفيديو",

@@ -16,6 +16,7 @@ import ProductKey from "Common/Types/Product/ProductKey";
 import { getOffProducts } from "Common/Types/Product/ServerProducts";
 // The same ":"-guard the command palette navigates behind — one definition.
 import { isRoutePathNavigable } from "../CommandPalette/DashboardCommandPaletteHelpers";
+import { EVENT_TRIAGE_KEYS } from "../EventView/useEventTriageShortcuts";
 import Route from "Common/Types/API/Route";
 import DirectionArrow from "Common/UI/Components/DirectionArrow/DirectionArrow";
 import KeyboardKey from "Common/UI/Components/KeyboardShortcut/KeyboardKey";
@@ -335,15 +336,23 @@ const DashboardKeyboardShortcuts: FunctionComponent = (): ReactElement => {
       shortcuts: [
         {
           id: "triage-acknowledge",
-          keySequence: [["A"]],
+          keySequence: [[EVENT_TRIAGE_KEYS.Acknowledge]],
           description: t(
             "keyboardShortcuts.triageAcknowledge",
             "Acknowledge incident or alert",
           ),
         },
         {
+          id: "triage-next-state",
+          keySequence: [[EVENT_TRIAGE_KEYS.NextState]],
+          description: t(
+            "keyboardShortcuts.triageNextState",
+            "Move to the next state",
+          ),
+        },
+        {
           id: "triage-resolve",
-          keySequence: [["R"]],
+          keySequence: [[EVENT_TRIAGE_KEYS.Resolve]],
           description: t(
             "keyboardShortcuts.triageResolve",
             "Resolve incident or alert",
@@ -351,7 +360,7 @@ const DashboardKeyboardShortcuts: FunctionComponent = (): ReactElement => {
         },
         {
           id: "triage-post-update",
-          keySequence: [["U"]],
+          keySequence: [[EVENT_TRIAGE_KEYS.PostUpdate]],
           description: t(
             "keyboardShortcuts.triagePostUpdate",
             "Post update or add note",

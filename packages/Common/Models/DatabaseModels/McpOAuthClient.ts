@@ -132,6 +132,7 @@ export default class McpOAuthClient extends BaseModel {
     title: "Client Secret Hash",
     description: "SHA-256 digest of the client secret, when the client has one",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public clientSecretHash?: string = undefined;
 

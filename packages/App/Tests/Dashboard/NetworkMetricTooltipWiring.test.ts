@@ -195,7 +195,8 @@ describe("the site Overview hero", () => {
       "<WordsWithInfoTooltip text={translator.translateText(props.title) || props.title} label={props.title} description={props.description} />",
     );
     expect(code).not.toContain("<InfoTooltip");
-    expect(countTag(code, "SiteHeroTileTitle")).toBe(7);
+    // Seven, and Monitors at a site that has any (#22009).
+    expect(countTag(code, "SiteHeroTileTitle")).toBe(8);
     expect(code).not.toContain(
       '<div className="text-sm font-medium text-gray-500">',
     );
@@ -207,6 +208,7 @@ describe("the site Overview hero", () => {
     ['title={translator.translateTemplate("Uptime ({{hours}}h)"', "uptime24h"],
     ['title={translator.translateTemplate("Uptime ({{days}}d)"', "uptime30d"],
     ['title="Devices"', "devices"],
+    ['title="Monitors"', "monitors"],
     ['title="Child Sites"', "childSites"],
     ['title="Discovered Devices"', "endpoints"],
   ] as Array<[string, NetworkSiteMetric]>)(
@@ -228,9 +230,13 @@ describe("the site Overview hero", () => {
       '<SiteHeroTileTitle title={translator.translateTemplate("Uptime ({{days}}d)"',
     );
 
-    // Each title fills in its own window.
-    expect(daily).toContain("hours: DAILY_UPTIME_WINDOW_DAYS * 24");
-    expect(monthly).toContain("days: UPTIME_WINDOW_DAYS");
+    // Each title fills in its own window, in the reader's digits.
+    expect(daily).toContain(
+      "hours: translator.formatNumber(DAILY_UPTIME_WINDOW_DAYS * 24)",
+    );
+    expect(monthly).toContain(
+      "days: translator.formatNumber(UPTIME_WINDOW_DAYS)",
+    );
     expect(daily).not.toContain(siteRef("uptime30d"));
     expect(monthly).not.toContain(siteRef("uptime24h"));
   });
@@ -239,7 +245,7 @@ describe("the site Overview hero", () => {
     expect(element(code, '<SiteHeroTileTitle title="Site Type"')).not.toContain(
       "description=",
     );
-    expect(count(code, `description={${SITE_RECORD}.`)).toBe(6);
+    expect(count(code, `description={${SITE_RECORD}.`)).toBe(7);
   });
 });
 
@@ -705,11 +711,12 @@ describe("the site Status Timeline tab", () => {
 
   test("the daily strip's heading carries the legend", () => {
     expect(code).toContain(WORDS_WITH_INFO_IMPORT);
+    // One sentence, which every language words, with the strip's own days in it.
     expect(code).toContain(
-      "const DAILY_UPTIME_TITLE: string = `Daily Uptime — Last ${DAILY_STRIP_DAYS} Days`;",
+      'const dailyUptimeTitle: string = translator.translatePlural( {one: "Daily Uptime — Last {{count}} Day", other: "Daily Uptime — Last {{count}} Days",}, DAILY_STRIP_DAYS, );',
     );
     expect(code).toContain(
-      `<WordsWithInfoTooltip className="min-w-0" text={DAILY_UPTIME_TITLE} label={DAILY_UPTIME_TITLE} description={${siteRef("dailyUptime")}} />`,
+      `<WordsWithInfoTooltip className="min-w-0" text={dailyUptimeTitle} label={dailyUptimeTitle} description={${siteRef("dailyUptime")}} />`,
     );
   });
 });

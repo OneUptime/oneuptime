@@ -41,7 +41,7 @@ Abra **Nuvem → Gastos → Grupos de custos**. Um projeto ainda sem visão rece
 | **Por uma tag** | Um grupo para cada valor de uma tag que seus custos têm, como `team` ou `cost-center`. |
 | **Seus próprios grupos** | Uma visão vazia. Você escreve as regras de cada grupo. |
 
-O OneUptime cria os grupos de uma visão por tag ou por equipe proprietária quando você a salva e, depois, a cada hora, conforme surgem novos valores de tag e proprietários. Você pode renomear esses grupos, vinculá-los a uma equipe ou compartilhá-los. As regras deles continuam sendo do OneUptime. Para criar agora os grupos que faltam, abra a visão e clique em **Criar grupos agora**. Isso também cria os que você excluiu, que o OneUptime não cria de novo por conta própria.
+O OneUptime cria os grupos de uma visão por tag ou por equipe proprietária quando você a salva. Depois disso, uma visão por equipe proprietária ganha em até uma hora um grupo para cada novo proprietário. Uma visão por tag ganha um para cada novo valor de tag até uma hora depois de os seus custos serem lidos, que é quando chegam valores novos. Você pode renomear esses grupos, vinculá-los a uma equipe ou compartilhá-los. As regras deles continuam sendo do OneUptime. Para criar agora os grupos que faltam, abra a visão e clique em **Criar grupos agora**. Isso também cria os que você excluiu, que o OneUptime não cria de novo por conta própria.
 
 Para ordenar por outra tag, mude a **Chave da tag** da visão, ou os **Grupos** dela entre uma tag e as equipes proprietárias. O OneUptime coloca os grupos da nova tag, ou das equipes, no lugar dos que criou antes. Os grupos que você criou mantêm o lugar e as regras. O OneUptime não retira nenhum grupo alterado depois de criado, nem um que seja citado por um orçamento, um lançamento, um relatório, um painel ou as porcentagens de um grupo compartilhado. Enquanto a visão tiver um, a mudança é recusada: crie uma nova visão. Se você mudar **Grupos** para **Grupos que você escreve**, os grupos que o OneUptime criou permanecem e você pode mudar as regras deles.
 
@@ -157,7 +157,7 @@ Um custo mantém as tags que tinha quando foi lido: os rótulos de uma exportaç
 :::
 
 :::details Falta um grupo em uma visão por tag ou por equipe proprietária
-O OneUptime cria os grupos que faltam a cada hora: um para cada valor de tag dos custos dos últimos 400 dias, ou para cada equipe proprietária de recursos de nuvem, até 500 grupos. Clique em **Criar grupos agora** na página da visão para criá-los na hora.
+O OneUptime cria sozinho os grupos que faltam, até 500. Uma visão por equipe proprietária ganha um, a cada hora, para cada equipe proprietária de recursos de nuvem. Uma visão por tag ganha um para cada valor de tag dos custos dos últimos 400 dias, até uma hora depois de os seus custos serem lidos. Clique em **Criar grupos agora** na página da visão para criá-los na hora.
 :::
 
 :::details Os números deixam uma conta de fora

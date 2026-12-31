@@ -3,23 +3,39 @@ import type { ExpoPushToken } from "expo-notifications";
 import * as Device from "expo-device";
 import Constants from "expo-constants";
 import { Platform } from "react-native";
-import { PermissionStatus } from "expo-modules-core";
+import {
+  PermissionStatus,
+  requireOptionalNativeModule,
+} from "expo-modules-core";
 import { NOTIFICATION_CHANNELS } from "./channels";
+import { preparePageAlarm } from "./pageAlarm";
 import { NOTIFICATION_CATEGORIES, RETIRED_CATEGORIES } from "./categories";
+import { registerUnifiedPush, usesUnifiedPush } from "./unifiedPush";
 import logger from "../utils/logger";
 
-// Show notifications when app is in foreground
-Notifications.setNotificationHandler({
-  handleNotification: async () => {
-    return {
-      shouldShowAlert: true,
-      shouldPlaySound: true,
-      shouldSetBadge: true,
-      shouldShowBanner: true,
-      shouldShowList: true,
-    };
-  },
-});
+export const FOREGROUND_NOTIFICATIONS_MODULE_NAME: string =
+  "OneUptimeForegroundNotifications";
+
+/*
+ * A notification that arrives while the app is open is shown. No page waits
+ * for this app's JavaScript to say so: an Android phone has drawn a push
+ * before it asks (modules/page-alarm), and on an iPhone
+ * modules/foreground-notifications answers. iOS takes one answer, so none is
+ * given here in a build that has that module.
+ */
+if (!requireOptionalNativeModule(FOREGROUND_NOTIFICATIONS_MODULE_NAME)) {
+  Notifications.setNotificationHandler({
+    handleNotification: async () => {
+      return {
+        shouldShowAlert: true,
+        shouldPlaySound: true,
+        shouldSetBadge: true,
+        shouldShowBanner: true,
+        shouldShowList: true,
+      };
+    },
+  });
+}
 
 export async function setupNotificationChannels(): Promise<void> {
   if (Platform.OS !== "android") {
@@ -33,6 +49,15 @@ export async function setupNotificationChannels(): Promise<void> {
    * naming channels that are not there - which does not error, it just
    * delivers the page with default settings.
    */
+  try {
+    await preparePageAlarm();
+  } catch (error: unknown) {
+    logger.error(
+      "[PushNotifications] Failed to create the alarm channels:",
+      error,
+    );
+  }
+
   for (const { id, channel } of NOTIFICATION_CHANNELS) {
     try {
       await Notifications.setNotificationChannelAsync(id, channel);
@@ -85,16 +110,10 @@ export interface PushTokenRequestOptions {
   askForPermission?: boolean | undefined;
 }
 
-export async function requestPermissionsAndGetToken(
-  options: PushTokenRequestOptions = {},
-): Promise<string | null> {
-  if (!Device.isDevice) {
-    logger.warn(
-      "[PushNotifications] Not a physical device — skipping push token registration",
-    );
-    return null;
-  }
-
+// Whether the app may show notifications, once the person has been asked.
+async function requestPermissions(
+  options: PushTokenRequestOptions,
+): Promise<boolean> {
   const { status: existingStatus } = await Notifications.getPermissionsAsync();
   let finalStatus: PermissionStatus = existingStatus;
 
@@ -102,7 +121,7 @@ export async function requestPermissionsAndGetToken(
     logger.info(
       "[PushNotifications] Push notification permission not granted - not asking again until the app starts",
     );
-    return null;
+    return false;
   }
 
   if (existingStatus !== "granted") {
@@ -122,6 +141,33 @@ export async function requestPermissionsAndGetToken(
       "[PushNotifications] Push notification permission not granted:",
       finalStatus,
     );
+    return false;
+  }
+
+  return true;
+}
+
+/*
+ * The token the server sends this phone's pushes with: from its push app where
+ * one delivers them (unifiedPush.ts), and from Expo everywhere else.
+ */
+export async function requestPermissionsAndGetToken(
+  options: PushTokenRequestOptions = {},
+): Promise<string | null> {
+  if (await usesUnifiedPush()) {
+    return (await requestPermissions(options))
+      ? await registerUnifiedPush(options.askForPermission !== false)
+      : null;
+  }
+
+  if (!Device.isDevice) {
+    logger.warn(
+      "[PushNotifications] Not a physical device — skipping push token registration",
+    );
+    return null;
+  }
+
+  if (!(await requestPermissions(options))) {
     return null;
   }
 

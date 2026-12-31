@@ -1,3 +1,4 @@
+import { withMeaningKeyAsItsWord } from "Common/Types/MeaningKeys";
 import { escapeRegExp } from "./DocsTranslationChecks";
 import fs from "fs";
 import path from "path";
@@ -50,7 +51,8 @@ const TITLE: RegExp = /(link\s*[:=]\s*\{\{?\s*)?\btitle\s*[:=]\s*"([^"]+)"/g;
  * or `link={{ title: ... }}`. Sections that are built elsewhere are put in
  * where the menu adds them: `extra` maps a marker in the source (the call
  * or spread that adds the section) to that section. A marker the source
- * does not have throws, naming it.
+ * does not have throws, naming it. A link titled by a key that says what its
+ * word means here, "Schedules (off-hours schedules)", is drawn as the word.
  */
 export function menuSections(
   source: string,
@@ -66,7 +68,10 @@ export function menuSections(
 
   for (const match of Array.from(source.matchAll(TITLE))) {
     if (match[1]) {
-      found.push({ index: match.index || 0, item: match[2] as string });
+      found.push({
+        index: match.index || 0,
+        item: withMeaningKeyAsItsWord(match[2] as string),
+      });
     } else {
       found.push({
         index: match.index || 0,

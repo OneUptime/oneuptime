@@ -29,6 +29,7 @@ import SliType from "Common/Types/ServiceLevelObjective/SliType";
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import SloWindowType from "Common/Types/ServiceLevelObjective/SloWindowType";
+import WorkingHours from "Common/Types/OnCallDutyPolicy/WorkingHours";
 import {
   DEFAULT_AT_RISK_THRESHOLD_PERCENTAGE,
   DEFAULT_ROLLING_WINDOW_DAYS,
@@ -119,6 +120,10 @@ const FOLDED_COLUMNS: Array<string> = [
   "windowType",
   "windowDays",
   "timezone",
+  // Which hours of the window count (#1599).
+  "serviceHours",
+  "serviceHoursTimezone",
+  "serviceHoursHolidayCalendar",
   "labels",
 ];
 
@@ -609,6 +614,10 @@ describe("the folded Advanced section's summary", () => {
     ["another window length", { windowDays: 28 }],
     ["a cleared window length", { windowDays: "" }],
     ["a timezone", { timezone: "Europe/Berlin" }],
+    [
+      "service hours",
+      { serviceHours: WorkingHours.getDefaultHours({ timezone: "UTC" }) },
+    ],
   ])(
     "says nothing once %s is set, and the header says Configured instead",
     (_name: string, values: Record<string, unknown>) => {

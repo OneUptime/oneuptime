@@ -116,6 +116,6 @@ Runbook credentials were removed since, and a step that still named one was move
 
 :::cards
 - [Authoring a Runbook](/docs/runbooks/authoring): Write the SSH and kubectl steps that use a variable.
-- [Runbook Agents](/docs/runbooks/agents): Install the Runner a secret is handed to.
+- [Runners](/docs/runbooks/agents): Install the Runner a secret is handed to.
 - [Runbook Configuration & Safety](/docs/runbooks/configuration): Permissions and hardening for the whole runbook stack.
 :::

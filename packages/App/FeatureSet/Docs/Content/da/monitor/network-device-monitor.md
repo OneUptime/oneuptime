@@ -97,7 +97,7 @@ En enheds oplysninger — navn, beskrivelse, rolle, lokation, etiketter og adres
 | --- | --- | --- |
 | Værtsnavn | Den IP-adresse eller det værtsnavn, sonden pinger og walker via SNMP, når enheden har loginoplysninger. | Ja |
 | Navn | Et genkendeligt navn, såsom core-switch-01. Lad det være tomt, og enheden bliver opkaldt efter sit værtsnavn. API'et gør det samme: en enhed, der oprettes uden navn, bliver opkaldt efter sit værtsnavn. | Nej |
-| Site | Den [netværkslokation](/docs/monitor/network-sites), enheden står i. Lokationens tilstand opsummeres fra dens enheder, og en lokation med en standardsonde udfylder sonden nedenfor. | Nej |
+| Site | Den [netværkslokation](/docs/monitor/network-sites), enheden står i. Lokationens tilstand opsummeres fra dens enheder og monitorer, og en lokation med en standardsonde udfylder sonden nedenfor. | Nej |
 | Sonde | Den sonde, der pinger enheden, walker den via SNMP, når den har loginoplysninger, og modtager dens traps, syslog og [flowposter](/docs/monitor/network-traffic). Den skal kunne nå enheden direkte: en sonde på det offentlige internet kan ikke nå en privat adresse. | Ja |
 
 **Sonde** udfylder sig selv, hvor den kan: et projekt med præcis én brugerdefineret sonde starter med den, og valg af en lokation erstatter den med [lokationens standardsonde](/docs/monitor/network-sites#overvågningsstandarder). Den overskriver aldrig en sonde, du selv har valgt. Sæt en standardsonde på dine lokationer, så kan en enhed tilføjes alene med sin adresse. Et projekt uden egen sonde får det at vide under feltet: **Tilføj en sonde** ved siden af åbner oversigtens dialog i en ny fane, så formularen bliver, som du forlod den, og projektets egne sonder står først på listen under **Dine sonder**.
@@ -181,6 +181,26 @@ Brugbare loginoplysninger er et v1- eller v2c-sæt med en community string, elle
 
 Pakketab genbruger [Ping-monitorens](/docs/monitor/ping-monitor) serie, så det læses ens i hele produktet. Svartiden har sin egen serie, `oneuptime.monitor.ping.round.trip.time`, fordi den almindelige svartid på en netværksenhed er SNMP-walkets. Enhedens side **Metrikker** viser interfaceudnyttelse og tilstands-OID'er i grafer; svartiden for den seneste time tegnes i enhedens skuffe på kortet.
 
+### Enheder i grafer efter lokation
+
+Hver metrik for en enhed, også for dens porte, dens OID'er og dens SNMP-tabeller, har disse attributter:
+
+| Attribut | Hvad den angiver |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Enheden |
+| `probeId` | Sonden, der pollede den |
+| `siteId`, `siteName` | Den [lokation](/docs/monitor/network-sites), enheden står i |
+| `siteCode` | Lokationens kode, når den har en |
+
+Så kan én graf sammenligne dine lokationer, og en lokation, du tilføjer senere, kommer selv med. Vælg `siteName` under **Gruppér efter** i [Metrikudforsker](/docs/telemetry/metrics-explorer) eller i en graf på et dashboard, eller skriv det i [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+En enhed, du flytter, tæller på sin nye lokation fra sin næste polling, og en lokation, du omdøber, fortsætter som en ny linje under sit nye navn. `siteId` forbliver den samme, så filtrér efter den, hvor et navn kan ændre sig. En enhed uden lokation har ingen af de tre.
+
 ### "SNMP failing" er ikke "Down"
 
 En enhed, der svarer på ping, men hvis walk fejler, er **Oppe**, markeret med **SNMP failing**, og begge halvdele betyder noget:
@@ -212,7 +232,7 @@ Hvert sted, der viser en enhed — listen Enheder, en lokations Enheder-side, ov
 | **Overvågning slået fra** | Overvågningen af den bundne monitor er slået fra, så enheden viser **Afventer** i stedet for den status, monitoren blev efterladt med. | Slå overvågningen af monitoren til igen, eller bind en anden monitor. |
 | **Monitor arkiveret** | Den bundne monitor er arkiveret, så enheden viser **Afventer** i stedet for den status, monitoren blev efterladt med. | Gendan monitoren fra arkivet, eller bind en anden monitor. |
 
-Listen **Enheder** har et filter **SNMP** med tre værdier: **OK** (det seneste walk lykkedes), **Fejler** (det seneste walk fejlede) og **Not configured** (kun ping, ingen loginoplysninger eller aldrig pollet). "Hvilke enheder har loginoplysninger, der er holdt op med at virke" er ét klik væk. Listens kolonne **Interfaces (Up / Down)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhed, der pinges og aldrig walkes: nul fungerende porte ville være en anden påstand, og en forkert. Den viser **Ikke læst**, når **Walk Interfaces** er slået fra, og en streg, når ingen poller enheden.
+Listen **Enheder** har et filter **SNMP** med tre værdier: **OK** (det seneste walk lykkedes), **Fejler** (det seneste walk fejlede) og **Not configured** (kun ping, ingen loginoplysninger eller aldrig pollet). "Hvilke enheder har loginoplysninger, der er holdt op med at virke" er ét klik væk. Listens kolonne **Interfaces (oppe / nede)** viser **Ingen SNMP** i stedet for `0 / 0` for en enhed, der pinges og aldrig walkes: nul fungerende porte ville være en anden påstand, og en forkert. Den viser **Ikke læst**, når **Walk Interfaces** er slået fra, og en streg, når ingen poller enheden.
 
 ## SNMP-loginoplysninger og loginprofiler
 
@@ -271,7 +291,7 @@ En sonde fra før SNMPv3-kontekster ville forespørge standardkonteksten i stede
 
 ## Lokationens standarder for overvågning
 
-En [netværkslokation](/docs/monitor/network-sites#overvågningsstandarder) har to standarder for enhederne i den. Dens **Default Probe** kopieres til en enhed, der oprettes i lokationen, eller flyttes ind i den, uden egen sonde. Dens **Default SNMP Credential Profile** læses ved hver polling af en enhed i lokationen, der ikke har egne loginoplysninger. Sæt begge på en lokation, så kan en enhed dér tilføjes alene med sin adresse og derefter pinges og walkes fra sin første polling. Vejledningen om lokationer fortæller, hvor langt ned i lokationstræet hver standard rækker.
+En [netværkslokation](/docs/monitor/network-sites#overvågningsstandarder) har to standarder for enhederne i den. Dens **Standardsonde** kopieres til en enhed, der oprettes i lokationen, eller flyttes ind i den, uden egen sonde. Dens **Standardprofil for SNMP-legitimation** læses ved hver polling af en enhed i lokationen, der ikke har egne loginoplysninger. Sæt begge på en lokation, så kan en enhed dér tilføjes alene med sin adresse og derefter pinges og walkes fra sin første polling. Vejledningen om lokationer fortæller, hvor langt ned i lokationstræet hver standard rækker.
 
 ## Tilsidesættelsen med bundet monitor
 
@@ -616,8 +636,8 @@ Foldet sammen under **Flere felter** på første trin, til de scanninger, der ha
 | --- | --- | --- |
 | Navn | Hvad scanningen er til, så du kan skelne den fra andre scanninger. Listen viser scanmålet, når dette er tomt. | Tom |
 | Slå Windows-navne op (NetBIOS) | Spørg hver vært uden SNMP-systemnavn om dens NetBIOS-navn, dens Windows-computernavn, over UDP 137. Det navn vinder over værtens reverse DNS-navn. Kun private adresser og brugerdefinerede sonder; se [Sådan navngives fundne enheder](#sådan-navngives-fundne-enheder). | Til |
-| Name devices by their short hostname | Navngiv importerede enheder efter den første del af et fuldt kvalificeret værtsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Fra |
-| Repeat this scan | Kør scanningen igen med et interval, **Interval for ny scanning (minutter)**, på mindst 15 minutter, for at holde discovery i gang; se [auto-importregler](#importér-automatisk-med-auto-importregler). Værter, som en gentaget scanning finder, venter på din gennemgang, medmindre en auto-importregel matcher dem. Slået fra viser scanningen **Efter behov** og kører igen, hver gang du klikker på **Kør igen**. | Fra |
+| Navngiv enheder efter deres korte værtsnavn | Navngiv importerede enheder efter den første del af et fuldt kvalificeret værtsnavn: `core-sw-01` i stedet for `core-sw-01.corp.example.com`. | Fra |
+| Gentag denne scanning | Kør scanningen igen med et interval, **Interval for ny scanning (minutter)**, på mindst 15 minutter, for at holde discovery i gang; se [auto-importregler](#importér-automatisk-med-auto-importregler). Værter, som en gentaget scanning finder, venter på din gennemgang, medmindre en auto-importregel matcher dem. Slået fra viser scanningen **Efter behov** og kører igen, hver gang du klikker på **Kør igen**. | Fra |
 
 ### Notation for scanmål
 
@@ -709,13 +729,13 @@ Windows- og Samba-værter har ofte ingen SNMP-agent, så uden dette vises de med
 :::
 
 :::details Når en vært ikke har noget navn
-En vært, der vises med sin adresse i **Gennemgå resultater**, viser **No name found** og et (i) ved siden af. Hold musen over (i), eller giv det fokus, for at se, hvad hver måde at navngive den på gav:
+En vært, der vises med sin adresse i **Gennemgå resultater**, viser **Intet navn fundet** og et (i) ved siden af. Hold musen over (i), eller giv det fokus, for at se, hvad hver måde at navngive den på gav:
 
 - SNMP: scanningen tjekkede ikke SNMP, værten svarede ikke, eller den svarede uden systemnavn eller med et, der ikke kan være et navn, såsom `localhost` eller en IP-adresse.
 - NetBIOS: indstillingen er slået fra for scanningen, scanningen kørte på en global sonde, adressen blev ikke spurgt (en offentlig adresse, eller værts- eller tidsgrænsen blev nået), eller værten svarede ikke på UDP 137.
 - Reverse DNS: sondens DNS-server har ingen PTR-post for adressen, returnerede en, der ikke er et gyldigt værtsnavn, svarede ikke i tide, fejlede (SERVFAIL), afviste forespørgslen eller kunne ikke nås; eller adressen blev aldrig slået op, fordi scanningen løb tør for tid til navneopslag, eller DNS-serveren slet ikke svarede.
 
-Sonden slår navne op gennem sine egne DNS-servere, dem i `/etc/resolv.conf`, hvor den kører: værtens for de medfølgende Docker Compose-sonder, klyngens DNS for en sonde i Kubernetes. Det er måske ikke de servere, din arbejdsstation spørger, så når en vært, du ved har en PTR-post, ikke viser nogen, så kør `nslookup <address>` inde fra sondens container eller pod for at sammenligne. Et opslag, der får timeout eller fejler, prøves igen én gang, så længe scanningens tid til navneopslag rækker, hvor hver konfigureret navneserver spørges på skift (op til tre), og kun den første navneservers "ingen PTR-post" er endeligt. Når opslag bliver ved med at fejle, siger scanningens statusmeddelelse, for hvor mange værter, og en ny scanning prøver igen. Navne i sondens `/etc/hosts` bruges, før DNS spørges.
+Sonden slår navne op gennem sine egne DNS-servere, dem i `/etc/resolv.conf`, hvor den kører: værtens for de medfølgende Docker Compose-sonder, klyngens DNS for en sonde i Kubernetes. Det er måske ikke de servere, din arbejdsstation spørger, så når en vært, du ved har en PTR-post, ikke viser nogen, så kør `oneuptime lookup <address>` [inde i sondens container eller pod](/docs/probe/custom-probe#test-indefra-sonden) for at se, hvad hver af dens DNS-servere svarer. Et opslag, der får timeout eller fejler, prøves igen én gang, så længe scanningens tid til navneopslag rækker, hvor hver konfigureret navneserver spørges på skift (op til tre), og kun den første navneservers "ingen PTR-post" er endeligt. Når opslag bliver ved med at fejle, siger scanningens statusmeddelelse, for hvor mange værter, og en ny scanning prøver igen. Navne i sondens `/etc/hosts` bruges, før DNS spørges.
 :::
 
 :::details Bedre navne fundet senere
@@ -785,7 +805,7 @@ Grib til en, når:
 
 To ting, du skal vide, før du kører en:
 
-- Sonden har brug for et runtime-miljø, der tillader ICMP. Scanningen pinger med `fping`, én proces til tusindvis af adresser, og giver hver adresse de to ekkoer med et sekunds mellemrum, som `ping` ville give den. Når `fping` mangler eller fejler, kører den i stedet operativsystemets `ping` én gang pr. adresse, hvilket koster sonden mere CPU. `fping` har brug for kapabiliteten `NET_RAW`; `ping` har brug for den eller et `net.ipv4.ping_group_range`, der omfatter sondens bruger. OneUptimes egne udrulninger har den: `docker-compose.base.yml` og Helm-chartets `probeContainerSecurityContext` tilføjer `NET_RAW`, og sondens image installerer `fping` og `iputils-ping`. En fejl her betyder som regel, at en hærdet Kubernetes-`securityContext` har fjernet `NET_RAW`, eller at et brugerdefineret sonde-image har udeladt både `fping` og `ping`. En ICMP-scanning har så intet andet at prøve, så den fejler med en besked, der siger det, i stedet for at rapportere et tomt område. Hvis ping holder op med at virke undervejs, beholder scanningen de værter, den allerede har bekræftet, og siger, at området ikke blev fuldt tjekket.
+- Sonden har brug for et runtime-miljø, der tillader ICMP. Scanningen pinger med `fping`, én proces til tusindvis af adresser, og giver hver adresse de to ekkoer med et sekunds mellemrum, som `ping` ville give den. Når `fping` mangler eller fejler, kører den i stedet operativsystemets `ping` én gang pr. adresse, hvilket koster sonden mere CPU. Begge har brug for kapabiliteten `NET_RAW` eller et `net.ipv4.ping_group_range`, der omfatter sondens bruger (`fping` fra version 5.2). OneUptimes egne udrulninger har det ene eller det andet: `docker-compose.base.yml` tilføjer kapabiliteten, Helm-chartet sætter området, og sondens image har begge programmer. En fejl her betyder som regel, at en hærdet Kubernetes-`securityContext` forhindrer sonden i at pinge, eller at et brugerdefineret sonde-image har udeladt både `fping` og `ping`. En ICMP-scanning har så intet andet at prøve, så den fejler med en besked, der siger det, i stedet for at rapportere et tomt område. Hvis ping holder op med at virke undervejs, beholder scanningen de værter, den allerede har bekræftet, og siger, at området ikke blev fuldt tjekket.
 - Alt, den finder, importeres som en sonde-pollet enhed uden loginoplysninger, som scanningens sonde pinger fra dens første polling. Tilføj loginoplysninger, på enheden eller som en profil på den eller dens lokation, når du har dem, og sonden begynder også at walke enheden.
 
 En ICMP-scanning finder kun værter, der svarer på ICMP-ekko. Værter, der smider ping væk (Windows-værter som standard og ofte administrations-VLAN'er), forbliver usynlige for den, også når de svarer på SNMP. En SNMP-scanning dækker det tilfælde: når dens ping-runde slet ikke finder nogen, der svarer på SNMP, går den tilbage og spørger også de tavse adresser via SNMP. Så hvis du forventer administrerede enheder i et område, og en ICMP-scanning kommer tom tilbage, så skift dens **Scanningsmetode** til **SNMP**.
@@ -1004,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### SNMPv3-traps og -informs
 
-En SNMPv3-trap er signeret, og som regel krypteret, med en brugers nøgler, så en sonde tager kun imod en fra en bruger, den kender: SNMPv3-loginoplysningerne for de enheder, der er tildelt den, og standard-loginprofilen for hver lokation, som den er **Default Probe** for. Hver enheds egne SNMP-loginoplysninger, dens loginprofil og dens lokations standard tæller alle, så en enhed, der polles over v2c, kan stadig sende sine traps som lokationens SNMPv3-bruger, og en enhed, der ikke er tilføjet endnu, kan sende sine traps som sin lokations. Der skal ikke sættes noget op på sonden:
+En SNMPv3-trap er signeret, og som regel krypteret, med en brugers nøgler, så en sonde tager kun imod en fra en bruger, den kender: SNMPv3-loginoplysningerne for de enheder, der er tildelt den, og standard-loginprofilen for hver lokation, som den er **Standardsonde** for. Hver enheds egne SNMP-loginoplysninger, dens loginprofil og dens lokations standard tæller alle, så en enhed, der polles over v2c, kan stadig sende sine traps som lokationens SNMPv3-bruger, og en enhed, der ikke er tilføjet endnu, kan sende sine traps som sin lokations. Der skal ikke sættes noget op på sonden:
 
 1. Giv enheden, dens loginprofil eller dens lokation den SNMPv3-bruger, som enheden sender sine traps som: brugernavn, sikkerhedsniveau og protokoller til godkendelse og privatliv med deres adgangsfraser (se [SNMP-loginoplysninger og loginprofiler](#snmp-loginoplysninger-og-loginprofiler)).
 2. Peg enhedens SNMPv3-traps mod sonden. På Cisco IOS for eksempel:
@@ -1025,7 +1045,7 @@ Hver bruger følger med adresserne på de enheder, der har den, og sonden prøve
 | --- | --- |
 | En enheds egne SNMPv3-loginoplysninger | Den sonde, enheden er tildelt. |
 | Den loginprofil, en enhed angiver | Den sonde, enheden er tildelt. |
-| En lokations standard-loginprofil | Sonden for hver enhed på lokationen og lokationens egen **Default Probe**, allerede før en enhed på lokationen er tilføjet. |
+| En lokations standard-loginprofil | Sonden for hver enhed på lokationen og lokationens egen **Standardsonde**, allerede før en enhed på lokationen er tilføjet. |
 
 Et projekts øvrige loginprofiler, en anden lokations standard og standarden for en lokation, der kun arver sin sonde fra en overordnet lokation, når ingen sonde. Et projekts brugere når aldrig et andet projekts sonde. En global sonde får brugerne fra hvert projekt, der bruger den, hver med de projekter, der har den, og en trap, der er signeret med en af dem, gemmes kun i et projekt, hvis egne loginoplysninger signerede den: et projekts enheder får aldrig et andet projekts traps, uanset hvilken adresse de sender fra.
 
@@ -1221,11 +1241,7 @@ En [Meraki-forbindelse](/docs/monitor/network-traffic#cisco-meraki-uden-netflow)
 
 Enhedens oversigt har et kort **Forbundet til**, der nævner switchen, porten og VLAN'et. En switch, router eller firewall, der rapporterer sine naboer over LLDP eller CDP, viser dem der i stedet: sin egen port, naboen (et link, når den er en enhed her) og porten i den anden ende, med **Åbn kortet** ved siden af. På kortet viser enhedens skuffe det samme under **Forbundet til**, og forbindelsens skuffe siger, at den blev lært fra switchens forwardingtabel. Parent-Child-visningen tegner enheden under dens switch. En forbindelse, du har tegnet i hånden under **Enhedslinks** for det samme par, smelter sammen med den lærte i stedet for at fordoble den: den lærte port erstatter en fejlskrevet, og en forælder, du har sat på den håndtegnede forbindelse, bevares.
 
-![Parent-Child-topologivisning, der tegner en kasse kun med ping under dens switch via en lært forbindelse](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Forbindelsens skuffe forklarer, at switchen lærte enhedens MAC-adresse på port Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Kortet Connected to på en enheds oversigtsside nævner switchen, porten og VLAN'et](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Parent-Child-visningen: to kasser og et kamera, der kun svarer på ping, under deres switch via stiplede lærte forbindelser](screen:network-learned-link)
 
 ## Bedste praksis
 

@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 배치를 더 크게, 더 적게 만드세요. `config.env`에서 `TELEMETRY_FANIN_MAX_WAIT_MS`를 높이고 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`를 낮춘 다음 `npm start`를 실행하세요. 그래도 병합이 뒤처지면 서버에 CPU를 더 주세요.
+OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 배치를 더 크게, 더 적게 만드세요. `config.env`에서 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1`로 설정한 다음 `npm start`를 실행하세요. 그러면 삽입이 하나씩 차례로 실행되고, 각 삽입은 그동안 도착한 데이터를 담으며, 새 텔레메트리는 1~2초 늦게 표시됩니다. 그래도 병합이 뒤처지면 서버에 CPU를 더 주세요.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 배치를 더 크게, 더 적게 만드세요. `app.telemetryFanInMaxWaitMs`를 높이고 `app.telemetryFanInMaxConcurrentInserts`를 낮추세요(`worker.enabled`이면 `worker` 아래의 같은 값도). `clickhouse.resources`로 ClickHouse에 CPU를 더 주세요. 그런 다음 `helm upgrade`를 실행하세요.
+OneUptime은 이미 텔레메트리 삽입을 배치로 묶습니다. 텔레메트리를 받는 파드가 하나뿐이면 배치를 더 크게, 더 적게 만드세요. `app.telemetryFanInMaxConcurrentInserts`를 `1`로 설정하세요(`worker.enabled`이면 `worker` 아래의 같은 값도). 그러면 삽입이 하나씩 차례로 실행되고, 각 삽입은 그동안 도착한 데이터를 담으며, 새 텔레메트리는 1~2초 늦게 표시됩니다. 이런 파드가 여러 개이면 `4`로 두세요. ClickHouse가 그 삽입들을 스스로 묶으며, 값을 낮추면 파트가 오히려 늘어날 수 있습니다. `clickhouse.resources`로 ClickHouse에 CPU를 더 주세요. 그런 다음 `helm upgrade`를 실행하세요.
 :::
 
 ### ClickHouse 디스크
@@ -827,7 +827,7 @@ Helm 값에서 `probes.<name>.monitorFetchLimit` 값을 높이고(예: `50`) `pr
 
 프로브가 네이티브 ICMP 핑을 보낼 수 없어서 핑 모니터가 대체 방식으로 전환되거나 실패합니다. 프로브에는 `NET_RAW` 기능이나, 프로브의 사용자를 포함하는 `net.ipv4.ping_group_range`가 필요합니다.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[프로브가 핑을 보내는 데 필요한 것](/docs/probe/custom-probe#프로브가-핑을-보내는-데-필요한-것)을 참고하세요.
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime의 프로브 `probe-1`과 `probe-2`에는 `NET_RAW`가 부여됩니다
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-차트는 프로브에 `NET_RAW`를 부여하고 파드의 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하므로, 정책이 이 기능을 제거하는 곳에서도 핑을 보냅니다. 그래도 프로브가 핑을 보낼 수 없으면 Helm 값의 `probes.<name>.podSecurityContext.sysctls`에 이 sysctl을 추가하세요. 그곳에 설정한 목록이 차트의 목록을 대신합니다.
+차트는 프로브 파드의 sysctl `net.ipv4.ping_group_range`를 `0 2147483647`로 설정하므로, 프로브는 `NET_RAW` 기능 없이 핑을 보냅니다. 그래도 프로브가 핑을 보낼 수 없으면 Helm 값의 `probes.<name>.podSecurityContext.sysctls`에 이 sysctl을 추가하세요. 그곳에 설정한 목록이 차트의 목록을 대신합니다.
 :::
 
 ### 프로브 신세틱 브라우저
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 차트는 각 프로브의 파드에서 `browser-runner`를 실행합니다. 파드에 이 컨테이너가 없으면 Helm 값에서 `probes.<name>.browserRunner.enabled`가 `false`인 것입니다. `true`로 설정한 다음 `helm upgrade`를 실행하세요. 직접 실행하는 프로브에는 전용 `browser-runner`가 필요합니다. [합성 모니터 실행](/docs/probe/custom-probe#합성-모니터-실행)를 참고하세요.
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8보다 오래된 프로브는 브라우저를 직접 실행합니다. 프로브를 업데이트하거나, 프로브에 Chromium과 최소 512 MiB의 `/dev/shm`을 제공하세요.
 
 ### 프로브 레플리카 상태
 
@@ -919,7 +919,7 @@ timedatectl status
 프로브의 파드는 노드의 시계를 사용합니다. 프로브의 시계를 app의 시계와 비교하세요:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 글로벌 프로브가 인터넷에 연결되었다가 연결을 잃었습니다. 프로브는 시작할 때와 10분마다 자체 프록시 설정을 거쳐 HTTPS로 잘 알려진 사이트에 요청하는데, 발견 사항에 나온 시각 이후로 어느 사이트에도 닿지 못했습니다. 다시 닿을 때까지 프로브는 공개 주소에 대한 실패한 검사의 결과를 보류하므로, 그 모니터들은 각각 인시던트를 여는 대신 상태를 유지하며, 사설 주소에 대한 검사는 계속 보고합니다. **모니터 테스트** 실행은 절대 보류되지 않습니다. 방화벽 규칙, 프록시(`HTTP_PROXY`, `HTTPS_PROXY`), DNS 리졸버, NAT 게이트웨이 등 프로브가 인터넷으로 나가는 경로를 복구하세요. 시작한 뒤로 사이트에 한 번도 닿지 못한 프로브는 에어갭 환경으로 간주되며, 실패한 검사를 이전처럼 보고합니다. 직접 실행하는 프로브는 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`로 모든 결과를 보고합니다.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+글로벌 프로브가 오프라인인 동안 공개 주소에 대한 실패한 검사를 보류하지 않고 모두 보고하게 하려면, Docker Compose에서는 `config.env`에 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`(`probe-2`에는 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`)를 설정하고 `npm start`를 실행하거나, Kubernetes에서는 Helm 값에 `probes.<name>.holdResultsWhenOffline: false`를 설정하고 `helm upgrade`를 실행하세요. 일부러 인터넷과 분리한 네트워크에서는 같은 곳에서 `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` 또는 `probes.<name>.internetAccessCheckEnabled: false`로 이 확인 자체를 끄세요. 그러면 프로브는 이 사이트 중 어디에도 요청하지 않으며, 이 발견 사항은 그 프로브에 나타나지 않습니다.
 
 프로브의 로그에 연결을 잃은 시각과 이유, 다시 인터넷에 닿은 시각이 나옵니다:
 
@@ -1364,7 +1364,7 @@ OneUptime은 안에서 스스로를 검사하므로, 계속 다시 시작되는 
 
 ### 호스트나 클러스터에서 본 결과
 
-각 발견 사항은 doctor가 찾은 것과 그 해결 방법을 알려 줍니다. 전체 내용을 보려면 doctor를 실행하세요:
+각 발견 사항은 doctor가 찾은 것과 그 해결 방법을 알려 줍니다. 실행할 수 없었던 검사는 이유와 해야 할 일과 함께 그 아래에 나옵니다. doctor가 아무것도 검사하지 못했다면 그것이 발견 사항이 되고, 이유와 필요한 것을 함께 알려 줍니다. 전체 내용을 보려면 doctor를 실행하세요:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ CronJob의 최근 실행을 확인하고, 그중 하나의 로그를 읽으세�
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+실패한 Job은 그 이유를 로그에 남깁니다. OneUptime을 설치하거나 업그레이드하는 동안 아직 준비되지 않은 것을 확인한 실행은 오류 없이 끝나고, 다음 실행이 다시 검사합니다. Kubernetes는 실패한 Job을 끝난 지 하루 뒤에 삭제합니다.
 
 멈추려면 Helm 값에서 `doctor.schedule.enabled`를 `false`로 설정하고 `helm upgrade`를 실행하세요. OneUptime 상태는 마지막 보고 후 7일이 지나면 보고를 기다리지 않습니다.
 :::

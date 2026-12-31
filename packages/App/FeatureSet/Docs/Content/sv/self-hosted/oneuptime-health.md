@@ -665,13 +665,13 @@ Varje infogning skriver en del, och ClickHouse slår samman delar i bakgrunden. 
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime samlar redan infogningar av telemetri i batchar. Gör batcharna större och färre: höj `TELEMETRY_FANIN_MAX_WAIT_MS` och sänk `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` i `config.env`, och kör sedan `npm start`. Ge servern mer CPU om sammanslagningarna fortfarande ligger efter.
+OneUptime samlar redan infogningar av telemetri i batchar. Gör batcharna större och färre: sätt `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` i `config.env`, och kör sedan `npm start`. Då körs infogningarna en i taget, var och en med det som kommit in under tiden, och ny telemetri visas en eller två sekunder senare. Ge servern mer CPU om sammanslagningarna fortfarande ligger efter.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime samlar redan infogningar av telemetri i batchar. Gör batcharna större och färre: höj `app.telemetryFanInMaxWaitMs` och sänk `app.telemetryFanInMaxConcurrentInserts` (samma under `worker` med `worker.enabled`). Ge ClickHouse mer CPU med `clickhouse.resources`. Kör sedan `helm upgrade`.
+OneUptime samlar redan infogningar av telemetri i batchar. Gör batcharna större och färre när bara en podd tar emot telemetri: sätt `app.telemetryFanInMaxConcurrentInserts` till `1` (samma under `worker` med `worker.enabled`). Då körs infogningarna en i taget, var och en med det som kommit in under tiden, och ny telemetri visas en eller två sekunder senare. Med flera sådana poddar ska den stå kvar på `4`: ClickHouse samlar själv deras infogningar, och ett lägre tal kan ge fler delar. Ge ClickHouse mer CPU med `clickhouse.resources`. Kör sedan `helm upgrade`.
 :::
 
 ### ClickHouse-disk
@@ -827,7 +827,7 @@ Höj `probes.<name>.monitorFetchLimit` (till exempel till `50`) och sänk `probe
 
 Sonden kan inte skicka inbyggda ICMP-ping, så Ping-monitorer faller tillbaka eller misslyckas. En sond behöver capabilityn `NET_RAW`, eller ett `net.ipv4.ping_group_range` som omfattar dess användare.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Se [Vad en sond behöver för att pinga](/docs/probe/custom-probe#vad-en-sond-behöver-för-att-pinga).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptimes sonder `probe-1` och `probe-2` får `NET_RAW`. Om fyndet nämner `no-
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Chartet ger sina sonder `NET_RAW` och sätter sysctl-värdet `net.ipv4.ping_group_range` till `0 2147483647` för deras poddar, så att de pingar även där en policy tar bort kapabiliteten. Om en sond ändå inte kan pinga lägger du till det värdet i `probes.<name>.podSecurityContext.sysctls` i dina Helm-värden: en lista du anger där ersätter chartets.
+Chartet sätter sysctl-värdet `net.ipv4.ping_group_range` till `0 2147483647` för sina sonders poddar, så att de pingar utan kapabiliteten `NET_RAW`. Om en sond ändå inte kan pinga lägger du till det värdet i `probes.<name>.podSecurityContext.sysctls` i dina Helm-värden: en lista du anger där ersätter chartets.
 :::
 
 ### Syntetisk webbläsare på sond
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Chartet kör `browser-runner` i varje sonds pod. När podden inte har den containern är `probes.<name>.browserRunner.enabled` `false` i dina Helm-värden: sätt den till `true` och kör sedan `helm upgrade`. En sond som du kör själv behöver en egen: se [Kör syntetiska monitorer](/docs/probe/custom-probe#kör-syntetiska-monitorer).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+En sond som är äldre än 18.8 kör webbläsarna själv. Uppdatera den, eller ge den Chromium och minst 512 MiB `/dev/shm`.
 
 ### Sondreplikahälsa
 
@@ -919,7 +919,7 @@ timedatectl status
 En sonds poddar använder sin nods klocka. Jämför sondens klocka med appens:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ Slå på tidssynkronisering på den nod vars klocka går fel.
 
 En global sond nådde internet och förlorade sedan åtkomsten. När den startar, och var tionde minut, frågar den välkända webbplatser över HTTPS, via sina egna proxyinställningar, och sedan den tid som fyndet anger har den inte nått någon av dem. Tills den når dem igen håller den inne resultaten av sina misslyckade kontroller av offentliga adresser, så att deras monitorer behåller sin status i stället för att var och en öppnar en incident, och den rapporterar fortfarande sina kontroller av privata adresser. En körning med **Testa monitor** hålls aldrig inne. Återställ sondens väg ut till internet: dess brandväggsregler, dess proxy (`HTTP_PROXY`, `HTTPS_PROXY`), dess DNS-namnserver och dess NAT-gateway. En sond som inte har nått webbplatserna sedan den startade antas vara air-gapped, och rapporterar sina misslyckade kontroller som förut. En sond som du kör själv rapporterar dem alla med `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+Om varje misslyckad kontroll av en offentlig adress ska rapporteras i stället för att hållas inne medan en global sond är offline sätter du `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` i `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` för `probe-2`) och kör `npm start` med Docker Compose, eller sätter `probes.<name>.holdResultsWhenOffline: false` i dina Helm-värden och kör `helm upgrade` på Kubernetes. I ett nätverk som avsiktligt hålls borta från internet stänger du av själva kontrollen på samma ställen, med `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` eller `probes.<name>.internetAccessCheckEnabled: false`: sonden frågar då ingen av de här webbplatserna, och det här fyndet visas inte för den.
 
 Sondens logg säger när den förlorade sin åtkomst, varför, och när den nådde internet igen:
 
@@ -1364,7 +1364,7 @@ OneUptime kontrollerar sig själv inifrån, så den kan inte se en egen containe
 
 ### Sett från värden eller klustret
 
-Varje fynd anger vad doctor hittade, och hur det åtgärdas. Kör doctor för att se vart och ett i sin helhet:
+Varje fynd anger vad doctor hittade, och hur det åtgärdas. En kontroll som inte kunde köras står under dem, med orsaken och vad som behöver göras. När doctor inte kunde kontrollera något är det fyndet, med orsaken och vad den behöver. Kör doctor för att se vart och ett i sin helhet:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Se CronJobbets senaste körningar, och läs loggen för en av dem:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Ett Job som misslyckades säger varför i sin logg. Medan OneUptime installeras eller uppgraderas avslutas en körning som inte finner den redo ännu utan fel, och nästa körning kontrollerar igen. Kubernetes tar bort ett misslyckat Job ett dygn efter att det avslutats.
 
 För att stoppa det sätter du `doctor.schedule.enabled` till `false` i dina Helm-värden och kör `helm upgrade`. OneUptime-hälsa slutar vänta på dess rapporter 7 dagar efter den senaste.
 :::

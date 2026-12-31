@@ -3,6 +3,7 @@ import {
   SUPPORTED_DOCS_LANGUAGE_CODES,
 } from "../../../FeatureSet/Docs/Utils/I18n";
 import { describe, expect, test } from "@jest/globals";
+import { RUNNER_OLD_NAMES } from "Common/Tests/Helpers/OneWordPerThingRules";
 import fs from "fs";
 import path from "path";
 
@@ -45,7 +46,7 @@ const ENGLISH_SETTINGS_PATH: RegExp =
 /*
  * What each locale's docs call Project Settings in a navigation path. A path
  * that starts with one of these and then names Runners, Runbook agents (the
- * page's translated title in most locales) or their credentials is the old
+ * page's title in most locales until #22161) or their credentials is the old
  * location. A Persian page points "←" from a step in Persian words (#7611).
  */
 const SETTINGS_WORDS: Record<string, Array<string>> = {
@@ -228,8 +229,8 @@ describe("the suite reads the docs it claims to", () => {
   );
 
   test.each([
-    ["de", "unter **Runbooks → Runbook-Agents**, ob"],
-    ["ja", "**Runbook → Runbook エージェント** に行き"],
+    ["de", "unter **Runbooks → Runner**, ob"],
+    ["ja", "**Runbook → Runner** に移動して"],
     ["ru", "**Настройки → ИИ → Агенты ИИ**"],
     ["en", "under **Runbooks → Runners**"],
     ["en", "Project Settings → AI → AI Features"],
@@ -402,12 +403,12 @@ describe("the English pages name the new location", () => {
   test.each([
     [
       "runbooks/agents.md",
-      "Go to **Runbooks → Runners** and create a new agent.",
+      "Go to **Runbooks → Runners** and create a new Runner.",
     ],
     ["runbooks/agents.md", "Go back to **Runbooks → Runners**."],
     [
       "runbooks/authoring.md",
-      "Add an agent under **Runbooks → Runners** before relying on a Bash step.",
+      "Add a Runner under **Runbooks → Runners** before relying on a Bash step.",
     ],
     ["ai/ai-agent.md", "Create a Runner under **Runbooks → Runners**"],
     ["ai/ai-agent.md", "shows as connected on the **Runbooks → Runners** page"],
@@ -432,4 +433,247 @@ describe("the English pages name the new location", () => {
       readPage(DEFAULT_DOCS_LANGUAGE, page).replace(/\s+/g, " "),
     ).toContain(sentence);
   });
+});
+
+/*
+ * A Runner was a Runbook Agent before release 12, and the docs of most
+ * languages went on calling it that: French in some 170 lines, headings and
+ * steps among them, beside a Dashboard whose newer sentences said Runner
+ * (#22161). English itself said "the agent" for one on the page about them.
+ */
+describe("a Runner has one name in the docs of every language", () => {
+  const FENCE: RegExp = /^\s*(?:```|~~~)/;
+  // Code, and the addresses of links, keep the names the server answers to.
+  const CODE_OR_ADDRESS: RegExp = /`[^`]*`|\]\([^)]*\)/g;
+  const ENGLISH_OLD_NAME: RegExp = /runbook[- ]?agent/i;
+
+  // A page's lines as a reader reads them: a line of a code block is empty.
+  function proseLines(language: string, page: string): Array<string> {
+    let inCode: boolean = false;
+
+    return readPage(language, page)
+      .split("\n")
+      .map((line: string): string => {
+        if (FENCE.test(line)) {
+          inCode = !inCode;
+          return "";
+        }
+
+        return inCode ? "" : line.replace(CODE_OR_ADDRESS, " ");
+      });
+  }
+
+  interface ProseLine {
+    page: string;
+    index: number;
+    text: string;
+  }
+
+  // Every line of a folder's pages, those of a page in the language asked for.
+  function proseUnder(language: string, folder: string): Array<ProseLine> {
+    const root: string = path.join(CONTENT_DIR, DEFAULT_DOCS_LANGUAGE);
+
+    return listPages(path.join(root, folder)).flatMap(
+      (file: string): Array<ProseLine> => {
+        const page: string = path
+          .relative(root, file)
+          .split(path.sep)
+          .join("/");
+
+        return proseLines(language, page).map(
+          (text: string, index: number): ProseLine => {
+            return { page, index, text };
+          },
+        );
+      },
+    );
+  }
+
+  function whereItStands(line: ProseLine): string {
+    return `${line.page}:${line.index + 1}`;
+  }
+
+  function asFound(line: ProseLine): string {
+    return `${whereItStands(line)}: ${line.text.trim()}`;
+  }
+
+  function isOldName(language: string, text: string): boolean {
+    return (
+      ENGLISH_OLD_NAME.test(text) ||
+      Boolean(RUNNER_OLD_NAMES[language]?.test(text))
+    );
+  }
+
+  /*
+   * Where the old name stays, for whoever looks for it: what a Runner was
+   * called, on the page about Runners and in the Runbooks page's table of
+   * words, and the upgrade to release 12, which renamed it.
+   */
+  const SAYS_WHAT_IT_WAS_CALLED: ReadonlyArray<[string, string]> = [
+    ["runbooks/agents.md", "**Runner**"],
+    ["runbooks/index.md", "| **Runner** |"],
+  ];
+  const UPGRADE_TO_12: RegExp = /11 (?:→|←) 12/;
+
+  function saysWhatItWasCalled(line: ProseLine): boolean {
+    return SAYS_WHAT_IT_WAS_CALLED.some(
+      ([page, sentence]: [string, string]): boolean => {
+        return page === line.page && line.text.includes(sentence);
+      },
+    );
+  }
+
+  function linesOfTheUpgradeTo12(language: string): Set<number> {
+    const lines: Array<string> = readPage(language, UPGRADING_PAGE).split("\n");
+    const start: number = lines.findIndex((line: string): boolean => {
+      return line.startsWith("## ") && UPGRADE_TO_12.test(line);
+    });
+    const end: number = lines.findIndex(
+      (line: string, index: number): boolean => {
+        return index > start && line.startsWith("## ");
+      },
+    );
+    // Its row in the table of upgrades, and its section.
+    const kept: Set<number> = new Set<number>([
+      lines.findIndex((line: string): boolean => {
+        return line.startsWith("| [") && UPGRADE_TO_12.test(line);
+      }),
+    ]);
+
+    expect(start).toBeGreaterThan(0);
+    expect(end).toBeGreaterThan(start);
+
+    for (let index: number = start; index < end; index++) {
+      kept.add(index);
+    }
+
+    return kept;
+  }
+
+  test.each(LANGUAGES)(
+    "%s calls it a runbook agent only where it says what a Runner was called",
+    (language: string) => {
+      const upgradeTo12: Set<number> = linesOfTheUpgradeTo12(language);
+      const oldNames: Array<ProseLine> = proseUnder(language, "").filter(
+        (line: ProseLine): boolean => {
+          return (
+            isOldName(language, line.text) &&
+            !(line.page === UPGRADING_PAGE && upgradeTo12.has(line.index))
+          );
+        },
+      );
+
+      expect(
+        oldNames
+          .filter((line: ProseLine): boolean => {
+            return !saysWhatItWasCalled(line);
+          })
+          .map(asFound),
+      ).toEqual([]);
+      expect(oldNames).toHaveLength(SAYS_WHAT_IT_WAS_CALLED.length);
+    },
+  );
+
+  /*
+   * "Agent" alone. On the pages about runbooks it is the Kubernetes agent,
+   * or an AI agent: a translation says it where its English line does.
+   */
+  const AGENT_WORDS: Readonly<Record<string, RegExp>> = {
+    da: /(?<!\p{L})agent/iu,
+    de: /(?<!\p{L})agent/iu,
+    es: /(?<!\p{L})agent/iu,
+    // Not the operating system's, سیستم‌عامل.
+    fa: /(?<!سیستم[\u200c ]?)عامل/,
+    fr: /(?<!\p{L})agent/iu,
+    hi: /एजेंट/,
+    it: /(?<!\p{L})agent/iu,
+    ja: /エージェント/,
+    ko: /에이전트/,
+    nl: /(?<!\p{L})agent/iu,
+    no: /(?<!\p{L})agent/iu,
+    pt: /(?<!\p{L})agent/iu,
+    ru: /агент/i,
+    sv: /(?<!\p{L})agent/iu,
+    "zh-CN": /代理/,
+    "zh-TW": /代理程式/,
+  };
+  const ENGLISH_AGENT: RegExp = /\bagents?\b/i;
+  // 代理 is Chinese for a proxy as well.
+  const ENGLISH_AGENT_OR_PROXY: RegExp = /\bagent|\bprox(?:y|ies)\b/i;
+
+  test("every translated language has its word for an agent listed", () => {
+    expect(Object.keys(AGENT_WORDS).sort()).toEqual(
+      Object.keys(SETTINGS_WORDS).sort(),
+    );
+  });
+
+  test.each(Object.keys(AGENT_WORDS))(
+    "%s says agent on the pages about runbooks only where the English does",
+    (language: string) => {
+      const english: Map<string, string> = new Map<string, string>(
+        proseUnder(DEFAULT_DOCS_LANGUAGE, "runbooks").map(
+          (line: ProseLine): [string, string] => {
+            return [whereItStands(line), line.text];
+          },
+        ),
+      );
+      const agents: Array<ProseLine> = proseUnder(language, "runbooks").filter(
+        (line: ProseLine): boolean => {
+          return AGENT_WORDS[language]!.test(line.text);
+        },
+      );
+
+      expect(
+        agents
+          .filter((line: ProseLine): boolean => {
+            return !ENGLISH_AGENT_OR_PROXY.test(
+              english.get(whereItStands(line)) ?? "",
+            );
+          })
+          .map(asFound),
+      ).toEqual([]);
+      // Both sentences about the old name say it: the word above is the page's.
+      expect(agents.length).toBeGreaterThanOrEqual(
+        SAYS_WHAT_IT_WAS_CALLED.length,
+      );
+    },
+  );
+
+  test("the English pages about runbooks call another thing an agent, never a Runner", () => {
+    // The Kubernetes agent, an AI agent, the old name, and the containers that still run under it.
+    const anotherAgent: RegExp =
+      /\b(?:Kubernetes|AI|Runbook) agents?\b|\ba small agent you run\b|\bagents that have not been redeployed\b/gi;
+
+    expect(
+      proseUnder(DEFAULT_DOCS_LANGUAGE, "runbooks")
+        .filter((line: ProseLine): boolean => {
+          return ENGLISH_AGENT.test(line.text.replace(anotherAgent, " "));
+        })
+        .map(asFound),
+    ).toEqual([]);
+  });
+
+  test.each(LANGUAGES)(
+    "%s titles the page, and its line in the menu, as the Dashboard's menu does",
+    (language: string) => {
+      const featureSet: string = path.resolve(__dirname, "../../../FeatureSet");
+      const dashboard: Record<string, string> = JSON.parse(
+        fs.readFileSync(
+          path.join(featureSet, "Dashboard/src/Locales", `${language}.json`),
+          "utf8",
+        ),
+      );
+      const docsMenu: { navLinks: Record<string, string> } = JSON.parse(
+        fs.readFileSync(
+          path.join(featureSet, "Docs/Locales", `${language}.json`),
+          "utf8",
+        ),
+      );
+
+      expect(docsMenu.navLinks["Runners"]).toBe(dashboard["Runners"]);
+      expect(readPage(language, "runbooks/agents.md").split("\n")[0]).toBe(
+        `# ${dashboard["Runners"]}`,
+      );
+    },
+  );
 });

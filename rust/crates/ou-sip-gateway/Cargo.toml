@@ -42,8 +42,6 @@ serde.workspace = true
 serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
-# The port of a call over TCP, at which the telephone system may connect too.
-socket2.workspace = true
 subtle.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
@@ -58,6 +56,8 @@ tokio = { workspace = true, features = ["test-util"] }
 # A certificate authority made as the TLS tests run (no key is committed), and
 # a test run again in a child with NODE_EXTRA_CA_CERTS set.
 ou-http-kit = { workspace = true, features = ["testing"] }
+# A port for a PBX that a test starts, and one where nobody listens.
+ou-runtime = { workspace = true, features = ["testing"] }
 # The certificate and key Asterisk's TLS transport serves (tests/asterisk.rs).
 rcgen.workspace = true
 tempfile.workspace = true

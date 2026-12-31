@@ -12,6 +12,7 @@ use super::overview::{
 use super::site_hierarchy::{
     network_site_children, network_site_maintenance_windows, network_site_map, network_site_search,
 };
+use super::site_monitors::network_site_monitor_health;
 use super::topology::network_device_topology;
 use super::*;
 
@@ -44,6 +45,10 @@ pub(super) fn routes() -> Router<Arc<CoreDomainState>> {
         .route(
             "/network-site/maintenance-windows",
             post(network_site_maintenance_windows),
+        )
+        .route(
+            "/network-site/{networkSiteId}/monitor-health",
+            post(network_site_monitor_health),
         )
         .route("/network-site/summary", post(network_site_summary))
         .route(

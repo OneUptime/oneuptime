@@ -25,8 +25,8 @@ use ou_domain_incidents::page_links::{
 };
 use ou_domain_incidents::schedule_math::{
     move_moment_to_timezone, move_restriction_times_json_to_timezone, parse_timezone,
-    DailyRestriction, LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval,
-    RotationUnit, ScheduleResolution, WallClockTime,
+    DailyRestriction, LayerConfig, LayerInput, OverrideContext, RestrictionTimes, RestrictionType,
+    RotationInterval, RotationUnit, ScheduleResolution, WallClockTime,
 };
 use ou_domain_incidents::state::{
     EscalationRuleRecord, HolidayCalendarRecord, IncidentsDomainState, ManualClock, MonitorSummary,
@@ -1259,7 +1259,8 @@ async fn issue_14417_roster_snapshot_and_save_layers_reconciles_time_logs() -> T
         },
         holidays: Vec::new(),
     };
-    let snap = ScheduleResolution::roster_snapshot(&[layer], &[], None, true, t0());
+    let snap =
+        ScheduleResolution::roster_snapshot(&[layer], &[], OverrideContext::default(), true, t0());
     assert!(snap.current_user_id.is_some());
     assert!(snap.roster_handoff_at.is_some());
     assert!(snap.roster_next_start_at.is_some());

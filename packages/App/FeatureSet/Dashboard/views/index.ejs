@@ -107,6 +107,26 @@
   <meta name="msapplication-config" content="/dashboard/browserconfig.xml">
   <% } %>
 
+  <script>
+    (function (win) {
+      try {
+        var params = new URLSearchParams(win.location.search || "");
+        params.forEach(function (_val, key) {
+          var lower = String(key || "").toLowerCase();
+          if (
+            lower === "setup_intent_client_secret" ||
+            lower === "connect" ||
+            lower === "token"
+          ) {
+            win.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__ = true;
+            win.oneUptimeProductAnalyticsDisabled = true;
+          }
+        });
+      } catch (_err) {
+        // Leave flag unset if URLSearchParams is unavailable.
+      }
+    })(window);
+  </script>
   <%#
     Google Analytics only - no Tag Manager container, so no advertising pixel
     or visitor identification tool runs in the product. The partial loads it
@@ -114,7 +134,8 @@
   -%>
   <%- include('../../../../Common/Views/Partials/AnalyticsConsent', {
     enableGoogleTagManager: typeof enableGoogleTagManager !== 'undefined' ? enableGoogleTagManager : false,
-    googleTagMode: 'analytics-only'
+    googleTagMode: 'analytics-only',
+    googlePageTitle: 'OneUptime Dashboard'
   }) -%>
 
   <!-- Manifest and Icons -->

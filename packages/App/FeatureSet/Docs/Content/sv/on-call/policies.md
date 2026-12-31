@@ -37,7 +37,7 @@ En policy larmar ingen förrän något kör den. Varje incident, varje larm och 
 | Själva posten | Fältet **Jourpolicy** när en incident eller ett larm skapas, en incidentmall, eller den hopfällda delen **Jour** i en övervaknings kriterier | [Deklarera en incident](/docs/incidents/declaring-incidents) |
 | Jourregler | **Incidenter → Regler → Jourregler** och **Larm → Regler → Jourregler** lägger till policyerna från varje regel som matchar | [Jourregler för incidenter](/docs/incidents/settings#jourregler-för-incidenter) |
 | Grupperingsregler | En grupperingsregel kör sina policyer när den öppnar en episod eller öppnar en igen | [Larmepisoder och grupperingsregler](/docs/alerts/episodes) |
-| Manuellt | **Kör jourpolicy**, i menyn **Åtgärder** i ett flöde, eller på ett meddelande i Slack eller Microsoft Teams | [Incidentens flöde](/docs/incidents/notes-owners-and-feed#incidentens-flöde) |
+| Manuellt | **Kör jourpolicy**, i ett flöde, eller på ett meddelande i Slack eller Microsoft Teams | [Incidentens flöde](/docs/incidents/notes-owners-and-feed#incidentens-flöde) |
 | Chatt och arbetsflöden | `/oneuptime page` i Slack eller Microsoft Teams, och ett arbetsflödes steg **Page an On-Call Policy** | [Paging](/docs/workflows/components#paging) |
 
 En policy som flera regler lägger till körs en gång. En allvarlighetsgrad kör aldrig en policy på egen hand: det gör en jourregel som matchar allvarlighetsgraden. En incident eller ett larm som skapas redan bekräftat eller löst kör ingen av sina policyer. En jourregel inställd på **Endast under arbetstid** låter de policyer den lägger till vänta tills arbetstiden börjar.
@@ -111,13 +111,40 @@ Vissa larm fortsätter efter bekräftelsen, tills någon de har larmat svarar el
 
 En policy som har startats manuellt är en som startats med **Kör jourpolicy**, eller av ett larm från Slack eller Microsoft Teams som nämner den. Den larmar nivå för nivå som varje körning, med samtal och upprepade push-aviseringar, och att någon annan bekräftar incidenten stoppar den inte: så larmar du ytterligare ett team till en incident som någon redan arbetar med. Den som den har larmat svarar från meddelandet i sitt larm, ett samtal eller ett sms, eller genom att själv bekräfta incidenten; när incidenten är bekräftad erbjuder incidentens sida personen **Bekräfta igen**. **Eskalera** skickar den vidare till nästa nivå. På en incident, ett larm eller en episod som är löst startas ingenting, och du får veta varför: instrumentpanelen stänger av **Kör jourpolicy** och visar skälet. Dess aviseringar säger vem som startade vilken policy, och har med meddelandet som skickades med ett larm från Slack eller Microsoft Teams.
 
+## Begränsa sms och samtal i en larmstorm
+
+När något som många tjänster delar slutar fungera kan hundratals larm nå samma person inom några minuter, vart och ett med ett eget sms och ett eget samtal. En projektägare eller projektadministratör kan bestämma hur många som räcker: gå till **Jour → Inställningar → Sms- och samtalsgränser** och slå på **Begränsa sms och samtal till en och samma person**. Det är avstängt tills någon gör det, och börjar med de här inställningarna:
+
+| Inställning | Börjar på | Vad den bestämmer |
+| --- | --- | --- |
+| **SMS** | 10 | Hur många sms projektets jourlarm skickar till en person inom tidsfönstret, högst 100. |
+| **Telefonsamtal** | 5 | Hur många samtal personen får, räknade för sig, högst 100. |
+| **Tidsfönster** | 5 minuter | Inom hur lång tid de räknas, högst 30 minuter. Det är också ungefär det längsta som ett larm som hålls inne väntar på sin sammanfattning. |
+| **Allvarlighetsgrader som alltid kommer fram** | Den allvarligaste för incidenter och för larm | Jourlarm med de här allvarlighetsgraderna hålls aldrig inne, hur många de än är. Ett jourlarm som redan hålls inne skickas för sig så snart dess incident eller larm höjs till en av dem. |
+
+Fler sms och samtal hålls inne, och inget larm går förlorat:
+
+- **En enda sammanfattning skickas i deras ställe**, i samma kanal, till exempel "12 larm till under de senaste 5 minuterna.", med en länk till personens **Jourloggar** i ett sms. Därefter larmas det som vanligt igen. Gäller allt som hölls inne en och samma incident eller ett och samma larm skickas i stället själva jourlarmet, och det kan bekräftas som vanligt.
+- **Allt annat fortsätter**: pushnotiser, e-post och chattmeddelanden skickas direkt, nästa nivå larmas när väntetiden på den här är slut, och bekräftelse och eskalering fungerar som vanligt.
+- **Ingen väcks för det som någon redan har tagit hand om**: har någon bekräftat eller löst alla incidenter och larm vars jourlarm hölls inne skickas ingen sammanfattning. Annars räknar den med alla, även dem som löste sig själva.
+- **Sammanfattningen följer personen**: den går till det nummer som personen har då, eller med e-post om det inte finns något nummer kvar, och försöks igen om den inte kunde skickas.
+
+Ett larm som hålls inne står som **Hålls inne** och senare som **Skickat i sammanfattning** i personens **Jourloggar** och i [aviseringsloggarna](/docs/notifications/notification-logs), med när sammanfattningen skickas eller skickades och hur många larm den stod för. På körningens **Tidslinje för körningen** står det **Sms hölls inne** eller **Samtal hölls inne** vid personen.
+
+Testlarm, och larm som någon skickar för hand, hålls aldrig inne. När OneUptime inte kan avgöra hur många meddelanden någon har fått skickas larmet. Nyheter om det som folk äger och meddelanden till prenumeranter räknas inte och hålls inte inne.
+
+> [!TIP]
+> Ett nytt projekt har två allvarlighetsgrader för larm, **Hög** och **Låg**, så dess larm med Hög kommer alltid fram. Är de flesta av dina larm Hög tar du bort den från **Allvarlighetsgrader som alltid kommer fram**, så att också en storm av dem hålls inne.
+
+I API:et är de här inställningarna projektets `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` och `onCallLimitExemptSeverityIds`.
+
 ## Testa en policy
 
 **Testa den här policyn**, i en policys eskaleringsregler, larmar dess första nivå som ett test, utan någon incident bakom: varje meddelande är märkt TEST, och ingen statussida, prenumerant eller kanal får veta något. Slå på **Gå igenom varje eskaleringsnivå** för att larma varje nivå i tur och ordning, högst 2 minuter isär, tills någon bekräftar. Under **Allvarlighetsgrad** väljer du vad testet står för: en incident, en incidentepisod, ett larm eller en larmepisod med en av dess allvarlighetsgrader. Det når varje person som deras **Så når man mig** säger för det. Innan något skickas visar dialogen vem testet larmar och hur, och vad det kostar på OneUptime Cloud.
 
 **Skicka testlarm** förblir avstängd så länge testet inte skulle nå någon: alla som det larmar har valt bort allvarlighetsgraden, har ingen regel för den och inget att falla tillbaka på, eller har bara metoder som inte är verifierade eller är avstängda i projektet. En rad under listan säger varför. Kan bara en senare nivå nås, erbjuder raden **Gå igenom varje eskaleringsnivå** med ett klick.
 
-Den som larmas bekräftar testet från vilket som helst av dess meddelanden: länken i ett e-postmeddelande, ett sms eller ett chattmeddelande, 1 i ett samtal eller pushnotisen i OneUptime On-Call-appen, i versioner nyare än 1.6.0. En policy kan testas en gång var 5:e minut, och ett projekt skickar högst 20 test i timmen.
+Den som larmas bekräftar testet från vilket som helst av dess meddelanden: länken i ett e-postmeddelande, ett sms eller ett chattmeddelande, 1 i ett samtal eller pushnotisen i OneUptime On-Call-appen, i versioner nyare än 1.6.0. En policy kan testas en gång var 5:e minut, och ett projekt skickar högst 20 test i timmen. En person skickar också högst 20 i timmen, i alla sina projekt sammanlagt, och de test-sms och testsamtal som personen skickar från inställningarna räknas med.
 
 ### Håll en beredskapsövning för en monitor
 
@@ -125,7 +152,7 @@ Den som larmas bekräftar testet från vilket som helst av dess meddelanden: lä
 
 En övning larmar varje policys första nivå. Under **Fler fält** kan du slå på **Gå igenom varje eskaleringsnivå** för att larma varje policys nivåer i tur och ordning, högst 2 minuter isär, tills någon bekräftar: dialogen visar då varje nivå som varje policy når, och vad genomgången som mest kostar. När ingen på de första nivåerna kan nås men en senare nivå kan, erbjuder raden under listan **Gå igenom varje eskaleringsnivå** med ett klick.
 
-**Starta beredskapsövning** förblir avstängd så länge en av de policyerna är en som du inte kan testa, eftersom du inte kan redigera den, eller så länge ingen som de larmar kan nås. Varje policy i en övning räknas som ett eget test: en policy som testats under de senaste 5 minuterna stoppar hela övningen, och en övning med tre policyer tar tre av projektets 20 test i timmen.
+**Starta beredskapsövning** förblir avstängd så länge en av de policyerna är en som du inte kan testa, eftersom du inte kan redigera den, eller så länge ingen som de larmar kan nås. Varje policy i en övning räknas som ett eget test: en policy som testats under de senaste 5 minuterna stoppar hela övningen, och en övning med tre policyer tar tre av projektets 20 test i timmen och tre av dina egna 20.
 
 När dialogen är stängd säger **Senaste beredskapsövning** på kortet vilket fel monitorns senaste övning övade, när och av vem den startades och hur många av dess test som bekräftades. **Visa detaljer** visar varje policys test: om det bekräftades, av vem, hur och hur snabbt. Varje test finns kvar i sin policys exekveringsloggar, märkt som en beredskapsövning för monitorn. En övnings resultat visas för den som kan läsa monitorn och var och en av de exekveringsloggarna.
 
@@ -160,7 +187,7 @@ Du hittar exekveringsloggar på tre ställen:
 - under **Jour → Avancerad → Exekveringsloggar**, för varje policy, där direkta utlarmningar från arbetsflöden och chatt visas som **Direkt utlarmning**;
 - på en incidents eller ett larms sida **Jourexekveringar**.
 
-Varje rad visar vad som startade körningen, när, dess **Status** och vem som bekräftade den. **Visa tidslinje** öppnar dess **Tidslinje för körningen**: varje eskaleringsregel, vem den larmade, via vilket schema och hur varje utlarmning slutade. **Aviserad via** visar hur varje utlarmning nådde personen: telefonsamtal, SMS, e-post, push-avisering och så vidare. Ett schema där ingen har jour visar **Ingen hade jour** i stället för en person. En nivå som inte larmade någon säger varför, med **Gick vidare direkt** under: policyn väntade inte på den. Detsamma gör en nivå där ingen av utlarmningarna levererades, som visar **Inget larm på den här nivån levererades**. En person som en annan policy eller ett direkt larm redan larmade visar **Redan larmad**: se [När flera policyer larmar](#när-flera-policyer-larmar). I OneUptime Cloud kräver exekveringsloggar abonnemanget **Growth**.
+Varje rad visar vad som startade körningen, när, dess **Status** och vem som bekräftade den. **Visa tidslinje** öppnar körningen. Överst står vad som startade den och vilken policy som kördes, båda med en länk; under finns dess **Tidslinje för körningen**: varje eskaleringsregel, vem den larmade, via vilket schema och hur varje utlarmning slutade. **Aviserad via** visar hur varje utlarmning nådde personen: telefonsamtal, SMS, e-post, push-avisering och så vidare. Ett schema där ingen har jour visar **Ingen hade jour** i stället för en person. En nivå som inte larmade någon säger varför, med **Gick vidare direkt** under: policyn väntade inte på den. Detsamma gör en nivå där ingen av utlarmningarna levererades, som visar **Inget larm på den här nivån levererades**. En person som en annan policy eller ett direkt larm redan larmade visar **Redan larmad**: se [När flera policyer larmar](#när-flera-policyer-larmar). I OneUptime Cloud kräver exekveringsloggar abonnemanget **Growth**.
 
 ## Arkivera eller ta bort en policy
 

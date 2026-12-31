@@ -13,6 +13,7 @@ import DROPDOWN_MENU_Z_INDEX from "./DropdownMenuZIndex";
 import { passEscapeOn } from "./DropdownEscape";
 import { getDropdownLabelDirection } from "./DropdownLabelDirection";
 import joinAriaIds from "../../Utils/AriaIds";
+import { getTypedWords } from "../../Utils/SearchWords";
 import {
   SharedNameFacts,
   SharedNameMark,
@@ -49,6 +50,7 @@ import Select, {
   OptionsOrGroups,
 } from "react-select";
 import CreatableSelect from "react-select/creatable";
+import { formatReaderNumber } from "../../../Types/DateLanguage";
 
 export type DropdownValue = string | number | boolean;
 
@@ -239,13 +241,16 @@ export type DropdownSearchFilter = (
  * "stimmt" for an operator) was told there were no options. The English
  * still finds it too. An option shown as its own label - in English, or a
  * name someone gave - is searched exactly as it was.
+ *
+ * Each word is looked for by itself (SearchWords): "alpha primary" finds
+ * "Alpha Service - Team X - Primary".
  */
 export const createDropdownSearchFilter: (
   getShownLabel: (option: DropdownOption) => string,
 ) => DropdownSearchFilter = (
   getShownLabel: (option: DropdownOption) => string,
 ): DropdownSearchFilter => {
-  return createFilter<DropdownOption>({
+  const holdsText: DropdownSearchFilter = createFilter<DropdownOption>({
     stringify: (option: SearchableOption): string => {
       const shownLabel: string = getShownLabel(option.data);
 
@@ -257,6 +262,12 @@ export const createDropdownSearchFilter: (
       ].join(" ");
     },
   });
+
+  return (option: SearchableOption, rawInput: string): boolean => {
+    return getTypedWords(rawInput).every((word: string): boolean => {
+      return holdsText(option, word);
+    });
+  };
 };
 
 export interface ComponentProps {
@@ -899,7 +910,7 @@ const Dropdown: FunctionComponent<ComponentProps> = (
           })}
           {hiddenLabelCount > 0 ? (
             <span className="inline-flex items-center rounded-full border border-gray-200 bg-white px-2 py-0.5 text-xs font-medium text-gray-500">
-              +{hiddenLabelCount}
+              +{formatReaderNumber(hiddenLabelCount)}
             </span>
           ) : null}
         </div>
@@ -1118,6 +1129,11 @@ const Dropdown: FunctionComponent<ComponentProps> = (
         GroupBase<DropdownOption>
       >,
     ): ReactElement => {
+      // Nothing can be taken out of a locked field, so its chips offer no way to.
+      if (removeProps.selectProps.isDisabled) {
+        return <></>;
+      }
+
       const optionLabel: string = getDropdownOptionText(
         removeProps.data,
         translateStringRef.current,

@@ -1,6 +1,6 @@
 # Migrar do incident.io
 
-**Importar de outra ferramenta** traz sua configuração do incident.io para o OneUptime em poucos minutos. Com uma chave de API do incident.io somente leitura, o OneUptime lê seus usuários, equipes, agendamentos, caminhos de escalonamento, serviços e configurações de incidentes, mostra o que encontrou e cria o que você marcar. Nada muda no incident.io.
+**Importar de outra ferramenta** traz sua configuração do incident.io para o OneUptime em poucos minutos. Com uma chave de API do incident.io somente leitura, o OneUptime lê seus usuários, equipes, escalas, caminhos de escalonamento, serviços e configurações de incidentes, mostra o que encontrou e cria o que você marcar. Nada muda no incident.io.
 
 :::cards
 - [Importe sua conta](#importe-sua-conta-do-incidentio): Crie uma chave, leia sua conta e marque o que trazer.
@@ -21,7 +21,7 @@ flowchart TB
 - **A chave é usada uma vez.** Ela fica criptografada enquanto o OneUptime lê sua conta e é excluída assim que a leitura termina, tenha funcionado ou não. Nunca é mostrada de novo nem gravada em um log.
 - **O OneUptime só lê.** Ele chama apenas a API do incident.io, `api.incident.io`. Quando o incident.io pede para ir mais devagar, ele espera e tenta de novo.
 - **Nada é criado até você iniciar a importação.** A pré-visualização mostra, para cada item, se ele é novo, se já está no OneUptime (e é usado como está), se foi trazido por uma importação anterior ou por que não pode ser trazido.
-- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do incident.io. Execute de novo depois de adicionar pessoas ou agendamentos no incident.io, e só os novos são criados. O que uma importação anterior não conseguiu concluir é oferecido de novo, e a importação adiciona o que falta.
+- **Executá-la de novo nunca cria nada em dobro.** O OneUptime lembra o que cada importação trouxe, pelo ID do incident.io. Execute de novo depois de adicionar pessoas ou escalas no incident.io, e só as novas são criadas. O que uma importação anterior não conseguiu concluir é oferecido de novo, e a importação adiciona o que falta.
 
 ## Antes de começar
 
@@ -41,7 +41,7 @@ No OneUptime, vá em **Configurações do projeto** > **Avançado** > **Importar
 Cole a chave em **Chave de API do incident.io** e selecione **Ler minha conta do incident.io**. Uma conta grande leva alguns minutos, e você pode sair da página durante a leitura.
 
 ### Marque o que trazer
-A pré-visualização lista o que foi encontrado, com uma seção por tipo. Tudo o que seria criado começa marcado, exceto pessoas que não estão em nenhuma equipe, agendamento ou caminho de escalonamento. Abaixo de cada item, o OneUptime diz o que não será trazido exatamente como era. Quando um item marcado usa algo que você deixou desmarcado, ele avisa, e **Marcar também** o marca.
+A pré-visualização lista o que foi encontrado, com uma seção por tipo. Tudo o que seria criado começa marcado, exceto pessoas que não estão em nenhuma equipe, escala ou caminho de escalonamento. Abaixo de cada item, o OneUptime diz o que não será trazido exatamente como era. Quando um item marcado usa algo que você deixou desmarcado, ele avisa, e **Marcar também** o marca.
 
 ### Inicie a importação
 Se pessoas forem convidadas, escolha em **Convidar novas pessoas para** a equipe à qual elas entram. Depois selecione **Iniciar importação**. A importação roda em segundo plano: você pode sair da página, e o relatório espera por você lá.
@@ -55,27 +55,27 @@ O relatório conta o que foi criado, convidado e não trazido, e lista cada item
 | --- | --- | --- |
 | Usuários | Membros do projeto | Associados pelo endereço de e-mail. Quem ainda não está no projeto é convidado para a equipe que você escolher. Usuários desativados não são trazidos. |
 | Equipes | Equipes | Criadas com seus membros. Uma equipe cujo nome o projeto já tem é usada como está, e seus membros não são alterados. Se duas equipes têm o mesmo nome, o segundo item vem com um número, por exemplo `Platform 2`, e o relatório diz o nome com que foi criado. |
-| Agendamentos | Agendamentos de plantão | Cada rotação vira uma camada com as mesmas pessoas, o mesmo início, a mesma duração de turno e o mesmo horário de trabalho, no fuso horário do agendamento. É trazida a versão da rotação em vigor agora. Se dois agendamentos têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
-| Caminhos de escalonamento | Políticas de plantão | Cada nível vira uma regra de escalonamento que aciona os mesmos agendamentos, usuários e equipes, após a mesma espera. Uma repetição vira as repetições da política, e de uma ramificação é trazido o primeiro caminho. Se dois caminhos de escalonamento têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
+| Escalas | Escalas de plantão | Cada rotação vira uma camada com as mesmas pessoas, o mesmo início, a mesma duração de turno e o mesmo horário de trabalho, no fuso horário da escala. É trazida a versão da rotação em vigor agora. Se duas escalas têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
+| Caminhos de escalonamento | Políticas de plantão | Cada nível vira uma regra de escalonamento que aciona as mesmas escalas, usuários e equipes, após a mesma espera. Uma repetição vira as repetições da política, e de uma ramificação é trazido o primeiro caminho. Se dois caminhos de escalonamento têm o mesmo nome, o segundo item vem com um número, por exemplo `Primary 2`, e o relatório diz o nome com que foi criado. |
 | Serviços do catálogo | Serviços | As entradas dos seus tipos de catálogo da categoria de serviço, criadas no catálogo de serviços. Entradas arquivadas ficam de fora. |
 | Severidades | Severidades de incidente | Criadas na ordem do incident.io, a mais grave primeiro. Uma severidade cujo nome o projeto já tem é usada como está. |
 | Status | Estados de incidente | Um status de triagem corresponde ao estado em que o OneUptime começa os incidentes, e um status fechado ao estado em que eles são resolvidos. Os status ativos e pausados são criados entre Confirmado e Resolvido. |
 | Papéis de incidente | Papéis de incidente | O papel principal corresponde ao Comandante do incidente do OneUptime, e os outros papéis são criados. O OneUptime registra quem declarou cada incidente, então o papel de relator não é necessário. |
 | Campos personalizados | Campos personalizados do incidente | Campos de seleção única viram listas suspensas, os de seleção múltipla listas suspensas de seleção múltipla, os de texto e link viram texto e os numéricos viram números, com suas opções. |
 
-Uma rotação com várias pessoas de plantão ao mesmo tempo vira um agendamento do OneUptime por pessoa de plantão, porque um agendamento do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava o agendamento aciona todos eles. Uma etapa que aciona uma só rotação de um agendamento aciona apenas os agendamentos do OneUptime em que essa rotação se transformou, e a pré-visualização diz quando há outras rotações no mesmo agendamento.
+Uma rotação com várias pessoas de plantão ao mesmo tempo vira uma escala do OneUptime por pessoa de plantão, porque uma escala do OneUptime tem uma pessoa de plantão por vez. Cada política de plantão que acionava a escala aciona todas elas. Uma etapa que aciona uma só rotação de uma escala aciona apenas as escalas do OneUptime em que essa rotação se transformou, e a pré-visualização diz quando há outras rotações na mesma escala.
 
 ## O que não é trazido
 
 - **Incidentes, alertas e seu histórico.** O OneUptime começa com a sua configuração, não com seus incidentes passados.
 - **Workflows, páginas de status, rotas de alerta e integrações.** Aponte seus monitores e fontes de alerta para o OneUptime, como descrito em [Conclua a troca](#conclua-a-troca).
 - **Campos personalizados cujas opções vêm do catálogo,** e status para os quais o OneUptime não tem um estado: declined, merged, canceled e learning.
-- **Substituições de agendamento e alterações em uma rotação agendadas para depois.** A pré-visualização nomeia cada alteração agendada, para que você a faça no OneUptime na hora certa.
+- **Substituições de escala e alterações em uma rotação agendadas para depois.** A pré-visualização nomeia cada alteração agendada, para que você a faça no OneUptime na hora certa.
 - **Etapas de escalonamento sem equivalente exato no OneUptime.** Uma etapa que publica em um canal do Slack ou do Microsoft Teams fica de fora, porque no OneUptime isso é feito pelas regras de notificação do espaço de trabalho, assim como uma etapa que passa para outro caminho de escalonamento. Uma etapa que aciona quem estará de plantão em seguida é trazida como o mais próximo que o OneUptime tem, e a pré-visualização diz o que muda.
 
 ## Limites
 
-Uma importação cria no máximo 2.000 registros: no máximo 500 pessoas, 200 equipes, 200 agendamentos de plantão, 200 políticas de plantão, 500 serviços, 100 campos personalizados de incidente e 25 de cada um entre severidades, estados e papéis de incidente. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
+Uma importação cria no máximo 2.000 registros: no máximo 500 pessoas, 200 equipes, 200 escalas de plantão, 200 políticas de plantão, 500 serviços, 100 campos personalizados de incidente e 25 de cada um entre severidades, estados e papéis de incidente. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
 
 No OneUptime Cloud, registros que o seu plano não inclui aparecem como não trazidos, com o plano de que precisam.
 
@@ -84,8 +84,8 @@ Uma pré-visualização é guardada por um dia. Só a pessoa que leu a conta pod
 ## Conclua a troca
 
 :::steps
-### Confira os agendamentos de plantão
-Abra cada agendamento em **Plantão** > **Agendamentos de plantão** e confira quem está de plantão agora e quem vem a seguir.
+### Confira as escalas de plantão
+Abra cada escala em **Plantão** > **Escalas de plantão** e confira quem está de plantão agora e quem vem a seguir.
 
 ### Garanta que todos possam ser acionados
 As pessoas convidadas aceitam o convite e depois adicionam um número de telefone, um endereço de e-mail ou o aplicativo móvel para serem acionadas. **Plantão** > **Prontidão** mostra quem ainda não pode ser alcançado.
@@ -120,7 +120,7 @@ Cada um diz o motivo: um usuário desativado, um nome que o projeto já tem, alg
 ## Próximos passos
 
 :::cards
-- [Agendamentos de plantão](/docs/on-call/schedules): Camadas, restrições e passagens de turno.
+- [Escalas de plantão](/docs/on-call/schedules): Camadas, restrições e passagens de turno.
 - [Estados e severidades de incidente](/docs/incidents/states-and-severities): Os estados e severidades pelos quais os incidentes passam.
 - [Migrar do Opsgenie](/docs/moving-to-oneuptime/opsgenie): Traga uma equipe do Opsgenie.
 :::

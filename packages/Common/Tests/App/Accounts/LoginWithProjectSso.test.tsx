@@ -606,6 +606,10 @@ describe("A project's SSO sign-in link", () => {
       });
     };
 
+    afterEach(() => {
+      window.sessionStorage.clear();
+    });
+
     beforeEach(() => {
       posts = [];
       order = 0;
@@ -649,6 +653,19 @@ describe("A project's SSO sign-in link", () => {
       ]);
       // The sign-in starts after the link has been sent.
       expect(order).toBe(2);
+    });
+
+    test("after a reload, which has no link in the address, picking a provider still sends it", async () => {
+      await renderWithLink(`?invitation=${TOKEN}&signature=${SIGNATURE}`);
+      cleanup();
+      await renderWithLink("");
+      await clickButton(signInWith("Okta"));
+
+      expect(posts[0]?.data).toEqual({
+        token: TOKEN,
+        signature: SIGNATURE,
+        projectId: PROJECT,
+      });
     });
 
     test("a refusal, or a throw, still starts the sign-in: the provider's answer asks the mailbox as before", async () => {

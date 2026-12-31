@@ -18,8 +18,8 @@ import { foldedArabic } from "Common/Tests/Helpers/ArabicWords";
  *   - a sentence that names a state, a field or a time range is worded
  *     differently from the English in every language: one that reads the
  *     same is filled with ENGLISH names at run time (TranslateTemplate cannot
- *     tell it from an untranslated one), so Italian's stat tiles read
- *     "ACKNOWLEDGED IN";
+ *     tell it from an untranslated one), so Italian's stat tiles of the time
+ *     read "ACKNOWLEDGED IN";
  *   - a security case's page never gives two of its labels the same words
  *     (Italian "Aperto da" was Opened By and Open For, Russian "Открыт" was
  *     Opened and Open For);
@@ -112,7 +112,6 @@ describe("a sentence that names a state, a field or a time range", () => {
    * a facet's title, a preset's name.
    */
   const TEMPLATES: ReadonlyArray<string> = [
-    "{{stateName}} in",
     "Not yet {{stateName}}",
     "{{field}} is not",
     "Show {{range}}",
@@ -149,44 +148,49 @@ describe("a sentence that names a state, a field or a time range", () => {
     );
 
     expect(
-      italianBefore.translateTemplate("{{stateName}} in", {
+      italianBefore.translateTemplate("Not yet {{stateName}}", {
         stateName: translatableTerm("Acknowledged"),
       }),
-    ).toBe("Acknowledged in");
+    ).toBe("Not yet Acknowledged");
   });
 
+  /*
+   * A postmortem's key facts say of a state the incident has not come into
+   * "Not yet resolved" (Utils/EventOverview's getNotYetInStateText).
+   */
   test.each(LANGUAGES)(
-    "the incident tiles name OneUptime's states in %s",
+    "a postmortem's key facts name OneUptime's states in %s",
     (code: string) => {
       const translator: Translator = shippedTranslatorFor(code);
 
       for (const state of ["Acknowledged", "Resolved"]) {
-        const label: string = translator.translateTemplate("{{stateName}} in", {
-          stateName: translatableTerm(state),
-        });
+        const label: string = translator.translateTemplate(
+          "Not yet {{stateName}}",
+          { stateName: translatableTerm(state, { inSentence: true }) },
+        );
 
-        expect({ code, label, english: label.includes(state) }).toEqual({
+        expect({
           code,
           label,
-          english: false,
-        });
+          english: label.toLowerCase().includes(state.toLowerCase()),
+        }).toEqual({ code, label, english: false });
       }
     },
   );
 
-  test("Italian's tiles read Riconosciuto dopo and Risolto dopo", () => {
+  test("Italian's key facts read Non ancora riconosciuto and Non ancora risolto", () => {
     const italian: Translator = shippedTranslatorFor("it");
 
     expect(
-      italian.translateTemplate("{{stateName}} in", {
-        stateName: translatableTerm("Acknowledged"),
+      italian.translateTemplate("Not yet {{stateName}}", {
+        stateName: translatableTerm("Acknowledged", { inSentence: true }),
       }),
-    ).toBe("Riconosciuto dopo");
+    ).toBe("Non ancora riconosciuto");
     expect(
-      italian.translateTemplate("{{stateName}} in", {
-        stateName: translatableTerm("Resolved"),
+      italian.translateTemplate("Not yet {{stateName}}", {
+        stateName: translatableTerm("Resolved", { inSentence: true }),
       }),
-    ).toBe("Risolto dopo");
+    ).toBe("Non ancora risolto");
   });
 });
 
@@ -483,10 +487,12 @@ describe("a status pill", () => {
 });
 
 describe("Japanese Dismiss", () => {
-  test("reads 非表示 (Hide): it closes error banners and sets suggestions aside", () => {
+  test("reads 非表示 (Hide): it closes error banners and puts notices away", () => {
     expect(valueOf("ja", "Dismiss")).toBe("非表示");
     // Never Close, nor Reject, which an error banner's Dismiss is not.
     expect(valueOf("ja", "Dismiss")).not.toBe(valueOf("ja", "Close"));
     expect(valueOf("ja", "Dismiss")).not.toBe("却下");
+    // That is the word of what turns a suggestion down, a key of its own (#22202).
+    expect(valueOf("ja", "Dismiss (turn down)")).toBe("却下");
   });
 });

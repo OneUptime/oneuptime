@@ -339,9 +339,10 @@ const CompletedSummaryNotice: FunctionComponent<CompletedSummaryNoticeProps> = (
       <div className={AI_HEADER_SUMMARY_HEADING_ROW_CLASS_NAME}>
         <div className="flex min-w-0 items-center gap-2">
           <AiMark />
-          <h3 className="truncate text-sm font-semibold text-indigo-900">
+          {/* The first heading after the page's own, as the cards' are. */}
+          <h2 className="truncate text-sm font-semibold text-indigo-900">
             {translator.translateText("AI root cause analysis")}
-          </h3>
+          </h2>
         </div>
         {verdictBadge ? (
           <span

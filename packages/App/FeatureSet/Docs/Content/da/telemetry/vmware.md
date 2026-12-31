@@ -217,10 +217,10 @@ Ved hvert `VCENTER_COLLECTION_INTERVAL` gennemgår receiveren hele vSphere-inven
 | --- | --- | --- |
 | Datacenter | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | Klynge | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (gennemløb, operationer, latens, overbelastninger) |
-| ESXi-vært | + `vcenter.host.name` (og `vcenter.cluster.name`, når værten er i en klynge) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| ESXi-vært | + `vcenter.host.name` (og `vcenter.cluster.name`, når værten er i en klynge) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | Virtuel maskine | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (instans-UUID); `vcenter.resource_pool.*` eller `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; kun tændte VM'er: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | VM-skabelon | `vcenter.vm_template.name`, `vcenter.vm_template.id` | kun `vcenter.vm.disk.usage` |
-| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | Ressourcepulje | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 Tællings- og kapacitetsmetrikker fordeler sig over **datapunktattributter**, som er præcis det, du filtrerer og grupperer efter i monitorkriterier:
@@ -230,6 +230,7 @@ Tællings- og kapacitetsmetrikker fordeler sig over **datapunktattributter**, so
 | `direction` | `read` / `write` for disk, `transmitted` / `received` for netværk | Disklatens og -gennemløb, netværksgennemløb og pakkerater |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (objektets samlede status i vSphere) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | Værter: `on` / `off` / `standby` / `unknown`; VM'er: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (gemt som strenge) | `vcenter.cluster.host.count` |
 | `object` | NIC-, disk- eller vCPU-instansen (fx `vmnic0`) | Disk- og netværksserier pr. enhed for værter og VM'er |
@@ -240,7 +241,7 @@ Enhederne er receiverens egne OTLP-enheder, som OneUptime skalerer til visning: 
 
 OneUptime skriver også de swaprater, som hver VM og ressourcepulje bedømmes efter, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` og `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, ud fra det, receiveren sender: se [Swappet hukommelse betyder ikke, at der swappes](#swappet-hukommelse-betyder-ikke-at-der-swappes).
 
-`vcenter.host.memory.capacity` er som standard slået fra upstream; den medfølgende konfiguration slår den til, fordi OneUptime dividerer med den for værternes hukommelsesudnyttelse. En kommentar i `otel-collector-config.yaml` viser de andre valgfrie metrikker (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå enhver af dem til på samme måde.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` og `vcenter.datastore.alarm.count` er som standard slået fra upstream; den medfølgende konfiguration slår dem til. OneUptime dividerer med den første for værternes hukommelsesudnyttelse, og de to andre siger, hvilke værter og datastores der har en alarm i vCenter: De kom med version 0.167.2 af agenten, og en ældre fortæller kun OneUptime, hvor mange værter i et datacenter der har et problem. En kommentar i `otel-collector-config.yaml` viser de andre valgfrie metrikker (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå enhver af dem til på samme måde.
 
 ### VM'ers strømtilstand
 
@@ -248,11 +249,11 @@ Receiveren sender ingen metrik for en VM's strømtilstand. Den sender `vcenter.v
 
 ## vCenter i OneUptime
 
-![vCenter-oversigten med antallet af datacentre, klynger, ESXi-værter, virtuelle maskiner og datastores sammen med værternes CPU og hukommelse, datastore-forbrug og VM-CPU-ready](/docs/static/images/VMwareVCenterOverview.png)
+![Toppen af et vCenters oversigt: det er forbundet, men usundt, med dets antal og det, der kræver opmærksomhed, det mest presserende først](screen:vcenter-overview)
 
 Siden **Oversigt** besvarer først "er dette vCenter sundt". Dens sidehoved viser, om der kommer data, og hvordan vCenter har det: **Sund**, **Forringet** mens noget trænger til et kig, **Usund** mens noget kræver nogen nu, eller **Tilstand ukendt** mens vCenter er afbrudt, fordi dets seneste rapport så ikke længere er sandheden. Dens chips tæller datacentrene, klyngerne, de ESXi-værter, vCenter når, ud af alle, de tændte VM'er ud af alle, skabelonerne og datastorene, og alle undtagen datacentrene åbner deres liste.
 
-Derefter kommer **Kræver opmærksomhed**: alt, hvad der kræver nogen, det mest presserende først, hver med årsagen og et skridt fra sin side. En ESXi-vært, som vCenter ikke når, en datastore, der er mere end 90 % fuld, og en VM, hvis hukommelse værten swapper ud lige nu, er kritiske. En vært, der er mere end 90 % optaget, en datastore, der er mere end 80 % fuld, en VM, der venter på en ledig CPU, hvis hukommelse værten tager tilbage, eller som læser swappet hukommelse tilbage eller beholder mere end 1 GiB af den, en klynge med værter, der ikke er effektive, eller uden hukommelsen til at miste en af dem, og de alarmer, vCenter tæller i hvert datacenter, trænger til et kig. Hver tærskel er en, dit projekt kan ændre eller slå fra: se [Sundhedsregler](#sundhedsregler). Når intet kræver opmærksomhed, er der intet kort.
+Derefter kommer **Kræver opmærksomhed**: alt, hvad der kræver nogen, det mest presserende først, hver med årsagen og et skridt fra sin side. En ESXi-vært, som vCenter ikke når, en datastore, der er mere end 90 % fuld, og en VM, hvis hukommelse værten swapper ud lige nu, er kritiske. En vært, der er mere end 90 % optaget, en datastore, der er mere end 80 % fuld, en VM, der venter på en ledig CPU, hvis hukommelse værten tager tilbage, eller som læser swappet hukommelse tilbage eller beholder mere end 1 GiB af den, og en klynge med værter, der ikke er effektive, eller uden hukommelsen til at miste en af dem, trænger til et kig. Det, vCenter selv rapporterer om et objekt, står der også: se [Problemer, som vCenter rapporterer](#problemer-som-vcenter-rapporterer). Hver tærskel er en, dit projekt kan ændre eller slå fra: se [Sundhedsregler](#sundhedsregler). Når intet kræver opmærksomhed, er der intet kort.
 
 Under det står de effektive værter, værternes CPU og hukommelse vægtet efter kapacitet, den fyldteste datastore og den værste CPU-ready-tid for en VM, med deres diagrammer; **ESXi-værter**, hver værts status og belastning et skridt fra dens side; og de største forbrugere.
 
@@ -262,13 +263,27 @@ vCenter rapporterer kun en værts CPU- og hukommelsesforbrug, mens værten er fo
 
 | Status | Hvornår |
 | --- | --- |
-| **Forbundet** | vCenter når den, og den rapporterer, hvad den bruger. Den trænger til et kig, mens dens CPU eller hukommelse er mere end 90 % optaget. |
+| **Forbundet** | vCenter når den, og den rapporterer, hvad den bruger. Den trænger til et kig, mens dens CPU eller hukommelse er mere end 90 % optaget, eller vCenter rapporterer et problem på den. |
 | **Svarer ikke** | vCenter har mistet forbindelsen til den: den gik ned, mistede strømmen eller sit administrationsnetværk, eller blev afbrudt. Kritisk: dens VM'er viser **Afbrudt** og er nede, medmindre vSphere HA har genstartet dem et andet sted. |
 | **Slukket** | Nogen slukkede den via vCenter. Ikke et problem i sig selv. |
 | **I standby** | vSphere DPM satte den på standby for at spare strøm og vækker den, når klyngen har brug for den. Ikke et problem i sig selv. |
 | **Slukket eller i standby** | Den rapporterer intet forbrug, og dens datacenter har slukkede værter og andre i standby. |
 | **Intet forbrug rapporteret** | Den rapporterer intet forbrug, og det, dens datacenter tæller, siger ikke hvorfor. Den trænger til et kig. |
 | **Rapporterer ikke** | vCenter har ikke rapporteret den i mere end 15 minutter. |
+
+### Problemer, som vCenter rapporterer
+
+vCenter udløser alarmer på værter, VM'er, klynger og datastores og viser konfigurationsproblemer, f.eks. SSH, der er ladt slået til, eller en klynge, der ikke kan udføre failover. **Kræver opmærksomhed** nævner objektet og problemet, listen siger det under objektets status med de berørte først, og objektets side viser dem alle under **Problemer i vCenter**. Hvor meget der er at sige, afhænger af, hvad der indsamler vCenteret:
+
+| Indsamlet af | Hvad OneUptime siger |
+| --- | --- |
+| En sonde, fra version 19.1.0 | Hvert problem ved navn, om det er en alarm eller et konfigurationsproblem, kritisk eller en advarsel, siden hvornår, og om nogen har bekræftet det i vCenter |
+| VMware-agenten, fra version 0.167.2 | Hvor mange kritiske alarmer og advarselsalarmer hver vært og hver datastore har; for VM'er og klynger kun, hvor mange i et datacenter der har et kritisk problem |
+| En ældre agent eller sonde | Hvor mange værter, VM'er og klynger i et datacenter der har et problem |
+
+Hvor OneUptime ikke ved hvilke, siger listen og objektets side, hvordan du finder ud af det: Opgrader agenten, [lad en sonde indsamle vCenteret](/docs/telemetry/vmware-agentless), eller se under _Monitor → Issues and Alarms_ i vSphere Client. Rollen Read-Only er nok til det hele.
+
+Det, OneUptime allerede siger, siges ikke to gange: Alarmerne for en vært, som vCenter ikke når, CPU- og hukommelsesalarmerne for en travl vært og forbrugsalarmen for en fuld datastore står kun under **Problemer i vCenter**, og det samme gør en VM's advarsler. OneUptime læser kun alarmer: Bekræft eller nulstil dem i vCenter.
 
 ### Swappet hukommelse betyder ikke, at der swappes
 
@@ -289,7 +304,7 @@ Den rate, som VM'er og puljer bedømmes efter, skriver OneUptime som egne metrik
 
 ### Sundhedsregler
 
-Hver tærskel ovenfor er en regel, dit projekt kan ændre: Åbn **Produkter → Infrastruktur → VMware**, derefter **Indstillinger → Sundhedsregler**. Reglerne gælder for hvert vCenter i projektet, medmindre det har [egne regler](#regler-for-ét-vcenter-én-klynge-én-vært-eller-én-vm): **Kræver opmærksomhed**, hvert objekts side, listernes kolonne Status og bjælker samt Topologi. Oversigtens felter, der tager gennemsnittet på tværs af værter eller VM'er, har deres egne tærskler. Lad en tærskel stå tom for at slå dens regel fra. Det, der ikke har nogen tærskel, vises altid: en vært, som vCenter ikke når, en klynge uden hukommelsen til at miste en vært, og de alarmer, vCenter tæller.
+Hver tærskel ovenfor er en regel, dit projekt kan ændre: Åbn **Produkter → Infrastruktur → VMware**, derefter **Indstillinger → Sundhedsregler**. Reglerne gælder for hvert vCenter i projektet, medmindre det har [egne regler](#regler-for-ét-vcenter-én-klynge-én-vært-eller-én-vm): **Kræver opmærksomhed**, hvert objekts side, listernes kolonne Status og bjælker samt Topologi. Oversigtens felter, der tager gennemsnittet på tværs af værter eller VM'er, har deres egne tærskler. Lad en tærskel stå tom for at slå dens regel fra. Det, der ikke har nogen tærskel, vises altid: en vært, som vCenter ikke når, en klynge uden hukommelsen til at miste en vært, og de problemer, vCenter rapporterer.
 
 | Kort | Regel | Standard |
 | --- | --- | --- |
@@ -313,8 +328,6 @@ Regel for regel har den mest specifikke tilsidesættelse forrang: en VM's frem f
 
 ### ESXi-værter
 
-![Siden med værter, der viser hver ESXi-vært med dens klynge, datacenter og CPU- og hukommelsesudnyttelse](/docs/static/images/VMwareHosts.png)
-
 Listen **Værter** giver hver værts status, med årsagen til at den trænger til et kig nedenunder, og dens CPU og hukommelse, gule over 90 %. Vælg en vært for at åbne dens side. Den svarer på det, siden for en vært uden for VMware svarer på, med det, vCenter ved om en hypervisor:
 
 - **Oversigt**: **Kræver opmærksomhed** for værten og de VM'er, den kører; CPU, hukommelse, den langsomste disks latens og netværksgennemløb i det tidsinterval, du vælger, som felter og diagrammer (træk hen over et diagram for at zoome ind); de hændelser og advarsler, der er åbne på værten; dens mest belastede virtuelle maskiner, hvor dem, der venter på en fysisk CPU, er markeret; dens fysiske netværksadaptere og lagerenheder, hvor pakkefejl og langsomme diske er markeret; hvilke værtsadvarsler der er slået til; og værtens detaljer.
@@ -328,17 +341,13 @@ De seks værtsadvarsler (en vært, der ikke svarer, CPU- og hukommelsesmætning,
 
 ### Virtuelle maskiner
 
-![Siden med virtuelle maskiner, der viser hver VM med dens vært, strømtilstand, klynge, ressourcepulje, CPU-ready, CPU og hukommelse](/docs/static/images/VMwareVirtualMachines.png)
-
-Slukkede virtuelle maskiner og skabeloner vises også. vCenter rapporterer kun CPU-tællere for tændte VM'er, så deres CPU-kolonner viser N/A i stedet for et misvisende nul.
+Listen **Virtuelle maskiner** giver hver VM's status, dens vært, klynge og ressourcepulje, og dens CPU ready, CPU, hukommelse og lagerplads. Slukkede virtuelle maskiner og skabeloner vises også. vCenter rapporterer kun CPU-tællere for tændte VM'er, så deres CPU-kolonner viser N/A i stedet for et misvisende nul.
 
 En VM's side siger, hvad den laver (**Kører**, **Slukket**, **Skabelon**, eller **Afbrudt** mens vCenter ikke når dens vært), og hvor den kører, med dens vært og klynge et skridt væk. Dens **Oversigt** har **Kræver opmærksomhed** for VM'en, dens CPU, CPU ready, hukommelse og disk, de hændelser og advarsler, der er åbne på den, hvilke af de otte VM-advarsler der er slået til, og dens detaljer, med hvor meget af dens hukommelse der er swappet, og om værten flytter den lige nu (**Swapping nu**). **Metrikker** har dens diagrammer.
 
 ### Datastores
 
-![Siden med datastores, der viser hver datastore med brugt og samlet kapacitet og en udnyttelsesbjælke](/docs/static/images/VMwareDatastores.png)
-
-En datastores side siger, hvor fuld den er, rød over 90 % og gul over 80 %, hvor meget der er ledigt, og, mens den vokser, hvor mange dage der er tilbage, før den er fuld. Den viser de hændelser og advarsler, der er åbne på den, og hvilke af dens to kapacitetsadvarsler der er slået til.
+Listen **Datastores** giver hver datastores datacenter, dens kapacitet, og hvor meget af den der er brugt. En datastores side siger, hvor fuld den er, rød over 90 % og gul over 80 %, hvor meget der er ledigt, og, mens den vokser, hvor mange dage der er tilbage, før den er fuld. Den viser de hændelser og advarsler, der er åbne på den, og hvilke af dens to kapacitetsadvarsler der er slået til.
 
 ### Klynger
 

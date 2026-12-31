@@ -452,9 +452,12 @@ async fn a_reseller_signs_in_as_node_answers_it() -> TestResult {
         DecodeOptions::default(),
     )?;
     assert_eq!(decoded.claims["resellerId"], "appsumo");
+    assert!(decoded.claims["pwv"]
+        .as_str()
+        .is_some_and(|pwv| !pwv.is_empty()));
     let lifetime =
         decoded.expires_at_ms.unwrap_or_default() - decoded.issued_at_ms.unwrap_or_default();
-    assert_eq!(lifetime, 365 * 24 * 60 * 60 * 1000);
+    assert_eq!(lifetime, 60 * 60 * 1000);
 
     for (route, wrong) in [
         (

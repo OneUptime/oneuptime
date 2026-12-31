@@ -3,6 +3,8 @@
 mod beside;
 mod boot_warnings;
 mod datastores;
+#[cfg(target_os = "linux")]
+mod memory;
 mod migrate;
 mod migrations_at_start;
 mod ops;
@@ -100,6 +102,12 @@ pub enum Command {
     RecoverAdmin {
         /// The email address they sign in with.
         email: String,
+    },
+    /// Look up the addresses of a name, or the name that each DNS server of this machine has for
+    /// an address, as the probe does. Its image has no nslookup.
+    Lookup {
+        /// A name, such as server.example.com, or an address, such as 10.0.0.5.
+        name_or_address: String,
     },
     /// Generate (or `--check`) the OpenAPI spec, Terraform & Crossplane providers, MCP tool
     /// schemas and TypeScript SDK from ou-schema-ir (`ou_codegen::generate`).
@@ -1167,6 +1175,9 @@ async fn run_args(
     if let Some(Command::Generate(ref args)) = cli.command {
         return ou_codegen::run_generate(args).map_err(|e| e.to_string());
     }
+    if let Some(Command::Lookup { name_or_address }) = &cli.command {
+        return ou_probe::discovery::look_up(name_or_address).await;
+    }
     if let Some(ref env_file) = cli.env_file {
         env.load_dotenv_file(env_file).map_err(|e| e.to_string())?;
     }
@@ -1702,9 +1713,7 @@ mod tests {
     #[tokio::test]
     async fn a_server_serves_its_own_metrics_on_the_prometheus_port_until_it_stops(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let free = TcpListener::bind("127.0.0.1:0").await?;
-        let port = free.local_addr()?.port();
-        drop(free);
+        let port = ou_runtime::testing::port_of_its_own()?;
         let port_setting = port.to_string();
         let env = EnvSource::from_pairs([
             ("BIND_HOST", "127.0.0.1"),
@@ -1809,10 +1818,8 @@ mod tests {
             ("PROBE_SYSLOG_RECEIVER_ENABLED", "false"),
             ("PROBE_NETFLOW_RECEIVER_ENABLED", "false"),
         ]);
-        // Pick an ephemeral free port for probe control server
-        let tmp_probe_sock = TcpListener::bind("127.0.0.1:0").await?;
-        let probe_port = tmp_probe_sock.local_addr()?.port().to_string();
-        drop(tmp_probe_sock);
+        // The port of the probe's control server
+        let probe_port = ou_runtime::testing::port_of_its_own()?.to_string();
 
         let probe_shutdown = Arc::new(ShutdownController::new());
         let probe_shutdown_trigger = Arc::clone(&probe_shutdown);
@@ -2050,12 +2057,8 @@ mod tests {
         let vk_parsed = url::Url::parse(&valkey_url)?;
         let ch_parsed = url::Url::parse(&ch_url)?;
         let wal_dir = tempdir()?;
-        let free_grpc = TcpListener::bind("127.0.0.1:0").await?;
-        let grpc_addr = free_grpc.local_addr()?;
-        drop(free_grpc);
-        let free_mqtt = TcpListener::bind("127.0.0.1:0").await?;
-        let mqtt_addr = free_mqtt.local_addr()?;
-        drop(free_mqtt);
+        let grpc_addr = ou_runtime::testing::address_of_its_own()?;
+        let mqtt_addr = ou_runtime::testing::address_of_its_own()?;
 
         let mut pairs = vec![
             ("BIND_HOST".to_string(), "127.0.0.1".to_string()),
@@ -2415,9 +2418,7 @@ mod tests {
             "# Getting Started\n\nHello.\n",
         )?;
 
-        let probe_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = probe_listener.local_addr()?.port();
-        drop(probe_listener);
+        let port = ou_runtime::testing::port_of_its_own()?;
 
         let env = EnvSource::from_pairs([
             ("HOST", "oneuptime.com"),
@@ -2565,17 +2566,9 @@ mod tests {
     #[tokio::test]
     async fn a_server_that_starts_goes_on_without_a_valkey_that_is_away(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let closed = [
-            TcpListener::bind("127.0.0.1:0").await?,
-            TcpListener::bind("127.0.0.1:0").await?,
-            TcpListener::bind("127.0.0.1:0").await?,
-        ];
-        let [valkey, postgres, http] = [
-            closed[0].local_addr()?.port(),
-            closed[1].local_addr()?.port(),
-            closed[2].local_addr()?.port(),
-        ];
-        drop(closed);
+        let valkey = ou_runtime::testing::port_of_its_own()?;
+        let postgres = ou_runtime::testing::port_of_its_own()?;
+        let http = ou_runtime::testing::port_of_its_own()?;
 
         let env = EnvSource::from_pairs([
             ("BIND_HOST", "127.0.0.1".to_string()),
@@ -2636,12 +2629,8 @@ mod tests {
     #[tokio::test]
     async fn a_server_waits_for_postgresql_and_says_why_on_status_ready(
     ) -> Result<(), Box<dyn std::error::Error>> {
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_postgres_port = closed.local_addr()?.port().to_string();
-        drop(closed);
-        let free = TcpListener::bind("127.0.0.1:0").await?;
-        let http_port = free.local_addr()?.port();
-        drop(free);
+        let closed_postgres_port = ou_runtime::testing::port_of_its_own()?.to_string();
+        let http_port = ou_runtime::testing::port_of_its_own()?;
 
         let env = EnvSource::from_pairs([
             ("BIND_HOST", "127.0.0.1"),
@@ -3407,9 +3396,7 @@ mod tests {
     ) -> Result<(), Box<dyn std::error::Error>> {
         ou_testkit::trace_everything();
         // 1. AppRole::Home through run_cli_with_shutdown with unknown setting warning + clean stop
-        let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-        let home_port = free.local_addr()?.port().to_string();
-        drop(free);
+        let home_port = ou_runtime::testing::port_of_its_own()?.to_string();
         let mut home_env = EnvSource::from_pairs([
             ("BIND_HOST", "127.0.0.1"),
             ("OPENTELEMETRY_PROMETHEUS_PORT", "off"),
@@ -3662,14 +3649,20 @@ mod tests {
         )
         .await?;
         if let Some(routes) = maybe_routes {
-            // Wait until routes finish booting so OTLP service & MQTT broker are published
+            // Wait until routes finish booting so OTLP service & MQTT broker are published.
+            // Before that the server makes ClickHouse's tables, one after the other in a
+            // queue that every test's tables on the cluster go through: 24 seconds beside 41
+            // other tests.
             let mut otlp_rx = routes.subscribe_otlp_service();
-            let _ =
-                tokio::time::timeout(Duration::from_secs(15), otlp_rx.wait_for(Option::is_some))
-                    .await;
+            tokio::time::timeout(Duration::from_secs(200), otlp_rx.wait_for(Option::is_some))
+                .await
+                .map_err(|_| "the server did not finish booting in 200 seconds")??;
             let mut mqtt_rx = routes.subscribe_mqtt_broker();
-            let _ = tokio::time::timeout(Duration::from_secs(5), mqtt_rx.wait_for(Option::is_some))
-                .await;
+            tokio::time::timeout(Duration::from_secs(20), mqtt_rx.wait_for(Option::is_some))
+                .await
+                .map_err(|_| {
+                    "the server's MQTT broker was not there 20 seconds after it booted"
+                })??;
 
             // Occupied OTLP gRPC port inside spawn_otlp_grpc_task triggers fatal_tx & returns Err
             let occ_grpc = TcpListener::bind("127.0.0.1:0").await?;

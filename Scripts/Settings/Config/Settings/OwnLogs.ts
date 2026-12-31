@@ -355,6 +355,24 @@ const OwnLogsSettings: SettingGroupDefinition = {
       },
     },
     {
+      name: "OPENTELEMETRY_WORKFLOW_ATTRIBUTES",
+      type: SettingType.Boolean,
+      description:
+        "Names the workflow in OneUptime's own metrics of workflow runs, so an alert outside OneUptime can tell which one failed.",
+      helm: "openTelemetryExporter.workflowAttributes",
+      template: {
+        value: "false",
+        isNewBlock: true,
+        comment: [
+          "Name the workflow in OneUptime's own metrics of workflow runs",
+          "(oneuptime.workflow.run.count and oneuptime.workflow.run.duration), as",
+          "workflow.id and workflow.name, so an alert outside OneUptime can tell which",
+          "workflow failed. Off unless set to true: the metrics then hold the names of",
+          "the workflows of every project on this server, and a series for each.",
+        ],
+      },
+    },
+    {
       name: "PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT",
       type: SettingType.String,
       helm: "browserOpenTelemetryExporter.endpoint",
@@ -392,7 +410,7 @@ const OwnLogsSettings: SettingGroupDefinition = {
           "Queue Dashboard",
           "When enabled, exposes the queue inspector UI at /worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>.",
           "Both must be set for the dashboard to be mounted. The secret acts as the URL path segment that",
-          "operators must know to reach the UI.",
+          "operators must know to reach the UI. It has to be at least 16 characters long.",
         ],
       },
     },

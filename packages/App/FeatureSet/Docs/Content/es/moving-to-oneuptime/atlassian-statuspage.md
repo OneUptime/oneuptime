@@ -69,7 +69,7 @@ Los componentes se traen como operativos. La vista previa nombra cada uno que ah
 
 ## Límites
 
-Una importación crea como máximo 2.000 registros: como máximo 1.000 monitores y 50 páginas de estado. Los suscriptores no cuentan para ese total: una importación trae como máximo 5.000 suscriptores. Lo que supera un límite se muestra como no traído. Vuelve a ejecutar la importación para traer el resto.
+Una importación crea como máximo 2.000 registros: como máximo 1.000 monitores y 50 páginas de estado. Los suscriptores no cuentan para ese total: una importación trae como máximo 5.000 suscriptores y pasa por alto los que ya trajeron importaciones anteriores, sin volver a mostrarlos. Lo que supera un límite se muestra como no traído. Vuelve a ejecutar la importación para traer el resto.
 
 En OneUptime Cloud, las páginas de estado y los suscriptores que no caben en tu plan se muestran como no traídos, con lo que necesitan.
 

@@ -73,7 +73,7 @@ flowchart TB
 
 Правило может фильтровать не больше чем по 10 атрибутам и 100 сервисам телеметрии.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+Два правила записи одного проекта не могут иметь одинаковое название выходной метрики, даже если другое правило читает метрики или трассировки: при сохранении или включении правила такое название отклоняется с указанием правила, которое его уже использует. Правила, у которых название совпало до появления этой проверки, продолжают работать, и их числа смешиваются на каждом графике. Сообщение над списком правил называет их, чтобы вы могли дать каждому собственное название.
 
 ### Агрегации
 

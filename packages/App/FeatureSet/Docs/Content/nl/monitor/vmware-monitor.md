@@ -102,7 +102,7 @@ De receiver `vcenter` stuurt één OpenTelemetry-resource per vSphere-object, en
 | Datastore           | `vcenter.datacenter.name`, `vcenter.datastore.name`                                                                            |
 | Resourcepool        | `vcenter.datacenter.name`, `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` (+ `vcenter.cluster.name` of `vcenter.host.name`) |
 
-In monitorfilters en groeperingssleutels beginnen resource-attributen met `resource.` (`resource.vcenter.host.name`), terwijl datapuntattributen dat niet doen (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`). Het booleaanse attribuut `effective` wordt opgeslagen als de tekst `"true"` of `"false"`, dus filter het met de tekst. Filter op een identiteitsattribuut om één object aan te wijzen, en groepeer erop om elk object afzonderlijk te beoordelen.
+In monitorfilters en groeperingssleutels beginnen resource-attributen met `resource.` (`resource.vcenter.host.name`), terwijl datapuntattributen dat niet doen (`disk_state`, `power_state`, `status`, `effective`, `direction`, `object`, `type`, `vcenter.alarm.state`, `vcenter.problem.name`). Het booleaanse attribuut `effective` wordt opgeslagen als de tekst `"true"` of `"false"`, dus filter het met de tekst. Filter op een identiteitsattribuut om één object aan te wijzen, en groepeer erop om elk object afzonderlijk te beoordelen.
 
 ## Kant-en-klare waarschuwingstemplates
 
@@ -150,19 +150,19 @@ Templates lezen de laatste 5 minuten, tenzij de tabel iets anders zegt. Een crit
 - **Drempels staan vast in hun eenheid** (`%`, `ms`, `us`, `MiBy`), zodat ze hun betekenis houden welke eenheid een grafiek ook toont.
 - **De swappingtemplates lezen de uitswapsnelheid**, `oneuptime.vmware.vm.memory.swap_out.rate` en `oneuptime.vmware.resource_pool.memory.swap_out.rate`: OneUptime schrijft ze uit elke melding, met de eigen snelheid van vSphere waar een sonde het vCenter verzamelt en anders de snelheid die uit het geswapte geheugen is berekend. Hun attribuut `source` zegt welke (`vsphere` of `derived`).
 
-### Monitors die vóór de uitswapsnelheid zijn gemaakt
+### Monitoren die vóór de uitswapsnelheid zijn gemaakt
 
 VM Memory Swapping en Resource Pool Memory Swapped gingen vroeger af bij elk geswapt geheugen (`vcenter.vm.memory.swapped` of `vcenter.resource_pool.memory.swapped` boven 0), dus ze sloegen nog weken alarm nadat de geheugendruk voorbij was. Een monitor die van een van beide is gemaakt, wordt niet automatisch aangepast. Zijn pagina's **Overzicht** en **Criteria** zeggen waarop hij afgaat en bieden **Bijwerken naar ‘Swapping nu’** aan, waarmee hij in plaats daarvan de uitswapsnelheid leest en zijn drempels, incidenten, waarschuwingen en wie er wordt gewaarschuwd behoudt. **Aanbevelingen** telt hem als de template, zodat de template niet twee keer wordt aangeboden.
 
 ## Verzamelde metrieken
 
-De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de reeksen `vcenter.*` van de receiver en de swapsnelheden die OneUptime als `oneuptime.vmware.*` schrijft. De eenheden zijn die van de receiver zelf: `MHz`, `%`, `MiBy` (mebibytes), `By` (bytes), `KiBy`, `ms`, `us` (microseconden), `{KiBy/s}`, `By/s` en aantallen. Een metriek die gemarkeerd is als _standaard uit_ wordt pas verzameld als je haar aanzet in de `otel-collector-config.yaml` van de agent; de meegeleverde configuratie zet `vcenter.host.memory.capacity` al aan.
+De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de reeksen `vcenter.*` van de receiver en de swapsnelheden die OneUptime als `oneuptime.vmware.*` schrijft. De eenheden zijn die van de receiver zelf: `MHz`, `%`, `MiBy` (mebibytes), `By` (bytes), `KiBy`, `ms`, `us` (microseconden), `{KiBy/s}`, `By/s` en aantallen. Een metriek die gemarkeerd is als _standaard uit_ wordt pas verzameld als je haar aanzet in de `otel-collector-config.yaml` van de agent; de meegeleverde configuratie zet `vcenter.host.memory.capacity`, `vcenter.host.alarm.count` en `vcenter.datastore.alarm.count` al aan.
 
 ### Datacenter
 
 | Metriek                              | Eenheid             | Beschrijving                                                                                                                                                   |
 | ------------------------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Clusters in het datacenter, uitgesplitst naar `status` (`red` / `yellow` / `green` / `gray`). Tel op voor het totaal; filter `status = red` voor clusters met een kritiek alarm |
+| `vcenter.datacenter.cluster.count`   | `{clusters}`        | Clusters in het datacenter, uitgesplitst naar `status` (`red` / `yellow` / `green` / `gray`). Tel op voor het totaal; filter `status = red` voor clusters met een kritiek probleem |
 | `vcenter.datacenter.cpu.limit`       | `MHz`               | Totale CPU die het datacenter over alle ESXi-hosts beschikbaar heeft                                                                                           |
 | `vcenter.datacenter.datastore.count` | `{datastores}`      | Datastores in het datacenter                                                                                                                                   |
 | `vcenter.datacenter.disk.space`      | `By`                | Datastoreruimte over het hele datacenter, uitgesplitst naar `disk_state` (`used` / `available`). used ÷ (used + available) is de opslagbezetting van het hele datacenter |
@@ -181,6 +181,7 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de
 | `vcenter.cluster.memory.limit`      | `By`                          | Totaal fysiek geheugen van elke ESXi-host in het cluster                                                                                                     |
 | `vcenter.cluster.vm.count`          | `{virtual_machines}`          | Virtuele machines in het cluster, uitgesplitst naar `power_state`. Tel op voor het totaal; filter `power_state = on` voor draaiende VM's                      |
 | `vcenter.cluster.vm_template.count` | `{virtual_machine_templates}` | VM-sjablonen in het cluster                                                                                                                                  |
+| `vcenter.cluster.problem` | `{problems}` | 1 voor elk probleem dat vCenter bij het object meldt: een geactiveerd alarm of een configuratieprobleem. De datapuntattributen `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) en `vcenter.problem.severity` (`critical` / `warning`) zeggen welk. Zolang er geen is, wordt niets verzonden. Alleen een vCenter dat een sonde verzamelt, heeft deze metriek |
 
 ### Host (ESXi)
 
@@ -206,6 +207,8 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de
 | `vcenter.host.network.usage`             | `{KiBy/s}`    | Gecombineerde verzend- en ontvangstsnelheid over de NIC's van de host, per `object`                                                                               |
 | `vcenter.host.memory.swap_in.rate`       | `By/s`        | Hoe snel de host geswapt geheugen terugleest uit zijn swapbestanden, uit `mem.swapinRate` van vSphere, gemiddeld sinds de vorige verzameling. Alleen door een sonde verzonden: de receiver van de agent leest hem niet |
 | `vcenter.host.memory.swap_out.rate`      | `By/s`        | Hoe snel de host geheugen uitswapt naar zijn swapbestanden, uit `mem.swapoutRate` van vSphere, gemiddeld sinds de vorige verzameling. Alleen door een sonde verzonden |
+| `vcenter.host.alarm.count` | `{alarms}` | Aantal alarmen dat in vCenter op de ESXi-host is geactiveerd, uitgesplitst naar het datapuntattribuut `vcenter.alarm.state` (`red` = kritiek, `yellow` = waarschuwing). 0 zolang er geen is. Upstream standaard uit; de agentconfiguratie van OneUptime schakelt deze metriek in vanaf versie 0.167.2 |
+| `vcenter.host.problem` | `{problems}` | 1 voor elk probleem dat vCenter bij het object meldt: een geactiveerd alarm of een configuratieprobleem. De datapuntattributen `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) en `vcenter.problem.severity` (`critical` / `warning`) zeggen welk. Zolang er geen is, wordt niets verzonden. Alleen een vCenter dat een sonde verzamelt, heeft deze metriek |
 
 ### Virtuele machine
 
@@ -234,6 +237,7 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de
 | `vcenter.vm.network.usage`                 | `{KiBy/s}`    | Gecombineerde verzend- en ontvangstsnelheid van de VM, per `object`                                                                                                            |
 | `oneuptime.vmware.vm.memory.swap_out.rate` | `By/s`        | Hoe snel de host het geheugen van de VM nu uitswapt naar schijf: `mem.swapoutRate` van vSphere waar een sonde het vCenter verzamelt, anders berekend uit de groei van `vcenter.vm.memory.swapped` tussen twee meldingen. Geschreven door OneUptime, met een attribuut `source` (`vsphere` of `derived`) |
 | `oneuptime.vmware.vm.memory.swap_in.rate`  | `By/s`        | Hoe snel de VM haar geswapte geheugen terugleest: `mem.swapinRate` van vSphere, anders berekend uit de afname van haar geswapte geheugen. Geschreven door OneUptime, met een attribuut `source` |
+| `vcenter.vm.problem` | `{problems}` | 1 voor elk probleem dat vCenter bij het object meldt: een geactiveerd alarm of een configuratieprobleem. De datapuntattributen `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) en `vcenter.problem.severity` (`critical` / `warning`) zeggen welk. Zolang er geen is, wordt niets verzonden. Alleen een vCenter dat een sonde verzamelt, heeft deze metriek |
 
 ### Datastore
 
@@ -241,6 +245,8 @@ De metrieken hieronder vormen de catalogus die het monitorformulier aanbiedt: de
 | ------------------------------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
 | `vcenter.datastore.disk.usage`       | `By`    | Ruimte op de datastore, uitgesplitst naar `disk_state` (`used` / `available`). used + available is de capaciteit van de datastore        |
 | `vcenter.datastore.disk.utilization` | `%`     | Percentage (0–100) van de capaciteit van de datastore dat in gebruik is. Een volle datastore pauzeert elke VM die erop schrijft, dus waarschuw ruim vóór 100 % |
+| `vcenter.datastore.alarm.count` | `{alarms}` | Aantal alarmen dat in vCenter op de datastore is geactiveerd, uitgesplitst naar het datapuntattribuut `vcenter.alarm.state` (`red` = kritiek, `yellow` = waarschuwing). 0 zolang er geen is. Upstream standaard uit; de agentconfiguratie van OneUptime schakelt deze metriek in vanaf versie 0.167.2 |
+| `vcenter.datastore.problem` | `{problems}` | 1 voor elk probleem dat vCenter bij het object meldt: een geactiveerd alarm of een configuratieprobleem. De datapuntattributen `vcenter.problem.name`, `vcenter.problem.type` (`alarm` / `configuration-issue`) en `vcenter.problem.severity` (`critical` / `warning`) zeggen welk. Zolang er geen is, wordt niets verzonden. Alleen een vCenter dat een sonde verzamelt, heeft deze metriek |
 
 ### Resourcepool
 
@@ -308,7 +314,7 @@ Een monitor die je niet vanuit een template bouwt, begint met twee criteria:
 
 | Volgorde | Criterium | Komt overeen als | Dan |
 | --- | --- | --- | --- |
-| 1 | Controleer of _monitornaam_ offline is | De eerste query heeft in het hele venster geen gegevens | Markeert de monitor als **Offline** en verklaart het incident "_monitornaam_ is offline", dat vanzelf wordt opgelost als de monitor herstelt. |
+| 1 | Controleer of _monitornaam_ offline is | De eerste query heeft in het hele venster geen gegevens | Markeert de monitor als **Offline** en meldt het incident "_monitornaam_ is offline", dat vanzelf wordt opgelost als de monitor herstelt. |
 | 2 | Controleer of _monitornaam_ online is | De eerste query heeft gegevens | Markeert de monitor als **Operationeel**. |
 
 > [!IMPORTANT]
@@ -382,5 +388,5 @@ vCenter wordt één keer per verzamelinterval gelezen, standaard 2 minuten en va
 - [VMware-agent](/docs/telemetry/vmware): De agent installeren die uit vCenter verzamelt.
 - [VMware zonder agent](/docs/telemetry/vmware-agentless): Laat in plaats daarvan een sonde verzamelen.
 - [Proxmox-monitor](/docs/monitor/proxmox-monitor): Hetzelfde soort monitor voor Proxmox VE.
-- [Incidenten – Overzicht](/docs/incidents/index): Wat er gebeurt nadat een criterium een incident verklaart.
+- [Incidenten – Overzicht](/docs/incidents/index): Wat er gebeurt nadat een criterium een incident meldt.
 :::

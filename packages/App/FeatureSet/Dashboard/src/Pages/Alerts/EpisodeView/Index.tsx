@@ -5,9 +5,7 @@ import AlertEpisodeFeedElement from "../../../Components/AlertEpisode/AlertEpiso
 import PageComponentProps from "../../PageComponentProps";
 import Route from "Common/Types/API/Route";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
-import { Black } from "Common/Types/BrandColors";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
-import IconProp from "Common/Types/Icon/IconProp";
 import ObjectID from "Common/Types/ObjectID";
 import { DetailStyle } from "Common/UI/Components/Detail/Detail";
 import ErrorMessage from "Common/UI/Components/ErrorMessage/ErrorMessage";
@@ -15,10 +13,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import CardModelDetail from "Common/UI/Components/ModelDetail/CardModelDetail";
 import Pill from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
-import {
-  isRecordNameAsWritten,
-  recordNameInSentence,
-} from "Common/Utils/DefaultRecordNames";
 import FieldType from "Common/UI/Components/Types/FieldType";
 import BaseAPI from "Common/UI/Utils/API/API";
 import ModelAPI, { ListResult } from "Common/UI/Utils/ModelAPI/ModelAPI";
@@ -45,6 +39,7 @@ import AlertEpisodeMember from "Common/Models/DatabaseModels/AlertEpisodeMember"
 import TelemetrySnapshotPanel from "../../../Components/Telemetry/TelemetrySnapshotPanel";
 import { EventMetricSubject } from "../../../Utils/EventMetricInvestigation";
 import { EventStateTimelineDate } from "../../../Utils/EventDuration";
+import { EVENT_STATE_ROW_AUTHOR_SELECT } from "../../../Utils/EventStateSteps";
 import {
   DerivedTelemetrySnapshot,
   EMPTY_TELEMETRY_SNAPSHOT,
@@ -53,8 +48,6 @@ import {
 } from "../../../Utils/TelemetrySnapshot";
 import { JSONObject } from "Common/Types/JSON";
 import EventOverviewSkeleton from "../../../Components/EventView/EventOverviewSkeleton";
-import EventStatBar from "../../../Components/EventView/EventStatBar";
-import EventStatTile from "../../../Components/EventView/EventStatTile";
 import EventWhatHappenedCard from "../../../Components/EventView/EventWhatHappenedCard";
 import useEventOwners, {
   EventOwnersState,
@@ -63,8 +56,6 @@ import {
   EventPanelAction,
   EventStatusFact,
 } from "../../../Components/EventView/EventStatusPanel";
-import { getEventStartedByText } from "../../../Utils/EventOverview";
-import EventStartTileValue from "../../../Components/EventView/EventStartTileValue";
 import { getOwnersFact } from "../../../Components/EventView/EventPeopleFacts";
 import { OwnersChange } from "../../../Components/Owners/AddOwners";
 import AlertEpisodeOwnerTeam from "Common/Models/DatabaseModels/AlertEpisodeOwnerTeam";
@@ -94,9 +85,9 @@ import useRecordChannelLinks, {
 import usePassOnPage, {
   PassOnPageControls,
 } from "../../../Components/OnCallPolicy/PassOn/usePassOnPage";
-import useHeroPostUpdate, {
-  HeroPostUpdateControls,
-} from "../../../Components/EventNotes/useHeroPostUpdate";
+import useFeedNoteComposer, {
+  FeedNoteComposerControls,
+} from "../../../Components/EventNotes/useFeedNoteComposer";
 import { getDeclareIncidentFromAlertEpisodeAction } from "../../../Components/AlertEpisode/DeclareIncidentFromAlertEpisode";
 import { getAlertEpisodePrivateNoteKind } from "../../../Components/EventNotes/NoteKinds/AlertEpisodeNoteKinds";
 import { OnCallPageRecordType } from "Common/Types/OnCallDutyPolicy/OnCallPagePassOn";
@@ -247,6 +238,8 @@ const AlertEpisodeView: FunctionComponent<
             _id: true,
             startsAt: true,
             alertStateId: true,
+            // Who moved it there: the header's strip of states says it.
+            ...EVENT_STATE_ROW_AUTHOR_SELECT,
           },
           sort: {
             startsAt: SortOrder.Ascending,
@@ -270,19 +263,12 @@ const AlertEpisodeView: FunctionComponent<
           select: {
             createdAt: true,
             resolvedAt: true,
-            alertCount: true,
             isFlapping: true,
             flappingDetectedAt: true,
             flappingResolvedAt: true,
-            reopenCount: true,
-            // The What happened card, and who opened it under Created.
+            // The What happened card.
             description: true,
             rootCause: true,
-            createdByUser: {
-              name: true,
-              email: true,
-            },
-            isManuallyCreated: true,
           },
         }),
       ]);
@@ -385,8 +371,11 @@ const AlertEpisodeView: FunctionComponent<
     },
   });
 
-  // Hero "Add Note" action: parity with single Alert overview header.
-  const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({
+  /*
+   * Where a note about the episode is written, at the top of its feed, and
+   * the header's "Add Note" that opens it there, as on an alert.
+   */
+  const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({
     actionId: "episode-post-update-btn",
     actionLabel: translationKey("Add Note"),
     privateNoteKind: getAlertEpisodePrivateNoteKind({
@@ -400,9 +389,7 @@ const AlertEpisodeView: FunctionComponent<
   });
 
   if (loadedModelId !== modelIdString) {
-    return (
-      <EventOverviewSkeleton statCount={4} loadingText="Loading episode" />
-    );
+    return <EventOverviewSkeleton loadingText="Loading episode" />;
   }
 
   if (error) {
@@ -449,19 +436,6 @@ const AlertEpisodeView: FunctionComponent<
     timelines: episodeTimelineDates,
   });
 
-  const alertCount: number | undefined =
-    typeof episode?.alertCount === "number" ? episode.alertCount : undefined;
-  const reopenCount: number =
-    typeof episode?.reopenCount === "number" ? episode.reopenCount : 0;
-  const reopenDescription: string | undefined =
-    reopenCount === 1
-      ? translator.translateText("Reopened once")
-      : reopenCount > 1
-        ? translator.translateTemplate("Reopened {{count}} times", {
-            count: reopenCount.toString(),
-          })
-        : undefined;
-
   /*
    * Who owns the episode, teams first, first in its header. Add owners - the
    * Add owners list, right there - is offered only while the episode is
@@ -506,7 +480,7 @@ const AlertEpisodeView: FunctionComponent<
         secondaryActions={[
           ...(declareIncidentAction ? [declareIncidentAction] : []),
           ...passOn.actions,
-          ...heroPostUpdate.actions,
+          ...noteComposer.actions,
           ...getOpenInChatActions(channelLinks),
         ]}
         refreshToken={headerRefreshToken}
@@ -514,7 +488,7 @@ const AlertEpisodeView: FunctionComponent<
         states={alertStates}
         stateTimeline={episodeStateTimeline}
         onPostUpdate={
-          heroPostUpdate.canPostUpdate ? heroPostUpdate.openComposer : undefined
+          noteComposer.canPostUpdate ? noteComposer.openComposer : undefined
         }
         onActionComplete={async () => {
           // The change also moved the member alerts; reload what shows them.
@@ -531,7 +505,6 @@ const AlertEpisodeView: FunctionComponent<
         }}
       />
       {passOn.dialog}
-      {heroPostUpdate.dialog}
 
       {refreshError && (
         <div
@@ -568,64 +541,6 @@ const AlertEpisodeView: FunctionComponent<
           </span>
         </div>
       )}
-
-      <EventStatBar columns={4} ariaLabel="Episode timing">
-        {/*
-         * When it was created and by whom, then how long until it was
-         * acknowledged and resolved, then how many alerts it holds. How long
-         * it has lasted is the header's, beside its state.
-         */}
-        <EventStatTile
-          variant="segment"
-          label="Created"
-          icon={IconProp.Calendar}
-          value={
-            timing.durationStartsAt ? (
-              <EventStartTileValue startedAt={timing.durationStartsAt} />
-            ) : undefined
-          }
-          description={getEventStartedByText(
-            {
-              user: episode?.createdByUser,
-              /*
-               * A grouping rule opened it. A manual episode whose creator
-               * is not on record says nothing rather than Automatically.
-               */
-              isCreatedAutomatically: episode?.isManuallyCreated === false,
-            },
-            translator,
-          )}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.AlertState,
-              timing.acknowledgedStateName,
-            ),
-          })}
-          icon={IconProp.Check}
-          value={timing.timeToAcknowledge}
-        />
-        <EventStatTile
-          variant="segment"
-          label={translator.translateTemplate("{{stateName}} in", {
-            stateName: recordNameInSentence(
-              StateListType.AlertState,
-              timing.resolvedStateName,
-            ),
-          })}
-          icon={IconProp.CheckCircle}
-          value={timing.timeToResolve}
-        />
-        <EventStatTile
-          variant="segment"
-          label="Alerts"
-          icon={IconProp.Alert}
-          value={alertCount === undefined ? undefined : alertCount.toString()}
-          description={reopenDescription}
-        />
-      </EventStatBar>
 
       <div className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3">
         <div className="min-w-0 xl:col-span-2">
@@ -700,6 +615,7 @@ const AlertEpisodeView: FunctionComponent<
           <AlertEpisodeFeedElement
             alertEpisodeId={modelId}
             refreshToken={contentRefreshToken}
+            noteComposer={noteComposer.composer}
             // Execute On-Call Policy follows where the episode stands.
             standing={timing.standing}
           />
@@ -798,58 +714,6 @@ const AlertEpisodeView: FunctionComponent<
                         {item.episodeNumberWithPrefix ||
                           `#${item.episodeNumber}`}
                       </span>
-                    );
-                  },
-                },
-                {
-                  field: {
-                    currentAlertState: {
-                      color: true,
-                      name: true,
-                    },
-                  },
-                  title: "Current State",
-                  fieldType: FieldType.Entity,
-                  getElement: (item: AlertEpisode): ReactElement => {
-                    if (!item["currentAlertState"]) {
-                      return <EmptyValue />;
-                    }
-
-                    return (
-                      <Pill
-                        color={item.currentAlertState.color || Black}
-                        text={item.currentAlertState.name || "Unknown"}
-                        isUserContent={isRecordNameAsWritten(
-                          StateListType.AlertState,
-                          item.currentAlertState.name,
-                        )}
-                      />
-                    );
-                  },
-                },
-                {
-                  field: {
-                    alertSeverity: {
-                      color: true,
-                      name: true,
-                    },
-                  },
-                  title: "Episode Severity",
-                  fieldType: FieldType.Entity,
-                  getElement: (item: AlertEpisode): ReactElement => {
-                    if (!item["alertSeverity"]) {
-                      return <EmptyValue />;
-                    }
-
-                    return (
-                      <Pill
-                        color={item.alertSeverity.color || Black}
-                        text={item.alertSeverity.name || "Unknown"}
-                        isUserContent={isRecordNameAsWritten(
-                          StateListType.AlertSeverity,
-                          item.alertSeverity.name,
-                        )}
-                      />
                     );
                   },
                 },

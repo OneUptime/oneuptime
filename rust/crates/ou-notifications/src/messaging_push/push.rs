@@ -380,6 +380,19 @@ pub fn build_expo_message_json(target: &ExpoPushTarget) -> Value {
     message
 }
 
+/// Builds what the On-Call app is sent through UnifiedPush: the texts, the data, the channel and
+/// the category that Expo hands an Android phone ([`build_expo_message_json`]), so that the app
+/// shows a page the same way whichever of the two brings it. What is said to Expo itself is left
+/// out: a push app takes no more than 4,096 bytes, encrypted.
+pub(crate) fn build_unified_push_message_json(target: &ExpoPushTarget) -> Value {
+    let message = build_expo_message_json(target);
+    let for_the_app = ["title", "body", "data", "channelId", "categoryId"];
+    for_the_app
+        .into_iter()
+        .filter_map(|name| Some((name.to_owned(), message.get(name)?.clone())))
+        .collect()
+}
+
 /// What a message calls the push relay.
 const THE_RELAY: &str = "The push relay";
 

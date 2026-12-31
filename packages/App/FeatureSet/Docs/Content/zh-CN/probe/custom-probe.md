@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | 错误 | 含义 |
 | --- | --- |
 | `Network is unreachable` | 探测器的网络没有 IPv6 路由：没有 IPv6 的 Docker 桥接网络、仅 IPv4 的 Kubernetes 集群，或没有 IPv6 连接的主机。 |
-| `Cannot assign requested address` | 探测器的网络命名空间中关闭了 IPv6。检查 `net.ipv6.conf.all.disable_ipv6` 和 `net.ipv6.conf.lo.disable_ipv6`：在探测器内运行 `cat /proc/sys/net/ipv6/conf/all/disable_ipv6`，关闭时会输出 `1`。使用主机网络时，这些是主机的设置。 |
+| `Cannot assign requested address` | 探测器的网络命名空间中关闭了 IPv6。检查 `net.ipv6.conf.all.disable_ipv6` 和 `net.ipv6.conf.lo.disable_ipv6`：在[与探测器共享网络的容器](#从探测器内部测试)中运行 `cat /proc/sys/net/ipv6/conf/all/disable_ipv6`，关闭时会输出 `1`。使用主机网络时，这些是主机的设置。 |
 | `Address family not supported by protocol` | 内核以 `ipv6.disable=1` 启动，因此这台机器完全没有 IPv6。从内核命令行中删除它并重启，或在另一台机器上运行探测器。 |
 
 在每种情况下都没有向目标发送任何内容，因此探测器无法判断它是否正常。检查仍会失败，但 Ping 监视器的失败原因会指出是探测器的问题，而不是说目标没有响应：
@@ -587,6 +587,7 @@ Docker Engine 27 及更高版本会为该网络选择一个 IPv6 子网，并把
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | 探测器同时轮询的网络设备数量。轮询设备很多的探测器可以调高它。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | 探测器在网络监视器检查失败后同时运行路由追踪的最大数量，范围为 1 到 64。 |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | 设为 `false` 时，探测器失去其原有的互联网访问期间，会报告对公网地址的每一次失败检查，而不是在探测器恢复之前保留其结果。请参阅[探测器失去互联网访问时](#探测器失去互联网访问时)。 |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | 在无法访问互联网的网络中设为 `false`：探测器不再向互联网上的任何站点询问自己是否在线，并按原样报告每一次失败的检查。请参阅[探测器失去互联网访问时](#探测器失去互联网访问时)。 |
 
 合成监视器运行时的限制（同时运行的数量、内存和磁盘）见 [合成监控](/docs/monitor/synthetic-monitor) 页面。
 
@@ -725,9 +726,50 @@ Syslog 接收器每分钟最多转发 `PROBE_SYSLOG_RATE_LIMIT_PER_MINUTE` 条�
 
 设置 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 可以按原样报告每一次失败的检查。自启动以来从未访问到这些站点的探测器（例如位于隔离网络中的探测器）从不保留结果：它会像以往一样报告每一项检查。
 
-对于自托管 OneUptime 运行的探测器，在 Docker Compose 中请在 `config.env` 里设置 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）并运行 `npm start`，或者在 Helm chart 的值中设置 `probes.<name>.holdResultsWhenOffline: false` 并运行 `helm upgrade`。
+在与互联网隔离的网络中，请设置 `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`，这样你的防火墙就不会看到访问这些站点的尝试。此时探测器不会访问其中任何一个站点：启动时不会，每十分钟不会，检查失败之后也不会。它也不会去尝试 Google、Microsoft 和 Apple 的邮件服务器，而无法发送 ping 的探测器原本会在互联网上的邮件服务器不响应 25 端口时这样做。它会按原样报告每一次失败的检查，自定义探测器的页面会在 **互联网访问** 下显示 **检查已关闭**。
+
+对于自托管 OneUptime 运行的探测器，在 Docker Compose 中请在 `config.env` 里设置 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（名称由 `GLOBAL_PROBE_2_NAME` 设定的探测器则是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）并运行 `npm start`，或者在 Helm chart 的值中设置 `probes.<name>.holdResultsWhenOffline: false` 并运行 `helm upgrade`。`GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` 和 `probes.<name>.internetAccessCheckEnabled: false` 以同样的方式关闭这项检查。
 
 当有多个探测器检查相同的监视器时，OneUptime 还会指出在其他探测器通过的检查上失败的探测器：在最近 10 分钟内另一个探测器看到正常运行的至少 10 个监视器中，它的检查有超过 80% 失败。OneUptime 健康状况会说明这一点，自定义探测器的页面也会在 **其他探测器** 下说明。
+
+### 从探测器内部测试
+
+探测器能访问的地址和能找到的名称可能与你的计算机不同。在探测器的容器中运行以下命令，可以查看探测器看到的情况：
+
+| 命令 | 显示的内容 |
+| --- | --- |
+| `ping -c 3 <address>` | 某个地址是否响应 ping。 |
+| `traceroute <address>` | 到某个地址的路由。 |
+| `oneuptime lookup <name>` | 某个名称的地址，与探测器的检查所找到的相同。 |
+| `oneuptime lookup <address>` | 某个地址的名称，由探测器的每个 DNS 服务器分别给出。网络扫描用它来命名主机。 |
+| `oneuptime in-container fetch <URL>` | 某个 URL 返回的 HTTP 状态，或者它没有响应的原因。 |
+| `oneuptime in-container date` | 探测器的时钟。 |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+19.1 之前的探测器有 `nslookup`，而没有 `oneuptime lookup`。
+
+探测器的镜像中没有 shell，也没有其他工具。要使用自己的工具，请启动一个与探测器共享网络的容器：
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### 其他问题
 

@@ -45,7 +45,7 @@ Fate clic su **Crea chiave di acquisizione**. La finestra di dialogo ha già il 
 
 La nuova chiave si apre nella sua pagina. Copiatene la **Chiave segreta**: è il token di acquisizione che gli esempi qui sotto chiamano `YOUR_ONEUPTIME_INGESTION_TOKEN`.
 
-![La pagina di una chiave di acquisizione della telemetria, con la sua chiave segreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![La pagina della nuova chiave, con «Fai clic per mostrare» evidenziato sotto «Chiave segreta»](screen:ingestion-key-server)
 :::
 
 ## Endpoint di acquisizione

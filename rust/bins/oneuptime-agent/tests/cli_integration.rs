@@ -269,9 +269,7 @@ fn the_agent_answers_and_stops_while_nobody_reads_its_log() -> TestResult {
     let dir = tempfile::tempdir()?;
     let config = dir.path().join("config.json");
     configure(&config, &dir.path().join("systemd"))?;
-    let port = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut agent = Command::new(BIN);
     agent
         .env("ONEUPTIME_AGENT_CONFIG_PATH", &config)
@@ -517,7 +515,7 @@ fn resource_ai_stdout_is_pure_json_even_when_tracing_logs_emit() -> TestResult {
 /// How an AI agent stops, with a OneUptime of the test's own.
 #[cfg(unix)]
 mod stopping {
-    use super::{TestResult, BIN};
+    use super::{log_file, TestResult, BIN};
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::{TcpListener, TcpStream};
     use std::process::{Command, Stdio};
@@ -606,6 +604,73 @@ mod stopping {
             assert!(told.elapsed() < Duration::from_secs(8), "{signal}");
             assert_eq!(asked(&seen).last().map(String::as_str), Some("/disconnect"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn configure_accepts_secrets_via_env_and_stdin_without_cli_args() -> TestResult {
+        let dir = tempfile::tempdir()?;
+        let systemd_runs = dir.path().join("run-systemd-system");
+        let unit_dir = dir.path().join("units");
+        std::fs::create_dir_all(&systemd_runs)?;
+        std::fs::create_dir_all(&unit_dir)?;
+
+        // 1. Environment variables (ONEUPTIME_SECRET_KEY + ONEUPTIME_PROXY_PASSWORD)
+        let cfg_env = dir.path().join("config-env.json");
+        let out = Command::new(BIN)
+            .env("ONEUPTIME_AGENT_CONFIG_PATH", &cfg_env)
+            .env("ONEUPTIME_AGENT_LOG_PATH", log_file(&cfg_env))
+            .env("ONEUPTIME_AGENT_SYSTEMD_UNIT_DIR", &unit_dir)
+            .env("ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR", &systemd_runs)
+            .env("ONEUPTIME_AGENT_SYSTEMCTL_BIN", "echo")
+            .env("ONEUPTIME_SECRET_KEY", "env-secret-key-12345")
+            .env("ONEUPTIME_PROXY_PASSWORD", "env-proxy-pw-67890")
+            .args([
+                "configure",
+                "--oneuptime-url",
+                "https://oneuptime.example.com",
+                "--proxy-url",
+                "http://proxy.internal",
+                "--proxy-port",
+                "3128",
+                "--proxy-username",
+                "proxyuser",
+            ])
+            .output()?;
+        assert!(out.status.success(), "{out:?}");
+        let saved = std::fs::read_to_string(&cfg_env)?;
+        assert!(saved.contains("env-secret-key-12345"));
+        assert!(saved.contains("env-proxy-pw-67890"));
+        assert!(
+            !String::from_utf8_lossy(&out.stderr).contains("Warning: passing --secret-key"),
+            "env-based configure should not warn about CLI argv exposure"
+        );
+
+        // 2. --secret-key-stdin
+        let cfg_stdin = dir.path().join("config-stdin.json");
+        let mut child = Command::new(BIN)
+            .env("ONEUPTIME_AGENT_CONFIG_PATH", &cfg_stdin)
+            .env("ONEUPTIME_AGENT_LOG_PATH", log_file(&cfg_stdin))
+            .env("ONEUPTIME_AGENT_SYSTEMD_UNIT_DIR", &unit_dir)
+            .env("ONEUPTIME_AGENT_SYSTEMD_RUNTIME_DIR", &systemd_runs)
+            .env("ONEUPTIME_AGENT_SYSTEMCTL_BIN", "echo")
+            .args([
+                "configure",
+                "--secret-key-stdin",
+                "--oneuptime-url",
+                "https://oneuptime.example.com",
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(b"stdin-secret-key-abcde\n")?;
+        }
+        let out_stdin = child.wait_with_output()?;
+        assert!(out_stdin.status.success(), "{out_stdin:?}");
+        let saved_stdin = std::fs::read_to_string(&cfg_stdin)?;
+        assert!(saved_stdin.contains("stdin-secret-key-abcde"));
         Ok(())
     }
 }

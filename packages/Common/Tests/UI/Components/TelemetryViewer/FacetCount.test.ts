@@ -61,6 +61,21 @@ describe("formatFacetCount", () => {
     expect(formatFacetCount(count)).toBe(text);
   });
 
+  /*
+   * Written with toFixed these read "1.1K", "1.4K" and "1.9K": a computer
+   * holds 1.15 as a little less than that. The count is rounded first, then
+   * written in the reader's digits (#22160).
+   */
+  test.each([
+    [1150, "1.2K"],
+    [1450, "1.5K"],
+    [1950, "2K"],
+    [2050, "2.1K"],
+    [1150000, "1.2M"],
+  ])("%d is rounded up to %s", (count: number, text: string) => {
+    expect(formatFacetCount(count)).toBe(text);
+  });
+
   test("REGRESSION: the report's 2,417,585 reads 2.4M", () => {
     expect(formatFacetCount(2417585)).toBe("2.4M");
   });

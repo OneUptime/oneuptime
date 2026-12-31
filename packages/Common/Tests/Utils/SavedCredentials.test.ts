@@ -222,7 +222,6 @@ describe("a saved credential and the address it was entered for", () => {
           claimTimeoutMs: 2000,
         }),
       }),
-      { "X-Team": "one" },
     ]);
   });
 
@@ -253,6 +252,26 @@ describe("a saved credential and the address it was entered for", () => {
     expect(asked({ tokenUrl: "https://sign-in.example.com/2" })).toEqual([
       "clientSecret",
     ]);
+  });
+
+  test("a network device's SNMP credentials go to its hostname, not its DNS name or its other addresses", () => {
+    const isMovedBy: (changed: JSONObject) => boolean = (
+      changed: JSONObject,
+    ): boolean => {
+      const saved: JSONObject = { hostname: "10.0.0.1", snmpPort: 161 };
+
+      return SavedCredentials.isMoved({
+        tableName: "NetworkDevice",
+        credential: "snmpCommunityString",
+        saved,
+        changed: { ...saved, ...changed },
+      });
+    };
+
+    expect(isMovedBy({ dnsName: "core-1.example.com" })).toBe(false);
+    expect(isMovedBy({ otherAddresses: "10.0.0.2" })).toBe(false);
+    expect(isMovedBy({ hostname: "10.0.0.2" })).toBe(true);
+    expect(isMovedBy({ snmpPort: 1161 })).toBe(true);
   });
 
   test("an address is read as a form, the API and our own types hold it", () => {

@@ -29,6 +29,7 @@ use ou_kubernetes::js_builtins::to_fixed;
 use ou_model_hooks::report_schedule::{
     known_zone, occurrence, occurrence_index_after, read_stored_recurring, IntervalType, Recurring,
 };
+use ou_model_hooks::service_hours::{CountedTime, ServiceHours};
 use ou_notifications::email::{list_unsubscribe_headers, status_page_one_click_unsubscribe_url};
 use ou_notifications::email_log::EmailAbout;
 use ou_notifications::email_service::{EmailSendOptions, MailService, OutgoingEmail};
@@ -776,7 +777,7 @@ enum SubscriberSend {
 }
 
 impl PreparedReport {
-    /// Sends it to every email subscriber of the page who was not sent it yet.
+    /// Sends it to every subscriber who gets the page's reports and was not sent it yet.
     async fn send(
         &self,
         deps: &ExecutorDeps,
@@ -806,8 +807,9 @@ impl PreparedReport {
                 summary.ended_early = true;
                 return Ok(summary);
             }
-            let batch = query_subscribers_batch(deps, &self.page, after).await?;
-            for subscriber in batch.subscribers.iter().filter(|one| one.email.is_some()) {
+            let mut batch = query_subscribers_batch(deps, &self.page, after).await?;
+            batch.subscribers.retain(LoadedSubscriber::gets_reports);
+            for subscriber in &batch.subscribers {
                 let language = self.language_of(subscriber);
                 if !words.contains_key(language) {
                     words.insert(language.to_owned(), self.words(language));
@@ -836,7 +838,12 @@ impl PreparedReport {
                         &subscriber.id.to_string(),
                         &subscriber.unsubscribe_token,
                     );
+                    let manage_url = format!(
+                        "{}/update-subscription/{}-{}",
+                        self.page.url, subscriber.id, subscriber.unsubscribe_token
+                    );
                     values.insert("unsubscribeUrl".to_string(), json!(unsubscribe_url));
+                    values.insert("manageSubscriptionUrl".to_string(), json!(manage_url));
                     let language = language.to_owned();
                     let template = self.template.as_ref();
                     let envelope = report_email_envelope(template, values, subject, language);
@@ -1039,7 +1046,7 @@ pub struct TestStatusPageReport {
 /// The test report of `page_id`, a page of `project_id`, to `to_email`
 /// (`StatusPageService.sendEmailReport({ email })`): the report its subscribers get next - the
 /// period its report settings give, measured up to `now` - as one without a language of their
-/// own reads it, in the page's default language, with no unsubscribe link. It is built whether
+/// own reads it, in the page's default language, with no link to a subscription. It is built whether
 /// or not the page sends its subscribers anything or has its reports switched on; a page that
 /// sends nothing at all is refused, saying why. The page's custom report template is used, as for
 /// its subscribers, only through the page's own SMTP server.
@@ -1102,7 +1109,10 @@ pub async fn build_test_status_page_report(
     let language = page.default_language.clone();
     let (mut vars, subject) =
         report_email_words(page, &period, &report_data, &language, template.is_some());
-    vars.insert("unsubscribeUrl".to_string(), json!(""));
+    // It belongs to no subscription.
+    for link in ["unsubscribeUrl", "manageSubscriptionUrl"] {
+        vars.insert(link.to_string(), json!(""));
+    }
     let envelope = report_email_envelope(template.as_ref(), vars, subject, language);
     Ok(Ok(TestStatusPageReport {
         email: OutgoingEmail {
@@ -1146,6 +1156,8 @@ async fn test_report_refusal(
 
 #[derive(Debug, Clone)]
 pub(super) struct ComputedStatusPageReport {
+    /// The time zone of the service hours the page is measured over; `None` around the clock.
+    pub(super) service_hours_timezone: Option<&'static str>,
     pub(super) total_resources: usize,
     pub(super) total_incidents: i64,
     pub(super) has_uptime: bool,
@@ -1324,6 +1336,7 @@ impl ComputedStatusPageReport {
             translator,
             period: &period_texts,
             report_timezone: &period.timezone,
+            service_hours_timezone: self.service_hours_timezone,
             average_uptime_percent: &average_uptime,
             total_downtime_in_hours_and_minutes: &total_downtime,
             total_incidents: self.total_incidents,
@@ -1346,6 +1359,9 @@ pub(super) async fn build_status_page_report_data(
 ) -> Result<ComputedStatusPageReport, sqlx::Error> {
     let start_at = period.start_date;
     let end_at = period.end_date;
+    let service_hours = load_service_hours(pool, page.id).await?;
+    let service_hours_timezone = service_hours.as_ref().map(ServiceHours::timezone);
+    let counted = CountedTime::in_period(service_hours.as_ref(), (start_at, end_at));
 
     let downtime_status_ids: HashSet<Uuid> = sqlx::query_scalar::<_, Uuid>(
         r#"SELECT "monitorStatusId" FROM "StatusPageDownMonitorStatus"
@@ -1373,6 +1389,7 @@ pub(super) async fn build_status_page_report_data(
 
     if resource_rows.is_empty() {
         return Ok(ComputedStatusPageReport {
+            service_hours_timezone,
             total_resources: 0,
             total_incidents: 0,
             has_uptime: false,
@@ -1480,7 +1497,7 @@ pub(super) async fn build_status_page_report_data(
 
     // Query uncapped MonitorStatusTimeline spans using Node's exact `getTimelineSourceCtes` logic.
     let spans_by_monitor =
-        load_report_monitor_timelines(pool, &all_monitor_ids, start_at, end_at).await?;
+        load_report_monitor_timelines(pool, &all_monitor_ids, start_at, end_at, &counted).await?;
 
     // Load all visible, non-private incidents scoped to this status page in `[start_at, end_at]`.
     let (incidents_by_monitor, page_incidents) =
@@ -1526,6 +1543,8 @@ pub(super) async fn build_status_page_report_data(
             } else {
                 let not_monitored = if mids.is_empty() {
                     Some("Not monitored")
+                } else if counted.of((start_at, end_at)).is_zero() {
+                    Some("Outside service hours")
                 } else {
                     let any_checked = mids
                         .iter()
@@ -1574,6 +1593,7 @@ pub(super) async fn build_status_page_report_data(
     );
 
     Ok(ComputedStatusPageReport {
+        service_hours_timezone,
         total_resources: resources.len(),
         total_incidents: page_incidents.len() as i64,
         has_uptime,
@@ -1586,11 +1606,31 @@ pub(super) async fn build_status_page_report_data(
     })
 }
 
+/// The hours the uptime of a page is measured over; none around the clock.
+async fn load_service_hours(
+    pool: &PgPool,
+    page_id: Uuid,
+) -> Result<Option<ServiceHours>, sqlx::Error> {
+    let page = sqlx::query(
+        r#"SELECT "serviceHours", "serviceHoursTimezone", "serviceHoursHolidayCalendarId"
+           FROM "StatusPage" WHERE "_id" = $1"#,
+    )
+    .bind(page_id)
+    .fetch_optional(pool)
+    .await?;
+    match page {
+        Some(page) => ServiceHours::of_row(pool, &page).await,
+        None => Ok(None),
+    }
+}
+
+/// The time each monitor was in a status, as far as it counts.
 async fn load_report_monitor_timelines(
     pool: &PgPool,
     all_monitor_ids: &[Uuid],
     start_at: DateTime<Utc>,
     end_at: DateTime<Utc>,
+    counted: &CountedTime,
 ) -> Result<HashMap<Uuid, Vec<ReportTimelineSpan>>, sqlx::Error> {
     let mut spans_by_monitor: HashMap<Uuid, Vec<ReportTimelineSpan>> = HashMap::new();
     if all_monitor_ids.is_empty() {
@@ -1675,14 +1715,15 @@ async fn load_report_monitor_timelines(
         let starts_at: DateTime<Utc> = tr.try_get("clampedStart")?;
         let ends_at: DateTime<Utc> = tr.try_get("clampedEnd")?;
         if ends_at > starts_at {
+            let parts = counted.parts_of((starts_at, ends_at));
             spans_by_monitor
                 .entry(monitor_id)
                 .or_default()
-                .push(ReportTimelineSpan {
+                .extend(parts.map(|(starts_at, ends_at)| ReportTimelineSpan {
                     status_id,
                     starts_at,
                     ends_at,
-                });
+                }));
         }
     }
     Ok(spans_by_monitor)
@@ -1881,6 +1922,8 @@ pub(super) struct StatusPageReportTemplateInput<'a> {
     pub(super) translator: &'a ServerTranslator,
     pub(super) period: &'a StatusPageReportPeriodTexts,
     pub(super) report_timezone: &'a str,
+    /// The time zone of the service hours it is measured over; `None` around the clock.
+    pub(super) service_hours_timezone: Option<&'a str>,
     pub(super) average_uptime_percent: &'a str,
     pub(super) total_downtime_in_hours_and_minutes: &'a str,
     pub(super) total_incidents: i64,
@@ -1898,6 +1941,7 @@ pub(super) fn build_status_page_report_template_vars(
         translator,
         period,
         report_timezone,
+        service_hours_timezone,
         average_uptime_percent,
         total_downtime_in_hours_and_minutes,
         total_incidents,
@@ -1942,6 +1986,7 @@ pub(super) fn build_status_page_report_template_vars(
             "reportStartDate": period.start_date,
             "reportEndDate": period.end_date,
             "reportTimezone": report_timezone,
+            "serviceHoursTimezone": service_hours_timezone,
             "totalDowntimeInHoursAndMinutes": total_downtime_in_hours_and_minutes,
             "totalIncidents": total_incidents,
             "totalResources": total_resources,

@@ -14,12 +14,19 @@ import React, { FunctionComponent, ReactElement } from "react";
  * One folded column's value, and its column's name: heard by a screen
  * reader before the value, and shown before it too where the value does
  * not say what it is by itself (a time among times: "Last match 2 hours
- * ago" under "5 minutes ago").
+ * ago" under "5 minutes ago"). None for a value that says it in its own
+ * words ("Created Oct 14 by Ada Lovelace").
  */
 export interface TableFoldedValue {
-  title: string;
+  title?: string | undefined;
   content: React.ReactNode;
   isTitleShown?: boolean | undefined;
+  /*
+   * As wide as the column is without it, however long its words are: a
+   * column that folds before the others (Column.foldsFirst) takes no room
+   * from them here either.
+   */
+  isWidthTheColumns?: boolean | undefined;
 }
 
 /*
@@ -112,10 +119,9 @@ export const TABLE_FOLDED_MAIN_ALIGNED_AS_THE_PAGE_CLASS_NAMES: Record<
 };
 
 /*
- * What a cell draws while its value is still on its way (OwnersCell's
- * "Loading..."): folded under another value, it draws no line, so the rows
- * of a list do not grow by a line of "Loading..." each and shrink back as
- * the owners come in.
+ * What a cell draws while its value is still on its way (OwnersCell's bar):
+ * folded under another value, it draws no line, so the rows of a list do not
+ * grow by a line each and shrink back as the owners come in.
  */
 export const TABLE_VALUE_LOADING_ATTRIBUTE: string = "data-table-loading";
 
@@ -127,7 +133,23 @@ export const TABLE_VALUE_LOADING_ATTRIBUTE: string = "data-table-loading";
  * words wrap rather than widen the column it is folded into.
  */
 export const TABLE_FOLDED_VALUE_CLASS_NAME: string =
-  "min-w-0 whitespace-normal text-gray-500 [&:has(>div>[data-testid=table-empty-value]:only-child)]:hidden [&:has(>div:empty)]:hidden [&:has(>div>[data-table-loading]:only-child)]:hidden";
+  "whitespace-normal text-gray-500 [&:has(>div>[data-testid=table-empty-value]:only-child)]:hidden [&:has(>div:empty)]:hidden [&:has(>div>[data-table-loading]:only-child)]:hidden";
+
+/*
+ * A value that never widens the column it is folded into
+ * (TableFoldedValue.isWidthTheColumns). Its words count for nothing in the
+ * column's width but 4rem, a short word: in German, where "Bestätigt" is a
+ * narrow pill, a name under it made the State column 43px wider and the
+ * alerts list scroll. They are a size smaller, so that most names still are
+ * one line under the narrowest of pills, and the box is a container, so a
+ * value may leave its decoration out there (AcknowledgedBy's picture).
+ *
+ * The 4rem are what the column is asked for, not a least width of the box:
+ * a table that scrolls all the same squeezes a name's column to 51px, and a
+ * box wider than its column had its words cut off mid-letter there.
+ */
+export const TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME: string =
+  "text-xs leading-6 [container-type:inline-size] [contain-intrinsic-inline-size:4rem]";
 
 // The column's name shown before a value that does not say what it is.
 export const TABLE_FOLDED_VALUE_TITLE_CLASS_NAME: string =
@@ -211,17 +233,21 @@ const TableFoldedValues: FunctionComponent<ComponentProps> = (
         {props.main}
       </div>
       {values.map((value: TableFoldedValue, index: number): ReactElement => {
-        const title: string =
+        const title: string | undefined =
           translator.translateText(value.title) || value.title;
 
         return (
           <div
-            key={`${value.title}-${index}`}
-            className={TABLE_FOLDED_VALUE_CLASS_NAME}
+            key={`${value.title || ""}-${index}`}
+            className={`${TABLE_FOLDED_VALUE_CLASS_NAME} ${
+              value.isWidthTheColumns
+                ? TABLE_FOLDED_VALUE_WIDTH_THE_COLUMNS_CLASS_NAME
+                : "min-w-0"
+            }`}
             data-testid={TABLE_FOLDED_VALUE_TEST_ID}
             {...shrinkable}
           >
-            {value.isTitleShown ? (
+            {title && value.isTitleShown ? (
               <>
                 <span
                   className={TABLE_FOLDED_VALUE_TITLE_CLASS_NAME}
@@ -239,10 +265,12 @@ const TableFoldedValues: FunctionComponent<ComponentProps> = (
                  */}
                 <wbr data-testid={TABLE_FOLDED_VALUE_BREAK_TEST_ID} />
               </>
-            ) : (
+            ) : title ? (
               <span className="sr-only">{title}</span>
+            ) : (
+              <></>
             )}
-            <div className={value.isTitleShown ? "inline" : "min-w-0"}>
+            <div className={title && value.isTitleShown ? "inline" : "min-w-0"}>
               {value.content}
             </div>
           </div>

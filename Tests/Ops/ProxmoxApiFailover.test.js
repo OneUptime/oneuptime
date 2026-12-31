@@ -586,7 +586,9 @@ describe("pve-api-failover's script, run against a stand-in cluster", () => {
     expect(run.lines).toContain(
       'Skipping "bad/host": not a host name or address.',
     );
-    expect(run.lines).toContain('Skipping "$(touch": not a host name or address.');
+    expect(run.lines).toContain(
+      'Skipping "$(touch": not a host name or address.',
+    );
     expect(urlsOf(run)).toEqual([
       "https://pve1.lab:8443/api2/json/version",
       "https://[fd00::2]:8006/api2/json/version",

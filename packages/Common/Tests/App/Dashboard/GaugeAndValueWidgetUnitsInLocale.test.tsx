@@ -1,3 +1,4 @@
+// UX rule: Docs/ux/README.md#in-every-language
 import "@testing-library/jest-dom";
 import {
   afterAll,
@@ -56,6 +57,7 @@ const HOURS: number = 6.91 * 3600;
 const baseGaugeProps: GaugeWidgetViewProps = {
   widthInPx: 400,
   heightInPx: 260,
+  isEditMode: false,
   componentId: "gauge-units-in-locale",
   isLoading: false,
   hasEverLoaded: true,
@@ -233,6 +235,20 @@ describe("a Gauge on a span of time", () => {
     renderGauge();
 
     expect(gaugeCentre()).toEqual({ value: "6.91", unit: "小时", gap: "0" });
+  });
+
+  // "Open" is a button's word in the locale, "Öffnen": 12 tickets are not that.
+  test("a unit someone typed stays as typed on a German board (#22102)", async () => {
+    await inLanguage("de");
+    renderGauge({
+      value: 12,
+      rawUnit: "Open",
+      isUnitTyped: true,
+      maxValue: 20,
+    });
+
+    expect(gaugeCentre()).toEqual({ value: "12", unit: "Open", gap: "0.15em" });
+    expect(gaugeBounds()).toEqual(["0\u00A0Open", "20\u00A0Open"]);
   });
 
   test("the gauge follows the reader when they change language", async () => {

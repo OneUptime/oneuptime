@@ -201,7 +201,7 @@ const PodmanHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.QueueList}
+          icon={IconProp.Bolt}
         />
         <SideMenuItem
           link={{
@@ -211,7 +211,7 @@ const PodmanHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Automation}
+          icon={IconProp.Brain}
         />
       </SideMenuSection>
 
@@ -224,7 +224,7 @@ const PodmanHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.ChartBar}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -418,7 +418,7 @@ const PodmanHostSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

@@ -73,7 +73,7 @@ OneUptime एक एडमिन कुंजी से आपके OpenAI स�
 :::steps
 ### OpenAI एडमिन कुंजी बनाएँ
 
-OpenAI के डैशबोर्ड में Settings, Organization, Admin keys खोलें और एक कुंजी बनाएँ। यह सिर्फ़ संगठन के मालिक कर सकते हैं। यह `sk-admin-` से शुरू होती है।
+OpenAI के डैशबोर्ड में Settings, Organization, Admin keys खोलें और एक कुंजी बनाएँ। यह सिर्फ़ संगठन के स्वामी कर सकते हैं। यह `sk-admin-` से शुरू होती है।
 
 ### OpenAI कनेक्ट करें
 

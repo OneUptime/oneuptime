@@ -8,6 +8,7 @@ OneUptime alarmiert Menschen auf ihrem Telefon über die mobile App **OneUptime 
 - [Den Stummmodus durchbrechen](#kritische-bereitschaftsalarme-stummmodus-durchbrechen): Bereitschaftsalarme auf einem stummgeschalteten Telefon hörbar machen.
 - [Pushes beheben, die nie ankommen](#fehlerbehebung): Was jeder Fehler von Expo bedeutet.
 - [Push ausschalten](#push-für-den-ganzen-server-ausschalten): Nichts über Expo, das Relay oder Browser senden.
+- [Telefone ohne Google alarmieren](#push-ohne-internetzugang-mit-unifiedpush): Über eine Push-App wie ntfy, in Ihrem eigenen Netzwerk.
 :::
 
 ## So funktioniert es
@@ -101,8 +102,9 @@ Setzen Sie `vapid.privateKey` oder `vapid.existingSecret.name`, nicht beides: Da
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | Direkter mobiler Push, wenn `EXPO_ACCESS_TOKEN` gesetzt ist. |
 | OneUptime → Push-Dienst des Browsers | Der HTTPS-Endpunkt aus dem Push-Abonnement des Browsers | HTTPS / normalerweise TCP 443 | Web Push. |
 | Mobile App oder Browser → OneUptime | Ihr OneUptime-Hostname | HTTPS / TCP 443 | Anmelden, das Gerät registrieren und Benachrichtigungslinks öffnen. |
+| OneUptime und die Telefone → Ihr Push-Server für UnifiedPush | Die Adresse des Push-Servers, den Sie betreiben | HTTPS oder HTTP / der Port des Push-Servers | Push an Android-Telefone über UnifiedPush. |
 
-Wenn Sie `PUSH_NOTIFICATION_RELAY_URL` ändern, erlauben Sie dessen Ziel-Hostnamen und den konfigurierten Port. Ein eigenes Relay muss die Relay-API von OneUptime implementieren. Diese Standards und das Umschalten zwischen Relay und direkter Zustellung sind in [der Konfiguration von OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) und [im Push-Dienst](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) definiert. Direkte Expo-Anfragen nutzen den Endpunkt, der in [der Sende-Anleitung von Expo](https://docs.expo.dev/push-notifications/sending-notifications/) dokumentiert ist. OneUptime liest Zustellbelege beim Relay unter derselben Adresse, mit `/receipts` statt `/send`. Ein Relay ohne diese Route stellt Pushes trotzdem zu; ein Gerät, dessen App entfernt wurde, fällt dann erst auf, wenn ein späterer Push an das Gerät abgelehnt wird.
+Wenn Sie `PUSH_NOTIFICATION_RELAY_URL` ändern, erlauben Sie dessen Ziel-Hostnamen und den konfigurierten Port. Ein eigenes Relay muss die Relay-API von OneUptime implementieren. Diese Standards und das Umschalten zwischen Relay und direkter Zustellung sind in [der Konfiguration von OneUptime](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) und [im Push-Dienst](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs) definiert. Direkte Expo-Anfragen nutzen den Endpunkt, der in [der Sende-Anleitung von Expo](https://docs.expo.dev/push-notifications/sending-notifications/) dokumentiert ist. OneUptime liest Zustellbelege beim Relay unter derselben Adresse, mit `/receipts` statt `/send`. Ein Relay ohne diese Route stellt Pushes trotzdem zu; ein Gerät, dessen App entfernt wurde, fällt dann erst auf, wenn ein späterer Push an das Gerät abgelehnt wird.
 
 Ein selbst gehosteter OneUptime-Server leitet Pushes für andere Server nur mit `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` und einem eigenen `EXPO_ACCESS_TOKEN` weiter; ohne diese Einstellung antwortet er unter dieser Adresse mit 404. Schalten Sie sie nur auf dem Server ein, über den Ihre anderen OneUptime-Server senden, und lassen Sie nur diese Server diese Adresse erreichen.
 
@@ -130,12 +132,12 @@ Darf nichts Ihr Netzwerk über Expo, das Push-Relay oder den Push-Dienst eines B
 
 Solange Push ausgeschaltet ist:
 
-- In keinem Projekt wird etwas an Telefone oder Browser gepusht.
-- Kein Gerät kann registriert werden. Der Tab **Push-Benachrichtigungen** unter **Benutzereinstellungen > Benachrichtigungsmethoden** zeigt jeder Person an, dass Push ausgeschaltet ist, und Bereitschaftsregeln bieten keine Push-Geräte an.
+- In keinem Projekt wird etwas an Telefone oder Browser gepusht. Das gilt auch für Telefone, die ihre Alarme über [UnifiedPush](#push-ohne-internetzugang-mit-unifiedpush) bekommen.
+- Kein Gerät kann registriert werden. Der Tab **Push-Benachrichtigungen** unter **Benutzereinstellungen > Benachrichtigungsmethoden** zeigt jeder Person an, dass Push ausgeschaltet ist, und „Wie ich erreichbar bin“ bietet keine Push-Geräte an.
 - Ein Alarm über eine Push-Regel wird nicht gesendet. Im Bereitschaftsprotokoll der Person steht `Push notification not sent: Push notifications are turned off on this server.`
 - Die Einsatzbereitschaft zählt Push-Geräte als unbrauchbar, und der Rückfall überspringt sie. Wer als einzige verifizierte Methode ein Push-Gerät hat, erscheint als nicht erreichbar.
 
-Um Menschen weiterhin auf ihrem Telefon zu erreichen, fügen Sie einen [benutzerdefinierten Kanal](/docs/self-hosted/custom-notification-channels) für Ihre eigene App oder Ihr eigenes Gateway hinzu. Jeder OneUptime-Server liest den Schalter innerhalb von 10 Sekunden nach einer Änderung neu ein. Wird Push wieder eingeschaltet, registrieren sich die Geräte erneut: aus der mobilen App bei deren nächstem Start oder aus dem Browser. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+Um Menschen weiterhin auf ihrem Telefon zu erreichen, fügen Sie einen [benutzerdefinierten Kanal](/docs/self-hosted/custom-notification-channels) für Ihre eigene App oder Ihr eigenes Gateway hinzu. Jeder OneUptime-Server liest den Schalter innerhalb von 10 Sekunden nach einer Änderung neu ein. Wird Push wieder eingeschaltet, registrieren sich die Geräte erneut: aus der mobilen App bei deren nächstem Start oder aus dem Browser. Die benutzerdefinierten Kanäle der Enterprise Edition unterstützen sowohl HTTP-Webhooks als auch direkt [MQTT-Broker](/docs/self-hosted/custom-notification-channels#mqtt-broker-als-transport), um Pushes ohne Internetzugang an Mobilgeräte zuzustellen.
 
 ## Kritische Bereitschaftsalarme (Stummmodus durchbrechen)
 
@@ -187,24 +189,34 @@ Bei einem Build ohne das Entitlement zeigt iOS weder eine Abfrage noch einen Sch
 @tab Android
 Android kennt keinen Genehmigungsschritt beim Hersteller, aber die Umgehung von „Nicht stören“ gewährt der Benutzer auf einem Systembildschirm statt über eine Abfrage in der App. Wenn eine Person die Einstellung einschaltet, öffnet die App für sie **Settings > Notifications > Do Not Disturb access** und prüft erneut, wenn sie zurückkehrt.
 
-Zwei Mechanismen wirken hier, und sie decken unterschiedliche Fälle ab:
+In Versionen nach 1.8.0 spielt die App einen kritischen Alarm wie einen **Wecker** ab, in der Weckerlautstärke des Telefons. Ob man ihn hört, hängt davon ab, wie das Telefon stummgeschaltet wurde:
 
-- Jeder kritische Benachrichtigungskanal – `oncall_critical` und einer für jeden Alarmton – fordert `bypassDnd` an, was „Nicht stören“ abdeckt und den oben beschriebenen Zugriff braucht.
-- Dieselben Kanäle nutzen den Audiostream **Wecker**, der auf einem Telefon hörbar ist, dessen Klingelton nur stummgeschaltet ist. Diese Hälfte braucht gar keine Berechtigung.
+| Das Telefon steht auf | Die meisten Android-Telefone | Samsung-Telefone |
+| --- | --- | --- |
+| „Nicht stören“ oder einem Modus, der es einschaltet | Klingelt | Klingelt, wenn das Telefon auf „Ton“ steht |
+| „Vibrieren“ oder „Lautlos“ | Klingelt | Bleibt still |
+| „Nicht stören“, das auch Wecker stummschaltet | Bleibt womöglich still | Bleibt womöglich still |
 
-Android friert die Einstellungen eines Kanals ein, wenn der Kanal zum ersten Mal angelegt wird; sie lassen sich also nicht durch ein App-Update ändern – nur durch eine neue Kanal-ID.
+- **Samsung**: Auf „Vibrieren“ und auf „Lautlos“ spielt das Telefon überhaupt keinen Benachrichtigungston ab, also klingelt kein Alarm. Lassen Sie es für eine ruhige Nacht auf „Ton“ und schalten Sie „Nicht stören“ oder einen Modus wie „Schlafen“ ein.
+- **„Nicht stören“** lässt Wecker durch, sofern sie dort niemand ausgeschaltet hat. Wo sie ausgeschaltet sind, klingelt ein Alarm mit dem oben beschriebenen Zugriff trotzdem, solange das Telefon auf „Ton“ steht und der Modus keine eigene Liste erlaubter Apps führt.
+
+Der Einstellungsbildschirm der App sagt, wenn etwas auf dem Telefon einen Alarm still halten würde, und was dagegen zu tun ist. Bis einschließlich Version 1.8.0 klingelt ein kritischer Alarm nur durch „Nicht stören“ hindurch und bleibt auf „Vibrieren“ und auf „Lautlos“ auf jedem Telefon still.
+
+Der Server muss dafür nicht aktualisiert werden. Er nennt wie bisher den Benachrichtigungskanal `oncall_critical` oder den des gewählten Alarmtons, und die App spielt den Alarm auf dem Weckerkanal ab, den sie dafür führt. Android friert den Ton eines Kanals ein, wenn der Kanal zum ersten Mal angelegt wird; deshalb bringt das Update neue Kanäle mit und behält die Wichtigkeit, die Vibration und den Ton, die jemand für die alten gewählt hatte.
 :::
 
-Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** eine Testbenachrichtigung an das Gerät. Hat das Gerät kritische Warnungen aktiviert, wird auch der Test als kritische Warnung gesendet – schalten Sie das Telefon also zuerst stumm, dann hören Sie, ob eine echte Warnung Sie erreichen würde. Dieselbe Liste zeigt für jedes Gerät, ob kritische Warnungen eingeschaltet sind, und für ein Telefon, bei dem sie aus sind, wie man sie einschaltet.
+Um zu prüfen, ob es funktioniert, senden Sie unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** eine Testbenachrichtigung an das Gerät. Hat das Gerät kritische Warnungen aktiviert, wird auch der Test als kritische Warnung gesendet – schalten Sie das Telefon also zuerst so stumm, wie es nachts ist, dann hören Sie, ob eine echte Warnung Sie erreichen würde. Dieselbe Liste zeigt für jedes Gerät, ob kritische Warnungen eingeschaltet sind, und für ein Telefon, bei dem sie aus sind, wie man sie einschaltet.
 
 ### Den Alarmton wählen
 
 Ein kritischer Alarm spielt den eigenen Ton des Telefons für kritische Warnungen, es sei denn, die Person wählt einen anderen. In der App bietet **Settings > Notifications > Alarm Sound**, sichtbar, sobald Critical On-Call Alerts eingeschaltet ist, fünf lautere Alarmtöne, die zum Wecken gemacht sind: Klaxon, Siren, Digital alarm, Smoke alarm und Rising alarm, der leise beginnt und immer lauter wird. Jeder lässt sich vor der Auswahl anhören. Die Wahl gehört zum Gerät und wird in `UserPush.criticalAlertSound` gespeichert, und auch die Testbenachrichtigung spielt sie ab.
 
 - **iOS**: Der Alarm nennt den Ton, und iOS spielt ihn aus der App trotz Stummmodus ab, in der Lautstärke, die auf demselben Bildschirm gewählt ist: 25 %, 50 %, 75 % oder 100 %, die Voreinstellung. Die Lautstärke wird in `UserPush.criticalAlertVolume` gespeichert.
-- **Android**: Jeder Alarmton hat einen eigenen Benachrichtigungskanal (`oncall_critical_klaxon`, `oncall_critical_siren` und so weiter), weil Android den Ton eines Kanals festlegt, wenn der Kanal angelegt wird. Der Server sendet den Alarm auf dem Kanal des gewählten Alarmtons, und er erklingt in der Weckerlautstärke des Telefons.
+- **Android**: Jeder Alarmton hat einen eigenen Benachrichtigungskanal, weil Android den Ton eines Kanals festlegt, wenn der Kanal angelegt wird. Der Server nennt den Kanal des gewählten Alarmtons (`oncall_critical_klaxon`, `oncall_critical_siren` und so weiter), und der Alarm erklingt in der Weckerlautstärke des Telefons.
 
 Ein Gerät behält den Systemton, bis darauf eine Version der App läuft, die die Auswahl anbietet; so bekommt eine ältere App nie einen Alarmton geschickt, den sie nicht hat.
+
+Unter Android lässt **Ring Until Answered** unter Alarm Sound in Versionen nach 1.8.0 einen kritischen Alarm klingeln, bis die Person ihn öffnet oder wegwischt, höchstens 10 Minuten lang. Es ist ausgeschaltet, bis die Person es einschaltet, und die Wahl bleibt auf dem Telefon: Der Server sendet den Alarm wie bisher. iOS spielt den Ton eines Alarms einmal ab.
 
 ### Einen Alarm bis zur Bestätigung wiederholen
 
@@ -231,7 +243,9 @@ Eine Push-Regel kann ihre Warnung erneut senden, bis jemand ihn bestätigt. Unte
 - Prüfen Sie, ob der Schalter für **dieses** Gerät an ist – die Einstellung gilt pro Gerät, und eine Neuinstallation oder ein neues, von Grund auf eingerichtetes Telefon erzeugt eine neue Geräteregistrierung (ein Telefon, das aus einem Backup des alten eingerichtet wurde, übernimmt die Registrierung des alten Telefons, sobald dieses keine Benachrichtigungen mehr empfängt, mit der Einstellung, die die App hatte)
 - Prüfen Sie die Bereitschaftsregel für diesen Schweregrad unter **Benutzereinstellungen > Wie ich erreichbar bin**: Eine Push-Regel auf „Normal“ folgt den Toneinstellungen des Telefons, egal was der Schalter des Geräts sagt
 - **iOS**: Bestätigen Sie, dass der Build Apples Entitlement für kritische Warnungen trägt (siehe oben) und dass Critical Alerts unter iOS Settings > Notifications > OneUptime On-Call erlaubt ist
-- **Android**: Bestätigen Sie, dass die App unter Settings > Notifications > Do Not Disturb access Zugriff auf „Nicht stören“ hat
+- **Android**: Aktualisieren Sie OneUptime On-Call. Bis einschließlich Version 1.8.0 bleibt ein kritischer Alarm auf einem Telefon still, das auf Vibrieren oder Lautlos steht, egal was in der App eingestellt ist
+- **Samsung**: Lassen Sie das Telefon auf „Ton“. Auf „Vibrieren“ und auf „Lautlos“ spielt es überhaupt keinen Benachrichtigungston ab, egal was in der App eingestellt ist; „Nicht stören“ oder ein Modus wie „Schlafen“ hält die Nacht ruhig und lässt Alarme klingeln
+- **Android**: Bestätigen Sie, dass die App unter Settings > Notifications > Do Not Disturb access Zugriff auf „Nicht stören“ hat und dass Wecker in „Nicht stören“ und in jedem Modus, der es einschaltet, erlaubt sind
 - **Android**: Wenn Sie einen Alarmton gewählt haben, muss auch dessen eigener Benachrichtigungskanal „Nicht stören“ übersteuern dürfen; der Bildschirm Alarm Sound der App sagt, wenn das nicht so ist
 - Der Einstellungsbildschirm sagt, was davon fehlt; er liest den aktuellen Zustand vom Betriebssystem zurück, statt dem zu vertrauen, was die App zuletzt angefordert hat, und teilt dem Server mit, was er vorfindet
 
@@ -260,18 +274,28 @@ Wenn nichts davon hilft, schreiben Sie uns an [hello@oneuptime.com](mailto:hello
 
 Das Admin Dashboard meldet, dass Push fehlschlägt, wenn die eigenen Push-Benachrichtigungen des Servers nicht mehr versendet werden: Das Push-Relay, Expo Push oder Web Push hat sie abgelehnt oder war nicht erreichbar. Es meldet das auch, wenn eine Zustellbestätigung sagt, dass Apple oder Google die Push-Zugangsdaten abgelehnt hat, obwohl Expo die Pushes weiter annimmt. Es nennt, seit wann, und was geantwortet wurde oder was zu tun ist. Ein Push, den ein einzelnes Gerät abgelehnt hat, etwa an eine deinstallierte App, zählt nicht. Sobald wieder ein Push versendet wird, gilt Push als funktionierend; nach abgelehnten Zugangsdaten erst, wenn eine Zustellbestätigung sagt, dass ein Push an diese Art von Telefon, iPhone oder Android, zugestellt wurde, etwa 15 Minuten nach dem Senden. Senden Sie einen Test-Push, um es zu prüfen.
 
-## Air-Gapped Push with UnifiedPush
+## Push ohne Internetzugang mit UnifiedPush
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+Web Push im Browser (VAPID) läuft weiterhin über die Push-Server der Browserhersteller in der Cloud (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com` und `notify.windows.com`), funktioniert also nicht ohne Internetzugang.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Ein Android-Telefon ohne Google Play Services oder in einem Netzwerk ohne Weg ins Internet kann seine Alarme stattdessen über [UnifiedPush](https://unifiedpush.org) bekommen. Eine Push-App auf dem Telefon, etwa [ntfy](https://docs.ntfy.sh), übernimmt die Arbeit von Googles Push-Dienst: Sie hält die Verbindung zu einem Push-Server, den Sie selbst betreiben, und OneUptime sendet die Alarme an diesen Server. Das Telefon braucht eine Version von OneUptime On-Call, die neuer als 1.8.0 ist.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. Betreiben Sie einen Push-Server, etwa ein selbst gehostetes `ntfy`, den OneUptime und die Telefone erreichen. Tragen Sie in dessen `visitor-request-limit-exempt-hosts` Ihren OneUptime-Server ein, damit der Push-Server viele Alarme auf einmal annimmt.
+2. Ist der Zugriff auf Ihren `ntfy`-Server beschränkt, lassen Sie alle in die Themen schreiben, die er für UnifiedPush nutzt: `ntfy access '*' 'up*' write-only`. Legen Sie für die Telefone einen Benutzer an, der sie lesen darf: `ntfy user add phones` und `ntfy access phones 'up*' read-only`.
+3. Hat der Push-Server eine private Adresse, erlauben Sie OneUptime, dorthin zu senden: `webhooks.allowPrivateNetwork: true` in Helm oder `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose. Stammt sein Zertifikat von Ihrer eigenen Zertifizierungsstelle, setzen Sie auch `ssl.trustedCaBundle` oder `TRUSTED_CA_CERTIFICATES_FILE`.
+4. Installieren Sie auf jedem Telefon die App `ntfy` und öffnen Sie sie einmal. Machen Sie in ihren Einstellungen Ihren Server zum Standardserver und fügen Sie dort den Benutzer hinzu, wenn der Zugriff beschränkt ist. Schalten Sie die Akkuoptimierung für die App aus.
+5. Installieren Sie OneUptime On-Call, melden Sie sich an und erlauben Sie Benachrichtigungen. Auf einem Telefon ohne Googles Push-Dienst meldet sich die App von selbst bei der Push-App an. Ein Telefon, das Googles Push-Dienst hat, ihn aber nicht erreicht, braucht die App in der Variante ohne Google: `EXPO_ANDROID_DEGOOGLED=true`, siehe `packages/MobileApp/RELEASING.md`.
+6. Schließen Sie die App und senden Sie dem Telefon unter **Benutzereinstellungen > Benachrichtigungsmethoden > Push-Benachrichtigungen** mit **Testbenachrichtigung** einen Test.
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+Alarme sehen aus und klingeln wie über Google, mit kritischen Warnungen und mit Schaltflächen zum Bestätigen und Eskalieren. Ein OneUptime-Server bis einschließlich 19.0.0 sendet sie als gewöhnliche Benachrichtigungen ohne diese Schaltflächen. Nach einem Neustart bekommt ein Telefon erst wieder Alarme, wenn es einmal entsperrt wurde.
+
+Jeder Alarm ist für das Telefon verschlüsselt, an das er geht (RFC 8291, `aes128gcm`). Push-Server und Push-App können ihn also nicht lesen. OneUptime sendet keinen VAPID-Schlüssel; ein Push-Server, der einen verlangt, lässt sich nicht verwenden.
+
+Antwortet der Push-Server mit HTTP `404` oder `410`, markiert OneUptime das Gerät als eines, das keine Benachrichtigungen empfängt, und behält seine Bereitschaftsregeln. Wird die Push-App entfernt oder beendet sie die Anmeldung des Telefons, zeigt das Telefon eine Benachrichtigung, dass Alarme es nicht mehr erreichen und was zu tun ist.
+
+Für Umgebungen, die plattformübergreifende mobile Laufzeitumgebungen ganz verbieten, kombinieren Sie die [benutzerdefinierten Benachrichtigungskanäle](/docs/self-hosted/custom-notification-channels#mqtt-broker-als-transport) der Enterprise Edition über MQTT mit der [Vorlage Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) in reinem Kotlin, oder verwenden Sie ein internes [SMS- und Anruf-Gateway](/docs/self-hosted/sms-and-call-gateway).
 
 ## Nächste Schritte
 

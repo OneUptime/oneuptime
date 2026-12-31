@@ -214,7 +214,8 @@ describe("a refused action on an insight that is gone, on the insight's page", (
     LANGUAGES.flatMap((language: string): Array<[string, string]> => {
       return [
         [language, "Confirm"],
-        [language, "Dismiss"],
+        // The answer's own key, worded as the status it leaves (#22202).
+        [language, "Dismiss (turn down)"],
         [language, "Resolve"],
       ];
     }),

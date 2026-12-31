@@ -50,6 +50,8 @@ flowchart TB
 
 Una regla no puede activarse hasta que el SLO tenga una ventana larga completa de historial de supervisión: si no, la primera comprobación fallida de un monitor, dividida entre unos pocos minutos de historial, daría una tasa de consumo enorme. Así que un SLO nuevo no puede activar su regla **Fast burn** durante su primera hora, ni su regla **Slow burn** durante las seis primeras, ni su regla **Slow leak** durante sus tres primeros días. Si más adelante un SLO deja de tener tanto historial, por ejemplo después de cambiar sus monitores por otros nuevos, la regla resuelve lo que tiene abierto en lugar de dejarlo colgado. Una regla tampoco se activa mientras alguno de los monitores del SLO esté en un mantenimiento programado: consulta [Mantenimiento programado](#mantenimiento-programado).
 
+En un SLO con [horario de servicio](/docs/slo/introduction#horario-de-servicio), ambas ventanas contienen solo horas de servicio. Con un horario de 09:00 a 17:00, la ventana de 6 horas a las 10:00 de un martes llega hasta las 12:00 del lunes. Fuera del horario de servicio las ventanas se quedan quietas: una regla no genera nada nuevo, y lo que tiene abierto sigue abierto hasta el siguiente horario de servicio.
+
 ## Reglas predeterminadas
 
 Cada SLO nuevo recibe tres reglas de tasa de consumo. Para una ventana de 30 días:

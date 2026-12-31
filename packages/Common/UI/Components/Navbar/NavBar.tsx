@@ -14,6 +14,7 @@ import NavBarItem from "./NavBarItem";
 import NavBarOfItems from "./NavBarOfItems";
 import NavBarMenuModal from "./NavBarMenuModal";
 import NavBarMobileMenu from "./NavBarMobileMenu";
+import NavBarRecordName, { NavBarPhoneItem } from "./NavBarRecordName";
 import { isMoreMenuItemActive } from "./NavBarMenuCatalog";
 import {
   doesMenuShowRecentProducts,
@@ -24,6 +25,7 @@ import Button, { ButtonStyleType } from "../Button/Button";
 import Navigation from "../../Utils/Navigation";
 import useComponentOutsideClick from "../../Types/UseComponentOutsideClick";
 import useTranslateValue from "../../Utils/Translation";
+import useIsBelowWidth from "../../Utils/UseIsBelowWidth";
 import Icon, { ThickProp } from "../Icon/Icon";
 
 /*
@@ -317,7 +319,8 @@ const Navbar: FunctionComponent<ComponentProps> = (
    * says after it (WAI-ARIA's landmark naming).
    */
   const mainMenuName: string = translateString("Main menu") || "Main menu";
-  const [isMobile, setIsMobile] = useState<boolean>(false);
+  // Known as the page is first drawn: a phone's has its bar at once.
+  const isMobile: boolean = useIsBelowWidth(PHONE_MENU_BELOW_WIDTH_IN_PX);
   const [isMobileMenuVisible, setIsMobileMenuVisible] =
     useState<boolean>(false);
   const [isMoreMenuVisible, setIsMoreMenuVisible] = useState<boolean>(false);
@@ -395,20 +398,6 @@ const Navbar: FunctionComponent<ComponentProps> = (
       onMenuOpenRef.current?.();
     }
   }, [isMobileMenuOpen]);
-
-  // Check if we're on mobile
-  useEffect(() => {
-    const checkMobile: () => void = (): void => {
-      setIsMobile(window.innerWidth < PHONE_MENU_BELOW_WIDTH_IN_PX);
-    };
-
-    checkMobile();
-    window.addEventListener("resize", checkMobile);
-
-    return () => {
-      return window.removeEventListener("resize", checkMobile);
-    };
-  }, []);
 
   /*
    * The mobile menu is absolutely positioned inside a `sticky top-0` header, so
@@ -595,7 +584,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
         <div className="bg-white text-center justify-between py-2 mt-5">
           {/* Mobile: Show only active item and hamburger menu */}
           <div className="flex items-center justify-between w-full">
-            <NavBarItem
+            <NavBarPhoneItem
               id={activeItem.id}
               title={activeItem.title}
               isTitleTranslated={activeItem.isTitleTranslated}
@@ -605,7 +594,6 @@ const Navbar: FunctionComponent<ComponentProps> = (
               onClick={() => {
                 return setIsMobileMenuOpen(!isMobileMenuVisible);
               }}
-              isRenderedOnMobile={true}
             />
 
             {/*
@@ -701,7 +689,7 @@ const Navbar: FunctionComponent<ComponentProps> = (
       className={props.rightElement ? `flex justify-between items-center` : ""}
       aria-label={mainMenuName}
     >
-      <div data-testid="nav-children" className={className}>
+      <div data-testid="nav-children" className={`${className} min-w-0 flex-1`}>
         {/* Combined Home > Product breadcrumb */}
         <div className="flex items-center">
           {/* Home link */}
@@ -846,6 +834,9 @@ const Navbar: FunctionComponent<ComponentProps> = (
             />
           );
         })}
+
+        {/* Whose page it is, once the page's title has scrolled away. */}
+        <NavBarRecordName />
       </div>
 
       {props.rightElement && (

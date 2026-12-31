@@ -20,6 +20,8 @@ const CODE_CHANGED_MESSAGE: &str =
 /// id is somebody's.
 async fn own_channel(
     state: &CoreDomainState,
+    headers: &HeaderMap,
+    props: &InteractionProps,
     payload: &Map<String, Value>,
     user: &str,
 ) -> Result<TelegramChannelRecord, DomainError> {
@@ -39,7 +41,11 @@ async fn own_channel(
         .store
         .is_active_project_member(&channel.project_id, user)
         .await?;
-    is_member.then_some(channel).ok_or_else(not_found)
+    if !is_member {
+        return Err(not_found());
+    }
+    assert_project_standing_for_member(state, headers, props, &channel.project_id, user).await?;
+    Ok(channel)
 }
 
 /// Gives a row that still waits for its chat a new code, in place of the one it was read with.
@@ -91,7 +97,7 @@ pub(super) async fn telegram_verification_info(
     )
     .await?;
     let user = assert_authenticated_user(&props)?;
-    let channel = own_channel(&state, &payload, &user).await?;
+    let channel = own_channel(&state, &headers, &props, &payload, &user).await?;
     let settings = state.store.get_global_config().await?;
     let bot = settings
         .telegram_bot_username
@@ -152,7 +158,7 @@ pub(super) async fn telegram_resend_verification_code(
         &client_ip(&state, &headers, peer),
     )
     .await?;
-    let channel = own_channel(&state, &payload, &user).await?;
+    let channel = own_channel(&state, &headers, &props, &payload, &user).await?;
     // The code says when it was issued. One from the future has expired, and may be replaced at
     // once.
     let now_ms = state.now_ms();

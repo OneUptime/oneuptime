@@ -75,7 +75,7 @@ sequenceDiagram
 
 스크립트는 `async` 함수의 본문입니다. `page` 는 이미 열려 있는 Playwright 호환 페이지입니다. 이를 조작하고, `return` 으로 결과를 반환하고, `throw` 로(또는 Playwright 호출이 타임아웃되게 해서) 실행을 실패시킵니다. 다음 예제는 로그인한 뒤 대시보드가 로드되는지 확인합니다.
 
-```javascript title="Synthetic monitor script"
+```javascript title="합성 모니터 스크립트"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 
@@ -120,7 +120,7 @@ return {
 
 `page.waitForNavigation(...)`, `page.setDefaultTimeout(...)`, `page.setDefaultNavigationTimeout(...)` 은 지원됩니다. `page.waitForEvent(...)` 는 `dialog`, `domcontentloaded`, `load`, `popup`, `request`, `requestfailed`, `requestfinished`, `response` 를 기다립니다. `page.evaluate()` 같은 메서드에 넘긴 평가 함수는 모니터링 대상 브라우저 페이지에서 실행되며, 프로브 프로세스에서는 실행되지 않습니다. 실행마다 최대 여덟 개의 페이지를 사용할 수 있습니다.
 
-브라우저 권한은 위치 정보와 알림으로 제한됩니다. 클립보드, 카메라, 마이크, MIDI, 로컬 글꼴 등 호스트 장치에 대한 권한은 모니터 스크립트에서 사용할 수 없습니다.
+브라우저 권한은 위치 정보와 알림으로 제한됩니다. 클립보드, 카메라, 마이크, MIDI, 로컬 글꼴 등 호스트 디바이스에 대한 권한은 모니터 스크립트에서 사용할 수 없습니다.
 
 ### 스크립트가 반환하는 것
 

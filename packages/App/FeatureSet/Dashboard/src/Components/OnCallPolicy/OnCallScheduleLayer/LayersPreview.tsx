@@ -1,4 +1,5 @@
 import ActiveOverridesCard from "./ActiveOverridesCard";
+import CalendarShiftTitle from "./CalendarShiftTitle";
 import { getCoverageWindowEnd } from "./CoverageWindow";
 import FinalScheduleSummary from "./FinalScheduleSummary";
 import OnCallHoursSuggestion, {
@@ -10,20 +11,21 @@ import PersonColors, {
   getSchedulePeople,
 } from "./LayerUserColors";
 import PersonColorScope, { useExtendedPersonColors } from "./PersonColorScope";
-import { getGlobalUserOverrideLock } from "../UserOverrides/GlobalUserOverrideLock";
+import ScheduleOverrideFormModal from "../UserOverrides/ScheduleOverrideFormModal";
 import UserOverrideFormModal, {
   UserOverrideEditTarget,
 } from "../UserOverrides/UserOverrideFormModal";
+import useScheduleOverrideScopes, {
+  ScheduleOverrideScopes,
+} from "../UserOverrides/UseScheduleOverrideScopes";
 import {
   OVERRIDE_EVENT_CLASS_NAME,
-  OVERRIDE_TITLE_MARKER,
   OverrideSummaryRow,
   buildOverrideEventTooltip,
   buildOverrideSummaryRows,
   buildPlainEventTooltip,
   describeOverrideScope,
   describeSubstituteCoverage,
-  formatOverrideEventTitle,
   formatUserLabel,
   getUserDisplayName,
 } from "./OverridePresentation";
@@ -51,8 +53,10 @@ import ScheduleShiftUtil, {
   ScheduleCoverageStatus,
 } from "Common/Types/OnCallDutyPolicy/ScheduleShiftUtil";
 import ScheduleTimelineLayout from "Common/Types/OnCallDutyPolicy/ScheduleTimelineLayout";
+import ShiftSeamUtil from "Common/Types/OnCallDutyPolicy/ShiftSeamUtil";
 import UserOverrideUtil, {
   OverrideEventMeta,
+  UserOverrideContext,
   UserOverrideRecord,
 } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import StartAndEndTime from "Common/Types/Time/StartAndEndTime";
@@ -69,10 +73,8 @@ import FieldLabelElement from "Common/UI/Components/Forms/Fields/FieldLabel";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
 import { PillTone } from "Common/UI/Components/Pill/PillTone";
 import LayeredPopover from "Common/UI/Components/Tooltip/LayeredPopover";
-import PermissionGate, { ModelAction } from "Common/UI/Utils/PermissionGate";
 import OnCallDutyPolicyScheduleLayer from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayer";
 import OnCallDutyPolicyScheduleLayerUser from "Common/Models/DatabaseModels/OnCallDutyPolicyScheduleLayerUser";
-import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import User from "Common/Models/DatabaseModels/User";
 import {
   PolicyContextState,
@@ -91,6 +93,7 @@ import React, {
   useRef,
   useState,
 } from "react";
+import { joinList } from "Common/UI/Utils/ListSeparator";
 import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -190,8 +193,8 @@ export interface ComponentProps {
   /*
    * The schedule being previewed. Used to discover which on-call policy (if
    * exactly one) escalates to it, so the preview applies the same set of user
-   * overrides the server does. Omit it and the preview falls back to global
-   * overrides only. See POLICY_CONTEXT below.
+   * overrides the server does: its own, and those of the one policy that pages
+   * it. Omit it and the preview falls back to global overrides only.
    */
   onCallDutyPolicyScheduleId?: ObjectID | undefined;
   /*
@@ -199,6 +202,11 @@ export interface ComponentProps {
    * just skipped on the layers above), so they are read again at once.
    */
   overridesRefreshKey?: number | undefined;
+  /*
+   * Where the reader may add an override from this schedule, on a page that
+   * asks for itself as well (the layers): the server is then asked once.
+   */
+  overrideScopes?: ScheduleOverrideScopes | undefined;
   /*
    * The holidays of the project's holiday calendars (#12639): a layer off on
    * a calendar's holidays covers nobody on them, and the layers below take
@@ -503,7 +511,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
   const overrideRecords: Array<UserOverrideRecord> = overrideResolution.records;
   const overrideUserInfo: Dictionary<UserInfo> =
     overrideResolution.userInfoById;
-  const policyContextIdString: string = overrideResolution.policyContextId;
+  const overrideContext: UserOverrideContext = overrideResolution.context;
   const policyNameById: Dictionary<string> = overrideResolution.policyNameById;
 
   /*
@@ -583,7 +591,8 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     for (const o of overrideRecords) {
       // A skip names nobody: whoever has the turn is on the roster already.
       const routeId: string = o.routeAlertsToUserId || "";
-      if (!routeId || seen.has(routeId)) {
+      // Somebody who is not a member of the project takes no turn either.
+      if (!routeId || o.isCoverNotAMember || seen.has(routeId)) {
         continue;
       }
       seen.add(routeId);
@@ -669,7 +678,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       calendarEndDate: windowEnd,
       layers: layerProps,
       overrides: overrideRecords,
-      currentOnCallDutyPolicyId: policyContextIdString || undefined,
+      ...overrideContext,
     }).events;
 
     /*
@@ -678,10 +687,15 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
      * the segment they are covering - and a shift only inherits metadata from
      * its first segment, so the merged block would silently lose the fact that
      * half of it is cover. See ScheduleShiftUtil.groupKeyByUserAndOverride.
+     *
+     * And on the minute, as the timeline, the emails and the phone read them
+     * (ShiftSeamUtil): the engine ends a shift one second before a layer above
+     * it takes over, and "Until 8:59 AM" was said of one that ends at 9:00.
      */
-    const shifts: Array<OnCallShift> = ScheduleShiftUtil.groupEventsIntoShifts(
-      events,
-      { groupKey: ScheduleShiftUtil.groupKeyByUserAndOverride },
+    const shifts: Array<OnCallShift> = ShiftSeamUtil.normalizeSeams(
+      ScheduleShiftUtil.groupEventsIntoShifts(events, {
+        groupKey: ScheduleShiftUtil.groupKeyByUserAndOverride,
+      }),
     );
 
     /*
@@ -746,7 +760,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     props.holidaysByCalendar,
     props.coversOnlyActiveHours,
     overrideRecords,
-    policyContextIdString,
+    overrideContext,
     now,
   ]);
 
@@ -758,7 +772,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       calendarStartDate: computeStartTime,
       layers: layerProps,
       overrides: overrideRecords,
-      currentOnCallDutyPolicyId: policyContextIdString || undefined,
+      ...overrideContext,
     }).events;
 
     /*
@@ -843,85 +857,93 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         }),
     );
 
-    const previewEvents: Array<PreviewCalendarEvent> = events.map(
-      (event: CalendarEvent): PreviewCalendarEvent => {
-        const previewEvent: PreviewCalendarEvent = {
-          ...event,
-          originalStartMs: event.start.getTime(),
-          originalEndMs: event.end.getTime(),
-        };
-        const meta: OverrideEventMeta | null =
-          UserOverrideUtil.getOverrideMeta(event);
-        const displayedUserId: string = event.title;
-        const displayedInfo: UserInfo | undefined =
-          allUsersById[displayedUserId];
+    /*
+     * On the minute, as the timeline and the summary above read them
+     * (ShiftSeamUtil): the engine ends a shift one second before a layer
+     * above it takes over, and its block said "10:00 AM - 11:59 AM" right
+     * over one that starts at 12:00 PM.
+     */
+    const previewEvents: Array<PreviewCalendarEvent> =
+      ShiftSeamUtil.normalizeSeams(events).map(
+        (event: CalendarEvent): PreviewCalendarEvent => {
+          const previewEvent: PreviewCalendarEvent = {
+            ...event,
+            originalStartMs: event.start.getTime(),
+            originalEndMs: event.end.getTime(),
+          };
+          const meta: OverrideEventMeta | null =
+            UserOverrideUtil.getOverrideMeta(event);
+          const displayedUserId: string = event.title;
+          const displayedInfo: UserInfo | undefined =
+            allUsersById[displayedUserId];
 
-        previewEvent.shiftUserId = displayedUserId;
-        previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
-        // The person's colour, and the ink that reads on it (4.5:1 or more).
-        previewEvent.color = colors.getColor(displayedUserId);
-        previewEvent.textColor = colors.getInk(displayedUserId);
+          previewEvent.shiftUserId = displayedUserId;
+          previewEvent.shiftUserName = getUserDisplayName(displayedInfo);
+          // The person's colour, and the ink that reads on it (4.5:1 or more).
+          previewEvent.color = colors.getColor(displayedUserId);
+          previewEvent.textColor = colors.getInk(displayedUserId);
 
-        if (!meta) {
+          if (!meta) {
+            /*
+             * The block shows the name, as an override's block does; the
+             * address is in its tooltip with the times. "Nina Patel
+             * (nina@example.com)" broke in a week's narrow column as
+             * "(nina@exampl / e.com)" on every block.
+             */
+            previewEvent.title = getUserDisplayName(displayedInfo);
+            previewEvent.desc = buildPlainEventTooltip({
+              userLabel: formatUserLabel(displayedInfo),
+              start: event.start,
+              end: event.end,
+              timezone: viewAsTimezone,
+            });
+            return previewEvent;
+          }
+
           /*
-           * The block shows the name, as an override's block does; the
-           * address is in its tooltip with the times. "Nina Patel
-           * (nina@example.com)" broke in a week's narrow column as
-           * "(nina@exampl / e.com)" on every block.
+           * An overridden block carries FOUR cues, because no single one survives
+           * every way this grid gets read. Its words say it - the substitute's
+           * name, and under it whose shift this is (CalendarShiftTitle); the
+           * leading marker survives a column too narrow for them; the accent
+           * stripe (drawn in the OVERRIDDEN person's colour, see Calendar.css)
+           * survives one too narrow for any text at all; and the tooltip carries
+           * the full statement, including the override's own window and what it
+           * applies to.
            */
-          previewEvent.title = getUserDisplayName(displayedInfo);
-          previewEvent.desc = buildPlainEventTooltip({
-            userLabel: formatUserLabel(displayedInfo),
-            start: event.start,
-            end: event.end,
+          const substituteName: string = getUserDisplayName(displayedInfo);
+          const originalName: string = getUserDisplayName(
+            allUsersById[meta.originalUserId],
+          );
+
+          const policyId: string = meta.onCallDutyPolicyId || "";
+
+          previewEvent.title = substituteName;
+          previewEvent.desc = buildOverrideEventTooltip({
+            substituteName,
+            originalName,
+            overrideStartsAt: meta.overrideStartsAt,
+            overrideEndsAt: meta.overrideEndsAt,
+            scope: describeOverrideScope({
+              onCallDutyPolicyId: meta.onCallDutyPolicyId,
+              onCallDutyPolicyScheduleId: meta.onCallDutyPolicyScheduleId,
+              ...(policyId && policyNameById[policyId]
+                ? { policyName: policyNameById[policyId]! }
+                : {}),
+            }),
             timezone: viewAsTimezone,
+            isSkip: UserOverrideUtil.isSkipMeta(meta),
           });
+          previewEvent.accentColor = colors.getColor(meta.originalUserId);
+          previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
+          previewEvent.overrideOriginalUserName = originalName;
+          previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
+          previewEvent.overrideIsPolicyScoped = Boolean(
+            meta.onCallDutyPolicyId,
+          );
+
           return previewEvent;
-        }
-
-        /*
-         * An overridden block carries FOUR cues, because no single one survives
-         * every way this grid gets read. The label says it in words; the leading
-         * marker survives a column too narrow for words; the accent stripe (drawn
-         * in the OVERRIDDEN person's colour, see Calendar.css) survives a column
-         * too narrow for any text at all, and is the only cue that also says
-         * WHOSE shift this was; and the tooltip carries the full statement,
-         * including the override's own window and whether it is global.
-         */
-        const substituteName: string = getUserDisplayName(displayedInfo);
-        const originalName: string = getUserDisplayName(
-          allUsersById[meta.originalUserId],
-        );
-
-        const policyId: string = meta.onCallDutyPolicyId || "";
-
-        previewEvent.title = formatOverrideEventTitle({
-          substituteName,
-          originalName,
-        });
-        previewEvent.desc = buildOverrideEventTooltip({
-          substituteName,
-          originalName,
-          overrideStartsAt: meta.overrideStartsAt,
-          overrideEndsAt: meta.overrideEndsAt,
-          scope: describeOverrideScope({
-            onCallDutyPolicyId: meta.onCallDutyPolicyId,
-            ...(policyId && policyNameById[policyId]
-              ? { policyName: policyNameById[policyId]! }
-              : {}),
-          }),
-          timezone: viewAsTimezone,
-          isSkip: UserOverrideUtil.isSkipMeta(meta),
-        });
-        previewEvent.accentColor = colors.getColor(meta.originalUserId);
-        previewEvent.className = OVERRIDE_EVENT_CLASS_NAME;
-        previewEvent.overrideOriginalUserName = originalName;
-        previewEvent.overrideIsSkip = UserOverrideUtil.isSkipMeta(meta);
-        previewEvent.overrideIsPolicyScoped = Boolean(meta.onCallDutyPolicyId);
-
-        return previewEvent;
-      },
-    );
+        },
+      );
 
     setCalendarEvents(previewEvents);
   }, [
@@ -935,7 +957,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     computeStartTime,
     computeEndTime,
     overrideRecords,
-    policyContextIdString,
+    overrideContext,
     allUsersById,
     policyNameById,
     viewAsTimezone,
@@ -981,22 +1003,15 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     });
   }, [calendarEvents, viewAsTimezone, highlightedUserId]);
 
-  const canCreateOverride: boolean = useMemo(() => {
-    const createGate: boolean = PermissionGate.check(
-      new OnCallDutyPolicyUserOverride(),
-      ModelAction.Create,
-    ).isAllowed;
+  // Where "Override this shift" may add one: this schedule first.
+  const ownScopes: ScheduleOverrideScopes = useScheduleOverrideScopes(
+    props.overrideScopes
+      ? null
+      : props.onCallDutyPolicyScheduleId?.toString() || null,
+  );
+  const addable: ScheduleOverrideScopes = props.overrideScopes || ownScopes;
 
-    if (!createGate) {
-      return false;
-    }
-
-    if (policyContextIdString) {
-      return true;
-    }
-
-    return !getGlobalUserOverrideLock(ModelAction.Create);
-  }, [policyContextIdString]);
+  const canCreateOverride: boolean = addable.scopes.length > 0;
 
   const openShiftPopover: (
     event: PreviewCalendarEvent,
@@ -1022,6 +1037,21 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
     [],
   );
 
+  // "Wed, Dec 9, 9:00 AM - Thu, Dec 10, 9:00 AM", in the zone of the grid.
+  const describeInterval: (start: Date, end: Date) => string = useCallback(
+    (start: Date, end: Date): string => {
+      return ScheduleTimelineLayout.formatInterval({
+        start: start,
+        end: end,
+        timezone: viewAsTimezone,
+        use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
+      });
+    },
+    [viewAsTimezone],
+  );
+
+  const openEventId: number | undefined = activePopover?.event.id;
+
   const renderCalendarEventContent: (event: CalendarEvent) => ReactElement =
     useCallback(
       (event: CalendarEvent): ReactElement => {
@@ -1033,17 +1063,40 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
             type="button"
             data-testid="layers-preview-calendar-event"
             data-user-id={previewEvent.shiftUserId}
-            className="block w-full truncate text-left focus:outline-none focus-visible:underline"
+            className="oneuptime-calendar-event-link block w-full text-start"
+            aria-haspopup="dialog"
+            aria-expanded={previewEvent.id === openEventId}
+            /*
+             * The block's words, and when: written over them in a week, and
+             * nowhere on a month's block.
+             */
+            aria-label={joinList(
+              [
+                previewEvent.title,
+                previewEvent.overrideOriginalUserName
+                  ? translator.translateTemplate("for {{name}}", {
+                      name: previewEvent.overrideOriginalUserName,
+                    })
+                  : "",
+                describeInterval(
+                  new Date(previewEvent.originalStartMs ?? event.start),
+                  new Date(previewEvent.originalEndMs ?? event.end),
+                ),
+              ].filter(Boolean),
+            )}
             onClick={(clickEvent: React.MouseEvent<HTMLButtonElement>) => {
               clickEvent.stopPropagation();
               openShiftPopover(previewEvent, clickEvent.currentTarget);
             }}
           >
-            {previewEvent.title}
+            <CalendarShiftTitle
+              userName={previewEvent.title}
+              coversForUserName={previewEvent.overrideOriginalUserName}
+            />
           </button>
         );
       },
-      [openShiftPopover],
+      [openShiftPopover, openEventId, describeInterval, translator],
     );
 
   const handleCalendarEventClick: (event: CalendarEvent) => void = useCallback(
@@ -1188,9 +1241,24 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         </span>
       );
 
-      const globalOnly: ReactElement = (
+      /*
+       * No schedule to resolve against - an unsaved schedule being configured -
+       * so no override of its own or of a policy can be attributed to it.
+       */
+      if (!props.onCallDutyPolicyScheduleId) {
+        return (
+          <div className="mt-2 text-xs text-gray-500">
+            <TranslatedSentence
+              template="Note: this preview reflects {{global}} user overrides only."
+              slots={{ global: globalWord }}
+            />
+          </div>
+        );
+      }
+
+      const ownAndGlobal: ReactElement = (
         <TranslatedSentence
-          template="Note: this preview reflects {{global}} user overrides only."
+          template="Note: this preview reflects this schedule's own user overrides and {{global}} ones."
           slots={{ global: globalWord }}
         />
       );
@@ -1202,7 +1270,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         return (
           <div className="mt-2 text-xs text-gray-500">
             <TranslatedSentence
-              template="Note: this preview reflects {{global}} user overrides and the overrides scoped to the one on-call policy that escalates to this schedule — the same set used to route alerts."
+              template="Note: this preview reflects this schedule's own user overrides, {{global}} ones and those of the one on-call policy that escalates to this schedule — the same set used to route alerts."
               slots={{ global: globalWord }}
             />
           </div>
@@ -1217,7 +1285,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       if (overrideResolution.attachedPolicyCount > 1) {
         return (
           <div className="mt-2 text-xs text-gray-500">
-            {globalOnly}{" "}
+            {ownAndGlobal}{" "}
             {translator.translatePlural(
               {
                 one: "{{count}} on-call policy escalates to this schedule and may scope its own overrides, so the person actually paged by a given policy may differ.",
@@ -1230,17 +1298,9 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
         );
       }
 
-      /*
-       * No schedule to resolve against - an unsaved schedule being configured -
-       * so no policy-scoped override can be attributed to it either way.
-       */
-      if (!props.onCallDutyPolicyScheduleId) {
-        return <div className="mt-2 text-xs text-gray-500">{globalOnly}</div>;
-      }
-
       return (
         <div className="mt-2 text-xs text-gray-500">
-          {globalOnly}{" "}
+          {ownAndGlobal}{" "}
           {translator.translateText(
             "No on-call policy escalates to this schedule yet, so there are no policy-scoped overrides to apply.",
           )}
@@ -1326,10 +1386,10 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
       )}
 
       {/*
-       * The substitutions in force, spelled out above the grid. The grid can
-       * only ever show the RESULT of an override — it has no way to say what it
-       * would have shown without one — so this card is the only place the
-       * overridden person is named at all.
+       * The substitutions in force, spelled out above the grid. A block of the
+       * grid names who covers and who for, but not until when the override
+       * runs, whether every policy follows it, or a cover whose shifts are on
+       * another page of the calendar.
        */}
       {overrideSummaryRows.length > 0 && (
         <div className="mb-4">
@@ -1337,21 +1397,6 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
             rows={overrideSummaryRows}
             userById={allUsersById}
             timezone={viewAsTimezone}
-          />
-        </div>
-      )}
-
-      {hasActiveOverrides && (
-        <div className="mt-2 text-xs text-gray-500">
-          <TranslatedSentence
-            template="A block marked {{marker}} is an override: the name on it is the substitute the alerts go to, and the name in brackets is the person whose shift it was. Hover a block for the override's window and scope."
-            slots={{
-              marker: (
-                <span className="font-medium text-indigo-600">
-                  {OVERRIDE_TITLE_MARKER} {translator.translateText("covering")}
-                </span>
-              ),
-            }}
           />
         </div>
       )}
@@ -1539,12 +1584,7 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
             shiftStart.getTime() <= now.getTime() &&
             shiftEnd.getTime() > now.getTime();
           const isShiftHighlighted: boolean = highlightedUserId === shiftUserId;
-          const shiftInterval: string = ScheduleTimelineLayout.formatInterval({
-            start: shiftStart,
-            end: shiftEnd,
-            timezone: viewAsTimezone,
-            use12HourFormat: OneUptimeDate.getUserPrefers12HourFormat(),
-          });
+          const shiftInterval: string = describeInterval(shiftStart, shiftEnd);
           const shiftDuration: string = ScheduleTimelineLayout.formatDuration(
             shiftEnd.getTime() - shiftStart.getTime(),
             translator,
@@ -1647,44 +1687,43 @@ const LayersPreview: FunctionComponent<ComponentProps> = (
           );
         })()}
 
-      {(overrideToCreate || overrideToEdit) && (
-        <UserOverrideFormModal
-          key={
-            overrideToEdit
-              ? `edit-${overrideToEdit.id}`
-              : `shift-${overrideToCreate!.userId}-${overrideToCreate!.startsAt.getTime()}`
-          }
-          overrideToEdit={overrideToEdit || undefined}
-          onCallDutyPolicyId={
-            !overrideToEdit && policyContextIdString
-              ? new ObjectID(policyContextIdString)
-              : undefined
-          }
-          initialAwayUserId={
-            !overrideToEdit ? overrideToCreate?.userId : undefined
-          }
-          initialTimes={
-            !overrideToEdit && overrideToCreate
-              ? {
-                  startsAt: overrideToCreate.startsAt,
-                  endsAt: overrideToCreate.endsAt,
-                }
-              : undefined
-          }
+      {overrideToCreate && props.onCallDutyPolicyScheduleId && (
+        <ScheduleOverrideFormModal
+          onCallDutyPolicyScheduleId={props.onCallDutyPolicyScheduleId}
+          scopes={addable.scopes}
+          initialAwayUserId={overrideToCreate.userId}
+          initialTimes={{
+            startsAt: overrideToCreate.startsAt,
+            endsAt: overrideToCreate.endsAt,
+          }}
           timezone={viewAsTimezone}
           onClose={() => {
             setOverrideToCreate(null);
-            setOverrideToEdit(null);
           }}
           onSaved={() => {
             setOverrideToCreate(null);
-            setOverrideToEdit(null);
             notifyScheduleUserOverridesChanged();
           }}
           onEditOverride={(target: UserOverrideEditTarget) => {
             setOverrideToCreate(null);
             setOverrideToEdit(target);
           }}
+        />
+      )}
+
+      {overrideToEdit && (
+        <UserOverrideFormModal
+          key={overrideToEdit.id}
+          overrideToEdit={overrideToEdit}
+          timezone={viewAsTimezone}
+          onClose={() => {
+            setOverrideToEdit(null);
+          }}
+          onSaved={() => {
+            setOverrideToEdit(null);
+            notifyScheduleUserOverridesChanged();
+          }}
+          onEditOverride={setOverrideToEdit}
         />
       )}
     </div>

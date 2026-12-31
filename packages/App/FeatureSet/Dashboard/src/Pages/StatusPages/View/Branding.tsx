@@ -5,6 +5,10 @@ import {
   addRecommendedBarColorRules,
   formatRuleUptimePercent,
 } from "../../../Components/StatusPage/HistoryChartBarColorPreviewModel";
+import {
+  getDateDisplayLanguage,
+  writeFigureInLanguage,
+} from "Common/Types/DateLanguage";
 import SearchEngineIndexingCard from "../../../Components/StatusPage/SearchEngineIndexingCard";
 import StatusPageLivePreview from "../../../Components/StatusPage/StatusPageLivePreview";
 import StatusPageThemeCard from "../../../Components/StatusPage/StatusPageThemeCard";
@@ -1019,13 +1023,21 @@ const StatusPageBrandingContent: FunctionComponent<BrandingContentProps> = (
               /*
                * As the preview below names the rule: 99.9306%, not the
                * 99.93055555555556 a Terraform configuration's
-               * 100 * (1 - 1 / 1440) is kept as. Edit shows every digit,
-               * and Export CSV writes what the table shows.
+               * 100 * (1 - 1 / 1440) is kept as, in the reader's language.
+               * Edit shows every digit, and Export CSV writes the same
+               * figure as a spreadsheet reads it, in English.
                */
               getElement: (
                 rule: StatusPageHistoryChartBarColorRule,
               ): ReactElement => {
-                return <span>{formatRuleUptimePercent(rule)}</span>;
+                return (
+                  <span>
+                    {writeFigureInLanguage(
+                      formatRuleUptimePercent(rule),
+                      getDateDisplayLanguage(),
+                    )}
+                  </span>
+                );
               },
               getExportValue: (
                 rule: StatusPageHistoryChartBarColorRule,

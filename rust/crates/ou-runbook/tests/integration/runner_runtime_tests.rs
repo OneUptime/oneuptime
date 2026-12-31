@@ -24,6 +24,7 @@ use ou_runbook::{
     SandboxRuntimeMode, StartRunbookRequest, MAX_BASH_OUTPUT_BYTES,
 };
 use ou_runtime::log_level::{LogLevelSwitch, RaisedLogLevel};
+use ou_runtime::testing::port_of_its_own;
 use ou_testkit::block_on_a_server_thread;
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -37,15 +38,6 @@ use tokio::sync::watch;
 use tower::ServiceExt as _;
 use tracing::level_filters::LevelFilter;
 use uuid::Uuid;
-
-/// A port nothing listens on now, for a Runner's own server (`PORT`): Node's
-/// Runner reads `PORT=0` as no port and keeps its default, 3875.
-fn free_port() -> Result<String, Box<dyn std::error::Error>> {
-    Ok(std::net::TcpListener::bind("0.0.0.0:0")?
-        .local_addr()?
-        .port()
-        .to_string())
-}
 
 #[test]
 fn runner_config_parsing_and_narrow_only_capability_intersection(
@@ -717,7 +709,7 @@ async fn live_runner_ingest_client_backoff_lease_renewal_and_metrics_server(
     env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "100");
     env.set("ONEUPTIME_RUNNER_HEARTBEAT_INTERVAL_MS", "1000");
     env.set("ONEUPTIME_RUNNER_JOB_HEARTBEAT_INTERVAL_MS", "500");
-    env.set("PORT", free_port()?);
+    env.set("PORT", port_of_its_own()?.to_string());
 
     let cfg = RunnerConfig::from_env(&env)?;
     let runtime = RunnerRuntime::from_config(cfg.clone())?;
@@ -1086,7 +1078,7 @@ async fn a_runner_stopped_during_a_heartbeat_claims_nothing_after_the_stop(
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
     env.set("ONEUPTIME_RUNNER_KEY", "stopped-runner-key");
     env.set("ONEUPTIME_RUNNER_POLL_INTERVAL_MS", "10");
-    env.set("PORT", free_port()?);
+    env.set("PORT", port_of_its_own()?.to_string());
     let cfg = RunnerConfig::from_env(&env)?;
     // Unbiased, the stop lost to the due poll once in two runs.
     const RUNS: usize = 20;
@@ -1155,7 +1147,7 @@ async fn a_runner_logs_at_the_level_its_heartbeat_is_answered_with_until_it_ends
     env.set("ONEUPTIME_URL", format!("http://{addr}"));
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
     env.set("ONEUPTIME_RUNNER_KEY", "raised-runner-key");
-    env.set("PORT", free_port()?);
+    env.set("PORT", port_of_its_own()?.to_string());
     let (logs, _filter) = LogLevelSwitch::new("info");
     let runtime =
         RunnerRuntime::from_config(RunnerConfig::from_env(&env)?)?.with_raised_logs(logs.clone());

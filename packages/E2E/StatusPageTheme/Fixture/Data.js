@@ -24,6 +24,13 @@
  * most visitors see: every resource operational now, and no incident,
  * maintenance event or announcement under way. The history keeps its past
  * outages.
+ * With sendsReports (the query's reports=1, or reports=off for a page that
+ * starts new subscribers without them) the page emails a report every month:
+ * its Subscribe pages offer it as a choice of its own (#12474).
+ * With hasServiceHours (the query's serviceHours=1) its uptime is measured
+ * during a shop's service hours (ServiceHours.js), and its outages are two
+ * hours before the clock time it is opened at rather than twelve, so that at
+ * noon in the shop they fall in its hours, but for those on a Sunday (#1599).
  * Colours are the product's defaults for new projects.
  */
 import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -46,7 +53,9 @@ import StatusPageHistoryChartBarColorRule from "Common/Models/DatabaseModels/Sta
 import StatusPageResource from "Common/Models/DatabaseModels/StatusPageResource";
 import Color from "Common/Types/Color";
 import ObjectID from "Common/Types/ObjectID";
+import StatusPageReportPeriodType from "Common/Types/StatusPage/StatusPageReportPeriodType";
 import { RECOMMENDED_HISTORY_CHART_BAR_COLOR_RULES } from "Common/Utils/StatusPage/HistoryChartBarColors";
+import { SERVICE_HOURS, dailyAggregateInServiceHours } from "./ServiceHours";
 // data: URLs (Common/UI/esbuild-config's file loader).
 import LOGO_DATA_URL from "./logo.svg";
 import DARK_LOGO_DATA_URL from "./logo-dark.svg";
@@ -59,6 +68,7 @@ export const PAGE_ID = id(1);
 export const INCIDENT_ID = id(500);
 export const ANNOUNCEMENT_ID = id(600);
 export const MAINTENANCE_ID = id(700);
+export const SUBSCRIBER_ID = id(800);
 
 const HOUR = 60 * 60 * 1000;
 const DAY = 24 * HOUR;
@@ -118,6 +128,33 @@ const withLogoBytes = (statusPageJson) => {
   }
 
   return statusPageJson;
+};
+
+/*
+ * The report the page emails every month, as the server describes it to a
+ * visitor: on the 1st at 09:00 UTC, about the calendar month before it.
+ */
+const monthlyReports = ({ now, startsOff }) => {
+  const today = new Date(now);
+  const nextOne = new Date(
+    Date.UTC(today.getUTCFullYear(), today.getUTCMonth() + 1, 1, 9),
+  ).toISOString();
+
+  return {
+    sendReportsToNewSubscribers: !startsOff,
+    sendNextReportBy: nextOne,
+    reportStartDateTime: nextOne,
+    reportRecurringInterval: {
+      _type: "Recurring",
+      value: {
+        intervalType: "Month",
+        intervalCount: { _type: "PositiveNumber", value: 1 },
+      },
+    },
+    reportTimezone: "UTC",
+    reportPeriodType: StatusPageReportPeriodType.PreviousCalendarPeriod,
+    reportDataInDays: 30,
+  };
 };
 
 const status = (value, name, color, priority, isOperationalState) => {
@@ -242,7 +279,8 @@ const wideGridGroup = Object.assign(new StatusPageGroup(), {
  * One monitor per list resource, each with its own history: a quiet one, a
  * 10-minute outage (a pale yellow day), a 1-hour outage (dark orange) and a
  * 3-hour outage (very dark red), plus 20 days before the monitor existed,
- * which have no data and are drawn hatched.
+ * which have no data and are drawn hatched. The oldest outage comes first: a
+ * monitor is in one status at a time.
  */
 const LIST_RESOURCES = [
   { name: "API", outages: [], statusNow: OPERATIONAL },
@@ -250,16 +288,16 @@ const LIST_RESOURCES = [
   {
     name: "Webhooks",
     outages: [
-      [12, HOUR],
       [30, 3 * HOUR],
+      [12, HOUR],
     ],
     statusNow: DEGRADED,
   },
   {
     name: "Email delivery",
     outages: [
-      [3, 3 * HOUR],
       [45, 10 * 60 * 1000],
+      [3, 3 * HOUR],
     ],
     statusNow: OFFLINE,
   },
@@ -318,6 +356,7 @@ export const buildFixture = (data) => {
   const statusNowOf = (entry) => {
     return data.allOperational ? OPERATIONAL : entry.statusNow;
   };
+  const outagesBefore = (data.hasServiceHours ? 2 : 12) * HOUR;
   const gridGroupShown = data.wideGrid ? wideGridGroup : gridGroup;
   const gridResources = data.wideGrid ? WIDE_GRID_RESOURCES : GRID_RESOURCES;
   const monitors = [];
@@ -354,7 +393,7 @@ export const buildFixture = (data) => {
     const parts = [];
 
     for (const [daysAgo, length] of entry.outages) {
-      const start = now - daysAgo * DAY - 12 * HOUR;
+      const start = now - daysAgo * DAY - outagesBefore;
       parts.push([cursor, start, OPERATIONAL]);
       parts.push([start, start + length, OFFLINE]);
       cursor = start + length;
@@ -498,6 +537,9 @@ export const buildFixture = (data) => {
     showScheduledMaintenanceEventsOnStatusPage: true,
     showSubscriberPageOnStatusPage: true,
     enableEmailSubscribers: true,
+    // The visitors pick resources and event types (choices=1).
+    allowSubscribersToChooseResources: Boolean(data.hasChoices),
+    allowSubscribersToChooseEventTypes: Boolean(data.hasChoices),
     isPublicStatusPage: !data.isPrivate,
     downtimeMonitorStatuses: [OFFLINE],
     defaultBarColor: new Color("#2ab57d"),
@@ -588,7 +630,13 @@ export const buildFixture = (data) => {
 
   return {
     masterPage: {
-      statusPage: withLogoBytes(json(statusPage, StatusPage)),
+      statusPage: {
+        ...withLogoBytes(json(statusPage, StatusPage)),
+        // None on a page that sends no reports, as the server says it.
+        reports: data.sendsReports
+          ? monthlyReports({ now, startsOff: data.reportsStartOff })
+          : null,
+      },
       footerLinks: [],
       headerLinks: [
         { _id: id(40), title: "Website", link: "https://example.com" },
@@ -598,11 +646,24 @@ export const buildFixture = (data) => {
       allowStatusPageCustomizations: false,
     },
     overview: {
-      statusPage: json(statusPage, StatusPage),
+      statusPage: {
+        ...json(statusPage, StatusPage),
+        ...(data.hasServiceHours ? SERVICE_HOURS : {}),
+      },
       resourceGroups: jsonArray(groupsShown, StatusPageGroup),
       statusPageResources: sharedResources,
       monitorStatuses: jsonArray(STATUSES, MonitorStatus),
       monitorStatusTimelines: jsonArray(timelines, MonitorStatusTimeline),
+      ...(data.hasServiceHours
+        ? {
+            uptimeDailyAggregate: dailyAggregateInServiceHours({
+              monitors,
+              timelines,
+              start: now - 90 * DAY,
+              now,
+            }),
+          }
+        : {}),
       statusPageHistoryChartBarColorRules: jsonArray(
         barColorRules,
         StatusPageHistoryChartBarColorRule,
@@ -684,9 +745,31 @@ export const buildFixture = (data) => {
       statusPageResources: sharedResources,
       monitorsInGroup: {},
     },
+    // What a subscriber picks from: a list, each resource with its group.
     resources: {
-      statusPageResources: sharedResources,
-      resourceGroups: jsonArray(groupsShown, StatusPageGroup),
+      data: resources.map((resource) => {
+        const group = groupsShown.find((shown) => {
+          return shown.id.toString() === resource.statusPageGroupId?.toString();
+        });
+
+        return {
+          _id: resource._id,
+          displayName: resource.displayName,
+          order: resource.order,
+          ...(group
+            ? {
+                statusPageGroup: {
+                  _id: group._id,
+                  name: group.name,
+                  order: group.order,
+                },
+              }
+            : {}),
+        };
+      }),
+      count: resources.length,
+      skip: 0,
+      limit: 1000,
     },
   };
 };

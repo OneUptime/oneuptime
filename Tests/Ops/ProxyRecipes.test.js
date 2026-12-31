@@ -509,6 +509,34 @@ describeRuntime("OneUptime behind a proxy set up as the guide shows", () => {
       "-config",
       "/pebble.json",
     ]);
+
+    /*
+     * Until it answers at Let's Encrypt's address: a Caddy that asks before
+     * gives up in half a second, and asks the real staging server a minute on.
+     */
+    const asked = docker([
+      "exec",
+      "-e",
+      "NODE_TLS_REJECT_UNAUTHORIZED=0",
+      nameOf("internet"),
+      "node",
+      "-e",
+      `(async () => {
+        const deadline = Date.now() + 60 * 1000;
+        for (;;) {
+          const answer = await fetch("https://${LETS_ENCRYPT}/directory").catch((error) => error);
+          if (answer.ok) return;
+          if (Date.now() > deadline) throw answer;
+          await new Promise((resolve) => setTimeout(resolve, 200));
+        }
+      })()`,
+    ]);
+
+    if (asked.status !== 0) {
+      throw new Error(
+        `Let's Encrypt's stand-in does not answer: ${asked.output}\n${docker(["logs", nameOf("internet")]).output}\n${docker(["logs", nameOf("pebble")]).output}`,
+      );
+    }
   });
 
   afterAll(() => {

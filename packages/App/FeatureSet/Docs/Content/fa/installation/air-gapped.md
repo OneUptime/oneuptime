@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | بررسی روزانهٔ نسخه‌های تازه و اطلاعیه‌های امنیتی را، که با API مربوط به GitHub انجام می‌شود، متوقف می‌کند. [بررسی‌های به‌روزرسانی و امنیت](/docs/self-hosted/update-checks) را ببینید. |
 | `instanceCheckIn.disabled` | تماس روزانه با `oneuptime.com` را متوقف می‌کند، و همچنین پیشنهاد فرم ثبت‌نام برای دریافت ایمیل‌های اطلاع‌رسانی نسخه‌ها از آن را. |
 | `dnsConfig.nameservers` | سرورهای DNS عمومی را که پراب‌ها به‌عنوان جایگزین به سراغشان می‌روند کنار می‌گذارد، تا هر جست‌وجوی DNS روی DNS خود شما بماند. |
+| `probes.one.internetAccessCheckEnabled` | نمی‌گذارد پراب از سایت‌های شناخته‌شده، مانند `google.com`، بپرسد که هنوز به اینترنت می‌رسد یا نه: هر بررسی ناموفق را همان‌طور که هست گزارش می‌کند. روی یک [پراب سفارشی](/docs/probe/custom-probe) درون شبکهٔ ایزوله، `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` را تنظیم کنید. |
 | `probes.one.allowPrivateNetworkMonitors`، `webhooks.allowPrivateNetwork` | به مانیتورها و وب‌هوک‌ها اجازه می‌دهد به نشانی‌های خصوصی برسند، و هر نشانی درون شبکهٔ ایزوله خصوصی است. [دسترسی به شبکه خصوصی](/docs/self-hosted/private-network-access) را ببینید. |
 
 برای Enterprise Edition، `type: enterprise-edition` را زیر `image` اضافه کنید. سپس از چارت درون بسته نصب کنید:
@@ -149,11 +151,12 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-اتصال‌هایی که باقی می‌مانند همان‌هایی هستند که در [آنچه هنوز به بیرون وصل می‌شود](#آنچه-هنوز-به-بیرون-وصل-میشود) آمده‌اند. تنظیمات آن‌ها هم در `config.env` است: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` برای ورود MCP، و `CLAMAV_PRIVATE_MIRROR`، `CLAMAV_DISABLE_FRESHCLAM=true` یا `CLAMAV_HOST` برای ClamAV.
+اتصال‌هایی که باقی می‌مانند همان‌هایی هستند که در [آنچه هنوز به بیرون وصل می‌شود](#آنچه-هنوز-به-بیرون-وصل-میشود) آمده‌اند. تنظیمات آن‌ها هم در `config.env` است: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` برای ورود MCP، `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` برای بررسی‌های لغو گواهی، و `CLAMAV_PRIVATE_MIRROR`، `CLAMAV_DISABLE_FRESHCLAM=true` یا `CLAMAV_HOST` برای ClamAV.
 
 ### به‌روزرسانی از یک بسته
 
@@ -191,12 +194,13 @@ IMAGE_REGISTRY=registry.example.com
 
 | اتصال | چه زمانی | درون شبکهٔ ایزوله |
 | --- | --- | --- |
-| پوش برنامهٔ موبایل | کسی با برنامهٔ موبایل OneUptime به این سرور وارد می‌شود: پوش از راه رلهٔ پوش OneUptime در `oneuptime.com` می‌رود، یا از راه Expo با توکن خودتان. | به‌جای آن، افراد را با ایمیل، وب‌هوک یا یک سرور چت در شبکهٔ خودتان فرا بخوانید. [اعلان‌های پوش](/docs/self-hosted/push-notifications) را ببینید. For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). Pair it with the auditable, zero-GMS pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) for MDM-managed Android alerting. |
+| پوش برنامهٔ موبایل | کسی با برنامهٔ موبایل OneUptime به این سرور وارد می‌شود: پوش از راه رلهٔ پوش OneUptime در `oneuptime.com` می‌رود، یا از راه Expo با توکن خودتان. | به‌جای آن، افراد را با ایمیل، وب‌هوک یا یک سرور چت در شبکهٔ خودتان فرا بخوانید. [اعلان‌های پوش](/docs/self-hosted/push-notifications) را ببینید. برنامه روی گوشی Android می‌تواند فراخوان‌هایش را از راه سرور پوشی که خودتان راه می‌اندازید بگیرد: [به گوشی‌های بدون Google فراخوان بفرستید](/docs/self-hosted/push-notifications#پوش-در-شبکهٔ-ایزوله-با-unifiedpush) را ببینید. برای رساندن هشدارها به موبایل در شبکهٔ ایزوله، بدون APNs/FCM، می‌توانید با [کانال‌های اعلان سفارشی](/docs/self-hosted/custom-notification-channels#انتقال-با-بروکر-mqtt) در Enterprise Edition مستقیماً در یک بروکر MQTT داخلی هم منتشر کنید. برای هشدار دادن روی دستگاه‌های Android مدیریت‌شده با MDM، آن را با [قالب Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) همراه کنید که قابل ممیزی، بدون GMS و کاملاً به زبان Kotlin است. |
 | بررسی‌های DNSSEC مانیتورهای DNS | مانیتور DNS که سرور DNS مخصوص خودش را ندارد، DNSSEC را با `8.8.8.8` بررسی می‌کند. | به هر مانیتور DNS، سرور DNS خودتان را بدهید. |
 | مانیتورهای دامنه | داده‌های ثبت را از سرورهای RDAP رجیستری‌های دامنه می‌خوانند، که از راه IANA پیدا می‌شوند. | از مانیتورهای دامنه استفاده نکنید. |
+| بررسی‌های لغو گواهی | برای مانیتور یک نشانی `https`، پراب از صادرکنندهٔ گواهی، در نشانی‌ای که گواهی نام می‌برد، می‌پرسد که آیا آن را لغو کرده است. | برای گواهی‌های مرجع صدور گواهی خودتان، که درون شبکهٔ ایزوله پاسخ می‌دهد، آن‌ها را روشن بگذارید. برای گواهی‌های یک مرجع عمومی، `probes.one.certificateRevocationCheckEnabled: false` را تنظیم کنید: وگرنه پراب برای هر صادرکننده‌ای که به آن نمی‌رسد چند ثانیه صبر می‌کند. |
 | ورود MCP | فرادادهٔ کلاینت MCP که آن را با یک نشانی معرفی می‌کند، از همان نشانی خوانده می‌شود. | `mcpOAuth.disableClientIdMetadataDocuments: true` را تنظیم کنید. |
 | گواهی‌ها | وقتی `ssl.provision` را روشن می‌کنید، نصب برای نشانی خودش از Let's Encrypt گواهی سفارش می‌دهد، و همچنین برای دامنهٔ اختصاصی صفحه وضعیتی که گواهی‌ای برایش بارگذاری نشده است. | نشانی خود نصب را با گواهی خودتان، از `ssl.certificate.existingSecret`، ارائه کنید ([از گواهی خودتان استفاده کنید](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate) را ببینید)، و برای دامنهٔ هر صفحه وضعیت یک گواهی بارگذاری کنید. برای اعتماد به CAهای PKI داخلی در OneUptime، پشتیبان‌گیری‌ها و لایه‌بندی سرد S3/Ceph/MinIO در ClickHouse و دروازه صوتی SIP بدون غیرفعال کردن بررسی TLS، مقدار `ssl.trustedCaBundle` را در Helm یا `TRUSTED_CA_CERTIFICATES_FILE` را در Docker Compose تنظیم کنید. |
-| اسکن بدافزار | وقتی `clamav.enabled` روشن است، ClamAV چارت هنگام شروع امضاهایش را از `database.clamav.net` دانلود می‌کند و آن‌ها را به‌روز نگه می‌دارد. | Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address. On Docker Compose, set `CLAMAV_PRIVATE_MIRROR` or `CLAMAV_DISABLE_FRESHCLAM=true`. |
+| اسکن بدافزار | وقتی `clamav.enabled` روشن است، ClamAV چارت هنگام شروع امضاهایش را از `database.clamav.net` دانلود می‌کند و آن‌ها را به‌روز نگه می‌دارد. | `clamav.privateMirror` را روی یک آینهٔ داخلی امضاهای CVD بگذارید (برای آینه‌های HTTPS با CA داخلی، همراه با `ssl.trustedCaBundle`)، یا `clamav.disableFreshclam: true` را با امضاهای از پیش بارگذاری‌شده در `clamav.existingSignaturesPvc` تنظیم کنید، یا سرویس ClamAV خودتان را اجرا کنید و `clamav.host` را برابر نشانی آن بگذارید. در Docker Compose، `CLAMAV_PRIVATE_MIRROR` یا `CLAMAV_DISABLE_FRESHCLAM=true` را تنظیم کنید. |
 | یکپارچه‌سازی‌ها | ایمیل، پیامک و تماس، Slack و Microsoft Teams، مدل‌های هوش مصنوعی میزبانی‌شده: هر کدام فقط وقتی که آن را راه‌اندازی کنید. | از سرور ایمیل خودتان، یک [درگاه پیامک و تماس](/docs/self-hosted/sms-and-call-gateway) و [مدلی که خودتان اجرا می‌کنید](/docs/ai/llm-provider) استفاده کنید. |
 
 [اتصال‌های رو به بیرون از شبکهٔ شما](/docs/self-hosted/architecture#اتصالهای-رو-به-بیرون-از-شبکهٔ-شما) هر اتصالی را که یک نصب خودمیزبان برقرار می‌کند، همراه با صفحهٔ مربوط به هر کدام، فهرست می‌کند.

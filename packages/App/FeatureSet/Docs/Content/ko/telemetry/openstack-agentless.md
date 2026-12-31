@@ -15,10 +15,10 @@
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"지금 수집,<br/>2분마다"| P["내 프로브"]
+    P -->|"HTTPS, 읽기 전용:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["내 클라우드"]
+    P -->|"OpenStack 에이전트가<br/>보내는 것과 같은<br/>메트릭"| OU
+    OU --> V["OpenStack 페이지,<br/>모니터, 경고, AI"]
 ```
 
 프로브는 2분마다 선택한 각 리전의 각 서비스를 읽고, 찾은 내용을 OneUptime으로 보냅니다. 데이터는 OpenStack 에이전트가 보내는 것과 똑같은 형태로 도착하므로, 모든 OpenStack 페이지, [OpenStack 모니터](/docs/monitor/openstack-monitor), 경고 템플릿이 같은 방식으로 읽습니다.
@@ -95,9 +95,7 @@ OneUptime에서 **OpenStack → 모든 클라우드**를 열고 **클라우드 �
 
 이 클라우드를 수집할 수 있는 프로브가 없으면 카드에 바로 **수집 안 됨**이 표시되고, 이유와 바꿀 점을 알려 줍니다. 저장된 자격 증명이 없거나, Keystone 주소가 없거나, 수집하도록 지정된 프로브가 없거나, 그 프로브가 이 클라우드를 수집할 수 없거나(OneUptime Cloud의 공유 프로브, 또는 다른 프로젝트의 프로브), 그 프로브의 연결이 끊긴 경우입니다. **다음 수집**에는 프로브가 다음에 수집하는 시각이 표시되고, 프로브를 기다리는 동안에는 **곧 실행**, 15분 동안 아무 프로브도 오지 않으면 **기한 초과**, 수집할 수 있는 프로브가 없는 동안에는 **예정 없음**이 표시됩니다. 보관된 클라우드도 계속 수집됩니다.
 
-클라우드의 **설정** 페이지에 있는 **데이터 수집** 카드에는 연결할 때 사용한 정보가 있습니다.
-
-![클라우드 설정 페이지의 데이터 수집 카드: Keystone 주소, 프로브, 로그인에 사용하는 애플리케이션 자격 증명, 리전, 신뢰하는 인증서, 수집 주기](/docs/static/images/OpenStackDataCollection.png)
+클라우드의 **설정** 페이지에 있는 **데이터 수집** 카드에는 연결할 때 사용한 정보가 있습니다. Keystone 주소, 프로브, 로그인에 사용하는 애플리케이션 자격 증명, 리전, 신뢰하는 인증서, 수집 주기입니다.
 
 ## API 또는 Terraform으로 클라우드 연결
 

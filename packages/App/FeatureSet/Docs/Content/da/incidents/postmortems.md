@@ -60,15 +60,17 @@ Rapporter, tidslinjer og andre filer hører til på kortet **Offentliggørelse**
 
 Der er ingen Gem-knap: hver ændring gemmes, mens den skrives. Hændelsens postmortem-note følger med tre sekunder efter, at skrivningen holder pause, og mindst hvert 20. sekund, mens den fortsætter, så statussiden, OneUptime AI og API'et læser det, dit team skrev. De første ord flytter postmortemmens status fra **Ikke startet** til **Kladde**: se [Sådan flytter en postmortem sig](#sådan-flytter-en-postmortem-sig).
 
-En redigeringssession slutter, når ingen har redigeret postmortem i to minutter. En session, der ændrede den, registreres én gang i hændelsens feed med postmortem, som den lyder på det tidspunkt, og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Den gemmes også som en version: se [Versionshistorik](#versionshistorik). Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den. The entry is one line with a link to the postmortem, rather than the postmortem itself.
+En redigeringssession slutter, når ingen har redigeret postmortem i to minutter. En session, der ændrede den, registreres én gang i hændelsens feed og postes i hændelsens Slack- eller Microsoft Teams-kanal, hvis den har en. Posten i feedet er én linje med et link til postmortem, ikke selve postmortem. Sessionen gemmes også som en version: se [Versionshistorik](#versionshistorik). Så længe postmortem ikke er offentliggjort, hører ingen abonnent på statussiden om den.
 
 At skrive en postmortem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med tilladelsen Edit Incident. Alle, der kan læse hændelsen, kan læse dens postmortem. Den, der ikke kan skrive den, ser **Kun visning** i kortets hoved og postmortem, som den er skrevet.
 
-For at skrive uden andet på skærmen skal du klikke på **Fuld skærm**, den firkantede knap ved siden af **⋯** i kortets hoved, eller i menuen **⋯**. Postmortem fylder så vinduet under en bjælke, der navngiver hændelsen og hele tiden viser, hvem der ellers har den åben, om dine ændringer er gemt, kommentarerne og menuen **⋯**. På en bred skærm bliver kommentarerne ved siden af postmortem, mens du ruller. Intet åbnes igen på vej ind eller ud: de ord, du læste, bliver, hvor de var, og det samme gør en kommentar, du var ved at skrive. **Afslut fuld skærm**, eller Esc, bringer den tilbage til siden; et Esc, der lukker en menu, en dialog eller listen `/`, gør kun det. Alle, der kan læse postmortem, kan læse den i fuld skærm.
+For at skrive uden andet på skærmen skal du klikke på **Fuld skærm**, den firkantede knap ved siden af **⋯** i kortets hoved, eller i menuen **⋯**. Postmortem fylder så vinduet under en bjælke, der navngiver hændelsen og hele tiden viser, hvem der ellers har den åben, om dine ændringer er gemt, kommentarerne og menuen **⋯**. På en bred skærm bliver kommentarerne ved siden af postmortem og ruller med den. Intet åbnes igen på vej ind eller ud: de ord, du læste, bliver, hvor de var, og det samme gør en kommentar, du var ved at skrive. **Afslut fuld skærm**, eller Esc, bringer den tilbage til siden; et Esc, der lukker en menu, en dialog eller listen `/`, gør kun det. Alle, der kan læse postmortem, kan læse den i fuld skærm.
 
 ## Kommentér og nævn personer
 
 Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmortem på en bred skærm og ellers under den, viser de åbne tråde: først dem på postmortemmens ord i den rækkefølge, ordene kommer i, derefter dem på hele postmortem. Panelet vises, mens der er åbne tråde, og knappen med deres antal i kortets hoved, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
+
+Ved siden af en lang postmortem ruller kommentarerne med, mens du læser: trådene om den tekst, der er på skærmen, kommer til syne med en streg langs kanten. Ruller du i kommentarerne, eller åbner du en tråd, bliver de, hvor de er, indtil du ruller i postmortem igen; et svar, du er ved at skrive, forbliver synligt, indtil du sender det. **3 tråde ovenfor** og **4 tråde nedenfor**, over og under listen, tæller de åbne tråde, der ikke kan ses, og et klik går til dem.
 
 - For at kommentere nogle ord skal du markere dem og klikke på **Kommentar** i menuen over dem. Ordene forbliver fremhævet, mens tråden er åben: klik på dem for at åbne tråden, eller klik på tråden for at finde dem: de kommer til syne og lyser op et øjeblik.
 - For at kommentere hele postmortem skal du klikke på **Kommentér postmortem**, plusknappen øverst i **Kommentarer**. På en postmortem, som ingen har kommenteret endnu, åbner **Vis kommentarer** panelet **Kommentarer** med feltet til den første kommentar.
@@ -78,7 +80,7 @@ Drøft postmortem der, hvor den skrives. **Kommentarer**, ved siden af postmorte
 For at nævne nogen skal du skrive `@` og en del af personens navn, i postmortem eller i en kommentar, og vælge personen blandt projektets personer. Personen får besked på e-mail og push med ordene omkring omtalen og et link til postmortem, medmindre vedkommende ændrer sin indstilling **Nævnt i en postmortem** under **Brugerindstillinger → Notifikationsindstillinger** på fanen **Hændelser**.
 
 - En kommentar giver de personer, den nævner, besked inden for et minut, hver af dem én gang, også når den redigeres senere.
-- Postmortem giver dem besked, når dens redigeringssession slutter, så et navn, der skrives og slettes igen, giver ingen besked, og den, den har nævnt før, får ikke besked igen. The message names the person who mentioned them, even when others edited the postmortem after them.
+- Postmortem giver dem besked, når dens redigeringssession slutter, så et navn, der skrives og slettes igen, giver ingen besked, og den, den har nævnt før, får ikke besked igen. Beskeden siger, hvem der nævnte dem, også når andre har redigeret postmortem efter vedkommende.
 - Kun medlemmer af projektet, der kan læse hændelsen, får besked, aldrig den person, der nævnte dem.
 
 At kommentere kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-kommentarer: Create Postmortem Comment til at kommentere og svare, Edit Postmortem Comment til at redigere dine egne kommentarer og løse eller genåbne tråde, og Delete Postmortem Comment til at slette dine egne. At læse kommentarer kræver det samme som at læse hændelsen. En privat hændelses kommentarer er ligesom hændelsen kun synlige for de brugere, der ejer den, medlemmerne af de teams, der ejer den, Projektadministratorer og Projektejere.
@@ -214,21 +216,24 @@ For at ændre mange på én gang skal du vælge dem og åbne **Massehandlinger**
 
 ## Følg op på handlingspunkter
 
-En postmortems handlingspunkter er det, dit team vil gøre, så hændelsen ikke sker igen. Hvert af dem er en post på hændelsen med en ejer, en frist og en status, så ingen af dem forbliver en linje i noten, som ingen følger op på. Kortet **Handlingspunkter** ligger under kortet **Postmortem** på hændelsens side **Postmortem**.
+En postmortems handlingspunkter er det, dit team vil gøre, så hændelsen ikke sker igen. Hvert af dem er en post på hændelsen med en ejer, en prioritet, en frist og en status, så ingen af dem forbliver en linje i noten, som ingen følger op på. Kortet **Handlingspunkter** ligger under kortet **Postmortem** på hændelsens side **Postmortem**.
 
 - For at tilføje et skal du skrive det i linjen under listen og klikke på **Tilføj handlingspunkt**.
 - For at give et en ejer skal du vælge **Tildel til mig** eller **Tildel til en anden** i dets menu **⋯**.
 - For at give et en frist skal du vælge **Rediger handlingspunkt** i dets menu **⋯** og angive dets **Frist**. Et åbent handlingspunkt, hvis frist er overskredet, viser med rødt, at det er forsinket.
+- For at vise, hvilke der er vigtigst, skal du angive deres **Prioritet** i den samme dialogboks: **Høj**, **Middel** eller **Lav**. Den er valgfri.
+- For at vise, hvor arbejdet følges, f.eks. i en sag i Jira eller ServiceNow, skal du skrive dens adresse i **Link** i den samme dialogboks. Handlingspunktet viser den så som et link, der åbner i en ny fane. [En arbejdsgang kan udfylde det](#hold-jira-eller-servicenow-opdateret).
 - For at lukke et skal du sætte flueben ved det, når det er udført. **Markér som »Udføres ikke«** i dets menu **⋯** lukker det, når teamet beslutter ikke at gøre det, og **Genåbn** åbner det igen. Hvert punkt viser, hvem der lukkede det og hvornår.
 
 Kortet viser, hvor mange der er udført, uden at medregne dem, der er markeret som **Udføres ikke**. Når et handlingspunkt tilføjes, lukkes eller overdrages, registreres det i hændelsens feed.
 
 ### Følg op på de handlingspunkter, din note nævner
 
-OneUptime AI's udkast og alle postmortem-skabeloner slutter med et afsnit med handlingspunkter: en tjekliste eller en tabel med kolonnerne `Owner` og `Due Date`. Når noten har et, nævner kortet de punkter, hændelsen ikke følger endnu, med en knap, der tilføjer dem alle. Hvert punkt bliver et handlingspunkt:
+OneUptime AI's udkast og alle postmortem-skabeloner slutter med et afsnit med handlingspunkter: en tjekliste eller en tabel med kolonnerne `Owner`, `Priority` og `Due Date`. Når noten har et, nævner kortet de punkter, hændelsen ikke følger endnu, med en knap, der tilføjer dem alle. Hvert punkt bliver et handlingspunkt:
 
 - et afkrydset punkt bliver et udført handlingspunkt;
 - en frist, som noten skriver som en dato, f.eks. 2026-11-20, bliver punktets frist i din tidszone;
+- en prioritet `High`, `Medium` eller `Low` bliver punktets prioritet, og det første link i det bliver dets link;
 - et punkt med samme titel som et handlingspunkt, der allerede følges, udelades, så det tilføjer intet at gøre det igen.
 
 Afsnittets overskrift kan være `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It` eller de samme ord på et andet af dashboardets sprog.
@@ -251,9 +256,36 @@ For en privat hændelse læses opgaven og dens pull request kun af dem, der må 
 
 ### Se alle handlingspunkter
 
-**Hændelser → Handlingspunkter** viser alle postmortems' handlingspunkter på tværs af projektet med den tidligste frist først, hver med sin hændelse, ejer, frist og status. Filtrér listen efter **Status**, **Ejer** og **Frist**, og **Vis** i en række åbner hændelsens side **Postmortem**.
+**Hændelser → Handlingspunkter** viser alle postmortems' handlingspunkter på tværs af projektet med den tidligste frist først, hver med sin hændelse, ejer, prioritet, frist, status og sit link. Klik på kolonnen **Prioritet** for at få de vigtigste øverst. Filtrér listen efter **Status**, **Ejer**, **Prioritet** og **Frist**, og **Vis** i en række åbner hændelsens side **Postmortem**.
 
 At læse handlingspunkter kræver det samme som at læse hændelsen. At tilføje, ændre og slette dem kræver rollen Projektejer, Projektadministrator, Projektmedlem, Hændelsesadministrator eller Hændelsesmedlem, eller en brugerdefineret rolle med den tilsvarende tilladelse til postmortem-handlingspunkter. En privat hændelses handlingspunkter er ligesom hændelsen kun synlige for de brugere, der ejer den, medlemmerne af de teams, der ejer den, Projektadministratorer og Projektejere.
+
+### Hold Jira eller ServiceNow opdateret
+
+Følger dit team sit arbejde i et andet værktøj, opretter en [arbejdsgang](/docs/workflows/index) en sag der for hvert handlingspunkt og sætter sagens adresse ind som dets **Link**. OneUptime har ingen indbygget synkronisering: Intet forlader det, medmindre en arbejdsgang, du slår til, sender det.
+
+Til Jira kan du starte fra to skabeloner under **Jira** i dialogboksen **Opret en arbejdsgang**:
+
+- **Create a Jira issue when a postmortem action item is added** opretter en sag for hvert nyt handlingspunkt.
+- **Close the postmortem action item when its Jira issue is done** lukker handlingspunktet i OneUptime, når arbejdet er færdigt i Jira.
+
+[Skabeloner til handlingspunkter](/docs/integrations/jira#skabeloner-til-handlingspunkter) fortæller, hvad hver af dem har brug for.
+
+Til ServiceNow eller et andet værktøj med et API bygger du arbejdsgangen af tre blokke:
+
+1. Triggeren **Ved oprettelse: Postmortem-handlingspunkt**. Klik på **Tilføj felt** under **Felter, der sendes videre**, og vælg det, sagen har brug for, f.eks. **Beskrivelse** og **Prioritet**.
+2. En **API-kald POST (JSON)**-blok, der opretter sagen, som [ServiceNow](/docs/integrations/servicenow#opret-posten) viser for en hændelse. Sæt dens **Identifier** til `create-ticket`.
+3. En **Opdater Postmortem-handlingspunkt (én post)**-blok, der skriver sagens adresse tilbage. Sæt dens **Forespørgsel** til `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}` og dens **Data (JSON-objekt)** til:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+For at lukke handlingspunktet fra det andet værktøj lader du det kalde en anden arbejdsgang med en **Webhook**-trigger, som finder handlingspunktet på dets `link`, ligesom den anden Jira-skabelon gør.
+
+Ingen arbejdsgang starter for en privat hændelses handlingspunkter, så de bliver i OneUptime.
 
 ## Postmortems for episoder
 
@@ -281,7 +313,7 @@ At skrive `showPostmortemOnStatusPage` som `true` oven på en skrevet `postmorte
 
 En postmortems kommentarer er selvstændige poster under `/api/incident-postmortem-comment`: hver med sit `incidentId`, sin `note`, `threadId` for den kommentar, den svarer på, den `quotedText`, den blev skrevet ved, de `mentionedUserIds`, den giver besked, og, på den kommentar, der starter en tråd, `isResolved`. Dens versioner ligger under `/api/incident-postmortem-version`: hver med sit `incidentId`, `markdown`, `name` og `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En version, du opretter, gemmer postmortem, som den lyder i det øjeblik, uanset hvilken `markdown` du sender.
 
-En postmortems handlingspunkter er selvstændige poster under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` og `status` (`Open`, `Done` eller `WontDo`). Arbejdsgange kan starte, når et oprettes, ændres eller slettes.
+En postmortems handlingspunkter er selvstændige poster under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` eller `Low`), `dueDate`, `link` (en `http`- eller `https`-adresse) og `status` (`Open`, `Done` eller `WontDo`). Arbejdsgange kan starte, når et oprettes, ændres eller slettes. En arbejdsgang kan også selv udfylde disse felter.
 
 ## Fejlfinding
 

@@ -9,6 +9,7 @@ import {
   EntityFilterModelType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 
 const DisplaySection: ComponentArgumentSection = {
   name: "Display Options",
@@ -48,8 +49,7 @@ export default class DashboardNetworkMapComponentUtil extends DashboardBaseCompo
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 4,
-      minWidthInDashboardUnits: 4,
+      ...getWidgetMinimumSize(DashboardComponentType.NetworkMap),
       arguments: {
         maxSites: DEFAULT_MAX_SITES,
         viewMode: "map",
@@ -126,7 +126,8 @@ export default class DashboardNetworkMapComponentUtil extends DashboardBaseCompo
       section: FiltersSection,
       dropdownOptions: [
         { label: "All", value: "" },
-        { label: "Down only", value: "down" },
+        // Offline and degraded both. The value is what boards have saved.
+        { label: "Not operational only", value: "down" },
         { label: "Operational only", value: "operational" },
       ],
     });

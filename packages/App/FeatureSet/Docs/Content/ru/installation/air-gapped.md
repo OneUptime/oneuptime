@@ -82,6 +82,7 @@ dnsConfig:
 probes:
   one:
     allowPrivateNetworkMonitors: true
+    internetAccessCheckEnabled: false
 webhooks:
   allowPrivateNetwork: true
 ```
@@ -94,6 +95,7 @@ webhooks:
 | `updateCheck.disabled` | Отключает ежедневную проверку новых выпусков и бюллетеней безопасности через API GitHub. См. [Проверки обновлений и безопасности](/docs/self-hosted/update-checks). |
 | `instanceCheckIn.disabled` | Отключает ежедневное обращение к `oneuptime.com` и предложение в форме регистрации получать оттуда письма о выпусках. |
 | `dnsConfig.nameservers` | Убирает публичные резолверы, к которым зонды обращаются как к запасным, чтобы каждый DNS-запрос оставался в вашем собственном DNS. |
+| `probes.one.internetAccessCheckEnabled` | Зонд больше не спрашивает у известных сайтов, таких как `google.com`, есть ли у него ещё доступ в интернет: он сообщает о каждой неудачной проверке как есть. На [пользовательском зонде](/docs/probe/custom-probe) внутри изолированной сети задайте `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`. |
 | `probes.one.allowPrivateNetworkMonitors`, `webhooks.allowPrivateNetwork` | Разрешает мониторам и вебхукам обращаться к частным адресам, а внутри изолированной сети частный каждый адрес. См. [Доступ к частной сети](/docs/self-hosted/private-network-access). |
 
 Для Enterprise Edition добавьте `type: enterprise-edition` в раздел `image`. Затем установите OneUptime из чарта в пакете:
@@ -149,11 +151,12 @@ bash air-gap.sh load --bundle oneuptime-air-gap-14.0.102 --install oneuptime
 ```bash title="config.env"
 DISABLE_UPDATE_CHECK=true
 DISABLE_INSTANCE_CHECK_IN=true
+GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false
 PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true
 ALLOW_PRIVATE_NETWORK_WEBHOOKS=true
 ```
 
-Оставшиеся соединения перечислены в разделе [Что всё ещё выходит наружу](#что-всё-ещё-выходит-наружу). Их настройки тоже находятся в `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` для входа через MCP и `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` или `CLAMAV_HOST` для ClamAV.
+Оставшиеся соединения перечислены в разделе [Что всё ещё выходит наружу](#что-всё-ещё-выходит-наружу). Их настройки тоже находятся в `config.env`: `DISABLE_MCP_OAUTH_CLIENT_ID_METADATA_DOCUMENTS=true` для входа через MCP, `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` для проверок отзыва сертификатов и `CLAMAV_PRIVATE_MIRROR`, `CLAMAV_DISABLE_FRESHCLAM=true` или `CLAMAV_HOST` для ClamAV.
 
 ### Обновление из пакета
 
@@ -191,12 +194,13 @@ IMAGE_REGISTRY=registry.example.com
 
 | Соединение | Когда | Внутри изолированной сети |
 | --- | --- | --- |
-| Push-уведомления мобильного приложения | Кто-то входит в мобильное приложение OneUptime на этом сервере: push-уведомления идут через push-ретранслятор OneUptime на `oneuptime.com` или через Expo с вашим собственным токеном. | Вместо этого вызывайте людей по электронной почте, через вебхук или через чат-сервер в вашей сети. См. [Push-уведомления](/docs/self-hosted/push-notifications). For air-gapped mobile alerting without APNs/FCM, you can also publish directly to an internal MQTT broker using Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport). Pair it with the auditable, zero-GMS pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) for MDM-managed Android alerting. |
+| Push-уведомления мобильного приложения | Кто-то входит в мобильное приложение OneUptime на этом сервере: push-уведомления идут через push-ретранслятор OneUptime на `oneuptime.com` или через Expo с вашим собственным токеном. | Вместо этого вызывайте людей по электронной почте, через вебхук или через чат-сервер в вашей сети. См. [Push-уведомления](/docs/self-hosted/push-notifications). На телефоне Android приложение может получать вызовы через push-сервер, который вы запускаете сами: см. [Вызовы на телефоны без Google](/docs/self-hosted/push-notifications#push-уведомления-в-изолированной-сети-через-unifiedpush). Чтобы оповещать людей на мобильных устройствах в изолированной сети без APNs/FCM, можно также публиковать вызовы напрямую во внутренний MQTT-брокер через [пользовательские каналы уведомлений](/docs/self-hosted/custom-notification-channels#транспорт-через-mqtt-брокер) из Enterprise Edition. Для оповещений на устройствах Android под управлением MDM используйте с ними доступный для проверки [шаблон Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), написанный целиком на Kotlin и без GMS. |
 | Проверки DNSSEC в DNS-мониторах | DNS-монитор без собственного DNS-сервера проверяет DNSSEC через `8.8.8.8`. | Укажите каждому DNS-монитору ваш собственный DNS-сервер. |
 | Мониторы доменов | Они читают регистрационные данные с RDAP-серверов реестров доменов, которые находят через IANA. | Не используйте мониторы доменов. |
+| Проверки отзыва сертификатов | Для монитора адреса `https` зонд спрашивает издателя сертификата по адресу, указанному в сертификате, не отозвал ли он его. | Оставьте их для сертификатов вашего собственного центра сертификации, который отвечает внутри изолированной сети. Для сертификатов публичного центра задайте `probes.one.certificateRevocationCheckEnabled: false`: иначе зонд ждёт несколько секунд ответа от каждого издателя, до которого не может достучаться. |
 | Вход через MCP | Метаданные MCP-клиента, который указывает их адресом, читаются по этому адресу. | Задайте `mcpOAuth.disableClientIdMetadataDocuments: true`. |
 | Сертификаты | Установка заказывает у Let's Encrypt сертификат для собственного адреса, когда вы включаете `ssl.provision`, и для собственного домена страницы статуса, для которого сертификат не загружен. | Обслуживайте собственный адрес установки своим сертификатом из `ssl.certificate.existingSecret` (см. [Использование собственного сертификата](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#use-your-own-certificate)) и загрузите сертификат для домена каждой страницы статуса. Чтобы доверять внутренним УЦ PKI в OneUptime, для резервных копий и холодного хранилища ClickHouse S3/Ceph/MinIO, а также в SIP Voice Gateway без отключения проверки TLS, задайте `ssl.trustedCaBundle` в Helm или `TRUSTED_CA_CERTIFICATES_FILE` в Docker Compose. |
-| Проверка на вредоносные программы | С `clamav.enabled` ClamAV из чарта при запуске скачивает свои сигнатуры с `database.clamav.net` и поддерживает их в актуальном состоянии. | Point `clamav.privateMirror` at an internal CVD signature mirror (with `ssl.trustedCaBundle` for internal-CA HTTPS mirrors), set `clamav.disableFreshclam: true` with preloaded signatures in `clamav.existingSignaturesPvc`, or run a ClamAV daemon of your own and set `clamav.host` to its address. On Docker Compose, set `CLAMAV_PRIVATE_MIRROR` or `CLAMAV_DISABLE_FRESHCLAM=true`. |
+| Проверка на вредоносные программы | С `clamav.enabled` ClamAV из чарта при запуске скачивает свои сигнатуры с `database.clamav.net` и поддерживает их в актуальном состоянии. | Укажите в `clamav.privateMirror` внутреннее зеркало сигнатур CVD (с `ssl.trustedCaBundle` для HTTPS-зеркал с внутренним центром сертификации), задайте `clamav.disableFreshclam: true` с заранее загруженными сигнатурами в `clamav.existingSignaturesPvc` или запустите собственный демон ClamAV и укажите его адрес в `clamav.host`. В Docker Compose задайте `CLAMAV_PRIVATE_MIRROR` или `CLAMAV_DISABLE_FRESHCLAM=true`. |
 | Интеграции | Электронная почта, SMS и звонки, Slack и Microsoft Teams, облачные модели ИИ: каждая — только после того, как вы её настроите. | Используйте собственный почтовый сервер, [шлюз SMS и звонков](/docs/self-hosted/sms-and-call-gateway) и [модель, которую вы запускаете сами](/docs/ai/llm-provider). |
 
 В разделе [Соединения за пределы вашей сети](/docs/self-hosted/architecture#соединения-за-пределы-вашей-сети) перечислены все соединения, которые устанавливает самостоятельно размещённая установка, и страница о каждом из них.

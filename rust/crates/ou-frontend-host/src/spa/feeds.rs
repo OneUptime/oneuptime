@@ -149,7 +149,7 @@ impl PageFeeds {
         };
 
         let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
+        let host = self.safe_host_authority(raw_host, id_or_host, is_preview);
         let status_page_id = if is_preview {
             id_or_host
         } else if !data.status_page_id.is_empty() {
@@ -180,6 +180,7 @@ impl PageFeeds {
                 header::CACHE_CONTROL,
                 HeaderValue::from_static(PUBLIC_STATUS_PAGE_RSS_CACHE_CONTROL),
             );
+            resp_headers.insert(header::VARY, HeaderValue::from_static("Host"));
             if let Ok(etag_val) = HeaderValue::from_str(&etag) {
                 resp_headers.insert(header::ETAG, etag_val);
             }
@@ -280,7 +281,7 @@ impl PageFeeds {
         };
 
         let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
+        let host = self.safe_host_authority(raw_host, id_or_host, is_preview);
         let status_page_id = if is_preview {
             id_or_host
         } else if !data.status_page_id.is_empty() {
@@ -319,6 +320,7 @@ impl PageFeeds {
                 header::CACHE_CONTROL,
                 HeaderValue::from_static(MAINTENANCE_CALENDAR_CACHE_CONTROL),
             );
+            resp_headers.insert(header::VARY, HeaderValue::from_static("Host"));
             if let Ok(exp_val) = HeaderValue::from_str(&format_rfc2822_utc(expires_at)) {
                 resp_headers.insert(header::EXPIRES, exp_val);
             }
@@ -380,7 +382,7 @@ impl PageFeeds {
                 "noindex, nofollow",
             );
         };
-        if meta.is_archived_or_missing {
+        if meta.is_archived_or_missing || !meta.is_open_to_everyone {
             return public_text_error_response(
                 StatusCode::NOT_FOUND,
                 "Status page not found",
@@ -389,7 +391,7 @@ impl PageFeeds {
         }
 
         let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
+        let host = self.safe_host_authority(raw_host, id_or_host, is_preview);
         let status_page_id = if is_preview {
             id_or_host
         } else if !meta.id.is_empty() {
@@ -422,6 +424,7 @@ impl PageFeeds {
             header::CACHE_CONTROL,
             HeaderValue::from_static(LLMS_TXT_CACHE_CONTROL),
         );
+        resp_headers.insert(header::VARY, HeaderValue::from_static("Host"));
         if !meta.allow_search_engine_indexing || is_preview {
             resp_headers.insert(
                 HeaderName::from_static("x-robots-tag"),
@@ -449,7 +452,7 @@ impl PageFeeds {
                 "noindex, nofollow",
             );
         };
-        if meta.is_private_or_missing {
+        if meta.is_private_or_missing || !meta.is_open_to_everyone {
             return public_text_error_response(
                 StatusCode::NOT_FOUND,
                 "Dashboard not found",
@@ -458,7 +461,7 @@ impl PageFeeds {
         }
 
         let protocol = self.request_protocol(headers);
-        let host = self.request_host_authority(raw_host);
+        let host = self.safe_host_authority(raw_host, id_or_host, is_preview);
         let dashboard_id = if is_preview {
             id_or_host
         } else if !meta.id.is_empty() {
@@ -480,6 +483,7 @@ impl PageFeeds {
             header::CACHE_CONTROL,
             HeaderValue::from_static(LLMS_TXT_CACHE_CONTROL),
         );
+        resp_headers.insert(header::VARY, HeaderValue::from_static("Host"));
         (StatusCode::OK, resp_headers, body).into_response()
     }
 
@@ -496,12 +500,31 @@ impl PageFeeds {
         }
     }
 
-    fn request_host_authority<'a>(&'a self, raw_host: &'a str) -> &'a str {
-        let trimmed = raw_host.trim();
-        if trimmed.is_empty() {
+    fn safe_host_authority<'a>(
+        &'a self,
+        raw_host: &'a str,
+        resolved_domain_or_id: &'a str,
+        is_preview: bool,
+    ) -> &'a str {
+        let primary_hostname = split_valid_host_authority(&self.primary_host)
+            .map(|(h, _)| h)
+            .unwrap_or_else(|| self.primary_host.as_str());
+        if let Some((host_only, _port)) = split_valid_host_authority(raw_host) {
+            if is_preview {
+                if host_only.eq_ignore_ascii_case(primary_hostname) {
+                    return raw_host.trim();
+                }
+                return self.primary_host.as_str();
+            }
+            if host_only.eq_ignore_ascii_case(resolved_domain_or_id.trim()) {
+                return raw_host.trim();
+            }
+            return resolved_domain_or_id.trim();
+        }
+        if is_preview {
             self.primary_host.as_str()
         } else {
-            trimmed
+            resolved_domain_or_id.trim()
         }
     }
 
@@ -515,6 +538,37 @@ impl PageFeeds {
             )
             .to_string()
     }
+}
+
+/// Parses a strict `host[:port]` authority (supporting bracketed IPv6) and rejects
+/// userinfo (`@`), path/query/fragment delimiters, whitespace, or non-numeric ports.
+fn split_valid_host_authority(raw: &str) -> Option<(&str, Option<u16>)> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.contains(['@', '/', '\\', '?', '#', ',', ')', '(', '<', '>'])
+        || trimmed.chars().any(char::is_whitespace)
+    {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('[') {
+        let close = rest.find(']')?;
+        let ipv6_host = &trimmed[..=close + 1];
+        let after = &rest[close + 1..];
+        if after.is_empty() {
+            return Some((ipv6_host, None));
+        }
+        let port_str = after.strip_prefix(':')?;
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((ipv6_host, Some(port)));
+    }
+    if let Some((host, port_str)) = trimmed.split_once(':') {
+        if host.is_empty() || port_str.contains(':') {
+            return None;
+        }
+        let port = port_str.parse::<u16>().ok()?;
+        return Some((host, Some(port)));
+    }
+    Some((trimmed, None))
 }
 
 /// The page a feed's request names, as the request is counted: a short hash, so a host name

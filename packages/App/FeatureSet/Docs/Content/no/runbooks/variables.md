@@ -56,7 +56,7 @@ Om en variabel er en hemmelighet, kan ikke endres senere. Slett den i stedet og 
 
 ## Hemmelige verdier kan bare skrives
 
-En hemmelighets verdi er kryptert i hvile, og API-et **returnerer den aldri**: verken til dashbordet, til en arbeidsflyt eller til en eksport. Listen viser **Hemmelighet** der en vanlig variabel viser verdien, og kolonnen **Runbook-agenter** viser hvilke Runnere som får hver hemmelighet. For å endre den klikker du på **Erstatt verdi** i raden: den nye verdien krypteres, den gamle er borte for godt, og trinnene får den nye neste gang de kjører.
+En hemmelighets verdi er kryptert i hvile, og API-et **returnerer den aldri**: verken til dashbordet, til en arbeidsflyt eller til en eksport. Listen viser **Hemmelighet** der en vanlig variabel viser verdien, og kolonnen **Runnere** viser hvilke Runnere som får hver hemmelighet. For å endre den klikker du på **Erstatt verdi** i raden: den nye verdien krypteres, den gamle er borte for godt, og trinnene får den nye neste gang de kjører.
 
 Når et trinn skriver ut en hemmelighet det har fått, erstatter Runneren den med `[REDACTED]` før utdataene forlater verten, og OneUptime gjør det igjen før utdataene lagres. En linje av en privat nøkkel, eller tokenet i en kubeconfig, skjules også. Det søkes ikke etter en hemmelighet på under 4 tegn.
 
@@ -116,6 +116,6 @@ Runbook-påloggingsinformasjon er siden fjernet, og et trinn som fortsatt nevnte
 
 :::cards
 - [Skriv en runbook](/docs/runbooks/authoring): Skriv SSH- og kubectl-trinnene som bruker en variabel.
-- [Runbook-agenter](/docs/runbooks/agents): Installer Runneren en hemmelighet gis til.
+- [Runnere](/docs/runbooks/agents): Installer Runneren en hemmelighet gis til.
 - [Runbook-konfigurasjon og sikkerhet](/docs/runbooks/configuration): Tillatelser og herding for hele runbook-stakken.
 :::

@@ -89,6 +89,8 @@ A burn rate of 1 spends the budget exactly over the SLO's period; 14.4 spends a 
 - the **long window**, which shows the burn is sustained;
 - the **short window**, which shows it is still happening, so nobody is paged for an outage that has already ended.
 
+On an SLO measured during **service hours**, both windows count service hours only: when you open on Monday, the last hour is the hour before you closed on Friday. While you are closed, the burn rate stays as it was at closing.
+
 A rule waits for one full long window of history: on a new SLO, Fast burn can fire after an hour, Slow burn after six hours and Slow leak after three days. While any monitor of the SLO is in a scheduled maintenance event, its rules do not fire. On a request SLO, **Minimum Requests** keeps a rule quiet while its long window holds fewer requests, so a quiet hour with one failure pages nobody.
 
 ## Alerts and Incidents

@@ -1,4 +1,5 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import { clearTokens, getTokens, type StoredTokens } from "../storage/keychain";
 import {
   clearAllSsoTokens,
@@ -185,13 +186,16 @@ function authParams(): Record<string, string> {
  * then dropped it".
  */
 async function rawStorageValue(key: string): Promise<string | null> {
-  return (await AsyncStorage.getItem(key)) as string | null;
+  return (await SecureStore.getItemAsync(key)) as string | null;
 }
 
 async function expectNothingStored(): Promise<void> {
   expect(await rawStorageValue(KEYCHAIN_STORAGE_KEY)).toBeNull();
   expect(await rawStorageValue(SSO_TOKENS_STORAGE_KEY)).toBeNull();
   expect(await rawStorageValue(GLOBAL_SSO_TOKEN_STORAGE_KEY)).toBeNull();
+  expect(await AsyncStorage.getItem(KEYCHAIN_STORAGE_KEY)).toBeNull();
+  expect(await AsyncStorage.getItem(SSO_TOKENS_STORAGE_KEY)).toBeNull();
+  expect(await AsyncStorage.getItem(GLOBAL_SSO_TOKEN_STORAGE_KEY)).toBeNull();
 }
 
 const SERVER_URL: string = "https://oneuptime.example.com";
@@ -219,6 +223,7 @@ beforeEach(async () => {
    */
   await startSsoHandOff({ serverUrl: SERVER_URL, serverHandsBackCodes: false });
   (AsyncStorage.setItem as unknown as jest.Mock).mockClear();
+  (SecureStore.setItemAsync as unknown as jest.Mock).mockClear();
 });
 
 describe("The JWT helpers these tests rely on", () => {
@@ -669,7 +674,7 @@ describe("The auth tokens are persisted first, and unconditionally", () => {
     );
 
     const writtenKeys: Array<string> = (
-      AsyncStorage.setItem as unknown as jest.Mock
+      SecureStore.setItemAsync as unknown as jest.Mock
     ).mock.calls.map((call: Array<unknown>) => {
       return call[0] as string;
     });

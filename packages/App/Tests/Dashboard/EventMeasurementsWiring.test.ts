@@ -194,12 +194,11 @@ describe.each(OVERVIEW_PAGES)(
       const card: number = indexOf(view, "<EventMeasurementsCard");
       const next: number = indexOf(view, page.nextCard, details);
 
-      // Out of the hero and the stat bar: inside the grid, on the right.
+      // Out of the header: inside the grid, on the right.
       expect(grid).toBeLessThan(rightColumn);
       expect(rightColumn).toBeLessThan(details);
       expect(details).toBeLessThan(card);
       expect(card).toBeLessThan(next);
-      expect(indexOf(view, "</EventStatBar>")).toBeLessThan(card);
 
       // Nothing else between the details card's end and it.
       const detailsEnd: number = view.lastIndexOf("/>", card);

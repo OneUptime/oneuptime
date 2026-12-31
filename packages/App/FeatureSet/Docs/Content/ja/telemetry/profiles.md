@@ -45,7 +45,7 @@ flowchart TB
 
 新しいキーが専用のページで開きます。**シークレットキー** をコピーしてください。これが、以下の例で `YOUR_ONEUPTIME_INGESTION_TOKEN` と呼んでいる取り込みトークンです。
 
-![テレメトリ取り込みキーのページ。シークレットキーが表示されている](/docs/static/images/TelemetryIngestionKeyView.png)
+![新しいキーのページ。「シークレットキー」の下の「クリックして表示」を枠で囲んでいます](screen:ingestion-key-server)
 :::
 
 ## 取り込みエンドポイント

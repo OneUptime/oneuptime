@@ -277,6 +277,7 @@ describe("getLayerUserAway: is somebody in a layer away, now or soon", () => {
       isNow: true,
       isSkip: true,
       coverUserId: null,
+      isCoverNotAMember: false,
     });
   });
 
@@ -324,6 +325,7 @@ describe("getLayerUserAway: is somebody in a layer away, now or soon", () => {
       isNow: false,
       isSkip: false,
       coverUserId: DANA.id,
+      isCoverNotAMember: false,
     });
   });
 
@@ -373,6 +375,42 @@ describe("getLayerUserAway: is somebody in a layer away, now or soon", () => {
 
     expect(found?.isSkip).toBe(false);
     expect(found?.coverUserId).toBe(DANA.id);
+  });
+
+  test("a cover who is not a member of the project: said, unless another who is one covers", () => {
+    const from: Date = at("2026-03-03T00:00:00Z");
+    const until: Date = at("2026-03-04T00:00:00Z");
+    const notAMember: UserOverrideRecord = {
+      ...away({ who: ALICE, from, until, cover: DANA, policyId: POLICY_ID }),
+      isCoverNotAMember: true,
+    };
+    const decides: (
+      ...others: Array<UserOverrideRecord>
+    ) => LayerUserAway | null = (
+      ...others: Array<UserOverrideRecord>
+    ): LayerUserAway | null => {
+      return getLayerUserAway({
+        userId: ALICE.id,
+        overrides: [notAMember, ...others],
+        now: NOW,
+      });
+    };
+
+    expect(decides()?.coverUserId).toBe(DANA.id);
+    expect(decides()?.isCoverNotAMember).toBe(true);
+
+    // Skipped everywhere else, they keep their turns where somebody is named.
+    const skipped: UserOverrideRecord = away({ who: ALICE, from, until });
+    expect(decides(skipped)?.isCoverNotAMember).toBe(true);
+
+    const covered: UserOverrideRecord = away({
+      who: ALICE,
+      from,
+      until,
+      cover: CAROL,
+    });
+    expect(decides(skipped, covered)?.coverUserId).toBe(CAROL.id);
+    expect(decides(skipped, covered)?.isCoverNotAMember).toBe(false);
   });
 
   test("of two in force alike, the one that ends last", () => {
@@ -485,7 +523,7 @@ function renderCard(options: {
       isExpanded={false}
       actionsDisabled={false}
       overrides={options.overrides}
-      overridePolicyContextId=""
+      overrideContext={{}}
       overrideUserInfo={options.overrideUserInfo || {}}
       onToggleExpand={noop}
       onMoveUp={noop}
@@ -712,7 +750,7 @@ describe("the layer's users list", () => {
     expect(screen.getAllByTestId("layer-user-away-soon")).toHaveLength(1);
   });
 
-  test("a badge's tooltip says who has their turns: the rotation, or the person named", async () => {
+  test("a badge's tooltip says who has their turns: the rotation, the person named, or they themselves", async () => {
     await renderUsersList({
       overrides: [
         away({ who: ALICE, from: hoursFromNow(-2), until: hoursFromNow(70) }),
@@ -722,6 +760,15 @@ describe("the layer's users list", () => {
           until: hoursFromNow(40),
           cover: DANA,
         }),
+        {
+          ...away({
+            who: BOB,
+            from: hoursFromNow(-2),
+            until: hoursFromNow(40),
+            cover: DANA,
+          }),
+          isCoverNotAMember: true,
+        },
       ],
     });
 
@@ -733,6 +780,11 @@ describe("the layer's users list", () => {
     expect(
       await tooltipOf(within(rowOf(CAROL)).getByTestId("layer-user-away-now")),
     ).toBe(`${DANA.name} covers for them.`);
+    expect(
+      await tooltipOf(within(rowOf(BOB)).getByTestId("layer-user-away-now")),
+    ).toBe(
+      `${DANA.name} is not a member of the project, so the pages still go to ${BOB.name}.`,
+    );
   });
 
   /*

@@ -84,7 +84,7 @@ Geben Sie unter **Hostname** seine IP-Adresse oder seinen Hostnamen ein. Lassen 
 Wählen Sie den **Standort** des Geräts, wenn Sie Standorte verwenden. **Sonde** füllt sich mit der Standardsonde des Standorts oder mit der einzigen benutzerdefinierten Sonde des Projekts; achten Sie darauf, dass sie das Gerät erreicht.
 
 ### Das Gerät hinzufügen
-Klicken Sie auf **Gerät hinzufügen**. Innerhalb weniger Minuten pingt die Sonde das Gerät an, und sein Status wird **Up** oder **Ausgefallen**. Mit SNMP-Anmeldedaten füllt sich nach dem ersten erfolgreichen Walk auch seine Übersicht mit der Identität, den Schnittstellen und der Integrität des Geräts.
+Klicken Sie auf **Gerät hinzufügen**. Innerhalb weniger Minuten pingt die Sonde das Gerät an, und sein Status wird **Aktiv** oder **Ausgefallen**. Mit SNMP-Anmeldedaten füllt sich nach dem ersten erfolgreichen Walk auch seine Übersicht mit der Identität, den Schnittstellen und der Integrität des Geräts.
 :::
 
 Das Formular ist eine Seite — der Hostname, ein Name, der Standort und die Sonde —, darunter eingeklappt **SNMP** und **Weitere Felder**. Es fragt nicht, wie das Gerät überwacht wird: Jedes Gerät, das Sie hinzufügen, wird von seiner Sonde abgefragt, und die [Überschreibung mit gebundenem Monitor](#die-überschreibung-mit-gebundenem-monitor) befindet sich für die wenigen Geräte, die sie brauchen, auf der **Einstellungen**-Seite des Geräts.
@@ -97,7 +97,7 @@ Die Details eines Geräts — Name, Beschreibung, Rolle, Standort, Beschriftunge
 | --- | --- | --- |
 | Hostname | Die IP-Adresse oder der Hostname, den die Sonde anpingt und per SNMP abfragt, sobald das Gerät Anmeldedaten hat. | Ja |
 | Name | Ein sprechender Name, etwa core-switch-01. Lassen Sie ihn leer, und das Gerät wird nach seinem Hostnamen benannt. Die API macht es genauso: Ein ohne Namen angelegtes Gerät wird nach seinem Hostnamen benannt. | Nein |
-| Standort | Der [Netzwerkstandort](/docs/monitor/network-sites), an dem sich das Gerät befindet. Die Integrität des Standorts ergibt sich aus seinen Geräten, und ein Standort mit Standardsonde füllt die Sonde unten aus. | Nein |
+| Standort | Der [Netzwerkstandort](/docs/monitor/network-sites), an dem sich das Gerät befindet. Die Integrität des Standorts ergibt sich aus seinen Geräten und Monitoren, und ein Standort mit Standardsonde füllt die Sonde unten aus. | Nein |
 | Sonde | Die Sonde, die dieses Gerät anpingt, es per SNMP abfragt, wenn es Anmeldedaten hat, und seine Traps, sein Syslog und seine [Flow-Datensätze](/docs/monitor/network-traffic) empfängt. Sie muss das Gerät direkt erreichen: Eine Sonde im öffentlichen Internet erreicht keine private Adresse. | Ja |
 
 **Sonde** füllt sich, wo es geht, von selbst: Ein Projekt mit genau einer benutzerdefinierten Sonde beginnt mit dieser, und die Auswahl eines Standorts ersetzt sie durch die [Standardsonde des Standorts](/docs/monitor/network-sites#überwachungsstandards). Eine Sonde, die Sie selbst gewählt haben, überschreibt sie nie. Legen Sie an Ihren Standorten eine Standardsonde fest, und ein Gerät lässt sich allein mit seiner Adresse hinzufügen. Ohne eigene Sonde sagt das Feld das einem Projekt: **Sonde hinzufügen** daneben öffnet den Dialog der Übersicht in einem neuen Tab, sodass das Formular bleibt, wie Sie es verlassen haben, und die eigenen Sonden des Projekts stehen in der Liste zuerst, unter **Ihre Sonden**.
@@ -162,15 +162,15 @@ Die übrigen Massenaktionen werden dort beschrieben, wo sie hingehören: **OID-S
 
 ## Was eine Abfrage tatsächlich tut
 
-Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Up** melden.
+Jede Abfrage eines sondenabgefragten Geräts ist ein Ping. Wenn das Gerät brauchbare SNMP-Anmeldedaten hat, führt die Sonde zusätzlich einen vollständigen SNMP-Walk aus. Beide laufen nebeneinander, und der Walk wartet nie auf den Ping, sodass SNMP-Geräte hinter einer ACL, die ICMP verwirft, trotzdem **Aktiv** melden.
 
 Die Sonde pingt die IPv4-Geräte, deren Abfragen gleichzeitig beginnen, aus einem einzigen `fping`-Prozess, mit den zwei Echos im Abstand von einer Sekunde, die `ping` jedem von ihnen schicken würde. Ein Gerät, das auf keines antwortet, wird noch einmal mit dem `ping` des Betriebssystems gepingt, das den Grund meldet. Geräte, die über einen Hostnamen oder eine IPv6-Adresse angegeben sind, und alle Geräte auf einer Sonde ohne `fping` werden mit `ping` gepingt, was die Sonde mehr CPU kostet.
 
-Eine Sonde, die keine Pings senden kann, verbindet sich stattdessen mit dem TCP-Port `80` des Geräts. Ein Gerät, das die Verbindung annimmt oder ablehnt, ist **Up**, und eines, das dort früher geantwortet hat und nun schweigt, ist **Ausgefallen**. Das Schweigen eines Geräts, das dort nie geantwortet hat, besagt nichts, da niemand es angepingt hat: Mit SNMP-Zugangsdaten entscheidet der Walk allein, und ohne sie behält das Gerät den Status, den es hatte, seine Monitore werden nicht ausgewertet, und nach 15 Minuten erfahren es deren Besitzer. Umlaufzeit und Paketverlust werden ohne Pings nicht gemessen. Siehe [Was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#was-eine-sonde-zum-pingen-braucht).
+Eine Sonde, die keine Pings senden kann, verbindet sich stattdessen mit dem TCP-Port `80` des Geräts. Ein Gerät, das die Verbindung annimmt oder ablehnt, ist **Aktiv**, und eines, das dort früher geantwortet hat und nun schweigt, ist **Ausgefallen**. Das Schweigen eines Geräts, das dort nie geantwortet hat, besagt nichts, da niemand es angepingt hat: Mit SNMP-Zugangsdaten entscheidet der Walk allein, und ohne sie behält das Gerät den Status, den es hatte, seine Monitore werden nicht ausgewertet, und nach 15 Minuten erfahren es deren Besitzer. Umlaufzeit und Paketverlust werden ohne Pings nicht gemessen. Siehe [Was eine Sonde zum Pingen braucht](/docs/probe/custom-probe#was-eine-sonde-zum-pingen-braucht).
 
 | Ergebnis | Nur angepingtes Gerät | Gerät mit SNMP-Anmeldedaten |
 | --- | --- | --- |
-| Status (Up oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
+| Status (Aktiv oder Ausgefallen) | Aus dem Ping | Aus dem Ping oder dem Walk: Es genügt, wenn einer antwortet |
 | Ping-Round-Trip-Zeit und Paketverlust | Als Gerätemetriken erfasst | Als Gerätemetriken erfasst |
 | SNMP-Antwortzeit | — | Die Dauer des Walks, nie die des Pings |
 | Schnittstellen, Nachbarn, Endpunkte | — | Aus einem erfolgreichen Walk |
@@ -181,9 +181,29 @@ Brauchbare Anmeldedaten sind ein v1- oder v2c-Satz mit Community-String oder ein
 
 Der Paketverlust nutzt die Reihe des [Ping-Monitors](/docs/monitor/ping-monitor), er liest sich also im ganzen Produkt gleich. Die Round-Trip-Zeit hat eine eigene Reihe, `oneuptime.monitor.ping.round.trip.time`, weil bei einem Netzwerkgerät die einfache Antwortzeit die des SNMP-Walks ist. Die **Metriken**-Seite des Geräts zeigt die Schnittstellenauslastung und die Integritäts-OIDs; die Round-Trip-Zeit der letzten Stunde zeigt die Seitenleiste des Geräts auf der Karte.
 
+### Geräte nach Standort in Diagrammen
+
+Jede Metrik eines Geräts, auch die seiner Ports, seiner OIDs und seiner SNMP-Tabellen, trägt diese Attribute:
+
+| Attribut | Was es nennt |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Das Gerät |
+| `probeId` | Die Sonde, die es abgefragt hat |
+| `siteId`, `siteName` | Den [Standort](/docs/monitor/network-sites), an dem sich das Gerät befindet |
+| `siteCode` | Den Code dieses Standorts, wenn er einen hat |
+
+So kann ein einziges Diagramm Ihre Standorte vergleichen, und ein später hinzugefügter Standort kommt von selbst dazu. Wählen Sie `siteName` unter **Gruppieren nach** im [Metrik-Explorer](/docs/telemetry/metrics-explorer) oder im Diagramm eines Dashboards, oder schreiben Sie es in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Ein Gerät, das Sie verschieben, zählt ab seiner nächsten Abfrage zum neuen Standort, und ein Standort, den Sie umbenennen, läuft als neue Linie unter seinem neuen Namen weiter. `siteId` bleibt gleich: Filtern Sie danach, wo sich ein Name ändern kann. Ein Gerät ohne Standort hat keines der drei.
+
 ### „SNMP schlägt fehl“ ist nicht „Ausgefallen“
 
-Ein Gerät, das auf Ping antwortet, dessen Walk aber fehlschlägt, ist **Up** und markiert mit **SNMP schlägt fehl**, und beide Hälften zählen:
+Ein Gerät, das auf Ping antwortet, dessen Walk aber fehlschlägt, ist **Aktiv** und markiert mit **SNMP schlägt fehl**, und beide Hälften zählen:
 
 - Es ist erreichbar, weil unter dieser Adresse etwas antwortet. Es rot zu färben, würde ein einwandfrei laufendes Gerät in Ihre Vorfallzahl bringen.
 - SNMP schlägt fehl, weil seine Schnittstellen, sein Inventar und seine Integritäts-OIDs nicht mehr aktualisiert werden, fast immer wegen der Anmeldedaten, eines abgeschalteten SNMP-Agenten oder einer ACL. Nichts anderes auf der Seite würde Ihnen sagen, dass die Zahlen eingefroren sind.
@@ -198,7 +218,7 @@ Jede Stelle, die ein Gerät zeigt — die Geräteliste, die Geräte-Seite eines 
 
 | Urteil | Bedeutet |
 | --- | --- |
-| **Up** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor hat das Gerät erreicht. |
+| **Aktiv** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor hat das Gerät erreicht. |
 | **Ausgefallen** | Die letzte Abfrage (Ping oder SNMP) oder der gebundene Monitor konnte das Gerät nicht erreichen. |
 | **Ausstehend** | Kein Urteil: nie abgefragt, Abfrage ausgeschaltet, keine Sonde zugewiesen, kein Monitor gebunden, oder der gebundene Monitor ist ausgeschaltet oder archiviert. |
 
@@ -259,7 +279,7 @@ Wählen Sie Geräte in der Liste **Geräte** aus und verwenden Sie:
 
 - **Set SNMP Credential Profile** / **Clear SNMP Credential Profile**: ein Profil einer Auswahl zuweisen oder es wieder entfernen.
 - **Switch to Probe Polling**: für Geräte mit der Überschreibung mit gebundenem Monitor. Wählen Sie eine Sonde, und jedes ausgewählte Gerät wird ab dann nach seinem Zeitplan angepingt und abgefragt, sobald es Anmeldedaten hat. Ein bereits gebundener Monitor bleibt gebunden; der Status des Geräts kommt jetzt von der Sonde.
-- **Ping-Monitore erstellen**: für Geräte mit der Überschreibung mit gebundenem Monitor; legt auf dem Hostnamen jedes Geräts einen Ping-Monitor an und bindet ihn, sodass das Gerät Up oder Ausgefallen anzeigt.
+- **Ping-Monitore erstellen**: für Geräte mit der Überschreibung mit gebundenem Monitor; legt auf dem Hostnamen jedes Geräts einen Ping-Monitor an und bindet ihn, sodass das Gerät Aktiv oder Ausgefallen anzeigt.
 
 Die Seite **Geräte** zeigt ein Banner, wenn das Projekt Geräte mit der Überschreibung mit gebundenem Monitor ohne gebundenen Monitor hat — Geräte, die nichts abfragt und über die nichts berichtet —, und verlinkt auf die Auswahl, die sie behebt.
 
@@ -709,13 +729,13 @@ Windows- und Samba-Hosts haben oft keinen SNMP-Agenten, ohne dies würden sie al
 :::
 
 :::details Wenn ein Host keinen Namen hat
-Ein Host, der in **Ergebnisse prüfen** unter seiner Adresse aufgeführt ist, zeigt **No name found** und ein (i) daneben. Fahren Sie mit der Maus über das (i) oder fokussieren Sie es, um zu sehen, was jeder Weg der Benennung ergeben hat:
+Ein Host, der in **Ergebnisse prüfen** unter seiner Adresse aufgeführt ist, zeigt **Kein Name gefunden** und ein (i) daneben. Fahren Sie mit der Maus über das (i) oder fokussieren Sie es, um zu sehen, was jeder Weg der Benennung ergeben hat:
 
 - SNMP: Der Scan hat SNMP nicht geprüft, der Host hat nicht geantwortet, oder er hat ohne Systemnamen oder mit einem geantwortet, der kein Name sein kann, etwa `localhost` oder eine IP-Adresse.
 - NetBIOS: Die Option ist für den Scan aus, der Scan lief auf einer globalen Sonde, die Adresse wurde nicht gefragt (eine öffentliche Adresse, oder die Host- bzw. Zeitgrenze war erreicht), oder der Host hat auf UDP 137 nicht geantwortet.
 - Reverse-DNS: Der DNS-Server der Sonde hat keinen PTR-Eintrag für die Adresse, hat einen zurückgegeben, der kein gültiger Hostname ist, hat nicht rechtzeitig geantwortet, ist fehlgeschlagen (SERVFAIL), hat die Anfrage abgelehnt oder war nicht erreichbar; oder die Adresse wurde nie nachgeschlagen, weil dem Scan die Zeit für Namensabfragen ausging oder der DNS-Server überhaupt nicht antwortete.
 
-Die Sonde schlägt Namen über ihre eigenen DNS-Server nach, die in `/etc/resolv.conf` dort, wo sie läuft: die des Hosts bei den mitgelieferten Docker-Compose-Sonden, das DNS des Clusters bei einer Sonde in Kubernetes. Das sind womöglich nicht die Server, die Ihr Arbeitsplatzrechner fragt; wenn also ein Host, von dem Sie wissen, dass er einen PTR-Eintrag hat, keinen Eintrag zeigt, führen Sie `nslookup <address>` im Container oder Pod der Sonde aus, um zu vergleichen. Eine Abfrage, die in eine Zeitüberschreitung läuft oder fehlschlägt, wird einmal wiederholt, solange die Zeit des Scans für Namensabfragen reicht, wobei jeder konfigurierte Nameserver der Reihe nach gefragt wird (bis zu drei), und nur das „kein PTR-Eintrag“ des ersten Nameservers ist endgültig. Wenn Abfragen weiterhin fehlschlagen, sagt die Statusmeldung des Scans, für wie viele Hosts, und ein erneuter Scan versucht es wieder. Namen in `/etc/hosts` der Sonde werden verwendet, bevor DNS gefragt wird.
+Die Sonde schlägt Namen über ihre eigenen DNS-Server nach, die in `/etc/resolv.conf` dort, wo sie läuft: die des Hosts bei den mitgelieferten Docker-Compose-Sonden, das DNS des Clusters bei einer Sonde in Kubernetes. Das sind womöglich nicht die Server, die Ihr Arbeitsplatzrechner fragt; wenn also ein Host, von dem Sie wissen, dass er einen PTR-Eintrag hat, keinen Eintrag zeigt, führen Sie `oneuptime lookup <address>` [im Container oder Pod der Sonde](/docs/probe/custom-probe#aus-der-sonde-heraus-testen) aus, um zu sehen, was jeder ihrer DNS-Server antwortet. Eine Abfrage, die in eine Zeitüberschreitung läuft oder fehlschlägt, wird einmal wiederholt, solange die Zeit des Scans für Namensabfragen reicht, wobei jeder konfigurierte Nameserver der Reihe nach gefragt wird (bis zu drei), und nur das „kein PTR-Eintrag“ des ersten Nameservers ist endgültig. Wenn Abfragen weiterhin fehlschlagen, sagt die Statusmeldung des Scans, für wie viele Hosts, und ein erneuter Scan versucht es wieder. Namen in `/etc/hosts` der Sonde werden verwendet, bevor DNS gefragt wird.
 :::
 
 :::details Bessere Namen, die später gefunden werden
@@ -785,7 +805,7 @@ Greifen Sie zu einem, wenn:
 
 Zwei Dinge, die Sie vor einem Lauf wissen sollten:
 
-- Die Sonde braucht eine Laufzeit, die ICMP erlaubt. Der Scan pingt mit `fping`, einem Prozess für Tausende von Adressen, und gibt jeder Adresse die zwei Echos im Abstand von einer Sekunde, die ihr auch `ping` geben würde. Fehlt `fping` oder schlägt es fehl, führt der Scan stattdessen für jede Adresse einmal das `ping` des Betriebssystems aus, was die Sonde mehr CPU kostet. `fping` braucht die Capability `NET_RAW`; `ping` braucht sie oder einen `net.ipv4.ping_group_range`, der den Benutzer der Sonde einschließt. Die eigenen Bereitstellungen von OneUptime haben sie: `docker-compose.base.yml` und `probeContainerSecurityContext` des Helm-Charts fügen `NET_RAW` hinzu, und das Sonden-Image installiert `fping` und `iputils-ping`. Ein Fehler hier bedeutet meist, dass ein gehärteter Kubernetes-`securityContext` `NET_RAW` entfernt hat oder ein eigenes Sonden-Image sowohl `fping` als auch `ping` weggelassen hat. Ein ICMP-Scan hat dann nichts mehr zu versuchen und schlägt mit einer Meldung fehl, die das sagt, statt einen leeren Bereich zu melden. Wenn Ping mitten im Lauf nicht mehr funktioniert, behält der Scan die Hosts, die er schon bestätigt hat, und sagt, dass der Bereich nicht vollständig geprüft wurde.
+- Die Sonde braucht eine Laufzeit, die ICMP erlaubt. Der Scan pingt mit `fping`, einem Prozess für Tausende von Adressen, und gibt jeder Adresse die zwei Echos im Abstand von einer Sekunde, die ihr auch `ping` geben würde. Fehlt `fping` oder schlägt es fehl, führt der Scan stattdessen für jede Adresse einmal das `ping` des Betriebssystems aus, was die Sonde mehr CPU kostet. Beide brauchen die Capability `NET_RAW` oder einen `net.ipv4.ping_group_range`, der den Benutzer der Sonde einschließt (`fping` ab Version 5.2). Die eigenen Bereitstellungen von OneUptime haben eines von beiden: `docker-compose.base.yml` fügt die Capability hinzu, das Helm-Chart setzt den Bereich, und das Sonden-Image hat beide Programme. Ein Fehler hier bedeutet meist, dass ein gehärteter Kubernetes-`securityContext` die Sonde am Pingen hindert oder ein eigenes Sonden-Image sowohl `fping` als auch `ping` weggelassen hat. Ein ICMP-Scan hat dann nichts mehr zu versuchen und schlägt mit einer Meldung fehl, die das sagt, statt einen leeren Bereich zu melden. Wenn Ping mitten im Lauf nicht mehr funktioniert, behält der Scan die Hosts, die er schon bestätigt hat, und sagt, dass der Bereich nicht vollständig geprüft wurde.
 - Alles, was er findet, wird als sondenabgefragtes Gerät ohne Anmeldedaten importiert und ab der ersten Abfrage von der Sonde des Scans angepingt. Fügen Sie Anmeldedaten hinzu, auf dem Gerät oder als Profil auf ihm oder seinem Standort, wann immer Sie sie haben, und die Sonde beginnt, das Gerät auch abzufragen.
 
 Ein ICMP-Scan findet nur Hosts, die auf ICMP-Echo antworten. Hosts, die Ping verwerfen (Windows-Hosts standardmäßig, und oft Management-VLANs), bleiben für ihn unsichtbar, auch wenn sie auf SNMP antworten. Ein SNMP-Scan deckt diesen Fall ab: Wenn sein Ping-Durchgang überhaupt keinen SNMP-Antwortenden findet, geht er zurück und fragt auch die stillen Adressen per SNMP. Wenn Sie also verwaltete Geräte in einem Bereich erwarten und ein ICMP-Scan leer zurückkommt, stellen Sie seine **Scanmethode** auf **SNMP** um.
@@ -1221,11 +1241,7 @@ Eine [Meraki-Verbindung](/docs/monitor/network-traffic#cisco-meraki-ohne-netflow
 
 Die Übersicht des Geräts hat eine Karte **Verbunden mit**, die Switch, Port und VLAN nennt. Meldet ein Switch, Router oder eine Firewall seine Nachbarn per LLDP oder CDP, stehen dort stattdessen diese: der eigene Port, der Nachbar (ein Link, wenn er hier ein Gerät ist) und der Port am anderen Ende, daneben **Karte öffnen**. Auf der Karte zeigt die Seitenleiste des Geräts dasselbe unter **Verbunden mit**, und die Seitenleiste der Verbindung sagt, dass sie aus der Forwarding-Tabelle des Switches gelernt wurde. Die Eltern-Kind-Ansicht zeichnet das Gerät unter seinem Switch. Eine Verbindung, die Sie für dasselbe Paar unter **Geräteverbindungen** von Hand gezeichnet haben, verschmilzt mit der gelernten, statt sie zu verdoppeln: Der gelernte Port ersetzt einen vertippten, und ein Elternteil, das Sie an der von Hand gezeichneten Verbindung festgelegt haben, bleibt erhalten.
 
-![Eltern-Kind-Topologieansicht, die eine nur angepingte Kasse über eine gelernte Verbindung unter ihrem Switch zeichnet](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Die Seitenleiste der Verbindung erklärt, dass der Switch die MAC-Adresse des Geräts an Port Gi0/4 gelernt hat](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![Die Karte Verbunden mit in der Übersicht eines Geräts nennt Switch, Port und VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![Die Eltern-Kind-Ansicht: zwei Kassen und eine Kamera, die nur auf Ping antworten, unter ihrem Switch an gestrichelten gelernten Verbindungen](screen:network-learned-link)
 
 ## Bewährte Vorgehensweisen
 
@@ -1253,7 +1269,7 @@ Ein nur angepingtes Gerät bleibt auch dann auf Ausstehend, wenn seine Sonde kei
 Wenn ein nur angepingtes Gerät stundenlang auf Ausstehend bleibt, während Geräte mit Anmeldedaten auf derselben Sonde in Ordnung sind, prüfen Sie die Version dieser Sonde. Eine Sonde aus der Zeit vor der Ping-zuerst-Abfrage kann ein Gerät nicht anpingen, und ihr ein Gerät ohne Anmeldedaten zu geben, würde sie mit einer Standard-Community abfragen und ein gesundes Gerät als ausgefallen melden lassen. Der Server hält deshalb nur angepingte Geräte von einer alten Sonde zurück und protokolliert pro Stapel eine Warnung, die die Sonde und die Zahl der zurückgehaltenen Geräte nennt. Diese Geräte bleiben auf Ausstehend, sichtbar wartend und nie fälschlich ausgefallen, bis die Sonde aktualisiert ist; dann melden sie beim nächsten Zyklus, ohne dass sonst etwas zu tun ist.
 :::
 
-:::details Ein Gerät ist Up, aber mit „SNMP schlägt fehl“ markiert
+:::details Ein Gerät ist Aktiv, aber mit „SNMP schlägt fehl“ markiert
 Das Gerät antwortet auf Ping, sein SNMP-Walk aber nicht. In der Reihenfolge der Wahrscheinlichkeit:
 
 - Die Anmeldedaten sind falsch oder wurden rotiert. Prüfen Sie die [Anmeldedatenkette](#snmp-anmeldedaten-und-anmeldedatenprofile): Die eigenen Anmeldedaten des Geräts haben Vorrang vor seinem Profil, das Vorrang vor dem seines Standorts hat.

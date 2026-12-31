@@ -393,7 +393,7 @@ const StorageArraySideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -528,7 +528,7 @@ const StorageArraySideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

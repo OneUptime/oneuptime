@@ -6,7 +6,8 @@ import { DASHBOARD_LANGUAGES } from "Common/Tests/Helpers/TranslatedLanguages";
 /*
  * The header of an incident, an alert, an episode and a scheduled
  * maintenance event reads in the reader's language, every word of it: its
- * labels, how long, the AI band, the maintenance band and the placeholders.
+ * labels, how long, the way through its states, the AI band, the
+ * maintenance band and the placeholders.
  * A German or Persian header used to show "View full report", "Ongoing for",
  * "Status pages" and the whole overdue sentence in English.
  *
@@ -29,16 +30,14 @@ const LANGUAGES: Array<string> = [...DASHBOARD_LANGUAGES];
 
 // Every word the header draws, as the code looks it up.
 const HEADER_WORDS: Array<string> = [
-  // The actions group, the pills and the number.
+  // The actions group and the pills.
   "Event actions",
   "Current state",
   "Severity",
-  "Number",
   "Private",
   "Visible only to owners, owner teams, and Project Admins.",
-  "More actions",
+  "Change State",
   "Change state to",
-  "Move episode to",
   "Acknowledge",
   "Resolve",
   "Mark as {{state}}",
@@ -46,8 +45,19 @@ const HEADER_WORDS: Array<string> = [
   "Join huddle",
   "Declare Incident",
   "Open channel",
-  // The state track.
+  // The strip of states: who moved it, how long after, and a state passed over.
   "State progress",
+  "Skipped",
+  "Automatically",
+  "Deleted user",
+  "{{duration}} after it was created",
+  "First reached {{duration}} after it was created",
+  "{{duration}} after it was declared",
+  "First reached {{duration}} after it was declared",
+  "{{duration}} after paging",
+  "{{duration}} after impact began",
+  "Reopened {{time}}",
+  "Reopened {{count}} times, last {{time}}",
   // How long.
   "Ongoing for",
   "Lasted",
@@ -76,7 +86,10 @@ const HEADER_WORDS: Array<string> = [
   "Add owners",
   "+{{count}} more",
   "Unnamed monitor",
-  "Untitled episode",
+  "In a private episode",
+  "Linked Alerts",
+  "{{count}} alerts",
+  "Maintenance window",
   // The AI band.
   "AI root cause analysis",
   "AI root cause analysis ready.",

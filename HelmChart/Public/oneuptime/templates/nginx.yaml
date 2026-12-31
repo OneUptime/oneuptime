@@ -1,8 +1,8 @@
 {{- if and $.Values.nginx.enabled (not $.Values.deployment.disableDeployments) }}
 {{- $ingestEnabled := eq (include "oneuptime.ingest.enabled" (dict "Values" $.Values)) "true" }}
 {{- $nginxEffResources := include "oneuptime.effectiveResources" (dict "Values" $.Values "Service" "nginx" "Configured" $.Values.nginx.resources) | fromYaml }}
-{{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes "Root" $) }}
-{{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts "Root" $) }}
+{{- $nginxExtraVolumes := include "oneuptime.mergeExtraVolumes" (dict "Global" $.Values.extraVolumes "Service" $.Values.nginx.extraVolumes "Root" $ "Scratch" true) }}
+{{- $nginxExtraVolumeMounts := include "oneuptime.mergeExtraVolumeMounts" (dict "Global" $.Values.extraVolumeMounts "Service" $.Values.nginx.extraVolumeMounts "Root" $ "Scratch" true) }}
 {{- $nginxExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.nginx.extraEnv "Root" $) }}
 {{- $nginxHpaActive := and (not $.Values.nginx.disableAutoscaler) (eq (include "oneuptime.autoscalingEnabled" (dict "Values" $.Values "Override" $.Values.nginx.autoscaling)) "true") }}
 {{- /* The status page micro-cache, on unless nginx.statusPageProxyCache.enabled is false: values without the key keep it on. */}}
@@ -125,7 +125,10 @@ spec:
         {{- if $nginxExtraVolumes }}
         {{- $nginxExtraVolumes | nindent 8 }}
         {{- end }}
-      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Own" $.Values.nginx.podSecurityContext "User" "nginx" "Indent" 6) }}
+      {{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values) }}
+      {{- . | nindent 6 }}
+      {{- end }}
+      {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.nginx.podSecurityContext "User" "nginx" "Indent" 6) }}
       {{- if $.Values.nginx.hostAliases }}
       hostAliases:
         {{- toYaml $.Values.nginx.hostAliases | nindent 8 }}
@@ -154,7 +157,7 @@ spec:
         An image older than 18.5.0 exits instead, and waits for PostgreSQL in
         an init container (oneuptime.postgres.runtimeWaitInitContainer).
       */}}
-      {{- $postgresWait := include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "nginx" "Own" $.Values.nginx.containerSecurityContext) }}
+      {{- $postgresWait := include "oneuptime.postgres.runtimeWaitInitContainer" (dict "Root" $ "ServiceName" "nginx" "Own" $.Values.nginx.containerSecurityContext "Pod" $.Values.nginx.podSecurityContext) }}
       {{- if or $sysctlTuning $postgresWait }}
       initContainers:
         {{- if $sysctlTuning }}
@@ -260,14 +263,14 @@ spec:
             {{- if $nginxExtraVolumeMounts }}
             {{- $nginxExtraVolumeMounts | nindent 12 }}
             {{- end }}
-          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Own" $.Values.nginx.containerSecurityContext "Indent" 10) }}
+          {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "Own" $.Values.nginx.containerSecurityContext "Pod" $.Values.nginx.podSecurityContext "User" "nginx" "ReadOnly" true "Image" (include "oneuptime.image" (dict "Values" $.Values "ServiceName" "nginx")) "Indent" 10) }}
           imagePullPolicy: {{ $.Values.image.pullPolicy }}
           env:
-            {{- /* WithoutIntegrations: the gateway reads none of the integrations' credentials, nor the secrets of CAPTCHA, Google Analytics, web push, Expo or the queue dashboard (#12865). */ -}}
-            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
-            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "ExtraEnv" $nginxExtraEnv "WithoutIntegrations" true "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
+            {{- /* WithoutIntegrations / WithoutGlobalRunner / WithoutNonPostgresDatastores: the gateway reads only Postgres, ENCRYPTION_SECRET, ONEUPTIME_SECRET, telemetry headers, and Let's Encrypt account key (#12865). */ -}}
+            {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true "WithoutGlobalRunner" true "ExtraEnv" $nginxExtraEnv) | nindent 12 }}
+            {{- include "oneuptime.env.runtime" (dict "Values" $.Values "Release" $.Release "ExtraEnv" $nginxExtraEnv "WithoutIntegrations" true "WithoutNonPostgresDatastores" true "PostgresPasswordFile" true "DatabaseMaxOpenConnections" (include "oneuptime.deployment.databaseMaxOpenConnections" (dict "Values" $.Values "ServiceOverride" $.Values.nginx.databaseMaxOpenConnections))) | nindent 12 }}
             {{- /* Restarts the pods when a key they read, set in the values, changes (oneuptime.releaseKeys.revisionEnv, #12865). */}}
-            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret" "global-runner-key")) }}
+            {{- with include "oneuptime.releaseKeys.revisionEnv" (dict "Values" $.Values "Keys" (list "oneuptime-secret" "encryption-secret")) }}
             {{- . | trim | nindent 12 }}
             {{- end }}
             {{- if include "oneuptime.ownCertificate.secret" $ }}

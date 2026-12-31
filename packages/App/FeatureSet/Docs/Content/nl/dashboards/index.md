@@ -1,6 +1,6 @@
 # Dashboards – Overzicht
 
-Een dashboard is één pagina met widgets die je zelf indeelt: grafieken van je metrics, logs en traces, lijsten met incidenten, waarschuwingen en monitors, je SLO's en je infrastructuur, zelfs gegevens uit systemen buiten OneUptime. Maak er een voor het scherm van de dienstdoende, de ochtendcheck van een team of een pagina voor je klanten, en deel het met je project of met iedereen die de link heeft. Om te kiezen tussen een dashboard, een openbaar dashboard en een statuspagina, zie [Welke gebruik ik?](/docs/introduction/which-one#dashboard-openbaar-dashboard-of-statuspagina).
+Een dashboard is één pagina met widgets die je zelf indeelt: grafieken van je metrics, logs en traces, lijsten met incidenten, waarschuwingen en monitoren, je SLO's en je infrastructuur, zelfs gegevens uit systemen buiten OneUptime. Maak er een voor het scherm van de dienstdoende, de ochtendcheck van een team of een pagina voor je klanten, en deel het met je project of met iedereen die de link heeft. Om te kiezen tussen een dashboard, een openbaar dashboard en een statuspagina, zie [Welke gebruik ik?](/docs/introduction/which-one#dashboard-openbaar-dashboard-of-statuspagina).
 
 :::cards
 - [Hoe een dashboard werkt](#hoe-een-dashboard-werkt): Waar de gegevens vandaan komen, en wie het ziet.
@@ -15,7 +15,7 @@ Elke widget leest uit één bron, binnen het tijdsbereik van het dashboard en ge
 
 ```mermaid title="Van je gegevens naar de mensen die ze lezen"
 flowchart TB
-    S["Je gegevens: telemetrie,<br/>monitors, incidenten,<br/>SLO's, infrastructuur,<br/>andere systemen"] --> W["Widgets: grafieken,<br/>getallen, lijsten,<br/>kaarten en tekst"]
+    S["Je gegevens: telemetrie,<br/>monitoren, incidenten,<br/>SLO's, infrastructuur,<br/>andere systemen"] --> W["Widgets: grafieken,<br/>getallen, lijsten,<br/>kaarten en tekst"]
     W --> D["Eén dashboard: het<br/>tijdsbereik, variabelen<br/>en automatisch<br/>vernieuwen"]
     D --> M["Je team,<br/>aangemeld"]
     D --> P["Iedereen met de link,<br/>zodra je het deelt"]
@@ -93,7 +93,7 @@ Het doel: één pagina voor de checkout-service, met de latentie, het foutpercen
 
 ## Hoe dashboards passen bij de rest van OneUptime
 
-- **Monitors en telemetrie** zijn waar de gegevens vandaan komen. Elke metric, log en trace die je verstuurt, kan op een widget komen.
+- **Monitoren en telemetrie** zijn waar de gegevens vandaan komen. Elke metric, log en trace die je verstuurt, kan op een widget komen.
 - **Incidenten en waarschuwingen** verschijnen in de widgets **Incidentenlijst** en **Waarschuwingslijst**. Een dashboard toont ze alleen: je werkt eraan op hun eigen pagina's.
 - **Statuspagina's** vertellen je klanten of je service werkt. Dashboards tonen tot in detail hoe hij zich gedraagt. De twee werken naast elkaar.
 - **Workflows** handelen op wat er gebeurt. Dashboards zijn waar je het leest.

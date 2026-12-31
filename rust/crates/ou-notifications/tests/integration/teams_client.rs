@@ -129,10 +129,8 @@ async fn answer(State(fake): State<FakeTeams>, request: Request) -> Response {
 }
 
 /// A base URL nothing listens on.
-async fn closed_base() -> Result<String, Box<dyn std::error::Error>> {
-    let listener = TcpListener::bind("127.0.0.1:0").await?;
-    let addr = listener.local_addr()?;
-    drop(listener);
+fn closed_base() -> Result<String, Box<dyn std::error::Error>> {
+    let addr = ou_runtime::testing::address_of_its_own()?;
     Ok(format!("http://{addr}"))
 }
 
@@ -421,7 +419,7 @@ async fn token_answer_without_a_usable_token_is_refused() -> TestResult {
 
 #[tokio::test]
 async fn a_sign_in_that_is_not_reached_is_not_refused() -> TestResult {
-    let client = client_for(&closed_base().await?, MicrosoftTeamsCloud::Commercial);
+    let client = client_for(&closed_base()?, MicrosoftTeamsCloud::Commercial);
     let result = client.get_bot_access_token(&app_of("tenant-1")).await;
     let Err(TeamsError::SignInNotReached(why)) = result else {
         return Err(format!("expected nobody to answer, got {result:?}").into());
@@ -629,7 +627,7 @@ async fn once_images_are_dropped_smaller_budgets_leave_them_out() -> TestResult 
 
 #[tokio::test]
 async fn unreachable_service_url_is_a_transport_error() -> TestResult {
-    let sent = send_card(&closed_base().await?, "Body", &[]).await;
+    let sent = send_card(&closed_base()?, "Body", &[]).await;
     assert!(matches!(sent, Err(TeamsError::Transport(_))), "{sent:?}");
     Ok(())
 }
@@ -696,11 +694,7 @@ async fn enforced_client_sends_nothing_to_an_unlisted_webhook() -> TestResult {
 async fn unreachable_incoming_webhook_is_a_transport_error() -> TestResult {
     let client = MicrosoftTeamsClient::new(MicrosoftTeamsCloud::Commercial, false);
     let sent = client
-        .send_incoming_webhook(
-            &format!("{}/webhookb2/x", closed_base().await?),
-            "Alert",
-            "Body",
-        )
+        .send_incoming_webhook(&format!("{}/webhookb2/x", closed_base()?), "Alert", "Body")
         .await;
     assert!(matches!(sent, Err(TeamsError::Transport(_))), "{sent:?}");
     Ok(())

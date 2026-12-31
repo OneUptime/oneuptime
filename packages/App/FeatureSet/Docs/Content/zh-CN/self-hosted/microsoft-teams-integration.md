@@ -77,7 +77,7 @@ Incoming Webhook 或 Teams 工作流 URL 都不能替代此机器人的消息传
 - **Channel.ReadBasic.All** - 验证频道是否存在并获取其详细信息所必需
 - **TeamsAppInstallation.ReadForTeam.All** - 诊断所必需。它让 OneUptime 读取团队中实际安装的是哪个应用包，并与此部署的客户端 ID 进行比较，这样发送失败时就能告诉你是可能原因中的 *哪一个*。没有它，OneUptime 无法区分"未安装"和"已安装，但那是别人的包"，只能转述 Microsoft 的说法，而这正是调试此集成要花几天而不是几分钟的主要原因。请授予它。
 - **Chat.ReadBasic.WhereInstalled** - 可选。它让 OneUptime 读取 OneUptime 应用所在的每个聊天的名称。没有它时，每个聊天通过清单中的 **ChatSettings.Read.Chat** 权限（见下文）授予这一能力，而用旧清单添加的聊天只有在其中的应用更新后才具备该权限。
-- **TeamworkTag.ReadWrite.All** - 可选。它让 OneUptime 使团队的标记与其所关联值班计划中正在值班的人保持一致（请参阅 [值班标记](/docs/workspace-connections/microsoft-teams#值班标记)）。没有它时，值班计划的卡片会显示你的组织尚未允许 OneUptime 管理标记。
+- **TeamworkTag.ReadWrite.All** - 可选。它让 OneUptime 使团队的标记与其所关联值班排班中正在值班的人保持一致（请参阅 [值班标记](/docs/workspace-connections/microsoft-teams#值班标记)）。没有它时，值班排班的卡片会显示你的组织尚未允许 OneUptime 管理标记。
 
 `ChannelMessage.Send` 只有委托权限；[Microsoft Graph 权限参考](https://learn.microsoft.com/en-us/graph/permissions-reference#channelmessagesend) 中没有对应的应用程序权限。请把它保留在上面的委托权限列表中。
 
@@ -217,7 +217,7 @@ OneUptime 重新运行后，**项目设置 > 工作区 > Microsoft Teams** 会�
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-对于 GCC High 和 DoD，请在 Azure Government 中创建应用注册和 Azure Bot：在第 1 到 5 步中，使用 [Azure Government 门户](https://portal.azure.us)代替 Azure 门户。其他步骤都相同。要查看服务器使用的是哪个云，请运行 `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`：它会给出该云及其主机。
+对于 GCC High 和 DoD，请在 Azure Government 中创建应用注册和 Azure Bot：在第 1 到 5 步中，使用 [Azure Government 门户](https://portal.azure.us)代替 Azure 门户。其他步骤都相同。要查看服务器使用的是哪个云，请以主管理员身份登录，并在同一浏览器中打开 `https://your-oneuptime-domain.com/api/microsoft-bot/test`：它会给出该云及其主机。
 
 不对应任何云的值会让每个 Microsoft Teams 请求都因一个指明 `MICROSOFT_TEAMS_CLOUD` 的错误而停止，因此你的租户的登录绝不会被发送到商业云。不支持由世纪互联（21Vianet）在中国运营的 Microsoft Teams。
 
@@ -334,8 +334,10 @@ Teams 不会可靠地把群聊名称发送给机器人，所以 OneUptime 从 Mi
 
 ### 检查此部署的机器人配置
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+以主管理员身份登录，并在同一浏览器中打开此地址：
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 它报告 OneUptime 在本地能看到的内容：`MICROSOFT_TEAMS_APP_CLIENT_ID`、`MICROSOFT_TEAMS_APP_CLIENT_SECRET` 和 `MICROSOFT_TEAMS_APP_TENANT_ID` 是否已设置、用户连接账号时登录的租户、此部署期望的消息传递端点，以及最有用的一项：你的 Teams 应用包必须带有的 **机器人 ID**。

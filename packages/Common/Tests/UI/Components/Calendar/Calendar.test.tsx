@@ -27,6 +27,10 @@ import CalendarElement, {
   calendarLocalizer,
   formatEventTimeRangeStart,
 } from "../../../../UI/Components/Calendar/Calendar";
+import {
+  CalendarEventAppearance,
+  NOW_EVENT_CLASS_NAME,
+} from "../../../../UI/Components/Calendar/CalendarEventTone";
 import CalendarEvent from "../../../../Types/Calendar/CalendarEvent";
 import { StyleRule, parseTopLevelRules } from "../../Styles/ThemeStylesheet";
 
@@ -212,8 +216,16 @@ const titleOf: (block: Element) => string = (block: Element): string => {
   return block.querySelector(".rbc-event-content")?.textContent || "";
 };
 
+/*
+ * A block's hours as they are read: the spaces inside a time are no-break
+ * ones, so that it keeps to one line (CalendarTwelveHourClock.test.tsx).
+ */
+const asRead: (hours: string) => string = (hours: string): string => {
+  return hours.replace(/\u00A0/g, " ");
+};
+
 const labelOf: (block: Element) => string = (block: Element): string => {
-  return block.querySelector(".rbc-event-label")?.textContent || "";
+  return asRead(block.querySelector(".rbc-event-label")?.textContent || "");
 };
 
 const getBlock: (scope: Element, title: string) => HTMLElement = (
@@ -838,6 +850,78 @@ describe("Calendar current time: getNow", () => {
   });
 });
 
+describe("Calendar current time: the block it is in", () => {
+  /*
+   * The line for the current time passes behind the words of the block it is
+   * in (Calendar.css): over them it hid who had just come on call (#22174).
+   * The calendar marks that block.
+   */
+  const markedIn: (scope: Element) => Array<string> = (
+    scope: Element,
+  ): Array<string> => {
+    return Array.from(scope.querySelectorAll(`.${NOW_EVENT_CLASS_NAME}`)).map(
+      titleOf,
+    );
+  };
+
+  const buildWednesday: () => Array<CalendarEvent> =
+    (): Array<CalendarEvent> => {
+      return [
+        makeEvent("Night", sep(22, 21), sep(23, 9)),
+        makeEvent("Day", sep(23, 9), sep(23, 17)),
+        makeEvent("Tomorrow", sep(24, 9), sep(24, 17)),
+      ];
+    };
+
+  test("a shift has the mark from its first minute, and hands it on as the line moves", () => {
+    jest.setSystemTime(sep(23, 8, 59));
+
+    const { container } = renderWeek({ events: buildWednesday() });
+    const wednesday: HTMLElement = getDayColumn(container, sep(23, 0));
+
+    expect(markedIn(wednesday)).toEqual(["Night"]);
+
+    // 09:00: the hand-off. Nothing but the clock moved.
+    act(() => {
+      jest.advanceTimersByTime(60 * 1000);
+    });
+
+    expect(markedIn(wednesday)).toEqual(["Day"]);
+  });
+
+  test("the time the page shows decides, not the computer's own (getNow)", () => {
+    const { container } = renderWeek({
+      events: buildWednesday(),
+      getNow: (): Date => {
+        return sep(24, 12);
+      },
+    });
+
+    expect(markedIn(container)).toEqual(["Tomorrow"]);
+  });
+
+  test("a pale block has it beside its own classes, and one from another calendar never", () => {
+    const { container } = renderWeek({
+      events: [
+        makeEvent("Upgrade", sep(23, 9), sep(23, 17), {
+          appearance: CalendarEventAppearance.Soft,
+          className: "from-the-page",
+        }),
+        makeEvent("Change freeze", sep(23, 9), sep(23, 17), {
+          appearance: CalendarEventAppearance.Overlay,
+        }),
+      ],
+    });
+
+    expect(markedIn(container)).toEqual(["Upgrade"]);
+    expect(getBlock(container, "Upgrade")).toHaveClass(
+      "from-the-page",
+      NOW_EVENT_CLASS_NAME,
+      "oneuptime-calendar-event--soft",
+    );
+  });
+});
+
 describe("formatEventTimeRangeStart", () => {
   /*
    * The label of a block that starts in a column and runs past its end.
@@ -885,9 +969,9 @@ describe("formatEventTimeRangeStart", () => {
   test.each(CASES)(
     "without a localizer: $name",
     ({ end, expected }: FormatCase) => {
-      expect(formatEventTimeRangeStart({ start: FRIDAY_1926, end })).toBe(
-        expected,
-      );
+      expect(
+        asRead(formatEventTimeRangeStart({ start: FRIDAY_1926, end })),
+      ).toBe(expected);
     },
   );
 
@@ -895,17 +979,25 @@ describe("formatEventTimeRangeStart", () => {
     "with react-big-calendar's moment localizer: $name",
     ({ end, expected }: FormatCase) => {
       expect(
-        formatEventTimeRangeStart({ start: FRIDAY_1926, end }, "en", localizer),
+        asRead(
+          formatEventTimeRangeStart(
+            { start: FRIDAY_1926, end },
+            "en",
+            localizer,
+          ),
+        ),
       ).toBe(expected);
     },
   );
 
   test("a whole day from midnight to midnight is labelled with both ends", () => {
     expect(
-      formatEventTimeRangeStart({
-        start: sep(FRIDAY_25, 0),
-        end: sep(SATURDAY_26, 0),
-      }),
+      asRead(
+        formatEventTimeRangeStart({
+          start: sep(FRIDAY_25, 0),
+          end: sep(SATURDAY_26, 0),
+        }),
+      ),
     ).toBe("12:00 AM – 12:00 AM");
   });
 
@@ -930,7 +1022,9 @@ describe("formatEventTimeRangeStart", () => {
      * which was a 12-hour clock whatever the reader keeps (#7651).
      */
     expect(
-      formatEventTimeRangeStart(range, "en-GB", recordingLocalizer, false),
+      asRead(
+        formatEventTimeRangeStart(range, "en-GB", recordingLocalizer, false),
+      ),
     ).toBe("<19:26> – <00:00>");
     expect(calls).toEqual([
       { value: range.start, format: "HH:mm", culture: "en-GB" },
@@ -948,10 +1042,12 @@ describe("formatEventTimeRangeStart", () => {
     calls.length = 0;
 
     expect(
-      formatEventTimeRangeStart(
-        { start: FRIDAY_1926, end: sep(SATURDAY_26, 9, 52) },
-        "en-GB",
-        recordingLocalizer,
+      asRead(
+        formatEventTimeRangeStart(
+          { start: FRIDAY_1926, end: sep(SATURDAY_26, 9, 52) },
+          "en-GB",
+          recordingLocalizer,
+        ),
       ),
     ).toBe("<19:26> – ");
   });
@@ -1522,6 +1618,73 @@ describe("Calendar.css", () => {
 
       expect(lineZ).toBeGreaterThan(blockZ);
       expect(cascadedValue(indicator!, "box-shadow")).toContain("#ffffff");
+    });
+
+    /*
+     * An hour into a shift the line is where its name is, and lay over it.
+     * That the words are painted over the line in a browser, their time too,
+     * is OnCallCalendarNames.spec.ts's to hold.
+     */
+    test("the words of the shift it is in are over the line, on the shift's own colour; no other shift's are", () => {
+      const { container } = renderWeek({
+        events: [
+          makeEvent("Night", sep(22, 21), sep(23, 9)),
+          makeEvent("Day", sep(23, 9), sep(23, 17), { color: "#dc2626" }),
+        ],
+      });
+      const wednesday: HTMLElement = getDayColumn(container, sep(23, 0));
+      const line: HTMLElement = wednesday.querySelector<HTMLElement>(
+        ".rbc-current-time-indicator",
+      )!;
+      const titleOf: (title: string) => HTMLElement = (
+        title: string,
+      ): HTMLElement => {
+        return getBlock(wednesday, title).querySelector<HTMLElement>(
+          ".oneuptime-calendar-event-title",
+        )!;
+      };
+      const day: HTMLElement = getBlock(wednesday, "Day");
+      const words: HTMLElement = titleOf("Day")
+        .firstElementChild as HTMLElement;
+
+      expect(words).toHaveTextContent("Day");
+
+      // The title as a whole, and with it the "..." of a name cut short.
+      expect(cascadedValue(titleOf("Day"), "position")).toBe("relative");
+      expect(Number(cascadedValue(titleOf("Day"), "z-index"))).toBeGreaterThan(
+        Number(cascadedValue(line, "z-index")),
+      );
+      expect(cascadedValue(words, "z-index")).toBeUndefined();
+
+      /*
+       * Their ground is the block's own colour, handed down to them. Nothing
+       * else shows it: the title would hide the line beside its words, and
+       * what is around it the block's own edge.
+       */
+      for (
+        let element: HTMLElement = words;
+        element !== day;
+        element = element.parentElement!
+      ) {
+        expect(cascadedValue(element, "background-color")).toBe("inherit");
+        expect(cascadedValue(element, "background-clip")).toBe(
+          element === words ? "border-box" : "text",
+        );
+      }
+
+      /*
+       * Not the others': where a short shift's block is as low as a block is
+       * drawn, the next one covers its foot, and the words in it.
+       */
+      expect(cascadedValue(titleOf("Night"), "z-index")).toBeUndefined();
+    });
+
+    test("pointed at, that shift stays under its words: a filter would lay all of it under the line", () => {
+      expect(
+        declarationsFor(
+          `.oneuptime-calendar .rbc-now .rbc-event.${NOW_EVENT_CLASS_NAME}:hover`,
+        )["filter"],
+      ).toBe("none");
     });
 
     test("every rendered day column clips vertically, and nothing in it can scroll", () => {

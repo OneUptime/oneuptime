@@ -55,7 +55,7 @@ const LAPTOP: { width: number; height: number } = { width: 1280, height: 900 };
 const PHONE: { width: number; height: number } = { width: 390, height: 844 };
 
 // The Dashboard's German words, as the fixture draws them with ?lang=de.
-const GERMAN_RUNNERS: string = "Runbook-Agents";
+const GERMAN_RUNNERS: string = "Runner";
 const GERMAN_AI_ACCESS: string = "KI-Zugriff";
 
 // The class on <html> that the Dashboard's dark mode is drawn from.
@@ -131,7 +131,7 @@ function desktopMenu(
   page: Page,
   name: string = "Pages in this section",
 ): Locator {
-  return page.locator(`aside[role='navigation'][aria-label='${name}']`);
+  return page.locator(`[data-testid='side-menu'][aria-label='${name}']`);
 }
 
 function phoneMenu(page: Page): Locator {

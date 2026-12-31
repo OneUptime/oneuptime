@@ -972,17 +972,23 @@ pub(crate) async fn handle_microsoft_bot_messages_get() -> Response {
                 "Azure requires HTTPS with a publicly trusted certificate served with its full chain. A self-signed certificate, an internal CA, or a missing intermediate fails the TLS handshake before OneUptime ever sees the request, so nothing appears in your access log.",
                 "Then look for the POST, not the 404, in your access log: `grep 'POST /api/microsoft-bot/messages' <access log>`. No POST lines at all means Azure never got through, and the fault is the network path rather than OneUptime.",
             ],
-            "nextStep": format!("GET {api_base}/microsoft-bot/test to see this deployment's bot id, and compare it with the bot id of the OneUptime app package installed in Microsoft Teams."),
+            "nextStep": "Sign in as a Master Admin and verify the Microsoft Teams Bot ID and tenant configuration in Admin Dashboard.",
         })),
     )
         .into_response()
 }
 
 /// `GET /api/microsoft-bot/test`: echoes local Microsoft Teams bot environment configuration
-/// without calling Azure (Node `MicrosoftTeamsAPI.ts:1492-1610`).
+/// without calling Azure (Node `MicrosoftTeamsAPI.ts:1492-1610`). Restricted to authenticated
+/// Master Admins so unauthenticated visitors cannot enumerate Entra ID tenant/bot metadata.
 pub(crate) async fn handle_microsoft_bot_test(
     State(state): State<Arc<NotificationRouterState>>,
+    headers: HeaderMap,
 ) -> Response {
+    let request_id = answers::request_id(&headers);
+    if let Err(refused) = super::auth::require_master_admin(&state, &headers, &request_id).await {
+        return refused;
+    }
     let cloud_raw = std::env::var("MICROSOFT_TEAMS_CLOUD").ok();
     let api_base = app_api_base_url();
     microsoft_bot_test_response(&state.teams_app, cloud_raw.as_deref(), &api_base)
@@ -1392,13 +1398,13 @@ mod tests {
             .is_some_and(|a| !a.is_empty()));
         assert!(body["nextStep"]
             .as_str()
-            .is_some_and(|s| s.contains("/microsoft-bot/test")));
+            .is_some_and(|s| s.contains("Master Admin") && !s.contains("/microsoft-bot/test")));
         Ok(())
     }
 
     #[tokio::test]
     async fn microsoft_bot_test_validates_credentials_tenant_and_cloud() -> TestResult {
-        // 1. Missing client ID via router
+        // 1. Unauthenticated caller is refused before disclosing bot or tenant configuration.
         let state = NotificationRouterState {
             teams_app: TeamsAppCredentials {
                 client_id: None,
@@ -1416,8 +1422,23 @@ mod tests {
                     .body(Body::empty())?,
             )
             .await?;
-        let (status, _, body) = response_json(resp).await?;
-        assert_eq!(status, StatusCode::OK);
+        let (status, _, _) = response_json(resp).await?;
+        assert!(
+            matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN),
+            "unauthenticated /api/microsoft-bot/test must be refused, got {status}"
+        );
+
+        // 1b. Missing client ID via helper (after master-admin check)
+        let (_, _, body) = response_json(microsoft_bot_test_response(
+            &TeamsAppCredentials {
+                client_id: None,
+                client_secret: None,
+                tenant_id: None,
+            },
+            None,
+            "https://status.example.test/api",
+        ))
+        .await?;
         assert_eq!(
             body["error"],
             json!("Microsoft Teams App Client ID not configured")

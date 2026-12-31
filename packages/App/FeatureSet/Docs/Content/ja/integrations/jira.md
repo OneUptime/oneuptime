@@ -1,9 +1,9 @@
 # Jira
 
-[Jira](https://www.atlassian.com/software/jira) の課題を、OneUptime のインシデントやアラートと双方向に同期させます。既製のワークフローテンプレートが、インシデントやアラートごとに課題を作成し、レコードの進行に合わせて課題を進め、メモをコメントとしてコピーします。ほかのテンプレートは、新しい課題からインシデントを宣言し、ステータスの変更、コメント、編集を取り込みます。プラグインはありません。ワークフローが Jira の REST API を呼び出し、Jira がワークフローの Webhook URL を呼び出します。
+[Jira](https://www.atlassian.com/software/jira) の課題を、OneUptime のインシデントやアラートと双方向に同期させます。既製のワークフローテンプレートが、インシデントやアラートごとに課題を作成し、レコードの進行に合わせて課題を進め、メモをコメントとしてコピーします。ほかのテンプレートは、新しい課題からインシデントを宣言し、ステータスの変更、コメント、編集を取り込みます。さらに 2 つのテンプレートが、ポストモーテムのアクションアイテムごとに課題を作成し、課題が完了するとアクションアイテムをクローズします。プラグインはありません。ワークフローが Jira の REST API を呼び出し、Jira がワークフローの Webhook URL を呼び出します。
 
 :::cards
-- [テンプレートから始める](#テンプレートから始める): 17 のテンプレート、尋ねられる内容、設定方法。
+- [テンプレートから始める](#テンプレートから始める): 19 のテンプレート、尋ねられる内容、設定方法。
 - [テンプレートの仕組み](#テンプレートの仕組み): 課題とレコードがループなしでリンクされ続ける仕組み。
 - [自分で構築する](#自分で構築する): テンプレートが合わないときに、各方向を手動で構築します。
 - [トラブルシューティング](#トラブルシューティング): Jira の応答の意味。
@@ -36,7 +36,7 @@ flowchart TB
 
 ## テンプレートから始める
 
-**ワークフローを作成** ダイアログには、カテゴリ一覧の **Jira** の下に 17 の Jira テンプレートがあります。インシデント用が 9 つ、続いてアラート用が 8 つで、それぞれ見出しの下にまとめられています。どのテンプレートも Jira の課題に付けるラベルという 1 つの規約を共有しているため、どの組み合わせでも一緒に動作します。
+**ワークフローを作成** ダイアログには、カテゴリ一覧の **Jira** の下に 19 の Jira テンプレートがあります。インシデント用が 9 つ、アラート用が 8 つ、アクションアイテム用が 2 つで、それぞれ見出しの下にまとめられています。どのテンプレートも Jira の課題に付けるラベルという 1 つの規約を共有しているため、どの組み合わせでも一緒に動作します。
 
 ### インシデント用のテンプレート
 
@@ -71,7 +71,20 @@ flowchart TB
 | Add Jira comments to the alert as private notes | リンクされた課題の各コメントを、非公開メモとしてアラートにコピーします。 | Site URL、API URL、API token と **Comment created** 用の Jira の Webhook |
 | Add Jira issue changes to the alert as private notes | 優先度、担当者、要約など、リンクされた課題の各編集を、非公開メモとしてアラートに記録します。ステータスの変更は上のテンプレートに任せます。 | Site URL と **Issue updated** 用の Jira の Webhook |
 
-OneUptime → Jira のテンプレートは、[**プライベートインシデント**](/docs/incidents/declaring-incidents#ステップ-1-インシデントの詳細) が付いたインシデントや **プライベートアラート** が付いたアラートを Jira に送りません。レコードも、その状態も、メモも、編集も送られません。[制限事項](#制限事項) を参照してください。
+### アクションアイテム用のテンプレート
+
+この 2 つは、[ポストモーテムのアクションアイテム](/docs/incidents/postmortems#アクションアイテムを追跡する) 用です。アクションアイテムの **リンク** に入っている課題のアドレスで互いを見つけるため、両方に同じ **Jira Site URL** を設定してください。
+
+| テンプレート | 動作 | 尋ねられる内容 |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | 新しいアクションアイテムごとに、所有者、優先度、期限を説明に書いた課題を作成し、その課題のアドレスをアクションアイテムの **リンク** に入れます。すでにリンクがあるアクションアイテムはスキップされます。 | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | 課題が Done のステータスに移ると、その課題にリンクしている未完了のアクションアイテムを完了にします。課題が却下またはキャンセルされた場合は、代わりに **対応しない** にします。 | Site URL と **Issue updated** 用の Jira の Webhook |
+
+作業が終わったかどうかは Jira が決めます。OneUptime でアクションアイテムをクローズしても、その課題はそのままです。
+
+OneUptime → Jira のテンプレートは、[**プライベートインシデント**](/docs/incidents/declaring-incidents#ステップ-1-インシデントの詳細) が付いたインシデントや **プライベートアラート** が付いたアラートを Jira に送りません。レコードも、その状態も、メモも、編集も、アクションアイテムも送られません。[制限事項](#制限事項) を参照してください。
 
 ### アラートでの違い
 
@@ -94,14 +107,14 @@ OneUptime → Jira のテンプレートは、[**プライベートインシデ�
 
 ### テンプレートが尋ねる内容
 
-作成ウィザードの **設定** ステップでは、最大 5 つの値を尋ねられます。どのテンプレートでどれが必要かは、上の表に示しています。
+作成ウィザードの **設定** ステップでは、最大 6 つの値を尋ねられます。どのテンプレートでどれが必要かは、上の表に示しています。
 
 - **Jira Site URL** — Jira を開くアドレス。例: `https://your-domain.atlassian.net`。Jira Data Center ではそのベース URL で、例は `https://jira.example.com:8443` や `https://example.com/jira` です。Jira を OneUptime に取り込むテンプレートは、書き込む説明やメモに課題へのリンクを入れ、そのリンクはイベントの内容にかかわらず常にこのサイトを指します。そのため、このフィールドはサイトのアドレスだけを受け付けます。スキーム、ホスト、ポート (ある場合)、Data Center では Jira が動作するパスです。サイト内のページのアドレス、クエリ、ユーザー名は拒否され、代わりに何を入力すべきかが表示されます。末尾のスラッシュは問題ありません。後で変数を空にすると、課題はリンクなしで示されます。
 - **Jira API URL** — ワークフローが Jira へのリクエストを送る先。`https://your-domain.atlassian.net` のような自分のサイトを、末尾のスラッシュなしで指定します。スコープ付きの API トークン (サービスアカウントのトークンはすべてこれに該当) では、代わりに `https://api.atlassian.com/ex/jira/<cloudId>` を使います。`cloudId` は `https://your-domain.atlassian.net/_edge/tenant_info` の JSON にあります。クラシックトークンでは **Jira Site URL** と同じアドレスになるため、両方を尋ねるテンプレートでは、自分で入力するまでウィザードが **Jira Site URL** から入力します。
 - **Jira API Token (base64 of email:token)** — トークン単体ではなく、アカウントのメールアドレスとトークンを一緒にエンコードしたもの。これが Jira Cloud の Basic 認証の受け付け方です。方法は [API トークンを作成する](#api-トークンを作成する) にあります。トークンには有効期限があり、既定では作成から 1 年なので、日付を控えておいてください。
 - **Jira Project Key** — 新しい課題を作成するプロジェクト (スペース)。`OPS-123` の `OPS` です。
 - **Jira Issue Type** — 作成する課題のタイプ。そのプロジェクトでの表記どおりに書きます。例: `Task`、`Bug`、`Incident`。
-- **OneUptime URL** — OneUptime を開くアドレス。`https://oneuptime.com` または独自のホストです。課題の説明は、これを使ってインシデントやアラートにリンクします。
+- **OneUptime URL** — OneUptime を開くアドレス。`https://oneuptime.com` または独自のホストです。課題の説明は、これを使ってインシデント、アラート、ポストモーテムにリンクします。
 
 ### API トークンを作成する
 
@@ -135,7 +148,7 @@ Atlassian の **サービスアカウント** も使えます。組織の管理�
 
 ### Webhook テンプレートを接続する
 
-Jira → OneUptime のテンプレート (インシデント用 4 つ、アラート用 4 つ) は [Webhook トリガー](/docs/workflows/triggers#webhook) で開始されるため、イベントの送信先を Jira に設定する必要があります。次の順序で行います:
+Jira → OneUptime のテンプレート (インシデント用 4 つ、アラート用 4 つ、アクションアイテム用 1 つ) は [Webhook トリガー](/docs/workflows/triggers#webhook) で開始されるため、イベントの送信先を Jira に設定する必要があります。次の順序で行います:
 
 1. ワークフローを作成し、**先にオンにします**。オフのワークフローは Jira に `400` を返し、Jira は `4xx` で拒否された配信を再試行しません。オンにする前に送られたイベントは、キューに入らずに失われます。
 2. ワークフローの **ビルダー** を開き、**Webhook** トリガーブロック (`webhook-1`) をクリックして、設定の上部にある **URL をコピー** をクリックします。URL は次のようになります:
@@ -158,6 +171,8 @@ Jira → OneUptime のテンプレート (インシデント用 4 つ、アラ�
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **アクションアイテム** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 `OPS` は自分のプロジェクトキーに置き換えます。レコードを作成する 2 つのテンプレートのフィルターは、OneUptime が作成した課題がそもそも届かないようにします。届いてもスキップされますが、届かないイベントは実行を消費しません。`labels != oneuptime` だけだとラベルのない課題もすべて除外されるため、`labels is EMPTY` を入れています。ほかのテンプレートはリンクされた課題にしか作用しないので、`project = OPS AND labels = oneuptime` のほうが絞り込まれたフィルターになります。
 
@@ -199,6 +214,8 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 - `oneuptime-incident-<incident id>` (インシデントの場合) または `oneuptime-alert-<alert id>` (アラートの場合): レコードを示します。ID は、ダッシュボード上のレコードのアドレスの最後の部分です: `/dashboard/<project id>/incidents/<incident id>`。
 
 課題を作成する 2 つのテンプレートは課題の作成時に両方のラベルを付け、Jira の課題からレコードを作成する 2 つのテンプレートはレコードができた時点で両方を付けます。ほかのすべてのテンプレートは、これらのラベルを手がかりに反対側を参照します。OneUptime → Jira のテンプレートはレコードのラベルで Jira を検索し、Jira → OneUptime のテンプレートは課題のラベルからレコードの ID を読み取ります。そのため、名前を変えたり削除したりしないでください。手動で作成した課題をリンクするには、レコードにまだ課題がない場合に限り、2 つのラベルを自分で付けます。
+
+アクションアイテムは、リンクを自分で保持します。その **リンク** は `https://your-domain.atlassian.net/browse/OPS-17` のような課題のアドレスで、課題に付くラベルは `oneuptime` だけです。手動で作成した課題をリンクするには、そのアドレスをそこに貼り付けます。
 
 **課題がリンクされるのは、インシデントかアラートのどちらか一方だけです。** レコードを作成するテンプレートは、`oneuptime`、または `oneuptime-incident-` か `oneuptime-alert-` で始まるラベルを持つ課題をすべてスキップします。また、一方の種類のテンプレートは、もう一方にリンクされた課題を無視します。手動で課題をリンクするときは、両方ではなく 1 つのレコードラベルだけを付けてください。
 
@@ -428,7 +445,7 @@ JQL は URL に入れず、本文で投稿してください。URL は書かれ�
 オンにしてから、自動化ルールまたは Webhook で Jira から呼び出されるようにします:
 
 :::tabs
-@tab Automation rule
+@tab 自動化ルール
 1. Jira でプロジェクトの自動化を開きます: **Space settings → Automation** (古いサイトでは **Project settings → Automation**)。複数のプロジェクトの場合は **Settings → System → Global automation** を使います。
 2. **Work item transitioned** トリガー (古いサイトでは **Issue transitioned**) を使い、ステータスが **Done** に移ったときに実行されるルールを作成します。**Work item updated** トリガーはステータスの変更を含みません。
 3. **Send web request** アクションを追加します: **Web request URL** にワークフローの URL、**HTTP method** に `POST`、`Content-Type: application/json` ヘッダー、**Custom data** の本文を設定します:
@@ -448,7 +465,7 @@ JQL は URL に入れず、本文で投稿してください。URL は書かれ�
 リクエストが自分のルールから来たことを確かめるには、2 つ目のヘッダー `X-OneUptime-Secret` を自分で決めた値で追加し、アクションの **Hide** オプションを適用します。ワークフローでは、更新の前に **条件分岐** ブロックを置きます: **確認する値** に `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`、**比較** に **と等しい**、**比較対象** にシークレットのグローバル変数に保存した同じ値を設定します。
 
 Send web request が呼び出すのは、ポート 80、8080、443、6017、8443、8444、7990、8090、8085、8060、8900、9900 だけです。Jira Cloud はルールの実行をプランに応じた月間の上限に対して数えるため、忙しいプロジェクトのすべての遷移で動くルールはすぐに上限に近づきます。
-@tab Jira webhook
+@tab Jira の Webhook
 1. Jira の管理者として **Settings → System → WebHooks** (**Advanced** の下) に移動し、**Create a WebHook** をクリックします。
 2. ワークフローの URL を貼り付け、**Issue updated** にチェックを入れて、`project = OPS AND labels = oneuptime` などの JQL フィルターを入力します。
 3. ワークフローでは、Jira 独自のペイロードを読み取ります。`issue` には課題が、`changelog.items` には変更された各フィールドの変更前と変更後が入っています。ステータスの変更では、`field` が `status` の項目を使います。読み取るには **カスタム JavaScript を実行** ブロックが最も簡単です。

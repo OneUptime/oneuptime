@@ -43,7 +43,8 @@ import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
  *     moving no button (#7403).
  *   - A honeycomb's legend says what each tile colour means (#7344).
  *   - A widget's Live Preview opens nothing a click on the board would
- *     open: a row's page, a tile's, a Markdown link's (#7174).
+ *     open: a row's page, a tile's, a Markdown link's (#7174). Nor does a
+ *     list on a public dashboard, whose visitor has no account (#22101).
  *
  * Screenshots of the sorted widgets (light, dark, German, the settings and
  * a phone) are saved for review under output/playwright/dashboard-widget-sort-ui.
@@ -229,18 +230,29 @@ const kept: (page: Page, key: string) => Promise<string | null> = async (
   }, key);
 };
 
+/*
+ * A picture of the whole page, of one part of it, or of its "window" alone. The
+ * last is for a test that goes on with the pointer: for the whole page a
+ * phone's window grows for a moment, and Chromium then no longer knows what the
+ * pointer is on, so nothing there hears that it leaves.
+ */
 const shoot: (
   page: Page,
   testInfo: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "window",
 ) => Promise<void> = async (
   page: Page,
   testInfo: TestInfo,
   name: string,
-  target?: Locator,
+  target?: Locator | "window",
 ): Promise<void> => {
   const path: string = `${SCREENSHOTS}/${testInfo.project.name}-${name}.png`;
+
+  if (target === "window") {
+    await page.screenshot({ path });
+    return;
+  }
 
   if (target) {
     await target.screenshot({ path });
@@ -698,7 +710,9 @@ test.describe("a list on the dashboard inside OneUptime", () => {
    * the last column (Declared), was out of sight. A title gives way now,
    * ending in "...", down to 6rem (DashboardResourceListBase). Units 70px
    * wide (atLaptopWidth): beside the side menu at 1280 they are 60px, and
-   * the list scrolls its last column inside its widget there.
+   * the list scrolls its last column inside its widget there. The severities
+   * are a new project's own, two words each: on one line their chips took 12
+   * pixels more than the widget has, so they take two (DashboardSeverityPill).
    */
   test("at 6 units, an incident list with a long title fits its widget: the title ends in ... and the sort's arrow is in sight", async ({
     page,
@@ -1163,12 +1177,11 @@ test.describe("a honeycomb tile's tooltip", () => {
       : place.box.top - tile.bottom;
 
     /*
-     * 8px from the tile, as it is placed. It measures its own height once,
-     * when it opens, so a line that settles after that can move its far
-     * edge by a pixel or two - never by the card's distance from the window.
+     * 8px from the tile, as it is placed: a line that settles after the
+     * tooltip opened moves its far edge, never the one at the tile.
      */
-    expect(gap).toBeGreaterThanOrEqual(-1);
-    expect(gap).toBeLessThanOrEqual(16);
+    expect(gap).toBeGreaterThanOrEqual(7);
+    expect(gap).toBeLessThanOrEqual(9);
     expect(place.box.left).toBeLessThan(tile.right);
     expect(place.box.right).toBeGreaterThan(tile.left);
   };
@@ -1195,7 +1208,7 @@ test.describe("a honeycomb tile's tooltip", () => {
     expect(place.parent).toBe("body");
     expectBesideItsTile(place, tileBox);
 
-    await shoot(page, testInfo, "honeycomb-tooltip", undefined);
+    await shoot(page, testInfo, "honeycomb-tooltip", "window");
 
     // Off the board, and the tooltip goes with the pointer.
     await page.mouse.move(1, 1);
@@ -2373,6 +2386,97 @@ test.describe("a list on a public dashboard", () => {
     await page.reload();
     await expect(monitorsTable(page)).toBeVisible({ timeout: 60000 });
     await expectRows(monitorsTable(page), MONITORS_WORST_FIRST);
+  });
+
+  /*
+   * Inside OneUptime a row's name opens its page (the Live Preview's test
+   * above clicks one). A visitor has no account to open it with, and the
+   * click left the dashboard for a "not found" (#22101).
+   */
+  test("the names are words, and a click on one stays on the dashboard", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await openPublic(page);
+
+    for (const [table, name] of [
+      [monitorsTable(page), MONITORS_BY_NAME[0]!],
+      [podsTable(page), PODS_BY_NAMESPACE[0]!],
+    ] as Array<[Locator, string]>) {
+      const words: Locator = table.getByText(name, { exact: true });
+
+      await expect(words).toBeVisible();
+      await expect(table.locator("a")).toHaveCount(0);
+      await words.click();
+
+      await expect(page).toHaveURL(new RegExp(`${PUBLIC_PATH}$`));
+      await expect(words).toBeVisible();
+    }
+  });
+
+  /*
+   * A tile stands for a monitor by its color alone, so a visitor still reads
+   * which one it is: from its tooltip, under the pointer, for the keyboard,
+   * and after a tap on a phone, where nothing rests on a tile.
+   */
+  test("a tile opens nothing, and still says which monitor it is: to a pointer, a tap and the keyboard", async ({
+    page,
+  }: {
+    page: Page;
+  }, testInfo: TestInfo) => {
+    // Its frames are counted after the tap (waitForFrames), so recorded.
+    await recordDrawnBoxes(page, {
+      selector: `[data-testid="dashboard-honeycomb-tooltip"]`,
+    });
+    await page.goto(`${PUBLIC_PATH}?view=honeycomb`);
+
+    const tiles: Locator = page.getByTestId("dashboard-honeycomb-tile");
+    const tooltip: Locator = page.getByTestId("dashboard-honeycomb-tooltip");
+    const address: RegExp = new RegExp(`${PUBLIC_PATH}[?]view=honeycomb$`);
+
+    await expect(tiles).toHaveCount(MONITORS_BY_NAME.length, {
+      timeout: 60000,
+    });
+
+    const isPhone: boolean = Boolean(testInfo.project.use.isMobile);
+    const first: Locator = tiles.first();
+    const name: string = (await first.getAttribute("aria-label"))!;
+
+    expect(MONITORS_BY_NAME).toContain(name);
+    await expect(page.getByRole("img", { name, exact: true })).toHaveCount(1);
+    await expect(page.getByRole("button", { name })).toHaveCount(0);
+
+    if (isPhone) {
+      await first.tap();
+      // The browser's own pointer for the tap is gone again by now.
+      await waitForFrames(page, 5);
+    } else {
+      await first.click();
+    }
+
+    await expect(tooltip).toHaveCount(1);
+    await expect(tooltip).toContainText(name);
+    await expect(tooltip).toContainText("Status");
+    await expect(tooltip).not.toContainText("Click to open");
+    await expect(page).toHaveURL(address);
+    await shoot(page, testInfo, "public-honeycomb", undefined);
+
+    if (isPhone) {
+      // A tap beside the tiles puts it away.
+      await page.getByText("Pods", { exact: true }).first().tap();
+      await expect(tooltip).toHaveCount(0);
+      return;
+    }
+
+    await page.keyboard.press("Tab");
+    await expect(tiles.nth(1)).toBeFocused();
+    await expect(tooltip).toHaveCount(1);
+    await expect(tooltip).not.toContainText("Press Enter to open");
+
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(address);
+    await expect(tiles.nth(1)).toBeFocused();
   });
 
   test("the server reads a pod list's phases rank by rank for the visitor", async ({

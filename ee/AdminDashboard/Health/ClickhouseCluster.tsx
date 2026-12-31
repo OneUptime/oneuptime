@@ -1,5 +1,9 @@
 import URL from "Common/Types/API/URL";
 import DetailListSkeleton from "Common/UI/Components/Skeleton/DetailListSkeleton";
+import {
+  formatReaderFigure,
+  formatReaderNumber,
+} from "Common/Types/DateLanguage";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
@@ -58,7 +62,7 @@ const toNum: (value: unknown) => number = (value: unknown): number => {
 
 const formatNumber: (value: unknown) => string = (value: unknown): string => {
   const parsed: number = Number(value);
-  return isNaN(parsed) ? EMPTY_VALUE_MARK : parsed.toLocaleString();
+  return isNaN(parsed) ? EMPTY_VALUE_MARK : formatReaderNumber(parsed);
 };
 
 const toNumOrNull: (value: unknown) => number | null = (
@@ -79,7 +83,7 @@ const bytesToReadable: (value: number | null) => string = (
     return EMPTY_VALUE_MARK;
   }
   if (value === 0) {
-    return "0\u00A0B";
+    return `${formatReaderFigure(0, { decimals: 0 })}\u00A0B`;
   }
   const units: Array<string> = ["B", "KB", "MB", "GB", "TB", "PB"];
   const exponent: number = Math.min(
@@ -89,7 +93,7 @@ const bytesToReadable: (value: number | null) => string = (
   const scaled: number = value / Math.pow(1024, exponent);
   const decimals: number = scaled >= 10 || exponent === 0 ? 0 : 1;
   // The figure held to its unit by a no-break space (#8720).
-  return `${scaled.toFixed(decimals)}\u00A0${units[exponent]}`;
+  return `${formatReaderFigure(scaled, { decimals: decimals })}\u00A0${units[exponent]}`;
 };
 
 /*

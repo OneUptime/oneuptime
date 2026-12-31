@@ -21,6 +21,8 @@ import useLeaveGuard, { LeavePrompt } from "Common/UI/Utils/UseLeaveGuard";
 import LeaveWithoutSavingQuestion from "../UnsavedChanges/LeaveWithoutSavingQuestion";
 import { getDashboardViewConfigSignature } from "Common/Utils/Dashboard/DashboardViewConfigSignature";
 import DashboardCanvas, { getDashboardWidgetBoxId } from "./Canvas/Index";
+import BlankCanvasStarterWidgets from "./Canvas/BlankCanvasStarterWidgets";
+import { getWidgetTypeBadgeText } from "./Toolbar/WidgetCatalog";
 import { getDashboardLinkWidgetIdFromSearch } from "Common/Utils/Dashboard/DashboardWidgetLink";
 import {
   DASHBOARD_LINKED_WIDGET_MISSING,
@@ -33,6 +35,10 @@ import DashboardViewConfig, {
   DashboardVersionSnapshot,
   getAutoRefreshIntervalInMs,
 } from "Common/Types/Dashboard/DashboardViewConfig";
+import {
+  DashboardRowHeight,
+  getDashboardRowHeight,
+} from "Common/Types/Dashboard/DashboardRowHeight";
 import TimeRange from "Common/Types/Time/TimeRange";
 import { ObjectType, JSONValue } from "Common/Types/JSON";
 import { getTemplateConfig } from "Common/Types/Dashboard/DashboardTemplates";
@@ -1583,7 +1589,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
   };
 
   /*
-   * One-click starter widget preset from BlankCanvas: enters edit mode if
+   * One-click starter widget on the empty board: enters edit mode if
    * needed, drops the chosen widget onto the board, and opens its settings.
    */
   const startWithStarterWidget: (
@@ -1812,11 +1818,18 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardTimeRangeReset={timeRangeZoom.resetZoom}
         isDashboardTimeRangeZoomed={timeRangeZoom.isZoomed}
         onAddWidgetClick={canEditDashboard ? startWithFirstWidget : undefined}
-        onQuickAddWidget={canEditDashboard ? startWithStarterWidget : undefined}
+        starterWidgets={
+          canEditDashboard ? (
+            <BlankCanvasStarterWidgets
+              onQuickAddWidget={startWithStarterWidget}
+            />
+          ) : undefined
+        }
         onStartFromTemplateClick={
           canEditDashboard ? openBlankTemplatePicker : undefined
         }
         onEditWidgetClick={canEditDashboard ? editWidget : undefined}
+        getWidgetTypeText={getWidgetTypeBadgeText}
         isPlayback={isPlayback}
         landingWidgetId={linkedWidgetId || undefined}
         onLandingWidgetMissing={onLinkedWidgetMissing}
@@ -1959,6 +1972,7 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
         onDashboardDefaultsChange={(defaults: {
           timeRange?: TimeRange | undefined;
           refreshInterval?: AutoRefreshInterval | undefined;
+          rowHeight?: DashboardRowHeight | undefined;
         }) => {
           /*
            * Set on purpose, in the config being edited: saved with Save
@@ -1973,6 +1987,22 @@ const DashboardViewer: FunctionComponent<ComponentProps> = (
 
             if (defaults.refreshInterval) {
               next.refreshInterval = defaults.refreshInterval;
+            }
+
+            if (
+              defaults.rowHeight &&
+              defaults.rowHeight !== getDashboardRowHeight(previous.rowHeight)
+            ) {
+              next.rowHeight = defaults.rowHeight;
+
+              /*
+               * Standard is what a dashboard that names no row height is
+               * drawn with: named none again, one that was tried on Compact
+               * and put back has nothing to save.
+               */
+              if (defaults.rowHeight === DashboardRowHeight.Standard) {
+                delete next.rowHeight;
+              }
             }
 
             return next;

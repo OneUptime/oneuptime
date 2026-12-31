@@ -1,6 +1,6 @@
 # OneUptime の移行
 
-セルフホストの OneUptime を、ユーザー、モニター、インシデント、保存している認証情報、プローブとともに、新しい Docker Compose のサーバーへ、Docker Compose から Kubernetes へ、新しい Kubernetes クラスターへ、または同梱の PostgreSQL からクラウドプロバイダーが運用する PostgreSQL へ移行します。Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+セルフホストの OneUptime を、ユーザー、モニター、インシデント、保存している認証情報、プローブとともに、新しい Docker Compose のサーバーへ、Docker Compose から Kubernetes へ、新しい Kubernetes クラスターへ、または同梱の PostgreSQL からクラウドプロバイダーが運用する PostgreSQL へ移行します。このページの移行経路は、スクリプトと Helm チャートも含めて、すべて OneUptime 19.0.0 で最初から最後まで実行しました。
 
 :::cards
 - [移行の前に](#移行の前に): どの移行でも守る順序と、その理由。
@@ -451,14 +451,14 @@ helm upgrade $RELEASE oneuptime/oneuptime -n $NAMESPACE --version $VERSION -f va
 | `REGISTER_PROBE_KEY` | `registerProbeKey` |
 | `GLOBAL_PROBE_1_KEY`, `GLOBAL_PROBE_1_NAME`, `GLOBAL_PROBE_1_DESCRIPTION` | `probes.one.key`, `probes.one.name`, `probes.one.description` |
 | `GLOBAL_RUNNER_KEY` | `globalRunner.key` |
-| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword`, or `externalPostgres.password` |
+| `DATABASE_PASSWORD` | `postgresql.auth.postgresPassword` または `externalPostgres.password` |
 | `POSTGRES_VERSION` | `postgresql.image.tag` |
 | `DATABASE_HOST`, `DATABASE_PORT`, `DATABASE_USERNAME`, `DATABASE_NAME` | `externalPostgres.host`, `externalPostgres.port`, `externalPostgres.username`, `externalPostgres.database` |
 | `DATABASE_SSL_CA`, `DATABASE_SSL_CERT`, `DATABASE_SSL_KEY` | `externalPostgres.ssl.ca`, `externalPostgres.ssl.cert`, `externalPostgres.ssl.key` |
 | `DATABASE_SSL_ENABLED`, `DATABASE_SSL_REJECT_UNAUTHORIZED` | `externalPostgres.ssl.enabled`, `externalPostgres.ssl.verify` |
-| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password`, or `externalClickhouse.password` |
+| `CLICKHOUSE_PASSWORD` | `clickhouse.auth.password` または `externalClickhouse.password` |
 | `CLICKHOUSE_HOST`, `CLICKHOUSE_PORT`, `CLICKHOUSE_USER`, `CLICKHOUSE_DATABASE` | `externalClickhouse.host`, `externalClickhouse.port`, `externalClickhouse.username`, `externalClickhouse.database` |
-| `VALKEY_PASSWORD` | `valkey.auth.password`, or `externalValkey.password` |
+| `VALKEY_PASSWORD` | `valkey.auth.password` または `externalValkey.password` |
 | `VALKEY_HOST`, `VALKEY_PORT`, `VALKEY_USERNAME`, `VALKEY_DB` | `externalValkey.host`, `externalValkey.port`, `externalValkey.username`, `externalValkey.database` |
 | `VALKEY_TLS_ENABLED`, `VALKEY_TLS_CA` | `externalValkey.tls.enabled`, `externalValkey.tls.ca` |
 | Enterprise Edition の `APP_TAG`、または `IS_ENTERPRISE_EDITION` | `image.type: enterprise-edition` |

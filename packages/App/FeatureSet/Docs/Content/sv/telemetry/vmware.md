@@ -217,10 +217,10 @@ Vid varje `VCENTER_COLLECTION_INTERVAL` går mottagaren igenom hela vSphere-inve
 | --- | --- | --- |
 | Datacenter | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | Kluster | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (genomströmning, operationer, latens, överbelastningar) |
-| ESXi-värd | + `vcenter.host.name` (och `vcenter.cluster.name` när värden ingår i ett kluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| ESXi-värd | + `vcenter.host.name` (och `vcenter.cluster.name` när värden ingår i ett kluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | Virtuell maskin | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (instans-UUID); `vcenter.resource_pool.*` eller `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; bara påslagna VM:ar: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | VM-mall | `vcenter.vm_template.name`, `vcenter.vm_template.id` | bara `vcenter.vm.disk.usage` |
-| Datalager | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| Datalager | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | Resurspool | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 Räknings- och kapacitetsmätvärden fördelas över **datapunktsattribut**, som är precis det du filtrerar och grupperar på i monitorkriterier:
@@ -230,6 +230,7 @@ Räknings- och kapacitetsmätvärden fördelas över **datapunktsattribut**, som
 | `direction` | `read` / `write` för disk, `transmitted` / `received` för nätverk | Disklatens och -genomströmning, nätverksgenomströmning och paketfrekvenser |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (objektets övergripande status i vSphere) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | Värdar: `on` / `off` / `standby` / `unknown`; VM:ar: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (lagrade som strängar) | `vcenter.cluster.host.count` |
 | `object` | NIC-, disk- eller vCPU-instansen (till exempel `vmnic0`) | Disk- och nätverksserier per enhet för värdar och VM:ar |
@@ -240,7 +241,7 @@ Enheterna är mottagarens egna OTLP-enheter, som OneUptime skalar för visning: 
 
 OneUptime skriver också de swaphastigheter som varje VM och resurspool bedöms efter, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` och `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, utifrån det som mottagaren skickar: se [Swappat minne betyder inte att något swappas](#swappat-minne-betyder-inte-att-något-swappas).
 
-`vcenter.host.memory.capacity` är avstängd som standard uppströms; den medföljande konfigurationen slår på den, eftersom OneUptime dividerar med den för värdarnas minnesutnyttjande. En kommentar i `otel-collector-config.yaml` listar de andra valfria mätvärdena (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå på vilket som helst av dem på samma sätt.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` och `vcenter.datastore.alarm.count` är avstängda som standard uppströms; den medföljande konfigurationen slår på dem. OneUptime dividerar med den första för värdarnas minnesutnyttjande, och de andra två säger vilka värdar och datalager som har ett larm i vCenter: De kom med version 0.167.2 av agenten, och en äldre säger bara till OneUptime hur många värdar i ett datacenter som har ett problem. En kommentar i `otel-collector-config.yaml` listar de andra valfria mätvärdena (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): Slå på vilket som helst av dem på samma sätt.
 
 ### VM:ars strömtillstånd
 
@@ -248,11 +249,11 @@ Mottagaren skickar inget mätvärde för en VM:s strömtillstånd. Den skickar `
 
 ## vCenter i OneUptime
 
-![vCenter-översikten med antalet datacenter, kluster, ESXi-värdar, virtuella maskiner och datalager bredvid värdarnas CPU och minne, datalageranvändning och VM:arnas CPU ready](/docs/static/images/VMwareVCenterOverview.png)
+![Överst i översikten för ett vCenter: det är anslutet men ej felfritt, med sina antal och det som kräver uppmärksamhet, det mest brådskande först](screen:vcenter-overview)
 
 Sidan **Översikt** besvarar först "är det här vCenter friskt". Dess sidhuvud visar om data kommer fram och hur det står till med vCenter: **Felfri**, **Försämrad** medan något behöver en titt, **Ej felfri** medan något behöver någon nu, eller **Hälsa okänd** medan vCenter är frånkopplat, eftersom dess senaste rapport då inte längre är sanningen. Dess chips räknar datacentren, klustren, de ESXi-värdar som vCenter når av alla, de påslagna VM:arna av alla, mallarna och datalagren, och alla utom datacentren öppnar sin lista.
 
-Därefter kommer **Kräver uppmärksamhet**: allt som behöver någon, det mest brådskande först, var och en med orsaken och ett steg från sin sida. En ESXi-värd som vCenter inte når, ett datalager som är mer än 90 % fullt och en VM vars minne värden swappar ut just nu är kritiska. En värd som är mer än 90 % upptagen, ett datalager som är mer än 80 % fullt, en VM som väntar på en ledig CPU, vars minne värden tar tillbaka, eller som läser tillbaka swappat minne eller behåller mer än 1 GiB av det, ett kluster med värdar som inte är effektiva eller utan minnet för att förlora en av dem, och de larm som vCenter räknar i varje datacenter behöver en titt. Varje tröskel är en som ditt projekt kan ändra eller stänga av: se [Hälsoregler](#hälsoregler). När inget kräver uppmärksamhet visas inget kort.
+Därefter kommer **Kräver uppmärksamhet**: allt som behöver någon, det mest brådskande först, var och en med orsaken och ett steg från sin sida. En ESXi-värd som vCenter inte når, ett datalager som är mer än 90 % fullt och en VM vars minne värden swappar ut just nu är kritiska. En värd som är mer än 90 % upptagen, ett datalager som är mer än 80 % fullt, en VM som väntar på en ledig CPU, vars minne värden tar tillbaka, eller som läser tillbaka swappat minne eller behåller mer än 1 GiB av det, och ett kluster med värdar som inte är effektiva eller utan minnet för att förlora en av dem behöver en titt. Det som vCenter själv rapporterar om ett objekt står också där: se [Problem som vCenter rapporterar](#problem-som-vcenter-rapporterar). Varje tröskel är en som ditt projekt kan ändra eller stänga av: se [Hälsoregler](#hälsoregler). När inget kräver uppmärksamhet visas inget kort.
 
 Under det finns de effektiva värdarna, värdarnas CPU och minne viktade efter kapacitet, det fullaste datalagret och den sämsta CPU ready-tiden för en VM, med sina diagram; **ESXi-värdar**, varje värds status och belastning ett steg från dess sida; och de största förbrukarna.
 
@@ -262,13 +263,27 @@ vCenter rapporterar en värds CPU- och minnesanvändning bara medan värden är 
 
 | Status | När |
 | --- | --- |
-| **Ansluten** | vCenter når den och den rapporterar vad den använder. Den behöver en titt medan dess CPU eller minne är mer än 90 % upptaget. |
+| **Ansluten** | vCenter når den och den rapporterar vad den använder. Den behöver en titt medan dess CPU eller minne är mer än 90 % upptaget eller vCenter rapporterar ett problem på den. |
 | **Svarar inte** | vCenter har tappat kontakten med den: den kraschade, förlorade strömmen eller sitt hanteringsnätverk, eller kopplades från. Kritisk: dess VM:ar visar **Frånkopplad** och är nere, om inte vSphere HA har startat om dem någon annanstans. |
 | **Avstängd** | Någon stängde av den via vCenter. Inget problem i sig. |
 | **I standby** | vSphere DPM försatte den i standby för att spara ström, och väcker den när klustret behöver den. Inget problem i sig. |
 | **Avstängd eller i standby** | Den rapporterar ingen användning, och dess datacenter har avstängda värdar och andra i standby. |
 | **Ingen användning rapporterad** | Den rapporterar ingen användning, och det dess datacenter räknar säger inte varför. Den behöver en titt. |
 | **Ingen rapportering** | vCenter har inte rapporterat den på mer än 15 minuter. |
+
+### Problem som vCenter rapporterar
+
+vCenter utlöser larm på värdar, VM:ar, kluster och datalager, och listar konfigurationsproblem, till exempel SSH som har lämnats på eller ett kluster som inte kan göra en failover. **Kräver uppmärksamhet** namnger objektet och problemet, listan säger det under objektets status med de drabbade först, och objektets sida listar alla under **Problem i vCenter**. Hur mycket det finns att säga beror på vad som samlar in vCenter:
+
+| Samlas in av | Vad OneUptime säger |
+| --- | --- |
+| En sond, från version 19.1.0 | Varje problem vid namn, om det är ett larm eller ett konfigurationsproblem, kritiskt eller en varning, sedan när, och om någon har bekräftat det i vCenter |
+| VMware-agenten, från version 0.167.2 | Hur många kritiska larm och varningslarm varje värd och varje datalager har; för VM:ar och kluster bara hur många i ett datacenter som har ett kritiskt problem |
+| En äldre agent eller sond | Hur många värdar, VM:ar och kluster i ett datacenter som har ett problem |
+
+Där OneUptime inte vet vilka det är säger listan och objektets sida hur du tar reda på det: Uppgradera agenten, [låt en sond samla in vCenter](/docs/telemetry/vmware-agentless) eller titta under _Monitor → Issues and Alarms_ i vSphere Client. Rollen Read-Only räcker för allt detta.
+
+Det OneUptime redan säger sägs inte två gånger: Larmen för en värd som vCenter inte når, CPU- och minneslarmen för en upptagen värd och användningslarmet för ett fullt datalager står bara under **Problem i vCenter**, och det gör även en VM:s varningar. OneUptime läser bara larm: Bekräfta eller återställ dem i vCenter.
 
 ### Swappat minne betyder inte att något swappas
 
@@ -289,7 +304,7 @@ Den hastighet som VM:ar och pooler bedöms efter skriver OneUptime som egna mät
 
 ### Hälsoregler
 
-Varje tröskel ovan är en regel som ditt projekt kan ändra: Öppna **Produkter → Infrastruktur → VMware** och sedan **Inställningar → Hälsoregler**. Reglerna gäller för varje vCenter i projektet, om den inte har [egna regler](#regler-för-en-vcenter-ett-kluster-en-värd-eller-en-vm): **Kräver uppmärksamhet**, varje objekts sida, listornas Status-kolumn och staplar, och Topologi. De rutor i Översikt som tar genomsnittet över värdar eller VM:ar har egna trösklar. Lämna en tröskel tom för att stänga av dess regel. Det som saknar tröskel visas alltid: en värd som vCenter inte når, ett kluster utan minnet för att förlora en värd, och de larm som vCenter räknar.
+Varje tröskel ovan är en regel som ditt projekt kan ändra: Öppna **Produkter → Infrastruktur → VMware** och sedan **Inställningar → Hälsoregler**. Reglerna gäller för varje vCenter i projektet, om den inte har [egna regler](#regler-för-en-vcenter-ett-kluster-en-värd-eller-en-vm): **Kräver uppmärksamhet**, varje objekts sida, listornas Status-kolumn och staplar, och Topologi. De rutor i Översikt som tar genomsnittet över värdar eller VM:ar har egna trösklar. Lämna en tröskel tom för att stänga av dess regel. Det som saknar tröskel visas alltid: en värd som vCenter inte når, ett kluster utan minnet för att förlora en värd, och de problem som vCenter rapporterar.
 
 | Kort | Regel | Standard |
 | --- | --- | --- |
@@ -313,8 +328,6 @@ Regel för regel har den mest specifika åsidosättningen företräde: en VM:s f
 
 ### ESXi-värdar
 
-![Sidan med värdar som listar varje ESXi-värd med dess kluster, datacenter samt CPU- och minnesutnyttjande](/docs/static/images/VMwareHosts.png)
-
 Listan **Värdar** ger varje värds status, med orsaken till att den behöver en titt under, och dess CPU och minne, gula över 90 %. Välj en värd för att öppna dess sida. Den svarar på det som sidan för en värd utanför VMware svarar på, med det som vCenter vet om en hypervisor:
 
 - **Översikt**: **Kräver uppmärksamhet** för värden och de VM:ar den kör; CPU, minne, den långsammaste diskens latens och nätverksgenomströmning under det tidsintervall du väljer, som rutor och diagram (dra över ett diagram för att zooma in); de incidenter och larm som är öppna på värden; dess mest belastade virtuella maskiner, där de som väntar på en fysisk CPU är markerade; dess fysiska nätverkskort och lagringsenheter, där paketfel och långsamma diskar är markerade; vilka värdlarm som är påslagna; och värdens detaljer.
@@ -328,17 +341,13 @@ De sex värdlarmen (en värd som inte svarar, CPU- och minnesmättnad, hög disk
 
 ### Virtuella maskiner
 
-![Sidan med virtuella maskiner som listar varje VM med dess värd, strömtillstånd, kluster, resurspool, CPU ready, CPU och minne](/docs/static/images/VMwareVirtualMachines.png)
-
-Avstängda virtuella maskiner och mallar listas också. vCenter rapporterar CPU-räknare bara för påslagna VM:ar, så deras CPU-kolumner visar N/A i stället för en missvisande nolla.
+Listan **Virtuella maskiner** ger varje VM:s status, dess värd, kluster och resurspool, och dess CPU ready, CPU, minne och lagringsutrymme. Avstängda virtuella maskiner och mallar listas också. vCenter rapporterar CPU-räknare bara för påslagna VM:ar, så deras CPU-kolumner visar N/A i stället för en missvisande nolla.
 
 En VM:s sida säger vad den gör (**Körs**, **Avstängd**, **Mall**, eller **Frånkopplad** medan vCenter inte når dess värd) och var den körs, med dess värd och kluster ett steg bort. Dess **Översikt** har **Kräver uppmärksamhet** för VM:en, dess CPU, CPU ready, minne och disk, de incidenter och larm som är öppna på den, vilka av de åtta VM-larmen som är påslagna, och dess detaljer, med hur mycket av dess minne som är swappat och om värden flyttar det just nu (**Swappning nu**). **Mätvärden** har dess diagram.
 
 ### Datalager
 
-![Sidan med datalager som listar varje datalager med använd och total kapacitet och en utnyttjandestapel](/docs/static/images/VMwareDatastores.png)
-
-Ett datalagers sida säger hur fullt det är, rött över 90 % och gult över 80 %, hur mycket som är ledigt och, medan det växer, hur många dagar som är kvar tills det är fullt. Den listar de incidenter och larm som är öppna på det, och vilka av dess två kapacitetslarm som är påslagna.
+Listan **Datalager** ger varje datalagers datacenter, dess kapacitet och hur mycket av den som är använd. Ett datalagers sida säger hur fullt det är, rött över 90 % och gult över 80 %, hur mycket som är ledigt och, medan det växer, hur många dagar som är kvar tills det är fullt. Den listar de incidenter och larm som är öppna på det, och vilka av dess två kapacitetslarm som är påslagna.
 
 ### Kluster
 

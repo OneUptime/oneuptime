@@ -1359,11 +1359,14 @@ describe("paging the next person in a schedule's rotation", () => {
     });
 
     expect(next).toHaveTextContent("Primary rotation");
-    // What picking it pages, under the name.
-    expect(next).toHaveTextContent("After whoever is on call");
     expect(next.getAttribute("data-id")).toBe(SCHEDULE_PRIMARY);
 
-    // Under a heading of its own.
+    // Under a heading of its own, which says what picking it pages.
+    const section: HTMLElement = next.closest("[role='group']") as HTMLElement;
+
+    expect(section).toHaveAccessibleName("Next in rotation");
+    expect(section).toHaveAccessibleDescription("After whoever is on call");
+
     const groups: Array<string> = within(popup)
       .getAllByRole("group")
       .map((group: HTMLElement): string => {

@@ -150,11 +150,14 @@ money in the balance, `?seed=teammate-monitor` adds Ada's monitor of
 `?seed=busy` a project in use (a hundred monitors carrying labels, three monitor groups,
 two status pages and five services that report), `?seed=status-page-grid` a status page
 whose Resources are two grids, Service by three Regions and by six, with long monitor
-names and two resources off the grid, `?as=viewer` signs in as Grace, a
-Project Viewer who may create nothing,
+names and two resources off the grid, `?seed=ingestion-keys` four ingestion keys, in use,
+switched off and never used, `?seed=store-network` a shop's router and switch on the
+network map, with two registers and a camera the switch learned on its ports, `?as=viewer`
+signs in as Grace, a Project Viewer who may create nothing,
 `?as=member` signs in as Grace, `?as=admin` signs Ada in as the master admin of a
 self-hosted server with no Twilio, `?email=off` makes it a server that cannot send email
-yet, `?test=unanswered` leaves a test page paging with nobody acknowledging it,
+yet, `?join=on` one whose master admin has people added to a team join at once, without an
+invitation, `?test=unanswered` leaves a test page paging with nobody acknowledging it,
 `?billing=on` draws OneUptime Cloud and `?theme=dark` the dark theme. A new monitor is checked at once by both probes
 (each answering 200 in 312 ms), and a test page to yourself is acknowledged at once. A
 policy's test page preview lists its first level's people by the methods they verified,

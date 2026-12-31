@@ -8,6 +8,7 @@ OneUptime は、スマートフォンでは **OneUptime On-Call** モバイル�
 - [サイレントモードでも鳴らす](#重大なオンコールアラート-サイレントモードを上書き): 消音中のスマートフォンでもオンコールの呼び出しを鳴らします。
 - [届かないプッシュを直す](#トラブルシューティング): Expo の各エラーの意味。
 - [プッシュをオフにする](#サーバー全体でプッシュをオフにする): Expo、リレー、ブラウザーを通じて何も送信しません。
+- [Google のないスマートフォンを呼び出す](#unifiedpush-によるエアギャップ環境のプッシュ): ntfy などのプッシュアプリを使い、自分のネットワークの中で届けます。
 :::
 
 ## 仕組み
@@ -101,8 +102,9 @@ vapid:
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | `EXPO_ACCESS_TOKEN` が設定されているときの直接のモバイルのプッシュ。 |
 | OneUptime → ブラウザーのプッシュサービス | ブラウザーのプッシュ購読に保存された HTTPS エンドポイント | HTTPS / 通常は TCP 443 | Web Push。 |
 | モバイルアプリまたはブラウザー → OneUptime | あなたの OneUptime のホスト名 | HTTPS / TCP 443 | サインイン、デバイスの登録、通知リンクを開く操作。 |
+| OneUptime とスマートフォン → UnifiedPush 用のプッシュサーバー | 自分で運用するプッシュサーバーのアドレス | HTTPS または HTTP / プッシュサーバーのポート | UnifiedPush による Android スマートフォンへのプッシュ。 |
 
-`PUSH_NOTIFICATION_RELAY_URL` を変更する場合は、その宛先のホスト名と設定したポートを許可してください。独自のリレーは OneUptime のリレー API を実装する必要があります。これらの既定値と、リレーと直接配信の切り替えは、[OneUptime の設定](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) と [プッシュサービス](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts) で定義されています。Expo への直接のリクエストは、[Expo の送信ガイド](https://docs.expo.dev/push-notifications/sending-notifications/) に記載されたエンドポイントを使います。OneUptime は、`/send` の代わりに `/receipts` を付けた同じアドレスで、リレーから配信の受領確認を読み取ります。このルートを持たないリレーでもプッシュは配信されますが、その場合、アプリが削除されたデバイスに気づくのは、以後そのデバイスへのプッシュが拒否されたときだけです。
+`PUSH_NOTIFICATION_RELAY_URL` を変更する場合は、その宛先のホスト名と設定したポートを許可してください。独自のリレーは OneUptime のリレー API を実装する必要があります。これらの既定値と、リレーと直接配信の切り替えは、[OneUptime の設定](https://github.com/OneUptime/oneuptime/blob/main/config.example.env) と [プッシュサービス](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs) で定義されています。Expo への直接のリクエストは、[Expo の送信ガイド](https://docs.expo.dev/push-notifications/sending-notifications/) に記載されたエンドポイントを使います。OneUptime は、`/send` の代わりに `/receipts` を付けた同じアドレスで、リレーから配信の受領確認を読み取ります。このルートを持たないリレーでもプッシュは配信されますが、その場合、アプリが削除されたデバイスに気づくのは、以後そのデバイスへのプッシュが拒否されたときだけです。
 
 セルフホストの OneUptime サーバーがほかのサーバーのプッシュをリレーするのは、`PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true` と自身の `EXPO_ACCESS_TOKEN` がある場合だけです。この設定がなければ、そのアドレスに 404 で応答します。ほかの OneUptime サーバーが送信に使うサーバーでだけ有効にし、そのアドレスにはそれらのサーバーだけが届くようにしてください。
 
@@ -130,12 +132,12 @@ Expo、プッシュリレー、ブラウザーのプッシュサービスを通�
 
 プッシュがオフの間:
 
-- どのプロジェクトでも、スマートフォンやブラウザーには何もプッシュされません。
-- デバイスを登録できません。各ユーザーの **ユーザー設定 > 通知方法** にある **プッシュ通知** タブにはプッシュがオフであることが表示され、オンコールルールではプッシュのデバイスを選べません。
+- どのプロジェクトでも、スマートフォンやブラウザーには何もプッシュされません。[UnifiedPush](#unifiedpush-によるエアギャップ環境のプッシュ) で呼び出しを受け取るスマートフォンも同じです。
+- デバイスを登録できません。各ユーザーの **ユーザー設定 > 通知方法** にある **プッシュ通知** タブにはプッシュがオフであることが表示され、「私への連絡方法」ではプッシュのデバイスを選べません。
 - プッシュのルールによる呼び出しは送信されません。その人のオンコールログには `Push notification not sent: Push notifications are turned off on this server.` と記録されます。
 - オンコールの準備状況ではプッシュのデバイスが使用できないものとして数えられ、フォールバックもそれらを飛ばします。確認済みの通知方法がプッシュのデバイスだけの人は、到達不能と表示されます。
 
-引き続きスマートフォンで人に連絡するには、自社のアプリやゲートウェイ用の [カスタムチャネル](/docs/self-hosted/custom-notification-channels) を追加します。各 OneUptime サーバーは、変更から 10 秒以内にスイッチを読み直します。プッシュを再びオンにすると、デバイスはモバイルアプリの次回起動時に、またはブラウザーから再登録されます。 Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+引き続きスマートフォンで人に連絡するには、自社のアプリやゲートウェイ用の [カスタムチャネル](/docs/self-hosted/custom-notification-channels) を追加します。各 OneUptime サーバーは、変更から 10 秒以内にスイッチを読み直します。プッシュを再びオンにすると、デバイスはモバイルアプリの次回起動時に、またはブラウザーから再登録されます。 Enterprise Edition のカスタムチャネルは、エアギャップ環境でモバイルにプッシュを届けるために、HTTP の Webhook とネイティブの [MQTT ブローカー](/docs/self-hosted/custom-notification-channels#mqtt-ブローカーのトランスポート) の両方に対応しています。
 
 ## 重大なオンコールアラート (サイレントモードを上書き)
 
@@ -187,24 +189,34 @@ EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT=true npx expo prebuild
 @tab Android
 Android にはベンダーの承認手続きはありませんが、おやすみモードの回避は、アプリ内の確認ではなくシステムの画面で利用者が許可します。担当者が設定をオンにすると、アプリが **Settings > Notifications > Do Not Disturb access** を開き、戻ってきたときに改めて確認します。
 
-2 つの仕組みが働き、それぞれ別のケースをカバーします。
+1.8.0 より新しいバージョンでは、アプリは重大な呼び出しを **アラーム** として、スマートフォンのアラームの音量で鳴らします。聞こえるかどうかは、スマートフォンをどう消音したかで変わります。
 
-- 重大な通知チャンネルはどれも (`oncall_critical` と、アラーム音ごとのチャンネル) `bypassDnd` を要求します。これはおやすみモードをカバーし、上記のアクセスが必要です。
-- これらのチャンネルは **アラーム** のオーディオストリームを使います。着信音を消音しただけのスマートフォンでも聞こえます。こちらには許可は一切必要ありません。
+| スマートフォンの状態 | ほとんどの Android スマートフォン | Samsung のスマートフォン |
+| --- | --- | --- |
+| おやすみモード、またはそれをオンにするモード | 鳴る | 「サウンド」にしてあれば鳴る |
+| 「バイブ」または「サイレント」 | 鳴る | 鳴らない |
+| アラームも消音するおやすみモード | 鳴らないことがある | 鳴らないことがある |
 
-Android はチャンネルを初めて作成したときにその設定を固定するため、アプリの更新では変更できず、新しいチャンネル ID を出すしかありません。
+- **Samsung**: 「バイブ」と「サイレント」では、スマートフォンは通知音を一切鳴らさないため、呼び出しも鳴りません。夜を静かに過ごすには、「サウンド」のままにして、「通知をミュート」か、睡眠用などのモードをオンにします。
+- **おやすみモード** は、その中で誰かがオフにしていない限り、アラームを通します。オフにしてあっても、スマートフォンが「サウンド」で、そのモードが許可するアプリの一覧を独自に持っていなければ、上記のアクセスによって呼び出しは鳴ります。
+
+アプリの設定画面には、スマートフォンの何かが呼び出しを無音にする場合に、その内容と対処方法が表示されます。バージョン 1.8.0 までは、重大な呼び出しはおやすみモードを通して鳴るだけで、「バイブ」と「サイレント」ではどのスマートフォンでも鳴りません。
+
+このためにサーバーを更新する必要はありません。サーバーはこれまでどおり通知チャンネル `oncall_critical`、または選ばれたアラームのチャンネルを指定し、アプリがそれに対応するアラーム用チャンネルで呼び出しを鳴らします。Android はチャンネルを初めて作成したときにそのサウンドを固定するため、更新で新しいチャンネルが追加されます。古いチャンネルで担当者が選んでいた重要度、バイブレーション、サウンドは引き継がれます。
 :::
 
-動作を確認するには、**ユーザー設定 > 通知方法 > プッシュ通知** からデバイスにテスト通知を送ります。デバイスで重大なアラートが有効になっていれば、テストも重大なアラートとして送られます。先にスマートフォンを消音しておけば、本物の呼び出しが届くかどうかを耳で確かめられます。同じ一覧で、各デバイスの重大なアラートがオンかどうかと、オフのスマートフォンでオンにする方法を確認できます。
+動作を確認するには、**ユーザー設定 > 通知方法 > プッシュ通知** からデバイスにテスト通知を送ります。デバイスで重大なアラートが有効になっていれば、テストも重大なアラートとして送られます。先にスマートフォンを夜と同じように消音しておけば、本物の呼び出しが届くかどうかを耳で確かめられます。同じ一覧で、各デバイスの重大なアラートがオンかどうかと、オフのスマートフォンでオンにする方法を確認できます。
 
 ### アラーム音を選ぶ
 
 重大な呼び出しは、担当者が別の音を選ばない限り、スマートフォン自身の重大なアラートの音を鳴らします。アプリの **Settings > Notifications > Alarm Sound** は Critical On-Call Alerts をオンにすると表示され、人を起こすために作られた、より大きな 5 つのアラームから選べます。Klaxon、Siren、Digital alarm、Smoke alarm、そして小さな音で始まりどんどん大きくなる Rising alarm です。どれも選ぶ前に再生して聞けます。選択はデバイスごとに `UserPush.criticalAlertSound` に保存され、テスト通知もその音で鳴ります。
 
 - **iOS**: 呼び出しが音を指定し、iOS はその音をアプリから、サイレントモードを越えて、同じ画面で選んだ音量で鳴らします。音量は 25%、50%、75%、100% (既定) から選べ、`UserPush.criticalAlertVolume` に保存されます。
-- **Android**: Android はチャンネルを作成したときにそのサウンドを固定するため、アラームごとに専用の通知チャンネルがあります (`oncall_critical_klaxon`、`oncall_critical_siren` など)。サーバーは選ばれたアラームのチャンネルで呼び出しを送り、スマートフォンのアラームの音量で鳴ります。
+- **Android**: Android はチャンネルを作成したときにそのサウンドを固定するため、アラームごとに専用の通知チャンネルがあります。サーバーは選ばれたアラームのチャンネル (`oncall_critical_klaxon`、`oncall_critical_siren` など) を指定し、呼び出しはスマートフォンのアラームの音量で鳴ります。
 
 デバイスは、選択できるバージョンのアプリが動くまでシステムの音のままです。そのため、古いアプリに、そのアプリにないアラームが送られることはありません。
+
+Android の 1.8.0 より新しいバージョンでは、Alarm Sound の下の **Ring Until Answered** が、担当者が開くか消すまで、重大な呼び出しを最長 10 分間鳴らし続けます。担当者がオンにするまではオフで、選択はスマートフォンに保存され、サーバーはこれまでどおり呼び出しを送ります。iOS は呼び出しの音を一度だけ鳴らします。
 
 ### 確認されるまで呼び出しを繰り返す
 
@@ -231,7 +243,9 @@ Android はチャンネルを初めて作成したときにその設定を固定
 - **その** デバイスでスイッチがオンになっているか確認します。設定はデバイスごとで、再インストールや一から設定した新しいスマートフォンでは新しいデバイス登録が作られます (古いスマートフォンのバックアップから設定したスマートフォンは、古いほうが通知を受け取らなくなった時点で、アプリの設定ごと古いスマートフォンの登録を引き継ぎます)
 - その重大度のオンコールルールを **ユーザー設定 > 私への連絡方法** で確認します。「通常」に設定したプッシュのルールは、デバイスのスイッチに関係なく、スマートフォンのサウンド設定に従います
 - **iOS**: ビルドが Apple の重大なアラートのエンタイトルメントを持っていること (上記参照) と、iOS Settings > Notifications > OneUptime On-Call で Critical Alerts が許可されていることを確認します
-- **Android**: Settings > Notifications > Do Not Disturb access で、アプリにおやすみモードへのアクセスがあることを確認します
+- **Android**: OneUptime On-Call を更新します。バージョン 1.8.0 までは、バイブやサイレントにしたスマートフォンでは、アプリの設定に関係なく重大な呼び出しが鳴りません
+- **Samsung**: スマートフォンを「サウンド」のままにします。「バイブ」と「サイレント」では、アプリの設定に関係なく通知音が一切鳴りません。「通知をミュート」か、睡眠用などのモードなら、夜は静かなまま呼び出しは鳴ります
+- **Android**: Settings > Notifications > Do Not Disturb access で、アプリにおやすみモードへのアクセスがあることと、おやすみモードやそれをオンにするすべてのモードでアラームが許可されていることを確認します
 - **Android**: アラーム音を選んだ場合は、その音専用の通知チャンネルにもおやすみモードを上書きする許可が必要です。許可されていなければ、アプリの Alarm Sound 画面にそう表示されます
 - 設定画面には、これらのうち何が欠けているかが表示されます。アプリが最後に要求した内容を信用するのではなく、OS から現在の状態を読み取ります。読み取った状態はサーバーにも伝えます
 
@@ -260,18 +274,28 @@ Expo は、モバイルアプリがデバイスから削除されたとき、ま
 
 サーバー自身のプッシュ通知が送信されなくなると、Admin Dashboard にプッシュが失敗していると表示されます。プッシュリレー、Expo Push、Web Push のいずれかが拒否したか、接続できなかった場合です。Expo がプッシュを受け付け続けていても、配信レシートで Apple または Google がプッシュ認証情報を拒否したとわかった場合にも、そう表示されます。いつからか、どう応答されたか、または何をすべきかも表示されます。アンインストールされたアプリへのプッシュのように、1 台のデバイスだけが拒否したプッシュは数えません。プッシュが再び送信されると、動作中と表示されます。認証情報が拒否された後は、その種類のスマートフォン（iPhone または Android）へのプッシュが配信されたとレシートでわかったとき、つまり送信の約 15 分後に初めて動作中と表示されます。確認するにはテストプッシュを送ってください。
 
-## Air-Gapped Push with UnifiedPush
+## UnifiedPush によるエアギャップ環境のプッシュ
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+ブラウザーの Web Push (VAPID) は、引き続きブラウザーベンダーのクラウドのプッシュサーバー (`fcm.googleapis.com`、`push.services.mozilla.com`、`web.push.apple.com`、`notify.windows.com`) を通じて配信されます。そのため、ブラウザーの Web Push はエアギャップにはなりません。
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Google Play Services のない Android スマートフォンや、インターネットに出られないネットワーク上の Android スマートフォンは、代わりに [UnifiedPush](https://unifiedpush.org) で呼び出しを受け取れます。[ntfy](https://docs.ntfy.sh) などのプッシュアプリが Google のプッシュサービスの役割を担います。プッシュアプリは自分で運用するプッシュサーバーに接続し続け、OneUptime はそのサーバーに呼び出しを送ります。スマートフォンには 1.8.0 より新しいバージョンの OneUptime On-Call が必要です。
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. OneUptime とスマートフォンの両方から届く場所で、セルフホストの `ntfy` などのプッシュサーバーを動かします。多くの呼び出しを一度に受け付けるように、その `visitor-request-limit-exempt-hosts` に OneUptime サーバーを指定します。
+2. `ntfy` サーバーへのアクセスを制限している場合は、UnifiedPush に使うトピックへの書き込みを全員に許可します: `ntfy access '*' 'up*' write-only`。さらに、それを読めるユーザーをスマートフォン用に追加します: `ntfy user add phones` と `ntfy access phones 'up*' read-only`。
+3. プッシュサーバーのアドレスがプライベートな場合は、OneUptime からの送信を許可します。Helm では `webhooks.allowPrivateNetwork: true`、Docker Compose では `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` です。証明書が自社の認証局によるものなら、`ssl.trustedCaBundle` または `TRUSTED_CA_CERTIFICATES_FILE` も設定します。
+4. 各スマートフォンに `ntfy` アプリをインストールし、一度開きます。アプリの設定で自分のサーバーを既定のサーバーにし、アクセスを制限している場合はユーザーも追加します。このアプリのバッテリー最適化をオフにします。
+5. OneUptime On-Call をインストールし、サインインして通知を許可します。Google のプッシュサービスがないスマートフォンでは、アプリが自動的にプッシュアプリに登録します。Google のプッシュサービスはあっても接続できないスマートフォンには、Google なしでビルドしたアプリが必要です: `EXPO_ANDROID_DEGOOGLED=true`、`packages/MobileApp/RELEASING.md` を参照してください。
+6. アプリを閉じ、**ユーザー設定 > 通知方法 > プッシュ通知** の **テスト通知** でスマートフォンにテストを送ります。
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+呼び出しは Google を経由したときと同じように表示されて鳴り、重大なアラートも、確認とエスカレーションのボタンも使えます。19.0.0 までの OneUptime サーバーは、ボタンのない通常の通知として送ります。再起動したスマートフォンには、一度ロックを解除するまで呼び出しが届きません。
+
+呼び出しは届け先のスマートフォン向けに暗号化されるため (RFC 8291、`aes128gcm`)、プッシュサーバーもプッシュアプリも内容を読めません。OneUptime は VAPID キーを送らないので、VAPID キーを求めるプッシュサーバーは使えません。
+
+プッシュサーバーが HTTP `404` または `410` を返すと、OneUptime はそのデバイスを通知を受信していないものとして記録し、オンコールのルールは残します。プッシュアプリが削除されたり、スマートフォンの登録を終了したりすると、呼び出しが届かなくなったことと、何をすればよいかを知らせる通知がスマートフォンに表示されます。
+
+クロスプラットフォームのモバイルランタイムを一切認めない環境では、MQTT を使う Enterprise Edition の [カスタム通知チャネル](/docs/self-hosted/custom-notification-channels#mqtt-ブローカーのトランスポート) を、Kotlin だけで書かれた [Android MQTT On-Call Companion テンプレート](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) と組み合わせるか、社内の [SMS・通話ゲートウェイ](/docs/self-hosted/sms-and-call-gateway) を使ってください。
 
 ## 次のステップ
 

@@ -29,7 +29,7 @@ flowchart TB
 
 ## 有効にする
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
+OneUptime に OpenTelemetry のエクスポーターを設定するまで、何も送信されません。エクスポーターがない場合、各サービスは再起動するまでメトリクスの合計をメモリに保持するだけで、系列はメトリクスごとに最大 5,000 です。エクスポーターは、そのプロジェクトの Server [取り込みキー](/docs/telemetry/ingestion-keys)を使って OneUptime プロジェクトに向けるか、HTTP 経由の OTLP を受け付ける任意のバックエンドに向けます。エクスポーターの有無にかかわらず、Admin Dashboard の OneUptime のヘルスにある配信ページは、すべてのプロジェクトの過去一日のメッセージと、それらが失敗した理由を数えます。
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ### 送信までの時間
 
-`notification.time_to_send` は、呼び出しのトリガーから、プロバイダーが通知を受け付けるまでを測ります。測るのは、呼び出しの開始時点で送るべき通知だけです。つまり、最初のエスカレーションルールの人々に対し、何も待たないオンコールルールで送る通知と、誰にも届かなかったために呼び出しがすぐに進むレベルです。オンコールの設定が求める待ち時間はプラットフォームの遅延ではないので含めません。それは[送信遅延](#送信遅延)に含まれます。測るのはプロバイダーが受け付けた通知だけで、失敗は `notification.send.count` に現れます。
+`notification.time_to_send` は、呼び出しのトリガーから、プロバイダーが通知を受け付けるまでを測ります。測るのは、呼び出しの開始時点で送るべき通知だけです。つまり、最初のエスカレーションルールの人々に対し、「私への連絡方法」のうち何も待たないステップで送る通知と、誰にも届かなかったために呼び出しがすぐに進むレベルです。オンコールの設定が求める待ち時間はプラットフォームの遅延ではないので含めません。それは[送信遅延](#送信遅延)に含まれます。測るのはプロバイダーが受け付けた通知だけで、失敗は `notification.send.count` に現れます。
 
 | 属性 | 値 |
 | --- | --- |

@@ -189,6 +189,21 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    */
   "Read (message status)",
   /*
+   * An SMS or a call that waits for the one summary of all that are held in
+   * an alert storm: its status in the notification logs and the on-call
+   * timeline (#14381). The bare "Held" is what an OpenStack project's
+   * servers have of its quota (Gehalten, Détenu).
+   */
+  "Held (message status)",
+  /*
+   * A message or a page that did not go out, as nobody had to be told by it:
+   * its status in the notification logs and in the on-call timeline
+   * (#22195). The bare "Skipped" is a step's, a row's or a check's, which
+   * French and Portuguese word "ignored" (Ignoré, Ignorado): beside a person
+   * it read as if they had ignored the page.
+   */
+  "Skipped (message status)",
+  /*
    * The room left on a store - a volume, a disk, a datastore: the Free
    * column of the storage lists and the Free figure of a store's usage
    * (StorageUsageBar, #9539). The bare "Free" is the price, free of charge
@@ -253,6 +268,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
   "Up (port link)",
   "Down (port link)",
   /*
+   * The buttons that move a column of a log list before or after another, in
+   * its Columns panel (#21832). The bare "Up" and "Down" are a machine's or a
+   * service's state, so the buttons read "Activo" and "Caído" in Spanish,
+   * "Доступен" and "Недоступен" in Russian.
+   */
+  "Up (move a column)",
+  "Down (move a column)",
+  /*
    * The US state, as "Where do the people live?" offers it and an exposure's
    * assessment names it (BREACH_PLACE_WORDS and BREACH_PLACE_CHOICES,
    * #10952). The bare "Georgia" is the country, in the country lists - German
@@ -264,9 +287,14 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * cluster, ESXi host or VM, the Overrides card's row on VMware > Settings >
    * Health Rules (#11469) - what its delete dialog and toasts name. The bare
    * "Override" is an on-call schedule's: someone covering a shift (German
-   * "Vertretung", Spanish "Sustitución"), which no health rule is.
+   * "Vertretung", Spanish "Sustitución"), which no health rule is. So are
+   * the bare "Overrides" and "Add Override", the title of a schedule's
+   * Overrides page and its button (#16273): worded for the health rules, a
+   * Japanese on-call schedule had a page of overwritten rules (ルールの上書き).
    */
   "Override (health rule)",
+  "Overrides (health rules)",
+  "Add Override (health rule)",
   /*
    * A tag a cloud resource carries, as the Cloud pages name it: the AI
    * agent setup's Tag row, beside its "Only change resources tagged ..."
@@ -274,6 +302,48 @@ export const MEANING_KEYS: ReadonlyArray<string> = [
    * French, "Mærke" in Danish, "Marca" in Portuguese), which no cloud tag is.
    */
   "Tag (cloud tag)",
+  /*
+   * How tall a dashboard's rows are: the choices of the Row height picker
+   * while a dashboard is edited (#22008), worded for a height, feminine
+   * where it is ("Estándar", "Compacta"). The bare "Standard" is a push
+   * notification's level - Russian "Обычное", for уведомление - and the bare
+   * "Compact" a status page's look, for a theme ("Compacto").
+   */
+  "Standard (row height)",
+  "Compact (row height)",
+  /*
+   * From one number to another: what a value mapping is about, beside Value
+   * and No data (#22006). The bare "Range" is a time range ("Zeitraum",
+   * "时间范围").
+   */
+  "Range (of values)",
+  /*
+   * The answer "no" to what OneUptime proposes or has found: a fix that
+   * waits for approval, an AI insight, a call's summary, a cloud saving, a
+   * suggested check, monitor or data source, a data issue, a finding of
+   * Setup Health (#22202). It holds for the whole project, and what was
+   * answered is listed as Dismissed, so each language words the button with
+   * the verb of its "Dismissed": German "Verwerfen", then "Verworfen". The
+   * bare "Dismiss" puts a notice, a hint or a message away, worded as Hide
+   * in most languages ("Ausblenden", 非表示).
+   */
+  "Dismiss (turn down)",
+  /*
+   * An on-call schedule, where a column, a pill or a line says no more than
+   * the word: a page's log, the schedule timeline, My on-call policies,
+   * Readiness, and the picker of who an escalation rule pages. The bare
+   * "Schedule" is when something runs - a report, a runbook, a CronJob - and
+   * most languages have another word for who is on call when
+   * ("Bereitschaftsplan", "Escala", "排班").
+   */
+  "Schedule (on-call schedule)",
+  /*
+   * Cloud's off-hours schedules, which stop non-production resources at
+   * night (#11010): their menu entry, their trail and their page in the
+   * search. The bare "Schedules" is On-Call's, over its own menu entries and
+   * in its pages' trails.
+   */
+  "Schedules (off-hours schedules)",
 ];
 
 // "<word> (<what it means>)": the word, and its meaning in brackets.

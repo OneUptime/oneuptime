@@ -76,13 +76,13 @@ Een veld dat naar een andere resource verwijst, zoals de status van een monitor,
 
 Een resource zonder eigen naam krijgt de naam van wat hem in OneUptime benoemt: een uitzondering haar type en het begin van haar bericht, met id's, adressen en alles wat op een geheim lijkt gemaskeerd, een uitvoering van een runbook zijn runbook, het telefoonnummer van een beleid voor inkomende oproepen het nummer zelf, en een sjabloon of een domein zijn eigen naam.
 
-Monitors, incidenten, waarschuwingen, statuspagina's, SLO's en veel andere resources hebben ook een eigen pagina **Auditlogboeken**, in een ingeklapte sectie van hun zijmenu, zoals **Geavanceerd**. Die toont alleen de vermeldingen van die resource, samen met die van wat erbij hoort: de pagina van een SLO toont ook de regels en eigenaren.
+Monitoren, incidenten, waarschuwingen, statuspagina's, SLO's en veel andere resources hebben ook een eigen pagina **Auditlogboeken**, in een ingeklapte sectie van hun zijmenu, zoals **Geavanceerd**. Die toont alleen de vermeldingen van die resource, samen met die van wat erbij hoort: de pagina van een SLO toont ook de regels en eigenaren.
 
 Ook de regels van een product hebben een eigen pagina, aan het eind van de menusectie die ze toont: **Auditlogboeken** in een sectie **Regels**, zoals **Incidenten → Regels → Auditlogboeken**, en **Auditlogboeken van regels** in een sectie **Instellingen** met eigenaars- en labelregels, zoals **Hosts → Instellingen → Auditlogboeken van regels**. Die toont elke regel van dat product, ook verwijderde. Runbook-regels zijn één soort regel voor waarschuwingen, incidenten en onderhoudsgebeurtenissen, dus hun geschiedenis staat onder **Runbooks → Instellingen → Auditlogboeken van regels**.
 
 ## Wat wordt vastgelegd
 
-Alles wat mensen in een project maken, wijzigen of verwijderen, wordt vastgelegd: monitors, incidenten, waarschuwingen, statuspagina's, workflows en hun stappen, wachtrijen, dashboards, piketbeleid, teams en wie erin zit, API-sleutels en elke instelling. **Resourcetype** zegt waar een vermelding over gaat, bijvoorbeeld `Monitor`, `Workflow` of `Queue`.
+Alles wat mensen in een project maken, wijzigen of verwijderen, wordt vastgelegd: monitoren, incidenten, waarschuwingen, statuspagina's, workflows en hun stappen, wachtrijen, dashboards, bereikbaarheidsbeleid, teams en wie erin zit, API-sleutels en elke instelling. **Resourcetype** zegt waar een vermelding over gaat, bijvoorbeeld `Monitor`, `Workflow` of `Queue`.
 
 | Niet vastgelegd | Waarom |
 | --- | --- |
@@ -91,10 +91,10 @@ Alles wat mensen in een project maken, wijzigen of verwijderen, wordt vastgelegd
 | Wat agents en telemetrie rapporteren | Gevonden resources, metingen en gebruik veranderen bij elk rapport, niet omdat iemand ze heeft gewijzigd. |
 | Activiteitenfeeds | Een feed toont wijzigingen die het auditlogboek al vastlegt. |
 | De werkstatus van OneUptime | Taken in de wachtrij en andere status die OneUptime bijhoudt terwijl het werkt. |
-| De eigen meldingsinstellingen van een persoon | De adressen, nummers en persoonlijke piketregels van ieder persoon zijn alleen van hem of haar. |
+| De eigen meldingsinstellingen van een persoon | De adressen, nummers en de pagina "Hoe ik bereikbaar ben" van ieder persoon zijn alleen van hem of haar. |
 | De eigen voorkeuren van een persoon | De producten die ieder persoon in de eigen bovenbalk vastzet, zijn alleen van hem of haar, en alleen die persoon ziet ze. |
 
-Ook wordt vastgelegd wanneer een beheerder een meldingsmethode of een persoonlijke piketregel aan het account van iemand anders toevoegt of ervan verwijdert, zonder het adres of nummer zelf.
+Ook wordt vastgelegd wanneer een beheerder een meldingsmethode of een regel in "Hoe ik bereikbaar ben" aan het account van iemand anders toevoegt of ervan verwijdert, zonder het adres of nummer zelf.
 
 Velden die alleen OneUptime schrijft, zoals wanneer een host voor het laatst is gezien, ontbreken in elke vermelding, net als velden die niemand mag lezen. Schrijft OneUptime er een omdat iemand erom vroeg, zoals bij het samenvoegen van een uitzondering met een andere of het opnieuw instellen van een webhook-URL, dan legt de vermelding het vast als een wijziging van die persoon. Sleutels, tokens en wachtwoorden worden vastgelegd als `[REDACTED]`: de vermelding laat zien dat ze zijn gewijzigd, nooit hun waarde. De stappen van een workflow worden vastgelegd als wat er veranderde, met de namen van de instellingen van een stap maar nooit wat erin is getypt, en het verplaatsen van een stap op het canvas wordt niet vastgelegd.
 

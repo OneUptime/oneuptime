@@ -671,8 +671,19 @@ pub async fn summary(
         Some(policy_id) => vec![policy_id.to_string()],
         None => policy_ids(store, project_id).await?,
     };
+    summary_for_policies(store, project_id, &policies, policy_id, now).await
+}
+
+/// The readiness of everybody the caller-scoped `policies` can page.
+pub async fn summary_for_policies(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    policies: &[String],
+    policy_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ReadinessSummary, DomainError> {
     let settings = store.get_project_readiness_settings(project_id).await?;
-    let mut people = people_paged_by(store, project_id, &policies, &settings, now).await?;
+    let mut people = people_paged_by(store, project_id, policies, &settings, now).await?;
     people.sort_by_cached_key(|person| {
         (
             person.status,
@@ -771,6 +782,33 @@ pub async fn of_member(
         .map(|(_, person)| person))
 }
 
+/// The readiness of the member `user_id` of the project scoped to `policies`, so `reached_via`
+/// and `teams` reflect only policies the caller is permitted to read.
+pub async fn of_member_for_policies(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    user_id: &str,
+    policies: &[String],
+    now: DateTime<Utc>,
+) -> Result<Option<PersonReadiness>, DomainError> {
+    let people = store
+        .readiness_facts(project_id, &[user_id.to_string()])
+        .await?;
+    let Some(facts) = people
+        .into_iter()
+        .find(|facts| facts.standing == Standing::Member)
+    else {
+        return Ok(None);
+    };
+    let reached = whom_they_reach(store, project_id, policies, now).await?;
+    let settings = store.get_project_readiness_settings(project_id).await?;
+    let (reached_via, teams) = reached
+        .get(&facts.profile.user_id.to_lowercase())
+        .map(Reached::as_said)
+        .unwrap_or_default();
+    Ok(Some(assess(&facts, &settings, reached_via, teams)))
+}
+
 /// The readiness of the people `user_ids`, on a policy or not, members or not, each beside what
 /// it was worked out from. Somebody without an account is left out.
 pub(crate) async fn of_people(
@@ -825,7 +863,8 @@ impl Reached {
 /// Everybody `policies` can page, by id (`resolveResponders`): those their escalation rules
 /// name, the accepted members of the teams and everybody on a layer of the schedules they
 /// name - next week's rotation misses a page as surely as this week's - and those an override
-/// that has not ended sends pages to. Somebody who left and is still named is among them.
+/// that has not ended sends pages to: a global one, one of these policies, or one on a schedule
+/// they name. Somebody who left and is still named is among them.
 async fn whom_they_reach(
     store: &dyn OnCallStore,
     project_id: &str,
@@ -878,10 +917,14 @@ async fn whom_they_reach(
     let policies: HashSet<String> = policies.iter().map(|id| id.to_lowercase()).collect();
     for over in store.list_overrides(project_id).await? {
         let over = over.record;
+        let is_paged = |schedule: &str| {
+            let read = schedules.get(&schedule.to_lowercase());
+            read.is_some_and(Option::is_some)
+        };
         let is_theirs = over
-            .on_call_duty_policy_id
-            .as_ref()
-            .is_none_or(|policy| policies.contains(&policy.to_lowercase()));
+            .policy_id()
+            .is_none_or(|policy| policies.contains(&policy.to_lowercase()))
+            && over.schedule_id().is_none_or(is_paged);
         if let (true, true, Some(user_id)) =
             (over.ends_at > now, is_theirs, &over.route_alerts_to_user_id)
         {

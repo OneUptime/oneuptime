@@ -637,11 +637,11 @@ if [ -z "$DATABASE_TLS_INSECURE" ] && [ "$AGENT_CONFIG" = "elasticsearch" ] && [
 fi
 
 if [ -z "$DATABASE_TLS_INSECURE" ]; then
-    read -rp "Connect to the database over TLS? [y/N]: " USE_TLS || true
-    if [[ "$USE_TLS" =~ ^[Yy] ]]; then
-        DATABASE_TLS_INSECURE="false"
-    else
+    read -rp "Connect to the database over TLS? [Y/n]: " USE_TLS || true
+    if [[ "$USE_TLS" =~ ^[Nn] ]]; then
         DATABASE_TLS_INSECURE="true"
+    else
+        DATABASE_TLS_INSECURE="false"
     fi
 fi
 

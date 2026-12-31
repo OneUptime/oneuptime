@@ -37,7 +37,7 @@ flowchart TB
     WebPush -->|"通知"| Desktop
 ```
 
-モバイルアプリはお使いの OneUptime にサインインし、あなたがメンバーになっている各プロジェクトにスマートフォンを登録します。それ以降、OneUptime はオンコールの呼び出しを含むスマートフォンのプッシュ通知を Expo のプッシュサービス経由で送信し、Expo がそれを Apple または Google に渡して配信します。セルフホストの OneUptime は、既定では OneUptime のプッシュリレーを通じて送信するため、Apple、Google、Expo の独自のアカウントは不要です。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。
+モバイルアプリはお使いの OneUptime にサインインし、あなたがメンバーになっている各プロジェクトにスマートフォンを登録します。それ以降、OneUptime はオンコールの呼び出しを含むスマートフォンのプッシュ通知を Expo のプッシュサービス経由で送信し、Expo がそれを Apple または Google に渡して配信します。セルフホストの OneUptime は、既定では OneUptime のプッシュリレーを通じて送信するため、Apple、Google、Expo の独自のアカウントは不要です。[プッシュ通知](/docs/self-hosted/push-notifications) を参照してください。Google のプッシュサービスがない Android スマートフォンには、代わりにプッシュアプリを通じて届きます。[Google のないスマートフォンを呼び出す](/docs/self-hosted/push-notifications#unifiedpush-によるエアギャップ環境のプッシュ) を参照してください。
 
 デスクトップアプリは、専用のウィンドウで開くダッシュボードそのものです。そのブラウザをプッシュ通知用に登録すると、通知を表示します。登録の方法は Windows、macOS、Linux の各ページで説明しています。
 

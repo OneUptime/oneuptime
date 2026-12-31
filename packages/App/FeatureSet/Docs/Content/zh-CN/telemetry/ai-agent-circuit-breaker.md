@@ -146,7 +146,7 @@ app.post("/circuit-breaker", (req, res) => {
 
 API 块的 **请求标头** ：
 
-```json title="Request Headers"
+```json title="请求标头"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ API 块的 **请求标头** ：
 
 它的 **请求主体** ：
 
-```json title="Request Body"
+```json title="请求主体"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

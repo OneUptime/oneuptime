@@ -96,6 +96,7 @@ OneUptime añade por sí mismo `/v1/traces`, `/v1/metrics` y `/v1/logs` al endpo
 | — | `openTelemetryExporter.existingSecret.name` | Un Secret tuyo que guarda las cabeceras, para que no las contenga ninguna especificación de pod |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | `delta` para un proyecto de OneUptime; vacío, totales acumulados, para Prometheus y la mayoría de los demás backends |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | La proporción de solicitudes, trabajos y ejecuciones programadas cuyas trazas se envían, de `0` a `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` nombra el flujo de trabajo en las métricas de las ejecuciones de flujos de trabajo, con `workflow.id` y `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | El puerto del endpoint de Prometheus: consulta [Prometheus y Grafana](#prometheus-y-grafana) |
 
 ## Adónde enviar la telemetría
@@ -131,7 +132,7 @@ Prometheus lee las métricas de OneUptime de una de estas dos formas:
 - **Prometheus las recoge (scrape).** Cada servicio de OneUptime sirve sus métricas en el formato de Prometheus en `/metrics`, en el puerto que indica `OPENTELEMETRY_PROMETHEUS_PORT` (`metrics.prometheus` en el chart de Helm). El chart puede añadir un ServiceMonitor, las alertas de más abajo y un panel de Grafana. Esto no necesita ningún endpoint OTLP.
 - **OneUptime se las envía.** Inicia Prometheus 3 con `--web.enable-otlp-receiver` y define el endpoint de OneUptime como `http://prometheus:9090/api/v1/otlp`, sus cabeceras como `none` y la temporalidad de las métricas vacía. Prometheus añade entonces la unidad de cada métrica a su nombre, `http_server_request_duration_milliseconds_bucket` para `http.server.request.duration`, y un indicador en `1` termina en `_ratio`. Su etiqueta `job` es el nombre del servicio. Las alertas y el panel de más abajo leen los nombres recogidos por scrape: añade la unidad a cada nombre para leerlos de esta forma.
 
-Los nombres recogidos por scrape son los nombres de las métricas con `_` en lugar de cada `.`. Un contador termina en `_total`, un histograma es `_bucket`, `_sum` y `_count`, y la unidad no está en el nombre: `worker.job.count` es `worker_job_count_total`, y `http.server.request.duration` es `http_server_request_duration_bucket`. Los atributos de cada métrica son sus etiquetas, también con `_` en lugar de `.`. `target_info` contiene los atributos propios del servicio, como `service_name`. Los contadores y los histogramas son totales acumulados, diga lo que diga la temporalidad de las métricas. Cada métrica conserva como máximo 5000 series en cada servicio, igual que la exportación OTLP. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+Los nombres recogidos por scrape son los nombres de las métricas con `_` en lugar de cada `.`. Un contador termina en `_total`, un histograma es `_bucket`, `_sum` y `_count`, y la unidad no está en el nombre: `worker.job.count` es `worker_job_count_total`, y `http.server.request.duration` es `http_server_request_duration_bucket`. Los atributos de cada métrica son sus etiquetas, también con `_` en lugar de `.`. `target_info` contiene los atributos propios del servicio, como `service_name`. Los contadores y los histogramas son totales acumulados, diga lo que diga la temporalidad de las métricas. Cada métrica conserva como máximo 5000 series en cada servicio, igual que la exportación OTLP. Lo que venga después se cuenta en una serie más, `otel_metric_overflow="true"` (`otel.metric.overflow` por OTLP), así que los totales siguen siendo correctos. Un servicio guarda las series en memoria hasta que se reinicia, con o sin exportador.
 
 El puerto nunca es público. El chart de Helm lo sirve a través de un Service ClusterIP propio de cada carga de trabajo, `<release>-<workload>-metrics`, que ningún ingress, ruta de Gateway ni LoadBalancer expone. Docker Compose no publica ningún puerto para él.
 
@@ -334,7 +335,7 @@ Lee `up`, que Prometheus registra en cada scrape, así que un proyecto de OneUpt
 
 Todas las métricas que OneUptime registra sobre sí mismo, según lo que miden. Los nombres son los de OpenTelemetry; recogidos por scrape, un `.` es un `_`, como en [Prometheus y Grafana](#prometheus-y-grafana). Un contador solo crece: lee su tasa. Un histograma cuenta valores en buckets: lee sus percentiles. Un indicador, y un contador que sube y baja, es un valor tal como está ahora; en el formato de Prometheus, un contador que sube y baja es un indicador.
 
-Cada atributo toma uno de unos pocos valores, como el nombre de una cola o el patrón de una ruta, nunca una persona ni un registro. Las excepciones son `oneuptime.telemetry.ingest.dropped.count`, que nombra el proyecto y el filtro de descarte, y las métricas de notificaciones, que nombran un canal personalizado. Todas las métricas llevan además los atributos propios del servicio: `service.name` y, en Kubernetes, su pod, su namespace y su nodo.
+Cada atributo toma uno de unos pocos valores, como el nombre de una cola o el patrón de una ruta, nunca una persona ni un registro. Las excepciones son `oneuptime.telemetry.ingest.dropped.count`, que nombra el proyecto y el filtro de descarte, y las métricas de notificaciones, que nombran un canal personalizado. Mientras `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` es `true`, las métricas de las ejecuciones de flujos de trabajo nombran también el flujo de trabajo, así que contienen los nombres de los flujos de trabajo de todos los proyectos de este OneUptime, con una serie para cada uno. Todas las métricas llevan además los atributos propios del servicio: `service.name` y, en Kubernetes, su pod, su namespace y su nodo.
 
 Una métrica aparece en cuanto OneUptime la registra por primera vez: la de una sonda, solo en las sondas, y la de un trabajo, cuando se ejecuta un trabajo.
 
@@ -342,7 +343,7 @@ Esta versión las registra todas, salvo las que excluye la nota que hay encima d
 
 ### Solicitudes HTTP
 
-Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace a otro servidor. `http.route` es el patrón de la ruta, como `/api/monitor/:id`, o `unmatched` para una solicitud que ninguna ruta atendió: nunca la dirección en sí. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+Cada solicitud que responde un servidor de OneUptime, y cada solicitud que hace a otro servidor. `http.route` es el patrón de la ruta, como `/api/monitor/:id`, o `unmatched` para una solicitud que ninguna ruta atendió: nunca la dirección en sí. `http.request.method` es uno de los métodos de HTTP, o `_OTHER`.
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ Esta versión registra las páginas conectadas y lo que siguen, las solicitudes 
 
 | Métrica | Tipo | Unidad | Atributos | Qué mide |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | Contador | `1` | `outcome`, `mode` | Ejecuciones de flujos de trabajo, por `outcome` y `mode` |
-| `oneuptime.workflow.run.duration` | Histograma | `ms` | `outcome`, `mode` | Cuánto tardó cada ejecución |
+| `oneuptime.workflow.run.count` | Contador | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Ejecuciones de flujos de trabajo, por `outcome` y `mode`, y por flujo de trabajo cuando está [activado](#los-ajustes) |
+| `oneuptime.workflow.run.duration` | Histograma | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | Cuánto tardó cada ejecución |
 | `oneuptime.workflow.component.count` | Contador | `1` | `workflow.component.id`, `outcome` | Componentes de flujos de trabajo ejecutados, por `workflow.component.id` y `outcome` |
 | `oneuptime.workflow.component.duration` | Histograma | `ms` | `workflow.component.id`, `outcome` | Cuánto tardó cada uno |
 | `oneuptime.runbook.execution.count` | Contador | `1` | `outcome` | Ejecuciones de runbooks, por `outcome` |

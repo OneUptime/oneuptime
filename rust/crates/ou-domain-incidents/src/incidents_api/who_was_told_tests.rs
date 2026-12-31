@@ -12,6 +12,7 @@ use chrono::{TimeZone, Utc};
 use http_body_util::BodyExt;
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_db_pg::{PlanType, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission};
+use ou_notifications::held_messages::{HELD, SENT_IN_SUMMARY};
 use serde_json::json;
 use std::sync::Arc;
 use tower::ServiceExt;
@@ -132,6 +133,8 @@ fn every_status_of_every_log_says_whether_its_notification_went_out() {
                 ("Delivered", Delivered),
                 ("Undelivered", Failed),
                 ("Failed", Failed),
+                (HELD, Sending),
+                (SENT_IN_SUMMARY, Sent),
             ],
         ),
         (
@@ -144,6 +147,8 @@ fn every_status_of_every_log_says_whether_its_notification_went_out() {
                 ("Missed Call", NotAnswered),
                 ("Busy", NotAnswered),
                 ("Voicemail", NotAnswered),
+                (HELD, Sending),
+                (SENT_IN_SUMMARY, Sent),
             ],
         ),
         (LogKind::Push, &[("Success", Sent), ("Error", Failed)]),

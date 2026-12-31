@@ -539,22 +539,29 @@ test(
      * when a large feed is spooled to a temp file. The sed passes and envsubst
      * run over the source before nginx sees it, so assert on the rendered
      * output: three copies of the location (one per server block), three of
-     * each directive, and none of them anywhere else. A blocklist feed's
-     * path can hold its secret too, so the location takes those (#10345), as
-     * NginxConfig.test.js's CALENDAR_FEED_LOCATION_SPEC says.
+     * each directive, and none of them anywhere else. The error log is the
+     * exception: other locations whose URL is a credential silence it too
+     * (KeysStayOutOfTheLogs.test.js), and rendering keeps each of those. A
+     * blocklist feed's path can hold its secret too, so the location takes
+     * those (#10345), as NginxConfig.test.js's CALENDAR_FEED_LOCATION_SPEC
+     * says.
      */
     const rendered = render(baseEnvironment());
 
     const locationHeader =
-      "location ~ ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {";
+      "location ~* ^/api/(on-call-calendar/(user|schedule|project)|scheduled-maintenance-calendar/project|blocklist-feed|user-notification-log-timeline/(acknowledge-page|acknowledge|pass-on-page|call/gather-input)|custom-notification-channel/page)/ {";
 
     assert.equal(rendered.split(locationHeader).length - 1, 3);
     assert.equal((rendered.match(/^\s*access_log off;/gm) || []).length, 3);
-    assert.equal(
-      (rendered.match(/^\s*error_log \/dev\/null crit;/gm) || []).length,
-      3,
-    );
-    assert.equal((rendered.match(/^\s*error_log /gm) || []).length, 3);
+    for (const errorLog of [
+      /^\s*error_log \/dev\/null crit;/gm,
+      /^\s*error_log /gm,
+    ]) {
+      assert.equal(
+        rendered.match(errorLog).length,
+        template.match(errorLog).length,
+      );
+    }
     assert.equal(
       (rendered.match(/^\s*proxy_max_temp_file_size 0;/gm) || []).length,
       3,
@@ -1678,11 +1685,17 @@ for (const billingEnabled of [true, false]) {
           }
         }
 
-        // A status page's custom domain, on the status-page server.
+        // A status page's custom domain, on the status-page server. With
+        // BILLING_ENABLED=true, plain-HTTP auth routes redirect to HTTPS while
+        // CNAME verification stays on plain HTTP and forwards the visitor's scheme.
+        const customDomainSchemeUri = billingEnabled
+          ? "/status-page-api/cname-verification/x"
+          : "/status-page-identity-api/login/x";
+
         for (const [claim, expected] of claims) {
           const response = await getThroughIngress(
             port,
-            "/status-page-identity-api/login/x",
+            customDomainSchemeUri,
             "status.customer.com",
             claim === undefined ? {} : { "X-Forwarded-Proto": claim },
           );
@@ -1757,11 +1770,14 @@ for (const billingEnabled of [true, false]) {
           }
         }
 
-        // A custom domain reaches the app as itself, never as HOST.
+        // A custom domain reaches the app as itself, never as HOST. When
+        // BILLING_ENABLED=true, plain-HTTP custom-domain auth/API routes
+        // redirect to https://<custom-domain> (keeping CNAME verification on
+        // plain HTTP), never adopting X-Forwarded-Host.
         for (const uri of [
           "/status-page-identity-api/login/x",
-          "/status-page-api/x",
-          "/public-dashboard-api/x",
+          "/status-page-api/overview/x",
+          "/public-dashboard-api/overview/x",
         ]) {
           const response = await getThroughIngress(
             port,
@@ -1770,9 +1786,27 @@ for (const billingEnabled of [true, false]) {
             { "X-Forwarded-Host": "oneuptime.example.com" },
           );
 
-          assert.equal(response.answer?.upstream, "app", response.body);
-          assert.equal(response.answer?.host, "status.customer.com");
+          if (billingEnabled) {
+            assert.equal(response.status, 301, response.body);
+            assert.equal(
+              response.headers.location,
+              `https://status.customer.com${uri}`,
+            );
+          } else {
+            assert.equal(response.answer?.upstream, "app", response.body);
+            assert.equal(response.answer?.host, "status.customer.com");
+          }
         }
+
+        const cnameResponse = await getThroughIngress(
+          port,
+          "/status-page-api/cname-verification/tok",
+          "status.customer.com",
+          { "X-Forwarded-Host": "oneuptime.example.com" },
+        );
+
+        assert.equal(cnameResponse.answer?.upstream, "app", cnameResponse.body);
+        assert.equal(cnameResponse.answer?.host, "status.customer.com");
       });
     },
   );

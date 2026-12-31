@@ -168,7 +168,7 @@ flowchart TB
 - **Un monitor padre caído.** En la página **Configuración → Dependencias** de un monitor, **Depende de los monitores** indica los monitores de los que depende. Mientras uno de ellos esté en un estado de **Suprimir cuando el estado del padre sea** (cualquier estado sin conexión, si se deja vacío), el monitor no abre incidentes ni alertas. Su estado sigue cambiando, y lo que está abierto se sigue resolviendo.
 - **El mantenimiento programado.** Un monitor incluido en un evento de mantenimiento en curso no se comprueba, así que sus criterios no se ejecutan. Consulte [Visión general del mantenimiento programado](/docs/scheduled-maintenance/index).
 
-Para ver cómo se juzgó una comprobación, abra la **Vista general** del monitor: la tarjeta **Resumen del monitor** muestra qué criterio coincidió y qué hizo cada uno, incluido un incidente que se omitió porque ya había uno abierto.
+Para ver cómo se juzgó una comprobación, abra la **Vista general** del monitor: la tarjeta **Resumen del monitor** muestra qué criterio coincidió y qué hizo cada uno, incluido un incidente que se omitió porque ya había uno abierto. En un monitor que comprueba métricas (un monitor de métricas, o uno de host, Kubernetes, Docker, Proxmox u otra infraestructura), la tarjeta de la parte superior de la vista general muestra esas métricas en un gráfico, con el valor de cada criterio como una línea, para que vea lo cerca que están de coincidir.
 
 ## Quién recibe aviso cuando falla
 
@@ -185,7 +185,7 @@ Calcula la cadena como lo hace un incidente o una alerta real: con las reglas de
 | **Privado** | Por qué es privado: una regla de privacidad o los criterios. Un incidente privado no aparece en ninguna página de estado ni avisa a ningún suscriptor, y solo sus propietarios, los Propietarios del proyecto y los Administradores del proyecto pueden verlo. |
 | **Reglas de etiquetas** | Las reglas de etiquetas cuyas etiquetas cambian qué reglas de guardia se activan. |
 | **Reglas de guardia** | Las reglas de guardia que coinciden con él. Para una regla que compara quién es el propietario de una alerta, indica qué propietario hace que coincida. |
-| **Política de guardia** | Cada política que activan esas reglas: a quién alcanza ahora mismo su primera regla de escalamiento y por qué medio, y a quién no alcanza, y por qué. |
+| **Política de guardia** | Cada política que activan esas reglas: a quién alcanzan ahora mismo su primera regla de escalamiento y las siguientes y por qué medio, si se repite, y a quién no alcanza, y por qué. |
 | **Páginas de estado** | Las páginas de estado que lo muestran, cada una con el grupo de monitores a través del cual muestra el monitor. |
 | **Canales de mensajería** | Reglas de notificación de Slack, Microsoft Teams, Mattermost y Matrix coincidentes que publican ante cambios de estado, incidentes o alertas. |
 | **Regla de agrupación** | La regla de agrupación de alertas o incidentes que lo agrupa en un episodio, y a quién avisa ese episodio: las reglas de guardia de episodio que coinciden con él, las reglas de etiquetas de episodio cuyas etiquetas hacen que coincidan, y cada política con la que avisa, con las personas a las que llega ahora mismo. La fila indica también a quién llega el correo de creación del propio episodio, qué reglas del propietario de episodio añaden sus propietarios y qué reglas de notificación de mensajería publican sobre él. Una regla que abre el episodio solo cuando hay varios incidentes o alertas coincidentes en curso indica cuántos. Si una regla de agrupación de alertas tiene activado **Notificar sobre el episodio en lugar de cada alerta**, la fila indica también que las alertas del episodio no avisan por sí mismas, ni envían correos a los propietarios ni publican en el chat. Si una regla de agrupación de incidentes tiene activado **Mostrar episodios en la página de estado**, la fila indica también qué páginas de estado muestran el episodio, o que ninguna lo muestra porque es privado. |
@@ -251,6 +251,25 @@ Cuando una evaluación tarda demasiado para su monitor, su resumen le avisa. Dem
 
 Una décima parte deja a un monitor margen para crecer diez veces antes de que sus comprobaciones se solapen y se retrasen, así que usted se entera pronto. Por debajo de 5 segundos, una comprobación está bien por grande que sea: evaluar 16.000 series lleva unos 2,5 segundos. Por encima de un minuto, ocupa un worker y las bases de datos que lee durante todo ese tiempo, sea cual sea su intervalo. Para acelerarla, acote los filtros de sus consultas, agrupe por menos atributos o compruébela con menos frecuencia.
 
+## Cuándo comprueban las sondas
+
+Una sonda no comprueba todos sus monitores en el mismo momento. Cada monitor tiene su propio minuto en su intervalo, calculado a partir del ID del monitor: uno que se comprueba cada 5 minutos puede comprobarse en los minutos :01, :06 y :11, y otro en :03, :08 y :13. Así, una sonda tiene más o menos los mismos monitores que comprobar en cada minuto, en lugar de todos los que se comprueban cada 15 minutos a la vez, cuatro veces por hora. El minuto se mantiene cuando OneUptime se reinicia y después de una actualización, y todas las sondas de un monitor lo comprueban en el mismo, para que puedan ponerse de acuerdo sobre su estado.
+
+Cada monitor conserva su intervalo: sus comprobaciones están exactamente igual de separadas que antes. Lo que cambia es en qué momento de su intervalo se ejecutan, y en menos de una hora: un monitor que se comprueba cada día se comprueba en la primera hora después de la medianoche UTC. Un monitor que se comprueba cada minuto no tiene otro minuto al que moverse, y para él no cambia nada. La **Vista general** del monitor muestra cuándo toca su próxima comprobación.
+
+Para que un monitor se compruebe a horas exactas, ponga su intervalo, mediante la [API](/docs/api-reference/api-reference) o [Terraform](/docs/terraform/quick-start), en una expresión cron que las nombre, en UTC. OneUptime la sigue exactamente como está escrita:
+
+| Expresión cron | Cuándo se comprueba el monitor |
+| --- | --- |
+| `0,15,30,45 * * * *` | Cada hora en los minutos :00, :15, :30 y :45 |
+| `0 0-23 * * *` | Cada hora, a la hora en punto |
+| `0 0 * * 0-6` | Cada día a las 00:00 |
+| `0 9 * * 1-5` | De lunes a viernes a las 09:00 |
+
+Una que solo dice con qué frecuencia se reparte, porque es la que fija la lista de intervalos del panel: `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` o `0 0 * * *`.
+
+Justo después de actualizar a una versión de OneUptime que reparte estas comprobaciones, cada monitor se comprueba una vez más a la hora que le daba la programación anterior, y a partir de entonces en su propio minuto.
+
 ## Cuándo comprueban los monitores de telemetría
 
 Los monitores que leen telemetría, como los monitores de registros, de métricas, de trazas, de Kubernetes, de host y de Docker, no se comprueban todos en el mismo momento. Cada uno tiene su propio momento en su intervalo, calculado a partir del ID del monitor: un monitor que se comprueba cada minuto se ejecuta en el mismo segundo de cada minuto, uno que se comprueba cada 5 minutos en el mismo momento de cada 5 minutos, y uno que se comprueba cada hora o con menos frecuencia dentro de los primeros 5 minutos de la hora o del día que indica su intervalo. El momento se mantiene cuando OneUptime se reinicia y en cada servidor, de modo que el almacén de telemetría se lee poco a poco a lo largo del minuto en lugar de por todos los monitores a la vez.
@@ -308,6 +327,7 @@ La lista es un orden. Donde los monitores se muestran juntos, gana el estado má
 | La lista **Monitores** | El estado actual de cada monitor. **No operativo** enumera los monitores en cualquier estado salvo el operativo, con un contador rojo al lado. Los monitores con el monitoreo desactivado quedan fuera: nada los comprueba, y **Deshabilitado** los enumera. **Deshabilitado** está bajo **Todos los monitores** en el menú lateral, con un contador gris: desactivar el monitoreo es una decisión, no un fallo. Junto a **No operativo**, bajo **Atención requerida**, **Sondas desconectadas** enumera los monitores cuyas sondas habilitadas están todas desconectadas, y **Ninguna sonda habilitada** los monitores que ninguna sonda habilitada comprueba: sus sondas están todas deshabilitadas, o no tienen ninguna. |
 | Páginas de estado | El color de cada fila y su disponibilidad: solo cuentan en contra los estados de **Cuenta como tiempo de inactividad** de la página. Una página de estado nueva empieza con todos los estados salvo el operativo. Consulte [Elegir qué se muestra en la página](/docs/status-pages/index#elegir-qué-se-muestra-en-la-página). |
 | Grupos de monitores | El estado del grupo: el peor de sus monitores. Consulte [Grupos de monitores](/docs/monitor/monitor-groups). |
+| Sitios de red | La salud del sitio donde está el monitor: allí su estado cuenta junto a los dispositivos de red. Consulte [Monitores en un sitio](/docs/monitor/network-sites#monitores-en-un-sitio). |
 | SLO | El tiempo de inactividad que cuenta un SLO, según su propia lista de estados. Consulte [Qué estados cuentan como tiempo de inactividad](/docs/slo/introduction#qué-estados-cuentan-como-tiempo-de-inactividad). |
 | Dependencias | Si un monitor padre retiene los incidentes y alertas de sus monitores dependientes: por defecto, mientras está en un estado sin conexión. |
 

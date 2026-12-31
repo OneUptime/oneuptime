@@ -2250,9 +2250,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_connection_says_why_in_plain_words() -> TestResult {
-        let listener = TcpListener::bind("127.0.0.1:0").await?;
-        let port = listener.local_addr()?.port();
-        drop(listener);
+        let port = ou_runtime::testing::port_of_its_own()?;
         let both_closed =
             FakeResolver::answering(&[IpAddr::V4(Ipv4Addr::LOCALHOST), "127.0.0.2".parse()?]);
         let (second, instant) = (Duration::from_secs(5), Duration::from_millis(50));

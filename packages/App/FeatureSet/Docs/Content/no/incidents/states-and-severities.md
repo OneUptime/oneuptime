@@ -66,8 +66,8 @@ Tre tilstander opprettes med prosjektet, i denne rekkefølgen. Opprettelsen er i
 | Flagg                 | Formål                                                                                                                                                                                               |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `isCreatedState`      | Tilstanden en hendelse får når ingen har valgt en — med mindre prosjektet lar hendelser erklært for hånd starte som bekreftet, og en slik hendelse ikke tilkaller noen vaktpolicy: se [Hendelser erklært for hånd](#hendelser-erklært-for-hånd). Har ingen tilstand i prosjektet dette flagget, feiler opprettelsen av en hendelse med en feil som ber deg legge til en opprettelsestilstand for hendelser fra innstillingene. |
-| `isAcknowledgedState` | Markerer prosjektets bekreftede tilstand: den **Bekreft** flytter en hendelse til, og som statistikkflisen for bekreftelse er oppkalt etter. En hendelse i den, i en senere tilstand, eller løst, er bekreftet — **Bekreft** tilbys ikke lenger for den, vakten slutter å tilkalle for den, og SLA-en merkes som besvart. |
-| `isResolvedState`     | Markerer prosjektets løste tilstand: den **Løs** flytter en hendelse til, og som statistikkflisen for løsning viser. En hendelse i den, eller i en senere tilstand, er løst — den forsvinner fra **Aktive hendelser** og fra den aktive delen av en statusside, og SLA-en merkes som løst. |
+| `isAcknowledgedState` | Markerer prosjektets bekreftede tilstand: den **Bekreft** flytter en hendelse til. En hendelse i den, i en senere tilstand, eller løst, er bekreftet — **Bekreft** tilbys ikke lenger for den, vakten slutter å tilkalle for den, og SLA-en merkes som besvart. |
+| `isResolvedState`     | Markerer prosjektets løste tilstand: den **Løs** flytter en hendelse til. En hendelse i den, eller i en senere tilstand, er løst — den forsvinner fra **Aktive hendelser** og fra den aktive delen av en statusside, og SLA-en merkes som løst. |
 
 Et prosjekt har én tilstand med hvert flagg. De tre tilstandene med flagg har merket **Innebygd** på innstillingssiden; hold musen over det (eller gå til det med Tab) for å lese hva OneUptime gjør med tilstanden. De kan få nytt navn, ny farge og dras, men:
 
@@ -75,7 +75,7 @@ Et prosjekt har én tilstand med hvert flagg. De tre tilstandene med flagg har m
 - **De kan ikke slettes.** **Slett** blir værende i radens meny, låst, med årsaken. En massesletting hopper over dem og nevner dem som ikke slettet. API-et nekter også å slette et prosjekts siste opprettelses-, bekreftede eller løste tilstand.
 - **De beholder flagget sitt, og ingen annen tilstand får det.** En endring sendt gjennom API-et, Terraform eller en arbeidsflyt som ville fjerne flagget, eller også gi det til en annen tilstand, avvises med en begrunnelse: gi heller tilstanden med flagget nytt navn. I et prosjekt som fra før har to tilstander med samme flagg, gjelder den første i rekkefølgen. Begge kan fortsatt få nytt navn og ny farge og flyttes, og flagget kan fjernes fra den ene av dem.
 
-Fordi grensesnittet leser tilstandsnavn dynamisk, endrer et nytt navn det du ser overalt — statistikkflisene (**Bekreftet etter** og **Løst etter** med de forhåndsopprettede navnene), bekreftelsen **Merk hendelse som …** for en egen tilstand og merket i listen over hendelser følger alle navnet du ga raden.
+Fordi grensesnittet leser tilstandsnavn dynamisk, endrer et nytt navn det du ser overalt — raden av tilstander i toppen av en hendelse, bekreftelsen **Merk hendelse som …** for en egen tilstand og merket i listen over hendelser følger alle navnet du ga raden.
 
 ## Hendelser erklært for hånd
 
@@ -124,6 +124,7 @@ Dra en rad i grepet for å flytte den. Den nye rekkefølgen lagres når du slipp
 | **Navn**        | Ja      | Minst to tegn. Plassholderen foreslår noe som "Investigating".                                                                                                                                                                                                     |
 | **Beskrivelse** | Nei     | Fri tekst som forklarer når en hendelse står i denne tilstanden.                                                                                                                                                                                                   |
 | **Farge**       | Ja      | Allerede valgt når skjemaet åpner: en farge ingen av tilstandene i listen bruker ennå, slik at en ny tilstand aldri får samme røde farge som den over. Velg en annen fra raden med navngitte farger (Rød, Oransje, Limegrønn, Grønn, Blågrønn, Blå, Indigo, Lilla, Magenta, Rosa), eller bruk **Egendefinert farge** for en nøyaktig merkevarefarge som `#fd625e`. |
+| **Bare for hendelser med disse etikettene** | Nei | Under **Flere felt**, for en tilstand du har lagt til. Med etiketter tilbys tilstanden bare på hendelser som har en av dem; tomt tilbys den på alle hendelser. Se [Begrens en tilstand til noen hendelser](#begrens-en-tilstand-til-noen-hendelser). |
 
 Fargen farger tilstandens merke og prikken foran navnet i hver tilstandsvelger: erklærings- og malskjemaene, massehandlingen **Endre tilstand**, overskriftens tilstandsmeny og betingelsene i regler og filtre. Hver av de velgerne viser tilstandene i rekkefølgen denne siden setter dem i.
 
@@ -131,13 +132,36 @@ Du kan ikke sette de tre flaggene fra dette skjemaet — de hører til de forhå
 
 - **Hvor den står, avgjør hva den teller som.** Kolonnen **Teller som** viser det og endres mens du drar: over den bekreftede tilstanden er en hendelse i den **Ikke bekreftet**; fra den bekreftede tilstanden og nedover teller den som **Bekreftet**, så vaktpolicyene slutter å eskalere den; fra den løste tilstanden og nedover teller den som **Løst**, så statussider slutter å vise den som aktiv.
 - **Over den løste tilstanden holder den hendelsen aktiv.** **Aktive hendelser** inneholder hendelsene der den gjeldende tilstanden står over den løste tilstanden, så en tilstand du legger til der, holder hendelsen i den aktive listen og i telleren i sidepanelet. En tilstand som er dratt under den løste tilstanden, teller som løst overalt — i de aktive listene, på statussider, i påminnelser og for SLA-en — og å flytte en hendelse inn i den fra **Løst** er ikke en ny løsning.
-- **Du flytter en hendelse inn i den fra menyen i overskriften.** Knappene i overskriften er bare **Bekreft** og **Løs**; en egen tilstand ligger under **Endre tilstand til** i menyen **⋯** ved siden av dem, som viser hver tilstand etter den gjeldende. Bekreftelsen heter **Merk hendelse som `<state name>`**, med en sendeknapp **Merk som `<state name>`**.
+- **Du flytter en hendelse inn i den fra overskriften.** Når en hendelse er bekreftet, er hovedknappen i overskriften den neste tilstanden i rekkefølgen din, så en egen tilstand over den løste vises som **Merk som `<state name>`**, med **Løs** ved siden av. Pilen på hovedknappen viser hver annen tilstand etter den gjeldende, under **Endre tilstand til**. Bekreftelsen heter **Merk hendelse som `<state name>`**, med en sendeknapp **Merk som `<state name>`**.
 
 > [!TIP]
 > En vanlig form er et avbøtingstrinn mellom den bekreftede og den løste tilstanden — opprett "Mitigated", og den havner rett over **Løst**, etter **Bekreftet**, og teller som bekreftet. For et triagetrinn før noen har bekreftet hendelsen, drar du den over **Bekreftet**.
 
 > [!NOTE]
 > På OneUptime Cloud krever det planen **Growth** eller høyere å legge til eller endre hendelsestilstander og alvorlighetsgrader. Alle planer kan lese dem, bruke dem og slette dem du har lagt til.
+
+## Begrens en tilstand til noen hendelser
+
+Noen trinn hører til én type hendelse: "Tilsynet varslet" betyr noe for et datainnbrudd, og ingenting for en treg side. Gi en slik tilstand en etikett, så tilbys den bare på hendelser som har den etiketten.
+
+:::steps
+### Sett etikett på hendelsene
+
+Den som erklærer hendelsen, kan velge etiketten, eller en regel legger den til: Under **Hendelser → Regler → Etikettregler** kan en regel treffe en hendelse på tittelen, alvorlighetsgraden, monitorene, etikettene deres eller deres **Monitortype**. Se [Etikett- og eierregler](/docs/configuration/label-and-owner-rules).
+
+### Gi tilstanden etiketten
+
+Gå til **Hendelser → Innstillinger → Tilstander og alvorlighetsgrad → Hendelsesstatus**, og rediger tilstanden. Velg under **Flere felt** etiketten i **Bare for hendelser med disse etikettene**; er det flere etiketter, trenger en hendelse bare én av dem. Listen viser nå kolonnen **Tilbys på** med etikettene til hver tilstand, eller **Alle hendelser** for en tilstand uten noen.
+:::
+
+En hendelse uten etiketten får ikke lenger tilstanden tilbudt: ikke av knappene og fremdriftslinjen på siden sin, ikke av **Endre tilstand** i listen, ikke på tidslinjen sin og ikke i Slack, Microsoft Teams, Mattermost eller mobilappen. En masseendring lar en slik hendelse være som den er, og sier hvorfor. Når du erklærer en hendelse, tilbyr **Innledende tilstand** tilstanden så snart du har valgt etiketten.
+
+- **De innebygde tilstandene gjelder alle hendelser.** Å bekrefte og løse, for hånd eller automatisk, virker fra enhver tilstand.
+- **En hendelse blir i tilstanden den er i**, også når den mister etiketten, og går videre derfra.
+- **Filtre viser fortsatt alle tilstander**, så du kan finne hendelsene i hver av dem.
+- **En episode går etter sine egne etiketter**, som en regel på fanen **Episoderegler** kan legge til. Hendelsene i den flyttes med den, uansett hvilke etiketter de har.
+- **Sletter du etiketten**, forsvinner den også fra tilstanden. En tilstand som står igjen uten etiketter, tilbys på alle hendelser igjen.
+- **Etikettene bestemmer hva som tilbys, ikke hva som er tillatt.** API-et, Terraform og arbeidsflyter kan flytte en hendelse til enhver senere tilstand. I API-et er etikettene tilstandens `onlyForLabels`.
 
 ## Rekkefølgen er en reell begrensning, ikke en visningspreferanse
 
@@ -204,13 +228,13 @@ Det er fem måter en hendelse skifter tilstand på:
 
 | Måte                | Hvor                                                                                        | Hva den spør om                                                                                                                                                                                              |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Knapper i overskriften** | Hendelsens overskrift: **Bekreft** og **Løs**, og **Endre tilstand til** i menyen **⋯** | En kort bekreftelse — **Bekreft hendelse** eller **Løs hendelse** — med **Varsle statussideabonnenter** og, brettet sammen under **Legg til et offentlig notat**, det valgfrie **Offentlig notat** med velgeren **Velg notatmal** (når prosjektet har notatmaler). En løsning folder også sammen en valgfri rotårsak under **Legg til rotårsaken**. |
+| **Knapper i overskriften** | Hendelsens overskrift: **Bekreft**, **Merk som `<state name>`** og **Løs**, og **Endre tilstand til** under pilen på hovedknappen | En kort bekreftelse — **Bekreft hendelse** eller **Løs hendelse** — med **Varsle statussideabonnenter** og, brettet sammen under **Legg til et offentlig notat**, det valgfrie **Offentlig notat** med velgeren **Velg notatmal** (når prosjektet har notatmaler). En løsning folder også sammen en valgfri rotårsak under **Legg til rotårsaken**. |
 | **Tilstandstidslinje** | **Tilstandstidslinje** i hendelsens sidemeny                                             | En rad som legges til for hånd, med **Hendelsesstatus**, **Begynner den** og **Varsle statussideabonnenter**.                                                                                               |
 | **Rad i listen** | Menyen **⋯** på en hendelses rad i listen over hendelser: **Bekreft**, **Løs** og **Endre tilstand** | Bekreftelsen fra toppen, som nevner hendelsen. En hendelse som en annen endring har flyttet i mellomtiden, blir latt være, og dialogen sier hvorfor. Den spør ikke om rotårsaken. |
 | **Masseendring**    | **Bekreft**, **Løs** eller **Endre tilstand** på et utvalg i listen over hendelser                                     | Én side med tilstanden, **Varsle statussideabonnenter** og det samme sammenbrettede **Legg til et offentlig notat**.                                                                                        |
 | **Automatisk**      | Et monitorkriterium eller din egen kode                                                     | Et kriterium med **Løs hendelse automatisk** slått på løser hendelsen når kriteriet ikke lenger er oppfylt. API-et endrer tilstanden ved å opprette en rad på `/api/incident-state-timeline`.               |
 
-Står den gjeldende tilstanden før den bekreftede tilstanden, tilbyr overskriften **Bekreft** og **Løs**; står den mellom de to, bare **Løs**. Bekreftelse stopper også enhver eskalering fra vakten for hendelsen. Den som ikke kan endre hendelsens tilstand med rollen sin, ser knappene låst og ingen meny med andre tilstander: peker du på en, nevner den tillatelsene som ville gitt lov.
+Står den gjeldende tilstanden før den bekreftede tilstanden, tilbyr overskriften **Bekreft** og **Løs**. Etter den er hovedknappen den neste tilstanden i rekkefølgen din, med **Løs** ved siden av, eller **Løs** alene når ingen annen tilstand kommer først. Bekreftelse stopper også enhver eskalering fra vakten for hendelsen. Den som ikke kan endre hendelsens tilstand med rollen sin, ser knappene låst og ingen meny med andre tilstander: peker du på en, nevner den tillatelsene som ville gitt lov.
 
 Hver av dem skriver en tidslinjerad. En tilstandsendring gjør også noen ting du ikke trenger å be om: den skriver en oppføring i hendelsens feed, tildeler en Hendelsesleder hvis hendelsen ikke har en ennå, og oppdaterer SLA-klokken. Å gjenåpne en løst hendelse starter en ny SLA-post fra tidspunktet for gjenåpningen.
 
@@ -221,8 +245,9 @@ En hendelse er bekreftet fra det øyeblikket den går inn i den bekreftede tilst
 - **Bekreft tilbys ikke lenger.** Ikke i hendelsens overskrift, ikke i mobilappen (knappen og sveipet), ikke i Slack eller Microsoft Teams og ikke via `acknowledge_incident` på OneUptime MCP-serveren. Å bekrefte den likevel — fra en tilkallingsside, Slack eller Teams — flytter den ikke opp i listen igjen: svaret sier hvem som kom først, og når, for eksempel "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **Vakten slutter å tilkalle for den.** En vakthavende som bekrefter tilkallingen sin etter at en kollega har bekreftet hendelsen eller flyttet den videre, får tilkallingen sin bekreftet, og hendelsen blir værende der den er.
 - **SLA-en merkes som besvart** ved den første slike flyttingen; å gå videre gjennom senere tilstander beholder det tidspunktet.
-- **Tiden til bekreftelse løper til den første flyttingen** — statistikkflisen på hendelsens **Oversikt**, målingen **Time to Acknowledge**, en måling som slutter når **Hendelsen blir bekreftet**, og MTTA i sammendragene i Slack og Microsoft Teams. En hendelse som gikk rett fra **Identifisert** til **Investigating**, ble bekreftet da; en som ble løst med en gang, ble bekreftet da den ble løst.
+- **Tiden til bekreftelse løper til den første flyttingen** — tiden under den tilstanden i hendelsens overskrift, målingen **Time to Acknowledge**, en måling som slutter når **Hendelsen blir bekreftet**, og MTTA i sammendragene i Slack og Microsoft Teams. En hendelse som gikk rett fra **Identifisert** til **Investigating**, ble bekreftet da; en som ble løst med en gang, ble bekreftet da den ble løst.
 - **Et filter Bekreftet** — på widgeten med en hendelsesliste på et dashbord for eksempel — viser hendelsene i den bekreftede tilstanden din og i enhver senere tilstand, opp til løst.
+- **Hendelseslisten sier hvem som bekreftet den**, i kolonnen **Bekreftet av** eller, der listen ikke har plass til den, under hendelsens tilstand: den som gjorde den første flyttingen, fra dashbordet, mobilappen, en tilkalling, Slack eller Microsoft Teams. En API-nøkkel, en arbeidsflyt eller OneUptime selv nevnes som nettopp det. En hendelse som ble løst før noen bekreftet den, nevner personen som løste den, eller ingen når det ikke var en person, og en som er åpen igjen, nevner ingen. Filteret **Bekreftet av** over listen finner hendelsene én person har bekreftet.
 
 Varsler og episoder følger samme regel, med varseltilstandene dine.
 
@@ -269,7 +294,7 @@ Punktet i sidemenyen har et rødt merke med en teller som bruker den samme spør
 
 Den praktiske konsekvensen: en egen tilstand du legger til over den løste tilstanden, holder hendelser i denne listen — "Mitigated" er ikke "ferdig" — og en du plasserer etter den, tar dem ut, slik den løste tilstanden gjør. Varsler og episoder følger samme regel med egne tilstander, og tellerne i sidemenyen, påminnelsene, statussidene og mobilappen leser den alle.
 
-**Alle prosjekter**, øverst i denne listen når du hører til mer enn ett prosjekt, åpner den for alle prosjektene du hører til, på én gang, med hver hendelses prosjekt ved siden av. Varslingsbjellen og **Aktive hendelser** i kommandopaletten åpner den også. Hvert prosjekts hendelser følger prosjektets egne tilstander, hver hendelse åpnes i sitt eget prosjekt, og du ser det du kunne sett i det prosjektet: ingenting fra et prosjekt der rollen din ikke kan lese hendelser, eller som krever enkel pålogging til du logger på med den, og en privat hendelse bare hvis den eies av deg eller et av teamene dine. **Ikke bekreftet** begrenser listen til hendelsene som fortsatt er i opprettelsestilstanden til prosjektet sitt. Det er dem bjellen teller, og den åpner listen på dem.
+**Alle prosjekter**, øverst i denne listen når du hører til mer enn ett prosjekt, åpner den for alle prosjektene du hører til, på én gang, med hver hendelses prosjekt ved siden av. Varslingsbjellen og **Aktive hendelser** i kommandopaletten åpner den også. Hvert prosjekts hendelser følger prosjektets egne tilstander, hver hendelse åpnes i sitt eget prosjekt, og du ser det du kunne sett i det prosjektet: ingenting fra et prosjekt der rollen din ikke kan lese hendelser, eller som krever enkel pålogging til du logger på med den, og en privat hendelse bare hvis den eies av deg eller et av teamene dine. **Ikke bekreftet** begrenser listen til hendelsene som fortsatt er i opprettelsestilstanden til prosjektet sitt. **Venter på deg** og **Venter på andre** deler dem etter hvem som skal ta seg av dem, slik varslingsbjellen gjør: se [Hva varslingsbjellen teller](/docs/introduction/home#hva-varslingsbjellen-teller).
 
 ## Gi statussideabonnenter beskjed om en tilstandsendring
 

@@ -26,6 +26,7 @@ import {
   PANEL_HTML,
   PANEL_LIBRARY_NOT_IN_FILE,
   PANEL_NEGATIVE_Y,
+  PANEL_PIE_FROM_CHART,
   PANEL_QUERY_LEFT_OUT,
   PANEL_READS_GRAFANA,
   PANEL_REPEATED,
@@ -341,6 +342,60 @@ describe("Grafana's Node Exporter Full", () => {
     expect(next?.topInDashboardUnits).toBeGreaterThan(
       heading?.topInDashboardUnits ?? 0,
     );
+  });
+
+  /*
+   * A chart was at least half the board wide, so the four or three charts
+   * Grafana sets side by side were imported two to a line (issue #22008).
+   */
+  test("charts Grafana sets side by side stay side by side, as wide as they were", () => {
+    const chart: (column: number, width: number) => ImportObject = (
+      column: number,
+      width: number,
+    ): ImportObject => {
+      return {
+        type: "timeseries",
+        title: `Panel at ${column}`,
+        gridPos: { h: 6, w: width, x: column, y: 0 },
+        targets: [{ refId: "A", expr: "up" }],
+      };
+    };
+
+    for (const width of [6, 8]) {
+      const panels: Array<ImportObject> = [];
+
+      for (let column: number = 0; column < 24; column += width) {
+        panels.push(chart(column, width));
+      }
+
+      const placed: Array<DashboardBaseComponent> = components(
+        planDashboardImport(
+          readImportSource({
+            text: JSON.stringify({
+              title: "Side by side",
+              schemaVersion: 39,
+              panels,
+            }),
+            accepts: DASHBOARD_SOURCE_KINDS,
+          }),
+        ),
+      );
+
+      expect(
+        placed.map((component: DashboardBaseComponent): Array<number> => {
+          return [
+            component.leftInDashboardUnits,
+            component.topInDashboardUnits,
+            component.widthInDashboardUnits,
+            component.heightInDashboardUnits,
+          ];
+        }),
+      ).toEqual(
+        panels.map((_panel: ImportObject, index: number): Array<number> => {
+          return [(index * width) / 2, 0, width / 2, 2];
+        }),
+      );
+    }
   });
 });
 
@@ -700,6 +755,13 @@ describe("a dashboard over Prometheus and Loki at once", () => {
       (pie.component?.arguments as Record<string, unknown>)["chartType"],
     ).toBe(DashboardChartType.Pie);
     expect(queriesOf(pie.component)[0]).toContain("[$__range]");
+    // Which chart it became, for the page to name in the reader's language.
+    expect(pie.notes).toContainEqual({
+      kind: ImportNoteKind.Approximation,
+      text: PANEL_PIE_FROM_CHART,
+      values: { type: "piechart" },
+      chose: { chart: DashboardChartType.Pie },
+    });
   });
 
   test("its variables: a picked value kept, All left open, Loki's said, a constant written in", () => {
@@ -743,7 +805,13 @@ describe("a dashboard over Prometheus and Loki at once", () => {
 
   test("a range OneUptime has no default of opens on the nearest, and says so", () => {
     expect(mixed.viewConfigDefaults.timeRange).toBe(TimeRange.PAST_ONE_DAY);
-    expect(noteTexts(mixed.notes)).toContain(DASHBOARD_TIME_RANGE_NEAREST);
+    // Which range it opens on, for the page to name in the reader's language.
+    expect(mixed.notes).toContainEqual({
+      kind: ImportNoteKind.Approximation,
+      text: DASHBOARD_TIME_RANGE_NEAREST,
+      values: { from: "now-6h", to: "now" },
+      chose: { range: TimeRange.PAST_ONE_DAY },
+    });
     expect(mixed.viewConfigDefaults.refreshInterval).toBe(
       AutoRefreshInterval.THIRTY_SECONDS,
     );

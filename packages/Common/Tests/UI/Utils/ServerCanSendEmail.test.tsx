@@ -93,6 +93,7 @@ describe("GlobalConfigUtil's canSendEmail", () => {
       canSendEmail: false,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
 
     expect(GlobalConfigUtil.readVars(null)).toStrictEqual({
@@ -101,6 +102,7 @@ describe("GlobalConfigUtil's canSendEmail", () => {
       canSendEmail: true,
       canSendSmsOrCall: false,
       canProjectsChooseCallVoice: false,
+      addTeamMembersWithoutInvitation: false,
     });
   });
 });

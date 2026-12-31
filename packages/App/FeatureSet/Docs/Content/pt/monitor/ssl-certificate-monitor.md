@@ -157,7 +157,7 @@ A sonda não conseguiu abrir uma conexão TLS com o host e a porta. Confira a po
 :::details Não foi possível verificar o status de revogação do certificado
 Quando a sonda não consegue obter uma resposta assinada do emissor do certificado, o resumo do monitor mostra **Status de revogação** como **Não foi possível verificar**, e **Problema na verificação de revogação**, em **Mostrar mais detalhes**, diz por quê: o certificado não indica nenhum respondedor OCSP nem nenhuma CRL, o emissor não respondeu a tempo, ou a resposta dele não pôde ser verificada. Como em um navegador, um certificado assim não é tratado como revogado, e a sonda pergunta de novo após 5 minutos.
 
-Uma [sonda personalizada](/docs/probe/custom-probe) sem acesso à internet não consegue alcançar nenhum emissor. Ela continua verificando certificados: espera alguns segundos por cada respondedor que não consegue alcançar, mais ou menos uma vez a cada 5 minutos. Para ela parar de perguntar, defina `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` como `false` na sonda e reinicie-a.
+Uma [sonda personalizada](/docs/probe/custom-probe) sem acesso à internet não consegue alcançar nenhum emissor. Ela continua verificando certificados: espera alguns segundos por cada respondedor que não consegue alcançar, mais ou menos uma vez a cada 5 minutos. Para ela parar de perguntar, defina `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` como `false` na sonda e reinicie-a. Para as sondas que um OneUptime auto-hospedado executa, defina `GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED=false` no `config.env` com Docker Compose e execute `npm start`, ou defina `probes.<name>.certificateRevocationCheckEnabled: false` nos valores do chart do Helm e execute `helm upgrade`.
 :::
 
 ## Próximos passos

@@ -7,11 +7,14 @@
 mod calendar;
 mod delivery;
 mod first_tries;
+mod held;
+mod held_records;
 mod loading;
 pub mod older_servers;
 mod on_its_way;
 mod page_call;
 mod page_facts;
+mod summary;
 pub(crate) mod test_page_facts;
 mod undelivered;
 pub(crate) mod unusable;
@@ -24,13 +27,19 @@ pub(crate) use calendar::{
     normalize_external_calendar_link, HOLIDAYS_PER_CALENDAR, HOLIDAY_MAX_LENGTH_IN_DAYS,
 };
 pub(crate) use delivery::LaterRule;
+pub(crate) use held::{channel_of, Held};
+pub(crate) use held_records::{hold_pages_again, let_held_pages_through, HeldRecord};
 pub(crate) use on_its_way::sent_right_now;
 pub(crate) use page_facts::in_one_line;
+pub(crate) use summary::{DueSummary, HeldPage, Standing};
+#[cfg(test)]
+pub(crate) use waiting::{line_given_up, line_while_waiting, METHOD_IS_GONE};
 pub(crate) use waiting::{waits_for_its_next_try, DueAgain, NOT_KNOWN_YET, NOT_SENT_YET};
 
 use crate::escalation::{ON_CALL_PAGE_SENT_STATUS_MESSAGE, TEST_PAGE_RULES_RAN_MESSAGE};
 use crate::page_links::short_link_url;
 use crate::paging_feed::channels::OnCallPageChannel;
+use crate::paging_feed::own_entry::OwnEntry;
 use crate::paging_feed::text::STEP_NOTIFICATION_SENT;
 use crate::paging_feed::PagingFeed;
 use crate::pg::pg_err;
@@ -164,9 +173,12 @@ pub struct LiveNotificationDispatcher {
     twilio_base_url: Option<String>,
     /// What a test sends with through the providers besides Twilio.
     alternative_dispatcher: Option<AlternativeTelephonyDispatcher>,
-    /// The policy a test set for pages to webhooks, custom channels and browsers; `None` for
+    /// The policy a test set for pages to webhooks, custom channels and push apps; `None` for
     /// the server's own ([`Self::effective_webhook_ssrf_policy`]).
     webhook_ssrf_policy: Option<SsrfPolicy>,
+    /// Whether a page to a browser goes only where the browsers' makers run their push services,
+    /// as it does unless a test runs one itself ([`Self::with_browsers_anywhere`]).
+    enforce_web_push_allowlist: bool,
     /// The policy a test set for the links of holiday calendars; `None` for the server's own
     /// ([`Self::calendar_access`]).
     calendar_ssrf_policy: Option<SsrfPolicy>,
@@ -255,6 +267,7 @@ impl LiveNotificationDispatcher {
             twilio_base_url: None,
             alternative_dispatcher: None,
             webhook_ssrf_policy: None,
+            enforce_web_push_allowlist: true,
             calendar_ssrf_policy: None,
             billing_enabled: false,
             public_base_url: "http://localhost".to_string(),
@@ -471,7 +484,15 @@ impl LiveNotificationDispatcher {
         self
     }
 
-    /// What a page to a person's webhook, a custom channel or a browser may reach: what the
+    /// The same, with browsers whose push service a test runs itself.
+    #[cfg(any(test, feature = "testing"))]
+    #[must_use]
+    pub fn with_browsers_anywhere(mut self) -> Self {
+        self.enforce_web_push_allowlist = false;
+        self
+    }
+
+    /// What a page to a person's webhook, a custom channel or a push app may reach: what the
     /// server's settings (`env`) let every other webhook reach, as in Node, unless a
     /// test set one ([`Self::with_webhook_ssrf_policy`]).
     fn effective_webhook_ssrf_policy(&self, env: &EnvSource) -> SsrfPolicy {
@@ -833,7 +854,7 @@ impl LiveNotificationDispatcher {
                         .await?;
                 }
                 let nothing_sent = FirstTries::default();
-                self.note_fallback(page, &scope, why, fallback, nothing_sent)
+                self.note_fallback(page, &scope, why, (fallback, None), nothing_sent)
                     .await?;
                 return Ok(DispatchPageOutcome::NotSent);
             }
@@ -849,6 +870,7 @@ impl LiveNotificationDispatcher {
                 if self
                     .write_notifications(page, &rule.claim, &[], &not_sent)
                     .await?
+                    .is_some()
                 {
                     cannot_be_sent.extend(not_sent.iter().map(|line| line.id));
                 }
@@ -870,9 +892,11 @@ impl LiveNotificationDispatcher {
         // `UserOnCallLog` transitions to `Executing`/`Completed` and
         // `OnCallDutyPolicyExecutionLogTimeline` to `"Notification Sent"`, whatever their
         // transports answer: `UserOnCallLogTimeline` and `EmailLog` say so.
-        let to_send = self.page_to_send(page, message, true).await?;
+        let mut to_send = self.page_to_send(page, message, true).await?;
+        let (own_entry_to_come, own_entry) = OwnEntry::to_come();
+        to_send.own_entry = Some(own_entry);
         let mut notifications = Vec::new();
-        let mut failed = None;
+        let (mut held, mut failed) = (Held::default(), None);
         for rule in due {
             let not_sent = rule.not_sent();
             let of_rule: Vec<NotificationToSend> = rule
@@ -886,11 +910,12 @@ impl LiveNotificationDispatcher {
                 .write_notifications(page, &rule.claim, &of_rule, &not_sent)
                 .await
             {
-                Ok(true) => {
-                    notifications.extend(of_rule);
+                Ok(Some(of_these)) => {
+                    notifications.extend(of_these.without(of_rule));
+                    held.add(of_these);
                     cannot_be_sent.extend(not_sent.iter().map(|line| line.id));
                 }
-                Ok(false) => {}
+                Ok(None) => {}
                 Err(error) => {
                     tracing::error!(
                         user_on_call_log_id = %page.user_on_call_log_id,
@@ -902,7 +927,7 @@ impl LiveNotificationDispatcher {
             }
         }
         if let Some(error) = failed {
-            if notifications.is_empty() {
+            if notifications.is_empty() && held.line().is_none() {
                 return Err(error);
             }
             has_rules_left = true;
@@ -913,7 +938,7 @@ impl LiveNotificationDispatcher {
             // What it says of the page names the methods that cannot be used: the feed is told
             // of them with it.
             cannot_be_sent.clear();
-            self.note_fallback(page, &scope, why, fallback, first_tries)
+            self.note_fallback(page, &scope, why, (fallback, held.line()), first_tries)
                 .await
         } else {
             let status = if has_rules_left {
@@ -921,10 +946,10 @@ impl LiveNotificationDispatcher {
             } else {
                 UserOnCallPageStatus::Completed
             };
-            let message = if page.is_test_page {
-                TEST_PAGE_RULES_RAN_MESSAGE
-            } else {
-                ON_CALL_PAGE_SENT_STATUS_MESSAGE
+            let message = match held.line() {
+                Some(line) => line,
+                None if page.is_test_page => TEST_PAGE_RULES_RAN_MESSAGE,
+                None => ON_CALL_PAGE_SENT_STATUS_MESSAGE,
             };
             self.note_page(page, status, message, (STEP_NOTIFICATION_SENT, message))
                 .await
@@ -937,6 +962,9 @@ impl LiveNotificationDispatcher {
                 "Could not note that a page went out"
             );
         }
+        // The feed says who is paged, and may say now what could not be sent.
+        drop(own_entry_to_come);
+        held.catch_up(&self.pool).await;
         self.tell_feed_of(&cannot_be_sent).await;
         Ok(DispatchPageOutcome::Sent)
     }

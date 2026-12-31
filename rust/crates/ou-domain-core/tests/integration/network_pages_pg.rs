@@ -1,6 +1,9 @@
 //! What the network pages of the Dashboard are answered, field by field as Node answered them:
 //! `network_pages.json` holds Node's answers about the project of `network_pages.sql`, but for
-//! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down.
+//! `ap-silent`: nobody polls it, so it has no status. Node counted it among the devices down. And
+//! Node did not say which sites are offline, and how many units are degraded and offline:
+//! `isOffline`, `degradedUnits` and `offlineUnits` are this server's own (#22003). So is what it
+//! says of the monitors at the sites, and of the devices of a site on the map (#22009).
 
 use axum::body::Body;
 use axum::http::{Method, Request};
@@ -176,6 +179,109 @@ async fn the_network_pages_are_answered_as_node_answers_them() -> TestResult {
         .await?;
     let (app, token) = server(&pool)?;
     assert_answered_as_node_does(&app, &token, include_str!("../fixtures/network_pages.json")).await
+}
+
+/// How long each monitor took to answer each probe: a page of the network that is about monitors
+/// alone, which the Network roles do not read.
+const LATENCY_MATRIX: &str = "/network-device/latency-matrix";
+
+/// Which pages of the network each of `who` is refused, by what they hold, and why; `None` when no
+/// PostgreSQL is configured for tests. The page about monitors alone is refused to all of them,
+/// and is not among these.
+async fn pages_refused_to(
+    who: Vec<(&str, Vec<UserPermission>)>,
+) -> TestResult<Option<Vec<String>>> {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(None);
+    };
+    sqlx::raw_sql(include_str!("../fixtures/network_pages.sql"))
+        .execute(&pool)
+        .await?;
+    let people = nobody_yet();
+    let mut signed_in = Vec::new();
+    for (number, (name, permissions)) in who.into_iter().enumerate() {
+        let person = format!("12000000-0000-4000-8000-{number:012}");
+        signed_in.push((name, sign_in_holding(&people, &person, permissions)?));
+    }
+    let app = server_for(&pool, people, None);
+    let pages: Vec<Page> = serde_json::from_str(include_str!("../fixtures/network_pages.json"))?;
+    let mut refused = Vec::new();
+    for (name, token) in &signed_in {
+        for page in &pages {
+            let (status, answer) = ask(&app, token, &page.route, &page.body).await?;
+            let message = answer["message"].as_str().unwrap_or_default();
+            if page.route == LATENCY_MATRIX {
+                assert!(
+                    message.starts_with("You do not have permission to read monitors."),
+                    "{answer}"
+                );
+            } else if status != page.status {
+                let (route, body) = (&page.route, &page.body);
+                refused.push(format!("{name}: {route} {body}: {status} {message}"));
+            }
+        }
+    }
+    Ok(Some(refused))
+}
+
+/// What a team puts into a role of its own that reads the network: the permissions of Network's
+/// that its pages ask for, and none of another product.
+const READS_THE_NETWORK: [&str; 9] = [
+    "ReadNetworkDevice",
+    "ReadNetworkDeviceLink",
+    "ReadNetworkDeviceLinkRule",
+    "ReadNetworkDeviceRole",
+    "ReadNetworkEndpoint",
+    "ReadNetworkSite",
+    "ReadNetworkSiteLink",
+    "ReadNetworkSiteStatusTimeline",
+    "ReadNetworkTopologySuppression",
+];
+
+/// A Network role reads the network and nothing else of the project (#22103), and so does a role
+/// of a team's own made of Network's permissions (#22213). Each opens every page all the same: the
+/// status a device or a site is in is read with it, and the monitors at a site are left out for
+/// who may not read them.
+#[tokio::test]
+async fn whoever_reads_the_network_alone_opens_every_network_page() -> TestResult {
+    let holding = |permissions: &[&str]| {
+        let permissions = permissions.iter().map(|it| UserPermission::allow(*it));
+        permissions.collect::<Vec<_>>()
+    };
+    let who = vec![
+        ("Network Viewer", holding(&["NetworkViewer"])),
+        ("Network Member", holding(&["NetworkMember"])),
+        ("Network Admin", holding(&["NetworkAdmin"])),
+        ("a role of the team's own", holding(&READS_THE_NETWORK)),
+    ];
+    let refused = or_skip!(pages_refused_to(who).await?);
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+    Ok(())
+}
+
+/// A team that blocks a role for monitors takes nothing of the network away, and one that blocks
+/// reading the monitor statuses still does: the pages that say what status something is in are
+/// refused, and say why.
+#[tokio::test]
+async fn a_block_on_the_statuses_is_obeyed_and_one_on_monitors_is_not_theirs() -> TestResult {
+    let blocked = |permission: &str| {
+        vec![
+            UserPermission::allow("NetworkViewer"),
+            UserPermission::block(permission),
+        ]
+    };
+    let no_monitors = vec![("no monitors", blocked("MonitorViewer"))];
+    let refused = or_skip!(pages_refused_to(no_monitors).await?);
+    assert!(refused.is_empty(), "{}", refused.join("\n"));
+
+    let no_statuses = vec![("no statuses", blocked("ReadProjectMonitorStatus"))];
+    let refused = or_skip!(pages_refused_to(no_statuses).await?);
+    assert!(!refused.is_empty());
+    let reason = "You are not authorized to read Monitor Status because Read Monitor Status is in your team's permission block list.";
+    for page in &refused {
+        assert!(page.ends_with(reason), "{page}");
+    }
+    Ok(())
 }
 
 /// Asks `app` for the `pages` of a fixture, one after the other.

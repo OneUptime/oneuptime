@@ -13,6 +13,7 @@ use flate2::bufread::GzDecoder;
 use flate2::read::{DeflateDecoder, ZlibDecoder};
 use http::{HeaderMap, StatusCode};
 use ou_config::limits::MAX_GZIP_STREAMS;
+use ou_runtime::turns::{out_of_the_way, BYTES_IN_PLACE};
 use ruzstd::decoding::StreamingDecoder;
 use std::io::Read;
 use thiserror::Error;
@@ -204,11 +205,25 @@ pub fn is_zlib_wrapped(raw: &[u8]) -> bool {
     (cmf & 0x0f) == 8 && (cmf >> 4) <= 7 && (u16::from(cmf) * 256 + u16::from(flg)) % 31 == 0
 }
 
+/// Maximum total Zstd frames (data + skippable) accepted in a single compressed stream.
+/// Prevents CPU / async-worker exhaustion from payloads packed with thousands of 9-byte empty frames.
+pub const MAX_ZSTD_FRAMES: usize = 64;
+
 /// Checks that the first zstd data frame in `raw` (after any skippable frames)
 /// declares a window of at most `max_window_bytes` (`2^24` = 16 MiB). The zstd
 /// decoder runs it on each data frame before decoding that frame, as libzstd's
 /// `ZSTD_d_windowLogMax` does.
+#[cfg(any(test, feature = "testkit"))]
 pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), DecompressError> {
+    let mut frames_seen = 0usize;
+    validate_zstd_window_bounded(raw, max_window_bytes, &mut frames_seen)
+}
+
+fn validate_zstd_window_bounded(
+    raw: &[u8],
+    max_window_bytes: u64,
+    frames_seen: &mut usize,
+) -> Result<(), DecompressError> {
     if raw.is_empty() {
         return Err(DecompressError::InvalidStream(
             "empty zstd stream".to_string(),
@@ -219,6 +234,12 @@ pub fn validate_zstd_window(raw: &[u8], max_window_bytes: u64) -> Result<(), Dec
 
     while let Some(magic) = leading_magic(rest) {
         if is_skippable_magic(magic) {
+            *frames_seen += 1;
+            if *frames_seen > MAX_ZSTD_FRAMES {
+                return Err(DecompressError::InvalidStream(
+                    "zstd stream exceeded maximum frame count".to_string(),
+                ));
+            }
             rest = after_skippable_frame(rest)?;
             continue;
         }
@@ -371,6 +392,25 @@ pub fn decompress_payload_with_limit(
     }
 }
 
+/// How long a packed body is at most that comes to [`BYTES_IN_PLACE`], as telemetry is packed.
+const PACKED_BYTES_IN_PLACE: usize = BYTES_IN_PLACE / 8;
+
+/// Unpacks a body that was sent as `packed_bytes`, to `max_bytes` at most, with `unpack`, which is
+/// told to how many. A body may come to thousands of times what it was sent as: only one that is
+/// short and comes to little is unpacked in place, any other out of the way of other requests.
+pub async fn unpack_out_of_the_way<T, E>(
+    packed_bytes: usize,
+    max_bytes: usize,
+    unpack: impl Fn(usize) -> Result<T, E>,
+) -> Result<T, E> {
+    if packed_bytes <= PACKED_BYTES_IN_PLACE && max_bytes > BYTES_IN_PLACE {
+        if let Ok(unpacked) = unpack(BYTES_IN_PLACE) {
+            return Ok(unpacked);
+        }
+    }
+    out_of_the_way(max_bytes, || unpack(max_bytes)).await
+}
+
 /// Unpacks gzip, to `limit` bytes at most. It may be several streams, one after another: all are
 /// read, as zlib does, up to zeros that only fill it up.
 pub fn gunzip(packed: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError> {
@@ -400,11 +440,19 @@ fn decompress_zstd_frames(
 ) -> Result<Vec<u8>, DecompressError> {
     let mut out = Vec::new();
     let mut rest = raw;
+    let mut frames_seen = 0usize;
     loop {
+        frames_seen += 1;
+        if frames_seen > MAX_ZSTD_FRAMES {
+            return Err(DecompressError::InvalidStream(
+                "zstd stream exceeded maximum frame count".to_string(),
+            ));
+        }
         if leading_magic(rest).is_some_and(is_skippable_magic) {
             rest = after_skippable_frame(rest)?;
         } else {
-            validate_zstd_window(rest, max_window_bytes)?;
+            let mut probe_frames = frames_seen.saturating_sub(1);
+            validate_zstd_window_bounded(rest, max_window_bytes, &mut probe_frames)?;
             let mut decoder =
                 StreamingDecoder::new_with_max_window_size(&mut rest, max_window_bytes)
                     .map_err(invalid_stream)?;
@@ -514,4 +562,74 @@ pub fn build_raw_zstd_frame(payload: &[u8], window_log: Option<u8>) -> Vec<u8> {
     }
 
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::write::GzEncoder;
+    use flate2::Compression;
+    use ou_runtime::testing::OtherWork;
+    use parking_lot::Mutex;
+    use std::io::Write as _;
+
+    type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
+
+    const MAX_BYTES: usize = 64 * 1024 * 1024;
+
+    fn gzip(body: &[u8]) -> std::io::Result<Vec<u8>> {
+        let mut gzip = GzEncoder::new(Vec::new(), Compression::default());
+        gzip.write_all(body)?;
+        gzip.finish()
+    }
+
+    #[tokio::test]
+    async fn what_comes_to_much_is_unpacked_to_the_end_and_a_little_once() -> TestResult {
+        let little = gzip(&[b'a'; BYTES_IN_PLACE])?;
+        let much = gzip(&[b'a'; BYTES_IN_PLACE + 1])?;
+        let long = [little.as_slice(), &[0; PACKED_BYTES_IN_PLACE]].concat();
+        assert!(much.len() < 200, "{}", much.len());
+        for (packed, comes_to, limits) in [
+            (&little, Ok(BYTES_IN_PLACE), &[BYTES_IN_PLACE][..]),
+            (&much, Ok(BYTES_IN_PLACE + 1), &[BYTES_IN_PLACE, MAX_BYTES]),
+            (&long, Ok(BYTES_IN_PLACE), &[MAX_BYTES]),
+            (&b"broken".to_vec(), Err(()), &[BYTES_IN_PLACE, MAX_BYTES]),
+        ] {
+            let tried = Mutex::new(Vec::new());
+            let unpack = |limit| {
+                tried.lock().push(limit);
+                gunzip(packed, limit)
+            };
+            let unpacked = unpack_out_of_the_way(packed.len(), MAX_BYTES, unpack).await;
+            assert_eq!(unpacked.map(|body| body.len()).map_err(drop), comes_to);
+            assert_eq!(*tried.lock(), limits);
+        }
+
+        // Of a body that may not come to so much, no more is unpacked.
+        let unpack = |limit| gunzip(&little, limit);
+        let unpacked = unpack_out_of_the_way(little.len(), 1_000, unpack).await;
+        let refused = DecompressError::DecompressedTooLarge { limit: 1_000 };
+        assert_eq!(
+            unpacked.map_err(|error| error.to_string()),
+            Err(refused.to_string())
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+    async fn others_go_on_while_a_body_that_comes_to_much_is_unpacked() -> TestResult {
+        let unpacks = async {
+            let others = OtherWork::begin();
+            for (length, goes_on) in [(BYTES_IN_PLACE, false), (4 * 1024 * 1024, true)] {
+                // Packed, either is short.
+                let packed = gzip(&vec![b'a'; length])?;
+                assert!(packed.len() < PACKED_BYTES_IN_PLACE);
+                let unpack = |limit| gunzip(&packed, limit);
+                let unpacks = || unpack_out_of_the_way(packed.len(), MAX_BYTES, unpack);
+                assert_eq!(others.goes_on_during(unpacks).await, goes_on, "{length}");
+            }
+            TestResult::Ok(())
+        };
+        tokio::spawn(unpacks).await?
+    }
 }

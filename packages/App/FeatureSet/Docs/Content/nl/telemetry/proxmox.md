@@ -1,6 +1,6 @@
 # Proxmox-agent
 
-De OneUptime Proxmox-agent monitort een Proxmox VE-cluster: de nodes, QEMU-VM's, LXC-containers, opslag, HA-status, back-updekking en replicatie. Hij leest het cluster via de Proxmox VE-API met een alleen-lezen token en stuurt wat hij vindt naar OneUptime, waar het cluster verschijnt met zijn nodes, gasten en opslag. Op Proxmox VE 9 en later kunnen de nodes hun eigen metrics ook zelf pushen, zonder iets te installeren. [Proxmox-monitors](/docs/monitor/proxmox-monitor) waarschuwen op basis van wat er binnenkomt.
+De OneUptime Proxmox-agent monitort een Proxmox VE-cluster: de nodes, QEMU-VM's, LXC-containers, opslag, HA-status, back-updekking en replicatie. Hij leest het cluster via de Proxmox VE-API met een alleen-lezen token en stuurt wat hij vindt naar OneUptime, waar het cluster verschijnt met zijn nodes, gasten en opslag. Op Proxmox VE 9 en later kunnen de nodes hun eigen metrics ook zelf pushen, zonder iets te installeren. [Proxmox-monitoren](/docs/monitor/proxmox-monitor) waarschuwen op basis van wat er binnenkomt.
 
 :::cards
 - [Kiezen hoe je verbindt](#kiezen-hoe-je-verbindt): De agent, of de eigen push van Proxmox VE 9.
@@ -69,7 +69,7 @@ pveum acl modify / --roles PVEAuditor --tokens 'monitoring@pam!oneuptime'
 ```
 
 Het eerste commando mislukt alleen, onschadelijk, als `monitoring@pam` al bestaat: API-tokens hebben een eigen secret, dus de gebruiker heeft geen wachtwoord of systeemaccount nodig. `pveum user token add` drukt het secret van het token één keer af; de token-ID is `monitoring@pam!oneuptime`.
-@tab Proxmox web UI
+@tab Proxmox-webinterface
 1. Ga naar *Datacenter → Permissions → API Tokens* en klik op **Add**.
 2. Kies (of maak) een gebruiker, geef het token een ID zoals `oneuptime`, en laat **Privilege Separation** aangevinkt.
 3. Kopieer de token-ID (`user@realm!tokenname`) en het secret: het secret wordt maar één keer getoond.

@@ -66,17 +66,40 @@ pub(super) async fn fluent_ingest(
     }
 
     let decoded = read_body_http(&headers, &body, LARGE_BODY_LIMIT, false).await?;
-    let records = read_records(&content_type, &String::from_utf8_lossy(&decoded))
-        .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
+    let mut records = 0;
+    let read = || {
+        let text = String::from_utf8_lossy(&decoded);
+        let (logs, held) = read_logs(&content_type, &text, Utc::now())?;
+        records = held;
+        Ok(Some(logs))
+    };
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        out_of_the_way(decoded.len(), read),
+        decoded.len() as u64,
+        OverBudget::Refused(TelemetryIngestSurface::Fluent),
+    )
+    .await?;
 
+    Ok((StatusCode::OK, Json(json!({ "ingested": records }))).into_response())
+}
+
+/// The logs a request holds, received at `now`, and how many they are.
+fn read_logs(
+    content_type: &str,
+    text: &str,
+    now: DateTime<Utc>,
+) -> Result<(OtlpLogsRequest, usize), Response> {
+    let records = read_records(content_type, text)
+        .map_err(|refusal| json_refusal(refusal.status(), refusal.to_string()))?;
     let mut unpacked = Unpacked::default();
     for record in &records {
         unpacked
             .records(1, names_bytes(record))
             .map_err(too_large_http)?;
     }
-
-    let now = Utc::now();
     let req = OtlpLogsRequest {
         resource_logs: vec![ResourceLogs {
             resource: Some(OtlpResource {
@@ -94,17 +117,7 @@ pub(super) async fn fluent_ingest(
             schema_url: String::new(),
         }],
     };
-    ingest_otlp_logs(
-        &state,
-        &policy,
-        &headers,
-        &req,
-        decoded.len() as u64,
-        OverBudget::Refused(TelemetryIngestSurface::Fluent),
-    )
-    .await?;
-
-    Ok((StatusCode::OK, Json(json!({ "ingested": records.len() }))).into_response())
+    Ok((req, records.len()))
 }
 
 /// The records a request holds: JSON, one document or several one after another,

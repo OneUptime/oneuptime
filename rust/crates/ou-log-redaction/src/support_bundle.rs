@@ -393,6 +393,7 @@ mod tests {
             "CLICKHOUSE_TLS_CERT",
             "OTEL_EXPORTER_OTLP_HEADERS",
             "SELF_HEARTBEAT_URL",
+            "SELF_HEARTBEAT_SECRET",
             "AZURE_CONNECTION_STRING",
             "GOOGLE_PRIVATE_KEY",
         ] {
@@ -525,7 +526,7 @@ mod tests {
             ),
             (
                 "connect redis://:hunter@valkey:6379 failed",
-                "connect redis://:***REDACTED***@valkey:6379 failed",
+                "connect redis://:[REDACTED]@valkey:6379 failed",
             ),
             (
                 "key AKIAIOSFODNN7EXAMPLE refused",

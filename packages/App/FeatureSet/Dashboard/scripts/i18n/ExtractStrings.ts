@@ -156,6 +156,17 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
    */
   { directory: "packages/Common/Types/Team/ComplianceRule.ts", kind: "keys" },
   /*
+   * The names of a monitor's rolling windows ("Past 10 Minutes"), drawn in
+   * the monitor form's picker and on the monitor's page (#22195). They were
+   * the enum's bare values, which no root here holds: the ones a time range
+   * names as well were translated, and the others stood between them in
+   * English.
+   */
+  {
+    directory: "packages/Common/Types/RollingTime/RollingTimeLabels.ts",
+    kind: "keys",
+  },
+  /*
    * What every status of every notification log means (#11138, #11416):
    * its word and its sentences, as each log, Who Was Told, a test page's
    * result and a person's On-Call Logs draw them. Who Was Told's server
@@ -531,6 +542,16 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     directory: "packages/Common/Types/Monitor/MonitorTemplateSyncField.ts",
     kind: "keys",
   },
+  /*
+   * How a network site turns the health of its devices and monitors into one
+   * status (#22009): the name of each policy, as the site's Settings offer
+   * and show it. They were never extracted, so both read English in every
+   * language. Only the names the file marks are read.
+   */
+  {
+    directory: "packages/Common/Types/NetworkSite/SiteHealthRollupPolicy.ts",
+    kind: "keys",
+  },
   // A cron schedule in words: the monitor's interval, a workflow's schedule.
   { directory: "packages/Common/Utils/CronScheduleText.ts", kind: "ui" },
   /*
@@ -810,6 +831,33 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
     kind: "keys",
   },
   /*
+   * Why a discovered host has no name, and the line under a scan, which the
+   * probe and the server write in English and the page reads back (issue
+   * #22199). Only the sentences the files mark are read.
+   */
+  {
+    directory:
+      "packages/Common/Utils/NetworkDiscovery/DiscoveredHostNamingDiagnosis.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/DiscoveryScanMessage.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/DiscoveryScanStatus.ts",
+    kind: "keys",
+  },
+  // Why the scan form refuses a target or a name (issue #22254).
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/ScanTargetUtil.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/NetworkDiscovery/ScanNameUtil.ts",
+    kind: "keys",
+  },
+  /*
    * Why Add or Delete is locked on the Global User Overrides page for a
    * reader whose permission to add or delete overrides covers only some
    * policies - the words the server refuses with. Only the sentences the
@@ -1084,6 +1132,29 @@ export const SOURCE_ROOTS: Array<SourceRoot> = [
   },
   {
     directory: "packages/Common/Utils/Slo/SloListWidgetFormat.ts",
+    kind: "keys",
+  },
+  /*
+   * What an SLO widget that follows a toolbar variable says while the
+   * variable names no single SLO. The widget looked the sentences up, but
+   * no file had them (#22102).
+   */
+  {
+    directory: "packages/Common/Utils/Dashboard/SloWidgetSource.ts",
+    kind: "keys",
+  },
+  /*
+   * What a widget says when the dashboard variable it follows was removed,
+   * and what a list that follows a label variable says of a pick it does not
+   * offer: a public dashboard's visitors read both, in English on every
+   * board (#22194).
+   */
+  {
+    directory: "packages/Common/Utils/Dashboard/WidgetVariableWords.ts",
+    kind: "keys",
+  },
+  {
+    directory: "packages/Common/Utils/Dashboard/LabelVariable.ts",
     kind: "keys",
   },
   /*

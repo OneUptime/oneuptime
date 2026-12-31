@@ -620,7 +620,7 @@ async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and
     for said in [
         "First line and Escalate",
         "1 and 2",
-        "You are now on-call for the policy Payments because your on-call roster on schedule Primary",
+        "You are now on-call for the policy Payments because you are now on the roster for schedule Primary.",
         link(payments).as_str(),
     ] {
         assert!(now_on_call.contains(said), "{said:?} in {now_on_call}");
@@ -630,14 +630,14 @@ async fn a_hand_off_tells_each_person_once_per_policy_through_their_settings_and
         dates_in_timezones(started, &["Europe/Berlin"], prefers_twelve_hour(None)).join("<br/>");
     assert!(now_on_call.contains(&starts), "{starts:?} in {now_on_call}");
     let next_on_call = &sent[2].2;
-    // Get Cover opens User Overrides filled with Bob's shift - its link as the email holds
-    // it, escaped as the template escapes every link.
+    // Get Cover opens the Overrides of the schedule his shift is on, filled with it (#16273) -
+    // its link as the email holds it, escaped as the template escapes every link.
     let iso = |at: DateTime<Utc>| {
         at.to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
             .replace(':', "%3A")
     };
     let cover = format!(
-        "https://app.example.com/dashboard/{project}/on-call-duty/user-overrides?coverStartsAt&#x3D;{}&amp;coverEndsAt&#x3D;{}",
+        "https://app.example.com/dashboard/{project}/on-call-duty/schedules/{schedule}/overrides?coverStartsAt&#x3D;{}&amp;coverEndsAt&#x3D;{}",
         iso(started + ChronoDuration::days(1)),
         iso(started + ChronoDuration::days(2)),
     );

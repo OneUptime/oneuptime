@@ -13,7 +13,7 @@ Kør en komplet, gratis OneUptime-instans på én Linux-server med Docker Compos
 
 Docker Compose kører hver del af OneUptime som en container på din server. Al trafik kommer ind gennem containeren `ingress`, som sender den videre til `app`. Appen gemmer sine data i PostgreSQL og ClickHouse. En medfølgende sonde kører dine monitorers tjek og melder tilbage gennem ingressen.
 
-```mermaid title="The Docker Compose deployment"
+```mermaid title="Installationen med Docker Compose"
 flowchart TB
     Users["Brugere og agenter"]
     Proxy["Din reverse<br/>proxy, valgfri"]
@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | De browsere, som `probe-1` kører syntetiske monitorer i: Chromium og Firefox. Kun `probe-1` kan nå den. En sonde, du selv kører, skal have sin egen: se [Kør syntetiske monitorer](/docs/probe/custom-probe#kør-syntetiske-monitorer). |
 | `global-runner` | `oneuptime/runner` | Den medfølgende globale Runner, der kører runbooks' JavaScript-trin og OneUptime AI's koderettelser for alle projekter. |
 | `postgres` | `postgres:17` | Konfiguration og tilstand: monitorer, hændelser, brugere. Gemt i volumet `postgres`. |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | Telemetri: logs, metrikker, traces og exceptions. Gemt i volumet `clickhouse`. |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | Telemetri: logs, metrikker, traces og exceptions. Gemt i volumet `clickhouse`. |
 | `valkey` | `valkey/valkey:9.1-alpine` | En cache, som flere OneUptime-servere deler. Én `app` holder sin cache i sin egen proces, så tjenesten starter ikke af sig selv: profilen `ha` i `COMPOSE_PROFILES` starter den, og det gør enhver profil i skalerings-overlayet også. |
 
 En ny installation kører `postgres:17`: `npm start` sætter `POSTGRES_VERSION=17` i `config.env`, før PostgreSQL starter første gang. En installation, hvis `config.env` ikke har nogen `POSTGRES_VERSION`, kører `postgres:15`, indtil `npm run upgrade-postgres` flytter den til PostgreSQL 17 og volumet `postgres-17`, som [Flyt PostgreSQL til en nyere hovedversion](#flyt-postgresql-til-en-nyere-hovedversion) beskriver. Den selvstændige hurtigstart kører `postgres:15`.
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1273,7 +1278,7 @@ Mange servere kører OneUptime til én opgave, f.eks. at overvåge websteder og 
 - **Forudindstillinger** sætter alle kontakter med ét klik: **Overvågning og statussider** beholder Monitorer, Hændelser, Vagt, Statussider og Planlagt vedligeholdelse; **Hændelseshåndtering** tilføjer Advarsler, SLOs, Arbejdsgange og Runbooks; **Alt** beholder alle produkter. **Vælg produkter ét ad gangen** slår et enkelt produkt om. Brugere, Teams og Projektindstillinger er altid slået til.
 - Et produkt, der er slået fra, forsvinder fra hvert projekts menu **Produkter**, fra Hjem og fra Søg, og **Projektindstillinger > Produkter** viser det som slået fra. Et link til en af dets sider siger, at produktet er slået fra på denne server, og hvem der kan slå det til.
 - API'et, arbejdsgange og Slack-, Microsoft Teams-, Mattermost- og Matrix-apps afviser at oprette, ændre eller slette produktets poster, og Spørg AI udelader det. Læsning virker stadig, fordi produkter, der forbliver slået til, viser andres poster: en hændelse nævner sine monitorer.
-- OneUptime AI starter intet arbejde på produktet: ingen undersøgelse, intet postmortem-udkast, ingen rettelse, ingen koderettelse og ingen indsigt. Mens Runbooks er slået fra, kører en runbook stadig efter sin egen tidsplan, webhook og regler, og intet andet starter en: hverken en person, automatisk afhjælpning, OneUptime AI eller en sikkerhedsplaybook.
+- OneUptime AI starter intet arbejde på produktet: ingen undersøgelse, intet postmortem-udkast, ingen rettelse, ingen koderettelse og ingen indsigt. Mens Runbooks er slået fra, kører en runbook stadig efter sin egen tidsplan, webhook og regler, og intet andet starter en: hverken en person, automatisk afhjælpning, OneUptime AI, en sikkerhedsplaybook eller en arbejdsgang.
 - Intet slettes, og det, der allerede kører, bliver ved med at køre: monitorer bliver ved med at tjekke, udgivne statussider forbliver oppe, og telemetri bliver ved med at komme, medmindre du også stopper indtaget. Et produkt, der slås til igen, kommer tilbage, som det var.
 
 For at angive produkterne som kode skal du sætte `SERVER_PRODUCTS` i `config.env` (Helm: `products.onThisServer`) til `everything`, `monitoring-and-status-pages`, `incident-response` eller de produkter, der skal forblive slået til, efter deres nøgle, f.eks. `monitors,incidents,on-call,status-pages`. Det er en startværdi: Så snart en administrator gemmer **Indstillinger > Produkter**, gælder det, vedkommende gemte.
@@ -1774,7 +1779,13 @@ På den selvstændige hurtigstart skal du sætte den samme linje i filen `.env` 
 
 Hver anmodning er en POST af den OneUptime-version, serveren kører, og intet andet. Toppen af **OneUptime-tilstand** i Admin Dashboard viser, hvornår den seneste blev sendt, og hvad URL'en svarede. Med `SELF_HEARTBEAT_URL` tom sender OneUptime ingen.
 
-Anmodningerne har ingen hemmelig header, så opret monitoren i et projekt, der ikke [kræver en hemmelighed ved hver anmodning](/docs/monitor/incoming-request-monitor#kræv-en-hemmelighed-ved-hver-anmodning): et, der gør, svarer dem `401`.
+Når monitorens projekt [kræver en hemmelighed ved hver anmodning](/docs/monitor/incoming-request-monitor#kræv-en-hemmelighed-ved-hver-anmodning), eller en anden tjeneste beder om et bearer-token, skal du også angive den hemmelighed:
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+Hver anmodning har den så med som `Authorization: Bearer`, og ingen anden adresse får den tilsendt. Uden en hemmelighed, eller med en forkert, svarer et sådant projekt `401`, og **OneUptime-tilstand** siger det.
 
 ### Tjek dens adresse
 

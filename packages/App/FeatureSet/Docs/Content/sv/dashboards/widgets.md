@@ -80,6 +80,24 @@ Tröskelvärden läser talet som tabellen visar, så ett användningsmätvärde 
 
 Använd den för en uppdelning i stället för en trend: de mest bullriga värdarna, felen per tjänst, förfrågningarna per slutpunkt.
 
+### Värdemappningar
+
+Ett tal kan säga vad det betyder. Ange under **Värdemappningar**, i inställningarna för ett värde eller för en tabells kolumn, hur några av värdena visas: `DOWN` i rött vid 101, grönt från 0 till 80 eller `UNKNOWN` i grått när inget kommer in. Varje mappning gäller ett av tre:
+
+- **Värde**: ett tal eller en text, till exempel 101 eller `failed`.
+- **Intervall**: alla tal från det ena till det andra, båda inräknade. Lämna en ände tom om det inte finns någon gräns på den sidan.
+- **Inga data**: det finns inget värde alls.
+
+Ge den en text, en färg eller båda. Med enbart en färg står talet kvar, i den färgen. En text tar talets plats, om du inte slår på **Visa värdet bredvid texten**. Precis som tröskelvärden läser mappningar det tal som widgeten visar, och en mappnings färg går före ett tröskelvärdes.
+
+Om två passar samma värde gäller den första i listan; dra dem till den ordning du vill ha. Med intervall från 0 till 80 och från 80 till 95 ligger ett mätvärde på 80 i det första.
+
+### Följ en monitor
+
+Ett tal kan se bra ut medan det som mäts ligger nere. Välj en monitor under **Monitorstatus**, i inställningarna för ett värde eller ett diagram, så säger widgeten till så länge monitorn inte är i drift. Ett värde visar monitorns status, till exempel ”Offline”, i statusens färg, med talet bredvid. Ett diagram visar statusen bredvid sin titel och behåller sina linjer. När monitorn har återhämtat sig går widgeten tillbaka av sig själv vid nästa uppdatering.
+
+Den som inte får se monitorn ser widgeten utan statusen.
+
 ## Text, klocka och HTML
 
 De här widgetarna behöver ingen datakälla.
@@ -207,11 +225,13 @@ Använd dem för en sida som blandar tillståndet i din infrastruktur med teleme
 
 ### Network Map
 
-Dina nätverksplatser ritade på världskartan, var och en fäst på sin egen latitud och longitud och färgad efter den övervakningsstatus som sammanställts för den. Platser nära varandra delar en markör med antalet tryckt inuti; en markör som står för exakt en plats öppnar den platsen när du klickar på den.
+Dina nätverksplatser ritade på världskartan, var och en fäst på sin egen latitud och longitud och färgad efter hur den mår. Platser nära varandra delar en markör med antalet tryckt inuti. Peka på en markör för att läsa hur var och en av dess platser mår, den värsta först. Klicka på den för att öppna dess plats eller, när den står för flera, för att välja en i listan över dem. På en offentlig instrumentpanel säger en markör samma sak och öppnar ingen sida.
 
-Kartan ramar in sig själv kring platserna den ritade: ett nätverk inom ett land fyller ramen med det landet, och ett som är utspritt över kontinenter öppnas på hela världen. Det finns inga kontroller för att zooma eller panorera: en instrumentpanelsruta är en bild, och sidan Network Map under Network är där du går igenom hierarkin.
+En markör är röd när en plats i den är offline, bärnstensgul när ingen är offline men en har försämrats, grön när alla platser i den som har en status fungerar, och grå när ingen av dem har en status än. En plats utan status ändrar aldrig en markörs färg: peka på markören för att läsa hur många av dess platser som inte har någon än. Teckenförklaringen under kartan namnger färgerna, och (i) i slutet av den säger när en markör får var och en av dem.
 
-Ovanför kartan står hur många platser som är nere, eftersom en röd prick på två pixlar bland tvåhundra gröna inte är något någon läser på instrumentpanelsavstånd. Under den talar en täckningsrad om vad kartan inte visar: platser utan koordinater, och om radgränsen nåddes.
+Kartan ramar in sig själv kring platserna den ritade: ett nätverk inom ett land fyller ramen med det landet, och ett som är utspritt över kontinenter öppnas på hela världen. Tillräckligt nära ritar den även gränserna mellan delstater och provinser. Det finns inga kontroller för att zooma eller panorera: en instrumentpanelsruta är en bild, och sidan Network Map under Network är där du zoomar in och går igenom hierarkin.
+
+Ovanför kartan står hur många platser som är offline och hur många som har försämrats, eftersom en röd prick på två pixlar bland tvåhundra gröna inte är något någon läser på instrumentpanelsavstånd. Under den talar en täckningsrad om vad kartan inte visar: platser utan koordinater, och om radgränsen nåddes.
 
 **Inställningar**: titel, kart- eller listvy, högsta antal ritade platser, om platsnamn ska skrivas ut, och filter efter platstyp och efter status. Platsnamn försvinner automatiskt när kartan blir för full för att de ska gå att läsa; verktygstipset namnger fortfarande varje markör.
 
@@ -232,7 +252,7 @@ Siffrorna är i den valuta som Kostnader visar dem i: den som de flesta av dina 
 
 ## Externa datakällor
 
-Gruppen Externa datakällor ritar ett **Diagram**, ett **Värde**, en **Mätare** eller en **Tabell** från ett system som OneUptime inte äger: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch eller valfritt REST-API. Du ansluter systemet en gång och skriver sedan varje widgets fråga i systemets eget språk. [Externa datakällor](/docs/dashboards/data-sources) visar hur.
+Gruppen Externa datakällor ritar ett **Diagram**, ett **Värde**, en **Mätare** eller en **Tabell** från ett system som OneUptime inte äger: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch eller valfritt REST-API. Du ansluter systemet en gång och skriver sedan varje widgets fråga i systemets eget språk. [Externa datakällor](/docs/dashboards/data-sources) visar hur. Ett värde och en tabell kan också ha [värdemappningar](#värdemappningar), och ett värde och ett diagram kan [följa en monitor](#följ-en-monitor).
 
 ## Sortera listor och tabeller
 
@@ -267,6 +287,8 @@ En [offentlig instrumentpanel](/docs/dashboards/sharing) ritar de flesta widgeta
 
 - **Loggdiagram**, **Spårdiagram**, **Spårtabell**, **Säkerhetshändelser**, **Flöde av säkerhetshändelser**, **Tratt**, **Kvarhållning av användare** och **Molnkostnad** säger på sin plats att de inte är tillgängliga på offentliga instrumentpaneler.
 - Widgetarna i Externa datakällor visar sina data när de läser **Det här projektets mätvärden (PromQL)**, aldrig sina frågor. En widget med en extern datakälla utelämnas helt från en offentlig instrumentpanel.
+- En widget som [följer en monitor](#följ-en-monitor) visar besökare statusens namn och färg så länge monitorn inte är i drift, och inget annat om monitorn.
+- En kolumn som är dold i en tabell i gruppen Externa datakällor skickas aldrig till besökare, inte ens när tabellen är sorterad efter den.
 
 ## När en widget inte kan visas
 

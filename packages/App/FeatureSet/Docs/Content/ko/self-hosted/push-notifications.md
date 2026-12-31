@@ -8,6 +8,7 @@ OneUptime은 휴대폰에서는 **OneUptime On-Call** 모바일 앱을 통해, �
 - [무음 모드에서도 울리기](#중요-온콜-경고무음-모드-무시): 음소거된 휴대폰에서도 온콜 호출이 울리게 합니다.
 - [도착하지 않는 푸시 해결하기](#문제-해결): Expo의 각 오류가 뜻하는 것.
 - [푸시 끄기](#서버-전체에서-푸시-끄기): Expo, 릴레이, 브라우저를 통해 아무것도 보내지 않습니다.
+- [Google 없는 휴대폰 호출하기](#unifiedpush를-사용한-에어갭-푸시): ntfy 같은 푸시 앱으로, 내 네트워크 안에서 전달합니다.
 :::
 
 ## 작동 방식
@@ -101,8 +102,9 @@ vapid:
 | OneUptime → Expo | `https://exp.host/--/api/v2/push/send`, `https://exp.host/--/api/v2/push/getReceipts` | HTTPS / TCP 443 | `EXPO_ACCESS_TOKEN`이 설정되었을 때의 직접 모바일 푸시. |
 | OneUptime → 브라우저 푸시 서비스 | 브라우저의 푸시 구독에 저장된 HTTPS 엔드포인트 | HTTPS / 보통 TCP 443 | Web Push. |
 | 모바일 앱 또는 브라우저 → OneUptime | 내 OneUptime 호스트 이름 | HTTPS / TCP 443 | 로그인, 기기 등록, 알림 링크 열기. |
+| OneUptime과 휴대폰 → UnifiedPush용 푸시 서버 | 직접 운영하는 푸시 서버의 주소 | HTTPS 또는 HTTP / 푸시 서버의 포트 | UnifiedPush를 통한 Android 휴대폰 푸시. |
 
-`PUSH_NOTIFICATION_RELAY_URL`을 바꾸면 그 대상 호스트 이름과 구성한 포트를 허용하세요. 사용자 지정 릴레이는 OneUptime의 릴레이 API를 구현해야 합니다. 이 기본값들과 릴레이와 직접 배달 사이의 전환은 [OneUptime 구성](https://github.com/OneUptime/oneuptime/blob/main/config.example.env)과 [푸시 서비스](https://github.com/OneUptime/oneuptime/blob/main/packages/Common/Server/Services/PushNotificationService.ts)에 정의되어 있습니다. Expo로 가는 직접 요청은 [Expo의 전송 가이드](https://docs.expo.dev/push-notifications/sending-notifications/)에 문서화된 엔드포인트를 사용합니다. OneUptime은 `/send` 대신 `/receipts`를 붙인 같은 주소에서 릴레이로부터 배달 수신 확인을 읽습니다. 이 라우트가 없는 릴레이도 푸시는 배달하지만, 그러면 앱이 삭제된 기기는 이후 그 기기로 가는 푸시가 거부될 때에야 알아차리게 됩니다.
+`PUSH_NOTIFICATION_RELAY_URL`을 바꾸면 그 대상 호스트 이름과 구성한 포트를 허용하세요. 사용자 지정 릴레이는 OneUptime의 릴레이 API를 구현해야 합니다. 이 기본값들과 릴레이와 직접 배달 사이의 전환은 [OneUptime 구성](https://github.com/OneUptime/oneuptime/blob/main/config.example.env)과 [푸시 서비스](https://github.com/OneUptime/oneuptime/blob/main/rust/crates/ou-notifications/src/push_support.rs)에 정의되어 있습니다. Expo로 가는 직접 요청은 [Expo의 전송 가이드](https://docs.expo.dev/push-notifications/sending-notifications/)에 문서화된 엔드포인트를 사용합니다. OneUptime은 `/send` 대신 `/receipts`를 붙인 같은 주소에서 릴레이로부터 배달 수신 확인을 읽습니다. 이 라우트가 없는 릴레이도 푸시는 배달하지만, 그러면 앱이 삭제된 기기는 이후 그 기기로 가는 푸시가 거부될 때에야 알아차리게 됩니다.
 
 자체 호스팅 OneUptime 서버는 `PUSH_NOTIFICATION_RELAY_SERVER_ENABLED=true`와 자신의 `EXPO_ACCESS_TOKEN`이 있을 때만 다른 서버의 푸시를 릴레이합니다. 이 설정이 없으면 그 주소에서 404로 응답합니다. 다른 OneUptime 서버들이 푸시를 보낼 때 거치는 서버에서만 이 설정을 켜고, 그 주소에는 그 서버들만 접근할 수 있게 하세요.
 
@@ -130,12 +132,12 @@ Expo, 푸시 릴레이 또는 브라우저의 푸시 서비스를 통해 네트�
 
 푸시가 꺼져 있는 동안:
 
-- 어떤 프로젝트에서도 휴대폰이나 브라우저로 아무것도 푸시되지 않습니다.
-- 기기를 등록할 수 없습니다. 각 사용자의 **사용자 설정 > 알림 방법** 아래 **푸시 알림** 탭에는 푸시가 꺼져 있다고 표시되며, 온콜 규칙에서는 푸시 기기를 고를 수 없습니다.
+- 어떤 프로젝트에서도 휴대폰이나 브라우저로 아무것도 푸시되지 않습니다. [UnifiedPush](#unifiedpush를-사용한-에어갭-푸시)로 호출을 받는 휴대폰도 마찬가지입니다.
+- 기기를 등록할 수 없습니다. 각 사용자의 **사용자 설정 > 알림 방법** 아래 **푸시 알림** 탭에는 푸시가 꺼져 있다고 표시되며, ‘나에게 연락하는 방법’에서는 푸시 기기를 고를 수 없습니다.
 - 푸시 규칙을 통한 호출은 전송되지 않습니다. 해당 사용자의 온콜 로그에는 `Push notification not sent: Push notifications are turned off on this server.`라고 기록됩니다.
 - 온콜 준비 상태는 푸시 기기를 사용할 수 없는 것으로 계산하고, 대체 전송도 이를 건너뜁니다. 인증된 방법이 푸시 기기뿐인 사람은 연결 불가로 표시됩니다.
 
-휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다. Enterprise custom channels support both HTTP webhooks and native [MQTT brokers](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) for air-gapped mobile push delivery.
+휴대폰으로 계속 사람들에게 연락하려면 자체 앱이나 게이트웨이를 위한 [사용자 지정 채널](/docs/self-hosted/custom-notification-channels)을 추가하세요. 각 OneUptime 서버는 변경 후 10초 안에 스위치를 다시 읽습니다. 푸시를 다시 켜면 기기는 다음에 모바일 앱이 시작될 때, 또는 브라우저에서 다시 등록됩니다. Enterprise Edition의 사용자 지정 채널은 에어갭 환경에서 모바일 푸시를 전달할 수 있도록 HTTP 웹훅과 네이티브 [MQTT 브로커](/docs/self-hosted/custom-notification-channels#mqtt-브로커-전송)를 모두 지원합니다.
 
 ## 중요 온콜 경고(무음 모드 무시)
 
@@ -187,24 +189,34 @@ EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT=true npx expo prebuild
 @tab Android
 Android에는 공급업체 승인 단계가 없지만, 방해 금지 모드 우회는 앱 안의 요청이 아니라 시스템 화면에서 사용자가 허용합니다. 담당자가 설정을 켜면 앱이 **Settings > Notifications > Do Not Disturb access**를 열어 주고, 돌아오면 다시 확인합니다.
 
-두 가지 메커니즘이 작동하며, 서로 다른 경우를 다룹니다.
+1.8.0보다 새로운 버전에서는 앱이 중요 호출을 휴대폰의 알람 음량으로 **알람**처럼 재생합니다. 들리는지는 휴대폰을 어떻게 무음으로 했는지에 따라 달라집니다.
 
-- 모든 중요 알림 채널(`oncall_critical`과 알람 소리마다 있는 채널)은 `bypassDnd`를 요청합니다. 이는 방해 금지 모드를 다루며 위에서 설명한 접근이 필요합니다.
-- 이 채널들은 **알람** 오디오 스트림을 사용합니다. 벨소리만 음소거된 휴대폰에서도 들립니다. 이 부분에는 권한이 전혀 필요 없습니다.
+| 휴대폰 상태 | 대부분의 Android 휴대폰 | Samsung 휴대폰 |
+| --- | --- | --- |
+| 방해 금지 모드 또는 이를 켜는 모드 | 울림 | 휴대폰이 소리 상태이면 울림 |
+| 진동 또는 무음 | 울림 | 울리지 않음 |
+| 알람까지 무음으로 하는 방해 금지 모드 | 울리지 않을 수 있음 | 울리지 않을 수 있음 |
 
-Android는 채널을 처음 만들 때 그 설정을 고정하므로, 앱 업데이트로는 바꿀 수 없고 새 채널 ID를 배포해야만 바꿀 수 있습니다.
+- **Samsung**: 진동과 무음에서는 휴대폰이 알림 소리를 전혀 재생하지 않으므로 어떤 호출도 울리지 않습니다. 조용한 밤을 보내려면 소리 상태로 두고 방해 금지나 수면 같은 모드를 켜세요.
+- **방해 금지** 모드는 누군가 그 안에서 알람을 꺼 두지 않았다면 알람을 통과시킵니다. 알람이 꺼져 있어도, 휴대폰이 소리 상태이고 그 모드가 허용된 앱 목록을 따로 두지 않았다면 위에서 설명한 접근 권한으로 호출이 울립니다.
+
+앱의 설정 화면은 휴대폰의 무엇인가가 호출을 조용하게 만들 때 그 사실과 해결 방법을 알려 줍니다. 버전 1.8.0까지는 중요 호출이 방해 금지 모드만 뚫고 울리며, 진동과 무음에서는 어떤 휴대폰에서도 울리지 않습니다.
+
+이를 위해 서버를 업데이트할 필요는 없습니다. 서버는 전과 같이 알림 채널 `oncall_critical` 또는 선택한 알람의 채널을 지정하고, 앱은 그에 맞는 알람 채널로 호출을 재생합니다. Android는 채널을 처음 만들 때 채널의 소리를 고정하므로 업데이트는 새 채널을 추가하며, 담당자가 이전 채널에 골라 둔 중요도, 진동, 소리는 그대로 이어집니다.
 :::
 
-동작을 확인하려면 **사용자 설정 > 알림 방법 > 푸시 알림**에서 기기로 테스트 알림을 보내세요. 기기에서 중요 알림이 켜져 있으면 테스트도 중요 알림으로 보내집니다. 그러니 먼저 휴대폰을 무음으로 해 두면, 실제 호출이 닿을지 귀로 확인할 수 있습니다. 같은 목록에서 각 기기의 중요 알림이 켜져 있는지, 꺼져 있는 휴대폰이라면 켜는 방법을 확인할 수 있습니다.
+동작을 확인하려면 **사용자 설정 > 알림 방법 > 푸시 알림**에서 기기로 테스트 알림을 보내세요. 기기에서 중요 알림이 켜져 있으면 테스트도 중요 알림으로 보내집니다. 그러니 먼저 휴대폰을 밤에 하듯이 무음으로 해 두면, 실제 호출이 닿을지 귀로 확인할 수 있습니다. 같은 목록에서 각 기기의 중요 알림이 켜져 있는지, 꺼져 있는 휴대폰이라면 켜는 방법을 확인할 수 있습니다.
 
 ### 알람 소리 선택하기
 
 중요 호출은 담당자가 다른 소리를 고르지 않는 한 휴대폰 자체의 중요 알림 소리를 냅니다. 앱의 **Settings > Notifications > Alarm Sound**는 Critical On-Call Alerts를 켜면 나타나며, 사람을 깨우도록 만든 더 큰 알람 다섯 가지를 제공합니다. Klaxon, Siren, Digital alarm, Smoke alarm, 그리고 작게 시작해 점점 커지는 Rising alarm입니다. 각 알람은 고르기 전에 재생해 볼 수 있습니다. 선택은 기기에 속하며 `UserPush.criticalAlertSound`에 저장되고, 테스트 알림도 그 소리를 냅니다.
 
 - **iOS**: 호출이 소리를 지정하고, iOS는 같은 화면에서 고른 음량으로 무음 모드를 뚫고 앱의 소리를 재생합니다. 음량은 25%, 50%, 75%, 100% 중에서 고르며 기본값은 100%입니다. 음량은 `UserPush.criticalAlertVolume`에 저장됩니다.
-- **Android**: Android는 채널을 만들 때 채널의 소리를 고정하므로 알람마다 전용 알림 채널이 있습니다(`oncall_critical_klaxon`, `oncall_critical_siren` 등). 서버는 선택한 알람의 채널로 호출을 보내고, 소리는 휴대폰의 알람 음량으로 재생됩니다.
+- **Android**: Android는 채널을 만들 때 채널의 소리를 고정하므로 알람마다 전용 알림 채널이 있습니다. 서버는 선택한 알람의 채널(`oncall_critical_klaxon`, `oncall_critical_siren` 등)을 지정하고, 호출은 휴대폰의 알람 음량으로 재생됩니다.
 
 기기는 선택 기능을 제공하는 버전의 앱을 실행하기 전까지 시스템 소리를 유지하므로, 이전 앱에는 그 앱에 없는 알람이 보내지지 않습니다.
+
+Android의 1.8.0보다 새로운 버전에서는 Alarm Sound 아래의 **Ring Until Answered**가 담당자가 호출을 열거나 지울 때까지 중요 호출을 최대 10분 동안 계속 울립니다. 담당자가 켜기 전까지는 꺼져 있고, 선택은 휴대폰에 남으며, 서버는 이전과 똑같이 호출을 보냅니다. iOS는 호출 소리를 한 번만 냅니다.
 
 ### 인지될 때까지 호출 반복하기
 
@@ -231,7 +243,9 @@ Android는 채널을 처음 만들 때 그 설정을 고정하므로, 앱 업데
 - **그** 기기에서 스위치가 켜져 있는지 확인하세요. 설정은 기기별이며, 재설치나 처음부터 설정한 새 휴대폰은 새 기기 등록을 만듭니다(이전 휴대폰의 백업에서 설정한 휴대폰은 이전 휴대폰이 더 이상 알림을 받지 않게 되는 즉시, 앱에 있던 설정과 함께 이전 휴대폰의 등록을 이어받습니다)
 - **사용자 설정 > 나에게 연락하는 방법**에서 그 심각도의 온콜 규칙을 확인하세요. '일반'으로 설정된 푸시 규칙은 기기 스위치와 상관없이 휴대폰의 소리 설정을 따릅니다
 - **iOS**: 빌드에 Apple의 중요 알림 권한이 있는지(위 참고), 그리고 iOS Settings > Notifications > OneUptime On-Call에서 Critical Alerts가 허용되어 있는지 확인하세요
-- **Android**: Settings > Notifications > Do Not Disturb access에서 앱에 방해 금지 모드 접근 권한이 있는지 확인하세요
+- **Android**: OneUptime On-Call을 업데이트하세요. 버전 1.8.0까지는 진동이나 무음으로 설정된 휴대폰에서 앱 설정과 관계없이 중요 호출이 울리지 않습니다
+- **Samsung**: 휴대폰을 소리 상태로 두세요. 진동과 무음에서는 앱 설정과 관계없이 알림 소리를 전혀 재생하지 않습니다. 방해 금지나 수면 같은 모드는 밤을 조용하게 유지하면서 호출은 울리게 합니다
+- **Android**: Settings > Notifications > Do Not Disturb access에서 앱에 방해 금지 모드 접근 권한이 있는지, 그리고 방해 금지 모드와 이를 켜는 모든 모드에서 알람이 허용되어 있는지 확인하세요
 - **Android**: 알람 소리를 골랐다면 그 소리 전용 알림 채널도 방해 금지 모드를 무시하도록 허용되어야 합니다. 허용되지 않았다면 앱의 Alarm Sound 화면이 알려 줍니다
 - 설정 화면은 이 중 무엇이 빠졌는지 알려 줍니다. 앱이 마지막으로 요청한 것을 믿지 않고 OS에서 현재 상태를 다시 읽어 옵니다. 읽어 온 상태는 서버에도 알립니다
 
@@ -260,18 +274,28 @@ Expo는 모바일 앱이 기기에서 삭제되었거나 기기의 푸시 토큰
 
 서버 자체 푸시 알림이 더 이상 나가지 않으면 Admin Dashboard에 푸시가 실패한다고 표시됩니다. 푸시 릴레이, Expo Push 또는 Web Push가 거부했거나 연결할 수 없었던 경우입니다. Expo는 계속 푸시를 받아들이지만 배달 수신 확인에서 Apple이나 Google이 푸시 자격 증명을 거부했다고 알려 줄 때도 그렇게 표시됩니다. 언제부터인지, 어떤 응답이었는지 또는 무엇을 해야 하는지도 표시됩니다. 삭제된 앱으로 보낸 푸시처럼 기기 한 대만 거부한 푸시는 세지 않습니다. 푸시가 다시 나가면 정상 작동으로 표시됩니다. 단, 자격 증명이 거부된 뒤에는 그 종류의 휴대폰(iPhone 또는 Android)으로 보낸 푸시가 배달되었다고 수신 확인이 알려 줄 때, 즉 보낸 지 약 15분 뒤에야 정상 작동으로 표시됩니다. 확인하려면 테스트 푸시를 보내세요.
 
-## Air-Gapped Push with UnifiedPush
+## UnifiedPush를 사용한 에어갭 푸시
 
-Browser Web Push (VAPID) still delivers through browser vendor cloud push servers (`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, and `notify.windows.com`), so browser Web Push is not air-gapped.
+브라우저 Web Push(VAPID)는 여전히 브라우저 공급업체의 클라우드 푸시 서버(`fcm.googleapis.com`, `push.services.mozilla.com`, `web.push.apple.com`, `notify.windows.com`)를 거쳐 전달되므로, 브라우저 Web Push는 에어갭 방식이 아닙니다.
 
-For 100% air-gapped and de-Googled Android deployments without Google Play Services or outbound internet access, OneUptime supports UnifiedPush (`deviceType: "unifiedpush"`), backed by self-hosted distributors such as ntfy, NextPush, or an internal MQTT-to-UnifiedPush bridge:
+Google Play Services가 없거나 인터넷으로 나갈 수 없는 네트워크에 있는 Android 휴대폰은 대신 [UnifiedPush](https://unifiedpush.org)로 호출을 받을 수 있습니다. [ntfy](https://docs.ntfy.sh) 같은 푸시 앱이 휴대폰에서 Google 푸시 서비스의 역할을 합니다. 푸시 앱은 직접 운영하는 푸시 서버에 연결된 상태를 유지하고, OneUptime은 그 서버로 호출을 보냅니다. 휴대폰에는 1.8.0보다 새로운 버전의 OneUptime On-Call이 필요합니다.
 
-1. Deploy an internal UnifiedPush distributor (for example, self-hosted `ntfy`) inside your private network and install its distributor app on managed Android handsets.
-2. Enable private-network webhook egress (`webhooks.allowPrivateNetwork: true` in Helm or `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true` in Docker Compose) and configure `ssl.trustedCaBundle` / `TRUSTED_CA_CERTIFICATES_FILE` if your distributor uses an internal PKI certificate authority.
-3. Build and distribute the de-Googled Android variant of `OneUptime On-Call` (`EXPO_ANDROID_DEGOOGLED=true`, see `packages/MobileApp/RELEASING.md`). When Google Play Services / FCM is unavailable (or UnifiedPush is preferred), the mobile app discovers the installed UnifiedPush distributor, registers its endpoint with OneUptime, and encrypts payloads end-to-end with RFC 8291 (`aes128gcm`) so the distributor cannot read alert text in transit.
-4. Incoming decrypted UnifiedPush pages trigger the same local Android critical notification channels and Acknowledge / Escalate actions as Expo Push. If a distributor returns HTTP `404` or `410`, OneUptime automatically marks the stale device as not receiving notifications while keeping its on-call rules intact.
+:::steps
+1. OneUptime과 휴대폰이 모두 닿을 수 있는 곳에서 자체 호스팅한 `ntfy` 같은 푸시 서버를 실행하세요. 한꺼번에 많은 호출을 받을 수 있도록 `visitor-request-limit-exempt-hosts`에 OneUptime 서버를 적으세요.
+2. `ntfy` 서버의 접근을 제한했다면, UnifiedPush에 쓰는 토픽에는 누구나 쓸 수 있게 하세요: `ntfy access '*' 'up*' write-only`. 그 토픽을 읽을 수 있는 휴대폰용 사용자를 추가하세요: `ntfy user add phones`와 `ntfy access phones 'up*' read-only`.
+3. 푸시 서버의 주소가 사설 주소라면 OneUptime이 그곳으로 보내도록 허용하세요. Helm에서는 `webhooks.allowPrivateNetwork: true`, Docker Compose에서는 `ALLOW_PRIVATE_NETWORK_WEBHOOKS=true`입니다. 인증서를 자체 인증 기관이 서명했다면 `ssl.trustedCaBundle` 또는 `TRUSTED_CA_CERTIFICATES_FILE`도 설정하세요.
+4. 휴대폰마다 `ntfy` 앱을 설치하고 한 번 여세요. 앱 설정에서 내 서버를 기본 서버로 지정하고, 접근을 제한했다면 사용자도 추가하세요. 이 앱의 배터리 최적화를 끄세요.
+5. OneUptime On-Call을 설치하고 로그인한 뒤 알림을 허용하세요. Google 푸시 서비스가 없는 휴대폰에서는 앱이 스스로 푸시 앱에 등록합니다. Google 푸시 서비스가 있지만 연결할 수 없는 휴대폰에는 Google 없이 빌드한 앱이 필요합니다: `EXPO_ANDROID_DEGOOGLED=true`, `packages/MobileApp/RELEASING.md`를 참고하세요.
+6. 앱을 닫고 **사용자 설정 > 알림 방법 > 푸시 알림**에서 **테스트 알림**으로 휴대폰에 테스트를 보내세요.
+:::
 
-For environments that prohibit cross-platform mobile runtimes altogether, pair Enterprise [Custom Notification Channels](/docs/self-hosted/custom-notification-channels#mqtt-broker-transport) over MQTT with the pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion), or use an internal [SMS and Call Gateway](/docs/self-hosted/sms-and-call-gateway).
+호출은 Google을 거칠 때와 똑같이 표시되고 울리며, 중요 알림과 확인 및 에스컬레이션 버튼도 그대로 쓸 수 있습니다. 19.0.0까지의 OneUptime 서버는 호출을 버튼 없는 일반 알림으로 보냅니다. 다시 시작한 휴대폰은 한 번 잠금을 풀 때까지 호출을 받지 못합니다.
+
+모든 호출은 받는 휴대폰용으로 암호화되므로(RFC 8291, `aes128gcm`) 푸시 서버와 푸시 앱은 내용을 읽을 수 없습니다. OneUptime은 VAPID 키를 보내지 않으므로, 이 키를 요구하는 푸시 서버는 쓸 수 없습니다.
+
+푸시 서버가 HTTP `404` 또는 `410`으로 응답하면 OneUptime은 그 기기를 알림을 받지 않는 기기로 표시하고 온콜 규칙은 그대로 둡니다. 푸시 앱이 삭제되거나 휴대폰의 등록을 끝내면, 호출이 더 이상 도착하지 않는다는 것과 무엇을 해야 하는지 알려 주는 알림이 휴대폰에 표시됩니다.
+
+크로스 플랫폼 모바일 런타임을 아예 금지하는 환경에서는 MQTT를 쓰는 Enterprise Edition의 [사용자 지정 알림 채널](/docs/self-hosted/custom-notification-channels#mqtt-브로커-전송)을 순수 Kotlin [Android MQTT On-Call Companion 템플릿](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion)과 함께 사용하거나, 내부 [SMS 및 통화 게이트웨이](/docs/self-hosted/sms-and-call-gateway)를 사용하세요.
 
 ## 다음 단계
 

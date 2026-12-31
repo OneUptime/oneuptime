@@ -27,17 +27,18 @@ http.workspace = true
 icu_properties.workspace = true
 minijinja.workspace = true
 moka.workspace = true
-ou-admin = { version = "19.0.0", path = "../ou-admin" }
-ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api" }
+ou-admin = { version = "19.1.0", path = "../ou-admin" }
+ou-analytics-api = { version = "19.1.0", path = "../ou-analytics-api" }
 ou-auth.workspace = true
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-config.workspace = true
+ou-crypto.workspace = true
 ou-db-pg.workspace = true
-ou-domain-platform = { version = "19.0.0", path = "../ou-domain-platform" }
+ou-domain-platform = { version = "19.1.0", path = "../ou-domain-platform" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
-ou-notifications = { version = "19.0.0", path = "../ou-notifications" }
+ou-notifications = { version = "19.1.0", path = "../ou-notifications" }
 ou-runtime.workspace = true
 ou-schema-ir.workspace = true
 ou-security.workspace = true

@@ -20,6 +20,9 @@ const path = require("path");
 const { createConfig } = require("../../../Common/UI/esbuild-config.js");
 const esbuild = require("../../../Common/node_modules/esbuild");
 const ejs = require("../../../Common/node_modules/ejs");
+const {
+  buildPublicDashboard,
+} = require("../../SuiteHelpers/FixtureLocalesBuild.js");
 const { serveInterSubset } = require("../../SuiteHelpers/InterSubsets.js");
 
 const repository = path.resolve(__dirname, "../../../..");
@@ -241,7 +244,11 @@ async function main() {
 
   await Promise.all(
     Object.keys(APPS).map((prefix) => {
-      return esbuild.build(buildConfig(prefix, APPS[prefix]));
+      const config = buildConfig(prefix, APPS[prefix]);
+
+      return prefix === "public-dashboard"
+        ? buildPublicDashboard(config)
+        : esbuild.build(config);
     }),
   );
 

@@ -146,7 +146,7 @@ Activez **Activé** en haut du **Constructeur**.
 
 Les **En-têtes de la requête** du bloc API :
 
-```json title="Request Headers"
+```json title="En-têtes de la requête"
 {
   "Authorization": "Bearer {{global.variables.AGENT_KILL_TOKEN}}",
   "Content-Type": "application/json"
@@ -155,7 +155,7 @@ Les **En-têtes de la requête** du bloc API :
 
 Son **Corps de la requête** :
 
-```json title="Request Body"
+```json title="Corps de la requête"
 {
   "source": "oneuptime-circuit-breaker",
   "alertId": "{{local.components.alert-on-create-1.returnValues.model._id}}",

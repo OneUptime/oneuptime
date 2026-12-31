@@ -33,25 +33,27 @@ flowchart TB
 :::steps
 ### Åpne dashbordimporten
 
-Åpne **Produkter → Dashbord**, og deretter **Flere alternativer → Import from Grafana or Datadog**.
+Åpne **Produkter → Dashbord**, og deretter **Flere alternativer → Importer fra Grafana eller Datadog**.
 
 ### Lim inn dashbordet
 
-Kopier JSON-modellen fra dashbordets innstillinger i Grafana. Eksporter dashbordets JSON i Datadog. Lim det inn, eller velg **Upload a File**, og velg deretter **Forhåndsvisning**.
+Kopier JSON-modellen fra dashbordets innstillinger i Grafana. Eksporter dashbordets JSON i Datadog. Lim det inn, eller velg **Last opp en fil**, og velg deretter **Forhåndsvisning**.
 
 ### Opprett dashbordet
 
 Sjekk hva hvert panel og hver variabel blir til, gi dashbordet et navn, og velg **Opprett dashbord**. Det nye dashbordet åpnes.
 :::
 
-PromQL fra Grafana beholdes slik den er skrevet: OneUptime fyller inn `$__interval`, `$__rate_interval` og `$__range` slik Grafana gjør, og en variabel på All passer med alle verdier. En Datadog-spørring blir PromQL over målingene Datadog Agent har sendt: `avg:system.cpu.user{host:web-1}` leser `system_cpu_user{resource_host_name="web-1"}`, og `.as_count()` gjør en telling som Agent sendte som en rate, tilbake til antallet som ble talt i hvert intervall. En Datadog-widget som lister opp logger, blir en **Loggstrøm**, og en tidsserie som teller dem, et **Loggdiagram**, begge over loggene Datadog Agent har sendt og filtrert med Datadogs søk.
+PromQL fra Grafana beholdes slik den er skrevet: OneUptime fyller inn `$__interval`, `$__rate_interval` og `$__range` slik Grafana gjør, og en variabel på All passer med alle verdier. Fra 19.1.0 følger `$__rate_interval` hvor ofte en måling sendes, noe Grafana må få vite: Den ser minst ett minutt tilbake for en måling som sendes hvert 15. sekund, og minst fire minutter for en som sendes én gang i minuttet.
+
+En Datadog-spørring blir PromQL over målingene Datadog Agent har sendt: `avg:system.cpu.user{host:web-1}` leser `system_cpu_user{resource_host_name="web-1"}`, og `.as_count()` gjør en telling som Agent sendte som en rate, tilbake til antallet som ble talt i hvert intervall. En Datadog-widget som lister opp logger, blir en **Loggstrøm**, og en tidsserie som teller dem, et **Loggdiagram**, begge over loggene Datadog Agent har sendt og filtrert med Datadogs søk.
 
 ## Importer varslingsregler
 
 :::steps
 ### Åpne varslingsimporten
 
-Åpne **Produkter → Monitorer**, og deretter **Flere alternativer → Import Alerts**.
+Åpne **Produkter → Monitorer**, og deretter **Flere alternativer → Importer varsler**.
 
 ### Lim inn reglene
 
@@ -59,10 +61,10 @@ Lim inn en Prometheus-regelfil eller en PrometheusRule-ressurs, Grafanas eksport
 
 ### Opprett monitorene
 
-Fjern haken for regler du ikke vil ha, velg under **When a rule fires** hva en regel som utløses åpner, og velg **Opprett monitorer**.
+Fjern haken for regler du ikke vil ha, velg under **Når en regel utløses** hva en regel som utløses åpner, og velg **Opprett monitorer**.
 :::
 
-Hver regel blir en Metrics-monitor med én PromQL-spørring, regelens betingelse og tidsvinduet dens. Den åpner et varsel, eller en hendelse, for hver serie som går over grensen, og løser det når serien er tilbake. Tittel og beskrivelse kommer fra regelens sammendrag eller melding, med seriens etiketter fylt inn.
+Hver regel blir en Metrics-monitor med én PromQL-spørring, regelens betingelse og tidsvinduet dens. Den åpner et varsel, eller en hendelse, for hver serie som går over grensen, og løser det når serien er tilbake. Tittel og beskrivelse kommer fra regelens sammendrag eller melding, med seriens etiketter fylt inn. I en Grafana-regel blir `$__rate_interval` til `240s`, som er langt nok for en måling som sendes én gang i minuttet.
 
 En avviks- eller prognosemonitor fra Datadog blir en Metrics-monitor med OneUptimes betingelse for avvik eller prognoser, og en loggmonitor fra Datadog en Logs-monitor som teller loggene søket dens treffer.
 
@@ -70,15 +72,15 @@ En avviks- eller prognosemonitor fra Datadog blir en Metrics-monitor med OneUpti
 
 | Status | Hva den betyr |
 | --- | --- |
-| **Converted exactly** | Det leser de samme dataene og viser dem på samme måte. |
-| **Converted approximately** | Det opprettes, og notatene sier hva som er annerledes. |
-| **Not converted** | Ingenting opprettes for det, og notatene sier hvorfor. |
+| **Gjort om nøyaktig** | Det leser de samme dataene og viser dem på samme måte. |
+| **Gjort om omtrentlig** | Det opprettes, og notatene sier hva som er annerledes. |
+| **Ikke gjort om** | Ingenting opprettes for det, og notatene sier hvorfor. |
 
 Opptaksregler, varslingsregler fra Prometheus og Grafana over logger, Datadog-widgets som leser traces eller hendelser, Datadogs monitorer for uteliggere og endringer og dens monitorer for alt annet enn målinger og logger gjøres ikke om.
 
 ## Gjør om en spørring med OneUptime AI
 
-En spørring som ingen regel gjør om, viser **Convert with OneUptime AI**, som krever at AI er slått på for prosjektet. Bare den spørringen, med navnene på dashbordets variabler, sendes til prosjektets [LLM-leverandør](/docs/ai/llm-provider). Svaret kontrolleres som enhver spørring og vises til deg: velg **Use This Query** for å bruke det. Ingenting opprettes før du oppretter dashbordet eller monitorene.
+En spørring som ingen regel gjør om, viser **Gjør om med OneUptime AI**, som krever at AI er slått på for prosjektet. Bare den spørringen, med navnene på dashbordets variabler, sendes til prosjektets [LLM-leverandør](/docs/ai/llm-provider). Svaret kontrolleres som enhver spørring og vises til deg: velg **Bruk denne spørringen** for å bruke det. Ingenting opprettes før du oppretter dashbordet eller monitorene.
 
 ## Neste steg
 

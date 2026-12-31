@@ -100,7 +100,7 @@ impl IrcTlsConnector for KitIrcTlsConnector {
 }
 
 /// Validated settings for `irc-send-message-to-channel`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct IrcSettings {
     /// Hostname or IP address (IPv6 brackets stripped).
     pub host: String,
@@ -122,6 +122,32 @@ pub struct IrcSettings {
     pub sasl: Option<(String, String)>,
     /// The message as typed. The session cuts it into lines.
     pub text: String,
+}
+
+impl std::fmt::Debug for IrcSettings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IrcSettings")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("use_tls", &self.use_tls)
+            .field("nickname", &self.nickname)
+            .field("target", &self.target)
+            .field("join_channel", &self.join_channel)
+            .field(
+                "channel_key",
+                &self.channel_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "server_password",
+                &self.server_password.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field(
+                "sasl",
+                &self.sasl.as_ref().map(|(user, _)| (user, "[REDACTED]")),
+            )
+            .field("text_len", &self.text.len())
+            .finish()
+    }
 }
 
 /// Runs `irc-send-message-to-channel`.
@@ -1006,6 +1032,29 @@ mod tests {
             transcripts.iter().any(|l| l == "PRIVMSG #ops :5"),
             "{transcripts:?}"
         );
+
+        // R5-EGRESS-005: IrcSettings Debug output redacts credentials.
+        let secret_settings = IrcSettings {
+            host: "irc.example.org".to_string(),
+            port: 6697,
+            use_tls: true,
+            nickname: "OneUptime".to_string(),
+            target: "#ops".to_string(),
+            join_channel: true,
+            channel_key: Some("SUPER_SECRET_CHAN_KEY".to_string()),
+            server_password: Some("SUPER_SECRET_SERVER_PW".to_string()),
+            sasl: Some(("botuser".to_string(), "SUPER_SECRET_SASL_PW".to_string())),
+            text: "hello".to_string(),
+        };
+        let debug_text = format!("{secret_settings:?}");
+        for leaked in [
+            "SUPER_SECRET_CHAN_KEY",
+            "SUPER_SECRET_SERVER_PW",
+            "SUPER_SECRET_SASL_PW",
+        ] {
+            assert!(!debug_text.contains(leaked), "{debug_text}");
+        }
+        assert!(debug_text.contains("[REDACTED]"), "{debug_text}");
         Ok(())
     }
 }

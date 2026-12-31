@@ -32,6 +32,31 @@ fn oneuptime_binary_check_config_and_error_exit() -> Result<(), Box<dyn std::err
     Ok(())
 }
 
+/// The docs have people run it in the probe's container, whose image has no nslookup (#22068).
+#[test]
+fn lookup_prints_the_addresses_of_a_name_and_fails_without_any(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let look_up = |name: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+            .args(["lookup", name])
+            // It reads no setting, so one that stops the probe does not matter.
+            .env("PROBE_KEY_FILE", "/nonexistent/secret-file-path")
+            .output()
+    };
+
+    let found = look_up("localhost")?;
+    assert!(found.status.success());
+    assert!(String::from_utf8(found.stdout)?
+        .lines()
+        .any(|line| ["127.0.0.1", "::1"].contains(&line)));
+
+    let none = look_up(&"a".repeat(64))?;
+    assert_eq!(none.status.code(), Some(1));
+    assert!(none.stdout.is_empty());
+    assert!(String::from_utf8(none.stderr)?.contains(" has no address: "));
+    Ok(())
+}
+
 /// Docker and Kubernetes keep each line as it is printed, and the doctor reads it there: its
 /// level is a word of its own, and as JSON it names the process.
 #[test]
@@ -120,9 +145,7 @@ fn a_setting_of_the_env_file_is_one_of_the_environment() -> Result<(), Box<dyn s
 #[test]
 fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn std::error::Error>> {
     let bin = env!("CARGO_BIN_EXE_oneuptime");
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port().to_string();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let mut child = std::process::Command::new(bin)
         .args(["--role", "home", "--port", &port])
         .env("BIND_HOST", "127.0.0.1")
@@ -176,9 +199,7 @@ fn oneuptime_binary_home_role_stops_cleanly_on_sigterm() -> Result<(), Box<dyn s
 #[test]
 fn a_server_answers_and_stops_while_nobody_reads_its_log() -> Result<(), Box<dyn std::error::Error>>
 {
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?;
     let mut server = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"));
     server
         .args(["--role", "home", "--port", &port.to_string()])
@@ -241,9 +262,7 @@ async fn a_pooler_that_keeps_no_prepared_statements_is_named_with_what_to_set(
     }
 
     // The server says so at once, and goes on trying.
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port().to_string();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let mut server = tokio::process::Command::new(bin)
         .args(["--role", "all", "--port", &port])
         .envs(settings)
@@ -350,9 +369,7 @@ async fn line_of_a_server(
 ) -> Result<String, ou_tls::testing::TestError> {
     use tokio::io::{AsyncBufReadExt, BufReader};
 
-    let free = std::net::TcpListener::bind("127.0.0.1:0")?;
-    let port = free.local_addr()?.port().to_string();
-    drop(free);
+    let port = ou_runtime::testing::port_of_its_own()?.to_string();
     let mut server = tokio::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
         .args(["--role", "all", "--port", &port])
         .envs(settings.iter().cloned())
@@ -482,6 +499,37 @@ fn oracle_listener(kind: u8, words: &str) -> std::io::Result<u16> {
         std::io::copy(&mut client, &mut std::io::sink())
     });
     Ok(port)
+}
+
+/// The server gives memory back a second after it was last used, on a thread of its own, and a
+/// helper process of it does so at once: the allocator says so as the program ends.
+#[cfg(target_os = "linux")]
+#[test]
+fn memory_goes_back_after_a_second_or_at_once() -> Result<(), Box<dyn std::error::Error>> {
+    let (name, at_once) = ou_runtime::helper_process::HANDS_MEMORY_BACK_AT_ONCE;
+    let and_say_so = "stats_print:true";
+    for (settings, says) in [
+        (
+            and_say_so.to_string(),
+            ["opt.background_thread: true", "opt.dirty_decay_ms: 1000 "],
+        ),
+        (
+            format!("{at_once},{and_say_so}"),
+            ["opt.retain: false", "opt.dirty_decay_ms: 0 "],
+        ),
+    ] {
+        let ended = std::process::Command::new(env!("CARGO_BIN_EXE_oneuptime"))
+            .arg("--version")
+            .env(name, settings)
+            .output()?;
+        let said = String::from_utf8(ended.stderr)?;
+        for setting in says {
+            assert!(said.contains(setting), "no {setting:?} in {said}");
+        }
+        // It names each setting that it does not know, or not this value of.
+        assert!(!said.contains("<jemalloc>:"), "{said}");
+    }
+    Ok(())
 }
 
 /// The server starts its own binary again to read an Oracle database, and connects to its hosts

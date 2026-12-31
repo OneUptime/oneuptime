@@ -31,6 +31,7 @@ import SecurityEventConnectionsTable, {
   SECURITY_EVENT_CONNECTION_FORM_SELECT,
   getConnectionProviderDetailParts,
   getConnectorProviderHelpTopics,
+  hasConnectionCredentials,
   securityEventConnectionsHelpMarkdown,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/SecurityEvents/SecurityEventConnectionsTable";
 import readHelpDocument, {
@@ -83,6 +84,7 @@ import {
   getColumnsFoldedInto,
   getDrawnTableColumns,
 } from "../../../UI/Components/Table/FoldedColumns";
+import { TableFitStep } from "../../../UI/Components/Table/TableFit";
 import {
   TABLE_SHRINKABLE_ATTRIBUTE,
   TABLE_VALUE_ATTRIBUTE,
@@ -527,6 +529,17 @@ function mockTransport(): void {
     .spyOn(ModelAPI, "getList")
     .mockResolvedValue({ data: [], count: 0, skip: 0, limit: 20 });
   jest.spyOn(ModelAPI, "getItem").mockResolvedValue(connection());
+  // What a form about AWS reads of the project's role (#14913).
+  jest.spyOn(API, "get").mockResolvedValue(
+    new HTTPResponse(
+      200,
+      {
+        isServerIdentityAllowed: false,
+        externalId: "oneuptime-4f1c8e2ab7d94c06",
+      },
+      {},
+    ),
+  );
   jest
     .spyOn(API, "post")
     .mockResolvedValue(
@@ -736,17 +749,14 @@ describe("SecurityEventConnectionsTable", () => {
     expect(lastPolled.showTitleWhenFolded).toBe(true);
 
     // Where the rows fit, every column is drawn as it is.
-    expect(titles(getDrawnTableColumns(columns, false).columns)).toEqual([
-      "Name",
-      "Health",
-      "Last Polled",
-      "Last Event Imported",
-    ]);
+    expect(
+      titles(getDrawnTableColumns(columns, TableFitStep.Rows).columns),
+    ).toEqual(["Name", "Health", "Last Polled", "Last Event Imported"]);
 
     // Where they do not, Last Polled is under Last Event Imported.
     const folded: DrawnTableColumns<BaseModel> = getDrawnTableColumns(
       columns,
-      true,
+      TableFitStep.Folded,
     );
     expect(folded.areColumnsFolded).toBe(true);
     expect(titles(folded.columns)).toEqual([
@@ -767,12 +777,9 @@ describe("SecurityEventConnectionsTable", () => {
     ).toEqual([[], [], ["Last Polled"]]);
 
     // A phone's card has the room: Last Polled is a field of it again.
-    expect(titles(getDrawnTableColumns(columns, true, true).columns)).toEqual([
-      "Name",
-      "Health",
-      "Last Polled",
-      "Last Event Imported",
-    ]);
+    expect(
+      titles(getDrawnTableColumns(columns, TableFitStep.Cards).columns),
+    ).toEqual(["Name", "Health", "Last Polled", "Last Event Imported"]);
   });
 
   /*
@@ -2912,6 +2919,85 @@ describe("connection health vocabulary", () => {
     expect(connectorHealth(item, NOW)).toBe("Poll overdue");
     item.isEnabled = false;
     expect(connectorHealth(item, NOW)).toBe("Schedule paused");
+  });
+});
+
+/*
+ * An AWS connection that signs in as the server OneUptime runs on keeps no
+ * credentials (#14913), so its row offers none to replace.
+ */
+describe("an AWS connection's row (#14913)", () => {
+  const AWS_ID: string = "88888888-8888-4888-8888-888888888888";
+
+  function awsConnection(config: JSONObject): SecurityEventConnection {
+    return connection({
+      _id: AWS_ID,
+      name: "Org Security Hub",
+      provider: SecurityEventConnectorProvider.AwsSecurityHub,
+      config,
+    });
+  }
+
+  beforeEach((): void => {
+    mockRows.clear();
+    mockTableProps.clear();
+    mockIsMobile = false;
+    mockTransport();
+  });
+
+  afterEach((): void => {
+    cleanup();
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ["an access key", { region: "us-east-1", accessKeyId: "AKIASYNTHETIC" }],
+    [
+      "an access key it says it has",
+      {
+        region: "us-east-1",
+        authMethod: "access-key",
+        accessKeyId: "AKIASYNTHETIC",
+      },
+    ],
+  ] as Array<[string, JSONObject]>)(
+    "with %s, offers Update credentials",
+    (_name: string, config: JSONObject): void => {
+      expect(hasConnectionCredentials(awsConnection(config))).toBe(true);
+      renderTable([awsConnection(config)]);
+      expect(menuItemTitles(openRowMenu(row("Org Security Hub")))).toEqual([
+        "Run now",
+        "Diagnostics",
+        "Edit",
+        "Update credentials",
+      ]);
+    },
+  );
+
+  test("as the server, offers no credentials to update", (): void => {
+    const config: JSONObject = {
+      region: "us-east-1",
+      authMethod: "server-identity",
+      roleArn: "arn:aws:iam::123456789012:role/OneUptimeSecurityHub",
+    };
+    expect(hasConnectionCredentials(awsConnection(config))).toBe(false);
+    renderTable([awsConnection(config)]);
+    expect(menuItemTitles(openRowMenu(row("Org Security Hub")))).toEqual([
+      "Run now",
+      "Diagnostics",
+      "Edit",
+    ]);
+  });
+
+  test("a product OneUptime does not know any more still offers them", (): void => {
+    expect(
+      hasConnectionCredentials(
+        connection({
+          provider: "retired" as SecurityEventConnectorProvider,
+          config: {},
+        }),
+      ),
+    ).toBe(true);
   });
 });
 

@@ -519,8 +519,10 @@ async fn a_level_pages_its_people_its_teams_and_who_is_next_in_rotation() -> Tes
                 override_user_id: THIRD.to_string(),
                 route_alerts_to_user_id: None,
                 on_call_duty_policy_id: Some(POLICY.to_string()),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: t0() - Duration::hours(1),
                 ends_at: t0() + Duration::hours(1),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -624,8 +626,10 @@ async fn a_page_waits_for_a_schedule_s_hours_and_not_for_its_person() -> TestRes
                 override_user_id: MEMBER.to_string(),
                 route_alerts_to_user_id: None,
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 starts_at: t0() - Duration::hours(2),
                 ends_at: t0() + Duration::hours(46),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -670,6 +674,137 @@ async fn a_page_waits_for_a_schedule_s_hours_and_not_for_its_person() -> TestRes
     w.clock.set(nine);
     let woken = engine.wake_waiting_execution(&last_night.id).await?;
     assert_eq!(woken.paged_user_ids, [MEMBER]);
+    Ok(())
+}
+
+/// #16273. MEMBER is on call in two schedules, and THIRD covers for them in the second alone. The
+/// first level pages MEMBER as ever, and the second one THIRD, and says for whom. Whoever a level
+/// names, or a team brings, is paged through no schedule: MEMBER, in the third.
+async fn a_cover_on_one_schedule_is_paged_there_and_nowhere_else() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    let second = "33333333-3333-4333-8333-333333333306";
+    active_hours_schedule(&w, second, &[MEMBER, ADMIN], 9, 17).await?;
+    w.schedule(&[MEMBER, ADMIN]).await?;
+    w.store
+        .upsert_team(TeamRecord {
+            id: TEAM.to_string(),
+            project_id: PROJ.to_string(),
+            name: "Payments".to_string(),
+            member_user_ids: vec![MEMBER.to_string(), VIEWER.to_string()],
+            created_at: t0(),
+        })
+        .await?;
+    level_of(&w, RULE_1, 1, &[], &[], &[SCHEDULE], &[]).await?;
+    level_of(&w, RULE_2, 2, &[], &[], &[second], &[]).await?;
+    level_of(&w, RULE_3, 3, &[MEMBER], &[TEAM], &[], &[]).await?;
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "45454545-4545-4545-8545-454545454503".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: MEMBER.to_string(),
+                route_alerts_to_user_id: Some(THIRD.to_string()),
+                on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: Some(second.to_string()),
+                starts_at: t0() - Duration::hours(1),
+                ends_at: t0() + Duration::hours(2),
+                cover_is_no_member: false,
+            },
+        })
+        .await?;
+
+    let run = w.start(INCIDENT).await?;
+    let mut paged = vec![w
+        .pages(&run.id)
+        .await?
+        .into_iter()
+        .map(|page| page.user_id)
+        .collect::<Vec<_>>()];
+    for _ in 0..2 {
+        w.clock.advance(Duration::minutes(11));
+        let engine = &w.state.escalation_engine;
+        let mut level = engine.advance_execution(&run.id, None, false).await?;
+        level.paged_user_ids.sort();
+        paged.push(level.paged_user_ids);
+    }
+    assert_eq!(
+        paged,
+        [vec![MEMBER], vec![THIRD], vec![MEMBER, VIEWER]],
+        "level by level"
+    );
+    // Whom each line of a schedule names, and whom they cover for.
+    let mut lines: Vec<_> = w
+        .store
+        .list_execution_log_timelines(&run.id)
+        .await?
+        .into_iter()
+        .filter(|line| line.schedule_id.is_some())
+        .map(|line| {
+            (
+                line.escalation_rule_order,
+                line.schedule_id,
+                line.alerted_user_id,
+                line.overrided_by_user_id,
+            )
+        })
+        .collect();
+    lines.sort();
+    let id = |id: &str| Some(id.to_string());
+    assert_eq!(
+        lines,
+        [
+            (Some(1), id(SCHEDULE), id(MEMBER), None),
+            (Some(2), id(second), id(THIRD), id(MEMBER)),
+        ]
+    );
+    Ok(())
+}
+
+/// Whoever a schedule's own override takes off call is passed over in that schedule alone. Next in
+/// the rotation is told the same way (#16273).
+async fn somebody_away_from_one_schedule_is_passed_over_there_alone() -> TestResult {
+    let w = world().await?;
+    w.policy(0).await?;
+    let second = "33333333-3333-4333-8333-333333333306";
+    active_hours_schedule(&w, second, &[MEMBER, ADMIN, VIEWER], 9, 17).await?;
+    w.schedule(&[MEMBER, ADMIN, VIEWER]).await?;
+    level_of(&w, RULE_1, 1, &[], &[], &[SCHEDULE], &[SCHEDULE]).await?;
+    level_of(&w, RULE_2, 2, &[], &[], &[second], &[second]).await?;
+    w.store
+        .upsert_override(StoredUserOverride {
+            id: "45454545-4545-4545-8545-454545454504".to_string(),
+            project_id: PROJ.to_string(),
+            record: UserOverrideRecord {
+                override_user_id: MEMBER.to_string(),
+                route_alerts_to_user_id: None,
+                on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: Some(second.to_string()),
+                starts_at: t0() - Duration::hours(1),
+                ends_at: t0() + Duration::days(20),
+                cover_is_no_member: false,
+            },
+        })
+        .await?;
+    let run = w.start(INCIDENT).await?;
+    let mut paged = vec![w
+        .pages(&run.id)
+        .await?
+        .into_iter()
+        .map(|page| page.user_id)
+        .collect::<Vec<_>>()];
+    w.clock.advance(Duration::minutes(11));
+    let engine = &w.state.escalation_engine;
+    paged.push(
+        engine
+            .advance_execution(&run.id, None, false)
+            .await?
+            .paged_user_ids,
+    );
+    for level in &mut paged {
+        level.sort();
+    }
+    assert_eq!(paged, [[ADMIN, MEMBER], [ADMIN, VIEWER]], "level by level");
     Ok(())
 }
 
@@ -1430,6 +1565,8 @@ ou_domain_incidents::twin_tests!(
     a_level_pages_its_people_its_teams_and_who_is_next_in_rotation,
     a_run_waits_for_the_first_schedule_to_begin_its_hours,
     a_page_waits_for_a_schedule_s_hours_and_not_for_its_person,
+    a_cover_on_one_schedule_is_paged_there_and_nowhere_else,
+    somebody_away_from_one_schedule_is_passed_over_there_alone,
     a_page_in_the_second_before_a_layer_takes_over_reaches_somebody,
     the_schedule_reads_refuse_a_range_or_schedule_they_cannot_read,
     the_engine_answers_a_run_policy_or_page_it_cannot_find,

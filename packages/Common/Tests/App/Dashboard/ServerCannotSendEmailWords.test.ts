@@ -5,7 +5,8 @@ import { SERVER_EMAIL_COPY } from "../../../../App/FeatureSet/Dashboard/src/Util
 import { SERVER_SENDING_ALERT_COPY } from "../../../UI/Components/ServerSending/ServerSendingTopAlert";
 import { SERVER_EMAIL_NOT_SET_UP_MESSAGE } from "../../../Types/ServerSending/ServerSendingWords";
 import { PluralTemplate } from "../../../Types/Translator";
-import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
+import { JOIN_WITHOUT_INVITATION_COPY } from "../../../UI/Components/InvitationLink/JoinWithoutInvitation";
 import { INVITATION_EMAIL_NOT_SENT_COPY } from "../../../UI/Components/InvitationLink/InvitationEmailNotSentPill";
 import { RESEND_INVITATION_COPY } from "../../../UI/Components/InvitationLink/ResendInvitation";
 
@@ -78,8 +79,10 @@ const DASHBOARD_SENTENCES: Array<string> = [
   SERVER_EMAIL_COPY.createMonitorDescriptionForAdmin,
   SERVER_EMAIL_COPY.onCallStepDescription,
   SERVER_EMAIL_COPY.onCallStepDescriptionForAdmin,
-  SERVER_EMAIL_COPY.inviteEmailDescription,
-  SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin,
+  INVITATION_LINK_COPY.inviteDescription,
+  INVITATION_LINK_COPY.inviteDescriptionForAdmin,
+  // The same where people join without an invitation (#14611).
+  ...Object.values(JOIN_WITHOUT_INVITATION_COPY),
   SERVER_EMAIL_COPY.invitedPill,
   SERVER_EMAIL_COPY.invitationLinkTitle,
   SERVER_EMAIL_COPY.invitationLinkDescription,
@@ -220,6 +223,7 @@ describe("in every language", () => {
   test.each([
     ...BANNER_SENTENCES,
     ...ADMIN_INVITE_SENTENCES,
+    ...Object.values(JOIN_WITHOUT_INVITATION_COPY),
     ...ADMIN_PENDING_ROW_SENTENCES,
   ])("the Admin Dashboard says %p in every language", (sentence: string) => {
     expect(ADMIN_LOCALES["en"]![sentence]).toBe(sentence);
@@ -270,7 +274,8 @@ describe("the words", () => {
     for (const forOthers of [
       SERVER_EMAIL_COPY.createMonitorDescription,
       SERVER_EMAIL_COPY.onCallStepDescription,
-      SERVER_EMAIL_COPY.inviteEmailDescription,
+      INVITATION_LINK_COPY.inviteDescription,
+      JOIN_WITHOUT_INVITATION_COPY.joinWithoutEmailDescription,
     ]) {
       expect(forOthers).toContain("server's admin");
       expect(forOthers).not.toContain("Admin Dashboard");
@@ -278,10 +283,10 @@ describe("the words", () => {
   });
 
   test("an invitation is still created, and the dialog says so before Invite is pressed", () => {
-    expect(SERVER_EMAIL_COPY.inviteEmailDescription).toContain(
+    expect(INVITATION_LINK_COPY.inviteDescription).toContain(
       "The invitation is still created",
     );
-    expect(SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin).toContain(
+    expect(INVITATION_LINK_COPY.inviteDescriptionForAdmin).toContain(
       "you get a link to send them yourself",
     );
   });
@@ -325,10 +330,6 @@ describe("where the pages say them", () => {
 
   test.each([
     [["Pages", "Monitor", "Create.tsx"], "createMonitorDescription"],
-    [["Pages", "Users", "Index.tsx"], "inviteEmailDescription"],
-    [["Pages", "Teams", "View", "Members.tsx"], "inviteEmailDescription"],
-    // A person's Teams > Invite (#8192).
-    [["Pages", "Users", "View", "Teams.tsx"], "inviteEmailDescription"],
   ] as Array<[Array<string>, string]>)(
     "%j says %s when the server cannot send email",
     (file: Array<string>, copy: string) => {
@@ -337,6 +338,25 @@ describe("where the pages say them", () => {
       expect(source).toContain(`SERVER_EMAIL_COPY.${copy}`);
       expect(source).toContain(`SERVER_EMAIL_COPY.${copy}ForAdmin`);
       expect(source).toContain("useServerEmail()");
+    },
+  );
+
+  /*
+   * The forms that add someone to a team have one place that knows what each
+   * server does (JoinWithoutInvitation, #14611), and tell it what they know.
+   */
+  test.each([
+    [["Pages", "Users", "Index.tsx"]],
+    [["Pages", "Teams", "View", "Members.tsx"]],
+    // A person's Teams > Invite (#8192).
+    [["Pages", "Users", "View", "Teams.tsx"]],
+    [["Components", "GuidedSetup", "OnCall", "OnCallGuidedSetup.tsx"]],
+  ])(
+    "%j has its form say what this server does with whoever it adds",
+    (file: Array<string>) => {
+      expect(read(...file)).toMatch(
+        /getAddToTeamDescription\(\{\s+joinsWithoutInvitation: joinsWithoutInvitation,\s+cannotSendEmail: cannotSendEmail\(serverEmail\),\s+isMasterAdmin: serverEmail\.isMasterAdmin,/,
+      );
     },
   );
 
@@ -448,8 +468,9 @@ describe("where the pages say them", () => {
     for (const file of ["Users.tsx", "TeamView.tsx", "UserView.tsx"]) {
       const source: string = adminPage(file);
 
-      expect(source).toContain(
-        "INVITATION_LINK_COPY.inviteDescriptionForAdmin",
+      // A master admin fills it in, always (JoinWithoutInvitation, #14611).
+      expect(source).toMatch(
+        /getAddToTeamDescription\(\{\s+joinsWithoutInvitation: joinsWithoutInvitation,\s+cannotSendEmail: cannotSendEmail,\s+isMasterAdmin: true,/,
       );
       expect(source).toContain("<InvitationLinkModal");
       expect(source).toContain("useServerCanSendEmail() === false");

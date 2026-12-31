@@ -1,6 +1,6 @@
 {
   "name": "@oneuptime/browser-runner",
-  "version": "19.0.0",
+  "version": "19.1.0",
   "description": "Standalone browser runner for OneUptime synthetic monitors",
   "repository": {
     "type": "git",
@@ -20,7 +20,7 @@
     "axios": "^1.13.1",
     "http-proxy-agent": "^7.0.2",
     "https-proxy-agent": "^7.0.5",
-    "playwright": "1.63.0"
+    "playwright": "1.66.1"
   },
   "devDependencies": {
     "@types/jest": "^29.5.14",
@@ -34,10 +34,10 @@
     "@istanbuljs/load-nyc-config": {
       "js-yaml": "^4.3.2"
     },
-    "glob": "^14.0.9",
+    "glob": "^15.0.20",
     "test-exclude": {
       ".": "^7.0.2",
-      "minimatch": "^11.0.12"
+      "minimatch": "^11.0.25"
     }
   }
 }

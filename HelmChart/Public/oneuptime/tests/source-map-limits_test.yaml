@@ -307,34 +307,44 @@ tests:
             name: SOURCE_MAP_MAX_FILES_PER_REQUEST
             value: "20"
 
-  # The global Runner is deliberately NOT asserted here: it takes a minimal
-  # environment, not oneuptime.env.runtime, so it never gets the source-map
-  # limits (it does not ingest or resolve source maps). See
-  # tests/global-runner_test.yaml.
-  #
-  # test-server does not include the env helper itself -- it is built from the
-  # shared `oneuptime.deployment` helper, which is a second, independent path
-  # to the same env block. A regression there is invisible to the app
-  # assertion above, because app, worker and telemetry-writer all inline the
-  # include directly.
-  - it: reaches workloads built from the shared deployment helper
+  # The global Runner and test-server are deliberately NOT given
+  # oneuptime.env.runtime (least privilege: neither ingests or resolves source
+  # maps). Ingest pods, by contrast, boot the server image and must receive the
+  # same source-map limits as app, worker, and telemetry-writer.
+  - it: reaches the ingest tier and stays out of the minimal test server
     templates:
+      - templates/ingest.yaml
       - templates/test-server.yaml
-    documentSelector:
-      path: kind
-      value: Deployment
     set:
+      ingest.enabled: true
       testServer.enabled: true
       sourceMaps.maxMapsPerRelease: 8000
       sourceMaps.retentionDays: 3
     asserts:
-      - contains:
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
           path: spec.template.spec.containers[0].env
           content:
             name: SOURCE_MAP_MAX_MAPS_PER_RELEASE
             value: "8000"
-      - contains:
+      - template: templates/ingest.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        contains:
           path: spec.template.spec.containers[0].env
           content:
             name: SOURCE_MAP_RETENTION_DAYS
             value: "3"
+      - template: templates/test-server.yaml
+        documentSelector:
+          path: kind
+          value: Deployment
+        notContains:
+          path: spec.template.spec.containers[0].env
+          content:
+            name: SOURCE_MAP_MAX_MAPS_PER_RELEASE
+          any: true

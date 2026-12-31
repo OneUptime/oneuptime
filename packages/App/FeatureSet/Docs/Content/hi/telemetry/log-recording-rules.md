@@ -73,7 +73,7 @@ flowchart TB
 
 एक नियम अधिकतम 10 एट्रिब्यूट और 100 टेलीमेट्री सेवाओं पर फ़िल्टर कर सकता है।
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+किसी प्रोजेक्ट के दो रिकॉर्डिंग नियमों का आउटपुट मेट्रिक नाम एक ही नहीं हो सकता, तब भी नहीं जब दूसरा नियम मेट्रिक्स या ट्रेस पढ़ता हो: नियम सहेजते या चालू करते समय वह नाम अस्वीकार कर दिया जाता है, और बताया जाता है कि वह किस नियम का है। जिन नियमों का नाम यह जांच आने से पहले से एक ही था, वे चलते रहते हैं, और उनकी संख्याएं हर चार्ट में मिल जाती हैं। नियमों की सूची के ऊपर एक सूचना उनके नाम बताती है, ताकि आप हर एक को उसका अपना नाम दे सकें।
 
 ### एकत्रीकरण
 

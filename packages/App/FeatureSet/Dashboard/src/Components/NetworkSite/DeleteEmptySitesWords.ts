@@ -23,7 +23,7 @@ export const DELETE_EMPTY_SITES_TITLE: PluralTemplate = {
 
 // A dialog's description: at most 150 characters (ShortDescriptionsGuard).
 export const DELETE_EMPTY_SITES_DESCRIPTION: string = translationKey(
-  "Sites with no devices and no sites under them, that no endpoint, link, rule or maintenance event uses.",
+  "Sites with no devices, monitors or sites under them, that no endpoint, link, rule or maintenance event uses.",
 );
 
 export const DELETE_EMPTY_SITES_QUESTION: PluralTemplate = {
@@ -39,7 +39,7 @@ export const DELETE_EMPTY_SITES_BUTTON: PluralTemplate = {
 
 // Nothing to delete: the dialog says why, and has only Close.
 export const NO_EMPTY_SITES: string = translationKey(
-  "No site is empty. Every site has devices or sites under it, or an endpoint, link, rule or maintenance event uses it.",
+  "No site is empty. Every site has devices, monitors or sites under it, or an endpoint, link, rule or maintenance event uses it.",
 );
 
 // What a delete did, in a toast.

@@ -283,6 +283,8 @@ impl Start {
                 sign_out_of_identity_provider: false,
                 issuer_url: keep("issuerURL", idp),
                 public_certificate_pem: keep("certificate", &self.certificate()),
+                signature_method: None,
+                digest_method: None,
                 default_team_ids: vec![],
                 disable_sign_up_with_sso: false,
                 global_attachments: vec![],

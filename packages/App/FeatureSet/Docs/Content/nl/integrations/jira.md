@@ -1,9 +1,9 @@
 # Jira
 
-Houd [Jira](https://www.atlassian.com/software/jira)-issues gelijk met je OneUptime-incidenten en -waarschuwingen, in beide richtingen. Kant-en-klare workflowsjablonen openen een issue voor elk incident of elke waarschuwing, zetten het door terwijl het record vordert en kopiëren notities erin als opmerkingen. Andere melden incidenten vanuit nieuwe issues en brengen statuswijzigingen, opmerkingen en bewerkingen terug. Er is geen plug-in: de workflows roepen de REST API van Jira aan, en Jira roept hun webhook-URL's aan.
+Houd [Jira](https://www.atlassian.com/software/jira)-issues gelijk met je OneUptime-incidenten en -waarschuwingen, in beide richtingen. Kant-en-klare workflowsjablonen openen een issue voor elk incident of elke waarschuwing, zetten het door terwijl het record vordert en kopiëren notities erin als opmerkingen. Andere melden incidenten vanuit nieuwe issues en brengen statuswijzigingen, opmerkingen en bewerkingen terug. Nog twee openen een issue voor elk actiepunt van je postmortems en sluiten het actiepunt wanneer het issue klaar is. Er is geen plug-in: de workflows roepen de REST API van Jira aan, en Jira roept hun webhook-URL's aan.
 
 :::cards
-- [Beginnen met een sjabloon](#beginnen-met-een-sjabloon): De 17 sjablonen, wat ze vragen en hoe je ze instelt.
+- [Beginnen met een sjabloon](#beginnen-met-een-sjabloon): De 19 sjablonen, wat ze vragen en hoe je ze instelt.
 - [Hoe de sjablonen werken](#hoe-de-sjablonen-werken): Hoe issues en records gekoppeld blijven, zonder lussen.
 - [Het zelf bouwen](#het-zelf-bouwen): Elke richting met de hand, voor als een sjabloon niet past.
 - [Problemen oplossen](#problemen-oplossen): Wat de antwoorden van Jira betekenen.
@@ -36,7 +36,7 @@ Alles op deze pagina is geschreven voor **Jira Cloud**. [Jira Data Center](#jira
 
 ## Beginnen met een sjabloon
 
-Het dialoogvenster **Een workflow maken** heeft 17 Jira-sjablonen, onder **Jira** in de lijst met categorieën: negen voor incidenten en daarna acht voor waarschuwingen, elke groep onder een eigen kop. Ze delen één afspraak, labels op het Jira-issue, dus elke combinatie ervan werkt samen.
+Het dialoogvenster **Een workflow maken** heeft 19 Jira-sjablonen, onder **Jira** in de lijst met categorieën: negen voor incidenten, acht voor waarschuwingen en twee voor actiepunten, elke groep onder een eigen kop. Ze delen één afspraak, labels op het Jira-issue, dus elke combinatie ervan werkt samen.
 
 ### Sjablonen voor incidenten
 
@@ -71,7 +71,20 @@ De sjablonen voor waarschuwingen doen hetzelfde werk voor waarschuwingen. Het zi
 | Add Jira comments to the alert as private notes | Kopieert elke opmerking van een gekoppeld issue naar de waarschuwing, als privénotitie. | Site URL, API URL, API token en een Jira-webhook voor **Comment created** |
 | Add Jira issue changes to the alert as private notes | Noteert elke bewerking van een gekoppeld issue, zoals de prioriteit, de toegewezen persoon of de samenvatting, als privénotitie op de waarschuwing. Statuswijzigingen laat het over aan het sjabloon hierboven. | Site URL en een Jira-webhook voor **Issue updated** |
 
-Geen van de sjablonen van OneUptime → Jira stuurt een incident dat als [**Privé-incident**](/docs/incidents/declaring-incidents#stap-1-incidentdetails) is gemarkeerd, of een waarschuwing die als **Privéwaarschuwing** is gemarkeerd, naar Jira: niet het record, niet de status, niet de notities en niet de bewerkingen ervan. Zie [Beperkingen](#beperkingen).
+### Sjablonen voor actiepunten
+
+Deze twee zijn voor de [actiepunten van een postmortem](/docs/incidents/postmortems#actiepunten-bijhouden). Ze vinden elkaar via de **Link** van het actiepunt, waarin het adres van het issue staat, dus geef beide dezelfde **Jira Site URL**.
+
+| Sjabloon | Wat het doet | Wat het vraagt |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Opent een issue voor elk nieuw actiepunt, met de eigenaar, prioriteit en vervaldatum in de beschrijving, en zet het adres van het issue in de **Link** van het actiepunt. Een actiepunt dat al een link heeft, wordt overgeslagen. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | Wanneer het issue naar een Done-status gaat, worden de open actiepunten die ernaar verwijzen als klaar gemarkeerd. Is het issue geweigerd, afgewezen of geannuleerd, dan worden ze als **Wordt niet gedaan** gemarkeerd. | Site URL en een Jira-webhook voor **Issue updated** |
+
+Jira zegt wanneer het werk klaar is: sluit je het actiepunt in OneUptime, dan blijft het issue zoals het is.
+
+Geen van de sjablonen van OneUptime → Jira stuurt een incident dat als [**Privé-incident**](/docs/incidents/declaring-incidents#stap-1-incidentdetails) is gemarkeerd, of een waarschuwing die als **Privéwaarschuwing** is gemarkeerd, naar Jira: niet het record, niet de status, niet de notities, niet de bewerkingen en niet de actiepunten ervan. Zie [Beperkingen](#beperkingen).
 
 ### Wat er anders is voor waarschuwingen
 
@@ -94,14 +107,14 @@ Een waarschuwing die de **Nee**-kant neemt, beëindigt daar de uitvoering, en er
 
 ### Wat de sjablonen vragen
 
-De stap **Configureren** van de aanmaakwizard vraagt om maximaal vijf waarden. De tabellen hierboven tonen welke elk sjabloon nodig heeft.
+De stap **Configureren** van de aanmaakwizard vraagt om maximaal zes waarden. De tabellen hierboven tonen welke elk sjabloon nodig heeft.
 
 - **Jira Site URL** — het adres waarop je Jira opent, zoals `https://your-domain.atlassian.net`. Bij Jira Data Center de basis-URL, zoals `https://jira.example.com:8443` of `https://example.com/jira`. De sjablonen die Jira naar OneUptime brengen, linken het issue in de beschrijving of notitie die ze schrijven, en die link gaat altijd naar deze site, wat de gebeurtenis ook zegt. Daarom accepteert het veld het adres van een site en niets anders: een schema, een host, een poort als die er is en, bij Data Center, het pad waaronder Jira draait. Het weigert het adres van een pagina op de site, een query of een gebruikersnaam, en zegt wat je in plaats daarvan moet invullen. Een slash aan het eind is geen probleem. Als de variabele later wordt leeggemaakt, wordt het issue zonder link genoemd.
 - **Jira API URL** — waar de workflow zijn Jira-verzoeken naartoe stuurt: je site, zoals `https://your-domain.atlassian.net`, zonder slash aan het eind. Met een API-token met scopes, waaronder elk token van een serviceaccount, gebruik je in plaats daarvan `https://api.atlassian.com/ex/jira/<cloudId>`. Je `cloudId` staat in de JSON op `https://your-domain.atlassian.net/_edge/tenant_info`. Met een klassiek token is dit hetzelfde adres als de **Jira Site URL**, dus in de sjablonen die om beide vragen, vult de wizard het in vanuit de **Jira Site URL** totdat je er zelf iets in typt.
 - **Jira API Token (base64 of email:token)** — niet het token alleen, maar het e-mailadres van het account en het token samen gecodeerd, want zo accepteert Jira Cloud Basic-authenticatie. [Het API-token maken](#het-api-token-maken) laat zien hoe. Tokens verlopen, standaard een jaar na het aanmaken, dus noteer de datum ergens.
 - **Jira Project Key** — het project (space) waarin nieuwe issues worden aangemaakt: de `OPS` in `OPS-123`.
 - **Jira Issue Type** — het type issue dat wordt aangemaakt, precies gespeld zoals in dat project, zoals `Task`, `Bug` of `Incident`.
-- **OneUptime URL** — het adres waarop je OneUptime opent: `https://oneuptime.com`, of je eigen host. De beschrijving van het issue linkt daarmee terug naar het incident of de waarschuwing.
+- **OneUptime URL** — het adres waarop je OneUptime opent: `https://oneuptime.com`, of je eigen host. De beschrijving van het issue linkt daarmee terug naar het incident, de waarschuwing of het postmortem.
 
 ### Het API-token maken
 
@@ -135,7 +148,7 @@ Elke workflow houdt een eigen kopie van deze waarden bij. Wanneer je het token v
 
 ### De webhooksjablonen koppelen
 
-De sjablonen van Jira → OneUptime, vier voor incidenten en vier voor waarschuwingen, starten vanuit een [Webhook-trigger](/docs/workflows/triggers#webhook), dus Jira moet te horen krijgen waar het zijn gebeurtenissen naartoe moet sturen. Doe het in deze volgorde:
+De sjablonen van Jira → OneUptime, vier voor incidenten, vier voor waarschuwingen en één voor actiepunten, starten vanuit een [Webhook-trigger](/docs/workflows/triggers#webhook), dus Jira moet te horen krijgen waar het zijn gebeurtenissen naartoe moet sturen. Doe het in deze volgorde:
 
 1. Maak de workflow en **zet hem eerst aan**. Een workflow die uit staat, antwoordt Jira met `400`, en Jira probeert een bezorging die met een `4xx` is geweigerd niet opnieuw. Gebeurtenissen die worden verstuurd voordat je hem aanzet, gaan verloren en komen niet in een wachtrij.
 2. Open de **Bouwer** van de workflow, klik op het triggerblok **Webhook** (`webhook-1`) en klik op **URL kopiëren** bovenaan de instellingen ervan. De URL ziet er zo uit:
@@ -158,6 +171,8 @@ De sjablonen van Jira → OneUptime, vier voor incidenten en vier voor waarschuw
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Actiepunten** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Vervang `OPS` door je projectsleutel. Het filter van de twee sjablonen die een record aanmaken, houdt de issues die OneUptime opende helemaal bij ze weg: ze zouden ze toch overslaan, maar een gebeurtenis die nooit aankomt, kost geen uitvoering. `labels != oneuptime` alleen zou ook elk issue zonder labels laten vallen, en daarom staat `labels is EMPTY` erbij. De andere sjablonen handelen alleen bij gekoppelde issues, dus `project = OPS AND labels = oneuptime` is voor hen een strakker filter.
 
@@ -199,6 +214,8 @@ Jira bewaart de koppeling. Een issue dat bij een incident of een waarschuwing ho
 - `oneuptime-incident-<incident id>` voor een incident, of `oneuptime-alert-<alert id>` voor een waarschuwing, dat het record noemt. De ID is het laatste deel van het adres van het record in het dashboard: `/dashboard/<project id>/incidents/<incident id>`.
 
 De twee sjablonen die een issue aanmaken, voegen beide labels toe wanneer ze het issue aanmaken, en de twee sjablonen die een record aanmaken vanuit een Jira-issue voegen ze toe zodra het record bestaat. Alle andere sjablonen steken via die labels over: die van OneUptime → Jira zoeken in Jira naar het label van het record, en die van Jira → OneUptime lezen de ID van het record uit de labels van het issue. Hernoem of verwijder ze dus niet. Om een met de hand geopend issue te koppelen, voeg je de twee labels zelf toe, maar alleen als het record nog geen issue heeft.
+
+Een actiepunt bewaart zijn link zelf: de **Link** ervan is het adres van het issue, zoals `https://your-domain.atlassian.net/browse/OPS-17`, en het issue draagt alleen `oneuptime`. Om een met de hand geopend issue te koppelen, plak je het adres ervan daar.
 
 **Een issue is gekoppeld aan een incident of aan een waarschuwing, nooit aan beide.** De sjablonen die een record aanmaken, slaan elk issue over dat `oneuptime` heeft, of een label dat begint met `oneuptime-incident-` of `oneuptime-alert-`, en de sjablonen van de ene soort negeren issues die aan de andere soort gekoppeld zijn. Wanneer je een issue met de hand koppelt, geef je het één recordlabel, niet een van elk.
 
@@ -428,7 +445,7 @@ Bouw eerst de ontvangende workflow:
 Zet hem aan en laat Jira hem daarna aanroepen, vanuit een automatiseringsregel of vanuit een webhook:
 
 :::tabs
-@tab Automation rule
+@tab Automatiseringsregel
 1. Open in Jira de automatisering van het project: **Space settings → Automation**, of **Project settings → Automation** op oudere sites. Gebruik voor meerdere projecten **Settings → System → Global automation**.
 2. Maak een regel met de trigger **Work item transitioned** (**Issue transitioned** op oudere sites), ingesteld om te draaien wanneer de status naar **Done** gaat. De trigger **Work item updated** laat statuswijzigingen weg.
 3. Voeg de actie **Send web request** toe: **Web request URL** de URL van de workflow, **HTTP method** `POST`, een `Content-Type: application/json`-header en een **Custom data**-body:
@@ -448,7 +465,7 @@ Zet hem aan en laat Jira hem daarna aanroepen, vanuit een automatiseringsregel o
 Om zeker te weten dat een verzoek van je regel komt, voeg je een tweede header toe, `X-OneUptime-Secret`, met een waarde die je zelf bedenkt, en gebruik je daarop de optie **Hide** van de actie. Zet in de workflow een **Als / Anders**-blok vóór de update: **Te controleren waarde** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Vergelijking** **is gelijk aan** en **Vergelijken met** dezelfde waarde, bewaard in een geheime globale variabele.
 
 Send web request roept alleen de poorten 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 en 9900 aan. Jira Cloud telt regeluitvoeringen af van een maandelijks tegoed dat van je abonnement afhangt, dus een regel op elke transitie van een druk project loopt flink op.
-@tab Jira webhook
+@tab Jira-webhook
 1. Ga als Jira-beheerder naar **Settings → System → WebHooks** (onder **Advanced**) en klik op **Create a WebHook**.
 2. Plak de URL van de workflow, vink **Issue updated** aan en vul een JQL-filter in, zoals `project = OPS AND labels = oneuptime`.
 3. Lees in de workflow de eigen payload van Jira: `issue` bevat het issue, en `changelog.items` bevat elk gewijzigd veld, voor en na. Neem voor een statuswijziging het item waarvan het `field` `status` is. Een **Eigen JavaScript uitvoeren**-blok is de eenvoudigste manier om het te lezen.

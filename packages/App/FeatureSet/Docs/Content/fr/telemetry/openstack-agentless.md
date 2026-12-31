@@ -15,10 +15,10 @@ Surveillez un cloud OpenStack sans rien installer : saisissez l'adresse de Keyst
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"collecter maintenant,<br/>toutes les 2 minutes"| P["Votre sonde"]
+    P -->|"HTTPS, lecture seule :<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Votre cloud"]
+    P -->|"métriques, telles que<br/>l'agent OpenStack<br/>les envoie"| OU
+    OU --> V["Pages OpenStack,<br/>moniteurs, alertes et IA"]
 ```
 
 Toutes les deux minutes, la sonde lit chaque service de chaque région choisie et envoie ce qu'elle a trouvé à OneUptime. Les données arrivent exactement comme celles de l'agent OpenStack, de sorte que chaque page OpenStack, chaque [moniteur OpenStack](/docs/monitor/openstack-monitor) et chaque modèle d'alerte les lit de la même façon.
@@ -95,9 +95,7 @@ La **Vue d'ensemble** du cloud affiche une carte **Collecte des données**. Elle
 
 Lorsqu'aucune sonde ne peut collecter le cloud, la carte indique tout de suite **Pas de collecte**, avec la raison et ce qu'il faut changer : aucun identifiant n'est enregistré, l'adresse de Keystone manque, aucune sonde n'est choisie pour le collecter, sa sonde ne peut pas le collecter (une sonde partagée sur OneUptime Cloud, ou celle d'un autre projet), ou sa sonde est déconnectée. **Prochaine collecte** donne l'heure à laquelle une sonde le collecte la prochaine fois, **Prévu maintenant** tant qu'il en attend une, **En retard** dès qu'aucune n'est venue pendant 15 minutes, et **Non planifié** tant qu'aucune sonde ne peut le collecter. Un cloud archivé est toujours collecté.
 
-La carte **Collecte des données** de la page **Paramètres** du cloud contient ce avec quoi vous l'avez connecté :
-
-![La carte Collecte des données sur la page Paramètres d'un cloud : son adresse Keystone, sa sonde, l'identifiant d'application avec lequel elle se connecte, ses régions, le certificat approuvé et la fréquence de collecte](/docs/static/images/OpenStackDataCollection.png)
+La carte **Collecte des données** de la page **Paramètres** du cloud contient ce avec quoi vous l'avez connecté : son adresse Keystone, sa sonde, l'identifiant d'application avec lequel elle se connecte, ses régions, le certificat approuvé et la fréquence de collecte.
 
 ## Connecter un cloud depuis l'API ou Terraform
 

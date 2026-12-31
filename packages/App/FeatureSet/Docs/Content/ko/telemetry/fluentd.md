@@ -41,7 +41,7 @@ Fluentd는 레코드를 JSON으로 묶어 보내며, 수집 키는 `x-oneuptime-
 
 새 키는 자체 페이지에서 열립니다. 키의 **시크릿 키**를 복사하세요. 이것이 아래 구성의 `YOUR_SERVICE_TOKEN`입니다.
 
-![시크릿 키가 표시된 텔레메트리 수집 키 페이지](/docs/static/images/TelemetryIngestionKeyView.png)
+![새 키의 페이지, ‘시크릿 키’ 아래의 ‘표시하려면 클릭’ 강조 표시됨](screen:ingestion-key-server)
 :::
 
 ## Fluentd 구성
@@ -190,7 +190,7 @@ Fluentd의 기본 설정도 동작합니다. `content_type`과 `json_array true`
 
 `bind 0.0.0.0`이고 `<security>` 섹션이 없으면, 포트 `24224`에 닿을 수 있는 누구나 여러분의 수집 키로 OneUptime에 로그를 보낼 수 있습니다. 다른 호스트의 Fluentd나 Fluent Bit에서 레코드를 받으려면 모든 주소에서 수신하고, 보내는 쪽마다 공유 키를 요구하고, TLS를 사용하세요. 전체 예시의 `<source>` 섹션을 다음으로 바꾸세요.
 
-```text title="fluentd.conf on this host"
+```text title="이 호스트의 fluentd.conf"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd의 기본 설정도 동작합니다. `content_type`과 `json_array true`
 
 `cert_path`와 `private_key_path`는 이 호스트 이름(여기서는 `fluentd.example.com`)의 인증서와 그 키이며, Fluentd의 사용자가 읽을 수 있어야 합니다. 키에 암호 문구가 없으면 Fluentd가 경고하며, `private_key_passphrase`로 설정할 수 있습니다. `YOUR_SHARED_KEY`를 `openssl rand -base64 32`로 만든 것 같은 길고 무작위한 비밀로 바꾸고, 보내는 쪽마다 같은 값을 주세요.
 
-```text title="fluentd.conf on each sender"
+```text title="보내는 쪽마다의 fluentd.conf"
 <match **>
   @type forward
   transport tls

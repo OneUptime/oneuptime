@@ -32,7 +32,7 @@ En typ vars kontroll gäller en adress frågar efter den direkt efter typen: **W
 
 ### Namnge monitorn
 
-Fyll i **Namn**. Efter en adress fylls det i av sig självt, till exempel med `example.com`, tills du skriver ett eget. Det används i larm och i incidenternas rubriker. **Beskrivning** och **Etiketter** är valfria och väntar under **Fler fält**.
+Fyll i **Namn**. Efter en adress fylls det i av sig självt, till exempel med `example.com`, tills du skriver ett eget. Det används i larm och i incidenternas rubriker. **Beskrivning** och **Etiketter** är valfria och väntar under **Fler fält**. I ett projekt som använder Nätverk finns även **Nätverksplats** där: den säger var monitorn är, och [platsens hälsa räknar med den](/docs/monitor/network-sites#monitorer-på-en-plats).
 
 En **Manuell**-monitor behöver inget mer, så **Skapa monitor** finns på det här steget. För alla andra typer klickar du på **Nästa**.
 :::
@@ -91,7 +91,7 @@ Behåll de valda **Sonder** eller välj andra. En monitor utan sonder kontroller
 
 ### Välj hur ofta kontrollen körs
 
-Välj ett **Övervakningsintervall**, från **Varje minut** till **Varje vecka**. Monitorer av typen Syntetisk monitor, Anpassad JavaScript-kod och SSL-certifikat erbjuds intervall på 5 minuter eller längre. En sond ger varje kontroll 90 % av intervallet: ett misslyckat försök görs om bara när det finns tid kvar för ett lika långt, och ett försök i en kontroll av typen Webbplats, API, Ping, IP, Port eller SSL-certifikat får bara den tid som är kvar när dess timeout är längre. En sond kontrollerar aldrig en monitor två gånger samtidigt: när en kontroll pågår längre än intervallet börjar nästa så snart den är klar.
+Välj ett **Övervakningsintervall**, från **Varje minut** till **Varje vecka**. Monitorer av typen Syntetisk monitor, Anpassad JavaScript-kod och SSL-certifikat erbjuds intervall på 5 minuter eller längre. En sond ger varje kontroll 90 % av intervallet: ett misslyckat försök görs om bara när det finns tid kvar för ett lika långt, och ett försök i en kontroll av typen Webbplats, API, Ping, IP, Port eller SSL-certifikat får bara den tid som är kvar när dess timeout är längre. En sond kontrollerar aldrig en monitor två gånger samtidigt: när en kontroll pågår längre än intervallet börjar nästa så snart den är klar. Varje monitor kontrolleras i sin egen minut av sitt intervall, så att en sond inte har alla att kontrollera på en gång: se [När sonder kontrollerar](/docs/monitor/criteria-and-statuses#när-sonder-kontrollerar).
 
 ### Skapa monitorn
 

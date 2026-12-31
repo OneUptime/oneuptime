@@ -251,6 +251,11 @@ impl ModelHooks for CloudAccountHooks {
         _ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        if !create_by.props.is_root && create_by.data.contains_key("aiAgentKeys") {
+            return Err(DbError::NotAuthorized(
+                "aiAgentKeys is managed by OneUptime and cannot be written directly.".to_string(),
+            ));
+        }
         if let Some(kind) = kind_of(&create_by.data) {
             settings::check_create(Place::Resource(kind), &mut create_by)?;
         }
@@ -305,6 +310,11 @@ impl ModelHooks for CloudAccountHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        if !update_by.props.is_root && update_by.data.contains_key("aiAgentKeys") {
+            return Err(DbError::NotAuthorized(
+                "aiAgentKeys is managed by OneUptime and cannot be written directly.".to_string(),
+            ));
+        }
         let data = &update_by.data;
         if !settings::writes_ai_access(ANY_CLOUD, data) && !data.contains_key(LOG_READS) {
             return Ok(OnUpdate::new(update_by));

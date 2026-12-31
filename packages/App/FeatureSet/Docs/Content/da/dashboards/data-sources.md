@@ -79,7 +79,7 @@ Rediger et dashboard, klik på **Tilføj widget**, og vælg en widget fra gruppe
 - Vælg **Datakilde**, og skriv **Forespørgsel**. Editoren navngiver forespørgselssproget og viser et eksempel for typen.
 - På et diagram lægger **Tilføj forespørgsel** flere forespørgsler på de samme akser, og **Legend (optional)** navngiver hver serie ud fra dens etiketter: `{{instance}} — errors` skriver seriens etiket `instance` forrest.
 - På en værdi eller en måler gør **Saml** punkterne til ét tal: den seneste værdi (standard), den første, gennemsnittet, summen, minimum eller maksimum. **Enhed** tilføjer et suffiks og skalerer de kendte enheder: `Bytes` læses som 1.5 MB, `ms` som 2.4 s.
-- På en tabel virker enhver skrivebeskyttet forespørgsel, og dens rækker vises, som de kommer tilbage.
+- På en tabel virker enhver skrivebeskyttet forespørgsel, og dens rækker vises, som de kommer tilbage. Fjern under **Kolonner** fluebenet ved en kolonne for at skjule den, træk kolonnerne i den rækkefølge, du vil have, og åbn en for at give den et navn, for at vælge decimaler og enhed for dens tal eller for at farve den efter tærskler eller [værditilknytninger](/docs/dashboards/widgets#værditilknytninger). En skjult kolonne sorterer stadig rækkerne. En ny tabel skjuler kolonnen `timestamp` fra en PromQL-forespørgsel, som er ens i alle rækker.
 
 ## Skriv en forespørgsel
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Anmodning"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus og Loki får dashboardets tidsinterval med hver anmodning, så deres 
 | `$__rangeSeconds` | Intervallets længde i sekunder | SQL |
 
 SQL-makroer skrives i UTC, så kør dine databasesessioner i UTC, eller omregn i forespørgslen.
+
+PromQL kender også Grafanas `$__interval`, `$__rate_interval` og `$__range`. Fra 19.1.0 ser `rate(http_requests_total[$__rate_interval])` på dette projekts metrikker mindst fire gange så langt tilbage, som der er mellem metrikkens punkter, så den finder nok af dem i ethvert tidsinterval. På din egen Prometheus regnes der med 15 sekunder mellem dem, som i Grafana. Én gang i timen slår OneUptime op, hvor ofte en metrik i dette projekt sendes. I omkring en time efter at du har ændret det, bruger metrikkens diagrammer det gamle vindue, og de kan have huller, hvis den nu sendes sjældnere.
 
 ### Dashboard-variabler
 
@@ -179,6 +181,10 @@ Forespørgslen starter ikke med `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` 
 
 :::details "Query contains a keyword that is not allowed"
 Et ord, der skriver, står uden for en streng, ofte som kolonnenavn, for eksempel `delete` eller `set`. Sæt det i anførselstegn, som databasen gør: `"delete"` i PostgreSQL, `[delete]` i SQL Server og i backticks i MySQL og ClickHouse.
+:::
+
+:::details En widget siger, at den ikke har nogen data
+Med **Dette projekts metrikker (PromQL)** siger widgetten hvorfor: en metrik eller en etiket, der ikke findes, eller ingenting i tidsrummet. I dens indstillinger står årsagen under forespørgslen, hvor du kan rette den: se [Når en forespørgsel ikke finder noget](/docs/telemetry/promql#når-en-forespørgsel-ikke-finder-noget). Er det et eksternt system, så kør forespørgslen i det system.
 :::
 
 :::details Diagrammet forbliver tomt, men tabellen viser rækker

@@ -97,7 +97,7 @@ I dettagli di un dispositivo — nome, descrizione, ruolo, sito, etichette e ind
 | --- | --- | --- |
 | Hostname | L'indirizzo IP o l'hostname a cui la sonda invia il ping, e su cui esegue il walk SNMP quando il dispositivo ha le credenziali. | Sì |
 | Nome | Un nome descrittivo, come core-switch-01. Lascialo vuoto e il dispositivo prende il nome del suo hostname. L'API fa lo stesso: un dispositivo creato senza nome prende il nome del suo hostname. | No |
-| Site | Il [sito di rete](/docs/monitor/network-sites) in cui si trova il dispositivo. La salute del sito si ricava dai suoi dispositivi, e un sito con una sonda predefinita compila la sonda qui sotto. | No |
+| Site | Il [sito di rete](/docs/monitor/network-sites) in cui si trova il dispositivo. La salute del sito si ricava dai suoi dispositivi e monitor, e un sito con una sonda predefinita compila la sonda qui sotto. | No |
 | Sonda | La sonda che invia il ping a questo dispositivo, esegue il walk SNMP quando ha le credenziali e riceve i suoi trap, il suo syslog e i suoi [record di flusso](/docs/monitor/network-traffic). Deve raggiungere il dispositivo direttamente: una sonda su internet pubblico non può raggiungere un indirizzo privato. | Sì |
 
 **Sonda** si compila da sola quando può: un progetto con esattamente una sonda personalizzata parte da quella, e la scelta di un sito la sostituisce con la [sonda predefinita del sito](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio). Non sovrascrive mai una sonda che hai scelto tu. Imposta una sonda predefinita sui tuoi siti e potrai aggiungere un dispositivo con il solo indirizzo. Un progetto senza una sonda propria lo vede scritto sotto il campo: **Aggiungi una sonda** accanto apre la finestra della panoramica in una nuova scheda, così il modulo resta come l'hai lasciato, e le sonde del progetto compaiono per prime nell'elenco, sotto **Le tue sonde**.
@@ -181,6 +181,26 @@ Le credenziali utilizzabili sono un insieme v1 o v2c con una community string, o
 
 La perdita di pacchetti riusa la serie del [monitor Ping](/docs/monitor/ping-monitor), quindi si legge allo stesso modo in tutto il prodotto. Il tempo di andata e ritorno ha una serie propria, `oneuptime.monitor.ping.round.trip.time`, perché su un dispositivo di rete il semplice tempo di risposta è quello del walk SNMP. La pagina **Metriche** del dispositivo traccia l'utilizzo delle interfacce e gli OID di salute; il tempo di andata e ritorno dell'ultima ora è disegnato nel pannello del dispositivo sulla mappa.
 
+### I dispositivi per sito nei grafici
+
+Ogni metrica di un dispositivo, anche quelle delle sue porte, dei suoi OID e delle sue tabelle SNMP, porta questi attributi:
+
+| Attributo | Che cosa indica |
+| --- | --- |
+| `networkDeviceId`, `deviceName` | Il dispositivo |
+| `probeId` | La sonda che lo ha interrogato |
+| `siteId`, `siteName` | Il [sito](/docs/monitor/network-sites) in cui si trova il dispositivo |
+| `siteCode` | Il codice di quel sito, quando ne ha uno |
+
+Così un solo grafico può confrontare i tuoi siti, e un sito che aggiungi più tardi vi compare da solo. Scegli `siteName` sotto **Raggruppa per** nell'[Esploratore metriche](/docs/telemetry/metrics-explorer) o nel grafico di una dashboard, oppure scrivilo in [PromQL](/docs/telemetry/promql):
+
+```text title="PromQL"
+# Average round-trip time of each site's devices
+avg by (siteName) (oneuptime_monitor_ping_round_trip_time)
+```
+
+Un dispositivo che sposti conta nel suo nuovo sito dal polling successivo, e un sito che rinomini prosegue come una nuova linea con il suo nuovo nome. `siteId` resta lo stesso, quindi filtra per quello dove un nome può cambiare. Un dispositivo senza sito non ha nessuno dei tre.
+
 ### «SNMP failing» non significa «Down»
 
 Un dispositivo che risponde al ping ma il cui walk fallisce è **In servizio**, contrassegnato da **SNMP failing**, ed entrambe le metà contano:
@@ -212,7 +232,7 @@ Ogni punto che mostra un dispositivo — l'elenco Dispositivi, la pagina Disposi
 | **Monitoraggio disattivato** | Il monitoraggio del monitor associato è disattivato, quindi il dispositivo mostra **In sospeso** invece dello stato in cui il monitor è rimasto. | Riattiva il monitoraggio del monitor, o associa un altro monitor. |
 | **Monitor archiviato** | Il monitor associato è archiviato, quindi il dispositivo mostra **In sospeso** invece dello stato in cui il monitor è rimasto. | Ripristina il monitor dall'archivio, o associa un altro monitor. |
 
-L'elenco **Dispositivi** ha un filtro **SNMP** con tre valori: **OK** (l'ultimo walk è riuscito), **In errore** (l'ultimo walk è fallito) e **Not configured** (solo ping, senza credenziali o mai interrogato). «Quali dispositivi hanno credenziali che hanno smesso di funzionare» è a un clic di distanza. La colonna **Interfaces (Up / Down)** dell'elenco riporta **Senza SNMP** invece di `0 / 0` per un dispositivo che riceve il ping e non viene mai sottoposto a walk: zero porte funzionanti sarebbe un'affermazione diversa, e sbagliata. Riporta **Non letto** quando **Walk Interfaces** è disattivato, e un trattino quando nessuno interroga il dispositivo.
+L'elenco **Dispositivi** ha un filtro **SNMP** con tre valori: **OK** (l'ultimo walk è riuscito), **In errore** (l'ultimo walk è fallito) e **Not configured** (solo ping, senza credenziali o mai interrogato). «Quali dispositivi hanno credenziali che hanno smesso di funzionare» è a un clic di distanza. La colonna **Interfacce (attive / non attive)** dell'elenco riporta **Senza SNMP** invece di `0 / 0` per un dispositivo che riceve il ping e non viene mai sottoposto a walk: zero porte funzionanti sarebbe un'affermazione diversa, e sbagliata. Riporta **Non letto** quando **Walk Interfaces** è disattivato, e un trattino quando nessuno interroga il dispositivo.
 
 ## Credenziali SNMP e profili di credenziali
 
@@ -271,7 +291,7 @@ Una sonda precedente ai contesti SNMPv3 interrogherebbe al suo posto il contesto
 
 ## Impostazioni predefinite di monitoraggio del sito
 
-Un [sito di rete](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio) porta due impostazioni predefinite per i suoi dispositivi. La sua **Default Probe** viene copiata su un dispositivo creato nel sito, o spostato al suo interno, senza una sonda propria. Il suo **Default SNMP Credential Profile** viene letto a ogni polling di un dispositivo del sito che non ha credenziali proprie. Imposta entrambi su un sito e un dispositivo può esservi aggiunto con il solo indirizzo, ricevendo ping e walk fin dal primo polling. La guida ai siti spiega fin dove scende ciascuna impostazione predefinita lungo l'albero dei siti.
+Un [sito di rete](/docs/monitor/network-sites#valori-predefiniti-di-monitoraggio) porta due impostazioni predefinite per i suoi dispositivi. La sua **Sonda predefinita** viene copiata su un dispositivo creato nel sito, o spostato al suo interno, senza una sonda propria. Il suo **Profilo di credenziali SNMP predefinito** viene letto a ogni polling di un dispositivo del sito che non ha credenziali proprie. Imposta entrambi su un sito e un dispositivo può esservi aggiunto con il solo indirizzo, ricevendo ping e walk fin dal primo polling. La guida ai siti spiega fin dove scende ciascuna impostazione predefinita lungo l'albero dei siti.
 
 ## L'override con monitor associato
 
@@ -616,8 +636,8 @@ Chiusi sotto **Altri campi** nel primo passaggio, per le scansioni che ne hanno 
 | --- | --- | --- |
 | Nome | A cosa serve la scansione, per distinguerla dalle altre. L'elenco mostra la destinazione della scansione quando è vuoto. | Vuoto |
 | Cerca i nomi Windows (NetBIOS) | Chiede a ogni host senza nome di sistema SNMP il suo nome NetBIOS, il nome del computer Windows, su UDP 137. Quel nome prevale sul nome DNS inverso dell'host. Solo indirizzi privati e sonde personalizzate; vedi [Come vengono chiamati i dispositivi rilevati](#come-vengono-chiamati-i-dispositivi-rilevati). | Attivo |
-| Name devices by their short hostname | Dà ai dispositivi importati il nome della prima parte di un hostname completo: `core-sw-01` invece di `core-sw-01.corp.example.com`. | Disattivo |
-| Repeat this scan | Esegue di nuovo la scansione a intervalli, il **Intervallo di nuova scansione (minuti)**, di almeno 15 minuti, per mantenere attivo il rilevamento; vedi [le regole di importazione automatica](#importare-automaticamente-con-le-regole-di-importazione-automatica). Gli host trovati da una scansione ripetuta attendono la tua revisione a meno che una regola di importazione automatica non li abbini. Se è disattivato, la scansione mostra **Su richiesta** e viene eseguita di nuovo ogni volta che fai clic su **Esegui di nuovo**. | Disattivo |
+| Dai ai dispositivi il nome breve dell'host | Dà ai dispositivi importati il nome della prima parte di un hostname completo: `core-sw-01` invece di `core-sw-01.corp.example.com`. | Disattivo |
+| Ripeti questa scansione | Esegue di nuovo la scansione a intervalli, il **Intervallo di nuova scansione (minuti)**, di almeno 15 minuti, per mantenere attivo il rilevamento; vedi [le regole di importazione automatica](#importare-automaticamente-con-le-regole-di-importazione-automatica). Gli host trovati da una scansione ripetuta attendono la tua revisione a meno che una regola di importazione automatica non li abbini. Se è disattivato, la scansione mostra **Su richiesta** e viene eseguita di nuovo ogni volta che fai clic su **Esegui di nuovo**. | Disattivo |
 
 ### Notazione della destinazione della scansione
 
@@ -709,13 +729,13 @@ Gli host Windows e Samba spesso non hanno un agente SNMP, quindi senza questa op
 :::
 
 :::details Quando un host non ha un nome
-Un host elencato per indirizzo in **Esamina i risultati** mostra **No name found** e una (i) accanto. Passa il puntatore sulla (i) o metti a fuoco la (i) per vedere cosa ha restituito ogni modo di dargli un nome:
+Un host elencato per indirizzo in **Esamina i risultati** mostra **Nessun nome trovato** e una (i) accanto. Passa il puntatore sulla (i) o metti a fuoco la (i) per vedere cosa ha restituito ogni modo di dargli un nome:
 
 - SNMP: la scansione non ha controllato SNMP, l'host non ha risposto, o ha risposto senza nome di sistema o con uno che non può essere un nome, come `localhost` o un indirizzo IP.
 - NetBIOS: l'opzione è disattiva per la scansione, la scansione è stata eseguita su una sonda globale, l'indirizzo non è stato interrogato (un indirizzo pubblico, o è stato raggiunto il limite di host o di tempo), o l'host non ha risposto su UDP 137.
 - DNS inverso: il server DNS della sonda non ha un record PTR per l'indirizzo, ne ha restituito uno che non è un hostname valido, non ha risposto in tempo, ha fallito (SERVFAIL), ha rifiutato la query o non era raggiungibile; oppure l'indirizzo non è mai stato cercato, perché la scansione ha esaurito il tempo per le ricerche dei nomi o il server DNS non rispondeva affatto.
 
-La sonda cerca i nomi tramite i propri server DNS, quelli in `/etc/resolv.conf` dove viene eseguita: quelli dell'host per le sonde Docker Compose incluse, il DNS del cluster per una sonda in Kubernetes. Potrebbero non essere i server a cui chiede la tua postazione, quindi quando un host che sai avere un record PTR non ne mostra nessuno, esegui `nslookup <address>` dall'interno del container o del pod della sonda per confrontare. Una ricerca che va in timeout o fallisce viene ritentata una volta finché dura il tempo della scansione per le ricerche dei nomi, interrogando a turno ogni nameserver configurato (fino a tre), e solo il «nessun record PTR» del primo nameserver è definitivo. Quando le ricerche continuano a fallire, il messaggio di stato della scansione dice per quanti host, e una nuova scansione riprova. I nomi nel file `/etc/hosts` della sonda vengono usati prima di interrogare il DNS.
+La sonda cerca i nomi tramite i propri server DNS, quelli in `/etc/resolv.conf` dove viene eseguita: quelli dell'host per le sonde Docker Compose incluse, il DNS del cluster per una sonda in Kubernetes. Potrebbero non essere i server a cui chiede la tua postazione, quindi quando un host che sai avere un record PTR non ne mostra nessuno, esegui `oneuptime lookup <address>` [nel container o nel pod della sonda](/docs/probe/custom-probe#eseguire-test-dallinterno-della-sonda) per vedere che cosa risponde ciascuno dei suoi server DNS. Una ricerca che va in timeout o fallisce viene ritentata una volta finché dura il tempo della scansione per le ricerche dei nomi, interrogando a turno ogni nameserver configurato (fino a tre), e solo il «nessun record PTR» del primo nameserver è definitivo. Quando le ricerche continuano a fallire, il messaggio di stato della scansione dice per quanti host, e una nuova scansione riprova. I nomi nel file `/etc/hosts` della sonda vengono usati prima di interrogare il DNS.
 :::
 
 :::details Nomi migliori trovati in seguito
@@ -785,7 +805,7 @@ Usane una quando:
 
 Due cose da sapere prima di eseguirne una:
 
-- La sonda ha bisogno di un ambiente di esecuzione che consenta l'ICMP. La scansione esegue il ping con `fping`, un solo processo per migliaia di indirizzi, e dà a ogni indirizzo i due echo a un secondo di distanza che gli darebbe `ping`. Quando `fping` manca o fallisce, esegue invece il `ping` del sistema operativo una volta per indirizzo, il che costa alla sonda più CPU. `fping` ha bisogno della capability `NET_RAW`; `ping` ha bisogno di quella capability o di un `net.ipv4.ping_group_range` che includa l'utente della sonda. I deployment di OneUptime ce l'hanno: `docker-compose.base.yml` e il `probeContainerSecurityContext` del chart Helm aggiungono `NET_RAW`, e l'immagine della sonda installa `fping` e `iputils-ping`. Un errore qui di solito significa che un `securityContext` Kubernetes irrigidito ha rimosso `NET_RAW`, o che un'immagine di sonda personalizzata ha omesso sia `fping` sia `ping`. Una scansione ICMP non ha allora nient'altro da provare, quindi fallisce con un messaggio che lo dice, invece di riportare un intervallo vuoto. Se il ping smette di funzionare a metà, la scansione conserva gli host già confermati e indica che l'intervallo non è stato controllato del tutto.
+- La sonda ha bisogno di un ambiente di esecuzione che consenta l'ICMP. La scansione esegue il ping con `fping`, un solo processo per migliaia di indirizzi, e dà a ogni indirizzo i due echo a un secondo di distanza che gli darebbe `ping`. Quando `fping` manca o fallisce, esegue invece il `ping` del sistema operativo una volta per indirizzo, il che costa alla sonda più CPU. Entrambi hanno bisogno della capability `NET_RAW` o di un `net.ipv4.ping_group_range` che includa l'utente della sonda (`fping` dalla versione 5.2). I deployment di OneUptime hanno l'una o l'altro: `docker-compose.base.yml` aggiunge la capability, il chart Helm imposta l'intervallo, e l'immagine della sonda contiene entrambi i programmi. Un errore qui di solito significa che un `securityContext` Kubernetes irrigidito impedisce alla sonda di fare ping, o che un'immagine di sonda personalizzata ha omesso sia `fping` sia `ping`. Una scansione ICMP non ha allora nient'altro da provare, quindi fallisce con un messaggio che lo dice, invece di riportare un intervallo vuoto. Se il ping smette di funzionare a metà, la scansione conserva gli host già confermati e indica che l'intervallo non è stato controllato del tutto.
 - Tutto ciò che trova viene importato come dispositivo interrogato dalla sonda senza credenziali, che riceve il ping dalla sonda della scansione fin dal suo primo polling. Aggiungi le credenziali, sul dispositivo o come profilo su di esso o sul suo sito, quando le hai, e la sonda inizia anche a eseguire il walk del dispositivo.
 
 Una scansione ICMP trova solo gli host che rispondono all'echo ICMP. Gli host che scartano il ping (gli host Windows per impostazione predefinita, e spesso le VLAN di gestione) le restano invisibili anche quando rispondono a SNMP. Una scansione SNMP copre questo caso: quando il suo passaggio di ping non trova alcun apparato che risponda a SNMP, torna indietro e interroga via SNMP anche gli indirizzi silenziosi. Quindi, se ti aspetti dispositivi gestiti in un intervallo e una scansione ICMP torna vuota, cambia il suo **Metodo di scansione** in **SNMP**.
@@ -1004,7 +1024,7 @@ snmp-server host <probe-ip> traps version 2c <community>
 
 ### Trap e inform SNMPv3
 
-Un trap SNMPv3 è firmato, e di solito cifrato, con le chiavi di un utente, quindi una sonda lo accetta solo da un utente che conosce: le credenziali SNMPv3 dei dispositivi assegnati a essa e il profilo di credenziali predefinito di ogni sito di cui è la **Default Probe**. Contano le credenziali SNMP proprie di ogni dispositivo, il suo profilo di credenziali e il profilo predefinito del suo sito, quindi un dispositivo interrogato in v2c può comunque inviare i suoi trap come utente SNMPv3 del sito, e un dispositivo non ancora aggiunto può inviare i suoi trap come quello del suo sito. Sulla sonda non va configurato nulla:
+Un trap SNMPv3 è firmato, e di solito cifrato, con le chiavi di un utente, quindi una sonda lo accetta solo da un utente che conosce: le credenziali SNMPv3 dei dispositivi assegnati a essa e il profilo di credenziali predefinito di ogni sito di cui è la **Sonda predefinita**. Contano le credenziali SNMP proprie di ogni dispositivo, il suo profilo di credenziali e il profilo predefinito del suo sito, quindi un dispositivo interrogato in v2c può comunque inviare i suoi trap come utente SNMPv3 del sito, e un dispositivo non ancora aggiunto può inviare i suoi trap come quello del suo sito. Sulla sonda non va configurato nulla:
 
 1. Assegna al dispositivo, al suo profilo di credenziali o al suo sito l'utente SNMPv3 con cui il dispositivo invia i trap: nome utente, livello di sicurezza e protocolli e passphrase di autenticazione e di privacy (vedi [Credenziali SNMP e profili di credenziali](#credenziali-snmp-e-profili-di-credenziali)).
 2. Indirizza i trap SNMPv3 del dispositivo alla sonda. Su Cisco IOS, per esempio:
@@ -1025,7 +1045,7 @@ Ogni utente arriva con gli indirizzi dei dispositivi che lo portano, e la sonda 
 | --- | --- |
 | Le credenziali SNMPv3 proprie di un dispositivo | La sonda a cui è assegnato il dispositivo. |
 | Il profilo di credenziali indicato da un dispositivo | La sonda a cui è assegnato il dispositivo. |
-| Il profilo di credenziali predefinito di un sito | La sonda di ogni dispositivo del sito, e la **Default Probe** del sito stesso, anche prima che venga aggiunto un dispositivo del sito. |
+| Il profilo di credenziali predefinito di un sito | La sonda di ogni dispositivo del sito, e la **Sonda predefinita** del sito stesso, anche prima che venga aggiunto un dispositivo del sito. |
 
 Gli altri profili di credenziali di un progetto, il profilo predefinito di un altro sito e quello di un sito che eredita la sua sonda soltanto da un sito padre non raggiungono alcuna sonda. Gli utenti di un progetto non raggiungono mai la sonda di un altro progetto. Una sonda globale riceve gli utenti di ogni progetto che la usa, ciascuno con i progetti che lo possiedono, e un trap firmato con uno di essi viene conservato solo in un progetto le cui credenziali l'hanno firmato: i dispositivi di un progetto non ricevono mai i trap di un altro progetto, da qualunque indirizzo inviino.
 
@@ -1221,11 +1241,7 @@ Una [connessione Meraki](/docs/monitor/network-traffic#cisco-meraki-senza-netflo
 
 La panoramica del dispositivo ha una scheda **Connesso a** che indica lo switch, la porta e la VLAN. Uno switch, un router o un firewall che segnala i propri vicini tramite LLDP o CDP li elenca lì al suo posto: la propria porta, il vicino (un collegamento quando è un dispositivo di qui) e la porta all'altro capo, con **Apri la mappa** accanto. Sulla mappa, il pannello del dispositivo mostra lo stesso sotto **Connesso a**, e il pannello del collegamento dice che è stato appreso dalla tabella di inoltro dello switch. La vista Parent-Child disegna il dispositivo sotto il suo switch. Un collegamento che hai disegnato a mano in **Collegamenti del dispositivo** per la stessa coppia si fonde con quello appreso invece di raddoppiarlo: la porta appresa sostituisce una digitata male, e un padre che hai impostato sul collegamento disegnato a mano viene mantenuto.
 
-![Vista della topologia Parent-Child che disegna una cassa solo ping sotto il suo switch tramite un collegamento appreso](/docs/static/images/NetworkTopologyLearnedLink.png)
-
-![Il pannello del collegamento spiega che lo switch ha appreso l'indirizzo MAC del dispositivo sulla porta Gi0/4](/docs/static/images/NetworkTopologyLearnedLinkDrawer.png)
-
-![La scheda Connected to nella panoramica di un dispositivo indica lo switch, la porta e la VLAN](/docs/static/images/NetworkDeviceConnectedToCard.png)
+![La vista Parent-Child: due casse e una telecamera che rispondono solo al ping, sotto il loro switch, unite da collegamenti appresi tratteggiati](screen:network-learned-link)
 
 ## Buone pratiche
 

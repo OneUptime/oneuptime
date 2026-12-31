@@ -147,7 +147,8 @@ async fn kept(pool: &PgPool, id: &str) -> TestResult<Value> {
     .await?;
     for credential in CREDENTIALS {
         let typed_in = match row[credential].as_str() {
-            Some(stored) => json!(ou_crypto::decrypt(stored, ENCRYPTION_SECRET)?),
+            Some(stored) => json!(ou_crypto::decrypt_strict(stored, ENCRYPTION_SECRET)
+                .ok_or("not encrypted with this secret")?),
             None => Value::Null,
         };
         row[credential] = typed_in;

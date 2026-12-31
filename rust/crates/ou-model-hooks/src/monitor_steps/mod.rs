@@ -66,7 +66,7 @@ fn list_in<'a>(object: &'a mut Map<String, Value>, key: &str) -> Option<&'a mut 
 /// Reads steps as they are to be saved: every value in them that is written another way becomes
 /// the one it means. What is no step, criteria or list of filters is refused
 /// (`MonitorSteps.fromJSON`).
-fn read_steps(steps: &mut Value) -> Result<(), DbError> {
+pub(crate) fn read_steps(steps: &mut Value) -> Result<(), DbError> {
     let steps = opened(steps, "MonitorSteps")
         .and_then(|steps| list_in(steps, "monitorStepsInstanceArray"))
         .ok_or_else(|| refused("Invalid monitor steps"))?;

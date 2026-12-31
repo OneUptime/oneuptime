@@ -221,6 +221,30 @@ describe("Status page unsubscribe page", () => {
     expect(posts).toEqual([]);
   });
 
+  /*
+   * #21832: a masked number starts with its plus sign and its dots, which
+   * have no direction of their own: a Persian page drew them at its end.
+   */
+  test.each([
+    [StatusPageSubscriberUnsubscribeChannel.Email, "site03-all@acme.com"],
+    [StatusPageSubscriberUnsubscribeChannel.SMS, "+••••••••4821"],
+  ])(
+    "draws the address of a subscription by %s in its own direction",
+    async (
+      channel: StatusPageSubscriberUnsubscribeChannel,
+      contact: string,
+    ) => {
+      details = { ...details, channel: channel, contact: contact };
+
+      await renderPage();
+
+      const address: HTMLElement = await screen.findByText(contact);
+
+      expect(address.tagName).toBe("BDI");
+      expect(address).toHaveAttribute("dir", "ltr");
+    },
+  );
+
   test("never asks the reader of a private page to sign in", async () => {
     await renderPage();
 

@@ -201,6 +201,10 @@ tests:
       - equal:
           path: spec.jobTemplate.spec.template.spec.restartPolicy
           value: Never
+      # A failed run is news for a day: kubectl get jobs then forgets it (#22232).
+      - equal:
+          path: spec.jobTemplate.spec.ttlSecondsAfterFinished
+          value: 86400
 
   - it: takes its schedule from reportToOneUptime.schedule
     set:
@@ -374,6 +378,9 @@ tests:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+            runAsNonRoot: true
+            runAsUser: 1000
+            runAsGroup: 1000
             seccompProfile:
               type: RuntimeDefault
       - equal:

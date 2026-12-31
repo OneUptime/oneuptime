@@ -8,16 +8,19 @@ import {
 } from "@testing-library/react-native";
 import SettingsScreen from "./SettingsScreen";
 import type { CriticalAlertsState } from "../hooks/useCriticalAlerts";
-import { StyleSheet } from "react-native";
+import { Platform, StyleSheet } from "react-native";
 import {
   ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+  ANDROID_HELD_BACK_NOTICES,
   IOS_CRITICAL_ALERTS_NOT_OFFERED,
   IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
   IOS_NOTIFICATIONS_OFF_IN_SETTINGS,
+  type CriticalAlertsPhoneNotice,
 } from "../notifications/criticalAlerts";
+import { PageHeldBackBy } from "../notifications/pageAlarm";
 import { lightColors } from "../theme";
 import { touchTarget } from "../theme/tokens";
-import { describe, expect, test, beforeEach } from "@jest/globals";
+import { describe, expect, test, beforeEach, afterEach } from "@jest/globals";
 
 /*
  * The settings screen is where a responder decides to be woken. Two things
@@ -128,7 +131,7 @@ function stateWith(
     isBusy: false,
     error: "",
     statusMessage: "On-call pages will play a sound even when silenced.",
-    offInPhoneSettings: null,
+    phoneNotice: null,
     openPhoneSettings: jest.fn(async () => {
       return undefined;
     }) as unknown as CriticalAlertsState["openPhoneSettings"],
@@ -141,6 +144,12 @@ function stateWith(
     ...overrides,
   };
 }
+
+const PROJECT_PLATFORM: string = Platform.OS;
+
+afterEach(() => {
+  (Platform as unknown as { OS: string }).OS = PROJECT_PLATFORM;
+});
 
 describe("The critical alerts setting is offered where it can work", () => {
   beforeEach(() => {
@@ -155,20 +164,42 @@ describe("The critical alerts setting is offered where it can work", () => {
     });
   });
 
-  test("it explains that only on-call pages override silent mode", async () => {
-    /*
-     * The scope matters. A responder who thinks every OneUptime notification
-     * will now ring through Do Not Disturb turns the whole app's notifications
-     * off instead.
-     */
-    await render(<SettingsScreen />);
+  /*
+   * The scope matters. A responder who thinks every OneUptime notification
+   * will now ring through Do Not Disturb turns the whole app's notifications
+   * off instead. And so does the promise: a Samsung phone on Mute plays no
+   * notification at all (#21022), so Android's row does not say "silent mode".
+   */
+  test.each<["ios" | "android", string, string]>([
+    [
+      "ios",
+      "Only urgent on-call notifications override silent mode or Do Not Disturb.",
+      "Allow urgent on-call notifications to override silent mode.",
+    ],
+    [
+      "android",
+      "Urgent on-call pages ring as an alarm, even in Do Not Disturb.",
+      "Let urgent on-call pages ring as an alarm.",
+    ],
+  ])(
+    "on %s it says which pages ring, and through what",
+    async (os: "ios" | "android", subtitle: string, hint: string) => {
+      (Platform as unknown as { OS: string }).OS = os;
 
-    await waitFor(() => {
+      await render(<SettingsScreen />);
+
+      await waitFor(() => {
+        expect(screen.getByText(subtitle)).toBeTruthy();
+      });
       expect(
-        screen.getByText(/Only urgent on-call notifications override/i),
-      ).toBeTruthy();
-    });
-  });
+        (
+          screen.getByLabelText("Critical On-Call Alerts").props as {
+            accessibilityHint?: string;
+          }
+        ).accessibilityHint,
+      ).toBe(hint);
+    },
+  );
 
   test("the row sits under a Notifications heading", async () => {
     await render(<SettingsScreen />);
@@ -279,13 +310,13 @@ describe("Turned off in the phone's settings", () => {
   test("the footnote says why the switch reads off, under it", async () => {
     mockCriticalAlertsState.current = stateWith({
       isEnabled: false,
-      offInPhoneSettings: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     });
 
     await render(<SettingsScreen />);
 
     const footnote: HostElement = await screen.findByTestId(
-      "settings-critical-alerts-off-in-phone-settings",
+      "settings-critical-alerts-phone-notice",
     );
 
     // One sentence to a screen reader: the lead, then what to do.
@@ -305,13 +336,13 @@ describe("Turned off in the phone's settings", () => {
    */
   test("it leads with what turned it off, in bold", async () => {
     mockCriticalAlertsState.current = stateWith({
-      offInPhoneSettings: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     });
 
     await render(<SettingsScreen />);
 
     const lead: HostElement = await screen.findByTestId(
-      "settings-critical-alerts-off-in-phone-settings-title",
+      "settings-critical-alerts-phone-notice-title",
     );
 
     expect(lead).toHaveTextContent("Off in iOS Settings.", { exact: false });
@@ -328,13 +359,13 @@ describe("Turned off in the phone's settings", () => {
    */
   test("notifications off for the app is said in red", async () => {
     mockCriticalAlertsState.current = stateWith({
-      offInPhoneSettings: IOS_NOTIFICATIONS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_NOTIFICATIONS_OFF_IN_SETTINGS,
     });
 
     await render(<SettingsScreen />);
 
     const lead: HostElement = await screen.findByTestId(
-      "settings-critical-alerts-off-in-phone-settings-title",
+      "settings-critical-alerts-phone-notice-title",
     );
 
     expect(lead).toHaveTextContent("Notifications are off in iOS Settings.", {
@@ -350,7 +381,7 @@ describe("Turned off in the phone's settings", () => {
     ).toBeTruthy();
     expect(
       within(
-        screen.getByTestId("settings-critical-alerts-off-in-phone-settings"),
+        screen.getByTestId("settings-critical-alerts-phone-notice"),
       ).getByRole("button", { name: "Open iOS Settings" }),
     ).toBeTruthy();
   });
@@ -360,7 +391,7 @@ describe("Turned off in the phone's settings", () => {
       return undefined;
     });
     mockCriticalAlertsState.current = stateWith({
-      offInPhoneSettings: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
       openPhoneSettings:
         openPhoneSettings as unknown as CriticalAlertsState["openPhoneSettings"],
     });
@@ -386,7 +417,7 @@ describe("Turned off in the phone's settings", () => {
 
   test("on Android, the button names Do Not Disturb access", async () => {
     mockCriticalAlertsState.current = stateWith({
-      offInPhoneSettings: ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      phoneNotice: ANDROID_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     });
 
     await render(<SettingsScreen />);
@@ -403,15 +434,51 @@ describe("Turned off in the phone's settings", () => {
     ).toBeTruthy();
   });
 
-  test("an app the App Store has to update gets the words and no button", async () => {
+  /*
+   * #21022: critical alerts on, access granted, and the phone on Mute. The
+   * switch is right to read on - the next page rings once the phone is off
+   * Mute - so the footnote is what keeps the screen from promising a sound.
+   */
+  test("on, with something else keeping pages silent: the switch reads on, and the footnote says what, instead of the promise", async () => {
+    const notice: CriticalAlertsPhoneNotice =
+      ANDROID_HELD_BACK_NOTICES[PageHeldBackBy.SamsungMute];
     mockCriticalAlertsState.current = stateWith({
-      offInPhoneSettings: IOS_CRITICAL_ALERTS_NOT_OFFERED,
+      isEnabled: true,
+      statusMessage: "On-call pages will play a sound even when silenced.",
+      phoneNotice: notice,
     });
 
     await render(<SettingsScreen />);
 
     const footnote: HostElement = await screen.findByTestId(
-      "settings-critical-alerts-off-in-phone-settings",
+      "settings-critical-alerts-phone-notice",
+    );
+
+    expect(
+      within(footnote).getByText(`${notice.title} ${notice.message}`),
+    ).toBeTruthy();
+    expect(
+      within(footnote).getByRole("button", { name: "Open Sound Settings" }),
+    ).toBeTruthy();
+    expect(
+      (
+        screen.getByLabelText("Critical On-Call Alerts").props as {
+          value?: boolean;
+        }
+      ).value,
+    ).toBe(true);
+    expect(screen.queryByText(/play a sound even when silenced/i)).toBeNull();
+  });
+
+  test("an app the App Store has to update gets the words and no button", async () => {
+    mockCriticalAlertsState.current = stateWith({
+      phoneNotice: IOS_CRITICAL_ALERTS_NOT_OFFERED,
+    });
+
+    await render(<SettingsScreen />);
+
+    const footnote: HostElement = await screen.findByTestId(
+      "settings-critical-alerts-phone-notice",
     );
 
     expect(
@@ -425,7 +492,7 @@ describe("Turned off in the phone's settings", () => {
   test("an error the responder caused comes first", async () => {
     mockCriticalAlertsState.current = stateWith({
       error: "Could not save this setting.",
-      offInPhoneSettings: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
+      phoneNotice: IOS_CRITICAL_ALERTS_OFF_IN_SETTINGS,
     });
 
     await render(<SettingsScreen />);
@@ -434,14 +501,14 @@ describe("Turned off in the phone's settings", () => {
       expect(screen.getByText("Could not save this setting.")).toBeTruthy();
     });
     expect(
-      screen.queryByTestId("settings-critical-alerts-off-in-phone-settings"),
+      screen.queryByTestId("settings-critical-alerts-phone-notice"),
     ).toBeNull();
   });
 
   test("nothing is said while the phone's settings allow it", async () => {
     mockCriticalAlertsState.current = stateWith({
       isEnabled: true,
-      offInPhoneSettings: null,
+      phoneNotice: null,
     });
 
     await render(<SettingsScreen />);
@@ -450,7 +517,7 @@ describe("Turned off in the phone's settings", () => {
       expect(screen.getByText(/play a sound even when silenced/i)).toBeTruthy();
     });
     expect(
-      screen.queryByTestId("settings-critical-alerts-off-in-phone-settings"),
+      screen.queryByTestId("settings-critical-alerts-phone-notice"),
     ).toBeNull();
   });
 });

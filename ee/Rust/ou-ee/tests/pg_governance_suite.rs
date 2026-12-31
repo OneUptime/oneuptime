@@ -623,7 +623,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let store = Arc::new(PgGovernanceStore::new(
         pool.clone(),
         ch.clone(),
-        Some(cache),
+        Some(Arc::clone(&cache)),
     ));
     assert!(format!("{store:?}").contains("PgGovernanceStore"));
 
@@ -696,7 +696,7 @@ async fn pg_governance_store_and_its_routers() -> TestResult {
     let p1 = ids.known_project(&project_id.to_string());
     let p2 = ids.known_project(&other_project_id.to_string());
     let p_bad = ids.known_project("not-a-uuid");
-    let admin = ids.master_admin()?;
+    let admin = ids.confirmed_master_admin(cache.as_ref()).await?;
     let user = ids.user()?;
     let member1 = ids.member(p1, &["ProjectOwner", "ReadTeam", "ManageAuditLogExports"])?;
     let member2 = ids.member(p2, &["ProjectOwner", "ReadTeam"])?;

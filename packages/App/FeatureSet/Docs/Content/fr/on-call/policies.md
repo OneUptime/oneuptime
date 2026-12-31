@@ -37,7 +37,7 @@ Une politique n'alerte personne tant que rien ne l'exécute. Chaque incident, al
 | L'enregistrement lui-même | Le champ **Politique d'astreinte** à la création d'un incident ou d'une alerte, un modèle d'incident, ou la section repliée **Astreinte** des critères d'un moniteur | [Déclarer un incident](/docs/incidents/declaring-incidents) |
 | Règles d'astreinte | **Incidents → Règles → Règles d'astreinte** et **Alertes → Règles → Règles d'astreinte** ajoutent les politiques de chaque règle qui correspond | [Règles d'astreinte des incidents](/docs/incidents/settings#règles-dastreinte-des-incidents) |
 | Règles de regroupement | Une règle de regroupement exécute ses politiques quand elle ouvre ou rouvre un épisode | [Épisodes d'alertes et règles de regroupement](/docs/alerts/episodes) |
-| À la main | **Exécuter la politique d'astreinte**, dans le menu **Actions** d'un fil d'activité, ou sur un message Slack ou Microsoft Teams | [Le fil d'activité de l'incident](/docs/incidents/notes-owners-and-feed#le-fil-dactivité-de-lincident) |
+| À la main | **Exécuter la politique d'astreinte**, sur un fil d'activité, ou sur un message Slack ou Microsoft Teams | [Le fil d'activité de l'incident](/docs/incidents/notes-owners-and-feed#le-fil-dactivité-de-lincident) |
 | Chat et flux de travail | `/oneuptime page` dans Slack ou Microsoft Teams, et l'étape **Page an On-Call Policy** d'un flux de travail | [Paging](/docs/workflows/components#paging) |
 
 Une politique que plusieurs règles ajoutent ne s'exécute qu'une fois. Une gravité n'exécute jamais une politique à elle seule : c'est une règle d'astreinte correspondant à cette gravité qui le fait. Un incident ou une alerte créé déjà pris en compte ou résolu n'exécute aucune de ses politiques. Une règle d'astreinte réglée sur **Uniquement pendant les heures ouvrées** fait attendre les politiques qu'elle ajoute jusqu'au début de ces heures.
@@ -111,13 +111,40 @@ Certaines alertes continuent après la prise en compte, jusqu'à ce qu'une perso
 
 Une politique lancée à la main est une politique lancée avec **Exécuter la politique d'astreinte**, ou par une alerte depuis Slack ou Microsoft Teams qui la nomme. Elle alerte niveau par niveau comme toute exécution, appels et notifications push répétées compris, et la prise en compte de l'incident par quelqu'un d'autre ne l'arrête pas : c'est ainsi que vous alertez une autre équipe sur un incident dont quelqu'un s'occupe déjà. La personne qu'elle a alertée répond depuis le message de son alerte, par un appel ou un SMS, ou en prenant elle-même l'incident en compte ; une fois l'incident pris en compte, sa page lui propose **Prendre en compte de nouveau**. **Escalader** la passe au niveau suivant. Sur un incident, une alerte ou un épisode résolu, rien n'est lancé, et on vous dit pourquoi : le tableau de bord désactive **Exécuter la politique d'astreinte** et en donne la raison. Ses notifications disent qui a lancé quelle politique, et reprennent le message envoyé avec une alerte depuis Slack ou Microsoft Teams.
 
+## Limiter les SMS et les appels pendant une tempête d'alertes
+
+Quand un élément partagé par de nombreux services tombe en panne, des centaines d'alertes peuvent solliciter la même personne en quelques minutes, chacune avec son SMS et son appel. Un propriétaire ou un administrateur du projet peut dire combien suffisent : ouvrez **Astreinte → Paramètres → Limites de SMS et d'appels** et activez **Limiter les SMS et les appels envoyés à une même personne**. L'option est désactivée tant que personne ne l'active, et commence avec ces réglages :
+
+| Réglage | Au départ | Ce qu'il décide |
+| --- | --- | --- |
+| **SMS** | 10 | Combien de SMS les alertes d'astreinte de votre projet envoient à une même personne pendant la fenêtre temporelle, 100 au maximum. |
+| **Appels téléphoniques** | 5 | Combien d'appels elle reçoit, comptés à part, 100 au maximum. |
+| **Fenêtre temporelle** | 5 minutes | Sur quelle durée ils sont comptés, 30 minutes au maximum. C'est aussi à peu près le temps qu'une alerte retenue attend son résumé, au plus. |
+| **Gravités qui passent toujours** | La plus grave des incidents et celle des alertes | Les alertes d'astreinte de ces gravités ne sont jamais retenues, quel que soit leur nombre. Une alerte d'astreinte déjà retenue part seule dès que son incident ou son alerte passe à l'une d'elles. |
+
+Les SMS et les appels suivants sont retenus, et aucune alerte n'est perdue :
+
+- **Un seul résumé part à leur place**, sur le même canal, par exemple « 12 alertes de plus au cours des 5 dernières minutes. », avec un lien vers les **Journaux d'astreinte** de la personne dans un SMS. Ensuite, tout reprend normalement. Quand tout ce qui était retenu concerne un seul incident ou une seule alerte, c'est son alerte d'astreinte qui part, et on peut la prendre en compte comme d'habitude.
+- **Tout le reste continue** : les notifications push, les e-mails et les messages de chat partent aussitôt, le niveau suivant est alerté quand l'attente de celui-ci est écoulée, et la prise en compte et l'escalade fonctionnent comme d'habitude.
+- **Personne n'est réveillé pour ce dont quelqu'un s'est déjà occupé** : quand quelqu'un a pris en compte ou résolu tous les incidents et toutes les alertes dont les alertes d'astreinte étaient retenues, aucun résumé ne part. Sinon, il les compte tous, y compris ceux qui se sont résolus d'eux-mêmes.
+- **Le résumé suit la personne** : il part vers le numéro qu'elle a à ce moment-là, ou par e-mail si elle n'en a plus, et il est retenté s'il n'a pas pu être envoyé.
+
+Une alerte retenue porte **Retenu**, puis **Envoyé dans un résumé**, dans les **Journaux d'astreinte** de la personne et dans les [journaux de notification](/docs/notifications/notification-logs), avec le moment où son résumé part ou est parti, et le nombre d'alertes qu'il regroupait. Sur la **Chronologie d'exécution**, la ligne de la personne indique **SMS retenu** ou **Appel retenu**.
+
+Les alertes de test, et celles que quelqu'un envoie à la main, ne sont jamais retenues. Quand OneUptime ne peut pas savoir combien de messages une personne a reçus, l'alerte part. Les nouvelles des éléments dont on est propriétaire et les messages aux abonnés ne comptent pas et ne sont pas retenus.
+
+> [!TIP]
+> Un nouveau projet a deux gravités d'alerte, **Élevé** et **Faible** : ses alertes de gravité Élevé passent donc toujours. Si la plupart de vos alertes ont cette gravité, retirez-la de **Gravités qui passent toujours**, pour qu'une tempête de ces alertes soit retenue elle aussi.
+
+Dans l'API, ces réglages sont les champs `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` et `onCallLimitExemptSeverityIds` du projet.
+
 ## Tester une politique
 
 **Tester cette politique**, dans les règles d'escalade d'une politique, appelle son premier niveau à titre de test, sans incident derrière : chaque message indique TEST, et aucune page de statut, aucun abonné ni aucun canal n'est informé. Activez **Parcourir chaque niveau d'escalade** pour appeler chaque niveau tour à tour, à 2 minutes d'intervalle au plus, jusqu'à ce que quelqu'un le prenne en compte. Sous **Gravité**, choisissez ce que le test représente : un incident, un épisode d'incident, une alerte ou un épisode d'alerte, à l'une de ses gravités. Il joint chaque personne comme l'indique son **Comment me joindre** pour cela. Avant tout envoi, la boîte de dialogue indique qui le test appelle et comment, et ce qu'il coûte sur OneUptime Cloud.
 
 **Envoyer l'appel de test** reste désactivé tant que le test n'atteindrait personne : chaque personne qu'il appelle s'est désabonnée de cette gravité, n'a aucune règle pour elle et rien vers quoi se replier, ou n'a que des méthodes non vérifiées ou désactivées dans le projet. Une ligne sous la liste indique pourquoi. Quand seul un niveau suivant peut être atteint, la ligne propose **Parcourir chaque niveau d'escalade** en un clic.
 
-La personne appelée prend le test en compte depuis n'importe lequel de ses messages : le lien d'un e-mail, d'un SMS ou d'un message de chat, le 1 d'un appel, ou sa notification push dans l'application OneUptime On-Call, dans les versions plus récentes que 1.6.0. Une politique peut être testée une fois toutes les 5 minutes, et un projet envoie au plus 20 tests par heure.
+La personne appelée prend le test en compte depuis n'importe lequel de ses messages : le lien d'un e-mail, d'un SMS ou d'un message de chat, le 1 d'un appel, ou sa notification push dans l'application OneUptime On-Call, dans les versions plus récentes que 1.6.0. Une politique peut être testée une fois toutes les 5 minutes, et un projet envoie au plus 20 tests par heure. Une personne aussi en envoie au plus 20 par heure, tous projets confondus, et les SMS et appels de test envoyés depuis les paramètres comptent également.
 
 ### Lancer un exercice d'alerte sur un moniteur
 
@@ -125,7 +152,7 @@ La personne appelée prend le test en compte depuis n'importe lequel de ses mess
 
 Un exercice appelle le premier niveau de chaque politique. Sous **Plus de champs**, activez **Parcourir chaque niveau d'escalade** pour appeler les niveaux de chaque politique tour à tour, à 2 minutes d'intervalle au plus, jusqu'à ce que quelqu'un le prenne en compte : la boîte de dialogue liste alors chaque niveau que chaque politique atteint, et ce que le parcours coûte au plus. Quand personne aux premiers niveaux ne peut être atteint mais qu'un niveau suivant le peut, la ligne sous la liste propose **Parcourir chaque niveau d'escalade** en un clic.
 
-**Démarrer l'exercice d'alerte** reste désactivé tant que l'une de ces politiques est une politique que vous ne pouvez pas tester, parce que vous ne pouvez pas la modifier, ou tant que personne parmi ceux qu'elles appellent ne peut être atteint. Chaque politique d'un exercice compte comme un test à part : une politique testée dans les 5 dernières minutes bloque tout l'exercice, et un exercice de trois politiques prend trois des 20 tests par heure du projet.
+**Démarrer l'exercice d'alerte** reste désactivé tant que l'une de ces politiques est une politique que vous ne pouvez pas tester, parce que vous ne pouvez pas la modifier, ou tant que personne parmi ceux qu'elles appellent ne peut être atteint. Chaque politique d'un exercice compte comme un test à part : une politique testée dans les 5 dernières minutes bloque tout l'exercice, et un exercice de trois politiques prend trois des 20 tests par heure du projet, et trois de vos 20 à vous.
 
 Une fois la boîte de dialogue fermée, **Dernier exercice d'alerte** sur la carte indique quelle panne le dernier exercice du moniteur a répétée, quand et par qui il a été démarré, et combien de ses tests ont été pris en compte. **Afficher les détails** liste le test de chaque politique : s'il a été pris en compte, par qui, par quel moyen et en combien de temps. Chaque test reste dans les journaux d'exécution de sa politique, marqué comme exercice d'alerte du moniteur. Les résultats d'un exercice s'affichent pour qui peut lire le moniteur et chacun de ces journaux d'exécution.
 
@@ -160,7 +187,7 @@ Vous trouvez les journaux d'exécution à trois endroits :
 - dans **Astreinte → Avancé → Journaux d'exécution**, pour toutes les politiques, où les appels directs venus des flux de travail et du chat apparaissent comme **Appel direct** ;
 - sur la page **Exécutions d'astreinte** d'un incident ou d'une alerte.
 
-Chaque ligne montre ce qui a déclenché l'exécution, quand, son **Statut** et qui l'a prise en compte. **Voir la chronologie** ouvre sa **Chronologie d'exécution** : chaque règle d'escalade, qui elle a alerté, par quel planning, et comment chaque alerte s'est terminée. **Notifié via** indique comment chaque alerte a atteint la personne : appel téléphonique, SMS, e-mail, notification push, etc. Un planning où personne n'est d'astreinte affiche **Personne n'était d'astreinte** au lieu d'une personne. Un niveau qui n'a alerté personne dit pourquoi, avec **Poursuivi sans attendre** en dessous : la politique ne l'a pas attendu. De même pour un niveau dont aucune alerte n'a été livrée, qui affiche **Aucune alerte n'a été livrée à ce niveau**. Une personne qu'une autre politique, ou une alerte qui lui a été envoyée directement, alertait déjà affiche **Déjà appelé** : voir [Quand plusieurs politiques alertent](#quand-plusieurs-politiques-alertent). Sur OneUptime Cloud, les journaux d'exécution nécessitent l'offre **Growth**.
+Chaque ligne montre ce qui a déclenché l'exécution, quand, son **Statut** et qui l'a prise en compte. **Voir la chronologie** ouvre l'exécution. En haut figurent ce qui l'a déclenchée et la politique exécutée, chacun avec un lien ; en dessous se trouve sa **Chronologie d'exécution** : chaque règle d'escalade, qui elle a alerté, par quel planning, et comment chaque alerte s'est terminée. **Notifié via** indique comment chaque alerte a atteint la personne : appel téléphonique, SMS, e-mail, notification push, etc. Un planning où personne n'est d'astreinte affiche **Personne n'était d'astreinte** au lieu d'une personne. Un niveau qui n'a alerté personne dit pourquoi, avec **Poursuivi sans attendre** en dessous : la politique ne l'a pas attendu. De même pour un niveau dont aucune alerte n'a été livrée, qui affiche **Aucune alerte n'a été livrée à ce niveau**. Une personne qu'une autre politique, ou une alerte qui lui a été envoyée directement, alertait déjà affiche **Déjà appelé** : voir [Quand plusieurs politiques alertent](#quand-plusieurs-politiques-alertent). Sur OneUptime Cloud, les journaux d'exécution nécessitent l'offre **Growth**.
 
 ## Archiver ou supprimer une politique
 
@@ -202,7 +229,7 @@ Pour créer une politique avec son premier niveau en une seule requête, voir [C
 ## Dépannage
 
 :::details Une politique s'est exécutée, mais personne n'a été alerté
-Son exécution indique **Exécution terminée - personne n'a été notifié**. Ouvrez **Voir la chronologie** : une ligne **Personne n'était d'astreinte** désigne un planning avec un trou, et le message de statut d'une ligne **Ignoré** dit pourquoi, par exemple quelqu'un d'absent sans personne pour le remplacer. **Astreinte → Disponibilité** montre qui n'a pas pu être joint.
+Son exécution indique **Exécution terminée - personne n'a été notifié**. Ouvrez **Voir la chronologie** : une ligne **Personne n'était d'astreinte** désigne un planning avec un trou, et le message de statut d'une ligne **Non envoyé** dit pourquoi, par exemple quelqu'un d'absent sans personne pour le remplacer. **Astreinte → Disponibilité** montre qui n'a pas pu être joint.
 :::
 
 :::details Le niveau suivant a été alerté une minute après son attente

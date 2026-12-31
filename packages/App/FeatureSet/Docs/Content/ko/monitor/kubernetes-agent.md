@@ -35,7 +35,7 @@ flowchart LR
 | 노드 컬렉터 | DaemonSet | `/var/log/pods` 의 파드 로그, kubelet 메트릭, 그리고 켠 경우 cAdvisor 메트릭과 노드의 OS 메트릭. | 예 |
 | eBPF 계측(OBI) | DaemonSet | 모든 파드의 HTTP, gRPC, SQL, Redis 트레이스와 요청 메트릭, 그리고 서비스 맵. | 아니요 |
 | Kubernetes AI 에이전트 | Deployment | OneUptime AI가 이 클러스터의 인시던트나 경고를 조사하는 동안 읽기 전용 `kubectl` 을 실행할 수 있게 합니다. | 아니요 |
-| 비용 엔진과 폴러 | Deployments | 각 네임스페이스와 워크로드의 비용: OpenCost, 그에 필요한 작은 Prometheus, 그리고 이들이 계산한 결과를 보내는 비용 에이전트. | 예. 단, `gke-autopilot` 및 `eks-fargate` 프리셋에서는 제외 |
+| 비용 엔진과 폴러 | Deployments | 각 네임스페이스와 워크로드의 비용: OpenCost, 그에 필요한 작은 Prometheus, 그리고 이들이 계산한 결과를 보내는 비용 에이전트. | 아니요(켜면 `gke-autopilot` 및 `eks-fargate` 프리셋을 제외하고 실행) |
 | 로그 테일러 | Deployment | 노드 컬렉터가 읽을 수 없는 곳에서 Kubernetes API를 통해 파드 로그를 가져옵니다. | `gke-autopilot`, `eks-fargate` 및 `openshift-restricted` 프리셋에서 |
 | eBPF 프로파일러 | DaemonSet | 모든 프로세스의 지속적인 CPU 플레임 그래프. | 아니요 |
 | kube-state-metrics | Deployment | 파드 단계, 컨테이너 대기 사유, 리소스 쿼터. | 아니요 |

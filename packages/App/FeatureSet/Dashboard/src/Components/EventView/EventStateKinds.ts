@@ -18,6 +18,7 @@ import ScheduledMaintenance from "Common/Models/DatabaseModels/ScheduledMaintena
 import ScheduledMaintenanceNoteTemplate from "Common/Models/DatabaseModels/ScheduledMaintenanceNoteTemplate";
 import ScheduledMaintenancePublicNote from "Common/Models/DatabaseModels/ScheduledMaintenancePublicNote";
 import ScheduledMaintenanceStateTimeline from "Common/Models/DatabaseModels/ScheduledMaintenanceStateTimeline";
+import IconProp from "Common/Types/Icon/IconProp";
 import { BULK_ACTION_CONCURRENCY } from "Common/UI/Components/BulkUpdate/BulkActionConcurrency";
 import {
   PluralTemplate,
@@ -60,6 +61,14 @@ export enum EventStateQuickMove {
   Start = "Start",
   End = "End",
 }
+
+// Each named move's icon, on a list's row and on the record's own header.
+export const QUICK_MOVE_ICONS: Record<EventStateQuickMove, IconProp> = {
+  [EventStateQuickMove.Acknowledge]: IconProp.Check,
+  [EventStateQuickMove.Resolve]: IconProp.CheckCircle,
+  [EventStateQuickMove.Start]: IconProp.Clock,
+  [EventStateQuickMove.End]: IconProp.CheckCircle,
+};
 
 export interface EventStateQuickMoveWords {
   /*
@@ -188,12 +197,16 @@ export const BULK_QUICK_MOVE_DESCRIPTIONS: Record<EventStateQuickMove, string> =
     ),
   };
 
-// The menu items of a maintenance move: the record page's buttons.
+/*
+ * A move into a state by its name: a maintenance move in a list's menu, and
+ * the button of a record's own header that moves it into its next state.
+ */
 export const MARK_AS_STATE: string = translationKey("Mark as {{state}}");
 
 /*
  * Why a selected record was left alone: it is there already, or past it -
- * a record never moves back up its list (StateMove).
+ * a record never moves back up its list (StateMove) - or the state is for
+ * other labels than its own (Common/Utils/StateLabels).
  */
 export const ALREADY_ACKNOWLEDGED: string = translationKey(
   "Already acknowledged.",
@@ -201,6 +214,9 @@ export const ALREADY_ACKNOWLEDGED: string = translationKey(
 export const ALREADY_RESOLVED: string = translationKey("Already resolved.");
 export const ALREADY_AT_OR_PAST_STATE: string = translationKey(
   "Already at {{state}} or past it.",
+);
+export const STATE_IS_FOR_OTHER_LABELS: string = translationKey(
+  "{{state}} is only for certain labels, and this one has none of them.",
 );
 
 export const QUICK_MOVE_RESULT_LABELS: Partial<

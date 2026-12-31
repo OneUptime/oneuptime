@@ -70,6 +70,12 @@ pub const PUBLIC_DASHBOARD_RESOURCES: &[PublicDashboardResource] = &[
     pg("incident", "Incident", &["IncidentList"]),
     pg("alert", "Alert", &["AlertList"]),
     pg("monitor", "Monitor", &["MonitorList"]),
+    // The one monitor a widget follows (#16498): its status, and nothing else a list shows of it.
+    pg(
+        "monitor-status",
+        "Monitor",
+        &["Value", "DataSourceValue", "Chart", "DataSourceChart"],
+    ),
     pg("network-site", "NetworkSite", &["NetworkMap"]),
     pg("host", "Host", &["HostList"]),
     pg(
@@ -207,6 +213,9 @@ pub(super) const DASHBOARD_RESOURCE_SCOPES: &[&str] = &[
     "CephCluster",
     "StorageArray",
 ];
+
+/// What a widget that follows no monitor answers a request for its monitor's status.
+pub(super) const NO_FOLLOWED_MONITOR: &str = "This dashboard widget follows no monitor.";
 
 /// `PUBLIC_SLO_WIDGET_NOT_CONFIGURED_MESSAGE`.
 pub(super) const SLO_WIDGET_NOT_CONFIGURED: &str =

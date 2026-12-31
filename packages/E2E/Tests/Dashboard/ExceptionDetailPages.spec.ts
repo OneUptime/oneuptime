@@ -109,8 +109,20 @@ const detailBasePath: () => string = (): string => {
 
 const desktopMenu: () => Locator = (): Locator => {
   return ctx.page.locator(
-    "aside[role='navigation'][aria-label='Pages in this section']",
+    "[data-testid='side-menu'][aria-label='Pages in this section']",
   );
+};
+
+/*
+ * What the trail ends with: which of the exception's pages is open, and on its
+ * own page, the Overview, which exception it is (#22183).
+ */
+const endOfTrail: (detailPage: ExceptionDetailPage) => string = (
+  detailPage: ExceptionDetailPage,
+): string => {
+  return detailPage.suffix === ""
+    ? `${EXCEPTION_TYPE}: ${EXCEPTION_MESSAGE}`
+    : detailPage.title;
 };
 
 /*
@@ -536,7 +548,7 @@ test.describe("Exception detail pages", () => {
       await expect(
         ctx.page
           .getByRole("navigation", { name: "Breadcrumb" })
-          .getByText(detailPage.title, { exact: true }),
+          .getByText(endOfTrail(detailPage), { exact: true }),
       ).toBeVisible();
       await assertPageSpecificContent(detailPage);
 
@@ -549,7 +561,7 @@ test.describe("Exception detail pages", () => {
       await expect(
         ctx.page
           .getByRole("navigation", { name: "Breadcrumb" })
-          .getByText(detailPage.title, { exact: true }),
+          .getByText(endOfTrail(detailPage), { exact: true }),
       ).toBeVisible();
       await assertPageSpecificContent(detailPage);
     }

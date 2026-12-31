@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 1366
+    "untranslated": 1191
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -83,6 +82,7 @@
     "DNS:",
     "DNSSEC",
     "DSR-1042",
+    "Deployment",
     "DeploymentConfigs",
     "Docker CLI",
     "Docker Compose",

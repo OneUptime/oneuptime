@@ -1,4 +1,5 @@
 import Project from "Common/Models/DatabaseModels/Project";
+import { formatReaderCount } from "Common/Types/DateLanguage";
 import Decimal from "Common/Types/Decimal";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
@@ -505,7 +506,7 @@ export const ProjectSignalBudgetsModal: FunctionComponent<
                     ) : (
                       <span className="text-xs text-gray-500 tabular-nums">
                         {translator.translateTemplate("Max {{limit}}", {
-                          limit: `${TELEMETRY_INGESTION_BUDGET_MAX_DAILY_GB.toLocaleString("en-US")}\u00A0GB`,
+                          limit: `${formatReaderCount(TELEMETRY_INGESTION_BUDGET_MAX_DAILY_GB)}\u00A0GB`,
                         })}
                       </span>
                     )}

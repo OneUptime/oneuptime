@@ -1,4 +1,4 @@
-import React, { useContext } from "react";
+import { useDashboardWidgetId } from "./DashboardWidgetId";
 import useResizableColumns, {
   ResizableColumns,
 } from "Common/UI/Components/Table/ColumnResize/useResizableColumns";
@@ -30,28 +30,22 @@ import { ColumnWidthKind } from "Common/UI/Components/Table/ColumnResize/ColumnW
  * A group's name is drawn in a box of its own that may break between any
  * two letters but shows its first line only, its "..." at the end
  * (line-clamp): the column still asks for the whole name when there is
- * room - nothing changes for a name that fits - and gives way first, down
- * to a letter, when there is not, so the numbers keep their width and stay
- * in view. A column a person sized keeps its width: the box is the cell's
- * value box that getSizedColumnsCss sizes.
+ * room - nothing changes for a name that fits - and gives way first when
+ * there is not, so the numbers keep their width and stay in view. How far
+ * it gives way is DashboardTableTextRoom's to say. A column a person sized
+ * keeps its width: the box is the cell's value box that getSizedColumnsCss
+ * sizes.
  */
 export const WIDGET_TABLE_NAME_LINE_CLASS_NAME: string =
   "line-clamp-1 whitespace-normal break-all";
 
 /*
  * A Data Source Table's text: its lines wrap, and a word too long for its
- * column breaks rather than push the numbers past the widget's edge.
+ * column breaks rather than push the numbers past the widget's edge (a word
+ * of 16rem or less has the room, DashboardTableTextRoom).
  */
 export const WIDGET_TABLE_TEXT_CELL_CLASS_NAME: string =
   "[overflow-wrap:anywhere]";
-
-// Which widget is drawn: the id its dashboard gives it (DashboardBaseComponent).
-export const DashboardWidgetIdContext: React.Context<string | null> =
-  React.createContext<string | null>(null);
-
-export const useDashboardWidgetId: () => string | null = (): string | null => {
-  return useContext(DashboardWidgetIdContext);
-};
 
 // Where a widget's column widths are remembered, per person.
 export const getDashboardWidgetColumnWidthsKey: (

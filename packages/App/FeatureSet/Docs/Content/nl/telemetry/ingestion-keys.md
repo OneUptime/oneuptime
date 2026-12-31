@@ -123,7 +123,7 @@ De pagina van een sleutel toont zijn **Status**, zijn **Geheime sleutel** achter
 
 | Om | Doe dit | Wat afzenders zien |
 | --- | --- | --- |
-| Een sleutel direct te stoppen, en dat later terug te draaien | Klik op **Ingestiesleutel bewerken**, open **Toegang en limieten** en zet **Ingeschakeld** uit. De status toont **Disabled — telemetry refused**. | `422` totdat u hem weer aanzet. Een Session Replay-recorder krijgt `403` en stopt |
+| Een sleutel direct te stoppen, en dat later terug te draaien | Klik op **Ingestiesleutel bewerken**, open **Toegang en limieten** en zet **Ingeschakeld** uit. De status toont **Uitgeschakeld — telemetrie geweigerd**. | `422` totdat u hem weer aanzet. Een Session Replay-recorder krijgt `403` en stopt |
 | Een uitgelekt geheim te vervangen | Klik op **Geheime sleutel opnieuw instellen** en bevestig. De sleutel houdt zijn instellingen en krijgt een nieuw geheim. | `401` totdat ze het nieuwe geheim sturen |
 | Een sleutel voorgoed te stoppen | Klik op **Ingestiesleutel verwijderen** onderaan zijn pagina. | `401` |
 

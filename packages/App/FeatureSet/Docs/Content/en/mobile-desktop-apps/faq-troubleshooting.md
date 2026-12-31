@@ -50,7 +50,7 @@ The app talks to your OneUptime over HTTPS only. Your sign-in is kept in the app
 :::
 
 :::details Does the app work offline?
-No. It shows **No internet connection** at the top of the screen while it has no connection, and picks up again when it is back.
+Only partly. Without a connection it shows **No internet connection** at the top of the screen, and can load nothing new. What you do meanwhile with **Acknowledge**, **Resolve** or **Add Note** is kept on the phone and sent as soon as the connection is back.
 :::
 
 ## Desktop app questions
@@ -100,6 +100,8 @@ The app registers the phone each time it starts, when you sign in, and when you 
 
 A browser can stop receiving notifications too, when its push subscription expires. The dashboard renews it when it can; if the browser stays marked, register it again with **Register Device** in that browser.
 
+An Android phone without Google's push service gets its pages through a push app, such as ntfy, instead. If the push app is removed or ends the phone's registration, a notification on the phone says that pages no longer reach it, and what to do. See [Page phones without Google](/docs/self-hosted/push-notifications#air-gapped-push-with-unifiedpush).
+
 ## Troubleshooting
 
 ### Signing in
@@ -125,6 +127,7 @@ Passkeys need your OneUptime's address to start with `https://`, and a passkey y
 :::details No notifications on the phone
 - Check that the phone allows notifications from OneUptime On-Call, and that Do Not Disturb or a Focus is not holding them back.
 - In **User Settings → Notification Methods**, on the **Push Notifications** tab, check that the phone is listed, and send it a **Test Notification**.
+- On an Android phone without Google's push service, open the app's **Settings**: they say when a push app, such as ntfy, is missing.
 - If it is marked **Not receiving notifications**, open the app while signed in: see [When a phone has to register again](#when-a-phone-has-to-register-again).
 - Check **User Settings → How to Reach Me**: it decides which pages reach which method.
 - On a self-hosted OneUptime, check that the server can reach its push relay: see [Push Notifications](/docs/self-hosted/push-notifications#network-access).
@@ -136,6 +139,8 @@ Set the app's battery use to **Unrestricted** in Android's settings for OneUptim
 
 :::details Critical alerts do not ring through silent mode
 Open the app's **Settings**: the line under **Critical On-Call Alerts** says what is missing on that phone. Then check that the on-call rule that sent the page is set to **Critical alert**, not **Standard**, under **User Settings → How to Reach Me**. Each phone has its own switch.
+
+On Android, update the app too: up to version 1.8.0, a critical page stays silent on a phone set to vibrate or silent. A Samsung phone has to be on **Sound**, with **Do not disturb** for a quiet night: see [Ring through silent mode](/docs/mobile-desktop-apps/android-installation#ring-through-silent-mode).
 :::
 
 ### Desktop app

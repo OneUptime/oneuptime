@@ -217,10 +217,10 @@ A cada `VCENTER_COLLECTION_INTERVAL`, o receiver percorre o inventário inteiro 
 | --- | --- | --- |
 | Datacenter | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`, `vcenter.datacenter.host.count`, `vcenter.datacenter.vm.count`, `vcenter.datacenter.datastore.count`, `vcenter.datacenter.disk.space`, `vcenter.datacenter.cpu.limit`, `vcenter.datacenter.memory.limit` |
 | Cluster | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`, `vcenter.cluster.cpu.limit`, `vcenter.cluster.memory.effective`, `vcenter.cluster.memory.limit`, `vcenter.cluster.host.count`, `vcenter.cluster.vm.count`, `vcenter.cluster.vm_template.count`, `vcenter.cluster.vsan.*` (vazão, operações, latência, congestionamentos) |
-| Host ESXi | + `vcenter.host.name` (e `vcenter.cluster.name` quando o host está em um cluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*` |
+| Host ESXi | + `vcenter.host.name` (e `vcenter.cluster.name` quando o host está em um cluster) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`, `vcenter.host.memory.usage` / `.utilization` / `.capacity`, `vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`, `vcenter.host.vsan.*`, `vcenter.host.alarm.count` |
 | Máquina virtual | + `vcenter.host.name`, `vcenter.vm.name`, `vcenter.vm.id` (UUID da instância); `vcenter.resource_pool.*` ou `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`, `vcenter.vm.disk.utilization`, `vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`; só VMs ligadas: `vcenter.vm.cpu.usage`, `vcenter.vm.cpu.readiness`, `vcenter.vm.cpu.utilization`, `vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`, `vcenter.vm.network.*`, `vcenter.vm.vsan.*` |
 | Modelo de VM | `vcenter.vm_template.name`, `vcenter.vm_template.id` | só `vcenter.vm.disk.usage` |
-| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization` |
+| Datastore | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`, `vcenter.datastore.disk.utilization`, `vcenter.datastore.alarm.count` |
 | Pool de recursos | + `vcenter.resource_pool.name`, `vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`, `vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 As métricas de contagem e de capacidade se desdobram por **atributos de ponto de dados**, que são exatamente o que você filtra e agrupa nos critérios de monitor:
@@ -230,6 +230,7 @@ As métricas de contagem e de capacidade se desdobram por **atributos de ponto d
 | `direction` | `read` / `write` para disco, `transmitted` / `received` para rede | Latência e vazão de disco, vazão de rede e taxas de pacotes |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`, `vcenter.vm.disk.usage`, `vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (o status geral do objeto no vSphere) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`, `vcenter.datastore.alarm.count` |
 | `power_state` | Hosts: `on` / `off` / `standby` / `unknown`; VMs: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`, `vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (armazenados como strings) | `vcenter.cluster.host.count` |
 | `object` | A instância de NIC, disco ou vCPU (como `vmnic0`) | Séries de disco e rede por dispositivo de hosts e VMs |
@@ -240,7 +241,7 @@ As unidades são as unidades OTLP do próprio receiver, que o OneUptime escala p
 
 O OneUptime também grava as taxas de swap pelas quais avalia cada VM e cada pool de recursos, `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` e `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate`, a partir do que o receiver envia: veja [Memória em swap não é swap em andamento](#memória-em-swap-não-é-swap-em-andamento).
 
-`vcenter.host.memory.capacity` vem desativada por padrão no upstream; a configuração incluída a ativa, porque o OneUptime divide por ela para a utilização de memória dos hosts. Um comentário em `otel-collector-config.yaml` lista as outras métricas opcionais (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): ative qualquer uma delas do mesmo jeito.
+`vcenter.host.memory.capacity`, `vcenter.host.alarm.count` e `vcenter.datastore.alarm.count` vêm desativadas por padrão no upstream; a configuração incluída as ativa. O OneUptime divide pela primeira para a utilização de memória dos hosts, e as outras duas dizem quais hosts e datastores têm um alarme no vCenter: elas chegaram com a versão 0.167.2 do agente, e um agente mais antigo só diz ao OneUptime quantos hosts de um datacenter têm um problema. Um comentário em `otel-collector-config.yaml` lista as outras métricas opcionais (`vcenter.vm.cpu.time`, `vcenter.vm.memory.granted`, `vcenter.host.memory.active`, `vcenter.host.memory.ballooned`, `vcenter.host.memory.granted`, `vcenter.vm.network.broadcast.packet.rate`, `vcenter.vm.network.multicast.packet.rate`): ative qualquer uma delas do mesmo jeito.
 
 ### Estado de energia das VMs
 
@@ -248,11 +249,11 @@ O receiver não envia nenhuma métrica de estado de energia de uma VM. Ele envia
 
 ## O vCenter no OneUptime
 
-![A visão geral do vCenter com as contagens de datacenters, clusters, hosts ESXi, máquinas virtuais e datastores ao lado de CPU e memória dos hosts, uso dos datastores e CPU ready das VMs](/docs/static/images/VMwareVCenterOverview.png)
+![O topo da visão geral de um vCenter: está conectado, mas não íntegro, com suas contagens e o que requer atenção, o mais urgente primeiro](screen:vcenter-overview)
 
 A página **Visão geral** responde primeiro "este vCenter está saudável?". O cabeçalho diz se os dados estão chegando e como o vCenter está: **Íntegro**, **Degradado** enquanto algo precisa de uma olhada, **Não íntegro** enquanto algo precisa de alguém agora, ou **Integridade desconhecida** enquanto o vCenter está desconectado, pois o último relatório dele deixou de ser a verdade. Os chips contam os datacenters, os clusters, os hosts ESXi que o vCenter alcança do total, as VMs ligadas do total, os modelos e os datastores, e todos, exceto os datacenters, abrem a sua lista.
 
-Em seguida vem **Requer atenção**: tudo o que precisa de alguém, o mais urgente primeiro, cada item com o motivo e a um passo da sua página. Um host ESXi que o vCenter não alcança, um datastore mais de 90 % cheio e uma VM cuja memória o host está enviando para swap agora são críticos. Um host mais de 90 % ocupado, um datastore mais de 80 % cheio, uma VM que espera uma CPU livre, da qual o host toma memória de volta, ou que lê de volta memória do swap ou mantém mais de 1 GiB nele, um cluster com hosts que não são efetivos ou sem a memória para perder um deles, e os alarmes que o vCenter conta em cada datacenter precisam de uma olhada. Cada limite é um que o seu projeto pode alterar ou desativar: veja [Regras de integridade](#regras-de-integridade). Quando nada requer atenção, não há cartão.
+Em seguida vem **Requer atenção**: tudo o que precisa de alguém, o mais urgente primeiro, cada item com o motivo e a um passo da sua página. Um host ESXi que o vCenter não alcança, um datastore mais de 90 % cheio e uma VM cuja memória o host está enviando para swap agora são críticos. Um host mais de 90 % ocupado, um datastore mais de 80 % cheio, uma VM que espera uma CPU livre, da qual o host toma memória de volta, ou que lê de volta memória do swap ou mantém mais de 1 GiB nele, e um cluster com hosts que não são efetivos ou sem a memória para perder um deles precisam de uma olhada. O que o próprio vCenter relata sobre um objeto também aparece: veja [Problemas que o vCenter relata](#problemas-que-o-vcenter-relata). Cada limite é um que o seu projeto pode alterar ou desativar: veja [Regras de integridade](#regras-de-integridade). Quando nada requer atenção, não há cartão.
 
 Abaixo ficam os hosts efetivos, a CPU e a memória dos hosts ponderadas pela capacidade, o datastore mais cheio e o pior tempo de CPU ready de uma VM, com os seus gráficos; **Hosts ESXi**, o estado e a carga de cada host a um passo da sua página; e os maiores consumidores.
 
@@ -262,13 +263,27 @@ O vCenter informa o uso de CPU e memória de um host apenas enquanto o host est�
 
 | Status | Quando |
 | --- | --- |
-| **Conectado** | O vCenter o alcança e ele informa o que usa. Precisa de uma olhada enquanto a CPU ou a memória dele estiver mais de 90 % ocupada. |
+| **Conectado** | O vCenter o alcança e ele informa o que usa. Precisa de uma olhada enquanto a CPU ou a memória dele estiver mais de 90 % ocupada ou o vCenter relatar um problema nele. |
 | **Não responde** | O vCenter perdeu o contato com ele: travou, perdeu energia ou a rede de gerenciamento, ou foi desconectado. Crítico: as VMs dele mostram **Desconectado** e estão paradas, a menos que o vSphere HA as tenha reiniciado em outro lugar. |
 | **Energia desligada** | Alguém o desligou pelo vCenter. Não é um problema por si só. |
 | **Em espera** | O vSphere DPM o colocou em espera para economizar energia, e o acorda quando o cluster precisa dele. Não é um problema por si só. |
 | **Energia desligada ou em espera** | Não informa uso nenhum, e o datacenter dele tem hosts desligados e outros em espera. |
 | **Nenhum uso informado** | Não informa uso nenhum, e o que o datacenter dele conta não diz por quê. Precisa de uma olhada. |
 | **Não reportando** | O vCenter não o informa há mais de 15 minutos. |
+
+### Problemas que o vCenter relata
+
+O vCenter dispara alarmes em hosts, VMs, clusters e datastores, e lista problemas de configuração, como SSH deixado ligado ou um cluster que não consegue fazer failover. **Requer atenção** diz o nome do objeto e do problema, a lista dele diz isso abaixo do status do objeto, com os afetados primeiro, e a página do objeto lista todos em **Problemas no vCenter**. O quanto há para dizer depende do que coleta o vCenter:
+
+| Coletado por | O que o OneUptime diz |
+| --- | --- |
+| Uma sonda, a partir da versão 19.1.0 | Cada problema pelo nome, se é um alarme ou um problema de configuração, crítico ou um aviso, desde quando, e se alguém o confirmou no vCenter |
+| O agente VMware, a partir da versão 0.167.2 | Quantos alarmes críticos e de aviso cada host e cada datastore tem; para VMs e clusters, apenas quantos em um datacenter têm um problema crítico |
+| Um agente ou uma sonda mais antiga | Quantos hosts, VMs e clusters em um datacenter têm um problema |
+
+Onde o OneUptime não sabe quais são, a lista e a página do objeto dizem como descobrir: atualize o agente, [deixe uma sonda coletar o vCenter](/docs/telemetry/vmware-agentless) ou olhe em _Monitor → Issues and Alarms_ no vSphere Client. A função Read-Only basta para tudo isso.
+
+O que o OneUptime já diz não é dito duas vezes: os alarmes de um host que o vCenter não alcança, os de CPU e memória de um host ocupado e o de uso de um datastore cheio ficam apenas em **Problemas no vCenter**, assim como os avisos de uma VM. O OneUptime só lê os alarmes: confirme-os ou redefina-os no vCenter.
 
 ### Memória em swap não é swap em andamento
 
@@ -289,7 +304,7 @@ O OneUptime grava a taxa pela qual avalia como métricas próprias, `oneuptime.v
 
 ### Regras de integridade
 
-Cada limite acima é uma regra que o seu projeto pode alterar: abra **Produtos → Infraestrutura → VMware** e depois **Configurações → Regras de integridade**. As regras valem para cada vCenter do projeto, a menos que ele tenha [regras próprias](#regras-para-um-vcenter-um-cluster-um-host-ou-uma-vm): **Requer atenção**, a página de cada objeto, a coluna Status e as barras das listas, e a Topologia. Os blocos da Visão geral que fazem a média entre hosts ou VMs mantêm limites próprios. Deixe um limite vazio para desativar a regra dele. O que não tem limite é sempre mostrado: um host que o vCenter não alcança, um cluster sem a memória para perder um host e os alarmes que o vCenter conta.
+Cada limite acima é uma regra que o seu projeto pode alterar: abra **Produtos → Infraestrutura → VMware** e depois **Configurações → Regras de integridade**. As regras valem para cada vCenter do projeto, a menos que ele tenha [regras próprias](#regras-para-um-vcenter-um-cluster-um-host-ou-uma-vm): **Requer atenção**, a página de cada objeto, a coluna Status e as barras das listas, e a Topologia. Os blocos da Visão geral que fazem a média entre hosts ou VMs mantêm limites próprios. Deixe um limite vazio para desativar a regra dele. O que não tem limite é sempre mostrado: um host que o vCenter não alcança, um cluster sem a memória para perder um host e os problemas que o vCenter relata.
 
 | Cartão | Regra | Padrão |
 | --- | --- | --- |
@@ -313,8 +328,6 @@ Regra por regra, prevalece a substituição mais específica: a de uma VM sobre 
 
 ### Hosts ESXi
 
-![A página de hosts listando cada host ESXi com o cluster, o datacenter e a utilização de CPU e memória dele](/docs/static/images/VMwareHosts.png)
-
 A lista **Hosts** dá o estado de cada host, com o motivo pelo qual precisa de uma olhada logo abaixo, e a CPU e a memória dele, em âmbar acima de 90 %. Selecione um host para abrir a página dele. Ela responde ao que a página de um host fora do VMware responde, com o que o vCenter sabe de um hipervisor:
 
 - **Visão geral**: **Requer atenção** para o host e as VMs que ele executa; CPU, memória, a latência do disco mais lento e a taxa de transferência de rede no intervalo de tempo que você escolher, em blocos e gráficos (arraste sobre um gráfico para ampliar); os incidentes e alertas abertos no host; as máquinas virtuais mais ocupadas dele, marcadas as que esperam uma CPU física; os adaptadores de rede físicos e os dispositivos de armazenamento dele, marcados os erros de pacotes e os discos lentos; quais alertas do host estão ativados; e os detalhes do host.
@@ -328,17 +341,13 @@ Os seis alertas do host (um host que não responde, saturação de CPU e de mem�
 
 ### Máquinas virtuais
 
-![A página de máquinas virtuais listando cada VM com o host, o estado de energia, o cluster, o pool de recursos, o CPU ready, a CPU e a memória dela](/docs/static/images/VMwareVirtualMachines.png)
-
-Máquinas virtuais desligadas e modelos também aparecem na lista. O vCenter só informa contadores de CPU de VMs ligadas, então as colunas de CPU delas mostram N/A em vez de um zero enganoso.
+A lista **Máquinas virtuais** dá o estado de cada VM, o host, o cluster e o pool de recursos dela, e o CPU ready, a CPU, a memória e o armazenamento dela. Máquinas virtuais desligadas e modelos também aparecem na lista. O vCenter só informa contadores de CPU de VMs ligadas, então as colunas de CPU delas mostram N/A em vez de um zero enganoso.
 
 A página de uma VM diz o que ela está fazendo (**Em execução**, **Energia desligada**, **Modelo**, ou **Desconectado** enquanto o vCenter não alcança o host dela) e onde ela roda, com o host e o cluster dela a um passo. A **Visão geral** dela tem **Requer atenção** para a VM, a CPU, o CPU ready, a memória e o disco dela, os incidentes e alertas abertos nela, quais dos oito alertas de VM estão ativados, e os detalhes dela, com quanto da memória dela está em swap e se o host a está movendo agora (**Swap agora**). **Métricas** tem os gráficos dela.
 
 ### Datastores
 
-![A página de datastores listando cada datastore com a capacidade usada e total e uma barra de utilização](/docs/static/images/VMwareDatastores.png)
-
-A página de um datastore diz o quanto ele está cheio, em vermelho acima de 90 % e em âmbar acima de 80 %, quanto está livre e, enquanto ele cresce, quantos dias faltam até ficar cheio. Ela lista os incidentes e alertas abertos nele, e quais dos seus dois alertas de capacidade estão ativados.
+A lista **Datastores** dá o datacenter de cada datastore, a capacidade dele e quanto dela está em uso. A página de um datastore diz o quanto ele está cheio, em vermelho acima de 90 % e em âmbar acima de 80 %, quanto está livre e, enquanto ele cresce, quantos dias faltam até ficar cheio. Ela lista os incidentes e alertas abertos nele, e quais dos seus dois alertas de capacidade estão ativados.
 
 ### Clusters
 

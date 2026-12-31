@@ -20,6 +20,10 @@ spec:
       template:
         spec:
           enableServiceLinks: false
+          {{- with include "oneuptime.serviceAccountToken" (dict "Values" $.Values) }}
+          {{- . | nindent 10 }}
+          {{- end }}
+          {{- include "oneuptime.securityContext.pod" (dict "Values" $.Values "User" "node" "Indent" 10) }}
           nodeSelector:
             {{- include "oneuptime.nodeSelector" ($.Values.cronJobs.e2e.nodeSelector | default $.Values.nodeSelector) | nindent 12 }}
           {{- if $.Values.imagePullSecrets }}
@@ -30,10 +34,11 @@ spec:
           - name: e2e-cron
             image: {{ include "oneuptime.image" (dict "Values" $.Values "ServiceName" "e2e") }}
             imagePullPolicy: {{ $.Values.image.pullPolicy }}
+            {{- include "oneuptime.securityContext.container" (dict "Values" $.Values "Capabilities" $.Capabilities "User" "node" "Indent" 12) }}
             env:
               {{- /* The merged extraEnv, so env.common leaves out a LOG_LEVEL it sets (#13019). Given Root, each list starts from ssl.trustedCaBundle's entry (templates/_trusted-ca.tpl). */}}
               {{- $e2eExtraEnv := include "oneuptime.mergeExtraEnv" (dict "Global" $.Values.extraEnv "Service" $.Values.cronJobs.e2e.extraEnv "Root" $) }}
-              {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "ExtraEnv" $e2eExtraEnv) | nindent 14 }}
+              {{- include "oneuptime.env.common" (dict "Values" $.Values "Release" $.Release "Capabilities" $.Capabilities "Chart" $.Chart "Template" $.Template "Files" $.Files "Subcharts" $.Subcharts "WithoutIntegrations" true "WithoutGlobalRunner" true "ExtraEnv" $e2eExtraEnv) | nindent 14 }}
               - name: E2E_TEST_IS_USER_REGISTERED
                 value: {{ $.Values.cronJobs.e2e.isUserRegistered | quote }}
               - name: E2E_TEST_REGISTERED_USER_EMAIL

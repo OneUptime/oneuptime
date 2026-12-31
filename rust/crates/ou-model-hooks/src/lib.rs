@@ -48,6 +48,7 @@ pub mod deps;
 pub mod discovered_names;
 pub mod edit_entries;
 pub mod email_rollup;
+mod entry_text;
 pub mod entry_words;
 pub mod episode_members;
 pub mod feed;
@@ -55,6 +56,7 @@ pub mod feed_posts;
 pub mod form;
 pub mod global_config;
 pub mod host_log_sessions;
+mod hours_columns;
 pub mod incident_episode_feed;
 pub mod incident_feed;
 pub mod incoming_calls;
@@ -71,6 +73,7 @@ pub mod managed_devices;
 pub mod metric_name;
 pub mod metric_type;
 pub mod monitor_fingerprint;
+pub mod monitor_of_template;
 pub mod monitor_owner_feeds;
 pub mod monitor_probe;
 pub mod monitor_rules;
@@ -139,6 +142,7 @@ pub mod scim_team_locks;
 pub mod security_playbook;
 pub mod security_playbook_steps;
 pub mod service_ai_note;
+pub mod service_hours;
 pub mod service_references;
 pub mod set_by_environment;
 pub mod settings;
@@ -146,6 +150,7 @@ pub mod settings_changes;
 mod settings_checks;
 pub mod slo_owners;
 pub mod state_changes;
+pub mod state_labels;
 pub mod state_lists;
 pub mod state_order;
 pub mod state_order_guard;
@@ -623,6 +628,18 @@ pub fn register_model_hooks(
             )),
         )?;
     }
+    registry.register(
+        "AcmeChallenge",
+        Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(true)),
+    )?;
+    registry.register(
+        "EmailVerificationToken",
+        Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(true)),
+    )?;
+    registry.register(
+        "UserTwoFactorBackupCode",
+        Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(false)),
+    )?;
     state_lists::register_state_list_hooks(registry, deps.postgres.as_ref())?;
     label_and_owner_rules::register_label_and_owner_rule_hooks(registry)?;
     service_references::register_service_reference_hooks(registry)?;
@@ -888,7 +905,14 @@ mod tests {
                 .map(|kind| kind.table),
         );
         tables.extend(ACTIVATION_MILESTONE_HOOK_TABLES);
-        tables.extend(["DatabaseServer", "DatabaseServerEndpoint", "MessageQueue"]);
+        tables.extend([
+            "AcmeChallenge",
+            "DatabaseServer",
+            "DatabaseServerEndpoint",
+            "EmailVerificationToken",
+            "MessageQueue",
+            "UserTwoFactorBackupCode",
+        ]);
         tables.push("RumSessionErasureRequest");
         tables.extend(settings_checks::checked_tables());
         tables.extend(rule_criteria_hooks::rule_tables());

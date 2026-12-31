@@ -19,6 +19,7 @@ import {
   toUserOverrideEditTarget,
 } from "../UserOverrides/UserOverrideFormModal";
 import {
+  UserOverrideDialogTarget,
   getUserOverrideOverlapKey,
   getUserOverrideSkipCandidates,
 } from "../UserOverrides/UserOverrideOverlapCheck";
@@ -27,11 +28,19 @@ import {
   UserOverridePolicy,
   addUserOverrideOnPolicies,
 } from "../UserOverrides/UserOverridePolicies";
+import ScheduleOverrideScopePicker from "../UserOverrides/ScheduleOverrideScopePicker";
+import {
+  ScheduleOverrideScope,
+  findScheduleOverrideScope,
+  getScheduleOverrideScopeKey,
+  getScheduleOverrideTarget,
+} from "../UserOverrides/ScheduleOverrideScopes";
 import OnCallDutyPolicyUserOverride from "Common/Models/DatabaseModels/OnCallDutyPolicyUserOverride";
 import BadDataException from "Common/Types/Exception/BadDataException";
 import { JSONObject } from "Common/Types/JSON";
 import ObjectID from "Common/Types/ObjectID";
 import { UserOverrideTimes } from "Common/Types/OnCallDutyPolicy/UserOverrideOverlap";
+import { UserOverrideScope } from "Common/Types/OnCallDutyPolicy/UserOverrideUtil";
 import { CategoryCheckboxOption } from "Common/UI/Components/CategoryCheckbox/CategoryCheckboxTypes";
 import { FormType, ModelField } from "Common/UI/Components/Forms/ModelForm";
 import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchemaType";
@@ -70,41 +79,34 @@ import React, {
  * rotation. It opens the Add User Override form - the one form for time
  * away (UserOverrideForm) - with them as "Who is away?", the rotation as
  * "Who covers?", and starting now, so all that is left is when they are
- * back. Saved as it opens, it skips them: each of their turns, in this
- * schedule and every other one they are in, goes to the next person in the
- * rotation who is not away, and they are back in their usual place
- * afterwards. Picking somebody under "Who covers?" makes it a named cover
- * instead.
+ * back. Saved as it opens, it skips them: each of their turns in this
+ * schedule goes to the next person in the rotation who is not away, and
+ * they are back in their usual place afterwards. Picking somebody under
+ * "Who covers?" makes it a named cover instead.
  *
- * The override applies to every on-call policy (none is named): somebody on
- * holiday is away from all of them. It is listed with the others under
- * On-Call > Schedules > User Overrides, where it can be deleted to bring
- * them back early. The way there names the section it is in, as a menu
- * path does (#9701 moved it there from the folded Advanced section). So it takes a permission to add overrides over the whole
- * project (GlobalUserOverrideLock).
+ * It is for this schedule, as every override added from one is unless
+ * "Applies to" says otherwise (ScheduleOverrideScopes, issue #16273): for
+ * somebody on holiday, "All policies" skips them in every schedule they are
+ * in. Wherever it applies, it is listed on this schedule's Overrides page,
+ * where End Now brings them back early.
  *
- * A reader whose permission covers only some policies is handed the
- * policies that page through this schedule that the server says they may
- * cover (`policies`, UserOverridePolicies), and the skip is added on those
- * instead, one override on each: on the one policy, named in the
- * description, or on the ones ticked under "On-call policies", every one
- * ticked to start with. Each is listed, and deleted, on its policy's own
- * User Overrides page. Where the server allows none, the page locks each
- * row's button and says why, and this dialog never opens.
+ * A reader whose permission covers neither this schedule nor every policy,
+ * but several of the policies that use it, ticks those under "On-call
+ * policies" instead, every one ticked to start with: the skip is added on
+ * each. Where the server allows nothing, the page locks each row's button
+ * and says why, and this dialog never opens.
  *
  * The dialog names the person "Who is away?" holds - "Skip Alex Kim" - and
  * follows it when it is changed, so the title and the button never name
  * somebody the form will not skip. The description says only what the
- * fields do not: how far it reaches, what happens when it ends, and how to
- * end it early. It is true whoever covers.
+ * fields do not: how to end it early. It is true whoever covers.
  *
  * Under Ends it says, as the times are picked, what they overlap (issue
  * #7898), as Add User Override does (UserOverrideOverlapNotice): another
- * override of the same person in the same scope - global, or on a policy
- * it is added on - holds the form back, with "Edit that override", which
- * the page opens in this dialog's place (onEditOverride); a global skip
- * under a policy's own override is said plainly. Added on several policies,
- * each is asked about, and a conflict names its policy.
+ * override of the same person in the same scope holds the form back, with
+ * "Edit that override", which the page opens in this dialog's place
+ * (onEditOverride); one of another scope is said plainly. Added on several
+ * policies, each is asked about, and a conflict names its policy.
  */
 
 export interface ComponentProps {
@@ -117,12 +119,10 @@ export interface ComponentProps {
    * away?" is changed to.
    */
   nameById?: Record<string, string> | undefined;
-  /*
-   * The policies to add the skip on, one override each, for a reader whose
-   * permission to add overrides covers only some policies. Left out, the
-   * skip is a global override, as it always was.
-   */
-  policies?: Array<UserOverridePolicy> | undefined;
+  // The schedule whose layer they are in.
+  onCallDutyPolicyScheduleId: ObjectID;
+  // Where the reader may add the skip, the one it starts on first.
+  scopes: Array<ScheduleOverrideScope>;
   onClose: () => void;
   // Saved: the page reads the overrides again.
   onSkipped: () => void;
@@ -141,17 +141,28 @@ export const SKIP_NO_POLICY_PICKED_MESSAGE: string = translationKey(
 );
 
 /*
- * The policies a form's values have ticked, of `policies`, in their order:
- * every one of them when the form asks nothing (a single policy).
+ * The policies to tick, when the skip may go on several policies and nowhere
+ * wider: neither on the schedule nor on every policy. None otherwise.
  */
+export function getSkipPolicies(
+  scopes: Array<ScheduleOverrideScope>,
+): Array<UserOverridePolicy> {
+  const policies: Array<UserOverridePolicy> = scopes.flatMap(
+    (scope: ScheduleOverrideScope): Array<UserOverridePolicy> => {
+      return scope.policy ? [scope.policy] : [];
+    },
+  );
+
+  return policies.length > 1 && policies.length === scopes.length
+    ? policies
+    : [];
+}
+
+// The policies a form's values have ticked, of `policies`, in their order.
 export function getPickedSkipPolicies(data: {
   values: unknown;
   policies: Array<UserOverridePolicy>;
 }): Array<UserOverridePolicy> {
-  if (data.policies.length < 2) {
-    return data.policies;
-  }
-
   const record: Record<string, unknown> =
     data.values && typeof data.values === "object"
       ? (data.values as Record<string, unknown>)
@@ -214,8 +225,20 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
   // Who "Who is away?" holds now: the person whose row it was, until changed.
   const [awayUserId, setAwayUserId] = useState<string | null>(props.userId);
 
-  // The policies to add the skip on, or none: a global override.
-  const policies: Array<UserOverridePolicy> = props.policies || [];
+  // Where the skip applies, by its key; none picked, it is the first offered.
+  const [pickedScopeKey, setPickedScopeKey] = useState<string | null>(null);
+
+  const scope: ScheduleOverrideScope | undefined = findScheduleOverrideScope(
+    props.scopes,
+    pickedScopeKey,
+  );
+
+  /*
+   * The policies ticked under "On-call policies", for a reader who may add
+   * it on several of them and nowhere wider: one override on each. None for
+   * everyone else, who picks where it applies.
+   */
+  const policies: Array<UserOverridePolicy> = getSkipPolicies(props.scopes);
 
   /*
    * Policies named alike before names were held to one policy each
@@ -276,7 +299,7 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
    */
   const teamLimit: UserOverrideTeamLimit | null = getUserOverrideTeamLimit({
     action: ModelAction.Create,
-    isGlobal: policies.length === 0,
+    isGlobal: scope?.kind === UserOverrideScope.Global,
   });
 
   const teamPeople: UserOverrideTeamPeople = useUserOverrideTeamPeople({
@@ -303,17 +326,26 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
 
   const formFields: Array<ModelField<OnCallDutyPolicyUserOverride>> =
     useMemo((): Array<ModelField<OnCallDutyPolicyUserOverride>> => {
-      // The overrides the values would add: one, global, or one per policy.
+      // The overrides the values would add: one where it applies, or one per policy ticked.
       const candidatesOf: (values: unknown) => Array<UserOverrideTimes> = (
         values: unknown,
       ): Array<UserOverrideTimes> => {
         return getUserOverrideSkipCandidates({
           values: values,
-          onCallDutyPolicyIds: getPickedSkipPolicies({
-            values,
-            policies,
-          }).map((policy: UserOverridePolicy): string => {
-            return policy.id;
+          targets: (policies.length > 0
+            ? getPickedSkipPolicies({ values, policies }).map(
+                (policy: UserOverridePolicy): ScheduleOverrideScope => {
+                  return { kind: UserOverrideScope.Policy, policy: policy };
+                },
+              )
+            : scope
+              ? [scope]
+              : []
+          ).map((target: ScheduleOverrideScope): UserOverrideDialogTarget => {
+            return getScheduleOverrideTarget(
+              target,
+              props.onCallDutyPolicyScheduleId.toString(),
+            );
           }),
         });
       };
@@ -322,12 +354,13 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
         getUserOverrideFormFields<OnCallDutyPolicyUserOverride>({
           currentUserId: currentUserId,
           awayUserId: props.userId,
+          scope: policies.length > 0 ? undefined : scope?.kind,
           teamLimit: formTeamLimit,
           /*
            * Under Ends, as Add User Override says it: what the times picked
            * overlap, as soon as they are picked - a conflict holds the form
-           * back, with Edit that override; a global skip under a policy's
-           * own override is said plainly.
+           * back, with Edit that override; one of another scope is said
+           * plainly.
            */
           isKnownOverlap: (values: unknown): boolean => {
             return candidatesOf(values).some(
@@ -365,8 +398,7 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
           },
         });
 
-      // One policy is named in the description; there is nothing to pick.
-      if (policies.length < 2) {
+      if (policies.length === 0) {
         return fields;
       }
 
@@ -420,7 +452,13 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
     }, [
       currentUserId,
       props.userId,
-      props.policies,
+      props.onCallDutyPolicyScheduleId.toString(),
+      scope ? getScheduleOverrideScopeKey(scope) : "",
+      policies
+        .map((policy: UserOverridePolicy): string => {
+          return policy.id;
+        })
+        .join(","),
       teamLimitSignature,
       policyMarksSignature,
     ]);
@@ -440,23 +478,8 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
     ? translator.translateTemplate("Skip {{name}}", { name: skippedName })
     : null;
 
-  /*
-   * How far it reaches: every policy; the one policy it is added on; or the
-   * policies ticked below.
-   */
-  let description: string = translationKey(
-    "This applies to every on-call policy. To end it early, delete it under On-Call > Schedules > User Overrides.",
-  );
-
-  if (policies.length === 1) {
-    description = translator.translateTemplate(
-      "This applies to the on-call policy {{policy}}. To end it early, delete it on that policy's User Overrides page, under Advanced.",
-      { policy: policies[0]!.name },
-    );
-  } else if (policies.length > 1) {
-    description = translationKey(
-      "This applies to the on-call policies you tick. To end it early, delete it on each policy's User Overrides page, under Advanced.",
-    );
+  if (!scope) {
+    return <></>;
   }
 
   return (
@@ -464,7 +487,18 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
       title={skipText || (translator.translateText("Skip until…") as string)}
       isTitleTranslated={true}
       name="Skip in the rotation"
-      description={description}
+      description="To end it early, choose End Now on this schedule's Overrides page."
+      beforeFormElement={
+        policies.length > 0 ? undefined : (
+          <ScheduleOverrideScopePicker
+            scopes={props.scopes}
+            selected={scope}
+            onChange={(next: ScheduleOverrideScope) => {
+              setPickedScopeKey(getScheduleOverrideScopeKey(next));
+            }}
+          />
+        )
+      }
       modelType={OnCallDutyPolicyUserOverride}
       submitButtonText={skipText || "Save"}
       onClose={() => {
@@ -479,7 +513,7 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
         props.onSkipped();
       }}
       initialValues={
-        policies.length > 1
+        policies.length > 0
           ? ({
               [SKIP_POLICIES_FIELD_KEY]: policies.map(
                 (policy: UserOverridePolicy): string => {
@@ -494,14 +528,27 @@ const SkipLayerUserModal: FunctionComponent<ComponentProps> = (
         _miscDataProps: JSONObject,
         values: JSONObject,
       ): Promise<OnCallDutyPolicyUserOverride> => {
-        const override: OnCallDutyPolicyUserOverride =
-          prepareUserOverrideForCreate(item, {
-            projectId: ProjectUtil.getCurrentProjectId()!,
-          });
+        const projectId: ObjectID = ProjectUtil.getCurrentProjectId()!;
 
         if (policies.length === 0) {
-          return override;
+          const target: UserOverrideDialogTarget = getScheduleOverrideTarget(
+            scope,
+            props.onCallDutyPolicyScheduleId.toString(),
+          );
+
+          return prepareUserOverrideForCreate(item, {
+            projectId: projectId,
+            onCallDutyPolicyId: target.onCallDutyPolicyId
+              ? new ObjectID(target.onCallDutyPolicyId)
+              : undefined,
+            onCallDutyPolicyScheduleId: target.onCallDutyPolicyScheduleId
+              ? new ObjectID(target.onCallDutyPolicyScheduleId)
+              : undefined,
+          });
         }
+
+        const override: OnCallDutyPolicyUserOverride =
+          prepareUserOverrideForCreate(item, { projectId: projectId });
 
         /*
          * One override on each policy: those before the last are added

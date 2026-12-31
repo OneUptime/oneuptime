@@ -1,9 +1,9 @@
 # Jira
 
-[Jira](https://www.atlassian.com/software/jira) 이슈를 OneUptime 인시던트 및 경고와 양방향으로 맞춰 둡니다. 미리 만들어진 워크플로 템플릿이 인시던트나 경고마다 이슈를 열고, 레코드가 진행됨에 따라 이슈를 옮기며, 노트를 댓글로 복사합니다. 다른 템플릿은 새 이슈로 인시던트를 선언하고 상태 변경, 댓글, 편집을 다시 가져옵니다. 플러그인은 없습니다. 워크플로가 Jira의 REST API를 호출하고, Jira가 워크플로의 웹훅 URL을 호출합니다.
+[Jira](https://www.atlassian.com/software/jira) 이슈를 OneUptime 인시던트 및 경고와 양방향으로 맞춰 둡니다. 미리 만들어진 워크플로 템플릿이 인시던트나 경고마다 이슈를 열고, 레코드가 진행됨에 따라 이슈를 옮기며, 노트를 댓글로 복사합니다. 다른 템플릿은 새 이슈로 인시던트를 선언하고 상태 변경, 댓글, 편집을 다시 가져옵니다. 다른 두 템플릿은 포스트모템의 조치 항목마다 이슈를 열고, 이슈가 완료되면 조치 항목을 닫습니다. 플러그인은 없습니다. 워크플로가 Jira의 REST API를 호출하고, Jira가 워크플로의 웹훅 URL을 호출합니다.
 
 :::cards
-- [템플릿에서 시작하기](#템플릿에서-시작하기): 17개 템플릿, 각 템플릿이 묻는 내용, 설정 방법.
+- [템플릿에서 시작하기](#템플릿에서-시작하기): 19개 템플릿, 각 템플릿이 묻는 내용, 설정 방법.
 - [템플릿의 작동 방식](#템플릿의-작동-방식): 이슈와 레코드가 루프 없이 연결된 상태를 유지하는 방식.
 - [직접 만들기](#직접-만들기): 템플릿이 맞지 않을 때 각 방향을 직접 만듭니다.
 - [문제 해결](#문제-해결): Jira 응답의 의미.
@@ -36,7 +36,7 @@ flowchart TB
 
 ## 템플릿에서 시작하기
 
-**워크플로 만들기** 대화 상자의 카테고리 목록에서 **Jira** 아래에 Jira 템플릿 17개가 있습니다. 인시던트용 9개, 이어서 경고용 8개이며, 각 묶음은 자체 제목 아래에 있습니다. 모두 Jira 이슈의 레이블이라는 하나의 규칙을 공유하므로 어떤 조합이든 함께 작동합니다.
+**워크플로 만들기** 대화 상자의 카테고리 목록에서 **Jira** 아래에 Jira 템플릿 19개가 있습니다. 인시던트용 9개, 경고용 8개, 조치 항목용 2개이며, 각 묶음은 자체 제목 아래에 있습니다. 모두 Jira 이슈의 레이블이라는 하나의 규칙을 공유하므로 어떤 조합이든 함께 작동합니다.
 
 ### 인시던트용 템플릿
 
@@ -71,7 +71,20 @@ flowchart TB
 | Add Jira comments to the alert as private notes | 연결된 이슈의 댓글을 하나씩 경고에 비공개 노트로 복사합니다. | Site URL, API URL, API token, 그리고 **Comment created**용 Jira 웹훅 |
 | Add Jira issue changes to the alert as private notes | 우선순위, 담당자, 요약 같은 연결된 이슈의 편집을 하나씩 경고에 비공개 노트로 기록합니다. 상태 변경은 위 템플릿에 맡깁니다. | Site URL과 **Issue updated**용 Jira 웹훅 |
 
-OneUptime → Jira 템플릿은 [**비공개 인시던트**](/docs/incidents/declaring-incidents#1단계-인시던트-세부-정보)로 표시된 인시던트나 **비공개 경고**로 표시된 경고를 Jira로 보내지 않습니다. 레코드, 그 상태, 노트, 편집 모두 보내지 않습니다. [제한 사항](#제한-사항)을 참고하세요.
+### 조치 항목용 템플릿
+
+이 두 템플릿은 [포스트모템의 조치 항목](/docs/incidents/postmortems#조치-항목-추적)을 위한 것입니다. 조치 항목의 **링크**에 들어 있는 이슈 주소로 서로를 찾으므로, 둘 다 같은 **Jira Site URL**을 지정하세요.
+
+| 템플릿 | 하는 일 | 묻는 내용 |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | 새 조치 항목마다 소유자, 우선순위, 기한을 설명에 담아 이슈를 만들고, 이슈의 주소를 조치 항목의 **링크**에 넣습니다. 이미 링크가 있는 조치 항목은 건너뜁니다. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | 이슈가 Done 상태로 옮겨지면 그 이슈로 연결되는 열린 조치 항목을 완료로 표시합니다. 이슈가 거절되거나 취소되었으면 대신 **하지 않음**으로 표시합니다. | Site URL과 **Issue updated**용 Jira 웹훅 |
+
+작업이 언제 끝났는지는 Jira가 정합니다. OneUptime에서 조치 항목을 닫아도 그 이슈는 그대로입니다.
+
+OneUptime → Jira 템플릿은 [**비공개 인시던트**](/docs/incidents/declaring-incidents#1단계-인시던트-세부-정보)로 표시된 인시던트나 **비공개 경고**로 표시된 경고를 Jira로 보내지 않습니다. 레코드, 그 상태, 노트, 편집, 조치 항목 모두 보내지 않습니다. [제한 사항](#제한-사항)을 참고하세요.
 
 ### 경고의 차이점
 
@@ -94,14 +107,14 @@ OneUptime → Jira 템플릿은 [**비공개 인시던트**](/docs/incidents/dec
 
 ### 템플릿이 묻는 내용
 
-생성 마법사의 **구성** 단계에서는 최대 다섯 가지 값을 묻습니다. 어떤 템플릿에 무엇이 필요한지는 위 표에 나와 있습니다.
+생성 마법사의 **구성** 단계에서는 최대 여섯 가지 값을 묻습니다. 어떤 템플릿에 무엇이 필요한지는 위 표에 나와 있습니다.
 
 - **Jira Site URL** — Jira를 여는 주소. 예: `https://your-domain.atlassian.net`. Jira Data Center에서는 기본 URL이며, 예는 `https://jira.example.com:8443` 또는 `https://example.com/jira`입니다. Jira를 OneUptime으로 가져오는 템플릿은 자신이 쓰는 설명이나 노트에 이슈 링크를 넣고, 이 링크는 이벤트 내용과 상관없이 항상 이 사이트로 갑니다. 그래서 이 필드는 사이트 주소만 받습니다. 스킴, 호스트, 있다면 포트, 그리고 Data Center에서는 Jira가 실행되는 경로입니다. 사이트 안 페이지의 주소, 쿼리, 사용자 이름은 거부하고 대신 무엇을 입력할지 알려 줍니다. 끝의 슬래시는 괜찮습니다. 나중에 변수를 비우면 이슈는 링크 없이 표시됩니다.
 - **Jira API URL** — 워크플로가 Jira 요청을 보내는 곳. `https://your-domain.atlassian.net` 같은 자신의 사이트를 끝 슬래시 없이 입력합니다. 범위가 지정된 API 토큰(모든 서비스 계정 토큰 포함)을 쓴다면 대신 `https://api.atlassian.com/ex/jira/<cloudId>`를 사용하세요. `cloudId`는 `https://your-domain.atlassian.net/_edge/tenant_info`의 JSON에 있습니다. 클래식 토큰에서는 **Jira Site URL**과 같은 주소이므로, 둘 다 묻는 템플릿에서는 직접 입력하기 전까지 마법사가 **Jira Site URL**로 채웁니다.
 - **Jira API Token (base64 of email:token)** — 토큰 자체가 아니라 계정의 이메일과 토큰을 함께 인코딩한 값입니다. Jira Cloud가 Basic 인증을 받는 방식입니다. 방법은 [API 토큰 만들기](#api-토큰-만들기)에 있습니다. 토큰은 기본적으로 만든 지 1년 후에 만료되므로 날짜를 적어 두세요.
 - **Jira Project Key** — 새 이슈를 만드는 프로젝트(스페이스). `OPS-123`의 `OPS`입니다.
 - **Jira Issue Type** — 만들 이슈의 유형. 그 프로젝트에 있는 철자 그대로 씁니다. 예: `Task`, `Bug`, `Incident`.
-- **OneUptime URL** — OneUptime을 여는 주소. `https://oneuptime.com` 또는 자체 호스트입니다. 이슈 설명은 이 주소로 인시던트나 경고에 다시 연결합니다.
+- **OneUptime URL** — OneUptime을 여는 주소. `https://oneuptime.com` 또는 자체 호스트입니다. 이슈 설명은 이 주소로 인시던트, 경고 또는 포스트모템에 다시 연결합니다.
 
 ### API 토큰 만들기
 
@@ -135,7 +148,7 @@ Atlassian **서비스 계정**도 쓸 수 있습니다. 조직 관리자가 [adm
 
 ### 웹훅 템플릿 연결하기
 
-Jira → OneUptime 템플릿(인시던트용 4개, 경고용 4개)은 [Webhook 트리거](/docs/workflows/triggers#webhook)에서 시작하므로, Jira에 이벤트를 보낼 곳을 알려 줘야 합니다. 다음 순서로 진행하세요:
+Jira → OneUptime 템플릿(인시던트용 4개, 경고용 4개, 조치 항목용 1개)은 [Webhook 트리거](/docs/workflows/triggers#webhook)에서 시작하므로, Jira에 이벤트를 보낼 곳을 알려 줘야 합니다. 다음 순서로 진행하세요:
 
 1. 워크플로를 만들고 **먼저 켜세요**. 꺼진 워크플로는 Jira에 `400`으로 응답하며, Jira는 `4xx`로 거부된 전송을 다시 시도하지 않습니다. 켜기 전에 보낸 이벤트는 대기열에 들어가지 않고 사라집니다.
 2. 워크플로의 **빌더**를 열고 **웹훅** 트리거 블록(`webhook-1`)을 클릭한 다음, 설정 상단의 **URL 복사**를 클릭합니다. URL은 다음과 같습니다:
@@ -158,6 +171,8 @@ Jira → OneUptime 템플릿(인시던트용 4개, 경고용 4개)은 [Webhook �
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **조치 항목** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 `OPS`를 자신의 프로젝트 키로 바꾸세요. 레코드를 만드는 두 템플릿의 필터는 OneUptime이 연 이슈가 아예 도달하지 않게 합니다. 도달해도 어차피 건너뛰지만, 도착하지 않는 이벤트는 실행을 쓰지 않습니다. `labels != oneuptime`만으로는 레이블이 없는 이슈까지 모두 빠지므로 `labels is EMPTY`가 들어 있습니다. 다른 템플릿은 연결된 이슈에만 작동하므로, 그 템플릿들에는 `project = OPS AND labels = oneuptime`이 더 좁은 필터입니다.
 
@@ -199,6 +214,8 @@ project = OPS AND issuetype = Alert AND (labels is EMPTY OR labels != oneuptime)
 - 인시던트라면 `oneuptime-incident-<incident id>`, 경고가라면 `oneuptime-alert-<alert id>`: 레코드를 가리킵니다. ID는 대시보드에서 레코드 주소의 마지막 부분입니다: `/dashboard/<project id>/incidents/<incident id>`.
 
 이슈를 만드는 두 템플릿은 이슈를 열 때 두 레이블을 모두 붙이고, Jira 이슈에서 레코드를 만드는 두 템플릿은 레코드가 생기는 즉시 두 레이블을 붙입니다. 다른 모든 템플릿은 이 레이블로 반대편을 찾습니다. OneUptime → Jira 템플릿은 레코드의 레이블로 Jira를 검색하고, Jira → OneUptime 템플릿은 이슈의 레이블에서 레코드의 ID를 읽습니다. 그러니 이름을 바꾸거나 지우지 마세요. 직접 연 이슈를 연결하려면 레코드에 아직 이슈가 없을 때만 두 레이블을 직접 붙이세요.
+
+조치 항목은 연결을 스스로 보관합니다. 조치 항목의 **링크**는 `https://your-domain.atlassian.net/browse/OPS-17` 같은 이슈 주소이고, 이슈에는 `oneuptime`만 붙습니다. 직접 연 이슈를 연결하려면 그 주소를 거기에 붙여 넣으세요.
 
 **이슈는 인시던트나 경고 중 하나에만 연결되며, 둘 다에 연결되지 않습니다.** 레코드를 만드는 템플릿은 `oneuptime`이 있거나 `oneuptime-incident-` 또는 `oneuptime-alert-`로 시작하는 레이블이 있는 이슈를 모두 건너뛰고, 한 종류의 템플릿은 다른 종류에 연결된 이슈를 무시합니다. 이슈를 직접 연결할 때는 각각 하나씩이 아니라 레코드 레이블 하나만 붙이세요.
 
@@ -428,7 +445,7 @@ JQL은 URL에 넣지 말고 본문으로 게시하세요. URL은 인코딩되지
 워크플로를 켠 다음, 자동화 규칙이나 웹훅으로 Jira가 이를 호출하게 하세요:
 
 :::tabs
-@tab Automation rule
+@tab 자동화 규칙
 1. Jira에서 프로젝트의 자동화를 엽니다: **Space settings → Automation**, 이전 사이트에서는 **Project settings → Automation**. 여러 프로젝트에는 **Settings → System → Global automation**을 사용합니다.
 2. 상태가 **Done**으로 바뀔 때 실행되도록 설정한 **Work item transitioned** 트리거(이전 사이트에서는 **Issue transitioned**)로 규칙을 만듭니다. **Work item updated** 트리거는 상태 변경을 포함하지 않습니다.
 3. **Send web request** 작업을 추가합니다: **Web request URL**에는 워크플로의 URL, **HTTP method**에는 `POST`, `Content-Type: application/json` 헤더, 그리고 **Custom data** 본문을 넣습니다:
@@ -448,7 +465,7 @@ JQL은 URL에 넣지 말고 본문으로 게시하세요. URL은 인코딩되지
 요청이 자신의 규칙에서 왔는지 확인하려면 직접 정한 값으로 두 번째 헤더 `X-OneUptime-Secret`을 추가하고, 그 헤더에 작업의 **Hide** 옵션을 사용하세요. 워크플로에서는 업데이트 앞에 **조건 분기** 블록을 둡니다: **확인할 값**은 `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **비교**는 **같음**, **비교 대상**은 시크릿 전역 변수에 보관한 같은 값입니다.
 
 Send web request는 포트 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900, 9900만 호출합니다. Jira Cloud는 규칙 실행을 요금제에 따른 월간 할당량에서 차감하므로, 바쁜 프로젝트의 모든 전환에 거는 규칙은 금방 쌓입니다.
-@tab Jira webhook
+@tab Jira 웹훅
 1. Jira 관리자로 **Settings → System → WebHooks**(**Advanced** 아래)로 이동해 **Create a WebHook**을 클릭합니다.
 2. 워크플로의 URL을 붙여 넣고, **Issue updated**를 선택한 다음, `project = OPS AND labels = oneuptime` 같은 JQL 필터를 입력합니다.
 3. 워크플로에서 Jira 자체의 페이로드를 읽습니다. `issue`에는 이슈가, `changelog.items`에는 바뀐 각 필드의 변경 전과 후가 들어 있습니다. 상태 변경이라면 `field`가 `status`인 항목을 사용하세요. 읽는 데는 **사용자 지정 JavaScript 실행** 블록이 가장 쉽습니다.

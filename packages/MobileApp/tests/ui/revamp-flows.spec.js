@@ -60,6 +60,29 @@ test("Incident Commander detail shows roles, war-room call, commander actions, a
   await capture(page, "incident-page-oncall-sheet", testInfo);
 });
 
+test("Change State offers the states after the one a record is in, and nothing in the last one", async ({ page }, testInfo) => {
+  await installFixtures(page);
+  await page.goto("/");
+  await tab(page, "Incidents");
+  await page.getByTestId("response-list").getByText("Background jobs processing slowly", { exact: true }).click();
+  await page.getByRole("button", { name: "Change incident state", exact: true }).click();
+
+  // An acknowledged incident goes on to Resolved. It never goes back to Investigating.
+  const choices = page.getByRole("radio");
+  await expect(choices).toHaveCount(2);
+  await expect(page.getByRole("radio", { name: "Acknowledged, Current" })).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Resolved" })).toBeVisible();
+  await capture(page, "change-state-sheet", testInfo);
+
+  // A resolved one is in its last state: it has its other actions, and no way back.
+  await page.goto("/");
+  await tab(page, "Incidents");
+  await page.getByTestId("response-list").getByText("Dashboard availability recovered", { exact: true }).click();
+  await expect(page.getByRole("button", { name: "Change incident severity", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /change incident state|reopen/i })).toHaveCount(0);
+  await capture(page, "resolved-incident-actions", testInfo);
+});
+
 test("A resolved incident shows its postmortem: where it stands, what it says and what is still owed", async ({ page }, testInfo) => {
   await installFixtures(page);
   await page.goto("/");
@@ -70,10 +93,19 @@ test("A resolved incident shows its postmortem: where it stands, what it says an
   await expect(section).toBeVisible();
   await expect(section.getByText("Draft", { exact: true })).toBeVisible();
   await expect(section.getByTestId("postmortem-progress")).toHaveText("1 of 3 done · 1 overdue");
-  await expect(section.getByTestId("postmortem-action-item-pm-item-1")).toContainText("Priya Shah · Overdue, due");
+  await expect(section.getByTestId("postmortem-action-item-pm-item-1")).toContainText("High priority · Priya Shah · Overdue, due");
   // The reader's own item says so.
   await expect(section.getByTestId("postmortem-action-item-pm-item-2")).toContainText("You · Due");
   await expect(section.getByTestId("postmortem-action-item-pm-item-3")).toContainText("Jordan Lee · Done");
+  // Each item's ticket is a link of its own, tall enough for a finger; a long address stays on one line inside the card.
+  await expect(section.getByRole("link", { name: "acme.atlassian.net/browse/OPS-1234" })).toBeVisible();
+  const card = await section.boundingBox();
+  for (const id of ["pm-item-1", "pm-item-2"]) {
+    const link = await section.getByTestId(`postmortem-action-item-link-${id}`).boundingBox();
+    expect(link.height).toBeGreaterThanOrEqual(44);
+    expect(link.height).toBeLessThan(60);
+    expect(link.x + link.width).toBeLessThanOrEqual(card.x + card.width + 1);
+  }
   await section.evaluate((element) => {
     element.scrollIntoView({ block: "start" });
   });
@@ -145,6 +177,14 @@ test("Scheduled maintenance list and detail flow from Home", async ({ page }, te
   await expect(page.getByTestId("scheduled-maintenance-detail-scroll")).toBeVisible();
   await expect(page.getByTestId("maintenance-quick-bar")).toBeVisible();
   await capture(page, "scheduled-maintenance-detail", testInfo);
+
+  // Under way, it goes on to Completed, and then there is no state left to change it to.
+  await page.getByRole("button", { name: "Change State", exact: true }).click();
+  await expect(page.getByRole("radio")).toHaveCount(2);
+  await page.getByRole("radio", { name: "Completed" }).click();
+  await page.getByRole("button", { name: "Update State", exact: true }).click();
+  await expect(page.getByText("Maintenance completed", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Change State", exact: true })).toHaveCount(0);
 });
 
 test("On-Call roster details, rotation skip override, and future presets", async ({ page }, testInfo) => {

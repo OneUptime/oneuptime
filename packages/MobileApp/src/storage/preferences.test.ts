@@ -9,6 +9,7 @@ import {
   setBiometricEnabled,
   setCriticalAlertsEnabled,
   setCriticalAlertsReport,
+  subscribeBiometricEnabled,
   type AppearancePreference,
 } from "./preferences";
 import { describe, expect, test, beforeEach } from "@jest/globals";
@@ -234,5 +235,21 @@ describe("appearance preference", () => {
     await setCriticalAlertsEnabled(false);
 
     expect(await getAppearancePreference()).toBe("light");
+  });
+
+  test("subscribeBiometricEnabled notifies subscribers synchronously on change and stops after unsubscribe", async () => {
+    const events: Array<boolean> = [];
+    const unsubscribe: () => void = subscribeBiometricEnabled(
+      (enabled: boolean): void => {
+        events.push(enabled);
+      },
+    );
+
+    await setBiometricEnabled(true);
+    await setBiometricEnabled(false);
+    unsubscribe();
+    await setBiometricEnabled(true);
+
+    expect(events).toEqual([true, false]);
   });
 });

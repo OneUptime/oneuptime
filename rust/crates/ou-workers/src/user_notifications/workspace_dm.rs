@@ -324,8 +324,10 @@ impl ChannelDispatcher {
         .fetch_optional(&self.pool)
         .await
         .map_err(|error| {
-            tracing::error!(%project_id, %error, "Could not read a project's connection to {name}.");
-            NotSent::for_now(format!("OneUptime could not read this project's connection to {name}."))
+            NotSent::without(
+                &format!("the connection of project {project_id} to {name}"),
+                &error,
+            )
         })?;
         row.and_then(|(auth_token, workspace_project_id, misc_data)| {
             Some(ProjectAuth {
@@ -448,9 +450,9 @@ impl ChannelDispatcher {
             .fetch_optional(&self.pool)
             .await
             .map_err(|error| {
-                tracing::error!(%project_id, %error, "Could not read somebody's connection to Microsoft Teams.");
-                NotSent::for_now(
-                    "OneUptime could not read this person's connection to Microsoft Teams.",
+                NotSent::without(
+                    &format!("the connection of user {uid} to Microsoft Teams"),
+                    &error,
                 )
             })?
             .flatten()

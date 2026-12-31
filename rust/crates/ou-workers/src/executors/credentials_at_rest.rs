@@ -228,6 +228,14 @@ pub const GROUPS: &[CredentialsAtRestGroup] = &[
         description: "the emails that started the runs of workflows",
         kept: Kept::Columns(&[EMAILS_OF_RUNS]),
     },
+    CredentialsAtRestGroup {
+        migration: "Repair:UserTotpSecretsAreEncrypted",
+        description: "users' TOTP authenticator secrets and setup URLs",
+        kept: Kept::Columns(&[
+            column("TOTP authenticator", "UserTotpAuth", "twoFactorSecret"),
+            column("TOTP authenticator", "UserTotpAuth", "twoFactorOtpUrl"),
+        ]),
+    },
 ];
 
 /// Recorded in the `DataMigrations` table once a group's values are all protected:
@@ -787,7 +795,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(columns, 40);
+        assert_eq!(columns, 42);
     }
 
     #[test]

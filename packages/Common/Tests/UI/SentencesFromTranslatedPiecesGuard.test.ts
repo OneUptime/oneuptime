@@ -1916,7 +1916,7 @@ const LINK_ELEMENTS: ReadonlySet<string> = new Set<string>([
  * sentence holds, as {name} is (#8483).
  */
 const VALUE_COMPONENT: RegExp =
-  /^(Pill|ColorPill|BreakableName|IsolatedText|ReadAsWritten|[A-Z][A-Za-z0-9]*Element)$/;
+  /^(Pill|ColorPill|BreakableName|IsolatedText|PhoneNumberText|ReadAsWritten|[A-Z][A-Za-z0-9]*Element)$/;
 
 // What an element is named in JSX: <span>, <Link>, <Icons.Close> is Close.
 const jsxTagNameOf: (
@@ -3496,7 +3496,7 @@ describe("what is not a sentence built in an element's children", () => {
   });
 
   test("a mark another module exports, before a word", () => {
-    // LayersPreview's "⇄ covering": OVERRIDE_TITLE_MARKER is OverridePresentation's.
+    // The timeline's legend, "⇄ Covering": OVERRIDE_TITLE_MARKER is OverridePresentation's.
     const modules: Record<string, string> = {
       "packages/App/FeatureSet/Dashboard/src/Marks.ts":
         'export const MARKER: string = "⇄";',

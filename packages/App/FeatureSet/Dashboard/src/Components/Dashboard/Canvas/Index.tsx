@@ -11,10 +11,11 @@ import React, {
 import { flushSync } from "react-dom";
 import BlankCanvasElement from "./BlankCanvas";
 import DashboardViewConfig from "Common/Types/Dashboard/DashboardViewConfig";
-import DashboardComponentType from "Common/Types/Dashboard/DashboardComponentType";
 import DashboardBaseComponent from "Common/Types/Dashboard/DashboardComponents/DashboardBaseComponent";
 import { JSONValue } from "Common/Types/JSON";
-import DashboardBaseComponentElement from "../Components/DashboardBaseComponent";
+import DashboardBaseComponentElement, {
+  GetWidgetTypeText,
+} from "../Components/DashboardBaseComponent";
 import ObjectID from "Common/Types/ObjectID";
 import ComponentSettingsModal, {
   loadComponentSettingsModal,
@@ -89,12 +90,12 @@ export interface ComponentProps {
   onDashboardTimeRangeReset?: (() => void) | undefined;
   isDashboardTimeRangeZoomed?: boolean | undefined;
   /*
-   * The empty board's own Add Widget, quick-add starter widget cards, and
-   * Start from a template button (BlankCanvas). Handed in only to someone who
-   * may edit the dashboard.
+   * The empty board's own Add Widget, quick-add starter widget cards
+   * (BlankCanvasStarterWidgets), and Start from a template button
+   * (BlankCanvas). Handed in only to someone who may edit the dashboard.
    */
   onAddWidgetClick?: (() => void) | undefined;
-  onQuickAddWidget?: ((type: DashboardComponentType) => void) | undefined;
+  starterWidgets?: ReactElement | undefined;
   onStartFromTemplateClick?: (() => void) | undefined;
   /*
    * Opens one widget's settings in edit mode: the Edit widget a widget that
@@ -102,6 +103,8 @@ export interface ComponentProps {
    * only to someone who may edit the dashboard.
    */
   onEditWidgetClick?: ((componentId: ObjectID) => void) | undefined;
+  // What a widget is called while the board is edited (DashboardBaseComponent).
+  getWidgetTypeText?: GetWidgetTypeText | undefined;
   /*
    * The board is one turn of a playlist on a screen (issue #5235): a
    * display nobody drives. Its widgets draw their data and nothing to act
@@ -454,6 +457,7 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
   const layout: DashboardBoardLayout = DashboardBoardLayoutUtil.getLayout({
     boardWidthInPx: boardWidthInPx ?? 0,
     isEditMode: props.isEditMode,
+    rowHeight: props.dashboardViewConfig?.rowHeight,
   });
 
   const isStacked: boolean =
@@ -797,6 +801,7 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
             props.onComponentActivated?.(componentId);
             dnd.startResize(id, direction, event);
           }}
+          getWidgetTypeText={props.getWidgetTypeText}
           onEditWidgetClick={
             props.onEditWidgetClick
               ? () => {
@@ -888,7 +893,7 @@ const DashboardCanvas: FunctionComponent<ComponentProps> = (
       <BlankCanvasElement
         isEditMode={props.isEditMode}
         onAddWidgetClick={props.onAddWidgetClick}
-        onQuickAddWidget={props.onQuickAddWidget}
+        starterWidgets={props.starterWidgets}
         onStartFromTemplateClick={props.onStartFromTemplateClick}
       />
     );

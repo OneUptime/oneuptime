@@ -1,6 +1,6 @@
 import "@testing-library/jest-dom";
 import { afterEach, beforeAll, describe, expect, test } from "@jest/globals";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { cleanup, render, screen } from "@testing-library/react";
 import fs from "fs";
 import { createInstance, i18n } from "i18next";
 import path from "path";
@@ -13,11 +13,8 @@ import EventStatusPanel, {
 import {
   EVENT_HEADER_FACT_LABEL_TEXT_CLASS_NAME,
   EVENT_HEADER_TEST_IDS,
-  EVENT_HEADER_TITLE_CLASS_NAME,
-  EVENT_HEADER_TITLE_WORDS_CLASS_NAME,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventHeaderLayout";
 import { getCommanderFact } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventPeopleFacts";
-import { isWrappingLineClassName } from "../../../UI/Components/IsolatedText/IsolatedLine";
 import Color from "../../../Types/Color";
 import IconProp from "../../../Types/Icon/IconProp";
 import {
@@ -30,19 +27,18 @@ import { StateListType } from "../../../Utils/StateOrder";
  * AN EVENT'S HEADER, ITS TYPED LINES READ THE WAY THEY ARE WRITTEN (#7086).
  *
  * The header of an incident, an alert, an episode and a maintenance event
- * draws two lines someone typed: the record's title, and - over the person
- * who holds it - the name the project gave its primary role. On an Arabic
- * or Persian page, laid out from the right, an English title wrapped with
- * each of its lines lined up on the right, and its full stop or bracket at
- * its end was drawn at its start (".(High Node Memory Utilization (EU"); an
- * English role name did the same over its person.
+ * draws lines someone typed: the names of the project's states, on the
+ * strip that says where the record stands, and - over the person who holds
+ * it - the name the project gave its primary role. On an Arabic or Persian
+ * page, laid out from the right, an English name wrapped with each of its
+ * lines lined up on the right, and its full stop or bracket at its end was
+ * drawn at its start (".(Waiting for the vendor (EU").
  *
- * Each is a line of its own now that reads the way it is written
- * (IsolatedLine): the title as a box inside the heading, which keeps its
- * tag, its classes and its place in the header; the role name as its
- * label's words beside the label's icon. A title or a name that reads the
- * page's way is drawn exactly as it was, and so is everything on an
- * English page. The header is drawn here with the real Dashboard locales.
+ * Each is a line of its own that reads the way it is written
+ * (IsolatedLine). A name that reads the page's way is drawn exactly as it
+ * was, and so is everything on an English page. (The record's own title is
+ * the page's: PageRecordHeading.test.tsx.) The header is drawn here with
+ * the real Dashboard locales.
  */
 
 const LOCALES: string = path.resolve(
@@ -60,9 +56,8 @@ const readLocale: (language: string) => Record<string, string> = (
 
 const RIGHT_TO_LEFT_LANGUAGES: Array<string> = ["ar", "fa"];
 
-const ENGLISH_TITLE: string =
-  "oneuptime-test - High Node Memory Utilization on AllNodesInEuWest1 (p95).";
-const ARABIC_TITLE: string = "ارتفاع استخدام ذاكرة العقد في المنطقة الأوروبية.";
+const ENGLISH_STATE: string = "Waiting for the vendor (EU).";
+const ARABIC_STATE: string = "بانتظار المورّد.";
 
 const ENGLISH_ROLE: string = "Incident Lead (EU on-call)";
 const ARABIC_ROLE: string = "قائد الاستجابة";
@@ -100,11 +95,11 @@ const drawHeader: (
   const props: ComponentProps = {
     stateList: StateListType.IncidentState,
     states: [
-      { id: "created", name: "Created", color: new Color("#64748b") },
+      { id: "identified", name: "Identified", color: new Color("#64748b") },
       { id: "resolved", name: "Resolved", color: new Color("#10b981") },
     ],
     identifier: "INC-42",
-    currentStateId: "created",
+    currentStateId: "identified",
     actions: [],
     onActionClick: (): void => {},
     ...overrides,
@@ -117,142 +112,89 @@ const drawHeader: (
   );
 };
 
-const titleOf: () => HTMLElement = (): HTMLElement => {
-  return screen.getByTestId(EVENT_HEADER_TEST_IDS.title);
-};
-
 const CLAMPED_CLASSES: Array<string> =
   CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME.split(" ");
 
-describe("the header's title", () => {
+describe("a state's name on the strip", () => {
+  type StepNameFunction = (words: string) => HTMLElement;
+
+  // The box a state's name is drawn in, over its time and who moved it there.
+  const stepName: StepNameFunction = (words: string): HTMLElement => {
+    const name: HTMLElement | undefined = screen
+      .getAllByTestId("event-state-track-name")
+      .find((element: HTMLElement): boolean => {
+        return element.textContent === words;
+      });
+
+    expect(name).toBeDefined();
+
+    return name!;
+  };
+
+  const drawStates: (language: string, name: string) => void = (
+    language: string,
+    name: string,
+  ): void => {
+    drawHeader(language, {
+      states: [
+        { id: "identified", name: "Identified", color: new Color("#64748b") },
+        { id: "waiting", name: name, color: new Color("#8b5cf6") },
+        { id: "resolved", name: "Resolved", color: new Color("#10b981") },
+      ],
+    });
+  };
+
   test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: an English title is a line of its own inside the heading, wrapping from its own start",
+    "%s: the project's own, in English, wraps from its own start",
     (language: string) => {
-      drawHeader(language, { title: ENGLISH_TITLE });
+      drawStates(language, ENGLISH_STATE);
 
-      const heading: HTMLElement = titleOf();
-      const words: HTMLElement = screen.getByTestId(
-        EVENT_HEADER_TEST_IDS.titleWords,
-      );
+      const name: HTMLElement = stepName(ENGLISH_STATE);
 
-      // The heading is still the page's h2, in its place and with its classes.
-      expect(heading.tagName).toBe("H2");
-      expect(screen.getByRole("heading", { level: 2 })).toBe(heading);
-      expect(heading).toHaveAccessibleName(ENGLISH_TITLE);
-      expect(heading).not.toHaveAttribute("dir");
-      expect(heading.className.split(" ")).toEqual(
-        expect.arrayContaining(EVENT_HEADER_TITLE_CLASS_NAME.split(" ")),
-      );
-
-      // Its words read left to right, the full stop where it was typed.
-      expect(Array.from(heading.children)).toEqual([words]);
-      expect(heading.textContent).toBe(ENGLISH_TITLE);
-      expect(words.tagName).toBe("SPAN");
-      expect(words.textContent).toBe(ENGLISH_TITLE);
-      expect(words).toHaveAttribute("dir", "ltr");
-
-      /*
-       * As wide as its words at the page's start, each wrapped line from its
-       * own start - never lined up by its end, each line on the right.
-       */
-      expect(words.getAttribute("class")).toBe(
-        `${EVENT_HEADER_TITLE_WORDS_CLASS_NAME} ${CLAMPED_LINES_ALIGNED_AS_THE_PAGE_CLASS_NAME}`,
-      );
-      expect(words).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+      expect(name).toHaveAttribute("dir", "ltr");
+      // As wide as its words at the page's start: never lined up by its end.
+      expect(name).toHaveClass(...CLAMPED_CLASSES);
+      expect(name).not.toHaveClass(LINE_ALIGNED_AS_THE_PAGE_CLASS_NAME);
+      // The strip and the step keep the page's way.
+      expect(name.closest("ol")).not.toHaveAttribute("dir");
+      expect(name.closest("li")).not.toHaveAttribute("dir");
     },
   );
 
   test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: an Arabic title is drawn as it always was, with no box of its own",
+    "%s: one in Arabic, and OneUptime's own in the reader's words, are drawn with no box of their own",
     (language: string) => {
-      drawHeader(language, { title: ARABIC_TITLE });
+      const identified: string = locales[language]!["Identified"]!;
 
-      const heading: HTMLElement = titleOf();
+      expect(identified).toBeTruthy();
+      expect(identified).not.toBe("Identified");
 
-      expect(heading.children).toHaveLength(0);
-      expect(heading.textContent).toBe(ARABIC_TITLE);
-      expect(heading).not.toHaveAttribute("dir");
-      expect(screen.queryByTestId(EVENT_HEADER_TEST_IDS.titleWords)).toBeNull();
+      drawStates(language, ARABIC_STATE);
+
+      for (const words of [ARABIC_STATE, identified]) {
+        expect(stepName(words)).not.toHaveAttribute("dir");
+        expect(stepName(words)).not.toHaveClass("w-fit");
+      }
     },
   );
 
-  test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: a title with no letters (a number) reads as the page does",
-    (language: string) => {
-      drawHeader(language, { title: "502 / 503" });
+  test("on an English page an English name has no box of its own, and an Arabic one reads right to left", () => {
+    drawStates("en", ARABIC_STATE);
 
-      expect(titleOf().children).toHaveLength(0);
-      expect(titleOf().textContent).toBe("502 / 503");
-    },
-  );
-
-  test("on an English page an English title has the markup it always had", () => {
-    drawHeader("en", { title: ENGLISH_TITLE });
-
-    const heading: HTMLElement = titleOf();
-
-    expect(heading.tagName).toBe("H2");
-    expect(heading.children).toHaveLength(0);
-    expect(heading.innerHTML).toBe(
-      "oneuptime-test - High Node Memory Utilization on AllNodesInEuWest1 (p95).",
-    );
-    expect(heading).not.toHaveAttribute("dir");
-    expect(screen.queryByTestId(EVENT_HEADER_TEST_IDS.titleWords)).toBeNull();
-  });
-
-  test("on an English page an Arabic title reads right to left, at the page's start", () => {
-    drawHeader("en", { title: ARABIC_TITLE });
-
-    const words: HTMLElement = screen.getByTestId(
-      EVENT_HEADER_TEST_IDS.titleWords,
-    );
-
-    expect(words).toHaveAttribute("dir", "rtl");
-    expect(words.textContent).toBe(ARABIC_TITLE);
-    expect(words).toHaveClass(...CLAMPED_CLASSES);
-    expect(titleOf()).not.toHaveAttribute("dir");
-  });
-
-  test("the title's words wrap whole: they say they wrap, and are never cut short", () => {
-    const classes: Array<string> =
-      EVENT_HEADER_TITLE_WORDS_CLASS_NAME.split(" ");
-
-    // A block of its own inside the heading, breaking a word too long for it.
-    expect(classes).toEqual(["block", "[overflow-wrap:anywhere]"]);
-    // So IsolatedLine sizes it to its words rather than aligning it by its end.
-    expect(isWrappingLineClassName(EVENT_HEADER_TITLE_WORDS_CLASS_NAME)).toBe(
-      true,
-    );
-    expect(EVENT_HEADER_TITLE_WORDS_CLASS_NAME).not.toContain("truncate");
-    expect(EVENT_HEADER_TITLE_WORDS_CLASS_NAME).not.toContain("line-clamp");
-
-    // The heading around it keeps wrapping whole too.
-    expect(EVENT_HEADER_TITLE_CLASS_NAME.split(" ")).toEqual(
-      expect.arrayContaining([
-        "basis-full",
-        "break-words",
-        "[overflow-wrap:anywhere]",
-      ]),
-    );
+    expect(stepName("Identified")).not.toHaveAttribute("dir");
+    expect(stepName("Identified")).not.toHaveClass("w-fit");
+    expect(stepName(ARABIC_STATE)).toHaveAttribute("dir", "rtl");
+    expect(stepName(ARABIC_STATE)).toHaveClass(...CLAMPED_CLASSES);
   });
 
   test.each(RIGHT_TO_LEFT_LANGUAGES)(
-    "%s: the number and the pills before the title keep the page's way",
+    "%s: the pills beside them keep the page's way",
     (language: string) => {
-      drawHeader(language, { title: ENGLISH_TITLE });
+      drawStates(language, ENGLISH_STATE);
 
-      const chips: HTMLElement = screen.getByTestId(
-        EVENT_HEADER_TEST_IDS.chips,
-      );
-
-      expect(chips).not.toHaveAttribute("dir");
       expect(
-        within(chips).getByTestId(EVENT_HEADER_TEST_IDS.number),
+        screen.getByTestId(EVENT_HEADER_TEST_IDS.chips),
       ).not.toHaveAttribute("dir");
-      // Read before the actions, as before.
-      expect(
-        Array.from(screen.getByTestId(EVENT_HEADER_TEST_IDS.top).children)[1],
-      ).toBe(titleOf());
     },
   );
 });
@@ -308,7 +250,6 @@ describe("the commander fact's label: the project's name for its primary role", 
     "%s: an English role name wraps from its own start beside its icon",
     (language: string) => {
       drawHeader(language, {
-        title: ENGLISH_TITLE,
         facts: [commanderFact(ENGLISH_ROLE)],
       });
 
@@ -342,7 +283,6 @@ describe("the commander fact's label: the project's name for its primary role", 
       expect(word).not.toBe("Incident Commander");
 
       drawHeader(language, {
-        title: ENGLISH_TITLE,
         facts: [commanderFact("Incident Commander")],
       });
 
@@ -359,7 +299,6 @@ describe("the commander fact's label: the project's name for its primary role", 
     "%s: an Arabic role name reads the page's way, drawn as it was",
     (language: string) => {
       drawHeader(language, {
-        title: ARABIC_TITLE,
         facts: [commanderFact(ARABIC_ROLE)],
       });
 
@@ -374,7 +313,6 @@ describe("the commander fact's label: the project's name for its primary role", 
 
   test("on an English page an English role name has the markup of any other label", () => {
     drawHeader("en", {
-      title: ENGLISH_TITLE,
       facts: [
         commanderFact(ENGLISH_ROLE),
         { label: ENGLISH_ROLE, icon: IconProp.ShieldCheck, value: "Maya Chen" },
@@ -398,7 +336,6 @@ describe("the commander fact's label: the project's name for its primary role", 
 
   test("on an English page an Arabic role name reads right to left", () => {
     drawHeader("en", {
-      title: ENGLISH_TITLE,
       facts: [commanderFact(ARABIC_ROLE)],
     });
 
@@ -417,7 +354,6 @@ describe("the commander fact's label: the project's name for its primary role", 
        * label had.
        */
       drawHeader(language, {
-        title: ENGLISH_TITLE,
         facts: [
           {
             label: "Zz product label not worded yet",
@@ -442,7 +378,6 @@ describe("the commander fact's label: the project's name for its primary role", 
     "%s: the commander's name under the label reads its own way too",
     (language: string) => {
       drawHeader(language, {
-        title: ENGLISH_TITLE,
         facts: [commanderFact(ENGLISH_ROLE)],
       });
 

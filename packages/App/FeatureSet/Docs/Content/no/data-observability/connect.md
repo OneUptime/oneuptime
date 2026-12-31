@@ -19,7 +19,7 @@ En database som allerede er koblet til for Datasikkerhet, overvåkes også, uten
 
 ## Databaser du kan koble til
 
-**Databaser du kan koble til**, under **Databaser**, lister det prosjektet ditt allerede kjenner til og ingen har koblet til: databaser sporene dine snakker med, databaser i skykontoene dine, og databaser Databaseovervåking overvåker. **Koble til** starter skjemaet ut fra det som er kjent om hver av dem, med en tilkoblingsstreng du fyller ut. **Skjul** hindrer at en kommer tilbake. Ingenting leses før du kobler den til.
+**Databaser du kan koble til**, under **Databaser**, lister det prosjektet ditt allerede kjenner til og ingen har koblet til: databaser sporene dine snakker med, databaser i skykontoene dine, og databaser Databaseovervåking overvåker. **Koble til** starter skjemaet ut fra det som er kjent om hver av dem, med en tilkoblingsstreng du fyller ut. **Avvis** hindrer at en kommer tilbake. Ingenting leses før du kobler den til.
 
 ## Gjennom en Database Agent
 
@@ -40,7 +40,7 @@ GRANT USAGE ON SCHEMA public TO oneuptime_reader;
 ```
 
 Krever PostgreSQL 10 eller nyere. Tilkoblingsstrengen: `postgres://oneuptime_reader:...@orders-db.internal:5432/orders?sslmode=require`. OneUptime leser `pg_class`, `pg_stat_user_tables` og `pg_attribute`: en tabell er endret når tellerne for innsettinger, oppdateringer eller slettinger har flyttet seg, og lest når skanntellerne har gjort det.
-@tab MySQL and MariaDB
+@tab MySQL og MariaDB
 ```sql
 CREATE USER 'oneuptime_reader'@'%' IDENTIFIED BY '...';
 GRANT SHOW VIEW, REFERENCES ON orders.* TO 'oneuptime_reader'@'%';

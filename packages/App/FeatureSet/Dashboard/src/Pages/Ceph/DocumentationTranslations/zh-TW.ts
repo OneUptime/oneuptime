@@ -73,7 +73,7 @@ const TRANSLATION: SetupGuideTranslation = {
     "代理程式會傳送 mgr 的 prometheus 模組匯出的所有內容。OneUptime 的 Ceph 頁面、指標目錄與警示範本是根據：",
   "| Category | Data |": "| 類別 | 資料 |",
   "| **Cluster Health** | `ceph_health_status` (0 = OK, 1 = WARN, 2 = ERR), monitor quorum, total and used raw capacity |":
-    "| **叢集健康狀況** | `ceph_health_status`（0 = OK，1 = WARN，2 = ERR）、監視器仲裁、總原始容量與已用原始容量 |",
+    "| **叢集健康狀況** | `ceph_health_status`（0 = OK，1 = WARN，2 = ERR）、監測器仲裁、總原始容量與已用原始容量 |",
   "| **OSD** | Up / in state for every OSD (per `ceph_daemon` label, e.g. `osd.3`) |":
     "| **OSD** | 每個 OSD 的 up / in 狀態（依 `ceph_daemon` 標籤，例如 `osd.3`） |",
   "| **Pool** | Stored bytes, max available, object counts, read/write operations and throughput per pool |":

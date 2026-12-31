@@ -2,22 +2,28 @@ name: Release Toolchain Pins
 
 # Are the release toolchain's pins at their newest releases?
 #
-# Every release build of the Terraform provider and the infrastructure agent
-# installs Go, GoReleaser and syft at the exact versions in
-# .github/actions/setup-release-toolchain/versions.env, so a version built
-# again from its tag is the same bytes (#11464). A security fix in any of them
-# reaches those builds only once someone moves the pin, and no update bot
-# reads it: the repository runs neither Renovate nor Dependabot.
+# Every release build of the Terraform provider installs Go and GoReleaser at
+# the exact versions in .github/actions/setup-release-toolchain/versions.env,
+# so a version built again from its tag is the same bytes, and the release
+# writes the infrastructure agent's SBOMs with the syft it names (#11464). That
+# syft lists what is in every image, and the Grype it names looks for the
+# vulnerabilities in it (#22176). A security fix in any of them reaches a
+# release only once someone moves the pin, and no update bot reads it: the
+# repository runs neither Renovate nor Dependabot.
 #
 # Every week, and by hand, Scripts/Release/ReleaseToolchain.js reads Go's
-# releases from go.dev and GoReleaser's and syft's from GitHub, and keeps the
-# one issue "Release toolchain: a pinned Go, GoReleaser or syft is behind": it
+# releases from go.dev and the others' from GitHub, and keeps the one issue
+# "Release toolchain: a pinned Go, GoReleaser, syft or Grype is behind": it
 # opens it when a pin is behind, rewrites it while one is, and closes it once
 # none is. It fails only when the releases cannot be read.
 #
-# No pull request runs this: it writes issues. The checker's logic has its
-# tests (Tests/Ops/ReleaseToolchain.test.js), which the Ops Config Test
-# workflow runs on every pull request.
+# Scripts/Release/FpingPin.js does the same for the fping that the probe's image
+# builds from its source (rust/Dockerfile.probe, #16332), with an issue of its
+# own: "Probe image: the pinned fping is behind".
+#
+# No pull request runs this: it writes issues. The checkers' logic has its
+# tests (Tests/Ops/ReleaseToolchain.test.js, Tests/Ops/ProbeFping.test.js),
+# which the Ops Config Test workflow runs on every pull request.
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -61,3 +67,32 @@ jobs:
           GH_REPO: ${{ github.repository }}
           KEEP_ISSUE: ${{ github.ref == 'refs/heads/main' && '--keep-issue' || '' }}
         run: node Scripts/Release/ReleaseToolchain.js check ${KEEP_ISSUE}
+
+  check-fping:
+    name: The probe's fping against its newest release
+    if: ${{ github.repository == 'OneUptime/oneuptime' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            /Scripts/Release/
+            /Scripts/Security/
+            /rust/Dockerfile.probe
+          sparse-checkout-cone-mode: false
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      # As above: only main's run keeps the issue.
+      - name: Check the pin, and keep the issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          KEEP_ISSUE: ${{ github.ref == 'refs/heads/main' && '--keep-issue' || '' }}
+        run: node Scripts/Release/FpingPin.js ${KEEP_ISSUE}

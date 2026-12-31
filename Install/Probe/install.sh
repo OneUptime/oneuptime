@@ -153,6 +153,13 @@ services:
     image: oneuptime/probe:${PROBE_IMAGE_TAG:-release}
     network_mode: host
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_RAW
+      - NET_BIND_SERVICE
+    # Not no-new-privileges: with it, Docker before 26 gives a user other than
+    # root neither capability, and the probe cannot ping.
     env_file:
       - ./.env
     environment:
@@ -174,8 +181,13 @@ services:
     network_mode: host
     restart: unless-stopped
     user: "65532:65532"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       PORT: ${PROBE_BROWSER_RUNNER_PORT:-4100}
+      PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       # The probe's proxy, which its browsers go through too.
       HTTP_PROXY_URL: ${HTTP_PROXY_URL:-}
       HTTPS_PROXY_URL: ${HTTPS_PROXY_URL:-}

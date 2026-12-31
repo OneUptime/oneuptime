@@ -16,25 +16,25 @@ test.describe("Account Registration", () => {
       return;
     }
 
-    // please make sure the dashboard is up before signing up the user.
-    let dashboardPageResult: Response | null = await page.goto(
-      URL.fromString(BASE_URL.toString()).addRoute("/dashboard").toString(),
-    );
+    /*
+     * The sign-up ends on the Dashboard, so that has to be served first. The
+     * test asks for its page and does not open it: with nobody signed in, an
+     * open Dashboard moves on by itself, to the sign-in page or, while the
+     * server has no account yet, to the sign-up page. Firefox drops a goto
+     * that meets such a move halfway (NS_BINDING_ABORTED).
+     */
+    const dashboardUrl: string = URL.fromString(BASE_URL.toString())
+      .addRoute("/dashboard")
+      .toString();
 
-    while (
-      dashboardPageResult?.status() === 504 ||
-      dashboardPageResult?.status() === 502
-    ) {
-      try {
-        // reload page if it fails to load
-        dashboardPageResult = await page.reload();
-      } catch {
-        // reload page if it fails to load
-        dashboardPageResult = await page.goto(
-          URL.fromString(BASE_URL.toString()).addRoute("/dashboard").toString(),
-        );
-      }
-    }
+    await expect
+      .poll(
+        async (): Promise<number> => {
+          return (await page.request.get(dashboardUrl)).status();
+        },
+        { message: "The Dashboard is served.", timeout: 120 * 1000 },
+      )
+      .toBe(200);
 
     let pageResult: Response | null = await page.goto(registerUrl().toString());
 

@@ -1,6 +1,6 @@
 # Facturering en gebruik
 
-In OneUptime Cloud betaalt een project voor zijn abonnement, per gebruiker, en voor wat het gebruikt: telemetrie, actieve monitors, en de berichten en het AI-werk die het uit vooruitbetaalde saldi betaalt. Deze pagina laat zien waar u elk daarvan ziet en wijzigt, en wie dat mag. Een zelf gehoste installatie heeft geen facturering en geen van deze pagina's.
+In OneUptime Cloud betaalt een project voor zijn abonnement, per gebruiker, en voor wat het gebruikt: telemetrie, actieve monitoren, en de berichten en het AI-werk die het uit vooruitbetaalde saldi betaalt. Deze pagina laat zien waar u elk daarvan ziet en wijzigt, en wie dat mag. Een zelf gehoste installatie heeft geen facturering en geen van deze pagina's.
 
 :::cards
 - [Uw abonnement en plaatsen](#uw-abonnement-en-plaatsen): Wat het abonnement kost, en wie als plaats telt.
@@ -14,7 +14,7 @@ In OneUptime Cloud betaalt een project voor zijn abonnement, per gebruiker, en v
 ```mermaid title="Waarvoor een project in OneUptime Cloud betaalt"
 flowchart TB
     project["Uw project"] --> plan["Het abonnement:<br/>een prijs<br/>per gebruiker<br/>per maand"]
-    project --> usage["Naar gebruik:<br/>telemetrie<br/>en monitors"]
+    project --> usage["Naar gebruik:<br/>telemetrie<br/>en monitoren"]
     project --> balances["Vooruitbetaalde<br/>saldi:<br/>berichten en AI"]
     plan --> invoices["Facturen,<br/>afgeschreven<br/>van uw<br/>betaalmethode"]
     usage --> invoices
@@ -26,7 +26,7 @@ flowchart TB
 | Het abonnement | Een prijs per gebruiker per maand, maandelijks of jaarlijks gefactureerd. Iedereen in het project is een plaats. |
 | Telemetrie | $0.10 per opgenomen GB, met 15 dagen bewaring. Langere bewaring kost meer, en bewaring korter dan 7 dagen wordt gefactureerd als 7 dagen: zie [Wat bewaring kost](/docs/telemetry/data-retention#wat-bewaring-kost). |
 | Session replays | $2 per GB, met 15 dagen bewaring. Alleen vanaf het Growth-abonnement: met een lager abonnement wordt niets opgenomen en niets gefactureerd. |
-| Actieve monitors | $1 per monitor per maand. Elke monitor behalve een handmatige is actief, ook als die is uitgeschakeld. |
+| Actieve monitoren | $1 per monitor per maand. Elke monitor behalve een handmatige is actief, ook als die is uitgeschakeld. |
 | Sms, oproepen, WhatsApp en Telegram | Betaald uit het saldo van het project terwijl elk bericht wordt verstuurd. |
 | OneUptime AI | Betaald uit de AI-tegoeden van het project, tenzij het op uw eigen LLM-provider draait. |
 
@@ -120,7 +120,7 @@ Als uw bank een betaling nog verwerkt, meldt OneUptime dat: sommige banken doen 
 
 Het gebruik van een dag verschijnt zodra de dag voorbij is, uiterlijk rond 08:00 UTC de volgende dag. Filter op **Product**, **Dag** of **Service** om te vinden wat is gegroeid.
 
-Om minder te versturen, gooit een [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) de logboeken en spans die u nooit leest weg voordat ze worden opgeslagen, en wat het weggooit, wordt niet gefactureerd. Voordat u er een opslaat, zegt het formulier hoeveel van de telemetrie van de afgelopen dag het selecteert, en wat het zou wegnemen van de monitors, dashboards, SLO's en Beveiligingsgebeurtenissen die dezelfde records lezen: zie [Wat een filter zou wegnemen](/docs/telemetry/drop-filters-and-scrub-rules#wat-een-filter-zou-wegnemen).
+Om minder te versturen, gooit een [drop-filter](/docs/telemetry/drop-filters-and-scrub-rules) de logboeken en spans die u nooit leest weg voordat ze worden opgeslagen, en wat het weggooit, wordt niet gefactureerd. Voordat u er een opslaat, zegt het formulier hoeveel van de telemetrie van de afgelopen dag het selecteert, en wat het zou wegnemen van de monitoren, dashboards, SLO's en Beveiligingsgebeurtenissen die dezelfde records lezen: zie [Wat een filter zou wegnemen](/docs/telemetry/drop-filters-and-scrub-rules#wat-een-filter-zou-wegnemen).
 
 ## Vooruitbetaalde saldi
 
@@ -179,8 +179,8 @@ Ook [Sessieherhaling](/docs/telemetry/session-replay) en [Productanalyse](/docs/
 
 Om niet meer voor plaatsen te betalen, zet u het project over op het gratis abonnement. Klik op de kaart **Abonnement opzeggen** op **Overstappen op gratis abonnement**: OneUptime vertelt wat er op het gratis abonnement stopt, en zet het project over wanneer u nogmaals op **Overstappen op gratis abonnement** klikt. Zoals bij elke abonnementswijziging is daarvoor een Projecteigenaar of **Manage Billing** nodig, en een betaalmethode.
 
-- **Er wordt niets verwijderd.** Uw monitors, incidenten, statuspagina's en hun geschiedenis blijven. Functies die het gratis abonnement niet bevat, werken niet meer, en werken weer wanneer u teruggaat naar een abonnement dat ze bevat.
-- **Gebruik wordt nog steeds gefactureerd.** Betalen naar gebruik gaat door op het gratis abonnement: de telemetrie die uw services sturen, en elke monitor die geen handmatige monitor is. Stop met het sturen van telemetrie en verwijder de monitors die u niet meer nodig hebt om ook die kosten te stoppen.
+- **Er wordt niets verwijderd.** Uw monitoren, incidenten, statuspagina's en hun geschiedenis blijven. Functies die het gratis abonnement niet bevat, werken niet meer, en werken weer wanneer u teruggaat naar een abonnement dat ze bevat.
+- **Gebruik wordt nog steeds gefactureerd.** Betalen naar gebruik gaat door op het gratis abonnement: de telemetrie die uw services sturen, en elke monitor die geen handmatige monitor is. Stop met het sturen van telemetrie en verwijder de monitoren die u niet meer nodig hebt om ook die kosten te stoppen.
 - **Vragen over uw factuur?** Klik op dezelfde kaart op **Contact opnemen met support** om te schrijven naar support@oneuptime.com.
 
 Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoed, de telemetrie binnen een dag: zie [Het project verwijderen](/docs/configuration/project-settings#het-project-verwijderen). Een project dat via een wederverkoper is gekocht, zegt u op bij de wederverkoper, en een project dat via een cloudmarketplace is gekocht, op de marketplace.
@@ -188,7 +188,7 @@ Het project verwijderen stopt alle facturering, en verwijdert alles erin voorgoe
 ## Problemen oplossen
 
 :::details "Add a payment method in Project Settings > Billing and Invoices > Billing before using paid monitoring or telemetry"
-Een project met het Free-abonnement heeft een betaalmethode nodig voordat het actieve monitors aanmaakt of telemetrie verstuurt, omdat die naar gebruik worden betaald. Voeg er een toe onder [Betaalmethoden](#betaalmethoden). Handmatige monitors blijven gratis.
+Een project met het Free-abonnement heeft een betaalmethode nodig voordat het actieve monitoren aanmaakt of telemetrie verstuurt, omdat die naar gebruik worden betaald. Voeg er een toe onder [Betaalmethoden](#betaalmethoden). Handmatige monitoren blijven gratis.
 :::
 
 :::details Een rode banner meldt onbetaalde facturen

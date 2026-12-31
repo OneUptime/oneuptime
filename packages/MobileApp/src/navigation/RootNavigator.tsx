@@ -1,6 +1,7 @@
 import React, {
   useState,
   useEffect,
+  useLayoutEffect,
   useCallback,
   useMemo,
   useRef,
@@ -92,7 +93,12 @@ const linking: React.ComponentProps<typeof NavigationContainer>["linking"] = {
   },
 };
 
-export default function RootNavigator(): React.JSX.Element {
+export default function RootNavigator({
+  onOpenChange,
+}: {
+  /** Hears whether somebody is signed in and has the app unlocked. */
+  onOpenChange?: (isOpen: boolean) => void;
+}): React.JSX.Element {
   const { theme } = useTheme();
   const {
     isAuthenticated,
@@ -108,11 +114,35 @@ export default function RootNavigator(): React.JSX.Element {
 
   const [biometricPassed, setBiometricPassed] = useState(false);
   const biometricHydrated: boolean = biometric.isLoaded !== false;
+  const prevBiometricEnabledRef: React.MutableRefObject<boolean | null> =
+    useRef<boolean | null>(null);
   const waitingForBiometric: boolean = isAuthenticated && !biometricHydrated;
   const isLockedByBiometric: boolean =
     isAuthenticated &&
     (!biometricHydrated || (biometric.isEnabled && !biometricPassed));
   const wasBackgroundedRef: React.MutableRefObject<boolean> = useRef(false);
+
+  /*
+   * When an already-authenticated user enables Biometric Lock in Settings (which already
+   * required biometric confirmation), keep the current foreground session open while
+   * immediately arming the background/re-login lock listener.
+   */
+  useEffect((): void => {
+    if (!biometricHydrated) {
+      return;
+    }
+    const previous: boolean | null = prevBiometricEnabledRef.current;
+    prevBiometricEnabledRef.current = biometric.isEnabled;
+    if (previous === false && biometric.isEnabled && isAuthenticated) {
+      setBiometricPassed(true);
+    }
+  }, [biometricHydrated, biometric.isEnabled, isAuthenticated]);
+
+  // Before anything is painted, so that nothing shows for a moment on the lock screen.
+  const isOpen: boolean = isAuthenticated && !isLockedByBiometric;
+  useLayoutEffect((): void => {
+    onOpenChange?.(isOpen);
+  }, [onOpenChange, isOpen]);
 
   usePushNotifications(navigationRef);
 
@@ -187,7 +217,15 @@ export default function RootNavigator(): React.JSX.Element {
         return;
       }
 
-      void applyServerPairing(serverUrl);
+      Alert.alert("Connect to server?", `Connect OneUptime to ${serverUrl}?`, [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Connect",
+          onPress: (): void => {
+            void applyServerPairing(serverUrl);
+          },
+        },
+      ]);
     });
 
     processPendingDeepLink();

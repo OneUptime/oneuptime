@@ -116,6 +116,8 @@ struct ConsolePatterns {
     control: Regex,
     server_functions: Regex,
     clickhouse_settings: Regex,
+    clickhouse_external_functions: Regex,
+    clickhouse_external_ddl: Regex,
     valkey_token: Regex,
 }
 
@@ -126,15 +128,59 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
             r"(?i)\bcopy\b[\s\S]*?\b(?:to|from)\b\s*(?:(?:[eE]|[uU]&)?'|\$)",
             "COPY to/from a server file",
         ),
-        (r#"(?i)\blo_export"?\s*\("#, "lo_export"),
-        (r#"(?i)\blo_import"?\s*\("#, "lo_import"),
-        (r#"(?i)\bpg_read_file"?\s*\("#, "pg_read_file"),
-        (r#"(?i)\bpg_read_binary_file"?\s*\("#, "pg_read_binary_file"),
-        (r#"(?i)\bpg_ls_dir"?\s*\("#, "pg_ls_dir"),
-        (r#"(?i)\bpg_stat_file"?\s*\("#, "pg_stat_file"),
-        (r#"(?i)\bdblink\w*"?\s*\("#, "dblink"),
-        (r#"(?i)\bquery_to_xml\w*"?\s*\("#, "query_to_xml"),
-        (r#"(?i)\bcursor_to_xml\w*"?\s*\("#, "cursor_to_xml"),
+        (r"(?i)(?:^|;)\s*do\b", "DO"),
+        (r"(?i)(?:^|;)\s*load\b", "LOAD"),
+        (
+            r"(?i)\bcreate\s+(?:or\s+replace\s+)?(?:(?:trusted\s+)?(?:procedural\s+)?language|function|procedure|operator|aggregate|cast|event\s+trigger|server|user\s+mapping|foreign\s+(?:data\s+wrapper|server|table))\b",
+            "CREATE FUNCTION/PROCEDURE/OPERATOR/FOREIGN",
+        ),
+        (
+            r"(?i)\bimport\s+foreign\s+schema\b",
+            "IMPORT FOREIGN SCHEMA",
+        ),
+        (
+            r"(?i)\b(?:create|alter)\s+subscription\b",
+            "CREATE/ALTER SUBSCRIPTION",
+        ),
+        (
+            r"(?i)\balter\s+(?:server|user\s+mapping|foreign\s+(?:data\s+wrapper|server|table))\b",
+            "ALTER FOREIGN/SERVER/USER MAPPING",
+        ),
+        (
+            r"(?i)\balter\s+(?:role|user|database)\b[\s\S]*?\bset\b",
+            "ALTER ROLE/USER/DATABASE ... SET",
+        ),
+        (
+            r"(?i)(?:^|;)\s*(?:commit|rollback|abort|prepare\s+transaction)\b",
+            "Transaction control",
+        ),
+        (r"(?i)(?:^|;)\s*end\b", "END transaction"),
+        (r"(?i)\bcreate\s+tablespace\b", "CREATE TABLESPACE"),
+        (r"(?i)\bcreate\s+extension\b", "CREATE EXTENSION"),
+        (r"(?i)\balter\s+system\b", "ALTER SYSTEM"),
+        (r"(?i)\blo_export\b", "lo_export"),
+        (r"(?i)\blo_import\b", "lo_import"),
+        (r"(?i)\blo_get\b", "lo_get"),
+        (r"(?i)\blo_put\b", "lo_put"),
+        (r"(?i)\blo_from_bytea\b", "lo_from_bytea"),
+        (r"(?i)\blo_unlink\b", "lo_unlink"),
+        (r"(?i)\bpg_read_file\b", "pg_read_file"),
+        (r"(?i)\bpg_read_binary_file\b", "pg_read_binary_file"),
+        (r"(?i)\bpg_ls_\w*dir\b", "pg_ls_*dir"),
+        (r"(?i)\bpg_stat_file\b", "pg_stat_file"),
+        (r"(?i)\bpg_file_(?:write|unlink|rename)\b", "pg_file_*"),
+        (r"(?i)\bpg_backup_(?:start|stop)\b", "pg_backup_*"),
+        (
+            r"(?i)\bpg_(?:logical_slot_(?:get|peek)_(?:binary_)?changes|(?:create|copy)_(?:physical|logical)_replication_slot|drop_replication_slot|replication_slot_advance)\b",
+            "pg_replication_slot_*",
+        ),
+        (
+            r"(?i)\bpg_(?:reload_conf|rotate_logfile|promote|switch_wal|create_restore_point|log_backend_memory_contexts)\b",
+            "pg_server_admin",
+        ),
+        (r"(?i)\bdblink\w*\b", "dblink"),
+        (r"(?i)\bquery_to_xml\w*\b", "query_to_xml"),
+        (r"(?i)\bcursor_to_xml\w*\b", "cursor_to_xml"),
     ];
     let mut compiled = Vec::with_capacity(blocked.len());
     for (pattern, label) in blocked {
@@ -147,10 +193,18 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         )
         .ok()?,
         server_functions: Regex::new(
-            r#"(?i)\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_promote|pg_switch_wal|pg_create_restore_point|pg_drop_replication_slot|pg_create_physical_replication_slot|pg_create_logical_replication_slot|pg_advisory_lock|pg_advisory_lock_shared|pg_try_advisory_lock|pg_try_advisory_lock_shared|pg_advisory_unlock\w*|pg_log_backend_memory_contexts|set_config|pg_stat_reset\w*|pg_notify)"?\s*\("#,
+            r#"(?i)\b(pg_terminate_backend|pg_cancel_backend|pg_reload_conf|pg_rotate_logfile|pg_promote|pg_switch_wal|pg_create_restore_point|pg_backup_start|pg_backup_stop|pg_drop_replication_slot|pg_create_physical_replication_slot|pg_create_logical_replication_slot|pg_copy_physical_replication_slot|pg_copy_logical_replication_slot|pg_logical_slot_get_changes|pg_logical_slot_get_binary_changes|pg_replication_slot_advance|pg_advisory_lock|pg_advisory_lock_shared|pg_try_advisory_lock|pg_try_advisory_lock_shared|pg_advisory_unlock\w*|pg_log_backend_memory_contexts|set_config|pg_stat_reset\w*|pg_notify)"?\s*\("#,
         )
         .ok()?,
         clickhouse_settings: Regex::new(r"(?i)\bsettings\b").ok()?,
+        clickhouse_external_functions: Regex::new(
+            r#"(?i)\b(url|urlcluster|s3|s3cluster|s3queue|gcs|gcscluster|hdfs|hdfscluster|azureblobstorage|azureblobstoragecluster|azurequeue|cosn|oss|remote|remotesecure|cluster|clusterallreplicas|postgresql|mysql|mongodb|redis|file|filecluster|sqlite|jdbc|odbc|input|executable|executablepool|iceberg\w*|deltalake\w*|hudi\w*|hive(?:cluster)?|paimon\w*|arrowflight|ytsaurus|meilisearch)["`]?\s*\("#,
+        )
+        .ok()?,
+        clickhouse_external_ddl: Regex::new(
+            r#"(?i)\bcreate\s+(?:or\s+replace\s+)?dictionary\b|\bengine\s*=\s*["`]?(?:url|s3|s3queue|gcs|hdfs|azureblobstorage|azurequeue|cosn|oss|file|mysql|postgresql|mongodb|redis|sqlite|jdbc|odbc|executable|executablepool|distributed|externaldistributed|kafka|rabbitmq|nats|materializedpostgresql|materializedmysql|datalakecatalog|iceberg\w*|deltalake\w*|hudi\w*|hive\w*|paimon\w*|arrowflight|ytsaurus|meilisearch)\b"#,
+        )
+        .ok()?,
         valkey_token: Regex::new(r#""((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|(\S+)"#).ok()?,
     })
 });
@@ -203,7 +257,7 @@ fn reject_unsafe_pg_console_syntax(sql: &str) -> Result<(), String> {
         let ch = chars[i];
         if ch == '-' && chars.get(i + 1) == Some(&'-') {
             i += 2;
-            while i < chars.len() && chars[i] != '\n' {
+            while i < chars.len() && !matches!(chars[i], '\n' | '\r') {
                 i += 1;
             }
             continue;
@@ -553,12 +607,232 @@ pub async fn run_postgres_query(
     }))
 }
 
-/// Node's `clickhouseStatementIsRead`.
+/// Node's `clickhouseStatementIsRead`, using ClickHouse's own comment/string lexer so
+/// `--`, `#`, and bare-CR differences cannot desynchronize keyword detection from ClickHouse.
 pub fn clickhouse_statement_is_read(sql: &str) -> bool {
+    let Ok(stripped) = strip_clickhouse_sql(sql, true) else {
+        return false;
+    };
+    let keyword: String = stripped
+        .trim_start()
+        .chars()
+        .take_while(|ch| ch.is_ascii_alphanumeric() || *ch == '_')
+        .collect::<String>()
+        .to_ascii_uppercase();
     matches!(
-        first_sql_keyword(sql).as_str(),
+        keyword.as_str(),
         "SELECT" | "WITH" | "SHOW" | "DESC" | "DESCRIBE" | "EXPLAIN" | "EXISTS"
     )
+}
+
+/// Parses a ClickHouse HereDoc opening delimiter (`$$` or `$tag$` where ClickHouse's
+/// `Lexer.cpp` permits `isWordCharASCII` (`[A-Za-z0-9_]`), including leading digits).
+/// Returns `(end_index_exclusive, has_non_ascii)` so non-ASCII tags can be rejected fail-closed.
+fn parse_clickhouse_heredoc_tag(chars: &[char], start: usize) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut has_non_ascii = false;
+    let &first = chars.get(i)?;
+    if first == '$' {
+        return Some((i + 1, false));
+    }
+    if !(first.is_ascii_alphanumeric() || first == '_' || !first.is_ascii()) {
+        return None;
+    }
+    has_non_ascii |= !first.is_ascii();
+    i += 1;
+    while let Some(&ch) = chars.get(i) {
+        if ch == '$' {
+            return Some((i + 1, has_non_ascii));
+        }
+        if !(ch.is_ascii_alphanumeric() || ch == '_' || !ch.is_ascii()) {
+            return None;
+        }
+        has_non_ascii |= !ch.is_ascii();
+        i += 1;
+    }
+    None
+}
+
+/// ClickHouse-specific SQL scanner: strips `--`, `//`, `#`, and `/* ... */` comments
+/// plus single-quoted strings (respecting ClickHouse C-style `\'`/`\\` escapes)
+/// and `$tag$...$tag$` heredoc strings. When `blank_quoted_identifiers` is true,
+/// `"..."` and `` `...` `` quoted identifiers are blanked; otherwise they are kept
+/// intact so forbidden quoted table functions cannot evade inspection.
+///
+/// ClickHouse terminates `--`, `//`, and `#` line comments strictly on `\n` (not bare `\r`),
+/// so bare `\r` (not immediately followed by `\n`) is rejected outright to prevent
+/// comment-termination desynchronization.
+fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<String, String> {
+    let chars: Vec<char> = sql.chars().collect();
+    for (idx, &ch) in chars.iter().enumerate() {
+        if ch == '\r' && chars.get(idx + 1) != Some(&'\n') {
+            return Err("Bare carriage return is not allowed in ClickHouse SQL.".to_string());
+        }
+    }
+    let mut out = String::with_capacity(sql.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        let next = chars.get(i + 1).copied();
+        if (ch == '-' && next == Some('-')) || (ch == '/' && next == Some('/')) || ch == '#' {
+            out.push(' ');
+            while i < chars.len() && chars[i] != '\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if ch == '/' && next == Some('*') {
+            out.push(' ');
+            i += 2;
+            let mut depth = 1usize;
+            while i < chars.len() && depth > 0 {
+                if chars[i] == '/' && chars.get(i + 1) == Some(&'*') {
+                    depth += 1;
+                    i += 2;
+                } else if chars[i] == '*' && chars.get(i + 1) == Some(&'/') {
+                    depth -= 1;
+                    i += 2;
+                } else {
+                    i += 1;
+                }
+            }
+            if depth != 0 {
+                return Err("Unterminated block comment in ClickHouse SQL statement.".to_string());
+            }
+            continue;
+        }
+        if ch == '\'' {
+            out.push(' ');
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\\' && i + 1 < chars.len() {
+                    i += 2;
+                } else if chars[i] == '\'' {
+                    if chars.get(i + 1) == Some(&'\'') {
+                        i += 2;
+                    } else {
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err("Unterminated string literal in ClickHouse SQL statement.".to_string());
+            }
+            continue;
+        }
+        if matches!(ch, '"' | '`') {
+            let quote = ch;
+            if blank_quoted_identifiers {
+                out.push(' ');
+            } else {
+                out.push(quote);
+            }
+            i += 1;
+            let mut closed = false;
+            while i < chars.len() {
+                if chars[i] == '\\' {
+                    return Err(
+                        "Backslash escapes inside quoted identifiers are not allowed in ClickHouse SQL statements."
+                            .to_string(),
+                    );
+                } else if chars[i] == quote {
+                    if chars.get(i + 1) == Some(&quote) {
+                        if !blank_quoted_identifiers {
+                            out.push(quote);
+                        }
+                        i += 2;
+                    } else {
+                        if !blank_quoted_identifiers {
+                            out.push(quote);
+                        }
+                        i += 1;
+                        closed = true;
+                        break;
+                    }
+                } else {
+                    if !blank_quoted_identifiers {
+                        out.push(chars[i]);
+                    }
+                    i += 1;
+                }
+            }
+            if !closed {
+                return Err(
+                    "Unterminated quoted identifier in ClickHouse SQL statement.".to_string(),
+                );
+            }
+            continue;
+        }
+        if ch == '$' {
+            if let Some((after_open, has_non_ascii)) = parse_clickhouse_heredoc_tag(&chars, i) {
+                if let Some(prev) = i.checked_sub(1).map(|p| chars[p]) {
+                    if prev.is_ascii_alphanumeric() || matches!(prev, '_' | '$') || !prev.is_ascii()
+                    {
+                        return Err(
+                            "Put whitespace before a ClickHouse heredoc delimiter and quote identifiers containing '$'."
+                                .to_string(),
+                        );
+                    }
+                }
+                if has_non_ascii {
+                    return Err(
+                        "Non-ASCII dollar-quote tags are not allowed in ClickHouse SQL statements."
+                            .to_string(),
+                    );
+                }
+                let tag = &chars[i..after_open];
+                let mut j = after_open;
+                let mut found = false;
+                while j + tag.len() <= chars.len() {
+                    if &chars[j..j + tag.len()] == tag {
+                        j += tag.len();
+                        found = true;
+                        break;
+                    }
+                    j += 1;
+                }
+                if !found {
+                    return Err(
+                        "Unterminated dollar-quoted string in ClickHouse SQL statement."
+                            .to_string(),
+                    );
+                }
+                out.push(' ');
+                i = j;
+                continue;
+            }
+        }
+        out.push(ch);
+        i += 1;
+    }
+    Ok(out)
+}
+
+/// Rejects ClickHouse external/filesystem table functions (`url`, `s3`, `remote`, `file`, etc.)
+/// that could perform SSRF or host file reads from the ClickHouse server.
+pub fn assert_clickhouse_statement_allowed(sql: &str) -> Result<(), String> {
+    let without_strings = strip_clickhouse_sql(sql, false)?;
+    let pats = patterns()?;
+    if let Some(found) = pats.clickhouse_external_functions.find(&without_strings) {
+        let name: String = without_strings[found.range()]
+            .trim_end_matches(['(', '"', '`', ' ', '\t', '\n', '\r'])
+            .to_lowercase();
+        return Err(format!(
+            "{name}() is blocked in the query console because it can access external URLs, remote hosts, or server files from ClickHouse."
+        ));
+    }
+    if pats.clickhouse_external_ddl.is_match(&without_strings) {
+        return Err(
+            "External ClickHouse dictionaries and table engines are blocked in the query console because they can access external URLs, remote hosts, or server files."
+                .to_string(),
+        );
+    }
+    Ok(())
 }
 
 /// Rejects write/DDL statements and inline `SETTINGS` overrides in ClickHouse read-only mode
@@ -571,7 +845,7 @@ pub fn assert_clickhouse_read_only(sql: &str) -> Result<(), String> {
                 .to_string(),
         );
     }
-    let stripped = strip_literals_and_comments(sql)?;
+    let stripped = strip_clickhouse_sql(sql, true)?;
     if patterns()?.clickhouse_settings.is_match(&stripped) {
         return Err(
             "Inline SETTINGS clauses are not allowed in read-only mode. Turn off read-only mode to override query settings."
@@ -641,6 +915,7 @@ async fn run_clickhouse_query_with_limits(
     max_response_bytes: usize,
 ) -> Result<Value, String> {
     let started = Instant::now();
+    assert_clickhouse_statement_allowed(sql)?;
     if read_only {
         assert_clickhouse_read_only(sql)?;
     }
@@ -773,6 +1048,10 @@ const REDIS_ALWAYS_BLOCKED: &[&str] = &[
     "BZPOPMAX",
     "BZMPOP",
     "WAIT",
+    "WAITAOF",
+    "MODULE",
+    "HELLO",
+    "AUTH",
 ];
 
 const REDIS_READONLY_ALLOWED: &[&str] = &[
@@ -888,8 +1167,24 @@ pub fn parse_valkey_command_line(line: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// Whether `command` is a single plain Valkey command token (no whitespace or control chars that
+/// `fred::CustomCommand` would split on spaces and smuggle past `REDIS_ALWAYS_BLOCKED`).
+fn is_valid_valkey_command_name(command: &str) -> bool {
+    let mut bytes = command.bytes();
+    bytes.next().is_some_and(|first| first.is_ascii_uppercase())
+        && bytes.all(|b| {
+            b.is_ascii_uppercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+}
+
 /// Why a Valkey command line is refused, `None` when it may run.
 pub fn valkey_command_refusal(command: &str, args: &[String], read_only: bool) -> Option<String> {
+    if !is_valid_valkey_command_name(command) {
+        return Some(
+            "Valkey command names must be a single unquoted ASCII command without spaces."
+                .to_string(),
+        );
+    }
     if REDIS_ALWAYS_BLOCKED.contains(&command) {
         return Some(format!(
             "The {command} command is not allowed from the query console. Use redis-cli for this operation."
@@ -1166,10 +1461,10 @@ mod tests {
                 "SELECT 'a;b', \"c;d\", `e` -- f;\nFROM t /* g /* h */ i; */ ;"
             ),
             Ok(format!(
-                "SELECT{},{},{}\nFROM t{};",
+                "SELECT{},{}, `e`{}\nFROM t{};",
                 gap(6),
                 gap(6),
-                gap(10),
+                gap(6),
                 gap(20)
             ))
         );
@@ -1272,10 +1567,60 @@ mod tests {
         assert!(assert_postgres_read_only("SELECT 'pg_terminate_backend(1)'").is_ok());
         assert!(assert_postgres_read_only("/*! x */ SELECT 1").is_err());
 
-        // Host-access XML helpers, Unicode-escaped identifiers, and non-ASCII dollar-quote tags.
+        // Host-access XML helpers, procedural/admin DDL, directory/file/LO helpers,
+        // Unicode-escaped identifiers, and non-ASCII dollar-quote tags.
         for blocked in [
             "SELECT query_to_xml('SELECT 1', true, true, '')",
             "SELECT cursor_to_xml('c', 1, true, true, '')",
+            "DO $$ BEGIN EXECUTE 'COPY t TO PROGRAM ''id'''; END $$",
+            "SELECT 1; DO $$ BEGIN PERFORM 1; END $$",
+            "CREATE FUNCTION evil() RETURNS void AS $$ SELECT 1 $$ LANGUAGE sql",
+            "CREATE OR REPLACE PROCEDURE evil() LANGUAGE sql AS $$ SELECT 1 $$",
+            "CREATE EXTENSION dblink",
+            "ALTER SYSTEM SET log_statement = 'none'",
+            "SELECT pg_ls_logdir()",
+            "SELECT pg_ls_waldir()",
+            "SELECT pg_ls_archive_statusdir()",
+            "SELECT pg_ls_tmpdir()",
+            "SELECT pg_ls_logicalsnapdir()",
+            "SELECT pg_ls_logicalmapdir()",
+            "SELECT pg_ls_replslotdir()",
+            "SELECT pg_file_write('/tmp/x', 'y', false)",
+            "SELECT pg_file_unlink('/tmp/x')",
+            "SELECT pg_file_rename('/tmp/a', '/tmp/b')",
+            "SELECT lo_get(1)",
+            "SELECT lo_put(1, 0, E'\\x00')",
+            "SELECT lo_from_bytea(0, E'\\x00')",
+            "SELECT lo_unlink(1)",
+            "LOAD '/tmp/evil.so'",
+            "CREATE OPERATOR === (RIGHTARG = text, FUNCTION = pg_catalog.pg_read_file)",
+            "CREATE AGGREGATE evil_agg(text) (SFUNC = pg_catalog.pg_read_file, STYPE = text)",
+            "CREATE FOREIGN DATA WRAPPER evil_fdw",
+            "CREATE EVENT TRIGGER evil_evt ON ddl_command_start EXECUTE FUNCTION f()",
+            "CREATE SERVER evil_srv FOREIGN DATA WRAPPER postgres_fdw",
+            "IMPORT FOREIGN SCHEMA public FROM SERVER evil_srv INTO public",
+            "CREATE TRUSTED PROCEDURAL LANGUAGE evil_lang HANDLER f",
+            "CREATE USER MAPPING FOR CURRENT_USER SERVER evil_srv",
+            "SELECT pg_backup_start('lbl')",
+            "SELECT pg_logical_slot_get_changes('s', NULL, NULL)",
+            "CREATE SUBSCRIPTION sub CONNECTION 'host=169.254.169.254 port=80' PUBLICATION pub",
+            "ALTER SUBSCRIPTION sub CONNECTION 'host=127.0.0.1'",
+            "ALTER ROLE postgres SET session_preload_libraries = '/tmp/evil.so'",
+            "ALTER USER postgres SET dynamic_library_path = '/tmp'",
+            "ALTER DATABASE oneuptime SET default_transaction_read_only = on",
+            "ALTER SERVER evil_srv OPTIONS (SET host '127.0.0.1')",
+            "ALTER FOREIGN DATA WRAPPER evil_fdw NO HANDLER",
+            "COMMIT; SELECT 1",
+            "SELECT 1; ROLLBACK",
+            "ABORT; SELECT 1",
+            "PREPARE TRANSACTION 't1'",
+            "END; SELECT 1",
+            "END TRANSACTION",
+            "END AND NO CHAIN; SELECT 1",
+            "END WORK AND CHAIN; SELECT 1",
+            "CREATE TABLESPACE evil_ts LOCATION '/tmp'",
+            "DROP OPERATOR IF EXISTS ` (int, int); /*`*/ DO $$ BEGIN PERFORM 1; END $$;",
+            "-- comment\rSELECT $é$x$é$",
         ] {
             assert!(
                 assert_postgres_statement_allowed(blocked).is_err(),
@@ -1391,6 +1736,42 @@ mod tests {
         ));
         assert!(clickhouse_statement_is_read("EXISTS TABLE t"));
         assert!(!clickhouse_statement_is_read("INSERT INTO t VALUES (1)"));
+        assert!(!clickhouse_statement_is_read(
+            "# comment\nINSERT INTO t VALUES (1)"
+        ));
+        assert!(!clickhouse_statement_is_read("SELECT 1 /* unclosed"));
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 1 -- \r/*\nUNION ALL SELECT * FROM url('http://169.254.169.254/') -- */"
+        )
+        .is_err());
+        assert!(assert_clickhouse_read_only(
+            "SELECT 1 # \r/*\nSETTINGS max_execution_time = 0 -- */"
+        )
+        .is_err());
+        assert!(assert_clickhouse_read_only("SELECT 1 -- crlf\r\nFROM system.one").is_ok());
+        // R5-AUTH-002: embedded `$` in BareWord, digit-starting heredoc `$1$`, and `//` line comments
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 1 AS a$$, (SELECT * FROM url('http://169.254.169.254/')) -- $$"
+        )
+        .is_err());
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT $1$'$1$, (SELECT * FROM file($$/etc/passwd$$)) -- '"
+        )
+        .is_err());
+        assert!(
+            assert_clickhouse_read_only("SELECT $1$'$1$ SETTINGS max_execution_time = 0 -- '")
+                .is_err()
+        );
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 1 // '\nUNION ALL SELECT * FROM url($$http://169.254.169.254/$$) // '"
+        )
+        .is_err());
+        // Non-heredoc `$` sequences (bare `$+`, `$1+`, unclosed `$abc`) pass cleanly without panic;
+        // non-ASCII heredoc tags fail closed.
+        assert!(assert_clickhouse_read_only("SELECT 1 -- ok\n// line2\n").is_ok());
+        assert!(strip_clickhouse_sql("SELECT $+, $1+, $abc", false).is_ok());
+        assert!(strip_clickhouse_sql("$$leading$$", false).is_ok());
+        assert!(assert_clickhouse_statement_allowed("SELECT $é$body$é$").is_err());
         let http = ou_db_ch::ClickHouseError::Http(
             "HTTP 404 Not Found: Code: 60. Unknown table".to_string(),
         );
@@ -1420,6 +1801,106 @@ mod tests {
             assert_clickhouse_read_only("SELECT 1 /* c */ settings max_result_rows = 0")
                 .is_err_and(|e| e.contains("Inline SETTINGS"))
         );
+        // ClickHouse C-style backslash-escaped quotes, # comments, quoted identifiers, and dollar quotes.
+        assert!(
+            assert_clickhouse_read_only(r"SELECT '\'' SETTINGS max_execution_time = 0 -- '")
+                .is_err_and(|e| e.contains("Inline SETTINGS"))
+        );
+        assert!(assert_clickhouse_read_only(
+            "SELECT 'a''b', 'c\\\\', \"settings\", `settings`, $$settings$$, $q$settings$q$, $1 # settings\n-- settings\nFROM system.one"
+        )
+        .is_ok());
+        assert!(assert_clickhouse_read_only("SELECT \"a\"\"b\", `c``d` FROM t").is_ok());
+        assert!(assert_clickhouse_read_only("SELECT \"a\\\"b\" FROM t").is_err());
+        assert!(assert_clickhouse_read_only("SELECT `a\\`b` FROM t").is_err());
+        for malformed in [
+            "SELECT 1 /* open",
+            "SELECT 'unclosed",
+            "SELECT \"unclosed",
+            "SELECT `unclosed",
+            "SELECT $q$unclosed",
+            "SELECT $é$x$é$",
+        ] {
+            assert!(
+                assert_clickhouse_read_only(malformed).is_err(),
+                "expected malformed CH SQL rejected: {malformed}"
+            );
+            assert!(
+                assert_clickhouse_statement_allowed(malformed).is_err(),
+                "expected malformed CH SQL rejected: {malformed}"
+            );
+        }
+        // External / filesystem ClickHouse table functions (SSRF & host file read) blocked in all modes.
+        for blocked in [
+            "SELECT * FROM url('http://169.254.169.254/latest/meta-data/')",
+            "SELECT * FROM `url`('http://169.254.169.254/')",
+            "SELECT * FROM \"url\"('http://169.254.169.254/')",
+            "SELECT * FROM s3('https://bucket.s3.amazonaws.com/k')",
+            "SELECT * FROM s3Cluster('default', 'https://bucket/k')",
+            "SELECT * FROM gcs('https://storage.googleapis.com/b/k')",
+            "SELECT * FROM hdfs('hdfs://host/path')",
+            "SELECT * FROM azureBlobStorage('conn', 'c', 'b')",
+            "SELECT * FROM remote('127.0.0.1', 'default', 't')",
+            "SELECT * FROM remoteSecure('127.0.0.1', 'default', 't')",
+            "SELECT * FROM postgresql('127.0.0.1:5432', 'db', 't', 'u', 'p')",
+            "SELECT * FROM mysql('127.0.0.1:3306', 'db', 't', 'u', 'p')",
+            "SELECT * FROM file('/etc/passwd')",
+            "SELECT * FROM jdbc('ds', 'SELECT 1')",
+            "SELECT * FROM odbc('ds', 't')",
+            "SELECT * FROM input('a Int32')",
+            "SELECT * FROM executable('cat', 'TabSeparated', 'a String')",
+            "SELECT * FROM executablePool('cat', 'TabSeparated', 'a String')",
+            "SELECT * FROM urlCluster('oneuptime', 'http://169.254.169.254/', 'RawBLOB')",
+            "SELECT * FROM fileCluster('oneuptime', '/etc/passwd')",
+            "SELECT * FROM cluster('oneuptime', system.one)",
+            "SELECT * FROM clusterAllReplicas('oneuptime', system.one)",
+            "SELECT * FROM redis('127.0.0.1:6379', 'k')",
+            "SELECT * FROM mongodb('127.0.0.1:27017', 'db', 'c', 'u', 'p')",
+            "SELECT * FROM sqlite('/tmp/a.db', 't')",
+            "SELECT * FROM icebergS3('https://bucket/t')",
+            "SELECT * FROM deltaLake('https://bucket/t')",
+            "SELECT * FROM hudi('https://bucket/t')",
+            "SELECT * FROM s3Queue('https://bucket/t')",
+            "SELECT * FROM gcsCluster('oneuptime', 'https://storage.googleapis.com/b/f')",
+            "CREATE DICTIONARY evil_dict (k UInt64) PRIMARY KEY k SOURCE(HTTP(URL 'http://169.254.169.254/')) LAYOUT(FLAT()) LIFETIME(0)",
+            "CREATE TABLE evil_t (s String) ENGINE = URL('http://169.254.169.254/', RawBLOB)",
+            "CREATE TABLE evil_f (s String) ENGINE = File(TabSeparated)",
+            "CREATE TABLE evil_k (s String) ENGINE = Kafka('127.0.0.1:9092', 't', 'g', 'JSON')",
+            "CREATE TABLE evil_m (s String) ENGINE = MaterializedPostgreSQL('127.0.0.1:5432', 'db', 'u', 'p')",
+            "CREATE DATABASE evil_cat ENGINE = DataLakeCatalog('https://example.com')",
+        ] {
+            assert!(
+                assert_clickhouse_statement_allowed(blocked)
+                    .is_err_and(|e| e.contains("blocked in the query console")),
+                "expected CH external function blocked: {blocked}"
+            );
+        }
+        // Nested block comments cannot desynchronize ClickHouse string/comment lexing to smuggle
+        // blocked functions or inline SETTINGS.
+        assert!(assert_clickhouse_statement_allowed(
+            "/* outer /* inner */ ' */ SELECT * FROM url('http://169.254.169.254/', RawBLOB) -- '"
+        )
+        .is_err());
+        assert!(assert_clickhouse_read_only(
+            "SELECT 1 /* a /* b */ ' */ SETTINGS max_execution_time = 99999 -- '"
+        )
+        .is_err());
+        assert!(assert_clickhouse_statement_allowed("/* outer /* inner */").is_err());
+        // Backslash escapes inside double-quoted or backtick-quoted identifiers are refused so
+        // ClickHouse \xHH / \uXXXX escapes cannot smuggle blocked functions.
+        assert!(assert_clickhouse_statement_allowed(
+            r#"SELECT * FROM "\x75rl"('http://169.254.169.254/', RawBLOB)"#
+        )
+        .is_err());
+        assert!(assert_clickhouse_statement_allowed(
+            r#"SELECT * FROM `\u0075rl`('http://169.254.169.254/', RawBLOB)"#
+        )
+        .is_err());
+        // String literals and comments mentioning blocked names remain allowed.
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 'url(1)', \"a\"\"b\", `c``d` # file('x')\n-- s3('y')\n/* remote('z') */ FROM system.one"
+        )
+        .is_ok());
     }
 
     #[tokio::test]
@@ -1524,6 +2005,16 @@ mod tests {
         let none: Vec<String> = Vec::new();
         assert!(valkey_command_refusal("FLUSHALL", &none, false)
             .is_some_and(|e| e.contains("not allowed from the query console")));
+        assert!(valkey_command_refusal("MODULE", &none, false)
+            .is_some_and(|e| e.contains("not allowed from the query console")));
+        assert!(valkey_command_refusal("WAITAOF", &none, false)
+            .is_some_and(|e| e.contains("not allowed from the query console")));
+        assert!(valkey_command_refusal("SHUTDOWN ", &none, false)
+            .is_some_and(|e| e.contains("single unquoted ASCII command")));
+        assert!(valkey_command_refusal("CONFIG GET", &none, false)
+            .is_some_and(|e| e.contains("single unquoted ASCII command")));
+        assert!(valkey_command_refusal("", &none, false)
+            .is_some_and(|e| e.contains("single unquoted ASCII command")));
         assert!(valkey_command_refusal("SET", &none, true)
             .is_some_and(|e| e.contains("not a permitted read-only command")));
         assert_eq!(valkey_command_refusal("SET", &none, false), None);

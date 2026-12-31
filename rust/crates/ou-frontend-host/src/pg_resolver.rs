@@ -214,6 +214,7 @@ impl PgFrontendResolver {
         let is_public_status_page = is_true("isPublicStatusPage")?;
         let enable_master_password = is_true("enableMasterPassword")?;
         let has_master_password = is_true("hasMasterPassword")?;
+        let master_password: Option<String> = row.try_get("masterPassword")?;
         let require_sso_for_login = is_true("requireSsoForLogin")?;
         let private_user_session_length_in_hours: Option<i32> =
             row.try_get("privateUserSessionLengthInHours")?;
@@ -241,6 +242,7 @@ impl PgFrontendResolver {
             ip_whitelist,
             enable_master_password,
             has_master_password,
+            master_password,
             require_sso_for_login,
             private_user_session_length_in_hours: private_user_session_length_in_hours
                 .filter(|&h| h > 0),
@@ -455,7 +457,9 @@ impl PgFrontendResolver {
         // 2. Master password cookie (`status-page-master-password-{statusPageId}`).
         Ok(page.enable_master_password
             && page.has_master_password
-            && verify_master_password_cookie(headers, page.id, signing_key, now_ms))
+            && page.master_password.as_deref().is_some_and(|stored_hash| {
+                verify_master_password_cookie(headers, page.id, stored_hash, signing_key, now_ms)
+            }))
     }
 
     async fn rss_data_inner(
@@ -911,6 +915,7 @@ struct StatusPageFeedRow {
     ip_whitelist: Option<String>,
     enable_master_password: bool,
     has_master_password: bool,
+    master_password: Option<String>,
     require_sso_for_login: bool,
     private_user_session_length_in_hours: Option<i32>,
     is_open_to_everyone: bool,

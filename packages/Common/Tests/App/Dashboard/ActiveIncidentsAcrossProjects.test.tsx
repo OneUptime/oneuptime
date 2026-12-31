@@ -26,8 +26,10 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * belongs to, read from the routes that keep to each project's own
  * unresolved states (IncidentAPI's /incident/active/get-list and count).
  * It used to list only the incidents nobody had acknowledged, under the
- * same title. Not acknowledged is now a view of it, the one the bell
- * counts and opens, kept in the address (?view=not-acknowledged).
+ * same title. Not acknowledged is now a view of it, kept in the address
+ * (?view=not-acknowledged). So are Waiting for you and Waiting for others,
+ * which the bell opens and every page like it has
+ * (ActiveRecordsAcrossProjects.test.tsx).
  *
  * Each row is its own project's, and its links open its incident and its
  * monitors there, not in the project open in the Dashboard.
@@ -134,14 +136,14 @@ jest.mock(
 import ActiveIncidentsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Global/ActiveIncidents";
 import ProjectActiveIncidentsPage from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Unresolved";
 import {
-  ACTIVE_INCIDENTS_VIEW_PARAM,
-  ActiveIncidentsView,
-  getActiveIncidentsCountUrl,
-  getActiveIncidentsListUrl,
-  getActiveIncidentsRoute,
-  getActiveIncidentsView,
+  ACTIVE_RECORDS_VIEW_PARAM,
+  ActiveRecordsView,
+  getActiveRecordsCountUrl,
+  getActiveRecordsListUrl,
+  getActiveRecordsRoute,
+  getActiveRecordsView,
   getAllProjectsCardButtons,
-} from "../../../../App/FeatureSet/Dashboard/src/Components/Incident/ActiveIncidentsView";
+} from "../../../../App/FeatureSet/Dashboard/src/Components/ActiveRecords/ActiveRecords";
 import IncidentElement from "../../../../App/FeatureSet/Dashboard/src/Components/Incident/Incident";
 import MonitorElement from "../../../../App/FeatureSet/Dashboard/src/Components/Monitor/Monitor";
 import PageMap from "../../../../App/FeatureSet/Dashboard/src/Utils/PageMap";
@@ -155,6 +157,7 @@ import Monitor from "../../../Models/DatabaseModels/Monitor";
 import Project from "../../../Models/DatabaseModels/Project";
 import Route from "../../../Types/API/Route";
 import URL from "../../../Types/API/URL";
+import { BellKind } from "../../../Types/Dashboard/DashboardHeaderCounts";
 import IconProp from "../../../Types/Icon/IconProp";
 import ObjectID from "../../../Types/ObjectID";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
@@ -298,8 +301,8 @@ async function tableRead(): Promise<void> {
   });
 }
 
-function viewButton(view: ActiveIncidentsView): HTMLElement {
-  return screen.getByTestId(`active-incidents-view-${view}`);
+function viewButton(view: ActiveRecordsView): HTMLElement {
+  return screen.getByTestId(`active-records-view-${view}`);
 }
 
 // An incident of the other project, on a monitor of that project.
@@ -347,8 +350,15 @@ const monitorInTheOtherProject: string = `/dashboard/${OTHER_PROJECT_ID}/monitor
 
 beforeEach(() => {
   jest.clearAllMocks();
+  // Seven not resolved, three of them not acknowledged: one the reader's.
   countMock.mockImplementation(async (request: unknown): Promise<number> => {
-    return (request as CountRequest).query["currentIncidentState"] ? 3 : 7;
+    const query: Record<string, unknown> = (request as CountRequest).query;
+
+    if (query["waitingFor"]) {
+      return query["waitingFor"] === "me" ? 1 : 2;
+    }
+
+    return query["currentIncidentState"] ? 3 : 7;
   });
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(OPEN_PROJECT_ID),
@@ -364,35 +374,41 @@ afterEach(() => {
 
 describe("the view an address asks for", () => {
   test.each([
-    [null, ActiveIncidentsView.All],
-    [undefined, ActiveIncidentsView.All],
-    ["", ActiveIncidentsView.All],
-    ["all", ActiveIncidentsView.All],
-    ["not-acknowledged", ActiveIncidentsView.NotAcknowledged],
-    ["NOT-ACKNOWLEDGED", ActiveIncidentsView.All],
-    ["acknowledged", ActiveIncidentsView.All],
-    ["resolved", ActiveIncidentsView.All],
+    [null, ActiveRecordsView.All],
+    [undefined, ActiveRecordsView.All],
+    ["", ActiveRecordsView.All],
+    ["all", ActiveRecordsView.All],
+    ["not-acknowledged", ActiveRecordsView.NotAcknowledged],
+    ["NOT-ACKNOWLEDGED", ActiveRecordsView.All],
+    ["acknowledged", ActiveRecordsView.All],
+    ["resolved", ActiveRecordsView.All],
   ])("%p opens %p", (value: string | null | undefined, view: string) => {
-    expect(getActiveIncidentsView(value)).toBe(view);
+    expect(getActiveRecordsView(value)).toBe(view);
   });
 
   test("the page's own view needs no query; Not acknowledged is ?view=not-acknowledged", () => {
-    expect(getActiveIncidentsRoute(ActiveIncidentsView.All).toString()).toBe(
-      "/dashboard/active-incidents",
-    );
     expect(
-      getActiveIncidentsRoute(ActiveIncidentsView.NotAcknowledged).toString(),
+      getActiveRecordsRoute(
+        BellKind.Incidents,
+        ActiveRecordsView.All,
+      ).toString(),
+    ).toBe("/dashboard/active-incidents");
+    expect(
+      getActiveRecordsRoute(
+        BellKind.Incidents,
+        ActiveRecordsView.NotAcknowledged,
+      ).toString(),
     ).toBe("/dashboard/active-incidents?view=not-acknowledged");
-    expect(ACTIVE_INCIDENTS_VIEW_PARAM).toBe("view");
+    expect(ACTIVE_RECORDS_VIEW_PARAM).toBe("view");
   });
 
   test("the list and its counts are read from the routes that keep to the unresolved states", () => {
     const api: string = APP_API_URL.toString().replace(/\/$/, "");
 
-    expect(getActiveIncidentsListUrl().toString()).toBe(
+    expect(getActiveRecordsListUrl(BellKind.Incidents).toString()).toBe(
       `${api}/incident/active/get-list`,
     );
-    expect(getActiveIncidentsCountUrl().toString()).toBe(
+    expect(getActiveRecordsCountUrl(BellKind.Incidents).toString()).toBe(
       `${api}/incident/active/count`,
     );
   });
@@ -407,7 +423,7 @@ describe("Active Incidents opens on every incident not resolved yet", () => {
     expect(table().query).toEqual({});
     expect(table().fetchRequestOptions.isMultiTenantRequest).toBe(true);
     expect(table().fetchRequestOptions.overrideRequestUrl?.toString()).toBe(
-      getActiveIncidentsListUrl().toString(),
+      getActiveRecordsListUrl(BellKind.Incidents).toString(),
     );
   });
 
@@ -435,7 +451,7 @@ describe("Active Incidents opens on every incident not resolved yet", () => {
     });
   });
 
-  test("offers its two views, All picked", async () => {
+  test("offers its four views, All picked", async () => {
     await renderPage();
 
     const views: HTMLElement = screen.getByRole("radiogroup", {
@@ -448,12 +464,17 @@ describe("Active Incidents opens on every incident not resolved yet", () => {
         .map((radio: HTMLElement): string => {
           return radio.textContent || "";
         }),
-    ).toEqual(["All", "Not acknowledged"]);
-    expect(viewButton(ActiveIncidentsView.All)).toHaveAttribute(
+    ).toEqual([
+      "All",
+      "Not acknowledged",
+      "Waiting for you",
+      "Waiting for others",
+    ]);
+    expect(viewButton(ActiveRecordsView.All)).toHaveAttribute(
       "aria-checked",
       "true",
     );
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged)).toHaveAttribute(
+    expect(viewButton(ActiveRecordsView.NotAcknowledged)).toHaveAttribute(
       "aria-checked",
       "false",
     );
@@ -465,7 +486,7 @@ describe("Active Incidents opens on every incident not resolved yet", () => {
     await renderPage();
 
     expect(table().query).toEqual({});
-    expect(viewButton(ActiveIncidentsView.All)).toHaveAttribute(
+    expect(viewButton(ActiveRecordsView.All)).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -481,7 +502,7 @@ describe("Not acknowledged", () => {
     expect(table().query).toEqual(NOT_ACKNOWLEDGED_QUERY);
     // Still read from the route that keeps to the unresolved states.
     expect(table().fetchRequestOptions.overrideRequestUrl?.toString()).toBe(
-      getActiveIncidentsListUrl().toString(),
+      getActiveRecordsListUrl(BellKind.Incidents).toString(),
     );
     expect(table().cardProps.description).toBe(NOT_ACKNOWLEDGED_DESCRIPTION);
     expect(table().emptyState).toEqual({
@@ -489,7 +510,7 @@ describe("Not acknowledged", () => {
       title: "No incidents to acknowledge",
       description: "Every active incident has someone on it.",
     });
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged)).toHaveAttribute(
+    expect(viewButton(ActiveRecordsView.NotAcknowledged)).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -500,7 +521,7 @@ describe("Not acknowledged", () => {
 
     await renderPage();
 
-    fireEvent.click(viewButton(ActiveIncidentsView.NotAcknowledged));
+    fireEvent.click(viewButton(ActiveRecordsView.NotAcknowledged));
 
     expect(table().query).toEqual(NOT_ACKNOWLEDGED_QUERY);
     expect(table().cardProps.description).toBe(NOT_ACKNOWLEDGED_DESCRIPTION);
@@ -511,7 +532,7 @@ describe("Not acknowledged", () => {
     expect(params.get("active-incidents-table-view")).toBe("abc");
     expect(window.location.pathname).toBe("/dashboard/active-incidents");
 
-    fireEvent.click(viewButton(ActiveIncidentsView.All));
+    fireEvent.click(viewButton(ActiveRecordsView.All));
 
     expect(table().query).toEqual({});
     expect(new URLSearchParams(window.location.search).has("view")).toBe(false);
@@ -536,7 +557,7 @@ describe("Not acknowledged", () => {
     });
 
     expect(table().query).toEqual(NOT_ACKNOWLEDGED_QUERY);
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged)).toHaveAttribute(
+    expect(viewButton(ActiveRecordsView.NotAcknowledged)).toHaveAttribute(
       "aria-checked",
       "true",
     );
@@ -553,13 +574,13 @@ describe("each view says how many incidents it holds", () => {
 
     const requests: Array<CountRequest> = countRequests();
 
-    expect(requests).toHaveLength(2);
+    expect(requests).toHaveLength(4);
 
     for (const request of requests) {
       expect(request.modelType).toBe(Incident);
       expect(request.requestOptions.isMultiTenantRequest).toBe(true);
       expect(request.requestOptions.overrideRequestUrl?.toString()).toBe(
-        getActiveIncidentsCountUrl().toString(),
+        getActiveRecordsCountUrl(BellKind.Incidents).toString(),
       );
     }
 
@@ -567,17 +588,28 @@ describe("each view says how many incidents it holds", () => {
       requests.map((request: CountRequest): Record<string, unknown> => {
         return request.query;
       }),
-    ).toEqual([{}, NOT_ACKNOWLEDGED_QUERY]);
+    ).toEqual([
+      {},
+      NOT_ACKNOWLEDGED_QUERY,
+      { waitingFor: "me" },
+      { waitingFor: "others" },
+    ]);
 
-    expect(viewButton(ActiveIncidentsView.All)).toHaveTextContent("All7");
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged)).toHaveTextContent(
+    expect(viewButton(ActiveRecordsView.All)).toHaveTextContent("All7");
+    expect(viewButton(ActiveRecordsView.NotAcknowledged)).toHaveTextContent(
       "Not acknowledged3",
     );
+    expect(viewButton(ActiveRecordsView.WaitingForYou)).toHaveTextContent(
+      "Waiting for you1",
+    );
+    expect(viewButton(ActiveRecordsView.WaitingForOthers)).toHaveTextContent(
+      "Waiting for others2",
+    );
 
-    // Read again with the list: a change, Refresh, the other view.
+    // Read again with the list: a change, Refresh, another view.
     await tableRead();
 
-    expect(countRequests()).toHaveLength(4);
+    expect(countRequests()).toHaveLength(8);
   });
 
   test("a view with none says no number", async () => {
@@ -588,8 +620,8 @@ describe("each view says how many incidents it holds", () => {
     await renderPage();
     await tableRead();
 
-    expect(viewButton(ActiveIncidentsView.All)).toHaveTextContent("All2");
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged).textContent).toBe(
+    expect(viewButton(ActiveRecordsView.All)).toHaveTextContent("All2");
+    expect(viewButton(ActiveRecordsView.NotAcknowledged).textContent).toBe(
       "Not acknowledged",
     );
   });
@@ -604,8 +636,8 @@ describe("each view says how many incidents it holds", () => {
 
     await tableRead();
 
-    expect(viewButton(ActiveIncidentsView.All).textContent).toBe("All");
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged).textContent).toBe(
+    expect(viewButton(ActiveRecordsView.All).textContent).toBe("All");
+    expect(viewButton(ActiveRecordsView.NotAcknowledged).textContent).toBe(
       "Not acknowledged",
     );
   });
@@ -627,15 +659,15 @@ describe("each view says how many incidents it holds", () => {
     await tableRead();
     await tableRead();
 
-    expect(viewButton(ActiveIncidentsView.All)).toHaveTextContent("All7");
+    expect(viewButton(ActiveRecordsView.All)).toHaveTextContent("All7");
 
     await act(async () => {
       answerFirst(99);
       await settle();
     });
 
-    expect(viewButton(ActiveIncidentsView.All)).toHaveTextContent("All7");
-    expect(viewButton(ActiveIncidentsView.NotAcknowledged)).toHaveTextContent(
+    expect(viewButton(ActiveRecordsView.All)).toHaveTextContent("All7");
+    expect(viewButton(ActiveRecordsView.NotAcknowledged)).toHaveTextContent(
       "Not acknowledged3",
     );
   });

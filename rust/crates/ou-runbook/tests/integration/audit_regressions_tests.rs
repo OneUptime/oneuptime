@@ -36,6 +36,7 @@ use ou_runtime::app_metrics::process;
 use ou_runtime::own_telemetry::{
     TracesSampler, NOTHING_EXPORTED_WITHOUT_A_HEADER, NOT_SERVED_WITH_TELEMETRY_OFF,
 };
+use ou_runtime::testing::port_of_its_own;
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use std::io::Write as _;
@@ -49,12 +50,6 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-
-fn free_port() -> Result<u16, Box<dyn std::error::Error>> {
-    Ok(std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port())
-}
 
 fn gzip_bytes(input: &[u8]) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::default());
@@ -712,7 +707,7 @@ async fn runner_concurrency_claims_multiple_jobs_per_tick_and_poll_backoff() -> 
     });
 
     let temp = TempDir::new()?;
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let mut env = EnvSource::new();
     env.set("ONEUPTIME_URL", base);
     env.set("ONEUPTIME_RUNNER_ID", Uuid::new_v4().to_string());
@@ -811,7 +806,7 @@ async fn runner_legacy_k8s_agent_registration_retries_403_and_redacts_secrets() 
     });
 
     let temp = TempDir::new()?;
-    let port = free_port()?;
+    let port = port_of_its_own()?;
     let mut env = EnvSource::new();
     env.set("ONEUPTIME_URL", base.clone());
     env.set("ONEUPTIME_KUBERNETES_CLUSTER_NAME", "eks-chart-14-0-8");
@@ -982,7 +977,7 @@ async fn runner_otlp_self_telemetry_exports_metrics_and_job_spans() -> TestResul
         "x-oneuptime-token=otlp-token-123",
     );
     env.set("OTEL_SERVICE_NAME", "custom-runner-svc");
-    env.set("PORT", free_port()?.to_string());
+    env.set("PORT", port_of_its_own()?.to_string());
     env.set("TMPDIR", temp.path().display().to_string());
 
     let cfg = RunnerConfig::from_env(&env)?;
@@ -1842,7 +1837,7 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
         let _ = axum::serve(ou_listener, ou_app).await;
     });
 
-    let prom_port = free_port()?;
+    let prom_port = port_of_its_own()?;
     let temp = TempDir::new()?;
     let mut env = EnvSource::new();
     env.set("ONEUPTIME_URL", ou_url);
@@ -1855,7 +1850,7 @@ async fn runner_exports_traces_metrics_logs_and_serves_prometheus_port() -> Test
     );
     env.set("OPENTELEMETRY_PROMETHEUS_PORT", prom_port.to_string());
     env.set("OTEL_EXPORTER_PROMETHEUS_HOST", "127.0.0.1");
-    env.set("PORT", free_port()?.to_string());
+    env.set("PORT", port_of_its_own()?.to_string());
     env.set("TMPDIR", temp.path().display().to_string());
 
     let cfg = RunnerConfig::from_env(&env)?;

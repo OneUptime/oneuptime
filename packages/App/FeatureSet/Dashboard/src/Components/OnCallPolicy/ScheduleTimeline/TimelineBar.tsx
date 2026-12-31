@@ -96,14 +96,6 @@ export interface TimelineShiftOverrideRequest {
   endsAt: Date;
 }
 
-export interface TimelineGapFillRequest {
-  scheduleId: string;
-  scheduleName: string;
-  scheduleTimezone: string | null;
-  startsAt: Date;
-  endsAt: Date;
-}
-
 export interface ShiftBarProps {
   positioned: PositionedInterval<TimelineShift>;
   widthPx: number | null;
@@ -377,17 +369,18 @@ export interface GapBlockProps {
   widthPx: number | null;
   scheduleId?: string | undefined;
   scheduleName?: string | undefined;
-  scheduleTimezone?: string | null | undefined;
   timezone: string;
   // Probed once per grid: the probe builds an Intl.DateTimeFormat.
   use12HourFormat: boolean;
-  canCreateOverride?: boolean | undefined;
-  onFillGap?: ((request: TimelineGapFillRequest) => void) | undefined;
 }
 
 /*
  * A stretch where nobody is on call. Hatched amber rather than left blank,
  * so "we computed this and nobody is there" never reads as "nothing loaded".
+ *
+ * Its popover leads to the schedule's layers, which are what puts somebody
+ * on call then. It does not offer an override: one hands somebody's shift to
+ * somebody else, and here there is no shift (#22214).
  */
 export const GapBlock: FunctionComponent<GapBlockProps> = (
   props: GapBlockProps,
@@ -507,41 +500,22 @@ export const GapBlock: FunctionComponent<GapBlockProps> = (
                 "Alerts that escalate to this schedule during this time will not page anyone.",
               )}
             </p>
-            <div className="mt-3 flex flex-col gap-2 border-t border-gray-100 pt-3">
-              {props.canCreateOverride && props.onFillGap && (
-                <Button
-                  title="Fill this coverage gap"
-                  icon={IconProp.Add}
-                  buttonStyle={ButtonStyleType.PRIMARY}
-                  buttonSize={ButtonSize.Small}
-                  dataTestId="timeline-gap-fill-button"
-                  onClick={() => {
-                    setIsPopoverOpen(false);
-                    props.onFillGap?.({
-                      scheduleId: props.scheduleId || "",
-                      scheduleName: props.scheduleName || "",
-                      scheduleTimezone: props.scheduleTimezone ?? null,
-                      startsAt: gap.start,
-                      endsAt: gap.end,
-                    });
-                  }}
-                />
-              )}
-              {layersRoute && (
+            {layersRoute && (
+              <div className="mt-3 flex flex-col border-t border-gray-100 pt-3">
                 <AppLink
                   to={layersRoute}
                   dataTestId="timeline-gap-open-layers"
                   onNavigateComplete={() => {
                     setIsPopoverOpen(false);
                   }}
-                  className="inline-flex items-center justify-center text-xs font-medium text-indigo-600 hover:text-indigo-700 hover:underline"
+                  className="inline-flex items-center justify-center rounded-md bg-indigo-600 px-2 py-1 text-sm font-medium text-white shadow-sm hover:bg-indigo-700 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500 focus-visible:ring-offset-2"
                 >
                   <span>
                     {translator.translateText("Edit schedule layers")}
                   </span>
                 </AppLink>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         </LayeredPopover>
       )}

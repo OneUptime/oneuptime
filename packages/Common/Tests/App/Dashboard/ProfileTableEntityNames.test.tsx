@@ -205,26 +205,35 @@ const makeProfile: (
   return profile;
 };
 
-const sourceColumn: () => CapturedColumn = (): CapturedColumn => {
+const columnNamed: (title: string) => CapturedColumn = (
+  title: string,
+): CapturedColumn => {
   const column: CapturedColumn | undefined = capturedTableProps?.columns?.find(
     (candidate: CapturedColumn): boolean => {
-      return candidate.title === "Source";
+      return candidate.title === title;
     },
   );
   expect(column).toBeDefined();
   return column!;
 };
 
-// Text of the Source cell as the LATEST render of the table would draw it.
-const sourceCellText: (profile: Profile) => string = (
+// Text of a cell as the LATEST render of the table would draw it.
+const cellText: (title: string, profile: Profile) => string = (
+  title: string,
   profile: Profile,
 ): string => {
   const view: ReturnType<typeof render> = render(
-    <MemoryRouter>{sourceColumn().getElement!(profile)}</MemoryRouter>,
+    <MemoryRouter>{columnNamed(title).getElement!(profile)}</MemoryRouter>,
   );
   const text: string = view.container.textContent || "";
   view.unmount();
   return text;
+};
+
+const sourceCellText: (profile: Profile) => string = (
+  profile: Profile,
+): string => {
+  return cellText("Source", profile);
 };
 
 const renderTable: () => Promise<ReturnType<typeof render>> = async (): Promise<
@@ -502,7 +511,7 @@ describe("ProfileTable — entity names", () => {
     ).toBe(true);
   });
 
-  test("a source's kind reads in the reader's language, its name as written (#10921)", async () => {
+  test("a source's kind and a profile's type read in the reader's language, a source's name as written (#10921, #22183)", async () => {
     const GERMAN: Record<string, string> = JSON.parse(
       fs.readFileSync(
         path.resolve(
@@ -559,6 +568,19 @@ describe("ProfileTable — entity names", () => {
     expect(GERMAN["Unknown source"]).toBeTruthy();
     expect(sourceCellText(untyped)).toContain(GERMAN["Unknown source"]!);
     expect(sourceCellText(untyped)).not.toContain("Unknown source");
+
+    // The type, and that none was sent, in German too.
+    for (const [profileType, words] of [
+      ["cpu", "CPU time"],
+      ["mutex", "Lock contention"],
+      ["block", "Blocking operations"],
+      ["inuse_space", "Live memory"],
+      ["", "Unknown"],
+    ] as Array<[string, string]>) {
+      rum.profileType = profileType;
+      expect(GERMAN[words]).not.toBe(words);
+      expect(cellText("Type", rum)).toBe(GERMAN[words]);
+    }
   });
 
   test("the ?serviceId= chip degrades to the short id when nothing names it", async () => {

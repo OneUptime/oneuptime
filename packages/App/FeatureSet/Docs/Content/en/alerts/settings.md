@@ -69,6 +69,7 @@ A rule's conditions decide which alerts it acts on, and read like sentences: "If
 | Condition                                                     | Compares with                                                                                                  |
 | ------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
 | **Monitors**, **Alert Severities**, **Alert Labels**, **Monitor Labels** | **Has any of**, **Has all of** or **Has none of** the values you pick.                              |
+| **Monitor Type**, in label, owner, privacy and grouping rules | **Equals** or **Does not equal** the type you pick. |
 | **Alert Title**, **Alert Description**, **Monitor Name**, **Monitor Description** | **Contains**, **Does not contain**, **Equals**, **Does not equal**, **Starts with**, **Ends with**, ignoring case, or **Matches pattern** and **Does not match pattern**, for a regular expression or a `*` wildcard. |
 
 With two or more conditions, choose **Match all**, where every one must hold, or **Match any**, where one is enough. Episode rules match an episode's severity, labels, title and description instead.

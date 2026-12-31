@@ -32,6 +32,8 @@ Para un teléfono sin Google Play. El APK se compila a partir del mismo código 
 3. Abra OneUptime On-Call desde sus aplicaciones.
 
 Un APK no se actualiza solo: instale de vez en cuando el más reciente encima. Su inicio de sesión y sus ajustes se conservan.
+
+Un teléfono sin el servicio push de Google recibe sus avisos a través de una aplicación de push, como [ntfy](https://docs.ntfy.sh/subscribe/phone/): instale una, ábrala una vez y abra después OneUptime On-Call. Hace falta una versión posterior a la 1.8.0. Consulte [Avisa a teléfonos sin Google](/docs/self-hosted/push-notifications#push-en-redes-aisladas-con-unifiedpush).
 :::
 
 ## Iniciar sesión
@@ -43,7 +45,7 @@ flowchart TB
     SignIn["Usted inicia sesión:<br/>contraseña, Google,<br/>Microsoft, clave de<br/>acceso o SSO"]
     Allow["Usted permite<br/>las notificaciones"]
     Register["La aplicación registra el<br/>teléfono en cada uno<br/>de sus proyectos"]
-    Rules["Cada proyecto lista<br/>el teléfono, con las<br/>reglas de guardia<br/>predeterminadas"]
+    Rules["Cada proyecto añade<br/>el teléfono a su<br/>«Cómo contactarme»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +66,7 @@ Con la autenticación en dos factores activada, escriba el código de seis dígi
 ### Permitir las notificaciones
 Cuando Android pregunte si OneUptime On-Call puede enviar notificaciones, toque **Permitir**. Android 13 y posteriores lo preguntan; las versiones anteriores las permiten mientras usted no las desactive.
 
-Después, la aplicación registra el teléfono en cada uno de sus proyectos. Cada proyecto lo lista entre sus dispositivos push, con las reglas de guardia predeterminadas, para que sus avisos le lleguen a partir de ahora.
+Después, la aplicación registra el teléfono en cada uno de sus proyectos. Cada proyecto lo lista entre sus dispositivos push y lo añade a su «Cómo contactarme», para que sus avisos le lleguen a partir de ahora.
 :::
 
 La aplicación muestra un proyecto a la vez: toque el nombre del proyecto en la parte superior de una pantalla para cambiar. Un proyecto que exige inicio de sesión único aparece como **SSO Required** en **Settings → Manage Projects** hasta que toque allí **Authenticate with SSO**.
@@ -110,9 +112,19 @@ Android abre su lista **Acceso a No molestar**. Active el acceso para OneUptime 
 
 ### Elegir un sonido de alarma
 Toque **Alarm Sound** bajo el interruptor. Además del sonido propio del teléfono, ofrece Klaxon, Siren, Digital alarm, Smoke alarm y Rising alarm, que empieza suave y va subiendo. Toque reproducir junto a un sonido para escucharlo. Un aviso crítico suena con el volumen de alarma del teléfono, así que manténgalo alto.
+
+### Que suene hasta que responda
+Un aviso reproduce su sonido una vez. Active **Ring Until Answered** bajo el sonido de alarma y seguirá sonando hasta que lo abra o lo descarte, durante 10 minutos como máximo.
 :::
 
-Solo suenan de todos modos los avisos de guardia, y solo los de reglas de guardia en **Alerta crítica**, el valor predeterminado. Una regla en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado para oír lo que hará un aviso.
+Solo suenan de todos modos los avisos de guardia, y solo los de pasos de «Cómo contactarme» en **Alerta crítica**, el valor predeterminado. Un paso en **Estándar** sigue los ajustes del teléfono diga lo que diga el interruptor, así que puede despertarle un incidente crítico y avisarle en silencio de uno menor. Envíe una **Notificación de prueba** con el teléfono silenciado como lo silencia por la noche, para oír lo que hará un aviso.
+
+En las versiones posteriores a la 1.8.0, un aviso crítico suena como una alarma, así que también lo oye en un teléfono en vibración o en silencio. Hasta la 1.8.0 solo suena a través de No molestar: actualice la aplicación.
+
+**Ring Until Answered** también requiere una versión posterior a la 1.8.0. El aviso también deja de sonar cuando abre o usa la aplicación o despliega el panel de notificaciones, y cuando suena una notificación de otra aplicación. Pasados 10 minutos, se queda en el panel sin sonar.
+
+> [!IMPORTANT]
+> Un teléfono Samsung no reproduce ningún sonido de notificación en **Silencio** ni en **Vibrar**, así que entonces no suena ningún aviso. Para una noche tranquila, déjelo en **Sonido** y active **No molestar**, o un modo como el de sueño, con las alarmas permitidas en él. La pantalla **Settings** de la aplicación lo indica mientras el teléfono está en Silencio o en Vibrar.
 
 ## Evitar que los avisos lleguen tarde
 
@@ -129,7 +141,7 @@ Active **Biometric Unlock** en **Settings** dentro de la aplicación, y le pedir
 ## Actualizar, cerrar sesión o desinstalar
 
 - **Actualizar.** Google Play actualiza la aplicación. Con el APK, instale encima el más reciente. La versión de la aplicación aparece al final de su pantalla **Settings**.
-- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el teléfono de sus dispositivos push en cada proyecto, junto con sus reglas de guardia. Si vuelve a iniciar sesión, vuelve con las reglas predeterminadas.
+- **Cerrar sesión.** **Settings → Sign Out** cierra su sesión y quita el teléfono de sus dispositivos push en cada proyecto, junto con sus pasos en «Cómo contactarme». Si vuelve a iniciar sesión, vuelve con los pasos predeterminados.
 - **Desinstalar.** Quite la aplicación como cualquier otra. Si seguía con la sesión iniciada, el teléfono sigue en su lista hasta que falla un push hacia él: OneUptime lo marca entonces como **No recibe notificaciones**. Elimine esa entrada con **Eliminar**: si reinstala la aplicación e inicia sesión, el teléfono se añade como una entrada nueva, con las reglas predeterminadas.
 
 ## Solución de problemas
@@ -141,13 +153,17 @@ La aplicación no pudo llegar a `https://<your-oneuptime>/api/status`. Compruebe
 :::details No llegan notificaciones
 - Compruebe en los ajustes de Android que las notificaciones de la aplicación están activadas, y que No molestar está desactivado o las alertas críticas activadas.
 - Compruebe que el teléfono aparece en **Notificaciones push** en **Ajustes de usuario → Métodos de notificación**, y envíele una **Notificación de prueba**.
+- En un teléfono sin el servicio push de Google, abra **Settings** en la aplicación: le dice si falta una aplicación de push, como ntfy.
 - Si el teléfono está marcado como **No recibe notificaciones**, abra la aplicación con la sesión iniciada. Vuelve a registrar el teléfono; consulte [Cuando un teléfono tiene que volver a registrarse](/docs/mobile-desktop-apps/faq-troubleshooting#cuando-un-teléfono-tiene-que-volver-a-registrarse).
 - Compruebe sus reglas de guardia en **Ajustes de usuario → Cómo contactarme**.
 - En un OneUptime autoalojado, compruebe que su servidor llega a su relé push: consulte [Notificaciones push](/docs/self-hosted/push-notifications#acceso-de-red).
 :::
 
-:::details Las alertas críticas no suenan con No molestar
-Abra **Settings** en la aplicación: la línea bajo **Critical On-Call Alerts** dice qué falta. Lo habitual es que no se permitiera el acceso a No molestar: permítalo en **Ajustes → Notificaciones → Acceso a No molestar** y vuelva a la aplicación. Si eligió un sonido de alarma, el canal de notificación de ese sonido también debe poder saltarse No molestar.
+:::details Las alertas críticas no suenan en un teléfono silenciado
+- Actualice la aplicación: hasta la versión 1.8.0, un aviso crítico se queda en silencio en un teléfono en vibración o en silencio.
+- Abra **Settings** en la aplicación: las líneas bajo **Critical On-Call Alerts** dicen qué deja los avisos en silencio y abren el ajuste correcto. A menudo no se permitió el acceso a No molestar: permítalo en **Ajustes → Notificaciones → Acceso a No molestar** y vuelva a la aplicación. Si eligió un sonido de alarma, el canal de notificación de ese sonido también debe poder saltarse No molestar.
+- Permita las alarmas en No molestar y en cada modo que lo activa.
+- Deje un teléfono Samsung en **Sonido**, no en **Silencio** ni en **Vibrar**.
 :::
 
 :::details «Aplicación no instalada» al instalar el APK

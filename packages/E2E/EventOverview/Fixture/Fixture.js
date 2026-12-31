@@ -17,6 +17,22 @@
  *   ?state=  resolved (default) | ongoing | created
  *            Incident #1042, Alert #311 and both episodes. "ongoing" stops
  *            them at Acknowledged, "created" before it.
+ *   ?skipped= acknowledged
+ *            Nobody acknowledged those four: with ?state=resolved they went
+ *            from Created straight to Resolved (#22021).
+ *   ?reopened= once | twice
+ *            Both episodes were resolved before and OneUptime opened them
+ *            again, once or twice, when their grouping rule found one more
+ *            incident or alert for them (#22021).
+ *   ?states= default | one | many | certificates | german
+ *            The project's own states among the built-in ones (#16340).
+ *            "one": Stable between Acknowledged and Resolved, for incidents
+ *            and alerts, and Verifying between Ongoing and Ended. "many":
+ *            Identified, Stable and "Waiting for customer confirmation"
+ *            there, Closed after Resolved, and Preparing before Ongoing.
+ *            "certificates": the steps of a certificate's renewal, for the
+ *            records with one label alone (#13775). "german": a German
+ *            team's own, whose words are long (#22021).
  *   ?ai=     report (default) | none | queued | running | failed
  *            | failed-viewer | retrying | pending | legacy | waiting
  *            | waiting-viewer
@@ -561,6 +577,7 @@ import NotEqual from "Common/Types/BaseDatabase/NotEqual";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Color from "Common/Types/Color";
+import RecordActorType from "Common/Types/Database/RecordActor";
 import Email from "Common/Types/Email";
 import EventInterval from "Common/Types/Events/EventInterval";
 import Recurring from "Common/Types/Events/Recurring";
@@ -621,6 +638,7 @@ import {
   leaveIsolatesOutOfCopiedText,
   setCodeApartWith,
 } from "Common/UI/Utils/CodeReadsAsWritten";
+import { languageOf, localeResources } from "../../SuiteHelpers/FixtureLocales";
 import { answerRecordAccess } from "../../SuiteHelpers/RecordAccessAnswers";
 
 /*
@@ -629,32 +647,27 @@ import { answerRecordAccess } from "../../SuiteHelpers/RecordAccessAnswers";
  * ---------------------------------------------------------------------------
  */
 const params = new URLSearchParams(window.location.search);
-// Every language the Dashboard has besides English (Dashboard/src/Locales).
-const LANGUAGES = [
-  "ar",
-  "da",
-  "de",
-  "es",
-  "fa",
-  "fr",
-  "hi",
-  "it",
-  "ja",
-  "ko",
-  "nl",
-  "no",
-  "pt",
-  "ru",
-  "sv",
-  "zh-CN",
-  "zh-TW",
-];
-const language = LANGUAGES.includes(params.get("lang"))
-  ? params.get("lang")
-  : "en";
+// Any language of the Dashboard, by its locale file's name (Dashboard/src/Locales).
+const language = languageOf(params.get("lang"));
 const stateMode = ["ongoing", "created"].includes(params.get("state"))
   ? params.get("state")
   : "resolved";
+// ?states=: states of the project's own among the built-in ones (#16340, #13775).
+const ownStatesMode = ["one", "many", "certificates", "german"].includes(
+  params.get("states"),
+)
+  ? params.get("states")
+  : "default";
+/*
+ * What a record's first state is called: "Created" in the tests, and
+ * "Identified" with ?states=new-project, as in a project whose states nobody
+ * renamed (project_defaults in the server). The docs' pictures ask for it: a
+ * reader compares them with a project of their own (#21832).
+ */
+const FIRST_STATE =
+  params.get("states") === "new-project" ? "Identified" : "Created";
+// ?labels=certificate: the records under test have the label those states are for.
+const isCertificateRecord = params.get("labels") === "certificate";
 const aiMode = params.get("ai") || "report";
 /*
  * ?ai=waiting / waiting-viewer: an investigation rule makes OneUptime AI wait
@@ -740,9 +753,9 @@ const stallMode = STALL_MODES.includes(params.get("stall"))
  * ?paged=: whether somebody was paged about incident #1042 and alert #311
  * (First Paged At), and the project's "Time to acknowledge after paging"
  * measurement. Absent: neither, as before. `paged`: each was paged a minute
- * after it began, and the overview's "Acknowledged in" tile adds how long
- * after the page it was acknowledged. `never`: the measurement exists, and
- * nobody was paged about either.
+ * after it began, and its header says under Acknowledged how long after the
+ * page that was. `never`: the measurement exists, and nobody was paged about
+ * either.
  */
 const pagedMode = ["paged", "never"].includes(params.get("paged"))
   ? params.get("paged")
@@ -1006,8 +1019,11 @@ const isAiHoldMode = params.get("hold") === "1";
  * Slack message, with the quote and the file the message carried, a
  * callout, links to another incident and to the docs, and the note's
  * attachment (see "Links and quotes in a note" below).
+ * ?feed=owners-told: two notifications to incident #1042's owners, as the
+ * server writes their entries (owner_words.rs) - one that did not reach
+ * each of them, and one that reached nobody (#21996).
  */
-const FEED_MODES = ["oncall-run", "links-and-quotes"];
+const FEED_MODES = ["oncall-run", "links-and-quotes", "owners-told"];
 const feedMode = FEED_MODES.includes(params.get("feed"))
   ? params.get("feed")
   : "default";
@@ -1074,7 +1090,11 @@ const transcriptFetchMode = TRANSCRIPT_FETCH_MODES.includes(
   ? params.get("transcriptFetch")
   : "found";
 const isResolved = stateMode === "resolved";
-const isAcknowledged = stateMode !== "created";
+// ?skipped=acknowledged: resolved, and never acknowledged.
+const isAcknowledged =
+  stateMode !== "created" && params.get("skipped") !== "acknowledged";
+// ?reopened=: how many times both episodes were opened again.
+const reopenCount = { once: 1, twice: 2 }[params.get("reopened")] || 0;
 // Both a current report and a legacy one post the AI root-cause feed item.
 const hasReport = aiMode === "report" || aiMode === "legacy";
 
@@ -1156,6 +1176,7 @@ const fixture = {
   now: NOW.toISOString(),
   scenario: {
     state: stateMode,
+    states: ownStatesMode,
     ai: aiMode,
     tldr: tldrMode,
     title: titleMode,
@@ -1402,6 +1423,7 @@ function label(number, name, color) {
     _id: ID.label(number),
     name,
     color: new Color(color),
+    isArchived: false,
   });
 }
 
@@ -1410,7 +1432,18 @@ const labels = {
   production: label(2, "env:production", "#059669"),
   payments: label(3, "team:payments", "#0891b2"),
   platform: label(4, "team:platform", "#7c3aed"),
+  // The label the steps of a certificate's renewal are for (?states=certificates).
+  ...(ownStatesMode === "certificates"
+    ? { certificate: label(5, "certificate", "#0d9488") }
+    : {}),
 };
+
+// The labels of a record under test: its own, and the certificate's (?labels=).
+function labelsUnderTest(...own) {
+  return isCertificateRecord && labels.certificate
+    ? [labels.certificate, ...own]
+    : own;
+}
 
 const monitorStatus = {
   operational: insert(MonitorStatus, {
@@ -1587,30 +1620,117 @@ const statusPages = {
   }),
 };
 
-function eventStates(modelType, prefixId) {
-  return {
-    created: insert(modelType, {
-      _id: prefixId(1),
-      name: "Created",
-      color: new Color("#ef4444"),
-      isCreatedState: true,
-      order: 1,
-    }),
-    acknowledged: insert(modelType, {
-      _id: prefixId(2),
-      name: "Acknowledged",
-      color: new Color("#f59e0b"),
-      isAcknowledgedState: true,
-      order: 2,
-    }),
-    resolved: insert(modelType, {
-      _id: prefixId(3),
-      name: "Resolved",
-      color: new Color("#10b981"),
-      isResolvedState: true,
-      order: 3,
-    }),
+/*
+ * A project's own states (?states=), each after the built-in state it is
+ * placed under in the project's list. Their ids start after the built-in
+ * ones', and every state's order is its place in the list, as the server
+ * keeps it. The steps of a certificate's renewal (certificates) are for the
+ * records with the label "certificate" alone; every other state is for all.
+ */
+const OWN_EVENT_STATES = {
+  default: [],
+  one: [{ after: "acknowledged", name: "Stable", color: "#14b8a6" }],
+  many: [
+    { after: "acknowledged", name: "Identified", color: "#f97316" },
+    { after: "acknowledged", name: "Stable", color: "#14b8a6" },
+    {
+      after: "acknowledged",
+      name: "Waiting for customer confirmation",
+      color: "#6366f1",
+    },
+    { after: "resolved", name: "Closed", color: "#4b5563" },
+  ],
+  certificates: [
+    {
+      after: "acknowledged",
+      name: "CSR sent to customer",
+      color: "#8b5cf6",
+      onlyForLabels: [labels.certificate],
+    },
+    {
+      after: "acknowledged",
+      name: "Certificate received",
+      color: "#3b82f6",
+      onlyForLabels: [labels.certificate],
+    },
+    {
+      after: "acknowledged",
+      name: "Certificate deployed",
+      color: "#14b8a6",
+      onlyForLabels: [labels.certificate],
+    },
+  ],
+  german: [
+    { after: "acknowledged", name: "Ursache eingegrenzt", color: "#f97316" },
+    {
+      after: "acknowledged",
+      name: "Wiederherstellungsüberprüfung",
+      color: "#14b8a6",
+    },
+    {
+      after: "acknowledged",
+      name: "Kundenbestätigung ausstehend",
+      color: "#6366f1",
+    },
+  ],
+}[ownStatesMode];
+
+const OWN_MAINTENANCE_STATES = {
+  default: [],
+  one: [{ after: "ongoing", name: "Verifying", color: "#14b8a6" }],
+  many: [
+    { after: "scheduled", name: "Preparing", color: "#f97316" },
+    { after: "ongoing", name: "Verifying", color: "#14b8a6" },
+  ],
+  // An event's states are for every event.
+  certificates: [],
+  german: [
+    {
+      after: "ongoing",
+      name: "Wiederherstellungsüberprüfung",
+      color: "#14b8a6",
+    },
+  ],
+}[ownStatesMode];
+
+function insertStates(modelType, prefixId, builtInStates, ownStates) {
+  const states = {};
+  let order = 0;
+  const add = (key, id, fields) => {
+    order += 1;
+    states[key] = insert(modelType, {
+      ...fields,
+      _id: prefixId(id),
+      color: new Color(fields.color),
+      order: order,
+    });
   };
+  Object.entries(builtInStates).forEach(([key, fields], index) => {
+    add(key, index + 1, fields);
+    ownStates.forEach(({ after, ...own }, ownIndex) => {
+      if (after === key) {
+        add(own.name, Object.keys(builtInStates).length + ownIndex + 1, own);
+      }
+    });
+  });
+  return states;
+}
+
+function eventStates(modelType, prefixId) {
+  return insertStates(
+    modelType,
+    prefixId,
+    {
+      created: { name: FIRST_STATE, color: "#ef4444", isCreatedState: true },
+      acknowledged: {
+        name: "Acknowledged",
+        color: "#f59e0b",
+        isAcknowledgedState: true,
+      },
+      resolved: { name: "Resolved", color: "#10b981", isResolvedState: true },
+    },
+    OWN_EVENT_STATES,
+  );
 }
 
 const incidentStates = eventStates(IncidentState, ID.incidentState);
@@ -1782,6 +1902,18 @@ function stateChangeFeed(kind, number, state, when, byUser) {
  * Adds an incident, its state timeline and a baseline feed. `ackAt` and
  * `resolvedAt` are optional; the current state follows the last one given.
  */
+/*
+ * Who or what made a row of a state timeline, as the server keeps it
+ * (Common/Types/Database/RecordActor): the person, or OneUptime itself.
+ */
+function madeBy(user) {
+  return {
+    createdByUser: user,
+    createdByUserId: user?.id,
+    createdByActorType: user ? RecordActorType.User : RecordActorType.System,
+  };
+}
+
 function defineIncident(spec) {
   const incidentId = new ObjectID(ID.incident(spec.number));
   const currentState = spec.resolvedAt
@@ -1866,12 +1998,11 @@ function defineIncident(spec) {
       startsAt: when,
       endsAt: next ? next[1] : undefined,
       createdAt: when,
-      createdByUser: byUser,
-      createdByUserId: byUser?.id,
+      ...madeBy(byUser),
     });
   });
 
-  let created = `#### 🚨 Incident #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Incident State**: Created \n\n⚠️ **Severity**: ${spec.severity.name} \n\n`;
+  let created = `#### 🚨 Incident #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Incident State**: ${FIRST_STATE} \n\n⚠️ **Severity**: ${spec.severity.name} \n\n`;
   if ((spec.monitors || []).length > 0) {
     created += "🌎 **Resources Affected**:\n";
     for (const item of spec.monitors) {
@@ -2364,6 +2495,7 @@ const mainIncident = defineIncident({
     : "Checkout API p95 latency above 2s",
   description: MAIN_INCIDENT_DESCRIPTION,
   changeMonitorStatusTo: monitorStatus.degraded,
+  labels: labelsUnderTest(labels.checkout, labels.production),
   severity: incidentSeverities.sev2,
   createdAt: at("18:01"),
   impactStartedAt: at("17:58"),
@@ -2378,16 +2510,22 @@ const mainIncident = defineIncident({
   rootCause: MAIN_INCIDENT_ROOT_CAUSE,
   evaluationDetails: incidentEvaluationDetails(),
 });
+/*
+ * The feed's entries say what the server writes into a feed: a run's start
+ * as rust/crates/ou-domain-incidents/src/paging_feed/run_text.rs writes it,
+ * a note as rust/crates/ou-model-hooks/src/note_entries.rs does. The docs'
+ * quickstart shows this feed (App/FeatureSet/Docs/Screens).
+ */
+const checkoutPolicy = `[${policies.checkout.name}](${dashboard}/on-call-duty/policies/${policies.checkout._id})`;
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.OnCallPolicy,
-  feedInfoInMarkdown: `**📞 On Call Policy Started Executing:** On Call Policy **${policies.checkout.name}** started executing for [Incident #${INCIDENT_NUMBER}](${incidentLink(INCIDENT_NUMBER)}). Users on call on this policy will now be notified.`,
+  feedInfoInMarkdown: `On-call policy **${checkoutPolicy}** started paging.`,
   displayColor: new Color("#6366f1"),
   postedAt: at("18:01", 10),
   createdAt: at("18:01", 10),
 });
 if (feedMode === "oncall-run") {
-  const checkoutPolicy = `[${policies.checkout.name}](${dashboard}/on-call-duty/policies/${policies.checkout._id})`;
   const sam = `[${people.sam.name.toString()}](${dashboard}/users/${people.sam._id})`;
   const runStep = (seconds, markdown, color) => {
     insert(IncidentFeed, {
@@ -2429,6 +2567,31 @@ if (feedMode === "oncall-run") {
     "#22c55e",
   );
 }
+if (feedMode === "owners-told") {
+  const ownersTold = (time, color, headline, details) => {
+    insert(IncidentFeed, {
+      incidentId: mainIncident.id,
+      incidentFeedEventType: IncidentFeedEventType.OwnerNotificationSent,
+      feedInfoInMarkdown: headline,
+      moreInformationInMarkdown: details,
+      displayColor: new Color(color),
+      postedAt: at(time),
+      createdAt: at(time),
+    });
+  };
+  ownersTold(
+    "18:02",
+    "#ffbf53",
+    "Owners were notified that this incident was created.",
+    `- ${people.maya.name.toString()}\n\nNot notified again, as the on-call page reached them: ${people.sam.name.toString()}.\n\nNot notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}.\n`,
+  );
+  ownersTold(
+    "18:06",
+    "#3b82f6",
+    "No owners were notified that this incident is now **Acknowledged**, as this notification is off in their settings.",
+    `Not notified, as this notification is off in their settings: ${people.alex.name.toString()}, ${people.jordan.name.toString()}, ${people.maya.name.toString()}, ${people.sam.name.toString()}.\n`,
+  );
+}
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.IncidentMemberAdded,
@@ -2442,8 +2605,11 @@ insert(IncidentFeed, {
 insert(IncidentFeed, {
   incidentId: mainIncident.id,
   incidentFeedEventType: IncidentFeedEventType.PrivateNote,
-  feedInfoInMarkdown:
-    "🔒 **Private note**: Rolling checkout-api back to 2026.09.14-1 to restore `DB_POOL_MAX=40`. Watching p95 on the checkout dashboard.",
+  feedInfoInMarkdown: [
+    `📄 posted **private note** for this [Incident #${INCIDENT_NUMBER}](${incidentLink(INCIDENT_NUMBER)}):`,
+    "",
+    "Rolling checkout-api back to 2026.09.14-1 to restore `DB_POOL_MAX=40`. Watching p95 on the checkout dashboard.",
+  ].join("\n"),
   displayColor: new Color("#64748b"),
   postedAt: at("18:09"),
   createdAt: at("18:09"),
@@ -2576,15 +2742,14 @@ function defineAlert(spec) {
       startsAt: when,
       endsAt: next ? next[1] : undefined,
       createdAt: when,
-      createdByUser: byUser,
-      createdByUserId: byUser?.id,
+      ...madeBy(byUser),
     });
   });
 
   insert(AlertFeed, {
     alertId,
     alertFeedEventType: AlertFeedEventType.AlertCreated,
-    feedInfoInMarkdown: `#### 🔔 Alert #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Alert State**: Created \n\n⚠️ **Severity**: ${spec.severity.name} \n\n${spec.monitor ? `🌎 **Monitor**: [${spec.monitor.name}](${monitorLink(spec.monitor)})\n\n` : ""}`,
+    feedInfoInMarkdown: `#### 🔔 Alert #${spec.number} Created:\n\n**${spec.title}**:\n\n${spec.description}\n\n🔴 **Alert State**: ${FIRST_STATE} \n\n⚠️ **Severity**: ${spec.severity.name} \n\n${spec.monitor ? `🌎 **Monitor**: [${spec.monitor.name}](${monitorLink(spec.monitor)})\n\n` : ""}`,
     displayColor: new Color("#ef4444"),
     postedAt: spec.createdAt,
     createdAt: spec.createdAt,
@@ -2691,6 +2856,7 @@ const mainAlert = defineAlert({
   title: ALERT_TITLE,
   description:
     "payments-webhooks returned 5xx for 7.8% of payment provider callbacks over the last 5 minutes.",
+  labels: labelsUnderTest(labels.payments, labels.production),
   severity: alertSeverities.high,
   createdAt: at("18:06"),
   firstPagedAt: pagedMode === "paged" ? at("18:07") : undefined,
@@ -3318,36 +3484,17 @@ function whoWasTold(url) {
  * Scheduled maintenance #58
  * ---------------------------------------------------------------------------
  */
-const smStates = {
-  scheduled: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(1),
-    name: "Scheduled",
-    color: new Color("#6366f1"),
-    isScheduledState: true,
-    order: 1,
-  }),
-  ongoing: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(2),
-    name: "Ongoing",
-    color: new Color("#f59e0b"),
-    isOngoingState: true,
-    order: 2,
-  }),
-  ended: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(3),
-    name: "Ended",
-    color: new Color("#4b5563"),
-    isEndedState: true,
-    order: 3,
-  }),
-  completed: insert(ScheduledMaintenanceState, {
-    _id: ID.scheduledMaintenanceState(4),
-    name: "Completed",
-    color: new Color("#10b981"),
-    isResolvedState: true,
-    order: 4,
-  }),
-};
+const smStates = insertStates(
+  ScheduledMaintenanceState,
+  ID.scheduledMaintenanceState,
+  {
+    scheduled: { name: "Scheduled", color: "#6366f1", isScheduledState: true },
+    ongoing: { name: "Ongoing", color: "#f59e0b", isOngoingState: true },
+    ended: { name: "Ended", color: "#4b5563", isEndedState: true },
+    completed: { name: "Completed", color: "#10b981", isResolvedState: true },
+  },
+  OWN_MAINTENANCE_STATES,
+);
 
 const SM_NUMBER = 58;
 const smId = new ObjectID(ID.scheduledMaintenance(SM_NUMBER));
@@ -3459,8 +3606,7 @@ smTimeline.forEach(([state, when, byUser], index) => {
     startsAt: when,
     endsAt: next ? next[1] : undefined,
     createdAt: when,
-    createdByUser: byUser,
-    createdByUserId: byUser?.id,
+    ...madeBy(byUser),
   });
 });
 
@@ -3575,7 +3721,7 @@ table(IncidentEpisode).push({
   incidentGroupingRuleId: incidentGroupingRule.id,
   isManuallyCreated: false,
   onCallDutyPolicies: [policies.checkout],
-  labels: [labels.checkout, labels.production],
+  labels: labelsUnderTest(labels.checkout, labels.production),
   assignedToUser: people.maya,
   assignedToUserId: people.maya.id,
   isVisibleOnStatusPage: !isPrivateMode,
@@ -3617,6 +3763,14 @@ insert(IncidentEpisodeMember, {
 });
 const incidentEpisodeTimeline = [
   [incidentStates.created, at("17:56"), undefined],
+  // Resolved before, and opened again when #1040 and then #1042 joined it.
+  ...[
+    [incidentStates.acknowledged, at("17:57"), people.sam],
+    [incidentStates.resolved, at("17:57", 40), people.sam],
+    [incidentStates.created, at("17:58"), undefined],
+    [incidentStates.resolved, at("18:00"), people.sam],
+    [incidentStates.created, at("18:01"), undefined],
+  ].slice(0, [0, 3, 5][reopenCount]),
 ];
 if (isAcknowledged) {
   incidentEpisodeTimeline.push([
@@ -3641,8 +3795,7 @@ incidentEpisodeTimeline.forEach(([state, when, byUser], index) => {
     startsAt: when,
     endsAt: next ? next[1] : undefined,
     createdAt: when,
-    createdByUser: byUser,
-    createdByUserId: byUser?.id,
+    ...madeBy(byUser),
   });
 });
 const incidentEpisodeFeed = [
@@ -3654,7 +3807,7 @@ const incidentEpisodeFeed = [
   ],
   [
     IncidentEpisodeFeedEventType.OnCallPolicy,
-    `#### On-Call Policy Executed\n\n**${policies.checkout.name}** started executing for this episode.`,
+    `On-call policy **${checkoutPolicy}** started paging.`,
     "#6366f1",
     at("17:56", 20),
   ],
@@ -3757,6 +3910,7 @@ table(AlertEpisode).push({
   alertSeverityId: alertSeverities.high.id,
   alertCount: 5,
   lastAlertAddedAt: at("18:06"),
+  reopenCount,
   createdAt: at("17:40"),
   resolvedAt: isResolved ? at("18:16") : undefined,
   allAlertsResolvedAt: isResolved ? at("18:15") : undefined,
@@ -3764,7 +3918,7 @@ table(AlertEpisode).push({
   alertGroupingRuleId: alertGroupingRule.id,
   isManuallyCreated: false,
   onCallDutyPolicies: [policies.payments],
-  labels: [labels.payments, labels.production],
+  labels: labelsUnderTest(labels.payments, labels.production),
   assignedToUser: people.alex,
   assignedToUserId: people.alex.id,
   isPrivate: false,
@@ -3802,7 +3956,17 @@ insert(AlertEpisodeMember, {
   addedAt: at("18:07"),
   addedBy: "manual",
 });
-const alertEpisodeTimeline = [[alertStates.created, at("17:40"), undefined]];
+const alertEpisodeTimeline = [
+  [alertStates.created, at("17:40"), undefined],
+  // Resolved before, and opened again when #307 and then #309 joined it.
+  ...[
+    [alertStates.acknowledged, at("17:43"), people.jordan],
+    [alertStates.resolved, at("17:49"), people.jordan],
+    [alertStates.created, at("17:52"), undefined],
+    [alertStates.resolved, at("17:53"), people.jordan],
+    [alertStates.created, at("17:54"), undefined],
+  ].slice(0, [0, 3, 5][reopenCount]),
+];
 if (isAcknowledged) {
   alertEpisodeTimeline.push([
     alertStates.acknowledged,
@@ -3822,8 +3986,7 @@ alertEpisodeTimeline.forEach(([state, when, byUser], index) => {
     startsAt: when,
     endsAt: next ? next[1] : undefined,
     createdAt: when,
-    createdByUser: byUser,
-    createdByUserId: byUser?.id,
+    ...madeBy(byUser),
   });
 });
 const alertEpisodeFeed = [
@@ -8017,8 +8180,7 @@ function applyStateChange(modelName, record) {
   }
   record.startsAt = record.startsAt || NOW;
   record[model.stateRelation] = state;
-  record.createdByUser = people.maya;
-  record.createdByUserId = people.maya.id;
+  Object.assign(record, madeBy(people.maya));
   const parent = table(model.parent).find((item) => {
     return String(item._id) === parentId;
   });
@@ -8135,6 +8297,26 @@ function startRunFromFeed(run) {
   }
 }
 
+/*
+ * What a form picked of another table - a severity, labels - is saved by its
+ * id alone, and the next read of the record names it in full, as the
+ * server's join does.
+ */
+function joinPicked(value) {
+  if (Array.isArray(value)) {
+    return value.map(joinPicked);
+  }
+  if (!(value instanceof BaseModel)) {
+    return value;
+  }
+  const picked = (tables.get(tableName(value.constructor))?.records || []).find(
+    (item) => {
+      return String(item._id) === String(value._id);
+    },
+  );
+  return picked || value;
+}
+
 ModelAPI.createOrUpdate = async (options) => {
   const modelName = tableName(options.modelType);
   const data = BaseModel.toJSON(options.model, options.modelType);
@@ -8174,7 +8356,7 @@ ModelAPI.createOrUpdate = async (options) => {
     if (edited) {
       for (const key of Object.keys(data)) {
         if (key !== "_id" && options.model[key] !== undefined) {
-          edited[key] = options.model[key];
+          edited[key] = joinPicked(options.model[key]);
         }
       }
       return new HTTPResponse(200, {}, {});
@@ -10547,8 +10729,7 @@ function acknowledgeMeanwhile(recordType, recordId) {
     incidentState: acknowledged,
     startsAt: NOW,
     createdAt: NOW,
-    createdByUser: people.sam,
-    createdByUserId: people.sam.id,
+    ...madeBy(people.sam),
   });
   mainIncident.record.currentIncidentState = acknowledged;
   mainIncident.record.currentIncidentStateId = acknowledged.id;
@@ -10660,27 +10841,6 @@ API.refreshSession = async () => {
 };
 
 /*
- * ?lang=: the Dashboard's words in another language, as it ships them: the
- * locale file is fetched (server.js serves the Dashboard's Locales folder)
- * rather than bundled. The Dashboard looks every string up by its English
- * text, so the separators i18next reads in a key (the "." and ":" of a
- * sentence) are off, as in the Dashboard's own setup.
- */
-async function loadTranslation(lang) {
-  if (lang === "en") {
-    return {};
-  }
-
-  const response = await fetch(`/locales/${lang}.json`);
-
-  if (!response.ok) {
-    throw new Error(`The ${lang} locale could not be loaded.`);
-  }
-
-  return response.json();
-}
-
-/*
  * Dates follow the page's language, as the Dashboard's own setup has them
  * (Dashboard/src/Utils/i18n): "vor 2 Monaten" on a German page, never
  * "2 months ago" in the middle of German words. Handed the instance before
@@ -10701,15 +10861,20 @@ followLanguageForDates(i18next);
 setCodeApartWith(setCodeApartInSentence);
 leaveIsolatesOutOfCopiedText();
 
+/*
+ * ?lang=: the Dashboard's words in another language: its locale file is
+ * fetched (server.js serves the Dashboard's Locales folder) rather than
+ * bundled. The Dashboard looks every string up by its English text, so the
+ * separators i18next reads in a key (the "." and ":" of a sentence) are
+ * off, as in the Dashboard's own setup.
+ */
 await i18next
   .use(initReactI18next)
   .use(codeReadsAsWrittenPostProcessor)
   .init({
     lng: language,
     fallbackLng: language,
-    resources: {
-      [language]: { translation: await loadTranslation(language) },
-    },
+    resources: await localeResources({ language, fetchFrom: "/locales/" }),
     postProcess: [CODE_READS_AS_WRITTEN_POST_PROCESSOR],
     interpolation: { escapeValue: false },
     keySeparator: false,

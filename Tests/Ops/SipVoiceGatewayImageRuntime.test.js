@@ -10,9 +10,9 @@
  * chart and Docker Compose start it, beside a stand-in for a SIP PBX on this
  * machine, and checks:
  *
- *   - it runs as uid 1000, the user the chart runs it as, with no node,
- *     nodejs, npm or npx anywhere in it, eSpeak-NG answering, and Piper with
- *     every library it links;
+ *   - it runs as uid 1000, the user the chart runs it as, with no capability,
+ *     as there, and with no node, nodejs, npm or npx anywhere in it, eSpeak-NG
+ *     answering, and Piper with every library it links;
  *   - its own health check passes, and /healthz and /voices say eSpeak-NG
  *     speaks (no Piper voice is mounted);
  *   - a signed call to the stand-in is answered, spoken over G.711 RTP for
@@ -93,7 +93,7 @@ describe("the Build workflow runs these checks", () => {
     );
 
     expect(dockerfile).toContain(
-      "cargo build --release --bin oneuptime-sip-voice-gateway",
+      "cargo build --release --locked --bin oneuptime-sip-voice-gateway",
     );
     expect(dockerfile).toMatch(/^USER 1000:1000$/m);
     expect(dockerfile).toContain(
@@ -271,12 +271,21 @@ describeRuntime("the SIP Voice Gateway image", () => {
       containerName,
       "--network",
       "host",
+      // As the Helm chart runs it (#17125).
+      "--cap-drop",
+      "ALL",
+      "--security-opt",
+      "no-new-privileges:true",
       "-e",
       `PORT=${port}`,
       "-e",
       "BIND_HOST=127.0.0.1",
       "-e",
       `GATEWAY_SECRET=${secret}`,
+      // The stand-in is on this machine, which the gateway calls only where
+      // its settings name it as the telephone system's.
+      "-e",
+      "SIP_PBX_HOST=127.0.0.1",
       IMAGE,
     ]);
     expect(started.stderr).toBe("");

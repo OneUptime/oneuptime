@@ -353,6 +353,7 @@ const MicrosoftTeamsChatsCard: FunctionComponent = (): ReactElement => {
                   window.open(
                     getMicrosoftTeamsAppLink(MicrosoftTeamsAppClientId || ""),
                     "_blank",
+                    "noopener,noreferrer",
                   );
                 }}
               />

@@ -123,7 +123,7 @@ Klicka på **Skicka test** på dess rad. Din slutpunkt tar emot en händelse dä
 Ett larm är en JSON-`POST` som den nedan. Svara med valfri `2xx`-status inom 10 sekunder; omdirigeringar följs inte.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Ett larm, så som din slutpunkt tar emot det"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Så länge en kanal är avstängd kan ingen i projektet lägga till en metod på
 
 ## Ta bort en metod
 
-Klicka på **Ta bort** på metodens rad. Att ta bort en metod tar bort varje jourregel som använder den, så dialogen räknar först de reglerna och nämner varje allvarlighetsgrad som borttagningen skulle lämna helt utan regel. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Klicka på **Ta bort** på metodens rad. Att ta bort en metod tar bort varje jourregel som använder den, så dialogen räknar först de reglerna och nämner varje allvarlighetsgrad som borttagningen skulle lämna helt utan regel. Den säger också när inget larm längre skulle nå dig: för att ingen verifierad metod är kvar, för att det som är kvar finns på kanaler som är avstängda, eller för att de senaste larmen dit inte levererades.
 
 ## Felsökning
 

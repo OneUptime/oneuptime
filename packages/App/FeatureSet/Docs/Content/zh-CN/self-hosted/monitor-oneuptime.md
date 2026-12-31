@@ -96,6 +96,7 @@ OneUptime 会自行在端点后加上 `/v1/traces`、`/v1/metrics` 和 `/v1/logs
 | — | `openTelemetryExporter.existingSecret.name` | 保存这些标头的你自己的 Secret，这样任何 Pod 规约中都不会出现它们 |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | 对于 OneUptime 项目为 `delta`；对于 Prometheus 和大多数其他后端则留空，即累计值 |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | 发送其追踪的请求、任务和计划运行所占的比例，从 `0` 到 `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | 设为 `true` 时，工作流运行的指标会写出工作流，即 `workflow.id` 和 `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus 端点的端口：请参阅 [Prometheus 和 Grafana](#prometheus-和-grafana) |
 
 ## 发送到哪里
@@ -131,7 +132,7 @@ Prometheus 可以通过以下两种方式之一读取 OneUptime 的指标：
 - **由它抓取。** 每个 OneUptime 服务都在 `OPENTELEMETRY_PROMETHEUS_PORT` 指定的端口（在 Helm chart 中为 `metrics.prometheus`）上的 `/metrics` 处以 Prometheus 的格式提供其指标。chart 可以添加一个 ServiceMonitor、下面的警报和一个 Grafana 仪表板。这不需要 OTLP 端点。
 - **由 OneUptime 发送。** 使用 `--web.enable-otlp-receiver` 启动 Prometheus 3，并把 OneUptime 的端点设为 `http://prometheus:9090/api/v1/otlp`，标头设为 `none`，指标时间性留空。Prometheus 随后会把每个指标的单位加到其名称中，`http.server.request.duration` 会变成 `http_server_request_duration_milliseconds_bucket`，单位为 `1` 的仪表以 `_ratio` 结尾。它的 `job` 标签是服务的名称。下面的警报和仪表板读取的是抓取到的名称：要以这种方式读取，请在每个名称中加上单位。
 
-抓取到的名称就是把指标名称中的每个 `.` 换成 `_`。计数器以 `_total` 结尾，直方图是 `_bucket`、`_sum` 和 `_count`，并且名称中不含单位：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每个指标的属性就是它的标签，同样把 `.` 换成 `_`。`target_info` 保存服务自身的属性，例如 `service_name`。无论指标时间性如何设置，计数器和直方图都是累计值。与 OTLP 导出一样，每个指标在每个服务中最多保留 5,000 个序列。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+抓取到的名称就是把指标名称中的每个 `.` 换成 `_`。计数器以 `_total` 结尾，直方图是 `_bucket`、`_sum` 和 `_count`，并且名称中不含单位：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每个指标的属性就是它的标签，同样把 `.` 换成 `_`。`target_info` 保存服务自身的属性，例如 `service_name`。无论指标时间性如何设置，计数器和直方图都是累计值。与 OTLP 导出一样，每个指标在每个服务中最多保留 5,000 个序列。超出的部分会计入另外一个序列 `otel_metric_overflow="true"`（通过 OTLP 时为 `otel.metric.overflow`），因此总数仍然正确。无论有没有导出器，服务都会把这些序列保存在内存中，直到它重启。
 
 该端口从不公开。Helm chart 通过每个工作负载自己的 ClusterIP Service `<release>-<workload>-metrics` 提供它，任何 ingress、Gateway 路由或 LoadBalancer 都不会暴露它。Docker Compose 不会为它发布任何端口。
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime 记录的关于自身的每个指标，按测量对象分类。名称采用 OpenTelemetry 的命名；被抓取时，`.` 会变成 `_`，如 [Prometheus 和 Grafana](#prometheus-和-grafana) 中所述。计数器只增不减：请读取它的速率。直方图把值计入各个桶中：请读取它的百分位数。仪表和增减计数器表示当前的值；在 Prometheus 的格式中，增减计数器就是仪表。
 
-每个属性只取少数几个值之一，例如队列的名称或路由的模式，从不包含某个人或某条记录。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它会写出项目和丢弃过滤器），以及通知指标（它们会写出自定义渠道）。每个指标还带有服务自身的属性：`service.name`，在 Kubernetes 上还有它的 Pod、命名空间和节点。
+每个属性只取少数几个值之一，例如队列的名称或路由的模式，从不包含某个人或某条记录。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它会写出项目和丢弃过滤器），以及通知指标（它们会写出自定义渠道）。当 `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` 为 `true` 时，工作流运行的指标也会写出工作流，因此包含此 OneUptime 上每个项目的工作流名称，每个工作流各有一个序列。每个指标还带有服务自身的属性：`service.name`，在 Kubernetes 上还有它的 Pod、命名空间和节点。
 
 指标在 OneUptime 首次记录它之后才会出现：探测器的指标只出现在探测器中，任务的指标在有任务运行之后才出现。
 
@@ -342,7 +343,7 @@ OneUptime 记录的关于自身的每个指标，按测量对象分类。名称�
 
 ### HTTP 请求
 
-OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
+OneUptime 服务器应答的每个请求，以及它向其他服务器发出的每个请求。`http.route` 是路由的模式，例如 `/api/monitor/:id`，没有任何路由接收的请求则为 `unmatched`：从不是地址本身。 `http.request.method` 是 HTTP 的方法之一，或者是 `_OTHER`。
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ OneUptime 为其项目接收的日志、指标、追踪等。`telemetry.signal` 
 
 | 指标 | 类型 | 单位 | 属性 | 测量内容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | 计数器 | `1` | `outcome`、`mode` | 工作流运行，按 `outcome` 和 `mode` 区分 |
-| `oneuptime.workflow.run.duration` | 直方图 | `ms` | `outcome`、`mode` | 每次运行所用的时间 |
+| `oneuptime.workflow.run.count` | 计数器 | `1` | `outcome`、`mode`、`workflow.id`、`workflow.name` | 工作流运行，按 `outcome` 和 `mode` 区分，[开启](#设置) 后也按工作流区分 |
+| `oneuptime.workflow.run.duration` | 直方图 | `ms` | `outcome`、`mode`、`workflow.id`、`workflow.name` | 每次运行所用的时间 |
 | `oneuptime.workflow.component.count` | 计数器 | `1` | `workflow.component.id`、`outcome` | 已运行的工作流组件，按 `workflow.component.id` 和 `outcome` 区分 |
 | `oneuptime.workflow.component.duration` | 直方图 | `ms` | `workflow.component.id`、`outcome` | 每个所用的时间 |
 | `oneuptime.runbook.execution.count` | 计数器 | `1` | `outcome` | 运行手册运行，按 `outcome` 区分 |

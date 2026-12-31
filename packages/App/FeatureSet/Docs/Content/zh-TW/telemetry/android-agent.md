@@ -50,7 +50,7 @@ flowchart TB
 
 在藍圖中，開啟代理程式的 **Managed Configuration** ，貼上它的設定。使用 Esper Agent 8.00.0764 或更新版本時，Esper 會在每台裝置上填入預留位置：
 
-```json title="Managed configuration"
+```json title="受管設定"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

@@ -101,7 +101,7 @@ export const getStatusPageDescriptionHelp: (
  * somebody opened without one - "Incident created by [Maya Chen](<their
  * page>)", "Incident created by @maya on Slack.", and nothing else
  * (Common/Utils/Incident/WhoOpenedItRootCause). It says who opened it -
- * which the stat bar's Declared / Created tile already says - not why it
+ * which the header already says under the first state - not why it
  * happened, so the card reads it as no root cause yet. The Root Cause page
  * still shows it as stored. New records are not given one.
  */

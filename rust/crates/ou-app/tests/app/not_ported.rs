@@ -186,10 +186,6 @@ const PORTED_OUTSIDE_THE_HOOKS: &[(&str, &str)] = &[
         "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
     ),
     (
-        "UserTwoFactorBackupCode",
-        "ou-domain-core users: the only writer sets the user and hash and never marks codes used",
-    ),
-    (
         "WebhookLog",
         "ou-db-pg record_privacy hides private records; only the server writes logs and fits their columns",
     ),

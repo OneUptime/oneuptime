@@ -11,7 +11,7 @@ Fällt eine Datenbank aus, können zwanzig Monitore innerhalb von Minuten zwanzi
 
 ## So funktioniert das Gruppieren
 
-Das Gruppieren läuft einmal für jede neue Warnung, direkt nachdem ihre Bereitschaftsrichtlinien gelaufen sind. Die Warnung wird mit Ihren aktivierten Gruppierungsregeln abgeglichen, von oben nach unten in der Liste, und die erste Regel, die auf sie zutrifft, bestimmt ihre Episode. Eine Warnung, auf die keine Regel zutrifft, bleibt für sich.
+Das Gruppieren läuft einmal für jede neue Warnung, direkt bevor ihre Bereitschaftsrichtlinien laufen. Die Warnung wird mit Ihren aktivierten Gruppierungsregeln abgeglichen, von oben nach unten in der Liste, und die erste Regel, die auf sie zutrifft, bestimmt ihre Episode. Eine Warnung, auf die keine Regel zutrifft, bleibt für sich.
 
 ```mermaid title="Wohin eine neue Warnung geht"
 flowchart TB
@@ -188,7 +188,7 @@ Eine Episode, die Sie erstellen, hat keine Gruppierungsregel, deshalb zeigt die 
 | **Entwickler** | **Terraform**, **Crossplane**, **API**, **CLI**, **KI-Assistenten** |
 | **Erweitert** | **Audit-Protokolle**, **Episode löschen** |
 
-**Entwickler** und **Erweitert** sind zunächst eingeklappt. In der **Übersicht** nennt die Kopfzeile die **Eigentümer** der Episode, Teams zuerst, und die erste Kachel, **Erstellt**, sagt, wann die Episode entstand – **Automatisch**, wenn eine Gruppierungsregel sie eröffnet hat. Die Karte **Hergang** führt die Seite an – die Beschreibung der Episode und ihre **Grundursache** –, dann folgen **Warnungen in dieser Episode** und der **Episoden-Feed**, neben der Karte **Episodendetails**: Nummer, Status, Schweregrad, Anzahl der Warnungen, Gruppierungsregel und Bereitschaftsrichtlinien. Ihr Kopfbereich hat **Bestätigen** und **Beheben**, und **Episode verschieben nach** im Menü **⋯**.
+**Entwickler** und **Erweitert** sind zunächst eingeklappt. In der **Übersicht** nennt die Kopfzeile die **Eigentümer** der Episode, Teams zuerst, und sagt unter jedem Ihrer Status, wann die Episode ihn erreicht hat und durch wen – **Automatisch** unter dem ersten, wenn eine Gruppierungsregel sie eröffnet hat. Die Karte **Hergang** führt die Seite an – die Beschreibung der Episode und ihre **Grundursache** –, dann folgen **Warnungen in dieser Episode** und der **Episoden-Feed**, neben der Karte **Episodendetails**: Nummer, Anzahl der Warnungen, Gruppierungsregel und Bereitschaftsrichtlinien. Ihr Kopfbereich hat **Bestätigen** und **Beheben**, und **Als {{state}} markieren** für Ihre eigenen Status, wie der einer Warnung.
 
 Die Seite **Grundursache** zeigt neben der Grundursache die Metriken hinter der Episode: die ihrer ersten Warnung, der am frühesten erstellten, so wie die Telemetriekarte ihrer **Übersicht** sie zeigt, rund um den Beginn der Episode und mit ihren Zeitpunkten markiert, sodass Sie sie über jeden Zeitraum rund um die Episode lesen können, während Sie festhalten, warum sie eingetreten ist. Hat diese Warnung keine Momentaufnahme einer Metrikprüfung behalten (etwa eine, die von Hand für einen Metrik-Monitor erstellt wurde), zeigt die Seite die Metriken dieses Monitors so, wie der Monitor sie jetzt liest, und sagt das.
 

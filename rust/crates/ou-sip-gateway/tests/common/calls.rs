@@ -46,7 +46,7 @@ pub fn inbound_config(webhook: String, people: &People, voice: &Voice) -> SipInb
         listen_port: 0,
         transport: SipInboundTransportMode::Udp,
         local_ip: Some("127.0.0.1".to_string()),
-        allowed_ips: Vec::new(),
+        allowed_ips: vec!["127.0.0.1".to_string()],
         incoming_call_webhook_url: webhook,
         gateway_secret: Some(SECRET.to_string()),
         outbound_sip: Some(SipEndpointConfig {
@@ -62,12 +62,6 @@ pub fn inbound_config(webhook: String, people: &People, voice: &Voice) -> SipInb
         frame_interval_ms: Some(5.0),
         tts: Arc::clone(&voice.tts),
     }
-}
-
-/// A port nobody listens on.
-pub async fn closed_port() -> Result<u16, TestError> {
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    Ok(listener.local_addr()?.port())
 }
 
 /// A voice that writes down what it says.

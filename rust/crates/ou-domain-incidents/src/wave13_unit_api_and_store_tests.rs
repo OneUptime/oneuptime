@@ -19,8 +19,9 @@ use crate::paging_feed::run_text::{
 use crate::paging_feed::text::DirectPagePager;
 use crate::policy_runs::in_flight::{keep_level_in_flight, LevelInFlight};
 use crate::schedule_math::{
-    DailyRestriction, LayerConfig, LayerInput, RestrictionTimes, RestrictionType, RotationInterval,
-    RotationUnit, ScheduleLayersState, ScheduleResolution, UserOverrideRecord, WallClockTime,
+    DailyRestriction, LayerConfig, LayerInput, OverrideContext, RestrictionTimes, RestrictionType,
+    RotationInterval, RotationUnit, ScheduleLayersState, ScheduleResolution, UserOverrideRecord,
+    WallClockTime,
 };
 use crate::setup_health::schedule::{coverage_state, CoverageStatus, Shift};
 use crate::state::{
@@ -802,7 +803,13 @@ async fn wave13_escalation_direct_page_default_store_and_pure_helpers() -> TestR
         users: vec![u1.clone()],
         holidays: Vec::new(),
     };
-    let snap = ScheduleResolution::roster_snapshot(&[far_layer], &[], None, true, now);
+    let snap = ScheduleResolution::roster_snapshot(
+        &[far_layer],
+        &[],
+        OverrideContext::default(),
+        true,
+        now,
+    );
     assert!(snap.current_user_id.is_none());
 
     // 7. fire_drill.rs:663-671 — monitor alert step with NO alertSeverityId and NO default_alert_severity_id!
@@ -969,8 +976,10 @@ async fn wave13_oncall_and_incidents_api_routes_and_link_pages() -> TestResult {
                 override_user_id: u2.clone(),
                 route_alerts_to_user_id: Some(u1.clone()),
                 on_call_duty_policy_id: Some(policy_id.clone()),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: now - Duration::hours(1),
                 ends_at: now + Duration::hours(4),
+                cover_is_no_member: false,
             },
         })
         .await?;

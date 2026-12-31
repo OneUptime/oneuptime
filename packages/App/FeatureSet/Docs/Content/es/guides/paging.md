@@ -27,7 +27,7 @@ Tu servidor debe poder enviar correos, SMS y llamadas. Su administrador principa
 :::steps
 ### Abrir la configuración guiada
 
-![Inicio pregunta «¿Qué quieres hacer primero?», con «Avisar a la persona adecuada cuando algo falle» marcado](screen:home-goal-paging)
+![El objetivo «Avisar a la persona adecuada cuando algo falle» en Inicio, marcado](screen:home-goal-paging)
 
 En la página **Inicio** de tu proyecto, haz clic en **Configura una política de guardia**, en la lista **Te damos la bienvenida a OneUptime 👋**. La página de inicio de un proyecto nuevo empieza preguntando **¿Qué quieres hacer primero?**: marca **Avisar a la persona adecuada cuando algo falle** y haz clic en **Continuar**. Si el paso no aparece o ya está hecho, pulsa `Ctrl+K` (`Cmd+K` en un Mac), escribe `get paged` y elige **Avisar a la persona adecuada cuando algo falle**. En **Guardia**, **Configuración guiada** también la abre.
 
@@ -57,7 +57,7 @@ En **¿A quién se avisa primero?**, ya estás en **Avisados primero**. Haz clic
 
 ![El paso «¿Y si nadie responde?», con «Guardar y continuar» resaltado](screen:paging-no-answer)
 
-En **¿Y si nadie responde?**, mantén **Avisar a otra persona**, elige a quién en **Avisados después** y deja **Minutos de espera** en `30` o cámbialo. Haz clic en **Guardar y continuar**. En el plan Free, el paso ofrece en su lugar **Volver a avisar a las mismas personas**, con **Veces que se vuelve a avisar** en `2`.
+En **¿Y si nadie responde?**, mantén **Avisar a otra persona**, deja **Minutos de espera** en `30` o cámbialo y elige a quién en **Avisados después**. Haz clic en **Guardar y continuar**. En el plan Free, el paso ofrece en su lugar **Volver a avisar a las mismas personas**, con **Veces que se vuelve a avisar** en `2`.
 
 ### Enviar un aviso de prueba
 

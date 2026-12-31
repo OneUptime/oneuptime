@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` invita Alice via email, come fa un invito dal pannello. OneUptime le crea un account se non ne ha uno. `has_accepted_invitation` resta `false` finché non accetta, e il fatto che accetti non è un cambiamento nel plan. Chi è già nel progetto entra subito in un nuovo team.
+`terraform apply` invita Alice via email, come fa un invito dal pannello. OneUptime le crea un account se non ne ha uno. `has_accepted_invitation` resta `false` finché non accetta, e il fatto che accetti non è un cambiamento nel plan. Chi è già nel progetto entra subito in un nuovo team, come chiunque su un server self-hosted che [aggiunge persone senza invito](/docs/permissions/inviting-people#aggiungere-persone-senza-invito).
 
 Per mettere in reperibilità qualcuno che questa configurazione invita, o renderlo proprietario, fai riferimento alla sua appartenenza con `user_id = oneuptime_team_member.<name>.user_id`: così Terraform lo invita prima di indicarlo altrove. Un indirizzo che nessuno nel progetto ha è un avviso nel plan e un errore nell'apply.
 
@@ -118,7 +118,7 @@ data "oneuptime_team_member" "alice" {
 
 ## Far uscire qualcuno
 
-Rimuovi le appartenenze della persona dalla tua configurazione e applicala. Uscita dal suo ultimo team del progetto, è uscita dal progetto, e OneUptime la toglie da ogni calendario di reperibilità, regola di escalation e sostituzione, e da ciò di cui è proprietaria: da tutto, tranne gli incidenti, gli avvisi e gli eventi di manutenzione conclusi. Rimuovi nella stessa modifica i blocchi che la indicano, o il plan successivo li ricrea per qualcuno che non è più nel progetto.
+Rimuovi le appartenenze della persona dalla tua configurazione e applicala. Uscita dal suo ultimo team del progetto, è uscita dal progetto, e OneUptime la toglie da ogni pianificazione di reperibilità, regola di escalation e sostituzione, e da ciò di cui è proprietaria: da tutto, tranne gli incidenti, gli avvisi e gli eventi di manutenzione conclusi. Rimuovi nella stessa modifica i blocchi che la indicano, o il plan successivo li ricrea per qualcuno che non è più nel progetto.
 
 Il suo account OneUptime resta suo: lascia solo il progetto. Un team che deve tenere un membro non lascia andare l'ultimo che ha accettato.
 
@@ -132,7 +132,7 @@ terraform import oneuptime_team_member.alice 6b1d1c2e-4f3a-4b5c-8d6e-7f8091a2b3c
 
 L'indirizzo resta come lo hai scritto, quindi scrivilo come nella tua configurazione. Anche l'ID dell'appartenenza la importa, e allora l'indirizzo viene letto da OneUptime, in minuscolo.
 
-I proprietari e le righe di reperibilità si importano allo stesso modo, tramite ciò a cui appartengono. Il proprietario di un monitor prende l'ID del monitor e l'indirizzo della persona. Una riga che nomina un team o un calendario, come un team proprietario o il team che una regola di escalation avvisa, prende entrambi gli ID:
+I proprietari e le righe di reperibilità si importano allo stesso modo, tramite ciò a cui appartengono. Il proprietario di un monitor prende l'ID del monitor e l'indirizzo della persona. Una riga che nomina un team o una pianificazione, come un team proprietario o il team che una regola di escalation avvisa, prende entrambi gli ID:
 
 ```bash
 terraform import oneuptime_monitor_user_owner.api 68a1b2c3-d4e5-4f6a-8b9c-0d1e2f3a4b01/bob@example.com

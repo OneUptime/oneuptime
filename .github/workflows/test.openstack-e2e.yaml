@@ -239,7 +239,7 @@ jobs:
           # Third parties' images through mirror.gcr.io, OneUptime's from where they are published.
           bash ./Scripts/GHA/pull_compose_images.sh "Pulling the rest of the stack's images" -f docker-compose.yml -- $services
           # The browser that looks at the real pages, at the Playwright packages/E2E locks.
-          retry_registry_read "Pulling the browser's image" docker pull mcr.microsoft.com/playwright:v1.63.0-noble
+          retry_registry_read "Pulling the browser's image" docker pull mcr.microsoft.com/playwright:v1.66.1-noble
           df -h /
 
       # esbuild, for what prints a real alert template's monitor steps.
@@ -332,7 +332,7 @@ jobs:
           OUTPUT_DIR: ${{ runner.temp }}/recording
           ONEUPTIME_URL: http://localhost:8880
           OS_CLOUD: devstack-admin
-          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.63.0-noble
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.66.1-noble
           WHOLE_PATH_PARTS: ${{ inputs.whole_path_parts }}
         run: python3 -I Tests/Ops/openstack-e2e/whole-path.py
 
@@ -425,7 +425,7 @@ jobs:
           # Third parties' images through mirror.gcr.io, OneUptime's from where they are published.
           bash ./Scripts/GHA/pull_compose_images.sh "Pulling the rest of the stack's images" -f docker-compose.yml -- $services
           # The browser that looks at the real pages, at the Playwright packages/E2E locks.
-          retry_registry_read "Pulling the browser's image" docker pull mcr.microsoft.com/playwright:v1.63.0-noble
+          retry_registry_read "Pulling the browser's image" docker pull mcr.microsoft.com/playwright:v1.66.1-noble
           df -h /
 
       # esbuild, for what prints a real alert template's monitor steps.
@@ -520,7 +520,7 @@ jobs:
           OUTPUT_DIR: ${{ runner.temp }}/recording
           ONEUPTIME_URL: http://localhost:8880
           OS_CLOUD: devstack-admin
-          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.63.0-noble
+          PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.66.1-noble
         run: python3 -I Tests/Ops/openstack-e2e/status-pages-live.py
 
       - name: Keep what the containers said
@@ -944,7 +944,9 @@ jobs:
           node-version: 26
 
       - name: Setup Rust toolchain for oneuptime-agent
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo registry and target
         uses: actions/cache@v4

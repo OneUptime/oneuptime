@@ -50,7 +50,7 @@ sequenceDiagram
 
 ### 检查条件
 
-监视器一开始有两个条件：脚本失败时变为离线并宣布一个事件，没有失败时变为在线。你可以修改它们或添加自己的条件（参见[条件](#条件)），然后点击 **下一步**。
+监视器一开始有两个条件：脚本失败时变为离线并声明一个事件，没有失败时变为在线。你可以修改它们或添加自己的条件（参见[条件](#条件)），然后点击 **下一步**。
 
 ### 选择探测器并创建
 
@@ -61,7 +61,7 @@ sequenceDiagram
 
 脚本是一个 `async` 函数的函数体：你可以在顶层使用 `await`，用 `return` 返回结果，用 `throw` 让检查失败。下面的示例先登录，再用拿到的令牌调用一个端点，如果响应不符合预期就失败：
 
-```javascript title="Custom code monitor script"
+```javascript title="自定义代码监控脚本"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

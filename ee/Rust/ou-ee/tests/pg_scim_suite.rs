@@ -20,6 +20,7 @@ use chrono::{Duration as ChronoDuration, Utc};
 use http_body_util::BodyExt;
 use identity::{tenant, Header, Identities};
 use ou_auth::crypto_tokens::TokenSigningKey;
+use ou_auth::default_notification_settings::DEFAULT_NOTIFICATION_SETTING_EVENTS;
 use ou_db_pg::testing::ToldWorkflows;
 use ou_db_pg::{DbError, HookContext, ModelHooks, OnUpdate, UpdateBy};
 use ou_domain_core::account_emails::{
@@ -1838,7 +1839,10 @@ async fn pg_scim_cloud_distinguishes_pending_invitations_from_accepted_members()
     .bind(user_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(notif_count, 55);
+    assert_eq!(
+        usize::try_from(notif_count)?,
+        DEFAULT_NOTIFICATION_SETTING_EVENTS.len()
+    );
 
     assert_eq!(
         send(

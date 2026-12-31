@@ -21,8 +21,10 @@ export interface MaterializedShiftOverride {
   originalUserName: string;
   overrideStartsAt: Date;
   overrideEndsAt: Date;
-  // Absent for a global override; set when the override is policy-scoped.
+  // Set when the override is on one on-call policy; absent otherwise.
   onCallDutyPolicyId?: string;
+  // Set when it is on the shift's schedule alone; with neither, it is global.
+  onCallDutyPolicyScheduleId?: string;
   /*
    * True when nobody was named to cover: the original user is skipped, and
    * the rotation gave the shift to the next person who is not away. Absent
@@ -86,6 +88,7 @@ export interface MaterializedShiftOverrideJson {
   overrideStartsAt: string;
   overrideEndsAt: string;
   onCallDutyPolicyId?: string;
+  onCallDutyPolicyScheduleId?: string;
   isSkip?: boolean;
 }
 
@@ -158,6 +161,11 @@ export default class MaterializedShiftUtil {
         override.onCallDutyPolicyId = shift.override.onCallDutyPolicyId;
       }
 
+      if (shift.override.onCallDutyPolicyScheduleId !== undefined) {
+        override.onCallDutyPolicyScheduleId =
+          shift.override.onCallDutyPolicyScheduleId;
+      }
+
       if (shift.override.isSkip) {
         override.isSkip = true;
       }
@@ -220,6 +228,11 @@ export default class MaterializedShiftUtil {
 
       if (json.override.onCallDutyPolicyId !== undefined) {
         override.onCallDutyPolicyId = json.override.onCallDutyPolicyId;
+      }
+
+      if (json.override.onCallDutyPolicyScheduleId !== undefined) {
+        override.onCallDutyPolicyScheduleId =
+          json.override.onCallDutyPolicyScheduleId;
       }
 
       if (json.override.isSkip === true) {

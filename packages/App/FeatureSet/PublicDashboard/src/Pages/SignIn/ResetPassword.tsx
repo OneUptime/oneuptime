@@ -26,6 +26,7 @@ import Icon, { IconType, ThickProp } from "Common/UI/Components/Icon/Icon";
 import Link from "Common/UI/Components/Link/Link";
 import { getNewPasswordFields } from "Common/UI/Components/PasswordRequirements/NewPasswordFields";
 import Navigation from "Common/UI/Utils/Navigation";
+import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {
@@ -72,9 +73,12 @@ const ResetPasswordPage: FunctionComponent<ComponentProps> = (
     return translator.translateText(text) || text;
   };
   const dashboardId: ObjectID | null = PublicDashboardUtil.getDashboardId();
-  const token: string = getResetPasswordToken(
-    Navigation.getCurrentPath().toString(),
-  );
+  const [token] = useState<string>((): string => {
+    return (
+      SensitiveUrlToken.read() ||
+      getResetPasswordToken(Navigation.getCurrentPath().toString())
+    );
+  });
   const passwordRequirementsId: string = useId();
   const headingRef: React.RefObject<HTMLHeadingElement> =
     useRef<HTMLHeadingElement>(null);
@@ -127,6 +131,7 @@ const ResetPasswordPage: FunctionComponent<ComponentProps> = (
         token,
         password,
       });
+      SensitiveUrlToken.clear();
       setIsDone(true);
     } catch (err) {
       setFormError(API.getFriendlyMessage(err));

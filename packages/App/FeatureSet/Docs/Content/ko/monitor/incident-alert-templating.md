@@ -55,13 +55,13 @@ flowchart TB
 
 자리표시자는 이중 중괄호로 감싼 변수 이름입니다. 인시던트가 생성되면 OneUptime이 이를 변수의 값으로 바꾸고, 주변 텍스트는 작성한 그대로 둡니다.
 
-```text title="Title template"
+```text title="제목 템플릿"
 {{monitorName}} returned {{responseStatusCode}} in {{responseTimeInMs}} ms
 ```
 
 모니터 이름이 `Checkout API`, 응답 상태 코드가 `502`, 응답 시간이 `842` 밀리초라면 인시던트 제목은 다음과 같습니다.
 
-```text title="Title as created"
+```text title="만들어진 제목"
 Checkout API returned 502 in 842 ms
 ```
 
@@ -103,7 +103,7 @@ Checkout API returned 502 in 842 ms
 
 `{{#each path}}` 는 `{{/each}}` 까지의 텍스트를 `path` 에 있는 목록의 항목마다 한 번씩 반복합니다.
 
-```text title="Loop syntax"
+```text title="반복 구문"
 {{#each arrayPath}}
   ...text with {{field}} placeholders for each item...
 {{/each}}
@@ -119,7 +119,7 @@ Checkout API returned 502 in 842 ms
 
 예를 들어 다음 알림 통지를 받는 [수신 요청 모니터](/docs/monitor/incoming-request-monitor)가
 
-```json title="Request body"
+```json title="요청 본문"
 {
   "receiver": "payments",
   "alerts": [
@@ -131,7 +131,7 @@ Checkout API returned 502 in 842 ms
 
 다음 설명 템플릿을 가지고 있으면
 
-```text title="Description template"
+```text title="설명 템플릿"
 Alerts for {{requestBody.receiver}}:
 {{#each requestBody.alerts}}
 - {{@index}}: {{labels.alertname}} ({{status}})
@@ -140,7 +140,7 @@ Alerts for {{requestBody.receiver}}:
 
 생성되는 인시던트의 설명은 아래와 같습니다. 각 항목은 앞뒤 줄바꿈을 유지하므로 항목 사이에 빈 줄이 들어가지만, 설명은 여전히 하나의 목록으로 표시됩니다.
 
-```text title="Description as created"
+```text title="만들어진 설명"
 Alerts for payments:
 
 - 0: HighLatency (firing)
@@ -355,7 +355,7 @@ Alerts for payments:
 
 `screenshots` 의 각 항목은 스크립트가 찍은 스크린샷으로, 스크립트가 붙인 이름(`screenshots["login-page"] = await page.screenshot()`) 아래에 base64 텍스트로 들어 있습니다. 인시던트나 경고의 설명 또는 해결 노트에 표시하려면 이미지로 감싸세요.
 
-```text title="Description template"
+```text title="설명 템플릿"
 {{syntheticResponses[0].scriptError}}
 
 ![Login page](data:image/png;base64,{{syntheticResponses[0].screenshots.login-page}})
@@ -373,7 +373,7 @@ Alerts for payments:
 
 실패한 모든 실행의 스크린샷을 표시하려면 이미지를 반복 안에 넣으세요. 여기서 스크립트는 각 스크린샷을 `screenshots["failure"]` 로 저장합니다.
 
-```text title="Description template"
+```text title="설명 템플릿"
 ### What the page looked like
 {{#each syntheticResponses}}
 **{{browserType}} / {{screenSizeType}}**: {{scriptError}}
@@ -393,38 +393,38 @@ Alerts for payments:
 | `logMessages` | 스크립트가 `console.log` 로 기록한 내용. | `Array<string>` |
 | `failureCause` | 검사가 실패했을 때 그 이유. | `string` |
 
-### 네트워크 장치 모니터
+### 네트워크 디바이스 모니터
 
 | 변수 | 담긴 내용 | 유형 |
 | --- | --- | --- |
-| `isOnline` | ping **또는** SNMP로 장치에 닿을 수 있는지 여부. 폴링할 때마다 설정됩니다. | `boolean` |
+| `isOnline` | ping **또는** SNMP로 디바이스에 닿을 수 있는지 여부. 폴링할 때마다 설정됩니다. | `boolean` |
 | `responseTimeInMs` | SNMP **워크** 의 응답 시간(밀리초). ping 왕복 시간이 아닙니다. | `number` |
 | `failureCause` | SNMP 워크가 실패했을 때 그 이유. | `string` |
 | `isTimeout` | SNMP 워크가 시간 초과되었는지 여부. | `boolean` |
 | `oidResponses` | 조회한 OID. 각각 `{oid, name, value, type}` 형식입니다. | `Array<Object>` |
 | `{{OID_NAME}}` | 이름이 있는 OID의 값을 이름으로(`{{sysUpTime}}` 처럼). | `string` 또는 `number` |
-| `sysName` | SNMP 시스템 그룹에서 가져온 장치 이름. | `string` |
-| `sysDescr` | SNMP 시스템 그룹에서 가져온 장치 설명. | `string` |
-| `sysObjectId` | 공급업체가 등록한 엔터프라이즈 OID로, 장치의 지문입니다. | `string` |
-| `sysLocation` | SNMP 시스템 그룹에서 가져온 장치 위치. | `string` |
+| `sysName` | SNMP 시스템 그룹에서 가져온 디바이스 이름. | `string` |
+| `sysDescr` | SNMP 시스템 그룹에서 가져온 디바이스 설명. | `string` |
+| `sysObjectId` | 공급업체가 등록한 엔터프라이즈 OID로, 디바이스의 지문입니다. | `string` |
+| `sysLocation` | SNMP 시스템 그룹에서 가져온 디바이스 위치. | `string` |
 | `downInterfaces` | 관리상으로는 켜져 있지만 동작상으로는 꺼진 인터페이스. 각각 `{name, alias, interfaceIndex}` 형식이며, 인터페이스 모니터링이 필요합니다. | `Array<Object>` |
 | `interfacesTotal` | 워크한 인터페이스의 수. | `number` |
 | `interfacesUp` | 관리상으로도 동작상으로도 켜진 인터페이스. | `number` |
 | `interfacesDown` | 관리상으로는 켜져 있지만 동작상으로는 꺼진 인터페이스. | `number` |
 | `interfaceWalkFailure` | 인터페이스 워크가 실패했을 때의 오류. | `string` |
-| `tables` | 키별 장치의 SNMP 테이블. 각 테이블의 `rowCount`, `rows`, `unhealthyRowCount`, `unhealthyRows` 를 `{{tables.ipsec_tunnels.unhealthyRowCount}}` 처럼 읽습니다. | `Object` |
+| `tables` | 키별 디바이스의 SNMP 테이블. 각 테이블의 `rowCount`, `rows`, `unhealthyRowCount`, `unhealthyRows` 를 `{{tables.ipsec_tunnels.unhealthyRowCount}}` 처럼 읽습니다. | `Object` |
 | `snmpTable` | 행별 경고가 다루는 SNMP 테이블. | `string` |
 | `snmpTableRow` | 행별 경고가 다루는 행(터널, 무선, 이웃 등). | `string` |
 | `trapOid` | 트랩의 OID. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
 | `trapSourceIp` | 트랩을 보낸 주소. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
 | `trapVarbinds` | 트랩의 varbind. 각각 `{oid, value}` 형식입니다. SNMP 트랩이 검사를 트리거했을 때만. | `Array<Object>` |
-| `trapInterface` | 트랩이 다루는 인터페이스. 트랩이 담은 이름, 없으면 장치의 마지막 워크가 해당 인덱스에 기록한 이름. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
+| `trapInterface` | 트랩이 다루는 인터페이스. 트랩이 담은 이름, 없으면 디바이스의 마지막 워크가 해당 인덱스에 기록한 이름. SNMP 트랩이 검사를 트리거했을 때만. | `string` |
 | `trapAlarmCounter` | RMON 경보 트랩(MDS 포트 모니터 경보)에서 임계값을 넘은 카운터. 다른 트랩에서는 비어 있음. | `string` |
 | `trapAlarmDirection` | RMON 경보 트랩에서 `rising` 또는 `falling`. 다른 트랩에서는 비어 있음. | `string` |
 | `trapAlarmValue` | RMON 경보 트랩에서 임계값을 넘었을 때의 카운터 값. 다른 트랩에서는 비어 있음. | `string` |
 | `trapAlarmThreshold` | RMON 경보 트랩에서 카운터가 넘은 임계값. 다른 트랩에서는 비어 있음. | `string` |
 
-네트워크 장치는 폴링할 때마다 ping을 받고, 자격 증명이 있을 때만 SNMP로 워크됩니다. 그래서 **ping만 되는 장치가 채우는 위 변수는 `isOnline` 뿐입니다**. 나머지는 모두 SNMP 워크에서 오므로, 워크가 없으면 작성한 그대로 남습니다. 자격 증명이 없는 장치에도 쓰일 수 있는 템플릿에서는 `{{isOnline}}` 과 장치 이름을 앞에 두세요. 폴링 종류마다 무엇을 수집하는지는 [네트워크 장치 모니터](/docs/monitor/network-device-monitor#폴링이-실제로-하는-일)를 참고하세요.
+네트워크 디바이스는 폴링할 때마다 ping을 받고, 자격 증명이 있을 때만 SNMP로 워크됩니다. 그래서 **ping만 되는 디바이스가 채우는 위 변수는 `isOnline` 뿐입니다**. 나머지는 모두 SNMP 워크에서 오므로, 워크가 없으면 작성한 그대로 남습니다. 자격 증명이 없는 디바이스에도 쓰일 수 있는 템플릿에서는 `{{isOnline}}` 과 디바이스 이름을 앞에 두세요. 폴링 종류마다 무엇을 수집하는지는 [네트워크 디바이스 모니터](/docs/monitor/network-device-monitor#폴링이-실제로-하는-일)를 참고하세요.
 
 ### 데이터베이스 상태 모니터
 
@@ -495,11 +495,11 @@ Logs, Traces, 보안 이벤트, AI / LLM, SQL 쿼리 모니터에는 고유한 �
 
 ### 느린 API
 
-```text title="Title"
+```text title="제목"
 {{monitorName}} is slow: {{responseTimeInMs}} ms
 ```
 
-```text title="Description"
+```text title="설명"
 ### API error
 Status: **{{responseStatusCode}}**
 Latency: **{{responseTimeInMs}} ms**
@@ -508,13 +508,13 @@ Message: `{{responseBody.error.message}}`
 
 ### 곧 만료되는 인증서
 
-```text title="Title"
+```text title="제목"
 Certificate for {{commonName}} expires {{expiresAt}}
 ```
 
 ### 공간이 부족해지는 서버
 
-```text title="Description"
+```text title="설명"
 ### {{hostname}}
 CPU: **{{cpuUsagePercent}}%**
 Memory: **{{memoryUsagePercent}}%**
@@ -532,7 +532,7 @@ Memory: **{{memoryUsagePercent}}%**
 
 ### 실패한 Ping, IP, 포트 검사
 
-```text title="Description"
+```text title="설명"
 {{monitorName}} could not be reached: {{failureCause}}
 Timed out: {{isTimeout}}
 Response time: {{responseTimeInMs}} ms
@@ -540,7 +540,7 @@ Response time: {{responseTimeInMs}} ms
 
 ### 합성 모니터의 모든 실행
 
-```text title="Description"
+```text title="설명"
 ### Synthetic monitor results
 {{#each syntheticResponses}}
 - **{{browserType}} / {{screenSizeType}}**: {{result}} in {{executionTimeInMs}} ms
@@ -551,20 +551,20 @@ Response time: {{responseTimeInMs}} ms
 
 ### 사용자 지정 코드 검사
 
-```text title="Description"
+```text title="설명"
 The script ran for {{executionTimeInMs}} ms and returned {{result}}.
 Last log line: {{logMessages[last]}}
 ```
 
-### 네트워크 장치
+### 네트워크 디바이스
 
-이 예시는 장치에 SNMP 자격 증명이 있다고 가정합니다. ping만 되는 장치에서는 `{{isOnline}}` 을 제외한 모든 것이 작성한 그대로 남습니다.
+이 예시는 디바이스에 SNMP 자격 증명이 있다고 가정합니다. ping만 되는 디바이스에서는 `{{isOnline}}` 을 제외한 모든 것이 작성한 그대로 남습니다.
 
-```text title="Title"
+```text title="제목"
 {{sysName}}: {{interfacesDown}} interfaces down
 ```
 
-```text title="Description"
+```text title="설명"
 ### {{sysName}} ({{sysLocation}})
 Online: {{isOnline}}
 SNMP walk: {{responseTimeInMs}} ms
@@ -576,11 +576,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### 서비스의 예외
 
-```text title="Title"
+```text title="제목"
 {{exceptions[0].type}} in {{exceptions[0].serviceName}}: {{exceptions[0].message}}
 ```
 
-```text title="Description"
+```text title="설명"
 {{exceptionCount}} exceptions in the window. The most frequent:
 {{#each exceptions}}
 - {{type}} in {{serviceName}} ({{environment}}), {{occurrenceCount}} times: {{message}} [Open in OneUptime]({{url}})
@@ -589,11 +589,11 @@ SNMP walk: {{responseTimeInMs}} ms
 
 ### Alertmanager 또는 Grafana 경고
 
-```text title="Title"
+```text title="제목"
 [{{requestBody.status}}] {{requestBody.receiver}}
 ```
 
-```text title="Description"
+```text title="설명"
 ### Alerts from {{requestBody.receiver}}
 {{#each requestBody.alerts}}
 **Alert {{@index}}**: {{labels.alertname}}

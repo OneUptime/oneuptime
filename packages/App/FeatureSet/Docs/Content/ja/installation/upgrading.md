@@ -57,7 +57,7 @@ PostgreSQL をバックアップし、ClickHouse のテレメトリが必要な�
 git checkout release
 npm run update
 ```
-`npm run update` は、既存の設定を変更せずに新しい設定を `config.env` に追加します。追加する設定はそれぞれ、それを説明する `config.example.env` のコメントの下に置かれ、その名前が表示されます。新しいイメージを取得して新しいリリースを起動します。実行中のリリースは、新しいリリースの準備ができるまで応答し続けます。実行中のバージョンを確認した後で、このフォルダーのファイルも更新します。更新がメジャーバージョンを飛ばすことになる場合は、何かを変更する前に止まり、各メジャーバージョンを順に適用するコマンドを表示します。取得に失敗したときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに新しいリリースのものです。Docker がイメージを取得できるようになったら、`npm run update` をもう一度実行してください。 On releases before 18.1.0, `npm run update` did not check for skipped major versions (and before 14.0.89 it ran `git pull` and started the newest release without merging `config.env`), so run `git pull` first to use the new release's check and upgrade one major version at a time.
+`npm run update` は、既存の設定を変更せずに新しい設定を `config.env` に追加します。追加する設定はそれぞれ、それを説明する `config.example.env` のコメントの下に置かれ、その名前が表示されます。新しいイメージを取得して新しいリリースを起動します。実行中のリリースは、新しいリリースの準備ができるまで応答し続けます。実行中のバージョンを確認した後で、このフォルダーのファイルも更新します。更新がメジャーバージョンを飛ばすことになる場合は、何かを変更する前に止まり、各メジャーバージョンを順に適用するコマンドを表示します。取得に失敗したときは、Docker のエラーの下にそのことを示します: 実行していたリリースはそのまま動き続け、このフォルダーのファイルと `config.env` はすでに新しいリリースのものです。Docker がイメージを取得できるようになったら、`npm run update` をもう一度実行してください。 18.1.0 より前のリリースでは、`npm run update` はメジャーバージョンが飛ばされるかどうかを確認しませんでした（14.0.89 より前は、`config.env` をマージせずに `git pull` を実行し、最新のリリースを起動していました）。そのため、先に `git pull` を実行して新しいリリースの確認機能を使い、メジャーバージョンを一つずつアップグレードしてください。
 @tab Kubernetes
 ```bash
 helm repo update
@@ -180,6 +180,7 @@ OneUptime は、自分のものを指定しない限り、独自の PostgreSQL�
 
 | リリース | データストア | インストール | 移行前 | 移行後 |
 | --- | --- | --- | --- | --- |
+| 19.1.0 | ClickHouse | Docker Compose と Helm | `26.7.38.18` | `26.8.80.15` |
 | 18.1.0 | PostgreSQL | Helm | `latest` | `15` |
 | 18.1.0 | PostgreSQL | Helm と CloudNativePG | `latest` | `17` |
 | 17.1.0 | ClickHouse | Docker Compose と Helm | `26.7` | `26.7.38.18` |
@@ -199,7 +200,7 @@ Helm では、Altinity オペレーターの ClickHouse はチャート自身の
 移行が、アップグレードと戻すことにとって意味すること:
 
 - PostgreSQL は、古いか新しいかを問わず、別のメジャーバージョンが作ったデータでは起動しません。メジャーバージョンを移すにはダンプと復元が必要で、どのリリースもそれを代わりに行わないため、そのような移行をまたいで戻すには、移行前のバックアップが必要です。Docker Compose は 7.0.738 から 15 を実行しています。
-- ClickHouse は古い ClickHouse が書いたものを読めますが、古い ClickHouse は新しいものが書いたものを読めないことがあります。新しいバージョンへの移行をまたいで戻る場合（11.6.1 からそれより前のリリースへ戻る場合など）、アップグレード前の ClickHouse のバックアップが必要になることがあります。`26.7.38.18` から `26.7` に戻る場合は、同じバージョンの中にとどまります。
+- ClickHouse は古い ClickHouse が書いたものを読めますが、古い ClickHouse は新しいものが書いたものを読めないことがあります。新しいバージョンへの移行をまたいで戻る場合（11.6.1 からそれより前のリリースへ戻る場合など）、アップグレード前の ClickHouse のバックアップが必要になることがあります。`26.7.38.18` から `26.7` に戻る場合は、同じバージョンの中にとどまります。`26.8.80.15` から `26.7.38.18` にも戻れます。古いほうは、新しいほうが書いたものをすべて読めます。
 - Valkey が保持するのはレコードではなくキャッシュされた値と、19.0.0 より前のリリースではジョブのキューで、エンジンが変わると、 [OneUptime 12 → 13 へのアップグレード](#oneuptime-12-13-へのアップグレード) のとおり空の状態で起動します。古いエンジンに戻って失うのは、保持していたジョブだけです。
 
 `npm run rollback` と `helm rollback` は、データストアのイメージもほかと一緒に戻すため、表の行をまたいで戻ると、新しいイメージが残したデータで古いイメージが起動します。
@@ -226,7 +227,7 @@ CloudNativePG では、クラスターのプライマリの `psql` で `SHOW ser
 
 #### 自分のデータストア
 
-OneUptime が自身のものの代わりに接続する外部の PostgreSQL、ClickHouse、Valkey（Helm では `externalPostgres`、`externalClickhouse`、`externalValkey`）は、OneUptime と一緒には移りません。表の最新の行が示すバージョンを実行してください。PostgreSQL 15 以降、ClickHouse `26.7.38.18` 以降の 26.7、Valkey 9.1、または [独自のキャッシュを運用している場合](#独自のキャッシュを運用している場合) で説明している Redis やマネージドキャッシュです。アップグレードが同梱のデータストアを移すときは、アップグレードの前に自分のものを移してください。
+OneUptime が自身のものの代わりに接続する外部の PostgreSQL、ClickHouse、Valkey（Helm では `externalPostgres`、`externalClickhouse`、`externalValkey`）は、OneUptime と一緒には移りません。表の最新の行が示すバージョンを実行してください。PostgreSQL 15 以降、ClickHouse `26.8.80.15` 以降の 26.8、Valkey 9.1、または [独自のキャッシュを運用している場合](#独自のキャッシュを運用している場合) で説明している Redis やマネージドキャッシュです。アップグレードが同梱のデータストアを移すときは、アップグレードの前に自分のものを移してください。
 
 #### サポートされるバージョン
 
@@ -235,11 +236,11 @@ OneUptime のヘルスは、各データストアが実行していると伝え�
 | データストア | OneUptime が動作する最も古いバージョン | テスト済みの最も新しいバージョン | 新規インストールで実行するバージョン |
 | --- | --- | --- | --- |
 | PostgreSQL | 15 | 17 | 17 |
-| ClickHouse | 26.7 | 26.7 | 26.7 |
+| ClickHouse | 26.7 | 26.8 | 26.8 |
 | Valkey | 7.2 | 9.1 | 9.1 |
 
 - 最も古いバージョンより古いバージョンは、直すべきものです: OneUptime のヘルスは、そのバージョンと、OneUptime が動作する最も古いバージョンを示します。
-- バージョンのサポート終了日 (そのプロジェクトが修正を止める日) の六か月前から、OneUptime のヘルスはその日と移行先のバージョンを示して警告し、その日を過ぎても警告します。[PostgreSQL のバージョニングポリシー](https://www.postgresql.org/support/versioning/) のとおり、PostgreSQL 15 のサポート終了日は 2027 年 11 月 11 日、16 は 2028 年 11 月 9 日、17 は 2029 年 11 月 8 日です。
+- バージョンのサポート終了日 (そのプロジェクトが修正を止める日) の六か月前から、OneUptime のヘルスはその日と移行先のバージョンを示して警告し、その日を過ぎても警告します。[PostgreSQL のバージョニングポリシー](https://www.postgresql.org/support/versioning/) のとおり、PostgreSQL 15 のサポート終了日は 2027 年 11 月 11 日、16 は 2028 年 11 月 9 日、17 は 2029 年 11 月 8 日です。ClickHouse は 2026 年 10 月 24 日に 26.7 の修正を終えました。修正の対象となるバージョンは、[ClickHouse のセキュリティポリシー](https://github.com/ClickHouse/ClickHouse/blob/master/SECURITY.md) に載っています。
 - テスト済みの最も新しいバージョンより新しいバージョンは、知っておく価値はありますが、直すべきものではありません: 知られている限り、OneUptime はそのバージョンで動作します。
 
 Valkey の代わりに Redis やマネージドのキャッシュを使っている場合、Valkey のバージョンは返されず、OneUptime のヘルスはそれについて何も示しません。
@@ -249,6 +250,8 @@ PostgreSQL を新しいメジャーバージョンに移すには、ダンプと
 - Docker Compose では、[PostgreSQL を新しいメジャーバージョンに移す](/docs/installation/docker-compose#postgresql-を新しいメジャーバージョンに移す) のとおり、`npm run upgrade-postgres` が OneUptime 自身の PostgreSQL を 15 から 17 に移し、古いデータを残します。新規インストールは最初から 17 を実行します: `npm start` は、PostgreSQL が初めて起動する前に `config.env` に `POSTGRES_VERSION=17` を設定します。
 - Kubernetes では、データのあるインストールのチャートの PostgreSQL は 15 のままです。PostgreSQL 17 はそのデータでは起動しないためです。`postgresOperator.cnpg.migrateFrom: standalone` で 17 を実行する CloudNativePG に移すと、ダンプとリストアでコピーされるため、メジャーバージョンをまたいでも移せます。[チャートのガイド](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Docs/MigratePostgresStandaloneToOperator.md) を参照してください。新規インストールでは、最初に起動する前に `postgresql.image.tag: "17"` を設定できます。
 - 独自の PostgreSQL は、そのプロバイダーの説明どおりに移します。先にバックアップを取ってください。
+
+独自の ClickHouse を 26.7 から 26.8 に移すには、先にバックアップを取り、26.7 が残したデータの上で 26.8 を起動します。レプリカは 1 つずつ移してください。ダンプもリストアも必要ありません。戻る必要があるときは、そのデータの上で 26.7 が再び起動します。
 
 ### リリースチャネル
 
@@ -275,6 +278,12 @@ stable チャネルでは、[アップデートの確認](/docs/self-hosted/upda
 | Docker Compose | `npm run rollback` | データベース（新しいスキーマと、アップグレード以降に書き込まれたもの）。値を含む `config.env` と、ClickHouse のテレメトリ。 | `npm run rollback` が止まって古いリリースが作ったバックアップを示したとき、またはメジャーバージョンのノートにそう書かれているとき: `ONEUPTIME_ROLLBACK_RESTORE=<backup> npm run rollback` |
 | Helm を使う Kubernetes | `helm rollback my-oneuptime` | 新しいリリースのマイグレーションの Job が残したままのデータベースと、すべての永続ボリューム。 | メジャーバージョンのノートにそう書かれているとき: アップグレード前に取ったボリュームスナップショットまたは PostgreSQL のバックアップを復元します。 |
 | Helm と CloudNativePG を使う Kubernetes | `helm rollback my-oneuptime` | CloudNativePG のクラスターとそのデータ。チャートがその `Cluster` を削除することはありません。 | メジャーバージョンのノートにそう書かれているとき: CloudNativePG はボリュームスナップショットを、そこから始まる新しいクラスターとして復元します（`bootstrap.recovery`）。 |
+
+次のものをまだ知らないリリースは、それらを異なる形で扱います。戻す前に対応してください。
+
+- **1 つのオンコールスケジュールだけのオーバーライド**は、19.1.0 より前のリリースではすべてのポリシーとすべてのスケジュールに適用されます。代理の人が、不在の人へのすべての呼び出しを受け取り、代理の人がいないままスキップされる人は、オーバーライドが終わるまでまったく呼び出されません。各スケジュールの **オーバーライド** で、まだ終わっていないものを削除し、引き続き必要なものは代わりにポリシーに追加してください。
+- **要約を待っている SMS と電話**は、 **オンコール → 設定 → SMS と電話の上限** で制限しているプロジェクトでも、19.1.0 より前のリリースでは送信されません。そのリリースは要約を知らないためです。待っているものが残らないように、戻す 30 分前に制限をオフにしてください。
+- **認証アプリのコード**は、19.1.0 を 1 日動かした後は、19.1.0 より前のリリースでは受け付けられません。その時点から、コードのシークレットが暗号化して保存されるためです。戻すなら 1 日以内にしてください。それより後は、認証アプリのコードでサインインする人はバックアップコードかセキュリティキーを使うか、再びアップグレードするまでマスター管理者がその人の 2 要素認証をオフにします。
 
 #### Docker Compose で戻す
 
@@ -387,7 +396,7 @@ Enterprise Edition は自身のライセンスを確認するようになりま�
 
 ## OneUptime 18 → 19 へのアップグレード
 
-OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of Node.js, keeps background jobs in PostgreSQL, and runs synthetic monitor browsers in their own `browser-runner` container. Upgrade from 18 — if you are still on 17, do 17 → 18 first.
+OneUptime 19 は、サーバー、プローブ、Runner、CLI、エージェントを Node.js ではなく Rust で動かし、バックグラウンドジョブを PostgreSQL に保持し、合成モニターのブラウザーを専用の `browser-runner` コンテナーで動かします。18 からアップグレードしてください。まだ 17 の場合は、先に 17 → 18 を行ってください。
 
 ### 19 で必要な作業
 
@@ -418,14 +427,19 @@ OneUptime 19 runs the server, probe, Runner, CLI and agents on Rust instead of N
 8. **1 日あたりの取り込み予算を設定している場合は、アップグレードの前に「テレメトリ使用量」と比べてください。** 19.0.0 以降、予算は **テレメトリ使用量** や課金と同じく、テレメトリが保存される行を数えます。18.7 までは、届いた量を数えていました。1 つのリクエストでは、サービスやホストの属性はそのすべてのレコードに対して 1 回だけ含まれますが、保存されると各行がそれを繰り返します。そのため、同じテレメトリが以前の何倍にも数えられることがあり、1 日分として足りていた予算が正午までに使い切られることもあります。その場合、そのシグナルは予算がリセットされるまで拒否され、拒否されたものは失われます。Admin Dashboard の [テレメトリ使用量](/docs/telemetry/usage) は以前から保存された量を数えています。そこで各シグナルの最も多い日を調べ、それより小さい予算を **設定 → サーバー → 取り込み予算**、またはプロジェクト自身の **取り込み予算** ページで引き上げてください。取り込みキー、チーム、ラベルの予算も同じように数えます。レート制限は、これまでどおり届いた量を数えます。
 9. **独自のダッシュボードやアラートが Node.js にしかないメトリクスを読んでいる場合は、変更してください。** OneUptime は Node.js で動かなくなったため、19.0.0 以降は `process.runtime.nodejs.memory.heap.used`、`process.runtime.nodejs.memory.heap.total`、`process.runtime.nodejs.memory.heap.limit`、`process.runtime.nodejs.memory.heap.utilization`、`process.runtime.nodejs.memory.external`、`process.runtime.nodejs.memory.array_buffers`、`process.runtime.nodejs.gc.duration`、`process.runtime.nodejs.active_resources`、`oneuptime.process.uncaught_exception.count`、`oneuptime.process.unhandled_rejection.count` を記録しません。これらに対するアラートは二度と発生しません。代わりに、コンテナーのメモリ上限に対する `process.runtime.nodejs.memory.rss` を監視してください。ほかのメトリクスの名前は変わりません。[OneUptime の監視](/docs/self-hosted/monitor-oneuptime) を参照してください。
 10. **オンコールの担当者に連絡するために Twilio の番号に電話がかかってくる場合は、アップグレードの後にその番号を変更してください。** 19.0.0 以降、Twilio は通話が終わったことを OneUptime に知らせるので、メッセージの読み上げ中に電話を切った人の通話は、すぐに不在着信になります。それ以降に着信ポリシーに追加する番号には、この設定が行われます。それより前に追加した番号は、1 つずつ手作業で設定する必要があります。Twilio Console で番号を開き、**Call status changes** を HTTP POST で `https://<your host>/notification/incoming-call/ended` に設定してください。それまでは、ポリシーの所有者がそのような通話を知るのは 26 時間後になります。[着信ポリシー](/docs/on-call/incoming-call-policy) を参照してください。
+11. **SIP Voice Gateway を動かしている場合は、19.1.0 にアップグレードする前に、2 つの設定を確認してください。** `SIP_VOICE_GATEWAY_SECRET` がないと電話をかけなくなり、`SIP_INBOUND_ALLOWED_IPS` がないと電話を受けなくなります。これまでは、ゲートウェイに到達できる人なら誰でも、電話をかけさせたり、電話をかけたりできたためです。1 つ目には OneUptime がリクエストの署名に使うシークレットを、2 つ目には電話システムのアドレスをカンマ区切りで設定します。Helm chart では `sipVoiceGateway.gatewaySecret` と `sipVoiceGateway.inbound.allowedIps` です。どちらが足りないかは、ゲートウェイの起動時のログに表示されます。
 
 ### 19 のその他の変更
 
-These change how OneUptime behaves after the upgrade. Read them if you update from a Node.js release with queued jobs, run the app on a read-only root file system, send RFC 3164 syslog or MySQL or SQL Server connections, script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
+これらは、アップグレード後の OneUptime の動作を変えます。キューにジョブが残っている Node.js のリリースから更新する場合、Helm チャートでインストールしている場合、プローブのイメージをもとに独自のイメージを作っている場合、RFC 3164 の syslog を送っている場合や MySQL または SQL Server の接続を使っている場合、CLI や MCP サーバーをスクリプトで使っている場合、Kubernetes エージェントやインフラストラクチャエージェントを動かしている場合にお読みください。
 
 :::details 19 のその他の変更を読む
 - **Node.js で動いていたリリース（18.7 まで）から更新する場合は、まずキューのジョブを終わらせてください。** それらのリリースはバックグラウンドジョブを Valkey（BullMQ）に置いていましたが、OneUptime は現在 PostgreSQL に置きます。Docker Compose では、`npm run update` と `npm run upgrade` が、古いリリースがキューを空にするまで最大 2 分待ち、残っているものを示し、ターミナルでは続行する前に確認します。前日のインシデント、アラート、エピソード、メンテナンスについてまだ残っていた作業（オンコールの呼び出しなど）は、新しいリリースが自動で終わらせます。また、古い Valkey のキューに残っているテレメトリとワークフローの実行も引き継ぎます。古い Valkey とは、`VALKEY_HOST` が指定するもの、Docker Compose では古いリリースが動かしたままにしたものです。それ以外のキューに残ったジョブは実行されません。その Valkey に何も残らなくなると、`npm start` がそのコンテナーを削除します。スタンドアロンのクイックスタートでは自分で削除します。[クイックスタートをアップデートする](/docs/installation/docker-compose#クイックスタートをアップデートする) を参照してください。Kubernetes では、[チャートのアップグレードノート](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/upgrade-notes.md#upgrade-notes) に、キューが空かどうかを示すコマンドがあります。空になったら `helm upgrade` を実行してください。Pod が 1 つずつ置き換えられる間、新しいサーバーは、古いサーバーが止まるまでスケジュールされたジョブをそちらに任せるので、二重に実行されるジョブはありません。キューがチャートの外に専用の Valkey を持つ場合（`externalValkey.queue.host`）に限り、そのアップグレードで `deployment.updateStrategy.type: Recreate` を追加してください。その場合、新しいサーバーには古いサーバーが見えません。
-- **From 19.0.0, the app keeps the telemetry it accepts on disk until ClickHouse has stored it.** Docker Compose gives it a volume for that, and on Helm `telemetryWal.volume` decides where each pod keeps it: `disk` by default (an `emptyDir` on the node's disk that survives a container restart), `memory`, `claim`, or `""` (inside the container, where a restart begins an empty log and loses what ClickHouse has not stored yet). In a container whose file system is read-only, as with `app.containerSecurityContext.readOnlyRootFilesystem: true` on Helm, keep a volume (`disk`, `memory` or `claim`) or mount one of your own at the directory that `TELEMETRY_WAL_DIR` names. Without one, the app keeps up to 24 MiB of it in memory, says so in its log, and loses what ClickHouse has not stored when the container stops.
+- **19.0.0 から、アプリは受け付けたテレメトリを、ClickHouse が保存するまでディスクに保持します。** Docker Compose はそのためのボリュームを用意し、Helm では `telemetryWal.volume` が各 Pod の保持場所を決めます。既定は `disk`（ノードのディスク上の `emptyDir` で、コンテナーが再起動しても残ります）で、ほかに `memory`、`claim`、`""`（Pod の `/tmp`）があります。アプリのコンテナーを読み取り専用のルートファイルシステムで自分で動かしている場合は、`TELEMETRY_WAL_DIR` が示すディレクトリにボリュームをマウントしてください。ボリュームがなければ、アプリは最大 24 MiB をメモリに保持し、そのことをログに書き、ClickHouse がまだ保存していない分はコンテナーが止まると失われます。
+- **19.1.0 から、Helm チャートはコンテナーから必要のないものを取り除きます。** コンテナーは root ではなく自身のユーザーで動き、権限を増やすことはなく、使うケーパビリティだけを保持し、seccomp プロファイル `RuntimeDefault` のもとで読み取り専用のルートファイルシステム上で動き、Kubernetes API のトークンを持ちません。PostgreSQL と ClickHouse は、既存のデータを自身のユーザーに渡すため、これまでどおり root で起動します。アップグレードはデータベースを一度再起動しますが、データは移動しません。自分で設定したものはそのまま残ります。作業が必要なのは、これらの Pod に何かを追加している場合だけです。Kubernetes API を使うコンテナーには `automountServiceAccountToken: true` を、OneUptime のイメージに書き込むものには `<service>.containerSecurityContext.readOnlyRootFilesystem: false` を設定してください。`platform.preset: none` を設定すると、以前のリリースの Pod に戻ります。すべてのコンテナーは[各コンテナーにできること](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do)に一覧があります。
+- **19.1.0 から、プローブのイメージにはプローブが起動するプログラムだけが入っています。** シェル、パッケージマネージャー、`dig`、`nslookup`、`kinit`、`klist` はなくなり、これらが持ち込むものは脆弱性スキャナーに表示されなくなります。Windows 統合認証を使う SQL Server のチェックを含め、すべてのチェックはこれまでどおり動作します。作業が必要なのは、プローブのコンテナーでコマンドを実行している場合か、プローブのイメージをもとに独自のイメージを作っている場合だけです。そこで使えるコマンドは[プローブの内側からテストする](/docs/probe/custom-probe#プローブの内側からテストする)に一覧があり、`oneuptime lookup` が `nslookup` の代わりになります。独自のイメージの Dockerfile では、これまでどおりファイルをコピーできますが、コマンドは実行できなくなります。認証局の証明書は `/etc/ssl/certs/` にコピーしてください。
+- **19.1.0 から、ingress はアドレスに含まれるキーを自分のログに残しません。** ハートビート、ワークフローの Webhook、パスワードリセットのリンクは、アドレスさえ分かれば使えます。ingress はそのアドレスをアクセスログに、アプリが応答しないときはエラーログにも、そのまま書いていました。現在のアクセスログはキーの代わりに `[REDACTED]` と書き、エラーログはこれらのアドレスを省きます。アップグレード前のログにはキーが残っています。キーを持つべきでない人がそのログを読めた場合は、キーを取り替えてください。OneUptime の手前にある自分のプロキシ、WAF、CDN は、記録しないよう設定しない限り、引き続き完全なアドレスを記録します。
+- **19.1.0 から、OneUptime 自身の ClickHouse は、長期サポートのあるバージョン 26.8 を実行します。** ClickHouse は 26.8 を 1 年間修正します。26.7 の修正は 10 月に終わりました。必要な作業はありません。アップグレードは既存のデータのまま ClickHouse を一度再起動し、以前のリリースに戻すこともできます。また、ClickHouse は停止する前に、実行中のクエリが終わるまで、Docker Compose では最大 45 秒、Kubernetes では最大 90 秒待つようになりました。そのため、保存中のデータが再起動で途切れることはありません。ClickHouse 自身のメトリクスを `system.asynchronous_metrics` または Prometheus エンドポイントから読んでいる場合、CPU コア、ディスク、ネットワークインターフェースごとのメトリクスは新しい名前になります。設定で `asynchronous_metrics_key_values_mode` を `legacy_names` にすると、以前の名前のままになります。独自の ClickHouse は、自分で移すまでそのままです。[自分のデータストア](#自分のデータストア) を参照してください。
 - **19.0.0 以降、時刻にタイムゾーンのない syslog メッセージは、その時刻と到着時刻が 5 分を超えて離れている場合、到着した時刻で保存されます。** 対象は、`/syslog/v1/logs` に送られた RFC 3164 のメッセージ（`Feb  5 17:32:18`）です。18.7 まではその時刻を UTC として読んでいたため、現地時刻に設定された機器のログは何時間もずれて保存されていました。機器の時刻は `syslog.deviceTime` に残ります。独自のリレーが、書かれてから 5 分より後にメッセージを送る場合は、RFC 5424 で送るようにしてください。その時刻はタイムゾーンを含み、そのまま保たれます。
 - **2026 年 12 月の `enterprise-test` イメージを、監査ログのエクスポートをオンにして動かしていた場合は、ワークフローのキーとトークンを変更してください。** 2026 年 12 月 14 日以降、そのイメージは、ワークフローのステップを入力されたまま、ヘッダー、本文、アドレス、スクリプトとともに監査ログに書き、Runbook のステップが出力した内容も書いていました。エクスポートはそのすべてを送信しました。正式なリリースがこれを行ったことはありません。現在の監査ログは、どのステップが変わったかを示し、ステップに入力された内容は決して示しません。そのイメージが書いたエントリも、その内容を除いて送信されます。ステップに入力されたキー、トークン、パスワードはすべて取り替え、新しいものはシークレットの [ワークフロー変数](/docs/workflows/variables) に保存し、送信先にあるその期間のデータを削除してください。
 - **2026 年 12 月の `enterprise-test` イメージが監査ログのエクスポート用に書いたファイルは、名前が異なります。** そのイメージはファイルを `audit-<first entry id>-<16 characters>.ndjson` と名付け、圧縮せず、時間ごとのフォルダーなしで日ごとに保存していました。正式なリリースがこれを行ったことはありません。ファイルは [監査ログのエクスポート](/docs/configuration/audit-log-export) の説明どおりに名付けられて圧縮され、エクスポートは最後に送信したエントリの後から続きます。ジョブがファイルを名前で読み込んでいる場合は、その期間のファイルをそれぞれの名前でもう一度読み込ませてください。
@@ -434,10 +448,22 @@ These change how OneUptime behaves after the upgrade. Read them if you update fr
 - **19.0.0 以降、`oneuptime` CLI は JSON と YAML の日付を、API が送るのと同じオブジェクトとして出力します。** 18.7 まではテキストでした。レコードの `"createdAt": "2026-10-14T09:12:44.000Z"` は `"createdAt": {"_type": "DateTime", "value": "2026-10-14T09:12:44.000Z"}` になったので、スクリプトでは `.createdAt.value` を読んでください: `oneuptime incident list -o json | jq -r '.[].createdAt.value'`。`jq -r '.[] | .createdAt.value? // .createdAt'` を使えば、スクリプトはどちらの CLI の日付も読めます。
 - **19.0.0 以降、`oneuptime` CLI の `list` と `get` はシークレットのフィールドを省きます。** 18.7 までは、取り込みキーの `secretKey`、LLM プロバイダーの `apiKey`、シングルサインオンの `clientSecret` を出力していました。そのようなフィールドを読むスクリプトでは、名前を指定します: `oneuptime llm-provider list --fields name,apiKey -o json`。
 - **エージェントと `oneuptime` コマンドは、拒否した証明書の何が問題かを伝えます。** 今日有効で、接続先のアドレスを名前に含む証明書を、それに署名した認証局か証明書そのものを信頼している場合に受け入れます。信頼するのは、そのマシンまたはコンテナーが信頼するものと、`NODE_EXTRA_CA_CERTS` が示す PEM ファイルの内容です。`ONEUPTIME_AI_DATABASE_CA_FILE` を設定した場合、データベースの AI エージェントはそのファイルだけを信頼します。Common Name だけにある名前も有効で、X.509 バージョン 1 の証明書も有効です。XCP-ng の証明書だけは、subjectAltName にアドレスが必要です。エージェントは、何を変更すべきかをログに書き、OneUptime AI にも伝えます。上の手順の `openssl` コマンドは、受け入れられる証明書を作ります。
-- **18.7.0 の次のリリース以降、Kubernetes エージェントは、ログリーダー、コストエージェント、AI エージェントを `oneuptime/agent` イメージから実行します。** `kubernetes-log-tailer`、`kubernetes-cost-agent`、`kubernetes-ai-agent` のイメージは今後ビルドされず、18.7.0 が最後のバージョンです。ノードがミラーやイメージの許可リストを通して取得している場合は、チャートをアップグレードする前に `oneuptime/agent` を加えてください。インストール済みのチャートの値を使う `helm upgrade --reuse-values` のように、古いイメージのどれかをまだ実行することになるアップグレードは、何かを変更する前に止まり、その設定（`logs.api.image.repository`、`cost.agent.image.repository`、`aiAgent.image.repository` のいずれか）を示すメッセージを出します。代わりに `--reset-then-reuse-values` でアップグレードし、これらを古いイメージのミラーに設定していた場合は、`oneuptime/agent` のミラーに設定してください。
-- **18.7.0 の次のリリース以降、インフラストラクチャエージェントは、Arch Linux 用、Termux 用、ビルド済みの OpenBSD パッケージとしては公開されません。** 公開されるのは、Linux（`.tar.gz`、`.deb`、`.rpm`、Alpine の `.apk`）、FreeBSD（x86-64 の `.tar.gz`）、macOS、Windows 用で、[サーバー / VM モニター](/docs/monitor/server-monitor) のページにある方法でインストールします。systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD の `rc.d`、OpenBSD の `rc.d`/`rcctl`（ソースからビルドした場合）は自動で選ばれます。Arch Linux では、エージェントの `stop` と `uninstall` を実行し、`sudo pacman -R oneuptime-infrastructure-agent` でパッケージを削除してから、インストールスクリプトでインストールし、`configure` と `start` をもう一度実行してください。Termux では 18.7.0 のエージェントを使い続けてください。報告は続きますが、今後の修正は提供されません。
-- **18.7.6 の次のリリースからは、アカウントのメールアドレスを空のまま、または誤った形で保存できません。それ以前にアドレスを失ったアカウントには、もう一度アドレスを設定してください。** 18.7.1 から 18.7.6 では、API で空のメールアドレスを保存すると、そのアカウントにはアドレスがなくなり、誰もサインインできなくなりました。そのようなアカウントを見つけるには、 **管理者ダッシュボード → ユーザー** の一覧を **メール** で並べ替えます。アドレスのないアカウントが先頭に並びます。それぞれを開き、 **ユーザーを編集** を選んで、アドレスを入力し直してください。
+- **19.0.0 以降、Kubernetes エージェントは、ログリーダー、コストエージェント、AI エージェントを `oneuptime/agent` イメージから実行します。** `kubernetes-log-tailer`、`kubernetes-cost-agent`、`kubernetes-ai-agent` のイメージは今後ビルドされず、18.7.0 が最後のバージョンです。ノードがミラーやイメージの許可リストを通して取得している場合は、チャートをアップグレードする前に `oneuptime/agent` を加えてください。インストール済みのチャートの値を使う `helm upgrade --reuse-values` のように、古いイメージのどれかをまだ実行することになるアップグレードは、何かを変更する前に止まり、その設定（`logs.api.image.repository`、`cost.agent.image.repository`、`aiAgent.image.repository` のいずれか）を示すメッセージを出します。代わりに `--reset-then-reuse-values` でアップグレードし、これらを古いイメージのミラーに設定していた場合は、`oneuptime/agent` のミラーに設定してください。
+- **19.0.0 以降、インフラストラクチャエージェントは、Arch Linux 用、Termux 用、ビルド済みの OpenBSD パッケージとしては公開されません。** 公開されるのは、Linux（`.tar.gz`、`.deb`、`.rpm`、Alpine の `.apk`）、FreeBSD（x86-64 の `.tar.gz`）、macOS、Windows 用で、[サーバー / VM モニター](/docs/monitor/server-monitor) のページにある方法でインストールします。systemd、OpenRC（Alpine/Gentoo/Artix）、SysV init、FreeBSD の `rc.d`、OpenBSD の `rc.d`/`rcctl`（ソースからビルドした場合）は自動で選ばれます。Arch Linux では、エージェントの `stop` と `uninstall` を実行し、`sudo pacman -R oneuptime-infrastructure-agent` でパッケージを削除してから、インストールスクリプトでインストールし、`configure` と `start` をもう一度実行してください。Termux では 18.7.0 のエージェントを使い続けてください。報告は続きますが、今後の修正は提供されません。
+- **19.0.0 からは、アカウントのメールアドレスを空のまま、または誤った形で保存できません。それ以前にアドレスを失ったアカウントには、もう一度アドレスを設定してください。** 18.7.1 から 18.7.6 では、API で空のメールアドレスを保存すると、そのアカウントにはアドレスがなくなり、誰もサインインできなくなりました。そのようなアカウントを見つけるには、 **管理者ダッシュボード → ユーザー** の一覧を **メール** で並べ替えます。アドレスのないアカウントが先頭に並びます。それぞれを開き、 **ユーザーを編集** を選んで、アドレスを入力し直してください。
 - **19.0.0 以降、MCP サーバーの `get_` と `list_` のツールはシークレットのフィールドを省きます。** 18.7 までは、ワークフローの `webhookSecretKey`、モニターの `incomingRequestSecretKey`、ステータスページの `embeddedOverallStatusToken` を応答に含めていました。そのようなフィールドが必要なエージェントは、`select` で名前を指定します。
+- **19.1.0 から、各モニターは間隔の中の自分の分にチェックされます。** これまで、15 分ごとにチェックされるモニターはすべて :00、:15、:30、:45 に時刻を迎えていたため、プローブは 1 時間に 4 回、それらすべてを一度にチェックしていました。今はチェックが間隔全体に分散されます。チェックとチェックの間はまったく同じままで、実行がこれまでより遅くなるのは 1 時間未満です。正確な時刻にチェックする必要があるモニターは、その時刻を書いた cron 式で維持できます。[プローブがチェックするタイミング](/docs/monitor/criteria-and-statuses#プローブがチェックするタイミング) を参照してください。
+- **19.1.0 から、ダッシュボードの PromQL は、メトリクスのページが付ける名前でプロジェクトのメトリクスを見つけます。** これまで、ウィジェットはメトリクスの単位を知りませんでした。どの単位が付いた名前でもメトリクスが見つかり、`{__name__=~"system_memory_.+"}` のような名前のパターンは、単位のない名前に一致していました。今はどちらも、`system_memory_usage_bytes` のように、メトリクス自身の単位に従います。単位のない名前でも、これまでどおり見つかります。クエリが別の単位の名前を使うウィジェットは、アップグレード後にデータがなくなり、そのことを表示します。[クエリが何も見つけないとき](/docs/telemetry/promql#クエリが何も見つけないとき) を参照してください。
+- **19.1.0 から、いくつかの場所でもう一度サインインが必要になります。** パスワード付きのステータスページやダッシュボードの訪問者は、アップグレード後にパスワードをもう一度入力します。メールアドレスを変更した人は、すべての場所でサインアウトされます。リセラーのトークンの有効期間は 1 年ではなく 1 時間になり、以前のトークンは使えなくなります。
+- **19.1.0 から、モバイルアプリのシングルサインオンには新しいバージョンのアプリが必要です。** 古いアプリには、更新するよう表示されます。
+- **19.1.0 から、アドレスを変えるには認証情報の再入力が必要です。** ネットワークデバイスのホスト名、OpenID Connect プロバイダーの発行者、LLM プロバイダーのベース URL など、保存済みの認証情報の送信先を変更するときは、認証情報も入力してください。入力しないと、変更は拒否されます。
+- **19.1.0 から、API でプローブや AI エージェントのキーを受け取れるのは、プロジェクト所有者とプロジェクト管理者だけです**。キーを自分で決められるのも同じです。それ以外の作成できる人は、この人たちにキーを尋ねます。作成への応答には、呼び出した人が読めないものは含まれません。
+- **19.1.0 から、マスター管理者の一部の操作では、本人確認をもう一度求められます**。キューのジョブの再試行と破棄、クエリコンソール、バックアップの復元と削除です。API キーを使うスクリプトでは、これらの操作はできなくなります。
+- **19.1.0 から、データベースの外に手を伸ばす SQL は拒否されます**。SQL モニター、データチェック、保存済みクエリが対象で、サーバーのファイルを読む関数や別のサーバーに問い合わせる関数、制限を外す ClickHouse の設定がこれに当たります。そのようなクエリを使う SQL モニターはオフラインになり、その理由を表示します。
+- **19.1.0 から、インシデントやアラートの AI は、操作する前に確認します。** スレッドは **自動実行** ではなく **操作前に確認** で始まります。モードを選んだことのある人は、そのモードのままです。
+- **19.1.0 から、Kubernetes エージェントは etcd の証明書を検証します。** `controlPlane.etcd` に `https://` のアドレスを設定している場合は、その証明書に署名した CA を指定してください。
+- **19.1.0 から、TypeScript SDK は、空または相対の OneUptime のアドレスを拒否します**。`/` で始まらないパスも拒否します。
+- **19.1.0 から、ダッシュボードの `$__rate_interval` は、メトリクスが送信される間隔に合わせて決まります。** これまで、短い時間範囲ではどのメトリクスでも 1 分だったため、毎分 1 回送信されるメトリクスでは、`rate()` が見つける点は 1 つだけか、まったくありませんでした。今は、メトリクスの点の間隔の 4 倍で、少なくとも 1 分です。途切れていたグラフやデータのなかったグラフには、アップグレード後に線が表示されます。30 秒ごとに送信されるメトリクスでは、この長さは 2 分です。`rate()` の線はよりなめらかになり、`increase()` は倍の時間を数えるため、その数値もおよそ倍になります。15 秒ごと、またはそれより短い間隔で送信されるメトリクスでは、何も変わりません。これまでの長さのままにするには、`rate(http_requests_total[1m])` のようにクエリに書いてください。
 :::
 
 ## OneUptime 17 → 18 へのアップグレード

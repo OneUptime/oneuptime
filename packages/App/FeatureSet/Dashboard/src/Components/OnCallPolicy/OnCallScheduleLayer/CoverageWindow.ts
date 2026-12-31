@@ -22,3 +22,17 @@ export const COVERAGE_WINDOW_MONTHS: number = 3;
 export function getCoverageWindowEnd(now: Date): Date {
   return OneUptimeDate.addRemoveMonths(now, COVERAGE_WINDOW_MONTHS);
 }
+
+/*
+ * Whether a shift worked out over the window ends in it. One still running
+ * where the window stops is cut short there, and that moment is no hand-off:
+ * a schedule with one person on it read "Until Tue, Mar 23, 3:21 AM (90d
+ * left)", when nobody was to take over then. When such a shift ends is not
+ * known, and nothing says it is.
+ */
+export function endsInCoverageWindow(
+  shift: { end: Date },
+  windowEnd: Date,
+): boolean {
+  return OneUptimeDate.isBefore(shift.end, windowEnd);
+}

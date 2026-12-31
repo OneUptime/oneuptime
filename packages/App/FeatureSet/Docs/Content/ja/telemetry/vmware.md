@@ -217,10 +217,10 @@ AI エージェント自身の設定は [AI エージェント](#ai-エージェ
 | --- | --- | --- |
 | データセンター | `vcenter.datacenter.name` | `vcenter.datacenter.cluster.count`、`vcenter.datacenter.host.count`、`vcenter.datacenter.vm.count`、`vcenter.datacenter.datastore.count`、`vcenter.datacenter.disk.space`、`vcenter.datacenter.cpu.limit`、`vcenter.datacenter.memory.limit` |
 | クラスター | + `vcenter.cluster.name` | `vcenter.cluster.cpu.effective`、`vcenter.cluster.cpu.limit`、`vcenter.cluster.memory.effective`、`vcenter.cluster.memory.limit`、`vcenter.cluster.host.count`、`vcenter.cluster.vm.count`、`vcenter.cluster.vm_template.count`、`vcenter.cluster.vsan.*` (スループット、操作、レイテンシ、輻輳) |
-| ESXi ホスト | + `vcenter.host.name` (ホストがクラスターに属する場合は `vcenter.cluster.name` も) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`、`vcenter.host.memory.usage` / `.utilization` / `.capacity`、`vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`、`vcenter.host.vsan.*` |
+| ESXi ホスト | + `vcenter.host.name` (ホストがクラスターに属する場合は `vcenter.cluster.name` も) | `vcenter.host.cpu.usage` / `.capacity` / `.utilization` / `.reserved`、`vcenter.host.memory.usage` / `.utilization` / `.capacity`、`vcenter.host.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.host.network.usage` / `.throughput` / `.packet.rate` / `.packet.drop.rate` / `.packet.error.rate`、`vcenter.host.vsan.*`、`vcenter.host.alarm.count` |
 | 仮想マシン | + `vcenter.host.name`、`vcenter.vm.name`、`vcenter.vm.id` (インスタンス UUID)、`vcenter.resource_pool.*` または `vcenter.virtual_app.*` | `vcenter.vm.disk.usage`、`vcenter.vm.disk.utilization`、`vcenter.vm.memory.usage` / `.utilization` / `.ballooned` / `.swapped` / `.swapped_ssd`。パワーオンの VM のみ: `vcenter.vm.cpu.usage`、`vcenter.vm.cpu.readiness`、`vcenter.vm.cpu.utilization`、`vcenter.vm.disk.latency.avg` / `.latency.max` / `.throughput`、`vcenter.vm.network.*`、`vcenter.vm.vsan.*` |
 | VM テンプレート | `vcenter.vm_template.name`、`vcenter.vm_template.id` | `vcenter.vm.disk.usage` のみ |
-| データストア | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`、`vcenter.datastore.disk.utilization` |
+| データストア | + `vcenter.datastore.name` | `vcenter.datastore.disk.usage`、`vcenter.datastore.disk.utilization`、`vcenter.datastore.alarm.count` |
 | リソースプール | + `vcenter.resource_pool.name`、`vcenter.resource_pool.inventory_path` | `vcenter.resource_pool.cpu.usage` / `.cpu.shares`、`vcenter.resource_pool.memory.usage` / `.memory.shares` / `.memory.ballooned` / `.memory.swapped` / `.memory.granted` |
 
 カウントと容量のメトリクスは **データポイント属性** で分かれます。これはまさに、モニターの条件でフィルターやグループ化に使うものです:
@@ -230,6 +230,7 @@ AI エージェント自身の設定は [AI エージェント](#ai-エージェ
 | `direction` | ディスクは `read` / `write`、ネットワークは `transmitted` / `received` | ディスクのレイテンシとスループット、ネットワークのスループットとパケットレート |
 | `disk_state` | `available` / `used` | `vcenter.datastore.disk.usage`、`vcenter.vm.disk.usage`、`vcenter.datacenter.disk.space` |
 | `status` | `red` / `yellow` / `green` / `gray` (vSphere でのオブジェクトの全体ステータス) | `vcenter.datacenter.cluster.count` / `.host.count` / `.vm.count` |
+| `vcenter.alarm.state` | `red` / `yellow` | `vcenter.host.alarm.count`、`vcenter.datastore.alarm.count` |
 | `power_state` | ホスト: `on` / `off` / `standby` / `unknown`、VM: `on` / `off` / `suspended` / `unknown` | `vcenter.datacenter.host.count` / `.vm.count`、`vcenter.cluster.vm.count` |
 | `effective` | `true` / `false` (文字列として保存) | `vcenter.cluster.host.count` |
 | `object` | NIC、ディスク、vCPU のインスタンス (例: `vmnic0`) | ホストと VM のデバイスごとのディスクとネットワークの系列 |
@@ -240,7 +241,7 @@ AI エージェント自身の設定は [AI エージェント](#ai-エージェ
 
 OneUptime は、各 VM とリソースプールの判定に使うスワップの速度 `oneuptime.vmware.vm.memory.swap_out.rate` / `.swap_in.rate` と `oneuptime.vmware.resource_pool.memory.swap_out.rate` / `.swap_in.rate` も、レシーバーが送るデータから書き込みます。[スワップ済みのメモリはスワップ中ではない](#スワップ済みのメモリはスワップ中ではない) を参照してください。
 
-`vcenter.host.memory.capacity` はアップストリームでは既定でオフですが、同梱の設定ではオンにしています。OneUptime がホストのメモリ使用率の計算でこの値で割るためです。`otel-collector-config.yaml` のコメントには、その他のオプションのメトリクス (`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`) が記載されています。どれも同じ方法でオンにできます。
+`vcenter.host.memory.capacity`、`vcenter.host.alarm.count`、`vcenter.datastore.alarm.count` はアップストリームでは既定でオフですが、同梱の設定ではオンにしています。OneUptime は最初の値で割ってホストのメモリ使用率を計算し、ほかの二つは vCenter でアラームが出ているホストとデータストアを示します。この二つはエージェントのバージョン 0.167.2 で加わったもので、それより古いエージェントが OneUptime に伝えるのは、データセンター内のホストのうち問題があるものの数だけです。`otel-collector-config.yaml` のコメントには、その他のオプションのメトリクス (`vcenter.vm.cpu.time`、`vcenter.vm.memory.granted`、`vcenter.host.memory.active`、`vcenter.host.memory.ballooned`、`vcenter.host.memory.granted`、`vcenter.vm.network.broadcast.packet.rate`、`vcenter.vm.network.multicast.packet.rate`) が記載されています。どれも同じ方法でオンにできます。
 
 ### VM の電源状態
 
@@ -248,11 +249,11 @@ OneUptime は、各 VM とリソースプールの判定に使うスワップの
 
 ## OneUptime での vCenter
 
-![データセンター、クラスター、ESXi ホスト、仮想マシン、データストアの数と、ホストの CPU とメモリ、データストアの使用量、VM の CPU レディを示す vCenter の概要](/docs/static/images/VMwareVCenterOverview.png)
+![vCenter の概要の上部: 接続済みだが異常で、各種の数と、対応が必要なものが緊急な順に表示されている](screen:vcenter-overview)
 
 **概要** ページは、まず「この vCenter は正常か」に答えます。ヘッダーは、データが届いているか、vCenter がどういう状態かを示します。**正常**、何かを確認する必要がある間は **機能低下**、何かにすぐ対応が必要な間は **異常**、vCenter が切断されている間は最後の報告がもう事実ではないため **ヘルス: 不明** です。チップは、データセンター、クラスター、全体のうち vCenter が到達できる ESXi ホスト、全体のうちパワーオンの VM、テンプレート、データストアを数え、データセンター以外はそれぞれの一覧を開きます。
 
-続いて **対応が必要** が表示されます。対応が必要なものすべてを、最も緊急なものから順に、理由とそのページへのワンステップのリンクとともに示します。vCenter が到達できない ESXi ホスト、90% を超えて埋まったデータストア、ホストがメモリを今スワップアウトしている VM は重大です。90% を超えてビジーなホスト、80% を超えて埋まったデータストア、空き CPU を待っている VM、ホストにメモリを回収されている VM、スワップされたメモリを読み戻している VM やそれを 1 GiB を超えて保持している VM、有効でないホストがあるクラスターやホストを 1 台失うだけのメモリがないクラスター、そして vCenter が各データセンターで数えるアラームは確認が必要です。どのしきい値も、プロジェクトで変更したりオフにしたりできます。[ヘルスルール](#ヘルスルール) を参照してください。対応が必要なものがなければ、カードは表示されません。
+続いて **対応が必要** が表示されます。対応が必要なものすべてを、最も緊急なものから順に、理由とそのページへのワンステップのリンクとともに示します。vCenter が到達できない ESXi ホスト、90% を超えて埋まったデータストア、ホストがメモリを今スワップアウトしている VM は重大です。90% を超えてビジーなホスト、80% を超えて埋まったデータストア、空き CPU を待っている VM、ホストにメモリを回収されている VM、スワップされたメモリを読み戻している VM やそれを 1 GiB を超えて保持している VM、そして有効でないホストがあるクラスターやホストを 1 台失うだけのメモリがないクラスターは確認が必要です。vCenter 自身がオブジェクトについて報告することもここに並びます。[vCenter が報告する問題](#vcenter-が報告する問題) を参照してください。どのしきい値も、プロジェクトで変更したりオフにしたりできます。[ヘルスルール](#ヘルスルール) を参照してください。対応が必要なものがなければ、カードは表示されません。
 
 その下には、有効なホスト、容量で重み付けしたホストの CPU とメモリ、最も使用率の高いデータストア、VM の最悪の CPU レディ時間とそのグラフ、各ホストの状態と負荷をそのページへのワンステップで示す **ESXi ホスト**、そして上位の消費者が並びます。
 
@@ -262,13 +263,27 @@ vCenter がホストの CPU とメモリの使用量を報告するのは、ホ�
 
 | ステータス | 条件 |
 | --- | --- |
-| **接続済み** | vCenter が到達でき、ホストは使用量を報告しています。CPU またはメモリが 90% を超えてビジーな間は確認が必要です。 |
+| **接続済み** | vCenter が到達でき、ホストは使用量を報告しています。CPU またはメモリが 90% を超えてビジーな間、または vCenter がこのホストの問題を報告している間は確認が必要です。 |
 | **応答なし** | vCenter がホストとの接続を失いました。クラッシュした、電源や管理ネットワークを失った、または切断されました。重大: その VM は **切断済み** と表示され、vSphere HA が別の場所で再起動していない限り停止しています。 |
 | **電源オフ** | 誰かが vCenter から電源を切りました。それ自体は問題ではありません。 |
 | **スタンバイ** | vSphere DPM が電力を節約するためにスタンバイにし、クラスターが必要とするときに起動します。それ自体は問題ではありません。 |
 | **電源オフまたはスタンバイ** | 使用量を報告せず、そのデータセンターには電源オフのホストとスタンバイのホストがあります。 |
 | **使用量の報告なし** | 使用量を報告せず、データセンターの数からは理由が分かりません。確認が必要です。 |
 | **報告なし** | vCenter が 15 分を超えて報告していません。 |
+
+### vCenter が報告する問題
+
+vCenter はホスト、VM、クラスター、データストアにアラームを出し、有効なままの SSH やフェイルオーバーできないクラスターといった構成の問題も挙げます。**対応が必要** はオブジェクトと問題の名前を示し、その一覧ではオブジェクトのステータスの下に問題が表示されて影響のあるものが先に並び、オブジェクトのページでは **vCenter での問題** にすべてが並びます。どこまで示せるかは、何が vCenter を収集しているかで決まります。
+
+| 収集するもの | OneUptime が示すこと |
+| --- | --- |
+| プローブ (バージョン 19.1.0 以降) | 問題ごとの名前、アラームか構成の問題か、重大か警告か、いつからか、vCenter で誰かが確認済みにしたかどうか |
+| VMware エージェント (バージョン 0.167.2 以降) | 各ホストと各データストアの重大なアラームと警告アラームの数。VM とクラスターについては、データセンター内で重大な問題があるものの数だけ |
+| それより古いエージェントまたはプローブ | データセンター内で問題があるホスト、VM、クラスターの数 |
+
+OneUptime にどれかがわからない場合は、一覧とオブジェクトのページが調べ方を示します。エージェントをアップグレードするか、[プローブに vCenter を収集させる](/docs/telemetry/vmware-agentless) か、vSphere Client の _Monitor → Issues and Alarms_ を見てください。どれも Read-Only ロールで足ります。
+
+OneUptime がすでに示していることは繰り返しません。vCenter が到達できないホストのアラーム、ビジーなホストの CPU とメモリのアラーム、いっぱいになったデータストアの使用量アラームは **vCenter での問題** にだけ表示され、VM の警告も同じです。OneUptime はアラームを読み取るだけです。確認済みにしたりリセットしたりするのは vCenter で行ってください。
 
 ### スワップ済みのメモリはスワップ中ではない
 
@@ -289,7 +304,7 @@ OneUptime は、判定に使う速度を独自のメトリクス `oneuptime.vmwa
 
 ### ヘルスルール
 
-上の各しきい値は、プロジェクトで変更できるルールです。**製品 → インフラストラクチャ → VMware** を開き、**設定 → ヘルスルール** を開きます。ルールはプロジェクトのすべての vCenter に適用されます ([独自のルール](#個々の-vcenterクラスターホストvm-のルール) があるものを除く)。**対応が必要**、各オブジェクトのページ、一覧のステータス列とバー、そしてトポロジーです。ホストや VM の平均を示す概要のタイルは、独自のしきい値を使います。しきい値を空にすると、そのルールはオフになります。しきい値のないものは常に表示されます。vCenter が到達できないホスト、ホストを 1 台失うだけのメモリがないクラスター、そして vCenter が数えるアラームです。
+上の各しきい値は、プロジェクトで変更できるルールです。**製品 → インフラストラクチャ → VMware** を開き、**設定 → ヘルスルール** を開きます。ルールはプロジェクトのすべての vCenter に適用されます ([独自のルール](#個々の-vcenterクラスターホストvm-のルール) があるものを除く)。**対応が必要**、各オブジェクトのページ、一覧のステータス列とバー、そしてトポロジーです。ホストや VM の平均を示す概要のタイルは、独自のしきい値を使います。しきい値を空にすると、そのルールはオフになります。しきい値のないものは常に表示されます。vCenter が到達できないホスト、ホストを 1 台失うだけのメモリがないクラスター、そして vCenter が報告する問題です。
 
 | カード | ルール | 既定値 |
 | --- | --- | --- |
@@ -313,8 +328,6 @@ OneUptime は、判定に使う速度を独自のメトリクス `oneuptime.vmwa
 
 ### ESXi ホスト
 
-![各 ESXi ホストとそのクラスター、データセンター、CPU とメモリの使用率を一覧するホストのページ](/docs/static/images/VMwareHosts.png)
-
 **ホスト** 一覧は、各ホストの状態とその下に確認が必要な理由、そして 90% を超えると琥珀色になる CPU とメモリを示します。ホストを選ぶと、そのホストのページが開きます。VMware の外にあるホストのページと同じ問いに、vCenter がハイパーバイザーについて知っていることで答えます。
 
 - **概要**: ホストとそのホストで動く VM の **対応が必要**、選んだ期間の CPU、メモリ、最も遅いディスクの遅延、ネットワークのスループットを、タイルとグラフで表示します（グラフ上をドラッグすると拡大します）。ホストで未解決のインシデントとアラート、物理 CPU を待っている VM に印を付けた負荷の高い仮想マシン、パケットエラーと遅いディスクに印を付けた物理ネットワークアダプターとストレージデバイス、オンになっているホストのアラート、そしてホストの詳細も表示します。
@@ -328,17 +341,13 @@ vCenter がホストの報告を止めると、ページはタブの上でその
 
 ### 仮想マシン
 
-![各 VM とそのホスト、電源状態、クラスター、リソースプール、CPU レディ、CPU、メモリを一覧する仮想マシンのページ](/docs/static/images/VMwareVirtualMachines.png)
-
-パワーオフの仮想マシンとテンプレートも一覧に表示されます。vCenter が CPU カウンターを報告するのはパワーオンの VM だけなので、それらの CPU 列には誤解を招くゼロではなく N/A が表示されます。
+**仮想マシン** 一覧は、各 VM の状態、そのホスト、クラスター、リソースプール、そして CPU レディ、CPU、メモリ、ストレージを示します。パワーオフの仮想マシンとテンプレートも一覧に表示されます。vCenter が CPU カウンターを報告するのはパワーオンの VM だけなので、それらの CPU 列には誤解を招くゼロではなく N/A が表示されます。
 
 VM のページは、VM が何をしているか (**実行中**、**電源オフ**、**テンプレート**、または vCenter がホストに到達できない間は **切断済み**) と、どこで動いているかを示し、ホストとクラスターへはワンステップで移動できます。**概要** には、VM の **対応が必要**、CPU、CPU レディ、メモリ、ディスク、VM で未解決のインシデントとアラート、8 つの VM のアラートのうちオンになっているもの、そして詳細があり、詳細にはメモリのうちスワップされている量と、ホストが今それを移動しているか (**現在のスワップ**) が含まれます。**メトリクス** にはグラフがあります。
 
 ### データストア
 
-![各データストアの使用容量と総容量、使用率バーを一覧するデータストアのページ](/docs/static/images/VMwareDatastores.png)
-
-データストアのページは、どれだけ埋まっているか (90% を超えると赤、80% を超えると琥珀色)、空きがどれだけあるか、そして増え続けている間は満杯になるまでの日数を示します。データストアで未解決のインシデントとアラート、2 つの容量アラートのうちオンになっているものも示します。
+**データストア** 一覧は、各データストアのデータセンター、容量、そのうち使用済みの量を示します。データストアのページは、どれだけ埋まっているか (90% を超えると赤、80% を超えると琥珀色)、空きがどれだけあるか、そして増え続けている間は満杯になるまでの日数を示します。データストアで未解決のインシデントとアラート、2 つの容量アラートのうちオンになっているものも示します。
 
 ### クラスター
 

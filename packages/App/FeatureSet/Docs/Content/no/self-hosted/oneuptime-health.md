@@ -665,13 +665,13 @@ Hver innsetting skriver en del, og ClickHouse slår sammen deler i bakgrunnen. E
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre: Øk `TELEMETRY_FANIN_MAX_WAIT_MS` og senk `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` i `config.env`, og kjør deretter `npm start`. Gi serveren mer CPU hvis sammenslåingene fortsatt henger etter.
+OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre: Sett `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` i `config.env`, og kjør deretter `npm start`. Da kjører innsettingene én etter én, hver med det som har kommet inn i mellomtiden, og ny telemetri vises et sekund eller to senere. Gi serveren mer CPU hvis sammenslåingene fortsatt henger etter.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre: Øk `app.telemetryFanInMaxWaitMs` og senk `app.telemetryFanInMaxConcurrentInserts` (det samme under `worker` med `worker.enabled`). Gi ClickHouse mer CPU med `clickhouse.resources`. Kjør deretter `helm upgrade`.
+OneUptime samler allerede telemetriinnsettinger i batcher. Gjør batchene større og færre når bare én pod tar imot telemetri: Sett `app.telemetryFanInMaxConcurrentInserts` til `1` (det samme under `worker` med `worker.enabled`). Da kjører innsettingene én etter én, hver med det som har kommet inn i mellomtiden, og ny telemetri vises et sekund eller to senere. Med flere av disse podene skal den stå på `4`: ClickHouse samler innsettingene deres selv, og et lavere tall kan gi flere deler. Gi ClickHouse mer CPU med `clickhouse.resources`. Kjør deretter `helm upgrade`.
 :::
 
 ### ClickHouse-disk
@@ -827,7 +827,7 @@ En sonde kjører mange overvåkingsworkere som hver henter få monitorer om gang
 
 Sonden kan ikke sende native ICMP-ping, så ping-monitorer faller tilbake eller feiler. En sonde trenger capabilityen `NET_RAW`, eller en `net.ipv4.ping_group_range` som omfatter brukeren dens.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Se [Hva en sonde trenger for å pinge](/docs/probe/custom-probe#hva-en-sonde-trenger-for-å-pinge).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptimes sonder `probe-1` og `probe-2` får `NET_RAW`. Nevner funnet `no-new-p
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Chartet gir sondene sine `NET_RAW` og setter sysctl-en `net.ipv4.ping_group_range` til `0 2147483647` for podene deres, slik at de pinger også der en policy fjerner kapabiliteten. Hvis en sonde fortsatt ikke kan pinge, legger du til denne sysctl-en i `probes.<name>.podSecurityContext.sysctls` i Helm-verdiene dine: En liste du setter der, erstatter chartets.
+Chartet setter sysctl-en `net.ipv4.ping_group_range` til `0 2147483647` for podene til sondene sine, slik at de pinger uten kapabiliteten `NET_RAW`. Hvis en sonde fortsatt ikke kan pinge, legger du til denne sysctl-en i `probes.<name>.podSecurityContext.sysctls` i Helm-verdiene dine: En liste du setter der, erstatter chartets.
 :::
 
 ### Syntetisk nettleser på sonde
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Chartet kjører `browser-runner` i poden til hver sonde. Når poden ikke har den containeren, er `probes.<name>.browserRunner.enabled` `false` i Helm-verdiene dine: Sett den til `true`, og kjør deretter `helm upgrade`. En sonde du kjører selv, trenger sin egen: se [Kjør syntetiske monitorer](/docs/probe/custom-probe#kjør-syntetiske-monitorer).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+En sonde som er eldre enn 18.8, kjører nettleserne selv. Oppdater den, eller gi den Chromium og minst 512 MiB `/dev/shm`.
 
 ### Sondereplika-tilstand
 
@@ -919,7 +919,7 @@ Står det `System clock synchronized: no`, slår du på tidssynkronisering, for 
 Podene til en sonde bruker klokken til noden sin. Sammenlign sondens klokke med appens:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ Slå på tidssynkronisering på noden der klokken går feil.
 
 En global sonde nådde internett og mistet så tilgangen. Når den starter, og hvert tiende minutt, spør den velkjente nettsteder over HTTPS, gjennom sine egne proxyinnstillinger, og siden tidspunktet funnet nevner, har den ikke nådd noen av dem. Til den når dem igjen, holder den tilbake resultatene av de mislykkede sjekkene sine av offentlige adresser, så monitorene beholder statusen sin i stedet for at hver av dem åpner en hendelse, og den rapporterer fortsatt sjekkene sine av private adresser. En kjøring av **Test monitor** holdes aldri tilbake. Gjenopprett sondens vei ut til internett: brannmurreglene, proxyen (`HTTP_PROXY`, `HTTPS_PROXY`), DNS-resolveren og NAT-gatewayen. En sonde som ikke har nådd nettstedene siden den startet, regnes som luftisolert og rapporterer de mislykkede sjekkene sine som før. En sonde du kjører selv, rapporterer alle med `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+Vil du at hver mislykket sjekk av en offentlig adresse skal rapporteres i stedet for å holdes tilbake mens en global sonde er offline, setter du `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` i `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) og kjører `npm start` på Docker Compose, eller setter `probes.<name>.holdResultsWhenOffline: false` i Helm-verdiene dine og kjører `helm upgrade` på Kubernetes. I et nettverk som med vilje holdes unna internett, slår du av selve sjekken på de samme stedene, med `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` eller `probes.<name>.internetAccessCheckEnabled: false`: Da spør sonden ingen av disse nettstedene, og dette funnet vises ikke for den.
 
 Loggen til sonden sier når den mistet tilgangen, hvorfor, og når den nådde internett igjen:
 
@@ -1364,7 +1364,7 @@ OneUptime sjekker seg selv innenfra, så den kan ikke se en av sine egne contain
 
 ### Sett fra verten eller klyngen
 
-Hvert funn sier hva doctor-kjøringen fant, og løsningen. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
+Hvert funn sier hva doctor-kjøringen fant, og løsningen. En sjekk som ikke kunne kjøre, står under dem, med årsaken og det som må gjøres. Når doctor-kjøringen ikke kunne sjekke noe, er det funnet, med årsaken og det den trenger. Kjør doctor-kommandoen for å se hvert av dem i sin helhet:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Se de siste kjøringene til CronJob-en, og les loggen til én av dem:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+En Job som mislyktes, sier hvorfor i loggen sin. Mens OneUptime installeres eller oppgraderes, avsluttes en kjøring som ikke finner den klar ennå, uten feil, og neste kjøring sjekker på nytt. Kubernetes sletter en mislykket Job et døgn etter at den ble ferdig.
 
 For å stoppe den setter du `doctor.schedule.enabled` til `false` i Helm-verdiene dine og kjører `helm upgrade`. OneUptime-tilstand slutter å vente på rapportene 7 dager etter den siste.
 :::

@@ -15,7 +15,8 @@
  *               owner did in the paging journey
  *   - ingestion-keys   four ingestion keys, a Server key and three
  *               Browser keys in use, switched off and never used: the
- *               Ingestion Keys list the telemetry docs show (#7579)
+ *               Ingestion Keys list the telemetry docs show (#7579), and
+ *               the pages of the first two (#21832)
  *   - teammate-monitor   Ada's monitor of https://acme-commerce.example,
  *               which the website guided setup finds before it makes one
  *               for a teammate (#7254)
@@ -33,6 +34,10 @@
  *               Service by Region, of three regions and of six, with long
  *               monitor names and two resources off the grid: what its
  *               Resources screen is measured at (#7239, #7430)
+ *   - store-network   a shop's router and switch, with two registers and a
+ *               camera that only answer ping on the switch's ports, on a
+ *               map that opens on Parent-Child: the docs' shot of a
+ *               learned link (#22147)
  *
  * Also here: the API routes the journeys' pages call beyond ModelAPI, and
  * what the server does after a create that a journey's next page shows.
@@ -166,6 +171,89 @@ const INGESTION_KEYS = [
       "Made for the marketing site rollout. No origins listed yet, so nothing is accepted.",
   },
 ];
+
+/*
+ * ?seed=store-network (#22147): a shop's network, as the server's
+ * /network-device/topology answers it. The router and the switch report each
+ * other over LLDP. The registers and the camera only answer ping: the switch
+ * learned each one's MAC address on a port, so its link is an "fdb" one,
+ * with the switch above it. A device nobody walks has no ports to count.
+ */
+const STORE_SWITCH_ID = "51000000-0000-4000-8000-000000000002";
+const STORE_NETWORK = {
+  nodes: [
+    {
+      id: "51000000-0000-4000-8000-000000000001",
+      name: "store-router",
+      role: "router",
+      vendor: "Cisco",
+      ipAddress: "10.12.0.1",
+      interfacesUp: 4,
+      interfacesDown: 0,
+    },
+    {
+      id: STORE_SWITCH_ID,
+      name: "store-switch",
+      role: "switch",
+      vendor: "Cisco",
+      ipAddress: "10.12.0.2",
+      interfacesUp: 12,
+      interfacesDown: 0,
+    },
+    {
+      id: "51000000-0000-4000-8000-000000000003",
+      name: "register-01",
+      role: "host",
+      ipAddress: "10.12.20.11",
+      macAddress: "00:11:aa:22:bb:11",
+    },
+    {
+      id: "51000000-0000-4000-8000-000000000004",
+      name: "register-02",
+      role: "host",
+      ipAddress: "10.12.20.12",
+      macAddress: "00:11:aa:22:bb:12",
+    },
+    {
+      id: "51000000-0000-4000-8000-000000000005",
+      name: "door-camera",
+      role: "camera",
+      ipAddress: "10.12.30.21",
+      macAddress: "00:11:aa:22:cc:21",
+    },
+  ].map((node) => {
+    return { ...node, isManaged: true, kind: "device", status: "up" };
+  }),
+  edges: [
+    {
+      fromNodeId: "51000000-0000-4000-8000-000000000001",
+      toNodeId: STORE_SWITCH_ID,
+      fromPort: "Gi0/0",
+      toPort: "Gi0/1",
+      protocols: ["lldp"],
+    },
+    ...[
+      ["51000000-0000-4000-8000-000000000003", 4, 20],
+      ["51000000-0000-4000-8000-000000000004", 5, 20],
+      ["51000000-0000-4000-8000-000000000005", 12, 30],
+    ].map(([deviceId, port, vlanId]) => {
+      return {
+        fromNodeId: STORE_SWITCH_ID,
+        toNodeId: deviceId,
+        fromPort: `Gi0/${port}`,
+        protocols: ["fdb"],
+        vlanId,
+        fromInterface: {
+          interfaceIndex: port,
+          interfaceName: `Gi0/${port}`,
+          isOperationallyUp: true,
+        },
+        parentNodeId: STORE_SWITCH_ID,
+        learnedByNodeId: STORE_SWITCH_ID,
+      };
+    }),
+  ],
+};
 
 /*
  * ?seed=busy (#7143): a project in use. A hundred monitors, a component in
@@ -478,6 +566,10 @@ export function seedNewProject(options) {
     smsOrCallCurrentBalanceInUSDCents: options.seeds.includes("phones")
       ? 2000
       : 0,
+    // The map's default view, which a new project has not chosen.
+    defaultNetworkTopologyLayout: options.seeds.includes("store-network")
+      ? "parentChild"
+      : undefined,
   });
 
   /*
@@ -757,6 +849,8 @@ export function seedNewProject(options) {
     for (const key of INGESTION_KEYS) {
       store.insert(TelemetryIngestionKey, {
         ...key,
+        // Every key has a secret; its page shows it behind Click to reveal.
+        secretKey: new ObjectID(key._id.replace(/^6/, "a")),
         lastUsedAt: key.lastUsedAt ? new Date(key.lastUsedAt) : undefined,
         createdAt: new Date(key.createdAt),
         updatedAt: new Date(key.createdAt),
@@ -775,12 +869,18 @@ export function seedNewProject(options) {
     grace,
     // ?email=off: the server cannot send email yet.
     canSendEmail: options.canSendEmail !== false,
+    // ?join=on: people added to a team join it without an invitation.
+    joinsWithoutInvitation: options.joinsWithoutInvitation === true,
     // ?test=unanswered: a test page keeps paging, acknowledged by nobody.
     isTestPageAnswered: options.isTestPageAnswered !== false,
     // ?billing=on: OneUptime Cloud, which can always send.
     isBillingEnabled: Boolean(options.billing),
     // ?world=: the server state this tab shares with other devices, or null.
     world: options.world || null,
+    // ?seed=store-network: the network's map, empty for a new project.
+    networkTopology: options.seeds.includes("store-network")
+      ? STORE_NETWORK
+      : { nodes: [], edges: [] },
   };
 }
 
@@ -1017,8 +1117,9 @@ export function dashboardHooks(project) {
     /*
      * TeamMemberService: an invitation by address (Users' Invite User, and
      * the on-call guided setup's "Invite by email", #7150) finds the user
-     * with that email or makes one, who has not accepted yet. Nothing is
-     * said about which it was.
+     * with that email or makes one, who has not accepted yet - or has
+     * joined, where people join without an invitation (?join=on). Nothing
+     * is said about which it was.
      */
     TeamMember: async (record, misc) => {
       const email = String(misc.email || "");
@@ -1033,7 +1134,7 @@ export function dashboardHooks(project) {
       }
       store.update(TeamMember, record._id, {
         userId: new ObjectID(user._id),
-        hasAcceptedInvitation: false,
+        hasAcceptedInvitation: project.joinsWithoutInvitation,
       });
     },
 
@@ -1394,6 +1495,14 @@ export function dashboardRoutes(project) {
       },
     ],
     [
+      // The network's map (NetworkTopologyAPI), built on the server.
+      "POST",
+      "/network-device/topology",
+      () => {
+        return ok(project.networkTopology);
+      },
+    ],
+    [
       // Home's question answered: the checklist follows the goals picked.
       "POST",
       "/welcome-checklist/goals",
@@ -1541,6 +1650,10 @@ export function dashboardRoutes(project) {
           disablePushNotifications: false,
           // ?email=off: a server whose admin has not set email up yet.
           ...(project.canSendEmail ? {} : { canSendEmail: false }),
+          // ?join=on: its master admin turned invitations off (#14611).
+          ...(project.joinsWithoutInvitation
+            ? { addTeamMembersWithoutInvitation: true }
+            : {}),
         });
       },
     ],

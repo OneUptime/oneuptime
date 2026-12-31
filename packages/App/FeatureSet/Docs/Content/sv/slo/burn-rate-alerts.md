@@ -50,6 +50,8 @@ flowchart TB
 
 En regel kan inte utlösas förrän SLO:et har ett helt långt fönster med övervakningshistorik: annars skulle en monitors allra första misslyckade kontroll, delad med några minuters historik, ge en enorm förbrukningstakt. Ett nytt SLO kan därför inte utlösa sin regel **Fast burn** under den första timmen, sin regel **Slow burn** under de första sex eller sin regel **Slow leak** under de första tre dagarna. Om ett SLO senare inte längre har så mycket historik, till exempel efter att dess monitorer bytts ut mot nya, löser regeln det den hade öppnat i stället för att lämna det hängande. En regel utlöses inte heller medan någon av SLO:ets monitorer är under schemalagt underhåll: se [Schemalagt underhåll](#schemalagt-underhåll).
 
+För ett SLO med [servicetid](/docs/slo/introduction#servicetid) rymmer båda fönstren bara servicetid. Med servicetid från 09:00 till 17:00 når 6-timmarsfönstret klockan 10:00 en tisdag tillbaka till 12:00 på måndagen. Utanför servicetiden står fönstren still: en regel utlöser inget nytt, och det den har öppet förblir öppet till nästa servicetid.
+
 ## Standardregler
 
 Varje nytt SLO får tre regler för förbrukningstakt. För ett fönster på 30 dagar:

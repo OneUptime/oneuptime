@@ -410,6 +410,7 @@ fn jwt_purpose_enforcement_and_rolling_upgrade_tolerance() -> Result<(), Box<dyn
         &key,
         &ResellerClaims {
             reseller_id: "reseller-1".to_string(),
+            pwv: None,
         },
         3600,
         Some(now),

@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Error | What it means |
 | --- | --- |
 | `Network is unreachable` | The probe's network has no IPv6 route: a Docker bridge network without IPv6, an IPv4-only Kubernetes cluster, or a host with no IPv6 connectivity. |
-| `Cannot assign requested address` | IPv6 is turned off in the probe's network namespace. Check `net.ipv6.conf.all.disable_ipv6` and `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` inside the probe prints `1` when it is off. With host networking these are the host's settings. |
+| `Cannot assign requested address` | IPv6 is turned off in the probe's network namespace. Check `net.ipv6.conf.all.disable_ipv6` and `net.ipv6.conf.lo.disable_ipv6`: in [a container that shares the probe's network](#test-from-inside-the-probe), `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` prints `1` when it is off. With host networking these are the host's settings. |
 | `Address family not supported by protocol` | The kernel was booted with `ipv6.disable=1`, so the machine has no IPv6 at all. Remove it from the kernel command line and reboot, or run the probe on another machine. |
 
 In each case nothing was sent to the destination, so the probe cannot tell whether it is up. The check still fails, but a Ping monitor's failure reason names the probe instead of saying the destination did not reply:
@@ -587,6 +587,7 @@ The probe reads its settings from its environment when it starts: change one, th
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | How many network devices the probe polls at once. Raise it for a probe that polls many devices. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximum traceroutes the probe runs at once after failed network monitor checks, from 1 to 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Set to `false` to report every failed check of a public address while the probe has lost the internet access it had, instead of holding its result until the probe is back. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Set to `false` in a network without internet access: the probe then asks no site on the internet whether it is online, and reports every failed check as it is. See [When a probe loses its internet access](#when-a-probe-loses-its-internet-access). |
 
 The limits a synthetic monitor runs within (how many run at once, their memory and their disk) are on the [Synthetic Monitor](/docs/monitor/synthetic-monitor) page.
 
@@ -725,9 +726,50 @@ A probe that reaches the internet checks that it still does when it starts and e
 
 Set `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` to report every failed check as it is. A probe that has not reached any of these sites since it started, such as one in an air-gapped network, never holds a result: it reports every check as it always did.
 
-For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`.
+In a network kept off the internet, set `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, so that your firewall sees no attempts to reach these sites. The probe then asks none of them: not when it starts, not every ten minutes and not after a failed check. It does not try Google's, Microsoft's and Apple's mail servers either, as a probe that cannot ping does when a mail server on the internet does not answer on port 25. It reports every failed check as it is, and a custom probe's page says **Check Turned Off** under **Internet Access**.
+
+For the probes a self-hosted OneUptime runs, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` with Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for the probe named by `GLOBAL_PROBE_2_NAME`) and run `npm start`, or set `probes.<name>.holdResultsWhenOffline: false` in the Helm chart's values and run `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` and `probes.<name>.internetAccessCheckEnabled: false` turn the check off in the same way.
 
 When more than one probe checks the same monitors, OneUptime also names a probe that fails what the others pass: more than 80% of its checks of at least 10 monitors that another probe saw up in the last 10 minutes. OneUptime Health says so, and a custom probe's page under **Other Probes**.
+
+### Test from inside the probe
+
+A probe may reach other addresses and find other names than your computer. These commands show what the probe sees, run in its container:
+
+| Command | What it shows |
+| --- | --- |
+| `ping -c 3 <address>` | Whether an address answers a ping. |
+| `traceroute <address>` | The route to an address. |
+| `oneuptime lookup <name>` | The addresses of a name, as the probe's checks find them. |
+| `oneuptime lookup <address>` | The name of an address, from each of the probe's DNS servers. Network scans name hosts by it. |
+| `oneuptime in-container fetch <URL>` | The HTTP status that a URL answers with, or why it does not answer. |
+| `oneuptime in-container date` | The probe's clock. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+Probes from before 19.1 have `nslookup` instead of `oneuptime lookup`.
+
+The probe's image has no shell and no other tools. To use your own, start a container that shares the probe's network:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Other problems
 

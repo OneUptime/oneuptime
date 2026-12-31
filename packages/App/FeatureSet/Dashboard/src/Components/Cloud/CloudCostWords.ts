@@ -1,3 +1,4 @@
+import { percentInSentence } from "../ResourcePart/SentenceDigits";
 import { getNumberLocale } from "Common/Types/DateLanguage";
 import {
   CloudAccountCostSummary,
@@ -261,7 +262,7 @@ export function getCloudSpendChangeLine(data: {
   return {
     text: data.translator.translateTemplate(
       percent > 0 ? MORE_THAN_LAST_MONTH : LESS_THAN_LAST_MONTH,
-      { percent: `${data.translator.formatNumber(rounded)}%` },
+      { percent: percentInSentence(rounded) },
     ),
     tone: percent > 0 ? "up" : "down",
   };

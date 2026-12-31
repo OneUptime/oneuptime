@@ -40,7 +40,7 @@ Ouvrez la page **Règles d'étiquettes** ou **Règles de propriétaire** du prod
 
 ### Choisir ce à quoi la règle correspond
 
-À l'étape **Correspondance**, **S'applique à** démarre sur toute nouvelle ressource, par exemple **Tous les hôtes** pour une règle d'hôte. Pour restreindre la règle, choisissez **Uniquement les hôtes qui correspondent aux conditions** et remplissez la condition qui s'ouvre ; cliquez sur **Ajouter une condition** pour chaque autre condition que la ressource doit remplir. Avec deux conditions ou plus, choisissez **Toutes requises** ou **Au moins une requise**.
+À l'étape **Correspondance**, **S'applique à** démarre sur toute nouvelle ressource, par exemple **Tous les hôtes** pour une règle d'hôte. Pour restreindre la règle, choisissez **Uniquement les hôtes qui correspondent aux conditions** et remplissez la condition qui s'ouvre ; cliquez sur **Ajouter une condition** pour chaque autre condition que la ressource doit remplir. Avec deux conditions ou plus, choisissez **Toutes requises** ou **Au moins une requise**. Une règle d'incident ou d'alerte peut aussi porter sur le **Type de moniteur**, pour que tout ce que signalent vos moniteurs de certificats reçoive la même étiquette ou les mêmes propriétaires.
 
 ### Choisir ce que la règle ajoute
 
@@ -61,7 +61,7 @@ Une nouvelle règle doit ajouter quelque chose : au moins une étiquette (ou un 
 
 ### Quelle que soit la façon dont la règle est créée
 
-Il en va de même pour une règle créée par l'API, Terraform, un flux de travail ou une [importation de règles d'étiquettes](/docs/configuration/label-rule-import-export) : OneUptime refuse une nouvelle règle qui n'ajoute rien, avec un message qui nomme les champs à remplir. Ces messages sont en anglais dans toutes les langues.
+Il en va de même pour une règle créée par l'API, Terraform, un flux de travail ou une [importation de règles d'étiquettes](/docs/configuration/label-rule-import-export) : OneUptime refuse une nouvelle règle qui n'ajoute rien, avec un message qui nomme les champs à remplir.
 
 | Règle | Message |
 | --- | --- |

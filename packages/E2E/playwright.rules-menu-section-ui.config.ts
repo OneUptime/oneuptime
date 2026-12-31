@@ -14,7 +14,10 @@ import path from "path";
  * German and dark mode. SideMenuNavigation.spec.ts measures the shared menu
  * itself: the current entry, long titles in French, German and Persian, and
  * the lit entry kept in sight in a menu taller than the window, with the
- * list fading out at an edge that hides entries. SideMenuWordBreaks.spec.ts
+ * list fading out at an edge that hides entries. SideMenuIconRail.spec.ts
+ * measures it collapsed to its icons: the width the page gets, the names
+ * beside the icons, both themes, a short window and a finger's room.
+ * SideMenuWordBreaks.spec.ts
  * measures where its words break, in Firefox too: Firefox hyphenates
  * whatever word ends a line where Chrome moves it whole to the next. Its
  * tests of what may be hyphenated run in WebKit as well, Safari's engine,
@@ -27,6 +30,7 @@ export default defineConfig({
   testDir: "./RulesMenuSection",
   testMatch: [
     "RulesMenuSection.spec.ts",
+    "SideMenuIconRail.spec.ts",
     "SideMenuNavigation.spec.ts",
     "SideMenuWordBreaks.spec.ts",
   ],

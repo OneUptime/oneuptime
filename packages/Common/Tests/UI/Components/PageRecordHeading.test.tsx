@@ -98,7 +98,7 @@ describe("Page's recordHeading", () => {
       </Page>,
     );
 
-    expect(document.title).toBe("OneUptime | INC-18 Manually declared");
+    expect(document.title).toBe("INC-18 Manually declared | OneUptime");
   });
 
   test.each([

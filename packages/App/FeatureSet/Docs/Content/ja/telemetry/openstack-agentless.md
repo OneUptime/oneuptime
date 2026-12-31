@@ -15,10 +15,10 @@
 
 ```mermaid
 flowchart TB
-    OU["OneUptime"] -->|"collect now,<br/>every 2 minutes"| P["Your probe"]
-    P -->|"HTTPS, read-only:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["Your cloud"]
-    P -->|"metrics, as the<br/>OpenStack Agent<br/>sends them"| OU
-    OU --> V["OpenStack pages,<br/>monitors, alerts and AI"]
+    OU["OneUptime"] -->|"今すぐ収集、<br/>2 分ごと"| P["お使いのプローブ"]
+    P -->|"HTTPS、読み取り専用:<br/>Keystone, Nova, Placement,<br/>Neutron, Cinder, Glance"| OS["お使いのクラウド"]
+    P -->|"OpenStack エージェントが<br/>送るものと同じ<br/>メトリクス"| OU
+    OU --> V["OpenStack ページ、<br/>モニター、アラート、AI"]
 ```
 
 プローブは 2 分ごとに、選択した各リージョンの各サービスを読み取り、見つけた内容を OneUptime に送ります。データは OpenStack エージェントが送るものとまったく同じ形で届くため、すべての OpenStack ページ、[OpenStack モニター](/docs/monitor/openstack-monitor)、アラートテンプレートが同じように読み取れます。
@@ -95,9 +95,7 @@ OneUptime で **OpenStack → すべてのクラウド** を開き、**クラウ
 
 クラウドを収集できるプローブがない場合、カードにはすぐに**収集されていません**と表示され、その理由と変更すべき点が示されます: クレデンシャルが保存されていない、Keystone のアドレスがない、収集するプローブが設定されていない、そのプローブには収集が許されていない(OneUptime Cloud の共有プローブ、または別のプロジェクトのプローブ)、またはそのプローブが切断されている、のいずれかです。**次回の収集**には、プローブが次に収集する時刻が表示されます。プローブを待っている間は**まもなく実行**、15 分間どのプローブも来なければ**期限超過**、収集できるプローブがない間は**予定なし**です。アーカイブしたクラウドも引き続き収集されます。
 
-クラウドの**設定**ページにある**データ収集**カードには、接続時に使った内容が保存されています。
-
-![クラウドの設定ページにあるデータ収集カード: Keystone のアドレス、プローブ、ログインに使うアプリケーションクレデンシャル、リージョン、信頼する証明書、収集の頻度](/docs/static/images/OpenStackDataCollection.png)
+クラウドの**設定**ページにある**データ収集**カードには、接続時に使った内容が保存されています。Keystone のアドレス、プローブ、ログインに使うアプリケーションクレデンシャル、リージョン、信頼する証明書、収集の頻度です。
 
 ## API または Terraform からクラウドを接続する
 

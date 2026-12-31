@@ -143,7 +143,15 @@ async fn a_public_dashboards_data_is_what_node_reads_of_its_rows() -> TestResult
     for case in cases("dashboard")? {
         let (path, host) = (text(&case, 0)?, text(&case, 1)?);
         let (id_or_host, is_preview) = asked(path, host, "/public-dashboard/");
-        let node = page_data(case.get(2), PublicDashboardDocumentMeta::not_found())?;
+        // Node did not say whether anyone may view it: "Members" asks for a sign-in, "Locked" for
+        // a password, and "Office" for an address of its own.
+        let mut said = case.get(2).cloned();
+        if let Some(Value::Object(said)) = &mut said {
+            let id = said["id"].as_str().unwrap_or_default();
+            let is_open = !["3", "4", "5"].iter().any(|end| id.ends_with(end));
+            said.insert("isOpenToEveryone".to_string(), json!(is_open));
+        }
+        let node = page_data(said.as_ref(), PublicDashboardDocumentMeta::not_found())?;
         let read = resolver
             .resolve_public_dashboard(id_or_host, is_preview)
             .await;

@@ -275,21 +275,15 @@ export default class StatusPageSCIM extends BaseModel {
    * (ee/Server/Identity/Utils/SCIMOAuth.ts).
    */
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.CreateStatusPageSSO,
-    ],
+    create: [],
     read: [],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.EditStatusPageSSO,
-    ],
+    update: [],
   })
   @TableColumn({
     required: false,
     hideColumnInDocumentation: true,
+    secret: true,
+    serverOwned: ServerOwned.Always,
     type: TableColumnType.LongText,
     title: "OAuth Client Secret Hash",
     description:
@@ -325,21 +319,15 @@ export default class StatusPageSCIM extends BaseModel {
   public oauthClientSecretExpiresAt?: Date = undefined;
 
   @ColumnAccessControl({
-    create: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.CreateStatusPageSSO,
-    ],
+    create: [],
     read: [],
-    update: [
-      Permission.ProjectOwner,
-      Permission.ProjectAdmin,
-      Permission.EditStatusPageSSO,
-    ],
+    update: [],
   })
   @TableColumn({
     required: false,
     hideColumnInDocumentation: true,
+    secret: true,
+    serverOwned: ServerOwned.Always,
     type: TableColumnType.LongText,
     title: "Previous OAuth Client Secret Hash",
     description:

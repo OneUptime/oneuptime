@@ -1,6 +1,6 @@
 # Architectuur
 
-Een zelf gehoste OneUptime-installatie bestaat uit een handvol containers: één ingress waar elk verzoek binnenkomt, één app-image dat het werk doet, sondes die de controles van uw monitors uitvoeren en de gegevensopslagen. Deze pagina laat zien hoe ze in elkaar passen, wat elk onderdeel doet en welke verbindingen uw netwerk oversteken.
+Een zelf gehoste OneUptime-installatie bestaat uit een handvol containers: één ingress waar elk verzoek binnenkomt, één app-image dat het werk doet, sondes die de controles van uw monitoren uitvoeren en de gegevensopslagen. Deze pagina laat zien hoe ze in elkaar passen, wat elk onderdeel doet en welke verbindingen uw netwerk oversteken.
 
 ```mermaid title="Een zelf gehoste OneUptime-installatie"
 flowchart TB
@@ -52,12 +52,12 @@ flowchart TB
 | Ingress | `ingress` | `nginx` | Handelt TLS af, bedient uw hostnaam en de domeinen van uw statuspagina's en stuurt elk verzoek naar de app. |
 | App | `app` | `app` | Het Dashboard, statuspagina's, de API- en ingest-eindpunten en, tenzij u ze afsplitst, de achtergrondtaken. |
 | Worker | Onderdeel van `app` | `worker` (standaard uit) | De achtergrondtaken, in eigen pods, zodat zware wachtrijverwerking nooit concurreert met API-verzoeken. |
-| Critical worker | Onderdeel van `app` | `criticalWorker` (aan vanaf het schaalprofiel medium) | Bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten, in eigen pods, zodat een stroom telemetrie ze niet kan vertragen. |
+| Critical worker | Onderdeel van `app` | `criticalWorker` (aan vanaf het schaalprofiel medium) | Bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitoren en de vervolgstappen van nieuwe incidenten, in eigen pods, zodat een stroom telemetrie ze niet kan vertragen. |
 | Telemetry writer | Onderdeel van `app` | `telemetryWriter` (standaard uit) | Een laag van vaste grootte die elke ClickHouse-insert uitvoert, zodat de inserts begrensd blijven hoe ver de workers ook schalen. |
 | Probe | `probe-1` | `probes` | Voert monitorcontroles uit en stuurt de resultaten terug. Elke meegeleverde sonde is een globale sonde die alle projecten kunnen gebruiken. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` van elk van de `probes` | De browsers waarin een sonde haar synthetische monitoren uitvoert, naast de sonde. Alleen die sonde bereikt hem. |
 | Globale Runner | `global-runner` | `globalRunner` | Een [globale Runner](/docs/runbooks/agents#globale-runners): hij voert de JavaScript-stappen uit van elk project dat geen eigen Runner kiest, elk in een sandbox die alleen het internet bereikt, en de codecorrecties van OneUptime AI in elke coderepository die er geen kiest. Hij heeft een eigen sleutel en verder niets van de server. Bash-, SSH- en kubectl-stappen draaien op [Runners](/docs/runbooks/agents) die u installeert waar ze moeten draaien. |
-| PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitors, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
+| PostgreSQL | `postgres` | `postgresql`, of `postgresOperator.cnpg` | Projecten, monitoren, incidenten, gebruikers en elke andere instelling en status. De wachtrijen van de achtergrondtaken. |
 | ClickHouse | `clickhouse` | `clickhouse`, of `clickhouseOperator.altinity` | Logs, metrics, traces, exceptions, profielen en monitorlogs. |
 | Valkey | `valkey` | `valkey`, standaard uit | De cache, tellers, locks en kortlevende status zoals openstaande push-ontvangstbewijzen, waar er een draait. Meer dan één replica van de app heeft hem nodig. |
 | ClamAV | `clamav` | `clamav` (standaard uit) | Scant de bestanden die mensen sturen op malware voordat ze worden opgeslagen. Draait alleen als u het aanzet: `COMPOSE_PROFILES=clamav` met Docker Compose, `clamav.enabled` met Helm. |
@@ -74,7 +74,7 @@ Een server werkt de wachtrijen af, tenzij hij draait met `DISABLE_QUEUE_WORKERS=
 - **Docker Compose:** de `app`-container werkt ze af. Gebruikt u het `worker`-profiel van `docker-compose.scale.yml`, stel dan `DISABLE_QUEUE_WORKERS=true` in; dan werken de `worker`-containers ze af.
 - **Kubernetes:** de `app`-pods werken ze af. Met `worker.enabled` stelt de chart `DISABLE_QUEUE_WORKERS=true` in op de `app`-pods, en dan werken de `<release>-worker`-pods ze af.
 
-`WORKER_QUEUES` noemt de wachtrijen waaruit een server taken haalt, zodat de taken die mensen oproepen, los van de massa telemetrie draaien. Vanaf het schaalprofiel medium draait de chart `<release>-critical-worker`-pods, die als enige de bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitors en de vervolgstappen van nieuwe incidenten oppakken (`WORKER_QUEUES=critical`), en laten de `app`- en `worker`-pods die wachtrijen aan hen over (`WORKER_QUEUES=-critical`): een stroom telemetrie kan de oproepen dan niet vertragen. Bij Docker Compose doet het `critical-worker`-profiel van `docker-compose.scale.yml` hetzelfde.
+`WORKER_QUEUES` noemt de wachtrijen waaruit een server taken haalt, zodat de taken die mensen oproepen, los van de massa telemetrie draaien. Vanaf het schaalprofiel medium draait de chart `<release>-critical-worker`-pods, die als enige de bereikbaarheidsoproepen en escalaties, de resultaten van de sondes, de evaluaties van de telemetriemonitoren en de vervolgstappen van nieuwe incidenten oppakken (`WORKER_QUEUES=critical`), en laten de `app`- en `worker`-pods die wachtrijen aan hen over (`WORKER_QUEUES=-critical`): een stroom telemetrie kan de oproepen dan niet vertragen. Bij Docker Compose doet het `critical-worker`-profiel van `docker-compose.scale.yml` hetzelfde.
 
 Bij de Enterprise Edition toont **Admin Dashboard > OneUptime-gezondheid > Achtergrondwachtrijen** hoeveel workers de taken van elke wachtrij oppakken, en welke versie elk van hen draait.
 
@@ -123,13 +123,13 @@ Elke achtergrondtaak die definitief mislukt, na haar laatste poging, wordt per w
 
 Om te zien waarom de taken mislukken, leest u de fout die de lijst toont en daarna het log van de servers die de wachtrijen afwerken, met de opdrachten hierboven: elke mislukking wordt gelogd als `Queue job failed`, met de naam van de taak. Verhelp wat de fout noemt, vaak een mailserver, een webhook of een andere dienst die OneUptime weigert. Zodra de taken niet meer mislukken, dalen de aantallen naarmate het uur verstrijkt.
 
-Hebt u het verholpen, draai de mislukte taken dan opnieuw. Elke taak in de lijst heeft **Opnieuw proberen**, dat elke mislukte taak ervan nog één keer draait, en **Negeren**, dat ze met hun gegevens verwijdert zodra u dat bevestigt. Beide werken op elke mislukte taak ervan die de wachtrij bewaart, hoe oud ook. Bij de Enterprise Edition toont **Fouten bekijken** naast een wachtrij op **Achtergrondwachtrijen** de mislukte taken ervan, met **Alles opnieuw proberen** en **Alles negeren**. Alleen een hoofdbeheerder kan ze gebruiken, en **Admin Dashboard > OneUptime-gezondheid > Gezondheidslogboek** legt elk gebruik vast: wie, welke wachtrij en taak, en hoeveel taken. U hebt het wachtrijdashboard (`ENABLE_QUEUE_DASHBOARD`) hier niet meer voor nodig.
+Hebt u het verholpen, draai de mislukte taken dan opnieuw. Elke taak in de lijst heeft **Opnieuw proberen**, dat elke mislukte taak ervan nog één keer draait, en **Verwerpen**, dat ze met hun gegevens verwijdert zodra u dat bevestigt. Beide werken op elke mislukte taak ervan die de wachtrij bewaart, hoe oud ook. Bij de Enterprise Edition toont **Fouten bekijken** naast een wachtrij op **Achtergrondwachtrijen** de mislukte taken ervan, met **Alles opnieuw proberen** en **Alles verwerpen**. Alleen een hoofdbeheerder kan ze gebruiken, en **Admin Dashboard > OneUptime-gezondheid > Gezondheidslogboek** legt elk gebruik vast: wie, welke wachtrij en taak, en hoeveel taken. U hebt het wachtrijdashboard (`ENABLE_QUEUE_DASHBOARD`) hier niet meer voor nodig.
 
 ### Wanneer auditlogvermeldingen niet konden worden opgeslagen
 
 Een worker slaat elke auditlogvermelding op in ClickHouse. Weigert ClickHouse de insert, dan wordt de taak met de vermelding ongeveer een dag lang opnieuw geprobeerd. Een taak die dan nog mislukt, wordt bewaard bij de mislukte taken van het auditlog, de laatste 10.000 ervan, hoe oud ook: herstarts, deploys en nieuwe workers verwijderen ze niet meer. Haar vermeldingen zijn nergens anders opgeslagen.
 
-Zolang het auditlog er een bewaart, zeggen het overzicht bovenaan **OneUptime-gezondheid** en `npm run doctor` dat, met minstens hoeveel vermeldingen: elke taak bevat één vermelding of meer. Zodra ClickHouse weer inserts aanneemt, bijvoorbeeld zodra de schijf ervan ruimte heeft, kiest u **Opnieuw proberen** onder die bevinding op de eerste pagina van **OneUptime-gezondheid**. Elke taak draait nog één keer, en haar vermeldingen verschijnen in het auditlog zodra een worker ze opslaat, met als tijdstip het moment waarop ze worden opgeslagen. Bij de Enterprise Edition doet **Alles opnieuw proberen** in de mislukkingen van de wachtrij `AuditLogWrite` op **Achtergrondwachtrijen** dat ook. **Negeren** verwijdert de vermeldingen definitief. Alleen een hoofdbeheerder kan een van beide doen, en **Admin Dashboard > OneUptime-gezondheid > Gezondheidslogboek** legt elk gebruik vast.
+Zolang het auditlog er een bewaart, zeggen het overzicht bovenaan **OneUptime-gezondheid** en `npm run doctor` dat, met minstens hoeveel vermeldingen: elke taak bevat één vermelding of meer. Zodra ClickHouse weer inserts aanneemt, bijvoorbeeld zodra de schijf ervan ruimte heeft, kiest u **Opnieuw proberen** onder die bevinding op de eerste pagina van **OneUptime-gezondheid**. Elke taak draait nog één keer, en haar vermeldingen verschijnen in het auditlog zodra een worker ze opslaat, met als tijdstip het moment waarop ze worden opgeslagen. Bij de Enterprise Edition doet **Alles opnieuw proberen** in de mislukkingen van de wachtrij `AuditLogWrite` op **Achtergrondwachtrijen** dat ook. **Verwerpen** verwijdert de vermeldingen definitief. Alleen een hoofdbeheerder kan een van beide doen, en **Admin Dashboard > OneUptime-gezondheid > Gezondheidslogboek** legt elk gebruik vast.
 
 ### Wanneer een proces steeds opnieuw start
 
@@ -173,12 +173,13 @@ Zo brengt u elk deel naar één versie en dezelfde instellingen:
 
 ## Verbindingen uit uw netwerk
 
-Vier verbindingen worden gemaakt, tenzij u een instelling wijzigt:
+Vijf verbindingen worden gemaakt, tenzij u een instelling wijzigt:
 
 - Eén keer per dag vraagt de app aan de API van GitHub (`api.github.com`) of er een nieuwere versie is. Ook leest de app de beveiligingsadviezen die OneUptime heeft gepubliceerd, zodat uw hoofdbeheerders te horen krijgen wanneer een ervan de versie treft die u draait ([Update- en beveiligingscontroles](/docs/self-hosted/update-checks)). Zet dit uit met `updateCheck.disabled: true` in de Helm-chart, of met `DISABLE_UPDATE_CHECK=true` in `config.env` bij Docker Compose.
 - Eén keer per dag meldt de app het adres van uw installatie en de versie die ze draait aan `oneuptime.com`, zodat OneUptime weet welke installaties nog een versie met een beveiligingsprobleem draaien. Er wordt niets over uw gebruikers, projecten of monitoringgegevens verstuurd. Zet dit uit met `instanceCheckIn.disabled: true` in de Helm-chart, of met `DISABLE_INSTANCE_CHECK_IN=true` in `config.env` bij Docker Compose.
 - Bij een aanmelding met „Stel mij op de hoogte van beveiligingspatches en nieuwe versies” aangevinkt, zoals het in het begin staat, gaan de naam en het e-mailadres van die persoon, een opgegeven bedrijf en telefoonnummer, en het adres en de versie van uw installatie naar `oneuptime.com`. Vink het uit op een netwerk zonder internettoegang. Staat de dagelijkse aanroep hierboven uit, dan biedt het formulier het vakje niet meer aan en wordt er niets verstuurd.
 - Op Kubernetes vallen sondes na de eigen DNS van uw cluster terug op de openbare resolvers `8.8.8.8` en `1.1.1.1`. Zet `dnsConfig.nameservers` op `[]` om elke lookup op uw eigen DNS te houden.
+- Elke sonde vraagt google.com, facebook.com, microsoft.com, youtube.com en apple.com of ze het internet nog bereikt: bij het starten, elke tien minuten en na een mislukte controle van een openbaar adres ([Wanneer een sonde haar internettoegang verliest](/docs/probe/custom-probe#wanneer-een-sonde-haar-internettoegang-verliest)). Zet dit uit met `probes.<name>.internetAccessCheckEnabled: false` in de Helm-chart, of met `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` in `config.env` bij Docker Compose.
 
 Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor elk is er een pagina die de exacte adressen noemt die u moet toestaan:
 
@@ -186,11 +187,12 @@ Al het andere maakt alleen verbinding naar buiten als u het inschakelt, en voor 
 | --- | --- | --- |
 | E-mail (SMTP, of de API van SendGrid) | Meldingen en uitnodigingen | [SMTP](/docs/emails/smtp) |
 | Twilio | Sms en telefoongesprekken | [Twilio-integratie](/docs/self-hosted/twilio-integration) |
-| De push-relay van OneUptime, of Expo | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
+| De push-relay van OneUptime, Expo of de pushserver van een telefoon zonder Google | Mobiele pushmeldingen | [Pushmeldingen](/docs/self-hosted/push-notifications) |
 | Slack en Microsoft Teams | Meldingen en acties in de werkruimte | [Slack-integratie](/docs/self-hosted/slack-integration) |
 | Een LLM-provider, zoals OpenAI, Anthropic, Microsoft Foundry of een model dat u zelf draait | OneUptime AI | [LLM-providers](/docs/ai/llm-provider) |
 | `oneuptime.com` | Een Enterprise-licentie online activeren | [Enterprise Edition](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificaten die OneUptime zelf aanvraagt: voor het adres van uw installatie met `PROVISION_SSL=true` (`ssl.provision` in de Helm-chart), en voor eigen domeinen van statuspagina's | [Certificaten van statuspagina's](/docs/status-pages/branding-and-domains#ssl-certificaten) |
+| De uitgever van een certificaat, op het adres dat het certificaat noemt | Vragen of die het certificaat heeft ingetrokken van een `https`-adres dat een van uw monitoren controleert | [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor) |
 | Updates van ClamAV-handtekeningen, van `database.clamav.net` | Malwarescans van de bestanden die mensen sturen, zodra u de ClamAV inschakelt die bij OneUptime hoort | [Malwarescan](/docs/forms/sharing-and-security#malwarescan) |
 | De heartbeat-URL die u instelt, zoals die van een monitor voor inkomende verzoeken op OneUptime Cloud | Iemand buiten OneUptime laten weten wanneer OneUptime, de databases of de workers stoppen | [OneUptime van buitenaf bewaken](/docs/installation/docker-compose#oneuptime-van-buitenaf-bewaken) |
 

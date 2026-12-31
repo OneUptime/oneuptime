@@ -27,11 +27,14 @@ pub(crate) const NOT_SENT_YET: &str =
 /// The same for one that was handed over without an answer.
 pub(crate) const NOT_KNOWN_YET: &str = "It is not known whether this arrived. OneUptime sends it again until the page is answered. Last try: ";
 
+/// Why a notification is not sent again whose method the person no longer has.
+pub(crate) const METHOD_IS_GONE: &str = "this way to reach the person is no longer set up";
+
 /// The most characters a notification's line holds.
 const LONGEST_LINE: usize = 500;
 
 /// The waits before what became of a notification is written again when the database fails.
-const WAITS_FOR_THE_DATABASE: [Duration; 3] = [
+pub(super) const WAITS_FOR_THE_DATABASE: [Duration; 3] = [
     Duration::from_secs(1),
     Duration::from_secs(5),
     Duration::from_secs(20),
@@ -80,20 +83,29 @@ impl<'a> Line<'a> {
     }
 }
 
+/// What the `line` of a notification becomes once it is not sent again, `because`.
+pub(crate) fn line_given_up(line: &str, because: &str) -> String {
+    Line::read(line).ending(because)
+}
+
 /// What the line of a notification says while it waits for its next try; none for one that was
 /// refused for good.
-fn line_while_waiting(not_sent: &NotSent) -> Option<String> {
+pub(crate) fn line_while_waiting(not_sent: &NotSent) -> Option<String> {
     let start = match not_sent.another_try {
         AnotherTry::Never => return None,
         AnotherTry::Soon => NOT_SENT_YET,
         AnotherTry::Seldom => NOT_KNOWN_YET,
     };
-    // Who reads it has nothing to try: OneUptime does.
-    let last_try = not_sent
+    Some(format!("{start}{}", last_try(not_sent)))
+}
+
+/// What a try came to, for a line that says that another one follows: who reads it has nothing to
+/// try, OneUptime does.
+pub(super) fn last_try(not_sent: &NotSent) -> String {
+    not_sent
         .why
         .replace(" Try again in a few minutes.", "")
-        .replace(", then try again in a few minutes.", ".");
-    Some(format!("{start}{last_try}"))
+        .replace(", then try again in a few minutes.", ".")
 }
 
 /// Whether a notification did not go out so far, and is tried again.
@@ -237,13 +249,10 @@ impl LiveNotificationDispatcher {
             });
             let taken = match target {
                 Some(target) => self.take(due, target).await,
-                None => {
-                    let because = "this way to reach the person is no longer set up";
-                    self.give_up_on(due, because).await.map(|ended| {
-                        given_up += u64::from(ended);
-                        false
-                    })
-                }
+                None => self.give_up_on(due, METHOD_IS_GONE).await.map(|ended| {
+                    given_up += u64::from(ended);
+                    false
+                }),
             };
             match (taken, target) {
                 (Ok(true), Some(target)) => again.push(NotificationToSend {
@@ -305,11 +314,12 @@ impl LiveNotificationDispatcher {
         due: &DueAgain,
         because: &str,
     ) -> Result<bool, sqlx::Error> {
-        let line = Line::read(&due.line);
-        let ended = self.move_on(due, "Error", &line.ending(because)).await?;
+        let line = line_given_up(&due.line, because);
+        let ended = self.move_on(due, "Error", &line).await?;
         if let (true, Some(feed)) = (ended, &self.paging_feed) {
             // One that waited was told of when its first try failed.
-            let before = if line.waits() { "Error" } else { "Sending" };
+            let waited = Line::read(&due.line).waits();
+            let before = if waited { "Error" } else { "Sending" };
             feed.notification_status_written(due.id, "Error", Some(before))
                 .await;
         }

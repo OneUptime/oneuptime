@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | エラー | 意味 |
 | --- | --- |
 | `Network is unreachable` | プローブのネットワークに IPv6 のルートがありません。IPv6 のない Docker のブリッジネットワーク、IPv4 のみの Kubernetes クラスター、または IPv6 接続のないホストです。 |
-| `Cannot assign requested address` | プローブのネットワーク名前空間で IPv6 がオフになっています。 `net.ipv6.conf.all.disable_ipv6` と `net.ipv6.conf.lo.disable_ipv6` を確認してください。プローブ内で `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` を実行すると、オフのときは `1` が出力されます。ホストネットワークでは、これらはホストの設定です。 |
+| `Cannot assign requested address` | プローブのネットワーク名前空間で IPv6 がオフになっています。 `net.ipv6.conf.all.disable_ipv6` と `net.ipv6.conf.lo.disable_ipv6` を確認してください。[プローブのネットワークを共有するコンテナ](#プローブの内側からテストする)で `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` を実行すると、オフのときは `1` が出力されます。ホストネットワークでは、これらはホストの設定です。 |
 | `Address family not supported by protocol` | カーネルが `ipv6.disable=1` で起動されているため、マシンに IPv6 がまったくありません。カーネルのコマンドラインから外して再起動するか、別のマシンでプローブを実行してください。 |
 
 いずれの場合も宛先には何も送られていないので、プローブには宛先が稼働しているかどうかがわかりません。チェックはそれでも失敗しますが、Ping モニターの失敗理由は、宛先が応答しなかったとは言わず、プローブ側の問題であることを示します。
@@ -587,6 +587,7 @@ Docker Engine 27 以降は、ネットワーク用の IPv6 サブネットを選
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | プローブが同時にポーリングするネットワークデバイスの数。多くのデバイスをポーリングするプローブでは値を上げてください。 |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | ネットワークモニターのチェック失敗後にプローブが同時に実行するトレースルートの最大数、1 から 64 まで。 |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | `false` にすると、プローブがそれまでのインターネット接続を失っている間も、公開アドレスのチェックの失敗をプローブの復帰まで保留せず、すべて報告します。 [プローブがインターネットに接続できなくなったとき](#プローブがインターネットに接続できなくなったとき) を参照してください。 |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | インターネットに接続できないネットワークでは `false` にします。プローブは、自分がオンラインかどうかをインターネット上のどのサイトにも問い合わせなくなり、失敗したチェックをすべてそのまま報告します。 [プローブがインターネットに接続できなくなったとき](#プローブがインターネットに接続できなくなったとき) を参照してください。 |
 
 合成モニターが動作する上限 (同時に動く数、メモリ、ディスク) は [合成モニター](/docs/monitor/synthetic-monitor) のページにあります。
 
@@ -725,9 +726,50 @@ OneUptime がプローブに作業を渡していないために、プローブ�
 
 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` を設定すると、失敗したチェックをすべてそのまま報告します。エアギャップのネットワークにあるプローブのように、起動してからこれらのサイトに一度も接続できていないプローブは、結果を保留しません。これまでどおりすべてのチェックを報告します。
 
-セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Helm チャートなら値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。
+インターネットから切り離したネットワークでは、`PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` を設定してください。ファイアウォールに、これらのサイトに接続しようとする通信が現れなくなります。プローブは、起動時にも、十分ごとにも、チェックが失敗した後にも、どのサイトにも問い合わせません。ping を送れないプローブは、インターネット上のメールサーバーがポート 25 で応答しないと Google、Microsoft、Apple のメールサーバーも試しますが、それも行いません。失敗したチェックはすべてそのまま報告し、カスタムプローブのページの **インターネット接続** には **確認はオフ** と表示されます。
+
+セルフホストの OneUptime が動かすプローブでは、Docker Compose なら `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`GLOBAL_PROBE_2_NAME` で名前を付けたプローブでは `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Helm チャートなら値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。`GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` と `probes.<name>.internetAccessCheckEnabled: false` で、この確認を同じようにオフにできます。
 
 複数のプローブが同じモニターをチェックしている場合、OneUptime は、ほかのプローブが成功するチェックに失敗するプローブも示します。過去 10 分間にほかのプローブが稼働中と確認したモニターのうち 10 個以上について、そのチェックの 80% を超えて失敗している場合です。OneUptime のヘルスと、カスタムプローブのページの **ほかのプローブ** にそう表示されます。
+
+### プローブの内側からテストする
+
+プローブが到達できるアドレスや見つけられる名前は、お使いのコンピューターとは異なることがあります。次のコマンドをプローブのコンテナで実行すると、プローブから何が見えるかがわかります。
+
+| コマンド | わかること |
+| --- | --- |
+| `ping -c 3 <address>` | アドレスが ping に応答するかどうか。 |
+| `traceroute <address>` | アドレスまでの経路。 |
+| `oneuptime lookup <name>` | 名前のアドレス。プローブのチェックが見つけるものと同じです。 |
+| `oneuptime lookup <address>` | アドレスの名前。プローブの DNS サーバーごとに表示します。ネットワークスキャンはホストをこの名前で表示します。 |
+| `oneuptime in-container fetch <URL>` | URL が返す HTTP ステータス、または応答しない理由。 |
+| `oneuptime in-container date` | プローブの時計。 |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+19.1 より前のプローブにあるのは `nslookup` で、`oneuptime lookup` はありません。
+
+プローブのイメージには、シェルもほかのツールもありません。自分のツールを使うには、プローブのネットワークを共有するコンテナを起動します。
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### その他の問題
 

@@ -12,7 +12,12 @@ import {
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { DATA_SOURCE_REDUCE_DROPDOWN_OPTIONS } from "./DashboardDataSourceShared";
+import {
+  getStatusMonitorArgument,
+  getValueMappingsArgument,
+} from "./DashboardWidgetStateArguments";
 
 const DisplaySection: ComponentArgumentSection = {
   name: "Display Options",
@@ -37,8 +42,7 @@ export default class DashboardDataSourceValueComponentUtil extends DashboardBase
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 1,
-      minWidthInDashboardUnits: 1,
+      ...getWidgetMinimumSize(DashboardComponentType.DataSourceValue),
       arguments: {
         title: "",
         query: {
@@ -111,7 +115,7 @@ export default class DashboardDataSourceValueComponentUtil extends DashboardBase
       },
       {
         name: "Warning Threshold",
-        description: "Yellow background when value exceeds this",
+        description: "Yellow background from this value up",
         required: false,
         type: ComponentInputType.Number,
         id: "warningThreshold",
@@ -120,13 +124,15 @@ export default class DashboardDataSourceValueComponentUtil extends DashboardBase
       },
       {
         name: "Critical Threshold",
-        description: "Red background when value exceeds this",
+        description: "Red background from this value up",
         required: false,
         type: ComponentInputType.Number,
         id: "criticalThreshold",
         isAdvanced: true,
         section: ThresholdsSection,
       },
+      getValueMappingsArgument({ sectionOrder: 3 }),
+      getStatusMonitorArgument({ sectionOrder: 4 }),
     ];
   }
 }

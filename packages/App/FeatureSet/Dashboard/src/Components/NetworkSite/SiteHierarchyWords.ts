@@ -12,7 +12,7 @@ import {
 export const HIERARCHY_TITLE: string = translationKey("Hierarchy");
 
 export const HIERARCHY_DESCRIPTION: string = translationKey(
-  "Your sites as the tree they roll up through — status and device counts include everything below each site.",
+  "Your sites as the tree they roll up through — status and counts include everything below each site.",
 );
 
 export const SHOW_HIERARCHY: string = translationKey("Show Hierarchy");
@@ -23,7 +23,7 @@ export const HIERARCHY_SEARCH_PLACEHOLDER: string = translationKey(
 );
 
 export const HIDE_EMPTY_SITES: string = translationKey(
-  "Hide sites with no devices",
+  "Hide sites with no devices or monitors",
 );
 
 // The tree's size, on one line: "700 sites · 9 at the top level".
@@ -45,9 +45,9 @@ export const HIERARCHY_NO_MATCH: string = translationKey(
   "No site matches {{search}}.",
 );
 
-// Every site hidden, as none holds a device.
+// Every site hidden, as none holds a device or a monitor.
 export const HIERARCHY_ALL_EMPTY: string = translationKey(
-  "No site holds a device yet.",
+  "No site holds a device or a monitor yet.",
 );
 
 // The sites of a level past the first page.
@@ -60,6 +60,12 @@ export const HIERARCHY_SHOW_MORE: PluralTemplate = {
 export const HIERARCHY_DEVICE_COUNT: PluralTemplate = {
   one: "{{count}} device",
   other: "{{count}} devices",
+};
+
+// The same of its monitors, said where it has any (#22009).
+export const HIERARCHY_MONITOR_COUNT: PluralTemplate = {
+  one: "{{count}} monitor",
+  other: "{{count}} monitors",
 };
 
 // The sites of one level drawn before Show more.

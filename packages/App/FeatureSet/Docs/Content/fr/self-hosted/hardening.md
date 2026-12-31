@@ -5,7 +5,7 @@ Verrouillez un OneUptime auto-hébergé pour un réseau réglementé ou isolé :
 Il n'existe pas de DISA STIG pour OneUptime. Ce guide suit ce que les revues STIG et SRG demandent couramment à une application sur Kubernetes, et indique où une exigence est satisfaite par votre plateforme plutôt que par OneUptime. Votre évaluateur décide de ce dont votre autorisation a besoin.
 
 :::cards
-- [Moindre privilège](#exécuter-les-conteneurs-avec-le-moindre-privilège): Contextes de sécurité, et quels conteneurs s'exécutent en root et pourquoi.
+- [Moindre privilège](#exécuter-les-conteneurs-avec-le-moindre-privilège): Ce que chaque conteneur peut faire, et lesquels peuvent en faire plus et pourquoi.
 - [Réseau](#garder-le-trafic-à-lintérieur-de-votre-périmètre): Aucune connexion sortante de lui-même, et politiques réseau.
 - [Identité](#contrôler-qui-se-connecte): L'authentification unique pour tout le monde, deux facteurs, limites de session.
 - [FIPS 140](#cryptographie-et-fips-140): Ce qu'utilisent les images de OneUptime, et où placer un module validé.
@@ -13,36 +13,32 @@ Il n'existe pas de DISA STIG pour OneUptime. Ce guide suit ce que les revues STI
 
 ## Exécuter les conteneurs avec le moindre privilège
 
-L'application, le worker et le telemetry writer s'exécutent sous l'UID 1000, et la sonde sous l'UID 65532. Dites-le à Kubernetes, et retirez-leur ce qu'ils n'utilisent jamais :
+Le chart Helm donne à chaque conteneur ce dont il a besoin et rien de plus, sans rien à régler. Les services de OneUptime s'exécutent sous l'UID 1000, la passerelle d'entrée sous l'utilisateur propre à nginx et la sonde sous l'UID 65532. Aucun ne s'exécute en root, n'obtient de droits supplémentaires pendant son exécution ni ne détient de jeton pour l'API Kubernetes. Ils s'exécutent sous le profil seccomp `RuntimeDefault`, sur un système de fichiers racine où ils ne peuvent pas écrire. Un espace de noms qui impose Pod Security `baseline` accepte tous les pods du chart.
+
+Certains conteneurs gardent davantage, à dessein :
+
+| Conteneur | Ce qu'il garde | Pourquoi |
+| --- | --- | --- |
+| PostgreSQL et ClickHouse | Ils démarrent en root, puis passent à leur propre utilisateur. | Pour donner à cet utilisateur les données qu'une installation a déjà. |
+| Runner global | Le droit de changer d'utilisateur | Pour exécuter chaque étape sous un utilisateur à elle. |
+
+Pour retirer aussi cela, comme l'exige un namespace qui impose Pod Security `restricted`, définissez une seule valeur. Chaque étape s'exécute alors sous l'utilisateur propre au Runner :
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-Définissez la même chose sous `worker` et `telemetryWriter` quand vous les exécutez. Chaque service prend ses propres `podSecurityContext` et `containerSecurityContext` ; ceux du niveau supérieur s'appliquent à chaque service qui n'en définit aucun. Essayez d'abord ces paramètres sur un cluster de préproduction, avec vos propres politiques d'admission.
+Sur OpenShift, mettez `openshift`, et sur GKE Autopilot `gke-autopilot`. [Ce que chaque conteneur peut faire](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) liste tous les conteneurs et leur utilisateur. Ce que vous définissez dans le `podSecurityContext` ou le `containerSecurityContext` d'un service l'emporte sur les valeurs du chart.
 
-Un conteneur démarre en root, à dessein :
-
-| Conteneur | Pourquoi | Ce qui le limite |
-| --- | --- | --- |
-| Passerelle d'entrée (nginx) | C'est le seul point d'entrée qui sert l'installation. | Vos politiques réseau et le niveau Pod Security de Kubernetes que vous imposez à son namespace. |
+Le chart ne fixe pas de limites de CPU, à dessein. Un conteneur qui atteint la sienne est arrêté pour le reste de chaque dixième de seconde, même sur un nœud inactif, et toutes les requêtes auxquelles il répond attendent. Définissez `<service>.resources.limits.cpu` si l'une de vos politiques en exige.
 
 ## Garder le trafic à l'intérieur de votre périmètre
 
 - **Aucune connexion sortante de lui-même.** Avec les valeurs de la page [Installation isolée (air-gapped)](/docs/installation/air-gapped#installer-depuis-votre-registre), OneUptime n'établit aucune connexion hors de votre réseau tant que personne ne configure une intégration. [Connexions sortant de votre réseau](/docs/self-hosted/architecture#connexions-sortant-de-votre-réseau) les liste toutes.
 - **Politiques réseau.** Le chart ne crée aucune `NetworkPolicy`. Écrivez les vôtres : n'autorisez le trafic entrant que vers la passerelle d'entrée, autorisez les services à s'atteindre entre eux et à atteindre les bases de données et votre DNS, et refusez tout autre trafic sortant. Autorisez ensuite le trafic sortant de chaque intégration que vous configurez, comme votre serveur de messagerie.
 - **Adresses privées.** Décidez ce que les moniteurs, les webhooks et les flux de travail peuvent atteindre à l'intérieur de votre réseau. Voir [Accès au réseau privé](/docs/self-hosted/private-network-access).
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- Analyse antivirus en réseau isolé : avec le ClamAV intégré (`clamav.enabled: true` ou `COMPOSE_PROFILES=clamav`), définissez `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) sur un miroir interne de signatures CVD (avec `ssl.trustedCaBundle` ou `TRUSTED_CA_CERTIFICATES_FILE` pour les miroirs HTTPS à autorité de certification interne), ou définissez `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) avec des signatures préchargées dans `clamav.existingSignaturesPvc`, pour que ClamAV ne se connecte jamais à `database.clamav.net`.
 
 ## Chiffrer le trafic en transit
 
@@ -67,6 +63,7 @@ Une page de statut attire le plus de monde quand quelque chose est en panne, au 
 - **Deux facteurs pour les administrateurs principaux.** Activez **Exiger l'authentification à deux facteurs de chaque administrateur principal** dans **Admin Dashboard > Paramètres > Authentification**, et chaque administrateur principal qui se connecte avec un mot de passe ou un lien envoyé par e-mail passe aussi par une seconde étape, y compris celui qui devient administrateur principal plus tard. L'activer déconnecte les administrateurs principaux qui n'en ont pas, sauf dans la session qui l'a activé, et chacun d'eux configure une application d'authentification ou une clé de sécurité à sa prochaine connexion. Tant qu'il est activé, aucun administrateur principal ne peut désactiver la sienne. Les administrateurs principaux dont les comptes ont été créés par l'authentification unique sont laissés de côté : leur fournisseur d'identité demande le second facteur. Ce n'est que lorsqu'ils se connectent avec un lien envoyé par e-mail qu'ils passent aussi par une seconde étape.
 - **Comptes.** Créez et supprimez les comptes depuis votre fournisseur d'identité avec [SCIM](/docs/identity/scim) (édition Enterprise), pour que la personne qui part perde l'accès quand son compte disparaît.
 - **Suggestions d'invitation.** Pendant que l'on tape une adresse à inviter, OneUptime suggère les membres du projet, et ne propose tous les comptes du serveur qu'aux administrateurs principaux. Laissez **Suggérer tous les comptes de ce serveur** désactivé dans **Admin Dashboard > Paramètres > Authentification** si le serveur héberge plus d'une organisation : activé, il montre à quiconque peut inviter des gens dans un projet le nom et l'e-mail de chaque compte du serveur.
+- **Rejoindre un projet sans invitation.** Toute personne ajoutée à une équipe accepte d'abord une invitation. Laissez **Ajouter des personnes aux équipes sans invitation** désactivé dans **Admin Dashboard > Paramètres > Authentification** si le serveur héberge plus d'une organisation : activé, il permet à quiconque peut ajouter des personnes à une équipe de faire entrer n'importe quel compte du serveur dans son projet sans demander à son titulaire. Consultez [Ajouter des personnes sans invitation](/docs/permissions/inviting-people#ajouter-des-personnes-sans-invitation).
 - **Sessions.** Limitez la durée d'une connexion, et combien de temps elle peut rester inutilisée, avec [Durée de session](/docs/self-hosted/session-length) (édition Enterprise).
 - **Moindre privilège.** Ne donnez à chaque personne, équipe et clé API que les autorisations dont elle a besoin, et une date d'expiration à chaque clé API. Voir [Autorisations](/docs/permissions/index).
 
@@ -188,7 +185,7 @@ Elle affiche `ENCRYPTION_SECRET is read from /run/secrets/encryption_secret, the
 
 Gardez une copie de la clé avec vos sauvegardes : `npm run backup` sauvegarde la base de données, et une base de données restaurée a besoin du même `ENCRYPTION_SECRET`.
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+Pour renouveler une clé gardée dans un fichier sans remettre l'ancienne clé dans `config.env`, copiez l'ancienne clé dans un second fichier de secret, montez-le pour l'application et définissez `ENCRYPTION_SECRET_PREVIOUS_FILE` dans `config.env` sur son chemin pendant que le renouvellement s'exécute.
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` et les secrets `GLOBAL_EMAIL_` se déplacent de la même manière, sans l'ingress : seule l'application les lit. Gardez `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` et `VALKEY_PASSWORD` dans `config.env` : l'ingress, les sondes, ainsi que le ClickHouse et le Valkey qu'exécute Docker Compose les y lisent aussi.
 
@@ -217,7 +214,7 @@ extraEnv:
 
 Les `extraVolumes`, `extraVolumeMounts` et `extraEnv` de niveau supérieur atteignent chaque service qui lit ces secrets, si bien que chacun lit la même clé. Le chart définit toujours `ENCRYPTION_SECRET` depuis son Secret : le fichier l'emporte, et le journal de chaque pod nomme le fichier au démarrage.
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+Pour renouveler une clé montée depuis votre gestionnaire de secrets sans copier l'ancienne clé dans un Secret Kubernetes, montez l'ancienne clé comme second fichier (par exemple `/mnt/secrets/encryption-secret-previous`) et définissez `encryptionSecretRotation.previousSecret.file` sur son chemin. Le chart définit `ENCRYPTION_SECRET_PREVIOUS_FILE` sur chaque pod et sur le Job de renouvellement.
 
 Avec `ONEUPTIME_SECRET_FILE`, `helm test`, le CronJob du doctor et le rapport de sauvegarde de CloudNativePG lisent la clé du cluster dans le même fichier : le chart monte donc aussi dans leurs pods le volume qui le contient. Les deux CronJobs s'exécutent sous leurs propres comptes de service, `<release>-doctor` et `<release>-postgresql-cnpg-backup-report` : un gestionnaire de secrets qui admet les comptes de service par leur nom doit aussi admettre ceux-ci.
 
@@ -307,7 +304,7 @@ Là où une cryptographie validée FIPS 140 est exigée :
 Lorsque l'ingress nginx de OneUptime termine TLS (pour les pages de statut sur des domaines personnalisés ou pour l'adresse de votre installation avec `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE`), il utilise `TLSv1.2 TLSv1.3` par défaut et donne la priorité aux groupes hybrides post-quantiques ML-KEM avant le repli ECDHE classique :
 
 - **Groupes hybrides par défaut :** `X25519MLKEM768`, `SecP256r1MLKEM768` et `SecP384r1MLKEM1024` (NIST FIPS 203 ML-KEM combiné à X25519 / NIST P-256 / P-384 classique), avec repli automatique vers `X25519`, `prime256v1`, `secp384r1` et `secp521r1` pour les clients qui n'annoncent pas de groupes hybrides.
-- **TLS 1.3 strict ou groupes personnalisés :** Définissez `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` dans Helm) pour désactiver TLS 1.2, ou remplacez `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` dans Helm) pour personnaliser la liste des groupes OpenSSL. Les protocoles obsolètes (`TLSv1`, `TLSv1.1`, `SSLv3`) ne sont jamais acceptés. The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **TLS 1.3 strict ou groupes personnalisés :** Définissez `NGINX_SSL_PROTOCOLS="TLSv1.3"` (`nginx.sslProtocols: "TLSv1.3"` dans Helm) pour désactiver TLS 1.2, ou remplacez `NGINX_SSL_ECDH_CURVE` (`nginx.sslEcdhCurve` dans Helm) pour personnaliser la liste des groupes OpenSSL. Les protocoles obsolètes (`TLSv1`, `TLSv1.1`, `SSLv3`) ne sont jamais acceptés. L'ingress ne propose que les groupes que connaît l'OpenSSL auquel son nginx est lié, dans votre ordre, et son journal nomme ceux qu'il a écartés, comme les groupes ML-KEM avant OpenSSL 3.5, ou une faute de frappe : s'il n'en connaît aucun, il propose `auto`, le choix propre d'OpenSSL.
 - **Observabilité et vérification :** Chaque ligne HTTPS du journal d'accès de l'ingress enregistre `tls_proto`, `tls_cipher` et `tls_group` (`$ssl_curve`), vous permettant d'auditer la part du trafic négociant ML-KEM hybride par rapport à ECDHE classique. Vous pouvez également tester un point de terminaison en direct avec OpenSSL 3.5+ :
 
 ```bash
@@ -320,7 +317,7 @@ Cela protège l'accord de clés TLS 1.3 contre la collecte de trafic en vue d'un
 
 | Exigence | Où elle est satisfaite |
 | --- | --- |
-| Conteneurs exécutés sans root, sans élévation de privilèges, avec les capacités retirées | Contextes de sécurité de `app`, `worker` et `telemetryWriter`, comme ci-dessus ; les valeurs par défaut de la sonde |
+| Conteneurs exécutés sans root, sans élévation de privilèges, avec les capacités retirées | Les valeurs par défaut du chart Helm, et `platform.preset: restricted` pour les bases de données et le Runner global |
 | Aucune connexion sortante inutile | Les valeurs de l'installation isolée, et vos politiques réseau |
 | Transport chiffré | TLS sur votre équilibreur de charge ou votre ingress |
 | Connexion centralisée, authentification multifacteur | Le SSO avec **Exiger le SSO pour la connexion**, les facteurs de votre fournisseur d'identité |

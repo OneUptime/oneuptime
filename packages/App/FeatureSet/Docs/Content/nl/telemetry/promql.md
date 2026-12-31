@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 De editor toont wat er misging bij een query die niet wordt uitgevoerd, en waar: bij `rate(http_requests_total)` meldt hij bijvoorbeeld dat de functie een bereik nodig heeft, zoals `[5m]`.
 
+## Wanneer een query niets vindt
+
+Prometheus antwoordt op een verkeerd getypte metriekenaam hetzelfde als op een rustig uur: met niets. OneUptime zegt welke van de twee het is. De reden staat onder de query op het tabblad **PromQL**, in de instellingen van een [dashboardwidget](/docs/dashboards/data-sources) en in een [metrics-monitor](/docs/monitor/metrics-monitor), en in de widget zelf, onder de regel die zegt dat er geen gegevens zijn.
+
+| Wat er staat | Wat u kunt doen |
+| --- | --- |
+| Er is geen metriek met de naam `http_requsts_total`. Bedoelde je `http_requests_total`? | Klik op de voorgestelde naam, en die komt in de query op de plaats van de uwe. Wordt er geen voorgesteld, controleer dan of de metriek wordt verzonden. |
+| `http_requests_total` heeft geen label `staus_code`. Deze metriek heeft `status_code`, `method`. | Gebruik een label dat de metriek heeft. De labels die het meest op het uwe lijken, staan vooraan. |
+| `http_requests_total` heeft gegevens in dit tijdsbereik, maar geen met `method="PUT"`. | Controleer de waarde: de metriek heeft het label, maar nooit met deze waarde. |
+| `http_requests_total` bestaat, maar heeft geen gegevens in dit tijdsbereik. | Bekijk een langer tijdsbereik, of controleer wat de metriek verzendt. |
+| `rate()` heeft minstens twee gegevenspunten in het bereik nodig, en `http_requests_total` heeft er minder in `[1m]`. Probeer `[5m]`. | Gebruik het langere bereik. OpenTelemetry verzendt een metriek één keer per minuut, tenzij anders ingesteld, dus `[1m]` bevat vaak maar één punt. |
+| `histogram_quantile()` heeft het label `le` nodig, en deze query laat het weg. | Behoud het label wanneer u de buckets aggregeert: `sum by (le) (...)`. |
+| De metrieken en labels in deze query bestaan, maar in dit tijdsbereik is er geen resultaat. | De namen kloppen. Bekijk de rest van de query: een vergelijking zoals `> 0.5` geldt misschien voor geen enkele reeks. |
+
+- **Alleen wat u mag lezen, wordt gezegd.** Een metriek van een service die u niet mag lezen, bestaat voor u niet.
+- **Een [openbaar dashboard](/docs/dashboards/sharing) zegt alleen dat er geen gegevens zijn.** De bezoekers krijgen niet te horen welke metrieken en labels uw project heeft.
+- **Grafana toont de reden niet.** De API beantwoordt een leeg resultaat zoals Prometheus dat doet. Voer de query uit op het tabblad **PromQL** om de reden te lezen.
+
 ## Hoe metrieken heten
 
 OneUptime slaat metrieken op zoals OpenTelemetry dat doet. PromQL leest ze met de namen die de eigen OpenTelemetry-ondersteuning van Prometheus ze geeft, dus een query die voor Prometheus is geschreven, werkt hier:
@@ -98,6 +116,10 @@ Stel **Prometheus server URL** in op uw OneUptime-adres, gevolgd door `/api/prom
 
 Voeg onder **HTTP headers** de header `Authorization` toe, met als waarde `Bearer` gevolgd door een spatie en uw API-sleutel. Basic-authenticatie werkt ook: een willekeurige gebruikersnaam, met de API-sleutel als wachtwoord.
 
+### Het scrape-interval instellen
+
+Stel onder **Interval behavior** bij **Scrape interval** in hoe vaak uw metrieken worden verzonden: `60s` voor de SDK's van OpenTelemetry, tenzij u iets anders hebt ingesteld. Grafana gaat uit van 15 seconden, dus `$__rate_interval` is daar één minuut, en `rate()` vindt te weinig punten van een metriek die één keer per minuut wordt verzonden.
+
 ### Opslaan en testen
 
 Klik op **Save & test**. Grafana voert een query uit en meldt dat de gegevensbron werkt.
@@ -105,7 +127,7 @@ Klik op **Save & test**. Grafana voert een query uit en meldt dat de gegevensbro
 
 Elke andere Prometheus-client werkt op dezelfde manier. Met curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="De Prometheus-API van OneUptime bevragen"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```
@@ -123,7 +145,7 @@ De API beantwoordt de routes van de Prometheus HTTP API, met `GET` of `POST`, on
 | `/api/v1/label/<name>/values` | De waarden van één label. `__name__` toont de metrieknamen. |
 | `/api/v1/metadata` | Het type, de helptekst en de eenheid van elke metriek. |
 
-Tijdstippen zijn Unix-seconden of RFC 3339, tijdsduren zijn seconden of een duur zoals `15s`, en antwoorden volgen het formaat van Prometheus. `/api/v1/status/buildinfo` antwoordt als een Prometheus 3-server; regels en waarschuwingen zijn leeg, omdat OneUptime waarschuwt met [monitors](/docs/monitor/metrics-monitor).
+Tijdstippen zijn Unix-seconden of RFC 3339, tijdsduren zijn seconden of een duur zoals `15s`, en antwoorden volgen het formaat van Prometheus. `/api/v1/status/buildinfo` antwoordt als een Prometheus 3-server; regels en waarschuwingen zijn leeg, omdat OneUptime waarschuwt met [monitoren](/docs/monitor/metrics-monitor).
 
 Antwoorden worden een paar seconden bewaard. Een query waarvan het tijdstip nu is, of waarvan het bereik nu eindigt, wordt hoogstens eens per 15 seconden berekend en gedeeld door iedereen die hem stelt en dezelfde services mag lezen; een bereik van meer dan een uur wordt hoogstens elke 30 seconden berekend, van meer dan een dag elke 45, en van een week of meer elke 60. Zo delen de kijkers van een dashboard één antwoord, en kan het nieuwste punt zoveel seconden oud zijn. Een query van een eerder tijdstip of bereik antwoordt voor precies het tijdstip dat hij vraagt. Een query die met een bewaard antwoord wordt beantwoord, telt mee voor de 12.000 verzoeken per minuut, maar niet voor de 1.200.
 

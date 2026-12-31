@@ -1,5 +1,8 @@
+import { getConnectDatabaseGate } from "./ConnectDatabaseGate";
 import DataObservabilityApi from "./DataObservabilityApi";
+import { getDismissalGates } from "../Recommendations/RecommendationDismissalGate";
 import RecommendationDismissalUtil from "../Recommendations/RecommendationDismissalUtil";
+import DataAsset from "Common/Models/DatabaseModels/DataAsset";
 import RecommendationDismissal from "Common/Models/DatabaseModels/RecommendationDismissal";
 import {
   DataObservabilitySourceOrigin,
@@ -11,6 +14,10 @@ import RecommendationType from "Common/Types/Recommendation/RecommendationType";
 import Button, { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import Card from "Common/UI/Components/Card/Card";
 import API from "Common/UI/Utils/API/API";
+import {
+  ModelAction,
+  PermissionGateResult,
+} from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -45,6 +52,7 @@ const ORIGIN_TEXT: Readonly<Record<DataObservabilitySourceOrigin, string>> = {
  * Observability, from its traces, its cloud accounts and Database Monitoring
  * (Server/Utils/DataObservability/DataSourceSuggestions). Connect starts the
  * form from what is known of the database; Dismiss keeps it from coming back.
+ * Both are for whoever may connect databases, and locked for everybody else.
  * With nothing to suggest, it shows nothing.
  */
 const DataSourceSuggestionsCard: FunctionComponent<ComponentProps> = (
@@ -137,6 +145,12 @@ const DataSourceSuggestionsCard: FunctionComponent<ComponentProps> = (
     return <></>;
   }
 
+  const connectGate: PermissionGateResult = getConnectDatabaseGate();
+  const dismissGate: PermissionGateResult = getDismissalGates({
+    model: new DataAsset(),
+    action: ModelAction.Create,
+  }).dismiss;
+
   return (
     <Card
       title="Databases You Could Connect"
@@ -168,22 +182,34 @@ const DataSourceSuggestionsCard: FunctionComponent<ComponentProps> = (
                     </div>
                   </div>
                   <div className="flex shrink-0 flex-wrap gap-2">
-                    <Button
-                      title="Connect"
-                      buttonStyle={ButtonStyleType.NORMAL}
-                      icon={IconProp.Add}
-                      onClick={() => {
-                        props.onConnect(suggestion);
-                      }}
-                    />
-                    <Button
-                      title="Dismiss"
-                      buttonStyle={ButtonStyleType.OUTLINE}
-                      icon={IconProp.Close}
-                      onClick={() => {
-                        void dismiss(suggestion);
-                      }}
-                    />
+                    {connectGate.isAllowed || connectGate.disabledReason ? (
+                      <Button
+                        title="Connect"
+                        buttonStyle={ButtonStyleType.NORMAL}
+                        icon={IconProp.Add}
+                        disabled={!connectGate.isAllowed}
+                        tooltip={connectGate.disabledReason}
+                        onClick={() => {
+                          props.onConnect(suggestion);
+                        }}
+                      />
+                    ) : (
+                      <></>
+                    )}
+                    {dismissGate.isAllowed || dismissGate.disabledReason ? (
+                      <Button
+                        title="Dismiss (turn down)"
+                        buttonStyle={ButtonStyleType.OUTLINE}
+                        icon={IconProp.Close}
+                        disabled={!dismissGate.isAllowed}
+                        tooltip={dismissGate.disabledReason}
+                        onClick={() => {
+                          void dismiss(suggestion);
+                        }}
+                      />
+                    ) : (
+                      <></>
+                    )}
                   </div>
                 </li>
               );

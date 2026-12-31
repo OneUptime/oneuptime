@@ -29,7 +29,7 @@ Elk bericht telt mee in `notification.send.count`, op elk kanaal, niet alleen op
 
 ## Inschakelen
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Richt hem op een OneUptime-project, met een Server-[ingestiesleutel](/docs/telemetry/ingestion-keys) van dat project, of op een willekeurige backend die OTLP via HTTP aanneemt. Met of zonder exporter telt de pagina Bezorging onder OneUptime-gezondheid in het Admin Dashboard de berichten van elk project van de afgelopen dag, en waarom ze mislukten.
+Er wordt niets verstuurd totdat OneUptime een OpenTelemetry-exporter heeft: zonder exporter houdt elke service alleen de totalen van de metrics in het geheugen tot hij opnieuw start, hoogstens 5.000 reeksen per metric. Richt hem op een OneUptime-project, met een Server-[ingestiesleutel](/docs/telemetry/ingestion-keys) van dat project, of op een willekeurige backend die OTLP via HTTP aanneemt. Met of zonder exporter telt de pagina Bezorging onder OneUptime-gezondheid in het Admin Dashboard de berichten van elk project van de afgelopen dag, en waarom ze mislukten.
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ Statussen komen alleen binnen waar de provider ze kan melden:
 
 ### Verzendtijd
 
-`notification.time_to_send` loopt van de aanleiding van een oproep tot het moment dat de provider de melding aanneemt. Hij timet alleen de meldingen die verschuldigd zijn als de oproep begint: de personen van de eerste escalatieregel, volgens hun bereikbaarheidsregels die nergens op wachten, en elk niveau waar de oproep meteen naartoe gaat omdat hij niemand bereikte. Wachttijden die de bereikbaarheidsconfiguratie vraagt, zijn geen vertraging van het platform, dus die blijven buiten beschouwing: ze staan in de [verzendvertraging](#verzendvertraging). Alleen meldingen die hun provider aannam, worden getimed; een mislukking is te zien in `notification.send.count`.
+`notification.time_to_send` loopt van de aanleiding van een oproep tot het moment dat de provider de melding aanneemt. Hij timet alleen de meldingen die verschuldigd zijn als de oproep begint: de personen van de eerste escalatieregel, volgens de stappen in hun "Hoe ik bereikbaar ben" die nergens op wachten, en elk niveau waar de oproep meteen naartoe gaat omdat hij niemand bereikte. Wachttijden die de bereikbaarheidsconfiguratie vraagt, zijn geen vertraging van het platform, dus die blijven buiten beschouwing: ze staan in de [verzendvertraging](#verzendvertraging). Alleen meldingen die hun provider aannam, worden getimed; een mislukking is te zien in `notification.send.count`.
 
 | Attribuut | Waarden |
 | --- | --- |
@@ -233,7 +233,7 @@ De formule `$b / $a * 100` is het aandeel dat mislukte, en het doel wordt gehaal
 | --- | --- | --- | --- |
 | `a` | `notification.time_to_send` | **P95** | `notification.page.start != page_started` |
 
-Het doel wordt gehaald zolang `a` op of onder 30000 blijft. Oproepen die later zijn gestart, worden getimed vanaf hun start of het moment dat ze verschuldigd waren, niet vanaf een aanleiding, dus die blijven buiten beschouwing: het volgende doel dekt ze. Groepeer op `notification.page.start` om de wachtrij van de monitors (`monitor_data_received`) los van de rest te zien, of op `notification.channel` om een traag kanaal te vinden.
+Het doel wordt gehaald zolang `a` op of onder 30000 blijft. Oproepen die later zijn gestart, worden getimed vanaf hun start of het moment dat ze verschuldigd waren, niet vanaf een aanleiding, dus die blijven buiten beschouwing: het volgende doel dekt ze. Groepeer op `notification.page.start` om de wachtrij van de monitoren (`monitor_data_received`) los van de rest te zien, of op `notification.channel` om een traag kanaal te vinden.
 
 ### Later gestarte oproepen vertrekken binnen 2 minuten
 

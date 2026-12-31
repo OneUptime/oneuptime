@@ -29,6 +29,9 @@ import {
 import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
+import useFollowedMonitorStatus, {
+  FollowedMonitor,
+} from "../Utils/UseFollowedMonitorStatus";
 import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
 import {
   DashboardWidgetSetupNeed,
@@ -232,6 +235,13 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
   const timeRangeZoom: DashboardWidgetTimeRangeZoomHandlers =
     DashboardWidgetTimeRangeZoom.getHandlers(props);
 
+  // The monitor it follows, if any (issue #16498).
+  const followedMonitor: FollowedMonitor = useFollowedMonitorStatus({
+    monitorId: props.component.arguments.statusMonitorId,
+    componentId: props.componentId,
+    refreshTick: props.refreshTick,
+  });
+
   /*
    * A query of a metric its cloud deprecates, which the connection reads
    * only for what still reads it, says so in the tile's corner (#10027), as
@@ -249,8 +259,8 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
         widthInPx={props.dashboardComponentWidthInPx}
         heightInPx={props.dashboardComponentHeightInPx}
         isEditMode={props.isEditMode}
-        isLoading={isLoading}
-        hasEverLoaded={metricResults.length > 0}
+        isLoading={isLoading || followedMonitor.isFirstRead}
+        hasEverLoaded={metricResults.length > 0 && !followedMonitor.isFirstRead}
         error={error}
         value={reading.value}
         points={reading.points}
@@ -269,6 +279,8 @@ const DashboardValueComponentElement: FunctionComponent<ComponentProps> = (
         warningThreshold={props.component.arguments.warningThreshold}
         criticalThreshold={props.component.arguments.criticalThreshold}
         trendDirection={props.component.arguments.trendDirection}
+        valueMappings={props.component.arguments.valueMappings}
+        followedStatus={followedMonitor.status}
         onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
         onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
       />

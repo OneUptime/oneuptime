@@ -152,7 +152,7 @@ Dynamics 365 → OneUptime 템플릿(인시던트용 3개, 경고용 3개)은 [W
 각 템플릿은 어떤 행이 바뀌었는지만 전달받으면 됩니다. 무엇이든 하기 전에 그 행을 Dynamics 365에서 다시 읽으므로, 사례의 제목, 상태, 링크를 요청에서 가져오지 않으며, 둘 중 어느 쪽이 보내든 상관없습니다.
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate 흐름
 [Power Automate](https://make.powerautomate.com)에서 **Microsoft Dataverse** 트리거 **When a row is added, modified or deleted**를 쓰는 **Automated cloud flow**를 만들어 아래와 같이 설정하고, **Scope**는 **Organization**으로 설정합니다. 기본 제공 **HTTP** 작업을 추가합니다: **Method**에는 `POST`, **URI**에는 워크플로의 URL, `Content-Type: application/json` 헤더, 그리고 아래의 본문을 넣고, 행의 ID는 트리거의 동적 콘텐츠에서 고릅니다.
 
 | 템플릿 | Change type | Table name | Select columns | Body |
@@ -162,7 +162,7 @@ Dynamics 365 → OneUptime 템플릿(인시던트용 3개, 경고용 3개)은 [W
 | 사례 메모를 인시던트 / 경고에 비공개 노트로 추가 | Added | Notes | | `{"PrimaryEntityId": "<Note>"}` |
 
 일부 사례만 보내려면 트리거의 **Filter rows**를 사용하세요. 예를 들어 High 우선순위 사례라면 `prioritycode eq 1`입니다. 본문은 Dataverse 웹후크처럼 행을 `PrimaryEntityId`로 지정합니다. 템플릿은 행 자체를 Dynamics 365에서 다시 읽습니다.
-@tab Dataverse webhook
+@tab Dataverse 웹훅
 [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook)로 URL을 등록합니다. **HttpHeader** 인증과 직접 정한 헤더로 **Register New WebHook**을 하며, URL 자체가 시크릿입니다. 그런 다음 아래의 각 이벤트에 대해 **Event Pipeline Stage of Execution**을 **PostOperation**으로, **Execution Mode**를 **Asynchronous**로 설정한 단계를 그 웹훅에 등록합니다.
 
 | 템플릿 | Message | Primary Entity | Filtering Attributes |
@@ -226,15 +226,15 @@ More than one Dynamics 365 case holds the link oneuptime-incident-<id> (CAS-0100
 
 | 상수 | 템플릿과 블록 | 제어하는 내용 |
 | --- | --- | --- |
-| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Create a Dynamics 365 case — `prepare-case-1` | 프로젝트의 심각도를 순서에 따라 사례 우선순위에 나눠 배정합니다. 가장 높은 심각도는 High 사례(`1`)를, 가장 낮은 심각도는 Low 사례(`3`)를, 그 사이의 심각도는 Normal 사례(`2`)를 엽니다. 우선순위를 직접 고르려면 `{ 'major incident': 1 }`처럼 심각도를 소문자 이름으로 나열하세요. `DEFAULT_PRIORITY`(`2`)는 프로젝트 목록에 없는 심각도나 심각도가 하나뿐인 프로젝트에 쓰입니다. |
-| `CASE_ORIGIN`, `CASE_TYPE` | Create a Dynamics 365 case — `prepare-case-1` | 새 사례의 `caseorigincode`(`3`, Web)와 `casetypecode`(`2`, Problem). 다른 열을 설정하려면 같은 스크립트의 `CASE`에 논리적 이름으로 추가하세요. |
-| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | Case 테이블 자체의 한도인 200자와 2000자. 아무리 많이 잘려도 설명에는 OneUptime으로 돌아가는 링크가 남습니다. Case 테이블이 더 많이 허용한다면 값을 올리세요. |
-| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Create a Dynamics 365 case — `prepare-case-1` | 구성 항목 열에 어떤 영향받는 리소스가 들어가는지 정합니다. 레코드가 연결된 목록의 첫 번째 종류에서 이름순으로 첫 번째 리소스입니다. 목록은 대시보드의 순서를 따라 호스트가 먼저이고 모니터는 끝으로 옮겨져 있어, Kubernetes 클러스터를 감시하는 모니터의 사례에는 클러스터 이름이 들어갑니다. 사례가 열릴 때 한 번 정해지며 100자에서 잘립니다. 어느 쪽이든 사례의 설명에는 영향받는 리소스가 모두 나옵니다. |
-| `RESOLVED_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | 해결된 레코드가 사례를 종결할 때 쓰는 상태: `5`는 Problem Solved, `1000`은 Information Provided입니다. |
-| `STATE_TO_CASE_STATUS` | Resolve the Dynamics 365 case — `plan-case-1` | 직접 만든 해결 상태에서, 상태 이름으로, 다른 해결 상태로 사례를 종결합니다. `{ Closed: 1000 }`은 Information Provided로 종결합니다. 레코드가 해결될 때만 사례가 바뀌며, Researching 같은 활성 상태는 설정되지 않습니다. |
-| `PRIORITY_RANK` | Create from a Dynamics 365 case — `prepare-incident-1`, `prepare-alert-1` | 사례 우선순위(`1` High, `2` Normal, `3` Low)를 `0`(가장 높은 심각도), `1` 또는 `2`(가장 낮은 심각도)에 매핑합니다. 목록에 없는 우선순위는 가운데에 놓입니다. 새 프로젝트에 있는 두 가지 경고 심각도에서는 `2: 1`을 `2: 0`으로 바꾸지 않는 한 Normal이 Low가 됩니다. |
-| `ONLY_PRIORITIES` | Create from a Dynamics 365 case — `prepare-incident-1`, `prepare-alert-1` | 비어 있으면 흐름이나 웹훅이 보내는 모든 사례를 받습니다. `[1]`은 High 우선순위 사례에만 레코드를 만듭니다. |
-| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | Resolve when the Dynamics 365 case is resolved — `decide-state-1` | `{ Researching: 'Acknowledged' }`처럼 사례의 상태 설명을 이름으로 OneUptime 상태에 매핑합니다. 목록에 없으면 사례의 상태가 결정합니다. Resolved는 레코드를 해결합니다. 사례가 취소될 때도 해결하려면 `2: 'isResolvedState'`를 추가하세요. |
+| `SEVERITY_TO_PRIORITY`, `DEFAULT_PRIORITY` | Dynamics 365 사례 만들기 — `prepare-case-1` | 프로젝트의 심각도를 순서에 따라 사례 우선순위에 나눠 배정합니다. 가장 높은 심각도는 High 사례(`1`)를, 가장 낮은 심각도는 Low 사례(`3`)를, 그 사이의 심각도는 Normal 사례(`2`)를 엽니다. 우선순위를 직접 고르려면 `{ 'major incident': 1 }`처럼 심각도를 소문자 이름으로 나열하세요. `DEFAULT_PRIORITY`(`2`)는 프로젝트 목록에 없는 심각도나 심각도가 하나뿐인 프로젝트에 쓰입니다. |
+| `CASE_ORIGIN`, `CASE_TYPE` | Dynamics 365 사례 만들기 — `prepare-case-1` | 새 사례의 `caseorigincode`(`3`, Web)와 `casetypecode`(`2`, Problem). 다른 열을 설정하려면 같은 스크립트의 `CASE`에 논리적 이름으로 추가하세요. |
+| `MAX_TITLE_LENGTH`, `MAX_DESCRIPTION_LENGTH` | Dynamics 365 사례 만들기 — `prepare-case-1` | Case 테이블 자체의 한도인 200자와 2000자. 아무리 많이 잘려도 설명에는 OneUptime으로 돌아가는 링크가 남습니다. Case 테이블이 더 많이 허용한다면 값을 올리세요. |
+| `CONFIGURATION_ITEM_PRECEDENCE`, `MAX_CONFIGURATION_ITEM_LENGTH` | Dynamics 365 사례 만들기 — `prepare-case-1` | 구성 항목 열에 어떤 영향받는 리소스가 들어가는지 정합니다. 레코드가 연결된 목록의 첫 번째 종류에서 이름순으로 첫 번째 리소스입니다. 목록은 대시보드의 순서를 따라 호스트가 먼저이고 모니터는 끝으로 옮겨져 있어, Kubernetes 클러스터를 감시하는 모니터의 사례에는 클러스터 이름이 들어갑니다. 사례가 열릴 때 한 번 정해지며 100자에서 잘립니다. 어느 쪽이든 사례의 설명에는 영향받는 리소스가 모두 나옵니다. |
+| `RESOLVED_CASE_STATUS` | Dynamics 365 사례 해결 — `plan-case-1` | 해결된 레코드가 사례를 종결할 때 쓰는 상태: `5`는 Problem Solved, `1000`은 Information Provided입니다. |
+| `STATE_TO_CASE_STATUS` | Dynamics 365 사례 해결 — `plan-case-1` | 직접 만든 해결 상태에서, 상태 이름으로, 다른 해결 상태로 사례를 종결합니다. `{ Closed: 1000 }`은 Information Provided로 종결합니다. 레코드가 해결될 때만 사례가 바뀌며, Researching 같은 활성 상태는 설정되지 않습니다. |
+| `PRIORITY_RANK` | Dynamics 365 사례에서 만들기 — `prepare-incident-1`, `prepare-alert-1` | 사례 우선순위(`1` High, `2` Normal, `3` Low)를 `0`(가장 높은 심각도), `1` 또는 `2`(가장 낮은 심각도)에 매핑합니다. 목록에 없는 우선순위는 가운데에 놓입니다. 새 프로젝트에 있는 두 가지 경고 심각도에서는 `2: 1`을 `2: 0`으로 바꾸지 않는 한 Normal이 Low가 됩니다. |
+| `ONLY_PRIORITIES` | Dynamics 365 사례에서 만들기 — `prepare-incident-1`, `prepare-alert-1` | 비어 있으면 흐름이나 웹훅이 보내는 모든 사례를 받습니다. `[1]`은 High 우선순위 사례에만 레코드를 만듭니다. |
+| `CASE_STATUS_TO_STATE`, `CASE_STATE_TO_STATE_FLAG` | Dynamics 365 사례가 해결되면 해결 — `decide-state-1` | `{ Researching: 'Acknowledged' }`처럼 사례의 상태 설명을 이름으로 OneUptime 상태에 매핑합니다. 목록에 없으면 사례의 상태가 결정합니다. Resolved는 레코드를 해결합니다. 사례가 취소될 때도 해결하려면 `2: 'isResolvedState'`를 추가하세요. |
 | `MESSAGES` | 모든 Dynamics 365 → OneUptime 템플릿 — `read-event-1`, 또는 `prepare-incident-1`과 `prepare-alert-1` | 템플릿이 반응하는 이벤트. 편집된 메모도 복사하려면 메모 템플릿의 목록에 `'Update'`를 추가하세요. 각 편집은 새 노트가 됩니다. |
 | `MAX_NOTE_LENGTH` | 노트 템플릿 — `build-note-1`, `read-note-1` | 각 템플릿이 쓰는 가장 긴 노트: Dynamics 365에는 메모 자체의 한도인 100,000자, OneUptime에는 30,000자. |
 
@@ -369,14 +369,14 @@ URL은 쓰인 그대로 전송되므로 `$filter`의 공백은 `%20`으로 씁�
 워크플로를 켠 다음 Dynamics 365가 이를 호출하게 하세요:
 
 :::tabs
-@tab Power Automate flow
+@tab Power Automate 흐름
 1. [Power Automate](https://make.powerautomate.com)에서 **Microsoft Dataverse** 트리거 **When a row is added, modified or deleted**를 쓰는 **Automated cloud flow**를 만듭니다: **Change type**은 `Modified`, **Table name**은 `Cases`, **Scope**는 `Organization`, **Select columns**는 `statecode,statuscode`로 설정해 상태가 바뀔 때만 실행되게 합니다.
 2. 트리거의 행 ID로 `Cases`에 대한 **Get a row by ID**를 추가합니다. 업데이트에는 바뀐 열만 들어 있기 때문입니다.
 3. 기본 제공 **HTTP** 작업을 추가합니다: **Method**에는 `POST`, **URI**에는 워크플로의 URL, 헤더 `Content-Type: application/json`과 `X-OneUptime-Secret: <your secret>`, 그리고 행으로 만든 본문을 넣습니다. 본문에서 `oneuptimeIncidentId`는 `replace(<link column>, 'oneuptime-incident-', '')`처럼 링크 열에서 `oneuptime-incident-`를 뺀 값이며, `ticketnumber`, `statecode`와 함께 보냅니다.
 4. 흐름을 저장하고 켭니다.
 
 Microsoft Dataverse 커넥터는 프리미엄 커넥터입니다. 흐름의 소유자에게 라이선스가 필요하며, 라이선스가 만료되면 흐름이 멈춥니다. 전송에는 보통 몇 초가 걸립니다.
-@tab Dataverse webhook
+@tab Dataverse 웹훅
 1. [Plug-in Registration Tool](https://learn.microsoft.com/en-us/power-apps/developer/data-platform/register-web-hook)로 워크플로의 URL을 등록합니다. **HttpHeader** 인증과 헤더 `X-OneUptime-Secret`으로 **Register New WebHook**을 합니다.
 2. `incident`의 **Update** 메시지에 대한 단계를 등록합니다. **Filtering Attributes**는 필요한 열로 제한하고, **PostOperation**과 **Asynchronous**를 사용합니다.
 3. 워크플로에서 페이로드를 읽습니다. 페이로드는 플러그인 실행 컨텍스트이며, 그 안의 `InputParameters`는 `{key, value}` 쌍의 목록이고 바뀐 행은 `Target` 아래에 있습니다. 읽는 데는 **사용자 지정 JavaScript 실행** 블록이 가장 쉽습니다.

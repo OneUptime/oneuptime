@@ -5,6 +5,7 @@ L'inventaire est une liste unique de tout ce que OneUptime sait de votre parc : 
 :::cards
 - [Comment les éléments arrivent dans l'inventaire](#comment-les-éléments-arrivent-dans-linventaire): Découverts, répliqués ou ajoutés par vous.
 - [S'y retrouver](#sy-retrouver): Les pages de l'inventaire et les pages propres à chaque élément.
+- [Voir tous les agents dans une seule liste](#voir-tous-les-agents-dans-une-seule-liste): Ce qui n'envoie plus rien, ce qui n'est plus à jour, et comment en être averti.
 - [Importer des appareils depuis Esper](#importer-des-appareils-depuis-esper): Chaque appareil Android et Apple qu'enrôle votre tenant Esper, tenu à jour.
 - [Importer des appareils depuis Microsoft Intune](#importer-des-appareils-depuis-microsoft-intune): Chaque PC Windows, Mac, iPhone, iPad et appareil Android géré par Intune, tenu à jour.
 - [Importer des appareils depuis Workspace ONE UEM](#importer-des-appareils-depuis-workspace-one-uem): Chaque téléphone, tablette et ordinateur géré par Workspace ONE, tenu à jour.
@@ -62,7 +63,7 @@ Ouvrez **Produits → Ressources → Inventaire**. Son menu latéral contient ce
 | --- | --- |
 | **Vue d'ensemble** | Combien d'éléments vous avez, ce qu'ils sont, combien sont devenus silencieux, et ce qui a été ajouté le plus récemment. |
 | **Tous les éléments** | Chaque élément. Cherchez par nom, description ou clé d'identité, filtrez la liste par type, source, statut, emplacement ou champ personnalisé, et ajoutez un élément à la main. |
-| **Flotte** | Chaque agent, collecteur, sonde personnalisée, Runner et connexion cloud, sécurité ou données dans une même vue, avec l'état de santé, la version et une aide rapide de mise à niveau ou de dépannage. |
+| **Flotte** | Chaque agent, collecteur, sonde personnalisée, Runner et connexion que vous avez mis en place, avec son état et sa version : [Voir tous les agents dans une seule liste](#voir-tous-les-agents-dans-une-seule-liste). |
 | **Appareils gérés** | Vos connexions à des gestionnaires d'appareils (Esper, Microsoft Intune, Workspace ONE UEM et SOTI MobiControl), et chaque appareil qu'elles importent, avec son statut, son groupe, son modèle et son système d'exploitation. |
 | **Topologie** | Comment les éléments sont reliés : les services, ce qu'ils appellent, et les hôtes, pods et équipements sur lesquels ils tournent. |
 | **Devenu silencieux** | Les éléments dont on n'a pas eu de nouvelles depuis plus d'une journée : les éléments découverts qui n'ont pas envoyé de télémétrie, et les appareils qui ont cessé de contacter leur gestionnaire d'appareils. |
@@ -104,6 +105,35 @@ Les mêmes faits sont des colonnes de la liste **Tous les éléments**, masquée
 ### Connexions
 
 La page **Connexions** d'un élément liste ses voisins dans les deux sens, regroupés en **Appels**, **Appelé par**, **S'exécute sur** et **Associés**. Chaque groupe affiche son total (un groupe de plus de 100 000 connexions affiche « 100 000+ »), et **Afficher plus** parcourt le reste, si bien qu'un cluster, un espace de noms ou un nœud très chargé montre chaque connexion plutôt que les premières seulement. La page n'est limitée à aucune plage de temps : elle inclut les relations ajoutées à la main par l'API et les voisins archivés. Un voisin qui n'est plus dans l'inventaire est affiché par sa clé.
+
+## Voir tous les agents dans une seule liste
+
+**Flotte** liste tout ce que vous avez installé ou connecté pour que des données arrivent à OneUptime : les agents et les collecteurs, ce qu'une sonde lit sans agent, les sondes personnalisées, les Runners, les agents IA, et les connexions cloud, sécurité et données. Ce qui demande votre attention vient en premier : ce qui n'envoie plus rien, et ce qui signale une erreur. Un serveur avec deux agents, comme le collecteur hôte et l'agent Docker, a une ligne pour chacun, car chacun peut s'arrêter de son côté.
+
+- **En trouver un parmi des milliers.** Réduisez la liste par état et par type, ou cherchez par nom, type ou version. L'adresse de la page garde vos choix : vous pouvez la mettre en favori ou l'envoyer à quelqu'un.
+- **Garder les versions à jour.** **Mise à jour disponible** liste ce qui tourne avec une version plus ancienne que la plus récente connue de OneUptime. **Mettre à niveau** montre les étapes, que vous exécutez là où tourne l'agent.
+- **Comprendre pourquoi l'un d'eux se tait.** **Dépanner** montre quand il a été vu pour la dernière fois, sa dernière erreur et ce qu'il faut vérifier.
+
+### Être averti quand un agent n'envoie plus rien
+
+Un seul moniteur suffit pour tous les agents d'un même type. Pour vos hôtes :
+
+1. Ouvrez n'importe quel hôte sous **Produits → Infrastructure → Hôtes**, et allez dans **Recommandations**.
+2. Choisissez **Toute la flotte (Tous les hôtes)**, pour qu'un seul moniteur couvre chaque hôte, y compris ceux que vous ajouterez plus tard.
+3. Sélectionnez **Host Stopped Reporting**, choisissez qui est alerté, et créez-le.
+
+Chaque hôte qui n'envoie rien pendant 10 minutes ouvre alors son propre incident ou sa propre alerte, qui se résout quand ses données reviennent. Cela marche aussi pour les clusters Kubernetes, Proxmox, Ceph et Docker Swarm, les hôtes Docker et Podman, les vCenters, les clouds OpenStack, les baies de stockage, les pools XCP-ng (**Pool Disconnected**) et les bases de données (**Engine Metrics Stopped**).
+
+Le reste est surveillé autrement :
+
+| Ce qui s'est arrêté | Qui est prévenu |
+| --- | --- |
+| Une sonde personnalisée | Ses propriétaires, après environ 3 minutes, puis à son retour. Pour être alerté comme pour toute panne, ajoutez un [moniteur d'état des sondes](/docs/monitor/probe-status-monitor). |
+| Un Runner | Ses propriétaires, après 5 minutes, puis à son retour. |
+| L'agent d'infrastructure | Ceux que son [moniteur Serveur / VM](/docs/monitor/server-monitor) alerte, après 3 minutes. |
+| Une connexion cloud, sécurité ou données | Personne. Elle est en tête de Flotte, et [Santé de la configuration](/docs/introduction/home#santé-de-la-configuration) la liste. |
+
+Une sonde ou un Runner sans propriétaire prévient les Propriétaires du projet.
 
 ## Importer des appareils depuis Esper
 

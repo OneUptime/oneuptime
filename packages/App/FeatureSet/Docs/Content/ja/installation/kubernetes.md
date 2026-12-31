@@ -213,6 +213,24 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 各リクエストは OneUptime のバージョンを送る POST で、それ以外は何も送りません。Admin Dashboard の **OneUptime のヘルス** の上部に、最後に送った時刻と URL の応答が表示されます。
 
+モニターのプロジェクトが [すべてのリクエストでシークレットを必須にしている](/docs/monitor/incoming-request-monitor#すべてのリクエストでシークレットを必須にする) 場合や、別のサービスが Bearer トークンを求める場合は、そのシークレットも設定します。すると各リクエストがシークレットを `Authorization: Bearer` として運び、ほかのアドレスには送られません:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+シークレットがない場合や誤っている場合、そのようなプロジェクトは `401` を返し、**OneUptime のヘルス** にそのことが表示されます。
+
+URL にはモニターのキーが含まれるため、チャートはシークレットと同じように URL も Secret に保存し、OneUptime のポッドはどちらもそこから読み取ります。代わりに自分の Secret を使うには、URL をそのキー `heartbeatUrl` に、シークレットがあればキー `heartbeatSecret` に入れます。そのうえで、その Secret の名前だけを指定します:
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
+
 あわせて、HTTP モニターを `https://<host>/status/health` に向けてください。**OneUptime のヘルス** に直すべきものがなければ `200` を、あれば、または OneUptime が判断できなければ `503` を返します。サインインは不要なので、伝えるのは `ok`、`degraded`、`unknown` だけです。`/status/database`、`/status/global-cache`、`/status/analytics-database` は、PostgreSQL、Valkey、ClickHouse が応答していれば `200` を返します。
 
 ## トラブルシューティング

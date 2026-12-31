@@ -682,7 +682,7 @@ describe("5. the monitor criteria and recommendations show status and severity c
   );
 });
 
-describe("6. the Change state to menu shows each state's colour", () => {
+describe("6. the main button's menu of states shows each state's colour", () => {
   test("the header's state menu items get the state's colour", () => {
     const source: string = readDashboardSource(
       "Components/EventView/EventStatusPanel.tsx",
@@ -706,6 +706,13 @@ describe("6. the Change state to menu shows each state's colour", () => {
     const statesIndex: number = source.indexOf("<EventStatusPanel");
     const panel: string = source.slice(statesIndex, statesIndex + 600);
 
-    expect(panel).toMatch(/color:\s*state\.color/);
+    // The states every header draws are picked in one place (#22021).
+    expect(panel).toMatch(/states=\{getEventHeaderStates</);
+  });
+
+  test("the states of every header carry their colours", () => {
+    expect(
+      readDashboardSource("Components/EventView/EventHeaderStates.ts"),
+    ).toMatch(/color:\s*state\.color/);
   });
 });

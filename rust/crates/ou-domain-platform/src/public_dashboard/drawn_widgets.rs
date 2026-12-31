@@ -1,7 +1,7 @@
 //! Drawn public-dashboard view-config sanitization, widget extraction, and PromQL interpolation.
 
 use super::*;
-use ou_model_hooks::dashboard::DASHBOARD_AUTO_REFRESH_INTERVALS;
+use ou_model_hooks::dashboard::{DASHBOARD_AUTO_REFRESH_INTERVALS, DASHBOARD_ROW_HEIGHTS};
 
 pub(super) fn is_valid_time_range(val: &Value) -> bool {
     match val {
@@ -186,6 +186,16 @@ pub fn sanitize_public_dashboard_view_config(raw: &Value) -> Option<Value> {
     {
         out.insert("refreshInterval".to_string(), Value::String(ri.to_string()));
     }
+    if let Some(row_height) = config_obj
+        .get("rowHeight")
+        .and_then(Value::as_str)
+        .filter(|s| DASHBOARD_ROW_HEIGHTS.contains(s))
+    {
+        out.insert(
+            "rowHeight".to_string(),
+            Value::String(row_height.to_string()),
+        );
+    }
     if let Some(vars) = read_sanitized_variables(&config_obj) {
         out.insert("variables".to_string(), Value::Array(vars));
     }
@@ -229,6 +239,26 @@ pub(super) fn assign_derived_component_ids(components: &mut [Value]) {
     }
 }
 
+/// What the page reads in place of the id of the monitor that a widget follows.
+pub const FOLLOWED_MONITOR_MARK: &str = "followed";
+
+/// The config as it is sent to the public page: what [`sanitize_public_dashboard_view_config`]
+/// serves, which the routes read too, and of a monitor that a widget follows (#16498) only that
+/// there is one. The page asks for its status by the widget, so which one stays on the server.
+pub fn get_page_view_config(raw: &Value) -> Option<Value> {
+    let mut page = sanitize_public_dashboard_view_config(raw)?;
+    let components = page.get_mut("components").and_then(Value::as_array_mut);
+    for component in components.into_iter().flatten() {
+        if let Some(monitor) = component.pointer_mut("/arguments/statusMonitorId") {
+            *monitor = match read_non_empty_id(Some(monitor)) {
+                Some(_) => json!(FOLLOWED_MONITOR_MARK),
+                None => Value::Null,
+            };
+        }
+    }
+    Some(page)
+}
+
 /// Returns the normalized config as the public page draws it
 /// (`PublicDashboardViewConfig.getDrawnConfig`): sanitized, with deterministic
 /// 1-based UUIDs assigned for widgets lacking unique valid UUIDs and guaranteed
@@ -265,6 +295,9 @@ pub struct DrawnDataSourceWidget {
     pub query_legends: Vec<Option<String>>,
     /// `"Table"` for `DataSourceTable`, otherwise `"TimeSeries"`.
     pub result_kind: &'static str,
+    /// Its settings as they are stored: what the page is not served is among them, such as a
+    /// hidden column that a table is sorted by.
+    pub arguments: Map<String, Value>,
 }
 
 /// Extracts every drawn project-metrics `DataSource*` widget with all of its
@@ -347,6 +380,7 @@ pub fn extract_drawn_data_source_widgets(raw: &Value) -> Vec<DrawnDataSourceWidg
                 } else {
                     "TimeSeries"
                 },
+                arguments: args,
             });
         }
     }

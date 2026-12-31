@@ -77,6 +77,8 @@ grype sbom:app-14.0.102-linux-amd64.cdx.json
 
 Sikkerhedsrettelser leveres i nye udgivelser. OneUptime offentliggør sine sikkerhedsmeddelelser på [GitHub](https://github.com/OneUptime/oneuptime/security/advisories), og [opdateringstjekket](/docs/self-hosted/update-checks) giver dine masteradministratorer besked, når en af dem berører den version, du kører.
 
+En scanning af imaget `oneuptime/browser-runner` kan også vise sårbarheder, som en nyere Firefox eller Chromium retter. [Syntetiske monitorer](/docs/monitor/synthetic-monitor) kører i disse browsere, som følger med Playwright: OneUptime kan først levere en nyere, når Playwright har den, ofte uger efter at Mozilla eller Google udgiver deres, og gør det så i sin næste udgivelse. Browserne åbner kun det, som dine egne syntetiske monitorer besøger. På Kubernetes kan en sonde uden syntetiske monitorer undvære imaget: sæt `probes.<name>.browserRunner.enabled` til `false` i dine Helm-værdier.
+
 ## Tjek en pakke, efter den er bragt over
 
 `air-gap.sh push` tjekker hver fil i en pakke mod dens `SHA256SUMS`, før det pusher noget, så en fil, der er ændret på vejen over, bliver fanget. Sådan tjekker du i hånden:

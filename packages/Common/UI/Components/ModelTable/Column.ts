@@ -1,5 +1,6 @@
 import AlignItem from "../../Types/AlignItem";
 import SelectEntityField from "../../Types/SelectEntityField";
+import SortOrder from "../../../Types/BaseDatabase/SortOrder";
 import FieldType from "../Types/FieldType";
 import AnalyticsBaseModel from "../../../Models/AnalyticsModels/AnalyticsBaseModel/AnalyticsBaseModel";
 import BaseModel from "../../../Models/DatabaseModels/DatabaseBaseModel/DatabaseBaseModel";
@@ -37,6 +38,15 @@ export default interface Columns<
   // Start hidden. The viewer can still switch it on from the picker.
   isHiddenByDefault?: boolean | undefined;
   /*
+   * Read this column's fields only while it is shown (#22020). Every other
+   * column is read whether it is shown or not, as a cell may draw another
+   * column's field. Set it on a column the shared table adds to every list,
+   * so a list that does not show it asks the server for nothing more: its
+   * fields are its own, and switching it on reads the rows again
+   * (ColumnsReadOnDemand).
+   */
+  isReadOnDemand?: boolean | undefined;
+  /*
    * This column exists only because the viewer added it, so the picker offers
    * to take it away again rather than only switching it off. Set it on columns
    * generated from viewer-chosen keys (see AttributeColumns) - a table that
@@ -62,6 +72,13 @@ export default interface Columns<
   wrapMaxWidthClassName?: string | undefined;
   colSpan?: number | undefined;
   disableSort?: boolean;
+  /*
+   * The way the list runs on this column's first click (see the Table
+   * Column of the same name): descending for a priority, the most pressing
+   * first. A severity, a state or a status, a related record of its own,
+   * goes worst first without it (ColumnSort's RelationColumnSort).
+   */
+  firstSortOrder?: SortOrder | undefined;
   description?: string | undefined;
   /*
    * What the column's values mean, in an (i) beside the header (see the
@@ -96,11 +113,31 @@ export default interface Columns<
    */
   foldInto?: string | undefined;
   /*
+   * With foldInto: folds before the table's other foldable columns do, so
+   * a column given to a list that filled its card folds none of them away.
+   * Spread through to the table as is (see the Table Column of the same
+   * name).
+   */
+  foldsFirst?: boolean | undefined;
+  /*
+   * With foldInto: folds rather than have the header's names broken after
+   * any character to make room for it. Spread through to the table as is
+   * (see the Table Column of the same name).
+   */
+  foldsBeforeNamesBreak?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
-   * time among times does not ("Last match 2 hours ago").
+   * time among times does not ("Last match 2 hours ago"). Asked of each row
+   * where the value above it may say it (see the Table Column of the same
+   * name).
    */
-  showTitleWhenFolded?: boolean | undefined;
+  showTitleWhenFolded?: boolean | ((item: TEntity) => boolean) | undefined;
+  /*
+   * Folded under another column's value, this one says what it is in its
+   * own words (see the Table Column of the same name).
+   */
+  isTitleInFoldedValue?: boolean | undefined;
   /*
    * Its header has no edge to drag (see the Table Column of the same name).
    * Spread through to the table as is.

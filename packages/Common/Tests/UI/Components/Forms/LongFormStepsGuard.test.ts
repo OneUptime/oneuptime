@@ -405,6 +405,37 @@ export const LONG_FORMS_WITHOUT_STEPS: Array<ListedForm> = [
     reason:
       "Invite New User asks for Email, Name and Team, with an optional On-Call Phone Number folded under More fields for admins who can manage notification methods. Splitting a three-field invite dialog across steps would slow down every teammate invite.",
   },
+  /*
+   * #13775: a state the project adds can be only for some labels. The other
+   * seven pages of states, severities and statuses ask the first three only.
+   */
+  ...[
+    [
+      `${DASHBOARD}/Pages/Alerts/Settings/AlertState.tsx`,
+      "ModelTable: Settings > Alert State",
+    ],
+    [
+      `${DASHBOARD}/Pages/Incidents/Settings/IncidentState.tsx`,
+      "ModelTable: Settings > Incident State",
+    ],
+  ].map(([file, form]: Array<string>): ListedForm => {
+    return {
+      file: file!,
+      form: form!,
+      reason:
+        "A state is its name, a sentence on what the team does in it and its colour, written together - and one folded More fields header with the labels it is only for, which most states leave empty and a built-in one is not asked. A step for that one picker would put a Next between the colour and Save for everybody.",
+    };
+  }),
+  /*
+   * The second dialog of a postmortem's action items (#6801, #16786): the
+   * first one assigns an item, this one edits it.
+   */
+  {
+    file: `${DASHBOARD}/Components/Postmortem/ActionItems/PostmortemActionItems.tsx`,
+    form: "BasicFormModal #2",
+    reason:
+      "Editing one action item: its title, how soon it should be done, when it is due and the ticket it is tracked in - four short fields, only the title required - with the description folded. An item is added by its title alone, typed into the line under the list, so someone who opens Edit came to fill in or change one of the rest; as steps they would first have to find which.",
+  },
 ];
 
 /*
@@ -576,6 +607,23 @@ export const UNCOUNTABLE_FORMS: Array<ListedForm> = [
       form: `CardModelDetail: ${name}`,
       reason:
         "One question asked per telemetry signal, in the order the Usage page lists them: how many GB a day (or MB a second) each may send. Every field is an optional number in the same unit - empty is no limit for the instance, the instance's default for a project - so the five read as one table of limits; a step per signal would split it.",
+    };
+  }),
+  /*
+   * #13775: the hook between a timeline's fields and its form adds which
+   * states the dropdown offers, so the scan cannot follow them to the page.
+   */
+  ...[
+    [`${DASHBOARD}/Pages/Alerts/View/StateTimeline.tsx`, "Alert"],
+    [`${DASHBOARD}/Pages/Alerts/EpisodeView/StateTimeline.tsx`, "Episode"],
+    [`${DASHBOARD}/Pages/Incidents/View/StateTimeline.tsx`, "Incident"],
+    [`${DASHBOARD}/Pages/Incidents/EpisodeView/StateTimeline.tsx`, "Episode"],
+  ].map(([file, record]: Array<string>): ListedForm => {
+    return {
+      file: file!,
+      form: `ModelTable: ${record} > State Timeline`,
+      reason:
+        "Adding a state to a timeline asks which state, when it began (now, to start with) and, for an incident, whether status page subscribers hear of it: two fields, or three, written out at the top of the page as its STATE_TIMELINE_FORM_FIELDS. useStateTimelineFormFields hands them on as they are, with the states the record's labels allow.",
     };
   }),
 ];
@@ -1646,6 +1694,10 @@ describe("the project's forms", () => {
       "windowType",
       "windowDays",
       "timezone",
+      // Around the clock, or the hours that count, their zone and holidays.
+      "serviceHours",
+      "serviceHoursTimezone",
+      "serviceHoursHolidayCalendar",
       "labels",
     ]);
     // One section between them.
@@ -1669,12 +1721,16 @@ describe("the project's forms", () => {
    * address, then the preferences), which made a visitor who wanted
    * everything press Next before Subscribe. The preference fields come from
    * one helper (getSubscribePreferenceFields), followed into its file.
+   *
+   * By email there is one more choice, in sight: the page's uptime report,
+   * which goes out by email alone. Folded away, a visitor would find out that
+   * they get it from the first one (#12474).
    */
   test.each([
     [
       "EmailSubscribe.tsx",
       "Status Page > Email Subscribe",
-      ["subscriberEmail"],
+      ["subscriberEmail", "isSubscribedToReports"],
     ],
     ["SmsSubscribe.tsx", "Status Page > SMS Subscribe", ["subscriberPhone"]],
     [
@@ -1694,7 +1750,7 @@ describe("the project's forms", () => {
     ],
   ])(
     "include the status page's %s: one page, the preferences folded",
-    (file: string, name: string, contactKeys: Array<string>) => {
+    (file: string, name: string, keysInSight: Array<string>) => {
       const found: Array<FormFacts> = forms.filter(
         (form: FormFacts): boolean => {
           return (
@@ -1711,8 +1767,8 @@ describe("the project's forms", () => {
 
       expect(form.hasSteps).toBe(false);
       expect(form.uncountableReasons).toEqual([]);
-      // Where updates go, and the one folded Preferences header.
-      expect(countFormRows(form)).toBe(contactKeys.length + 1);
+      // What is in sight, and the one folded Preferences header.
+      expect(countFormRows(form)).toBe(keysInSight.length + 1);
       expect(
         form.fields
           .filter((candidate: FormFieldFacts): boolean => {
@@ -1721,7 +1777,7 @@ describe("the project's forms", () => {
           .map((candidate: FormFieldFacts): string => {
             return candidate.key;
           }),
-      ).toEqual(contactKeys);
+      ).toEqual(keysInSight);
       expect(
         form.fields
           .filter((candidate: FormFieldFacts): boolean => {

@@ -1,0 +1,34 @@
+import groovy.json.JsonSlurper
+
+plugins {
+  id 'com.android.library'
+  id 'expo-module-gradle-plugin'
+}
+
+group = 'com.oneuptime'
+version = '1.0.0'
+
+android {
+  namespace 'com.oneuptime.pagealarm'
+  defaultConfig {
+    versionCode 1
+    versionName '1.0.0'
+  }
+}
+
+// Expo links its modules prebuilt, from the package npm installed; in a build that compiles them it is a project.
+def expoNotifications = new JsonSlurper().parse(file('../../../node_modules/expo-notifications/package.json')).version
+
+dependencies {
+  // Pages are drawn by Expo's own builder, on the alarm channels.
+  implementation findProject(':expo-notifications') ?: "host.exp.exponent:expo.modules.notifications:$expoNotifications"
+  // The version expo-notifications itself builds against (its android/build.gradle).
+  implementation 'com.google.firebase:firebase-messaging:25.0.1'
+
+  testImplementation 'junit:junit:4.13.2'
+  // Runs Android's own notification code in the tests; it fetches that code (200 MB) the first time. The version
+  // expo-modules-core itself is tested with.
+  testImplementation 'org.robolectric:robolectric:4.16.1'
+  // Whether the app is open, as expo-notifications reads it (its android/build.gradle).
+  testImplementation 'androidx.lifecycle:lifecycle-process:2.9.3'
+}

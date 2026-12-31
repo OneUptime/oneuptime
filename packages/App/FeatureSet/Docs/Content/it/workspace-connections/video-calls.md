@@ -117,9 +117,9 @@ Nella scheda **Video Call** dell'incidente, **Ottieni da Zoom**, **Ottieni da Go
 
 Entro un paio di minuti, la scheda **OneUptime AI** dell'incidente mostra la **Causa principale suggerita**, contrassegnata come **Non confermata**, con le righe della trascrizione su cui si basa, citate con ora e interlocutore. Sotto, chiuso, c'è il resto di ciò che ha detto la chiamata: le scoperte, divise tra **Confermato durante la chiamata** e **Ipotesi**, poi cosa è stato provato, le decisioni, le azioni successive e le domande aperte. Ciò che OneUptime AI ha letto viene pubblicato anche nel feed dell'incidente, e da lì nei canali Slack, Microsoft Teams, Mattermost e Matrix dell'incidente.
 
-### Usala o scartala
+### Usala o ignorala
 
-**Usa come causa principale** apre il suggerimento, citazioni comprese, nell'editor della causa principale. Modifica ciò che serve e salva: diventa la causa principale dell'incidente come tua modifica, registrata nel suo feed. **Nascondi** mette da parte il suggerimento, e **Annulla** lo riporta.
+**Usa come causa principale** apre il suggerimento, citazioni comprese, nell'editor della causa principale. Modifica ciò che serve e salva: diventa la causa principale dell'incidente come tua modifica, registrata nel suo feed. **Ignora** mette da parte il suggerimento, e **Annulla** lo riporta.
 :::
 
 OneUptime AI suggerisce una causa solo quando la chiamata ne nomina una, con le righe che lo dicono, e cita quelle righe così come sono nella trascrizione. Quando la chiamata non ha chiarito la causa, la scheda dice **Durante la chiamata non si è detto abbastanza per suggerire una causa principale** invece di tirare a indovinare.
@@ -148,7 +148,7 @@ Microsoft consente alle app di leggere solo le trascrizioni delle riunioni di Te
 
 ### Chi può fare cosa
 
-Ottenere, aggiungere, sostituire e rimuovere una trascrizione, farla rileggere e scartare un suggerimento richiedono l'autorizzazione ad avviare le chiamate dell'incidente: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Amministratore degli incidenti** o **Membro degli incidenti**, oppure **Create Incident Video Call** in un ruolo personalizzato. **Usa come causa principale** richiede l'autorizzazione a modificare la causa principale dell'incidente. Chiunque possa leggere l'incidente vede le trascrizioni delle sue chiamate e ciò che OneUptime AI vi ha letto.
+Ottenere, aggiungere, sostituire e rimuovere una trascrizione, farla rileggere e ignorare un suggerimento richiedono l'autorizzazione ad avviare le chiamate dell'incidente: **Proprietario del progetto**, **Amministratore del progetto**, **Membro del progetto**, **Amministratore degli incidenti** o **Membro degli incidenti**, oppure **Create Incident Video Call** in un ruolo personalizzato. **Usa come causa principale** richiede l'autorizzazione a modificare la causa principale dell'incidente. Chiunque possa leggere l'incidente vede le trascrizioni delle sue chiamate e ciò che OneUptime AI vi ha letto.
 
 ### Cosa legge OneUptime AI
 

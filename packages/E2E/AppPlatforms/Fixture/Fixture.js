@@ -687,7 +687,6 @@ const TABLES = {
   MonitorStatus: MONITOR_STATUSES,
   IncidentSeverity: INCIDENT_SEVERITIES,
   AlertSeverity: ALERT_SEVERITIES,
-  RecommendationDismissal: [],
   OnCallDutyPolicy: [],
 };
 

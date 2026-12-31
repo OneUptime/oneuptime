@@ -123,7 +123,7 @@ En nøkkels side viser **Status**, **Hemmelig nøkkel** bak **Klikk for å vise*
 
 | For å | Gjør dette | Hva avsendere ser |
 | --- | --- | --- |
-| Stoppe en nøkkel med en gang, og kunne angre senere | Klikk på **Rediger Inntaksnøkkel**, åpne **Tilgang og grenser**, og slå av **Aktivert**. Statusen viser **Disabled — telemetry refused**. | `422` til du slår den på igjen. En Session Replay-opptaker får `403` og stopper |
+| Stoppe en nøkkel med en gang, og kunne angre senere | Klikk på **Rediger Inntaksnøkkel**, åpne **Tilgang og grenser**, og slå av **Aktivert**. Statusen viser **Deaktivert — telemetri avvises**. | `422` til du slår den på igjen. En Session Replay-opptaker får `403` og stopper |
 | Erstatte en lekket hemmelighet | Klikk på **Tilbakestill hemmelig nøkkel**, og bekreft. Nøkkelen beholder innstillingene sine og får en ny hemmelighet. | `401` til de sender den nye hemmeligheten |
 | Stoppe en nøkkel for godt | Klikk på **Slett Inntaksnøkkel** nederst på siden dens. | `401` |
 

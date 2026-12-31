@@ -96,6 +96,7 @@ OneUptime은 엔드포인트에 `/v1/traces`, `/v1/metrics`, `/v1/logs`를 직�
 | — | `openTelemetryExporter.existingSecret.name` | 헤더를 담은 직접 만든 Secret. 그러면 어떤 파드 사양에도 헤더가 들어가지 않습니다 |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime 프로젝트에는 `delta`. Prometheus와 대부분의 다른 백엔드에는 비워 두어 누적 합계로 |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | 트레이스를 보낼 요청, 작업, 예약 실행의 비율. `0`부터 `1`까지 |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true`이면 워크플로 실행 메트릭이 워크플로를 `workflow.id`와 `workflow.name`으로 표시합니다 |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus 엔드포인트의 포트. [Prometheus와 Grafana](#prometheus와-grafana)를 참고하세요 |
 
 ## 보낼 곳
@@ -131,7 +132,7 @@ Prometheus는 두 가지 방법 중 하나로 OneUptime의 메트릭을 읽습�
 - **Prometheus가 스크레이프합니다.** 각 OneUptime 서비스는 `OPENTELEMETRY_PROMETHEUS_PORT`(Helm 차트에서는 `metrics.prometheus`)가 지정한 포트의 `/metrics`에서 Prometheus 형식으로 메트릭을 제공합니다. 차트는 ServiceMonitor, 아래 경고, Grafana 대시보드를 더할 수 있습니다. 이 방법에는 OTLP 엔드포인트가 필요 없습니다.
 - **OneUptime이 보냅니다.** `--web.enable-otlp-receiver`로 Prometheus 3을 시작하고, OneUptime의 엔드포인트는 `http://prometheus:9090/api/v1/otlp`로, 헤더는 `none`으로 설정하고, 메트릭 시간성은 비워 두세요. 그러면 Prometheus가 각 메트릭의 이름에 단위를 붙이므로 `http.server.request.duration`은 `http_server_request_duration_milliseconds_bucket`이 되고, 단위가 `1`인 게이지는 `_ratio`로 끝납니다. `job` 레이블은 서비스의 이름입니다. 아래 경고와 대시보드는 스크레이프된 이름을 읽으므로, 이 방법으로 읽으려면 각 이름에 단위를 붙이세요.
 
-스크레이프된 이름은 메트릭 이름의 모든 `.`을 `_`로 바꾼 것입니다. 카운터는 `_total`로 끝나고, 히스토그램은 `_bucket`, `_sum`, `_count`이며, 단위는 이름에 들어가지 않습니다. `worker.job.count`는 `worker_job_count_total`이 되고, `http.server.request.duration`은 `http_server_request_duration_bucket`이 됩니다. 각 메트릭의 속성은 레이블이 되며, 여기서도 `.`은 `_`가 됩니다. `target_info`에는 `service_name` 같은 서비스 자체의 속성이 들어 있습니다. 메트릭 시간성이 무엇이든 카운터와 히스토그램은 누적 합계입니다. 각 메트릭은 OTLP 내보내기와 마찬가지로 서비스마다 최대 5,000개의 시리즈를 유지합니다. What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+스크레이프된 이름은 메트릭 이름의 모든 `.`을 `_`로 바꾼 것입니다. 카운터는 `_total`로 끝나고, 히스토그램은 `_bucket`, `_sum`, `_count`이며, 단위는 이름에 들어가지 않습니다. `worker.job.count`는 `worker_job_count_total`이 되고, `http.server.request.duration`은 `http_server_request_duration_bucket`이 됩니다. 각 메트릭의 속성은 레이블이 되며, 여기서도 `.`은 `_`가 됩니다. `target_info`에는 `service_name` 같은 서비스 자체의 속성이 들어 있습니다. 메트릭 시간성이 무엇이든 카운터와 히스토그램은 누적 합계입니다. 각 메트릭은 OTLP 내보내기와 마찬가지로 서비스마다 최대 5,000개의 시리즈를 유지합니다. 그 뒤에 오는 것은 `otel_metric_overflow="true"`(OTLP에서는 `otel.metric.overflow`)인 시리즈 하나에 따로 집계되므로 합계는 계속 정확합니다. 서비스는 내보내기가 있든 없든 다시 시작할 때까지 시리즈를 메모리에 유지합니다.
 
 이 포트는 결코 공개되지 않습니다. Helm 차트는 워크로드마다 따로 둔 ClusterIP Service인 `<release>-<workload>-metrics`로 이 포트를 제공하며, 어떤 인그레스, Gateway 라우트, LoadBalancer도 이를 노출하지 않습니다. Docker Compose는 이 포트를 게시하지 않습니다.
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별로 정리했습니다. 이름은 OpenTelemetry의 이름이며, 스크레이프하면 [Prometheus와 Grafana](#prometheus와-grafana)에서처럼 `.`이 `_`가 됩니다. 카운터는 늘어나기만 하므로 증가율을 읽으세요. 히스토그램은 값을 버킷으로 세므로 백분위수를 읽으세요. 게이지와 업다운 카운터는 지금 시점의 값입니다. Prometheus 형식에서 업다운 카운터는 게이지입니다.
 
-각 속성은 큐 이름이나 경로 패턴처럼 몇 가지 값 중 하나만 가지며, 사람이나 레코드를 담는 일은 없습니다. 예외는 프로젝트와 드롭 필터를 담는 `oneuptime.telemetry.ingest.dropped.count`, 그리고 사용자 지정 채널을 담는 알림 메트릭입니다. 모든 메트릭에는 서비스 자체의 속성도 붙습니다. `service.name`, 그리고 Kubernetes에서는 파드, 네임스페이스, 노드입니다.
+각 속성은 큐 이름이나 경로 패턴처럼 몇 가지 값 중 하나만 가지며, 사람이나 레코드를 담는 일은 없습니다. 예외는 프로젝트와 드롭 필터를 담는 `oneuptime.telemetry.ingest.dropped.count`, 그리고 사용자 지정 채널을 담는 알림 메트릭입니다. `OPENTELEMETRY_WORKFLOW_ATTRIBUTES`가 `true`인 동안에는 워크플로 실행 메트릭이 워크플로도 담으므로, 이 OneUptime에 있는 모든 프로젝트의 워크플로 이름이 들어가고 워크플로마다 시리즈가 하나씩 생깁니다. 모든 메트릭에는 서비스 자체의 속성도 붙습니다. `service.name`, 그리고 Kubernetes에서는 파드, 네임스페이스, 노드입니다.
 
 메트릭은 OneUptime이 처음 기록할 때 나타납니다. 프로브의 메트릭은 프로브에만 나타나고, 작업의 메트릭은 작업이 실행된 뒤에 나타납니다.
 
@@ -342,7 +343,7 @@ OneUptime이 자신에 대해 기록하는 모든 메트릭을 측정 대상별�
 
 ### HTTP 요청
 
-OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다. `http.request.method` is one of HTTP's methods, or `_OTHER`.
+OneUptime 서버가 응답하는 모든 요청과, 다른 서버로 보내는 모든 요청입니다. `http.route`는 `/api/monitor/:id` 같은 경로 패턴이거나, 어떤 경로에도 맞지 않은 요청이면 `unmatched`이며, 주소 자체는 결코 담지 않습니다. `http.request.method`는 HTTP의 메서드 중 하나이거나 `_OTHER`입니다.
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ OneUptime이 프로젝트를 위해 받아들이는 로그, 메트릭, 트레이
 
 | 메트릭 | 유형 | 단위 | 속성 | 측정하는 것 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | 카운터 | `1` | `outcome`, `mode` | 워크플로 실행, `outcome`과 `mode`별 |
-| `oneuptime.workflow.run.duration` | 히스토그램 | `ms` | `outcome`, `mode` | 각 실행에 걸린 시간 |
+| `oneuptime.workflow.run.count` | 카운터 | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 워크플로 실행, `outcome`과 `mode`별, [켜면](#설정) 워크플로별로도 |
+| `oneuptime.workflow.run.duration` | 히스토그램 | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 각 실행에 걸린 시간 |
 | `oneuptime.workflow.component.count` | 카운터 | `1` | `workflow.component.id`, `outcome` | 실행된 워크플로 컴포넌트, `workflow.component.id`와 `outcome`별 |
 | `oneuptime.workflow.component.duration` | 히스토그램 | `ms` | `workflow.component.id`, `outcome` | 각각에 걸린 시간 |
 | `oneuptime.runbook.execution.count` | 카운터 | `1` | `outcome` | 런북 실행, `outcome`별 |

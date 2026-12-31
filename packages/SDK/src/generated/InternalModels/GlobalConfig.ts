@@ -12,6 +12,7 @@ import type { User } from "../DatabaseModels/User";
  */
 export interface GlobalConfig {
   _id?: string | null;
+  addTeamMembersWithoutInvitation?: boolean;
   adminNotificationEmail?: string | null;
   aiHistoryRetentionInDays?: number | null;
   allowUnverifiedAdminPhoneNotifications?: boolean;
@@ -212,6 +213,7 @@ export interface GlobalConfig {
 /** The names of GlobalConfig's columns. */
 export type GlobalConfigColumn =
   | "_id"
+  | "addTeamMembersWithoutInvitation"
   | "adminNotificationEmail"
   | "aiHistoryRetentionInDays"
   | "allowUnverifiedAdminPhoneNotifications"
@@ -445,6 +447,7 @@ export const GlobalConfigDescriptor: DatabaseModelDescriptor<
   access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE, delete: TABLE_DELETE },
   columns: {
     _id: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, primary: true, computed: true, readOnRelation: "every-reader-of-the-relation" },
+    addTeamMembersWithoutInvitation: { type: "Boolean", sqlType: "boolean", tsType: "boolean" },
     adminNotificationEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, unique: true, length: 100 },
     aiHistoryRetentionInDays: { type: "Number", sqlType: "integer", tsType: "number", nullable: true },
     allowUnverifiedAdminPhoneNotifications: { type: "Boolean", sqlType: "boolean", tsType: "boolean" },

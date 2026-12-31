@@ -1193,9 +1193,7 @@ mod smpp_snpp_unit_tests {
             .is_err_and(|e| e.to_string().contains("rejected")));
         rej_srv.abort();
 
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed_listener.local_addr()?.port();
-        drop(closed_listener);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let req_closed = SnppSendRequest {
             port: closed_port,
             ..req_malformed

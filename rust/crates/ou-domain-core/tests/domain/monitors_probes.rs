@@ -4,13 +4,13 @@
 use crate::support::*;
 use axum::http::StatusCode;
 use ou_base_api::ProjectAuthState;
-use ou_db_pg::{AuditEvent, AuditUpdate, PlanType, UserPermission};
+use ou_db_pg::{find_table, AuditEvent, AuditUpdate, PlanType, UserPermission};
 use ou_domain_core::monitors_probes::{
     project_gone_message, AUTO_IMPORT_RULE_NOT_FOUND_MESSAGE,
     DELETE_TEMPLATE_WHEN_DONE_REFUSED_MESSAGE, MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
     MONITOR_TEMPLATE_UNREACHABLE_MESSAGE, MOVE_AUTO_IMPORT_RULE_REFUSED_MESSAGE,
     NO_PLAN_YET_MESSAGE, PACKET_CAPTURE_FILE_GONE_MESSAGE, PACKET_CAPTURE_NOT_FOUND_MESSAGE,
-    PLAN_ID_INVALID_MESSAGE, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE,
+    PLAN_ID_INVALID_MESSAGE, PROBE_READ_PERMISSIONS, TEMPLATE_CHANGE_NOT_FOUND_MESSAGE,
 };
 use ou_domain_core::monitors_probes::{
     MonitorStatusTimelineEngine, RecordMonitorStatusInput,
@@ -1623,6 +1623,85 @@ async fn a_template_is_synced_to_its_linked_monitors() -> TestResult {
     assert_needs_a_writing_project_principal(&fx, Verb::Post, &uri).await
 }
 
+/// A template's page is told which linked monitors do otherwise than it says now, and a monitor's
+/// pages whether it does (#16490). What a monitor watches is its own, and a sync that leaves it
+/// that brings the rest.
+#[tokio::test]
+async fn a_template_is_compared_with_its_linked_monitors() -> TestResult {
+    let step = |address: &str, timeout: u32| {
+        let criteria = json!({ "monitorCriteriaInstanceArray": [] });
+        stored_steps(json!({
+            "id": "step", "monitorDestination": { "_type": "URL", "value": address },
+            "requestTimeoutInMs": timeout,
+            "monitorCriteria": { "_type": "MonitorCriteria", "value": criteria },
+        }))
+    };
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    fx.store.insert_monitor_template(MonitorTemplateRecord {
+        monitor_type: "API".to_string(),
+        monitor_steps: step("https://example.com", 5_000),
+        ..template(TEMPLATE, PROJECT, "HTTP", &[MONITOR])
+    });
+    fx.store.insert_monitor(MonitorRecord {
+        monitor_steps: step("https://api.example.com", 1_000),
+        minimum_probe_agreement: Some(2),
+        ..stored_monitor(&fx, MONITOR).await?
+    });
+    let of_all = format!("/api/monitor-template/{TEMPLATE}/differences");
+    let of_one = format!("{of_all}/{MONITOR}");
+    let named = json!({ "count": 1, "monitors": [{ "id": MONITOR, "name": "API" }] });
+    let nothing = json!({ "count": 0, "monitors": [] });
+    let sync = format!("/api/monitor-template/{TEMPLATE}/sync-to-monitor/{MONITOR}");
+    let reads = |uri: &str| fx.get(uri).with_viewer_api_key().send();
+    for (synced, criteria, interval) in [
+        (None, true, true),
+        (Some("minimumProbeAgreement"), true, false),
+        (Some("monitorSteps"), false, false),
+    ] {
+        if let Some(field) = synced {
+            let asked = json!({ "fields": [field], "keepOwnTargets": true });
+            let reply = fx.post(&sync).by_member().json(asked).send().await?;
+            reply.assert_ok();
+        }
+        let told = |differs: bool| if differs { &named } else { &nothing };
+        assert_eq!(
+            reads(&of_all).await?.json,
+            json!({
+                "linkedMonitors": 1, "criteria": told(criteria), "interval": told(interval),
+            })
+        );
+        assert_eq!(
+            reads(&of_one).await?.json,
+            json!({ "criteria": criteria, "interval": interval })
+        );
+    }
+    assert_eq!(
+        stored_monitor(&fx, MONITOR).await?.monitor_steps,
+        step("https://api.example.com", 5_000)
+    );
+
+    for (uri, message) in [
+        (
+            format!("/api/monitor-template/{MISSING}/differences"),
+            MONITOR_TEMPLATE_UNREACHABLE_MESSAGE,
+        ),
+        (
+            format!("{of_all}/{FOREIGN_MONITOR}"),
+            MONITOR_TEMPLATE_MONITOR_UNREACHABLE_MESSAGE,
+        ),
+        (
+            format!("{of_all}/{SECOND_MONITOR}"),
+            "This monitor is not linked to this template.",
+        ),
+    ] {
+        let reply = fx.get(&uri).by_owner().send().await?;
+        reply.assert_error(StatusCode::BAD_REQUEST, message);
+    }
+    assert_needs_a_project_principal(&fx, Verb::Get, &of_all).await?;
+    assert_needs_a_project_principal(&fx, Verb::Get, &of_one).await
+}
+
 /// Syncing one monitor verifies it is linked to the template and returns `{}` (`#14075`).
 #[tokio::test]
 async fn a_template_is_synced_to_one_monitor() -> TestResult {
@@ -2738,15 +2817,13 @@ async fn a_probes_device_poll_capacity_is_for_its_projects_readers() -> TestResu
         StatusCode::UNPROCESSABLE_ENTITY,
         "What a probe needs to keep up takes a role that can read network devices.",
     );
-    grant(
-        &fx.resolver,
-        MEMBER,
-        PROJECT,
-        &["ReadProjectProbe", "NetworkViewer"],
-    );
-    fx.get(&uri).by_member().send().await?.assert_ok();
-    grant(&fx.resolver, MEMBER, PROJECT, &["ReadNetworkDevice"]);
-    fx.get(&uri).by_member().send().await?.assert_ok();
+    for permissions in [
+        &["ReadProjectProbe", "NetworkViewer"][..],
+        &["ReadNetworkDevice"],
+    ] {
+        grant(&fx.resolver, MEMBER, PROJECT, permissions);
+        fx.get(&uri).by_member().send().await?.assert_ok();
+    }
     assert_a_project_probes_page(&fx, "device-poll-capacity").await
 }
 
@@ -2789,6 +2866,15 @@ async fn a_probes_self_checks_and_key_refusal_are_for_its_projects_readers() -> 
     }
     assert_a_project_probes_page(&fx, "self-checks").await?;
     assert_a_project_probes_page(&fx, "key-refusal").await
+}
+
+/// What a probe's page asks beside its record is for whoever may read the record: a role added to
+/// the one list is added to the other.
+#[test]
+fn a_probes_page_and_its_record_have_the_same_readers() -> TestResult {
+    let probe = find_table("Probe").ok_or("no table of probes")?;
+    assert_eq!(PROBE_READ_PERMISSIONS, probe.read_permissions());
+    Ok(())
 }
 
 /// A probe's recent problems - its log lines can name what its monitors

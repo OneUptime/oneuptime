@@ -916,6 +916,12 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
     let monitors = pub_inc["monitors"].as_array().ok_or("monitors relation")?;
     assert_eq!(monitors.len(), 1);
     assert_eq!(monitors[0]["name"], "Checkout API");
+    // Each row says who owns it, a monitor nobody owns too.
+    let owner_of = |part: &str, row: Uuid| body[part]["whose"][row.to_string()]["owners"].clone();
+    let owners = owner_of("activeIncidents", inc_pub_id);
+    assert_eq!(owners[0]["kind"], "user");
+    assert_eq!(owners[0]["user"]["name"]["value"], "Owner");
+    assert_eq!(owner_of("notOperationalMonitors", mon_api), json!([]));
 
     assert_eq!(body["notOperationalMonitors"]["count"], 1);
     assert_eq!(body["ongoingMaintenance"]["count"], 1);
@@ -987,6 +993,11 @@ async fn home_overview_live_pg_full_columns_relations_signals_and_privacy() -> T
         mem_body["activeIncidents"]["items"][0]["_id"],
         inc_pub_id.to_string()
     );
+    // Nor whose it is.
+    let told = mem_body["activeIncidents"]["whose"]
+        .as_object()
+        .ok_or("whose the rows are")?;
+    assert_eq!(told.keys().collect::<Vec<_>>(), [&inc_pub_id.to_string()]);
 
     Ok(())
 }
@@ -1526,6 +1537,16 @@ async fn header_counts_billing_enabled_counts_paid_and_excludes_unpaid_or_unknow
             .execute(&pool)
             .await?;
         }
+
+        sqlx::query(
+            r#"INSERT INTO "DataProduct" (
+                   "_id", "version", "projectId", "name", "status", "createdAt", "updatedAt"
+               ) VALUES ($1, 1, $2, 'Revenue Mart', 'Late', NOW(), NOW())"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(pid)
+        .execute(&pool)
+        .await?;
     }
 
     let make_router_and_token = |billing_enabled: bool| -> TestResult<(axum::Router, String)> {
@@ -1611,6 +1632,25 @@ async fn header_counts_billing_enabled_counts_paid_and_excludes_unpaid_or_unknow
     );
     let billed_body = billed_resp.json()?;
     assert_eq!(billed_body["incidentsCount"], 2, "{billed_body}");
+
+    // The number of Data Observability is of what its pages show: those of an unpaid project are
+    // closed.
+    for (project, count) in [(proj_paid, 1), (proj_unpaid, 0)] {
+        let project = project.to_string();
+        let resp = send_json(
+            &billed_router,
+            Method::POST,
+            "/api/dashboard/header-counts",
+            &[
+                ("authorization", auth.as_str()),
+                ("tenantid", project.as_str()),
+            ],
+            &json!({ "includeDataObservability": true }),
+        )
+        .await?;
+        assert_eq!(resp.status, StatusCode::OK, "body: {:?}", resp.text());
+        assert_eq!(resp.json()?["dataObservabilityIssuesCount"], count);
+    }
 
     // Also works without a tenantid header (all projects hydrated via resolver).
     let tenantless_resp = send_json(

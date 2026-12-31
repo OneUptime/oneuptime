@@ -138,13 +138,57 @@ async fn check_email_event(
             let key = secrets.sendgrid_verification_key.ok_or_else(not_set_up)?;
             let sig = header_str(headers, "x-twilio-email-event-webhook-signature");
             let ts = header_str(headers, "x-twilio-email-event-webhook-timestamp");
-            verify_sendgrid_event(&key, sig, ts, &String::from_utf8_lossy(body))
+            verify_sendgrid_event(
+                &key,
+                sig,
+                ts,
+                &String::from_utf8_lossy(body),
+                Utc::now().timestamp(),
+            )
         }
         DeliveryProvider::Mailgun => {
             let key = secrets.mailgun_signing_key.ok_or_else(not_set_up)?;
             let posted = serde_json::from_slice::<Value>(body)
                 .map_err(|_| refuse(service, StatusCode::BAD_REQUEST, "invalid json"))?;
-            verify_mailgun_event(&key, &posted)
+            let verdict = verify_mailgun_event(&key, &posted, Utc::now().timestamp());
+            if verdict.verified {
+                // Mailgun signs only `(timestamp, token)` and not `event-data`; record each
+                // `(timestamp, token)` nonce for twice the ±300s freshness window so a captured
+                // signature cannot be replayed with swapped `event-data`. The same event may come
+                // again: one that could not be written down is asked for once more.
+                if let (Some(ts), Some(tok)) = (
+                    posted
+                        .get("signature")
+                        .and_then(|s| s.get("timestamp"))
+                        .and_then(Value::as_str),
+                    posted
+                        .get("signature")
+                        .and_then(|s| s.get("token"))
+                        .and_then(Value::as_str),
+                ) {
+                    let nonce_key = format!(
+                        "mailgun-webhook-nonce:{}",
+                        ou_crypto::sha256_hex(format!("{ts}:{tok}").as_bytes())
+                    );
+                    let is_fresh = state
+                        .seen_email_events
+                        .is_first_or_same(
+                            state.cache.as_deref(),
+                            &nonce_key,
+                            &ou_crypto::sha256_hex(body),
+                            Duration::from_secs(600),
+                        )
+                        .await;
+                    if !is_fresh {
+                        return Err(refuse(
+                            service,
+                            StatusCode::UNAUTHORIZED,
+                            "Mailgun webhook signature token has already been used.",
+                        ));
+                    }
+                }
+            }
+            verdict
         }
         DeliveryProvider::Postmark => {
             let username = secrets.postmark_basic_username.ok_or_else(not_set_up)?;

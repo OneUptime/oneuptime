@@ -80,6 +80,24 @@ Los umbrales leen el número que muestra la tabla, así que una métrica de uso 
 
 Úsala para un desglose en lugar de una tendencia: los hosts más ruidosos, los errores por servicio, las peticiones por endpoint.
 
+### Asignaciones de valores
+
+Un número puede decir lo que significa. En **Asignaciones de valores**, en los ajustes de un valor o de la columna de una tabla, indica cómo se muestran algunos de sus valores: `DOWN` en rojo para 101, verde de 0 a 80, o `UNKNOWN` en gris cuando no llega nada. Cada asignación es para uno de estos tres casos:
+
+- **Valor**: un número o un texto, como 101 o `failed`.
+- **Rango**: todos los números de uno a otro, ambos incluidos. Deja un extremo vacío si no hay límite por ese lado.
+- **Sin datos**: no hay ningún valor.
+
+Dale un texto, un color o ambos. Con solo un color, el número se queda, en ese color. Un texto ocupa el lugar del número, salvo que actives **Mostrar el valor junto a su texto**. Igual que los umbrales, las asignaciones leen el número que muestra el widget, y el color de una asignación se impone al de un umbral.
+
+Si dos coinciden con un mismo valor, se aplica la primera de la lista; arrástralas al orden que quieras. Con rangos de 0 a 80 y de 80 a 95, una lectura de 80 está en el primero.
+
+### Seguir un monitor
+
+Un número puede parecer normal mientras lo que mide está caído. Elige un monitor en **Estado del monitor**, en los ajustes de un valor o de un gráfico, y el widget lo dice mientras ese monitor no esté operativo. Un valor muestra el estado del monitor, como «Sin conexión», en el color del estado, con el número al lado. Un gráfico muestra el estado junto a su título y conserva sus líneas. Cuando el monitor se recupera, el widget vuelve por sí solo a la normalidad en su siguiente actualización.
+
+Quien no puede ver el monitor ve el widget sin el estado.
+
 ## Texto, reloj y HTML
 
 Estos widgets no necesitan ninguna fuente de datos.
@@ -207,11 +225,13 @@ Cada uno de estos widgets lista los recursos que un agente o un colector comunic
 
 ### Mapa de red
 
-Tus sitios de red dibujados en el mapa del mundo, cada uno fijado en su propia latitud y longitud y coloreado por el estado de monitor que se le agrega. Los sitios cercanos comparten un marcador con el recuento impreso dentro; un marcador que representa exactamente un sitio abre ese sitio al hacer clic en él.
+Tus sitios de red dibujados en el mapa del mundo, cada uno fijado en su propia latitud y longitud y coloreado según cómo está. Los sitios cercanos comparten un marcador con el recuento impreso dentro. Apunta a un marcador para leer cómo está cada uno de sus sitios, el peor primero. Haz clic en él para abrir su sitio o, cuando representa varios, para elegir uno de su lista. En un panel público, un marcador dice lo mismo y no abre ninguna página.
 
-El mapa se encuadra en los sitios que dibujó: una red dentro de un solo país llena el encuadre con ese país, y una repartida entre continentes se abre sobre el mundo. No hay controles de zoom ni de desplazamiento: una casilla de panel es una imagen, y la página Mapa de red, en Red, es donde se recorre la jerarquía.
+Un marcador es rojo cuando uno de sus sitios está sin conexión, ámbar cuando ninguno está sin conexión pero uno está degradado, verde cuando todos sus sitios que tienen estado están operativos, y gris cuando ninguno tiene estado todavía. Un sitio que aún no tiene estado nunca cambia el color de un marcador: pasa el puntero por encima del marcador para leer cuántos de sus sitios no lo tienen. La leyenda bajo el mapa nombra los colores, y la (i) del final dice cuándo toma cada uno un marcador.
 
-Encima del mapa indica cuántos sitios están caídos, porque nadie distingue un punto rojo de dos píxeles entre doscientos verdes a la distancia a la que se mira un panel. Debajo, una línea de cobertura dice lo que el mapa no muestra: los sitios sin coordenadas, y si se alcanzó el límite de filas.
+El mapa se encuadra en los sitios que dibujó: una red dentro de un solo país llena el encuadre con ese país, y una repartida entre continentes se abre sobre el mundo. Lo bastante cerca, dibuja también las fronteras de estados y provincias. No hay controles de zoom ni de desplazamiento: una casilla de panel es una imagen, y la página Mapa de red, en Red, es donde se amplía el mapa y se recorre la jerarquía.
+
+Encima del mapa indica cuántos sitios están sin conexión y cuántos degradados, porque nadie distingue un punto rojo de dos píxeles entre doscientos verdes a la distancia a la que se mira un panel. Debajo, una línea de cobertura dice lo que el mapa no muestra: los sitios sin coordenadas, y si se alcanzó el límite de filas.
 
 **Ajustes**: título, vista de mapa o de lista, número máximo de sitios dibujados, si se imprimen los nombres de los sitios, y filtros por tipo de sitio y por estado. Los nombres de los sitios se ocultan automáticamente cuando el mapa está demasiado cargado para poder leerlos; la información emergente sigue nombrando cada marcador.
 
@@ -232,7 +252,7 @@ Las cifras están en la moneda en que las muestra Costos: la moneda en la que se
 
 ## Fuentes de datos externas
 
-El grupo Fuentes de datos externas dibuja un **Gráfico**, un **Valor**, un **Indicador** o una **Tabla** a partir de un sistema que no es de OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch o cualquier API REST. Conectas el sistema una vez, y luego escribes la consulta de cada widget en el propio lenguaje de ese sistema. [Fuentes de datos externas](/docs/dashboards/data-sources) explica cómo.
+El grupo Fuentes de datos externas dibuja un **Gráfico**, un **Valor**, un **Indicador** o una **Tabla** a partir de un sistema que no es de OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch o cualquier API REST. Conectas el sistema una vez, y luego escribes la consulta de cada widget en el propio lenguaje de ese sistema. [Fuentes de datos externas](/docs/dashboards/data-sources) explica cómo. Un valor y una tabla también admiten [asignaciones de valores](#asignaciones-de-valores), y un valor y un gráfico pueden [seguir un monitor](#seguir-un-monitor).
 
 ## Ordenar listas y tablas
 
@@ -267,6 +287,8 @@ Un [panel público](/docs/dashboards/sharing) dibuja la mayoría de los widgets 
 
 - **Gráfico de registros**, **Gráfico de trazas**, **Tabla de trazas**, **Eventos de seguridad**, **Flujo de eventos de seguridad**, **Embudo**, **Retención de usuarios** y **Costo de nube** indican en su lugar que no están disponibles en los paneles públicos.
 - Los widgets de Fuentes de datos externas muestran sus datos cuando leen **Métricas de este proyecto (PromQL)**, nunca sus consultas. Un widget de fuente de datos externa se queda totalmente fuera de un panel público.
+- Un widget que [sigue un monitor](#seguir-un-monitor) muestra a los visitantes el nombre y el color del estado mientras el monitor no esté operativo, y nada más sobre el monitor.
+- Una columna oculta en una tabla del grupo Fuentes de datos externas nunca se envía a los visitantes, ni siquiera cuando la tabla está ordenada por ella.
 
 ## Cuando un widget no se puede mostrar
 

@@ -200,6 +200,28 @@ describeWithHelm("configure.sh reads the cluster", () => {
     );
   });
 
+  /*
+   * #22198: in a pod kubectl has no context, and reads the pod's service
+   * account only while no flag changes its configuration. With a time limit it
+   * asked localhost, and the cluster was never read.
+   */
+  test("from inside a pod, where kubectl has no context: without the time limit, which keeps kubectl from the cluster", () => {
+    const run = runConfigure({
+      cluster: kindCluster({ context: null }),
+      env: { ONEUPTIME_HOST: HOST },
+    });
+
+    expectTakenByTheChart(run);
+    expect(run.output).toContain("kubectl context (none), namespace");
+    expect(run.output).not.toContain("kubectl cannot reach your cluster");
+    expect(commentsOf(run)).toContain("for the cluster of kubectl context");
+    expect(run.calls[0]).toBe("--request-timeout=15s config current-context");
+    expect(run.calls.length).toBeGreaterThan(10);
+    run.calls.slice(1).forEach((call) => {
+      expect(call).toMatch(/^(get |api-resources --api-group=)/);
+    });
+  });
+
   test("it cannot reach: says so, and writes the values from the answers alone", () => {
     const run = runConfigure({
       cluster: kindCluster({ unreachable: true }),
@@ -941,11 +963,6 @@ describeWithHelm("configure.sh and what already runs in the cluster", () => {
       { namespaces: [namespace("oneuptime", "restricted")] },
       "restricted",
     ],
-    [
-      "a namespace enforcing Pod Security baseline",
-      { namespaces: [namespace("oneuptime", "baseline")] },
-      "restricted",
-    ],
     ["OpenShift", { openshift: true }, "openshift"],
     [
       "GKE Autopilot",
@@ -962,14 +979,23 @@ describeWithHelm("configure.sh and what already runs in the cluster", () => {
     expect(valuesOf(run).platform).toEqual({ preset: preset });
   });
 
-  test("a namespace without a Pod Security level: no preset", () => {
+  // Pod Security baseline takes every pod of the chart as it is
+  // (HelmPodSecurityPresets.test.js).
+  test.each([
+    ["without a Pod Security level", "", "no Pod Security level"],
+    ["enforcing Pod Security baseline", "baseline", "baseline"],
+  ])("a namespace %s: no preset", (_name, level, said) => {
     const run = runConfigure({
-      cluster: kindCluster({ namespaces: [namespace("oneuptime")] }),
+      cluster: kindCluster({
+        namespaces: [
+          level ? namespace("oneuptime", level) : namespace("oneuptime"),
+        ],
+      }),
       env: ANSWERED,
     });
 
     expect(run.output).toContain(
-      "Nothing to set: namespace oneuptime enforces no Pod Security level, and neither KEDA nor CloudNativePG runs here.",
+      `Nothing to set: namespace oneuptime enforces ${said}, and neither KEDA nor CloudNativePG runs here.`,
     );
     expect(valuesOf(run).platform).toBeUndefined();
   });

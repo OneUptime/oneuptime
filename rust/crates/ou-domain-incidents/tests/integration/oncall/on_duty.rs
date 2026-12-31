@@ -101,8 +101,10 @@ async fn member_is_away(w: &World, by: Option<&str>, policy: Option<&str>) -> Te
                 override_user_id: MEMBER.to_string(),
                 route_alerts_to_user_id: by.map(str::to_string),
                 on_call_duty_policy_id: policy.map(str::to_string),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: t0() - Duration::hours(1),
                 ends_at: t0() + Duration::hours(1),
+                cover_is_no_member: false,
             },
         })
         .await?;

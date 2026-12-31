@@ -168,7 +168,7 @@ flowchart TB
 - **Un moniteur parent en panne.** Sur la page **Configuration → Dépendances** d'un moniteur, **Dépend des moniteurs** nomme les moniteurs dont il dépend. Tant que l'un d'eux est dans un statut listé dans **Suspendre quand le statut du parent est** (n'importe quel statut hors ligne, si ce champ reste vide), le moniteur n'ouvre ni incident ni alerte. Son statut change toujours, et ce qui est ouvert se résout toujours.
 - **La maintenance planifiée.** Un moniteur pris dans un événement de maintenance en cours n'est pas vérifié, donc ses critères ne s'exécutent pas. Voir [Vue d'ensemble de la maintenance planifiée](/docs/scheduled-maintenance/index).
 
-Pour voir comment une vérification a été jugée, ouvrez la **Vue d'ensemble** du moniteur : la carte **Résumé du moniteur** montre quel critère a correspondu et ce que chacun a fait, y compris un incident ignoré parce qu'un autre était déjà ouvert.
+Pour voir comment une vérification a été jugée, ouvrez la **Vue d'ensemble** du moniteur : la carte **Résumé du moniteur** montre quel critère a correspondu et ce que chacun a fait, y compris un incident ignoré parce qu'un autre était déjà ouvert. Sur un moniteur qui vérifie des métriques (un moniteur de métriques, ou un moniteur d'hôte, Kubernetes, Docker, Proxmox ou d'une autre infrastructure), la carte en haut de la vue d'ensemble trace ces métriques, avec la valeur de chaque critère dessinée comme une ligne : vous voyez ainsi à quel point elles sont proches de correspondre.
 
 ## Qui est prévenu quand il tombe en panne
 
@@ -185,7 +185,7 @@ Il établit la chaîne comme le fait un vrai incident ou une vraie alerte : avec
 | **Privé** | Pourquoi il est privé : une règle de confidentialité ou les critères. Un incident privé n'apparaît sur aucune page de statut et ne prévient aucun abonné, et seuls ses propriétaires, les Propriétaires du projet et les Administrateurs du projet peuvent le voir. |
 | **Règles d'étiquettes** | Les règles d'étiquettes dont les étiquettes changent les règles d'astreinte qui alertent. |
 | **Règles d'astreinte** | Les règles d'astreinte qui lui correspondent. Pour une règle qui porte sur le propriétaire d'une alerte, la ligne dit quel propriétaire la fait correspondre. |
-| **Politique d'astreinte** | Chaque politique que ces règles déclenchent : qui sa première règle d'escalade atteint en ce moment et par quel moyen, et qui elle n'atteint pas, et pourquoi. |
+| **Politique d'astreinte** | Chaque politique que ces règles déclenchent : qui sa première règle d'escalade et les suivantes atteignent en ce moment et par quel moyen, si elle se répète, et qui elle n'atteint pas, et pourquoi. |
 | **Pages de statut** | Les pages de statut qui l'affichent, chacune avec le groupe de moniteurs par lequel elle affiche le moniteur. |
 | **Canaux de messagerie** | Les règles de notification Slack, Microsoft Teams, Mattermost et Matrix correspondantes qui publient lors des changements de statut, incidents ou alertes. |
 | **Règle de regroupement** | La règle de regroupement d'alertes ou d'incidents qui le regroupe en un épisode, et qui cet épisode alerte : les règles d'astreinte d'épisode qui lui correspondent, les règles d'étiquettes d'épisode dont les étiquettes les font correspondre, et chaque politique par laquelle il alerte, avec les personnes qu'elle atteint en ce moment. La ligne dit aussi qui reçoit l'e-mail de création de l'épisode lui-même, quelles règles de propriétaire d'épisode ajoutent ses propriétaires et quelles règles de notification de messagerie publient à son sujet. Une règle qui n'ouvre l'épisode qu'une fois plusieurs incidents ou alertes correspondants en cours dit combien. Quand **Notifier sur l'épisode plutôt que chaque alerte** est activé dans une règle de regroupement d'alertes, la ligne dit aussi que les alertes de l'épisode n'alertent personne elles-mêmes, n'envoient pas d'e-mail aux propriétaires et ne publient rien dans le chat. Quand **Afficher les épisodes sur la page de statut** est activé dans une règle de regroupement d'incidents, la ligne dit aussi quelles pages de statut affichent l'épisode, ou qu'aucune ne l'affiche parce qu'il est privé. |
@@ -251,6 +251,25 @@ Quand une évaluation prend trop de temps pour son moniteur, son résumé vous a
 
 Un dixième laisse à un moniteur la place de grandir dix fois avant que ses vérifications ne se chevauchent et prennent du retard : vous en êtes averti tôt. Sous 5 secondes, une vérification est correcte quelle que soit sa taille : évaluer 16 000 séries prend environ 2,5 secondes. Au-delà d'une minute, elle occupe un worker et les bases de données qu'elle lit pendant tout ce temps, quel que soit son intervalle. Pour l'accélérer, affinez les filtres de ses requêtes, regroupez par moins d'attributs ou vérifiez-la moins souvent.
 
+## Quand les sondes vérifient
+
+Une sonde ne vérifie pas tous ses moniteurs au même moment. Chaque moniteur a sa propre minute dans son intervalle, calculée à partir de l'ID du moniteur : un moniteur vérifié toutes les 5 minutes peut l'être à :01, :06 et :11, un autre à :03, :08 et :13. Une sonde a ainsi à peu près autant de moniteurs à vérifier d'une minute à l'autre, au lieu de tous ceux vérifiés toutes les 15 minutes en même temps, quatre fois par heure. Cette minute reste la même quand OneUptime redémarre et après une mise à niveau, et toutes les sondes d'un moniteur le vérifient dans la même minute, pour pouvoir s'accorder sur son statut.
+
+Chaque moniteur garde son intervalle : ses vérifications sont exactement aussi espacées qu'avant. Ce qui change, c'est le moment de l'intervalle où elles s'exécutent, et de moins d'une heure : un moniteur vérifié chaque jour l'est dans la première heure après minuit UTC. Un moniteur vérifié chaque minute n'a pas d'autre minute où aller, et rien ne change pour lui. La **Vue d'ensemble** du moniteur indique quand sa prochaine vérification est prévue.
+
+Pour qu'un moniteur soit vérifié à des heures exactes, réglez son intervalle, par l'[API](/docs/api-reference/api-reference) ou [Terraform](/docs/terraform/quick-start), sur une expression cron qui les nomme, en UTC. OneUptime la respecte exactement comme elle est écrite :
+
+| Expression cron | Quand le moniteur est vérifié |
+| --- | --- |
+| `0,15,30,45 * * * *` | Chaque heure à :00, :15, :30 et :45 |
+| `0 0-23 * * *` | Chaque heure, à l'heure pile |
+| `0 0 * * 0-6` | Chaque jour à 00:00 |
+| `0 9 * * 1-5` | Du lundi au vendredi à 09:00 |
+
+Une expression qui dit seulement à quelle fréquence est répartie, car c'est celle que règle la liste des intervalles du tableau de bord : `*/15 * * * *`, `0 * * * *`, `0 */6 * * *` ou `0 0 * * *`.
+
+Juste après la mise à niveau vers une version de OneUptime qui répartit ces vérifications, chaque moniteur est vérifié une fois encore à l'heure que lui donnait l'ancien calendrier, puis à sa propre minute.
+
 ## Quand les moniteurs de télémétrie vérifient
 
 Les moniteurs qui lisent la télémétrie, comme les moniteurs de journaux, de métriques, de traces, Kubernetes, d'hôte et Docker, ne sont pas tous vérifiés au même moment. Chacun a son propre moment dans son intervalle, calculé à partir de l'ID du moniteur : un moniteur vérifié chaque minute s'exécute à la même seconde de chaque minute, un moniteur vérifié toutes les 5 minutes au même moment de chaque période de 5 minutes, et un moniteur vérifié toutes les heures ou moins souvent dans les 5 premières minutes de l'heure ou du jour que donne son intervalle. Ce moment reste le même quand OneUptime redémarre et sur chaque serveur, si bien que le stockage de télémétrie est lu un peu à la fois au fil de la minute plutôt que par tous les moniteurs en même temps.
@@ -308,6 +327,7 @@ La liste est un ordre. Là où des moniteurs sont affichés ensemble, le statut 
 | La liste **Moniteurs** | Le statut actuel de chaque moniteur. **Non opérationnel** liste les moniteurs dans n'importe quel statut sauf l'opérationnel, avec un compteur rouge à côté. Les moniteurs dont la surveillance est désactivée en sont exclus : rien ne les vérifie, et **Désactivé** les liste. **Désactivé** se trouve sous **Tous les moniteurs** dans le menu latéral, avec un compteur gris : désactiver la surveillance est un choix, pas une panne. À côté de **Non opérationnel**, sous **Attention requise**, **Sondes déconnectées** liste les moniteurs dont les sondes activées sont toutes déconnectées, et **Aucune sonde activée** les moniteurs qu'aucune sonde activée ne vérifie : leurs sondes sont toutes désactivées, ou ils n'en ont aucune. |
 | Pages de statut | La couleur de chaque ligne, et sa disponibilité : seuls les statuts de **Compte comme indisponibilité** de la page comptent contre elle. Une nouvelle page de statut commence avec tous les statuts sauf l'opérationnel. Voir [Choisir ce qui s'affiche sur la page](/docs/status-pages/index#choisir-ce-qui-saffiche-sur-la-page). |
 | Groupes de moniteurs | Le statut du groupe : le pire de ses moniteurs. Voir [Groupes de moniteurs](/docs/monitor/monitor-groups). |
+| Sites réseau | La santé du site auquel le moniteur est rattaché : son statut y compte à côté des équipements réseau. Voir [Moniteurs d'un site](/docs/monitor/network-sites#moniteurs-dun-site). |
 | SLO | L'indisponibilité qu'un SLO compte, d'après sa propre liste de statuts. Voir [Quels statuts comptent comme indisponibilité](/docs/slo/introduction#quels-statuts-comptent-comme-indisponibilité). |
 | Dépendances | Si un moniteur parent retient les incidents et alertes de ses moniteurs dépendants : par défaut, tant qu'il est dans un statut hors ligne. |
 

@@ -47,7 +47,7 @@ Kubernetes 클러스터에는 자체 에이전트인 Kubernetes AI 에이전트�
 - **모든 리소스에 하나의 이미지.** `oneuptime/resource-ai-agent` 가 열세 종류의 리소스를 모두 담당하고, `ONEUPTIME_AI_AGENT_RESOURCE_TYPE` 이 에이전트가 담당하는 종류를 지정합니다. Helm 차트가 아니라 리소스의 수집기 옆에서 컨테이너 하나로 더 실행되거나, 담당하는 클라우드 계정 안에서 실행됩니다.
 - **쓰기 액세스는 환경 변수입니다.** 에이전트에 `ONEUPTIME_AI_ALLOW_WRITES=true` 가 있어야만 수정을 적용할 수 있고, `ONEUPTIME_AI_WRITE_TARGETS` 는 수정이 건드릴 수 있는 컨테이너, 서비스, VM, OSD, 세션, 유닛을 제한합니다. 클러스터에서는 차트의 RBAC와 `aiAgent.remediation.namespaces` 가 이 역할을 합니다.
 
-Kubernetes AI 에이전트와 마찬가지로 리소스 AI 에이전트는 Runner가 아닙니다. 런북 → Runbook 에이전트 아래에 나타나지 않으며, 런북의 Bash 또는 SSH 호스트로 사용되지도 않습니다.
+Kubernetes AI 에이전트와 마찬가지로 리소스 AI 에이전트는 Runner가 아닙니다. 런북 → Runner 아래에 나타나지 않으며, 런북의 Bash 또는 SSH 호스트로 사용되지도 않습니다.
 
 ## 지원되는 리소스
 
@@ -401,7 +401,7 @@ OneUptime은 AWS 계정, Azure 구독 또는 Google Cloud 프로젝트를 계정
 | **안전함** | `govc vm.power -on /DC/vm/web-01`, `govc vm.power -r /DC/vm/web-01`(VMware Tools를 통한 게스트의 정상 재부팅) — 인벤토리 경로로 지정한 VM 하나 |
 | **더 위험함** | `govc vm.power -s web-01`(게스트 종료), `govc vm.power -off web-01`, `govc vm.power -reset web-01`, `govc vm.power -suspend web-01`(`-force` 는 `-off` 나 `-reset` 과 함께만), `govc vm.power -on web-01 web-02`(여러 VM), `govc vm.power -on web-01`(단순한 이름: web-01이라는 이름의 모든 VM), `govc host.maintenance.exit esx-01` |
 | **항상 사람이 필요** | `govc vm.migrate -host esx-02 web-01`, `govc host.maintenance.enter esx-01` |
-| **절대 불가** | `govc vm.destroy web-01`(create, clone, change, register 도), `govc snapshot.create -vm web-01 before`, `govc guest.run -vm web-01 ls`, `govc vm.info -e web-01`, `govc env`, `govc host.esxcli -host esx-01 system version get`, 장치와 디스크, 데이터스토어 파일 액세스, 호스트 추가, 제거, 재부팅, 종료, 권한, 역할, 세션, 라이선스 |
+| **절대 불가** | `govc vm.destroy web-01`(create, clone, change, register 도), `govc snapshot.create -vm web-01 before`, `govc guest.run -vm web-01 ls`, `govc vm.info -e web-01`, `govc env`, `govc host.esxcli -host esx-01 system version get`, 디바이스와 디스크, 데이터스토어 파일 액세스, 호스트 추가, 제거, 재부팅, 종료, 권한, 역할, 세션, 라이선스 |
 
 ### Ceph 클러스터의 수정
 
@@ -658,7 +658,7 @@ docker exec oneuptime-docker-ai-agent wget -qO- http://127.0.0.1:3877/status
 
 ## 다루지 않는 것
 
-Kubernetes 클러스터는 Kubernetes AI 에이전트를 사용합니다. 클라우드 AI 에이전트 하나는 AWS 계정, Azure 구독 또는 Google Cloud 프로젝트 하나를 담당합니다. AWS Organization은 명령 하나로 모든 계정에 에이전트를 설정할 수 있지만([클라우드 계정에서](#클라우드-계정에서) 참고), Azure 테넌트나 Google Cloud 조직을 읽는 연결에는 AI가 수정할 구독이나 프로젝트마다 에이전트가 필요합니다. 리소스를 선언하는 코드에 대한 풀 리퀘스트는 사람이 요청할 때만, Code에 연결된 저장소에서, 코드가 선언하는 변경에 대해서만 열립니다. 재시작은 다음 apply가 되돌릴 것을 남기지 않습니다. IoT 장치군과 네트워크 장치에는 AI 에이전트가 없습니다. 이들에 대해 작업하려면 장치의 자격 증명이 필요하며, OneUptime AI는 사용자가 실행하는 Runner를 통해서만 그 자격 증명을 사용합니다.
+Kubernetes 클러스터는 Kubernetes AI 에이전트를 사용합니다. 클라우드 AI 에이전트 하나는 AWS 계정, Azure 구독 또는 Google Cloud 프로젝트 하나를 담당합니다. AWS Organization은 명령 하나로 모든 계정에 에이전트를 설정할 수 있지만([클라우드 계정에서](#클라우드-계정에서) 참고), Azure 테넌트나 Google Cloud 조직을 읽는 연결에는 AI가 수정할 구독이나 프로젝트마다 에이전트가 필요합니다. 리소스를 선언하는 코드에 대한 풀 리퀘스트는 사람이 요청할 때만, Code에 연결된 저장소에서, 코드가 선언하는 변경에 대해서만 열립니다. 재시작은 다음 apply가 되돌릴 것을 남기지 않습니다. IoT 플릿과 네트워크 디바이스에는 AI 에이전트가 없습니다. 이들에 대해 작업하려면 디바이스의 자격 증명이 필요하며, OneUptime AI는 사용자가 실행하는 Runner를 통해서만 그 자격 증명을 사용합니다.
 
 ## 다음 단계
 

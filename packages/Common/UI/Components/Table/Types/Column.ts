@@ -96,11 +96,38 @@ export default interface Column<T extends GenericObject> {
    */
   foldInto?: string | undefined;
   /*
+   * With hideBelowLargeScreen and foldInto: this column folds before the
+   * table's others do, by itself, and they only where the table still does
+   * not fit (TableFit). For a column given to a list that filled its card:
+   * who acknowledged an incident has a column of its own on a wide screen,
+   * and is under its state where there is no room for one more - rather
+   * than fold its severity, duration, labels and owners, which stood side
+   * by side there. Folded, its value is as wide as the column it is under
+   * and never widens it (TableFoldedValue.isWidthTheColumns).
+   */
+  foldsFirst?: boolean | undefined;
+  /*
+   * With hideBelowLargeScreen and foldInto: this column folds rather than
+   * have the header's names broken after any character to make room for it,
+   * as Japanese and Chinese ones may be: they have no spaces to break at
+   * (TableLayout's getTableHeaderUnspacedNameClassName). For a column
+   * someone adds to a list, whose other columns keep looking as they did.
+   */
+  foldsBeforeNamesBreak?: boolean | undefined;
+  /*
    * Folded under another column's value, this one's says its column's name
    * before it - for a value that does not say what it is by itself, as a
-   * time among times does not ("Last match 2 hours ago").
+   * time among times does not ("Last match 2 hours ago"). Asked of each row
+   * where the value above it may say it: under "Acknowledged" a name is who
+   * acknowledged it, and under "Resolved" it is not who resolved it.
    */
-  showTitleWhenFolded?: boolean | undefined;
+  showTitleWhenFolded?: boolean | ((item: T) => boolean) | undefined;
+  /*
+   * Folded under another column's value, this one says what it is in its
+   * own words, as a sentence does ("Created Oct 14 by Ada Lovelace"): its
+   * column's name is neither shown nor heard before it.
+   */
+  isTitleInFoldedValue?: boolean | undefined;
   /*
    * A phone's card draws this column's value without its name above it.
    * For the one field a card is about, which says what it is by itself -

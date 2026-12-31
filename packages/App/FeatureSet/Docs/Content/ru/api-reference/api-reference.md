@@ -342,6 +342,8 @@ restrictionTimes.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:0
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+`serviceHours` SLO и страницы статуса содержат такие же окна и проверяются на соответствие своим дням в `serviceHoursTimezone`. `null` измеряет круглосуточно, а часы, которые никогда не наступают, отклоняются.
+
 ### Где был куплен проект
 
 Реселлер проекта, план реселлера и лицензия реселлера (`resellerId`, `resellerPlanId`, `resellerLicenseId` и связи `reseller` и `resellerPlan`) задаются только OneUptime: когда проект создаётся с промокодом реселлера и когда реселлер меняет план. Создание или изменение проекта, которое отправляет одно из них, отклоняется с `400`, которая называет поле, кто бы его ни отправил:

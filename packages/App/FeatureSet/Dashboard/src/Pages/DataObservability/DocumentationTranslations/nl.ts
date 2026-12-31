@@ -26,6 +26,8 @@ Een leesreplica van PostgreSQL of SQL Server beweegt zijn schrijftellers niet, d
 
 Het **Overzicht** laat zien hoe uw data er nu voor staan. Zolang het project niet is ingericht, somt het de resterende stappen op: waarschuwingen op elke database, eigenaren voor de tabellen, een controle en de runs van uw pipelines. **Aandacht nodig** somt op wat iemand nodig heeft, het ergste eerst: een database die niet kon worden gelezen, een pipeline-run die mislukte of te laat is, een controle die faalt of niet kon draaien, een reconciliatie die afweek, en een dataproduct of tabel die te laat is. Elk item zegt van wie het is en of de waarschuwing open is, of dat niemand wordt ingelicht omdat er voor de database geen waarschuwing aan staat, en opent de pagina waar het wordt opgelost. **Databases** laat zien hoe de laatste leesbeurt van elke database ging en of de waarschuwingen aan staan. Het getal naast **Overzicht** in het menu telt wat iemand nodig heeft, en **Problemen**, er direct onder, toont ze allemaal, een pagina tegelijk, gefilterd op soort, database, eigenaar (of **Geen eigenaar**) en of er een waarschuwing openstaat. Elk getal op het **Overzicht** opent zijn lijst: **Aandacht nodig** opent **Problemen**, **Late tabellen** opent **Tabellen** met alleen de late, en **Mislukte controles** opent **Controles** met alleen de mislukte.
 
+Niet elk probleem vraagt om actie. **Negeren**, op de rij van een probleem, verbergt het voor iedereen in het project zolang hetzelfde probleem voortduurt; wordt het opgelost en komt het terug, dan staat het weer in de lijst. Wilt u er veel tegelijk negeren, vink ze dan aan onder **Problemen**, of selecteer alles wat aan de filters voldoet, en kies **Negeren** onder **Bulkacties**. **Genegeerd**, boven aan **Problemen**, toont wat verborgen is, met wie het heeft genegeerd en wanneer, en **Herstellen** haalt het terug. Een genegeerd probleem telt niet meer mee in **Aandacht nodig** en ook niet naast **Overzicht** in het menu; de waarschuwing ervan, als die er is, blijft zoals hij is.
+
 ## Een database koppelen
 
 Gebruik een **alleen-lezen login**. Kies in het overzicht of bij Databases **Een database koppelen**, en vervolgens een van de volgende:
@@ -199,7 +201,7 @@ Een database die u koppelt, opent op zijn **Aanbevolen waarschuwingen**; kies ze
 | **Schema gewijzigd** | Kolommen van een tabel worden verwijderd, hernoemd of van type veranderd. Een toegevoegde kolom breekt niets en blijft in de tijdlijn |
 | **Tabelstatus meldt niet meer** | Geen enkele tabel van de database is vijftien minuten lang gelezen |
 
-Kies ernsten, on-callbeleid, eigenaren en labels wanneer u ze aanmaakt. Vanaf dan zijn het gewone monitors: bewerk ze, demp ze of zet ze op een statuspagina zoals elke andere.
+Kies ernsten, on-callbeleid, eigenaren en labels wanneer u ze aanmaakt. Vanaf dan zijn het gewone monitoren: bewerk ze, demp ze of zet ze op een statuspagina zoals elke andere.
 
 Een backfill of een migratie hoort niemand op te roepen. Noem de database onder **Databases van Data Observability** in een onderhoudsgebeurtenis, of neem de databaseserver erin op, en de datawaarschuwingen blijven stil zolang de gebeurtenis loopt.
 
@@ -211,7 +213,7 @@ Het tabblad **Eigenaren** van een tabel noemt de mensen en teams van wie hij is,
 
 De waarschuwing van een tabel heeft een kaart **Gegevens** die zegt waarom ze het waarschijnlijkst gebeurde, op volgorde: een waarschuwing stroomopwaarts, een mislukte run, een deploy van een service die erin schrijft, de mislukte schrijfacties, een kolom die veranderde, de database of de server waarop hij draait. Daaronder staat wat ervan afhangt: tabellen, dashboards, services en de mensen van wie ze zijn. Net als de kaart **Herkomst** van de waarschuwing vertelt ze alleen over de tabellen en pipelines die uw rol mag lezen.
 
-Zeg wat u ervan vond: **Nuttig**, **Verwacht** (een geplande gebeurtenis: er verandert niets) of **Geen probleem** (de tabel krijgt meer speelruimte, zodat hetzelfde de volgende keer stil blijft). Als iemand een probleem als eerste vindt, legt **Een probleem melden** op de tabel het vast. Het **Overzicht** laat zien hoe het optelt: nuttige meldingen per week, hoeveel geen ruis waren, hoe vaak een probleem werd gezien voordat iemand het meldde, hoe snel, en hoe vaak de waarschijnlijke oorzaak de echte was.
+Zeg wat u ervan vond: **Nuttig**, **Verwacht** (een geplande gebeurtenis: er verandert niets) of **Geen probleem** (de tabel krijgt meer speelruimte, zodat hetzelfde de volgende keer stil blijft). Als iemand een probleem als eerste vindt, legt **Een probleem melden** op de tabel het vast. Het **Overzicht** laat zien hoe het optelt: nuttige problemen per week, hoeveel geen ruis waren, hoe vaak een probleem werd gezien voordat iemand het meldde, hoe snel, en hoe vaak de waarschijnlijke oorzaak de echte was.
 
 
 ## Dataproducten
@@ -251,7 +253,7 @@ De tabelstatus zegt of een tabel verandert. Een **controle** zegt of wat hij bev
 - Een status houdt zijn gebruikelijke waarden.
 - Een tabel die per tenant is opgesplitst, wordt per tenant geteld.
 
-Voeg er een toe, voeg ze allemaal toe, of wijs er een definitief af.
+Voeg er een toe, voeg ze allemaal toe, of negeer er een definitief.
 
 **Segmenteren op** voert een controle eenmaal uit per waarde van een kolom, zoals een tenant of een regio: één reeks en één waarschuwing per waarde, voor de grootste 100 segmenten. Een gesegmenteerd aantal rijen waarschuwt wanneer één tenant geen data meer stuurt.
 
@@ -313,7 +315,7 @@ Datasets worden aan tabellen gekoppeld volgens de naamgevingsspecificatie van Op
 
 Elke pipeline leert uit zijn eigen runs hoe lang een run gewoonlijk duurt (de mediaan van de laatste 20 voltooide runs) en hoe lang hij volgens zijn schema tussen runs zit (het langste gat tussen de laatste 50 starts dat geen uitzondering is). Beide zijn bekend na vijf runs, en passen bij een job die elke vijf minuten draait net zo goed als bij een die 's nachts draait. Wanneer uw scheduler het facet \`nominalTime\` van OpenLineage stuurt, zoals Airflow doet, staat de geplande tijd van een run voor zijn start, zodat een backfill nog steeds als het schema leest.
 
-De pagina van een pipeline raadt drie monitors aan, elk met één klik aangemaakt:
+De pagina van een pipeline raadt drie monitoren aan, elk met één klik aangemaakt:
 - **Pipeline-run mislukt**: een run is mislukt of afgebroken.
 - **Pipeline-run ongewoon lang**: een run heeft twee keer zo lang geduurd als gebruikelijk, of langer. Dit wordt elke vijf minuten gecontroleerd terwijl de run loopt, zodat een run die vastloopt wordt gezien voordat hij eindigt.
 - **Pipeline is te laat**: er is langer geen run gestart dan het schema toestaat, met een kwart van het interval en minstens vijftien minuten speling.
@@ -339,7 +341,7 @@ Fivetran en Airbyte laden uw ruwe tabellen en sturen geen OpenLineage-gebeurteni
 
 Een pipeline heet zoals de tool de connector of de verbinding noemt, onder \`fivetran://<destination group>\` of \`airbyte://<workspace>\`. De run van een mislukte synchronisatie toont de fout van de tool. Een Fivetran-synchronisatie die wegens de snelheidslimiet van een API opnieuw wordt ingepland, eindigt als **Opnieuw gepland**: dat is geen mislukking, dus het roept niemand op, en de tijd ervan leert geen duur.
 
-Een Fivetran-connector laadt het schema van zijn bestemming dat naar hem is genoemd. Wanneer precies één bewaakte database dat schema heeft, registreren de tabellen ervan de connector als hun schrijver: een tabel die verouderd raakt, wijst naar de synchronisatie die hem had moeten laden, en de waarschuwing van een mislukte synchronisatie is de oorzaak van de waarschuwingen van de tabellen (zie Eén melding per oorzaak). Airbyte noemt geen tabellen.
+Een Fivetran-connector laadt het schema van zijn bestemming dat naar hem is genoemd. Wanneer precies één bewaakte database dat schema heeft, registreren de tabellen ervan de connector als hun schrijver: een tabel die verouderd raakt, wijst naar de synchronisatie die hem had moeten laden, en de waarschuwing van een mislukte synchronisatie is de oorzaak van de waarschuwingen van de tabellen (zie Eén probleem per oorzaak). Airbyte noemt geen tabellen.
 
 ## Dashboards in BI-tools
 
@@ -371,7 +373,7 @@ Herkomst heeft geen pipeline nodig die OpenLineage stuurt. Elke database noemt e
 
 Herkomst wordt eenmaal per uur gelezen, terug tot de vorige leesbeurt, en bij de eerste verzameling van een database een week terug, zodat ze er vanaf het begin is. Een leesbeurt bij BigQuery wordt gefactureerd voor de uren aan jobs die ze leest, meestal tegen het minimum van 10 MB van BigQuery.
 
-Elke verbinding op het tabblad **Herkomst** van een tabel zegt waar ze is gezien: in de run van een pipeline, in de querygeschiedenis (met een login waarvan de query's de data verplaatsten) of in de definitie van een weergave. Herkomst uit elke bron telt mee voor **Eén melding per oorzaak**.
+Elke verbinding op het tabblad **Herkomst** van een tabel zegt waar ze is gezien: in de run van een pipeline, in de querygeschiedenis (met een login waarvan de query's de data verplaatsten) of in de definitie van een weergave. Herkomst uit elke bron telt mee voor **Eén probleem per oorzaak**.
 
 Boven aan het tabblad **Herkomst** van een tabel tekent een diagram de herkomst een paar stappen in elke richting (drie, of kies 1, 2 of 5): links waaruit hij is opgebouwd, rechts de tabellen en dashboards die uit hem zijn opgebouwd, en de pipelines die data van buiten laden waar die binnenkomen. Elke kaart zegt hoe het er nu voor staat - te laat, een open waarschuwing, een mislukte run - en een pijl wordt rood wanneer de nieuwste run van zijn pipeline mislukte, zodat een te late tabel kan worden gevolgd tot aan de run die hem kapotmaakte. Open een willekeurige tabel om het diagram erop te centreren. Een kaart tekent hoogstens tien tabellen in elke richting en telt de rest, zoals **+14**: selecteer het aantal om de volgende ervan te tekenen waar ze staan, en **Diagram opnieuw instellen** om terug te gaan. Waar de bronnen kolommen noemen, kiest u een van de kolommen van de tabel in **Een kolom volgen** om te markeren waar hij vandaan komt en waar hij naartoe gaat, zelfs waar hij onderweg wordt hernoemd. Dezelfde herkomst staat op \`POST /api/data-observability/tables/lineage\`, voor uw eigen tools: stuur \`"withColumns": true\` voor de kolommen van elke pijl, en vraag \`POST /api/data-observability/lineage/expand\` om de volgende tabellen van een kaart. De herkomst toont alleen de tabellen en pipelines die uw rol mag lezen: wat u niet mag lezen, wordt nooit getekend, op een pijl genoemd of geteld.
 
@@ -412,7 +414,7 @@ Eenmaal per uur, met de verzameling van elk warehouse, leest OneUptime wat Snowf
 
 **Warehouse-uitgaven** toont de credits en gefactureerde bytes van de dag, per team (de \`team\` in de querytag of het label van een job, anders wie hem uitvoert), de tabellen waarvan de schrijfacties het meest kosten (de uitgaven van een job verdeeld over de tabellen die hij schrijft, waar ACCESS_HISTORY van Snowflake of de bestemmingstabel van BigQuery zegt welke), de jobs die mislukten, en wat er naar jobs gaat die alleen tabellen schrijven die al 90 dagen niemand heeft gelezen.
 
-## Eén melding per oorzaak
+## Eén probleem per oorzaak
 
 Wanneer een tabel verouderd raakt, raakt elke tabel die eruit is opgebouwd ook verouderd. Voordat een datawaarschuwing opent, zoekt OneUptime in de herkomst naar een al open waarschuwing op datgene waaruit de tabel of pipeline is opgebouwd: de stroomopwaartse tabellen, de pipelines die erin schrijven, en de databases waarin ze staan, tot vijf stappen omhoog. Vindt het er een, dan is de nieuwe waarschuwing het gevolg van die waarschuwing:
 - Ze begint als **bevestigd**, zodat niemand twee keer wordt opgeroepen voor één probleem. Ze herstelt vanzelf zodra de data dat doen.

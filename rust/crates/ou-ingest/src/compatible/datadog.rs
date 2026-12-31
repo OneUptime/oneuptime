@@ -76,18 +76,20 @@ pub(super) async fn datadog_logs(
     let (policy, decoded) =
         read_request(&state, &headers, &body, IngestSignal::Logs, false).await?;
     let named_service = service_name_header(&headers);
-    let logs = logs::logs_to_otlp(&decoded, &query, named_service.as_deref(), Utc::now())?;
-    if !logs.resource_logs.is_empty() {
-        ingest_otlp_logs(
-            &state,
-            &policy,
-            &headers,
-            &logs,
-            decoded.len() as u64,
-            OverBudget::Dropped,
-        )
-        .await?;
-    }
+    let read = || {
+        let service = named_service.as_deref();
+        let logs = logs::logs_to_otlp(&decoded, &query, service, Utc::now())?;
+        Ok((!logs.resource_logs.is_empty()).then_some(logs))
+    };
+    ingest_otlp_logs(
+        &state,
+        &policy,
+        &headers,
+        out_of_the_way(decoded.len(), read),
+        decoded.len() as u64,
+        OverBudget::Dropped,
+    )
+    .await?;
     Ok((StatusCode::ACCEPTED, Json(json!({}))).into_response())
 }
 
@@ -100,18 +102,19 @@ async fn store_metrics(
 ) -> Result<(), Response> {
     let (policy, decoded) =
         read_request(state, headers, body, IngestSignal::Metrics, false).await?;
-    let metrics = read(&decoded)?;
-    if !metrics.resource_metrics.is_empty() {
-        ingest_otlp_metrics(
-            state,
-            &policy,
-            headers,
-            &metrics,
-            decoded.len() as u64,
-            OverBudget::Dropped,
-        )
-        .await?;
-    }
+    let read = || {
+        let metrics = read(&decoded)?;
+        Ok((!metrics.resource_metrics.is_empty()).then_some(metrics))
+    };
+    ingest_otlp_metrics(
+        state,
+        &policy,
+        headers,
+        out_of_the_way(decoded.len(), read),
+        decoded.len() as u64,
+        OverBudget::Dropped,
+    )
+    .await?;
     Ok(())
 }
 
@@ -359,19 +362,20 @@ async fn store_traces(
     let is_tracer = route != TracesRoute::Agent;
     let (policy, decoded) =
         read_request(&state, &headers, &body, IngestSignal::Traces, is_tracer).await?;
-    let payload = route.read(&headers, &decoded)?;
-    let traces = traces::traces_to_otlp(payload, Utc::now()).map_err(too_large)?;
-    if !traces.resource_spans.is_empty() {
-        ingest_otlp_traces(
-            &state,
-            &policy,
-            &headers,
-            &traces,
-            decoded.len() as u64,
-            OverBudget::Dropped,
-        )
-        .await?;
-    }
+    let read = || {
+        let payload = route.read(&headers, &decoded)?;
+        let traces = traces::traces_to_otlp(payload, Utc::now()).map_err(too_large)?;
+        Ok((!traces.resource_spans.is_empty()).then_some(traces))
+    };
+    ingest_otlp_traces(
+        &state,
+        &policy,
+        &headers,
+        out_of_the_way(decoded.len(), read),
+        decoded.len() as u64,
+        OverBudget::Dropped,
+    )
+    .await?;
     Ok(route.taken())
 }
 

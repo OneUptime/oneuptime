@@ -228,7 +228,7 @@ const SHARED_FORMS: Record<string, Record<string, string>> = {
   es: { Deleted: "Eliminado", Undefined: "Indefinido" },
   fr: { Deleted: "Supprimé", Undefined: "Non défini" },
   it: { Deleted: "Eliminato", Undefined: "Non definito" },
-  pt: { Deleted: "Eliminado", Undefined: "Indefinido" },
+  pt: { Deleted: "Excluído", Undefined: "Indefinido" },
   ar: { Deleted: "محذوف", Undefined: "غير معرّف" },
   sv: { Undefined: "Odefinierat" },
 };

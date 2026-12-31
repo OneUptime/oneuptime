@@ -47,7 +47,7 @@ mod timeline;
 use keypad_ladder_holidays::*;
 use layers_audit::LayersAudit;
 use pass_on_readiness::*;
-use schedule_reach::CallerReach;
+use schedule_reach::{CallerReach, OverrideScopes};
 use schedules::*;
 use setup_reminder::readiness_send_setup_reminder;
 use test_page::*;
@@ -84,8 +84,8 @@ use crate::schedule_layers_save::{
     parse_save_layers_request, plan_save_layers, unchanged_request, ScheduleLayersSavePlan,
 };
 use crate::schedule_math::{
-    schedule_on_call_hours, ScheduleLayersSaveUtil, ScheduleResolution, TimelineShift,
-    UserOverrideRecord, UtcInterval,
+    schedule_on_call_hours, OverrideContext, ScheduleLayersSaveUtil, ScheduleResolution,
+    TimelineShift, UserOverrideRecord, UtcInterval,
 };
 use crate::state::{
     assert_authenticated_project_member, assert_authenticated_project_principal,
@@ -112,7 +112,7 @@ use ou_db_pg::table_permission::{
 use ou_db_pg::{DatabaseRequestType, InteractionProps, PermissionScope, PlanType};
 use ou_schema_ir::table_permissions as ir_table_permissions;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration as StdDuration;
@@ -369,7 +369,7 @@ const ON_DUTY_CACHE_TTL_SECS: i64 = 60;
 /// Evaluates or returns the cached on-duty escalation rules for `(project_id, user_id)` at `now`,
 /// reading each project's policies, escalation rules, teams, schedules, holiday calendars, and
 /// overrides in O(1) queries independent of policy/rule count (#21650).
-async fn project_on_duty_for_user(
+pub(crate) async fn project_on_duty_for_user(
     state: &IncidentsDomainState,
     project_id: &str,
     user_id: &str,
@@ -683,9 +683,39 @@ pub(super) async fn current_on_duty_escalation_policies(
 // 4. OnCallDutyPolicyUserOverrideAPI (`add-access`, `end-now`)
 // ============================================================================
 
-/// Maximum on-call policies `POST /on-call-duty-policy-user-override/add-access` accepts
-/// (`USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES`).
-pub(super) const USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES: usize = 100;
+/// Maximum on-call policies, and on-call schedules, that
+/// `POST /on-call-duty-policy-user-override/add-access` accepts
+/// (`USER_OVERRIDE_ADD_ACCESS_MAX_IDS`).
+pub(super) const USER_OVERRIDE_ADD_ACCESS_MAX_IDS: usize = 100;
+
+/// The ids that `asked`, what a caller sent, lists under `key`, each once in lower case, as
+/// `UserOverrideAddAccessUtil.parseRequest` reads them; no list asks about none. `kind` is what a
+/// refusal calls them.
+fn ids_asked_about(
+    asked: &Map<String, Value>,
+    key: &str,
+    kind: (&str, &str),
+) -> Result<Vec<String>, DomainError> {
+    let (one, several) = kind;
+    let Some(sent) = asked.get(key).filter(|sent| !sent.is_null()) else {
+        return Ok(Vec::new());
+    };
+    let not_a_list = || DomainError::BadData(format!("{key} must be a list of {one} IDs."));
+    let mut ids: Vec<String> = Vec::new();
+    for item in sent.as_array().ok_or_else(not_a_list)? {
+        let id = item.as_str().map(str::trim).filter(|id| is_uuid_text(id));
+        let id = id.ok_or_else(not_a_list)?.to_lowercase();
+        if !ids.contains(&id) {
+            ids.push(id);
+        }
+    }
+    if ids.len() > USER_OVERRIDE_ADD_ACCESS_MAX_IDS {
+        return Err(DomainError::BadData(format!(
+            "Ask about at most {USER_OVERRIDE_ADD_ACCESS_MAX_IDS} {several} at a time."
+        )));
+    }
+    Ok(ids)
+}
 
 /// Checks whether the caller holds a project-wide (unscoped, unblocked) grant in `permissions`.
 pub(super) fn holds_global_permission(
@@ -722,8 +752,10 @@ pub(super) fn holds_global_permission(
     })
 }
 
-/// `POST /on-call-duty-policy-user-override/add-access`: answers `{ global, onCallDutyPolicyIds }`
-/// (`UserOverrideAddAccessUtil`, `#14416`) plus compat `{ canAddForSelf, canAddForOthers, userId }`.
+/// `POST /on-call-duty-policy-user-override/add-access`: answers `{ global, onCallDutyPolicyIds,
+/// onCallDutyPolicyScheduleIds }`, of the policies and the schedules asked about those the caller
+/// may add an override on (`UserOverrideAddAccessUtil`, `#14416`), plus compat `{ canAddForSelf,
+/// canAddForOthers, userId }`.
 pub(super) async fn override_add_access(
     State(state): State<Arc<IncidentsDomainState>>,
     headers: HeaderMap,
@@ -734,48 +766,22 @@ pub(super) async fn override_add_access(
     state.assert_product_enabled(None, "OnCall").await?;
     let project_id = assert_authenticated_project_principal(&props)?;
 
-    // Parse optional `onCallDutyPolicyIds` exactly as `UserOverrideAddAccessUtil.parseRequest` does.
-    let mut asked_ids: Vec<String> = Vec::new();
-    let mut seen: HashSet<String> = HashSet::new();
-    if let Some(Json(Value::Object(map))) = body {
-        if let Some(val) = map.get("onCallDutyPolicyIds") {
-            if !val.is_null() {
-                let Some(arr) = val.as_array() else {
-                    return Err(DomainError::BadData(
-                        "onCallDutyPolicyIds must be a list of on-call policy IDs.".to_string(),
-                    ));
-                };
-                for item in arr {
-                    let Some(raw) = item.as_str() else {
-                        return Err(DomainError::BadData(
-                            "onCallDutyPolicyIds must be a list of on-call policy IDs.".to_string(),
-                        ));
-                    };
-                    let trimmed = raw.trim();
-                    if !is_uuid_text(trimmed) {
-                        return Err(DomainError::BadData(
-                            "onCallDutyPolicyIds must be a list of on-call policy IDs.".to_string(),
-                        ));
-                    }
-                    let lower = trimmed.to_lowercase();
-                    if seen.insert(lower.clone()) {
-                        asked_ids.push(lower);
-                    }
-                }
-                if asked_ids.len() > USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES {
-                    return Err(DomainError::BadData(format!(
-                        "Ask about at most {USER_OVERRIDE_ADD_ACCESS_MAX_POLICIES} on-call policies at a time."
-                    )));
-                }
-            }
-        }
-    }
+    let asked = match body {
+        Some(Json(Value::Object(asked))) => asked,
+        _ => Map::new(),
+    };
+    let policies = ("on-call policy", "on-call policies");
+    let schedules = ("on-call schedule", "on-call schedules");
+    let asked_policies = ids_asked_about(&asked, "onCallDutyPolicyIds", policies)?;
+    let asked_schedules = ids_asked_about(&asked, "onCallDutyPolicyScheduleIds", schedules)?;
 
     if let Some(service) = state.record_service() {
-        let access = user_overrides::add_access(&service, &asked_ids, &props).await?;
+        let access =
+            user_overrides::add_access(&service, &asked_policies, &asked_schedules, &props).await?;
         return Ok(json_no_cache(&json!({
             "global": access.global,
             "onCallDutyPolicyIds": access.policy_ids,
+            "onCallDutyPolicyScheduleIds": access.schedule_ids,
         })));
     }
 
@@ -783,48 +789,50 @@ pub(super) async fn override_add_access(
     let global = holds_global_permission(&props, &project_id, OVERRIDE_WRITE_PERMS);
 
     let mut allowed_policy_ids: Vec<String> = Vec::new();
-    if !asked_ids.is_empty() && can_add_for_others {
+    let mut allowed_schedule_ids: Vec<String> = Vec::new();
+    if can_add_for_others && !(asked_policies.is_empty() && asked_schedules.is_empty()) {
         let caller_teams = caller_team_ids_for_schedule(&state, &props, &project_id).await;
-        let project_policies: HashMap<String, OnCallPolicyRecord> = state
-            .oncall_store
-            .list_policies(&project_id)
-            .await?
-            .into_iter()
-            .map(|p| (p.id.to_lowercase(), p))
-            .collect();
-        for pid in asked_ids {
-            let Some(policy) = project_policies.get(&pid) else {
-                continue;
-            };
-            if global {
-                allowed_policy_ids.push(pid);
-                continue;
-            }
-            let owns = policy
-                .owner_team_ids
+        // On a policy or a schedule that `owner_teams` own.
+        let may_add_on = |owner_teams: &[String]| {
+            let owns = owner_teams
                 .iter()
-                .any(|t| caller_teams.contains(&t.to_lowercase()));
-            let allowed = props
-                .user_tenant_access_permission
-                .iter()
-                .find(|(t, _)| t.eq_ignore_ascii_case(&project_id))
-                .is_some_and(|(_, tenant)| {
-                    !tenant.is_sso_sign_in_awaited
-                        && tenant.permissions.iter().any(|row| {
-                            !row.is_block_permission
-                                && OVERRIDE_WRITE_PERMS.contains(&row.permission.as_str())
-                                && (row.scope != Some(PermissionScope::Owned) || owns)
-                        })
-                });
-            if allowed {
-                allowed_policy_ids.push(pid);
-            }
+                .any(|team| caller_teams.contains(&team.to_lowercase()));
+            global
+                || props
+                    .user_tenant_access_permission
+                    .iter()
+                    .find(|(tenant, _)| tenant.eq_ignore_ascii_case(&project_id))
+                    .is_some_and(|(_, tenant)| {
+                        !tenant.is_sso_sign_in_awaited
+                            && tenant.permissions.iter().any(|row| {
+                                !row.is_block_permission
+                                    && OVERRIDE_WRITE_PERMS.contains(&row.permission.as_str())
+                                    && (row.scope != Some(PermissionScope::Owned) || owns)
+                            })
+                    })
+        };
+        if !asked_policies.is_empty() {
+            let known = state.oncall_store.list_policies(&project_id).await?;
+            allowed_policy_ids.extend(asked_policies.into_iter().filter(|id| {
+                known.iter().any(|policy| {
+                    policy.id.eq_ignore_ascii_case(id) && may_add_on(&policy.owner_team_ids)
+                })
+            }));
+        }
+        if !asked_schedules.is_empty() {
+            let known = state.oncall_store.list_schedules(&project_id).await?;
+            allowed_schedule_ids.extend(asked_schedules.into_iter().filter(|id| {
+                known.iter().any(|schedule| {
+                    schedule.id.eq_ignore_ascii_case(id) && may_add_on(&schedule.owner_team_ids)
+                })
+            }));
         }
     }
 
     Ok(json_no_cache(&json!({
         "global": global,
         "onCallDutyPolicyIds": allowed_policy_ids,
+        "onCallDutyPolicyScheduleIds": allowed_schedule_ids,
         "canAddForSelf": props.user_id.is_some(),
         "canAddForOthers": can_add_for_others,
         "userId": props.user_id,

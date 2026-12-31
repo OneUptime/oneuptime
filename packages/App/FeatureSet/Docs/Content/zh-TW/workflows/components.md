@@ -230,13 +230,13 @@ SMTP 伺服器接受了訊息時觸發 **成功**。SMTP 主機被拒絕、無�
 
 ## Paging
 
-從工作流程中呼叫人員：每個人會依各自的待命規則接到電話、簡訊、推播通知或電子郵件，直到有人確認。指定呼叫對象的每種方式各有一個區塊。在 **新增元件** 面板中搜尋 `page`。
+從工作流程中呼叫人員：每個人會依各自的「如何聯絡我」設定接到電話、簡訊、推播通知或電子郵件，直到有人確認。指定呼叫對象的每種方式各有一個區塊。在 **新增元件** 面板中搜尋 `page`。
 
 | 區塊                        | 呼叫誰 |
 | --------------------------- | ------ |
 | **呼叫使用者**              | 你指定的人。 |
 | **呼叫團隊**             | 團隊的每位成員。 |
-| **呼叫目前的待命人員** | 區塊執行時，待命排程中正在待命的人。 |
+| **呼叫目前的待命人員** | 區塊執行時，待命排班中正在待命的人。 |
 | **啟動待命策略**  | 一個待命策略，它依自己的升級規則呼叫，並依設定重複。 |
 
 前三個區塊會同時呼叫它們指定的所有人，之後不再呼叫其他人。需要升級時，請使用 **啟動待命策略**。
@@ -253,18 +253,18 @@ flowchart TB
 
 | 設定 | 作用 |
 | ---- | ---- |
-| **使用者**、**團隊**、**待命排程** 或 **待命策略** | 呼叫誰：每個區塊都有與其名稱對應的那一項。依名稱選擇，或按列尾的 **{ }** 新增前面區塊的一個值。一個值可以包含一個或多個 ID；對於 **使用者**，還可以是電子郵件地址。 |
+| **使用者**、**團隊**、**待命排班** 或 **待命策略** | 呼叫誰：每個區塊都有與其名稱對應的那一項。依名稱選擇，或按列尾的 **{ }** 新增前面區塊的一個值。一個值可以包含一個或多個 ID；對於 **使用者**，還可以是電子郵件地址。 |
 | **呼叫事由** | 呼叫是關於什麼的： **新警示**、**一個事件** 或 **一個警示**。確認呼叫也就確認了它。 |
 | **標題** 和 **訊息** | 用於新警示。OneUptime 會用它們建立一個警示，它和其他警示一樣留在你的警示清單中。 |
 | **事件 ID** 或 **警示 ID** | 用於已經存在的事件或警示，通常是啟動這個工作流程的那一個：`{{local.components.incident-on-create-1.returnValues.model._id}}`。 |
 | **呼叫身分** | 用於已存在的事件或警示，位於 **更多欄位** 底下。 **回應者** 負責處理。 **觀察者** 在其他人處理時獲知進展：他們確認呼叫只表示已看到，事件或警示不會因此被確認。 |
-| **嚴重程度** | 用於新警示，位於 **更多欄位** 底下。它決定每個人的哪些待命規則會呼叫他們。留空時，使用專案中最嚴重的等級。 |
+| **嚴重程度** | 用於新警示，位於 **更多欄位** 底下。它決定每個人的「如何聯絡我」中哪些步驟會呼叫他們。留空時，使用專案中最嚴重的等級。 |
 
 新增到由事件或警示啟動的工作流程中的區塊，已經設定為針對該記錄進行呼叫，因此只需要指定呼叫誰。
 
-至少呼叫到一個人，或有一個策略已啟動時，執行 **成功**。沒有呼叫到任何人時執行 **錯誤**，區塊的 **錯誤** 值會說明原因，例如排程中沒有人在待命。 **摘要** 用一句話說明呼叫了誰、略過了誰，可以直接發到頻道裡； **已呼叫的使用者** 列出被呼叫的人。
+至少呼叫到一個人，或有一個策略已啟動時，執行 **成功**。沒有呼叫到任何人時執行 **錯誤**，區塊的 **錯誤** 值會說明原因，例如排班中沒有人在待命。 **摘要** 用一句話說明呼叫了誰、略過了誰，可以直接發到頻道裡； **已呼叫的使用者** 列出被呼叫的人。
 
-不在崗的人不會被呼叫：會改為呼叫其使用者覆寫指定的代班人。待命策略或另一個呼叫已在為此呼叫的人不會被重複呼叫，但仍會列在 **已呼叫的使用者** 中：如果那次呼叫在其未回應的情況下結束，此區塊的呼叫會自行呼叫此人。一次呼叫最多指定 100 個人員、團隊和排程。參見 [如何聯絡到每個人](/docs/on-call/escalation-rules#如何聯絡到每個人)。
+不在崗的人不會被呼叫：會改為呼叫其使用者覆寫指定的代班人。待命策略或另一個呼叫已在為此呼叫的人不會被重複呼叫，但仍會列在 **已呼叫的使用者** 中：如果那次呼叫在其未回應的情況下結束，此區塊的呼叫會自行呼叫此人。一次呼叫最多指定 100 個人員、團隊和排班。參見 [如何聯絡到每個人](/docs/on-call/escalation-rules#如何聯絡到每個人)。
 
 背後沒有待命策略的呼叫，會與策略的執行紀錄列在一起，顯示為 **直接呼叫**：出現在事件或警示的待命記錄、它的動態和它的 Slack 或 Microsoft Teams 頻道中，以及每個被呼叫的人的記錄中。它會保持開啟 30 分鐘，此後只要還有呼叫在發出就繼續保持。如果到那時仍無人確認，它就此結束，不再呼叫其他人。
 
@@ -280,11 +280,11 @@ flowchart TB
 | **JavaScript 程式碼** | 你的程式碼。它用 `return` 傳回的內容會成為區塊的 **值**。可以使用 `await`。                                                      |
 | **參數**       | 傳給程式碼之值所組成的 JSON 物件，程式碼以 `args` 讀取它們。把變數和前面區塊的值放在這裡；程式碼本身無法讀取它們。                  |
 
-```json title="Arguments"
+```json title="參數"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **JavaScript 程式碼** | 你的程式碼。 `return true` 走 **是**。若還要傳遞值，請傳回一個包含 `proceed: true`、這些值和一個 `reason` 的物件。 |
 | **參數**       | 要傳給程式碼的值組成的 JSON 物件，程式碼以 `args` 讀取它們，與 **執行自訂 JavaScript** 中相同。 |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 在它的 **成功** 輸出上新增 **執行自訂 JavaScript**，並使用以下 **參數**：
 
-```json title="Arguments"
+```json title="參數"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 程式碼把圖片的每個位址都指向它的附件（`cid:` 加上它的 `contentId`），並以相同的 ID 把圖片作為內嵌附件附上：
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph 回應 `202 Accepted`，區塊走 **成功**。
 
 要把這些檔案附加到 [上面範例](#範例透過-microsoft-graph-寄送的電子郵件中的內嵌圖片) 中透過 Microsoft Graph 寄送的電子郵件，請在 **從 Markdown 取得檔案** 之後新增 **從記錄取得附件**，在程式碼的 **參數** 中加上 `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}`，並用 `isInline: false` 逐一加入它們：
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript 程式碼"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

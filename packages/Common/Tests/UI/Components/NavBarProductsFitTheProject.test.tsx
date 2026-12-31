@@ -10,10 +10,12 @@ import {
 import type { Mock } from "jest-mock";
 import "@testing-library/jest-dom";
 import {
+  act,
   cleanup,
   fireEvent,
   render,
   screen,
+  waitFor,
   within,
 } from "@testing-library/react";
 import React from "react";
@@ -656,9 +658,93 @@ describe("the bar", () => {
     );
     // Each opens its product.
     expect(pins[0]).toHaveAttribute("href", "/p/logs");
-    // Named on hover, and read by a screen reader where only the icon shows.
-    expect(pins[0]).toHaveAttribute("title", "Logs");
+    // Read by a screen reader where only the icon shows.
+    expect(pins[0]).toHaveAccessibleName("Logs");
     expect(pins[0]!.querySelector("span")).toHaveClass("max-xl:sr-only");
+  });
+
+  /*
+   * Below 1280px a pin is its icon, and a long name is cut short at any
+   * width: the name shows under it, to the keyboard as to the pointer
+   * (#22182). The browser's own tooltip, from a title, came on top of it.
+   */
+  describe("a pin's name", () => {
+    // Lets the tooltip's delay pass, then reads what is shown.
+    async function tooltipsShown(): Promise<Array<string>> {
+      await act(async () => {
+        await new Promise<void>((resolve: () => void) => {
+          setTimeout(resolve, 300);
+        });
+      });
+
+      return screen
+        .queryAllByRole("tooltip")
+        .map((tooltip: HTMLElement): string => {
+          return tooltip.textContent || "";
+        });
+    }
+
+    async function noTooltips(): Promise<void> {
+      await waitFor(() => {
+        expect(screen.queryAllByRole("tooltip")).toHaveLength(0);
+      });
+    }
+
+    function pinnedLogs(): HTMLElement {
+      renderBar({ pinnedItems: [LOGS, KUBERNETES] });
+
+      return screen.getAllByTestId(NAVBAR_PINNED_ITEM_TEST_ID)[0]!;
+    }
+
+    test("shows as the keyboard comes to it, and Escape puts it away", async () => {
+      const pin: HTMLElement = pinnedLogs();
+
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      act(() => {
+        pin.focus();
+      });
+      expect(await tooltipsShown()).toEqual(["Logs"]);
+
+      fireEvent.keyDown(pin, { key: "Escape" });
+      await noTooltips();
+      expect(pin).toHaveFocus();
+    });
+
+    test("shows as the pointer comes onto it, once: no title of the browser's beside it", async () => {
+      const pin: HTMLElement = pinnedLogs();
+
+      fireEvent.mouseEnter(pin.parentElement as HTMLElement);
+      expect(await tooltipsShown()).toEqual(["Logs"]);
+      expect(pin).not.toHaveAttribute("title");
+
+      fireEvent.mouseLeave(pin.parentElement as HTMLElement);
+      await noTooltips();
+    });
+
+    test("does not show for the focus a click leaves on it", async () => {
+      const pin: HTMLElement = pinnedLogs();
+
+      fireEvent.pointerDown(pin);
+      act(() => {
+        pin.focus();
+      });
+
+      expect(await tooltipsShown()).toEqual([]);
+    });
+
+    test("is not read twice: the pin's own name says it", async () => {
+      const pin: HTMLElement = pinnedLogs();
+
+      fireEvent.keyDown(document.body, { key: "Tab" });
+      act(() => {
+        pin.focus();
+      });
+
+      expect(await tooltipsShown()).toHaveLength(1);
+      expect(pin).toHaveAccessibleName("Logs");
+      expect(pin).not.toHaveAccessibleDescription();
+      expect(pin.parentElement).not.toHaveAttribute("aria-describedby");
+    });
   });
 
   test("the pin of the page the person is on is lit", () => {

@@ -23,7 +23,7 @@
 use crate::auth::TelemetryState;
 use crate::secondary::LARGE_BODY_LIMIT;
 use crate::wire::{decode_body_http, header_str, json_error, json_error_with_retry_after};
-use axum::body::to_bytes;
+use axum::body::{to_bytes, Body};
 use axum::extract::{Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -36,6 +36,8 @@ use ou_db_ch::{
     TELEMETRY_WAL_HANDOFF_FROM_HEADER, TELEMETRY_WAL_HANDOFF_WAITED_HEADER,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
+use ou_runtime::turns::out_of_the_way;
+use ou_wire::ndjson_rows;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{json, Value};
@@ -224,28 +226,8 @@ async fn take_writer_insert(
             "Telemetry writer is at its inflight capacity; retry with backoff.",
         ));
     };
-    let body = to_bytes(body, LARGE_BODY_LIMIT).await.map_err(|_| {
-        json_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "The telemetry writer takes no post this large.",
-        )
-    })?;
-    let body = decode_body_http(
-        &parts.headers,
-        &body,
-        LARGE_BODY_LIMIT,
-        LARGE_BODY_LIMIT,
-        false,
-    )?;
-    let is_ndjson = header_str(&parts.headers, "content-type")
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("ndjson");
-    let (batch, rows) = if is_ndjson {
-        read_ndjson(body, table)?
-    } else {
-        read_envelope(&body, table)?
-    };
+    let too_large = "The telemetry writer takes no post this large.";
+    let (batch, rows) = read_post(&parts.headers, body, too_large, table).await?;
     known_writer_table(&batch.table)?;
 
     if rows > 0 {
@@ -291,29 +273,8 @@ pub(crate) async fn telemetry_wal_handoff(
             "These rows are this server's own; hand them to another replica.",
         ));
     }
-    let body = to_bytes(body, LARGE_BODY_LIMIT).await.map_err(|_| {
-        json_error(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "This server takes no handoff this large.",
-        )
-    })?;
-    let body = decode_body_http(
-        &parts.headers,
-        &body,
-        LARGE_BODY_LIMIT,
-        LARGE_BODY_LIMIT,
-        false,
-    )?;
-    let is_ndjson = header_str(&parts.headers, "content-type")
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-        .contains("ndjson");
-    let mut table = None;
-    let (batch, rows) = if is_ndjson {
-        read_ndjson(body, &mut table)?
-    } else {
-        read_envelope(&body, &mut table)?
-    };
+    let too_large = "This server takes no handoff this large.";
+    let (batch, rows) = read_post(&parts.headers, body, too_large, &mut None).await?;
     known_writer_table(&batch.table)?;
     // A replica of an earlier release does not say how long its rows waited.
     let waited = header_str(&parts.headers, TELEMETRY_WAL_HANDOFF_WAITED_HEADER)
@@ -343,6 +304,34 @@ pub(crate) async fn telemetry_wal_handoff(
         Json(json!({ "tableName": batch.table, "keptRows": rows })),
     )
         .into_response())
+}
+
+/// The rows a post brings, and how many there are; `table` is set to the table it names once that
+/// is read. `too_large` is what the sender of too long a post is told.
+async fn read_post(
+    headers: &HeaderMap,
+    body: Body,
+    too_large: &str,
+    table: &mut Option<String>,
+) -> Result<(WalRecord, usize), Response> {
+    let max_bytes = LARGE_BODY_LIMIT;
+    let body = to_bytes(body, max_bytes)
+        .await
+        .map_err(|_| json_error(StatusCode::PAYLOAD_TOO_LARGE, too_large))?;
+    let body = decode_body_http(headers, &body, max_bytes, max_bytes, false).await?;
+    let is_ndjson = header_str(headers, "content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase()
+        .contains("ndjson");
+    let bytes = body.len();
+    let read = || {
+        if is_ndjson {
+            read_ndjson(body, table)
+        } else {
+            read_envelope(&body, table)
+        }
+    };
+    Ok(out_of_the_way(bytes, read).await?)
 }
 
 /// Node's answer to rows for a table this server does not write
@@ -428,12 +417,8 @@ fn read_ndjson(
     *named = Some(table.clone());
     let rows = body.get(end + 1..).unwrap_or_default();
     let (mut count, mut are_objects) = (0, true);
-    for line in rows.split(|byte| *byte == b'\n') {
-        let line = line.trim_ascii();
-        if line.is_empty() {
-            continue;
-        }
-        are_objects &= line.starts_with(b"{") && line.ends_with(b"}");
+    for row in ndjson_rows(rows) {
+        are_objects &= row.starts_with(b"{") && row.ends_with(b"}");
         count += 1;
     }
     let said = header.get("rowCount").and_then(Value::as_u64);

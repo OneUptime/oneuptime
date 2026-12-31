@@ -134,7 +134,7 @@ Todo OneUptime serve o script de instalação do agente e os arquivos da própri
 Escolha o nível que você definiu. Cada um cria uma credencial de aplicação, que imprime um `id` e um `secret`: o segredo é exibido uma única vez. Defina uma expiração e nunca use `--unrestricted`, que permitiria a ela criar mais credenciais.
 
 :::tabs
-@tab Level 1: Full view
+@tab Nível 1: Visão completa
 Como admin, crie um projeto e uma conta para o agente:
 
 ```bash
@@ -198,7 +198,7 @@ Nos serviços que uma nuvem pode não executar, o que cada nível obteve em nuve
 O Keystone não precisa de nada. Com as regras ajustadas, `service_type` definido e as APIs reiniciadas, toda leitura respondeu `200` e toda escrita `401`, em todas as versões que registramos. O exporter obtém o que um admin obtém, exceto os usuários e grupos do Keystone, de propósito. Isso vale também para os serviços que uma nuvem pode não executar: registrado no DevStack, o nível 1 obteve as mesmas séries que a credencial de um admin em cada um que o exporter lê, e toda escrita respondeu `401`.
 
 Se você não fizer essa alteração, crie a mesma credencial sem `--access-rules`: uma credencial de aplicação admin simples. Ela funciona e pode escrever, por isso o script de diagnóstico a identifica como tal.
-@tab Level 2: Infrastructure only
+@tab Nível 2: Somente infraestrutura
 Como admin, crie a função, um projeto que não contém nada e tem cota zero, e uma conta:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Colocar a função em um projeto real para ver seus volumes e roteadores também permite que a conta escreva ali, em uma nuvem onde o Cinder tem `enforce_new_defaults` desativado. O script de diagnóstico avisa quando o projeto da credencial contém recursos.
-@tab Level 3: Project view
+@tab Nível 3: Visão do projeto
 Dê a uma conta a função `reader` simples no projeto e, depois, autenticado com essa conta nesse projeto, crie a credencial:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Sem Docker
 Em Linux (x86_64 ou arm64) com systemd 235 ou posterior e glibc 2.34 ou posterior, o script de instalação executa as versões upstream dos mesmos dois programas como serviços do systemd. O RHEL 8 e seus derivados têm uma glibc mais antiga, na qual a versão do exporter não consegue rodar: o script avisa e não altera nada, então use Docker nesses casos.
 
 ```bash
@@ -348,15 +348,11 @@ Abra **Produtos → Infraestrutura → OpenStack**. A nuvem aparece com o seu `O
 
 A **Visão geral** da nuvem informa se os dados dela estão chegando ao OneUptime, o que requer atenção primeiro e como cada serviço está:
 
-![A Visão geral de uma nuvem OpenStack: se os dados estão conectados, as contagens do que ela reporta, a instância e o volume com falha que requerem atenção, e suas APIs, hipervisores, vCPUs, memória e armazenamento](/docs/static/images/OpenStackCloudOverview.png)
+![O topo da visão geral de uma nuvem OpenStack: está conectada, mas não íntegra, com suas contagens e o que requer atenção, o mais urgente primeiro](screen:openstack-cloud-overview)
 
-**Hipervisores** informa o que o Nova e o Placement prometeram em cada host de computação:
+**Hipervisores** lista cada host de computação com seu estado, seus agregados e sua região, e o que o Nova e o Placement prometeram nele: vCPUs, memória e disco.
 
-![A página Hipervisores listando um host de computação com seu estado, as vCPUs, a memória e o disco alocados nele, seus agregados e sua região](/docs/static/images/OpenStackHypervisors.png)
-
-**Instâncias** lista cada instância com seu status nas palavras do próprio Nova, seu projeto, flavor e hipervisor:
-
-![A página Instâncias listando cinco instâncias com seu status, projeto, flavor, hipervisor e região, uma delas em ERROR e uma SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instâncias** lista cada instância com seu status nas palavras do próprio Nova, seu projeto, flavor e hipervisor.
 
 ## Variáveis de ambiente
 
@@ -737,9 +733,9 @@ A página **Topologia** de uma nuvem a desenha região por região: zonas de dis
 
 Acima de 5.000 partes, o mapa lê o que falhou e o que isso leva junto em vez de tudo, abre nos hosts que falharam e diz o que deixou de fora. **Requer atenção** o restringe a todo o resto. [Infraestrutura](/docs/telemetry/topology) desenha a nuvem ao lado dos seus hosts e clusters.
 
-Com o `nova-compute` parado em um host, o host fica vermelho com suas instâncias abaixo dele, e a página conta o incidente e o alerta abertos:
+Com o `nova-compute` parado em um host, **Requer atenção** mostra o host em vermelho com suas instâncias, e o serviço que parou:
 
-![A página Topologia com o nova-compute parado: o host está vermelho e indica Down, suas instâncias estão abaixo dele requerendo atenção, e um incidente e um alerta estão abertos](/docs/static/images/OpenStackTopologyComputeDown.png)
+![A página Topologia restrita a "Requer atenção": o host está vermelho e fora do ar, suas instâncias requerem atenção e o nova-compute está fora do ar](screen:openstack-topology-compute-down)
 
 O raio de impacto de uma parte é o que ela leva junto, por contagem e por projeto:
 
@@ -1319,8 +1315,6 @@ workers = 1
 O chart do Nova do OpenStack-Helm já define ambos como 1 e escala por pods.
 
 ### Rastrear uma requisição
-
-![A página Traços de uma nuvem: quando o último span chegou, quais serviços já estiveram em um trace e quais não, e os comandos que assinam uma requisição nesta nuvem](/docs/static/images/OpenStackTraces.png)
 
 **Rastrear uma requisição**, na página **Traços** da sua nuvem, tem os comandos para esta nuvem. Eles pedem a sua chave sem exibi-la na tela, o que a mantém fora do histórico do seu shell e da lista de processos da máquina:
 

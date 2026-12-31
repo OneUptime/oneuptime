@@ -56,6 +56,7 @@ import StartsWith from "Common/Types/BaseDatabase/StartsWith";
 import Dictionary from "Common/Types/Dictionary";
 import IconProp from "Common/Types/Icon/IconProp";
 import { JSONObject } from "Common/Types/JSON";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import { ButtonStyleType } from "Common/UI/Components/Button/Button";
 import {
   BulkActionButtonSchema,
@@ -98,6 +99,7 @@ import {
 } from "Common/UI/Utils/TranslateTemplate";
 import { joinList } from "Common/UI/Utils/ListSeparator";
 import { ErrorInSentence } from "Common/UI/Components/ErrorMessage/ErrorSentence";
+import { formatReaderNumber } from "Common/Types/DateLanguage";
 
 /*
  * On-Call > Readiness.
@@ -481,6 +483,18 @@ const RESPONDER_SOURCE_ICONS: Record<ResponderSourceValue, IconProp> = {
   Override: IconProp.Bolt,
 };
 
+/*
+ * What a source reads as where it stands alone: a responder's "Reached via",
+ * and that column's filter. An on-call schedule's word is a key of its own
+ * (Common/Types/MeaningKeys): the bare "Schedule" is when something runs.
+ */
+const RESPONDER_SOURCE_WORDS: Record<ResponderSourceValue, string> = {
+  Direct: translationKey("Direct"),
+  Team: translationKey("Team"),
+  Schedule: translationKey("Schedule (on-call schedule)"),
+  Override: translationKey("Override"),
+};
+
 const RESPONDER_SOURCE_ORDER: Array<ResponderSourceValue> = [
   "Direct",
   "Team",
@@ -568,7 +582,10 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
       <div className="mb-1 font-semibold text-gray-900">
         {translator.translateTemplate(
           "{{verified}} of {{total}} channels verified",
-          { verified: verifiedCount, total: CHANNEL_ORDER.length },
+          {
+            verified: formatReaderNumber(verifiedCount),
+            total: formatReaderNumber(CHANNEL_ORDER.length),
+          },
         )}
       </div>
       <ul className="space-y-0.5">
@@ -613,28 +630,43 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
                 </span>
               ) : (
                 <span className="text-gray-500">
-                  {method
-                    ? method.isVerified
-                      ? method.maskedIdentifier
-                      : channel === READINESS_METHOD_TYPE_PUSH
-                        ? /*
-                           * A push device is verified when it is registered:
-                           * one that is not stopped receiving notifications,
-                           * and is registered again rather than verified.
-                           */
-                          translator.translateTemplate(
-                            "{{identifier}} (not receiving notifications)",
-                            {
-                              identifier: method.maskedIdentifier,
-                            },
-                          )
-                        : translator.translateTemplate(
-                            "{{identifier}} (unverified)",
-                            {
-                              identifier: method.maskedIdentifier,
-                            },
-                          )
-                    : translator.translateText("Not set up")}
+                  {method ? (
+                    method.isVerified ? (
+                      /*
+                       * Set apart, so a number's plus sign and an
+                       * address's dots stay where they are written on a
+                       * Persian page too.
+                       */
+                      <PhoneNumberText phoneNumber={method.maskedIdentifier} />
+                    ) : channel === READINESS_METHOD_TYPE_PUSH ? (
+                      /*
+                       * A push device is verified when it is registered:
+                       * one that is not stopped receiving notifications,
+                       * and is registered again rather than verified.
+                       */
+                      translator.translateTemplate(
+                        "{{identifier}} (not receiving notifications)",
+                        {
+                          identifier: phoneNumberInLine(
+                            method.maskedIdentifier,
+                            translator.language,
+                          ),
+                        },
+                      )
+                    ) : (
+                      translator.translateTemplate(
+                        "{{identifier}} (unverified)",
+                        {
+                          identifier: phoneNumberInLine(
+                            method.maskedIdentifier,
+                            translator.language,
+                          ),
+                        },
+                      )
+                    )
+                  ) : (
+                    translator.translateText("Not set up")
+                  )}
                 </span>
               )}
             </li>
@@ -657,7 +689,10 @@ const ChannelMeter: FunctionComponent<ChannelMeterProps> = (
         className="inline-flex items-center gap-0.5"
         aria-label={translator.translateTemplate(
           "{{verified}} of {{total}} notification channels verified",
-          { verified: verifiedCount, total: CHANNEL_ORDER.length },
+          {
+            verified: formatReaderNumber(verifiedCount),
+            total: formatReaderNumber(CHANNEL_ORDER.length),
+          },
         )}
       >
         {CHANNEL_ORDER.map((channel: string): ReactElement => {
@@ -1290,7 +1325,7 @@ const OnCallReadinessPage: FunctionComponent<
         type: FieldType.MultiSelectDropdown,
         filterDropdownOptions: RESPONDER_SOURCE_ORDER.map(
           (source: ResponderSourceValue): DropdownOption => {
-            return { value: source, label: source };
+            return { value: source, label: RESPONDER_SOURCE_WORDS[source] };
           },
         ),
       },
@@ -1724,8 +1759,8 @@ const OnCallReadinessPage: FunctionComponent<
           <span className="whitespace-nowrap text-sm text-gray-600">
             {row.coverageCellCount > 0
               ? translator.translateTemplate("{{covered}} of {{total}}", {
-                  covered: row.coveredCount,
-                  total: row.coverageCellCount,
+                  covered: formatReaderNumber(row.coveredCount),
+                  total: formatReaderNumber(row.coverageCellCount),
                 })
               : translator.translateText("Not reported")}
           </span>
@@ -1805,7 +1840,8 @@ const OnCallReadinessPage: FunctionComponent<
           );
         }
 
-        const word: string = translator.translateText(source) || source;
+        const word: string =
+          translator.translateText(RESPONDER_SOURCE_WORDS[source]) || source;
 
         return [
           {
@@ -2257,9 +2293,10 @@ const OnCallReadinessPage: FunctionComponent<
                             }
                             className="h-3.5 w-3.5 flex-shrink-0 text-gray-400"
                           />
-                          <span className="text-gray-900">
-                            {method.maskedIdentifier}
-                          </span>
+                          <PhoneNumberText
+                            phoneNumber={method.maskedIdentifier}
+                            className="text-gray-900"
+                          />
                           {method.isUndelivered ? (
                             /*
                              * Its last pages were not delivered (#12946):

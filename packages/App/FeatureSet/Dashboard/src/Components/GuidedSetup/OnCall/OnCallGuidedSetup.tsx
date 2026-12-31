@@ -57,6 +57,7 @@ import {
 import GuidedSetupFrame, { GuidedSetupFrameStep } from "../GuidedSetupFrame";
 import { getDescribeItPrompt } from "../AskAiGuidedSetupLinks";
 import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import { phoneNumberInLine } from "Common/Types/PhoneNumberDirection";
 import GuidedSetupRunStore, {
   GuidedSetupResourceUpdate,
   GuidedSetupRun,
@@ -130,7 +131,6 @@ import FormFieldSchemaType from "Common/UI/Components/Forms/Types/FormFieldSchem
 import PageMap from "../../../Utils/PageMap";
 import RouteMap, { RouteUtil } from "../../../Utils/RouteMap";
 import {
-  SERVER_EMAIL_COPY,
   ServerEmail,
   cannotSendEmail,
   getAdminServerSetupUrl,
@@ -140,6 +140,10 @@ import Route from "Common/Types/API/Route";
 import Email from "Common/Types/Email";
 import ObjectID from "Common/Types/ObjectID";
 import InvitationLinkModal from "Common/UI/Components/InvitationLink/InvitationLinkModal";
+import {
+  getAddToTeamDescription,
+  useJoinsWithoutInvitation,
+} from "Common/UI/Components/InvitationLink/JoinWithoutInvitation";
 import {
   WELCOME_STEP_MINUTES,
   WelcomeStep,
@@ -272,6 +276,8 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
   const mobileAppOffer: MobileAppOffer | null =
     getMobileAppOffer(useHelpAndSupport());
   const serverEmail: ServerEmail = useServerEmail();
+  // Whether people join at once here, with no invitation to accept (#14611).
+  const joinsWithoutInvitation: boolean = useJoinsWithoutInvitation();
   const sendingStatus: ServerSendingStatusAnswer | null =
     useServerSendingStatus();
   /*
@@ -822,9 +828,13 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
           translator,
         );
 
-        return method.maskedIdentifier
-          ? `${channel} · ${method.maskedIdentifier}`
-          : channel;
+        // Set apart: a Persian line puts its dots last ("mple•••").
+        const address: string = phoneNumberInLine(
+          method.maskedIdentifier,
+          translator.language,
+        );
+
+        return address ? `${channel} · ${address}` : channel;
       }),
     );
   };
@@ -1987,11 +1997,13 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
         data-testid="on-call-setup-invite-description"
       >
         {translator.translateText(
-          cannotSendEmail(serverEmail)
-            ? serverEmail.isMasterAdmin
-              ? SERVER_EMAIL_COPY.inviteEmailDescriptionForAdmin
-              : SERVER_EMAIL_COPY.inviteEmailDescription
-            : ON_CALL_SETUP_COPY.inviteDescription,
+          getAddToTeamDescription({
+            joinsWithoutInvitation: joinsWithoutInvitation,
+            cannotSendEmail: cannotSendEmail(serverEmail),
+            isMasterAdmin: serverEmail.isMasterAdmin,
+            inviteDescription: ON_CALL_SETUP_COPY.inviteDescription,
+            joinDescription: ON_CALL_SETUP_COPY.joinDescription,
+          }),
         )}
       </p>
       {inviteServerError ? (
@@ -2007,7 +2019,11 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       )}
       <div className={ACTIONS_CLASS_NAME}>
         <Button
-          title={ON_CALL_SETUP_COPY.inviteSend}
+          title={
+            joinsWithoutInvitation
+              ? ON_CALL_SETUP_COPY.joinSend
+              : ON_CALL_SETUP_COPY.inviteSend
+          }
           type={ButtonType.Submit}
           buttonStyle={ButtonStyleType.NORMAL}
           isLoading={isInviting}
@@ -2244,7 +2260,9 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
                   data-testid="on-call-setup-invited"
                 >
                   {translator.translateTemplate(
-                    ON_CALL_SETUP_COPY.invited,
+                    joinsWithoutInvitation
+                      ? ON_CALL_SETUP_COPY.joined
+                      : ON_CALL_SETUP_COPY.invited,
                     { email: email },
                     { setsValuesApart: true },
                   )}
@@ -2855,9 +2873,12 @@ const OnCallGuidedSetup: FunctionComponent = (): ReactElement => {
       stepKey: OnCallSetupStep.ReachYou,
       kind: ON_CALL_RESOURCE_COPY.phoneNumber,
       name:
-        phones[0]?.maskedIdentifier ||
-        resources[OnCallResource.PhoneNumber]?.name ||
-        (verifying ? maskPhoneNumber(verifying.phone) : undefined),
+        phoneNumberInLine(
+          phones[0]?.maskedIdentifier ||
+            resources[OnCallResource.PhoneNumber]?.name ||
+            (verifying ? maskPhoneNumber(verifying.phone) : undefined),
+          translator.language,
+        ) || undefined,
       ...(verifying && phones.length === 0
         ? {
             status: GuidedSetupResourceStatus.Creating,

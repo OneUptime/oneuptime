@@ -61,7 +61,7 @@ Velg **Sonder** som når endepunktene dine, og et **Overvåkingsintervall** — 
 
 Skriptet er kroppen til en `async`-funksjon: du kan bruke `await` på øverste nivå, returnere et resultat med `return` og få kontrollen til å mislykkes med `throw`. Dette eksempelet logger på, kaller et endepunkt med tokenet det fikk tilbake, og mislykkes hvis svaret ikke er det det forventer:
 
-```javascript title="Custom code monitor script"
+```javascript title="Skript for en egendefinert kode-monitor"
 // 1. Log in. axios rejects a 4xx or 5xx response, which fails the check.
 const login = await axios.post("https://api.example.com/v1/login", {
   username: "monitoring@example.com",

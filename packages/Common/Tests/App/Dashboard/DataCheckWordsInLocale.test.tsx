@@ -159,9 +159,11 @@ import {
 } from "../../../Types/DataObservability/DataReconciliation";
 import DataSensitivity from "../../../Types/DataSecurity/DataSensitivity";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import Dropdown, {
   DropdownOption,
 } from "../../../UI/Components/Dropdown/Dropdown";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import ProjectUtil from "../../../UI/Utils/Project";
 import {
   dashboardTranslator,
@@ -210,6 +212,12 @@ const LANGUAGES: Array<string> = ["de", "ar"];
  * left Country Code English, and no language had ISO Date.
  */
 const FORMAT_LANGUAGES: Array<string> = ["nl", "it"];
+
+/*
+ * A suggested check's Dismiss: the answer to a suggestion, for everyone in
+ * the project, not the Dismiss that puts a notice away (#22202).
+ */
+const DISMISS: string = "Dismiss (turn down)";
 
 // Languages whose Dismiss can break inside a button: Japanese anywhere, Persian at its space.
 const BREAKABLE_DISMISS_LANGUAGES: Array<string> = ["ja", "fa"];
@@ -633,6 +641,10 @@ beforeEach(async () => {
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(
     new ObjectID(PROJECT_ID),
   );
+  // Read by somebody who may add checks: Add and Dismiss are locked for others.
+  jest
+    .spyOn(PermissionUtil, "getAllPermissions")
+    .mockReturnValue([Permission.DataObservabilityMember]);
   jest
     .spyOn(DataObservabilityApi, "getTableSensitivity")
     .mockResolvedValue([CONTACT_IS_AN_EMAIL]);
@@ -917,11 +929,11 @@ describe("Suggested Checks (#7221)", () => {
       const words: Record<string, string> = readDashboardLocale(language);
 
       // Words that can break: Japanese between any two of its characters, Persian at its space.
-      expect(words["Dismiss"]).toMatch(language === "fa" ? / / : /^.{2,}$/u);
+      expect(words[DISMISS]).toMatch(language === "fa" ? / / : /^.{2,}$/u);
 
       for (const item of items) {
         const dismiss: HTMLElement = within(item).getByRole("button", {
-          name: words["Dismiss"]!,
+          name: words[DISMISS]!,
         });
 
         expect(dismiss.parentElement?.className).toBe(
@@ -1201,7 +1213,7 @@ describe("why Suggested Checks did not do what was asked (#7530)", () => {
 
     await act(async () => {
       fireEvent.click(
-        within(items[0]!).getByRole("button", { name: said("Dismiss") }),
+        within(items[0]!).getByRole("button", { name: said(DISMISS) }),
       );
     });
 

@@ -74,7 +74,7 @@ Un elemento de lista de comprobación para una persona: sus **Instrucciones** di
 
 ### JavaScript
 
-Un fragmento de JavaScript que se ejecuta en el sandbox de JavaScript de un [agente de runbook](/docs/runbooks/agents), no en el Worker de OneUptime: en uno de los tuyos, o en un [Runner global](/docs/runbooks/agents#runners-globales) cuando el paso no elige ninguno.
+Un fragmento de JavaScript que se ejecuta en el sandbox de JavaScript de un [Runner](/docs/runbooks/agents), no en el Worker de OneUptime: en uno de los tuyos, o en un [Runner global](/docs/runbooks/agents#runners-globales) cuando el paso no elige ninguno.
 
 | Campo | Qué hace | Predeterminado |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Un script de bash que se ejecuta con `bash -c <script>` en un [agente de runbook](/docs/runbooks/agents) de tu propia infraestructura. Bash nunca se ejecuta en el Worker de OneUptime.
+Un script de bash que se ejecuta con `bash -c <script>` en un [Runner](/docs/runbooks/agents) de tu propia infraestructura. Bash nunca se ejecuta en el Worker de OneUptime.
 
 | Campo | Qué hace | Predeterminado |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Un paso se ejecuta como el usuario `node` (UID 1000) de la imagen, cuya carpeta personal es `/home/node`: monta las claves y el kubeconfig que usan tus pasos en `/home/node/.ssh` y `/home/node/.kube`, legibles para ese usuario. La imagen tiene los comandos básicos de Debian, además de `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` y `xz`.
 
-Si el Runner elegido está desconectado cuando la ejecución llega a este paso, el paso espera hasta el **tiempo de espera de reclamación** (2 minutos por defecto) y luego falla por tiempo agotado. Añade un agente en **Runbooks → Agentes de runbook** antes de confiar en un paso Bash.
+Si el Runner elegido está desconectado cuando la ejecución llega a este paso, el paso espera hasta el **tiempo de espera de reclamación** (2 minutos por defecto) y luego falla por tiempo agotado. Añade un Runner en **Runbooks → Runners** antes de confiar en un paso Bash.
 
 > [!TIP]
 > Mantén las contraseñas y los tokens fuera del script. Guárdalos como [variables de runbook](/docs/runbooks/variables) secretas y escribe `{{global.variables.NAME}}` donde va el valor: el Runner recibe el script con el valor insertado, y la salida del paso muestra `[REDACTED]` en su lugar.
@@ -276,6 +276,6 @@ Quien responde ve ejecutarse el paso 1, marca el paso 2, ve ejecutarse el paso 3
 :::cards
 - [Ejecutar un runbook](/docs/runbooks/running): Iniciar una ejecución y completar, aprobar u omitir sus pasos.
 - [Reglas de runbook](/docs/runbooks/rules): Iniciar este runbook automáticamente en los incidentes que coincidan.
-- [Agentes de runbook](/docs/runbooks/agents): Instalar el Runner que necesitan tus pasos de script.
+- [Runners](/docs/runbooks/agents): Instalar el Runner que necesitan tus pasos de script.
 - [Variables de runbook](/docs/runbooks/variables): Mantener los hosts, claves, contraseñas y kubeconfigs fuera de tus pasos.
 :::

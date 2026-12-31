@@ -1,3 +1,4 @@
+import { hasSameThreadOrder } from "./PostmortemCommentThreads";
 import PostmortemCommentsPanel, {
   HIDE_COMMENTS,
   SHOW_COMMENTS,
@@ -162,7 +163,8 @@ import React, {
  * edit shows for the others as it is typed, with their cursors and names
  * (#12071) - and, beside it on a wide screen, under it otherwise, its
  * discussion: comments on its words or on all of it, @mentions, replies,
- * Resolve (#12073, #12074). Who else is here and whether every edit is
+ * Resolve (#12073, #12074). Beside it, the discussion stays in view and
+ * follows what is being read (#16271). Who else is here and whether every edit is
  * saved are in the card's header, with its Version History (#12076) and ⋯:
  * the incident's timeline, a template or an AI draft, and Markdown to copy
  * or download (#12072).
@@ -170,8 +172,8 @@ import React, {
  * Full Screen, beside Comments, puts the card alone over the whole window
  * (#12705): its header becomes a bar over it that keeps who is here, the
  * saving, Comments and ⋯ in view, and names the incident; the discussion
- * sits beside the postmortem from a laptop's width and stays in view as it
- * scrolls. It is the same card - one tree, whose classes change - so the
+ * sits beside the postmortem from a laptop's width. It is the same card -
+ * one tree, whose classes change - so the
  * editor and everything in it, and a comment half written, go in and come
  * out as they are (usePostmortemFullScreen).
  *
@@ -286,15 +288,23 @@ export const POSTMORTEM_FULL_SCREEN_COLUMNS_CLASS_NAME: string =
 export const POSTMORTEM_COMMENTS_COLUMN_CLASS_NAME: string =
   "min-w-0 border-t border-gray-100 pt-6 xl:border-s xl:border-t-0 xl:ps-6 xl:pt-0";
 
-/*
- * Full screen, beside a long postmortem, the discussion stays in view as it
- * scrolls - 24px under the bar - and scrolls by itself when it is the
- * longer: as tall as the window less the bar (4rem) and 24px above and
- * under it. Padded at its end for the open thread's tint, which reaches
- * 12px past its words.
- */
 export const POSTMORTEM_FULL_SCREEN_COMMENTS_COLUMN_CLASS_NAME: string =
-  "min-w-0 border-t border-gray-100 pt-6 lg:sticky lg:top-6 lg:max-h-[calc(100dvh-7rem)] lg:self-start lg:overflow-y-auto lg:overscroll-contain lg:border-s lg:border-t-0 lg:pe-3 lg:ps-6 lg:pt-0";
+  "min-w-0 border-t border-gray-100 pt-6 lg:border-s lg:border-t-0 lg:ps-6 lg:pt-0";
+
+/*
+ * Beside a long postmortem the discussion stays in view as it scrolls, 24px
+ * under what covers the top - the page's header (--app-header-height, as
+ * the side menu does), or the full-screen view's bar (4rem) - and as tall
+ * as the window lets it be with 24px under it too. Its threads scroll in it
+ * by themselves, along with the postmortem (PostmortemCommentsPanel): 200
+ * of them in a column as long as they are ran far past the postmortem, and
+ * were beside other words than theirs all the way down (#16271).
+ */
+export const POSTMORTEM_COMMENTS_IN_VIEW_CLASS_NAME: string =
+  "flex min-w-0 flex-col xl:sticky xl:top-[calc(var(--app-header-height,0px)+1.5rem)] xl:max-h-[calc(100dvh-var(--app-header-height,0px)-3rem)]";
+
+export const POSTMORTEM_FULL_SCREEN_COMMENTS_IN_VIEW_CLASS_NAME: string =
+  "flex min-w-0 flex-col lg:sticky lg:top-6 lg:max-h-[calc(100dvh-7rem)]";
 
 // How long the page waits for the live postmortem before showing it as last saved.
 export const SLOW_TO_LOAD_MS: number = 8000;
@@ -938,10 +948,9 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
   const hasTemplates: boolean = props.templates.length > 0;
 
   const editorProps: EditorProps | null =
-    session && person && hasLoaded
+    session && hasLoaded
       ? {
           session: session,
-          user: { name: person.name, color: person.color },
           isEditable: isDocumentWritable,
           ariaLabel: EDITOR_LABEL,
           placeholder: EDITOR_PLACEHOLDER,
@@ -961,7 +970,14 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
             setActiveThreadId(pendingComment?.pendingThreadId || null);
           },
           onEditor: setEditor,
-          onCommentPositionsChange: setPositions,
+          // Every letter typed moves the words after it: the discussion is drawn again only for a new order.
+          onCommentPositionsChange: (next: Map<string, number>): void => {
+            setPositions(
+              (current: Map<string, number>): Map<string, number> => {
+                return hasSameThreadOrder(current, next) ? current : next;
+              },
+            );
+          },
           // Escape in the postmortem leaves full screen, when no list of the editor's took it.
           onEscape: fullScreen.onEditorEscape,
         }
@@ -1302,45 +1318,56 @@ const PostmortemWorkspace: FunctionComponent<ComponentProps> = (
                     </div>
                     {isCommentsOpen ? (
                       <div
-                        id="postmortem-comments"
                         className={
                           isFullScreen
                             ? POSTMORTEM_FULL_SCREEN_COMMENTS_COLUMN_CLASS_NAME
                             : POSTMORTEM_COMMENTS_COLUMN_CLASS_NAME
                         }
                       >
-                        <PostmortemCommentsPanel
-                          onClose={(): void => {
-                            setCommentsChoice(false);
-
-                            if (pendingComment) {
-                              onPendingCommentDone(null);
-                            }
-                          }}
-                          incidentId={props.incidentId}
-                          projectId={props.projectId || new ObjectID("")}
-                          comments={comments}
-                          positions={positions}
-                          activeThreadId={activeThreadId}
-                          onSelectThread={(threadId: string | null): void => {
-                            setActiveThreadId(threadId);
-
-                            if (threadId && editor) {
-                              revealCommentThread(editor, threadId);
-                            }
-                          }}
-                          pendingQuote={
-                            pendingComment
-                              ? { text: pendingComment.text }
-                              : null
+                        <div
+                          id="postmortem-comments"
+                          className={
+                            isFullScreen
+                              ? POSTMORTEM_FULL_SCREEN_COMMENTS_IN_VIEW_CLASS_NAME
+                              : POSTMORTEM_COMMENTS_IN_VIEW_CLASS_NAME
                           }
-                          onPendingQuoteDone={onPendingCommentDone}
-                          canComment={canComment}
-                          canResolve={canResolve}
-                          isModerator={isModerator}
-                          currentUserId={person?.id || null}
-                          getMentionCandidates={getMentionCandidates}
-                        />
+                        >
+                          <PostmortemCommentsPanel
+                            documentRef={documentRef}
+                            isFullScreen={isFullScreen}
+                            scrollerRef={scrollerRef}
+                            onClose={(): void => {
+                              setCommentsChoice(false);
+
+                              if (pendingComment) {
+                                onPendingCommentDone(null);
+                              }
+                            }}
+                            incidentId={props.incidentId}
+                            projectId={props.projectId || new ObjectID("")}
+                            comments={comments}
+                            positions={positions}
+                            activeThreadId={activeThreadId}
+                            onSelectThread={(threadId: string | null): void => {
+                              setActiveThreadId(threadId);
+
+                              if (threadId && editor) {
+                                revealCommentThread(editor, threadId);
+                              }
+                            }}
+                            pendingQuote={
+                              pendingComment
+                                ? { text: pendingComment.text }
+                                : null
+                            }
+                            onPendingQuoteDone={onPendingCommentDone}
+                            canComment={canComment}
+                            canResolve={canResolve}
+                            isModerator={isModerator}
+                            currentUserId={person?.id || null}
+                            getMentionCandidates={getMentionCandidates}
+                          />
+                        </div>
                       </div>
                     ) : (
                       <></>

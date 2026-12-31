@@ -173,8 +173,6 @@ async fn pg_external_mcp_server_store_covers_decryption_marks_runners_and_proxy_
     let bad_server_id = Uuid::new_v4();
     let enc_prev_bearer = encrypt_with_salt("prev-bearer-plain", previous_secret, b"mcp-st-1");
     let enc_prev_hdr = encrypt_with_salt("prev-hdr-plain", previous_secret, b"mcp-st-2");
-    // Deterministic salts: `ou_crypto::decrypt` leniently unpads arbitrary garbage under a
-    // wrong key (crypto-js parity), so random salts occasionally produce short valid UTF-8.
     let enc_wrong_bearer = encrypt_with_salt("unreadable-bearer", wrong_secret, b"mcp-st-3");
     let enc_wrong_oauth = encrypt_with_salt("unreadable-oauth", wrong_secret, b"mcp-st-4");
     let enc_wrong_hdr = encrypt_with_salt("unreadable-hdr", wrong_secret, b"mcp-st-5");

@@ -1513,12 +1513,21 @@ describe("SyntheticRuntime ProcessRunner", () => {
       forkSpy,
       0,
     ).env;
-    expect(environment?.["HTTP_PROXY_URL"]).toBe(httpProxyUrl);
-    expect(environment?.["HTTP_PROXY"]).toBe(httpProxyUrl);
-    expect(environment?.["http_proxy"]).toBe(httpProxyUrl);
-    expect(environment?.["HTTPS_PROXY_URL"]).toBe(httpsProxyUrl);
-    expect(environment?.["HTTPS_PROXY"]).toBe(httpsProxyUrl);
-    expect(environment?.["https_proxy"]).toBe(httpsProxyUrl);
+    // Proxy credentials must never be propagated into untrusted browser child processes' env.
+    expect(environment?.["HTTP_PROXY_URL"]).toBe(
+      "http://http-proxy.internal:3128",
+    );
+    expect(environment?.["HTTP_PROXY"]).toBe("http://http-proxy.internal:3128");
+    expect(environment?.["http_proxy"]).toBe("http://http-proxy.internal:3128");
+    expect(environment?.["HTTPS_PROXY_URL"]).toBe(
+      "http://https-proxy.internal:3129",
+    );
+    expect(environment?.["HTTPS_PROXY"]).toBe(
+      "http://https-proxy.internal:3129",
+    );
+    expect(environment?.["https_proxy"]).toBe(
+      "http://https-proxy.internal:3129",
+    );
     /*
      * The sandbox's own controller host is prepended to whatever the operator
      * configured: the internal bootstrap navigation must never be routed at a

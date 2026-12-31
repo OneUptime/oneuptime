@@ -119,4 +119,42 @@ mod tests {
         }
         Ok(())
     }
+
+    /// A body of a type that any site's page may have a browser send unasked writes nothing where
+    /// the browser's cookies sign it. A program that names itself with a key may send it as ever.
+    #[tokio::test]
+    async fn cookies_sign_no_write_whose_body_any_page_may_send() -> TestResult {
+        let database = Arc::new(InMemoryPgExecutor::new());
+        let callers = Arc::new(InMemoryAuthResolver::new("test-secret"));
+        let service = Arc::new(PgService::new(database, PgServiceConfig::default()));
+        let app = BaseApiRouter::build_on(BaseApiState::new(service, callers), "/api");
+
+        for (kind, credential, is_read) in [
+            ("text/plain", ("cookie", "user-token=sess-jwt"), false),
+            (
+                "application/x-www-form-urlencoded",
+                ("cookie", "user-token=sess-jwt"),
+                false,
+            ),
+            ("application/json", ("cookie", "user-token=sess-jwt"), true),
+            (
+                "text/plain",
+                ("apikey", "0b6a4e39-1f0e-4a7c-9d57-6c0f2a8a3b11"),
+                true,
+            ),
+        ] {
+            let request = Request::post(format!("/api/incident?tenantid={PROJECT}"))
+                .header("host", "oneuptime.example.com")
+                .header("content-type", kind)
+                .header(credential.0, credential.1)
+                .body(Body::from(json!({ "data": { "title": "x" } }).to_string()))?;
+            let response = app.clone().oneshot(request).await?;
+            // Who it is comes after what it is: neither the cookie nor the key is a real one.
+            let answer = response.into_body().collect().await?.to_bytes();
+            let answer = String::from_utf8(answer.to_vec())?;
+            let is_refused_for_its_type = answer.contains("Content-Type must be");
+            assert_eq!(!is_refused_for_its_type, is_read, "{kind} {credential:?}");
+        }
+        Ok(())
+    }
 }

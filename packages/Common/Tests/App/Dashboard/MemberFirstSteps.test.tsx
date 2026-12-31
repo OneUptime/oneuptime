@@ -88,10 +88,15 @@ jest.mock(
   },
 );
 
+// How often the test dialog's file was asked for: once, as a browser keeps it.
+let mockDialogFetches: number = 0;
+
 // The test dialog: one button acknowledges, one closes.
 jest.mock(
   "../../../../App/FeatureSet/Dashboard/src/Components/OnCallTestPage/SendTestPageModal",
   () => {
+    mockDialogFetches++;
+
     return {
       __esModule: true,
       default: (props: {
@@ -681,6 +686,18 @@ describe("the mobile app and the test page", () => {
       "data-done",
       "true",
     );
+  });
+
+  /*
+   * The dialog is a file of its own, which no other reader of Home loads
+   * (#22229). Before any test here presses the tile.
+   */
+  test("the card asks for the test page's dialog as it draws, before the tile is pressed", async () => {
+    await renderHome();
+
+    expect(screen.getByTestId("member-first-steps-test_page")).toBeVisible();
+    expect(screen.queryByTestId("test-page-dialog")).toBeNull();
+    expect(mockDialogFetches).toBe(1);
   });
 
   test("Send yourself a test page tests the person, and ticks once acknowledged", async () => {

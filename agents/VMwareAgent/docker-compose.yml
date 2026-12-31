@@ -15,6 +15,13 @@ services:
     # install.sh writes there and an upgrade keeps (README.md, "Monitoring
     # several vCenters").
     container_name: ${VMWARE_AGENT_CONTAINER_NAME:-oneuptime-vmware-agent}
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     # Uncomment (together with the syslog receivers and the logs pipeline

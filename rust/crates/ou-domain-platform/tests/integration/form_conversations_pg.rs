@@ -108,7 +108,10 @@ impl Request {
         .fetch_one(&self.form.pool)
         .await?;
         let secret = PlatformConfig::default().encryption_secret;
-        Ok(format!("{id}-{}", ou_crypto::decrypt(&token, &secret)?))
+        Ok(format!(
+            "{id}-{}",
+            ou_crypto::decrypt_strict(&token, &secret).ok_or("not encrypted with this secret")?
+        ))
     }
 
     /// Every row of the request, its followers and its messages, by id.

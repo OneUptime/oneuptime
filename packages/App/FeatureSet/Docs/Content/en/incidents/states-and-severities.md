@@ -66,8 +66,8 @@ Three states are created with the project, in this order. The seeding is idempot
 | Flag                  | Purpose                                                                                                                                                                                              |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `isCreatedState`      | The state an incident gets when nobody picked one — unless the project starts incidents declared by hand acknowledged and one declared by hand pages no on-call policy: see [Incidents declared by hand](#incidents-declared-by-hand). If no state in the project carries this flag, creating an incident fails with an error telling you to add a created incident state from settings. |
-| `isAcknowledgedState` | Marks the project's acknowledged state: the one **Acknowledge** moves an incident to and the acknowledged stat tile is named after. An incident in it, in any state after it, or resolved, is acknowledged — **Acknowledge** is no longer offered for it, on-call stops paging for it, and its SLA is marked responded. |
-| `isResolvedState`     | Marks the project's resolved state: the one **Resolve** moves an incident to and the resolved stat tile shows. An incident in it, or in any state after it, is resolved — it leaves **Active Incidents** and a status page's active section, and its SLA is marked resolved. |
+| `isAcknowledgedState` | Marks the project's acknowledged state: the one **Acknowledge** moves an incident to. An incident in it, in any state after it, or resolved, is acknowledged — **Acknowledge** is no longer offered for it, on-call stops paging for it, and its SLA is marked responded. |
+| `isResolvedState`     | Marks the project's resolved state: the one **Resolve** moves an incident to. An incident in it, or in any state after it, is resolved — it leaves **Active Incidents** and a status page's active section, and its SLA is marked resolved. |
 
 A project has one state with each flag. The three flagged states carry a **Built-in** tag on the settings page; hover it (or tab to it) to read what OneUptime does with the state. They can be renamed, recolored and dragged, but:
 
@@ -75,7 +75,7 @@ A project has one state with each flag. The three flagged states carry a **Built
 - **They cannot be deleted.** Their **Delete** stays in the row's menu, locked, with the reason. A bulk delete skips them and lists them as not deleted. The API refuses to delete a project's last created, acknowledged or resolved state too.
 - **They keep their flag, and no other state gets it.** A change sent through the API, Terraform or a workflow that would take the flag off, or give it to another state too, is refused, and says why: rename the flagged state instead. In a project that has two states with one flag from before, the first in the order counts. Both can still be renamed, recolored and moved, and the flag can be taken off one of them.
 
-Because the UI reads state names dynamically, renaming a state changes what you see everywhere — the stat tiles (**Acknowledged in** and **Resolved in** with the seeded names), the **Mark Incident as …** confirmation of a custom state, and the pill on the incidents list all follow the name you gave the row.
+Because the UI reads state names dynamically, renaming a state changes what you see everywhere — the line of states in an incident's header, the **Mark Incident as …** confirmation of a custom state, and the pill on the incidents list all follow the name you gave the row.
 
 ## Incidents declared by hand
 
@@ -124,6 +124,7 @@ Drag a row by its grip to move it. The new order is saved as you drop it; there 
 | **Name**        | Yes      | At least two characters. The placeholder suggests something like "Investigating".                                                                                                                                                                                  |
 | **Description** | No       | Free text explaining when an incident sits in this state.                                                                                                                                                                                                          |
 | **Color**       | Yes      | Already picked when the form opens: a color none of the states in the list uses yet, so a new state never comes out the same red as the one above it. Pick another from the row of named colors (Red, Orange, Lime, Green, Teal, Blue, Indigo, Purple, Magenta, Pink), or use **Custom color** for an exact brand color such as `#fd625e`. |
+| **Only for incidents with these labels** | No | Under **More fields**, for a state you added. With labels, the state is offered only on incidents that have one of them; empty, on every incident. See [Limiting a state to some incidents](#limiting-a-state-to-some-incidents). |
 
 The color tints the state's pill and the dot before its name in every state picker: the declare and template forms, the **Change State** bulk action, the header's state menu, and rule and filter conditions. Every one of those pickers lists the states in the order this page puts them in.
 
@@ -131,13 +132,36 @@ You cannot set the three flags from this form — they belong to the seeded rows
 
 - **Where it sits decides what it counts as.** The **Counts as** column shows it, and changes as you drag: above the acknowledged state an incident in it is **Not acknowledged**; from the acknowledged state down it counts as **Acknowledged**, so on-call policies stop escalating it; from the resolved state down it counts as **Resolved**, so status pages stop showing it as active.
 - **Above the resolved state, it keeps the incident active.** **Active Incidents** holds the incidents whose current state sits above the resolved state, so a state you add there keeps the incident in the active list and in the sidebar count. A state dragged below the resolved state counts as resolved everywhere — the active lists, status pages, reminders and the SLA — and moving an incident into it from **Resolved** is not a second resolve.
-- **You move an incident into it from the header's menu.** The header's buttons are only **Acknowledge** and **Resolve**; a custom state is under **Change state to** in the **⋯** menu next to them, which lists every state after the current one. Its confirmation is titled **Mark Incident as `<state name>`** with a **Mark as `<state name>`** submit button.
+- **You move an incident into it from the header.** Once an incident is acknowledged, the header's main button is the next state in your order, so a state of yours above the resolved one shows as **Mark as `<state name>`**, with **Resolve** beside it. The arrow on the main button lists every other state after the current one, under **Change state to**. The confirmation is titled **Mark Incident as `<state name>`** with a **Mark as `<state name>`** submit button.
 
 > [!TIP]
 > A common shape is a mitigation step between the acknowledged and resolved states — create "Mitigated" and it lands just above **Resolved**, after **Acknowledged**, counting as acknowledged. For a triage step before anyone has acknowledged the incident, drag it above **Acknowledged**.
 
 > [!NOTE]
 > On OneUptime Cloud, adding or changing incident states and severities takes the **Growth** plan or above. Every plan can read them, use them and delete those you added.
+
+## Limiting a state to some incidents
+
+Some steps belong to one kind of incident: "Regulator notified" means something on a data breach, and nothing on a slow page. Give such a state a label, and it is offered only on incidents that have that label.
+
+:::steps
+### Label the incidents
+
+Whoever declares the incident can pick the label, or a rule adds it: on **Incidents → Rules → Label Rules**, a rule can match an incident by its title, its severity, its monitors, their labels or their **Monitor Type**. See [Label and Owner Rules](/docs/configuration/label-and-owner-rules).
+
+### Give the state the label
+
+Go to **Incidents → Settings → States & Severities → Incident State** and edit the state. Under **More fields**, pick the label in **Only for incidents with these labels**; of several labels, an incident needs only one. The list now shows an **Offered on** column with each state's labels, or **Every incident** for a state without any.
+:::
+
+An incident without the label is no longer offered the state: not by the buttons and the progress bar on its page, not by **Change State** in the list, not on its state timeline, and not in Slack, Microsoft Teams, Mattermost or the mobile app. A bulk change leaves such an incident as it is and says why. When you declare an incident, **Initial State** offers the state once you pick the label.
+
+- **The built-in states are for every incident.** Acknowledging and resolving, by hand or automatically, work from any state.
+- **An incident stays in the state it is in**, even after it loses the label, and moves on from there.
+- **Filters still list every state**, so you can find the incidents in any of them.
+- **An episode goes by its own labels**, which a rule on the **Episode Rules** tab can add. Its incidents move with it, whatever labels they have.
+- **If you delete the label**, it leaves the state too. A state left without labels is offered on every incident again.
+- **Labels decide what is offered, not what is allowed.** The API, Terraform and workflows can move an incident to any later state. In the API, the labels are the state's `onlyForLabels`.
 
 ## Order is a real constraint, not a display preference
 
@@ -204,13 +228,13 @@ There are five ways an incident changes state:
 
 | Way                 | Where                                                                                       | What it asks                                                                                                                                                                                                 |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Header buttons**  | The incident's header: **Acknowledge** and **Resolve**, and **Change state to** in its **⋯** menu | A short confirmation — **Acknowledge Incident** or **Resolve Incident** — with **Notify Status Page Subscribers** and, folded under **Add a public note**, the optional **Public Note** and its **Select Note Template** picker (when the project has note templates). A resolve also folds an optional root cause under **Add the root cause**. |
+| **Header buttons**  | The incident's header: **Acknowledge**, **Mark as `<state name>`** and **Resolve**, and **Change state to** under the arrow on the main button | A short confirmation — **Acknowledge Incident** or **Resolve Incident** — with **Notify Status Page Subscribers** and, folded under **Add a public note**, the optional **Public Note** and its **Select Note Template** picker (when the project has note templates). A resolve also folds an optional root cause under **Add the root cause**. |
 | **State timeline**  | **State Timeline** in the incident side menu                                                | A row added by hand, with **Incident Status**, **Starts At** and **Notify Status Page Subscribers**.                                                                                                        |
 | **List row** | The **⋯** menu on an incident's row in the incidents list: **Acknowledge**, **Resolve** and **Change State** | The header's confirmation, naming the incident. An incident another change moved on meanwhile is left alone, and the dialog says why. It does not ask for the root cause. |
 | **Bulk change**     | **Acknowledge**, **Resolve** or **Change State** on a selection in the incidents list                                       | One page with the state, **Notify Status Page Subscribers** and the same folded **Add a public note**.                                                                                                      |
 | **Automatically**   | A monitor criterion, or your own code                                                       | A criterion with **Auto Resolve Incident** enabled resolves its incident when the criterion is no longer met. The API changes the state by creating a row at `/api/incident-state-timeline`.               |
 
-If the current state is before the acknowledged state, the header offers **Acknowledge** and **Resolve**; if it is between the two, only **Resolve**. Acknowledging also stops any on-call escalation for the incident. Someone whose role may not change the incident's state sees them locked, with no menu of other states: pointing at one names the permissions that would let them.
+If the current state is before the acknowledged state, the header offers **Acknowledge** and **Resolve**. After it, the main button is the next state in your order, with **Resolve** beside it, or **Resolve** alone when no other state comes first. Acknowledging also stops any on-call escalation for the incident. Someone whose role may not change the incident's state sees them locked, with no menu of other states: pointing at one names the permissions that would let them.
 
 Every one of these writes a timeline row. A state change also does a few things you do not have to ask for: it posts an entry to the incident feed, assigns an Incident Commander if the incident does not have one yet, and updates the SLA clock. Reopening a resolved incident starts a fresh SLA record from the reopen time.
 
@@ -221,8 +245,9 @@ An incident is acknowledged from the moment it moves into your acknowledged stat
 - **Acknowledge is no longer offered.** Not in the incident header, not in the mobile app (its button and its swipe), not in Slack or Microsoft Teams, and not through the OneUptime MCP server's `acknowledge_incident`. Acknowledging it anyway — from an on-call page, Slack or Teams — does not move it back up its list: the answer says who was quicker, and when, such as "Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM."
 - **On-call stops paging for it.** A responder who acknowledges their page after a colleague acknowledged the incident, or moved it on, has their page acknowledged and the incident is left where it is.
 - **The SLA is marked responded**, at the first such move; moving on through later states keeps that time.
-- **Time to acknowledge runs to that first move** — the incident **Overview**'s stat tile, the **Time to Acknowledge** metric, a measurement that ends when **The incident is acknowledged**, and the MTTA in Slack and Microsoft Teams summaries. An incident moved straight from **Identified** into **Investigating** was acknowledged then; one resolved straight away was acknowledged when it resolved.
+- **Time to acknowledge runs to that first move** — the time under that state in the incident's header, the **Time to Acknowledge** metric, a measurement that ends when **The incident is acknowledged**, and the MTTA in Slack and Microsoft Teams summaries. An incident moved straight from **Identified** into **Investigating** was acknowledged then; one resolved straight away was acknowledged when it resolved.
 - **An Acknowledged filter** — on a dashboard's incident list widget, say — shows the incidents in your acknowledged state and in any state after it, short of resolved.
+- **The incidents list says who acknowledged it**, in its **Acknowledged By** column or, where the list has no room for it, under the incident's state: whoever made that first move, from the dashboard, the mobile app, a page, Slack or Microsoft Teams. An API key, a workflow or OneUptime itself is named as that. An incident resolved before anybody acknowledged it names the person who resolved it, or nobody when no person did, and one that is open again names nobody. The **Acknowledged By** filter above the list finds the incidents one person acknowledged.
 
 Alerts and episodes follow the same rule, with your alert states.
 
@@ -269,7 +294,7 @@ The side-menu item carries a red count badge using the same query, so the badge 
 
 The practical consequence: a custom state you add above the resolved state keeps incidents in this list — "Mitigated" is not "done" — and one you place after it takes them off, as the resolved state does. Alerts and episodes follow the same rule with their own states, and the side-menu counts, reminders, status pages and the mobile app all read it.
 
-**All Projects**, at the top of this list when you belong to more than one project, opens it for every project you belong to at once, with each incident's project beside it. The notification bell, and **Active Incidents** in the command palette, open it too. Each project's incidents follow its own states, each incident opens in its own project, and you see what you could see in that project: nothing from a project where your role cannot read incidents, or that requires single sign-on until you sign in with it, and a private incident only if you, or a team you are on, own it. **Not acknowledged** narrows the list to the incidents still in their project's created state. The bell counts those, and opens the list on them.
+**All Projects**, at the top of this list when you belong to more than one project, opens it for every project you belong to at once, with each incident's project beside it. The notification bell, and **Active Incidents** in the command palette, open it too. Each project's incidents follow its own states, each incident opens in its own project, and you see what you could see in that project: nothing from a project where your role cannot read incidents, or that requires single sign-on until you sign in with it, and a private incident only if you, or a team you are on, own it. **Not acknowledged** narrows the list to the incidents still in their project's created state. **Waiting for you** and **Waiting for others** part those by who is to pick them up, as the bell does: see [What the bell counts](/docs/introduction/home#what-the-bell-counts).
 
 ## Telling status page subscribers about a state change
 

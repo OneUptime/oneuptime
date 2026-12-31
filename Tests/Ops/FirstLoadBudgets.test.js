@@ -28,6 +28,7 @@ const {
   PAGES,
   WARNING_HEADROOM_SHARE,
   describe: describeResult,
+  describePrivateKeyText,
   describeSingleCopies,
   escapeAnnotation,
   firstLoadOutputs,
@@ -819,6 +820,50 @@ describe("a frontend's copies of a package", () => {
   });
 });
 
+/*
+ * A company's security gateway cut the words "PRIVATE KEY" out of the script
+ * the Hosts and Networks pages load, with the code beside them, and the pages
+ * stopped (#21995): the build escapes them (Common/UI/esbuild-private-key-text.js),
+ * and the run reads every script it built for them.
+ */
+describe("the words of a private key in a frontend's scripts", () => {
+  const none = { frontend: "Accounts", scripts: [] };
+  const spelled = {
+    frontend: "Dashboard",
+    scripts: ["HostRoutes-2K6ICHE4.js", "chunk-FJZRT6G2.js"],
+  };
+
+  test("read as one line where no script spells them", () => {
+    expect(describePrivateKeyText(none)).toBe(
+      "No script of Accounts holds what a security gateway takes for a private key.",
+    );
+  });
+
+  test("read as a failure that names the scripts and says what to do where one does", () => {
+    const [found, fix] = describePrivateKeyText(spelled).split("\n");
+
+    expect(found).toBe(
+      `Dashboard's build spells "PRIVATE KEY" in 2 scripts: HostRoutes-2K6ICHE4.js, chunk-FJZRT6G2.js.`,
+    );
+    expect(fix).toContain("createPrivateKeyTextPlugin");
+    expect(fix).toContain("#21995");
+    expect(
+      describePrivateKeyText({ ...spelled, scripts: ["chunk-FJZRT6G2.js"] }),
+    ).toMatch(/^Dashboard's build spells "PRIVATE KEY" in a script: chunk-/);
+  });
+
+  test("fail the run, after everything else it says", () => {
+    expect(report([], [], [], [none])).toEqual({
+      lines: [describePrivateKeyText(none)],
+      failed: false,
+    });
+    expect(report([], [], [], [none, spelled])).toEqual({
+      lines: [describePrivateKeyText(none), describePrivateKeyText(spelled)],
+      failed: true,
+    });
+  });
+});
+
 describe("the frontends the run checks for their copies", () => {
   test("are every frontend built from the shared esbuild config, the pages' among them", () => {
     const sharedConfig = fs
@@ -859,8 +904,10 @@ describe("the pages the budget holds", () => {
       "Accounts src/Pages/Login.tsx",
       "Accounts src/Pages/Register.tsx",
       "StatusPage src/Pages/Overview/Overview.tsx",
-      "PublicDashboard src/Pages/AllPages.tsx",
-      "Dashboard (its entry)",
+      // The board itself, which App.tsx loads as a page of its own (#22197).
+      "PublicDashboard src/Pages/DashboardView/DashboardViewPage.tsx",
+      // Home, which the entry drew, with every page, until #22229.
+      "Dashboard src/Pages/Home/Home.tsx",
       // The list, which App.tsx loads as a page of its own (#12722).
       "Dashboard src/Pages/Monitor/Monitors.tsx",
       "Dashboard src/Routes/MonitorsRoutes.tsx -> src/Pages/Monitor/Create.tsx",
@@ -872,18 +919,23 @@ describe("the pages the budget holds", () => {
   });
 
   /*
-   * A page measured as its entry alone is drawn by it: were Home loaded
-   * lazily, the Dashboard's line would hold no page. A page measured with
-   * its route's file is loaded lazily: were it imported statically, it
-   * would have no file of its own, and the run would stop on it.
+   * A page measured with its route's file is loaded lazily: were it
+   * imported statically, it would have no file of its own, and the run
+   * would stop on it. Home was until #22229, and every page loaded it.
    */
-  test("the Dashboard's entry draws a project's home: src/App.tsx imports Home statically", () => {
+  test("the Dashboard loads a project's home, the monitors' list and the monitors' routes when each is asked for: src/App.tsx imports none of them statically", () => {
     const app = fs.readFileSync(
       path.join(FEATURE_SETS, "Dashboard", "src", "App.tsx"),
       "utf8",
     );
 
-    expect(app).toMatch(/^import Home from "\.\/Pages\/Home\/Home";$/m);
+    expect(app).not.toMatch(
+      /^import [^\n]* from "\.\/(?:Pages\/Home\/Home|Pages\/Monitor\/Monitors|Routes\/MonitorsRoutes)"/m,
+    );
+    // Home, which is fetched before it is opened, and so is no lazy() (#22229).
+    expect(app).toMatch(
+      /^const homePage: LazyLibrary<HomePage> = new LazyLibrary<HomePage>\(\n[^;]*withLocaleArea\(\n\s+"\.\/Pages\/Home\/Home",\n\s+\(\) => \{\n\s+return import\("\.\/Pages\/Home\/Home"\);/m,
+    );
     // The monitors' list, and the routes a new monitor and a monitor's tabs load, each lazily (#12722).
     expect(app).toMatch(
       /^const MonitorsList: LazyRoutes = lazy\(\(\) => \{\n\s+return withLocaleArea\("\.\/Pages\/Monitor\/Monitors", \(\) => \{\n\s+return import\("\.\/Pages\/Monitor\/Monitors"\);/m,

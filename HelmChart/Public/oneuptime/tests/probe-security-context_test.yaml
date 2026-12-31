@@ -1,10 +1,10 @@
-# The probe runs as its image's user, 65532, and pings, captures packets and
-# takes SNMP traps on UDP 162 all the same (#17751): the capabilities reach it
-# through the program its image starts with, and where the container runtime
-# gives a user other than root none, the pod's sysctls open pings and low ports
-# to it. These assertions keep both, and keep the chart from restoring the broad
-# default set of capabilities. Tests/Ops/ProbeImageRuntime.test.js runs the
-# image with what the chart gives it.
+# The probe runs as its image's user, 65532, and pings and takes SNMP traps on
+# UDP 162 all the same (#17751): the pod's sysctls open pings and low ports to
+# it, and NET_BIND_SERVICE the ports too. It has no raw sockets, which Pod
+# Security baseline refuses, unless the values add NET_RAW (#16332). These
+# assertions keep that, and keep the chart from restoring the broad default set
+# of capabilities. Tests/Ops/ProbeImageRuntime.test.js runs the image with what
+# the chart gives it.
 suite: probe security context
 templates:
   - templates/probe.yaml
@@ -12,7 +12,7 @@ release:
   name: oneuptime
   namespace: oneuptime
 tests:
-  - it: applies the safe operational defaults and leaves the user to the image
+  - it: applies the safe operational defaults, as its image's user on a read-only root file system
     documentSelector:
       path: kind
       value: Deployment
@@ -30,17 +30,19 @@ tests:
       - equal:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
           value:
-            - CHOWN
-            - DAC_OVERRIDE
-            - KILL
             - NET_BIND_SERVICE
-            - NET_RAW
-            - SETGID
-            - SETUID
-      - notExists:
+      - equal:
           path: spec.template.spec.containers[0].securityContext.runAsUser
-      - notExists:
+          value: 65532
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.runAsGroup
+          value: 65532
+      - equal:
           path: spec.template.spec.containers[0].securityContext.runAsNonRoot
+          value: true
+      - equal:
+          path: spec.template.spec.containers[0].securityContext.readOnlyRootFilesystem
+          value: true
       - equal:
           path: spec.template.spec.automountServiceAccountToken
           value: false
@@ -69,6 +71,52 @@ tests:
       - equal:
           path: spec.template.spec.volumes[0].emptyDir.sizeLimit
           value: 2Gi
+
+  - it: gives every probe raw sockets where probeContainerSecurityContext adds them
+    documentSelector:
+      path: kind
+      value: Deployment
+    set:
+      probeContainerSecurityContext.capabilities.add: ["NET_BIND_SERVICE", "NET_RAW"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add: ["NET_BIND_SERVICE", "NET_RAW"]
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+
+  - it: gives one probe raw sockets where its own context adds them, and keeps the rest
+    documentSelector:
+      path: metadata.name
+      value: oneuptime-probe-one
+      matchMany: true
+    set:
+      probes.one.containerSecurityContext.capabilities.add: ["NET_RAW"]
+    asserts:
+      - equal:
+          path: spec.template.spec.containers[0].securityContext
+          value:
+            allowPrivilegeEscalation: false
+            capabilities:
+              add: ["NET_RAW"]
+              drop: ["ALL"]
+            readOnlyRootFilesystem: true
+            runAsGroup: 65532
+            runAsNonRoot: true
+            runAsUser: 65532
+            seccompProfile:
+              type: RuntimeDefault
+        documentSelector:
+          path: kind
+          value: Deployment
 
   - it: opens pings and the ports below 1024 to the probe's user
     documentSelector:
@@ -230,7 +278,7 @@ tests:
           content: ALL
       - contains:
           path: spec.template.spec.containers[0].securityContext.capabilities.add
-          content: SETUID
+          content: NET_BIND_SERVICE
       - contains:
           path: spec.template.spec.containers[1].env
           content:

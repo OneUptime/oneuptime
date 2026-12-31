@@ -1,6 +1,6 @@
 # Flytta OneUptime
 
-Flytta en självhostad OneUptime, med dess användare, monitorer, incidenter, lagrade inloggningsuppgifter och sonder, till en ny Docker Compose-server, från Docker Compose till Kubernetes, till ett nytt Kubernetes-kluster, eller från den medföljande PostgreSQL till en som din molnleverantör kör. Each path on this page was run end to end on OneUptime 19.0.0, its scripts and its Helm chart.
+Flytta en självhostad OneUptime, med dess användare, monitorer, incidenter, lagrade inloggningsuppgifter och sonder, till en ny Docker Compose-server, från Docker Compose till Kubernetes, till ett nytt Kubernetes-kluster, eller från den medföljande PostgreSQL till en som din molnleverantör kör. Varje väg på den här sidan har körts från början till slut på OneUptime 19.0.0, med dess skript och dess Helm-diagram.
 
 :::cards
 - [Innan du flyttar](#innan-du-flyttar): Ordningen som varje flytt följer, och varför.

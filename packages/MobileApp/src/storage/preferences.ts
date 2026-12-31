@@ -19,6 +19,18 @@ const KEYS: {
   CRITICAL_ALERT_VOLUME: "oneuptime_critical_alert_volume",
 } as const;
 
+type BiometricListener = (enabled: boolean) => void;
+const biometricListeners: Set<BiometricListener> = new Set();
+
+export function subscribeBiometricEnabled(
+  listener: BiometricListener,
+): () => void {
+  biometricListeners.add(listener);
+  return (): void => {
+    biometricListeners.delete(listener);
+  };
+}
+
 export async function getBiometricEnabled(): Promise<boolean> {
   const stored: string | null = await AsyncStorage.getItem(
     KEYS.BIOMETRIC_ENABLED,
@@ -28,6 +40,9 @@ export async function getBiometricEnabled(): Promise<boolean> {
 
 export async function setBiometricEnabled(enabled: boolean): Promise<void> {
   await AsyncStorage.setItem(KEYS.BIOMETRIC_ENABLED, String(enabled));
+  for (const listener of biometricListeners) {
+    listener(enabled);
+  }
 }
 
 /*

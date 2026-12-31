@@ -19,8 +19,13 @@ import DataSourceQueryConfig from "Common/Types/DataSource/DataSourceQueryConfig
 import DataSourceQueryUtil from "../../../Utils/DataSourceQuery";
 import { fillDataSourceVariables } from "../../../Utils/DataSourceVariables";
 import DataSourceValueReducer from "Common/Utils/DataSource/DataSourceValueReducer";
+import { DashboardValueMappings } from "Common/Types/Dashboard/DashboardValueMapping";
 import DashboardVariable from "Common/Types/Dashboard/DashboardVariable";
 import { RangeStartAndEndDateTimeUtil } from "Common/Types/Time/RangeStartAndEndDateTime";
+import {
+  findValueMapping,
+  readValueMappings,
+} from "Common/Utils/Dashboard/ValueMappings";
 import {
   getValueWidgetSeries,
   getValueWidgetTrend,
@@ -38,9 +43,16 @@ import DataSourceWidgetPlaceholder from "./DataSourceWidgetPlaceholder";
 import { isPublicDashboard } from "../Utils/PublicDashboardContext";
 import IconProp from "Common/Types/Icon/IconProp";
 import { getRunnableDataSourceQueries } from "../Utils/DataSourceWidget";
+import useWhyWidgetIsEmpty, {
+  EmptyWidgetQuery,
+  getEmptyWidgetQuery,
+} from "../Utils/UseWhyWidgetIsEmpty";
 import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
+import useFollowedMonitorStatus, {
+  FollowedMonitor,
+} from "../Utils/UseFollowedMonitorStatus";
 
 export interface ComponentProps extends DashboardBaseComponentProps {
   component: DashboardDataSourceValueComponentType;
@@ -61,6 +73,8 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
   ComponentProps
 > = (props: ComponentProps): ReactElement => {
   const [results, setResults] = useState<Array<AggregatedResult>>([]);
+  // Its query, while that comes back empty.
+  const [emptyQueries, setEmptyQueries] = useState<Array<EmptyWidgetQuery>>([]);
   // The time range the results on screen were asked for: the trend's halves.
   const [resultsWindow, setResultsWindow] = useState<{
     startDate: Date;
@@ -143,6 +157,9 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
             queryConfig: state.queryConfig,
             variables: state.variables,
           });
+      // Sent at once unless the source's type must be read first.
+      const query: string =
+        typeof filledQuery === "string" ? filledQuery : await filledQuery;
 
       // A public dashboard's stored query, by this widget.
       const result: AggregatedResult = isPublicDashboard()
@@ -156,21 +173,22 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
             endDate: state.endDate,
           })
         : await DataSourceQueryUtil.fetchTimeSeries({
-            queryConfig: {
-              ...state.queryConfig,
-              // Sent at once unless the source's type must be read first.
-              query:
-                typeof filledQuery === "string"
-                  ? filledQuery
-                  : await filledQuery,
-            },
+            queryConfig: { ...state.queryConfig, query },
             startDate: state.startDate,
             endDate: state.endDate,
           });
+      const emptyQuery: EmptyWidgetQuery | null = getEmptyWidgetQuery({
+        queryConfig: state.queryConfig,
+        filledQuery: query,
+        isEmpty: result.data.length === 0,
+        startDate: state.startDate,
+        endDate: state.endDate,
+      });
       if (fetchId !== fetchSequenceRef.current) {
         return;
       }
       setResults([result]);
+      setEmptyQueries(emptyQuery ? [emptyQuery] : []);
       setResultsWindow({ startDate: state.startDate, endDate: state.endDate });
       setError("");
     } catch (err: unknown) {
@@ -260,6 +278,30 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
     useDashboardWidgetPlace(props.isEditMode),
   );
 
+  // The monitor it follows, if any (issue #16498).
+  const followedMonitor: FollowedMonitor = useFollowedMonitorStatus({
+    monitorId: props.component.arguments.statusMonitorId,
+    componentId: props.componentId,
+    refreshTick: props.refreshTick,
+  });
+
+  // Why there is no number, unless the widget has words of its own for none.
+  const valueMappings: DashboardValueMappings | undefined =
+    props.component.arguments.valueMappings;
+  const hasWordsForNoData: boolean = useMemo(() => {
+    return Boolean(
+      findValueMapping({
+        value: null,
+        mappings: readValueMappings(valueMappings),
+      }),
+    );
+  }, [valueMappings]);
+  const noDataReason: string = useWhyWidgetIsEmpty({
+    emptyQueries: emptyQueries,
+    isSomethingDrawn: hasWordsForNoData || followedMonitor.status !== null,
+    onEmptyQueriesChange: props.onWidgetEmptyQueriesChange,
+  });
+
   // A public dashboard is served no query of it to run: nothing to draw.
   if (isPublicDashboard() && !isConfigured) {
     return <DataSourceWidgetPlaceholder icon={IconProp.Hashtag} />;
@@ -270,8 +312,8 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
       widthInPx={props.dashboardComponentWidthInPx}
       heightInPx={props.dashboardComponentHeightInPx}
       isEditMode={props.isEditMode}
-      isLoading={isLoading}
-      hasEverLoaded={results.length > 0}
+      isLoading={isLoading || followedMonitor.isFirstRead}
+      hasEverLoaded={results.length > 0 && !followedMonitor.isFirstRead}
       error={error}
       value={reducedValue}
       points={sparklineData}
@@ -280,6 +322,7 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
         DataSourceValueReducer.getResultsErrorMessage(results) ||
         translationKey("No data for the selected time range")
       }
+      noDataReason={noDataReason}
       isConfigured={isConfigured}
       setupTitle={translationKey("Data Source Value")}
       setupMessage={setupMessage}
@@ -295,6 +338,8 @@ const DashboardDataSourceValueComponentElement: FunctionComponent<
       warningThreshold={props.component.arguments.warningThreshold}
       criticalThreshold={props.component.arguments.criticalThreshold}
       trendDirection={props.component.arguments.trendDirection}
+      valueMappings={valueMappings}
+      followedStatus={followedMonitor.status}
       onTimeRangeSelect={timeRangeZoom.onTimeRangeSelect}
       onTimeRangeReset={timeRangeZoom.onTimeRangeReset}
     />

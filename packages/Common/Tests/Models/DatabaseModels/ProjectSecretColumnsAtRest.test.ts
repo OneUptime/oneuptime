@@ -41,6 +41,8 @@ const DELIVERY_REPORT_TOKEN: string =
   "lets Twilio report how one message was delivered, and nothing once the log holds its final status - within minutes; the logs are deleted after three days on OneUptime Cloud (#9012)";
 const CONFIRMATION_LINK_TOKEN: string =
   "confirms one subscription, only for a day after its link is sent, and confirming only lets the page send to the contact that signed up (#9012)";
+const KEPT_AS_A_DIGEST: string =
+  "the digest of a key or a code, never the key or the code";
 
 const NOT_ENCRYPTED_YET: Readonly<Record<string, string>> = {
   "OpenStackProjectNotice.previewToken": NOT_A_CREDENTIAL,
@@ -57,6 +59,30 @@ const NOT_ENCRYPTED_YET: Readonly<Record<string, string>> = {
     "stored as the token's hash (PrivateUserServiceBase, DashboardPrivateUserAuthentication), never as the token",
   "FormPrivateUser.resetPasswordToken":
     "stored as the token's hash (PrivateUserServiceBase, FormPrivateUserAuthentication), never as the token",
+  // Digests, in columns of another type than a hash has.
+  "UserEmail.verificationCode": KEPT_AS_A_DIGEST,
+  "UserSMS.verificationCode": KEPT_AS_A_DIGEST,
+  "UserCall.verificationCode": KEPT_AS_A_DIGEST,
+  "UserWhatsApp.verificationCode": KEPT_AS_A_DIGEST,
+  "UserIncomingCallNumber.verificationCode": KEPT_AS_A_DIGEST,
+  "OnCallDutyPolicyScheduleCalendarFeed.tokenHash": KEPT_AS_A_DIGEST,
+  "OnCallDutyPolicyScheduleCalendarFeed.previousTokenHash": KEPT_AS_A_DIGEST,
+  "ProjectOnCallCalendarFeed.tokenHash": KEPT_AS_A_DIGEST,
+  "ProjectOnCallCalendarFeed.previousTokenHash": KEPT_AS_A_DIGEST,
+  "ScheduledMaintenanceCalendarFeed.tokenHash": KEPT_AS_A_DIGEST,
+  "ScheduledMaintenanceCalendarFeed.previousTokenHash": KEPT_AS_A_DIGEST,
+  "UserOnCallCalendarFeed.tokenHash": KEPT_AS_A_DIGEST,
+  "UserOnCallCalendarFeed.previousTokenHash": KEPT_AS_A_DIGEST,
+  "KubernetesAiAgent.keyHash": KEPT_AS_A_DIGEST,
+  "ResourceAiAgent.keyHash": KEPT_AS_A_DIGEST,
+  "CloudAccount.aiAgentKeys": KEPT_AS_A_DIGEST,
+  "CloudConnection.streamKeyHashes": KEPT_AS_A_DIGEST,
+  "ProjectSCIM.oauthClientSecretHash": KEPT_AS_A_DIGEST,
+  "ProjectSCIM.oauthPreviousClientSecretHash": KEPT_AS_A_DIGEST,
+  "StatusPageSCIM.oauthClientSecretHash": KEPT_AS_A_DIGEST,
+  "StatusPageSCIM.oauthPreviousClientSecretHash": KEPT_AS_A_DIGEST,
+  "WorkflowVariable.content":
+    "kept as written: a variable is no secret unless it is marked as one, which leaves its value out of a run's log and encrypts nothing",
   "UserPush.deviceToken":
     "a device's push registration: it addresses the device through OneUptime's own push credentials, and signs in to nothing",
 };

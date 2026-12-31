@@ -237,7 +237,7 @@ async function overflowOf(locator: Locator): Promise<number> {
 }
 
 function sideMenu(page: Page): Locator {
-  return page.locator('aside[role="navigation"]');
+  return page.locator('[data-testid="side-menu"]');
 }
 
 function menuSection(page: Page, title: string): Locator {
@@ -521,7 +521,7 @@ test.describe("Entity Risk", () => {
       SPRAY_IP,
     ]);
     await expect(page).toHaveTitle(
-      `OneUptime | Project - Security Events - Events - Entity Risk - ${SPRAY_IP}`,
+      `${SPRAY_IP} | Entity Risk | Events | Security Events | OneUptime`,
     );
 
     // The trail leads back to the list.

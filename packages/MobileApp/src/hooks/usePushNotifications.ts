@@ -35,11 +35,8 @@ import {
 import type { CriticalAlertSoundIdValue } from "../notifications/criticalAlertSounds";
 import { refreshForPush } from "../notifications/pushRefresh";
 import {
-  getPushTransportPreference,
-  obtainUnifiedPushToken,
-  subscribeUnifiedPushMessages,
-  type PushTransportPreference,
-  type UnifiedPushEnvelope,
+  onUnifiedPushRegistrationLost,
+  usesUnifiedPush,
 } from "../notifications/unifiedPush";
 import { queryClient } from "../api/queryClient";
 import logger from "../utils/logger";
@@ -127,11 +124,20 @@ export function usePushNotifications(navigationRef: unknown): void {
    */
   const [returnsToForeground, setReturnsToForeground] = useState<number>(0);
 
+  /*
+   * Whether the person has been asked for notifications since the app started.
+   * They are asked once: whoever said no is not asked again by the next try
+   * for a token, nor by pulling Home down to refresh, which loads the projects
+   * again.
+   */
+  const wasAskedRef: React.MutableRefObject<boolean> = useRef<boolean>(false);
+
   // Registrations asked for (requestPushRegistration): each registers again.
   const [registrationRequests, setRegistrationRequests] = useState<number>(0);
 
   useEffect((): (() => void) => {
     const listener: RegistrationListener = (): void => {
+      wasAskedRef.current = false;
       setRegistrationRequests((count: number): number => {
         return count + 1;
       });
@@ -139,8 +145,13 @@ export function usePushNotifications(navigationRef: unknown): void {
 
     registrationListeners.add(listener);
 
+    // The phone's push app no longer delivers to it (notifications/unifiedPush.ts).
+    const stopWatchingPushApp: () => void =
+      onUnifiedPushRegistrationLost(listener);
+
     return (): void => {
       registrationListeners.delete(listener);
+      stopWatchingPushApp();
     };
   }, []);
 
@@ -227,9 +238,8 @@ export function usePushNotifications(navigationRef: unknown): void {
     let cancelled: boolean = false;
 
     /*
-     * Starting the app, signing in and the projects loading ask for
-     * notification permission and retry a token that is not there yet, as
-     * they always did. Coming back to the app does neither
+     * Starting the app and signing in ask for notification permission and
+     * retry a token that is not there yet. Coming back to the app does neither
      * (requestPermissionsAndGetToken): a switch back must never bring the
      * prompt back, and the next return tries again.
      */
@@ -240,55 +250,28 @@ export function usePushNotifications(navigationRef: unknown): void {
     const register: () => Promise<void> = async (): Promise<void> => {
       lastRegistrationStartedAtRef.current = Date.now();
 
+      // Whether a push app delivers to this phone, instead of Google's service.
+      const isUnifiedPush: boolean = await usesUnifiedPush();
       let token: string | null = null;
-      let resolvedDeviceType: "unifiedpush" | undefined = undefined;
-      const transportPreference: PushTransportPreference =
-        Platform.OS === "android" ? await getPushTransportPreference() : "expo";
+      let attempt: number = 0;
 
-      if (Platform.OS === "android" && transportPreference === "unifiedpush") {
-        token = await obtainUnifiedPushToken();
-        if (token) {
-          resolvedDeviceType = "unifiedpush";
-        }
-      }
-
-      if (!token && transportPreference !== "unifiedpush") {
-        let attempt: number = 0;
-
-        // Retry obtaining the push token
-        while (!token && attempt < maxAttempts && !cancelled) {
-          token = await requestPermissionsAndGetToken({
-            askForPermission: askForPermission,
-          });
-          if (!token && !cancelled) {
-            attempt++;
-            if (attempt < maxAttempts) {
-              logger.warn(
-                `[PushNotifications] Push token not available, retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxAttempts})`,
-              );
-              await new Promise<void>((resolve: () => void): void => {
-                setTimeout(resolve, RETRY_DELAY_MS);
-              });
-            }
+      // Retry obtaining the push token
+      while (!token && attempt < maxAttempts && !cancelled) {
+        const mayAsk: boolean = askForPermission && !wasAskedRef.current;
+        wasAskedRef.current ||= mayAsk;
+        token = await requestPermissionsAndGetToken({
+          askForPermission: mayAsk,
+        });
+        if (!token && !cancelled) {
+          attempt++;
+          if (attempt < maxAttempts) {
+            logger.warn(
+              `[PushNotifications] Push token not available, retrying in ${RETRY_DELAY_MS}ms (attempt ${attempt}/${maxAttempts})`,
+            );
+            await new Promise<void>((resolve: () => void): void => {
+              setTimeout(resolve, RETRY_DELAY_MS);
+            });
           }
-        }
-      }
-
-      /*
-       * On de-Googled Android handsets without Google Play Services / FCM,
-       * Expo cannot issue a token. Automatically fall back to an installed
-       * UnifiedPush distributor (for example self-hosted ntfy or NextPush).
-       */
-      if (
-        !token &&
-        !cancelled &&
-        Platform.OS === "android" &&
-        transportPreference === "auto"
-      ) {
-        const unifiedPushToken: string | null = await obtainUnifiedPushToken();
-        if (unifiedPushToken) {
-          token = unifiedPushToken;
-          resolvedDeviceType = "unifiedpush";
         }
       }
 
@@ -306,6 +289,13 @@ export function usePushNotifications(navigationRef: unknown): void {
            * return too soon to register again tells it.
            */
           if (!cancelled) {
+            /*
+             * A person without a push app leaves to install one: coming back
+             * registers, however soon that is.
+             */
+            if (isUnifiedPush) {
+              lastRegistrationStartedAtRef.current = 0;
+            }
             await reportCriticalAlerts();
           }
         }
@@ -370,7 +360,7 @@ export function usePushNotifications(navigationRef: unknown): void {
             await registerPushDevice({
               deviceToken: token,
               projectId: project._id,
-              ...(resolvedDeviceType ? { deviceType: resolvedDeviceType } : {}),
+              ...(isUnifiedPush ? { deviceType: "unifiedpush" } : {}),
               ...(isCriticalAlertEnabled !== undefined
                 ? { isCriticalAlertEnabled: isCriticalAlertEnabled }
                 : {}),
@@ -435,10 +425,11 @@ export function usePushNotifications(navigationRef: unknown): void {
       return undefined;
     }
     /*
-     * A push that arrives with the app open is shown by the handler in
-     * setup.ts. What it is about - a new incident paging this phone, an
-     * incident resolved - is refreshed here, so the badge and the lists count
-     * it now rather than at their next timer (notifications/pushRefresh).
+     * A push that arrives with the app open: what it is about - a new
+     * incident paging this phone, an incident resolved - is refreshed here,
+     * so the badge and the lists count it now rather than at their next timer
+     * (notifications/pushRefresh). It is shown without this
+     * (notifications/setup.ts).
      */
     receivedListenerRef.current = Notifications.addNotificationReceivedListener(
       (notification: Notifications.Notification): void => {
@@ -470,24 +461,12 @@ export function usePushNotifications(navigationRef: unknown): void {
       },
     );
 
-    const unifiedPushSub: { remove: () => void } | null =
-      Platform.OS === "android"
-        ? subscribeUnifiedPushMessages(
-            (envelope: UnifiedPushEnvelope): void => {
-              refreshForPush(queryClient, envelope.data);
-            },
-          )
-        : null;
-
     return (): void => {
       if (receivedListenerRef.current) {
         receivedListenerRef.current.remove();
       }
       if (responseListenerRef.current) {
         responseListenerRef.current.remove();
-      }
-      if (unifiedPushSub) {
-        unifiedPushSub.remove();
       }
     };
   }, []);

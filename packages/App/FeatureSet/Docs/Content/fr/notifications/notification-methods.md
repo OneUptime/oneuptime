@@ -123,7 +123,7 @@ Cliquez sur **Envoyer le test** dans sa ligne. Votre point de terminaison reçoi
 Une alerte est un `POST` JSON comme celui ci-dessous. Répondez avec n'importe quel statut `2xx` en moins de 10 secondes ; les redirections ne sont pas suivies.
 :::
 
-```json title="A page, as your endpoint receives it"
+```json title="Une alerte, telle que votre point de terminaison la reçoit"
 {
   "eventType": "on-call.incident.created",
   "timestamp": "2026-10-15T09:30:00.000Z",
@@ -179,7 +179,7 @@ Tant qu'un canal est désactivé, personne dans le projet ne peut y ajouter de m
 
 ## Supprimer une méthode
 
-Cliquez sur **Supprimer** dans la ligne de la méthode. Supprimer une méthode supprime chaque règle d'astreinte qui l'utilise, donc la boîte de dialogue compte d'abord ces règles et nomme toute gravité que la suppression laisserait sans aucune règle. It also says when no page would reach you any more: because no verified method is left, or because what is left is on channels that are switched off, or its last pages were not delivered.
+Cliquez sur **Supprimer** dans la ligne de la méthode. Supprimer une méthode supprime chaque règle d'astreinte qui l'utilise, donc la boîte de dialogue compte d'abord ces règles et nomme toute gravité que la suppression laisserait sans aucune règle. Elle indique aussi quand plus aucune alerte d'astreinte ne vous parviendrait : parce qu'il ne reste aucune méthode vérifiée, ou parce que celles qui restent sont sur des canaux désactivés ou n'ont pas pu remettre leurs dernières alertes.
 
 ## Dépannage
 

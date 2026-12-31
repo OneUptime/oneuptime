@@ -81,7 +81,7 @@ import Permission from "../../Types/Permission";
   tableName: "StatusPageAnnouncementTemplate",
   singularName: "Status Page Announcement Template",
   pluralName: "Status Page Announcement Templates",
-  icon: IconProp.Announcement,
+  icon: IconProp.Template,
   tableDescription: "Manage announcement templates for your status page",
 })
 /*

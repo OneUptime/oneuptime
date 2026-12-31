@@ -4,10 +4,6 @@ import {
   buildRestrictionPreset,
   detectRestrictionPreset,
 } from "./RestrictionPresets";
-import {
-  WORKING_HOURS_DAY_NAMES,
-  WORKING_HOURS_DAY_SHORT_NAMES,
-} from "../../OnCallRule/WorkingHoursText";
 import FieldError from "Common/UI/Components/Forms/Fields/FieldError";
 import OneUptimeDate from "Common/Types/Date";
 import DayOfWeek from "Common/Types/Day/DayOfWeek";
@@ -39,6 +35,10 @@ import TimePicker from "Common/UI/Components/TimePicker/Index";
 import BasicRadioButtons from "Common/UI/Components/RadioButtons/BasicRadioButtons";
 import { GetReactElementFunction } from "Common/UI/Types/FunctionTypes";
 import DropdownUtil from "Common/UI/Utils/Dropdown";
+import {
+  WORKING_HOURS_DAY_NAMES,
+  WORKING_HOURS_DAY_SHORT_NAMES,
+} from "Common/UI/Utils/HoursText";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import React, {

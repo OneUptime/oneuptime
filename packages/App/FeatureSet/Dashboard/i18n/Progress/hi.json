@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 7328
+    "untranslated": 6832
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -14,6 +13,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AI / LLM",
     "AM",
@@ -152,6 +152,7 @@
     "Reserved Instances",
     "Runbook: {{name}}",
     "Runner",
+    "Runner ID",
     "SELinux",
     "SHA",
     "SHA-256",
@@ -270,6 +271,7 @@
     "syslog",
     "timeout|connection refused",
     "true",
+    "unit-1042-*",
     "up",
     "vApp {{name}}",
     "vCenter",

@@ -64,7 +64,7 @@ Selecciona la tarjeta **Proveedor de SMS**, elige tu proveedor, introduce sus da
 Selecciona la tarjeta **Proveedor de llamadas**, elige el mismo proveedor u otro proveedor de voz, introduce sus credenciales y haz clic en **Guardar**.
 
 ### Probar la entrega
-Usa **Enviar SMS de prueba** y **Hacer llamada de prueba** en la página para confirmar la entrega de extremo a extremo antes de enrutar turnos de guardia de producción.
+Usa **Enviar SMS de prueba** y **Hacer llamada de prueba** en la página para confirmar la entrega de extremo a extremo antes de enrutar programaciones de guardia de producción.
 :::
 
 ### Anulaciones por proyecto
@@ -107,9 +107,9 @@ Valores válidos de `GLOBAL_CALL_PROVIDER`: `twilio`, `gateway`, `http-template`
 > [!NOTE]
 > En el chart de Helm, los valores en línea `smsProvider.secretsJson` y `callProvider.secretsJson` se almacenan en el Secret `<release>-integrations` y se inyectan mediante `secretKeyRef` en lugar de como variables de entorno sin formato en el pod. En clústeres de producción, pasa un Secret gestionado externamente con `existingSecret.name`.
 
-### OAuth 2.0 and Token-Exchange Authentication for HTTP Templates
+### Autenticación con OAuth 2.0 e intercambio de tokens para las plantillas HTTP
 
-For sovereign or regulated REST SMS and voice gateways that require short-lived tokens (such as **Keycloak** OAuth 2.0 `client_credentials` or **Wazo `wazo-auth`** login tokens), configure `tokenAuthMode` (`oauth2-client-credentials` or `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath`, and `tokenHeaderName` under **Advanced** on the **HTTP Template** provider. See [Air-Gapped SMS and Voice Calls](/docs/self-hosted/air-gapped-sms-and-calls#oauth2-and-token-exchange-authentication-http-template) for complete JSON examples.
+Para las pasarelas REST de SMS y voz soberanas o reguladas que exigen tokens de corta duración (como `client_credentials` de OAuth 2.0 en **Keycloak** o los tokens de inicio de sesión de **Wazo `wazo-auth`**), configura `tokenAuthMode` (`oauth2-client-credentials` o `custom-login`), `tokenUrl`, `oauth2ClientId` / `oauth2ClientSecret`, `tokenResponseJsonPath` y `tokenHeaderName` en **Avanzado**, en el proveedor **Plantilla HTTP**. Consulta [SMS y llamadas en entornos aislados](/docs/self-hosted/air-gapped-sms-and-calls#autenticación-con-oauth2-e-intercambio-de-tokens-plantilla-http) para ver ejemplos completos en JSON.
 
 ## Callbacks de entrega
 
@@ -126,7 +126,7 @@ Los proveedores en la nube y locales informan de forma asíncrona sobre el estad
 | Sinch | `/notification/sms/sinch-status-callback/<id>/<token>` | `/notification/call/sinch-voice-callback` |
 | SIP Voice Gateway | No aplicable | `/notification/call/sip-status-callback/<id>/<token>` |
 
-For **AWS End User Messaging / SNS** and **Azure Communication Services**, OneUptime generates the delivery report secret (`<token>`) automatically when you save the provider (or you can set a custom **Delivery Report Secret** under **Advanced**). Open the saved provider's settings to copy the finished callback URL, or pass `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) in `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
+Para **AWS End User Messaging / SNS** y **Azure Communication Services**, OneUptime genera automáticamente el secreto de los informes de entrega (`<token>`) cuando guardas el proveedor (o puedes definir un **Secreto de informes de entrega** propio en **Avanzado**). Abre los ajustes del proveedor guardado para copiar la URL de callback ya completa, o pasa `webhookVerifyToken` (AWS) / `webhookSecret` (Azure) en `GLOBAL_SMS_PROVIDER_SECRETS_JSON`.
 
 El Admin Dashboard lee estos informes del proveedor propio del servidor. Cuando cinco SMS en una hora, a tres o más números, no se entregan aunque el proveedor los haya aceptado, dice que los SMS fallan, hasta que se entrega uno desde el mismo número. Las llamadas que no se pudieron conectar cuentan igual. Con Twilio también cuenta el código de error: consulta [Prueba la entrega y los callbacks por separado](/docs/self-hosted/twilio-integration#4-prueba-la-entrega-y-los-callbacks-por-separado).
 

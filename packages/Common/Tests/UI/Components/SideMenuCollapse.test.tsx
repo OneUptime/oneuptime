@@ -100,15 +100,34 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     forgetSideMenuCollapsed();
   });
 
+  /*
+   * It was an <aside role="navigation">, a role that tag may not take
+   * (#22182): some screen readers go by the tag and some by the role.
+   */
+  test("is one navigation by its own tag, named, open and collapsed", () => {
+    render(<SideMenu sections={SAMPLE_SECTIONS} />);
+
+    for (const collapsed of ["false", "true"]) {
+      const menu: HTMLElement = screen.getByRole("navigation");
+
+      expect(menu.tagName).toBe("NAV");
+      expect(menu).not.toHaveAttribute("role");
+      expect(menu).toHaveAccessibleName("Pages in this section");
+      expect(menu).toHaveAttribute("data-collapsed", collapsed);
+
+      fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+    }
+  });
+
   test("renders expanded by default on desktop and toggles cleanly between expanded and collapsed states", () => {
     render(<SideMenu sections={SAMPLE_SECTIONS} />);
 
-    const aside: HTMLElement = screen.getByRole("navigation");
+    const menu: HTMLElement = screen.getByRole("navigation");
     const toggle: HTMLElement = screen.getByTestId("side-menu-collapse-toggle");
     const controlsId: string | null = toggle.getAttribute("aria-controls");
 
-    expect(aside).toHaveAttribute("data-collapsed", "false");
-    expect(aside.className).toContain(
+    expect(menu).toHaveAttribute("data-collapsed", "false");
+    expect(menu.className).toContain(
       "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10",
     );
     expect(toggle).toHaveAttribute("aria-expanded", "true");
@@ -130,15 +149,16 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
       "side-menu-collapse-toggle",
     );
 
-    expect(aside).toHaveAttribute("data-collapsed", "true");
-    expect(aside.className).toContain(
-      "max-md:hidden md:block w-10 flex-shrink-0 mb-10",
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu.className).toContain(
+      "max-md:hidden md:block w-14 flex-shrink-0 mb-10",
     );
     expect(expandToggle).toHaveAttribute("aria-expanded", "false");
     expect(expandToggle).toHaveAttribute("aria-label", "Expand sidebar");
     expect(expandToggle).toHaveAttribute("aria-controls", controlsId || "");
-    expect(body).toHaveAttribute("aria-hidden", "true");
-    expect(body?.className).toContain("invisible");
+    // Its pages stay, as icons (SideMenuIconRail, #22018).
+    expect(body).not.toHaveAttribute("aria-hidden", "true");
+    expect(body?.className).not.toContain("invisible");
 
     // Expand the sidebar back.
     fireEvent.click(expandToggle);
@@ -147,8 +167,8 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
       "side-menu-collapse-toggle",
     );
 
-    expect(aside).toHaveAttribute("data-collapsed", "false");
-    expect(aside.className).toContain(
+    expect(menu).toHaveAttribute("data-collapsed", "false");
+    expect(menu.className).toContain(
       "max-md:hidden md:block w-56 lg:w-64 flex-shrink-0 mb-10",
     );
     expect(collapseToggleAgain).toHaveAttribute("aria-expanded", "true");
@@ -356,7 +376,7 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     expect(mountCount).toBe(1);
   });
 
-  test("shares the top row with the filter input on filterable menus and preserves the filter query", () => {
+  test("the filter box has its row to itself, and keeps what was typed while the menu is collapsed", () => {
     render(
       <SideMenu
         sections={SAMPLE_SECTIONS}
@@ -367,27 +387,23 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     const filterInput: HTMLInputElement = screen.getByTestId(
       "side-menu-filter",
     ) as HTMLInputElement;
-    const collapseToggle: HTMLElement = screen.getByTestId(
-      "side-menu-collapse-toggle",
-    );
+    const toggle: HTMLElement = screen.getByTestId("side-menu-collapse-toggle");
 
-    expect(collapseToggle).toHaveAttribute("aria-label", "Collapse sidebar");
-    expect(collapseToggle).toHaveAttribute("aria-expanded", "true");
+    // The button is at the menu's foot, on every menu alike.
+    expect(filterInput.parentElement?.nextElementSibling).toBeNull();
+    expect(toggle).toHaveTextContent("Collapse sidebar");
+    expect(toggle).toHaveAttribute("aria-expanded", "true");
 
     fireEvent.change(filterInput, { target: { value: "Metrics" } });
     expect(filterInput.value).toBe("Metrics");
 
-    // Collapsing hides the filter input cleanly and shows the expand button.
-    fireEvent.click(collapseToggle);
+    fireEvent.click(toggle);
 
     expect(screen.queryByTestId("side-menu-filter")).not.toBeInTheDocument();
-    expect(screen.getByTestId("side-menu-collapse-toggle")).toHaveAttribute(
-      "aria-label",
-      "Expand sidebar",
-    );
+    expect(toggle).toHaveAttribute("aria-label", "Expand sidebar");
 
     // Expanding restores the filter input with the typed query intact.
-    fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+    fireEvent.click(toggle);
 
     const restoredInput: HTMLInputElement = screen.getByTestId(
       "side-menu-filter",
@@ -407,22 +423,51 @@ describe("Collapsible desktop SideMenu (#13493)", () => {
     ).not.toBeInTheDocument();
   });
 
-  test("keeps the sidebar aside as a direct sibling of the page content column when collapsed inside Page", () => {
+  test("keeps the sidebar menu as a direct sibling of the page content column when collapsed inside Page", () => {
     render(
       <Page sideMenu={<SideMenu sections={SAMPLE_SECTIONS} />}>
         <div data-testid="page-main-content">Content</div>
       </Page>,
     );
 
-    const aside: HTMLElement = screen.getByRole("navigation");
+    const menu: HTMLElement = screen.getByRole("navigation");
     const content: HTMLElement = screen.getByTestId("page-main-content");
 
-    expect(aside.parentElement).toBe(content.parentElement?.parentElement);
+    expect(menu.parentElement).toBe(content.parentElement?.parentElement);
 
     fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
 
-    expect(aside).toHaveAttribute("data-collapsed", "true");
-    expect(aside.parentElement).toBe(content.parentElement?.parentElement);
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu.parentElement).toBe(content.parentElement?.parentElement);
+  });
+
+  /*
+   * The browser holds a page still when something above what is being read
+   * grows, by the first box on the screen. The sidebar's column comes first
+   * and is as tall as the page, so it was that box, and nothing beside it was
+   * held (#16271). Postmortems.spec.ts sees it in a browser.
+   */
+  test("the sidebar's column is never what the browser holds the page by, expanded or collapsed", () => {
+    render(
+      <Page sideMenu={<SideMenu sections={SAMPLE_SECTIONS} />}>
+        <div data-testid="page-main-content">Content</div>
+      </Page>,
+    );
+
+    const menu: HTMLElement = screen.getByRole("navigation");
+
+    expect(menu).toHaveClass("[overflow-anchor:none]");
+
+    fireEvent.click(screen.getByTestId("side-menu-collapse-toggle"));
+
+    expect(menu).toHaveAttribute("data-collapsed", "true");
+    expect(menu).toHaveClass("[overflow-anchor:none]");
+    // What is beside it can be held by.
+    expect(
+      screen
+        .getByTestId("page-main-content")
+        .closest("[class*='overflow-anchor']"),
+    ).toBeNull();
   });
 
   test("UserPreferences boolean helpers read and write booleans reliably", () => {

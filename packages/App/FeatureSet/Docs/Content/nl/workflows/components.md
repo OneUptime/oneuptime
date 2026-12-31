@@ -230,13 +230,13 @@ Verbindingen naar loopback- (`localhost`, `127.0.0.1`), link-local- en cloudmeta
 
 ## Paging
 
-Roep mensen op vanuit een workflow: ieder krijgt een telefoontje, een sms, een pushmelding of een e-mail, zoals de eigen bereikbaarheidsregels bepalen, totdat iemand bevestigt. Er is een blok voor elke manier om te zeggen wie wordt opgeroepen. Zoek in het paneel **Component toevoegen** naar `page`.
+Roep mensen op vanuit een workflow: ieder krijgt een telefoontje, een sms, een pushmelding of een e-mail, zoals de eigen "Hoe ik bereikbaar ben" zegt, totdat iemand bevestigt. Er is een blok voor elke manier om te zeggen wie wordt opgeroepen. Zoek in het paneel **Component toevoegen** naar `page`.
 
 | Blok                        | Wie het oproept |
 | --------------------------- | --------------- |
 | **Gebruikers oproepen**              | De mensen die je noemt. |
 | **Een team oproepen**             | Elk lid van een team. |
-| **Wie bereikbaar is oproepen** | Wie in een bereikbaarheidsschema dienst heeft op het moment dat het blok draait. |
+| **Wie bereikbaar is oproepen** | Wie in een bereikbaarheidsrooster dienst heeft op het moment dat het blok draait. |
 | **Een bereikbaarheidsbeleid starten**  | Een bereikbaarheidsbeleid, dat oproept via zijn escalatieregels en zich herhaalt zoals het is ingesteld. |
 
 De eerste drie roepen iedereen die ze noemen tegelijk op, en daarna niemand meer. Gebruik voor escalatie **Een bereikbaarheidsbeleid starten**.
@@ -253,18 +253,18 @@ Als je een workflow maakt, hebben de sjablonen onder **Bereikbaarheid** deze kla
 
 | Instelling | Wat het doet |
 | ---------- | ------------ |
-| **Gebruikers**, **Teams**, **Bereikbaarheidsschema's** of **Bereikbaarheidsbeleid** | Wie wordt opgeroepen: elk blok heeft de instelling die bij zijn naam hoort. Kies op naam, of druk op **{ }** aan het eind van de rij om een waarde uit een eerder blok toe te voegen. Een waarde kan één ID of meerdere bevatten en, bij **Gebruikers**, een e-mailadres. |
+| **Gebruikers**, **Teams**, **Bereikbaarheidsroosters** of **Bereikbaarheidsbeleid** | Wie wordt opgeroepen: elk blok heeft de instelling die bij zijn naam hoort. Kies op naam, of druk op **{ }** aan het eind van de rij om een waarde uit een eerder blok toe te voegen. Een waarde kan één ID of meerdere bevatten en, bij **Gebruikers**, een e-mailadres. |
 | **Oproep gaat over** | Waar de oproep over gaat: **Een nieuwe waarschuwing**, **Een incident** of **Een waarschuwing**. De oproep bevestigen bevestigt dat ook. |
 | **Titel** en **Bericht** | Voor een nieuwe waarschuwing. OneUptime maakt er een waarschuwing van, en die blijft tussen je waarschuwingen staan zoals elke andere. |
 | **Incident-ID** of **Waarschuwings-ID** | Voor een incident of een waarschuwing die er al is, meestal die waarmee de workflow begon: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Oproepen als** | Voor een incident of een waarschuwing die er al is, onder **Meer velden**. **Ontvangers** nemen het op zich. **Waarnemers** worden op de hoogte gehouden terwijl anderen reageren: hun oproep bevestigen zegt alleen dat ze die gezien hebben, en het incident of de waarschuwing wordt niet bevestigd. |
-| **Ernst** | Voor een nieuwe waarschuwing, onder **Meer velden**. Die bepaalt welke bereikbaarheidsregels van ieder persoon hem of haar oproepen. Leeg gelaten is het de ernstigste van het project. |
+| **Ernst** | Voor een nieuwe waarschuwing, onder **Meer velden**. Die bepaalt welke stappen in "Hoe ik bereikbaar ben" van ieder persoon hem of haar oproepen. Leeg gelaten is het de ernstigste van het project. |
 
 Een blok dat wordt toegevoegd aan een workflow die met een incident of een waarschuwing begint, is al ingesteld om over dat record op te roepen, zodat het alleen nog vraagt wie wordt opgeroepen.
 
-**Succes** draait zodra ten minste één persoon is opgeroepen, of één beleid is gestart. **Fout** draait wanneer niemand is opgeroepen, en de waarde **Fout** van het blok zegt waarom, bijvoorbeeld dat niemand in het schema dienst heeft. **Samenvatting** zegt in één zin wie is opgeroepen en wie is overgeslagen, klaar om in een kanaal te plaatsen, en **Opgeroepen gebruikers** somt de opgeroepen mensen op.
+**Succes** draait zodra ten minste één persoon is opgeroepen, of één beleid is gestart. **Fout** draait wanneer niemand is opgeroepen, en de waarde **Fout** van het blok zegt waarom, bijvoorbeeld dat niemand in het rooster dienst heeft. **Samenvatting** zegt in één zin wie is opgeroepen en wie is overgeslagen, klaar om in een kanaal te plaatsen, en **Opgeroepen gebruikers** somt de opgeroepen mensen op.
 
-Iemand die afwezig is, wordt niet opgeroepen: in plaats daarvan wordt opgeroepen wie de override van die persoon als vervanger noemt. Iemand die er al door een bereikbaarheidsbeleid of een andere oproep over wordt opgeroepen, wordt niet opnieuw opgeroepen en staat toch bij **Opgeroepen gebruikers**: eindigt die oproep zonder antwoord van diegene, dan roept de oproep van het blok diegene zelf op. Een oproep noemt hoogstens 100 personen, teams en schema's. Zie [Hoe iedere persoon wordt bereikt](/docs/on-call/escalation-rules#hoe-iedere-persoon-wordt-bereikt).
+Iemand die afwezig is, wordt niet opgeroepen: in plaats daarvan wordt opgeroepen wie de override van die persoon als vervanger noemt. Iemand die er al door een bereikbaarheidsbeleid of een andere oproep over wordt opgeroepen, wordt niet opnieuw opgeroepen en staat toch bij **Opgeroepen gebruikers**: eindigt die oproep zonder antwoord van diegene, dan roept de oproep van het blok diegene zelf op. Een oproep noemt hoogstens 100 personen, teams en roosters. Zie [Hoe iedere persoon wordt bereikt](/docs/on-call/escalation-rules#hoe-iedere-persoon-wordt-bereikt).
 
 Een oproep zonder bereikbaarheidsbeleid erachter staat tussen de uitvoeringen van het beleid als **Directe oproep**: in de bereikbaarheidslogboeken van het incident of de waarschuwing, in de feed en het Slack- of Microsoft Teams-kanaal daarvan, en in de logboeken van elke opgeroepen persoon. Hij blijft 30 minuten open, en daarna zolang er nog oproepen uitgaan. Heeft tegen die tijd niemand bevestigd, dan eindigt hij zonder iemand anders op te roepen.
 
@@ -280,11 +280,11 @@ Voer een paar regels JavaScript uit als de andere blokken niet kunnen wat je nod
 | **JavaScript-code** | Je code. Wat die met `return` teruggeeft, wordt de **Waarde** van het blok. Ze kan `await` gebruiken.                                |
 | **Argumenten**       | Een JSON-object met waarden voor de code, die ze leest als `args`. Zet hier variabelen en waarden uit eerdere blokken in; de code zelf kan ze niet lezen. |
 
-```json title="Arguments"
+```json title="Argumenten"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Voer een paar regels JavaScript uit en neem dan **Ja** of **Nee**, afhankelijk v
 | **JavaScript-code** | Je code. `return true` neemt **Ja**. Om ook waarden door te geven, geef je een object terug met `proceed: true`, de waarden en een `reason`. |
 | **Argumenten**       | Een JSON-object met waarden voor de code, die ze leest als `args`, zoals bij **Eigen JavaScript uitvoeren**. |
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Voeg **Bestanden uit Markdown ophalen** toe na de trigger. Zet **Recordtype** op
 
 Voeg **Eigen JavaScript uitvoeren** toe aan zijn uitgang **Succes**, met deze **Argumenten**:
 
-```json title="Arguments"
+```json title="Argumenten"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Voeg **Eigen JavaScript uitvoeren** toe aan zijn uitgang **Succes**, met deze **
 
 De code laat elk adres van een afbeelding naar haar bijlage wijzen (`cid:` en haar `contentId`) en voegt de afbeelding ingesloten toe onder hetzelfde ID:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Het kan geen bestanden opsommen en er geen via het ID lezen: het leest alleen wa
 
 Om de bestanden toe te voegen aan de e-mail via Microsoft Graph uit het [voorbeeld hierboven](#voorbeeld-ingesloten-afbeeldingen-in-een-e-mail-via-microsoft-graph), voegt u **Bijlagen uit record ophalen** toe na **Bestanden uit Markdown ophalen**, voegt u `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` toe aan de **Argumenten** van de code en voegt u elk bestand toe met `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="JavaScript-code"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

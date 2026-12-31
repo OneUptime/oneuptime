@@ -114,9 +114,9 @@ describe("scheduled maintenance view page", () => {
       source,
       "const notifyStatusPageSubscribersByDefault: boolean",
     );
-    const heroPostUpdateAt: number = indexOfOrFail(
+    const noteComposerAt: number = indexOfOrFail(
       source,
-      "const heroPostUpdate: HeroPostUpdateControls = useHeroPostUpdate({",
+      "const noteComposer: FeedNoteComposerControls = useFeedNoteComposer({",
     );
     const eventAt: number = indexOfOrFail(
       source,
@@ -124,7 +124,7 @@ describe("scheduled maintenance view page", () => {
     );
 
     expect(loadedFlagAt).toBeLessThan(derivedAt);
-    expect(derivedAt).toBeLessThan(heroPostUpdateAt);
+    expect(derivedAt).toBeLessThan(noteComposerAt);
     expect(indexOfOrFail(source, "if (!isCurrentEventLoaded) {")).toBeLessThan(
       eventAt,
     );
@@ -150,17 +150,18 @@ describe("scheduled maintenance view page", () => {
     expect(changeState).not.toContain("notifyStatusPageSubscribersByDefault");
   });
 
-  test("passes the default to the scheduled maintenance feed", () => {
+  test("builds the note its feed writes from that default", () => {
+    expect(source).toContain(
+      "publicNoteKind: getScheduledMaintenancePublicNoteKind({ scheduledMaintenanceId: modelId, isNotifyingByDefault: notifyStatusPageSubscribersByDefault, }), privateNoteKind: getScheduledMaintenancePrivateNoteKind({ scheduledMaintenanceId: modelId, }),",
+    );
+
     const feed: string = extract(
       source,
       /<ScheduledMaintenanceFeedElement [\s\S]*?\/>/,
     );
 
-    expect(feed).not.toBe("");
     expect(feed).toContain("scheduledMaintenanceId={modelId}");
-    expect(feed).toMatch(
-      /notifyStatusPageSubscribersByDefault=\{ ?notifyStatusPageSubscribersByDefault ?\}/,
-    );
+    expect(feed).toContain("noteComposer={noteComposer.composer}");
   });
 });
 
@@ -331,11 +332,6 @@ describe("scheduled maintenance change state public note", () => {
   });
 });
 
-/*
- * The feed's "Add Public Note" is the Public Notes tab's composer in a
- * dialog, given the event's public note kind built from the default the
- * overview page loaded.
- */
 describe("scheduled maintenance feed public note", () => {
   const source: string = readSource(
     "Components",
@@ -349,19 +345,9 @@ describe("scheduled maintenance feed public note", () => {
     "ScheduledMaintenanceNoteKinds.ts",
   );
 
-  test("takes the default from an optional prop that falls back to notifying", () => {
-    expect(source).toContain(
-      "notifyStatusPageSubscribersByDefault?: boolean | undefined;",
-    );
-    expect(source).toContain(
-      "const notifySubscribersByDefault: boolean = props.notifyStatusPageSubscribersByDefault ?? true;",
-    );
-  });
-
-  test("builds the dialog's public note from the event's kind, with that default", () => {
-    expect(source).toContain(
-      'const noteActions: FeedNoteActions = useFeedNoteActions({ keyPrefix: "scheduled-maintenance", publicNoteKind: getScheduledMaintenancePublicNoteKind({ scheduledMaintenanceId: props.scheduledMaintenanceId, isNotifyingByDefault: notifySubscribersByDefault, }), privateNoteKind: getScheduledMaintenancePrivateNoteKind({ scheduledMaintenanceId: props.scheduledMaintenanceId, }),',
-    );
+  test("draws the page's composer, and asks nothing of the default itself", () => {
+    expect(source).toContain("composer={props.noteComposer}");
+    expect(source).not.toContain("notifyStatusPageSubscribersByDefault");
   });
 
   test("explains an unticked default with the event's own description", () => {

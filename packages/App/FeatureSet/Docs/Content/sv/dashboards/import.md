@@ -33,25 +33,27 @@ flowchart TB
 :::steps
 ### Öppna importen av instrumentpaneler
 
-Öppna **Produkter → Instrumentpaneler** och sedan **Fler alternativ → Import from Grafana or Datadog**.
+Öppna **Produkter → Instrumentpaneler** och sedan **Fler alternativ → Importera från Grafana eller Datadog**.
 
 ### Klistra in instrumentpanelen
 
-Kopiera JSON-modellen från instrumentpanelens inställningar i Grafana. Exportera instrumentpanelens JSON i Datadog. Klistra in den, eller välj **Upload a File**, och välj sedan **Förhandsgranskning**.
+Kopiera JSON-modellen från instrumentpanelens inställningar i Grafana. Exportera instrumentpanelens JSON i Datadog. Klistra in den, eller välj **Ladda upp en fil**, och välj sedan **Förhandsgranskning**.
 
 ### Skapa instrumentpanelen
 
 Kontrollera vad varje panel och varje variabel blir, ge instrumentpanelen ett namn och välj **Skapa instrumentpanel**. Den nya instrumentpanelen öppnas.
 :::
 
-PromQL från Grafana behålls som det är skrivet: OneUptime fyller i `$__interval`, `$__rate_interval` och `$__range` som Grafana gör, och en variabel på All matchar alla värden. En Datadog-fråga blir PromQL över de mätvärden som Datadog Agent har skickat: `avg:system.cpu.user{host:web-1}` läser `system_cpu_user{resource_host_name="web-1"}`, och `.as_count()` gör om en räkning som Agent skickade som en takt per sekund till antalet som räknades i varje intervall. En Datadog-widget som listar loggar blir en **Loggström**, och en tidsserie som räknar dem ett **Loggdiagram**, båda över de loggar som Datadog Agent har skickat och filtrerade med Datadogs sökning.
+PromQL från Grafana behålls som det är skrivet: OneUptime fyller i `$__interval`, `$__rate_interval` och `$__range` som Grafana gör, och en variabel på All matchar alla värden. Från 19.1.0 följer `$__rate_interval` hur ofta ett mätvärde skickas, vilket Grafana måste få veta: den ser minst en minut tillbaka för ett mätvärde som skickas var 15:e sekund, och minst fyra minuter för ett som skickas en gång i minuten.
+
+En Datadog-fråga blir PromQL över de mätvärden som Datadog Agent har skickat: `avg:system.cpu.user{host:web-1}` läser `system_cpu_user{resource_host_name="web-1"}`, och `.as_count()` gör om en räkning som Agent skickade som en takt per sekund till antalet som räknades i varje intervall. En Datadog-widget som listar loggar blir en **Loggström**, och en tidsserie som räknar dem ett **Loggdiagram**, båda över de loggar som Datadog Agent har skickat och filtrerade med Datadogs sökning.
 
 ## Importera larmregler
 
 :::steps
 ### Öppna larmimporten
 
-Öppna **Produkter → Monitorer** och sedan **Fler alternativ → Import Alerts**.
+Öppna **Produkter → Monitorer** och sedan **Fler alternativ → Importera larm**.
 
 ### Klistra in reglerna
 
@@ -59,10 +61,10 @@ Klistra in en Prometheus-regelfil eller en PrometheusRule-resurs, Grafanas expor
 
 ### Skapa monitorerna
 
-Avmarkera de regler du inte vill ha, välj under **When a rule fires** vad en regel som utlöses öppnar, och välj **Skapa monitorer**.
+Avmarkera de regler du inte vill ha, välj under **När en regel utlöses** vad en regel som utlöses öppnar, och välj **Skapa monitorer**.
 :::
 
-Varje regel blir en Metrics-monitor med en PromQL-fråga, regelns villkor och dess tidsfönster. Den öppnar ett larm, eller en incident, för varje serie som går över gränsen och löser det när serien återhämtar sig. Titel och beskrivning kommer från regelns sammanfattning eller meddelande, med seriens etiketter ifyllda.
+Varje regel blir en Metrics-monitor med en PromQL-fråga, regelns villkor och dess tidsfönster. Den öppnar ett larm, eller en incident, för varje serie som går över gränsen och löser det när serien återhämtar sig. Titel och beskrivning kommer från regelns sammanfattning eller meddelande, med seriens etiketter ifyllda. I en Grafana-regel blir `$__rate_interval` till `240s`, vilket räcker för ett mätvärde som skickas en gång i minuten.
 
 En avvikelse- eller prognosmonitor från Datadog blir en Metrics-monitor med OneUptimes villkor för avvikelser eller prognoser, och en loggmonitor från Datadog en Logs-monitor som räknar de loggar som dess sökning matchar.
 
@@ -70,15 +72,15 @@ En avvikelse- eller prognosmonitor från Datadog blir en Metrics-monitor med One
 
 | Status | Vad den betyder |
 | --- | --- |
-| **Converted exactly** | Den läser samma data och visar dem på samma sätt. |
-| **Converted approximately** | Den skapas, och dess anteckningar säger vad som skiljer sig. |
-| **Not converted** | Inget skapas för den, och dess anteckningar säger varför. |
+| **Exakt konverterad** | Den läser samma data och visar dem på samma sätt. |
+| **Ungefärligt konverterad** | Den skapas, och dess anteckningar säger vad som skiljer sig. |
+| **Inte konverterad** | Inget skapas för den, och dess anteckningar säger varför. |
 
 Inspelningsregler, larmregler från Prometheus och Grafana över loggar, Datadog-widgetar som läser traces eller händelser, Datadogs monitorer för extremvärden och förändringar och dess monitorer för allt utom mätvärden och loggar konverteras inte.
 
 ## Konvertera en fråga med OneUptime AI
 
-En fråga som ingen regel konverterar visar **Convert with OneUptime AI**, som kräver att AI är påslaget för projektet. Bara den frågan, med namnen på instrumentpanelens variabler, skickas till projektets [LLM-leverantör](/docs/ai/llm-provider). Svaret kontrolleras som vilken fråga som helst och visas för dig: välj **Use This Query** för att använda det. Inget skapas förrän du skapar instrumentpanelen eller monitorerna.
+En fråga som ingen regel konverterar visar **Konvertera med OneUptime AI**, som kräver att AI är påslaget för projektet. Bara den frågan, med namnen på instrumentpanelens variabler, skickas till projektets [LLM-leverantör](/docs/ai/llm-provider). Svaret kontrolleras som vilken fråga som helst och visas för dig: välj **Använd den här frågan** för att använda det. Inget skapas förrän du skapar instrumentpanelen eller monitorerna.
 
 ## Nästa steg
 

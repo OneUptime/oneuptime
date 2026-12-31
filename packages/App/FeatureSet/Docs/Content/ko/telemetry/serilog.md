@@ -43,7 +43,7 @@ flowchart TB
 
 새 키는 자체 페이지에서 열립니다. 키의 **시크릿 키**를 복사하세요. 이것이 아래 예시의 `YOUR_TELEMETRY_INGESTION_TOKEN`입니다.
 
-![시크릿 키가 표시된 텔레메트리 수집 키 페이지](/docs/static/images/TelemetryIngestionKeyView.png)
+![새 키의 페이지, ‘시크릿 키’ 아래의 ‘표시하려면 클릭’ 강조 표시됨](screen:ingestion-key-server)
 :::
 
 ## OneUptime에서 필요한 것

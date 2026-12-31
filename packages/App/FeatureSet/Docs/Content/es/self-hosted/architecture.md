@@ -55,7 +55,7 @@ flowchart TB
 | Critical worker | Parte de `app` | `criticalWorker` (activado a partir del perfil de escala medium) | Los avisos de guardia y sus escalados, los resultados de las sondas, las evaluaciones de los monitores de telemetría y el seguimiento de los incidentes nuevos, en sus propios pods, para que una avalancha de telemetría no pueda ralentizarlos. |
 | Telemetry writer | Parte de `app` | `telemetryWriter` (desactivado por defecto) | Un nivel de tamaño fijo que hace cada inserción en ClickHouse, para que las inserciones se mantengan acotadas por mucho que escalen los workers. |
 | Sonda | `probe-1` | `probes` | Ejecuta las comprobaciones de los monitores y devuelve los resultados. Cada sonda incluida es una sonda global que pueden usar todos los proyectos. |
-| Browser runner | `browser-runner` | `browserRunner` of each of `probes` | The browsers a probe runs its synthetic monitors in, beside the probe. Only that probe reaches it. |
+| Browser runner | `browser-runner` | `browserRunner` de cada una de `probes` | Los navegadores en los que una sonda ejecuta sus monitores sintéticos, junto a la sonda. Solo esa sonda llega a él. |
 | Runner global | `global-runner` | `globalRunner` | Un [Runner global](/docs/runbooks/agents#runners-globales): ejecuta los pasos JavaScript de todos los proyectos que no eligen un Runner propio, cada uno en un sandbox que solo llega a internet, y las correcciones de código de OneUptime AI en cada repositorio de código que no elige ninguno. Tiene su propia clave y nada más del servidor. Los pasos Bash, SSH y kubectl se ejecutan en [Runners](/docs/runbooks/agents) que instalas donde deban ejecutarse. |
 | PostgreSQL | `postgres` | `postgresql`, o `postgresOperator.cnpg` | Proyectos, monitores, incidentes, usuarios y todos los demás ajustes y estados. Las colas de los trabajos en segundo plano. |
 | ClickHouse | `clickhouse` | `clickhouse`, o `clickhouseOperator.altinity` | Logs, métricas, trazas, excepciones, perfiles y logs de monitores. |
@@ -173,12 +173,13 @@ Para llevar todas las partes a una misma versión y a los mismos ajustes:
 
 ## Conexiones que salen de tu red
 
-Se hacen cuatro conexiones a menos que cambies un ajuste:
+Se hacen cinco conexiones a menos que cambies un ajuste:
 
 - Una vez al día, la aplicación pregunta a la API de GitHub (`api.github.com`) si hay una versión más reciente. También lee los avisos de seguridad que ha publicado OneUptime, para que tus administradores maestros sepan cuándo alguno afecta a la versión que ejecutas ([Comprobaciones de actualizaciones y seguridad](/docs/self-hosted/update-checks)). Para desactivarlo, establece `updateCheck.disabled: true` en el chart de Helm, o `DISABLE_UPDATE_CHECK=true` en `config.env` con Docker Compose.
 - Una vez al día, la aplicación comunica a `oneuptime.com` la dirección de tu instalación y la versión que ejecuta, para que OneUptime sepa qué instalaciones siguen ejecutando una versión con un problema de seguridad. No se envía nada sobre tus usuarios, proyectos o datos de monitorización. Para desactivarlo, establece `instanceCheckIn.disabled: true` en el chart de Helm, o `DISABLE_INSTANCE_CHECK_IN=true` en `config.env` con Docker Compose.
 - Registrarse con «Notificarme sobre parches de seguridad y nuevas versiones» marcado, como está al principio, envía a `oneuptime.com` el nombre y el correo de la persona, la empresa y el teléfono que haya indicado, y la dirección y la versión de tu instalación. Desmárcalo en una red sin acceso a internet. Con la llamada diaria de arriba desactivada, el formulario ya no lo ofrece y no se envía nada.
 - En Kubernetes, las sondas recurren a los resolutores públicos `8.8.8.8` y `1.1.1.1` después del DNS de tu propio clúster. Establece `dnsConfig.nameservers` en `[]` para que todas las consultas se queden en tu propio DNS.
+- Cada sonda pregunta a google.com, facebook.com, microsoft.com, youtube.com y apple.com si sigue llegando a internet: al arrancar, cada diez minutos y tras una comprobación fallida de una dirección pública ([Cuando una sonda pierde su acceso a internet](/docs/probe/custom-probe#cuando-una-sonda-pierde-su-acceso-a-internet)). Para desactivarlo, establece `probes.<name>.internetAccessCheckEnabled: false` en el chart de Helm, o `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` en `config.env` con Docker Compose.
 
 Todo lo demás solo se conecta hacia fuera cuando lo activas, y cada conexión tiene una página que indica las direcciones exactas que hay que permitir:
 
@@ -186,11 +187,12 @@ Todo lo demás solo se conecta hacia fuera cuando lo activas, y cada conexión t
 | --- | --- | --- |
 | Correo (SMTP, o la API de SendGrid) | Notificaciones e invitaciones | [SMTP](/docs/emails/smtp) |
 | Twilio | SMS y llamadas telefónicas | [Integración con Twilio](/docs/self-hosted/twilio-integration) |
-| El relé de push de OneUptime, o Expo | Notificaciones push móviles | [Notificaciones push](/docs/self-hosted/push-notifications) |
+| El relé de push de OneUptime, Expo o el servidor de push de un teléfono sin Google | Notificaciones push móviles | [Notificaciones push](/docs/self-hosted/push-notifications) |
 | Slack y Microsoft Teams | Notificaciones y acciones en el espacio de trabajo | [Integración con Slack](/docs/self-hosted/slack-integration) |
 | Un proveedor de LLM, como OpenAI, Anthropic, Microsoft Foundry o un modelo que ejecutas tú mismo | OneUptime AI | [Proveedores de LLM](/docs/ai/llm-provider) |
 | `oneuptime.com` | Activar una licencia Enterprise en línea | [Edición Enterprise](/docs/self-hosted/enterprise) |
 | Let's Encrypt | Certificados que OneUptime pide por su cuenta: para la dirección de tu instalación con `PROVISION_SSL=true` (`ssl.provision` en el chart de Helm) y para los dominios propios de las páginas de estado | [Certificados de páginas de estado](/docs/status-pages/branding-and-domains#certificados-ssl) |
+| El emisor de un certificado, en la dirección que el certificado indica | Preguntar si ha revocado el certificado de una dirección `https` que comprueba uno de tus monitores | [Monitor de certificado SSL](/docs/monitor/ssl-certificate-monitor) |
 | Actualizaciones de firmas de ClamAV, desde `database.clamav.net` | Análisis de malware de los archivos que envían las personas, cuando activas el ClamAV incluido con OneUptime | [Análisis de malware](/docs/forms/sharing-and-security#análisis-de-malware) |
 | La URL de latido que definas, como la de un monitor de solicitudes entrantes en OneUptime Cloud | Avisar a alguien fuera de OneUptime cuando OneUptime, sus bases de datos o sus workers se detienen | [Vigilar OneUptime desde fuera](/docs/installation/docker-compose#vigilar-oneuptime-desde-fuera) |
 

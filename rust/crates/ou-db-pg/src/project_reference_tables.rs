@@ -90,7 +90,7 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
             },
         ],
         checked_by_service: &[],
-        json_columns: &[],
+        json_columns: &["aiRunId"],
     },
     ProjectReferenceTable {
         table: "AIPostmortemRule",
@@ -1168,6 +1168,19 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 target: "Label",
             },
         ],
+        checked_by_service: &[],
+        json_columns: &[],
+    },
+    ProjectReferenceTable {
+        table: "AlertState",
+        checks_server_writes: true,
+        columns: &[ReferenceColumn {
+            column: "onlyForLabels",
+            id_column: None,
+            is_list: true,
+            model_name: "Only for Labels",
+            target: "Label",
+        }],
         checked_by_service: &[],
         json_columns: &[],
     },
@@ -5518,6 +5531,19 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
         json_columns: &[],
     },
     ProjectReferenceTable {
+        table: "IncidentState",
+        checks_server_writes: true,
+        columns: &[ReferenceColumn {
+            column: "onlyForLabels",
+            id_column: None,
+            is_list: true,
+            model_name: "Only for Labels",
+            target: "Label",
+        }],
+        checked_by_service: &[],
+        json_columns: &[],
+    },
+    ProjectReferenceTable {
         table: "IncidentStateTimeline",
         checks_server_writes: true,
         columns: &[
@@ -6518,6 +6544,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 is_list: false,
                 model_name: "Network Device",
                 target: "NetworkDevice",
+            },
+            ReferenceColumn {
+                column: "site",
+                id_column: Some("siteId"),
+                is_list: false,
+                model_name: "Network Site",
+                target: "NetworkSite",
             },
             ReferenceColumn {
                 column: "networkAlertPolicy",
@@ -7878,7 +7911,12 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
             target: "User",
         }],
         checked_by_service: &[],
-        json_columns: &[],
+        json_columns: &[
+            "onCallDutyPolicyId",
+            "onCallDutyPolicyEscalationRuleId",
+            "onCallDutyPolicyScheduleId",
+            "teamId",
+        ],
     },
     ProjectReferenceTable {
         table: "OnCallDutyPolicyUserOverride",
@@ -7890,6 +7928,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 is_list: false,
                 model_name: "On-Call Policy",
                 target: "OnCallDutyPolicy",
+            },
+            ReferenceColumn {
+                column: "onCallDutyPolicySchedule",
+                id_column: Some("onCallDutyPolicyScheduleId"),
+                is_list: false,
+                model_name: "On-Call Schedule",
+                target: "OnCallDutyPolicySchedule",
             },
             ReferenceColumn {
                 column: "overrideUser",
@@ -10522,6 +10567,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 model_name: "Downtime Monitor Statuses",
                 target: "MonitorStatus",
             },
+            ReferenceColumn {
+                column: "serviceHoursHolidayCalendar",
+                id_column: Some("serviceHoursHolidayCalendarId"),
+                is_list: false,
+                model_name: "Service Hours Holiday Calendar",
+                target: "HolidayCalendar",
+            },
         ],
         checked_by_service: &[],
         json_columns: &[],
@@ -11018,6 +11070,13 @@ pub(crate) static PROJECT_REFERENCE_TABLES: &[ProjectReferenceTable] = &[
                 is_list: true,
                 model_name: "Forms",
                 target: "Form",
+            },
+            ReferenceColumn {
+                column: "serviceHoursHolidayCalendar",
+                id_column: Some("serviceHoursHolidayCalendarId"),
+                is_list: false,
+                model_name: "Service Hours Holiday Calendar",
+                target: "HolidayCalendar",
             },
         ],
         checked_by_service: &[],

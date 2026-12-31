@@ -5,6 +5,7 @@ import {
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardTextComponent from "../../../Types/Dashboard/DashboardComponents/DashboardTextComponent";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
@@ -39,8 +40,7 @@ export default class DashboardTextComponentUtil extends DashboardBaseComponentUt
         isMarkdown: false,
       },
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 1,
-      minWidthInDashboardUnits: 3,
+      ...getWidgetMinimumSize(DashboardComponentType.Text),
     };
   }
 

@@ -1313,6 +1313,8 @@ async fn provider_of(
                 sign_out_of_identity_provider: false,
                 issuer_url: "https://idp.example.com".to_string(),
                 public_certificate_pem: "certificate".to_string(),
+                signature_method: None,
+                digest_method: None,
                 default_team_ids: Vec::new(),
                 disable_sign_up_with_sso: false,
                 global_attachments: Vec::new(),
@@ -1426,7 +1428,11 @@ async fn confirming_an_authenticator_clears_its_setup_url() -> TestResult {
     .bind(&app_id)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(before, setup_url);
+    // Kept encrypted, and read as it was given.
+    assert!(!before.contains("JBSWY3DPEHPK3PXP"), "{before}");
+    let read = store.list_totp_authenticators(ADA).await?;
+    let read = read.iter().find(|app| app.id == app_id).ok_or("no app")?;
+    assert_eq!(read.otp_url, setup_url);
 
     // Updating the existing row to verified clears twoFactorOtpUrl even if caller left otp_url set.
     store

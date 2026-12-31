@@ -193,3 +193,198 @@ async fn a_vcenter_whose_objects_come_in_several_requests_is_counted_whole_in_an
     }
     Ok(())
 }
+
+const HOST_ALARMS: &str = "vcenter.host.alarm.count";
+const DATASTORE_ALARMS: &str = "vcenter.datastore.alarm.count";
+const RED: &[(&str, &str)] = &[("vcenter.alarm.state", "red")];
+const YELLOW: &[(&str, &str)] = &[("vcenter.alarm.state", "yellow")];
+
+const PROBLEMS: &str = r#"SELECT "externalId", "criticalProblemCount", "warningProblemCount", "problems"
+    FROM "VMwareResource" WHERE "projectId" = $1 ORDER BY "externalId""#;
+
+/// The VMware agent (0.167.2) is told how many alarms a host and a datastore have, none of them
+/// too, and never which (#21623).
+#[tokio::test]
+async fn an_agent_tells_how_many_alarms_a_host_and_a_datastore_have() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    h.metrics(vec![
+        object(
+            &[("vcenter.host.name", "esx1")],
+            &[
+                ("vcenter.host.cpu.utilization", 12.5, &[]),
+                (HOST_ALARMS, 1.0, RED),
+                (HOST_ALARMS, 2.0, YELLOW),
+            ],
+        ),
+        object(
+            &[("vcenter.host.name", "esx2")],
+            &[(HOST_ALARMS, 0.0, RED), (HOST_ALARMS, 0.0, YELLOW)],
+        ),
+        object(
+            &[("vcenter.datastore.name", "ds1")],
+            &[
+                (DATASTORE_ALARMS, 0.0, RED),
+                (DATASTORE_ALARMS, 1.0, YELLOW),
+            ],
+        ),
+    ])
+    .await?;
+    assert_eq!(
+        json!(h.rows(PROBLEMS).await?),
+        json!([
+            { "externalId": "datastore/DC1/ds1",
+              "criticalProblemCount": 0, "warningProblemCount": 1, "problems": null },
+            { "externalId": "host/DC1/esx1",
+              "criticalProblemCount": 1, "warningProblemCount": 2, "problems": null },
+            { "externalId": "host/DC1/esx2",
+              "criticalProblemCount": 0, "warningProblemCount": 0, "problems": null },
+        ])
+    );
+    Ok(())
+}
+
+/// A probe tells each problem by its name. One that is over is gone with the next report, and so
+/// is all of it when an agent or a probe from before takes the vCenter over: what is no longer
+/// told is not what is so (#21623).
+#[tokio::test]
+async fn a_probe_names_what_is_wrong_until_it_is_over() -> TestResult {
+    let mut h = ou_testkit::or_skip!(harness().await?);
+    let host = [("vcenter.host.name", "esx1")];
+    let machine = [("vcenter.vm.id", "vm-uuid-1"), ("vcenter.vm.name", "web")];
+    let cpu: Reading<'_> = ("vcenter.vm.cpu.usage", 500.0, &[]);
+    let power = [
+        ("vcenter.problem.type", "alarm"),
+        ("vcenter.problem.severity", "critical"),
+        ("vcenter.problem.name", "Host connection and power state"),
+        (
+            "vcenter.problem.system_name",
+            "alarm.HostConnectionStateAlarm",
+        ),
+        ("vcenter.problem.started_at", "2026-12-29T08:15:00Z"),
+        ("vcenter.problem.acknowledged", "true"),
+    ];
+    let ssh = [
+        ("vcenter.problem.type", "configuration-issue"),
+        ("vcenter.problem.severity", "warning"),
+        ("vcenter.problem.name", "SSH for the host has been enabled"),
+    ];
+    let consolidation = [
+        ("vcenter.problem.type", "alarm"),
+        ("vcenter.problem.severity", "critical"),
+        (
+            "vcenter.problem.name",
+            "Virtual machine Consolidation Needed status",
+        ),
+        ("vcenter.problem.started_at", "2026-12-29T06:00:00.5Z"),
+        ("vcenter.problem.acknowledged", "false"),
+    ];
+    // What is no severity, no kind or no name says nothing, and neither does a 0.
+    let unknown = [
+        ("vcenter.problem.type", "alarm"),
+        ("vcenter.problem.severity", "purple"),
+        ("vcenter.problem.name", "Paint"),
+    ];
+    h.metrics(vec![
+        object(
+            &host,
+            &[
+                ("vcenter.host.problem", 1.0, &ssh),
+                (HOST_ALARMS, 1.0, RED),
+                (HOST_ALARMS, 0.0, YELLOW),
+                ("vcenter.host.problem", 1.0, &power),
+                ("vcenter.host.problem", 1.0, &unknown),
+                ("vcenter.host.problem", 0.0, &consolidation),
+            ],
+        ),
+        object(
+            &machine,
+            &[cpu, ("vcenter.vm.problem", 1.0, &consolidation)],
+        ),
+    ])
+    .await?;
+    let told = h.rows(PROBLEMS).await?;
+    assert_eq!(
+        json!(told),
+        json!([
+            { "externalId": "host/DC1/esx1",
+              "criticalProblemCount": 1, "warningProblemCount": 1, "problems": [
+                { "type": "alarm", "severity": "critical",
+                  "name": "Host connection and power state",
+                  "startedAt": "2026-12-29T08:15:00.000Z", "isAcknowledged": true,
+                  "systemName": "alarm.HostConnectionStateAlarm" },
+                { "type": "configuration-issue", "severity": "warning",
+                  "name": "SSH for the host has been enabled",
+                  "startedAt": null, "isAcknowledged": false, "systemName": null },
+              ] },
+            { "externalId": "vm/vm-uuid-1",
+              "criticalProblemCount": 1, "warningProblemCount": 0, "problems": [
+                { "type": "alarm", "severity": "critical",
+                  "name": "Virtual machine Consolidation Needed status",
+                  "startedAt": "2026-12-29T06:00:00.500Z", "isAcknowledged": false,
+                  "systemName": null },
+              ] },
+        ])
+    );
+
+    // The next report: the host has none, and of a machine without one the probe says nothing.
+    h.restart()?;
+    h.metrics(vec![
+        object(
+            &host,
+            &[(HOST_ALARMS, 0.0, RED), (HOST_ALARMS, 0.0, YELLOW)],
+        ),
+        object(&machine, &[cpu]),
+    ])
+    .await?;
+    assert_eq!(
+        json!(h.rows(PROBLEMS).await?),
+        json!([
+            { "externalId": "host/DC1/esx1",
+              "criticalProblemCount": 0, "warningProblemCount": 0, "problems": null },
+            { "externalId": "vm/vm-uuid-1",
+              "criticalProblemCount": null, "warningProblemCount": null, "problems": null },
+        ])
+    );
+
+    // An agent from before collects the vCenter now: it knows nothing of alarms.
+    h.restart()?;
+    h.metrics(vec![object(
+        &host,
+        &[("vcenter.host.cpu.utilization", 12.5, &[])],
+    )])
+    .await?;
+    let told = h.rows(PROBLEMS).await?;
+    says(
+        &told[0],
+        &json!({ "criticalProblemCount": null, "warningProblemCount": null, "problems": null }),
+    );
+    Ok(())
+}
+
+/// The parts of one report that come in two requests are one report: the second keeps what the
+/// first said (#21623).
+#[tokio::test]
+async fn the_second_part_of_a_report_keeps_the_problems_of_the_first() -> TestResult {
+    let mut h = ou_testkit::or_skip!(harness().await?);
+    let at = Utc::now();
+    let part = |readings: &[Reading<'_>]| {
+        resource_metrics(
+            &[VCENTER, DATACENTER, ("vcenter.host.name", "esx1")],
+            readings,
+            at,
+        )
+    };
+    h.metrics(vec![part(&[
+        (HOST_ALARMS, 1.0, RED),
+        (HOST_ALARMS, 0.0, YELLOW),
+    ])])
+    .await?;
+    h.restart()?;
+    h.metrics(vec![part(&[("vcenter.host.cpu.utilization", 12.5, &[])])])
+        .await?;
+    says(
+        &h.row(PROBLEMS).await?,
+        &json!({ "criticalProblemCount": 1, "warningProblemCount": 0 }),
+    );
+    Ok(())
+}

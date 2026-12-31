@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 2455
+    "untranslated": 2172
   },
   "sameAsEnglish": [
     "\"/health\"",
@@ -62,6 +61,7 @@
     "Airbyte",
     "Alabama",
     "Alarm",
+    "Alarm: {{name}}",
     "Alaska",
     "Alias",
     "Amazon EKS",
@@ -213,6 +213,7 @@
     "Definition",
     "Delaware",
     "Delta",
+    "Deployment",
     "DeploymentConfigs",
     "Deployments",
     "Desktop",
@@ -525,6 +526,7 @@
     "Pakistan",
     "Palau",
     "Panama",
+    "Panels",
     "Panics",
     "Paraguay",
     "Passkey",
@@ -757,7 +759,6 @@
     "Undersized PGs",
     "Undersized Placement Groups",
     "Unisphere",
-    "Up",
     "Up & In",
     "Up & Out",
     "Up + In",
@@ -971,6 +972,7 @@
     "{{count}} VMs",
     "{{count}} live",
     "{{count}} ms",
+    "{{count}} offline",
     "{{count}} s",
     "{{count}} vCPU",
     "{{count}} vCPUs",

@@ -41,7 +41,7 @@ Fluentd रिकॉर्ड को JSON के बैच में भेज�
 
 नई कुंजी अपने पेज पर खुलती है। उसकी **सीक्रेट कुंजी** कॉपी करें: यही नीचे की कॉन्फ़िगरेशन में `YOUR_SERVICE_TOKEN` है।
 
-![टेलीमेट्री इंजेशन कुंजी का पेज, जिसमें उसकी सीक्रेट कुंजी दिख रही है](/docs/static/images/TelemetryIngestionKeyView.png)
+![नई कुंजी का पेज, "सीक्रेट कुंजी" के नीचे "दिखाने के लिए क्लिक करें" घेरा हुआ](screen:ingestion-key-server)
 :::
 
 ## Fluentd कॉन्फ़िगर करें
@@ -190,7 +190,7 @@ Fluentd सर्विस को रीस्टार्ट करें, त�
 
 `bind 0.0.0.0` के साथ और `<security>` सेक्शन के बिना, जो कोई भी पोर्ट `24224` तक पहुँच सकता है, वह आपकी इंजेशन कुंजी से OneUptime को लॉग भेज सकता है। दूसरे होस्ट पर चल रहे Fluentd या Fluent Bit से रिकॉर्ड लेने के लिए, हर पते पर सुनें, हर भेजने वाले से एक साझा कुंजी माँगें, और TLS इस्तेमाल करें। पूरे उदाहरण के `<source>` सेक्शन की जगह यह रखें:
 
-```text title="fluentd.conf on this host"
+```text title="इस होस्ट पर fluentd.conf"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd सर्विस को रीस्टार्ट करें, त�
 
 `cert_path` और `private_key_path` इस होस्ट के नाम, यहाँ `fluentd.example.com`, का एक सर्टिफ़िकेट और उसकी कुंजी हैं, जिन्हें Fluentd का यूज़र पढ़ सके। कुंजी पर पासफ़्रेज़ न होने पर Fluentd चेतावनी देता है; `private_key_passphrase` एक पासफ़्रेज़ सेट करता है। `YOUR_SHARED_KEY` की जगह एक लंबा रैंडम सीक्रेट रखें, जैसे `openssl rand -base64 32` से बना एक, और हर भेजने वाले को वही दें:
 
-```text title="fluentd.conf on each sender"
+```text title="हर भेजने वाले पर fluentd.conf"
 <match **>
   @type forward
   transport tls

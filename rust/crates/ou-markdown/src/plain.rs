@@ -31,6 +31,8 @@ pub fn convert_to_plain_text(markdown: &str) -> String {
             Event::Text(words) | Event::Code(words) => out.push_str(&words),
             Event::Html(html) => out.push_str(&without_tags(&html)),
             Event::SoftBreak | Event::HardBreak => out.push('\n'),
+            // A list within an item starts a line of its own.
+            Event::Start(Tag::List(_)) => end_block(&mut out, false),
             Event::Start(Tag::TableRow | Tag::TableHead) => in_cell_row = false,
             Event::Start(Tag::TableCell) => {
                 if in_cell_row {
@@ -128,7 +130,7 @@ pub fn links_as_labels(text: &str) -> String {
 }
 
 /// A block of HTML's text: each `<...>` tag left out, what lies between kept.
-fn without_tags(html: &str) -> String {
+pub(crate) fn without_tags(html: &str) -> String {
     let mut text = String::with_capacity(html.len());
     let mut in_tag = false;
     for ch in html.chars() {
@@ -176,6 +178,10 @@ mod tests {
             "Root cause\n\nA bad deploy."
         );
         assert_eq!(convert_to_plain_text("- one\n- two"), "one\ntwo");
+        assert_eq!(
+            convert_to_plain_text("Steps:\n- one\n  1. two\n     - three\n- four"),
+            "Steps:\n\none\ntwo\nthree\nfour"
+        );
         assert_eq!(convert_to_plain_text("![chart](x.png) up"), "chart up");
     }
 

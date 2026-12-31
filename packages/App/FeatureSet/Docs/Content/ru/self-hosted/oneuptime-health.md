@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже: увеличьте `TELEMETRY_FANIN_MAX_WAIT_MS` и уменьшите `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` в `config.env`, затем выполните `npm start`. Если слияния всё ещё отстают, дайте серверу больше CPU.
+OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже: задайте `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` в `config.env`, затем выполните `npm start`. Тогда вставки идут одна за другой, каждая с тем, что пришло за это время, и новая телеметрия появляется на одну-две секунды позже. Если слияния всё ещё отстают, дайте серверу больше CPU.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже: увеличьте `app.telemetryFanInMaxWaitMs` и уменьшите `app.telemetryFanInMaxConcurrentInserts` (то же самое в `worker` при `worker.enabled`). Дайте ClickHouse больше CPU через `clickhouse.resources`. Затем выполните `helm upgrade`.
+OneUptime уже объединяет вставки телеметрии в пакеты. Сделайте пакеты крупнее и реже, если телеметрию принимает только один под: задайте для `app.telemetryFanInMaxConcurrentInserts` значение `1` (то же самое в `worker` при `worker.enabled`). Тогда вставки идут одна за другой, каждая с тем, что пришло за это время, и новая телеметрия появляется на одну-две секунды позже. Если таких подов несколько, оставьте `4`: ClickHouse сам объединяет их вставки, а меньшее число может дать больше частей. Дайте ClickHouse больше CPU через `clickhouse.resources`. Затем выполните `helm upgrade`.
 :::
 
 ### Диск ClickHouse
@@ -722,17 +722,17 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 
 ### Записи журнала аудита не сохранены
 
-Воркер сохраняет каждую запись журнала аудита в ClickHouse и, если ClickHouse её отклоняет, повторяет попытки около суток. Находка сообщает, сколько записей как минимум всё ещё не сохранено: очередь журнала аудита хранит задания с ними — последние 10 000 заданий, — пока главный администратор не повторит или не отменит их, и больше нигде эти записи не хранятся. Сначала выясните, почему ClickHouse отклоняет вставки, — например, на диске нет места: см. [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#когда-clickhouse-отклоняет-телеметрию). Когда он снова будет их принимать, нажмите **Повторить** под этой находкой на первой странице **Состояние OneUptime** в Admin Dashboard. **Отменить** удаляет их навсегда. См. [Когда записи журнала аудита не удалось сохранить](/docs/self-hosted/architecture#когда-записи-журнала-аудита-не-удалось-сохранить).
+Воркер сохраняет каждую запись журнала аудита в ClickHouse и, если ClickHouse её отклоняет, повторяет попытки около суток. Находка сообщает, сколько записей как минимум всё ещё не сохранено: очередь журнала аудита хранит задания с ними — последние 10 000 заданий, — пока главный администратор не повторит или не отбросит их, и больше нигде эти записи не хранятся. Сначала выясните, почему ClickHouse отклоняет вставки, — например, на диске нет места: см. [Когда ClickHouse отклоняет телеметрию](/docs/self-hosted/clickhouse-disk#когда-clickhouse-отклоняет-телеметрию). Когда он снова будет их принимать, нажмите **Повторить** под этой находкой на первой странице **Состояние OneUptime** в Admin Dashboard. **Отбросить** удаляет их навсегда. См. [Когда записи журнала аудита не удалось сохранить](/docs/self-hosted/architecture#когда-записи-журнала-аудита-не-удалось-сохранить).
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` сообщает, сколько записей не сохранено, пока они не будут сохранены или отменены:
+`npm run doctor` сообщает, сколько записей не сохранено, пока они не будут сохранены или отброшены:
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` сообщает, сколько записей не сохранено, пока они не будут сохранены или отменены:
+`helm test` сообщает, сколько записей не сохранено, пока они не будут сохранены или отброшены:
 
 ```bash
 helm test my-oneuptime --logs
@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 Зонд не может отправлять нативные ICMP-пинги, поэтому мониторы Ping переключаются на запасной способ или завершаются ошибкой. Зонду нужна привилегия `NET_RAW` или `net.ipv4.ping_group_range`, в который входит его пользователь.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+См. [Что нужно зонду для пинга](/docs/probe/custom-probe#что-нужно-зонду-для-пинга).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ npm run logs -- probe-1
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-Чарт даёт своим зондам `NET_RAW` и задаёт для их подов sysctl `net.ipv4.ping_group_range` равным `0 2147483647`, поэтому они пингуют и там, где политика отбирает эту привилегию. Если зонд всё равно не может пинговать, добавьте этот sysctl в `probes.<name>.podSecurityContext.sysctls` в значениях Helm: заданный там список заменяет список чарта.
+Чарт задаёт для подов своих зондов sysctl `net.ipv4.ping_group_range` равным `0 2147483647`, поэтому они пингуют без привилегии `NET_RAW`. Если зонд всё равно не может пинговать, добавьте этот sysctl в `probes.<name>.podSecurityContext.sysctls` в значениях Helm: заданный там список заменяет список чарта.
 :::
 
 ### Синтетический браузер зонда
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 Чарт запускает `browser-runner` в поде каждого зонда. Если в поде нет такого контейнера, значит, `probes.<name>.browserRunner.enabled` в ваших значениях Helm равно `false`: задайте `true`, затем выполните `helm upgrade`. Зонду, который вы запускаете сами, нужен свой: см. [Запуск синтетических мониторов](/docs/probe/custom-probe#запуск-синтетических-мониторов).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Зонд версии ниже 18.8 запускает браузеры сам. Обновите его или дайте ему Chromium и не меньше 512 МиБ `/dev/shm`.
 
 ### Состояние реплик зонда
 
@@ -919,7 +919,7 @@ timedatectl status
 Поды зонда используют часы своего узла. Сравните часы зонда с часами приложения:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 Глобальный зонд имел доступ в интернет, а затем потерял его. При запуске и каждые десять минут он обращается к известным сайтам по HTTPS через свои собственные настройки прокси, и со времени, которое называет находка, не достучался ни до одного из них. Пока он снова не достучится до них, он придерживает результаты своих неудачных проверок публичных адресов, чтобы их мониторы сохраняли свой статус, а не открывали каждый по инциденту, и по-прежнему отправляет результаты проверок частных адресов. Запуск **Протестировать монитор** никогда не придерживается. Восстановите выход зонда в интернет: его правила брандмауэра, прокси (`HTTP_PROXY`, `HTTPS_PROXY`), DNS-резолвер и NAT-шлюз. Зонд, который не достучался до этих сайтов с момента запуска, считается работающим в изолированной сети и отправляет результаты неудачных проверок, как раньше. Зонд, который вы запускаете сами, отправляет их все с `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+Чтобы глобальный зонд без доступа в интернет сообщал о каждой неудачной проверке публичного адреса, а не придерживал её результат, в Docker Compose задайте `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` в `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` для `probe-2`) и выполните `npm start`, а в Kubernetes задайте `probes.<name>.holdResultsWhenOffline: false` в значениях Helm и выполните `helm upgrade`. В сети, намеренно отделённой от интернета, выключите саму проверку там же, с помощью `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` или `probes.<name>.internetAccessCheckEnabled: false`: тогда зонд не обращается ни к одному из этих сайтов, и эта находка для него не появляется.
 
 Журнал зонда показывает, когда он потерял доступ, почему и когда снова получил доступ в интернет:
 
@@ -1364,7 +1364,7 @@ OneUptime проверяет себя изнутри, поэтому не вид
 
 ### Со стороны хоста или кластера
 
-Каждая находка говорит, что нашёл doctor, и как это исправить. Запустите doctor, чтобы увидеть каждую полностью:
+Каждая находка говорит, что нашёл doctor, и как это исправить. Проверка, которую не удалось выполнить, указана под ними, с причиной и тем, что нужно сделать. Если doctor ничего не смог проверить, находка — именно это, с причиной и тем, что ему нужно. Запустите doctor, чтобы увидеть каждую полностью:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Job, завершившийся ошибкой, пишет причину в своём журнале. Пока OneUptime устанавливается или обновляется, запуск, который застал его ещё не готовым, завершается без ошибки, а следующий проверяет снова. Kubernetes удаляет завершившийся ошибкой Job через сутки.
 
 Чтобы остановить его, задайте `doctor.schedule.enabled` значение `false` в ваших значениях Helm и выполните `helm upgrade`. «Состояние OneUptime» перестаёт ждать его отчётов через 7 дней после последнего.
 :::

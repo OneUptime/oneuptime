@@ -89,7 +89,7 @@ resource "oneuptime_monitor_user_owner" "api" {
 }
 ```
 
-`terraform apply` inviterer Alice via e-mail, sådan som en invitation fra dashboardet gør. OneUptime opretter en konto til hende, hvis hun ikke har en. `has_accepted_invitation` forbliver `false`, indtil hun accepterer, og at hun accepterer, er ingen ændring i planen. Den, der allerede er i projektet, kommer straks med i et nyt team.
+`terraform apply` inviterer Alice via e-mail, sådan som en invitation fra dashboardet gør. OneUptime opretter en konto til hende, hvis hun ikke har en. `has_accepted_invitation` forbliver `false`, indtil hun accepterer, og at hun accepterer, er ingen ændring i planen. Den, der allerede er i projektet, kommer straks med i et nyt team, og det gør alle på en selvhostet server, der [tilføjer personer uden invitation](/docs/permissions/inviting-people#tilføj-personer-uden-invitation).
 
 For at sætte en person, som denne konfiguration inviterer, på vagt eller gøre dem til ejer, så henvis til deres medlemskab med `user_id = oneuptime_team_member.<name>.user_id`: Så inviterer Terraform dem, før den navngiver dem andre steder. En adresse, som ingen i projektet har, er en advarsel i planen og en fejl i apply.
 

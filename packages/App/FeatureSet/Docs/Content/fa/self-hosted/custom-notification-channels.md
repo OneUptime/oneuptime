@@ -33,14 +33,14 @@ flowchart TB
 
 1. در Admin Dashboard، **تنظیمات** و سپس **اعلان‌ها** > **کانال‌های سفارشی** را در منوی کناری باز کنید (**اعلان‌ها** در آغاز بسته است) و **Add** را برگزینید.
 2. در گام **Channel**، این‌ها را پر کنید:
-   - **نام**: آنچه افراد در روش‌های اعلان و قواعد آنکال خود می‌بینند، برای نمونه `CorpoApp`.
+   - **نام**: آنچه افراد در روش‌های اعلان و «راه‌های تماس با من» خود می‌بینند، برای نمونه `CorpoApp`.
    - **Webhook URL**: جایی که OneUptime هر فراخوان را به آن می‌فرستد. می‌تواند در شبکهٔ خصوصی شما باشد.
    - **رمز امضا**: OneUptime یکی برایتان می‌سازد. آن را در سرویس خود کپی کنید، که هر درخواست را با آن بررسی می‌کند. با ویرایش کانال می‌توانید دوباره آن را ببینید.
 3. در گام **Delivery**، ذخیره کنید و سپس **ارسال آزمایشی** را برگزینید تا یک [درخواست آزمایشی](#درخواستهای-آزمایشی) به سرویس شما فرستاده شود.
 
-در گام **Delivery**، گزینهٔ **Page everyone through this channel** روشن است. در این حالت OneUptime کانال را به قواعد آنکال همهٔ افراد در هر پروژه، و به قواعد هر کسی که بعداً به پروژه‌ای بپیوندد، می‌افزاید و از آن برای رسیدن به پاسخ‌دهنده‌ای استفاده می‌کند که برای رویداد رخ‌داده قاعده‌ای ندارد. آن را خاموش کنید تا افراد خودشان کانال را به قواعدشان بیفزایند.
+در گام **Delivery**، گزینهٔ **Page everyone through this channel** روشن است. در این حالت OneUptime کانال را به «راه‌های تماس با من» همهٔ افراد در هر پروژه، و به «راه‌های تماس با من» هر کسی که بعداً به پروژه‌ای بپیوندد، می‌افزاید و از آن برای رسیدن به پاسخ‌دهنده‌ای استفاده می‌کند که برای رویداد رخ‌داده گامی ندارد. آن را خاموش کنید تا افراد خودشان کانال را به «راه‌های تماس با من» خود بیفزایند.
 
-افراد کانال را در **تنظیمات کاربر**، سپس **روش‌های اعلان**، سپس **کانال‌های سفارشی** می‌بینند، همراه با دکمهٔ **ارسال آزمایشی**، و در قواعد آنکال خود آن را با نام `Custom Channel: CorpoApp` برمی‌گزینند. لازم نیست چیزی تنظیم کنند: به سرویس شما گفته می‌شود هر فراخوان برای چه کسی است.
+افراد کانال را در **تنظیمات کاربر**، سپس **روش‌های اعلان**، سپس **کانال‌های سفارشی** می‌بینند، همراه با دکمهٔ **ارسال آزمایشی**، و در «راه‌های تماس با من» آن را با نام `Custom Channel: CorpoApp` برمی‌گزینند. لازم نیست چیزی تنظیم کنند: به سرویس شما گفته می‌شود هر فراخوان برای چه کسی است.
 
 برای توقف ارسال بدون تغییر قواعد هیچ‌کس، در منوی ⋯ کانال **غیرفعال کردن** را برگزینید، یا کانال را ویرایش کنید و **روشن** را خاموش کنید؛ **فعال کردن** در همان منو دوباره روشنش می‌کند. فراخوان‌هایی که به آن می‌رفتند، در گزارش آنکال به‌عنوان فرستاده‌نشده ثبت می‌شوند. با فعال کردن آن، کسانی که هنگام خاموش بودنش به پروژه‌ای پیوسته‌اند کانال را می‌گیرند، اگر **Page everyone through this channel** روشن باشد؛ قواعد دیگران همان‌طور که هست می‌ماند. حذف یک کانال همهٔ قواعد آنکالی را که از آن استفاده می‌کنند حذف می‌کند.
 
@@ -54,7 +54,7 @@ flowchart TB
 | `X-OneUptime-Event` | رویداد، مانند `on-call.incident.created` |
 | `X-OneUptime-Signature` | `sha256=` و HMAC-SHA256 هگزادسیمالِ بدنهٔ خام، ساخته‌شده با رمز امضای کانال |
 
-```json title="An incident page"
+```json title="فراخوانی برای یک حادثه"
 {
   "version": 1,
   "event": "on-call.incident.created",
@@ -133,13 +133,13 @@ function isFromOneUptime(rawBody, signatureHeader, secret) {
 | `escalate` | فرد نمی‌تواند آن را بپذیرد: سطح بعدی سیاست آنکال را همین حالا فرا می‌خواند و دیگر او را فرا نمی‌خواند |
 | `resolve` | حادثه، هشدار یا اپیزود را برطرف می‌کند، اگر دسترسی‌های خود فرد اجازه دهد |
 
-```bash title="Acknowledge a page"
+```bash title="تأیید یک فراخوان"
 curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page/5f2c…/acknowledge?token=…"
 ```
 
 پاسخ می‌گوید چه اتفاقی افتاد، با واژه‌هایی که برنامهٔ شما می‌تواند همان‌طور که هست نشان دهد:
 
-```json title="The answer"
+```json title="پاسخ"
 {
   "action": "acknowledge",
   "result": "acknowledged",
@@ -155,7 +155,7 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 یک اعلان به هر کانالی که روشن است می‌رود، برای هر کانال یک درخواست، با `event` برابر با `notification`:
 
-```json title="A notification"
+```json title="یک اعلان"
 {
   "version": 1,
   "event": "notification",
@@ -199,20 +199,20 @@ curl -X POST "https://oneuptime.example.com/api/custom-notification-channel/page
 
 دکمهٔ **ارسال آزمایشی** در صفحهٔ Admin Dashboard یا در روش‌های اعلان یک فرد، درخواستی می‌فرستد که در آن `event` برابر `test` است، فردی که دکمه را زد در `user` می‌آید، و `notificationId`، `record` و `actions` برابر `null` هستند. از آن برای آزمودن سرویس خود پیش از رسیدن یک فراخوان واقعی استفاده کنید.
 
-## MQTT Broker Transport
+## انتقال با بروکر MQTT
 
-In addition to HTTP webhooks, a custom channel can publish directly to an internal **MQTT** broker (such as Mosquitto, EMQX, HiveMQ, or VerneMQ) without deploying an HTTP-to-MQTT sidecar bridge.
+افزون بر وب‌هوک‌های HTTP، یک کانال سفارشی می‌تواند مستقیماً در یک بروکر **MQTT** داخلی (مانند Mosquitto، EMQX، HiveMQ یا VerneMQ) منتشر کند، بدون استقرار یک پل جانبی HTTP به MQTT.
 
-1. In **Admin Dashboard > Settings > Notifications > Custom Channels**, select **Add** and set **Transport** to **MQTT Broker**.
-2. On the **MQTT Broker** step, configure:
-   - **Broker URL**: `mqtt://`, `mqtts://`, `ws://`, or `wss://` address (private-network addresses follow OneUptime's private-network webhook allowlist).
-   - **Topic Template**: defaults to `oneuptime/pages/{{user.email}}`. Supported variables are `{{user.id}}`, `{{user.email}}`, `{{project.id}}`, `{{event}}`, `{{recordType}}`, and `{{channel.id}}`. Interpolated values are automatically sanitized against MQTT wildcards (`+`, `#`), slashes (`/`), and control characters.
-   - **Username** and **Password**: optional broker credentials, stored encrypted at rest.
-3. Expand **More fields** to set **QoS Level** (`0`, `1` default, or `2`), **Retain Messages**, **Client ID Prefix**, **Client Certificate (PEM)** / **Client Private Key (PEM)** for mutual TLS (mTLS), and an optional per-channel **CA Certificate (PEM)** trusted alongside the cluster `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS`.
+1. در **Admin Dashboard > تنظیمات > اعلان‌ها > کانال‌های سفارشی**، **افزودن** را برگزینید و **انتقال** را روی **بروکر MQTT** بگذارید.
+2. در گام **بروکر MQTT**، این‌ها را پیکربندی کنید:
+   - **نشانی بروکر**: نشانی `mqtt://`، `mqtts://`، `ws://` یا `wss://` (نشانی‌های شبکهٔ خصوصی تابع فهرست مجاز وب‌هوک OneUptime برای شبکهٔ خصوصی هستند).
+   - **الگوی موضوع**: پیش‌فرض آن `oneuptime/pages/{{user.email}}` است. متغیرهای پشتیبانی‌شده `{{user.id}}`، `{{user.email}}`، `{{project.id}}`، `{{event}}`، `{{recordType}}` و `{{channel.id}}` هستند. مقدارهای جای‌گذاری‌شده به‌طور خودکار از وایلدکارت‌های MQTT (`+`، `#`)، اسلش‌ها (`/`) و نویسه‌های کنترلی پاک‌سازی می‌شوند.
+   - **نام کاربری** و **رمز عبور**: اطلاعات ورود اختیاری بروکر، که رمزنگاری‌شده ذخیره می‌شوند.
+3. **فیلدهای بیشتر** را باز کنید تا **سطح QoS** (`0`، `1` که پیش‌فرض است، یا `2`)، **نگهداری پیام‌ها**، **پیشوند شناسه کلاینت**، **گواهی کلاینت (PEM)** / **کلید خصوصی کلاینت (PEM)** برای TLS دوطرفه (mTLS)، و یک **گواهی CA (PEM)** اختیاری برای هر کانال را تنظیم کنید، که در کنار `ssl.trustedCaBundle` / `NODE_EXTRA_CA_CERTS` خوشه به آن اعتماد می‌شود.
 
-OneUptime publishes the exact same canonical JSON v1 payload (including the 7-day signed `actions.acknowledge`, `actions.escalate`, and `actions.resolve` URLs). On MQTT 5.0 brokers, `X-OneUptime-Signature` (`sha256=<hex>`) and `X-OneUptime-Event` are attached as MQTT 5.0 User Properties so subscribers can verify authenticity using the same HMAC-SHA256 check as HTTP webhooks. OneUptime automatically falls back to MQTT 3.1.1 for brokers that do not support MQTT 5.0.
+OneUptime دقیقاً همان بدنهٔ متعارف JSON v1 را منتشر می‌کند (همراه با نشانی‌های `actions.acknowledge`، `actions.escalate` و `actions.resolve` که امضا شده‌اند و 7 روز معتبرند). در بروکرهای MQTT 5.0، `X-OneUptime-Signature` (`sha256=<hex>`) و `X-OneUptime-Event` به‌صورت User Properties در MQTT 5.0 پیوست می‌شوند تا مشترکان بتوانند اصالت را با همان بررسی HMAC-SHA256 وب‌هوک‌های HTTP راستی‌آزمایی کنند. برای بروکرهایی که از MQTT 5.0 پشتیبانی نمی‌کنند، OneUptime به‌طور خودکار به MQTT 3.1.1 برمی‌گردد.
 
-For regulated or de-Googled Android devices where Google Play Services, Firebase/FCM, and cross-platform runtimes are prohibited, see the auditable, MDM-ready pure-Kotlin [Android MQTT On-Call Companion template](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) (supports internal CA TLS/mTLS, `X-OneUptime-Signature` HMAC verification, `app_restrictions.xml` managed configuration, and 1-tap Acknowledge, Escalate, and Resolve notification actions without storing API keys on the device).
+برای دستگاه‌های Android مشمول مقررات یا بدون Google، که Google Play Services، Firebase/FCM و محیط‌های اجرای چندسکویی در آن‌ها ممنوع‌اند، [قالب Android MQTT On-Call Companion](https://github.com/OneUptime/oneuptime/tree/{{RELEASE_GIT_REF}}/Examples/android-mqtt-oncall-companion) را ببینید که قابل ممیزی، آمادهٔ MDM و کاملاً به زبان Kotlin است (از TLS/mTLS با CA داخلی، راستی‌آزمایی HMAC برای `X-OneUptime-Signature`، پیکربندی مدیریت‌شده با `app_restrictions.xml`، و اقدام‌های تأیید، تشدید و برطرف کردن با 1 ضربه روی اعلان پشتیبانی می‌کند، بدون آنکه کلیدهای API روی دستگاه ذخیره شوند).
 
 ## بدون پروانه
 

@@ -58,6 +58,24 @@ topk(5, system_memory_usage)
 
 Editoren viser, hvad der gik galt med en forespørgsel, der ikke kan køres, og hvor: ved `rate(http_requests_total)` siger den for eksempel, at funktionen skal have et interval som `[5m]`.
 
+## Når en forespørgsel ikke finder noget
+
+Prometheus svarer ens på et forkert skrevet metriknavn og på en stille time: med ingenting. OneUptime siger, hvilken af de to det er. Årsagen står under forespørgslen på fanen **PromQL**, i indstillingerne for en [dashboardwidget](/docs/dashboards/data-sources) og i en [metrik-monitor](/docs/monitor/metrics-monitor) samt i selve widgetten, under den linje, der siger, at der ikke er nogen data.
+
+| Hvad der står | Hvad du kan gøre |
+| --- | --- |
+| Der er ingen metrik, der hedder `http_requsts_total`. Mente du `http_requests_total`? | Klik på det foreslåede navn, så erstatter det dit i forespørgslen. Hvis der ikke foreslås noget, skal du kontrollere, at metrikken bliver sendt. |
+| `http_requests_total` har ikke etiketten `staus_code`. Metrikken har `status_code`, `method`. | Brug en etiket, som metrikken har. De etiketter, der ligner din mest, står først. |
+| `http_requests_total` har data i dette tidsrum, men ingen med `method="PUT"`. | Kontrollér værdien: Metrikken har etiketten, men aldrig med denne værdi. |
+| `http_requests_total` findes, men har ingen data i dette tidsrum. | Se på et længere tidsrum, eller kontrollér, hvad der sender metrikken. |
+| `rate()` kræver mindst to datapunkter i sit interval, og `http_requests_total` har færre i `[1m]`. Prøv `[5m]`. | Brug det længere interval. OpenTelemetry sender en metrik én gang i minuttet, medmindre andet er angivet, så `[1m]` indeholder ofte kun et enkelt punkt. |
+| `histogram_quantile()` kræver etiketten `le`, og denne forespørgsel udelader den. | Behold etiketten, når du aggregerer buckets: `sum by (le) (...)`. |
+| Metrikkerne og etiketterne i denne forespørgsel findes, men den giver intet resultat i dette tidsrum. | Navnene er rigtige. Se på resten af forespørgslen: En sammenligning som `> 0.5` gælder måske ikke for nogen serie. |
+
+- **Kun det, du må læse, bliver sagt.** En metrik fra en tjeneste, du ikke må læse, findes ikke for dig.
+- **Et [offentligt dashboard](/docs/dashboards/sharing) siger kun, at der ikke er nogen data.** De besøgende får ikke at vide, hvilke metrikker og etiketter dit projekt har.
+- **Grafana viser ikke årsagen.** API'et besvarer et tomt resultat, som Prometheus gør. Kør forespørgslen på fanen **PromQL** for at læse årsagen.
+
 ## Sådan navngives metrikker
 
 OneUptime gemmer metrikker på OpenTelemetrys måde. PromQL læser dem med de navne, som Prometheus' egen OpenTelemetry-understøttelse giver dem, så en forespørgsel, der er skrevet til Prometheus, virker her:
@@ -98,6 +116,10 @@ Sæt **Prometheus server URL** til din OneUptime-adresse efterfulgt af `/api/pro
 
 Under **HTTP headers** tilføjer du headeren `Authorization` med værdien `Bearer` efterfulgt af et mellemrum og din API-nøgle. Basic-godkendelse virker også: et vilkårligt brugernavn med API-nøglen som adgangskode.
 
+### Angiv scrape-intervallet
+
+Under **Interval behavior** sætter du **Scrape interval** til, hvor ofte dine metrikker sendes: `60s` for OpenTelemetrys SDK'er, medmindre du har angivet andet. Grafana regner med 15 sekunder, så `$__rate_interval` er ét minut dér, og `rate()` finder for få punkter af en metrik, der sendes én gang i minuttet.
+
 ### Gem og test
 
 Klik på **Save & test**. Grafana kører en forespørgsel og siger, at datakilden virker.
@@ -105,7 +127,7 @@ Klik på **Save & test**. Grafana kører en forespørgsel og siger, at datakilde
 
 Enhver anden Prometheus-klient virker på samme måde. Med curl:
 
-```bash title="Query OneUptime's Prometheus API"
+```bash title="Forespørg OneUptimes Prometheus-API"
 curl -H "Authorization: Bearer $ONEUPTIME_API_KEY" \
   "https://oneuptime.com/api/prometheus/api/v1/query?query=up"
 ```

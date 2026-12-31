@@ -168,5 +168,6 @@
   "No options available": "Inga tillgängliga alternativ",
   "Search values": "Sök bland värden",
   "{{count}} selected": "{{count}} valda",
-  "{{count}} selected_one": "{{count}} vald"
+  "{{count}} selected_one": "{{count}} vald",
+  "Powered by {{product}}": "Drivs av {{product}}"
 }

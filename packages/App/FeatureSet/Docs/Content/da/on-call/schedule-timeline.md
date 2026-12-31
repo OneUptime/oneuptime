@@ -33,7 +33,7 @@ Et team ejer en vagtplan, når det står på vagtplanens side **Ejere**. Vagtpla
 | En falmet bjælke | En vagt i fortiden. |
 | En bjælke mærket **⇄** | En override: nogen dækker en vagt. Den smalle bane under den nævner den person, hvis vagt dækkes, overstreget. |
 | En tynd bjælke med navnet på en politik | Flere vagtpolitikker bruger denne vagtplan, og den politik har en override, der kun gælder den selv: Den tilkalder denne person, mens de andre tilkalder den, der har vagt på rækken. |
-| En skraveret ravgul blok | Et hul i dækningen: ingen har vagt. En advarsel, der eskalerer til den vagtplan, tilkalder så ingen. En vagtplan, der kun dækker sine lags aktive timer, har kun huller inden for de timer. |
+| En skraveret ravgul blok | Et hul i dækningen: ingen har vagt. En advarsel, der eskalerer til den vagtplan, tilkalder så ingen. En vagtplan, der kun dækker sine lags aktive timer, har kun huller inden for de timer. Klik på den, og vælg **Rediger vagtplanlag** for at lukke hullet: en tilsidesættelse ændrer kun, hvem der har en vagt, og et hul har ingen. |
 | Den røde linje | Nu. |
 | Linjen under en vagtplans navn | Hvem der har vagt nu, eller **Ingen på vagt nu**. En vagtplan uden for sine [vagttider](/docs/on-call/schedules#vagttider) viser **Uden for vagttid**. |
 
@@ -53,7 +53,7 @@ Under gitteret viser **På vagt denne uge** (**På vagt denne måned** i måneds
 ## Find en vagtplan eller en person
 
 - **Søg** finder navne på vagtplaner, navne på teams og de personer, der har vagt.
-- Teamfilteret indsnævrer visningen til ét team eller til **Mine teams**; **Tidsplaner, jeg er på** beholder kun de vagtplaner, du er en del af.
+- Teamfilteret indsnævrer visningen til ét team eller til **Mine teams**; **Vagtplaner, jeg er på** beholder kun de vagtplaner, du er en del af.
 - Klik over gitteret på **uden nogen på vagt nu** eller **med huller i dækningen denne uge** (**med huller i dækningen denne måned** i månedsvisningen) for kun at se de vagtplaner. Klik igen for at se dem alle. En vagtplan uden for vagttid tælles ikke med i nogen af dem.
 - Klik på en person under gitteret, eller på en af personens bjælker, for at fremhæve alle personens vagter. **Ryd fremhævning** fjerner det igen, og **Ryd filtre** nulstiller søgningen og filtrene.
 

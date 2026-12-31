@@ -41,7 +41,7 @@ Fluentd отправляет записи пакетами в формате JSO
 
 Новый ключ открывается на отдельной странице. Скопируйте его **Секретный ключ**: это `YOUR_SERVICE_TOKEN` в конфигурации ниже.
 
-![Страница ключа приёма телеметрии с его секретным ключом](/docs/static/images/TelemetryIngestionKeyView.png)
+![Страница нового ключа, кнопка «Нажмите, чтобы показать» под «Секретный ключ» обведена](screen:ingestion-key-server)
 :::
 
 ## Настройка Fluentd
@@ -190,7 +190,7 @@ Fluentd отправляет записи пакетами в формате JSO
 
 С `bind 0.0.0.0` и без секции `<security>` любой, кто может достучаться до порта `24224`, может отправлять логи в OneUptime под вашим ключом приёма. Чтобы принимать записи от Fluentd или Fluent Bit на других хостах, слушайте на всех адресах, требуйте от каждого отправителя общий ключ и используйте TLS. Замените секцию `<source>` полного примера на:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf на этом хосте"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd отправляет записи пакетами в формате JSO
 
 `cert_path` и `private_key_path` — это сертификат для имени этого хоста, здесь `fluentd.example.com`, и его ключ; пользователь Fluentd должен иметь право их читать. Fluentd предупреждает, когда у ключа нет парольной фразы; `private_key_passphrase` задаёт её. Замените `YOUR_SHARED_KEY` длинным случайным секретом, например полученным из `openssl rand -base64 32`, и дайте тот же каждому отправителю:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf на каждом отправителе"
 <match **>
   @type forward
   transport tls

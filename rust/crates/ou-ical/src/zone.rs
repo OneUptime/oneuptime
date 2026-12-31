@@ -9,9 +9,10 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::sync::Arc;
 
-/// The most changes of clocks worked out of a calendar's zones. A zone that has had two a year
-/// since 1601, as Exchange writes them, has under a thousand.
-const MAX_CHANGES: u64 = 500_000;
+/// The most changes of clocks worked out of a calendar's zones across the entire `.ics` file.
+/// A zone that has had two a year since 1601, as Exchange writes them, has under a thousand, and
+/// each counts twice. The calendar of an international team names dozens of zones.
+pub(crate) const MAX_CHANGES: u64 = 100_000;
 
 /// A zone a calendar defines: when its clocks change, in order.
 #[derive(Debug)]
@@ -52,12 +53,19 @@ impl Timezone {
         change.offset
     }
 
-    /// The zone `component` defines, its changes worked out up to `horizon`; `changes_left` is
-    /// what the calendar's zones may still take.
-    fn read(component: &Component, horizon: NaiveDateTime, changes_left: &Cell<u64>) -> Self {
+    /// The zone `component` defines, its changes worked out up to `horizon`; `changes_left` and
+    /// `periods_left` are shared across all `VCALENDAR`s in the input.
+    fn read(
+        component: &Component,
+        horizon: NaiveDateTime,
+        changes_left: &Cell<u64>,
+        periods_left: &Cell<u64>,
+    ) -> Self {
         let mut changes = Vec::new();
         for observance in &component.components {
-            changes.extend(changes_of(observance, horizon, changes_left).unwrap_or_default());
+            changes.extend(
+                changes_of(observance, horizon, changes_left, periods_left).unwrap_or_default(),
+            );
         }
         changes.sort_unstable_by_key(|change| change.at);
         Self { changes }
@@ -70,6 +78,7 @@ fn changes_of(
     observance: &Component,
     horizon: NaiveDateTime,
     changes_left: &Cell<u64>,
+    periods_left: &Cell<u64>,
 ) -> Option<Vec<Change>> {
     let zones = Zones::default();
     let time_of = |name: &str| {
@@ -88,8 +97,15 @@ fn changes_of(
     let on_wall = |wall: NaiveDateTime| at(wall.and_utc().timestamp() - previous);
 
     let mut changes = vec![on_wall(start)];
-    for property in observance.all("rdate") {
+    'rdates: for property in observance.all("rdate") {
         for value in property.value.split(',') {
+            let left = changes_left.get();
+            let p_left = periods_left.get();
+            if left == 0 || p_left == 0 {
+                break 'rdates;
+            }
+            changes_left.set(left - 1);
+            periods_left.set(p_left - 1);
             let Some(time) = Time::parse(value, property, &zones) else {
                 continue;
             };
@@ -106,22 +122,46 @@ fn changes_of(
         .first("rrule")
         .and_then(|property| Rule::parse(&property.value));
     if let Some(rule) = rule {
-        let is_over = |change: &Change, wall: NaiveDateTime| {
-            rule.until.as_ref().is_some_and(|until| {
-                if until.is_zoned() {
-                    change.at > until.instant()
-                } else {
-                    wall > until.wall
+        // Real DST observances change at most on yearly/monthly/weekly rules without sub-day
+        // BYHOUR/BYMINUTE/BYSECOND expansions; reject Daily/Hourly/Minutely/Secondly or sub-day
+        // time expansions in VTIMEZONE to prevent CPU exhaustion.
+        if matches!(
+            rule.frequency,
+            crate::recurrence::Frequency::Yearly
+                | crate::recurrence::Frequency::Monthly
+                | crate::recurrence::Frequency::Weekly
+        ) && rule.by_hour.is_empty()
+            && rule.by_minute.is_empty()
+            && rule.by_second.is_empty()
+        {
+            let is_over = |change: &Change, wall: NaiveDateTime| {
+                rule.until.as_ref().is_some_and(|until| {
+                    if until.is_zoned() {
+                        change.at > until.instant()
+                    } else {
+                        wall > until.wall
+                    }
+                })
+            };
+            let mut seen: std::collections::HashSet<(i64, i64, i64)> = changes
+                .iter()
+                .map(|c| (c.at, c.offset, c.previous))
+                .collect();
+            for wall in rule.occurrences(start, false, horizon, changes_left) {
+                let left = changes_left.get();
+                let p_left = periods_left.get();
+                if left == 0 || p_left == 0 {
+                    break;
                 }
-            })
-        };
-        for wall in rule.occurrences(start, false, horizon, changes_left) {
-            let change = on_wall(wall);
-            if is_over(&change, wall) {
-                break;
-            }
-            if !changes.contains(&change) {
-                changes.push(change);
+                changes_left.set(left - 1);
+                periods_left.set(p_left - 1);
+                let change = on_wall(wall);
+                if is_over(&change, wall) {
+                    break;
+                }
+                if seen.insert((change.at, change.offset, change.previous)) {
+                    changes.push(change);
+                }
             }
         }
     }
@@ -149,12 +189,19 @@ pub(crate) struct Zones<'c> {
     defined: HashMap<String, &'c Component>,
     read: RefCell<HashMap<String, Arc<Timezone>>>,
     horizon: NaiveDateTime,
-    changes_left: Cell<u64>,
+    changes_left: Option<&'c Cell<u64>>,
+    periods_left: Option<&'c Cell<u64>>,
 }
 
 impl<'c> Zones<'c> {
-    /// The zones `calendar` defines, for times up to `horizon`.
-    pub(crate) fn of(calendar: &'c Component, horizon: NaiveDateTime) -> Self {
+    /// The zones `calendar` defines, for times up to `horizon`, sharing `changes_left` and
+    /// `periods_left` across all root calendars in the file.
+    pub(crate) fn of(
+        calendar: &'c Component,
+        horizon: NaiveDateTime,
+        changes_left: &'c Cell<u64>,
+        periods_left: &'c Cell<u64>,
+    ) -> Self {
         let mut defined = HashMap::new();
         for component in &calendar.components {
             if component.name == "vtimezone" && component.has("tzid") {
@@ -168,7 +215,8 @@ impl<'c> Zones<'c> {
             horizon: horizon
                 .checked_add_signed(Span::days(366))
                 .unwrap_or(horizon),
-            changes_left: Cell::new(MAX_CHANGES),
+            changes_left: Some(changes_left),
+            periods_left: Some(periods_left),
         }
     }
 
@@ -178,7 +226,14 @@ impl<'c> Zones<'c> {
         if let Some(zone) = self.read.borrow().get(name) {
             return Some(Arc::clone(zone));
         }
-        let zone = Arc::new(Timezone::read(component, self.horizon, &self.changes_left));
+        let fallback_changes = Cell::new(MAX_CHANGES);
+        let fallback_periods = Cell::new(MAX_CHANGES);
+        let zone = Arc::new(Timezone::read(
+            component,
+            self.horizon,
+            self.changes_left.unwrap_or(&fallback_changes),
+            self.periods_left.unwrap_or(&fallback_periods),
+        ));
         self.read
             .borrow_mut()
             .insert(name.to_string(), Arc::clone(&zone));
@@ -187,19 +242,54 @@ impl<'c> Zones<'c> {
 
     /// Whether the calendar's zones took more to work out than they may.
     pub(crate) fn took_too_much(&self) -> bool {
-        !self.defined.is_empty() && self.changes_left.get() == 0
+        !self.defined.is_empty()
+            && (self.changes_left.is_some_and(|left| left.get() == 0)
+                || self.periods_left.is_some_and(|left| left.get() == 0))
     }
 }
+
+/// Maximum byte length of any valid IANA timezone identifier (longest in tzdb is < 40 bytes).
+const MAX_IANA_ZONE_NAME_BYTES: usize = 64;
 
 /// The IANA zone a TZID names: `America/New_York` as it is, and the old Mozilla prefixes
 /// (`/mozilla.org/20050126_1/America/New_York`) cut off. Windows names (`W. Europe Standard
 /// Time`) come with a VTIMEZONE in every calendar that uses them.
 pub(crate) fn iana_zone(name: &str) -> Option<Tz> {
     let name = name.trim();
-    zone_called(name).or_else(|| {
-        let parts: Vec<&str> = name.split('/').filter(|part| !part.is_empty()).collect();
-        (1..parts.len()).find_map(|from| zone_called(&parts.get(from..)?.join("/")))
-    })
+    if name.len() <= MAX_IANA_ZONE_NAME_BYTES {
+        if let Some(zone) = zone_called(name) {
+            return Some(zone);
+        }
+    }
+    // Valid IANA identifiers have at most 3 `/`-separated components (e.g.
+    // `America/Argentina/Buenos_Aires`), so only the last 3 non-empty trailing segments can ever
+    // form a valid suffix; checking from 3 down to 1 avoids O(L^2) allocation on crafted TZIDs.
+    let mut tail: [&str; 3] = [""; 3];
+    let mut count = 0usize;
+    for part in name.rsplit('/').filter(|part| !part.is_empty()).take(3) {
+        tail[count] = part;
+        count += 1;
+    }
+    for segs in (1..=count).rev() {
+        let mut candidate = String::new();
+        let mut too_long = false;
+        for idx in (0..segs).rev() {
+            if !candidate.is_empty() {
+                candidate.push('/');
+            }
+            if candidate.len().saturating_add(tail[idx].len()) > MAX_IANA_ZONE_NAME_BYTES {
+                too_long = true;
+                break;
+            }
+            candidate.push_str(tail[idx]);
+        }
+        if !too_long && candidate != name {
+            if let Some(zone) = zone_called(&candidate) {
+                return Some(zone);
+            }
+        }
+    }
+    None
 }
 
 /// The zone called `name`, however it is capitalized.
@@ -236,7 +326,9 @@ mod tests {
         let calendars = parse(&lines).map_err(|_| "malformed")?;
         let calendar = calendars.first().ok_or("no calendar")?;
         let horizon = wall("2030-12-31 00:00").map_err(|error| error.to_string())?;
-        Zones::of(calendar, horizon)
+        let changes_left = Cell::new(MAX_CHANGES);
+        let periods_left = Cell::new(MAX_CHANGES);
+        Zones::of(calendar, horizon, &changes_left, &periods_left)
             .named(name)
             .ok_or_else(|| "no zone".to_string())
     }
@@ -389,6 +481,37 @@ mod tests {
                 .and_utc()
                 .timestamp()
         );
+        Ok(())
+    }
+
+    #[test]
+    fn vtimezone_rejects_high_frequency_rules_and_bounds_rdate_transitions() -> Result<(), String> {
+        let mut rdates = String::new();
+        for day in 1..=28 {
+            rdates.push_str(&format!("202601{day:02}T020000,"));
+        }
+        rdates.pop();
+        let text = format!(
+            concat!(
+                "BEGIN:VCALENDAR\n",
+                "BEGIN:VTIMEZONE\n",
+                "TZID:EvilZone\n",
+                "BEGIN:DAYLIGHT\n",
+                "DTSTART:20260101T000000\n",
+                "TZOFFSETFROM:+0000\n",
+                "TZOFFSETTO:+0100\n",
+                "RRULE:FREQ=SECONDLY\n",
+                "RDATE:{rdates}\n",
+                "END:DAYLIGHT\n",
+                "END:VTIMEZONE\n",
+                "END:VCALENDAR"
+            ),
+            rdates = rdates
+        );
+        let z = zone(&text, "EvilZone")?;
+        // FREQ=SECONDLY is ignored; only DTSTART + bounded RDATEs are retained.
+        assert!(z.changes.len() <= MAX_CHANGES as usize);
+        assert_eq!(z.changes.len(), 29);
         Ok(())
     }
 }

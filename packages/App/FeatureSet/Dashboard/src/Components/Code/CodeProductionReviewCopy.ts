@@ -9,6 +9,7 @@ import {
 } from "Common/Types/AI/LlmProviderChoice";
 import { CODE_REPOSITORY_CONNECTION_COPY } from "./CodeHostCopy";
 import { CodeHost } from "Common/Types/CodeRepository/CodeHost";
+import { formatReaderFigure } from "Common/Types/DateLanguage";
 import CodeRepositoryType from "Common/Types/CodeRepository/CodeRepositoryType";
 import { env } from "Common/UI/Config";
 import {
@@ -21,12 +22,12 @@ import {
   ProductionReviewDataChange,
   ProductionReviewOperationMatch,
   ProductionReviewPosting,
-  ProductionReviewPullRequestContent,
   ProductionReviewReport,
   ProductionReviewSection,
   ProductionReviewSummaryJSON,
   ProductionReviewWhere,
 } from "Common/Types/CodeRepository/ProductionReview";
+import ProductionReviewPullRequestContent from "Common/Types/CodeRepository/ProductionReviewPullRequestContent";
 import { SensitiveDataAiNoteCode } from "Common/Types/CodeRepository/ProductionReviewSensitiveData";
 import { DataStoreExposure } from "Common/Types/DataSecurity/DataStorePosture";
 import {
@@ -1097,7 +1098,12 @@ export function formatReviewPercent(
   const rounded: number =
     percent >= 10 ? Math.round(percent) : Math.round(percent * 10) / 10;
 
-  return `${translator.formatNumber(rounded)}%`;
+  return formatReaderFigure(rounded, {
+    decimals: 1,
+    dropTrailingZeros: true,
+    isPercent: true,
+    language: translator.language,
+  });
 }
 
 // Where the name of a piece of code may break onto a new line, after it.

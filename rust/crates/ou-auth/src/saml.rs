@@ -8,7 +8,10 @@
 
 use crate::oidc::is_valid_email;
 use crate::passkeys::ChallengeStore;
-use crate::xml_dsig::{parse_xml_strict, verify_xml_signature, XmlElement, XmlNode, XMLDSIG_NS};
+use crate::xml_dsig::{
+    parse_xml_strict, verify_xml_signature_with_policy, XmlDsigAlgorithmPolicy, XmlElement,
+    XmlNode, XMLDSIG_NS,
+};
 use crate::{AuthError, HttpProtocol};
 use base64::alphabet;
 use base64::engine::general_purpose::{GeneralPurpose, GeneralPurposeConfig, STANDARD};
@@ -383,15 +386,37 @@ pub struct VerifiedSamlResponse {
     pub in_response_to: Option<String>,
 }
 
-/// Runs Rules 1–12 of OneUptime's hardened SAML 2.0 verification pipeline.
+/// Runs Rules 1–12 of OneUptime's hardened SAML 2.0 verification pipeline with the default
+/// strong-algorithm policy (rejecting legacy SHA-1).
 ///
 /// Callers MUST also invoke `SamlAssertionOneTimeUse::claim` (Rule 13) before creating
 /// any user or session!
+#[cfg(any(test, feature = "testing"))]
 pub fn verify_saml_response(
     saml_response_xml: &str,
     certificate_pem: &str,
     service_provider: &SamlServiceProvider,
     now: DateTime<Utc>,
+) -> Result<VerifiedSamlResponse, AuthError> {
+    verify_saml_response_with_policy(
+        saml_response_xml,
+        certificate_pem,
+        service_provider,
+        now,
+        XmlDsigAlgorithmPolicy::default(),
+    )
+}
+
+/// Runs Rules 1–12 of OneUptime's hardened SAML 2.0 verification pipeline enforcing `policy`.
+///
+/// Callers MUST also invoke `SamlAssertionOneTimeUse::claim` (Rule 13) before creating
+/// any user or session!
+pub fn verify_saml_response_with_policy(
+    saml_response_xml: &str,
+    certificate_pem: &str,
+    service_provider: &SamlServiceProvider,
+    now: DateTime<Utc>,
+    policy: XmlDsigAlgorithmPolicy,
 ) -> Result<VerifiedSamlResponse, AuthError> {
     if certificate_pem.trim().is_empty() {
         return Err(AuthError::BadData(
@@ -427,7 +452,7 @@ pub fn verify_saml_response(
     // Rule 6: Cryptographic XML-DSig verification strictly pinned to configured PEM cert
     // (never trusting <KeyInfo>). At least one verified reference MUST cover Response or Assertion.
     let signed_reference_xml =
-        verify_covering_signature(&response, assertion, &signatures, certificate_pem)?;
+        verify_covering_signature(&response, assertion, &signatures, certificate_pem, policy)?;
 
     // Rule 7: Top-level <Status>/<StatusCode Value="..."> MUST be Success.
     assert_status_is_success(&response)?;
@@ -711,10 +736,11 @@ fn verify_covering_signature(
     assertion: &XmlElement,
     signatures: &[&XmlElement],
     certificate_pem: &str,
+    policy: XmlDsigAlgorithmPolicy,
 ) -> Result<String, AuthError> {
     let mut last_err: Option<AuthError> = None;
     for sig in signatures {
-        match verify_xml_signature(response, sig, certificate_pem) {
+        match verify_xml_signature_with_policy(response, sig, certificate_pem, policy) {
             Ok(refs) => {
                 // Prefer reference directly covering Assertion, else reference covering Response.
                 if let Some(r) = refs.iter().find(|r| r.target_node_id == assertion.node_id) {

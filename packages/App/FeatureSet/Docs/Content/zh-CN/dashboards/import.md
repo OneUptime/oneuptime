@@ -33,25 +33,27 @@ flowchart TB
 :::steps
 ### 打开仪表板导入
 
-打开 **产品 → 仪表板** ，然后选择 **更多选项 → Import from Grafana or Datadog** 。
+打开 **产品 → 仪表板** ，然后选择 **更多选项 → 从 Grafana 或 Datadog 导入** 。
 
 ### 粘贴仪表板
 
-在 Grafana 中，从仪表板的设置里复制 JSON 模型。在 Datadog 中，导出仪表板的 JSON。粘贴它，或选择 **Upload a File** ，然后选择 **预览** 。
+在 Grafana 中，从仪表板的设置里复制 JSON 模型。在 Datadog 中，导出仪表板的 JSON。粘贴它，或选择 **上传文件** ，然后选择 **预览** 。
 
 ### 创建仪表板
 
 检查每个面板和每个变量会变成什么，为仪表板命名，然后选择 **创建仪表板** 。新的仪表板随即打开。
 :::
 
-Grafana 的 PromQL 保持原样：OneUptime 会像 Grafana 一样填入 `$__interval`、`$__rate_interval` 和 `$__range`，设为 All 的变量匹配所有值。Datadog 查询会变成针对 Datadog Agent 所发送指标的 PromQL：`avg:system.cpu.user{host:web-1}` 读取 `system_cpu_user{resource_host_name="web-1"}`，`.as_count()` 会把 Agent 以速率发送的计数还原为每个间隔内计到的数量。列出日志的 Datadog 小部件会变成 **日志流**，计数日志的时间序列会变成 **日志图表**，两者都读取 Datadog Agent 发送的日志，并按 Datadog 的搜索过滤。
+Grafana 的 PromQL 保持原样：OneUptime 会像 Grafana 一样填入 `$__interval`、`$__rate_interval` 和 `$__range`，设为 All 的变量匹配所有值。从 19.1.0 起，`$__rate_interval` 取决于指标的发送频率，而在 Grafana 中需要自己设置：对于每 15 秒发送一次的指标，它至少回看一分钟；对于每分钟发送一次的指标，它至少回看四分钟。
+
+Datadog 查询会变成针对 Datadog Agent 所发送指标的 PromQL：`avg:system.cpu.user{host:web-1}` 读取 `system_cpu_user{resource_host_name="web-1"}`，`.as_count()` 会把 Agent 以速率发送的计数还原为每个间隔内计到的数量。列出日志的 Datadog 小部件会变成 **日志流**，计数日志的时间序列会变成 **日志图表**，两者都读取 Datadog Agent 发送的日志，并按 Datadog 的搜索过滤。
 
 ## 导入警报规则
 
 :::steps
 ### 打开警报导入
 
-打开 **产品 → 监视器** ，然后选择 **更多选项 → Import Alerts** 。
+打开 **产品 → 监视器** ，然后选择 **更多选项 → 导入警报** 。
 
 ### 粘贴规则
 
@@ -59,10 +61,10 @@ Grafana 的 PromQL 保持原样：OneUptime 会像 Grafana 一样填入 `$__inte
 
 ### 创建监视器
 
-取消勾选不需要的规则，在 **When a rule fires** 中选择触发的规则要打开什么，然后选择 **创建监视器** 。
+取消勾选不需要的规则，在 **规则触发时** 中选择触发的规则要打开什么，然后选择 **创建监视器** 。
 :::
 
-每条规则都会变成一个 Metrics 监视器，带有一个 PromQL 查询、规则的条件和它的时间窗口。它会为每个越过阈值的序列打开一个警报或事件，并在序列恢复时解决它。标题和描述来自规则的摘要或消息，并填入序列的标签。
+每条规则都会变成一个 Metrics 监视器，带有一个 PromQL 查询、规则的条件和它的时间窗口。它会为每个越过阈值的序列打开一个警报或事件，并在序列恢复时解决它。标题和描述来自规则的摘要或消息，并填入序列的标签。在 Grafana 规则中，`$__rate_interval` 会变成 `240s`，对每分钟发送一次的指标来说足够长。
 
 Datadog 的异常检测或预测监视器会变成带有 OneUptime 异常检测或预测条件的 Metrics 监视器，Datadog 的日志监视器会变成一个 Logs 监视器，统计与其搜索匹配的日志。
 
@@ -70,15 +72,15 @@ Datadog 的异常检测或预测监视器会变成带有 OneUptime 异常检测�
 
 | 状态 | 含义 |
 | --- | --- |
-| **Converted exactly** | 它读取相同的数据，并以相同的方式显示。 |
-| **Converted approximately** | 它会被创建，其备注会说明有何不同。 |
-| **Not converted** | 不会为它创建任何东西，其备注会说明原因。 |
+| **精确转换** | 它读取相同的数据，并以相同的方式显示。 |
+| **近似转换** | 它会被创建，其备注会说明有何不同。 |
+| **未转换** | 不会为它创建任何东西，其备注会说明原因。 |
 
 记录规则、Prometheus 和 Grafana 针对日志的警报规则、读取追踪或事件的 Datadog 小部件、Datadog 的离群值和变化监视器，以及它读取指标和日志以外数据的监视器，都不会被转换。
 
 ## 用 OneUptime AI 转换查询
 
-没有规则能转换的查询会显示 **Convert with OneUptime AI** ，这需要项目已开启 AI。只有该查询和仪表板变量的名称会发送给你项目的 [LLM 提供商](/docs/ai/llm-provider)。答案会像任何查询一样经过检查并展示给你：选择 **Use This Query** 即可使用。在你创建仪表板或监视器之前，不会创建任何东西。
+没有规则能转换的查询会显示 **用 OneUptime AI 转换** ，这需要项目已开启 AI。只有该查询和仪表板变量的名称会发送给你项目的 [LLM 提供商](/docs/ai/llm-provider)。答案会像任何查询一样经过检查并展示给你：选择 **使用此查询** 即可使用。在你创建仪表板或监视器之前，不会创建任何东西。
 
 ## 后续步骤
 

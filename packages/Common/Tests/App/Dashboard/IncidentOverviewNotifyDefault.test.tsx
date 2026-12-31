@@ -24,6 +24,9 @@ import getJestMockFunction, { MockFunction } from "../../MockType";
  * (the box unticked, or a private incident) must hand the state change
  * header and the feed a "notify subscribers" default of false, so a public
  * note posted from either starts unticked. Everything else keeps notifying.
+ *
+ * The feed is handed the composer of its notes ready-made (#21625): what a
+ * public note starts with is what the page told that composer.
  */
 
 const getListMock: MockFunction = getJestMockFunction();
@@ -63,6 +66,33 @@ function stubModule(key: string): {
     },
   };
 }
+
+// The composer the feed is handed, with what the page told it.
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useFeedNoteComposer",
+  () => {
+    return {
+      __esModule: true,
+      default: (
+        options: FeedNoteComposerOptions,
+      ): Pick<
+        FeedNoteComposerControls,
+        "actions" | "openComposer" | "canPostUpdate"
+      > & { composer: ReactElement<NoteComposerStubProps> } => {
+        return {
+          actions: [],
+          openComposer: (): void => {},
+          canPostUpdate: true,
+          composer: React.createElement<NoteComposerStubProps>("div", {
+            isNotifyingByDefault:
+              options.publicNoteKind?.subscriberNotifications
+                ?.isNotifyingByDefault,
+          }),
+        };
+      },
+    };
+  },
+);
 
 jest.mock("react-i18next", () => {
   return {
@@ -277,6 +307,10 @@ jest.mock(
   },
 );
 
+import type {
+  FeedNoteComposerControls,
+  FeedNoteComposerOptions,
+} from "../../../../App/FeatureSet/Dashboard/src/Components/EventNotes/useFeedNoteComposer";
 import IncidentView from "../../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Index";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import Incident from "../../../Models/DatabaseModels/Incident";
@@ -330,12 +364,27 @@ function createDeferred<T>(): Deferred<T> {
   return { promise: promise, resolve: resolve, reject: reject };
 }
 
+interface NoteComposerStubProps {
+  isNotifyingByDefault?: boolean | undefined;
+}
+
 interface NotifyDefaultProps {
   incidentId?: ObjectID;
   isPrivate?: boolean;
+  // The header's own default.
   notifyStatusPageSubscribersByDefault?: boolean;
-  title?: string;
+  // The feed's: its composer's.
+  noteComposer?: ReactElement<NoteComposerStubProps>;
+  // The header's: what a refreshed row can be told by.
+  severity?: IncidentSeverity;
   onActionComplete?: () => void;
+}
+
+// Where "Notify Status Page Subscribers" starts in what was rendered.
+function notifyDefaultOf(props: NotifyDefaultProps): boolean | undefined {
+  return props.noteComposer
+    ? props.noteComposer.props.isNotifyingByDefault
+    : props.notifyStatusPageSubscribersByDefault;
 }
 
 function propsHistory(key: string): Array<NotifyDefaultProps> {
@@ -361,9 +410,7 @@ function notifyDefaultsFor(
     .filter((props: NotifyDefaultProps): boolean => {
       return props.incidentId?.toString() === incidentId;
     })
-    .map((props: NotifyDefaultProps): boolean | undefined => {
-      return props.notifyStatusPageSubscribersByDefault;
-    });
+    .map(notifyDefaultOf);
 }
 
 interface ListResultShape {
@@ -382,6 +429,7 @@ const listResult: (data: Array<unknown>) => ListResultShape = (
 interface IncidentRow {
   id?: string;
   title?: string;
+  severityName?: string;
   isPrivate?: boolean;
   // Left out of the row entirely when the key is absent.
   notifyOnDeclare?: boolean | null;
@@ -404,7 +452,7 @@ const buildIncident: (row: IncidentRow) => Incident = (
   }
 
   const severity: IncidentSeverity = new IncidentSeverity();
-  severity.name = "Critical";
+  severity.name = row.severityName || "Critical";
   severity.color = new Color("#ef4444");
   incident.incidentSeverity = severity;
 
@@ -626,9 +674,7 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
       expect(header.notifyStatusPageSubscribersByDefault).toBe(
         notifyCase.expected,
       );
-      expect(feed.notifyStatusPageSubscribersByDefault).toBe(
-        notifyCase.expected,
-      );
+      expect(notifyDefaultOf(feed)).toBe(notifyCase.expected);
       expect(header.isPrivate).toBe(notifyCase.row.isPrivate === true);
       expect(header.incidentId?.toString()).toBe(INCIDENT_ID);
       expect(feed.incidentId?.toString()).toBe(INCIDENT_ID);
@@ -657,9 +703,7 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
       expect(
         latestProps(CHANGE_STATE_KEY).notifyStatusPageSubscribersByDefault,
       ).toBe(true);
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        true,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(true);
     });
 
     test("no card is rendered with a default before the incident has loaded", async () => {
@@ -692,21 +736,21 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
 
   describe("background refresh", () => {
     test("a state change keeps a quiet incident's default unticked without remounting a card", async () => {
-      serve({ notifyOnDeclare: false, title: "Checkout slow" });
+      serve({ notifyOnDeclare: false, severityName: "Critical" });
 
       renderPage();
       await waitForPage();
 
-      serve({ notifyOnDeclare: false, title: "Checkout slow (acknowledged)" });
+      expect(latestProps(CHANGE_STATE_KEY).severity?.name).toBe("Critical");
+
+      serve({ notifyOnDeclare: false, severityName: "Major" });
 
       act(() => {
         latestProps(CHANGE_STATE_KEY).onActionComplete!();
       });
 
       await waitFor(() => {
-        expect(latestProps(CHANGE_STATE_KEY).title).toBe(
-          "Checkout slow (acknowledged)",
-        );
+        expect(latestProps(CHANGE_STATE_KEY).severity?.name).toBe("Major");
       });
 
       expect(new Set(notifyDefaultsFor(CHANGE_STATE_KEY, INCIDENT_ID))).toEqual(
@@ -720,7 +764,7 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
     });
 
     test("a refresh that reads a different flag moves both defaults with it", async () => {
-      serve({ notifyOnDeclare: true, title: "Checkout slow" });
+      serve({ notifyOnDeclare: true, severityName: "Critical" });
 
       renderPage();
       await waitForPage();
@@ -729,24 +773,20 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
         latestProps(CHANGE_STATE_KEY).notifyStatusPageSubscribersByDefault,
       ).toBe(true);
 
-      serve({ notifyOnDeclare: false, title: "Checkout slow (updated)" });
+      serve({ notifyOnDeclare: false, severityName: "Major" });
 
       act(() => {
         latestProps(CHANGE_STATE_KEY).onActionComplete!();
       });
 
       await waitFor(() => {
-        expect(latestProps(CHANGE_STATE_KEY).title).toBe(
-          "Checkout slow (updated)",
-        );
+        expect(latestProps(CHANGE_STATE_KEY).severity?.name).toBe("Major");
       });
 
       expect(
         latestProps(CHANGE_STATE_KEY).notifyStatusPageSubscribersByDefault,
       ).toBe(false);
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
     });
 
     test("a failed refresh keeps the quiet default instead of falling back to notifying", async () => {
@@ -770,9 +810,7 @@ describe("incident overview: where Notify Status Page Subscribers starts", () =>
       expect(
         latestProps(CHANGE_STATE_KEY).notifyStatusPageSubscribersByDefault,
       ).toBe(false);
-      expect(latestProps(FEED_KEY).notifyStatusPageSubscribersByDefault).toBe(
-        false,
-      );
+      expect(notifyDefaultOf(latestProps(FEED_KEY))).toBe(false);
       expect(new Set(notifyDefaultsFor(FEED_KEY, INCIDENT_ID))).toEqual(
         new Set([false]),
       );

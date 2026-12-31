@@ -79,7 +79,7 @@ Bewerk een dashboard, klik op **Widget toevoegen** en kies een widget uit de gro
 - Kies de **Gegevensbron** en schrijf de **Query**. De editor noemt de querytaal en toont een voorbeeld voor het type.
 - Op een grafiek legt **Query toevoegen** meer query's op dezelfde assen, en geeft **Legend (optional)** elke reeks een naam op basis van haar labels: `{{instance}} — errors` zet het label `instance` van de reeks vooraan.
 - Op een waarde of een meter maakt **Samenvatten** van de punten één getal: de laatste waarde (de standaard), de eerste, het gemiddelde, de som, het minimum of het maximum. **Eenheid** voegt een achtervoegsel toe, en schaalt de bekende eenheden: `Bytes` leest als 1.5 MB, `ms` als 2.4 s.
-- Op een tabel werkt elke alleen-lezen query, en de rijen worden getoond zoals ze terugkomen.
+- Op een tabel werkt elke alleen-lezen query, en de rijen worden getoond zoals ze terugkomen. Vink onder **Kolommen** een kolom uit om die te verbergen, sleep de kolommen in de gewenste volgorde en open er een om die een naam te geven, om de decimalen en de eenheid van de getallen in te stellen, of om die te kleuren op drempels of [waardetoewijzingen](/docs/dashboards/widgets#waardetoewijzingen). Ook een verborgen kolom sorteert de rijen. Een nieuwe tabel verbergt de kolom `timestamp` van een PromQL-query, die op elke rij hetzelfde is.
 
 ## Een query schrijven
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Verzoek"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus en Loki krijgen het tijdsbereik van het dashboard bij elk verzoek mee
 | `$__rangeSeconds` | De lengte van het bereik, in seconden | SQL |
 
 SQL-macro's worden in UTC geschreven, dus laat je databasesessies in UTC draaien, of reken om in de query.
+
+PromQL kent ook `$__interval`, `$__rate_interval` en `$__range` van Grafana. Vanaf 19.1.0 kijkt `rate(http_requests_total[$__rate_interval])` bij de metrieken van dit project minstens vier keer zo ver terug als de punten van de metriek uit elkaar liggen, dus het vindt er in elk tijdsbereik genoeg. Bij een eigen Prometheus wordt aangenomen dat ze 15 seconden uit elkaar liggen, zoals in Grafana. Eén keer per uur kijkt OneUptime hoe vaak een metriek van dit project wordt verzonden. Nadat u dat hebt gewijzigd, gebruiken de grafieken ervan nog ongeveer een uur het oude venster, en kunnen ze gaten hebben als de metriek nu minder vaak wordt verzonden.
 
 ### Dashboardvariabelen
 
@@ -179,6 +181,10 @@ De query begint niet met `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` of `DES
 
 :::details "Query contains a keyword that is not allowed"
 Een woord dat schrijft, staat buiten een string, vaak als kolomnaam, zoals `delete` of `set`. Zet het tussen aanhalingstekens zoals de database dat doet: `"delete"` in PostgreSQL, `[delete]` in SQL Server, en tussen backticks in MySQL en ClickHouse.
+:::
+
+:::details Een widget zegt dat er geen gegevens zijn
+Bij **Metrieken van dit project (PromQL)** zegt de widget waarom: een metriek of een label dat niet bestaat, of niets in het tijdsbereik. In de instellingen staat het onder de query, waar u hem kunt verbeteren: zie [Wanneer een query niets vindt](/docs/telemetry/promql#wanneer-een-query-niets-vindt). Voer bij een extern systeem de query in dat systeem uit.
 :::
 
 :::details De grafiek blijft leeg, maar de tabel toont rijen

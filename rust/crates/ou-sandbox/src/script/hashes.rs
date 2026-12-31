@@ -47,6 +47,15 @@ pub(super) fn algorithm(kind: &str, name: &str) -> Result<HashAlgorithm, Sandbox
 pub(super) fn digest(given: Given<'_>, key: Option<&[u8]>) -> Result<Answer, SandboxError> {
     let data = given.bytes(2);
     let kind = if key.is_some() { "hmac" } else { "hash" };
+    // Enforce the crypto input limit in Rust even if the JS prelude size check is bypassed.
+    if data.len() > MAX_CRYPTO_INPUT_CHARS.saturating_mul(4) {
+        check_size(kind, (MAX_CRYPTO_INPUT_CHARS + 1) as f64)?;
+    }
+    if let Some(k) = key {
+        if k.len() > MAX_CRYPTO_INPUT_CHARS.saturating_mul(4) {
+            check_size(kind, (MAX_CRYPTO_INPUT_CHARS + 1) as f64)?;
+        }
+    }
     let algorithm = algorithm(kind, &given.text(0))?;
     let digest = match key {
         Some(key) => compute_hmac_bytes(algorithm, key, data)?,

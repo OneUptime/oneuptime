@@ -154,8 +154,8 @@ Ein neuer, über die API oder Terraform angelegter Metriken-Monitor hat nur die 
 
 | Kriterium | Bedingung | Wirkung |
 | --- | --- | --- |
-| Check if … is offline | **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
-| Check if … is online | **Größer als** `0` | Setzt den Monitor auf online |
+| Prüfen, ob … offline ist | **Gleich** `0` | Setzt den Monitor auf offline und eröffnet einen Vorfall, der automatisch behoben wird |
+| Prüfen, ob … online ist | **Größer als** `0` | Setzt den Monitor auf online |
 
 > [!NOTE]
 > Das Offline-Kriterium löst bei einem gemeldeten Wert von 0 aus, nicht bei Stille. Um zu warnen, wenn eine Metrik nicht mehr eintrifft, setzen Sie ihr **Bei keinen Daten** auf **Auslöser**.
@@ -247,7 +247,7 @@ Klicken Sie in **Zu überwachende Metrik** auf **PromQL**. **Abfrage-Builder** f
 
 ### Den Ausdruck schreiben
 
-Tippen Sie ihn ein, etwa `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, oder beginnen Sie mit **Metriknamen einfügen**. Das Diagramm darunter zeichnet jede Reihe über das Zeitfenster und sagt, was an einem Ausdruck falsch ist, der nicht läuft.
+Tippen Sie ihn ein, etwa `sum by (job) (rate(http_requests_total{status=~"5.."}[5m]))`, oder beginnen Sie mit **Metriknamen einfügen**. Das Diagramm darunter zeichnet jede Reihe über das Zeitfenster und sagt, was an einem Ausdruck falsch ist, der nicht läuft, und [warum einer nichts findet](/docs/telemetry/promql#wenn-eine-abfrage-nichts-findet).
 
 ### Die Regel festlegen
 

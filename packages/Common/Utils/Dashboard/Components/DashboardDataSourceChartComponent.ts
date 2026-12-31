@@ -3,12 +3,14 @@ import { ObjectType } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
 import { PROJECT_METRICS_DATA_SOURCE_ID } from "../../../Types/DataSource/ProjectMetricsDataSource";
 import DashboardBaseComponentUtil from "./DashboardBaseComponent";
+import { getStatusMonitorArgument } from "./DashboardWidgetStateArguments";
 import {
   ComponentArgument,
   ComponentArgumentSection,
   ComponentInputType,
 } from "../../../Types/Dashboard/DashboardComponents/ComponentArgument";
 import DashboardComponentType from "../../../Types/Dashboard/DashboardComponentType";
+import { getWidgetMinimumSize } from "../../../Types/Dashboard/DashboardWidgetMinimumSize";
 import DashboardChartType from "../../../Types/Dashboard/Chart/ChartType";
 
 const DisplaySection: ComponentArgumentSection = {
@@ -27,8 +29,7 @@ export default class DashboardDataSourceChartComponentUtil extends DashboardBase
       topInDashboardUnits: 0,
       leftInDashboardUnits: 0,
       componentId: ObjectID.generate(),
-      minHeightInDashboardUnits: 3,
-      minWidthInDashboardUnits: 6,
+      ...getWidgetMinimumSize(DashboardComponentType.DataSourceChart),
       arguments: {
         /*
          * Seeded with one blank query so the editor opens on a query card
@@ -95,6 +96,7 @@ export default class DashboardDataSourceChartComponentUtil extends DashboardBase
         placeholder: "e.g. %, ms, Bytes, requests",
         section: DisplaySection,
       },
+      getStatusMonitorArgument({ sectionOrder: 4 }),
     ];
   }
 }

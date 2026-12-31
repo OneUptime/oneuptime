@@ -52,6 +52,7 @@ import { DATADOG_FUNCTION_NOT_CONVERTED } from "../../../Utils/ObservabilityImpo
 import {
   GRAFANA_RULE_PAUSED,
   GRAFANA_RULE_RANGE_THRESHOLD,
+  GRAFANA_RULE_RATE_INTERVAL,
   GRAFANA_RULE_READS_LOGS,
 } from "../../../Utils/ObservabilityImport/Grafana/GrafanaAlertRules";
 import {
@@ -171,7 +172,8 @@ describe("a Prometheus rule file", () => {
         {
           kind: ImportNoteKind.Approximation,
           text: WINDOW_NEAREST,
-          values: { source: "3m", window: RollingTime.Past5Minutes },
+          values: { source: "3m" },
+          chose: { window: RollingTime.Past5Minutes },
         },
       ]),
     );
@@ -286,15 +288,27 @@ describe("kube-prometheus's node-exporter PrometheusRule", () => {
 describe("Grafana's alert rules", () => {
   const rules: AlertImportPlan = plan("grafana-alert-rules-export.yaml");
 
-  test("a threshold on the last value is the condition, with Grafana's rate interval filled as Grafana fills it", () => {
+  /*
+   * A minute, which $__rate_interval is in Grafana, has one point or none of
+   * a metric that is sent once a minute (issue #22196): the monitor would
+   * never fire, and nobody would know. The note says what it is instead.
+   */
+  test("a threshold on the last value is the condition, and Grafana's rate interval is long enough for a metric sent once a minute", () => {
     const errors: AlertImportItem = named(rules, "High error ratio");
 
     expect(rules.source).toBe(ImportSourceKind.GrafanaAlertRules);
-    expect(errors.status).toBe(ImportItemStatus.Exact);
+    expect(errors.status).toBe(ImportItemStatus.Approximate);
+    expect(errors.notes).toEqual([
+      {
+        kind: ImportNoteKind.Approximation,
+        text: GRAFANA_RULE_RATE_INTERVAL,
+      },
+      { kind: ImportNoteKind.Info, text: ALERT_TEXT_TEMPLATE_LEFT_OUT },
+    ]);
     expect(errors.group).toBe("Services / checkout");
     expect(errors.rule).toEqual({
       promQL:
-        'sum by (job) (rate(http_requests_total{code=~"5.."}[60s])) / sum by (job) (rate(http_requests_total[60s]))',
+        'sum by (job) (rate(http_requests_total{code=~"5.."}[240s])) / sum by (job) (rate(http_requests_total[240s]))',
       filterType: FilterType.GreaterThan,
       threshold: 0.05,
       rollingTime: RollingTime.Past5Minutes,

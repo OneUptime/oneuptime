@@ -839,7 +839,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Maximum tokens per UTC day that autonomous alert-linked AI work may consume for this project, including investigations, remediation, and follow-up fix tasks. When the limit is reached, new alert-linked AI work is skipped until the next day — interactive AI chat is never blocked. Unset means no limit.",
+      "description": "Maximum tokens per UTC day that autonomous alert-linked AI work may consume for this project, including investigations, remediation, and follow-up fix tasks. When the limit is reached, new alert-linked AI work is skipped until the next day \u2014 interactive AI chat is never blocked. Unset means no limit.",
       "title": "Daily Alert AI Token Limit"
     },
     {
@@ -965,7 +965,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "How many alert AI investigations may run at the same time for this project. Unset means no limit — every alert investigation starts right away. Minimum 1 — pause alert investigations with the Enable Automatic Alert Investigation toggle or a daily token limit of 0 instead.",
+      "description": "How many alert AI investigations may run at the same time for this project. Unset means no limit \u2014 every alert investigation starts right away. Minimum 1 \u2014 pause alert investigations with the Enable Automatic Alert Investigation toggle or a daily token limit of 0 instead.",
       "title": "Max Concurrent Alert Investigations"
     },
     {
@@ -1159,7 +1159,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Repeat alerts from the same monitor within this many minutes are not re-investigated by AI — the first analysis stands. Unset or 0 means no cooldown, so every alert is investigated; at most 1440 minutes (a day).",
+      "description": "Repeat alerts from the same monitor within this many minutes are not re-investigated by AI \u2014 the first analysis stands. Unset or 0 means no cooldown, so every alert is investigated; at most 1440 minutes (a day).",
       "title": "Alert Re-investigation Cooldown (Minutes)"
     },
     {
@@ -1477,7 +1477,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, exception groups the AI triage classifies as expected denials (auth failures, plan/paywall rejections, scanner probes tripping intentional validation) are automatically archived so they stop surfacing in the unresolved list and never queue AI fix tasks. Groups classified as user errors or infrastructure conditions are NOT auto-archived — only clear expected denials are. Archiving is reversible from the Archived tab. On for new projects created in OneUptime; projects that existed before keep their setting.",
+      "description": "When enabled, exception groups the AI triage classifies as expected denials (auth failures, plan/paywall rejections, scanner probes tripping intentional validation) are automatically archived so they stop surfacing in the unresolved list and never queue AI fix tasks. Groups classified as user errors or infrastructure conditions are NOT auto-archived \u2014 only clear expected denials are. Archiving is reversible from the Archived tab. On for new projects created in OneUptime; projects that existed before keep their setting.",
       "title": "Auto Archive Non-Actionable Exceptions",
       "defaultOnCreate": true,
       "documentedDefault": "false"
@@ -2895,7 +2895,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, OneUptime AI continuously watches this project's telemetry with deterministic statistical sensors (error-log spikes, exception novelty and spikes, trace-latency regressions, week-over-week metric drift) and files quiet Insights — never pages, never opens incidents. Each new insight also gets a budgeted, read-only AI triage analysis when an LLM provider is configured. On for new projects created in OneUptime; projects that existed before keep their setting.",
+      "description": "When enabled, OneUptime AI continuously watches this project's telemetry with deterministic statistical sensors (error-log spikes, exception novelty and spikes, trace-latency regressions, week-over-week metric drift) and files quiet Insights \u2014 never pages, never opens incidents. Each new insight also gets a budgeted, read-only AI triage analysis when an LLM provider is configured. On for new projects created in OneUptime; projects that existed before keep their setting.",
       "title": "Enable AI Insights",
       "defaultOnCreate": true,
       "documentedDefault": "false"
@@ -3732,7 +3732,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, OneUptime looks every 15 minutes for new exceptions, exceptions that suddenly happen far more often than usual, and services whose exceptions carry no stack trace, and files each as an insight in Exceptions → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Exception AI rules say. While this is off, new and spiking exceptions are left to AI Insights' own settings. On by default.",
+      "description": "When enabled, OneUptime looks every 15 minutes for new exceptions, exceptions that suddenly happen far more often than usual, and services whose exceptions carry no stack trace, and files each as an insight in Exceptions \u2192 AI \u2192 Insights. Read-only \u2014 never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Exception AI rules say. While this is off, new and spiking exceptions are left to AI Insights' own settings. On by default.",
       "title": "Enable Exception Insights",
       "defaultOnCreate": true,
       "documentedDefault": "true"
@@ -3778,7 +3778,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, insights whose deterministic evidence points at code (new or spiking exceptions with a resolvable repository, trace-latency regressions with span-tree findings) automatically queue an AI agent task that opens a pull request with a proposed fix, ready for review. Honors any open-PR cap set on the repository. Pull requests are always human-reviewed — nothing merges automatically. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on.",
+      "description": "When enabled, insights whose deterministic evidence points at code (new or spiking exceptions with a resolvable repository, trace-latency regressions with span-tree findings) automatically queue an AI agent task that opens a pull request with a proposed fix, ready for review. Honors any open-PR cap set on the repository. Pull requests are always human-reviewed \u2014 nothing merges automatically. Off by default for new projects so opening pull requests stays opt-in; projects that already turned it on keep it on.",
       "title": "Enable Insight Fix Tasks",
       "defaultOnCreate": true,
       "documentedDefault": "false"
@@ -3824,7 +3824,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, OneUptime reads each service's logs once an hour for repeated errors (without an exception), requests that fail without writing a log line, logs that carry no trace context, and noisy lines that flood them, and files each as an insight in Logs → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Log AI rules say. On by default.",
+      "description": "When enabled, OneUptime reads each service's logs once an hour for repeated errors (without an exception), requests that fail without writing a log line, logs that carry no trace context, and noisy lines that flood them, and files each as an insight in Logs \u2192 AI \u2192 Insights. Read-only \u2014 never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Log AI rules say. On by default.",
       "title": "Enable Log Insights",
       "defaultOnCreate": true,
       "documentedDefault": "true"
@@ -3870,7 +3870,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, OneUptime reads each hour's metrics for attributes that take too many values (and metric names with IDs in them), for histograms whose buckets do not fit their values, and for busy services that send traces but no metrics for their requests, and files each as an insight in Metrics → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Metric AI rules say. On by default.",
+      "description": "When enabled, OneUptime reads each hour's metrics for attributes that take too many values (and metric names with IDs in them), for histograms whose buckets do not fit their values, and for busy services that send traces but no metrics for their requests, and files each as an insight in Metrics \u2192 AI \u2192 Insights. Read-only \u2014 never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Metric AI rules say. On by default.",
       "title": "Enable Metric Insights",
       "defaultOnCreate": true,
       "documentedDefault": "true"
@@ -3916,7 +3916,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, OneUptime reads each service's profiles once an hour for functions of its own code that take a large or growing share of its time and files each as an insight in Profiles → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Profile AI rules say. On by default.",
+      "description": "When enabled, OneUptime reads each service's profiles once an hour for functions of its own code that take a large or growing share of its time and files each as an insight in Profiles \u2192 AI \u2192 Insights. Read-only \u2014 never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Profile AI rules say. On by default.",
       "title": "Enable Profile Insights",
       "defaultOnCreate": true,
       "documentedDefault": "true"
@@ -4150,7 +4150,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "When enabled, OneUptime reads each service's traces once an hour for operations that are slow, operations that fail, and operations or services whose traces cannot say why, and files each as an insight in Traces → AI → Insights. Read-only — never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Trace AI rules say. On by default.",
+      "description": "When enabled, OneUptime reads each service's traces once an hour for operations that are slow, operations that fail, and operations or services whose traces cannot say why, and files each as an insight in Traces \u2192 AI \u2192 Insights. Read-only \u2014 never changes code or opens pull requests. When AI is enabled, OneUptime AI also looks into each finding as your Trace AI rules say. On by default.",
       "title": "Enable Trace Insights",
       "defaultOnCreate": true,
       "documentedDefault": "true"
@@ -4571,7 +4571,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Maximum tokens per UTC day that autonomous incident-linked AI work may consume for this project, including investigations, remediation, and follow-up fix tasks. When the limit is reached, new incident-linked AI work is skipped until the next day — interactive AI chat is never blocked. Unset means no limit.",
+      "description": "Maximum tokens per UTC day that autonomous incident-linked AI work may consume for this project, including investigations, remediation, and follow-up fix tasks. When the limit is reached, new incident-linked AI work is skipped until the next day \u2014 interactive AI chat is never blocked. Unset means no limit.",
       "title": "Daily Incident AI Token Limit"
     },
     {
@@ -4697,7 +4697,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "How many incident AI investigations may run at the same time for this project. Unset means no limit — every incident investigation starts right away. Minimum 1 — pause incident investigations with the Enable Automatic Incident Investigation toggle or a daily token limit of 0 instead.",
+      "description": "How many incident AI investigations may run at the same time for this project. Unset means no limit \u2014 every incident investigation starts right away. Minimum 1 \u2014 pause incident investigations with the Enable Automatic Incident Investigation toggle or a daily token limit of 0 instead.",
       "title": "Max Concurrent Incident Investigations"
     },
     {
@@ -4891,7 +4891,7 @@
         ]
       },
       "billingAccessControl": null,
-      "description": "Incidents affecting a monitor that AI investigated within this many minutes are not re-investigated — the first analysis stands. Unset or 0 means no cooldown, so every incident is investigated; at most 1440 minutes (a day).",
+      "description": "Incidents affecting a monitor that AI investigated within this many minutes are not re-investigated \u2014 the first analysis stands. Unset or 0 means no cooldown, so every incident is investigated; at most 1440 minutes (a day).",
       "title": "Incident Re-investigation Cooldown (Minutes)"
     },
     {
@@ -5611,6 +5611,50 @@
       "documentedDefault": "false"
     },
     {
+      "name": "limitOnCallSmsAndCalls",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Whether an alert storm may send one person only so many on-call SMS messages and calls. When on, a person gets at most On-Call SMS Limit SMS messages, and On-Call Phone Call Limit calls, within On-Call Limit Window. Further ones are held, and one summary goes out in their place once the window is over. Escalation, acknowledgement, push notifications, email and chat messages are not affected. Off by default.",
+      "title": "Limit On-Call SMS and Calls",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
       "name": "logsDailyIngestionBudgetInGB",
       "sqlType": "decimal",
       "columnType": "Number",
@@ -6238,6 +6282,180 @@
       "hideColumnInDocumentation": true,
       "defaultOnCreate": true,
       "documentedDefault": "false"
+    },
+    {
+      "name": "onCallLimitExemptSeverityIds",
+      "sqlType": "jsonb",
+      "columnType": "JSON",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The ids of the incident severities and alert severities whose pages Limit On-Call SMS and Calls never holds. Not set (the default) is the project's most severe incident severity and alert severity. An empty list lets none through.",
+      "title": "Severities the On-Call Limit Lets Through"
+    },
+    {
+      "name": "onCallLimitMinutes",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "5",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "Within how many minutes the SMS messages and calls of one person are counted while Limit On-Call SMS and Calls is on, and how long one that is held waits for its summary at most: a whole number from 1 to 30, 5 unless changed.",
+      "title": "On-Call Limit Window (Minutes)",
+      "defaultOnCreate": true,
+      "documentedDefault": "5"
+    },
+    {
+      "name": "onCallPhoneCallLimit",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "5",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most on-call calls one person gets within On-Call Limit Window while Limit On-Call SMS and Calls is on: a whole number from 1 to 100, 5 unless changed.",
+      "title": "On-Call Phone Call Limit",
+      "defaultOnCreate": true,
+      "documentedDefault": "5"
+    },
+    {
+      "name": "onCallSmsLimit",
+      "sqlType": "integer",
+      "columnType": "Number",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "10",
+      "required": true,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [
+          "ProjectOwner",
+          "ProjectAdmin",
+          "ProjectMember",
+          "Viewer",
+          "ReadProject",
+          "ProjectApiKey",
+          "ProjectUser"
+        ],
+        "update": [
+          "ProjectOwner",
+          "ProjectAdmin"
+        ]
+      },
+      "billingAccessControl": null,
+      "description": "The most on-call SMS messages one person gets within On-Call Limit Window while Limit On-Call SMS and Calls is on: a whole number from 1 to 100, 10 unless changed.",
+      "title": "On-Call SMS Limit",
+      "defaultOnCreate": true,
+      "documentedDefault": "10"
     },
     {
       "name": "paymentFailedDate",
@@ -10417,6 +10635,11 @@
     "notifyStatusPageSubscribersOfNewIncidentsByDefault",
     "startIncidentsDeclaredByHandAcknowledged",
     "requireOnCallPolicyWhenDeclaringIncident",
+    "limitOnCallSmsAndCalls",
+    "onCallSmsLimit",
+    "onCallPhoneCallLimit",
+    "onCallLimitMinutes",
+    "onCallLimitExemptSeverityIds",
     "defaultNetworkTopologyLayout",
     "discoveredDeviceRetentionInDays",
     "incidentRetentionInDays",

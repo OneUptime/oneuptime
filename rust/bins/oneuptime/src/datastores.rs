@@ -408,18 +408,17 @@ mod tests {
     /// not come, the server hears what is wrong with it when that time is over.
     #[tokio::test]
     async fn clickhouse_has_its_time_to_answer() -> Result<(), Box<dyn std::error::Error>> {
-        let free = TcpListener::bind("127.0.0.1:0").await?;
-        let settings = clickhouse("127.0.0.1", free.local_addr()?.port());
-        drop(free);
+        let settings = clickhouse("127.0.0.1", ou_runtime::testing::port_of_its_own()?);
         let (started, at_most) = (Instant::now(), Duration::from_millis(1200));
         let away = clickhouse_within(&settings, at_most).await;
         assert_eq!(
             away.err().as_deref(),
             Some("connection refused (ECONNREFUSED)")
         );
+        // It gives up once there is no time to ask again, however slow the machine is.
         let took = started.elapsed();
         assert!(
-            took >= Duration::from_millis(900) && took < Duration::from_secs(10),
+            took + ASKED_AGAIN_AFTER > at_most && took < Duration::from_secs(10),
             "{took:?}"
         );
 

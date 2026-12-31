@@ -115,6 +115,11 @@ const EVERY_NOTICE: Array<SloNotice> = [
     sloStatus: SloStatus.Misconfigured,
     isWaitingForFirstCheck: true,
   }),
+  getSloNotice({
+    ...BASE,
+    sloStatus: SloStatus.Waiting,
+    isWaitingForServiceHours: true,
+  }),
   getSloNotice({ ...BASE, sloStatus: SloStatus.Paused }),
   getSloNotice({ ...BASE, lastEvaluatedAt: null }),
 ].map((notice: SloNotice | null): SloNotice => {

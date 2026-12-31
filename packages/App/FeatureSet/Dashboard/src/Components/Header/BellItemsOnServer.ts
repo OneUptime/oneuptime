@@ -1,4 +1,6 @@
 import { NOTIFICATION_SETUP_NUDGE_ITEM_ID } from "./NotificationSetupNudge";
+import { getForOthersItemId } from "./UnacknowledgedWork";
+import { BellKind } from "Common/Types/Dashboard/DashboardHeaderCounts";
 import ProductKey from "Common/Types/Product/ProductKey";
 import { ServerProductsOff } from "Common/Types/Product/ServerProducts";
 
@@ -6,21 +8,24 @@ import { ServerProductsOff } from "Common/Types/Product/ServerProducts";
  * THE BELL LEAVES OUT A PRODUCT SWITCHED OFF ON THE SERVER (#7478).
  *
  * The header's bell counts what is waiting in every project the person is
- * in: active incidents, alerts and their episodes, the on-call policies they
- * are on duty for, and the setup their on-call duty still needs. While the
- * server's admin has switched one of those products off, its items are not
- * drawn - the pages they open say the product is off, and a count of an
- * off product is noise - as the menus, Home and Search leave it out.
+ * in: unacknowledged incidents, alerts and their episodes, and the setup
+ * their on-call duty still needs. While the server's admin has switched one
+ * of those products off, its items are not drawn - the pages they open say
+ * the product is off, and a count of an off product is noise - as the menus,
+ * Home and Search leave it out.
  * Invitations belong to no product and always show.
  */
 
 // The product each item of the bell is about, by the item's id.
 export const BELL_ITEM_PRODUCTS: Readonly<Record<string, ProductKey>> = {
-  incidents: ProductKey.Incidents,
-  incidentEpisodes: ProductKey.Incidents,
-  alerts: ProductKey.Alerts,
-  alertEpisodes: ProductKey.Alerts,
-  oncall: ProductKey.OnCall,
+  [BellKind.Incidents]: ProductKey.Incidents,
+  [getForOthersItemId(BellKind.Incidents)]: ProductKey.Incidents,
+  [BellKind.IncidentEpisodes]: ProductKey.Incidents,
+  [getForOthersItemId(BellKind.IncidentEpisodes)]: ProductKey.Incidents,
+  [BellKind.Alerts]: ProductKey.Alerts,
+  [getForOthersItemId(BellKind.Alerts)]: ProductKey.Alerts,
+  [BellKind.AlertEpisodes]: ProductKey.Alerts,
+  [getForOthersItemId(BellKind.AlertEpisodes)]: ProductKey.Alerts,
   // How the person is reached when they are on duty: On-Call's setup.
   [NOTIFICATION_SETUP_NUDGE_ITEM_ID]: ProductKey.OnCall,
   // Product-gated attention signals (#11668).

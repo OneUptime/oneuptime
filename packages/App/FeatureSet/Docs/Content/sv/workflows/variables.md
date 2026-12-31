@@ -225,7 +225,7 @@ I ett textfält kan du upprepa en textbit för varje element i en lista med `{{#
 
 Till exempel visar den här **Meddelandetext** varje larm som en webhook skickade:
 
-```text title="Message Text"
+```text title="Meddelandetext"
 {{#each local.components.ci-webhook.returnValues.request-body.alerts}}
 - {{@index}}: {{name}} is {{status}}
 {{/each}}
@@ -269,7 +269,7 @@ Ett vanligt mönster är att rotera en autentiseringsuppgift enligt ett schema: 
 
 Skicka `PUT /api/workflow-variable/<variable-id>` med en `ApiKey`-header och — det är här folk går bet — fälten du vill ändra **inslagna i ett `data`-objekt**:
 
-```json title="Request Body"
+```json title="Begärandekropp"
 {
   "data": {
     "content": "{{local.components.get-token.returnValues.response-body.access_token}}"

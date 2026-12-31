@@ -40,7 +40,7 @@ Open the product's **Label Rules** or **Owner Rules** page and click its create 
 
 ### Choose what the rule matches
 
-On the **Match** step, **Applies to** starts on every new resource, such as **All hosts** on a host rule. To narrow it down, pick **Only hosts that match conditions** and fill in the condition that opens; click **Add condition** for each other condition the resource must meet. With two or more, choose **Match all** or **Match any**.
+On the **Match** step, **Applies to** starts on every new resource, such as **All hosts** on a host rule. To narrow it down, pick **Only hosts that match conditions** and fill in the condition that opens; click **Add condition** for each other condition the resource must meet. With two or more, choose **Match all** or **Match any**. An incident or alert rule can match by **Monitor Type** too, so that everything your certificate monitors report gets the same label or the same owners.
 
 ### Choose what the rule adds
 

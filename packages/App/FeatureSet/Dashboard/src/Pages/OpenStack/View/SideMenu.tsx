@@ -219,7 +219,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.QueueList}
+          icon={IconProp.Bolt}
         />
         <SideMenuItem
           link={{
@@ -229,7 +229,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Automation}
+          icon={IconProp.Brain}
         />
       </SideMenuSection>
 
@@ -288,7 +288,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.SquareStack}
+          icon={IconProp.Swatch}
         />
         <SideMenuItem
           link={{
@@ -373,7 +373,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Layers}
+          icon={IconProp.Switch}
         />
         <SideMenuItem
           link={{
@@ -394,7 +394,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.MapPin}
+          icon={IconProp.Link}
           badge={counts.floatingIps}
         />
         <SideMenuItem
@@ -405,7 +405,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Activity}
+          icon={IconProp.Signal}
         />
         {runs(OpenStackServiceType.LoadBalancer) ? (
           <SideMenuItem
@@ -459,7 +459,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Database}
+          icon={IconProp.StorageArray}
         />
         <SideMenuItem
           link={{
@@ -490,7 +490,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Folder}
+            icon={IconProp.FolderOpen}
             badge={counts.shares}
           />
         ) : (
@@ -507,7 +507,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
                 { modelId: props.modelId },
               ),
             }}
-            icon={IconProp.Cube}
+            icon={IconProp.InboxStack}
             badge={counts.objectContainers}
           />
         ) : (
@@ -526,7 +526,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
                   { modelId: props.modelId },
                 ),
               }}
-              icon={IconProp.Layers}
+              icon={IconProp.SquareStack}
               badge={counts.stacks}
             />
           ) : (
@@ -587,7 +587,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -636,7 +636,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Activity}
+          icon={IconProp.Beaker}
         />
         <RecommendationsSideMenuItem
           link={{
@@ -782,7 +782,7 @@ const OpenStackCloudSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

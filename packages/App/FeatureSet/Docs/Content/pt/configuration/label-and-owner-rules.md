@@ -40,7 +40,7 @@ Abra a página **Regras de Rótulos** ou **Regras de proprietário** do produto 
 
 ### Escolher com o que a regra corresponde
 
-Na etapa **Corresponder**, **Aplica-se a** começa em qualquer recurso novo, por exemplo **Todos os hosts** numa regra de hosts. Para restringi-la, escolha **Somente os hosts que atendem às condições** e preencha a condição que se abre; clique em **Adicionar condição** para cada outra condição que o recurso precisa cumprir. Com duas ou mais, escolha **Corresponder a todas** ou **Corresponder a qualquer**.
+Na etapa **Corresponder**, **Aplica-se a** começa em qualquer recurso novo, por exemplo **Todos os hosts** numa regra de hosts. Para restringi-la, escolha **Somente os hosts que atendem às condições** e preencha a condição que se abre; clique em **Adicionar condição** para cada outra condição que o recurso precisa cumprir. Com duas ou mais, escolha **Corresponder a todas** ou **Corresponder a qualquer**. Uma regra de incidentes ou alertas também pode corresponder por **Tipo de monitor**, para que tudo o que seus monitores de certificado informam receba o mesmo rótulo ou os mesmos proprietários.
 
 ### Escolher o que a regra adiciona
 
@@ -61,7 +61,7 @@ Uma regra nova precisa adicionar algo: pelo menos um rótulo (ou proprietário) 
 
 ### Seja qual for a forma de criar a regra
 
-O mesmo vale para uma regra criada pela API, pelo Terraform, por um workflow ou por uma [importação de regras de rótulos](/docs/configuration/label-rule-import-export): o OneUptime recusa uma regra nova que não adiciona nada, com uma mensagem que indica os campos a preencher. Essas mensagens estão em inglês em todos os idiomas.
+O mesmo vale para uma regra criada pela API, pelo Terraform, por um workflow ou por uma [importação de regras de rótulos](/docs/configuration/label-rule-import-export): o OneUptime recusa uma regra nova que não adiciona nada, com uma mensagem que indica os campos a preencher.
 
 | Regra | Mensagem |
 | --- | --- |

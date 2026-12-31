@@ -9,8 +9,9 @@
 //!   enforces author-only edit and author/owner/admin delete, and stamps `editedAt`, `resolvedAt`,
 //!   and `resolvedByUserId` in `on_update_permitted`.
 //! - `IncidentPostmortemActionItem` (`IncidentPostmortemActionItemService`): validates status
-//!   (`Open`, `Done`, `WontDo`), stamps/clears `closedAt` and `closedByUserId` on close/reopen,
-//!   and records every create/change on `IncidentFeed`.
+//!   (`Open`, `Done`, `WontDo`) and the link to where the work is tracked, stamps/clears
+//!   `closedAt` and `closedByUserId` on close/reopen, and records what is added, closed, handed
+//!   over or deleted on `IncidentFeed`.
 
 use super::feeds::{write_feed_entry, FeedEntryWrite, FeedRecordKind};
 use super::{
@@ -20,9 +21,11 @@ use super::{
 use crate::postmortem_note_action_items::{
     action_item_added_markdown, action_item_deleted_markdown, action_item_monitor_markdown,
     action_item_owner_markdown, action_item_status_markdown, is_closed_action_item,
+    MAX_ACTION_ITEM_LINK_LENGTH,
 };
 use async_trait::async_trait;
 use ou_db_pg::relation_id::{read as read_id, read_consistent, read_into_id_column};
+use ou_db_pg::typed_values::{refused_value, web_address};
 use ou_db_pg::{
     CarryForward, CreateBy, DbError, DeleteBy, HookContext, HookRegistryError, InteractionProps,
     ModelHooks, OnCreate, OnDelete, OnUpdate, PgHookRegistry, PgRow, RbacEngine, UpdateBy,
@@ -741,6 +744,40 @@ fn read_action_item_status(value: &Value) -> Result<&'static str, DbError> {
     }
 }
 
+/// The link a write gives an action item, to where its work is tracked: an http or https address,
+/// or nothing where it is sent empty.
+fn read_action_item_link(value: &Value) -> Result<Value, DbError> {
+    let sent = value.get("value").unwrap_or(value);
+    if sent.is_null() || sent.as_str().is_some_and(|text| js::trim(text).is_empty()) {
+        return Ok(Value::Null);
+    }
+    let Some(link) = web_address(Some(value)) else {
+        return refuse(format!(
+            "An action item's link is an http or https address, such as https://tracker.example.com/browse/OPS-1234, not \"{}\".",
+            refused_value(&js::to_string(sent))
+        ));
+    };
+    if js::length(&link) > MAX_ACTION_ITEM_LINK_LENGTH {
+        return refuse(format!(
+            "An action item's link is at most {MAX_ACTION_ITEM_LINK_LENGTH} characters."
+        ));
+    }
+    Ok(json!(link))
+}
+
+/// Makes the priority and the link that a write gives an action item what its columns keep. Which
+/// words a priority can be is checked for every column with choices; an empty text is none.
+fn read_priority_and_link(data: &mut PgRow) -> Result<(), DbError> {
+    if data.get("priority") == Some(&json!("")) {
+        data.insert("priority".to_string(), Value::Null);
+    }
+    if let Some(link) = data.get("link") {
+        let link = read_action_item_link(link)?;
+        data.insert("link".to_string(), link);
+    }
+    Ok(())
+}
+
 /// Keeps when an action item was closed, and by whom, or neither for one opened again. The change
 /// it follows was told already: this one is told to open pages, and of the workflows only to those
 /// that wait for one of its columns.
@@ -868,6 +905,7 @@ impl ModelHooks for PostmortemActionItemHooks {
             Some(status) => read_action_item_status(status)?,
         };
         create_by.data.insert("status".to_string(), json!(status));
+        read_priority_and_link(&mut create_by.data)?;
         let _ = read_into_id_column(&mut create_by.data, &["ownerUserId", "ownerUser"], "Owner")?;
         let _ = read_into_id_column(&mut create_by.data, &["monitorId", "monitor"], "Monitor")?;
         Ok(OnCreate::new(create_by))
@@ -946,6 +984,7 @@ impl ModelHooks for PostmortemActionItemHooks {
             let status = read_action_item_status(status)?;
             update_by.data.insert("status".to_string(), json!(status));
         }
+        read_priority_and_link(&mut update_by.data)?;
         let owner_written =
             update_by.data.contains_key("ownerUserId") || update_by.data.contains_key("ownerUser");
         let monitor_written =
@@ -1219,5 +1258,70 @@ mod tests {
                 format!("An action item's status is Open, Done or WontDo, not \"{named}\".");
             assert_eq!(refused, Err(sentence));
         }
+    }
+
+    #[test]
+    fn an_action_items_link_is_an_address_people_can_open() {
+        let read =
+            |sent: Value| read_action_item_link(&sent).map_err(|refusal| refusal.to_string());
+        let ticket = "https://tracker.example.com/browse/OPS-1234";
+        for sent in [
+            json!(ticket),
+            json!(format!(" {ticket} ")),
+            json!("tracker.example.com/browse/OPS-1234"),
+            json!({ "_type": "URL", "value": ticket }),
+        ] {
+            assert_eq!(read(sent.clone()), Ok(json!(ticket)), "{sent}");
+        }
+        for nothing in [
+            Value::Null,
+            json!(""),
+            json!("  "),
+            json!({ "_type": "URL", "value": "" }),
+            json!({ "_type": "URL", "value": null }),
+        ] {
+            assert_eq!(read(nothing.clone()), Ok(Value::Null), "{nothing}");
+        }
+        for (sent, named) in [
+            // A workflow that writes the ticket's number back, and not its address.
+            (json!("OPS-1234"), "OPS-1234"),
+            (json!("javascript:alert(1)"), "javascript:alert(1)"),
+            (json!("mailto:ops@example.com"), "mailto:ops@example.com"),
+            (
+                json!({ "_type": "URL", "value": "ftp://a.example" }),
+                "ftp://a.example",
+            ),
+            (json!(1234), "1234"),
+        ] {
+            let sentence = format!(
+                "An action item's link is an http or https address, such as {ticket}, not \"{named}\"."
+            );
+            assert_eq!(read(sent), Err(sentence));
+        }
+        let address = |length: usize| {
+            let start = "https://tracker.example.com/";
+            json!(format!("{start}{}", "a".repeat(length - start.len())))
+        };
+        assert_eq!(read(address(2048)), Ok(address(2048)));
+        assert_eq!(
+            read(address(2049)),
+            Err("An action item's link is at most 2048 characters.".to_string())
+        );
+    }
+
+    #[test]
+    fn a_priority_or_a_link_sent_empty_is_none() -> Result<(), DbError> {
+        let row = |value: Value| value.as_object().cloned().unwrap_or_default();
+        let mut data = row(json!({ "title": "Raise the pool", "priority": "", "link": "" }));
+        read_priority_and_link(&mut data)?;
+        assert_eq!(
+            data,
+            row(json!({ "title": "Raise the pool", "priority": null, "link": null }))
+        );
+        // What a write does not name it leaves alone.
+        let mut data = row(json!({ "priority": "High" }));
+        read_priority_and_link(&mut data)?;
+        assert_eq!(data, row(json!({ "priority": "High" })));
+        Ok(())
     }
 }

@@ -1,6 +1,5 @@
 import IconProp from "Common/Types/Icon/IconProp";
 import Icon from "Common/UI/Components/Icon/Icon";
-import useComponentOutsideClick from "Common/UI/Types/UseComponentOutsideClick";
 /*
  * The option and operator types live in a React-free module so plain
  * TypeScript consumers — FacetSelectionState, and the jest tests under
@@ -16,7 +15,6 @@ import {
 } from "./FilterChipDropdownTypes";
 import {
   FILTER_CHIP_PLACE_CLASSES,
-  FILTER_CHIP_POPOVER_CLASSES,
   FILTER_CHIP_TEXT_CLASSES,
 } from "./FilterChipStyles";
 import { showFullValueWhenCutShort } from "Common/UI/Components/Table/FullValueTitle";
@@ -25,15 +23,20 @@ import PeopleAvatar from "Common/UI/Components/PeoplePicker/PeopleAvatar";
 import { PeoplePickerKind } from "Common/UI/Components/PeoplePicker/PeoplePickerTypes";
 import FilterChipButton from "./FilterChipButton";
 import FilterChipOperatorPicker from "./FilterChipOperatorPicker";
-import useChipPopoverShift from "./useChipPopoverShift";
+import FilterChipPopover from "./FilterChipPopover";
 import {
   translatableTerm,
   Translator,
 } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
+import {
+  holdsSearchWords,
+  searchForEveryWord,
+} from "Common/UI/Utils/SearchWords";
 import React, {
   FunctionComponent,
   ReactElement,
+  RefObject,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -41,6 +44,7 @@ import React, {
   useState,
 } from "react";
 import InlineSeparator from "Common/UI/Components/InlineSeparator/InlineSeparator";
+import OptionName from "Common/UI/Components/Dropdown/OptionName";
 import {
   SharedNameDetail,
   SharedNamePill,
@@ -270,10 +274,8 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
-  const { ref, isComponentVisible, setIsComponentVisible } =
-    useComponentOutsideClick(false);
-  // Moves the open popover left where it would cross the screen's edge.
-  useChipPopoverShift(ref, isComponentVisible);
+  const [isOpen, setIsOpen] = useState<boolean>(false);
+  const chipRef: RefObject<HTMLButtonElement> = useRef<HTMLButtonElement>(null);
   const [searchText, setSearchText] = useState<string>("");
   const searchInputRef: React.MutableRefObject<HTMLInputElement | null> =
     useRef<HTMLInputElement | null>(null);
@@ -313,6 +315,22 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     [value: string]: FilterChipDropdownOption;
   }>({});
 
+  /*
+   * What the typed words are looked for in: an option as it is written and
+   * as the list shows it, and the line under it (an email).
+   */
+  const getOptionTexts: (
+    option: FilterChipDropdownOption,
+  ) => Array<string | undefined> = (
+    option: FilterChipDropdownOption,
+  ): Array<string | undefined> => {
+    return [
+      option.label,
+      getFilterChipOptionLabel(option, translator),
+      option.sublabel,
+    ];
+  };
+
   // Mirror static options into loadedOptions when not in async mode.
   useEffect(() => {
     if (!isAsync) {
@@ -335,7 +353,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     if (!isAsync || !props.loadOptions) {
       return;
     }
-    if (!isComponentVisible) {
+    if (!isOpen) {
       return;
     }
 
@@ -344,7 +362,16 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     setIsLoading(true);
 
     const timer: ReturnType<typeof setTimeout> = setTimeout(() => {
-      props.loadOptions!(searchText)
+      searchForEveryWord({
+        searchText: searchText,
+        search: (text: string): Promise<Array<FilterChipDropdownOption>> => {
+          return props.loadOptions!(text);
+        },
+        getTexts: getOptionTexts,
+        getKey: (option: FilterChipDropdownOption): string => {
+          return option.value;
+        },
+      })
         .then((opts: Array<FilterChipDropdownOption>) => {
           if (!cancelled) {
             setLoadedOptions(opts);
@@ -368,7 +395,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [isAsync, isComponentVisible, searchText, props.loadOptions, loadAttempt]);
+  }, [isAsync, isOpen, searchText, props.loadOptions, loadAttempt]);
 
   const selectedValues: Array<string> = useMemo((): Array<string> => {
     if (props.value === null) {
@@ -496,17 +523,10 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
       if (isAsync) {
         return loadedOptions;
       }
-      const trimmed: string = searchText.trim().toLowerCase();
-      if (!trimmed) {
-        return loadedOptions;
-      }
-      return loadedOptions.filter((o: FilterChipDropdownOption) => {
-        return (
-          o.label.toLowerCase().includes(trimmed) ||
-          (o.sublabel ? o.sublabel.toLowerCase().includes(trimmed) : false)
-        );
+      return loadedOptions.filter((o: FilterChipDropdownOption): boolean => {
+        return holdsSearchWords(getOptionTexts(o), searchText);
       });
-    }, [isAsync, searchText, loadedOptions]);
+    }, [isAsync, searchText, loadedOptions, translator.language]);
 
   /*
    * Teams or labels of the list that share a name (#10064), each with the
@@ -554,7 +574,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
   );
 
   useEffect(() => {
-    if (isComponentVisible) {
+    if (isOpen) {
       // Focus the search field on open for instant typing.
       setTimeout(() => {
         searchInputRef.current?.focus();
@@ -562,10 +582,10 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     } else {
       setSearchText("");
     }
-  }, [isComponentVisible]);
+  }, [isOpen]);
 
   const togglePopover: () => void = (): void => {
-    setIsComponentVisible(!isComponentVisible);
+    setIsOpen(!isOpen);
   };
 
   const selectOption: (optionValue: string) => void = (
@@ -586,7 +606,25 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
     } else {
       props.onChange(optionValue);
     }
-    setIsComponentVisible(false);
+
+    // Pressed in the popover, which goes: the focus is the chip's again.
+    chipRef.current?.focus({ preventScroll: true });
+    setIsOpen(false);
+  };
+
+  /*
+   * For the two buttons that go as they are pressed, "Clear" and "Try again".
+   * The focus would go with them, and the popover is drawn at the end of the
+   * page: the next Tab would leave it. The search has the focus again, as when
+   * the popover opened. Not after a tap, which would bring a phone's keyboard
+   * up over the list.
+   */
+  const focusSearchAfterKeyPress: (event: React.MouseEvent) => void = (
+    event: React.MouseEvent,
+  ): void => {
+    if (event.detail === 0) {
+      searchInputRef.current?.focus();
+    }
   };
 
   const clearChipFully: () => void = (): void => {
@@ -613,9 +651,9 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
   return (
     <div className={FILTER_CHIP_PLACE_CLASSES}>
       <FilterChipButton
+        buttonRef={chipRef}
         isActive={isChipActive}
-        isExpanded={isComponentVisible}
-        popupKind="listbox"
+        isExpanded={isOpen}
         onToggle={togglePopover}
         clearLabel={translator.translateTemplate("Clear {{label}} filter", {
           label: translatableTerm(props.label),
@@ -692,11 +730,14 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
         )}
       </FilterChipButton>
 
-      {isComponentVisible && (
-        <div
-          ref={ref}
-          className={`${FILTER_CHIP_POPOVER_CLASSES} ${props.popoverWidthClassName || "w-72"}`}
-          role="dialog"
+      {isOpen && (
+        <FilterChipPopover
+          chipRef={chipRef}
+          label={props.label}
+          widthClassName={props.popoverWidthClassName || "w-72"}
+          onClose={(): void => {
+            setIsOpen(false);
+          }}
         >
           {supportedOperators.length > 1 && (
             <FilterChipOperatorPicker
@@ -773,7 +814,8 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                 <button
                   type="button"
                   data-testid="filter-chip-load-retry"
-                  onClick={() => {
+                  onClick={(event: React.MouseEvent) => {
+                    focusSearchAfterKeyPress(event);
                     setLoadAttempt((attempt: number): number => {
                       return attempt + 1;
                     });
@@ -857,7 +899,7 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                           onClick={() => {
                             selectOption(optionValue);
                           }}
-                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm transition-colors ${
+                          className={`flex w-full items-center justify-between gap-2 px-3 py-1.5 text-left text-sm transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-indigo-500 ${
                             isSelected
                               ? "bg-indigo-50 text-indigo-900"
                               : "text-gray-700 hover:bg-gray-50"
@@ -865,11 +907,6 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                         >
                           <span className="flex min-w-0 items-center gap-2.5">
                             <Avatar option={option} />
-                            {/*
-                             * A name wider than the list - "oneuptime-test -
-                             * Pod CPU Satu..." - ends in "...", the whole of
-                             * it under the pointer.
-                             */}
                             <span className="min-w-0">
                               {sharedNameMark ? (
                                 /*
@@ -878,16 +915,14 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                                  * sets this one apart (#10064).
                                  */
                                 <>
-                                  <span className="flex min-w-0 items-center gap-2">
-                                    <span
-                                      className="block min-w-0 truncate font-medium"
-                                      onMouseEnter={showFullValueWhenCutShort}
-                                    >
-                                      {getFilterChipOptionLabel(
+                                  <span className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                                    <OptionName
+                                      text={getFilterChipOptionLabel(
                                         option,
                                         translator,
                                       )}
-                                    </span>
+                                      className="font-medium"
+                                    />
                                     <SharedNamePill mark={sharedNameMark} />
                                   </span>
                                   <SharedNameDetail
@@ -896,20 +931,19 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
                                   />
                                 </>
                               ) : (
-                                <span
-                                  className="block truncate font-medium"
-                                  onMouseEnter={showFullValueWhenCutShort}
-                                >
-                                  {getFilterChipOptionLabel(option, translator)}
-                                </span>
+                                <OptionName
+                                  text={getFilterChipOptionLabel(
+                                    option,
+                                    translator,
+                                  )}
+                                  className="font-medium"
+                                />
                               )}
                               {option.sublabel && (
-                                <span
-                                  className="block truncate text-xs text-gray-500"
-                                  onMouseEnter={showFullValueWhenCutShort}
-                                >
-                                  {option.sublabel}
-                                </span>
+                                <OptionName
+                                  text={option.sublabel}
+                                  className="text-xs text-gray-500"
+                                />
                               )}
                             </span>
                           </span>
@@ -936,16 +970,17 @@ const FilterChipDropdown: FunctionComponent<ComponentProps> = (
               </span>
               <button
                 type="button"
-                onClick={() => {
+                onClick={(event: React.MouseEvent) => {
+                  focusSearchAfterKeyPress(event);
                   props.onChange([]);
                 }}
-                className="text-xs font-medium text-indigo-600 hover:text-indigo-800"
+                className="rounded text-xs font-medium text-indigo-600 hover:text-indigo-800 focus:outline-none focus-visible:ring-2 focus-visible:ring-indigo-500"
               >
                 {translator.translateText("Clear")}
               </button>
             </div>
           )}
-        </div>
+        </FilterChipPopover>
       )}
     </div>
   );

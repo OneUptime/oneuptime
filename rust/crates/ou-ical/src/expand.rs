@@ -18,6 +18,10 @@ use std::sync::Arc;
 /// one from 1970 has half a million hours by then.
 const MAX_PERIODS: u64 = 2_000_000;
 
+/// Maximum root `VCALENDAR` components accepted in a single `.ics` input so crafted feeds cannot
+/// multiply per-calendar parsing overhead.
+const MAX_ROOT_CALENDARS: usize = 100;
+
 /// The window of time whose events are kept: the ones that touch it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window {
@@ -118,7 +122,12 @@ pub fn read_events(
     if calendars.is_empty() {
         return Err(CalendarError::NotACalendar);
     }
-    let mut reading = Reading::new(window, limits);
+    if calendars.len() > MAX_ROOT_CALENDARS {
+        return Err(CalendarError::TooComplex);
+    }
+    let periods_left = Cell::new(MAX_PERIODS);
+    let zone_changes_left = Cell::new(crate::zone::MAX_CHANGES);
+    let mut reading = Reading::new(window, limits, &periods_left, &zone_changes_left);
     for calendar in &calendars {
         reading.read_calendar(calendar)?;
         if reading.is_cut_short() {
@@ -307,7 +316,8 @@ struct Reading<'l> {
     occurrences: Vec<Occurrence>,
     skipped_series: usize,
     steps: u64,
-    periods_left: Cell<u64>,
+    periods_left: &'l Cell<u64>,
+    zone_changes_left: &'l Cell<u64>,
     has_hit_step_limit: bool,
     has_hit_occurrence_limit: bool,
 }
@@ -315,7 +325,12 @@ struct Reading<'l> {
 const SECONDS_PER_DAY: i64 = 24 * 60 * 60;
 
 impl<'l> Reading<'l> {
-    fn new(window: Window, limits: &'l Limits) -> Self {
+    fn new(
+        window: Window,
+        limits: &'l Limits,
+        periods_left: &'l Cell<u64>,
+        zone_changes_left: &'l Cell<u64>,
+    ) -> Self {
         let wider = Span::days(1);
         let ends = window.ends_at + wider;
         Self {
@@ -327,7 +342,8 @@ impl<'l> Reading<'l> {
             occurrences: Vec::new(),
             skipped_series: 0,
             steps: 0,
-            periods_left: Cell::new(MAX_PERIODS),
+            periods_left,
+            zone_changes_left,
             has_hit_step_limit: false,
             has_hit_occurrence_limit: false,
         }
@@ -338,7 +354,12 @@ impl<'l> Reading<'l> {
     }
 
     fn read_calendar(&mut self, calendar: &Component) -> Result<(), CalendarError> {
-        let zones = Zones::of(calendar, self.horizon);
+        let zones = Zones::of(
+            calendar,
+            self.horizon,
+            self.zone_changes_left,
+            self.periods_left,
+        );
         let mut masters: HashSet<String> = HashSet::new();
         let mut overrides: HashMap<String, Vec<&Component>> = HashMap::new();
         let mut overridden: Vec<String> = Vec::new();
@@ -434,10 +455,9 @@ impl<'l> Reading<'l> {
     ) -> Result<(), Unreadable> {
         let lasts = event.lasts()?;
         let seconds = lasts.num_seconds().max(0);
-        let periods_left = self.periods_left.clone();
         let mut steps_of_event = 0;
         let mut end = Ok(());
-        for time in series.times(self.horizon, &periods_left) {
+        for time in series.times(self.horizon, self.periods_left) {
             steps_of_event += 1;
             self.steps += 1;
             if self.steps > self.limits.max_steps {
@@ -473,7 +493,6 @@ impl<'l> Reading<'l> {
                 break;
             }
         }
-        self.periods_left.set(periods_left.get());
         end?;
         // An override that brings a time from past the window into it: its own time was not
         // reached above.
@@ -573,13 +592,27 @@ fn distance(event: &CalendarEvent, now: DateTime<Utc>) -> Span {
 /// date at midnight UTC of that day.
 struct Moments {
     calendar_zone: ou_tz::Tz,
+    /// Per-calendar cache of resolved TZID strings so repeated occurrences do not re-scan IANA
+    /// timezone variants thousands of times for the same unrecognized TZID.
+    zone_cache: std::cell::RefCell<HashMap<Arc<str>, Option<ou_tz::Tz>>>,
 }
 
 impl Moments {
     fn new(zone_name: Option<&str>) -> Self {
         Self {
             calendar_zone: zone_name.and_then(iana_zone).unwrap_or(ou_tz::UTC),
+            zone_cache: std::cell::RefCell::new(HashMap::new()),
         }
+    }
+
+    fn resolve_zone(&self, name: &Arc<str>) -> Option<ou_tz::Tz> {
+        let mut cache = self.zone_cache.borrow_mut();
+        if let Some(cached) = cache.get(name) {
+            return *cached;
+        }
+        let resolved = iana_zone(name);
+        cache.insert(Arc::clone(name), resolved);
+        resolved
     }
 
     fn instant(&self, moment: &Moment) -> Option<DateTime<Utc>> {
@@ -587,7 +620,7 @@ impl Moments {
             Moment::Known(seconds) => DateTime::from_timestamp(*seconds, 0),
             Moment::Day(day) => Some(day.and_time(NaiveTime::MIN).and_utc()),
             Moment::Wall(wall, name) => {
-                let zone = name.as_deref().and_then(iana_zone);
+                let zone = name.as_ref().and_then(|n| self.resolve_zone(n));
                 instant_in(zone.unwrap_or(self.calendar_zone), *wall)
             }
         }

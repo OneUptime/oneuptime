@@ -49,9 +49,15 @@ import useChartAnnotations, {
   UseChartAnnotationsResult,
 } from "../Annotations/UseChartAnnotations";
 import { cx } from "../Utils/Cx";
+import { formatReaderFigure } from "../../../../../Types/DateLanguage";
 import { Translator } from "../../../../Utils/TranslateTemplate";
 import useTranslator from "../../../../Utils/UseTranslator";
 import { getYAxisDomain } from "../Utils/GetYAxisDomain";
+import {
+  ChartAxesRoom,
+  getChartAxesRoom,
+  useChartRoom,
+} from "../../ChartGroup/ChartRoom";
 import {
   ChartOwnScale,
   ChartSecondYAxis,
@@ -794,8 +800,11 @@ const BarChart: React.ForwardRefExoticComponent<
         : undefined;
     const CustomTooltip: React.ComponentType<any> | undefined = customTooltip;
     const isReducedMotion: boolean = usePrefersReducedMotion();
+    const axesRoom: ChartAxesRoom = getChartAxesRoom(useChartRoom());
     const paddingValue: number =
-      (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis) ? 0 : 20;
+      (!showXAxis && !showYAxis) || (startEndOnly && !showYAxis)
+        ? 0
+        : axesRoom.timeAxisPaddingInPx;
     const [legendHeight, setLegendHeight] = React.useState(60);
     const [activeLegend, setActiveLegend] = React.useState<string | undefined>(
       undefined,
@@ -942,8 +951,9 @@ const BarChart: React.ForwardRefExoticComponent<
     const prevLabelRef: React.MutableRefObject<string | undefined> =
       React.useRef<string | undefined>(undefined);
 
+    // A share of the whole bar, in the reader's digits and percent sign.
     function valueToPercent(value: number): string {
-      return `${(value * 100).toFixed(0)}%`;
+      return formatReaderFigure(value * 100, { decimals: 0, isPercent: true });
     }
 
     const onBarClick: (data: any, _: any, event: React.MouseEvent) => void =
@@ -1059,7 +1069,11 @@ const BarChart: React.ForwardRefExoticComponent<
                   }
                 : {})}
               margin={{
-                bottom: xAxisLabel ? 40 : showXAxis ? 24 : 8,
+                bottom: xAxisLabel
+                  ? 40
+                  : showXAxis
+                    ? axesRoom.underTimeAxisInPx
+                    : 8,
                 left: yAxisLabel ? 20 : 0,
                 right: yAxisLabel ? 5 : 8,
                 /*
@@ -1084,6 +1098,7 @@ const BarChart: React.ForwardRefExoticComponent<
                 />
               ) : null}
               <XAxis
+                height={axesRoom.timeAxisHeightInPx}
                 hide={!showXAxis}
                 tick={{
                   transform:

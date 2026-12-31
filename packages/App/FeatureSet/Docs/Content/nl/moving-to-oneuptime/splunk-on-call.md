@@ -55,10 +55,10 @@ Het rapport telt wat is aangemaakt, uitgenodigd en niet overgenomen, en toont el
 | --- | --- | --- |
 | Gebruikers | Projectleden | Gekoppeld op e-mailadres. Wie nog niet in het project zit, wordt uitgenodigd voor het team dat u kiest. |
 | Teams | Teams | Aangemaakt met hun leden. Een team waarvan het project de naam al heeft, wordt gebruikt zoals het is, en de leden blijven ongewijzigd. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Platform 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
-| Rotaties | Bereikbaarheidsschema's | Elke rotatie wordt een schema met haar team als eigenaar, en elke dienst ervan een laag met dezelfde personen, hetzelfde begin, dezelfde overdracht en dezelfde dagen en uren van dienst. Wie nu dienst heeft in Splunk On-Call, heeft ook dienst in OneUptime. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
+| Rotaties | Bereikbaarheidsroosters | Elke rotatie wordt een rooster met haar team als eigenaar, en elke dienst ervan een laag met dezelfde personen, hetzelfde begin, dezelfde overdracht en dezelfde dagen en uren van dienst. Wie nu dienst heeft in Splunk On-Call, heeft ook dienst in OneUptime. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
 | Escalatiebeleid | Bereikbaarheidsbeleid | Met het team van het beleid als eigenaar. Elke stap wordt een escalatieregel die dezelfde rotaties en gebruikers oproept. De time-out van een stap wordt de wachttijd ervoor, en stappen zonder time-out ertussen roepen samen op. Hebben twee ervan dezelfde naam, dan komt het tweede item genummerd over, bijvoorbeeld `Primary 2`, en het rapport noemt de naam waarmee het is aangemaakt. |
 
-Diensten van één rotatie die tegelijk dienst hebben, worden elk een eigen OneUptime-schema, omdat een OneUptime-schema één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat de rotatie opriep, roept ze allemaal op. Het schema houdt de tijdzone van de eerste dienst van de rotatie, en bij een dienst in een andere tijdzone worden de uren daarin omgerekend.
+Diensten van één rotatie die tegelijk dienst hebben, worden elk een eigen OneUptime-rooster, omdat een OneUptime-rooster één persoon tegelijk met dienst heeft. Elk bereikbaarheidsbeleid dat de rotatie opriep, roept ze allemaal op. Het rooster houdt de tijdzone van de eerste dienst van de rotatie, en bij een dienst in een andere tijdzone worden de uren daarin omgerekend.
 
 ## Wat niet wordt overgenomen
 
@@ -70,7 +70,7 @@ Diensten van één rotatie die tegelijk dienst hebben, worden elk een eigen OneU
 
 ## Limieten
 
-Eén import maakt hooguit 2.000 records aan: hooguit 500 personen, 200 teams, 200 bereikbaarheidsschema's en 200 bereikbaarheidsbeleidsregels. Alles boven een limiet wordt getoond als niet overgenomen. Voer de import opnieuw uit om de rest over te nemen.
+Eén import maakt hooguit 2.000 records aan: hooguit 500 personen, 200 teams, 200 bereikbaarheidsroosters en 200 bereikbaarheidsbeleidsregels. Alles boven een limiet wordt getoond als niet overgenomen. Voer de import opnieuw uit om de rest over te nemen.
 
 In OneUptime Cloud worden records die uw abonnement niet bevat, getoond als niet overgenomen, met het abonnement dat ze nodig hebben.
 
@@ -79,8 +79,8 @@ Een voorbeeld wordt een dag bewaard. Alleen wie het account heeft uitgelezen, ka
 ## Rond de overstap af
 
 :::steps
-### Controleer de bereikbaarheidsschema's
-Open elk schema onder **Bereikbaarheid** > **Bereikbaarheidsschema's** en controleer wie nu dienst heeft en wie daarna.
+### Controleer de bereikbaarheidsroosters
+Open elk rooster onder **Bereikbaarheid** > **Bereikbaarheidsroosters** en controleer wie nu dienst heeft en wie daarna.
 
 ### Zorg dat iedereen kan worden opgeroepen
 Uitgenodigde personen accepteren hun uitnodiging en voegen dan een telefoonnummer, een e-mailadres of de mobiele app toe om op te worden opgeroepen. **Bereikbaarheid** > **Gereedheid** laat zien wie nog niet bereikbaar is.
@@ -115,7 +115,7 @@ Bij elk item staat waarom: een naam die het project al heeft, iets wat een eerde
 ## Volgende stappen
 
 :::cards
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Lagen, beperkingen en overdrachten.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Lagen, beperkingen en overdrachten.
 - [Escalatieregels](/docs/on-call/escalation-rules): Hoe bereikbaarheidsbeleid personen oproept.
 - [Overstappen van PagerDuty](/docs/moving-to-oneuptime/pagerduty): Haal een team over uit PagerDuty.
 :::

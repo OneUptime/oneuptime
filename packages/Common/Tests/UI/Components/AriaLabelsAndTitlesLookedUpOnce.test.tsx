@@ -7,7 +7,13 @@ import {
   jest,
   test,
 } from "@jest/globals";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+} from "@testing-library/react";
 import i18next from "i18next";
 import React, { ReactElement } from "react";
 import { initReactI18next } from "react-i18next";
@@ -288,19 +294,6 @@ const CONTROLS: Array<[string, Draw]> = [
     },
   ],
   [
-    "a nav item's tooltip",
-    (text: string, isTranslated: boolean | undefined): ReactElement => {
-      return (
-        <NavBarItem
-          title="Home"
-          tooltip={text}
-          isTooltipTranslated={isTranslated}
-          route={new Route("/somewhere")}
-        />
-      );
-    },
-  ],
-  [
     "PlaceholderText's text",
     (text: string, isTranslated: boolean | undefined): ReactElement => {
       return <PlaceholderText text={text} isTextTranslated={isTranslated} />;
@@ -441,6 +434,34 @@ describe("in Spanish", () => {
 
       expect(drawn).toContain(ONCE);
       expect(drawn).not.toContain(TWICE);
+    },
+  );
+
+  // Its tooltip is drawn once the pointer, or the keyboard, comes to it.
+  test.each([
+    ["handed over in English", ENGLISH, undefined],
+    ["in the reader's words already and said so", ONCE, true],
+  ])(
+    "a nav item's tooltip, %s, says Red, never Rojo",
+    async (_how: string, text: string, isTranslated: boolean | undefined) => {
+      render(
+        <NavBarItem
+          title="Home"
+          tooltip={text}
+          isTooltipTranslated={isTranslated}
+          route={new Route("/somewhere")}
+        />,
+      );
+
+      fireEvent.mouseEnter(
+        screen.getByRole("link").parentElement as HTMLElement,
+      );
+
+      const tooltip: HTMLElement = await screen.findByRole("tooltip");
+
+      expect(tooltip.textContent).toBe(ONCE);
+      expect(drawnTexts()).not.toContain(TWICE);
+      expect(drawnTexts()).not.toContain(ENGLISH);
     },
   );
 

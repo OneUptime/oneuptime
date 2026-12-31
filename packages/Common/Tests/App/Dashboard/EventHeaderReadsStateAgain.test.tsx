@@ -85,7 +85,6 @@ const CREATED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const ACKNOWLEDGED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const RESOLVED: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa4";
 
-const TITLE: string = "Checkout latency above 2s";
 const START: Date = new Date("2026-09-14T18:00:00.000Z");
 
 interface ListResultShape {
@@ -124,7 +123,6 @@ const KINDS: Array<HeaderKind> = [
         <ChangeIncidentState
           incidentId={new ObjectID(RECORD_ID)}
           eventNumber="INC-42"
-          title={TITLE}
           eventStartsAt={START}
           refreshToken={refreshToken}
           onActionComplete={(): void => {}}
@@ -144,7 +142,6 @@ const KINDS: Array<HeaderKind> = [
         <ChangeAlertState
           alertId={new ObjectID(RECORD_ID)}
           eventNumber="ALR-12"
-          title={TITLE}
           eventStartsAt={START}
           refreshToken={refreshToken}
           onActionComplete={(): void => {}}
@@ -272,7 +269,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
     respond(kind);
 
     const view: ReturnType<typeof render> = render(kind.element(0));
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
 
     expect(document.getElementById(kind.acknowledgeId)).not.toBeNull();
     expect(reads).toEqual({ states: 1, timeline: 1 });
@@ -283,9 +280,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
     view.rerender(kind.element(1));
 
     // The header stays on screen while it reads.
-    expect(
-      screen.getByRole("heading", { level: 2, name: TITLE }),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("event-header")).toBeInTheDocument();
 
     await waitFor(() => {
       expect(document.getElementById(kind.acknowledgeId)).toBeNull();
@@ -299,7 +294,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
     respond(kind);
 
     const view: ReturnType<typeof render> = render(kind.element(0));
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     expect(document.getElementById(kind.acknowledgeId)).not.toBeNull();
 
     isTimelineDown = true;
@@ -315,9 +310,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
       });
     });
 
-    expect(
-      screen.getByRole("heading", { level: 2, name: TITLE }),
-    ).toBeInTheDocument();
+    expect(screen.getByTestId("event-header")).toBeInTheDocument();
     expect(document.getElementById(kind.acknowledgeId)).not.toBeNull();
     expect(screen.queryByText("Network Error")).toBeNull();
 
@@ -336,7 +329,7 @@ describe.each(KINDS)("the $noun header", (kind: HeaderKind) => {
     respond(kind);
 
     const view: ReturnType<typeof render> = render(kind.element(3));
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
 
     view.rerender(kind.element(3));
     await act(async () => {

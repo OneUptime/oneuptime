@@ -27,6 +27,7 @@ import {
 } from "./Fixtures/OutboundProxyFixture";
 import OutboundProxy from "../../src/Utils/OutboundProxy";
 import FakeInternet, { FakeInternetRequest } from "./Fixtures/FakeInternet";
+import launchRunnerBrowser from "./Fixtures/RunnerBrowser";
 import TestCertificateAuthority from "./Fixtures/TestCertificateAuthority";
 import SelfSignedCertificate from "./Fixtures/SslTestCertificates";
 import {
@@ -85,7 +86,7 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
   let runtimeReadySpy: jest.Mock;
 
   beforeAll(async () => {
-    browser = await chromium.launch({ headless: true });
+    browser = await launchRunnerBrowser(chromium);
   });
 
   beforeEach(async () => {
@@ -147,12 +148,14 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
     "constructor",
     "exposeBinding",
     "exposeFunction",
+    "getByRef",
     "launch",
     "launchPersistentContext",
     "launchServer",
     "newCDPSession",
     "route",
     "routeFromHAR",
+    "webmcp",
   ])(
     "rejects denied or private method %s host-side",
     async (method: string) => {
@@ -163,6 +166,18 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
       expect(response.error).toMatch(/not available|invalid/);
     },
   );
+
+  test("rejects a locator chain with a method that is not on its list", async () => {
+    const response: PlaywrightRpcResponse = await broker.dispatch({
+      ...request("count"),
+      locatorChain: [
+        { method: "locator", args: ["a"] },
+        { method: "within", args: ["body"] },
+      ],
+    });
+    expect(response.ok).toBe(false);
+    expect(response.error).toBe("Invalid Playwright locator chain operation.");
+  });
 
   test("allows page.setDefaultTimeout and setDefaultNavigationTimeout", async () => {
     const timeoutResponse: PlaywrightRpcResponse = await broker.dispatch(
@@ -1772,6 +1787,39 @@ describe("SyntheticRuntime PlaywrightCapabilityBroker", () => {
 
       expect(response.ok).toBe(false);
       expect(proxy.isUntouched).toBe(true);
+    });
+
+    test("clamps non-finite maxRedirects and timeout to safe defaults", async () => {
+      const proxy: LocalHttpServer = await serve({ name: "proxy" });
+      const proxied: PlaywrightCapabilityBroker = await brokerBehind(proxy);
+      const requestSpy: jest.SpyInstance = jest.spyOn(axios, "request");
+
+      const response: PlaywrightRpcResponse = await proxied.dispatch(
+        request(
+          "axiosRequest",
+          [
+            {
+              method: "get",
+              url: "http://service.example.test/health",
+              config: {
+                maxRedirects: "not-a-number",
+                timeout: Number.POSITIVE_INFINITY,
+              },
+            },
+          ],
+          proxied.getBootstrapCapabilities().runtime,
+        ),
+      );
+
+      expect(response.ok).toBe(true);
+      expect(requestSpy).toHaveBeenCalledTimes(1);
+      const passedConfig: { maxRedirects?: number; timeout?: number } =
+        requestSpy.mock.calls[0]?.[0] as {
+          maxRedirects?: number;
+          timeout?: number;
+        };
+      expect(passedConfig.maxRedirects).toBe(5);
+      expect(passedConfig.timeout).toBe(30_000);
     });
   });
 });

@@ -27,7 +27,7 @@ ARG BASE_TAG=1.30.9
 
 # The release, a resource of hardening_manifest.yaml: Iron Bank's pipeline
 # pulls it by digest and gives it this name before it builds.
-FROM oneuptime/nginx:18.3.0 AS release
+FROM oneuptime/nginx:19.0.0 AS release
 
 # The release without its tests, which no image runs: one of Common's test
 # fixtures (an SVG data URI with a script in it) is what ClamAV calls
@@ -45,8 +45,10 @@ FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 # drop to the nginx user. IronBank/README.md gives the justification.
 USER root
 
-# The release's Alpine packages: bash for run.sh, curl for the status checks,
-# openssl for the placeholder certificate envsubst-on-templates.sh writes.
+# The release's Alpine packages: bash for run.sh, openssl for the placeholder
+# certificate envsubst-on-templates.sh writes. Not its curl, which only Docker
+# Compose's status check runs: the Helm chart, which runs this image, asks over
+# HTTP.
 # libxml2: njs, which nginx.conf loads, links it, and Iron Bank's image copies
 # nginx's modules without the libraries the official image installs with
 # them. Iron Bank's pipeline reaches Alpine's package repositories through its
@@ -56,7 +58,7 @@ USER root
 # /etc/nginx/*, which takes conf.d's contents and leaves the directory
 # behind).
 RUN apk upgrade --no-cache \
-    && apk add --no-cache bash curl openssl libxml2 \
+    && apk add --no-cache bash openssl libxml2 \
     && mkdir -p /etc/nginx/conf.d
 
 COPY --from=release /etc/nginx/envsubst-on-templates.sh /etc/nginx/envsubst-on-templates.sh
@@ -69,10 +71,10 @@ COPY --from=shipped /usr/src /usr/src
 # hardening_manifest.yaml carry.
 LABEL org.opencontainers.image.source="https://github.com/OneUptime/oneuptime"
 LABEL org.opencontainers.image.documentation="https://oneuptime.com/docs"
-LABEL org.opencontainers.image.revision="cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c"
+LABEL org.opencontainers.image.revision="f8623dbfa367822f14e5190d7f86c935ebf183b0"
 
-ENV APP_VERSION=18.3.0
-ENV GIT_SHA=cad2239d37b25a7ecb9ccdcf6f5dbf744ba58e6c
+ENV APP_VERSION=19.0.0
+ENV GIT_SHA=f8623dbfa367822f14e5190d7f86c935ebf183b0
 ENV IS_ENTERPRISE_EDITION=false
 
 WORKDIR /usr/src/app

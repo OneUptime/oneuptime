@@ -1140,8 +1140,10 @@ async fn the_timeline_resolves_shifts_overrides_seam_normalization_and_on_call_h
                 override_user_id: ADMIN.to_string(),
                 route_alerts_to_user_id: Some(MEMBER.to_string()),
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 starts_at: day1 + Duration::hours(11),
                 ends_at: day1 + Duration::hours(14),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -1154,8 +1156,10 @@ async fn the_timeline_resolves_shifts_overrides_seam_normalization_and_on_call_h
                 override_user_id: THIRD.to_string(),
                 route_alerts_to_user_id: None,
                 on_call_duty_policy_id: None,
+                on_call_duty_policy_schedule_id: None,
                 starts_at: day2 + Duration::hours(9),
                 ends_at: day2 + Duration::hours(17),
+                cover_is_no_member: false,
             },
         })
         .await?;
@@ -1169,8 +1173,10 @@ async fn the_timeline_resolves_shifts_overrides_seam_normalization_and_on_call_h
                 override_user_id: MEMBER.to_string(),
                 route_alerts_to_user_id: Some(THIRD.to_string()),
                 on_call_duty_policy_id: Some(POLICY.to_string()),
+                on_call_duty_policy_schedule_id: None,
                 starts_at: day1,
                 ends_at: day1 + Duration::hours(9),
+                cover_is_no_member: false,
             },
         })
         .await?;

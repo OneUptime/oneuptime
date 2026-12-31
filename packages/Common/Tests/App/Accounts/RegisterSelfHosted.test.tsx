@@ -216,6 +216,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   cleanup();
+  window.sessionStorage.clear();
   jest.restoreAllMocks();
   await i18n.changeLanguage("en");
 });
@@ -339,6 +340,20 @@ describe("a self-hosted server's register page", () => {
     expect(screen.queryByTestId("email")).toBeNull();
     expect(screen.queryByTestId("register-have-account")).toBeNull();
     expect(screen.queryByTestId("google-sign-in")).toBeNull();
+  });
+
+  test("with no account yet, the setup link is not asked for again after a reload", async () => {
+    answer = "yes";
+    setupQuery = SETUP_TOKEN;
+    await renderPage();
+    cleanup();
+
+    // The page took the token out of the address.
+    setupQuery = null;
+    await renderPage();
+
+    expect(screen.queryByTestId(FIRST_ADMIN_SETUP_LINK_TEST_ID)).toBeNull();
+    expect((await signUp())[SETUP_TOKEN_MISC_DATA_KEY]).toBe(SETUP_TOKEN);
   });
 
   test("a setup link that holds only whitespace is no setup link", async () => {

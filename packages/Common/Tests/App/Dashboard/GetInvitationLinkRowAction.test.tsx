@@ -133,8 +133,8 @@ import TeamViewMembers from "../../../../App/FeatureSet/Dashboard/src/Pages/Team
 import { SERVER_EMAIL_COPY } from "../../../../App/FeatureSet/Dashboard/src/Utils/ServerEmail";
 import PageComponentProps from "../../../../App/FeatureSet/Dashboard/src/Pages/PageComponentProps";
 import { ButtonStyleType } from "../../../UI/Components/Button/Button";
+import { INVITATION_LINK_COPY } from "../../../UI/Components/InvitationLink/InvitationLinkCopy";
 import {
-  INVITATION_LINK_COPY,
   INVITATION_LINK_ROUTE,
   getInvitationLinkRowAction,
 } from "../../../UI/Components/InvitationLink/InvitationLinkModal";
@@ -150,6 +150,7 @@ import URL from "../../../Types/API/URL";
 import IconProp from "../../../Types/Icon/IconProp";
 import { JSONObject } from "../../../Types/JSON";
 import ObjectID from "../../../Types/ObjectID";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 import { getJestSpyOn } from "../../Spy";
 
 jest.setTimeout(30000);
@@ -185,6 +186,7 @@ beforeEach(() => {
   mockIsMasterAdmin = true;
   mockCanSendEmail = false;
   capturedTableProps = null;
+  standInForGlobalConfig();
 
   getJestSpyOn(ProjectUtil, "getCurrentProjectId").mockReturnValue(PROJECT_ID);
   getJestSpyOn(Navigation, "getLastParamAsObjectID").mockReturnValue(

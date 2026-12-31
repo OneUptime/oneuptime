@@ -168,5 +168,6 @@
   "No options available": "لا توجد خيارات متاحة",
   "Search values": "البحث في القيم",
   "{{count}} selected": "المحدد: {{count}}",
-  "{{count}} selected_one": "المحدد: {{count}}"
+  "{{count}} selected_one": "المحدد: {{count}}",
+  "Powered by {{product}}": "مدعوم من {{product}}"
 }

@@ -40,7 +40,7 @@ flowchart TB
 
 ## Como as etapas de Runner são despachadas
 
-As etapas JavaScript, Bash, SSH e kubectl **nunca rodam no Worker do OneUptime**. Elas são despachadas como trabalhos para um [agente de runbook](/docs/runbooks/agents) específico: um pequeno processo que você instala em um host da sua própria infraestrutura. Uma etapa que não escolhe nenhum vai para o [Runner padrão do projeto](/docs/runbooks/agents#o-runner-padrão-do-projeto), se ele tiver um; caso contrário, uma etapa JavaScript vai para os [Runners globais](/docs/runbooks/agents#runners-globais) que o OneUptime executa para todos os projetos.
+As etapas JavaScript, Bash, SSH e kubectl **nunca rodam no Worker do OneUptime**. Elas são despachadas como trabalhos para um [Runner](/docs/runbooks/agents) específico: um pequeno processo que você instala em um host da sua própria infraestrutura. Uma etapa que não escolhe nenhum vai para o [Runner padrão do projeto](/docs/runbooks/agents#o-runner-padrão-do-projeto), se ele tiver um; caso contrário, uma etapa JavaScript vai para os [Runners globais](/docs/runbooks/agents#runners-globais) que o OneUptime executa para todos os projetos.
 
 O modelo de despacho:
 
@@ -125,7 +125,7 @@ O job de uma execução na fila pode se perder antes que um Worker o pegue, por 
 ## Próximos passos
 
 :::cards
-- [Agentes de runbook](/docs/runbooks/agents): Instalar, operar e solucionar problemas dos Runners.
+- [Runners](/docs/runbooks/agents): Instalar, operar e solucionar problemas dos Runners.
 - [Variáveis de runbook](/docs/runbooks/variables): Os valores e segredos que as etapas usam, e os Runners que os recebem.
 - [Usuários, equipes e permissões](/docs/permissions/index): Como funções, rótulos e equipes decidem quem executa o quê.
 :::

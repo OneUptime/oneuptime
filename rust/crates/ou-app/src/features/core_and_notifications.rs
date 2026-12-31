@@ -373,6 +373,8 @@ pub(super) fn notification(context: &Context<'_>, builder: &mut Builder) {
         workflow_approvals: Some(Arc::clone(&shared.workflow_approvals)),
         // A message in Slack that two people pin at once is saved as one note.
         note_claims: Some(context.datastores.atomic_cache()),
+        // With the test pages that the on-call routes count there.
+        test_send_counts: context.datastores.atomic_cache(),
         // A press of an AI remediation fix's buttons in Slack or Microsoft Teams (#15545, #16634),
         // resolving live Enterprise product branding with config fallback.
         remediation_approvals: Some(Arc::new(BrandedRemediationApprovalPresses {
@@ -806,14 +808,18 @@ pub(super) fn workers(context: &Context<'_>, builder: &mut Builder) {
             .env
             .get_non_empty("QUEUE_DASHBOARD_SECRET")
             .unwrap_or_default();
-        if secret.is_empty() {
+        if secret.is_empty()
+            || secret.len() < 16
+            || ou_http_kit::is_shipped_secret_value(Some(&secret))
+        {
             tracing::warn!(
-                "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty. Queue dashboard will not be mounted."
+                "ENABLE_QUEUE_DASHBOARD is true but QUEUE_DASHBOARD_SECRET is empty, shorter than 16 characters, or a shipped placeholder. Queue dashboard will not be mounted."
             );
         } else {
             router = router.merge(ou_workers::queue_inspector::build_queue_inspector_router(
                 context.datastores.postgres.clone(),
                 secret,
+                ou_security::client_ip::ClientIpResolver::from_env(context.env),
             ));
         }
     }

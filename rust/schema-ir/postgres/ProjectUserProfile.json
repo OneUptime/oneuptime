@@ -43,7 +43,6 @@
     "create": [
       "ProjectOwner",
       "ProjectAdmin",
-      "ProjectMember",
       "CurrentUser"
     ],
     "read": [

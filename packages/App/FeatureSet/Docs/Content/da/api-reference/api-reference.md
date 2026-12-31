@@ -342,6 +342,8 @@ En vagtregels `workingHours` og et monitorkriteriums `activeHours` indeholder ug
 workingHours.value.weeklyRestrictionTimes[0].startTime is 2026-01-07T08:00:00.000Z, a Wednesday in Europe/Warsaw, the rule's time zone, but its startDay is Monday. A window of working hours is on the days it names: date its startTime on a Monday, such as 2026-01-05T08:00:00.000Z, or set its startDay to Wednesday.
 ```
 
+Et SLO's og en statussides `serviceHours` indeholder de samme tidsrum og holdes fast på deres dage i `serviceHoursTimezone`. `null` måler døgnet rundt, og en servicetid, der aldrig åbner, afvises.
+
 ### Hvor et projekt blev købt
 
 Et projekts forhandler, forhandlerabonnement og forhandlerlicens (`resellerId`, `resellerPlanId`, `resellerLicenseId` og relationerne `reseller` og `resellerPlan`) sættes alene af OneUptime: når et projekt oprettes med en forhandlers kampagnekode, og når forhandleren ændrer abonnementet. En oprettelse eller ændring af et projekt, der sender en af dem, afvises med en `400`, der nævner feltet, uanset hvem der sender den:

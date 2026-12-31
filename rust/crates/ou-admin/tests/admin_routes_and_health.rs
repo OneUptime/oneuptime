@@ -2125,6 +2125,12 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
                 "findings": [
                     { "id": "disk-low", "level": "warn", "component": "disk", "title": "Disk low", "details": ["secret log line"] },
                     { "id": "ok-check", "level": "ok", "component": "docker", "title": "Docker ok" }
+                ],
+                "skipped": [
+                    { "id": "certificate-unchecked", "source": "host", "component": "certificate", "title": "openssl is not installed, so the certificate was not checked", "fix": "Install openssl." },
+                    { "id": "containers-unchecked", "source": "host", "component": null },
+                    { "id": "migrations", "source": "server", "component": "Database migrations", "title": "Could not be checked.", "fix": null },
+                    { "source": "host", "title": "No id" }
                 ]
             }
         })),
@@ -2165,6 +2171,23 @@ async fn cluster_key_doctor_support_bundle_backup_host_checks_and_address_check(
     assert_eq!(seen["hostChecks"][0]["source"], "host");
     assert_eq!(seen["hostChecks"][0]["everyMinutes"], 15);
     assert_eq!(seen["hostChecks"][0]["isOverdue"], false);
+    // The checks the doctor could not make, with why and the fix (#22232): its own alone, and
+    // one its report only names too. By name alone for a page of a release before 19.1.
+    assert_eq!(
+        seen["hostChecks"][0]["skippedChecks"],
+        json!([
+            {
+                "name": "certificate",
+                "title": "openssl is not installed, so the certificate was not checked.",
+                "fix": "Install openssl."
+            },
+            { "name": "containers-unchecked", "title": null, "fix": null }
+        ])
+    );
+    assert_eq!(
+        seen["hostChecks"][0]["skipped"],
+        json!(["certificate", "containers-unchecked"])
+    );
     // The doctors that ask check the host themselves: they are not told it twice.
     let (st_asked, _, asked) = send(
         &router,
@@ -3002,6 +3025,45 @@ async fn queue_liveness_worker_counts_and_self_heartbeat_surface_in_admin_health
     assert_eq!(sm["heartbeat"]["lastSentAt"], "2026-12-04T12:00:00Z");
     assert_eq!(sm["heartbeat"]["lastAnswered"], false);
     assert!(!sm.to_string().contains("very-secret-token"));
+
+    // Whoever watches requires a secret (#16330): what to set, by its name only.
+    cache
+        .set(
+            ou_admin::health_findings::SELF_HEARTBEAT_CACHE_KEY,
+            r#"{"at":"2026-12-04T12:00:30Z","statusCode":401,"error":null}"#.to_string(),
+            Duration::from_secs(600),
+        )
+        .await?;
+    let (_, _, refused) = send(
+        &router,
+        Method::GET,
+        "/api/admin/health",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    let refused = refused["findings"]
+        .as_array()
+        .and_then(|found| found.iter().find(|f| f["id"] == "self-heartbeat-not-taken"))
+        .ok_or("no finding of a heartbeat refused with 401")?;
+    let sentence = refused["sentence"].as_str().unwrap_or_default();
+    assert!(
+        sentence.starts_with("The heartbeat URL refused the heartbeat with 401 at"),
+        "{sentence}"
+    );
+    let fix = refused["fixSentence"].as_str().unwrap_or_default();
+    assert!(fix.contains("SELF_HEARTBEAT_SECRET"), "{fix}");
+    // Monitor This OneUptime shows what it was answered.
+    let (_, _, sm) = send(
+        &router,
+        Method::GET,
+        "/api/admin/self-monitoring",
+        &[("authorization", auth_hdr.as_str())],
+        None,
+    )
+    .await?;
+    assert_eq!(sm["heartbeat"]["lastAnswered"], false);
+    assert_eq!(sm["heartbeat"]["lastStatusCode"], 401);
 
     // 4. Record successful 200 attempt -> lastAnswered flips true and warning clears.
     cache
@@ -4788,7 +4850,7 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
         exp: Some((Utc::now() + ChronoDuration::hours(1)).timestamp()),
     })?;
     let auth_hdr = format!("Bearer {master_jwt}");
-    // One host that answers, and one that refuses: a port nothing listens on any more.
+    // One host that answers, and one that refuses: a port nothing listens on.
     let open = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let open_port = open.local_addr()?.port();
     tokio::spawn(async move {
@@ -4796,10 +4858,7 @@ async fn the_network_check_reaches_each_host_the_settings_use_and_the_page_reads
             drop(socket);
         }
     });
-    let closed_port = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await?
-        .local_addr()?
-        .port();
+    let closed_port = ou_runtime::testing::port_of_its_own()?;
     let settings = ou_admin::network_targets::NetworkCheckSettings {
         update_check_url: Some(format!("http://127.0.0.1:{open_port}/releases")),
         llm_base_urls: vec![format!("http://127.0.0.1:{closed_port}/v1")],
@@ -6166,6 +6225,7 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     .with_clickhouse(Arc::clone(&ch))
     .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
     .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+    .with_session_confirmation(Arc::new(Confirmations::confirming()))
     .with_pg_installation_health(HealthThresholds::default());
 
     let router = build_admin_router(state.clone());
@@ -6672,7 +6732,8 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     .fetch_one(&pool)
     .await?;
     assert!(stored_secret.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
-    let decrypted = ou_crypto::decrypt(&stored_secret, encryption_secret)?;
+    let decrypted = ou_crypto::decrypt_strict(&stored_secret, encryption_secret)
+        .ok_or("not encrypted with this secret")?;
     assert_eq!(
         stored_hash,
         ou_crypto::legacy_hash_bare(&decrypted.to_ascii_lowercase(), encryption_secret)

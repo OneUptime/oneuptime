@@ -32,6 +32,17 @@ function isOneUptimeMetricName(name: string): boolean {
   return name.startsWith(VMWARE_SWAP_RATE_METRIC_NAME_PREFIX);
 }
 
+/*
+ * What vCenter reports as wrong, one point per problem (#21623). A probe's
+ * own: the receiver is told how many alarms there are, not which.
+ */
+const PROBLEM_METRICS: Array<string> = [
+  "vcenter.cluster.problem",
+  "vcenter.datastore.problem",
+  "vcenter.host.problem",
+  "vcenter.vm.problem",
+];
+
 describe("VMwareMetricCatalog", () => {
   const allMetrics: Array<VMwareMetricDefinition> = getAllVMwareMetrics();
   const allCategories: Array<VMwareMetricCategory> =
@@ -158,6 +169,8 @@ describe("VMwareMetricCatalog", () => {
       "{virtual_machine_templates}",
       "{clusters}",
       "{datastores}",
+      "{alarms}",
+      "{problems}",
     ]);
 
     for (const metric of allMetrics) {
@@ -259,6 +272,20 @@ describe("VMwareMetricCatalog", () => {
       "vcenter.vm.vsan.operations": ["type"],
       "vcenter.vm.vsan.throughput": ["direction"],
       "vcenter.datastore.disk.usage": ["disk_state"],
+      "vcenter.host.alarm.count": ["vcenter.alarm.state"],
+      "vcenter.datastore.alarm.count": ["vcenter.alarm.state"],
+      ...Object.fromEntries(
+        PROBLEM_METRICS.map((metricName: string): [string, Array<string>] => {
+          return [
+            metricName,
+            [
+              "vcenter.problem.name",
+              "vcenter.problem.type",
+              "vcenter.problem.severity",
+            ],
+          ];
+        }),
+      ),
       "vcenter.resource_pool.memory.granted": ["type"],
       "vcenter.resource_pool.memory.usage": ["type"],
     };
@@ -306,6 +333,31 @@ describe("VMwareMetricCatalog", () => {
       getVMwareMetricByMetricName("vcenter.host.memory.capacity");
     expect(capacity).toBeDefined();
     expect(capacity!.description).toMatch(/agent config enables it/i);
+    /*
+     * Nor the alarm counts, which its files turn on since 0.167.2 (#21623):
+     * an agent on older ones sends none, and the version says why.
+     */
+    for (const metricName of [
+      "vcenter.host.alarm.count",
+      "vcenter.datastore.alarm.count",
+    ]) {
+      expect(getVMwareMetricByMetricName(metricName)!.description).toMatch(
+        /agent config enables it from version 0\.167\.2/i,
+      );
+    }
+  });
+
+  test("a problem is a probe's own: its description says so, and it reads as whether there is one", () => {
+    for (const metricName of PROBLEM_METRICS) {
+      const metric: VMwareMetricDefinition =
+        getVMwareMetricByMetricName(metricName)!;
+      expect(metric.description).toContain(
+        "Only a probe-collected vCenter has it.",
+      );
+      expect(metric.unit).toBe("{problems}");
+      // 1 per problem at each collection: a Sum would count the collections.
+      expect(metric.defaultAggregation).toBe(AggregationType.Max);
+    }
   });
 
   test("every metric category is a declared category", () => {
@@ -401,8 +453,10 @@ describe("VMwareMetricCatalog", () => {
       "vcenter.datacenter.host.count",
       "vcenter.datacenter.memory.limit",
       "vcenter.datacenter.vm.count",
+      "vcenter.datastore.alarm.count",
       "vcenter.datastore.disk.usage",
       "vcenter.datastore.disk.utilization",
+      "vcenter.host.alarm.count",
       "vcenter.host.cpu.capacity",
       "vcenter.host.cpu.reserved",
       "vcenter.host.cpu.usage",
@@ -459,7 +513,12 @@ describe("VMwareMetricCatalog", () => {
       "vcenter.vm.vsan.throughput",
     ];
 
-    for (const metricName of [...receiverMetrics, ...ONEUPTIME_ADDITIONS]) {
+    const known: Array<string> = [
+      ...receiverMetrics,
+      ...ONEUPTIME_ADDITIONS,
+      ...PROBLEM_METRICS,
+    ];
+    for (const metricName of known) {
       expect(getVMwareMetricByMetricName(metricName)).toBeDefined();
     }
 
@@ -469,7 +528,7 @@ describe("VMwareMetricCatalog", () => {
           return m.metricName;
         })
         .sort(),
-    ).toEqual([...receiverMetrics, ...ONEUPTIME_ADDITIONS].sort());
+    ).toEqual([...known].sort());
   });
 
   test("the swap rates are rates in By/s, read at their most, of the object they name", () => {
@@ -569,6 +628,9 @@ describe("VMwareMetricCatalog", () => {
       "vcenter.resource_pool.memory.usage",
       "vcenter.resource_pool.memory.ballooned",
       "vcenter.resource_pool.memory.swapped",
+      "vcenter.host.alarm.count",
+      "vcenter.datastore.alarm.count",
+      ...PROBLEM_METRICS,
     ]) {
       expect(getVMwareMetricByMetricName(metricName)).toBeDefined();
     }

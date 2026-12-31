@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Erro | O que significa |
 | --- | --- |
 | `Network is unreachable` | A rede da sonda não tem rota IPv6: uma rede bridge do Docker sem IPv6, um cluster Kubernetes somente IPv4 ou um host sem conectividade IPv6. |
-| `Cannot assign requested address` | O IPv6 está desativado no namespace de rede da sonda. Verifique `net.ipv6.conf.all.disable_ipv6` e `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` dentro da sonda imprime `1` quando está desativado. Com a rede do host, essas são as configurações do host. |
+| `Cannot assign requested address` | O IPv6 está desativado no namespace de rede da sonda. Verifique `net.ipv6.conf.all.disable_ipv6` e `net.ipv6.conf.lo.disable_ipv6`: em [um contêiner que compartilha a rede da sonda](#testar-de-dentro-da-sonda), `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` imprime `1` quando está desativado. Com a rede do host, essas são as configurações do host. |
 | `Address family not supported by protocol` | O kernel foi iniciado com `ipv6.disable=1`, então a máquina não tem IPv6 nenhum. Remova isso da linha de comando do kernel e reinicie, ou execute a sonda em outra máquina. |
 
 Em cada caso nada foi enviado ao destino, então a sonda não consegue saber se ele está no ar. A verificação falha mesmo assim, mas o motivo da falha de um monitor Ping aponta a sonda em vez de dizer que o destino não respondeu:
@@ -587,6 +587,7 @@ A sonda lê suas configurações do próprio ambiente ao iniciar: altere uma e r
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Quantos dispositivos de rede a sonda consulta ao mesmo tempo. Aumente-a para uma sonda que consulta muitos dispositivos. |
 | `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Número máximo de traceroutes que a sonda executa ao mesmo tempo após verificações falhas de monitores de rede, de 1 a 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Defina como `false` para reportar toda verificação com falha de um endereço público enquanto a sonda está sem o acesso à internet que tinha, em vez de segurar o resultado até a sonda voltar. Veja [Quando uma sonda perde o acesso à internet](#quando-uma-sonda-perde-o-acesso-à-internet). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Defina como `false` em uma rede sem acesso à internet: a sonda deixa de perguntar a qualquer site na internet se está online e reporta toda verificação com falha como ela é. Veja [Quando uma sonda perde o acesso à internet](#quando-uma-sonda-perde-o-acesso-à-internet). |
 
 Os limites dentro dos quais um monitor sintético roda (quantos ao mesmo tempo, sua memória e seu disco) estão na página [Monitor sintético](/docs/monitor/synthetic-monitor).
 
@@ -725,9 +726,50 @@ Uma sonda que alcança a internet verifica se ainda alcança ao iniciar e a cada
 
 Defina `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` para reportar toda verificação com falha como ela é. Uma sonda que não alcançou nenhum desses sites desde que iniciou, como uma em uma rede isolada, nunca segura um resultado: ela reporta toda verificação como sempre fez.
 
-Para as sondas que um OneUptime auto-hospedado executa, defina `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` no `config.env` com Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` para a sonda com o nome de `GLOBAL_PROBE_2_NAME`) e execute `npm start`, ou defina `probes.<name>.holdResultsWhenOffline: false` nos valores do chart do Helm e execute `helm upgrade`.
+Em uma rede mantida fora da internet, defina `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false`, para que o seu firewall não veja tentativas de alcançar esses sites. A sonda não consulta nenhum deles: nem ao iniciar, nem a cada dez minutos, nem depois de uma verificação com falha. Ela também não tenta os servidores de e-mail do Google, da Microsoft e da Apple, como faz uma sonda que não consegue enviar pings quando um servidor de e-mail na internet não responde na porta 25. Ela reporta toda verificação com falha como ela é, e a página de uma sonda personalizada diz **Verificação desativada** em **Acesso à internet**.
+
+Para as sondas que um OneUptime auto-hospedado executa, defina `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` no `config.env` com Docker Compose (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` para a sonda com o nome de `GLOBAL_PROBE_2_NAME`) e execute `npm start`, ou defina `probes.<name>.holdResultsWhenOffline: false` nos valores do chart do Helm e execute `helm upgrade`. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` e `probes.<name>.internetAccessCheckEnabled: false` desativam a verificação da mesma forma.
 
 Quando mais de uma sonda verifica os mesmos monitores, o OneUptime também nomeia uma sonda que falha onde as outras passam: mais de 80% das verificações dela de pelo menos 10 monitores que outra sonda viu no ar nos últimos 10 minutos. A Integridade do OneUptime diz isso, e a página de uma sonda personalizada, em **Outras sondas**.
+
+### Testar de dentro da sonda
+
+Uma sonda pode alcançar endereços e encontrar nomes diferentes dos que o seu computador encontra. Estes comandos, executados no contêiner da sonda, mostram o que a sonda vê:
+
+| Comando | O que mostra |
+| --- | --- |
+| `ping -c 3 <address>` | Se um endereço responde a um ping. |
+| `traceroute <address>` | A rota até um endereço. |
+| `oneuptime lookup <name>` | Os endereços de um nome, como as verificações da sonda os encontram. |
+| `oneuptime lookup <address>` | O nome de um endereço, segundo cada servidor DNS da sonda. As varreduras de rede dão esse nome aos hosts. |
+| `oneuptime in-container fetch <URL>` | O status HTTP com que uma URL responde, ou por que ela não responde. |
+| `oneuptime in-container date` | O relógio da sonda. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+As sondas anteriores à 19.1 têm `nslookup` em vez de `oneuptime lookup`.
+
+A imagem da sonda não tem shell nem outras ferramentas. Para usar as suas, inicie um contêiner que compartilhe a rede da sonda:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Outros problemas
 

@@ -222,6 +222,7 @@ import Permission from "../../../Types/Permission";
 import Team from "../../../Models/DatabaseModels/Team";
 import TeamPermission from "../../../Models/DatabaseModels/TeamPermission";
 import User from "../../../Models/DatabaseModels/User";
+import { standInForGlobalConfig } from "../../Helpers/GlobalConfigStandIn";
 
 const mockGetList: jest.MockedFunction<any> =
   AdminModelAPI.getList as unknown as jest.MockedFunction<any>;
@@ -454,6 +455,8 @@ const settle: SettleFunction = async (): Promise<void> => {
 describe("BulkAddUsersToProjectModal", () => {
   beforeEach(() => {
     jest.clearAllMocks();
+    // People are invited, unless a test says that they join at once.
+    standInForGlobalConfig();
     translationCalls.length = 0;
     capturedDropdownProps = null;
     projectTeams = PROJECT_TEAMS;
@@ -632,6 +635,52 @@ describe("BulkAddUsersToProjectModal", () => {
     );
 
     expect(submittedSelection(onSubmit).hasAcceptedInvitation).toBe(true);
+  });
+
+  /*
+   * Where the server's master admin has people added without an invitation
+   * (#14611), there is nothing to accept: no box, a description that says
+   * they join, and a create the server accepts by itself.
+   */
+  test("where people join without an invitation, asks for the project and its team alone", async () => {
+    standInForGlobalConfig({ addTeamMembersWithoutInvitation: true });
+
+    const onSubmit: OnSubmitFunction = makeOnSubmit();
+    const view: ReturnType<typeof render> = renderModal({ onSubmit: onSubmit });
+
+    await waitFor(
+      () => {
+        expect(
+          view.getByText(
+            "pages.users.bulkAddToProjectJoinDescription userCount=2",
+          ),
+        ).toBeVisible();
+        // The form follows what the dialog says a moment later.
+        expect(view.queryByRole("checkbox")).toBeNull();
+      },
+      { timeout: WAIT_FOR_TIMEOUT },
+    );
+    expect(
+      view.queryByText("pages.users.bulkAddToProjectFieldAutoAccept"),
+    ).toBeNull();
+    expect(
+      view.queryByText("pages.users.bulkAddToProjectDescription userCount=2"),
+    ).toBeNull();
+
+    chooseProject(view);
+    await waitForSelectedTeam(view, "Members");
+    submitModal(view);
+
+    await waitFor(
+      () => {
+        expect(onSubmit).toHaveBeenCalledTimes(1);
+      },
+      { timeout: WAIT_FOR_TIMEOUT },
+    );
+    expect(submittedSelection(onSubmit).teamId.toString()).toBe(
+      TEAM_MEMBERS_ID,
+    );
+    expect(submittedSelection(onSubmit).hasAcceptedInvitation).toBe(false);
   });
 
   /*

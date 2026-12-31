@@ -117,19 +117,25 @@ jobs:
           echo "Moved stable to ${VERSION} (${commit})"
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Only `docker buildx imagetools` runs here, which needs no buildkit
           # container (see push-release-tags in release.yml).
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       # Every image moves by the same two calls, from the <version> and
       # enterprise-<version> tags the release published on GHCR (release.yml's

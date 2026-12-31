@@ -41,7 +41,7 @@ Clique em **Criar chave de ingestão**. A janela já vem com o nome da chave pre
 
 A nova chave abre na própria página. Copie a **Chave secreta** dela: esse é o `YOUR_SERVICE_TOKEN` da configuração abaixo.
 
-![A página de uma chave de ingestão de telemetria, com a chave secreta](/docs/static/images/TelemetryIngestionKeyView.png)
+![A página da nova chave, com "Clique para mostrar" destacado em "Chave secreta"](screen:ingestion-key-server)
 :::
 
 ## Configurar o Fluentd
@@ -190,7 +190,7 @@ Esta configuração recebe registros pelo protocolo forward do Fluentd na porta 
 
 Com `bind 0.0.0.0` e sem seção `<security>`, qualquer pessoa que alcance a porta `24224` pode enviar logs ao OneUptime com a sua chave de ingestão. Para receber registros do Fluentd ou do Fluent Bit em outros hosts, escute em todos os endereços, peça a cada remetente uma chave compartilhada e use TLS. Substitua a seção `<source>` do exemplo completo por:
 
-```text title="fluentd.conf on this host"
+```text title="fluentd.conf neste host"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Com `bind 0.0.0.0` e sem seção `<security>`, qualquer pessoa que alcance a por
 
 `cert_path` e `private_key_path` são um certificado para o nome deste host, aqui `fluentd.example.com`, e a sua chave, que o usuário do Fluentd precisa conseguir ler. O Fluentd avisa quando a chave não tem frase secreta; `private_key_passphrase` define uma. Substitua `YOUR_SHARED_KEY` por um segredo longo e aleatório, como um gerado por `openssl rand -base64 32`, e dê o mesmo a cada remetente:
 
-```text title="fluentd.conf on each sender"
+```text title="fluentd.conf em cada remetente"
 <match **>
   @type forward
   transport tls

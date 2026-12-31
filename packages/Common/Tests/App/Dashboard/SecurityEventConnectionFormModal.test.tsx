@@ -381,6 +381,21 @@ function mockTransport(): void {
     .mockResolvedValue(
       new HTTPResponse(200, report() as unknown as JSONObject, {}),
     );
+  /*
+   * What the server says of its AWS identity: as most do, that connections
+   * may not use it. SecurityEventConnectionFormAwsSignIn.test.tsx has the
+   * servers that say otherwise.
+   */
+  jest.spyOn(API, "get").mockResolvedValue(
+    new HTTPResponse(
+      200,
+      {
+        isServerIdentityAllowed: false,
+        externalId: "oneuptime-0123456789abcdef0123456789abcdef",
+      },
+      {},
+    ),
+  );
 }
 
 describe("SecurityEventConnectionFormModal (create)", () => {

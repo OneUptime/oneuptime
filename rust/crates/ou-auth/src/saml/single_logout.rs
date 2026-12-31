@@ -11,8 +11,8 @@ use super::{
 use crate::xml_dsig::decode_pem_certificate_der;
 use crate::xml_dsig::{
     extract_public_key_from_pem_cert, parse_xml_strict, rsa_sha256_signature,
-    verify_signature_bytes, verify_xml_signature, XmlElement, SIG_RSA_SHA1, SIG_RSA_SHA256,
-    SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
+    verify_signature_bytes_with_policy, verify_xml_signature_with_policy, XmlDsigAlgorithmPolicy,
+    XmlElement, SIG_RSA_SHA1, SIG_RSA_SHA256, SIG_RSA_SHA384, SIG_RSA_SHA512, XMLDSIG_NS,
 };
 use crate::AuthError;
 use aws_lc_rs::signature::RsaKeyPair;
@@ -240,7 +240,7 @@ struct RedirectSignature {
 impl RedirectSignature {
     /// Node's `SamlSingleLogout.assertRedirectSignature`: an algorithm it
     /// checks, and a signature the provider's certificate verifies.
-    fn verify(&self, idp_cert_pem: &str) -> Result<(), AuthError> {
+    fn verify(&self, idp_cert_pem: &str, policy: XmlDsigAlgorithmPolicy) -> Result<(), AuthError> {
         let alg = self.algorithm.as_str();
         if !matches!(
             alg,
@@ -253,7 +253,13 @@ impl RedirectSignature {
         let sig_bytes = decode_message_base64(&self.signature)
             .ok_or_else(|| AuthError::BadData("Invalid SLO Signature base64.".to_string()))?;
         let pub_key = extract_public_key_from_pem_cert(idp_cert_pem)?;
-        verify_signature_bytes(&pub_key, alg, self.signed_octets.as_bytes(), &sig_bytes)
+        verify_signature_bytes_with_policy(
+            &pub_key,
+            alg,
+            self.signed_octets.as_bytes(),
+            &sig_bytes,
+            policy.allow_sha1_signature,
+        )
     }
 }
 
@@ -690,6 +696,7 @@ impl SamlSingleLogout {
     /// not looked at), an enveloped XML signature on the message for
     /// HTTP-POST - from the provider's identity provider to this provider,
     /// and saying what a request or a confirmation must.
+    #[cfg(any(test, feature = "testing"))]
     #[allow(clippy::too_many_arguments)]
     pub fn verify_received_message(
         message: &ReceivedLogoutMessage,
@@ -701,13 +708,40 @@ impl SamlSingleLogout {
         sp_signing_key: &SamlSigningKey,
         now: DateTime<Utc>,
     ) -> Result<Result<VerifiedLogoutRequest, VerifiedLogoutResponse>, AuthError> {
+        Self::verify_received_message_with_policy(
+            message,
+            provider_type,
+            provider_id,
+            expected_issuer,
+            expected_slo_url,
+            idp_cert_pem,
+            sp_signing_key,
+            now,
+            XmlDsigAlgorithmPolicy::default(),
+        )
+    }
+
+    /// Checks a sign-out message read from its binding, enforcing `policy` on
+    /// signature and digest algorithms.
+    #[allow(clippy::too_many_arguments)]
+    pub fn verify_received_message_with_policy(
+        message: &ReceivedLogoutMessage,
+        provider_type: &str,
+        provider_id: &str,
+        expected_issuer: &str,
+        expected_slo_url: &str,
+        idp_cert_pem: &str,
+        sp_signing_key: &SamlSigningKey,
+        now: DateTime<Utc>,
+        policy: XmlDsigAlgorithmPolicy,
+    ) -> Result<Result<VerifiedLogoutRequest, VerifiedLogoutResponse>, AuthError> {
         let kind = message.kind;
         let relay_state = message.relay_state.clone();
         let mut root = parse_xml_strict(&message.xml)?;
 
         let is_signed = match (message.binding, &message.redirect_signature) {
             (SamlBinding::Redirect, Some(signature)) => {
-                signature.verify(idp_cert_pem)?;
+                signature.verify(idp_cert_pem, policy)?;
                 true
             }
             (SamlBinding::Redirect, None) => false,
@@ -720,7 +754,8 @@ impl SamlSingleLogout {
                 }
                 match sigs.first() {
                     Some(sig) => {
-                        let refs = verify_xml_signature(&root, sig, idp_cert_pem)?;
+                        let refs =
+                            verify_xml_signature_with_policy(&root, sig, idp_cert_pem, policy)?;
                         let covered = refs
                             .iter()
                             .find(|r| r.target_node_id == root.node_id)

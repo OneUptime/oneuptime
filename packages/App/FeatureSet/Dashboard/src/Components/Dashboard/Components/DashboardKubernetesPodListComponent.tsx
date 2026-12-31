@@ -22,6 +22,7 @@ import {
   HoneycombLegendItem,
   HoneycombTile,
 } from "./DashboardResourceHoneycomb";
+import { translateText } from "Common/UI/Utils/TranslateTemplate";
 import { getUnnamedText } from "./DashboardWidgetFallbackWords";
 
 /*
@@ -150,7 +151,7 @@ function renderPodRow(r: KubernetesResource): ReactElement {
             className="inline-block w-2 h-2 rounded-full"
             style={{ backgroundColor: phaseStyle.dot }}
           ></span>
-          <span style={{ color: phaseStyle.text }}>{phase}</span>
+          <span style={{ color: phaseStyle.text }}>{translateText(phase)}</span>
         </span>
       </td>
       <ResourceListNameCell

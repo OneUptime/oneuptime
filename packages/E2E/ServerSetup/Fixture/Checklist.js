@@ -20,8 +20,9 @@
  *   - lang=de|fa       the frontends' German or Persian
  *
  * Recorded on window.__serverSetupFixture: every post the page makes
- * (posts), and every read or write the fixture does not model (unmodeled),
- * which each spec expects to stay empty.
+ * (posts), every change to the settings row (updates), and every read or
+ * write the fixture does not model (unmodeled), which each spec expects to
+ * stay empty.
  */
 import GlobalConfig, {
   EmailServerType,
@@ -82,7 +83,7 @@ const installKind = ["docker-compose", "kubernetes"].includes(
   ? params.get("install")
   : "unknown";
 
-const record = { posts: [], unmodeled: [] };
+const record = { posts: [], updates: [], unmodeled: [] };
 window.__serverSetupFixture = record;
 
 const now = () => {
@@ -312,6 +313,9 @@ function delivery() {
   );
 }
 
+// What the pages saved in the settings row since they were opened.
+const saved = {};
+
 // The server's one settings row: nothing saved, or its mail server and Twilio.
 function globalConfig() {
   const config = new GlobalConfig();
@@ -332,7 +336,7 @@ function globalConfig() {
     });
   }
 
-  return config;
+  return Object.assign(config, saved);
 }
 
 // The signed-in reader: the server's master admin.
@@ -384,6 +388,15 @@ ModelAPI.count = async (options) => {
 };
 
 ModelAPI.updateById = async (options) => {
+  // A switch of Settings > Authentication, saved in the settings row.
+  if (options.modelType === GlobalConfig) {
+    const data = JSON.parse(JSON.stringify(options.data));
+
+    record.updates.push(data);
+    Object.assign(saved, data);
+    return new HTTPResponse(200, {}, {});
+  }
+
   record.unmodeled.push({ what: "updateById", table: tableOf(options) });
   return {};
 };

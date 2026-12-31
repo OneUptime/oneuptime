@@ -1359,6 +1359,8 @@ interface ListRequest {
   cloudProvider?: string;
   cloudAccountIds?: Array<string>;
   isArchived?: boolean;
+  // The columns a search of the list looks at.
+  searchedFields?: Array<string>;
 }
 
 async function openAccounts(page: Page, address: string): Promise<void> {
@@ -1969,6 +1971,156 @@ test.describe("an account's pages", () => {
       );
       expect(table.scroll).toBeLessThanOrEqual(table.client + 1);
     }
+  });
+
+  /*
+   * An address in a firewall's log, or a name in a certificate, says little
+   * of whose it is: a search for it, whole or in part, lists the resources
+   * that answer on it, and each row says on which address (#16313).
+   */
+  test("a resource is found by an address it answers on, and its row says which", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const search: Locator = page.getByPlaceholder(
+      "Search by name, description or address",
+    );
+    const found: Locator = page.getByTestId("cloud-resource-found-address");
+    const searchFor: (text: string) => Promise<void> = async (
+      text: string,
+    ): Promise<void> => {
+      if (!(await search.isVisible())) {
+        await page
+          .getByRole("button", { name: "Search", exact: true })
+          .first()
+          .click();
+      }
+      await search.fill(text);
+    };
+
+    await openAccounts(page, `${RESOURCE_PATH}/resources?state=connected`);
+    await expect(
+      page.getByRole("link", { name: "web-alb", exact: true }),
+    ).toBeVisible();
+    await expect(found).toHaveCount(0);
+
+    // Whole: the one instance with that address, of Google Cloud here.
+    await searchFor("203.0.113.10");
+    await expect(
+      page.getByRole("link", { name: "orders-worker-1", exact: true }),
+    ).toBeVisible();
+    await expect(found).toHaveText(["203.0.113.10"]);
+    await expect(found.locator("mark")).toHaveText("203.0.113.10");
+
+    // In part, in every cloud, and in capitals: the part typed is marked.
+    await searchFor("10.0.");
+    await expect(found).toHaveText(["10.0.1.23", "10.0.2.41"]);
+    await expect(found.locator("mark").first()).toHaveText("10.0.");
+    await searchFor("AzureWebsites");
+    await expect(found).toHaveText(["checkout-web.azurewebsites.net"]);
+    await shoot(page, "resources-found-by-address");
+
+    // A name that holds the words needs no more, and a description still finds.
+    await searchFor("web-alb");
+    await expect(
+      page.getByRole("link", { name: "web-alb", exact: true }),
+    ).toBeVisible();
+    await expect(page.getByRole("link", { name: "web-1" })).toHaveCount(0);
+    await expect(found).toHaveCount(0);
+    await searchFor("storefront's public");
+    await expect(
+      page.getByRole("link", { name: "web-alb", exact: true }),
+    ).toBeVisible();
+    await expect(found).toHaveCount(0);
+  });
+
+  test("an account's Resources are found by address too, and the row fits in dark, German and Persian", async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    const found: Locator = page.getByTestId("cloud-resource-found-address");
+    for (const [name, query] of [
+      ["light", ""],
+      ["dark-de", "&theme=dark&lang=de"],
+      ["fa", "&lang=fa"],
+    ]) {
+      await openAccounts(
+        page,
+        `${ACCOUNTS_PATH}/${AWS_ACCOUNT}/resources?state=connected${query}&cloud-account-resources-table-view=${encodeURIComponent(
+          JSON.stringify({ search: "amazonaws.com" }),
+        )}`,
+      );
+      await expect(found).toHaveText([
+        "web-alb-1234567890.us-east-1.elb.amazonaws.com",
+        "orders-db.c9akciq32xyz.eu-west-1.rds.amazonaws.com",
+      ]);
+      /*
+       * Whole, however long it is, with what was typed on one line, in the
+       * address's own font, and every line under the name at the name's own
+       * edge. The mark reaches 2px around its letters.
+       */
+      for (const address of await found.all()) {
+        const drawn: {
+          outOfBox: number;
+          besideName: number;
+          matchedLines: number;
+          fonts: number;
+        } = await address.evaluate((element: HTMLElement) => {
+          const cell: Element = element.parentElement!;
+          const text: Element = element.querySelector("span")!;
+          const mark: Element = element.querySelector("mark")!;
+          const nameBox: DOMRect = cell
+            .querySelector("a")!
+            .getBoundingClientRect();
+          const lines: Array<DOMRect> = [
+            ...Array.from(text.getClientRects()),
+            cell
+              .querySelector("[data-testid=cloud-account-resource-where]")!
+              .getBoundingClientRect(),
+          ];
+          const furthestFromName: (side: "left" | "right") => number = (
+            side: "left" | "right",
+          ): number => {
+            return Math.max(
+              ...lines.map((line: DOMRect): number => {
+                return Math.abs(line[side] - nameBox[side]);
+              }),
+            );
+          };
+          return {
+            outOfBox: element.scrollWidth - element.clientWidth,
+            besideName: Math.min(
+              furthestFromName("left"),
+              furthestFromName("right"),
+            ),
+            matchedLines: mark.getClientRects().length,
+            fonts: new Set([
+              getComputedStyle(text).fontFamily,
+              getComputedStyle(mark).fontFamily,
+            ]).size,
+          };
+        });
+        expect(drawn.outOfBox).toBeLessThanOrEqual(2);
+        expect(drawn.besideName).toBeLessThanOrEqual(2);
+        expect(drawn.matchedLines).toBe(1);
+        expect(drawn.fonts).toBe(1);
+      }
+      await expectNoSidewaysScroll(page, { tolerance: 1 });
+      await shoot(page, `account-resources-found-by-address-${name}`);
+    }
+
+    const searched: ListRequest | undefined = (await listRequests(page)).find(
+      (request: ListRequest): boolean => {
+        return Boolean(request.searchedFields);
+      },
+    );
+    expect(searched?.searchedFields).toEqual([
+      "name",
+      "providerResourceId",
+      "cloudEndpoints",
+    ]);
   });
 
   test("an account's Changes: newest first, the time whole, a provider's words only where they add something", async ({

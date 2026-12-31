@@ -81,13 +81,6 @@ export interface ComponentProps {
   maintenanceEvents?: Array<UptimeBarTooltipMaintenance> | undefined;
   onMaintenanceClick?: ((maintenanceId: string) => void) | undefined;
   /*
-   * "90 days ago ... Today" under the bars. Every bar in a block is drawn over
-   * the same window, so the overview turns this off and draws the axis once for
-   * the whole block instead of once per resource per nesting level. Defaults to
-   * on for anything that renders a resource on its own.
-   */
-  showTimeAxisLabels?: boolean | undefined;
-  /*
    * Nothing checks this resource right now: its monitor's monitoring is
    * off, or every monitor of its monitor group has it off (the overview's
    * notMonitoredResourceIds). The status it holds is only what the last
@@ -163,6 +156,11 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
     dayLabelPausedByIncidentAndMaintenanceWithIncidents: t(
       "uptimeHistory.dayLabelPausedByIncidentAndMaintenanceWithIncidents",
     ),
+    // A day the page's service hours leave out whole (#1599).
+    dayLabelOutsideServiceHours: t("uptimeHistory.dayLabelOutsideServiceHours"),
+    dayLabelOutsideServiceHoursWithIncidents: t(
+      "uptimeHistory.dayLabelOutsideServiceHoursWithIncidents",
+    ),
     uptime: t("uptimeHistory.uptime"),
     noMonitoringData: t("uptimeHistory.noMonitoringData"),
     monitoringOffOnThisDay: t("uptimeHistory.monitoringOffOnThisDay"),
@@ -174,6 +172,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
     pausedByIncidentAndMaintenanceOnThisDay: t(
       "uptimeHistory.pausedByIncidentAndMaintenanceOnThisDay",
     ),
+    outsideServiceHours: t("uptimeHistory.outsideServiceHours"),
     pausedByIncidentFor: t("uptimeHistory.pausedByIncidentFor"),
     pausedForMaintenanceFor: t("uptimeHistory.pausedForMaintenanceFor"),
     pausedByIncidentAndMaintenanceFor: t(
@@ -454,7 +453,8 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
       {/*
        * Uptime graph: Scrollable on mobile if needed, full width on larger screens.
        * Left to right in every language, oldest day first, as the dates
-       * under it read.
+       * under it read: the overview draws those once, under a whole list of
+       * resources, since every strip in it is drawn over the same window.
        */}
       {props.showHistoryChart && (
         <div className="mt-2.5 w-full overflow-x-auto" dir="ltr">
@@ -489,22 +489,6 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
         </div>
       )}
 
-      {/* Time labels: Visible on all screen sizes */}
-      {props.showHistoryChart && props.showTimeAxisLabels !== false && (
-        <div
-          className="status-page-uptime-axis mt-1.5 flex items-center justify-between gap-3 text-xs font-medium text-gray-500"
-          dir="ltr"
-        >
-          <span className="shrink-0">
-            {t("monitorOverview.daysAgo", {
-              days: props.uptimeHistoryDays || 90,
-            })}
-          </span>
-          <span aria-hidden="true" className="h-px flex-1 bg-gray-200" />
-          <span className="shrink-0">{t("monitorOverview.today")}</span>
-        </div>
-      )}
-
       {/* Incident detail modal */}
       {selectedDay && (
         <UptimeBarDayModal
@@ -516,6 +500,7 @@ const MonitorOverview: FunctionComponent<ComponentProps> = (
           monitoringOffSeconds={selectedDaySummary?.monitoringOffSeconds}
           pausedSeconds={selectedDaySummary?.pausedSeconds}
           pausedBy={selectedDaySummary?.pausedBy}
+          isOutsideServiceHours={selectedDaySummary?.isOutsideServiceHours}
           maintenanceEvents={selectedDaySummary?.maintenanceEvents}
           onMaintenanceClick={props.onMaintenanceClick}
           labels={uptimeHistoryLabels}

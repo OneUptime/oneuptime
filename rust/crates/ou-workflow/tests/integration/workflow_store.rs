@@ -704,7 +704,7 @@ async fn a_run_is_written_where_nodes_dashboard_reads_it() -> TestResult {
     let kept = kept.ok_or("kept values")?;
     assert!(kept.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX));
     assert_eq!(
-        ou_crypto::decrypt(&kept, SECRET)?,
+        ou_crypto::decrypt_strict(&kept, SECRET).ok_or("not encrypted with this secret")?,
         "{\"data\":{\"ok\":true}}"
     );
     assert_eq!(
@@ -1270,8 +1270,6 @@ async fn pg_workspace_auth_loader_rejects_undecryptable_ciphertext_and_uses_defa
     let pool = &store.pool;
     let project = seed_project(pool).await?;
 
-    // Deterministic salt: `ou_crypto::decrypt` leniently unpads arbitrary garbage under a
-    // wrong key (crypto-js parity), so random salts occasionally produce short valid UTF-8.
     let wrong_cipher = ou_crypto::encrypt_with_salt(
         "xoxb-secret-under-old-key",
         "old-unrotated-secret",
@@ -1431,9 +1429,18 @@ pub(crate) fn engine_on(
     queue: &Arc<InMemoryWorkflowQueue>,
     backend: Arc<dyn IntegrationBackend>,
 ) -> WorkflowEngine {
+    engine_of(store.store.clone(), queue, backend)
+}
+
+/// [`engine_on`], of a server that keeps its workflows in `store`.
+pub(crate) fn engine_of(
+    store: PgWorkflowStore,
+    queue: &Arc<InMemoryWorkflowQueue>,
+    backend: Arc<dyn IntegrationBackend>,
+) -> WorkflowEngine {
     WorkflowEngine::new(WorkflowEngineParts {
         config: WorkflowEngineConfig::default(),
-        store: Arc::new(store.store.clone()),
+        store: Arc::new(store),
         queue: Arc::clone(queue) as _,
         model_store: Arc::new(InMemoryBaseModelStore::default()),
         integration_backend: backend,

@@ -632,7 +632,7 @@ async fn the_registered_contact_is_where_the_inbound_server_answers() -> TestRes
         listen_port: 0,
         transport: SipInboundTransportMode::Udp,
         local_ip: Some("127.0.0.1".to_string()),
-        allowed_ips: Vec::new(),
+        allowed_ips: vec!["127.0.0.1".to_string()],
         incoming_call_webhook_url: "http://127.0.0.1:1/unused".to_string(),
         gateway_secret: None,
         outbound_sip: None,

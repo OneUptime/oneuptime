@@ -3,6 +3,11 @@ import {
   DiscoveredHostNetbiosStatus,
   DiscoveredHostReverseDnsStatus,
 } from "../../../Types/NetworkDevice/DiscoveredHostNamingStatus";
+import {
+  createTranslator,
+  DEFAULT_LANGUAGE,
+  Translator,
+} from "../../../Types/Translator";
 import { getDiscoveredHostFullName } from "../../../Utils/NetworkDiscovery/DiscoveredDeviceBuilder";
 import DefaultExplainUnnamedDiscoveredHost, {
   ASK_THE_DEVICE_NETBIOS_TIP,
@@ -23,7 +28,7 @@ import DefaultExplainUnnamedDiscoveredHost, {
   SNMP_UNUSABLE_SYSNAME_SENTENCE,
   TRANSIENT_FAILURE_TIP,
   UNNAMED_HOST_LABEL,
-  explainUnnamedDiscoveredHost,
+  explainUnnamedDiscoveredHost as explainInReadersWords,
   isDiscoveredHostNamed,
 } from "../../../Utils/NetworkDiscovery/DiscoveredHostNamingDiagnosis";
 import { DiscoveryScanStatus } from "../../../Utils/NetworkDiscovery/DiscoveryScanStatus";
@@ -60,6 +65,15 @@ import { describe, expect, test } from "@jest/globals";
  * digits".
  */
 const ADDRESS: string = "10.16.42.51";
+
+const ENGLISH: Translator = createTranslator(undefined, DEFAULT_LANGUAGE);
+
+// The explanation in English: what each sentence says is tested in one language.
+function explainUnnamedDiscoveredHost(
+  data: Omit<Parameters<typeof explainInReadersWords>[0], "translator">,
+): DiscoveredHostNamingExplanation | undefined {
+  return explainInReadersWords({ ...data, translator: ENGLISH });
+}
 
 // A row with nothing on it but its address: no SNMP answer, no names, no codes.
 function bareHost(
@@ -405,7 +419,7 @@ const ALL_NAMING_CASES: Array<NamingCase> = allNamingCases();
 /*
  * A tooltip is a few lines, not a page. The dialog's (i) is Tippy with a
  * 350px maximum width, where 420 characters is already eight or nine lines.
- * The longest text today is 415 characters (it grew from 401 when the
+ * The longest text today is 416 characters (it grew from 401 when the
  * no-record tip learnt to say "inside the probe's container or pod"), so a
  * new sentence that pushes past this is a sign the copy needs trimming, not
  * the limit raising.
@@ -464,7 +478,7 @@ describe("the fixed copy", () => {
     [
       "NO_RECORD_TIP",
       NO_RECORD_TIP,
-      "The probe uses its own DNS server, which may not be the one you checked with. Run nslookup on this address inside the probe's container or pod to compare.",
+      "The probe uses its own DNS server, which may not be the one you asked. Run oneuptime lookup on this address inside the probe's container or pod to compare.",
     ],
     [
       "TRANSIENT_FAILURE_TIP",
@@ -547,9 +561,7 @@ describe("the fixed copy", () => {
   });
 
   test("the default export is the named function", () => {
-    expect(DefaultExplainUnnamedDiscoveredHost).toBe(
-      explainUnnamedDiscoveredHost,
-    );
+    expect(DefaultExplainUnnamedDiscoveredHost).toBe(explainInReadersWords);
   });
 });
 
@@ -1473,11 +1485,11 @@ describe("explainUnnamedDiscoveredHost — the tips", () => {
     /*
      * The probe runs in a container or a Kubernetes pod. A pod resolves
      * through the cluster DNS, not the node's resolv.conf, and a container's
-     * resolver can differ from its host's, so nslookup "from the probe's
+     * resolver can differ from its host's, so a lookup "from the probe's
      * host" could name the device while the probe's own lookup could not —
      * the very mismatch this tip exists to expose (#3916).
      */
-    expect(NO_RECORD_TIP).toContain("nslookup");
+    expect(NO_RECORD_TIP).toContain("Run oneuptime lookup on this address");
     expect(NO_RECORD_TIP).toContain("inside the probe's container or pod");
     expect(NO_RECORD_TIP).not.toContain("probe's host");
   });
@@ -2188,7 +2200,7 @@ describe("explainUnnamedDiscoveredHost — every combination", () => {
     /*
      * And the enumeration really reached the long combinations: the longest
      * text today is the reporter's scan with a missing PTR record and no
-     * NetBIOS reply, at 415 characters.
+     * NetBIOS reply, at 416 characters.
      */
     expect(longest).toBeGreaterThan(350);
   });

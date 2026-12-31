@@ -336,6 +336,23 @@ const DURATION_UNITS: [(&str, i64); 7] = [
     ("ms", 1),
 ];
 
+/// A duration as a query is written with it: 90,000 milliseconds are `1m30s`.
+pub(super) fn written_duration(ms: i64) -> String {
+    let mut written = String::new();
+    let mut left = ms;
+    for (unit, unit_ms) in DURATION_UNITS {
+        let amount = left / unit_ms;
+        if amount > 0 {
+            written.push_str(&format!("{amount}{unit}"));
+            left %= unit_ms;
+        }
+    }
+    if written.is_empty() {
+        return "0s".to_string();
+    }
+    written
+}
+
 /// The milliseconds of a duration such as `1h30m`: whole numbers with their units, the largest
 /// first and each at most once, as Prometheus reads it. `None` for any other text.
 pub(super) fn units_ms(text: &str) -> Option<i64> {

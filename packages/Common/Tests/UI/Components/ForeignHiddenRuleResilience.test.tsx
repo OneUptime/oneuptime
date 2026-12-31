@@ -149,7 +149,9 @@ import Navbar, {
 import NavBarMenuModal from "../../../UI/Components/Navbar/NavBarMenuModal";
 import Page from "../../../UI/Components/Page/Page";
 import Pagination from "../../../UI/Components/Pagination/Pagination";
-import SideMenu from "../../../UI/Components/SideMenu/SideMenu";
+import SideMenu, {
+  SIDE_MENU_TEST_ID,
+} from "../../../UI/Components/SideMenu/SideMenu";
 import FieldType from "../../../UI/Components/Types/FieldType";
 import Navigation from "../../../UI/Utils/Navigation";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
@@ -168,9 +170,10 @@ const FOREIGN_RULE: VisibilityOptions = { withForeignHiddenRule: true };
 const SM_IN_PX: number = TAILWIND_BREAKPOINTS_IN_PX["sm"]!;
 const MD_IN_PX: number = TAILWIND_BREAKPOINTS_IN_PX["md"]!;
 const LG_IN_PX: number = TAILWIND_BREAKPOINTS_IN_PX["lg"]!;
+const XL_IN_PX: number = TAILWIND_BREAKPOINTS_IN_PX["xl"]!;
 
 /*
- * Widths either side of the two breakpoints the fixed markup uses, including
+ * Widths either side of the breakpoints the fixed markup uses, including
  * the last pixel before each one and the customer's own 1917px window.
  */
 const WIDTHS_BELOW_SM: Array<number> = [320, PHONE_WIDTH_IN_PX, SM_IN_PX - 1];
@@ -192,6 +195,14 @@ const WIDTHS_FROM_MD: Array<number> = [
   LAPTOP_WIDTH_IN_PX,
   WIDE_DESKTOP_WIDTH_IN_PX,
 ];
+
+const WIDTHS_BELOW_XL: Array<number> = [
+  PHONE_WIDTH_IN_PX,
+  TABLET_WIDTH_IN_PX,
+  LG_IN_PX,
+  XL_IN_PX - 1,
+];
+const WIDTHS_FROM_XL: Array<number> = [XL_IN_PX, WIDE_DESKTOP_WIDTH_IN_PX];
 
 const ORIGINAL_INNER_WIDTH: number = window.innerWidth;
 
@@ -521,7 +532,7 @@ describe("Shared components under a foreign .hidden rule", () => {
       );
     }
 
-    function desktopAside(): HTMLElement {
+    function desktopMenu(): HTMLElement {
       return screen.getByRole("navigation", { name: "Pages in this section" });
     }
 
@@ -529,8 +540,8 @@ describe("Shared components under a foreign .hidden rule", () => {
       setViewportWidth(LAPTOP_WIDTH_IN_PX);
       renderSideMenu();
 
-      expect(desktopAside().tagName).toBe("ASIDE");
-      expectOnScreenAt(desktopAside(), WIDTHS_FROM_MD);
+      expect(desktopMenu()).toHaveAttribute("data-testid", SIDE_MENU_TEST_ID);
+      expectOnScreenAt(desktopMenu(), WIDTHS_FROM_MD);
       expectOnScreenAt(screen.getByText("Monitors"), WIDTHS_FROM_MD);
       expect(elementsLostToForeignRule(document.body)).toEqual([]);
     });
@@ -539,7 +550,7 @@ describe("Shared components under a foreign .hidden rule", () => {
       setViewportWidth(LAPTOP_WIDTH_IN_PX);
       renderSideMenu();
 
-      expectOffScreenAt(desktopAside(), WIDTHS_BELOW_MD);
+      expectOffScreenAt(desktopMenu(), WIDTHS_BELOW_MD);
     });
 
     test("the phone branch still shows its toggle with the rule", () => {
@@ -557,7 +568,7 @@ describe("Shared components under a foreign .hidden rule", () => {
       renderSideMenu();
 
       expectPreFixMarkupLostToForeignRule(
-        desktopAside(),
+        desktopMenu(),
         ASIDE_CHANGE,
         WIDTHS_FROM_MD,
       );
@@ -657,15 +668,17 @@ describe("Shared components under a foreign .hidden rule", () => {
       );
     });
 
-    test("the has-more indicator is on screen from 640px up with the rule", () => {
+    test("so are the pages of a list without a last one, and the gap that ends them", () => {
       renderPagination(true);
 
-      const indicator: HTMLElement = screen.getByTestId(
-        "pagination-current-page-indicator-desktop",
-      );
-
-      expectOnScreenAt(indicator, WIDTHS_FROM_SM);
-      expectOffScreenAt(indicator, WIDTHS_BELOW_SM);
+      for (const testId of [
+        "pagination-page-1",
+        "pagination-page-2",
+        "pagination-ellipsis-end",
+      ]) {
+        expectOnScreenAt(screen.getByTestId(testId), WIDTHS_FROM_SM);
+        expectOffScreenAt(screen.getByTestId(testId), WIDTHS_BELOW_SM);
+      }
     });
 
     test("control: the pre-fix page item class is gone under the rule", () => {
@@ -725,8 +738,8 @@ describe("Shared components under a foreign .hidden rule", () => {
 
   describe("HeaderIconDropdownButton shortcut keycaps", () => {
     const KEYCAP_CHANGE: ClassChange = {
-      before: "ms-0.5 hidden sm:inline-flex",
-      after: "ms-0.5 max-sm:hidden sm:inline-flex",
+      before: "ms-0.5 hidden xl:inline-flex",
+      after: "ms-0.5 max-xl:hidden xl:inline-flex",
     };
 
     function renderButton(): HTMLElement {
@@ -745,23 +758,32 @@ describe("Shared components under a foreign .hidden rule", () => {
         .parentElement!;
     }
 
-    test("are on screen from 640px up with the rule, beside a label that never hides", () => {
+    test("are on screen from 1280px up with the rule, beside a label that never hides", () => {
       const keycaps: HTMLElement = renderButton();
 
-      expectOnScreenAt(keycaps, WIDTHS_FROM_SM);
-      expectOffScreenAt(keycaps, WIDTHS_BELOW_SM);
+      expectOnScreenAt(keycaps, WIDTHS_FROM_XL);
+      expectOffScreenAt(keycaps, WIDTHS_BELOW_XL);
       expectOnScreenAt(screen.getByText("Ask AI"), [
-        ...WIDTHS_BELOW_SM,
-        ...WIDTHS_FROM_SM,
+        ...WIDTHS_BELOW_XL,
+        ...WIDTHS_FROM_XL,
       ]);
       expect(elementsLostToForeignRule(document.body)).toEqual([]);
+    });
+
+    // Below that the words end the button, with the room other buttons have.
+    test("the button's end is tighter only from the width its keycaps are drawn at", () => {
+      const keycaps: HTMLElement = renderButton();
+
+      expect(keycaps).toHaveClass("max-xl:hidden");
+      expect(keycaps.closest("button")).toHaveClass("pe-3", "xl:pe-1.5");
+      expect(keycaps.closest("button")).not.toHaveClass("pe-1.5");
     });
 
     test("control: the pre-fix keycap class is gone under the rule", () => {
       expectPreFixMarkupLostToForeignRule(
         renderButton(),
         KEYCAP_CHANGE,
-        WIDTHS_FROM_SM,
+        WIDTHS_FROM_XL,
       );
     });
   });

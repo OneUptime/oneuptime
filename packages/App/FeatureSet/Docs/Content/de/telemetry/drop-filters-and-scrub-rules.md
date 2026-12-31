@@ -186,8 +186,8 @@ Sehen Sie sich den Zähler **Verworfen** und die Zeit **Zuletzt verworfen** jede
 Ihr Muster ist leer, sie bereinigt also nichts. Bearbeiten Sie die Regel und geben Sie ihr ein Muster, das mindestens ein Zeichen findet.
 :::
 
-:::details A custom scrub rule says Hides whole values
-Its pattern is not a valid regular expression, or cannot run, such as one with a back-reference like `\1`. The rule then hides every value it reads whole, so that nothing it was made for is stored. Edit the rule and give it a pattern that can run, or delete it. Values it has already hidden can't be brought back.
+:::details Eine eigene Scrub-Regel zeigt Verbirgt ganze Werte
+Ihr Muster ist kein gültiger regulärer Ausdruck oder kann nicht laufen, etwa eines mit einem Rückverweis wie `\1`. Die Regel verbirgt dann jeden Wert, den sie liest, vollständig, damit nichts gespeichert wird, wofür sie gemacht wurde. Bearbeiten Sie die Regel und geben Sie ihr ein Muster, das laufen kann, oder löschen Sie sie. Werte, die sie schon verborgen hat, lassen sich nicht zurückholen.
 :::
 
 :::details Alte Datensätze zeigen noch die Daten, die eine neue Regel bereinigt

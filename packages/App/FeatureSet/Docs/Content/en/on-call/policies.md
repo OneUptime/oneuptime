@@ -37,7 +37,7 @@ A policy pages nobody until something runs it. Every incident, alert and episode
 | The record itself | The **On-Call Policy** field when an incident or alert is created, an incident template, or the **On-Call** fold of a monitor's criteria | [Declaring an Incident](/docs/incidents/declaring-incidents) |
 | On-call rules | **Incidents → Rules → On-Call Rules** and **Alerts → Rules → On-Call Rules** add the policies of every rule that matches | [Incident on-call rules](/docs/incidents/settings#incident-on-call-rules) |
 | Grouping rules | A grouping rule runs its policies when it opens an episode or opens one again | [Alert Episodes & Grouping Rules](/docs/alerts/episodes) |
-| By hand | **Execute On-Call Policy**, in the **Actions** menu of a feed, or on a Slack or Microsoft Teams message | [The incident feed](/docs/incidents/notes-owners-and-feed#the-incident-feed) |
+| By hand | **Execute On-Call Policy**, on a feed, or on a Slack or Microsoft Teams message | [The incident feed](/docs/incidents/notes-owners-and-feed#the-incident-feed) |
 | Chat and workflows | `/oneuptime page` in Slack or Microsoft Teams, and a workflow's **Page an On-Call Policy** step | [Paging](/docs/workflows/components#paging) |
 
 A policy that several rules add runs once. A severity never runs a policy on its own: an on-call rule that matches the severity does. An incident or alert created already acknowledged or resolved runs none of its policies. An on-call rule set to **Only during working hours** makes the policies it adds wait until those hours begin.
@@ -111,13 +111,40 @@ Some pages go on after it is acknowledged, until somebody they paged answers or 
 
 A policy started by hand is one started with **Execute On-Call Policy**, or by a page from Slack or Microsoft Teams that names it. It pages level by level as any run does, calls and repeated pushes included, and somebody else acknowledging the incident does not stop it: that is how you page another team into an incident somebody is already on. Whoever it paged answers from their page's message, a call or a text, or by acknowledging the incident themselves; once the incident is acknowledged, its page offers them **Acknowledge again**. **Escalate** passes it to the next level. On an incident, alert or episode that is resolved, nothing is started, and you are told why: the dashboard turns **Execute On-Call Policy** off and shows the reason. Its notifications say who started which policy, and carry the message sent with a page from Slack or Microsoft Teams.
 
+## Limit SMS messages and calls in an alert storm
+
+When something many services share goes down, hundreds of alerts can page one person within minutes, each with an SMS and a call of its own. A Project Owner or Project Admin can say how many are enough: go to **On-Call → Settings → SMS & Call Limits** and turn on **Limit SMS and calls per person**. It is off until someone does, and starts with these settings:
+
+| Setting | Starts at | What it decides |
+| --- | --- | --- |
+| **SMS** | 10 | How many SMS messages your project's pages send one person within the time window, at most 100. |
+| **Phone Calls** | 5 | How many calls they get, counted on their own, at most 100. |
+| **Time Window** | 5 minutes | Within how long they are counted, at most 30 minutes. It is also about the longest a held page waits for its summary. |
+| **Severities that always get through** | The most severe of incidents and of alerts | Pages of these severities are never held, however many there are. A page that is held already goes out on its own once its incident or alert is raised to one of them. |
+
+Further SMS messages and calls are held, and no page is lost:
+
+- **One summary goes out in their place**, on the same channel, such as "12 more alerts in the last 5 minutes.", with a link to the person's **On-Call Logs** in an SMS. Then paging goes back to normal. When everything that was held is about one incident or alert, its page goes out instead, and can be acknowledged as usual.
+- **Everything else goes on**: push notifications, emails and chat messages go out at once, the next level is paged when this one's wait runs out, and acknowledging and escalating work as usual.
+- **Nobody is woken for what people dealt with**: when someone acknowledged or resolved every incident and alert whose pages were held, no summary goes out. Otherwise it counts all of them, also those that resolved on their own.
+- **The summary follows the person**: it goes to the number they have by then, or by email when they have none left, and is tried again when it could not be sent.
+
+A held page reads **Held**, and later **Sent in Summary**, in the person's **On-Call Logs** and in the [notification logs](/docs/notifications/notification-logs), with when its summary goes out or went out, and how many pages that stood for. On the run's **Execution Timeline**, the person's row says **SMS held** or **Call held**.
+
+Test pages, and pages that someone sends by hand, are never held. When OneUptime cannot tell how many messages someone got, the page goes out. Updates about the records people own, and messages to subscribers, do not count and are not held.
+
+> [!TIP]
+> A new project has two alert severities, **High** and **Low**, so its High alerts always get through. If most of your alerts are High, take it off **Severities that always get through**, so that a storm of them is held too.
+
+Through the API, these settings are the project's `limitOnCallSmsAndCalls`, `onCallSmsLimit`, `onCallPhoneCallLimit`, `onCallLimitMinutes` and `onCallLimitExemptSeverityIds`.
+
 ## Test a policy
 
 **Test this policy**, on a policy's escalation rules, pages its first level as a test, with no incident behind it: every message says TEST, and no status page, subscriber or channel is told. Turn on **Walk every escalation level** to page each level in turn, at most 2 minutes apart, until someone acknowledges it. Under **Severity**, pick what the test stands in for: an incident, an incident episode, an alert or an alert episode, at one of its severities. It reaches each person as their **How to Reach Me** says for that. Before anything is sent, the dialog lists who the test pages and how, and what it costs on OneUptime Cloud.
 
 **Send test page** stays off while the test would reach nobody: everybody it pages has opted out of the severity, has no rule for it and nothing to fall back to, or has only methods that are not verified or are switched off in the project. One line under the list says why. When only a later level can be reached, the line offers **Walk every escalation level** in one click.
 
-Whoever is paged acknowledges the test from any of its messages: an email's, a text's or a chat message's link, a call's 1, or its push notification in the OneUptime On-Call app, in versions newer than 1.6.0. A policy can be tested once every 5 minutes, and a project sends at most 20 tests an hour.
+Whoever is paged acknowledges the test from any of its messages: an email's, a text's or a chat message's link, a call's 1, or its push notification in the OneUptime On-Call app, in versions newer than 1.6.0. A policy can be tested once every 5 minutes, and a project sends at most 20 tests an hour. One person sends at most 20 an hour too, over all their projects, and the test SMS messages and calls they send from the settings count as well.
 
 ### Run a fire drill on a monitor
 
@@ -125,7 +152,7 @@ Whoever is paged acknowledges the test from any of its messages: an email's, a t
 
 A drill pages each policy's first level. Under **More fields**, turn on **Walk every escalation level** to page each policy's levels in turn, at most 2 minutes apart, until someone acknowledges it: the dialog then lists every level each policy reaches, and what the walk costs at most. When nobody on the first levels can be reached but a later level can, the line under the list offers **Walk every escalation level** in one click.
 
-**Start Fire Drill** stays off while one of those policies is one you can't test, because you can't edit it, or while nobody they page can be reached. Each policy of a drill counts as a test of its own: a policy tested in the last 5 minutes stops the whole drill, and a drill of three policies takes three of the project's 20 tests an hour.
+**Start Fire Drill** stays off while one of those policies is one you can't test, because you can't edit it, or while nobody they page can be reached. Each policy of a drill counts as a test of its own: a policy tested in the last 5 minutes stops the whole drill, and a drill of three policies takes three of the project's 20 tests an hour, and three of your own 20.
 
 Once the dialog is closed, **Last fire drill** on the card says which failure the monitor's last drill rehearsed, when it was started and by whom, and how many of its tests were acknowledged. **Show details** lists each policy's test: whether it was acknowledged, by whom, by what and how fast. Each test stays in its policy's execution logs, marked as a fire drill of the monitor. A drill's results show to whoever can read the monitor and every one of those execution logs.
 
@@ -160,7 +187,7 @@ You find execution logs in three places:
 - **On-Call → Advanced → Execution Logs**, for every policy, with direct pages from workflows and chat listed as **Direct page**;
 - the **On-Call Executions** page of an incident or an alert.
 
-Each row shows what triggered the run, when, its **Status** and who acknowledged it. **View Timeline** opens its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person. A level that paged nobody says why, with **Moved on at once** under it: the policy did not wait for it. So does a level none of whose pages was delivered, which shows **No page at this level was delivered**. Someone another policy, or a page sent to them directly, was paging already shows **Already Paged**: see [When several policies page](#when-several-policies-page). On OneUptime Cloud, execution logs need the **Growth** plan.
+Each row shows what triggered the run, when, its **Status** and who acknowledged it. **View Timeline** opens the run. At the top are what triggered it and the policy that ran, each a link; below is its **Execution Timeline**: each escalation rule, who it paged, through which schedule, and how each page ended. **Notified Via** shows how each page reached its person: phone call, SMS, email, push notification and so on. A schedule with nobody on call shows **No one was on call** instead of a person. A level that paged nobody says why, with **Moved on at once** under it: the policy did not wait for it. So does a level none of whose pages was delivered, which shows **No page at this level was delivered**. Someone another policy, or a page sent to them directly, was paging already shows **Already Paged**: see [When several policies page](#when-several-policies-page). On OneUptime Cloud, execution logs need the **Growth** plan.
 
 ## Archive or delete a policy
 

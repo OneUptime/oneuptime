@@ -5,9 +5,9 @@ import Icon, { SizeProp } from "../Icon/Icon";
 import Image from "../Image/Image";
 import UserUtil from "../../Utils/User";
 import {
-  getPeoplePickerKindDefinition,
+  PEOPLE_PICKER_AVATARS,
   PeoplePickerAvatarStyle,
-} from "./PeoplePickerKinds";
+} from "./PeoplePickerAvatars";
 import { PeoplePickerKind } from "./PeoplePickerTypes";
 import React, { FunctionComponent, ReactElement } from "react";
 
@@ -84,7 +84,7 @@ export const getPeopleAvatarPalette: (
   name: string,
 ): AvatarPaletteEntry => {
   const palette: Array<AvatarPaletteEntry> =
-    getPeoplePickerKindDefinition(kind).avatar.type === "person"
+    PEOPLE_PICKER_AVATARS[kind].type === "person"
       ? PERSON_AVATAR_PALETTE
       : GROUP_AVATAR_PALETTE;
 
@@ -112,6 +112,20 @@ const SIZE_CLASSES: Record<PeopleAvatarSize, string> = {
   mini: "h-4 w-4 text-[9px]",
 };
 
+/*
+ * The icon in the middle of a tile with one, about half as large. A size of its
+ * own: Icon draws its svg in a box, and half of a box as wide as the tile put
+ * the icon at the tile's left edge.
+ */
+const TILE_ICON_CLASSES: Record<PeopleAvatarSize, string> = {
+  lg: "h-7 w-7",
+  md: "h-5 w-5",
+  sm: "h-4 w-4",
+  xs: "h-3.5 w-3.5",
+  chip: "h-3.5 w-3.5",
+  mini: "h-2.5 w-2.5",
+};
+
 const BADGE_SIZE_CLASSES: Record<PeopleAvatarSize, string> = {
   lg: "h-4 w-4 -bottom-0.5 -right-0.5",
   md: "h-4 w-4 -bottom-0.5 -right-0.5",
@@ -130,6 +144,29 @@ const BADGE_ICON_CLASSES: Record<PeopleAvatarSize, string> = {
   mini: "",
 };
 
+export interface AvatarIconProps {
+  icon: IconProp;
+  size: PeopleAvatarSize;
+}
+
+/*
+ * The round tile of what is no person and no team, where one stands among
+ * them: a schedule or an on-call policy that is paged, an API key or a
+ * workflow that did what a person might have done.
+ */
+export const AvatarIcon: FunctionComponent<AvatarIconProps> = (
+  props: AvatarIconProps,
+): ReactElement => {
+  return (
+    <div
+      className={`${SIZE_CLASSES[props.size]} flex flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-600 ${props.size === "mini" ? "" : "ring-2 ring-white"}`}
+      aria-hidden="true"
+    >
+      <Icon icon={props.icon} className={TILE_ICON_CLASSES[props.size]} />
+    </div>
+  );
+};
+
 export interface ComponentProps {
   item: PeopleAvatarItem;
   size?: PeopleAvatarSize | undefined;
@@ -142,9 +179,7 @@ const PeopleAvatar: FunctionComponent<ComponentProps> = (
 ): ReactElement => {
   const size: PeopleAvatarSize = props.size || "md";
   const { item } = props;
-  const style: PeoplePickerAvatarStyle = getPeoplePickerKindDefinition(
-    item.kind,
-  ).avatar;
+  const style: PeoplePickerAvatarStyle = PEOPLE_PICKER_AVATARS[item.kind];
   const sizeClasses: string = SIZE_CLASSES[size];
   const userId: string = item.userId ? item.userId.toString() : "";
   // The white ring that parts stacked avatars, left off a "mini" one.
@@ -163,14 +198,7 @@ const PeopleAvatar: FunctionComponent<ComponentProps> = (
   }
 
   if (style.type === "icon") {
-    return (
-      <div
-        className={`${sizeClasses} flex flex-shrink-0 items-center justify-center rounded-full bg-gray-100 text-gray-600 ${isMini ? "" : "ring-2 ring-white"}`}
-        aria-hidden="true"
-      >
-        <Icon icon={style.icon} className="h-1/2 w-1/2" />
-      </div>
-    );
+    return <AvatarIcon icon={style.icon} size={size} />;
   }
 
   const palette: AvatarPaletteEntry = getPeopleAvatarPalette(

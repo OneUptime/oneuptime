@@ -84,7 +84,8 @@ if command -v dpkg-query >/dev/null; then
 else
 	installed="$(rpm --query --queryformat '%{VERSION}' oneuptime-infrastructure-agent)"
 fi
-oneuptime-infrastructure-agent help >/dev/null
+# 19.0 says its help on standard error and ends with 1 (#22168): of that version alone, the text is enough.
+help="$(oneuptime-infrastructure-agent help 2>&1)" || [[ "$expected" == 19.0.* && "$help" == *"Usage: oneuptime-"* ]] || { echo "$help"; exit 1; }
 echo "$installed"
 [ "$installed" = "$expected" ]
 EOF

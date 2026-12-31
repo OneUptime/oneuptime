@@ -788,16 +788,20 @@ impl IdentityAppState {
 
 /// Finishes a mobile sign-in by redirecting to the app's custom-scheme deep link
 /// (`respondToMobileSsoSuccess` in `MobileSso.ts`):
-/// - With a `flow_id`: consumes the flow and issues a one-time PKCE code redirect
-///   (or an error deep link if the flow expired or the challenge store failed).
-/// - Without a `flow_id` (legacy `?mobile=true`): redirects with session tokens.
+/// - Requires a valid PKCE `flow_id`; consumes the flow and issues a one-time PKCE code redirect
+///   (or an error deep link if the flow is missing, expired, or the challenge store failed).
+/// - Legacy non-PKCE redirects carrying plaintext session tokens in the URL query string are
+///   rejected so refresh/access tokens are never exposed in deep-link URLs or browser history.
 pub(super) async fn respond_to_mobile_sso_success(
     state: &IdentityAppState,
     flow_id: Option<&str>,
     sign_in: MobileSsoSignIn,
 ) -> Result<Response, AuthError> {
     let Some(fid) = flow_id.filter(|id| !id.is_empty()) else {
-        return found(&MobileSsoHandOff::build_legacy_success_url(&sign_in));
+        return found(&MobileSsoHandOff::build_error_url(
+            MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
+            Some(crate::oidc::MOBILE_SSO_APP_TOO_OLD_MESSAGE),
+        ));
     };
     let callback_url = match MobileSsoHandOff::take_flow(state.challenges.as_ref(), fid).await {
         Ok(Some(req)) => {

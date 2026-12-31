@@ -1,10 +1,10 @@
 # Aangepaste sondes
 
-Een aangepaste sonde is een kleine agent die u in uw eigen netwerk draait. Hij controleert de monitors waaraan u hem toevoegt, zoals interne websites, API's en servers achter uw firewall, en stuurt de resultaten naar OneUptime. Hij maakt alleen uitgaande verbindingen, via HTTPS, dus niets in uw netwerk hoeft verbindingen vanaf internet te accepteren. Om te kiezen tussen een sonde, een agent, een collector en een Runner, zie [Welke gebruik ik?](/docs/introduction/which-one#sonde-agent-collector-of-runner).
+Een aangepaste sonde is een kleine agent die u in uw eigen netwerk draait. Hij controleert de monitoren waaraan u hem toevoegt, zoals interne websites, API's en servers achter uw firewall, en stuurt de resultaten naar OneUptime. Hij maakt alleen uitgaande verbindingen, via HTTPS, dus niets in uw netwerk hoeft verbindingen vanaf internet te accepteren. Om te kiezen tussen een sonde, een agent, een collector en een Runner, zie [Welke gebruik ik?](/docs/introduction/which-one#sonde-agent-collector-of-runner).
 
 :::cards
 - [Hoe het werkt](#hoe-het-werkt): Wat de sonde doet, en hoe OneUptime weet dat hij draait.
-- [Een sonde installeren](#een-sonde-installeren): Hem in OneUptime aanmaken, draaien met Docker, Docker Compose of Kubernetes en aan monitors toevoegen.
+- [Een sonde installeren](#een-sonde-installeren): Hem in OneUptime aanmaken, draaien met Docker, Docker Compose of Kubernetes en aan monitoren toevoegen.
 - [Omgevingsvariabelen](#omgevingsvariabelen): Elke instelling die de sonde leest, met de standaardwaarde.
 - [Een verbroken sonde onderzoeken](#een-verbroken-sonde-onderzoeken): Vinden waar de verzoeken van de sonde aan OneUptime blijven steken.
 :::
@@ -16,15 +16,15 @@ sequenceDiagram
     participant P as Aangepaste sonde
     participant O as OneUptime
     P->>O: Ik draai<br/>(elke minuut)
-    P->>O: Welke van mijn monitors<br/>zijn aan de beurt?
-    O-->>P: De te controleren monitors
+    P->>O: Welke van mijn monitoren<br/>zijn aan de beurt?
+    O-->>P: De te controleren monitoren
     Note over P: Controleert elk ervan<br/>in uw netwerk
     P->>O: De resultaten sturen
     Note over O: Werkt de status bij, opent<br/>incidenten of meldingen
 ```
 
 - **De sonde maakt verbinding naar buiten.** Elk verzoek gaat van de sonde naar `ONEUPTIME_URL` via HTTPS. Niets hoeft de sonde van buiten uw netwerk te bereiken.
-- **Hij controleert alleen zijn eigen monitors.** De sonde vraagt OneUptime om de monitors waaraan hij is toegevoegd, controleert elk ervan wanneer het aan de beurt is en stuurt het resultaat terug. OneUptime beslist aan de hand van de resultaten of de status van een monitor verandert.
+- **Hij controleert alleen zijn eigen monitoren.** De sonde vraagt OneUptime om de monitoren waaraan hij is toegevoegd, controleert elk ervan wanneer het aan de beurt is en stuurt het resultaat terug. OneUptime beslist aan de hand van de resultaten of de status van een monitor verandert.
 - **OneUptime let erop dat hij draait.** Elk verzoek van de sonde telt als levensteken, en de sonde stuurt er minstens één per minuut. Na ongeveer drie minuten zonder verzoek toont de sonde **Verbinding verbroken**, en krijgen zijn eigenaren bericht. Heeft een sonde geen eigenaren, dan krijgen de Projecteigenaren bericht. Om net als bij elke storing gewaarschuwd te worden, met één incident tot de sonde terug is, voegt u een [sondestatusmonitor](/docs/monitor/probe-status-monitor) toe: **Deze sonde bewaken** op de pagina van de sonde maakt er een.
 
 ## Voordat u begint
@@ -158,7 +158,7 @@ Zonder hostnetwerk, zoals in de Kubernetes-Deployment hierboven of met Docker op
 
 De Kubernetes-Deployment stelt ook `enableServiceLinks: false` in. Anders geeft Kubernetes de sonde een variabele voor elke Service in haar namespace, en een Service die `redis`, `database` of `clickhouse` heet, geeft haar een waarde zoals `REDIS_PORT=tcp://10.96.12.7:6379` onder de naam van een OneUptime-instelling: de sonde negeert die en zegt dat in haar log. Kubernetes start de sonde opnieuw wanneer `/status/live` niet meer antwoordt, en telt haar als gereed zodra `/status/ready` zegt dat ze verbinding heeft gemaakt met OneUptime.
 
-Hiermee draaien alle soorten monitors behalve synthetische. Daarvoor heeft de sonde een `browser-runner` naast zich nodig, die het installatiescript ook start: zie [Synthetische monitors uitvoeren](#synthetische-monitors-uitvoeren).
+Hiermee draaien alle soorten monitoren behalve synthetische. Daarvoor heeft de sonde een `browser-runner` naast zich nodig, die het installatiescript ook start: zie [Synthetische monitoren uitvoeren](#synthetische-monitoren-uitvoeren).
 
 ### Controleren of hij verbinding maakt
 
@@ -166,21 +166,21 @@ Binnen een minuut of twee toont de **Status** van de sonde in de tabel **Aangepa
 
 ### Een monitor door de sonde laten controleren
 
-Een sonde controleert alleen de monitors waaraan hij is toegevoegd. Een nieuwe monitor kiest zijn sondes in de stap **Sondes en interval** van **Monitor maken**. Voor een bestaande monitor opent u hem en gaat u naar **Configuratie → Sondes en interval**. De pagina heeft drie kaarten:
+Een sonde controleert alleen de monitoren waaraan hij is toegevoegd. Een nieuwe monitor kiest zijn sondes in de stap **Sondes en interval** van **Monitor maken**. Voor een bestaande monitor opent u hem en gaat u naar **Configuratie → Sondes en interval**. De pagina heeft drie kaarten:
 
-- **Bewakingsinterval**: hoe vaak elk van de sondes van de monitor hem controleert. Kies een interval en het wordt meteen opgeslagen. Synthetische, Custom Code- en SSL-certificaatmonitors worden aangeboden met elke 5 minuten of langer; een monitor die al een korter interval heeft, of een via de API ingesteld schema, houdt dat en toont het in de lijst.
+- **Bewakingsinterval**: hoe vaak elk van de sondes van de monitor hem controleert. Kies een interval en het wordt meteen opgeslagen. Synthetische, Custom Code- en SSL-certificaatmonitoren worden aangeboden met elke 5 minuten of langer; een monitor die al een korter interval heeft, of een via de API ingesteld schema, houdt dat en toont het in de lijst.
 - **Sondes**: klik op **Sonde toevoegen** en kies uw aangepaste sonde. Wilt u dat een sonde deze monitor niet meer controleert, schakel hem dan uit met **Bewerken** in het menu van de rij, of verwijder de rij.
 - **Sonde-overeenstemming**: hoeveel sondes van de monitor hetzelfde resultaat moeten zien voordat zijn status verandert, ingevuld in de zin "De status van deze monitor wijzigen wanneer ... sondes het eens zijn". Laat het vak leeg voor allemaal. Alleen ingeschakelde en verbonden sondes doen mee, dus een hoger getal betekent ook allemaal. Een sonde die deze monitor al 15 minuten of langer niet kon controleren, zoals een sonde zonder browser bij een synthetische monitor, doet pas weer mee als hij de monitor opnieuw controleert. Het getal wordt opgeslagen wanneer u het vak verlaat of op **Enter** drukt.
 
-Monitors die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-mail, Server, Netwerkapparaat en de telemetriemonitors) hebben geen pagina Sondes en interval.
+Monitoren die sondes niet controleren (Handmatig, Inkomend verzoek, Inkomende e-mail, Server, Netwerkapparaat en de telemetriemonitoren) hebben geen pagina Sondes en interval.
 :::
 
 > [!TIP]
 > Een sonde die privéadressen moet controleren, zoals `http://10.0.0.5/health`, heeft `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` nodig. Sondes weigeren privéadressen totdat u ze toestaat: zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). Als u geen passieve Syslog- of flow-verzameling op hostpoorten nodig hebt, zet dan `PROBE_SYSLOG_RECEIVER_ENABLED=false` en `PROBE_NETFLOW_RECEIVER_ENABLED=false` (of gebruik het `/install/probe`-script van uw server, dat deze standaard uitschakelt).
 
-## Synthetische monitors uitvoeren
+## Synthetische monitoren uitvoeren
 
-De sonde heeft zelf geen browsers. [Synthetische monitors](/docs/monitor/synthetic-monitor) draaien in een tweede container ernaast, de `browser-runner` (`oneuptime/browser-runner`), met Chromium en Firefox erin. Zonder die container controleert de sonde alle andere soorten monitors, maar een synthetische monitor die geen andere sonde controleert, wordt helemaal niet gecontroleerd: zijn pagina zegt dat, en zijn eigenaren krijgen het één keer te horen. Het installatiescript start een `browser-runner` naast de sonde. Op de andere manieren stelt u de sonde zo in:
+De sonde heeft zelf geen browsers. [Synthetische monitoren](/docs/monitor/synthetic-monitor) draaien in een tweede container ernaast, de `browser-runner` (`oneuptime/browser-runner`), met Chromium en Firefox erin. Zonder die container controleert de sonde alle andere soorten monitoren, maar een synthetische monitor die geen andere sonde controleert, wordt helemaal niet gecontroleerd: zijn pagina zegt dat, en zijn eigenaren krijgen het één keer te horen. Het installatiescript start een `browser-runner` naast de sonde. Op de andere manieren stelt u de sonde zo in:
 
 :::tabs
 @tab Docker
@@ -321,7 +321,7 @@ De image van de sonde draait als gebruiker `65532`, niet als root. Docker, en Ku
 Een sonde die niet kan pingen, zegt dat op haar pagina onder **Zelfcontroles**, met de reden. Ze heeft een van deze nodig:
 
 - **De capability `NET_RAW`.** Voeg haar toe met `--cap-add NET_RAW` in Docker, `cap_add` in Docker Compose of `securityContext.capabilities.add` in Kubernetes. Laat met een Docker-release vóór 26 `no-new-privileges` weg: dat onthoudt de capability aan elke gebruiker behalve root.
-- **Een `net.ipv4.ping_group_range` die haar gebruiker omvat.** Met hostnetwerk telt de waarde van de host: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes stelt u hem in onder `securityContext.sysctls` van de pod van de sonde. Dit is genoeg voor Ping- en IP-monitors en voor detectie, niet voor pakketcaptures.
+- **Een `net.ipv4.ping_group_range` die haar gebruiker omvat.** Met hostnetwerk telt de waarde van de host: `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"`. In Kubernetes stelt u hem in onder `securityContext.sysctls` van de pod van de sonde. Dit is genoeg voor Ping- en IP-monitoren en voor detectie, niet voor pakketcaptures.
 
 Een ontvanger op een poort onder 1024, zoals UDP 162 voor SNMP-traps, heeft op dezelfde manier de capability `NET_BIND_SERVICE` nodig, of een `net.ipv4.ip_unprivileged_port_start` die niet hoger is dan de poort.
 
@@ -331,7 +331,7 @@ Een sonde draait de versie van de image waarmee ze is gestart. Om haar bij te we
 
 Een sonde van een server die het stabiele kanaal volgt, kan in plaats daarvan `oneuptime/probe:stable` draaien, de nieuwste stabiele release: zie [Releasekanalen](/docs/installation/upgrading#releasekanalen).
 
-De [`browser-runner`](#synthetische-monitors-uitvoeren) naast een sonde komt uit dezelfde versie: werk `oneuptime/browser-runner` samen met de sonde bij, op dezelfde manier. `update.sh` werkt beide bij.
+De [`browser-runner`](#synthetische-monitoren-uitvoeren) naast een sonde komt uit dezelfde versie: werk `oneuptime/browser-runner` samen met de sonde bij, op dezelfde manier. `update.sh` werkt beide bij.
 
 :::tabs
 @tab Docker
@@ -491,7 +491,7 @@ spec:
 Wat via de proxy gaat:
 
 - **De eigen verzoeken van de sonde aan OneUptime.**
-- **De HTTP-controles van monitors**: Website-, API-, Externe statuspagina-, SSL-certificaat-, synthetische en domeinmonitors. SSL-certificaat- en synthetische monitors gebruiken `HTTPS_PROXY_URL`, of `HTTP_PROXY_URL` als alleen die is ingesteld. De verzoeken van Custom Code-monitors gaan rechtstreeks, zonder de proxy.
+- **De HTTP-controles van monitoren**: Website-, API-, Externe statuspagina-, SSL-certificaat-, synthetische en domeinmonitoren. SSL-certificaat- en synthetische monitoren gebruiken `HTTPS_PROXY_URL`, of `HTTP_PROXY_URL` als alleen die is ingesteld. De verzoeken van Custom Code-monitoren gaan rechtstreeks, zonder de proxy.
 - **Niet de andere controles.** Ping, Port, DNS, SNMP en de andere controles die geen HTTP zijn, maken rechtstreeks verbinding.
 
 Een item in `NO_PROXY` is een hostnaam (`api.internal`), een domein met een punt of `*.` ervoor voor elke naam eronder (`.internal.example.com`), elk van beide met een `:port`, een adres (`10.0.0.5`, `fd00::5`), een adresbereik (`10.0.0.0/8`, `fd00::/8`), of `*` voor alles. Een bereik komt overeen met een monitor waarvan de URL een adres in dat bereik bevat, niet met een hostnaam die naar een adres erin wordt omgezet: zet zulke namen er ook in. Elke monitor leest de lijst op dezelfde manier, en de sonde logt bij het starten een waarschuwing voor elk item dat ze niet kan lezen, en negeert dat item. De namen in kleine letters `http_proxy`, `https_proxy` en `no_proxy`, en `HTTP_PROXY` en `HTTPS_PROXY`, werken ook.
@@ -522,7 +522,7 @@ kubectl exec deploy/oneuptime-probe -- ping -6 -c 1 2001:4860:4860::8888
 | Fout | Wat hij betekent |
 | --- | --- |
 | `Network is unreachable` | Het netwerk van de sonde heeft geen IPv6-route: een Docker-bridgenetwerk zonder IPv6, een IPv4-only-Kubernetes-cluster of een host zonder IPv6-connectiviteit. |
-| `Cannot assign requested address` | IPv6 staat uit in de netwerknamespace van de sonde. Controleer `net.ipv6.conf.all.disable_ipv6` en `net.ipv6.conf.lo.disable_ipv6`: `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` in de sonde geeft `1` als het uit staat. Met hostnetwerk zijn dit de instellingen van de host. |
+| `Cannot assign requested address` | IPv6 staat uit in de netwerknamespace van de sonde. Controleer `net.ipv6.conf.all.disable_ipv6` en `net.ipv6.conf.lo.disable_ipv6`: in [een container die het netwerk van de sonde deelt](#testen-vanuit-de-sonde) geeft `cat /proc/sys/net/ipv6/conf/all/disable_ipv6` `1` als het uit staat. Met hostnetwerk zijn dit de instellingen van de host. |
 | `Address family not supported by protocol` | De kernel is gestart met `ipv6.disable=1`, dus de machine heeft helemaal geen IPv6. Haal het uit de kernelopdrachtregel en start opnieuw op, of draai de sonde op een andere machine. |
 
 In elk van deze gevallen is er niets naar de bestemming gestuurd, dus de sonde kan niet zeggen of die werkt. De controle mislukt toch, maar de foutreden van een Ping-monitor noemt de sonde in plaats van te zeggen dat de bestemming niet antwoordde:
@@ -566,27 +566,28 @@ De sonde leest zijn instellingen bij het starten uit zijn omgeving: wijzig er ee
 | `PROBE_ID` | De ID van de sonde, uit **ID en sleutel tonen**. Zonder die stopt de sonde bij het starten. |
 | `ONEUPTIME_URL` | Waar OneUptime is: `https://oneuptime.com`, of de URL van uw eigen installatie. Zonder die stopt de sonde bij het starten. |
 
-### Monitors controleren
+### Monitoren controleren
 
 | Variabele | Standaard | Wat hij doet |
 | --- | --- | --- |
-| `PROBE_MONITORING_WORKERS` | `10` | Hoeveel batches monitors de sonde tegelijk controleert. |
-| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hoeveel monitors er in een batch zitten. |
+| `PROBE_MONITORING_WORKERS` | `10` | Hoeveel batches monitoren de sonde tegelijk controleert. |
+| `PROBE_MONITOR_FETCH_LIMIT` | `50` | Hoeveel monitoren er in een batch zitten. |
 | `PROBE_MONITOR_RETRY_LIMIT` | `3` | Herhalingen na de eerste poging van een mislukte monitorcontrole, gebruikt als een stap geen eigen aantal instelt, dus tot 4 pogingen. `0` zet herhalingen uit. |
 | `PROBE_MONITOR_CHECK_TIMEOUT_IN_MS` | `900000` | Termijn voor het controleren van één monitor. Een controle die dan niet klaar is, is mislukt, en de monitor wordt in de volgende cyclus opnieuw gecontroleerd. De standaard groeit wanneer de time-out voor synthetische scripts wordt verhoogd, zodat een script nooit wordt afgebroken. |
-| `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van synthetische monitors, in milliseconden. |
-| `PROBE_BROWSER_RUNNER_URL` | geen | Waar de `browser-runner` van de sonde antwoordt, bijvoorbeeld `http://127.0.0.1:4100`. Zonder deze waarde voert de sonde geen synthetische monitors uit. Zie [Synthetische monitors uitvoeren](#synthetische-monitors-uitvoeren). |
+| `PROBE_SYNTHETIC_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van synthetische monitoren, in milliseconden. |
+| `PROBE_BROWSER_RUNNER_URL` | geen | Waar de `browser-runner` van de sonde antwoordt, bijvoorbeeld `http://127.0.0.1:4100`. Zonder deze waarde voert de sonde geen synthetische monitoren uit. Zie [Synthetische monitoren uitvoeren](#synthetische-monitoren-uitvoeren). |
 | `PROBE_BROWSER_RUNNER_KEY_FILE` | geen | Het bestand waarin de `browser-runner` zijn sleutel schrijft. De sonde stuurt de sleutel met elke controle mee. |
 | `PROBE_BROWSER_RUNNER_KEY` | geen | De sleutel zelf, voor een sonde en een `browser-runner` die geen map delen: stel op beide dezelfde in. |
-| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Een instelling van `browser-runner`: zet die daar op `true` om Chromium in synthetische monitors in zijn eigen sandbox te laten draaien. Zet het alleen aan als de container ervan draait met een seccomp-profiel dat de sandbox toestaat, zoals dat van Playwright: zonder zo'n profiel kan Chromium niet starten. Zolang het uit staat, logt `browser-runner` bij het opstarten een waarschuwing. |
-| `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | Maximaal aantal uitvoeringen van synthetische monitors dat op deze sonde op een browserplek wacht voordat de sonde geen nieuwe meer ophaalt, minimaal 1. Standaard vier keer de synthetische gelijktijdigheid van de sonde (minstens 4). |
-| `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van Custom Code-monitors, in milliseconden. |
-| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Zet op `true` zodat Website-, API-, Externe statuspagina- en Custom Code-monitors op deze sonde privéadressen mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). |
-| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | SSL-certificaat-, Website- en API-monitors op deze sonde vragen de uitgever van een certificaat of die het certificaat heeft ingetrokken, zoals browsers dat doen. Zet op `false` om niet meer te vragen, bijvoorbeeld op een sonde zonder internettoegang. Een uitgever die de sonde niet bereikt, geldt nooit als intrekking: de sonde wacht enkele seconden op elke responder die hij niet bereikt, ongeveer eens per 5 minuten. Zie [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor). |
-| `PROBE_CRL_CACHE_MAX_MB` | `64` | Geheugen, in megabytes, waarin deze sonde certificaatintrekkingslijsten (CRL's) bewaart, minimaal 1. Elke CRL wordt bewaard tot de volgende update van de uitgever, hoogstens een uur, en wordt daarna alleen opnieuw gedownload als hij is gewijzigd. Passen de CRL's die uw monitors gebruiken er niet in, dan downloadt de sonde er een aantal voordat ze aan de beurt zijn, en logt hij hoogstens één keer per uur een waarschuwing. |
+| `PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED` | `false` | Een instelling van `browser-runner`: zet die daar op `true` om Chromium in synthetische monitoren in zijn eigen sandbox te laten draaien. Zet het alleen aan als de container ervan draait met een seccomp-profiel dat de sandbox toestaat, zoals dat van Playwright: zonder zo'n profiel kan Chromium niet starten. Zolang het uit staat, logt `browser-runner` bij het opstarten een waarschuwing. |
+| `PROBE_SYNTHETIC_MONITOR_MAX_QUEUE_SIZE` | `16` | Maximaal aantal uitvoeringen van synthetische monitoren dat op deze sonde op een browserplek wacht voordat de sonde geen nieuwe meer ophaalt, minimaal 1. Standaard vier keer de synthetische gelijktijdigheid van de sonde (minstens 4). |
+| `PROBE_CUSTOM_CODE_MONITOR_SCRIPT_TIMEOUT_IN_MS` | `60000` | Time-out voor scripts van Custom Code-monitoren, in milliseconden. |
+| `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS` | `false` | Zet op `true` zodat Website-, API-, Externe statuspagina- en Custom Code-monitoren op deze sonde privéadressen mogen bereiken. Zie [Toegang tot privénetwerk](/docs/self-hosted/private-network-access). |
+| `PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED` | `true` | SSL-certificaat-, Website- en API-monitoren op deze sonde vragen de uitgever van een certificaat of die het certificaat heeft ingetrokken, zoals browsers dat doen. Zet op `false` om niet meer te vragen, bijvoorbeeld op een sonde zonder internettoegang. Een uitgever die de sonde niet bereikt, geldt nooit als intrekking: de sonde wacht enkele seconden op elke responder die hij niet bereikt, ongeveer eens per 5 minuten. Zie [SSL-certificaat-monitor](/docs/monitor/ssl-certificate-monitor). |
+| `PROBE_CRL_CACHE_MAX_MB` | `64` | Geheugen, in megabytes, waarin deze sonde certificaatintrekkingslijsten (CRL's) bewaart, minimaal 1. Elke CRL wordt bewaard tot de volgende update van de uitgever, hoogstens een uur, en wordt daarna alleen opnieuw gedownload als hij is gewijzigd. Passen de CRL's die uw monitoren gebruiken er niet in, dan downloadt de sonde er een aantal voordat ze aan de beurt zijn, en logt hij hoogstens één keer per uur een waarschuwing. |
 | `PROBE_NETWORK_DEVICE_POLL_CONCURRENCY` | `25` | Hoeveel netwerkapparaten de sonde tegelijk bevraagt. Verhoog het voor een sonde die veel apparaten bevraagt. |
-| `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximaal aantal traceroutes dat de sonde tegelijk uitvoert na mislukte controles van netwerkmonitors, van 1 tot 64. |
+| `PROBE_MAX_CONCURRENT_TRACEROUTES` | `8` | Maximaal aantal traceroutes dat de sonde tegelijk uitvoert na mislukte controles van netwerkmonitoren, van 1 tot 64. |
 | `PROBE_HOLD_RESULTS_WHEN_OFFLINE` | `true` | Zet op `false` om elke mislukte controle van een openbaar adres te melden zolang de sonde de internettoegang kwijt is die ze had, in plaats van het resultaat vast te houden tot de sonde terug is. Zie [Wanneer een sonde haar internettoegang verliest](#wanneer-een-sonde-haar-internettoegang-verliest). |
+| `PROBE_INTERNET_ACCESS_CHECK_ENABLED` | `true` | Zet op `false` in een netwerk zonder internettoegang: de sonde vraagt dan geen enkele site op het internet of ze online is, en meldt elke mislukte controle zoals die is. Zie [Wanneer een sonde haar internettoegang verliest](#wanneer-een-sonde-haar-internettoegang-verliest). |
 
 De limieten waarbinnen een synthetische monitor draait (hoeveel tegelijk, hun geheugen en hun schijf) staan op de pagina [Synthetische monitor](/docs/monitor/synthetic-monitor).
 
@@ -697,7 +698,7 @@ Ook aan de serverkant van OneUptime wordt een sondeverzoek gelogd dat traag word
 
 ### Een sonde loopt achter
 
-Een sonde **Loopt achter** als haar monitoren meer dan een minuut na hun controletijd wachten, zodat ze minder vaak worden gecontroleerd dan ingesteld. De **Status** in de tabel **Aangepaste sondes** toont dan hoeveel de sonde achterloopt, bijvoorbeeld 15 minuten: zo lang heeft haar langst wachtende monitor na zijn controletijd gewacht. De pagina van de sonde zegt onder **Monitorcontroles** hetzelfde, en sinds wanneer. Voor de sondes die een zelf gehoste OneUptime zelf draait, meldt OneUptime-gezondheid in het Admin-dashboard het ook, met hoeveel en sinds wanneer. Hetzelfde geldt voor de netwerkapparaten die ze bevraagt: als die meer dan een minuut na hun bevragingstijd wachten, toont haar **Status** ook **Loopt achter**, en haar pagina toont **Bevragingen van netwerkapparaten** met hoeveel en sinds wanneer. Een apparaat dat op zijn beurt wacht, houdt dan de status van zijn monitors in plaats van offline te gaan, en de eigenaren van de sonde krijgen één keer bericht: zie [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor#eén-apparaat-tegelijk). Hoofdbeheerders krijgen bericht als een globale sonde achterloopt, en een [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan een waarschuwing geven als een van de uwe achterloopt.
+Een sonde **Loopt achter** als haar monitoren meer dan een minuut na hun controletijd wachten, zodat ze minder vaak worden gecontroleerd dan ingesteld. De **Status** in de tabel **Aangepaste sondes** toont dan hoeveel de sonde achterloopt, bijvoorbeeld 15 minuten: zo lang heeft haar langst wachtende monitor na zijn controletijd gewacht. De pagina van de sonde zegt onder **Monitorcontroles** hetzelfde, en sinds wanneer. Voor de sondes die een zelf gehoste OneUptime zelf draait, meldt OneUptime-gezondheid in het Admin-dashboard het ook, met hoeveel en sinds wanneer. Hetzelfde geldt voor de netwerkapparaten die ze bevraagt: als die meer dan een minuut na hun bevragingstijd wachten, toont haar **Status** ook **Loopt achter**, en haar pagina toont **Bevragingen van netwerkapparaten** met hoeveel en sinds wanneer. Een apparaat dat op zijn beurt wacht, houdt dan de status van zijn monitoren in plaats van offline te gaan, en de eigenaren van de sonde krijgen één keer bericht: zie [Netwerkapparaat-monitor](/docs/monitor/network-device-monitor#eén-apparaat-tegelijk). Hoofdbeheerders krijgen bericht als een globale sonde achterloopt, en een [sondestatusmonitor](/docs/monitor/probe-status-monitor) kan een waarschuwing geven als een van de uwe achterloopt.
 
 Een sonde kan ook achterraken doordat OneUptime haar haar werk niet geeft: de App-replica's van OneUptime weigeren de meeste werkverzoeken van sondes wegens gebrek aan capaciteit, en alle sondes raken tegelijk achter. Haar pagina zegt dat dan, en sinds wanneer, in plaats van wat er aan de sonde moet veranderen. Aan de sonde hoeft niets te veranderen, en ze haalt haar achterstand in zodra OneUptime het werk weer uitdeelt. Bij een zelf gehoste OneUptime noemt OneUptime-gezondheid in het Admin-dashboard die App-replica's en zegt wat u moet doen, te beginnen met ze opnieuw starten. Hoofdbeheerders krijgen bericht via hun [Storingsmeldingen](/docs/emails/email-providers#bericht-krijgen-als-e-mail-of-de-sondes-stoppen), en elk van die replica's schrijft een regel `Probe alarm:` in zijn log.
 
@@ -725,9 +726,50 @@ Een sonde die het internet bereikt, controleert bij het starten en elke tien min
 
 Stel `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` in om elke mislukte controle te melden zoals die is. Een sonde die sinds het starten geen van deze sites heeft bereikt, zoals een sonde in een air-gapped netwerk, houdt nooit een resultaat vast: ze meldt elke controle zoals ze altijd deed.
 
-Voor de sondes die een zelf gehoste OneUptime draait, stelt u met Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` in (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` voor de sonde met de naam uit `GLOBAL_PROBE_2_NAME`) en voert u `npm start` uit, of u stelt `probes.<name>.holdResultsWhenOffline: false` in de waarden van de Helm-chart in en voert `helm upgrade` uit.
+Stel in een netwerk dat van het internet wordt afgehouden `PROBE_INTERNET_ACCESS_CHECK_ENABLED=false` in, zodat uw firewall geen pogingen ziet om deze sites te bereiken. De sonde vraagt er dan geen enkele op: niet bij het starten, niet elke tien minuten en niet na een mislukte controle. Ze probeert ook de mailservers van Google, Microsoft en Apple niet, zoals een sonde die niet kan pingen doet wanneer een mailserver op het internet niet antwoordt op poort 25. Ze meldt elke mislukte controle zoals die is, en de pagina van een aangepaste sonde zegt **Controle uitgeschakeld** onder **Internettoegang**.
+
+Voor de sondes die een zelf gehoste OneUptime draait, stelt u met Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` in (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` voor de sonde met de naam uit `GLOBAL_PROBE_2_NAME`) en voert u `npm start` uit, of u stelt `probes.<name>.holdResultsWhenOffline: false` in de waarden van de Helm-chart in en voert `helm upgrade` uit. `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` en `probes.<name>.internetAccessCheckEnabled: false` zetten de controle op dezelfde manier uit.
 
 Wanneer meer dan één sonde dezelfde monitoren controleert, noemt OneUptime ook een sonde die laat mislukken wat de andere laten slagen: meer dan 80% van haar controles van minstens 10 monitoren die een andere sonde in de afgelopen 10 minuten online zag. OneUptime-gezondheid zegt dat, en de pagina van een aangepaste sonde onder **Andere sondes**.
+
+### Testen vanuit de sonde
+
+Een sonde kan andere adressen bereiken en andere namen vinden dan je computer. Deze opdrachten, uitgevoerd in de container van de sonde, laten zien wat de sonde ziet:
+
+| Opdracht | Wat die laat zien |
+| --- | --- |
+| `ping -c 3 <address>` | Of een adres op een ping antwoordt. |
+| `traceroute <address>` | De route naar een adres. |
+| `oneuptime lookup <name>` | De adressen van een naam, zoals de controles van de sonde ze vinden. |
+| `oneuptime lookup <address>` | De naam van een adres, volgens elk van de DNS-servers van de sonde. Netwerkscans noemen hosts naar deze naam. |
+| `oneuptime in-container fetch <URL>` | De HTTP-status waarmee een URL antwoordt, of waarom die niet antwoordt. |
+| `oneuptime in-container date` | De klok van de sonde. |
+
+:::tabs
+@tab Docker
+```bash
+docker exec oneuptime-probe oneuptime lookup fileserver.example.com
+```
+@tab Kubernetes
+```bash
+kubectl exec deploy/oneuptime-probe -- oneuptime lookup fileserver.example.com
+```
+:::
+
+Sondes van vóór 19.1 hebben `nslookup` in plaats van `oneuptime lookup`.
+
+De image van de sonde heeft geen shell en geen andere hulpmiddelen. Start om je eigen te gebruiken een container die het netwerk van de sonde deelt:
+
+:::tabs
+@tab Docker
+```bash
+docker run --rm -it --network container:oneuptime-probe alpine sh
+```
+@tab Kubernetes
+```bash
+kubectl debug -it <probe-pod> --image=alpine -- sh
+```
+:::
 
 ### Andere problemen
 

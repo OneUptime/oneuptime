@@ -9,6 +9,13 @@ services:
     image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: oneuptime-docker-swarm-agent
     user: "0:0"
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
       - /var/lib/docker/containers:/var/lib/docker/containers:ro
@@ -68,7 +75,7 @@ services:
       # with any change to this file, the collector config or
       # inventory-snapshot.sh, and set it back to the collector's version
       # when `image:` moves on.
-      - APP_VERSION=${APP_VERSION:-0.167.2}
+      - APP_VERSION=${APP_VERSION:-0.167.4}
       # Log operators of your own, for a format the agent does not read: one
       # collector (stanza) operator each, as JSON, which install.sh writes
       # into .env. Named without a value, each is passed only when set, as an
@@ -108,6 +115,11 @@ services:
     image: otel/opentelemetry-collector-contrib:0.167.0
     container_name: oneuptime-docker-swarm-agent-config-check
     command: ["validate", "--config=/etc/otelcol-contrib/config.yaml"]
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     environment: *collector-environment
@@ -117,9 +129,13 @@ services:
   # /tasks endpoints are manager-only). Stock alpine + curl + jq; writes
   # the JSON-line snapshot the collector tails on the shared volume.
   oneuptime-docker-swarm-inventory:
-    image: alpine:3.20
+    image: alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
     container_name: oneuptime-docker-swarm-inventory
     user: "0:0"
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     entrypoint:
       - /bin/sh
       - -c
@@ -171,6 +187,10 @@ services:
     read_only: true
     tmpfs:
       - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
     environment:

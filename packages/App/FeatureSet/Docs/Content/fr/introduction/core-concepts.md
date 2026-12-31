@@ -156,12 +156,12 @@ L'essentiel de OneUptime ne nécessite aucune installation. Vous n'installez que
 
 - Une sonde personnalisée exécute les vérifications des moniteurs dans votre réseau, avec son propre ID de sonde et sa propre clé.
 - L'**OpenTelemetry Collector**, l'agent Kubernetes et l'agent Docker envoient la télémétrie avec une **clé d'ingestion**. L'agent d'infrastructure derrière un moniteur Serveur / VM envoie avec la clé secrète de ce moniteur.
-- Un **Agent Runbook** exécute les étapes de runbook dans votre infrastructure, avec son propre ID d'agent Runbook et sa propre clé.
+- Un **Runner** exécute les étapes de runbook dans votre infrastructure, avec son propre ID de Runner et sa propre clé.
 
 Une clé d'ingestion ne fait qu'envoyer de la télémétrie. Une **clé API** est l'autre type : elle permet à un script, à la CLI, à Terraform ou à un assistant IA de lire et de modifier votre projet, avec les autorisations que vous lui donnez. Aucune ne fonctionne à la place de l'autre.
 
 :::cards
-- [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-agent-runbook): Quoi installer, et la clé que chacun utilise.
+- [Lequel choisir ?](/docs/introduction/which-one#sonde-agent-collecteur-ou-runner): Quoi installer, et la clé que chacun utilise.
 - [Clés d'ingestion](/docs/telemetry/ingestion-keys): Créer, restreindre et renouveler les clés qui envoient la télémétrie.
 :::
 
@@ -196,7 +196,7 @@ Beaucoup de choses dans OneUptime s'appellent une règle. Chacune prend une déc
 | Ce qui s'exécute dessus | Les **Règles de runbook** lancent des runbooks, et les **Règles IA** décident de ce que OneUptime AI examine et corrige |
 | Quand relancer | Les **Règles SLA** suivent les délais de réponse et de résolution, et les **Règles de rappel** relancent les propriétaires tant que c'est ouvert |
 
-Les règles propres à un moniteur sont ses critères. Les règles d'astreinte sous **Paramètres utilisateur** sont encore autre chose : propres à chaque personne, elles décident comment une alerte parvient à cette personne.
+Les règles propres à un moniteur sont ses critères. « Comment me joindre », sous **Paramètres utilisateur**, est encore autre chose : les étapes propres à chaque personne, qui décident comment une alerte lui parvient.
 
 :::cards
 - [Paramètres et automatisation des incidents](/docs/incidents/settings#les-règles-qui-sexécutent-à-la-création-dun-incident): Les règles qui s'exécutent quand un incident est créé, dans l'ordre.

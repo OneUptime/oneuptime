@@ -20,6 +20,7 @@ flate2.workspace = true
 futures.workspace = true
 hex.workspace = true
 log.workspace = true
+memchr.workspace = true
 native-tls = { workspace = true, features = ["openssl"] }
 ou-cache.workspace = true
 ou-config.workspace = true

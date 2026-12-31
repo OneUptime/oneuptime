@@ -39,11 +39,21 @@ struct World {
     clock: Arc<ManualClock>,
     project: Uuid,
     line: Uuid,
+    /// The schedule "Office".
+    office: Uuid,
     day_person: Uuid,
     night_person: Uuid,
     cover: Uuid,
     /// 12:00 UTC of the day the test runs.
     noon: DateTime<Utc>,
+}
+
+/// What an override is for.
+#[derive(Clone, Copy)]
+enum On {
+    Everywhere,
+    Policy(Uuid),
+    Schedule(Uuid),
 }
 
 async fn exec(pool: &PgPool, sql: &'static str, ids: &[Uuid]) -> TestResult {
@@ -206,6 +216,7 @@ impl World {
             clock,
             project,
             line,
+            office,
             day_person: people[0],
             night_person: people[1],
             cover: people[2],
@@ -213,24 +224,26 @@ impl World {
         }))
     }
 
-    /// Who covers for the person of the day, from an hour before noon until `ends_at`.
-    async fn cover(
-        &self,
-        by: Option<Uuid>,
-        policy: Option<Uuid>,
-        ends_at: DateTime<Utc>,
-    ) -> TestResult<Uuid> {
+    /// Who covers for the person of the day, from an hour before noon until `ends_at`: everywhere,
+    /// on a policy or on a schedule.
+    async fn cover(&self, by: Option<Uuid>, on: On, ends_at: DateTime<Utc>) -> TestResult<Uuid> {
+        let (policy, schedule) = match on {
+            On::Everywhere => (None, None),
+            On::Policy(policy) => (Some(policy), None),
+            On::Schedule(schedule) => (None, Some(schedule)),
+        };
         let id = Uuid::new_v4();
         sqlx::query(
             r#"INSERT INTO "OnCallDutyPolicyUserOverride" ("_id", "projectId", "overrideUserId", "routeAlertsToUserId",
-                   "onCallDutyPolicyId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, 1, NOW(), NOW())"#,
+                   "onCallDutyPolicyId", "onCallDutyPolicyScheduleId", "startsAt", "endsAt", "version", "createdAt", "updatedAt")
+               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 1, NOW(), NOW())"#,
         )
         .bind(id)
         .bind(self.project)
         .bind(self.day_person)
         .bind(by)
         .bind(policy)
+        .bind(schedule)
         .bind(self.noon - Duration::hours(1))
         .bind(ends_at)
         .execute(&self.pool)
@@ -377,12 +390,16 @@ async fn a_cover_takes_the_calls_a_page_to_the_schedule_would_give_them() -> Tes
     let later = world.noon + Duration::hours(1);
 
     // A cover for the pages of one on-call policy moves no calls.
-    let of_a_policy = world.cover(Some(world.cover), Some(policy), later).await?;
+    let of_a_policy = world
+        .cover(Some(world.cover), On::Policy(policy), later)
+        .await?;
     assert_eq!(rung(&world.call(world.noon).await?), [DAY_PERSON]);
     world.end_cover(of_a_policy).await?;
 
     // One for every policy does, until it ends.
-    let of_all = world.cover(Some(world.cover), None, later).await?;
+    let of_all = world
+        .cover(Some(world.cover), On::Everywhere, later)
+        .await?;
     assert_eq!(rung(&world.call(world.noon).await?), [COVER]);
     assert_eq!(rung(&world.call(later).await?), [DAY_PERSON]);
 
@@ -397,7 +414,50 @@ async fn a_cover_takes_the_calls_a_page_to_the_schedule_would_give_them() -> Tes
     world.end_cover(of_all).await?;
 
     // Away with nobody covering: nobody of the schedule is on call.
-    world.cover(None, None, later).await?;
+    world.cover(None, On::Everywhere, later).await?;
+    let answer = world.call(world.noon).await?;
+    assert!(rung(&answer).is_empty(), "{answer}");
+    Ok(())
+}
+
+/// A call names a schedule and no policy, so what is on the schedule itself counts for it, and
+/// before what is for everything (#16273).
+#[tokio::test]
+async fn a_cover_on_the_schedule_takes_its_calls_and_no_other_schedule_s() -> TestResult {
+    let world = ou_testkit::or_skip!(World::new().await?);
+    let later = world.noon + Duration::hours(1);
+    let shop = Uuid::new_v4();
+    exec(
+        &world.pool,
+        r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "timezone", "version", "createdAt", "updatedAt")
+           VALUES ($1, $2, 'Shop', 'shop', 'UTC', 1, NOW(), NOW())"#,
+        &[shop, world.project],
+    )
+    .await?;
+    let on_another = world
+        .cover(Some(world.cover), On::Schedule(shop), later)
+        .await?;
+    assert_eq!(rung(&world.call(world.noon).await?), [DAY_PERSON]);
+    world.end_cover(on_another).await?;
+
+    let everywhere = world
+        .cover(Some(world.night_person), On::Everywhere, later)
+        .await?;
+    assert_eq!(rung(&world.call(world.noon).await?), [NIGHT_PERSON]);
+    let on_the_office = world
+        .cover(Some(world.cover), On::Schedule(world.office), later)
+        .await?;
+    assert_eq!(rung(&world.call(world.noon).await?), [COVER]);
+    // It ends at the second, as every override does.
+    let a_moment_before = later - Duration::milliseconds(1);
+    assert_eq!(rung(&world.call(a_moment_before).await?), [COVER]);
+    assert_eq!(rung(&world.call(later).await?), [DAY_PERSON]);
+    world.end_cover(on_the_office).await?;
+    assert_eq!(rung(&world.call(world.noon).await?), [NIGHT_PERSON]);
+    world.end_cover(everywhere).await?;
+
+    // Away from this schedule with nobody covering: it has nobody else, so nobody is rung.
+    world.cover(None, On::Schedule(world.office), later).await?;
     let answer = world.call(world.noon).await?;
     assert!(rung(&answer).is_empty(), "{answer}");
     Ok(())

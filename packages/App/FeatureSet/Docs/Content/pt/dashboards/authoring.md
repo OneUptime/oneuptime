@@ -47,7 +47,7 @@ Cada modelo de infraestrutura mostra apenas os recursos do seu próprio tipo, pe
 
 ## Editar e salvar
 
-Um painel abre no modo de leitura. Para alterá-lo, abra o menu **⋯** da barra de ferramentas dele e escolha **Editar painel**. A barra de ferramentas mostra **Editando** ao lado do nome e troca o intervalo de tempo e os outros controles por **Adicionar widget**, **Variáveis**, **Cancelar** e **Salvar alterações**, com uma linha abaixo para o **Período padrão** e a **Atualização automática padrão** do painel.
+Um painel abre no modo de leitura. Para alterá-lo, abra o menu **⋯** da barra de ferramentas dele e escolha **Editar painel**. A barra de ferramentas mostra **Editando** ao lado do nome e troca o intervalo de tempo e os outros controles por **Adicionar widget**, **Variáveis**, **Cancelar** e **Salvar alterações**, com uma linha abaixo para o **Período padrão**, a **Atualização automática padrão** e a **Altura das linhas** do painel.
 
 ```mermaid title="Da leitura de um painel à edição dele, e de volta"
 flowchart TB
@@ -58,9 +58,9 @@ flowchart TB
     dropped --> back
 ```
 
-Suas alterações são só suas até você salvá-las. Nada é salvo enquanto você edita, então as outras pessoas continuam vendo o painel como ele estava. Assim que você muda algo, a barra de ferramentas mostra **Alterações não guardadas** onde dizia **Editando**.
+Suas alterações são só suas até você salvá-las. Nada é salvo enquanto você edita, então as outras pessoas continuam vendo o painel como ele estava. Assim que você muda algo, a barra de ferramentas mostra **Alterações não salvas** onde dizia **Editando**.
 
-- **Salvar alterações** salva os widgets, suas posições e tamanhos, as variáveis, e o período e a atualização automática padrão, tudo de uma vez, e volta ao modo de leitura. Se o salvamento for recusado, por exemplo porque você perdeu a permissão nesse meio-tempo, você continua no modo de edição com suas alterações, e o motivo aparece acima da grade.
+- **Salvar alterações** salva os widgets, suas posições e tamanhos, as variáveis, o período e a atualização automática padrão, e a altura das linhas, tudo de uma vez, e volta ao modo de leitura. Se o salvamento for recusado, por exemplo porque você perdeu a permissão nesse meio-tempo, você continua no modo de edição com suas alterações, e o motivo aparece acima da grade.
 - **Cancelar** volta ao modo de leitura. Se você mudou algo, pergunta antes, porque descarta suas alterações: **Descartar alterações** volta ao painel como ele foi salvo, e **Continuar Editando** devolve você ao seu trabalho.
 
 Sair do painel com alterações não salvas também pergunta antes. Um link no menu lateral, na trilha de navegação ou na barra superior, ou os botões Voltar e Avançar do seu navegador, abrem **Sair sem salvar?** com três opções: **Salvar alterações** salva o painel e depois segue para a página que você estava abrindo, **Continuar Editando** fica no painel com suas alterações, e **Descartar alterações** segue sem salvar. Se o salvamento for recusado, você fica no painel, e a pergunta diz por quê. Fechar ou recarregar a aba pergunta com a própria caixa de diálogo do navegador. Um painel que você abriu para edição e não mudou não pergunta nada, nem um que você acabou de salvar.
@@ -93,9 +93,11 @@ Arraste o widget para movê-lo, e arraste as bordas ou os cantos dele para redim
 
 A tela é uma grade de doze colunas de largura. Os widgets se encaixam nela, e a página cresce para baixo à medida que você adiciona linhas. Enquanto você arrasta um widget, um contorno tracejado mostra onde ele vai ficar, com a coluna e a linha dele; enquanto você redimensiona um, o contorno mostra o tamanho dele em unidades da grade. Os widgets que estão no caminho se afastam, então dois widgets nunca se sobrepõem.
 
-Cada tipo de widget tem um tamanho mínimo, para que o que ele desenha continue legível: um gráfico tem pelo menos seis colunas de largura e três linhas de altura, enquanto um único número cabe em uma célula.
+Cada tipo de widget tem um tamanho mínimo, para que o que ele desenha continue legível: um gráfico, uma lista ou uma tabela precisa de três colunas e duas linhas, enquanto um único número cabe em uma célula. Em um widget pequeno, vem primeiro aquilo para que ele serve: um gráfico deixa de fora a busca e a ordenação, e uma lista ou uma tabela rola dentro do widget.
 
 A grade é tão larga quanto a tela. Em uma tela mais estreita, as colunas dela ficam mais estreitas e as linhas mantêm a altura. Em um celular, os widgets aparecem um embaixo do outro, cada um tão largo quanto a tela, na ordem em que estão na grade: linha por linha de cima para baixo e, dentro de uma linha, da esquerda para a direita. Ali um gráfico é desenhado mais alto, para que o traçado dele tenha espaço. Ao editar em um celular, você vê a grade, que rola para os lados.
+
+Em uma tela mais larga, as linhas crescem com as colunas, então cada widget é desenhado maior. Para ver ali mais linhas de uma vez, defina **Altura das linhas** como **Compacta** enquanto edita: uma linha fica então tão baixa em qualquer tela quanto em um notebook, para todos que abrem o painel e também na página pública dele. Com **Padrão**, que todo painel tem até você mudar, as linhas crescem com a tela.
 
 Para alterar um widget depois, clique nele durante a edição. As configurações dele se abrem de novo, com mais dois botões embaixo:
 
@@ -114,9 +116,9 @@ O seletor de intervalo de tempo, as variáveis e a atualização automática apa
 
 ### Os padrões do painel
 
-Enquanto você edita o painel, a linha abaixo dos botões da barra de ferramentas define com o que todos o abrem: **Período padrão**, uma predefinição dos últimos 5 minutos aos últimos 3 meses, e **Atualização automática padrão**. **Salvar alterações** os salva com o resto do painel, tanto para a sua equipe quanto para os visitantes do link público dele. Um início e um fim personalizados não podem ser um padrão: o painel ficaria parado naquele momento para sempre. A linha aparece assim que o painel tem um widget.
+Enquanto você edita o painel, a linha abaixo dos botões da barra de ferramentas define com o que todos o abrem: **Período padrão**, uma predefinição dos últimos 5 minutos aos últimos 3 meses, **Atualização automática padrão** e [**Altura das linhas**](#widgets-na-grade). **Salvar alterações** os salva com o resto do painel, tanto para a sua equipe quanto para os visitantes do link público dele. Um início e um fim personalizados não podem ser um padrão: o painel ficaria parado naquele momento para sempre. A linha aparece assim que o painel tem um widget.
 
-Os painéis salvos antes dessas configurações abrem na última hora, com a atualização automática que tinham. Pela API e pelo Terraform, os dois ficam no `dashboardViewConfig` do painel: `timeRange`, uma predefinição escrita como na referência da API, por exemplo `Past 1 Day`, e `refreshInterval`, por exemplo `1m`. Qualquer outro valor é recusado.
+Os painéis salvos antes dessas configurações abrem na última hora, com a atualização automática que tinham e linhas na altura padrão. Pela API e pelo Terraform, os três ficam no `dashboardViewConfig` do painel: `timeRange`, uma predefinição escrita como na referência da API, por exemplo `Past 1 Day`, `refreshInterval`, por exemplo `1m`, e `rowHeight`, que é `Standard` ou `Compact`. Qualquer outro valor é recusado.
 
 ### As suas escolhas
 

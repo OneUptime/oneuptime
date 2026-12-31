@@ -75,6 +75,16 @@ impl RuleEngine {
             _ => r#""createdAt" DESC, "_id" ASC"#,
         }
     }
+
+    /// Whether its rules for incidents or alerts match on the monitor's type (`legacyFields`): the
+    /// ones that label either, own them and make them private, and the ones that group alerts.
+    fn reads_monitor_type(self, kind: RecordKind) -> bool {
+        match self {
+            Self::Label | Self::Owner | Self::Privacy => true,
+            Self::Grouping => kind == RecordKind::Alert,
+            Self::OnCall | Self::AlertIncident => false,
+        }
+    }
 }
 
 /// The resources a label or owner rule can inherit from, one switch each, in the form's order
@@ -125,7 +135,8 @@ pub struct RuleColumns {
     pub description_pattern: Option<String>,
     pub monitor_name_pattern: Option<String>,
     pub monitor_description_pattern: Option<String>,
-    /// An alert grouping rule's monitor type.
+    /// The type of monitor it is for, where its engine reads one
+    /// ([`RecordRule::reads_monitor_type`]).
     pub monitor_type: Option<String>,
 }
 
@@ -173,8 +184,8 @@ pub struct RecordRule {
     /// How many minutes an alert incident rule waits for the alert to be resolved; none, and it
     /// declares right away.
     pub declare_after_in_minutes: i64,
-    /// Whether its engine matches on the monitor's type (`legacyFields`): an alert grouping
-    /// rule's.
+    /// Whether its engine matches on the monitor's type (`legacyFields`): a label, an owner or a
+    /// privacy rule's, and an alert grouping rule's.
     pub reads_monitor_type: bool,
 }
 
@@ -250,7 +261,8 @@ pub async fn read_enabled_rules(
         None => String::new(),
     };
     let engine_columns = match engine {
-        RuleEngine::Owner => r#", "notifyOwners""#,
+        RuleEngine::Owner => r#", "monitorType", "notifyOwners""#,
+        RuleEngine::Label | RuleEngine::Privacy => r#", "monitorType""#,
         RuleEngine::Grouping if kind == RecordKind::Alert => {
             r#", "monitorType", "episodeTitleTemplate", "episodeDescriptionTemplate",
                CASE WHEN "enableMinimumAlertCount" THEN "minimumAlertCount" END AS "waitsFor",
@@ -266,7 +278,7 @@ pub async fn read_enabled_rules(
             r#", "incidentSeverityId"::text AS "incidentSeverityId",
                "declareAfterInMinutes" AS "waitsFor""#
         }
-        _ => "",
+        RuleEngine::OnCall => "",
     };
     let order_by = engine.order_by();
     let rows = sqlx::query(sqlx::AssertSqlSafe(format!(
@@ -384,7 +396,7 @@ pub async fn read_enabled_rules(
                     monitor_description_pattern: text(row, "monitorDescriptionPattern"),
                     monitor_type: text(row, "monitorType"),
                 },
-                reads_monitor_type: engine == RuleEngine::Grouping && kind == RecordKind::Alert,
+                reads_monitor_type: engine.reads_monitor_type(kind),
                 policy_ids: of(&policies),
                 labels_to_add: of(&labels_to_add),
                 owner_user_ids: of(&owner_users),
@@ -471,7 +483,7 @@ fn matches_columns(columns: &RuleColumns, record: &DraftRecord<'_>) -> Option<bo
         if monitor.id.is_empty() {
             return Some(false);
         }
-        // An alert grouping rule's monitor type, as its engine compares it.
+        // The monitor type the rule is for, as its engine compares it.
         if monitor_type.is_some_and(|wanted| !is_of_monitor_type(&monitor.monitor_type, wanted)) {
             return Some(false);
         }
@@ -621,9 +633,9 @@ fn operator_and_value(filter: &Value) -> (&str, &Value) {
     )
 }
 
-/// A condition on the monitor's type of a rule whose engine reads it - an alert grouping rule's
-/// (`legacyFields`) - which is asked as the engine asks it: of the type of the monitor the record
-/// is opened on, as a text ([`monitor_types_meet`]).
+/// A condition on the monitor's type of a rule whose engine reads it
+/// ([`RecordRule::reads_monitor_type`]), which is asked as the engine asks it: of the type of the
+/// monitor the record is opened on, as a text ([`texts_meet`]).
 fn monitor_type_condition<'v>(
     rule: &RecordRule,
     filter: &'v Value,

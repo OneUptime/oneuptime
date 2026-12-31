@@ -118,7 +118,7 @@ jobs:
     # installs, and 5 for the image's pull (Tests/Ops/PlaywrightImage).
     timeout-minutes: 40
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       options: --user 1001 --ipc=host
     # In a container a run step with no shell of its own gets sh, not the
     # bash -e {0} a runner gives it; the steps here are written for the
@@ -258,7 +258,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 48
     container:
-      image: mcr.microsoft.com/playwright:v1.63.0-noble
+      image: mcr.microsoft.com/playwright:v1.66.1-noble
       # The runner's own user: the workspace and HOME are its, and Firefox
       # will not start as root in a home another user owns. The host's IPC
       # namespace, as Playwright's image asks, so Chromium cannot run short of
@@ -411,6 +411,7 @@ jobs:
               test-maintenance-calendar-ui
               test-kubernetes-pages-ui
               test-postmortem-rules-ui
+              test-chat-rules-ui
               test-color-picker-ui
               test-network-first-run-ui
               test-security-page-ui
@@ -420,6 +421,7 @@ jobs:
               test-code-ui
               test-metrics-ai-ui
               test-exceptions-ai-ui
+              test-network-map-ui
               test-status-page-search-ui
               test-external-mcp-servers-ui
               test-packet-capture-ui
@@ -476,6 +478,8 @@ jobs:
             suites: >-
               test-event-overview-ui
               test-navigation-search-ui
+              test-dashboard-widget-sizes-ui
+              test-fleet-ui
               test-security-events-empty-states-ui
               test-website-down-guided-setup-ui
               test-llm-connect-ui
@@ -632,6 +636,8 @@ jobs:
             output/playwright/network-first-run-ui/test-results
             output/playwright/meraki-traffic-ui/*.png
             output/playwright/meraki-traffic-ui/test-results
+            output/playwright/network-map-ui/*.png
+            output/playwright/network-map-ui/test-results
             output/playwright/network-traffic-names-ui/*.png
             output/playwright/network-traffic-names-ui/test-results
             output/playwright/code-ui/*.png
@@ -651,6 +657,8 @@ jobs:
             output/playwright/model-tables-ui/test-results
             output/playwright/postmortem-rules-ui/*.png
             output/playwright/postmortem-rules-ui/test-results
+            output/playwright/chat-rules-ui/*.png
+            output/playwright/chat-rules-ui/test-results
             output/playwright/postmortems-ui/*.png
             output/playwright/postmortems-ui/test-results
             output/playwright/public-addresses-ui/*.png
@@ -689,6 +697,8 @@ jobs:
             output/playwright/dashboard-value-widget-ui/test-results
             output/playwright/dashboard-table-thresholds-ui/*.png
             output/playwright/dashboard-table-thresholds-ui/test-results
+            output/playwright/dashboard-widget-sizes-ui/*.png
+            output/playwright/dashboard-widget-sizes-ui/test-results
             output/playwright/dashboard-playlists-ui/*.png
             output/playwright/dashboard-playlists-ui/test-results
             output/playwright/dashboard-full-screen-ui/*.png
@@ -715,6 +725,8 @@ jobs:
             output/playwright/vmware-host-page-ui/test-results
             output/playwright/vmware-pages-ui/*.png
             output/playwright/vmware-pages-ui/test-results
+            output/playwright/fleet-ui/*.png
+            output/playwright/fleet-ui/test-results
             output/playwright/acknowledgement-timeout-ui/*.png
             output/playwright/acknowledgement-timeout-ui/test-results
             output/playwright/test-page-ui/*.png

@@ -1,4 +1,4 @@
-import { getStatusTextProps } from "Common/UI/Utils/StatusColorStyle";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import { getValueOrQuietDash } from "Common/UI/Components/Table/TableEmptyValue";
 import React, {
   FunctionComponent,
@@ -16,6 +16,10 @@ import DashboardResourceListBase, {
   ResourceListViewMode,
 } from "./DashboardResourceListBase";
 import { HoneycombTile } from "./DashboardResourceHoneycomb";
+import {
+  DashboardWidgetRoom,
+  useDashboardWidgetRoom,
+} from "./DashboardWidgetRoom";
 import DashboardResourceList from "../Utils/DashboardResourceList";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import Route from "Common/Types/API/Route";
@@ -82,6 +86,9 @@ export const SLO_LIST_WIDGET_SELECT: Select<ServiceLevelObjective> = {
   // A request SLO's budget line is in requests (#8441).
   sliType: true,
   errorBudgetRemainingEvents: true,
+  // The hours its numbers are measured over (#1599).
+  serviceHours: true,
+  serviceHoursTimezone: true,
 };
 
 const COLUMNS: Array<ResourceListColumn> = [
@@ -155,6 +162,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
   props: ComponentProps,
 ): ReactElement => {
   const translator: Translator = useTranslator();
+  const { isShort }: DashboardWidgetRoom = useDashboardWidgetRoom();
   const [slos, setSlos] = useState<Array<ServiceLevelObjective>>([]);
   const [error, setError] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(true);
@@ -418,6 +426,11 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
             ) : (
               <span title={name}>{name}</span>
             )}
+            <ServiceHoursNote
+              record={slo}
+              isBrief={true}
+              className="truncate"
+            />
           </ResourceListNameCell>
           <td className="px-3 py-2">
             <span className="inline-flex items-center gap-1.5 text-xs font-medium whitespace-nowrap">
@@ -425,20 +438,23 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                 className="inline-block w-2 h-2 rounded-full flex-shrink-0"
                 style={{ backgroundColor: statusColor }}
               ></span>
-              {/*
-               * The status's colour, and on the dark theme the nearest
-               * lighter shade of it that reads on the dark card.
-               */}
-              <span {...getStatusTextProps(statusColor)}>
+              <span className="text-gray-600">
                 {translator.translateText(display.statusText)}
               </span>
             </span>
           </td>
-          <td className="px-3 py-2 text-right">
+          {/*
+           * What the figure is measured against, under it. A short widget
+           * keeps each SLO to one line, with that line under the pointer.
+           */}
+          <td
+            className="px-3 py-2 text-right"
+            title={(isShort && display.target) || undefined}
+          >
             <div className="text-xs font-medium text-gray-900 tabular-nums">
               {getValueOrQuietDash(display.sli, { isSmall: true })}
             </div>
-            {display.target ? (
+            {display.target && !isShort ? (
               <div className="text-xs text-gray-500 tabular-nums whitespace-nowrap">
                 {display.target}
               </div>
@@ -446,7 +462,10 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
               <></>
             )}
           </td>
-          <td className="px-3 py-2">
+          <td
+            className="px-3 py-2"
+            title={(isShort && display.budgetTime) || undefined}
+          >
             <div className="flex items-center gap-2">
               <div
                 className="flex-1 h-1.5 rounded-full bg-gray-100 overflow-hidden"
@@ -479,7 +498,7 @@ const DashboardSloListComponentElement: FunctionComponent<ComponentProps> = (
                 {getValueOrQuietDash(display.budget, { isSmall: true })}
               </span>
             </div>
-            {display.budgetTime ? (
+            {display.budgetTime && !isShort ? (
               <div className="text-xs text-gray-500 tabular-nums mt-0.5 whitespace-nowrap">
                 {display.budgetTime}
               </div>

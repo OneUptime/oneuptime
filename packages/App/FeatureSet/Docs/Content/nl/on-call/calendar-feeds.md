@@ -24,9 +24,9 @@ flowchart TB
 - Overrides worden gevolgd. Wanneer iemand je vervangt, gaat de afspraak naar die persoon (`(covering for <Name>)` wordt toegevoegd) en blijft het dezelfde afspraak in je agenda-app, dus wordt hij bijgewerkt in plaats van verdubbeld. Een gedeeltelijke override splitst de dienst in aansluitende afspraken.
 - Standaard twee dagen geschiedenis en 90 dagen vooruit. Je kunt dit verruimen tot 60 dagen terug en 180 dagen vooruit; een feed die meer dan 5.000 afspraken zou bevatten, wordt ingekort en meldt dat in de beschrijving van de agenda.
 - Afspraken zijn gemarkeerd als vrij (`TRANSP:TRANSPARENT`), dus een geabonneerde feed blokkeert nooit je beschikbaarheid, en niets is gemarkeerd als privé, dus een gedeelde teamagenda toont de titels aan iedereen die hem kan zien.
-- Tijden worden in UTC verstuurd en door je agenda-app omgerekend; de beschrijving vermeldt de kloktijd in de zone van het rooster en in de jouwe. Stel je eigen tijdzone in als **Tijdzone** op je **Gebruikersprofiel** (je foto rechtsboven in het dashboard), en die van het rooster in de kaart **Tijdzone van schema** op de pagina **Lagen** ervan. Een rooster zonder tijdzone wordt uitgerekend in UTC, net als bij het oproepen, en de afspraak meldt dat.
+- Tijden worden in UTC verstuurd en door je agenda-app omgerekend; de beschrijving vermeldt de kloktijd in de zone van het rooster en in de jouwe. Stel je eigen tijdzone in als **Tijdzone** op je **Gebruikersprofiel** (je foto rechtsboven in het dashboard), en die van het rooster in de kaart **Tijdzone van rooster** op de pagina **Lagen** ervan. Een rooster zonder tijdzone wordt uitgerekend in UTC, net als bij het oproepen, en de afspraak meldt dat.
 
-Vaste toewijzingen — een gebruiker of team die rechtstreeks in een regel van een escalatiebeleid staat — hebben geen begin of einde en verschijnen in geen enkele feed. Op OneUptime Cloud volgen feeds hetzelfde abonnement als bereikbaarheidsschema's (Growth); een project onder dat abonnement krijgt een lege agenda in plaats van een fout.
+Vaste toewijzingen — een gebruiker of team die rechtstreeks in een regel van een escalatiebeleid staat — hebben geen begin of einde en verschijnen in geen enkele feed. Op OneUptime Cloud volgen feeds hetzelfde abonnement als bereikbaarheidsroosters (Growth); een project onder dat abonnement krijgt een lege agenda in plaats van een fout.
 
 ## Drie soorten links
 
@@ -34,7 +34,7 @@ Vaste toewijzingen — een gebruiker of team die rechtstreeks in een regel van e
 | --- | --- | --- | --- |
 | **Persoonlijke feed** | Elke gebruiker, één per project | Jouw diensten in elk rooster van dat project, plus de diensten waarin je iemand vervangt (optioneel) | **Gebruikersinstellingen** > **Profiel en agenda** > **Agendafeed** |
 | **Roosterfeed** | Iedereen die het rooster mag bewerken; iedereen die het mag lezen, mag de link kopiëren | De diensten van iedereen in één rooster, met optionele afspraken voor dekkingsgaten | De pagina van het rooster, kaart **Abonneren op dit rooster** |
-| **Projectfeed** | Iedereen die bereikbaarheidsschema's mag bewerken; iedereen die ze mag lezen, mag de link kopiëren | De diensten van iedereen in elk rooster van het project, met optionele afspraken voor dekkingsgaten | **Bereikbaarheid** > **Agendafeeds** |
+| **Projectfeed** | Iedereen die bereikbaarheidsroosters mag bewerken; iedereen die ze mag lezen, mag de link kopiëren | De diensten van iedereen in elk rooster van het project, met optionele afspraken voor dekkingsgaten | **Bereikbaarheid** > **Agendafeeds** |
 
 De links zien er zo uit:
 
@@ -98,13 +98,13 @@ De rest staat in het menu **⋯** van de kaart. **Link opnieuw genereren** en **
 
 ### Komende diensten en vervanging
 
-De pagina toont ook je **Komende diensten** voor de komende 30 dagen, in jouw tijdzone, en de kaart **Herinner mij vóór diensten**, die verderop wordt beschreven. Diensten die direct op elkaar volgen in hetzelfde rooster en dezelfde laag staan op één rij, dus een maand alleen in een dagelijkse rotatie leest als één periode, en de periode waarin je nu dienst hebt staat bovenaan. Elk van je eigen rijen heeft een link **Vervanging regelen**: die opent de overrides van gebruikers in het project van de dienst, met een nieuwe override die al voor die rij is ingevuld, met jou als **Wie is afwezig?** en de tijden ervan als **Begint** en **Eindigt** (vanaf nu, als die al is begonnen; kort ze daar in als je maar een deel nodig hebt), zodat alleen **Wie vervangt?** nog overblijft. De override stuurt al je oproepen in die tijd naar de persoon die je vervangt, vanuit elk bereikbaarheidsbeleid; een dienst die alleen binnen één beleid bestaat, wordt in plaats daarvan op de pagina met overrides van gebruikers van dat beleid vervangen. Vervanging in elk beleid vraagt de machtiging voor overrides over het hele project: is je rol beperkt tot een deel van het beleid, dan opent **Vervanging regelen** in plaats daarvan de pagina met overrides van gebruikers van het beleid van de dienst waarvoor je overrides mag toevoegen, of een menu van dat beleid als het er meer zijn, en is het alleen vergrendeld en zegt het waarom waar je dat voor geen enkel beleid mag. Laat je **Wie vervangt?** op **Volgende persoon in de rotatie** staan, dan word je in plaats daarvan overgeslagen: elk van je beurten gaat naar de volgende persoon in de rotatie die niet afwezig is. Een dienst waarin jij iemand anders vervangt, heeft geen **Vervanging regelen**: overrides worden niet aan elkaar gekoppeld, dus vervanging voor een vervanging zou niets veranderen. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
+De pagina toont ook je **Komende diensten** voor de komende 30 dagen, in jouw tijdzone, en de kaart **Herinner mij vóór diensten**, die verderop wordt beschreven. Diensten die direct op elkaar volgen in hetzelfde rooster en dezelfde laag staan op één rij, dus een maand alleen in een dagelijkse rotatie leest als één periode, en de periode waarin je nu dienst hebt staat bovenaan. Elk van je eigen rijen heeft een link **Vervanging regelen**: die opent de pagina **Overschrijvingen** van het rooster van de dienst, in het project van de dienst, met een nieuwe override die al voor die rij is ingevuld, met jou als **Wie is afwezig?** en de tijden ervan als **Begint** en **Eindigt** (vanaf nu, als die al is begonnen; kort ze daar in als je maar een deel nodig hebt), zodat alleen **Wie vervangt?** nog overblijft. De override geldt voor dat rooster: de persoon die jou vervangt, neemt in die tijd je beurten in dat rooster over, en je andere roosters blijven zoals ze zijn. Om al je oproepen over te dragen, uit elk bereikbaarheidsbeleid, zet je **Geldt voor** op **Alle beleidsregels**. Bereikt je rol het rooster niet, dan opent **Vervanging regelen** in plaats daarvan de pagina met overrides van gebruikers van het beleid van de dienst waarvoor je overrides mag toevoegen, of een menu van dat beleid als het er meer zijn, en is het alleen vergrendeld en zegt het waarom waar je dat voor geen enkel beleid mag. Laat je **Wie vervangt?** op **Volgende persoon in de rotatie** staan, dan word je in plaats daarvan overgeslagen: elk van je beurten gaat naar de volgende persoon in de rotatie die niet afwezig is. Een dienst waarin jij iemand anders vervangt, heeft geen **Vervanging regelen**: overrides worden niet aan elkaar gekoppeld, dus vervanging voor een vervanging zou niets veranderen. Zie [Gebruikersoverschrijvingen](/docs/on-call/user-overrides).
 
 Dezelfde persoonlijke link, gefilterd op één rooster met `?schedule=<id>`, wordt op de pagina van elk rooster aangeboden als **Alleen mijn diensten in dit rooster**, en de bereikbaarheidsbanner en de pagina **Mijn bereikbaarheidsbeleid** hebben een link **Uw diensten aan uw agenda toevoegen** naar de pagina hierboven.
 
 ### In de mobiele app
 
-In de mobiele app: **On-Call** > **Add shifts to my calendar** (ook onder **Settings** > **Calendar feed**), met één link per project. Op de iPhone opent **Open in Calendar** het ingebouwde abonneervenster. Op Android kun je je op de telefoon niet op een URL abonneren, dus het scherm biedt **Share link** en **Copy https link** en vraagt je de link op een computer toe te voegen, waarna hij naar de telefoon synchroniseert. De lijst **Your shifts** in de app komt uit dezelfde gegevens en heeft dezelfde actie **Get cover**. Dekt je rol maar een deel van het beleid, dan biedt ze het beleid van de dienst aan waarvoor je overrides mag toevoegen en regelt ze de vervanging in elk aangevinkt beleid; waar je dat voor geen enkel beleid mag, zegt ze waarom in plaats van het formulier aan te bieden.
+In de mobiele app: **On-Call** > **Add shifts to my calendar** (ook onder **Settings** > **Calendar feed**), met één link per project. Op de iPhone opent **Open in Calendar** het ingebouwde abonneervenster. Op Android kun je je op de telefoon niet op een URL abonneren, dus het scherm biedt **Share link** en **Copy https link** en vraagt je de link op een computer toe te voegen, waarna hij naar de telefoon synchroniseert. De lijst **Your shifts** in de app komt uit dezelfde gegevens en heeft dezelfde actie **Get cover**. **Applies to** zegt waar de vervanging geldt, en staat eerst op het rooster van de dienst. Dekt je rol maar een deel van de roosters en het beleid, dan biedt de actie die van de dienst aan waarvoor je overrides mag toevoegen; waar je dat voor geen daarvan mag, zegt ze waarom in plaats van het formulier aan te bieden.
 
 ## Abonneren in je agenda-app
 
@@ -136,7 +136,7 @@ Open de `https://…/shifts.ics`-link zelf **niet** in de klassieke Outlook: dat
 De feed wordt ververst bij **Verzenden/ontvangen** (F9, of het interval onder Groepen voor verzenden/ontvangen). De instellingen van het abonnement hebben een selectievakje **Updatelimiet**: als het is aangevinkt, ververst Outlook niet vaker dan het interval dat de uitgever voorstelt. OneUptime stelt één uur voor (`X-PUBLISHED-TTL:PT1H`), dus de feed ververst ongeveer elk uur. Feeds zonder die hint verversen nooit zolang het vakje is aangevinkt; die van OneUptime hebben hem, dus je kunt het vakje aan laten. De klassieke Outlook haalt de feed op **vanaf je pc** en controleert het certificaat van de server.
 @tab Apple Agenda (macOS)
 1. Klik op **Apple Agenda / Outlook** in OneUptime, of kies in Agenda **Archief** > **Nieuw agenda-abonnement** en plak de link.
-2. Stel in het abonneervenster **Vernieuw automatisch** in — elke 5 minuten, 15 minuten, uur, dag of week (elk uur is de standaard) — en kies **iCloud** onder **Locatie**, zodat de agenda ook op je iPhone en iPad verschijnt en volgens dat schema blijft verversen.
+2. Stel in het abonneervenster **Vernieuw automatisch** in — elke 5 minuten, 15 minuten, uur, dag of week (elk uur is de standaard) — en kies **iCloud** onder **Locatie**, zodat de agenda ook op je iPhone en iPad verschijnt en volgens dat rooster blijft verversen.
 
 macOS haalt de feed op **vanaf je Mac**, dus het werkt voor een installatie op een privénetwerk zolang de Mac die kan bereiken. Een zelfondertekend certificaat of een certificaat van een interne CA moet eerst in de macOS-sleutelhanger worden vertrouwd. **Verwijder meldingen** is in dat venster standaard aangevinkt; hier maakt het niets uit, omdat de feed geen alarmen bevat.
 @tab iPhone en iPad
@@ -307,7 +307,7 @@ Lees eerst de verversingstabel: voor Google is de vertraging normaal. Om Google 
 :::
 
 :::details De agenda is leeg
-Een lege agenda is opzettelijk. Het betekent dat de link is uitgeschakeld, een oude link is binnen zijn respijtperiode van 30 dagen na opnieuw genereren, het project onder het abonnement zit dat bereikbaarheidsschema's bevat, of dat je in dat project in geen enkel rooster meer staat. Open de link in een browser: de agendabeschrijving (`X-WR-CALDESC`) noemt de reden. Als je het project hebt verlaten, blijft de link leeg: hij toont alleen diensten zolang je lid bent.
+Een lege agenda is opzettelijk. Het betekent dat de link is uitgeschakeld, een oude link is binnen zijn respijtperiode van 30 dagen na opnieuw genereren, het project onder het abonnement zit dat bereikbaarheidsroosters bevat, of dat je in dat project in geen enkel rooster meer staat. Open de link in een browser: de agendabeschrijving (`X-WR-CALDESC`) noemt de reden. Als je het project hebt verlaten, blijft de link leeg: hij toont alleen diensten zolang je lid bent.
 :::
 
 :::details De link geeft 404
@@ -327,7 +327,7 @@ Deze apps controleren TLS op het apparaat. Importeer je interne CA in de vertrou
 :::
 
 :::details Tijden kloppen niet
-Alle tijden in het bestand zijn UTC; de agenda-app rekent ze om naar zijn eigen zone. Lijken diensten met een vaste afwijking verschoven, controleer dan de tijdzone van het rooster (**Tijdzone van schema** op de pagina **Lagen** ervan) en je eigen (**Tijdzone** op je **Gebruikersprofiel**). Een rooster zonder tijdzone wordt uitgerekend in UTC, en de afspraak meldt dat.
+Alle tijden in het bestand zijn UTC; de agenda-app rekent ze om naar zijn eigen zone. Lijken diensten met een vaste afwijking verschoven, controleer dan de tijdzone van het rooster (**Tijdzone van rooster** op de pagina **Lagen** ervan) en je eigen (**Tijdzone** op je **Gebruikersprofiel**). Een rooster zonder tijdzone wordt uitgerekend in UTC, en de afspraak meldt dat.
 :::
 
 :::details De feed meldt dat hij is ingekort
@@ -349,7 +349,7 @@ Alleen diensten uit roosters verschijnen; rechtstreekse toewijzingen van gebruik
 ## Volgende stappen
 
 :::cards
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): Stel de rotaties in die je feeds tonen.
-- [Tijdlijn van bereikbaarheidsschema's](/docs/on-call/schedule-timeline): Bekijk alle roosters naast elkaar in het dashboard.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): Stel de rotaties in die je feeds tonen.
+- [Tijdlijn van bereikbaarheidsroosters](/docs/on-call/schedule-timeline): Bekijk alle roosters naast elkaar in het dashboard.
 - [Escalatieregels](/docs/on-call/escalation-rules): Koppel roosters aan beleid, zodat hun diensten mensen oproepen.
 :::

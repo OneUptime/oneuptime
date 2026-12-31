@@ -347,7 +347,7 @@ async fn record_doubt(
         .unwrap_or("Automatic response");
     let subject = format!("{subject_name} policy lifted its block of {}", action.value);
     seen_to.letters = owners::letters(deps, project_id, &subject, message.as_str()).await?;
-    let is_anybody_told = !seen_to.letters.is_empty();
+    let is_anybody_emailed = !seen_to.letters.is_empty();
     let seen_to = Arc::new(seen_to);
     let reason = format!(
         "A signed-in user ({who}) was seen from {}, so the {policy_name} policy lifted its block.",
@@ -363,7 +363,7 @@ async fn record_doubt(
         return Ok(false);
     }
     if let Some(case_id) = action.case_id {
-        let line = lifted_on_doubt_markdown(&action.value, policy_name, &names, is_anybody_told);
+        let line = lifted_on_doubt_markdown(&action.value, policy_name, &names, is_anybody_emailed);
         create_security_case_feed_item(
             &deps.service,
             &SecurityCaseFeedItem {

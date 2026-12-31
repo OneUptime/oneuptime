@@ -131,6 +131,8 @@ Hver søyle er én dag. Pek på en søyle, eller klikk på den (trykk på den p�
 
 Hver søyle er en dag i leserens egen tidssone, den samme som siden viser alle andre tidspunkter i, så den siste søylen er leserens i dag. Søylen til en monitorgruppe viser hvor lenge gruppen selv var i hver status den dagen: i hvert øyeblikk har gruppen den verste statusen blant monitorene sine, så statusene for en dag summerer seg til tiden da minst én av monitorene ble sjekket, og aldri til mer enn dagen.
 
+**Servicetid.** Oppetiden måles døgnet rundt med mindre du gir siden en servicetid, for eksempel mandag til lørdag fra 08:00 til 20:00, under **Flere innstillinger** → **Servicetid** på samme side **Innstillinger**. Hver prosent og hver søyle gjelder da bare den tiden, og en linje over ressursene forteller besøkende hvilken tid det er. Hver søyle er en dag i tidssonen til servicetiden, den samme for alle besøkende. En dag uten servicetid, for eksempel en stengt søndag eller en helligdag, har en grå søyle med teksten **Utenfor servicetiden**: verken oppe eller nede, og hendelsene den dagen vises fortsatt. Sjekker, hendelser, varsler og meldinger til abonnenter går videre døgnet rundt. SLO-er har sin egen [servicetid](/docs/slo/introduction#servicetid).
+
 ## Grupper
 
 De fleste grupper trenger bare et navn.
@@ -160,7 +162,7 @@ De to feltene er **Gruppenavn** (`name`) og **Overordnet gruppe** (`parentStatus
   - **Gruppebeskrivelse** (`description`): valgfri markdown, vist under overskriften. Et bilde i den vises til alle besøkende.
   - **Utvid på statusside som standard** (`isExpandedByDefault`): på som standard; avgjør om seksjonen starter åpen eller sammenslått for besøkende.
   - **Vis gjeldende gruppestatus** (`showCurrentStatus`): på som standard. Viser en status ved siden av gruppeoverskriften.
-  - **Statusaggregering** (`statusAggregation`): **Dårligste status** som standard; avgjør hvordan gruppen slår sammen statusene til ressursene sine (**Dårligste status**, **Delvis driftsavbrudd**, **Offline-terskel** eller **Beste status**), med **Offline Threshold (%)** (`offlineThresholdPercent`) når **Offline-terskel** er valgt.
+  - **Statusaggregering** (`statusAggregation`): **Dårligste status** som standard; avgjør hvordan gruppen slår sammen statusene til ressursene sine (**Dårligste status**, **Delvis driftsavbrudd**, **Offline-terskel** eller **Beste status**), med **Offline-terskel (%)** (`offlineThresholdPercent`) når **Offline-terskel** er valgt.
   - **Vis oppetid %** (`showUptimePercent`): av som standard, med **Velg presisjon for oppetid** når den er slått på.
 
 For å endre en gruppe bruker du **Rediger gruppe** i panelets overskrift, eller **Edit group** i navigatorens radmeny: **Rediger gruppe på statussiden** åpnes med knappen **Lagre endringer**. Panelets overskrift viser merker for innstillingene som er slått på (**Rutenett**, **Skjult som standard**, **Oppetid %**), så du ser hvordan en gruppe er satt opp uten å åpne skjemaet.

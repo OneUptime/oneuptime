@@ -73,7 +73,7 @@ flowchart TB
 
 규칙 하나는 최대 10개의 속성과 100개의 텔레메트리 서비스로 필터링할 수 있습니다.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+한 프로젝트의 두 기록 규칙은 같은 출력 메트릭 이름을 가질 수 없으며, 다른 하나가 메트릭이나 트레이스를 읽는 경우에도 마찬가지입니다. 규칙을 저장하거나 켤 때 그 이름이 거부되고, 이름을 이미 쓰는 규칙이 함께 표시됩니다. 이 검사가 생기기 전에 이름을 함께 쓰던 규칙은 계속 실행되며, 그 숫자는 모든 차트에서 섞입니다. 규칙 목록 위의 안내에 그 규칙들이 나오므로, 규칙마다 고유한 이름을 줄 수 있습니다.
 
 ### 집계 유형
 
@@ -179,7 +179,7 @@ API, MCP 또는 Terraform에서는 같은 규칙의 **정의** 가 다음과 같
 
 ## 알아 두면 좋은 점
 
-- **타임스탬프는 로그에서 가져옵니다.** 로그는 자체 타임스탬프의 분에 들어갑니다. 시계가 조금 넘게 어긋난 장치의 로그는 잘못된 분에 들어가거나, 범위를 완전히 벗어납니다.
+- **타임스탬프는 로그에서 가져옵니다.** 로그는 자체 타임스탬프의 분에 들어갑니다. 시계가 조금 넘게 어긋난 디바이스의 로그는 잘못된 분에 들어가거나, 범위를 완전히 벗어납니다.
 - **백필은 없습니다.** 새 규칙은 처음 실행되기 직전의 분부터 시작하며, 그보다 오래된 로그는 계산되지 않습니다.
 - **규칙을 삭제하면** 멈춥니다. 이미 쓴 포인트는 만료될 때까지 남습니다.
 - **기록 규칙은 프로젝트의 모든 로그를 대상으로 실행됩니다.** 출력 메트릭을 읽을 수 있는 사람은 규칙의 필터와 일치하는 모든 로그에서 계산된 숫자를 보게 되므로, 로그 기록 규칙을 만들고 편집하는 일은 프로젝트 소유자, 프로젝트 관리자, 그리고 **Create / Edit Log Recording Rule** 권한을 가진 사용자로 제한됩니다.

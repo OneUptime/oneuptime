@@ -32,6 +32,7 @@ import {
   useIncidentVideoCalls,
   useOptionalCurrentUserId,
 } from "../hooks/useIncidentCommanderExtras";
+import { useOfferedStates } from "../hooks/useOfferedStates";
 import { useIncidentNotes } from "../hooks/useIncidentNotes";
 import {
   useIncidentPublicNoteReach,
@@ -71,6 +72,7 @@ import Banner from "../components/Banner";
 import { rgbToHex, withAlpha } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { getFriendlyErrorMessage } from "../utils/error";
+import { alertError } from "../utils/errorAlert";
 import { toPlainText } from "../utils/text";
 import {
   computeResponseTimelineSummary,
@@ -112,7 +114,6 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
-  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -348,10 +349,10 @@ export default function IncidentDetailScreen({
             tone: "warning",
           });
         }
-      } catch {
+      } catch (err: unknown) {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
-        Alert.alert("Error", `Failed to change state to ${stateName}.`);
+        alertError(`Could not change the state to ${stateName}`, err);
       } finally {
         setChangingState(false);
         setBusyActionKey(null);
@@ -379,6 +380,14 @@ export default function IncidentDetailScreen({
 
   const currentStateId: string | undefined =
     incident?.currentIncidentState?._id;
+  // The states Change State may move this incident into: none in its last one.
+  const offeredStates: Array<IncidentState> = useOfferedStates<IncidentState>({
+    list: "incidents",
+    projectId,
+    recordId: incidentId,
+    states,
+    currentStateId,
+  });
   /*
    * Resolved: in the project's resolved state or in a state placed after
    * it ("Closed"), so there is nothing left to acknowledge or resolve
@@ -472,9 +481,9 @@ export default function IncidentDetailScreen({
         setNoteModalVisible(false);
       } catch (err: unknown) {
         await errorFeedback();
-        Alert.alert(
-          "Error",
-          editingNote ? getFriendlyErrorMessage(err) : "Failed to add note.",
+        alertError(
+          editingNote ? "Could not save the note" : "Could not add the note",
+          err,
         );
       } finally {
         setSubmittingNote(false);
@@ -968,6 +977,14 @@ export default function IncidentDetailScreen({
           accessibilityRole="button"
           accessibilityLabel={`Join war-room call${activeVideoCall.title ? `: ${activeVideoCall.title}` : ""}`}
           onPress={() => {
+            const safeJoinUrlPattern: RegExp = /^https?:\/\/[!-~]+$/i;
+            if (!safeJoinUrlPattern.test(activeVideoCall.joinUrl)) {
+              Alert.alert(
+                "Invalid meeting link",
+                "This meeting link uses an unsupported address scheme.",
+              );
+              return;
+            }
             void Linking.openURL(activeVideoCall.joinUrl).catch(() => {
               Alert.alert(
                 "Could not open meeting",
@@ -1059,17 +1076,13 @@ export default function IncidentDetailScreen({
       <CommanderActionGrid
         testID="incident-commander-actions"
         items={[
-          ...(states && states.length > 1
+          ...(offeredStates.length > 0
             ? [
                 {
                   testID: "incident-change-state-button",
-                  label: isResolved ? "Reopen" : "State",
-                  accessibilityLabel: isResolved
-                    ? "Reopen incident"
-                    : "Change incident state",
-                  icon: (isResolved
-                    ? "refresh-outline"
-                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  label: "State",
+                  accessibilityLabel: "Change incident state",
+                  icon: "swap-horizontal-outline" as const,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -1495,22 +1508,20 @@ export default function IncidentDetailScreen({
           setLabelsSheetVisible(false);
         }}
       />
-      {states && states.length > 0 ? (
-        <StatePickerSheet
-          visible={stateSheetVisible}
-          recordLabel="incident"
-          states={states}
-          currentStateId={currentStateId}
-          isSubmitting={changingState}
-          onSelectState={(stateId: string, stateName: string) => {
-            setStateSheetVisible(false);
-            void handleStateChange(stateId, stateName);
-          }}
-          onClose={() => {
-            setStateSheetVisible(false);
-          }}
-        />
-      ) : null}
+      <StatePickerSheet
+        visible={stateSheetVisible}
+        recordLabel="incident"
+        states={offeredStates}
+        currentState={incident.currentIncidentState}
+        isSubmitting={changingState}
+        onSelectState={(stateId: string, stateName: string) => {
+          setStateSheetVisible(false);
+          void handleStateChange(stateId, stateName);
+        }}
+        onClose={() => {
+          setStateSheetVisible(false);
+        }}
+      />
       <SeverityPickerSheet
         visible={severitySheetVisible}
         kind="incident"

@@ -28,6 +28,7 @@ import {
   useAlertNoteTemplates,
   useOptionalCurrentUserId,
 } from "../hooks/useIncidentCommanderExtras";
+import { useOfferedStates } from "../hooks/useOfferedStates";
 import {
   changeAlertEpisodeState,
   createAlertEpisodeNote,
@@ -51,6 +52,7 @@ import Banner from "../components/Banner";
 import { rgbToHex } from "../utils/color";
 import { formatDateTime } from "../utils/date";
 import { getFriendlyErrorMessage } from "../utils/error";
+import { alertError } from "../utils/errorAlert";
 import { toPlainText } from "../utils/text";
 import { openRecordInWeb, shareRecord } from "../utils/webRecordLink";
 import {
@@ -90,7 +92,6 @@ import {
   getResponseStage,
   getResponseStageAppearance,
   responseActionIcons,
-  type CommanderActionItem,
   type ResponseAction,
   type ResponseStage,
 } from "../components/ResponseDetailLayout";
@@ -303,10 +304,10 @@ export default function AlertEpisodeDetailScreen({
             tone: "warning",
           });
         }
-      } catch {
+      } catch (err: unknown) {
         queryClient.setQueryData(queryKey, previousData);
         await errorFeedback();
-        Alert.alert("Error", `Failed to change state to ${stateName}.`);
+        alertError(`Could not change the state to ${stateName}`, err);
       } finally {
         setChangingState(false);
         setBusyActionKey(null);
@@ -333,6 +334,14 @@ export default function AlertEpisodeDetailScreen({
   const resolveState: AlertState | undefined = getResolvedState(states);
 
   const currentStateId: string | undefined = episode?.currentAlertState?._id;
+  // The states Change State may move this episode into: none in its last one.
+  const offeredStates: Array<AlertState> = useOfferedStates<AlertState>({
+    list: "alertEpisodes",
+    projectId,
+    recordId: episodeId,
+    states,
+    currentStateId,
+  });
   /*
    * Resolved: in the project's resolved state or in a state placed after
    * it ("Closed"), so there is nothing left to acknowledge or resolve
@@ -425,11 +434,11 @@ export default function AlertEpisodeDetailScreen({
           });
         }
         setNoteModalVisible(false);
-      } catch {
+      } catch (err: unknown) {
         await errorFeedback();
-        Alert.alert(
-          "Error",
-          editingNote ? "Failed to update note." : "Failed to add note.",
+        alertError(
+          editingNote ? "Could not save the note" : "Could not add the note",
+          err,
         );
       } finally {
         setSubmittingNote(false);
@@ -787,17 +796,13 @@ export default function AlertEpisodeDetailScreen({
       <CommanderActionGrid
         testID="alert-episode-commander-actions"
         items={[
-          ...(states && states.length > 1
+          ...(offeredStates.length > 0
             ? [
                 {
                   testID: "alert-episode-change-state-button",
-                  label: isResolved ? "Reopen" : "State",
-                  accessibilityLabel: isResolved
-                    ? "Reopen alert episode"
-                    : "Change alert episode state",
-                  icon: (isResolved
-                    ? "refresh-outline"
-                    : "swap-horizontal-outline") as CommanderActionItem["icon"],
+                  label: "State",
+                  accessibilityLabel: "Change alert episode state",
+                  icon: "swap-horizontal-outline" as const,
                   disabled: changingState,
                   onPress: () => {
                     setStateSheetVisible(true);
@@ -1011,22 +1016,20 @@ export default function AlertEpisodeDetailScreen({
           setEditingMarkdownField(null);
         }}
       />
-      {states && states.length > 0 ? (
-        <StatePickerSheet
-          visible={stateSheetVisible}
-          recordLabel="alert episode"
-          states={states}
-          currentStateId={currentStateId}
-          isSubmitting={changingState}
-          onSelectState={(stateId: string, stateName: string) => {
-            setStateSheetVisible(false);
-            void handleStateChange(stateId, stateName);
-          }}
-          onClose={() => {
-            setStateSheetVisible(false);
-          }}
-        />
-      ) : null}
+      <StatePickerSheet
+        visible={stateSheetVisible}
+        recordLabel="alert episode"
+        states={offeredStates}
+        currentState={episode.currentAlertState}
+        isSubmitting={changingState}
+        onSelectState={(stateId: string, stateName: string) => {
+          setStateSheetVisible(false);
+          void handleStateChange(stateId, stateName);
+        }}
+        onClose={() => {
+          setStateSheetVisible(false);
+        }}
+      />
       <SeverityPickerSheet
         visible={severitySheetVisible}
         kind="alert-episode"

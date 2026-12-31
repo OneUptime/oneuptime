@@ -30,6 +30,9 @@ import {
  *   - a translated sentence's value that is one - translateTemplate's
  *     second argument, a TranslatedSentence's values - not handed to
  *     phoneNumberInLine;
+ *   - a line of text put together with one, wherever it is drawn later:
+ *     `${channel} ${phoneNumber}`, and a value of a line set apart on one
+ *     branch of a ternary only (joined text);
  *   - a PhoneNumberText spaced on one side (side spacing): a start or end
  *     margin or padding of its own (ml-2, sm:me-1, -ml-[22px], ps-1), or a
  *     space-x on the element it sits in. Tailwind's side utilities are
@@ -47,6 +50,10 @@ import {
  * that says whether something is a phone ("isPhone", "isPhoneView") or how
  * many there are (".length"). A call that draws an element of its own
  * ("renderPhoneNumbers()") is not a value.
+ *
+ * A masked address of any kind counts as a number does ("maskedIdentifier",
+ * #21832): the dots it starts or ends with take the page's way as a
+ * number's "+" does, and "•••mple" was drawn "mple•••" on a Persian page.
  */
 
 export const REPOSITORY_ROOT: string = path.resolve(
@@ -63,6 +70,8 @@ export enum PhoneNumberPrintKind {
   Title = "title",
   // A value of a translated sentence.
   SentenceValue = "sentence value",
+  // Part of a line of text put together outside JSX.
+  JoinedText = "joined text",
   // A margin or padding on one side of the number's isolate.
   SideSpacing = "side spacing",
 }
@@ -82,6 +91,10 @@ export interface PhoneNumberPrintFinding extends PhoneNumberPrintSite {
 
 // A name that holds a phone number, or a list of them.
 const PHONE_NAME_REGEX: RegExp = /phone/i;
+
+// A name that holds a masked address: a number's, an email's, a handle's.
+const MASKED_ADDRESS_NAME_REGEX: RegExp =
+  /^masked(?:Identifier|Address|Contact|Email)$/;
 
 /*
  * A name that says something about a phone, not one: whether a window is a
@@ -119,6 +132,9 @@ const SENTENCE_FUNCTIONS: ReadonlySet<string> = new Set<string>([
 
 // The JSX attributes a native tooltip is.
 const TOOLTIP_ATTRIBUTES: ReadonlySet<string> = new Set<string>(["title"]);
+
+// The JSX attributes no reader sees: what React knows a list's items by.
+const UNSEEN_ATTRIBUTES: ReadonlySet<string> = new Set<string>(["key"]);
 
 // The component that draws one number, an isolate that reads left to right.
 const PHONE_NUMBER_COMPONENT: string = "PhoneNumberText";
@@ -163,7 +179,8 @@ function unwrap(expression: ts.Expression): ts.Expression {
 
 export function isPhoneNumberName(name: string): boolean {
   return (
-    PHONE_NAME_REGEX.test(name) && !NOT_A_PHONE_NUMBER_NAME_REGEX.test(name)
+    MASKED_ADDRESS_NAME_REGEX.test(name) ||
+    (PHONE_NAME_REGEX.test(name) && !NOT_A_PHONE_NUMBER_NAME_REGEX.test(name))
   );
 }
 
@@ -286,13 +303,27 @@ export function printsPhoneNumber(expression: ts.Expression): boolean {
   return valueBranches(expression).some(isPhoneNumberValue);
 }
 
+// phoneNumberInLine(...), phoneNumberListInLine(...).
+function isInLineCall(expression: ts.Expression): boolean {
+  return (
+    ts.isCallExpression(expression) &&
+    PHONE_NUMBER_IN_LINE_FUNCTIONS.includes(calleeName(expression))
+  );
+}
+
 function isSetApartForALine(expression: ts.Expression): boolean {
-  return valueBranches(expression).every((branch: ts.Expression): boolean => {
-    return (
-      ts.isCallExpression(branch) &&
-      PHONE_NUMBER_IN_LINE_FUNCTIONS.includes(calleeName(branch))
-    );
-  });
+  return valueBranches(expression).every(isInLineCall);
+}
+
+/*
+ * Whether a value is set apart on one branch and printed as it is on
+ * another: isPhone ? phoneNumberInLine(address, language) : address.
+ */
+function isSetApartOnOneBranchOnly(expression: ts.Expression): boolean {
+  return (
+    valueBranches(expression).some(isInLineCall) &&
+    printsPhoneNumber(expression)
+  );
 }
 
 // The utilities a class list holds, each without its breakpoint or state.
@@ -532,8 +563,8 @@ function propertyName(name: ts.PropertyName): string {
 
 /*
  * Every phone number one module's source prints as it is - as a JSX child,
- * as a title, as a translated sentence's value - and every PhoneNumberText
- * it spaces on one side.
+ * as a title, as a translated sentence's value, in a line put together
+ * outside JSX - and every PhoneNumberText it spaces on one side.
  */
 export function findPhoneNumberPrintSites(
   fileName: string,
@@ -551,6 +582,7 @@ export function findPhoneNumberPrintSites(
 
   const sites: Array<PhoneNumberPrintSite> = [];
   const recorded: Set<string> = new Set<string>();
+  const printed: Array<ts.Node> = [];
   const constants: Map<string, ts.Expression> = moduleConstants(sourceFile);
 
   const record: (kind: PhoneNumberPrintKind, node: ts.Node) => void = (
@@ -565,6 +597,7 @@ export function findPhoneNumberPrintSites(
     }
 
     recorded.add(key);
+    printed.push(node);
     sites.push({
       kind: kind,
       line:
@@ -572,6 +605,22 @@ export function findPhoneNumberPrintSites(
           .line + 1,
       text: node.getText(sourceFile),
     });
+  };
+
+  /*
+   * A line put together outside JSX. One in a child, a title or a
+   * sentence's value is that place's finding already, visited first.
+   */
+  const recordJoinedText: (node: ts.Node) => void = (node: ts.Node): void => {
+    const start: number = node.getStart(sourceFile);
+
+    if (
+      !printed.some((place: ts.Node): boolean => {
+        return place.getStart(sourceFile) <= start && node.end <= place.end;
+      })
+    ) {
+      record(PhoneNumberPrintKind.JoinedText, node);
+    }
   };
 
   // A sentence's values: a phone number in one is set apart for a line.
@@ -649,6 +698,14 @@ export function findPhoneNumberPrintSites(
 
   const visit: (node: ts.Node) => void = (node: ts.Node): void => {
     if (
+      ts.isJsxAttribute(node) &&
+      ts.isIdentifier(node.name) &&
+      UNSEEN_ATTRIBUTES.has(node.name.text)
+    ) {
+      return;
+    }
+
+    if (
       (ts.isJsxSelfClosingElement(node) || ts.isJsxOpeningElement(node)) &&
       node.tagName.getText(sourceFile) === PHONE_NUMBER_COMPONENT
     ) {
@@ -688,6 +745,13 @@ export function findPhoneNumberPrintSites(
       node.initializer.expression
     ) {
       checkSentenceValues(node.initializer.expression);
+    } else if (
+      (ts.isTemplateExpression(node) && printsPhoneNumber(node)) ||
+      (ts.isVariableDeclaration(node) &&
+        node.initializer &&
+        isSetApartOnOneBranchOnly(node.initializer))
+    ) {
+      recordJoinedText(node);
     }
 
     ts.forEachChild(node, visit);

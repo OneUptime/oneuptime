@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. دسته‌ها را بزرگ‌تر و کمتر کنید: `TELEMETRY_FANIN_MAX_WAIT_MS` را بالا ببرید و `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` را پایین بیاورید، هر دو در `config.env`، سپس `npm start` را اجرا کنید. اگر ادغام‌ها باز هم عقب می‌مانند، به سرور CPU بیشتری بدهید.
+OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. دسته‌ها را بزرگ‌تر و کمتر کنید: `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` را در `config.env` بگذارید، سپس `npm start` را اجرا کنید. آن‌گاه درج‌ها یکی پس از دیگری اجرا می‌شوند، هر کدام با آنچه در این میان رسیده است، و تله‌متری تازه یک یا دو ثانیه دیرتر دیده می‌شود. اگر ادغام‌ها باز هم عقب می‌مانند، به سرور CPU بیشتری بدهید.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. دسته‌ها را بزرگ‌تر و کمتر کنید: `app.telemetryFanInMaxWaitMs` را بالا ببرید و `app.telemetryFanInMaxConcurrentInserts` را پایین بیاورید (و اگر `worker.enabled` را تنظیم کرده‌اید، همین‌ها را زیر `worker`). CPU بیشتری را با `clickhouse.resources` به ClickHouse بدهید. سپس `helm upgrade` را اجرا کنید.
+OneUptime همین حالا هم درج‌های تله‌متری را دسته‌دسته انجام می‌دهد. وقتی تنها یک پاد تله‌متری را دریافت می‌کند، دسته‌ها را بزرگ‌تر و کمتر کنید: `app.telemetryFanInMaxConcurrentInserts` را برابر `1` بگذارید (و اگر `worker.enabled` را تنظیم کرده‌اید، همین را زیر `worker`). آن‌گاه درج‌ها یکی پس از دیگری اجرا می‌شوند، هر کدام با آنچه در این میان رسیده است، و تله‌متری تازه یک یا دو ثانیه دیرتر دیده می‌شود. اگر چند پاد از این دست دارید، بگذارید روی `4` بماند: ClickHouse خودش درج‌های آن‌ها را کنار هم می‌گذارد، و عدد کمتر می‌تواند بخش‌های بیشتری بسازد. CPU بیشتری را با `clickhouse.resources` به ClickHouse بدهید. سپس `helm upgrade` را اجرا کنید.
 :::
 
 ### دیسک ClickHouse
@@ -722,7 +722,7 @@ echo "SELECT database, table, name, type FROM system.columns WHERE table = '<tab
 
 ### مدخل‌های ذخیره‌نشدهٔ گزارش ممیزی
 
-یک کارگر هر مدخل گزارش ممیزی را در ClickHouse ذخیره می‌کند، و وقتی ClickHouse آن را رد کند، تا حدود یک روز دوباره تلاش می‌کند. این یافته می‌گوید دست‌کم چند مدخل هنوز ذخیره نشده است: صف گزارش ممیزی کارهایی را که این مدخل‌ها را در خود دارند، یعنی ۱۰٬۰۰۰ کار آخر را، نگه می‌دارد تا وقتی یک مدیر ارشد آن‌ها را دوباره امتحان کند یا دور بریزد، و این مدخل‌ها در هیچ جای دیگری ذخیره نمی‌شوند. اول پیدا کنید چرا ClickHouse درج‌ها را رد می‌کند، مثلاً دیسکی که جا ندارد: [وقتی ClickHouse تله‌متری را رد می‌کند](/docs/self-hosted/clickhouse-disk#وقتی-clickhouse-تلهمتری-را-رد-میکند) را ببینید. وقتی ClickHouse دوباره درج‌ها را بپذیرد، در صفحهٔ نخست **سلامت OneUptime** در داشبورد مدیریت، زیر این یافته **تلاش دوباره** را انتخاب کنید. گزینهٔ **نادیده گرفتن** آن‌ها را برای همیشه حذف می‌کند. [وقتی مدخل‌های گزارش ممیزی ذخیره نشدند](/docs/self-hosted/architecture#وقتی-مدخلهای-گزارش-ممیزی-ذخیره-نشدند) را ببینید.
+یک کارگر هر مدخل گزارش ممیزی را در ClickHouse ذخیره می‌کند، و وقتی ClickHouse آن را رد کند، تا حدود یک روز دوباره تلاش می‌کند. این یافته می‌گوید دست‌کم چند مدخل هنوز ذخیره نشده است: صف گزارش ممیزی کارهایی را که این مدخل‌ها را در خود دارند، یعنی ۱۰٬۰۰۰ کار آخر را، نگه می‌دارد تا وقتی یک مدیر ارشد آن‌ها را دوباره امتحان کند یا دور بریزد، و این مدخل‌ها در هیچ جای دیگری ذخیره نمی‌شوند. اول پیدا کنید چرا ClickHouse درج‌ها را رد می‌کند، مثلاً دیسکی که جا ندارد: [وقتی ClickHouse تله‌متری را رد می‌کند](/docs/self-hosted/clickhouse-disk#وقتی-clickhouse-تلهمتری-را-رد-میکند) را ببینید. وقتی ClickHouse دوباره درج‌ها را بپذیرد، در صفحهٔ نخست **سلامت OneUptime** در داشبورد مدیریت، زیر این یافته **تلاش دوباره** را انتخاب کنید. گزینهٔ **دور ریختن** آن‌ها را برای همیشه حذف می‌کند. [وقتی مدخل‌های گزارش ممیزی ذخیره نشدند](/docs/self-hosted/architecture#وقتی-مدخلهای-گزارش-ممیزی-ذخیره-نشدند) را ببینید.
 
 :::tabs
 @tab Docker Compose
@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 پراب نمی‌تواند پینگ ICMP بومی بفرستد، پس مانیتورهای پینگ به روش جایگزین روی می‌آورند یا ناموفق می‌شوند. پراب به قابلیت `NET_RAW` نیاز دارد، یا به یک `net.ipv4.ping_group_range` که کاربر آن را در بر بگیرد.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[پراب برای پینگ به چه نیاز دارد](/docs/probe/custom-probe#پراب-برای-پینگ-به-چه-نیاز-دارد) را ببینید.
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ npm run logs -- probe-1
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-چارت به پراب‌هایش `NET_RAW` می‌دهد و sysctl `net.ipv4.ping_group_range` را برای پادهایشان روی `0 2147483647` می‌گذارد، تا حتی جایی که سیاستی این قابلیت را حذف می‌کند پینگ کنند. اگر پرابی باز هم نمی‌تواند پینگ کند، این sysctl را به `probes.<name>.podSecurityContext.sysctls` در مقادیر Helm خود اضافه کنید: فهرستی که آنجا تنظیم کنید جای فهرست چارت را می‌گیرد.
+چارت sysctl `net.ipv4.ping_group_range` را برای پادهای پراب‌هایش روی `0 2147483647` می‌گذارد، تا بدون قابلیت `NET_RAW` پینگ کنند. اگر پرابی باز هم نمی‌تواند پینگ کند، این sysctl را به `probes.<name>.podSecurityContext.sysctls` در مقادیر Helm خود اضافه کنید: فهرستی که آنجا تنظیم کنید جای فهرست چارت را می‌گیرد.
 :::
 
 ### مرورگر شبیه‌سازی پراب
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 چارت، `browser-runner` را در پاد هر پراب اجرا می‌کند. وقتی پاد چنین کانتینری ندارد، `probes.<name>.browserRunner.enabled` در مقادیر Helm شما `false` است: آن را روی `true` بگذارید، سپس `helm upgrade` را اجرا کنید. پرابی که خودتان اجرا می‌کنید یکی برای خودش لازم دارد: [اجرای مانیتورهای سینتتیک](/docs/probe/custom-probe#اجرای-مانیتورهای-سینتتیک) را ببینید.
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+پرابی که از 18.8 قدیمی‌تر است خودش مرورگرها را اجرا می‌کند. آن را به‌روز کنید، یا به آن Chromium و دست‌کم ۵۱۲ MiB از `/dev/shm` بدهید.
 
 ### سلامت رپلیکاهای پراب
 
@@ -919,7 +919,7 @@ timedatectl status
 پادهای یک پراب از ساعت گرهٔ خود استفاده می‌کنند. ساعت پراب را با ساعت برنامه مقایسه کنید:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 یک پراب سراسری به اینترنت رسید و سپس دسترسی‌اش را از دست داد. هنگام راه‌اندازی، و هر ده دقیقه، از راه HTTPS و با تنظیمات پراکسی خودش به چند سایت شناخته‌شده درخواست می‌فرستد، و از زمانی که یافته نام می‌برد به هیچ‌کدام از آن‌ها نرسیده است. تا وقتی دوباره به آن‌ها برسد، نتیجهٔ بررسی‌های ناموفقش روی نشانی‌های عمومی را نگه می‌دارد، پس مانیتورهای آن‌ها به‌جای اینکه هر کدام حادثه‌ای باز کنند وضعیتشان را حفظ می‌کنند، و بررسی‌هایش روی نشانی‌های خصوصی را همچنان گزارش می‌دهد. اجرای **آزمایش مانیتور** هرگز نگه داشته نمی‌شود. راه خروج پراب به اینترنت را برگردانید: قواعد فایروال، پراکسی (`HTTP_PROXY`، `HTTPS_PROXY`)، تفکیک‌گر DNS و دروازهٔ NAT آن. پرابی که از زمان راه‌اندازی به آن سایت‌ها نرسیده است ایزوله در نظر گرفته می‌شود، و بررسی‌های ناموفقش را مانند قبل گزارش می‌دهد. پرابی که خودتان اجرا می‌کنید با `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` همهٔ آن‌ها را گزارش می‌دهد.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+برای اینکه وقتی یک پراب سراسری آفلاین است هر بررسی ناموفق یک نشانی عمومی به‌جای نگه داشته شدن گزارش شود، با Docker Compose در `config.env` مقدار `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` را بگذارید (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` برای `probe-2`) و `npm start` را اجرا کنید، یا در Kubernetes مقدار `probes.<name>.holdResultsWhenOffline: false` را در مقادیر Helm خود بگذارید و `helm upgrade` را اجرا کنید. در شبکه‌ای که عمداً از اینترنت جدا نگه داشته می‌شود، خود این بررسی را در همان جاها با `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` یا `probes.<name>.internetAccessCheckEnabled: false` خاموش کنید: آنگاه پراب از هیچ‌کدام از این سایت‌ها نمی‌پرسد، و این یافته برای آن نشان داده نمی‌شود.
 
 لاگ پراب می‌گوید چه زمانی دسترسی‌اش را از دست داد، چرا، و چه زمانی دوباره به اینترنت رسید:
 
@@ -1364,7 +1364,7 @@ OneUptime خودش را از درون بررسی می‌کند، پس نمی‌�
 
 ### از دید میزبان یا خوشه
 
-هر یافته می‌گوید doctor چه یافت، و راه‌حلش را. doctor را اجرا کنید تا هر کدام را کامل ببینید:
+هر یافته می‌گوید doctor چه یافت، و راه‌حلش را. بررسی‌ای که نتوانسته اجرا شود زیر آن‌ها می‌آید، همراه با دلیل و کاری که باید کرد. وقتی doctor نتوانسته باشد چیزی را بررسی کند، یافته همین است، همراه با دلیل و آنچه لازم دارد. doctor را اجرا کنید تا هر کدام را کامل ببینید:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+یک Job شکست‌خورده دلیلش را در لاگ خود می‌گوید. هنگام نصب یا ارتقای OneUptime، اجرایی که آن را هنوز آماده نمی‌یابد بدون خطا تمام می‌شود، و اجرای بعدی دوباره بررسی می‌کند. Kubernetes یک Job شکست‌خورده را یک روز پس از پایان آن حذف می‌کند.
 
 برای متوقف کردنش، `doctor.schedule.enabled` را در مقادیر Helm خود روی `false` تنظیم کنید و `helm upgrade` را اجرا کنید. سلامت OneUptime ۷ روز پس از آخرین گزارش، دیگر منتظر گزارش‌هایش نمی‌ماند.
 :::

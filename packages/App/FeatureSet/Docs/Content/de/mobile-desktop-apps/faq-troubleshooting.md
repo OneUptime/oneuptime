@@ -28,7 +28,7 @@ Ja. Die App registriert das Telefon in jedem Projekt, dem Sie angehören, sodass
 :::
 
 :::details Kann ich mich auf mehr als einem Telefon anmelden?
-Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Bereitschaftsregeln und einer eigenen Einstellung für kritische Warnungen.
+Ja. Jedes Telefon und jedes Tablet ist ein eigenes Push-Gerät, mit eigenen Schritten unter „Wie ich erreichbar bin“ und einer eigenen Einstellung für kritische Warnungen.
 :::
 
 :::details Was kann ich in der App tun?
@@ -50,7 +50,7 @@ Die App spricht mit Ihrem OneUptime nur über HTTPS. Ihre Anmeldung liegt im eig
 :::
 
 :::details Funktioniert die App offline?
-Nein. Ohne Verbindung zeigt sie oben auf dem Bildschirm **No internet connection** und macht weiter, sobald die Verbindung zurück ist.
+Nur zum Teil. Ohne Verbindung zeigt sie oben auf dem Bildschirm **No internet connection** und kann nichts Neues laden. Was Sie in dieser Zeit mit **Acknowledge**, **Resolve** oder **Add Note** tun, bleibt auf dem Telefon und wird gesendet, sobald die Verbindung zurück ist.
 :::
 
 ## Fragen zur Desktop-App
@@ -100,6 +100,8 @@ Die App registriert das Telefon bei jedem Start, wenn Sie sich anmelden, und wen
 
 Auch ein Browser kann aufhören, Benachrichtigungen zu bekommen, wenn sein Push-Abonnement abläuft. Das Dashboard erneuert es, wenn es kann; bleibt der Browser markiert, registrieren Sie ihn in diesem Browser mit **Gerät registrieren** neu.
 
+Ein Android-Telefon ohne Googles Push-Dienst bekommt seine Alarme stattdessen über eine Push-App, etwa ntfy. Wird die Push-App entfernt oder beendet sie die Registrierung des Telefons, zeigt das Telefon eine Benachrichtigung, dass Alarme es nicht mehr erreichen und was zu tun ist. Siehe [Telefone ohne Google alarmieren](/docs/self-hosted/push-notifications#push-ohne-internetzugang-mit-unifiedpush).
+
 ## Fehlerbehebung
 
 ### Anmelden
@@ -125,6 +127,7 @@ Passkeys brauchen eine Adresse Ihres OneUptime, die mit `https://` beginnt, und 
 :::details Keine Benachrichtigungen auf dem Telefon
 - Prüfen Sie, dass das Telefon Benachrichtigungen von OneUptime On-Call erlaubt und dass „Nicht stören“ oder ein Fokus sie nicht zurückhält.
 - Prüfen Sie unter **Benutzereinstellungen → Benachrichtigungsmethoden** auf dem Tab **Push-Benachrichtigungen**, dass das Telefon aufgeführt ist, und senden Sie ihm eine **Testbenachrichtigung**.
+- Öffnen Sie auf einem Android-Telefon ohne Googles Push-Dienst die **Settings** der App: Sie sagen, wenn eine Push-App wie ntfy fehlt.
 - Ist es mit **Keine Benachrichtigungen** markiert, öffnen Sie die App, während Sie angemeldet sind: siehe [Wenn sich ein Telefon neu registrieren muss](#wenn-sich-ein-telefon-neu-registrieren-muss).
 - Prüfen Sie Ihre Bereitschaftsregeln unter **Benutzereinstellungen → Wie ich erreichbar bin**: Sie entscheiden, welche Alarme welche Methode erreichen.
 - Prüfen Sie bei einem selbst gehosteten OneUptime, dass der Server sein Push-Relay erreicht: siehe [Push-Benachrichtigungen](/docs/self-hosted/push-notifications#netzwerkzugriff).
@@ -136,6 +139,8 @@ Stellen Sie die Akkunutzung der App in den Android-Einstellungen für OneUptime 
 
 :::details Kritische Warnungen durchbrechen den Stummmodus nicht
 Öffnen Sie in der App **Settings**: Die Zeile unter **Critical On-Call Alerts** sagt, was auf diesem Telefon fehlt. Prüfen Sie dann unter **Benutzereinstellungen → Wie ich erreichbar bin**, dass die Bereitschaftsregel, die die Warnung geschickt hat, auf **Kritische Warnung** steht, nicht auf **Normal**. Jedes Telefon hat seinen eigenen Schalter.
+
+Aktualisieren Sie unter Android auch die App: Bis einschließlich Version 1.8.0 bleibt ein kritischer Alarm auf einem Telefon still, das auf Vibrieren oder Lautlos steht. Ein Samsung-Telefon muss auf **Ton** stehen, mit **Nicht stören** für eine ruhige Nacht: siehe [Den Stummmodus durchbrechen](/docs/mobile-desktop-apps/android-installation#den-stummmodus-durchbrechen).
 :::
 
 ### Desktop-App

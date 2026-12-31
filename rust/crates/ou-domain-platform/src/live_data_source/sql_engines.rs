@@ -28,6 +28,7 @@ use std::net::IpAddr;
 use std::time::{Duration, Instant};
 use tiberius::{AuthMethod, Config as TdsConfig, EncryptionLevel};
 use tokio::net::TcpStream;
+use url::Url;
 
 // ============================================================================
 // External Connectors: Prometheus, Loki, Elasticsearch, REST API, ClickHouse, Postgres
@@ -93,16 +94,21 @@ impl ClickHouseSession {
     }
 
     /// What to ask for after ClickHouse refused this for one of its settings, if there is
-    /// something else. A login that can only read may change every setting but `readonly`
-    /// (`readonly = 2`) or none (`readonly = 1`), and any login's profile may keep one to a range.
+    /// something else. Matches strictly anchored ClickHouse exception codes (`Code: 164.` READONLY
+    /// or `Code: 452.` SETTING_CONSTRAINT_VIOLATION) so user-supplied error text cannot spoof a
+    /// downgrade.
     fn after(mut self, refusal: &str) -> Option<Self> {
-        if refusal.contains("Cannot modify 'readonly' setting in readonly mode") {
+        let trimmed = refusal.trim_start();
+        let is_readonly_code = trimmed.starts_with("Code: 164.");
+        let is_constraint_code = trimmed.starts_with(OUT_OF_RANGE);
+        if is_readonly_code && trimmed.contains("Cannot modify 'readonly' setting in readonly mode")
+        {
             let is_another = self.readonly != 2;
             self.readonly = 2;
             return is_another.then_some(self);
         }
-        let is_of_a_limit =
-            refusal.contains("setting in readonly mode") || refusal.contains(OUT_OF_RANGE);
+        let is_of_a_limit = (is_readonly_code && trimmed.contains("setting in readonly mode"))
+            || is_constraint_code;
         let is_another = is_of_a_limit && self.has_limits;
         self.has_limits = false;
         is_another.then_some(self)
@@ -202,7 +208,7 @@ impl LiveDataSourceExecutor {
 
     pub(super) async fn test_prometheus(&self, source: &DataSourceRecord) -> Result<(), String> {
         let base = required_http_url(source, "Prometheus")?;
-        let url = build_url_with_query(&base, "/api/v1/query", &[("query", "1".to_string())]);
+        let url = build_url_with_query(&base, "/api/v1/query", &[("query", "1".to_string())])?;
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
             .await?;
@@ -230,7 +236,7 @@ impl LiveDataSourceExecutor {
                     ("query", query),
                     ("time", format_unix_seconds(req.end_date)),
                 ],
-            )
+            )?
         } else {
             build_url_with_query(
                 &base,
@@ -241,7 +247,7 @@ impl LiveDataSourceExecutor {
                     ("end", format_unix_seconds(req.end_date)),
                     ("step", step_secs.to_string()),
                 ],
-            )
+            )?
         };
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.query_timeout)
@@ -260,7 +266,7 @@ impl LiveDataSourceExecutor {
 
     pub(super) async fn test_loki(&self, source: &DataSourceRecord) -> Result<(), String> {
         let base = required_http_url(source, "Loki")?;
-        let url = build_url_with_query(&base, "/loki/api/v1/labels", &[]);
+        let url = build_url_with_query(&base, "/loki/api/v1/labels", &[])?;
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.connect_timeout)
             .await?;
@@ -289,7 +295,7 @@ impl LiveDataSourceExecutor {
             // One more than are told, to know whether there are.
             params.push(("limit", (self.max_table_rows + 1).to_string()));
         }
-        let url = build_url_with_query(&base, "/loki/api/v1/query_range", &params);
+        let url = build_url_with_query(&base, "/loki/api/v1/query_range", &params)?;
         let (status, body) = self
             .send_pinned(source, Method::GET, &url, &[], None, self.query_timeout)
             .await?;
@@ -445,12 +451,30 @@ impl LiveDataSourceExecutor {
     pub(super) fn clickhouse_http_url(&self, source: &DataSourceRecord) -> Result<String, String> {
         let trimmed = source.endpoint.trim();
         if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            let parsed = Url::parse(trimmed)
+                .map_err(|_| "ClickHouse data source URL is invalid.".to_string())?;
+            if parsed.host_str().is_none()
+                || parsed.query().is_some()
+                || parsed.fragment().is_some()
+                || !parsed.username().is_empty()
+                || parsed.password().is_some()
+            {
+                return Err(
+                    "ClickHouse data source URL must not contain query parameters, fragments, or embedded credentials."
+                        .to_string(),
+                );
+            }
             return Ok(trimmed.trim_end_matches('/').to_string());
         }
         let (host, port) = database_host_port(source, 8123)?;
         let ssl = option_bool(source.additional_options.as_ref(), "sslEnabled").unwrap_or(false);
         let scheme = if ssl { "https" } else { "http" };
-        Ok(format!("{scheme}://{host}:{port}"))
+        let host_authority = if host.contains(':') && !host.starts_with('[') {
+            format!("[{host}]")
+        } else {
+            host
+        };
+        Ok(format!("{scheme}://{host_authority}:{port}"))
     }
 
     /// Always checked, unless the data source's options switch that off, as Node's connector had
@@ -531,12 +555,13 @@ impl LiveDataSourceExecutor {
                     params.push(("database", db.trim().to_string()));
                 }
             }
+            let request_url = build_url_with_query(&base, "/", &params)?;
             let (status, body) = self
                 .send_pinned_with_auth(
                     source,
                     PinnedHttpRequest {
                         method: Method::POST,
-                        url: &build_url_with_query(&base, "/", &params),
+                        url: &request_url,
                         extra_headers: &header_refs,
                         body: Some(query_body.clone()),
                         timeout: until.saturating_duration_since(Instant::now()),
@@ -549,8 +574,34 @@ impl LiveDataSourceExecutor {
             match ensure_http_ok(source, status, &body, "ClickHouse") {
                 Ok(()) => break body,
                 Err(refusal) => {
-                    let next = session.after(&String::from_utf8_lossy(&body));
-                    session = next.ok_or(refusal)?;
+                    if session.after(&String::from_utf8_lossy(&body)).is_none() {
+                        return Err(refusal);
+                    }
+                    // Confirm with static `SELECT 1` that the ClickHouse login profile itself
+                    // rejected these settings (never downgrade due to user-controlled SQL errors).
+                    let (probe_status, probe_body) = self
+                        .send_pinned_with_auth(
+                            source,
+                            PinnedHttpRequest {
+                                method: Method::POST,
+                                url: &request_url,
+                                extra_headers: &header_refs,
+                                body: Some(Bytes::from_static(b"SELECT 1")),
+                                timeout: until.saturating_duration_since(Instant::now()),
+                                include_default_auth: false,
+                                certificate_check: Self::clickhouse_certificate_check(source),
+                                most_lines: Some(2),
+                            },
+                        )
+                        .await?;
+                    let probe_next = session.after(&String::from_utf8_lossy(&probe_body));
+                    if ensure_http_ok(source, probe_status, &probe_body, "ClickHouse").is_ok() {
+                        return Err(refusal);
+                    }
+                    let Some(probe_next) = probe_next else {
+                        return Err(refusal);
+                    };
+                    session = probe_next;
                 }
             }
         };
@@ -1674,7 +1725,7 @@ mod tests {
             assert_eq!(chart["truncated"], json!(true), "{settings}");
 
             let refused = read("SELECT 1 SETTINGS readonly = 0", "Table").await.err();
-            let is_told = |refused: &String| refused.contains("Cannot modify 'readonly' setting");
+            let is_told = |refused: &String| refused.contains("SETTINGS clause is not allowed");
             assert!(
                 refused.as_ref().is_some_and(is_told),
                 "{settings}: {refused:?}"
@@ -2010,9 +2061,7 @@ mod tests {
     #[tokio::test]
     async fn an_error_of_mysql_and_sql_server_names_no_secret() -> TestResult {
         // Closed TCP port to exercise immediate connect failures & error sanitization.
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed.local_addr()?.port();
-        drop(closed);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
 
         let exec = permissive_executor(150);
         let start = Utc
@@ -2068,6 +2117,27 @@ mod tests {
             .err()
             .ok_or("expected mssql err")?;
         assert!(!err.contains("s3cr3t_mssql_pw"));
+
+        // R5-DATA-002: reject query/fragment smuggling on HTTP/ClickHouse URLs and bare DB hosts.
+        let ch_smuggle = base_source("ClickHouse", "https://ch.example.com:8443/?readonly=0#");
+        assert!(
+            exec.test_connection(&ch_smuggle).await.is_err(),
+            "ClickHouse URL with query/fragment must be rejected"
+        );
+        let es_smuggle = base_source(
+            "Elasticsearch",
+            "https://es.example.com:9200/_delete_by_query#",
+        );
+        assert!(
+            exec.test_connection(&es_smuggle).await.is_err(),
+            "Elasticsearch URL with fragment must be rejected"
+        );
+        let mut bad_pg = base_source("PostgreSQL", "");
+        bad_pg.database_host = Some("db.example.com/?sslmode=disable#".to_string());
+        assert!(
+            exec.test_connection(&bad_pg).await.is_err(),
+            "databaseHost containing URL path/query/fragment delimiters must be rejected"
+        );
 
         Ok(())
     }

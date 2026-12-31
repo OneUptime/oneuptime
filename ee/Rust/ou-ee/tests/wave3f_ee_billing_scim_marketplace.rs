@@ -979,10 +979,17 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
     let ids = Identities::new();
     let user_hdr = ids.user()?;
     let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-test-signing-key-01"));
+    let appsumo_pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "appsumo",
+        "as_pass",
+    );
     let reseller_token = JsonWebToken::sign_reseller_token(
         &signing_key,
         &ResellerClaims {
             reseller_id: "appsumo".to_string(),
+            pwv: Some(appsumo_pwv),
         },
         3600,
         None,
@@ -992,6 +999,7 @@ async fn wave3f_pg_billing_jobs_hooks_and_reseller_routes() -> TestResult {
         &signing_key,
         &ResellerClaims {
             reseller_id: "other-partner".to_string(),
+            pwv: None,
         },
         3600,
         None,
@@ -1981,9 +1989,11 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     let rp_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "Reseller" (_id, version, "resellerId", name, description, username, password)
-           VALUES ($1, 1, 'res_cov', 'ResCov', 'Desc', 'u', 'p')"#,
+           VALUES ($1, 1, 'res_cov', 'ResCov', 'Desc', 'u', 'p'),
+                  ($2, 1, 'wrong_reseller', 'Wrong', 'Desc', 'w', 'q')"#,
     )
     .bind(res_id)
+    .bind(Uuid::new_v4())
     .execute(&pool)
     .await?;
     sqlx::query(
@@ -2503,24 +2513,37 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
     // 3j. POST /reseller-plan/action/{reseller_id}: ALL auth, validation, error, enhance_tier, reduce_tier, refund, unknown action, closed pool branches!
     let ids = Identities::new();
     let signing_key = TokenSigningKey::from_encryption_secret(Some("reseller-cov-signing-key-01"));
+    let cov_pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "res_cov",
+        "p",
+    );
     let cov_reseller_tok = JsonWebToken::sign_reseller_token(
         &signing_key,
         &ResellerClaims {
             reseller_id: "res_cov".to_string(),
+            pwv: Some(cov_pwv),
         },
         3600,
         None,
     )?;
     let cov_reseller_hdr = format!("Bearer {cov_reseller_tok}");
-    let wrong_reseller_tok = JsonWebToken::sign_reseller_token(
-        &signing_key,
-        &ResellerClaims {
+    let wrong_pwv = ou_crypto::credential_version_tag(
+        signing_key.active_key(),
+        "reseller-password-v1",
+        "wrong_reseller",
+        "q",
+    );
+    let token_of_wrong_reseller = |pwv: Option<String>| {
+        let claims = ResellerClaims {
             reseller_id: "wrong_reseller".to_string(),
-        },
-        3600,
-        None,
-    )?;
-    let wrong_reseller_hdr = format!("Bearer {wrong_reseller_tok}");
+            pwv,
+        };
+        JsonWebToken::sign_reseller_token(&signing_key, &claims, 3600, None)
+    };
+    let wrong_reseller_hdr = format!("Bearer {}", token_of_wrong_reseller(Some(wrong_pwv))?);
+    let outdated_hdr = format!("Bearer {}", token_of_wrong_reseller(None)?);
     let billing_state = Arc::new(
         PgBillingApiState::new(true, "whsec_t", Some(stripe_prov.clone()), store.clone())
             .with_plans(plans.clone())
@@ -2582,19 +2605,25 @@ async fn wave3f_100_percent_coverage_edges() -> TestResult {
             StatusCode::BAD_REQUEST
         );
     }
-    // Authenticated as wrong_reseller requesting a plan owned by res_cov -> 400
-    assert_eq!(
-        send_json(
-            &router,
-            "POST",
-            "/reseller-plan/action/wrong_reseller",
-            &[("authorization", wrong_reseller_hdr.as_str())],
-            Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
-        )
-        .await?
-        .0,
-        StatusCode::BAD_REQUEST
-    );
+    // Authenticated as wrong_reseller requesting a plan owned by res_cov -> 400; with a token that
+    // is not of its password -> 401
+    for (authorization, status) in [
+        (&wrong_reseller_hdr, StatusCode::BAD_REQUEST),
+        (&outdated_hdr, StatusCode::UNAUTHORIZED),
+    ] {
+        assert_eq!(
+            send_json(
+                &router,
+                "POST",
+                "/reseller-plan/action/wrong_reseller",
+                &[("authorization", authorization.as_str())],
+                Some(json!({ "action": "activate", "plan_id": "rp_cov", "uuid": "l1", "activation_email": "a@b.test" }))
+            )
+            .await?
+            .0,
+            status
+        );
+    }
     // Stripe coupon failure
     mock.on(
         "POST /coupons",

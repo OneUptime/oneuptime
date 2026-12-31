@@ -60,15 +60,17 @@ Rapporter, tidslinjer og andre filer hører hjemme på kortet **Publisering**, u
 
 Det finnes ingen Lagre-knapp: hver endring tas vare på mens den skrives. Hendelsens etteranalysenotat oppdateres tre sekunder etter at skrivingen stopper opp, og minst hvert 20. sekund mens den pågår, slik at statussiden, OneUptime AI og API-et leser det teamet ditt skrev. De første ordene flytter etteranalysens status fra **Ikke startet** til **Utkast**: se [Slik flytter en etteranalyse seg](#slik-flytter-en-etteranalyse-seg).
 
-En redigeringsøkt avsluttes når ingen har redigert etteranalysen på to minutter. En økt som endret den, registreres én gang i hendelsens feed, med etteranalysen slik den lyder da, og postes i hendelsens Slack- eller Microsoft Teams-kanal hvis den har en. Den tas også vare på som en versjon: se [Versjonshistorikk](#versjonshistorikk). Så lenge etteranalysen ikke er publisert, får ingen abonnent på statussiden høre om den. The entry is one line with a link to the postmortem, rather than the postmortem itself.
+En redigeringsøkt avsluttes når ingen har redigert etteranalysen på to minutter. En økt som endret den, registreres én gang i hendelsens feed og postes i hendelsens Slack- eller Microsoft Teams-kanal hvis den har en. Oppføringen i feeden er én linje med en lenke til etteranalysen, ikke selve etteranalysen. Økten tas også vare på som en versjon: se [Versjonshistorikk](#versjonshistorikk). Så lenge etteranalysen ikke er publisert, får ingen abonnent på statussiden høre om den.
 
 Å skrive en etteranalyse krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med tillatelsen Edit Incident. Alle som kan lese hendelsen, kan lese etteranalysen. Den som ikke kan skrive den, ser **Kun visning** i kortets overskrift, og etteranalysen slik den er skrevet.
 
-For å skrive uten noe annet på skjermen klikker du på **Fullskjerm**, den kvadratiske knappen ved siden av **⋯** i kortets overskrift, eller i menyen **⋯**. Etteranalysen fyller da vinduet, under en linje øverst som navngir hendelsen og hele tiden viser hvem andre som har den åpen, om endringene dine er tatt vare på, kommentarene og menyen **⋯**. På en bred skjerm blir kommentarene stående ved siden av etteranalysen mens du blar. Ingenting åpnes på nytt på vei inn eller ut: ordene du leste, blir der de var, og det samme gjør en kommentar du holdt på å skrive. **Avslutt fullskjerm**, eller Esc, tar den tilbake til siden; en Esc som lukker en meny, en dialog eller listen `/`, gjør bare det. Alle som kan lese etteranalysen, kan lese den i fullskjerm.
+For å skrive uten noe annet på skjermen klikker du på **Fullskjerm**, den kvadratiske knappen ved siden av **⋯** i kortets overskrift, eller i menyen **⋯**. Etteranalysen fyller da vinduet, under en linje øverst som navngir hendelsen og hele tiden viser hvem andre som har den åpen, om endringene dine er tatt vare på, kommentarene og menyen **⋯**. På en bred skjerm blir kommentarene stående ved siden av etteranalysen og blar med. Ingenting åpnes på nytt på vei inn eller ut: ordene du leste, blir der de var, og det samme gjør en kommentar du holdt på å skrive. **Avslutt fullskjerm**, eller Esc, tar den tilbake til siden; en Esc som lukker en meny, en dialog eller listen `/`, gjør bare det. Alle som kan lese etteranalysen, kan lese den i fullskjerm.
 
 ## Kommenter og nevn personer
 
 Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranalysen på en bred skjerm og ellers under den, viser de åpne trådene: først de som gjelder ord i etteranalysen, i den rekkefølgen ordene kommer, deretter de som gjelder hele etteranalysen. Panelet vises mens det finnes åpne tråder, og knappen med antallet deres i kortets overskrift, **Vis kommentarer** eller **Skjul kommentarer**, viser og skjuler det.
+
+Ved siden av en lang etteranalyse blar kommentarene med mens du leser: trådene om teksten på skjermen kommer til syne, med en strek langs kanten. Blar du i kommentarene eller åpner en tråd, blir de der de er til du blar i etteranalysen igjen; et svar du holder på å skrive, er synlig til du publiserer det. **3 tråder ovenfor** og **4 tråder nedenfor**, over og under listen, teller de åpne trådene som ikke vises, og et klikk går til dem.
 
 - For å kommentere noen ord merker du dem og klikker på **Kommentar** i menyen over dem. Ordene forblir uthevet mens tråden er åpen: klikk på dem for å åpne tråden, eller klikk på tråden for å finne dem: de kommer til syne og lyser opp et øyeblikk.
 - For å kommentere hele etteranalysen klikker du på **Kommenter etteranalysen**, plussknappen øverst i **Kommentarer**. På en etteranalyse som ingen har kommentert ennå, åpner **Vis kommentarer** panelet **Kommentarer** med feltet for den første kommentaren.
@@ -78,7 +80,7 @@ Diskuter etteranalysen der den skrives. **Kommentarer**, ved siden av etteranaly
 For å nevne noen skriver du `@` og en del av navnet, i etteranalysen eller i en kommentar, og velger personen blant personene i prosjektet. Personen får beskjed på e-post og push, med ordene rundt omtalen og en lenke til etteranalysen, med mindre vedkommende endrer innstillingen **Nevnt i en etteranalyse** under **Brukerinnstillinger → Varslingsinnstillinger**, på fanen **Hendelser**.
 
 - En kommentar varsler personene den nevner, innen et minutt, hver av dem én gang, også når den redigeres senere.
-- Etteranalysen varsler dem når redigeringsøkten avsluttes, så et navn som skrives og slettes igjen, varsler ingen, og den som den har nevnt før, varsles ikke på nytt. The message names the person who mentioned them, even when others edited the postmortem after them.
+- Etteranalysen varsler dem når redigeringsøkten avsluttes, så et navn som skrives og slettes igjen, varsler ingen, og den som den har nevnt før, varsles ikke på nytt. Meldingen sier hvem som nevnte dem, også når andre har redigert etteranalysen etterpå.
 - Bare medlemmer av prosjektet som kan lese hendelsen, får beskjed, aldri personen som nevnte dem.
 
 Å kommentere krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med den tilsvarende tillatelsen for kommentarer på etteranalyser: Create Postmortem Comment for å kommentere og svare, Edit Postmortem Comment for å redigere dine egne kommentarer og løse eller gjenåpne tråder, og Delete Postmortem Comment for å slette dine egne. Å lese kommentarer krever det samme som å lese hendelsen. Kommentarene til en privat hendelse er, som hendelsen selv, bare synlige for brukerne som eier den, medlemmene av teamene som eier den, Prosjektadministratorer og Prosjekteiere.
@@ -214,21 +216,24 @@ For å endre mange samtidig velger du dem og åpner **Massehandlinger**: **Endre
 
 ## Følg opp handlingspunkter
 
-Handlingspunktene i en etteranalyse er det teamet ditt skal gjøre for at hendelsen ikke skal skje igjen. Hvert av dem er en post på hendelsen, med en eier, en frist og en status, så ingen av dem blir stående som en linje i notatet som ingen følger opp. Kortet **Handlingspunkter** ligger under kortet **Etteranalyse** på hendelsens side **Etteranalyse**.
+Handlingspunktene i en etteranalyse er det teamet ditt skal gjøre for at hendelsen ikke skal skje igjen. Hvert av dem er en post på hendelsen, med en eier, en prioritet, en frist og en status, så ingen av dem blir stående som en linje i notatet som ingen følger opp. Kortet **Handlingspunkter** ligger under kortet **Etteranalyse** på hendelsens side **Etteranalyse**.
 
 - For å legge til et skriver du det på linjen under listen og klikker på **Legg til handlingspunkt**.
 - For å gi et en eier velger du **Tildel til meg** eller **Tildel til en annen** i menyen **⋯** for punktet.
 - For å gi et en frist velger du **Rediger handlingspunkt** i menyen **⋯** for punktet og setter **Frist**. Et åpent handlingspunkt som har passert fristen, viser med rødt at det er forsinket.
+- For å vise hvilke som er viktigst, setter du **Prioritet** i den samme dialogboksen: **Høy**, **Middels** eller **Lav**. Den er valgfri.
+- For å vise hvor arbeidet følges opp, for eksempel i en sak i Jira eller ServiceNow, skriver du adressen i **Lenke**, i den samme dialogboksen. Handlingspunktet viser den da som en lenke som åpnes i en ny fane. [En arbeidsflyt kan fylle den ut](#hold-jira-eller-servicenow-oppdatert).
 - For å lukke et huker du av for det når det er gjort. **Merk som «Utføres ikke»** i menyen **⋯** for punktet lukker det når teamet bestemmer seg for ikke å gjøre det, og **Gjenåpne** åpner det igjen. Hvert punkt viser hvem som lukket det og når.
 
 Kortet viser hvor mange som er gjort, uten å regne med dem som er merket **Utføres ikke**. Når et handlingspunkt legges til, lukkes eller overlates til noen andre, registreres det i hendelsens feed.
 
 ### Følg opp handlingspunktene i notatet ditt
 
-Utkastet fra OneUptime AI og alle maler for etteranalyse slutter med en del for handlingspunkter: en sjekkliste, eller en tabell med kolonnene `Owner` og `Due Date`. Når notatet har en slik del, viser kortet punktene som hendelsen ikke følger opp ennå, med en knapp som legger dem alle til. Hvert av dem blir et handlingspunkt:
+Utkastet fra OneUptime AI og alle maler for etteranalyse slutter med en del for handlingspunkter: en sjekkliste, eller en tabell med kolonnene `Owner`, `Priority` og `Due Date`. Når notatet har en slik del, viser kortet punktene som hendelsen ikke følger opp ennå, med en knapp som legger dem alle til. Hvert av dem blir et handlingspunkt:
 
 - et avkrysset punkt blir et handlingspunkt som er gjort;
 - en frist som notatet skriver som en dato, for eksempel 2026-11-20, blir fristen, i tidssonen din;
+- en prioritet `High`, `Medium` eller `Low` blir prioriteten, og den første lenken i punktet blir lenken;
 - et punkt med samme tittel som et handlingspunkt som allerede følges opp, utelates, så det legger ikke til noe å gjøre det på nytt.
 
 Overskriften på delen kan være `Action Items`, `Follow-ups`, `Next Steps` eller `How We Prevent It`, eller de samme ordene på et annet av dashbordets språk.
@@ -251,9 +256,36 @@ For en privat hendelse leses oppgaven og pull-forespørselen bare av dem som få
 
 ### Se alle handlingspunkter
 
-**Hendelser → Handlingspunkter** viser handlingspunktene fra alle etteranalyser i prosjektet, med den nærmeste fristen først, hver med hendelse, eier, frist og status. Filtrer listen etter **Status**, **Eier** og **Frist**, og **Vis** i en rad åpner hendelsens side **Etteranalyse**.
+**Hendelser → Handlingspunkter** viser handlingspunktene fra alle etteranalyser i prosjektet, med den nærmeste fristen først, hver med hendelse, eier, prioritet, frist, status og lenke. Klikk på kolonnen **Prioritet** for å få de viktigste øverst. Filtrer listen etter **Status**, **Eier**, **Prioritet** og **Frist**, og **Vis** i en rad åpner hendelsens side **Etteranalyse**.
 
 Å lese handlingspunkter krever det samme som å lese hendelsen. Å legge dem til, endre dem og slette dem krever rollen Prosjekteier, Prosjektadministrator, Prosjektmedlem, Hendelsesadministrator eller Hendelsesmedlem, eller en egendefinert rolle med den tilsvarende tillatelsen for handlingspunkter i etteranalyser. Handlingspunktene til en privat hendelse er, som hendelsen selv, bare synlige for brukerne som eier den, medlemmene av teamene som eier den, Prosjektadministratorer og Prosjekteiere.
+
+### Hold Jira eller ServiceNow oppdatert
+
+Følger teamet ditt opp arbeidet i et annet verktøy, oppretter en [arbeidsflyt](/docs/workflows/index) en sak der for hvert handlingspunkt og setter inn adressen til saken som **Lenke**. OneUptime har ingen innebygd synkronisering: Ingenting forlater det med mindre en arbeidsflyt du slår på, sender det.
+
+For Jira starter du fra to maler, under **Jira** i dialogboksen **Opprett en arbeidsflyt**:
+
+- **Create a Jira issue when a postmortem action item is added** oppretter en sak for hvert nytt handlingspunkt.
+- **Close the postmortem action item when its Jira issue is done** lukker handlingspunktet i OneUptime når arbeidet er ferdig i Jira.
+
+[Maler for handlingspunkter](/docs/integrations/jira#maler-for-handlingspunkter) forteller hva hver av dem trenger.
+
+For ServiceNow, eller et annet verktøy med et API, bygger du arbeidsflyten av tre blokker:
+
+1. Triggeren **Ved oppretting: Handlingspunkt fra etteranalyse**. Klikk på **Legg til felt** under **Felt som sendes videre**, og velg det saken trenger, for eksempel **Beskrivelse** og **Prioritet**.
+2. En **API-kall POST (JSON)**-blokk som oppretter saken, slik [ServiceNow](/docs/integrations/servicenow#opprett-posten) viser for en hendelse. Sett **Identifier** til `create-ticket`.
+3. En **Oppdater Handlingspunkt fra etteranalyse (én post)**-blokk som skriver adressen til saken tilbake. Sett **Spørring** til `{"_id": "{{local.components.incident-postmortem-action-item-on-create-1.returnValues.model._id}}"}`, og **Data (JSON-objekt)** til:
+
+   ```json
+   {
+     "link": "https://your-instance.service-now.com/incident.do?sys_id={{local.components.create-ticket.returnValues.response-body.result.sys_id}}"
+   }
+   ```
+
+For å lukke handlingspunktet fra det andre verktøyet lar du det kalle en annen arbeidsflyt med en **Webhook**-trigger, som finner handlingspunktet på `link`, slik den andre Jira-malen gjør.
+
+Ingen arbeidsflyt starter for handlingspunktene til en privat hendelse, så de blir i OneUptime.
 
 ## Etteranalyser for episoder
 
@@ -281,7 +313,7 @@ En `postmortemNote` som skrives via API-et, flettes inn i etteranalysen teamet d
 
 Kommentarene til en etteranalyse er egne poster, under `/api/incident-postmortem-comment`: hver med sin `incidentId`, sin `note`, `threadId` for kommentaren den svarer på, `quotedText` den ble lagt igjen på, `mentionedUserIds` den varsler og, på kommentaren som starter en tråd, `isResolved`. Versjonene ligger under `/api/incident-postmortem-version`: hver med sin `incidentId`, `markdown`, `name` og `kind` (`Saved`, `EditingSession` eller `BeforeReplace`). En versjon du oppretter, tar vare på etteranalysen slik den lyder i det øyeblikket, uansett hvilken `markdown` du sender.
 
-Handlingspunktene i en etteranalyse er egne poster, under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `dueDate` og `status` (`Open`, `Done` eller `WontDo`). Arbeidsflyter kan starte når et opprettes, endres eller slettes.
+Handlingspunktene i en etteranalyse er egne poster, under `/api/incident-postmortem-action-item`: hver med `incidentId`, `title`, `description`, `ownerUserId`, `priority` (`High`, `Medium` eller `Low`), `dueDate`, `link` (en `http`- eller `https`-adresse) og `status` (`Open`, `Done` eller `WontDo`). Arbeidsflyter kan starte når et opprettes, endres eller slettes. En arbeidsflyt kan også fylle ut disse feltene selv.
 
 ## Feilsøking
 

@@ -66,8 +66,8 @@ Três estados são criados com o projeto, nesta ordem. A criação é idempotent
 | Indicador             | Propósito                                                                                                                                                                                            |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `isCreatedState`      | O estado que um incidente recebe quando ninguém escolheu um — a menos que o projeto faça os incidentes declarados manualmente começarem confirmados e um deles não acione nenhuma política de plantão: veja [Incidentes declarados manualmente](#incidentes-declarados-manualmente). Se nenhum estado do projeto tiver esse indicador, criar um incidente falha com um erro que pede que você adicione um estado de criação de incidentes nas configurações. |
-| `isAcknowledgedState` | Marca o estado confirmado do projeto: aquele para o qual **Confirmar** leva um incidente e que dá nome ao bloco de estatística de confirmação. Um incidente nele, em qualquer estado posterior, ou resolvido, está confirmado — **Confirmar** não é mais oferecido para ele, o plantão para de acionar por ele e seu SLA é marcado como respondido. |
-| `isResolvedState`     | Marca o estado resolvido do projeto: aquele para o qual **Resolver** leva um incidente e que o bloco de estatística de resolução mostra. Um incidente nele, ou em qualquer estado posterior, está resolvido — ele sai de **Incidentes ativos** e da seção ativa de uma página de status, e seu SLA é marcado como resolvido. |
+| `isAcknowledgedState` | Marca o estado confirmado do projeto: aquele para o qual **Confirmar** leva um incidente. Um incidente nele, em qualquer estado posterior, ou resolvido, está confirmado — **Confirmar** não é mais oferecido para ele, o plantão para de acionar por ele e seu SLA é marcado como respondido. |
+| `isResolvedState`     | Marca o estado resolvido do projeto: aquele para o qual **Resolver** leva um incidente. Um incidente nele, ou em qualquer estado posterior, está resolvido — ele sai de **Incidentes ativos** e da seção ativa de uma página de status, e seu SLA é marcado como resolvido. |
 
 Um projeto tem um estado com cada indicador. Os três estados marcados levam a etiqueta **Integrado** na página de configurações; passe o mouse sobre ela (ou chegue até ela com Tab) para ler o que o OneUptime faz com o estado. Eles podem ser renomeados, recoloridos e arrastados, mas:
 
@@ -75,7 +75,7 @@ Um projeto tem um estado com cada indicador. Os três estados marcados levam a e
 - **Eles não podem ser excluídos.** O **Excluir** deles continua no menu da linha, bloqueado, com o motivo. Uma exclusão em massa os pula e os lista como não excluídos. A API também se recusa a excluir o último estado de criação, confirmado ou resolvido de um projeto.
 - **Eles mantêm seu indicador, e nenhum outro estado o recebe.** Uma alteração enviada pela API, pelo Terraform ou por um workflow que tiraria o indicador, ou o daria também a outro estado, é recusada, com o motivo: em vez disso, renomeie o estado que o tem. Em um projeto que já tem dois estados com o mesmo indicador, vale o primeiro na ordem. Os dois ainda podem ser renomeados, recoloridos e movidos, e o indicador pode ser tirado de um deles.
 
-Como a interface lê os nomes dos estados de forma dinâmica, renomear um estado muda o que você vê em todo lugar — os blocos de estatísticas (**Confirmado em** e **Resolvido em** com os nomes iniciais), a confirmação **Marcar incidente como …** de um estado personalizado e a etiqueta na lista de incidentes seguem o nome que você deu à linha.
+Como a interface lê os nomes dos estados de forma dinâmica, renomear um estado muda o que você vê em todo lugar — a linha de estados no cabeçalho de um incidente, a confirmação **Marcar incidente como …** de um estado personalizado e a etiqueta na lista de incidentes seguem o nome que você deu à linha.
 
 ## Incidentes declarados manualmente
 
@@ -124,6 +124,7 @@ Arraste uma linha pela alça para movê-la. A nova ordem é salva quando você a
 | **Nome**        | Sim         | Pelo menos dois caracteres. O texto de exemplo sugere algo como «Investigating».                                                                                                                                                                                   |
 | **Descrição**   | Não         | Texto livre explicando quando um incidente fica neste estado.                                                                                                                                                                                                      |
 | **Cor**         | Sim         | Já escolhida quando o formulário abre: uma cor que nenhum estado da lista usa ainda, para que um estado novo nunca saia do mesmo vermelho do de cima. Escolha outra na fileira de cores com nome (Vermelho, Laranja, Verde-limão, Verde, Azul-petróleo, Azul, Índigo, Roxo, Magenta, Rosa), ou use **Cor personalizada** para uma cor exata da marca, como `#fd625e`. |
+| **Somente para incidentes com estes rótulos** | Não | Em **Mais campos**, para um estado que você adicionou. Com rótulos, o estado só é oferecido nos incidentes que têm um deles; vazio, em todos os incidentes. Veja [Limitar um estado a alguns incidentes](#limitar-um-estado-a-alguns-incidentes). |
 
 A cor tinge a etiqueta do estado e o ponto antes do nome dele em todo seletor de estado: os formulários de declaração e de modelo, a ação em massa **Alterar estado**, o menu de estados do cabeçalho e as condições de regras e filtros. Cada um desses seletores lista os estados na ordem em que esta página os coloca.
 
@@ -131,13 +132,36 @@ Você não pode definir os três indicadores por este formulário — eles perte
 
 - **A posição dele decide como ele conta.** A coluna **Conta como** mostra isso, e muda enquanto você arrasta: acima do estado confirmado, um incidente nele está **Não confirmado**; do estado confirmado para baixo, ele conta como **Confirmado**, então as políticas de plantão param de escalá-lo; do estado resolvido para baixo, ele conta como **Resolvido**, então as páginas de status param de mostrá-lo como ativo.
 - **Acima do estado resolvido, ele mantém o incidente ativo.** **Incidentes ativos** contém os incidentes cujo estado atual fica acima do estado resolvido, então um estado que você adiciona ali mantém o incidente na lista ativa e na contagem da barra lateral. Um estado arrastado para baixo do estado resolvido conta como resolvido em todo lugar — nas listas ativas, nas páginas de status, nos lembretes e no SLA — e mover um incidente para ele a partir de **Resolvido** não é uma segunda resolução.
-- **Você move um incidente para ele pelo menu do cabeçalho.** Os botões do cabeçalho são só **Confirmar** e **Resolver**; um estado personalizado fica em **Alterar estado para** no menu **⋯** ao lado deles, que lista todos os estados depois do atual. A confirmação dele se chama **Marcar incidente como `<state name>`**, com um botão de envio **Marcar como `<state name>`**.
+- **Você move um incidente para ele pelo cabeçalho.** Depois que o incidente é confirmado, o botão principal do cabeçalho é o próximo estado da sua ordem: um estado seu acima do resolvido aparece como **Marcar como `<state name>`**, com **Resolver** ao lado. A seta do botão principal lista todos os outros estados depois do atual, em **Alterar estado para**. A confirmação se chama **Marcar incidente como `<state name>`**, com um botão de envio **Marcar como `<state name>`**.
 
 > [!TIP]
 > Um formato comum é uma etapa de mitigação entre o estado confirmado e o resolvido — crie «Mitigated» e ele cai logo acima de **Resolvido**, depois de **Confirmado**, contando como confirmado. Para uma etapa de triagem antes que alguém tenha confirmado o incidente, arraste-o para cima de **Confirmado**.
 
 > [!NOTE]
 > No OneUptime Cloud, adicionar ou alterar estados e severidades de incidentes requer o plano **Growth** ou superior. Qualquer plano pode lê-los, usá-los e excluir os que você adicionou.
+
+## Limitar um estado a alguns incidentes
+
+Algumas etapas pertencem a um só tipo de incidente: «Autoridade notificada» significa algo em um vazamento de dados e nada em uma página lenta. Dê um rótulo a um estado assim, e ele só será oferecido nos incidentes que têm esse rótulo.
+
+:::steps
+### Rotular os incidentes
+
+Quem declara o incidente pode escolher o rótulo, ou uma regra o adiciona: em **Incidentes → Regras → Regras de Rótulos**, uma regra pode corresponder a um incidente pelo título, pela severidade, pelos monitores, pelos rótulos deles ou pelo **Tipo de monitor** deles. Veja [Regras de rótulos e proprietários](/docs/configuration/label-and-owner-rules).
+
+### Dar o rótulo ao estado
+
+Vá para **Incidentes → Configurações → Estados e gravidades → Estado do incidente** e edite o estado. Em **Mais campos**, escolha o rótulo em **Somente para incidentes com estes rótulos**; se houver vários rótulos, basta um deles no incidente. A lista agora mostra a coluna **Oferecido em** com os rótulos de cada estado, ou **Todos os incidentes** para um estado sem nenhum.
+:::
+
+A um incidente sem o rótulo o estado deixa de ser oferecido: nem nos botões e na barra de progresso da sua página, nem em **Alterar estado** na lista, nem na sua linha do tempo, nem no Slack, no Microsoft Teams, no Mattermost ou no aplicativo móvel. Uma mudança em massa deixa esse incidente como está e diz por quê. Quando você declara um incidente, **Estado Inicial** oferece o estado assim que você escolhe o rótulo.
+
+- **Os estados integrados valem para todos os incidentes.** Confirmar e resolver, à mão ou automaticamente, funciona a partir de qualquer estado.
+- **Um incidente fica no estado em que está**, mesmo depois de perder o rótulo, e segue a partir dali.
+- **Os filtros continuam listando todos os estados**, para que você encontre os incidentes de qualquer um deles.
+- **Um episódio segue os próprios rótulos**, que uma regra da aba **Regras de episódios** pode adicionar. Os incidentes dele mudam junto, quaisquer que sejam os seus rótulos.
+- **Se você excluir o rótulo**, ele também sai do estado. Um estado que ficou sem rótulos volta a ser oferecido em todos os incidentes.
+- **Os rótulos decidem o que é oferecido, não o que é permitido.** A API, o Terraform e os workflows podem levar um incidente a qualquer estado posterior. Na API, os rótulos são o campo `onlyForLabels` do estado.
 
 ## A ordem é uma restrição real, não uma preferência de exibição
 
@@ -204,13 +228,13 @@ Um incidente muda de estado de cinco formas:
 
 | Forma                     | Onde                                                                                        | O que pede                                                                                                                                                                                                   |
 | ------------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Botões do cabeçalho**   | O cabeçalho do incidente: **Confirmar** e **Resolver**, e **Alterar estado para** no menu **⋯** dele | Uma confirmação curta — **Confirmar incidente** ou **Resolver incidente** — com **Notificar assinantes da página de status** e, recolhida em **Adicionar uma nota pública**, a **Nota pública** opcional e seu seletor **Selecionar Modelo de Nota** (quando o projeto tem modelos de notas). Uma resolução também recolhe uma causa raiz opcional em **Adicionar a causa raiz**. |
+| **Botões do cabeçalho**   | O cabeçalho do incidente: **Confirmar**, **Marcar como `<state name>`** e **Resolver**, e **Alterar estado para** na seta do botão principal | Uma confirmação curta — **Confirmar incidente** ou **Resolver incidente** — com **Notificar assinantes da página de status** e, recolhida em **Adicionar uma nota pública**, a **Nota pública** opcional e seu seletor **Selecionar Modelo de Nota** (quando o projeto tem modelos de notas). Uma resolução também recolhe uma causa raiz opcional em **Adicionar a causa raiz**. |
 | **Linha do tempo de estado** | **Linha do tempo de estado** no menu lateral do incidente                                | Uma linha adicionada manualmente, com **Status do Incidente**, **Começa em** e **Notificar assinantes da página de status**.                                                                                |
 | **Linha da lista** | O menu **⋯** na linha de um incidente na lista de incidentes: **Confirmar**, **Resolver** e **Alterar estado** | A confirmação do cabeçalho, com o nome do incidente. Um incidente que outra mudança já moveu fica como está, e a caixa de diálogo diz por quê. Ela não pede a causa raiz. |
 | **Alteração em massa**    | **Confirmar**, **Resolver** ou **Alterar estado** em uma seleção na lista de incidentes                                    | Uma página com o estado, **Notificar assinantes da página de status** e o mesmo **Adicionar uma nota pública** recolhido.                                                                                   |
 | **Automaticamente**       | Um critério de monitor, ou seu próprio código                                               | Um critério com **Resolver incidente automaticamente** ativado resolve seu incidente quando o critério deixa de ser atendido. A API muda o estado criando uma linha em `/api/incident-state-timeline`.       |
 
-Se o estado atual fica antes do estado confirmado, o cabeçalho oferece **Confirmar** e **Resolver**; se fica entre os dois, só **Resolver**. Confirmar também interrompe qualquer escalonamento de plantão do incidente. Quem, pelo seu papel, não pode mudar o estado do incidente vê os botões bloqueados e nenhum menu de outros estados: ao apontar para um, aparecem as permissões que permitiriam isso.
+Se o estado atual fica antes do estado confirmado, o cabeçalho oferece **Confirmar** e **Resolver**. Depois dele, o botão principal é o próximo estado da sua ordem, com **Resolver** ao lado, ou só **Resolver** quando nenhum outro estado vem antes. Confirmar também interrompe qualquer escalonamento de plantão do incidente. Quem, pelo seu papel, não pode mudar o estado do incidente vê os botões bloqueados e nenhum menu de outros estados: ao apontar para um, aparecem as permissões que permitiriam isso.
 
 Cada uma dessas formas grava uma linha na linha do tempo. Uma mudança de estado também faz algumas coisas que você não precisa pedir: publica uma entrada no feed do incidente, atribui um Comandante do incidente se o incidente ainda não tiver um, e atualiza o relógio do SLA. Reabrir um incidente resolvido inicia um novo registro de SLA a partir do horário da reabertura.
 
@@ -221,8 +245,9 @@ Um incidente está confirmado a partir do momento em que passa para o seu estado
 - **Confirmar não é mais oferecido.** Nem no cabeçalho do incidente, nem no aplicativo móvel (o botão e o gesto de deslizar), nem no Slack ou no Microsoft Teams, nem pelo `acknowledge_incident` do servidor MCP do OneUptime. Confirmá-lo mesmo assim — a partir de um acionamento de plantão, do Slack ou do Teams — não o faz voltar na lista: a resposta diz quem foi mais rápido e quando, como «Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.»
 - **O plantão para de acionar por ele.** Um respondedor que confirma seu acionamento depois que um colega confirmou o incidente, ou o fez avançar, tem seu acionamento confirmado e o incidente fica onde está.
 - **O SLA é marcado como respondido**, no primeiro movimento desse tipo; avançar depois por estados posteriores mantém esse horário.
-- **O tempo até a confirmação corre até esse primeiro movimento** — o bloco de estatística da **Visão geral** do incidente, a métrica **Time to Acknowledge**, uma medição que termina quando **O incidente é confirmado**, e o MTTA nos resumos do Slack e do Microsoft Teams. Um incidente movido direto de **Identificado** para **Investigating** foi confirmado naquele momento; um resolvido logo de cara foi confirmado quando foi resolvido.
+- **O tempo até a confirmação corre até esse primeiro movimento** — o tempo abaixo desse estado no cabeçalho do incidente, a métrica **Time to Acknowledge**, uma medição que termina quando **O incidente é confirmado**, e o MTTA nos resumos do Slack e do Microsoft Teams. Um incidente movido direto de **Identificado** para **Investigating** foi confirmado naquele momento; um resolvido logo de cara foi confirmado quando foi resolvido.
 - **Um filtro Confirmado** — no widget de lista de incidentes de um painel, por exemplo — mostra os incidentes no seu estado confirmado e em qualquer estado posterior, antes da resolução.
+- **A lista de incidentes diz quem o confirmou**, na coluna **Confirmado por** ou, onde a lista não tem espaço para ela, abaixo do estado do incidente: quem fez esse primeiro movimento, pelo painel, pelo aplicativo móvel, por um acionamento, pelo Slack ou pelo Microsoft Teams. Uma chave de API, um workflow ou o próprio OneUptime aparecem como tais. Um incidente resolvido antes que alguém o confirmasse mostra a pessoa que o resolveu, ou ninguém quando não foi uma pessoa, e um que está aberto de novo não mostra ninguém. O filtro **Confirmado por**, acima da lista, encontra os incidentes que uma pessoa confirmou.
 
 Alertas e episódios seguem a mesma regra, com seus estados de alerta.
 
@@ -269,7 +294,7 @@ O item do menu lateral leva um selo vermelho com uma contagem que usa a mesma co
 
 A consequência prática: um estado personalizado que você adiciona acima do estado resolvido mantém os incidentes nesta lista — «Mitigated» não é «concluído» — e um que você coloca depois os tira dela, como faz o estado resolvido. Alertas e episódios seguem a mesma regra com seus próprios estados, e as contagens do menu lateral, os lembretes, as páginas de status e o aplicativo móvel leem todos essa regra.
 
-**Todos os projetos**, no topo desta lista quando você faz parte de mais de um projeto, a abre para todos os projetos de que você faz parte de uma vez, com o projeto de cada incidente ao lado. O sino de notificações e **Incidentes ativos** na paleta de comandos também a abrem. Os incidentes de cada projeto seguem os estados desse projeto, cada incidente abre no próprio projeto e você vê o que poderia ver naquele projeto: nada de um projeto em que seu papel não pode ler incidentes, ou que exige login único até você entrar com ele, e um incidente privado só se ele for seu ou de uma das suas equipes. **Não confirmado** restringe a lista aos incidentes que ainda estão no estado de criação do projeto deles. São esses que o sino conta, e ele abre a lista mostrando-os.
+**Todos os projetos**, no topo desta lista quando você faz parte de mais de um projeto, a abre para todos os projetos de que você faz parte de uma vez, com o projeto de cada incidente ao lado. O sino de notificações e **Incidentes ativos** na paleta de comandos também a abrem. Os incidentes de cada projeto seguem os estados desse projeto, cada incidente abre no próprio projeto e você vê o que poderia ver naquele projeto: nada de um projeto em que seu papel não pode ler incidentes, ou que exige login único até você entrar com ele, e um incidente privado só se ele for seu ou de uma das suas equipes. **Não confirmado** restringe a lista aos incidentes que ainda estão no estado de criação do projeto deles. **Aguardando você** e **Aguardando outras pessoas** os separam por quem deve cuidar deles, como o sino faz: consulte [O que o sino conta](/docs/introduction/home#o-que-o-sino-conta).
 
 ## Avisar os assinantes da página de status sobre uma mudança de estado
 

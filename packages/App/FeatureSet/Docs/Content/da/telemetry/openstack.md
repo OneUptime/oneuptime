@@ -134,7 +134,7 @@ Hver OneUptime serverer agentens installationsscript og filer til sin egen versi
 Vælg det niveau, du valgte. Hvert opretter en applikationslegitimation, som udskriver et `id` og en `secret`: hemmeligheden vises kun én gang. Giv den en udløbsdato og aldrig `--unrestricted`, som ville lade den oprette flere legitimationer.
 
 :::tabs
-@tab Level 1: Full view
+@tab Niveau 1: Fuld visning
 Opret som admin et projekt og en konto til agenten:
 
 ```bash
@@ -198,7 +198,7 @@ På de tjenester, en cloud måske ikke kører, afviger det, hvert niveau fik på
 Keystone kræver intet. Med reglerne tilpasset, `service_type` sat og API'erne genstartet blev hver læsning besvaret med `200` og hver skrivning med `401`, på hver version vi har optaget. Exporteren får det, en admin får, bortset fra Keystones brugere og grupper, med vilje. Det gælder også de tjenester, en cloud måske ikke kører: optaget på DevStack fik niveau 1 de samme serier som en admins legitimation fra hver, exporteren læser, og hver skrivning blev besvaret med `401`.
 
 Hvis du ikke vil lave den ændring, så opret den samme legitimation uden `--access-rules`: en almindelig admin-applikationslegitimation. Den virker, og den kan skrive, så diagnosescriptet mærker den som sådan.
-@tab Level 2: Infrastructure only
+@tab Niveau 2: Kun infrastruktur
 Opret som admin rollen, et projekt der intet rummer og har nul kvote, og en konto:
 
 ```bash
@@ -234,7 +234,7 @@ openstack application credential create oneuptime-agent --expiration 2027-11-01T
 ```
 
 Hvis du lægger rollen på et rigtigt projekt for at se dets volumener og routere, kan kontoen også skrive der, på en cloud hvor Cinder har `enforce_new_defaults` slået fra. Diagnosescriptet advarer, når legitimationens projekt rummer noget.
-@tab Level 3: Project view
+@tab Niveau 3: Projektvisning
 Giv en konto den almindelige `reader`-rolle på projektet, og opret derefter legitimationen, logget ind som den konto på det projekt:
 
 ```bash
@@ -308,7 +308,7 @@ sudo chown 65532:65532 clouds.yaml
 sudo chmod 600 clouds.yaml
 docker compose up -d
 ```
-@tab Without Docker
+@tab Uden Docker
 På Linux (x86_64 eller arm64) med systemd 235 eller nyere og glibc 2.34 eller nyere kører installationsscriptet de samme to programmers upstream-udgivelser som systemd-tjenester. RHEL 8 og dets slægtninge har en ældre glibc, som exporterens udgivelse ikke kan køre på: scriptet siger det og ændrer intet, så brug Docker der.
 
 ```bash
@@ -348,15 +348,11 @@ Uden Docker kan du spørge med `systemctl status oneuptime-openstack-agent oneup
 
 Cloudens **Oversigt** fortæller, om dens data når frem til OneUptime, hvad der kræver opmærksomhed først, og hvordan hver tjeneste klarer sig:
 
-![En OpenStack-clouds oversigt: om dens data er forbundet, antallene af det, den rapporterer, den fejlede instans og volumen, der kræver opmærksomhed, og dens API'er, hypervisorer, vCPU'er, hukommelse og lagerplads](/docs/static/images/OpenStackCloudOverview.png)
+![Toppen af en OpenStack-clouds oversigt: den er forbundet, men usund, med dens antal og det, der kræver opmærksomhed, det mest presserende først](screen:openstack-cloud-overview)
 
-**Hypervisorer** fortæller, hvad Nova og Placement har lovet på hver compute-vært:
+**Hypervisorer** lister hver compute-vært med dens tilstand, dens aggregater og dens region, og hvad Nova og Placement har lovet på den: vCPU'er, hukommelse og disk.
 
-![Siden Hypervisorer med en compute-vært, dens tilstand, de vCPU'er, den hukommelse og det disklager der er allokeret på den, dens aggregater og dens region](/docs/static/images/OpenStackHypervisors.png)
-
-**Instanser** lister hver instans med dens status med Novas egne ord, dens projekt, flavor og hypervisor:
-
-![Siden Instanser med fem instanser og deres status, projekt, flavor, hypervisor og region, hvoraf én er i ERROR og én i SHUTOFF](/docs/static/images/OpenStackInstances.png)
+**Instanser** lister hver instans med dens status med Novas egne ord, dens projekt, flavor og hypervisor.
 
 ## Miljøvariabler
 
@@ -737,9 +733,9 @@ En clouds side **Topologi** tegner den region for region: tilgængelighedszoner,
 
 Over 5.000 dele læser kortet det, der er fejlet, og hvad det tager med sig, frem for alt, åbner på de værter, der fejlede, og siger, hvad det udeladte. **Kræver opmærksomhed** indsnævrer det til alt det øvrige. [Infrastruktur](/docs/telemetry/topology) tegner clouden ved siden af dine værter og klynger.
 
-Med `nova-compute` stoppet på en vært bliver værten rød med sine instanser under sig, og siden tæller den åbne hændelse og advarsel:
+Med `nova-compute` stoppet på en vært viser **Kræver opmærksomhed** værten i rødt med dens instanser, og den tjeneste, der er stoppet:
 
-![Siden Topologi med nova-compute stoppet: værten er rød og viser Down, dens instanser ligger under den og kræver opmærksomhed, og én hændelse og én advarsel er åbne](/docs/static/images/OpenStackTopologyComputeDown.png)
+![Siden Topologi indsnævret til »Kræver opmærksomhed«: værten er rød og nede, dens instanser kræver opmærksomhed, og nova-compute er nede](screen:openstack-topology-compute-down)
 
 En dels sprængradius er det, den tager med sig, efter antal og efter projekt:
 
@@ -1319,8 +1315,6 @@ workers = 1
 OpenStack-Helms Nova-chart sætter begge til 1 allerede og skalerer med pods.
 
 ### Spor en forespørgsel
-
-![En clouds side Spor: hvornår den seneste span ankom, hvilke tjenester der har været i et spor og hvilke ikke, og kommandoerne, der signerer en forespørgsel på denne cloud](/docs/static/images/OpenStackTraces.png)
 
 **Spor en forespørgsel**, på din clouds side **Spor**, har kommandoerne til denne cloud. De beder om din nøgle uden at gentage den, hvilket holder den ude af din shells historik og maskinens procesliste:
 

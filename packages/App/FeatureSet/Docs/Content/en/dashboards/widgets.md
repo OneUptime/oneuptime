@@ -80,6 +80,24 @@ Thresholds read the number the table shows, so a usage metric sent as a fraction
 
 Use it for a breakdown instead of a trend: the noisiest hosts, the errors per service, the requests per endpoint.
 
+### Value mappings
+
+A number can say what it means. Under **Value Mappings**, in the settings of a value or of a table's column, add how some of its values show: `DOWN` in red for 101, green from 0 to 80, or `UNKNOWN` in gray when nothing comes in. Each mapping is for one of three:
+
+- **Value**: one number or one text, such as 101 or `failed`.
+- **Range**: every number from one to another, both included. Leave one end empty for no limit on that side.
+- **No data**: there is no value at all.
+
+Give it a text, a color or both. With a color alone, the number stays, in that color. A text takes the number's place, unless you turn on **Show the value beside its text**. Like thresholds, mappings read the number the widget shows, and a mapping's color wins over a threshold's.
+
+When two fit the same value, the first in the list wins; drag them into the order you want. With ranges from 0 to 80 and from 80 to 95, a reading of 80 is in the first.
+
+### Follow a monitor
+
+A number can look fine while the thing it measures is down. Pick a monitor under **Monitor Status**, in the settings of a value or a chart, and the widget says so while that monitor isn't operational. A value shows the monitor's status, such as "Offline", in the status's color, with the number beside it. A chart shows the status beside its title, and keeps its lines. Once the monitor recovers, the widget goes back by itself at its next refresh.
+
+A viewer who can't see the monitor sees the widget without the status.
+
 ## Text, clock and HTML
 
 These widgets need no data source.
@@ -207,11 +225,13 @@ Use them for one page that mixes the state of your infrastructure with the telem
 
 ### Network Map
 
-Your network sites drawn on the world map, each pinned at its own latitude and longitude and colored by the monitor status rolled up onto it. Sites close together share a marker with the count printed inside it; a marker that stands for exactly one site opens that site when you click it.
+Your network sites drawn on the world map, each pinned at its own latitude and longitude and colored by how it is. Sites close together share a marker with the count printed inside it. Point at a marker to read how each of its sites is, the worst first. Click it to open its site or, when it stands for several, to pick one from the list of them. On a public dashboard a marker says the same and opens no page.
 
-The map frames itself to the sites it drew — an estate inside one country fills the frame with that country, one spread across continents opens on the world. There are no zoom or pan controls: a dashboard tile is a picture, and the Network Map page under Network is where you walk the hierarchy.
+A marker is red when a site in it is offline, amber when none is offline but one is degraded, green when every site in it that has a status is operational, and gray when none of them has a status yet. A site with no status yet never changes the color of a marker: point at the marker to read how many of its sites have none. The key under the map names the colors, and the (i) at its end says when a marker takes each one.
 
-Above the map it prints how many sites are down, because a two-pixel red dot among two hundred green ones is not something anyone reads at dashboard distance. Below it, a coverage line says what the map is not showing: sites with no coordinates, and whether the row cap was hit.
+The map frames itself to the sites it drew — an estate inside one country fills the frame with that country, one spread across continents opens on the world. Close enough, it also draws the borders of states and provinces. There are no zoom or pan controls: a dashboard tile is a picture, and the Network Map page under Network is where you zoom in and walk the hierarchy.
+
+Above the map it says how many sites are offline and how many are degraded, because a two-pixel red dot among two hundred green ones is not something anyone reads at dashboard distance. Below it, a coverage line says what the map is not showing: sites with no coordinates, and whether the row cap was hit.
 
 **Settings**: title, map or list view, maximum sites drawn, whether to print site names, and filters by site type and by status. Site names come off automatically when the map gets too busy for them to be readable; the tooltip still names every marker.
 
@@ -232,7 +252,7 @@ The figures are in the currency Costs shows them in: the one most of your accoun
 
 ## External data sources
 
-The External Data Sources group draws a **Chart**, a **Value**, a **Gauge** or a **Table** from a system that OneUptime does not own: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch or any REST API. You connect the system once, then write each widget's query in that system's own language. [External Data Sources](/docs/dashboards/data-sources) shows how.
+The External Data Sources group draws a **Chart**, a **Value**, a **Gauge** or a **Table** from a system that OneUptime does not own: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch or any REST API. You connect the system once, then write each widget's query in that system's own language. [External Data Sources](/docs/dashboards/data-sources) shows how. A value and a table take [value mappings](#value-mappings) too, and a value and a chart can [follow a monitor](#follow-a-monitor).
 
 ## Sorting lists and tables
 
@@ -267,6 +287,8 @@ A [public dashboard](/docs/dashboards/sharing) draws most widgets for its visito
 
 - **Log Chart**, **Trace Chart**, **Trace Table**, **Security Events**, **Security Events Flow**, **Funnel**, **User Retention** and **Cloud Cost** say in their place that they are not available on public dashboards.
 - The External Data Sources widgets show their data when they read **This project's metrics (PromQL)**, never their queries. A widget on an external data source is left out of a public dashboard altogether.
+- A widget that [follows a monitor](#follow-a-monitor) shows visitors the status's name and color while the monitor isn't operational, and nothing else about the monitor.
+- A column hidden in a table of the External Data Sources group is never sent to visitors, even when the table is sorted by it.
 
 ## When a widget can't be shown
 

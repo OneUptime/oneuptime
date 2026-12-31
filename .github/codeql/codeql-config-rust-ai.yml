@@ -1,0 +1,52 @@
+# CodeQL Rust part: the AI agent with its tools and evaluations, MCP, runbooks,
+# the sandbox for people's own scripts, and the agent and runner that work on
+# people's own machines.
+#
+# All of the Rust code in one job outgrew the runner's memory (#22122), so it
+# is split by crate. .github/workflows/codeql.yml says how the parts are cut,
+# and what that costs.
+#
+# Sets only paths and paths-ignore so the default query suite, threat model and
+# overlay analysis stay unchanged.
+
+paths:
+  # Shared: every part reads these, because a part without one of them finds
+  # less and stays green. SHARED_RUST_CRATES in
+  # Tests/Ops/CodeQlWorkflow.test.js says what CodeQL would not see.
+  - rust/crates/ou-auth
+  - rust/crates/ou-base-api
+  - rust/crates/ou-config
+  - rust/crates/ou-crypto
+  - rust/crates/ou-db-ch
+  - rust/crates/ou-db-pg
+  - rust/crates/ou-http-kit
+  - rust/crates/ou-jobs
+  - rust/crates/ou-markdown
+  - rust/crates/ou-model-hooks
+  - rust/crates/ou-runtime
+  - rust/crates/ou-security
+  - rust/crates/ou-sqlx
+  - rust/crates/ou-wire
+  # This part's own.
+  - rust/bins/oneuptime-agent
+  - rust/bins/oneuptime-runner
+  - rust/crates/ou-agent
+  - rust/crates/ou-ai
+  - rust/crates/ou-ai-eval
+  - rust/crates/ou-code-host
+  - rust/crates/ou-command-redaction
+  - rust/crates/ou-js-engine
+  - rust/crates/ou-js-step-sandbox
+  - rust/crates/ou-js-values
+  - rust/crates/ou-kubectl-policy
+  - rust/crates/ou-mcp
+  - rust/crates/ou-resource-policy
+  - rust/crates/ou-runbook
+  - rust/crates/ou-sandbox
+
+paths-ignore:
+  - packages/Common/Static/Vendor
+  # Test code, which does not ship.
+  - rust/crates/*/tests
+  - rust/bins/*/tests
+  - ee/Rust/*/tests

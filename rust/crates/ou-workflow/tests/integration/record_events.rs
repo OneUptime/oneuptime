@@ -228,10 +228,10 @@ async fn run_logs(pool: &PgPool, project: &str) -> Fallible<Vec<RunLog>> {
     let mut logs = Vec::new();
     for (id, workflow_id, status, text, is_test_run, can_run_again, kept) in rows {
         let trigger_values = match kept {
-            Some(cipher) => Some(serde_json::from_str(&ou_crypto::decrypt(
-                &cipher,
-                ENCRYPTION_SECRET,
-            )?)?),
+            Some(cipher) => Some(serde_json::from_str(
+                &ou_crypto::decrypt_strict(&cipher, ENCRYPTION_SECRET)
+                    .ok_or("not encrypted with this secret")?,
+            )?),
             None => None,
         };
         logs.push(RunLog {
@@ -512,10 +512,10 @@ async fn an_update_starts_the_workflows_watching_what_it_wrote() -> TestResult {
     Ok(())
 }
 
-/// What an update writes to an encrypted or hashed column reaches the run as the row stores
-/// it - with the salt written beside a hashed one - never as it was given.
+/// What an update writes to an encrypted column reaches the run as the row stores it, and to a
+/// hashed one as asterisks beside its salt: never as it was given, and never a password's hash.
 #[tokio::test]
-async fn an_updates_secret_columns_reach_the_run_as_the_row_stores_them() -> TestResult {
+async fn an_updates_secret_columns_reach_the_run_without_their_secrets() -> TestResult {
     let Some(app) = App::start(PgAuthSettings::default()).await? else {
         return Ok(());
     };
@@ -594,7 +594,7 @@ async fn an_updates_secret_columns_reach_the_run_as_the_row_stores_them() -> Tes
         run_of(&logs, &on_user)?,
         &json!({ "data": { "_id": private_user.to_string(), "miscData": {
             "updatedFields": {
-                "password": { "_type": "HashedString", "value": hash },
+                "password": { "_type": "HashedString", "value": "********" },
                 "passwordSalt": salt
             }
         } } }),
@@ -604,7 +604,7 @@ async fn an_updates_secret_columns_reach_the_run_as_the_row_stores_them() -> Tes
         &json!({ "data": { "_id": status_page.to_string(), "miscData": {
             "updatedFields": {
                 "embeddedOverallStatusToken": cipher,
-                "masterPassword": { "_type": "HashedString", "value": master_hash }
+                "masterPassword": { "_type": "HashedString", "value": "********" }
             }
         } } }),
     )?;
@@ -615,8 +615,9 @@ async fn an_updates_secret_columns_reach_the_run_as_the_row_stores_them() -> Tes
             .map(|job| &job.payload)
             .collect::<Vec<_>>(),
     )?;
-    for given in [password, master, token] {
-        assert!(!queued.contains(given));
+    // Neither what was given nor the hash of a password, which a run's log would show.
+    for secret in [password, master, token, hash.as_str(), master_hash.as_str()] {
+        assert!(!queued.contains(secret));
     }
     Ok(())
 }

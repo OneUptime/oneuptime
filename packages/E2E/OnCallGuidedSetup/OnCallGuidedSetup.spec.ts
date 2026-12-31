@@ -29,13 +29,16 @@ import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
  * not reachable yet (#7150), and the summary's order a page reaches each
  * person (#7154). And the two people the first step speaks to differently:
  * a member who may not turn SMS and calls on, and a self-hosted server's
- * master admin with no Twilio.
+ * master admin with no Twilio. And, on a server that adds people to teams
+ * without an invitation (#14611), what Invite by email and the Users page's
+ * Invite User say.
  */
 
 const PORT: string = process.env["ON_CALL_GUIDED_SETUP_FIXTURE_PORT"] || "4852";
 const ORIGIN: string = `http://127.0.0.1:${PORT}`;
 const PROJECT: string = "10000000-0000-4000-8000-000000006831";
 const SETUP: string = `/dashboard/${PROJECT}/on-call-duty/setup`;
+const USERS: string = `/dashboard/${PROJECT}/users`;
 const NOW: Date = new Date("2026-11-11T10:00:00.000Z");
 // Where the Dashboard keeps the reader's language (DashboardLanguage.ts).
 const LANGUAGE_KEY: string = "oneuptimeLang";
@@ -366,6 +369,70 @@ for (const width of [1280, 390]) {
       words("fa", "Set up SMS and calls"),
     );
     await look(page, each, "admin-without-twilio-reach");
+  });
+}
+
+/*
+ * A self-hosted server whose master admin has people added to a team
+ * without an invitation (#14611). Nobody has anything to accept: Invite by
+ * email says that they join, its button adds them, and the Users page's
+ * Invite User, which keeps its name, says it too.
+ */
+for (const each of [
+  { lang: "en", theme: "light", width: 1280 },
+  { lang: "de", theme: "light", width: 390 },
+  { lang: "fa", theme: "dark", width: 390 },
+] as Array<Look>) {
+  test(`people join without an invitation, ${nameOf(each)}: Invite by email and Invite User say so`, async ({
+    page,
+  }: {
+    page: Page;
+  }) => {
+    await open(page, each, "?seed=phones&join=on");
+    await page.getByTestId("on-call-setup-reach-continue").click();
+    await expect(step(page, "who_else")).toHaveAttribute("data-state", "open");
+
+    await page.getByTestId("on-call-setup-invite-open").click();
+    await expect(
+      page.getByTestId("on-call-setup-invite-description"),
+    ).toHaveText(
+      words(
+        each.lang,
+        "They join this project at once, get an email that says so, and are added here. A page reaches them once they set up how they are reached.",
+      ),
+    );
+    await expect(page.getByTestId("on-call-setup-invite-send")).toHaveText(
+      words(each.lang, "Add"),
+    );
+    await page.getByTestId("on-call-setup-invite-email").fill(INVITED);
+    await look(page, each, "join-invite-by-email");
+    await page.getByTestId("on-call-setup-invite-send").click();
+
+    const joined: Locator = page.getByTestId("on-call-setup-invited");
+
+    await expect(joined).toContainText(INVITED);
+    for (const part of words(
+      each.lang,
+      "{{email}} joined the project and is added here.",
+    ).split("{{email}}")) {
+      await expect(joined).toContainText(part.trim());
+    }
+    await look(page, each, "join-invited-by-email");
+
+    await page.goto(`${ORIGIN}${USERS}`);
+    await button(page, each.lang, "Invite User").first().click();
+
+    const dialog: Locator = page.getByRole("dialog");
+
+    await expect(dialog).toContainText(
+      words(
+        each.lang,
+        "Enter one or more email addresses separated by commas or newlines. They join the selected team at once, and get an email that says so.",
+      ),
+    );
+    // The team it starts with is picked once the project's teams are read.
+    await expect(dialog.getByRole("button", { name: "Members" })).toBeVisible();
+    await look(page, each, "join-invite-user");
   });
 }
 

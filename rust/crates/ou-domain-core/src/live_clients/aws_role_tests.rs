@@ -308,7 +308,7 @@ async fn a_check_that_says_nothing_of_the_role_signs_nobody_in() -> TestResult {
 
     // Nobody is there to ask.
     let mut connection = Connection::new(Trust::Project).await?;
-    let nobody = TcpListener::bind("127.0.0.1:0").await?.local_addr()?;
+    let nobody = ou_runtime::testing::address_of_its_own()?;
     let base = std::mem::replace(&mut connection.base, format!("http://{nobody}"));
     let server = connection.a_server()?;
     let refused = connection.read(&server).await.err().unwrap_or_default();

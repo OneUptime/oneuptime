@@ -598,14 +598,20 @@ async fn clickhouse_client_with_env_applies_insert_settings() -> TestResult {
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let captured = tokio::spawn(async move {
-        let (mut tcp, _) = listener.accept().await?;
-        let mut buf = vec![0_u8; 4096];
-        let n = tcp.read(&mut buf).await?;
-        let req = String::from_utf8_lossy(&buf[..n]).to_string();
-        let _ = tcp
-            .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            .await;
-        Ok::<String, std::io::Error>(req)
+        let mut requests = Vec::new();
+        // Asked how many shards its cluster has, ClickHouse says one, and then it takes the insert.
+        for answer in ["{\"shards\":1}\n", ""] {
+            let (mut tcp, _) = listener.accept().await?;
+            let mut buf = vec![0_u8; 4096];
+            let n = tcp.read(&mut buf).await?;
+            requests.push(String::from_utf8_lossy(&buf[..n]).to_string());
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+            let _ = tcp.write_all(answer.as_bytes()).await;
+        }
+        Ok::<Vec<String>, std::io::Error>(requests)
     });
 
     let env = EnvSource::from_pairs([
@@ -619,7 +625,7 @@ async fn clickhouse_client_with_env_applies_insert_settings() -> TestResult {
             username: "default".into(),
             password: String::new(),
             database: "oneuptime".into(),
-            cluster: String::new(),
+            cluster: "prod".into(),
             sharding_key: None,
             tls: None,
         },
@@ -628,8 +634,18 @@ async fn clickhouse_client_with_env_applies_insert_settings() -> TestResult {
     client
         .insert_json_each_row_bytes("LogItemV3", br#"{"body":"hi"}"#)
         .await?;
-    let req = tokio::time::timeout(Duration::from_secs(5), captured).await???;
-    let first_line = req.lines().next().unwrap_or_default();
+    let requests = tokio::time::timeout(Duration::from_secs(5), captured).await???;
+    let mut first_lines = requests
+        .iter()
+        .map(|request| request.lines().next().unwrap_or_default());
+    let question = first_lines.next().unwrap_or_default();
+    assert!(question.contains("=prod"), "{question}");
+    let first_line = first_lines.next().unwrap_or_default();
+    // With one shard, rows go straight into the table that keeps them.
+    assert!(
+        first_line.contains("INSERT+INTO+LogItemV3Local+FORMAT"),
+        "{first_line}"
+    );
     assert!(
         first_line.contains("async_insert=1"),
         "expected async_insert=1 in ClickHouse request line: {first_line}"

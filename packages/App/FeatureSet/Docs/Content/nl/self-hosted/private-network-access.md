@@ -12,7 +12,7 @@ Deze pagina legt uit hoe u dat bewust en beperkt toestaat. Drie schakelaars bepa
 | --- | --- | --- |
 | Workflows, projectwebhooks, gebruikerswebhooks voor de dienst | De omgeving van de **API-server** | Privéadressen geweigerd |
 | Gegevensbronnen, LLM-providers, SMTP-servers, OIDC-discovery en andere verbindingen | De omgeving van de **API-server** | Privéadressen toegestaan |
-| **Monitors** van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code en Synthetische monitor | De eigen omgeving van de **sonde** | Privéadressen geweigerd |
+| **Monitoren** van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code en Synthetische monitor | De eigen omgeving van de **sonde** | Privéadressen geweigerd |
 
 ```mermaid title="Drie schakelaars, elk voor een eigen soort verbinding"
 flowchart LR
@@ -22,7 +22,7 @@ flowchart LR
         Outbound["Gegevensbronnen,<br/>LLM-providers,<br/>SMTP en andere<br/>verbindingen"]
     end
     subgraph Probe["Elke sonde"]
-        Monitors["Monitors van het<br/>type API, Website,<br/>Externe statuspagina,<br/>Aangepaste JavaScript-code<br/>en Synthetische monitor"]
+        Monitors["Monitoren van het<br/>type API, Website,<br/>Externe statuspagina,<br/>Aangepaste JavaScript-code<br/>en Synthetische monitor"]
     end
     Private["Uw privénetwerk"]
     Webhooks -->|"standaard uit"| Private
@@ -30,12 +30,12 @@ flowchart LR
     Monitors -->|"standaard uit"| Private
 ```
 
-Netwerkeigen monitortypen zoals Ping, Port, SSL-certificaat, DNS, DNSSEC, SNMP / Netwerkapparaat, SQL-query, Databasegezondheid en Network Path gebruiken hun eigen transport. De instelling op deze pagina regelt de verzoeken die willekeurige antwoordinhoud naar een project terugsturen: monitors van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code en Synthetische monitor, zowel de browser van een synthetische monitor als de HTTP-verzoeken van zijn script.
+Netwerkeigen monitortypen zoals Ping, Port, SSL-certificaat, DNS, DNSSEC, SNMP / Netwerkapparaat, SQL-query, Databasegezondheid en Network Path gebruiken hun eigen transport. De instelling op deze pagina regelt de verzoeken die willekeurige antwoordinhoud naar een project terugsturen: monitoren van het type API, Website, Externe statuspagina, Aangepaste JavaScript-code en Synthetische monitor, zowel de browser van een synthetische monitor als de HTTP-verzoeken van zijn script.
 
 :::cards
 - [Webhooks en workflows](#webhooks-en-workflows): Laat een webhook in uw netwerk posten.
 - [Andere uitgaande verbindingen](#andere-uitgaande-verbindingen): Gegevensbronnen, LLM-providers en mailservers.
-- [Sondes en monitors](#sondes-en-monitors): Laat een sonde privésites controleren.
+- [Sondes en monitoren](#sondes-en-monitoren): Laat een sonde privésites controleren.
 - [Controleren of het werkt](#controleren-of-het-werkt): Lees welke schakelaar een weigering noemt.
 :::
 
@@ -46,7 +46,7 @@ Geblokkeerde doelen vallen in twee niveaus.
 | Niveau | Bereiken | Kan het worden toegestaan? |
 | --- | --- | --- |
 | **Privé** | RFC-1918 (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`), CGNAT (`100.64.0.0/10`), IPv6 unique-local (`fc00::/7`) en site-local (`fec0::/10`) | Ja |
-| **Verboden** | Loopback (`127.0.0.0/8`, `::1`), het niet-gespecificeerde adres, link-local (`169.254.0.0/16`, `fe80::/10`), multicast, gereserveerd, broadcast, en de namen `localhost` en `metadata.google.internal` | Alleen door de exacte host of CIDR in de allowlist voor webhooks te noemen. Nooit voor monitors. |
+| **Verboden** | Loopback (`127.0.0.0/8`, `::1`), het niet-gespecificeerde adres, link-local (`169.254.0.0/16`, `fe80::/10`), multicast, gereserveerd, broadcast, en de namen `localhost` en `metadata.google.internal` | Alleen door de exacte host of CIDR in de allowlist voor webhooks te noemen. Nooit voor monitoren. |
 
 Het cloudmetadata-eindpunt `169.254.169.254` zit niet voor niets in het verboden niveau. Op een cloud-VM geeft het de IAM-inloggegevens van de instantie aan alles wat vanaf de machine een HTTP-verzoek kan doen, dus geen algemene instelling zal het ooit openen.
 
@@ -59,10 +59,11 @@ Deze bestemmingen vallen eronder, omdat het doel een URL is die een geauthentice
 - **API**-componenten in workflows (GET / POST / PUT / PATCH / DELETE)
 - De **Mattermost**-component in workflows
 - HTTP-verzoeken van de workflowcomponent **Custom JavaScript**
-- Webhookmeldingen van projecten (incidenten, waarschuwingen, monitors, dienst, gepland onderhoud, gebeurtenissen van statuspagina's)
+- Webhookmeldingen van projecten (incidenten, waarschuwingen, monitoren, dienst, gepland onderhoud, gebeurtenissen van statuspagina's)
 - **Gebruikerswebhooks** voor de dienst
+- Pushservers van telefoons die hun oproepen via [UnifiedPush](/docs/self-hosted/push-notifications#push-zonder-internettoegang-met-unifiedpush) krijgen
 - Webhook-abonnees van statuspagina's die uw team toevoegt, vanuit het dashboard, met een API-sleutel of door een workflow
-- Form **On Submit** webhooks
+- Webhooks op de pagina **Bij verzenden** van een formulier
 
 **Niet** gedekt, en dat blijft zo: **webhook-abonnees die zich op een statuspagina aanmelden**. Elke bezoeker van een openbare statuspagina kan er een aanmelden, dus die bestemming versoepelen zou iedereen op internet uw server in uw privénetwerk laten POSTen. Hun webhooks bereiken alleen openbare adressen, ook nadat iemand van uw team er een heeft bewerkt. Dit is niet instelbaar.
 
@@ -193,13 +194,13 @@ ssl:
 ```
 :::
 
-Bij Docker Compose staat het bestand op de server, en koppelt Docker Compose het in elke container die de code van OneUptime draait: zie [Uw eigen certificeringsinstantie vertrouwen](/docs/installation/docker-compose#uw-eigen-certificeringsinstantie-vertrouwen). Voer `npm start` uit nadat u het hebt ingesteld. Bij Kubernetes koppelt de chart de ConfigMap, of het Secret dat `existingSecret` noemt, in elke pod die de code van OneUptime draait, de globale Runner en de sondes inbegrepen. `pem` neemt in plaats daarvan de certificaten zelf: zie [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in de referentie van de chart. Hoe dan ook vertrouwt OneUptime uw certificeringsinstanties naast de openbare, en de browsers van synthetische monitors ook.
+Bij Docker Compose staat het bestand op de server, en koppelt Docker Compose het in elke container die de code van OneUptime draait: zie [Uw eigen certificeringsinstantie vertrouwen](/docs/installation/docker-compose#uw-eigen-certificeringsinstantie-vertrouwen). Voer `npm start` uit nadat u het hebt ingesteld. Bij Kubernetes koppelt de chart de ConfigMap, of het Secret dat `existingSecret` noemt, in elke pod die de code van OneUptime draait, de globale Runner en de sondes inbegrepen. `pem` neemt in plaats daarvan de certificaten zelf: zie [Trust your own certificate authority](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#trust-your-own-certificate-authority) in de referentie van de chart. Hoe dan ook vertrouwt OneUptime uw certificeringsinstanties naast de openbare, en de browsers van synthetische monitoren ook.
 
 `NODE_EXTRA_CA_CERTS` in `config.env` bereikt geen enkele container. Certificaatcontroles uitzetten, met `NODE_TLS_REJECT_UNAUTHORIZED=0` of `ssl.skipVerification` van de chart, laat iedereen op het netwerk lezen en wijzigen wat OneUptime verstuurt. **OneUptime-gezondheid** in het Admin-dashboard markeert dat, en noemt de instelling hierboven voor uw installatie.
 
-## Sondes en monitors
+## Sondes en monitoren
 
-Vijf monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina**, **Aangepaste JavaScript-code** en **Synthetische monitor**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitors van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox; de browser van een synthetische monitor en de HTTP-verzoeken van zijn script gaan allemaal via een proxy op de sonde die het beleid toepast op elke pagina, elk verzoek, elke WebSocket en elke omleiding, en die alleen verbinding maakt met het adres dat hij heeft gecontroleerd; een navigatie die hij weigert, mislukt met de reden als fout van het script, en wordt genoemd in het log van de uitvoering.
+Vijf monitortypen zijn betrokken: **API**, **Website**, **Externe statuspagina**, **Aangepaste JavaScript-code** en **Synthetische monitor**. Op een standaardsonde kunnen ze openbare HTTP(S)-doelen bereiken, maar ze weigeren privéadresruimte. Monitoren van het type API, Website en Externe statuspagina valideren en pinnen DNS-resultaten voor elke verbinding en valideren elke omleiding opnieuw; Aangepaste JavaScript-code past hetzelfde adresbeleid toe in de brug van zijn sandbox; de browser van een synthetische monitor en de HTTP-verzoeken van zijn script gaan allemaal via een proxy op de sonde die het beleid toepast op elke pagina, elk verzoek, elke WebSocket en elke omleiding, en die alleen verbinding maakt met het adres dat hij heeft gecontroleerd; een navigatie die hij weigert, mislukt met de reden als fout van het script, en wordt genoemd in het log van de uitvoering.
 
 De schakelaar wordt gelezen door het **sondeproces uit zijn eigen omgeving**, niet uit die van de API-server, en elke sonde leest hem: de sondes die met Docker Compose worden meegeleverd, de sondes die de Helm-chart uitrolt en elke [eigen sonde](/docs/probe/custom-probe) die u zelf draait. Wie een sonde uitrolt, beheert de omgeving ervan en weet welk netwerk die sonde kan zien – een eigen sonde is meestal een andere machine, vaak beheerd door iemand anders, en hij leest nooit de configuratie van de API-server.
 
@@ -222,7 +223,7 @@ probes:
 
 Op een eigen sonde stelt u `PROBE_ALLOW_PRIVATE_NETWORK_MONITORS=true` in de eigen omgeving van die sonde in en start u hem opnieuw. De waarde moet precies `true` zijn; al het andere, zoals `TRUE` of `1`, laat de schakelaar uit, en de sonde zegt dat in een waarschuwing bij het opstarten, ongeacht de waarde van `LOG_LEVEL`.
 
-De meegeleverde sondes zijn **globale sondes**: ze registreren zich met de `REGISTER_PROBE_KEY` van de instantie, en elk project op de instantie kan ze kiezen. De schakelaar aanzetten voor een meegeleverde sonde laat dus monitors uit **elk project op de instantie** via die sonde privéadressen bereiken. Dat is meestal wat een installatie voor één team wil. Waar projecten dat bereik niet mogen delen – gescheiden teams of klanten die u host –, laat u hem uit op de meegeleverde sondes en rolt u in plaats daarvan in elk netwerk een privé- (eigen) sonde uit, alleen daar aangezet.
+De meegeleverde sondes zijn **globale sondes**: ze registreren zich met de `REGISTER_PROBE_KEY` van de instantie, en elk project op de instantie kan ze kiezen. De schakelaar aanzetten voor een meegeleverde sonde laat dus monitoren uit **elk project op de instantie** via die sonde privéadressen bereiken. Dat is meestal wat een installatie voor één team wil. Waar projecten dat bereik niet mogen delen – gescheiden teams of klanten die u host –, laat u hem uit op de meegeleverde sondes en rolt u in plaats daarvan in elk netwerk een privé- (eigen) sonde uit, alleen daar aangezet.
 
 Er is één uitzondering. Een sonde die zich registreert met `REGISTER_PROBE_KEY` en `BILLING_ENABLED=true` in zijn eigen omgeving heeft – een globale sonde van het gehoste product met open aanmelding, waar iedereen zich kan aanmelden en alle projecten de globale sondes delen – blijft ook met de schakelaar aan alleen openbaar, en logt bij het opstarten een waarschuwing dat hij hem negeert. De sondes die met Docker Compose en de Helm-chart worden meegeleverd, krijgen de `BILLING_ENABLED` van de instantie automatisch; geef hem aan elke andere `REGISTER_PROBE_KEY`-sonde die u voor zo'n instantie draait. Een sonde kan op geen andere manier weten dat hij globaal is, dus een globale sonde die in het Admin-dashboard is aangemaakt en met `PROBE_ID` en `PROBE_KEY` draait, volgt de schakelaar net als een privésonde: zet hem daar niet aan als projecten het netwerk van die sonde niet mogen delen. Een privésonde volgt de schakelaar op elke instantie.
 
@@ -233,7 +234,7 @@ Aanzetten opent loopback, link-local en het cloudmetadata-eindpunt **niet**. Die
 > [!WARNING]
 > Laat hem uit op sondes die u namens andere mensen beheert.
 
-Achter een uitgaande proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) stuurt een sonde de HTTP-verzoeken van haar monitoren via die proxy, behalve naar de hosts die haar `NO_PROXY` noemt, en een proxy buiten uw netwerk kan een privéadres meestal niet bereiken. Zet die hosts in de `NO_PROXY` van de sonde zoals u ze voor de server opsomt: op naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. Een bereik geldt voor een monitor waarvan de URL een adres in dat bereik bevat, niet voor een hostnaam die naar zo'n adres verwijst. Elke monitor op de sonde leest de lijst op dezelfde manier: zie [Verbinden via een proxy](/docs/probe/custom-probe#verbinden-via-een-proxy). De verzoeken van Custom Code-monitors gaan rechtstreeks, zonder de proxy.
+Achter een uitgaande proxy (`HTTPS_PROXY_URL`, `HTTP_PROXY_URL`) stuurt een sonde de HTTP-verzoeken van haar monitoren via die proxy, behalve naar de hosts die haar `NO_PROXY` noemt, en een proxy buiten uw netwerk kan een privéadres meestal niet bereiken. Zet die hosts in de `NO_PROXY` van de sonde zoals u ze voor de server opsomt: op naam, met een achtervoegsel zoals `.corp.example` of met een adresbereik zoals `10.0.0.0/8`. Een bereik geldt voor een monitor waarvan de URL een adres in dat bereik bevat, niet voor een hostnaam die naar zo'n adres verwijst. Elke monitor op de sonde leest de lijst op dezelfde manier: zie [Verbinden via een proxy](/docs/probe/custom-probe#verbinden-via-een-proxy). De verzoeken van Custom Code-monitoren gaan rechtstreeks, zonder de proxy.
 
 ## Controleren of het werkt
 

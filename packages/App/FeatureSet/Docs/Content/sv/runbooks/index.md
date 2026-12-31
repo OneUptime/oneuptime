@@ -8,7 +8,7 @@ Ett runbook är en återanvändbar responsprocedur: en ordnad lista med manuella
 - [Köra ett runbook](/docs/runbooks/running): Starta en körning, slutför och godkänn dess steg, avbryt den.
 - [Runbook-utlösare](/docs/runbooks/triggers): Kör ett runbook enligt ett schema, eller från ett annat verktyg via dess webhook-URL.
 - [Runbook-variabler](/docs/runbooks/variables): De värdar, nycklar, lösenord och kubeconfigs som dina steg använder via namnet.
-- [Runbook-agenter](/docs/runbooks/agents): Installera den Runner som kör dina skript i din egen infrastruktur.
+- [Runners](/docs/runbooks/agents): Installera den Runner som kör dina skript i din egen infrastruktur.
 :::
 
 ## Så körs ett runbook
@@ -49,7 +49,7 @@ Orden som används i hela OneUptime finns samlade på sidan [Ordlista](/docs/int
 | **Runbook-regel** | En regel som automatiskt kopplar ett eller flera runbooks till incidenter, larm eller underhållshändelser som uppfyller dess villkor: deras monitorer, allvarlighetsgrad, etiketter, monitoretiketter, titel eller beskrivning. |
 | **Körning** | En körning av ett runbook. Skapas när en regel utlöses, när någon klickar på **Kör Runbook** på en händelse eller när någon klickar på **Kör nu** på själva runbooket. Den innehåller en ögonblicksbild av stegen och varje stegs status och output. |
 | **Ögonblicksbild** | Den frysta kopian av runbookets steg som ligger på varje körning. Du kan redigera runbooket senare utan att skriva om historiken för tidigare körningar. |
-| **Runner** | En liten agent som du kör på en värd i din egen infrastruktur. Den kör de JavaScript-, Bash-, SSH- och kubectl-steg som pekar på den. Kallas även en runbook-agent. En global Runner, en av dem som OneUptime kör för alla projekt, kör de JavaScript-steg som inte nämner någon, om inte projektet har en standard-Runner. |
+| **Runner** | En liten agent som du kör på en värd i din egen infrastruktur. Den kör de JavaScript-, Bash-, SSH- och kubectl-steg som pekar på den. Kallades tidigare en runbook-agent. En global Runner, en av dem som OneUptime kör för alla projekt, kör de JavaScript-steg som inte nämner någon, om inte projektet har en standard-Runner. |
 | **Variabel** | Ett värde som steg använder via namnet, till exempel en värd eller en URL: `{{global.variables.NAME}}` för ett av projektets, som varje runbook kan använda, eller `{{local.variables.NAME}}` för ett av runbookens egna. |
 | **Hemlighet** | En variabel vars värde är krypterat i vila, aldrig visas igen och döljs i det som stegen skriver ut, till exempel en SSH-nyckel, ett lösenord, en kubeconfig eller en API-token. Lämnas bara ut till de Runners som du låter använda den; globala Runners får den bara om du låter dem. |
 
@@ -97,7 +97,7 @@ Runbooks finns under **Produkter**, i gruppen **Instrumentpaneler och automatise
 | Ett runbooks **Ägare** | Lägg till de personer och team som ansvarar för det. |
 | Ett runbooks **Inställningar** | Stäng av **Kör det här runbooket** utan att ta bort runbooket. |
 | **Runbooks → Körningar** | Alla körningar av alla runbooks i projektet. |
-| **Runbooks → Runbook-agenter** | Installera de [Runners](/docs/runbooks/agents) som dina runbook-steg körs på. |
+| **Runbooks → Runners** | Installera de [Runners](/docs/runbooks/agents) som dina runbook-steg körs på. |
 | **Runbooks → Inställningar** | Hantera under **Globala variabler** de variabler som varje runbook kan [använda](/docs/runbooks/variables), samt de **Ägarregler** och **Etikettregler** som lägger till ägare och etiketter på nya runbooks. **Granskningsloggar för regler** visar vem som skapade, ändrade eller tog bort de reglerna och varje produkts runbook-regler, och när. |
 | **Incidenter / Larm / Schemalagt underhåll → Regler → Runbook-regler** | Skapa de regler som startar runbooks automatiskt. |
 | En incident, ett larm eller en underhållshändelse → **Runbooks** | Se de körningar som är kopplade till den och klicka på **Kör Runbook** för att starta en. |
@@ -173,7 +173,7 @@ Körningen stannar kvar på incidentens sida **Runbooks**. När du skriver postm
 
 :::cards
 - [Skriva ett runbook](/docs/runbooks/authoring): Skapa ditt första runbook och dess steg.
-- [Runbook-agenter](/docs/runbooks/agents): Installera en Runner innan du skriver ett Bash-, SSH- eller kubectl-steg.
+- [Runners](/docs/runbooks/agents): Installera en Runner innan du skriver ett Bash-, SSH- eller kubectl-steg.
 - [Runbook-regler](/docs/runbooks/rules): Starta runbooks automatiskt när incidenter skapas.
 - [Runbook-konfiguration & säkerhet](/docs/runbooks/configuration): Gränser, tidsgränser, behörigheter och härdning.
 :::

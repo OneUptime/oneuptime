@@ -26,13 +26,13 @@ flowchart TB
     groups --> agg["Tellen, of een numeriek attribuut aggregeren"]
     agg --> points["Eén metriekpunt per reeks"]
     points --> explorer["Metriekverkenner en dashboards"]
-    points --> monitor["Metrics-monitors"]
+    points --> monitor["Metrics-monitoren"]
 ```
 
 - **Eén punt per minuut, per reeks.** Logboeken worden op hun tijdstempel in buckets van 1 minuut gegroepeerd. Elke bucket levert één punt op voor elke afzonderlijke combinatie van waarden van de groeperingsattributen.
 - **Berekend 30 seconden nadat de minuut voorbij is.** Door die korte wachttijd komen logboeken die iets te laat binnenkomen toch nog in hun minuut terecht. Een logboek dat later binnenkomt, wordt niet geteld.
 - **Geen gaten, geen dubbeltellingen.** Elke regel onthoudt de laatste minuut die hij schreef (in de regellijst getoond als **Berekend tot**). Na een herstart van de worker of andere uitval haalt hij de gemiste minuten in, tot 60 minuten terug, en schrijft hij dezelfde minuut nooit twee keer.
-- **Een telling zonder groepering heeft nooit gaten.** Een minuut zonder overeenkomende logboeken wordt geschreven als `0`. Elke andere regel schrijft niets voor een minuut zonder iets om te aggregeren, zodat grafieken en monitors geen gegevens zien in plaats van een verzonnen nul.
+- **Een telling zonder groepering heeft nooit gaten.** Een minuut zonder overeenkomende logboeken wordt geschreven als `0`. Elke andere regel schrijft niets voor een minuut zonder iets om te aggregeren, zodat grafieken en monitoren geen gegevens zien in plaats van een verzonnen nul.
 - **Geschreven zoals elke andere afgeleide metriek.** De punten zijn Gauge-datapunten met de **Naam uitvoermetriek** van de regel, ze dragen de groeperingsattributen en `oneuptime.derived.log_rule_id` (de ID van de regel) en volgen dezelfde bewaartermijn als de punten van de opnameregels voor metrieken en traces: 15 dagen.
 
 Een wijziging aan de definitie van een regel geldt vanaf de volgende minuut die hij schrijft; al geschreven punten worden niet herschreven. Een regel uitschakelen stopt hem; weer ingeschakeld haalt hij de minuten in die hij uitgeschakeld heeft gemist, tot dezelfde 60 minuten.
@@ -73,7 +73,7 @@ De regel onderaan de editor zegt wat de regel zal schrijven, bijvoorbeeld `avg(l
 
 Een regel kan op hoogstens 10 attributen en 100 telemetrieservices filteren.
 
-Two recording rules of a project cannot have the same output metric name, also when the other one reads metrics or traces: the name is refused where a rule is saved or turned on, with the rule that has it. Rules that shared a name before this was checked keep running, and their numbers mix in every chart. A notice above the rules list names them, so that you can give each one a name of its own.
+Twee opnameregels van een project kunnen niet dezelfde naam voor hun uitvoermetriek hebben, ook niet als de andere metrieken of traces leest: de naam wordt geweigerd waar een regel wordt opgeslagen of ingeschakeld, en de weigering noemt de regel die hem al heeft. Regels die een naam deelden voordat dit werd gecontroleerd, blijven draaien, en hun getallen lopen in elke grafiek door elkaar. Een melding boven de regellijst noemt ze, zodat u elke regel een eigen naam kunt geven.
 
 ### Aggregaties
 

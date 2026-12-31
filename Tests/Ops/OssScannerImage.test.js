@@ -532,9 +532,9 @@ describe("the image is built on the versions the repository runs", () => {
     }
   });
 
-  test("the final stage is the BrowserRunner image's Node base", () => {
+  test("the final stage is the image the BrowserRunner is built on, which has Node", () => {
     const final = FROMS[FROMS.length - 1];
-    const browserRunnerFrom = /^FROM\s+(?<image>\S+)\s+AS\s+base\s*$/m.exec(
+    const browserRunnerFrom = /^FROM\s+(?<image>\S+)\s+AS\s+build\s*$/m.exec(
       read(BROWSER_RUNNER_TEMPLATE),
     );
 
@@ -1038,8 +1038,10 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
   test("the BrowserRunner's browsers are installed where, and as, the BrowserRunner image installs them", () => {
     const browserRunner = read(BROWSER_RUNNER_TEMPLATE);
     const browsersPath = /^ENV PLAYWRIGHT_BROWSERS_PATH=(\S+)$/m;
+    // With npx here; the BrowserRunner image has none and starts
+    // Playwright's own command file with node.
     const browsers =
-      /npx playwright install --with-deps ([a-z ]+?)\s*(?:\\|&&|\))/;
+      /playwright(?:\/cli\.js)? install ([a-z -]+?)\s*(?:\\|&&|\))/;
 
     expect(browsersPath.exec(DOCKERFILE_TEXT)[1]).toBe(
       browsersPath.exec(browserRunner)[1],
@@ -1049,10 +1051,10 @@ describe("the settings the image, its scripts, CI and the Probe image share", ()
     );
   });
 
-  test("the tools the Probe's monitors run are installed, as in the Probe image", () => {
+  test("the tools the Probe starts are installed, as in the Probe image", () => {
     const probe = read("rust/Dockerfile.probe");
 
-    for (const tool of ["iputils-ping", "dnsutils", "traceroute"]) {
+    for (const tool of ["iputils-ping", "traceroute", "tcpdump"]) {
       expect(probe).toContain(tool);
       expect(DOCKERFILE_TEXT).toContain(tool);
     }

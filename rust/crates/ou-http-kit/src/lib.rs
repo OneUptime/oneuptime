@@ -1,6 +1,7 @@
 //! Shared SSRF-safe HTTP client, proxy routing, retry/backoff, webhook HMAC
 //! signing/verification and AWS Signature Version 4 kit (`ou-http-kit`).
 
+mod aws_partition;
 pub mod aws_sigv4;
 mod body_budget;
 pub mod client;
@@ -27,6 +28,7 @@ mod user_agent;
 pub mod webhook;
 mod webhook_allowlist;
 
+pub use aws_partition::{aws_home_region, aws_partition, is_aws_role_arn};
 pub use aws_sigv4::{sign_aws_request, AwsSignInput};
 pub use body_budget::{BodyBudget, BodyMemory};
 pub use client::{
@@ -42,7 +44,9 @@ pub use cluster_key::{
     post_internal_with_cluster_key_for_answer, ClusterKeyError, InternalServiceClient,
     CLUSTER_KEY_HEADER, SHIPPED_SECRET_FALLBACK, SHIPPED_SECRET_PLACEHOLDER_MARK,
 };
-pub use connect::{connect_in_turn, connect_to_one_of, connecting_within, Hosts};
+pub use connect::{
+    connect_from_a_port_of_its_own, connect_in_turn, connect_to_one_of, connecting_within, Hosts,
+};
 pub use database_answers::{behind_a_port, AnswerSize, CountedAnswers};
 pub use decompression::{
     decompress_bounded, has_supported_encoding, parse_content_encodings, ChunkControl,
@@ -59,7 +63,8 @@ pub use header_texts::{
 };
 pub use metrics::MeasuredRequestExt;
 pub use ou_connect::{
-    given_up_after, in_nodes_order, most_telling, NotConnected, TunnelRefused, Unreached,
+    given_up_after, got_no_answer, in_nodes_order, look_up, most_telling, NotConnected,
+    TunnelRefused, Unreached,
 };
 pub use outbound_target::OutboundTarget;
 pub use proxy::{
@@ -842,9 +847,7 @@ mod tests {
         ));
         tokio::time::timeout(Duration::from_secs(20), raw_task).await???;
         // Transport error against a closed port
-        let closed_listener = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_port = closed_listener.local_addr()?.port();
-        drop(closed_listener);
+        let closed_port = ou_runtime::testing::port_of_its_own()?;
         let transport_err = send_pinned_request(
             &policy,
             &retry,
@@ -1011,9 +1014,7 @@ mod tests {
         assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
 
         // Transport error on closed port
-        let closed = TcpListener::bind("127.0.0.1:0").await?;
-        let closed_addr = closed.local_addr()?;
-        drop(closed);
+        let closed_addr = ou_runtime::testing::address_of_its_own()?;
         assert!(matches!(
             post_internal_with_cluster_key(
                 &format!("http://{closed_addr}/ok"),

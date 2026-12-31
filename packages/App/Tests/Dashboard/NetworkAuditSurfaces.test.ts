@@ -309,7 +309,7 @@ describe("a page with nothing on it draws nothing it cannot fill", () => {
 
     expect(card).not.toContain('"No unit rollup yet"');
     expect(card).toContain(
-      '"Nothing reporting yet: no devices or sites in it."',
+      '"Nothing reporting yet: no devices, monitors or sites in it."',
     );
   });
 });

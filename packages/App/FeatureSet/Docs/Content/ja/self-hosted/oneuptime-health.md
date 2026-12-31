@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime はすでにテレメトリの挿入をまとめています。まとまりをより大きく、より少なくします: `config.env` で `TELEMETRY_FANIN_MAX_WAIT_MS` を引き上げ、`TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` を下げてから、`npm start` を実行します。それでもマージが遅れる場合は、サーバーに CPU を増やします。
+OneUptime はすでにテレメトリの挿入をまとめています。まとまりをより大きく、より少なくします: `config.env` で `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` を設定してから、`npm start` を実行します。挿入は 1 つずつ順に行われ、それぞれがその間に届いた分を含み、新しいテレメトリは 1、2 秒遅れて表示されます。それでもマージが遅れる場合は、サーバーに CPU を増やします。
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime はすでにテレメトリの挿入をまとめています。まとまりをより大きく、より少なくします: `app.telemetryFanInMaxWaitMs` を引き上げ、`app.telemetryFanInMaxConcurrentInserts` を下げます (`worker.enabled` の場合は `worker` の下の同じ値も)。`clickhouse.resources` で ClickHouse に CPU を増やします。その後 `helm upgrade` を実行します。
+OneUptime はすでにテレメトリの挿入をまとめています。テレメトリを受け取るポッドが 1 つだけの場合は、まとまりをより大きく、より少なくします: `app.telemetryFanInMaxConcurrentInserts` を `1` に設定します (`worker.enabled` の場合は `worker` の下の同じ値も)。挿入は 1 つずつ順に行われ、それぞれがその間に届いた分を含み、新しいテレメトリは 1、2 秒遅れて表示されます。このようなポッドが複数ある場合は `4` のままにします: ClickHouse がそれらの挿入を自分でまとめるため、値を下げるとパーツがかえって増えることがあります。`clickhouse.resources` で ClickHouse に CPU を増やします。その後 `helm upgrade` を実行します。
 :::
 
 ### ClickHouseディスク
@@ -827,7 +827,7 @@ Helm の values で `probes.<name>.monitorFetchLimit` を引き上げ (たとえ
 
 プローブがネイティブの ICMP ping を送れないため、ping モニターは代替手段に切り替わるか失敗します。プローブには `NET_RAW` ケーパビリティ、またはそのユーザーを含む `net.ipv4.ping_group_range` が必要です。
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+[プローブが ping するために必要なもの](/docs/probe/custom-probe#プローブが-ping-するために必要なもの) を参照してください。
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime のプローブ `probe-1` と `probe-2` には `NET_RAW` が与えら�
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-チャートはそのプローブに `NET_RAW` を与え、ポッドの sysctl `net.ipv4.ping_group_range` を `0 2147483647` に設定します。そのため、ポリシーがケーパビリティを外す環境でも ping を送れます。それでもプローブが ping を送れない場合は、Helm の値の `probes.<name>.podSecurityContext.sysctls` にこの sysctl を追加してください。そこに設定したリストはチャートのリストに置き換わります。
+チャートはプローブのポッドの sysctl `net.ipv4.ping_group_range` を `0 2147483647` に設定します。そのため、`NET_RAW` ケーパビリティがなくても ping を送れます。それでもプローブが ping を送れない場合は、Helm の値の `probes.<name>.podSecurityContext.sysctls` にこの sysctl を追加してください。そこに設定したリストはチャートのリストに置き換わります。
 :::
 
 ### プローブ シンセティックブラウザ
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 チャートは各プローブの Pod で `browser-runner` を動かします。Pod にこのコンテナーがない場合、Helm の values で `probes.<name>.browserRunner.enabled` が `false` になっています。`true` に設定してから `helm upgrade` を実行します。自分で動かしているプローブには、それ専用のものが必要です。[合成モニターを実行する](/docs/probe/custom-probe#合成モニターを実行する) を参照してください。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 より古いプローブは、自分でブラウザーを実行します。プローブを更新するか、Chromium と 512 MiB 以上の `/dev/shm` を用意してください。
 
 ### プローブレプリカのヘルス
 
@@ -919,7 +919,7 @@ timedatectl status
 プローブのポッドはそのノードの時計を使います。プローブの時計をアプリの時計と比べます:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 グローバルプローブがインターネットに到達した後、到達できなくなりました。プローブは起動時と、その後十分ごとに、自身のプロキシ設定を通して HTTPS でよく知られたサイトに問い合わせますが、検出結果が示す時刻以降、どれにも到達していません。再び到達するまで、公開アドレスへのチェックで失敗した結果を保留するため、そのモニターはそれぞれインシデントを開く代わりに状態を保ちます。プライベートアドレスへのチェックは引き続き報告します。**モニターをテスト** の実行が保留されることはありません。プローブからインターネットへの経路を復旧してください: ファイアウォールのルール、プロキシ (`HTTP_PROXY`、`HTTPS_PROXY`)、DNS リゾルバー、NAT ゲートウェイです。起動以降一度もそれらのサイトに到達していないプローブはエアギャップ環境にあるとみなされ、失敗したチェックをこれまでどおり報告します。自分で動かすプローブは、`PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` でそれらをすべて報告します。
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+グローバルプローブがオフラインの間も、公開アドレスへのチェックの失敗を保留せずすべて報告させるには、Docker Compose では `config.env` に `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`probe-2` では `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）を設定して `npm start` を実行し、Kubernetes では Helm の値に `probes.<name>.holdResultsWhenOffline: false` を設定して `helm upgrade` を実行します。意図的にインターネットから切り離したネットワークでは、同じ場所で `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` または `probes.<name>.internetAccessCheckEnabled: false` を設定し、この確認そのものをオフにします。プローブはこれらのサイトのどれにも問い合わせなくなり、この検出結果はそのプローブには表示されません。
 
 プローブのログには、いつ、なぜ接続を失ったか、そしていつ再びインターネットに到達したかが示されます:
 
@@ -1364,7 +1364,7 @@ OneUptime は自身を内側から確認するため、再起動を繰り返す�
 
 ### ホストまたはクラスターから見たもの
 
-各検出結果は、doctor が見つけたものとその直し方を示します。それぞれを詳しく見るには doctor を実行します:
+各検出結果は、doctor が見つけたものとその直し方を示します。実行できなかったチェックは、その下に理由と対処方法とともに示します。doctor が何も確認できなかったときは、それ自体が検出結果になり、理由と必要なものを示します。それぞれを詳しく見るには doctor を実行します:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ CronJob の直近の実行を確認し、そのログを読みます:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+失敗した Job は、その理由をログに書きます。OneUptime のインストール中やアップグレード中に、まだ準備ができていないと分かった実行はエラーなしで終わり、次の実行がもう一度確認します。Kubernetes は、失敗した Job を終了から 1 日後に削除します。
 
 止めるには、Helm の values で `doctor.schedule.enabled` を `false` に設定して `helm upgrade` を実行します。OneUptime のヘルスは、最後のレポートから 7 日後に、そのレポートを待つのをやめます。
 :::

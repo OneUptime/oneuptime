@@ -13,8 +13,10 @@
 //!    `OwnerNotificationDelivery` row each ([`plan`]);
 //! 2. each of them is told once, by email, SMS, call, push and WhatsApp ([`tell`]);
 //! 3. once nobody is left to tell, one feed item on the record says so, naming everyone told
-//!    and, on a record just created, those its on-call page reached. The monitor, status page
-//!    and incident role notifications write none, as Node's did not.
+//!    and, on a record just created, those its on-call page reached, and whoever it did not
+//!    reach, with why ([`super::owner_notifications::whom_it_reached`]). One that told nobody
+//!    says that ([`is_said_of_nobody`]). The monitor, status page and incident role
+//!    notifications write none, as Node's did not.
 //!
 //! A run that stopped part way leaves rows still to tell or a feed item still to write: the
 //! next run of the job takes them up ([`resume`]), tells exactly those owners and writes the
@@ -33,6 +35,9 @@ use crate::executors::owner_event_words::{
     announcement_recipients, in_batch_order, member_columns, prepare, prepare_announcement,
     prepare_batch, BatchMember, Prepared,
 };
+use crate::executors::owner_notifications::whom_it_reached::{
+    self, details, is_on_by_default, linked, not_reached, Names, OwnerRow,
+};
 use crate::executors::owner_notifications::{
     load_user_locale_prefs, owners_reached_by_on_call_page, resolve_resource_owners,
     start_telling_owner, DeliveryRowParams, Settled, UserLocalePrefs, OWNERS_TOLD_AT_ONCE,
@@ -42,8 +47,8 @@ use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::notices_on_their_way;
 use crate::owner_dispatch::{owner_delivery_left_alone_since, OwnerNotificationKind};
 use crate::owner_words::{
-    feed_created, feed_members_added, feed_note_posted, feed_notified_line, feed_person_name,
-    feed_reached_by_page, feed_state_changed, OwnerPush, RecordNoun,
+    feed_created, feed_members_added, feed_note_posted, feed_state_changed, NotReached, OwnerPush,
+    Reached, RecordNoun,
 };
 use crate::user_notifications::{
     NotificationAbout, NotificationChannelsScope, SendUserNotificationRequest,
@@ -53,10 +58,7 @@ use chrono::{DateTime, Utc};
 use futures::future::{join_all, ready};
 use futures::{stream, StreamExt};
 use ou_markdown::{FeedMarkdown, MarkdownArg, MarkdownText};
-use ou_model_hooks::feed::{
-    create_feed_item, user_markdown, FeedItem, FeedTable, FEED_NOBODY_NAMED,
-};
-use ou_model_hooks::DashboardUrl;
+use ou_model_hooks::feed::{create_feed_item, FeedItem, FeedTable};
 use ou_notifications::email_templates::EmailEnvelope;
 use ou_runtime::job_failures::one_failed;
 use ou_runtime::job_places::WaitsOutside;
@@ -68,11 +70,6 @@ use uuid::Uuid;
 /// How many notifications a stopped run left one run takes up, at most
 /// (`OwnerNotificationDeliveries.TAKEN_UP_PER_RUN_AT_MOST`).
 const TAKEN_UP_PER_RUN_AT_MOST: i64 = 100;
-
-/// How long telling an owner may take. A mail server that does not answer is asked three times,
-/// for a minute each, and whoever still says "Sending" after this was left by a server that
-/// stopped.
-const TOLD_WITHIN_MINUTES: i64 = 10;
 
 /// `OwnerNotificationFeedEventType.OwnerNotificationSent`.
 const OWNER_NOTIFICATION_SENT: &str = "OwnerNotificationSent";
@@ -144,68 +141,10 @@ impl Notice {
     }
 }
 
-/// One owner of a notification, as its row says.
-#[derive(Debug, Clone)]
-struct OwnerRow {
-    user_id: Uuid,
-    is_project_owner: bool,
-    status: String,
-    feed_status: Option<String>,
-    attempted_at: Option<DateTime<Utc>>,
-}
-
-impl OwnerRow {
-    fn is(&self, status: &str) -> bool {
-        self.status == status
-    }
-
-    fn feed_is_pending(&self) -> bool {
-        self.feed_status.as_deref() == Some("Pending")
-    }
-
-    /// Whether nothing went to them: every method of theirs failed, or none is switched on.
-    fn was_sent_nothing(&self) -> bool {
-        self.is("Failed") || self.is("Sent") && self.feed_status.as_deref() == Some("NotWritten")
-    }
-
-    /// Whether they are still to be told, by a later run or by the one that tells them now.
-    fn is_still_told(&self, now: DateTime<Utc>) -> bool {
-        let given_up_since = now - chrono::Duration::minutes(TOLD_WITHIN_MINUTES);
-        self.is("Pending")
-            || self.is("Sending") && self.attempted_at.is_some_and(|at| at > given_up_since)
-    }
-}
-
 /// The rows of `notice`, in the order they were written.
 async fn rows_of(pool: &PgPool, notice: &Notice) -> Result<Vec<OwnerRow>, sqlx::Error> {
-    let rows = sqlx::query(
-        r#"SELECT "userId", "isProjectOwner", "status", "feedStatus", "attemptedAt"
-           FROM "OwnerNotificationDelivery"
-           WHERE "kind" = $1 AND "eventId" = $2 AND "occurrence" = $3 AND "projectId" = $4
-             AND "deletedAt" IS NULL
-           ORDER BY "createdAt" ASC, "_id" ASC"#,
-    )
-    .bind(notice.kind.as_str())
-    .bind(notice.event_id)
-    .bind(notice.occurrence)
-    .bind(notice.project_id)
-    .fetch_all(pool)
-    .await?;
-    let mut owners = Vec::with_capacity(rows.len());
-    for row in rows {
-        owners.push(OwnerRow {
-            user_id: row.try_get("userId")?,
-            is_project_owner: row
-                .try_get::<Option<bool>, _>("isProjectOwner")?
-                .unwrap_or(false),
-            status: row
-                .try_get::<Option<String>, _>("status")?
-                .unwrap_or_default(),
-            feed_status: row.try_get("feedStatus")?,
-            attempted_at: row.try_get("attemptedAt")?,
-        });
-    }
-    Ok(owners)
+    let Notice { kind, event_id, .. } = *notice;
+    whom_it_reached::rows_of(pool, kind, notice.project_id, event_id, notice.occurrence).await
 }
 
 /// Writes down whom `notice` is to tell (`OwnerNotificationDeliveries.plan`): a row each, to be
@@ -395,6 +334,15 @@ impl Says {
             Self::ByOwner { owners, otherwise } => owners.get(&user_id).or(otherwise.as_deref()),
         }
     }
+
+    /// The notification setting it is sent by; none when it says nothing to anybody.
+    fn event_type(&self) -> Option<&'static str> {
+        let words = match self {
+            Self::Same(words) => Some(&**words),
+            Self::ByOwner { owners, otherwise } => owners.values().next().or(otherwise.as_deref()),
+        };
+        words.map(|words| words.event_type)
+    }
 }
 
 /// What a notification's feed item says (`OwnerNotificationFeedText`).
@@ -411,16 +359,18 @@ pub(crate) enum Sentence {
 }
 
 impl Sentence {
-    fn say(&self, is_project_owners: bool) -> String {
+    fn say(&self, is_project_owners: bool, reached: Reached) -> String {
         match self {
-            Self::Created(noun) => feed_created(*noun, is_project_owners),
+            Self::Created(noun) => feed_created(*noun, is_project_owners, reached),
             Self::StateChanged(noun, state) => {
-                feed_state_changed(*noun, Some(state), is_project_owners)
+                feed_state_changed(*noun, Some(state), is_project_owners, reached)
             }
             Self::NotePosted(noun, is_private) => {
-                feed_note_posted(*is_private, Some(*noun), is_project_owners)
+                feed_note_posted(*is_private, Some(*noun), is_project_owners, reached)
             }
-            Self::MembersAdded(noun, count) => feed_members_added(noun, *count, is_project_owners),
+            Self::MembersAdded(noun, count) => {
+                feed_members_added(noun, *count, is_project_owners, reached)
+            }
         }
     }
 }
@@ -473,10 +423,7 @@ pub(crate) async fn tell(
     let left_alone_since = owner_delivery_left_alone_since(now);
     let to_tell: Vec<Uuid> = rows
         .iter()
-        .filter(|row| {
-            row.is("Pending")
-                && (!resumed || row.attempted_at.is_none_or(|at| at <= left_alone_since))
-        })
+        .filter(|row| row.is_to_tell() && (!resumed || row.is_left_alone_since(left_alone_since)))
         .map(|row| row.user_id)
         .collect();
     let notifications = &UserNotificationService::from_executor_deps(deps);
@@ -507,23 +454,28 @@ pub(crate) async fn tell(
         .collect()
         .await;
     let (deps, notice) = (deps.clone(), *notice);
-    let (feed, left_out) = (prepared.feed.clone(), left_out.to_vec());
+    let feed = prepared.feed.clone().zip(prepared.says.event_type());
+    let left_out = left_out.to_vec();
     notices_on_their_way::start(async move {
-        join_all(settled).outside().await;
-        settle_feed(&deps, &notice, feed.as_ref(), &left_out, now).await;
+        let has_settled = !join_all(settled).outside().await.is_empty();
+        settle_feed(&deps, &notice, feed, &left_out, has_settled, now).await;
     });
     Ok(())
 }
 
 /// Writes `notice`'s feed item once nobody is left to tell (`isFeedItemToWrite`), naming
-/// everyone a message went to whose feed item is still to write, and says so on its rows
-/// (`feedItemWritten`). A notification that told nobody, or writes no feed item, has its rows
-/// say none is written. Never fails: what goes wrong is logged.
+/// everyone a message went to whose feed item is still to write and, with why, whoever none
+/// went to, and says so on its rows (`feedItemWritten`). One that reached nobody says that when
+/// this run was the one that settled it (`has_settled`), so that it is said once
+/// ([`is_said_of_nobody`]). A notification that has nothing to say, or writes no feed item, has
+/// its rows say none is written. `feed`: the item, and the setting the notification is sent by.
+/// Never fails: what goes wrong is logged.
 async fn settle_feed(
     deps: &ExecutorDeps,
     notice: &Notice,
-    feed: Option<&FeedOf>,
+    feed: Option<(FeedOf, &'static str)>,
     left_out: &[Uuid],
+    has_settled: bool,
     now: DateTime<Utc>,
 ) {
     let pool = &deps.pool;
@@ -540,20 +492,24 @@ async fn settle_feed(
         }
     };
     // Whoever tells the last of them writes the feed item.
-    if rows.iter().any(|row| row.is_still_told(now)) || !rows.iter().any(OwnerRow::feed_is_pending)
-    {
+    if rows.iter().any(|row| row.is_still_told(now)) {
         return;
     }
     let told: Vec<Uuid> = rows
         .iter()
-        .filter(|row| row.is("Sent") && row.feed_is_pending())
+        .filter(|row| row.is_told_unsaid())
         .map(|row| row.user_id)
         .collect();
-    let Some(feed) = feed.filter(|_| !told.is_empty()) else {
-        settle_feed_status(pool, notice, false, now).await;
+    // An owner the on-call page reached knows of it; whether a stopped run reached one of whom it
+    // left nothing is not known.
+    let has_told_nobody =
+        has_settled && left_out.is_empty() && rows.iter().all(OwnerRow::was_sent_nothing);
+    let Some((feed, event_type)) = feed.filter(|_| !told.is_empty() || has_told_nobody) else {
+        if rows.iter().any(OwnerRow::is_feed_pending) {
+            settle_feed_status(pool, notice, false, now).await;
+        }
         return;
     };
-    let is_project_owners = rows.iter().all(|row| row.is_project_owner);
     // Of those left out, none a run wrote down to be told: they are told as planned.
     let planned: HashSet<Uuid> = rows
         .iter()
@@ -565,24 +521,24 @@ async fn settle_feed(
         .copied()
         .filter(|user_id| !planned.contains(user_id))
         .collect();
-    let mut more = String::new();
-    for line in named(deps, notice, &feed.naming, &told).await {
-        more.push_str(&feed_notified_line(&line));
-    }
-    if !left_out.is_empty() {
-        let names = people(pool, &left_out).await;
-        let people: Vec<MarkdownText> = left_out
-            .iter()
-            .map(|user_id| person_name(&names, *user_id))
-            .collect();
-        more.push_str(&feed_reached_by_page(&people));
-    }
+    let mut not_told = not_reached(pool, notice.project_id, event_type, &rows).await;
+    not_told.retain(|(user_id, _)| !left_out.contains(user_id));
+    let reached = if told.is_empty() {
+        if !is_said_of_nobody(&feed.sentence, event_type, &not_told) {
+            return;
+        }
+        Reached::nobody(not_told.iter().map(|(_, why)| *why))
+    } else {
+        Reached::Owners
+    };
+    let is_project_owners = rows.iter().all(|row| row.is_project_owner);
+    let named = named(deps, notice, &feed.naming, &told).await;
     let item = FeedItem {
         record_id: notice.resource_id.to_string(),
         project_id: notice.project_id.to_string(),
         event_type: OWNER_NOTIFICATION_SENT.to_string(),
-        feed_info_in_markdown: feed.sentence.say(is_project_owners),
-        more_information_in_markdown: Some(more).filter(|more| !more.is_empty()),
+        feed_info_in_markdown: feed.sentence.say(is_project_owners, reached),
+        more_information_in_markdown: details(pool, &named, &left_out, &not_told).await,
         display_color: Some(feed.color.to_string()),
         ..FeedItem::default()
     };
@@ -592,6 +548,23 @@ async fn settle_feed(
     settle_feed_status(pool, notice, written, now).await;
 }
 
+/// Whether the feed says that a notification reached nobody, `not_told` being each owner and why:
+/// where that is not what they chose. Whoever has a channel on for it, and was not reached by it,
+/// did not choose that; nor may the others know that its owners turned off what owners are told
+/// of by default. What is off until somebody turns it on, such as a note, tells nobody in most
+/// projects, and whoever turned off each alert that joins an episode asked to hear less.
+fn is_said_of_nobody(
+    sentence: &Sentence,
+    event_type: &str,
+    not_told: &[(Uuid, NotReached)],
+) -> bool {
+    let is_their_choice = not_told
+        .iter()
+        .all(|(_, why)| *why == NotReached::TurnedOff);
+    !is_their_choice
+        || is_on_by_default(event_type) && !matches!(sentence, Sentence::MembersAdded(..))
+}
+
 /// The owners told, each as the feed item names them, in order.
 async fn named(
     deps: &ExecutorDeps,
@@ -599,65 +572,21 @@ async fn named(
     naming: &Naming,
     told: &[Uuid],
 ) -> Vec<MarkdownText> {
-    match naming {
-        Naming::Person | Naming::ToldOf(_) => {
-            let names = people(&deps.pool, told).await;
-            told.iter()
-                .map(|user_id| {
-                    let person = person_name(&names, *user_id);
-                    match naming {
-                        Naming::ToldOf(what) => FeedMarkdown::template(
-                            &["", ", told of ", ""],
-                            &[MarkdownArg::Markdown(&person), MarkdownArg::Text(what)],
-                        ),
-                        _ => person,
-                    }
-                })
-                .collect()
-        }
-        Naming::Linked => {
-            let dashboard = DashboardUrl::from_env(&deps.env);
-            let project = notice.project_id.to_string();
-            let mut lines = Vec::with_capacity(told.len());
-            for user_id in told {
-                lines.push(
-                    user_markdown(
-                        &deps.service,
-                        &dashboard,
-                        &user_id.to_string(),
-                        Some(&project),
-                    )
-                    .await
-                    .unwrap_or_else(|_| {
-                        FeedMarkdown::template(&["", ""], &[MarkdownArg::Text(FEED_NOBODY_NAMED)])
-                    }),
-                );
-            }
-            lines
-        }
+    if *naming == Naming::Linked {
+        return linked(deps, notice.project_id, told).await;
     }
-}
-
-/// The names and addresses of `users`.
-async fn people(pool: &PgPool, users: &[Uuid]) -> HashMap<Uuid, (Option<String>, Option<String>)> {
-    let rows: Vec<(Uuid, Option<String>, Option<String>)> = sqlx::query_as(
-        r#"SELECT "_id", "name"::text, "email"::text FROM "User" WHERE "_id" = ANY($1)"#,
-    )
-    .bind(users)
-    .fetch_all(pool)
-    .await
-    .unwrap_or_default();
-    rows.into_iter()
-        .map(|(id, name, email)| (id, (name, email)))
-        .collect()
-}
-
-fn person_name(
-    names: &HashMap<Uuid, (Option<String>, Option<String>)>,
-    user_id: Uuid,
-) -> MarkdownText {
-    let (name, email) = names.get(&user_id).cloned().unwrap_or_default();
-    feed_person_name(name.as_deref(), email.as_deref())
+    let names = Names::read(&deps.pool, told).await;
+    let name = |user_id: &Uuid| {
+        let person = names.of(*user_id);
+        match naming {
+            Naming::ToldOf(what) => FeedMarkdown::template(
+                &["", ", told of ", ""],
+                &[MarkdownArg::Markdown(&person), MarkdownArg::Text(what)],
+            ),
+            _ => person,
+        }
+    };
+    told.iter().map(name).collect()
 }
 
 /// Says on `notice`'s rows whether its feed item was written (`settleFeedItem`).
@@ -795,9 +724,16 @@ pub(crate) async fn resume(
             event_id: row.try_get("eventId").map_err(failed)?,
             occurrence: row.try_get("occurrence").map_err(failed)?,
         };
-        match prepare(deps, &notice).await {
-            Ok(Some(prepared)) => {
-                tell(deps, &notice, &prepared, &[], true, now).await?;
+        let prepared = match prepare(deps, &notice).await {
+            Ok(Some(prepared)) => left_out_of(&deps.pool, &notice)
+                .await
+                .map(|left_out| Some((prepared, left_out))),
+            Ok(None) => Ok(None),
+            Err(error) => Err(error),
+        };
+        match prepared {
+            Ok(Some((prepared, left_out))) => {
+                tell(deps, &notice, &prepared, &left_out, true, now).await?;
                 taken_up = taken_up.saturating_add(1);
             }
             Ok(None) => give_up(&deps.pool, &notice, now).await,
@@ -1369,6 +1305,50 @@ async fn person_named(
     Ok(person.flatten())
 }
 
+/// Those of `owners` whom the on-call page of `notice`'s record reached already, whom `job`
+/// leaves out (`OwnersReachedByAPage`).
+async fn reached_by_page(
+    pool: &PgPool,
+    job: &EventJob,
+    notice: &Notice,
+    owners: &[Uuid],
+) -> Vec<Uuid> {
+    let Some(column) = job.paged_by else {
+        return Vec::new();
+    };
+    let paged =
+        owners_reached_by_on_call_page(pool, notice.project_id, column, notice.resource_id).await;
+    owners
+        .iter()
+        .copied()
+        .filter(|user| paged.contains(user))
+        .collect()
+}
+
+/// Whom the run that `notice` was left by did not tell, as the on-call page of its record had
+/// reached them, read again.
+async fn left_out_of(pool: &PgPool, notice: &Notice) -> Result<Vec<Uuid>, sqlx::Error> {
+    let of_kind = |job: &&EventJob| job.sources.iter().any(|source| source.kind == notice.kind);
+    let Some(job) = EVENT_JOBS.iter().find(of_kind) else {
+        return Ok(Vec::new());
+    };
+    let (Tells::OwnersOf(owners_of), Some(_)) = (job.tells, job.paged_by) else {
+        return Ok(Vec::new());
+    };
+    let (owners, _) = resolve_resource_owners(
+        pool,
+        notice.project_id,
+        owners_of.users,
+        owners_of.teams,
+        owners_of.column,
+        notice.resource_id,
+        true,
+    )
+    .await?;
+    let owners = owners_in_order(pool, owners_of, notice.resource_id, owners).await;
+    Ok(reached_by_page(pool, job, notice, &owners).await)
+}
+
 /// Runs `job`: each row due, those it tells planned, the row taken, then they are told, as Node
 /// did. Whoever cannot be told now is told by a later run ([`resume`]).
 async fn run_event_job(
@@ -1425,19 +1405,7 @@ async fn run_event_job(
                     (person.into_iter().collect(), false)
                 }
             };
-            let left_out: Vec<Uuid> = match job.paged_by {
-                Some(column) => {
-                    let paged =
-                        owners_reached_by_on_call_page(pool, row.project_id, column, row.record_id)
-                            .await;
-                    owners
-                        .iter()
-                        .copied()
-                        .filter(|user| paged.contains(user))
-                        .collect()
-                }
-                None => Vec::new(),
-            };
+            let left_out = reached_by_page(pool, job, &notice, &owners).await;
             let to_tell: Vec<Uuid> = owners
                 .iter()
                 .copied()

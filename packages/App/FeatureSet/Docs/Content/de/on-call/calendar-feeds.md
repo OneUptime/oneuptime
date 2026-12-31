@@ -1,6 +1,6 @@
 # Kalender-Feeds
 
-Kalender-Feeds bringen Ihre Bereitschaftsschichten in den Kalender, den Sie ohnehin täglich nutzen. OneUptime veröffentlicht für jede Person, jeden Plan und jedes Projekt einen geheimen iCalendar-Link (`.ics`); Google Kalender, Outlook, Apple Kalender, Thunderbird und jede andere App, die einen Kalender per URL abonnieren kann, ruft diesen Link regelmäßig ab und zeigt pro Schicht einen Termin. Es wird nichts installiert und kein Konto verbunden: Der Link ist die gesamte Integration.
+Kalender-Feeds bringen Ihre Bereitschaftsschichten in den Kalender, den Sie ohnehin täglich nutzen. OneUptime veröffentlicht für jede Person, jeden Bereitschaftsplan und jedes Projekt einen geheimen iCalendar-Link (`.ics`); Google Kalender, Outlook, Apple Kalender, Thunderbird und jede andere App, die einen Kalender per URL abonnieren kann, ruft diesen Link regelmäßig ab und zeigt pro Schicht einen Termin. Es wird nichts installiert und kein Konto verbunden: Der Link ist die gesamte Integration.
 
 ```mermaid title="Kalender-Apps rufen einen geheimen Link ab, manche von ihren eigenen Servern"
 flowchart TB
@@ -10,7 +10,7 @@ flowchart TB
         schedule["Plan-Feed"]
         project["Projekt-Feed"]
     end
-    shifts["Pläne, Rotationen<br/>und Vertretungen"] --> links
+    shifts["Bereitschaftspläne, Rotationen<br/>und Vertretungen"] --> links
     links -->|"von ihren Servern abgerufen"| serverApps["Google Kalender, Outlook im Web"]
     links -->|"von Ihrem Gerät abgerufen"| deviceApps["Apple Kalender, Thunderbird, klassisches Outlook"]
 ```
@@ -20,11 +20,11 @@ flowchart TB
 
 ## Was Sie bekommen
 
-- Ein Termin pro Schicht mit dem Titel `On-call · <Schedule>` (mit angehängtem ` · <Policy>`, wenn der Plan genau einer Eskalationsrichtlinie zugeordnet ist) im persönlichen Feed und `<Name> · On-call · <Schedule>` in einem geteilten Feed. Die Beschreibung nennt, wer Bereitschaft hat, den Plan und seine Zeitzone, die Ebene, die Schicht in der Zeitzone des Plans, in UTC und in Ihrer Zeitzone, über welche Eskalationsrichtlinien Sie über diesen Plan alarmiert werden, sowie einen Link zum Plan im Dashboard.
+- Ein Termin pro Schicht mit dem Titel `On-call · <Schedule>` (mit angehängtem ` · <Policy>`, wenn der Bereitschaftsplan genau einer Eskalationsrichtlinie zugeordnet ist) im persönlichen Feed und `<Name> · On-call · <Schedule>` in einem geteilten Feed. Die Beschreibung nennt, wer Bereitschaft hat, den Plan und seine Zeitzone, die Ebene, die Schicht in der Zeitzone des Plans, in UTC und in Ihrer Zeitzone, über welche Eskalationsrichtlinien Sie über diesen Plan alarmiert werden, sowie einen Link zum Plan im Dashboard.
 - Vertretungen werden berücksichtigt. Wenn jemand für Sie einspringt, wandert der Termin zu dieser Person (`(covering for <Name>)` wird angehängt) und bleibt in Ihrer Kalender-App derselbe Termin, sodass er an Ort und Stelle aktualisiert statt dupliziert wird. Eine teilweise Vertretung teilt die Schicht in aneinander anschließende Termine.
 - Standardmäßig zwei Tage Rückschau und 90 Tage Vorschau. Sie können das auf 60 Tage zurück und 180 Tage voraus ausweiten; ein Feed, der 5.000 Termine überschreiten würde, wird gekürzt und weist in seiner Kalenderbeschreibung darauf hin.
 - Termine sind als frei markiert (`TRANSP:TRANSPARENT`), ein abonnierter Feed blockiert also nie Ihre Verfügbarkeit, und nichts ist als privat markiert, sodass ein geteilter Teamkalender allen, die ihn sehen, die Titel zeigt.
-- Zeiten werden in UTC gesendet und von Ihrer Kalender-App umgerechnet; die Beschreibung nennt die Uhrzeit in der Zeitzone des Plans und in Ihrer. Ihre eigene Zeitzone stellen Sie als **Zeitzone** in Ihrem **Benutzerprofil** ein (Ihr Bild oben rechts im Dashboard), die des Plans in der Karte **Zeitzone des Zeitplans** auf seiner Seite **Ebenen**. Ein Plan ohne Zeitzone wird in UTC berechnet, genau wie beim Alarmieren, und der Termin weist darauf hin.
+- Zeiten werden in UTC gesendet und von Ihrer Kalender-App umgerechnet; die Beschreibung nennt die Uhrzeit in der Zeitzone des Plans und in Ihrer. Ihre eigene Zeitzone stellen Sie als **Zeitzone** in Ihrem **Benutzerprofil** ein (Ihr Bild oben rechts im Dashboard), die des Plans in der Karte **Zeitzone des Bereitschaftsplans** auf seiner Seite **Ebenen**. Ein Plan ohne Zeitzone wird in UTC berechnet, genau wie beim Alarmieren, und der Termin weist darauf hin.
 
 Feste Zuweisungen — ein Benutzer oder ein Team, das direkt in einer Regel einer Eskalationsrichtlinie steht — haben keinen Anfang und kein Ende und erscheinen in keinem Feed. In OneUptime Cloud folgen Feeds demselben Tarif wie Bereitschaftspläne (Growth); ein Projekt unterhalb dieses Tarifs erhält einen leeren Kalender statt eines Fehlers.
 
@@ -32,8 +32,8 @@ Feste Zuweisungen — ein Benutzer oder ein Team, das direkt in einer Regel eine
 
 | Link | Wer ihn erstellt | Was er enthält | Wo |
 | --- | --- | --- | --- |
-| **Persönlicher Feed** | Jeder Benutzer, einer pro Projekt | Ihre Schichten in allen Plänen des Projekts, plus die Schichten, in denen Sie jemanden vertreten (optional) | **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed** |
-| **Plan-Feed** | Jeder, der den Plan bearbeiten darf; jeder mit Leserecht darf den Link kopieren | Die Schichten aller in einem Plan, optional mit Terminen für Abdeckungslücken | Die Seite des Plans, Karte **Diesen Dienstplan abonnieren** |
+| **Persönlicher Feed** | Jeder Benutzer, einer pro Projekt | Ihre Schichten in allen Bereitschaftsplänen des Projekts, plus die Schichten, in denen Sie jemanden vertreten (optional) | **Benutzereinstellungen** > **Profil und Kalender** > **Kalender-Feed** |
+| **Plan-Feed** | Jeder, der den Plan bearbeiten darf; jeder mit Leserecht darf den Link kopieren | Die Schichten aller in einem Plan, optional mit Terminen für Abdeckungslücken | Die Seite des Plans, Karte **Diesen Bereitschaftsplan abonnieren** |
 | **Projekt-Feed** | Jeder, der Bereitschaftspläne bearbeiten darf; jeder mit Leserecht darf den Link kopieren | Die Schichten aller in allen Plänen des Projekts, optional mit Terminen für Abdeckungslücken | **Bereitschaft** > **Kalender-Feeds** |
 
 Die Links sehen so aus:
@@ -74,7 +74,7 @@ Klicken Sie auf der Karte **Kalender-Feed-Einstellungen** auf **Einstellungen be
 
 | Einstellung | Was sie bewirkt |
 | --- | --- |
-| **Schichten einschließen, die ich für andere übernehme** | Standardmäßig an. Ergänzt die Schichten, die Ihnen eine Vertretung in Plänen gibt, deren Mitglied Sie sonst nicht sind. |
+| **Schichten einschließen, die ich für andere übernehme** | Standardmäßig an. Ergänzt die Schichten, die Ihnen eine Vertretung in Bereitschaftsplänen gibt, deren Mitglied Sie sonst nicht sind. |
 | **Tage vergangener Schichten** | Wie weit der Kalender zurückreicht (Standard 2, höchstens 60). |
 | **Tage im Voraus** | Wie weit der Kalender vorausreicht (Standard 90, zwischen 7 und 180). |
 
@@ -98,13 +98,13 @@ Der Rest steckt im Menü **⋯** der Karte. **Link neu erzeugen** und **Link lö
 
 ### Bevorstehende Schichten und Vertretung
 
-Die Seite listet außerdem Ihre **Bevorstehende Schichten** der nächsten 30 Tage in Ihrer Zeitzone und die weiter unten beschriebene Karte **Vor Schichten erinnern**. Direkt aufeinanderfolgende Schichten desselben Dienstplans und derselben Ebene stehen in einer Zeile, sodass ein Monat allein in einer täglichen Rotation als ein Zeitraum erscheint, und der Zeitraum, in dem Sie gerade Bereitschaft haben, steht oben. Jede Ihrer eigenen Zeilen hat einen Link **Vertretung finden**: Er öffnet die Benutzervertretungen im Projekt der Schicht mit einer neuen, für diese Zeile vorausgefüllten Vertretung, Sie als **Wer ist abwesend?** und ihre Zeiten als **Beginnt** und **Endet** (ab jetzt, falls sie schon begonnen hat; kürzen Sie sie dort, wenn Sie nur einen Teil brauchen), sodass nur noch **Wer vertritt?** fehlt. Die Vertretung leitet in dieser Zeit alle Ihre Alarmierungen aus jeder Bereitschaftsrichtlinie an die vertretende Person weiter; eine Schicht, die nur innerhalb einer Richtlinie existiert, wird stattdessen auf der Seite für Benutzervertretungen dieser Richtlinie vertreten. Eine Vertretung, die für jede Richtlinie gilt, braucht die Berechtigung für Vertretungen über das ganze Projekt: Ist Ihre Rolle auf einige Richtlinien beschränkt, öffnet **Vertretung finden** stattdessen die Seite für Benutzervertretungen der Richtlinie der Schicht, für die Sie Vertretungen anlegen dürfen, oder ein Menü dieser Richtlinien, wenn es mehrere sind, und ist nur dort gesperrt und sagt, warum, wo Sie für keine davon eine anlegen dürfen. Lassen Sie **Wer vertritt?** auf **Nächste Person in der Rotation**, werden Sie stattdessen übersprungen: Jede Ihrer Schichten geht an die nächste Person in der Rotation, die nicht abwesend ist. Eine Schicht, in der Sie selbst jemanden vertreten, hat kein **Vertretung finden**: Vertretungen verketten sich nicht, eine Vertretung der Vertretung würde also nichts ändern. Siehe [Benutzerüberschreibungen](/docs/on-call/user-overrides).
+Die Seite listet außerdem Ihre **Bevorstehende Schichten** der nächsten 30 Tage in Ihrer Zeitzone und die weiter unten beschriebene Karte **Vor Schichten erinnern**. Direkt aufeinanderfolgende Schichten desselben Bereitschaftsplans und derselben Ebene stehen in einer Zeile, sodass ein Monat allein in einer täglichen Rotation als ein Zeitraum erscheint, und der Zeitraum, in dem Sie gerade Bereitschaft haben, steht oben. Jede Ihrer eigenen Zeilen hat einen Link **Vertretung finden**: Er öffnet die Seite **Überschreibungen** des Plans der Schicht, im Projekt der Schicht, mit einer neuen, für diese Zeile vorausgefüllten Vertretung, Sie als **Wer ist abwesend?** und ihre Zeiten als **Beginnt** und **Endet** (ab jetzt, falls sie schon begonnen hat; kürzen Sie sie dort, wenn Sie nur einen Teil brauchen), sodass nur noch **Wer vertritt?** fehlt. Die Vertretung gilt für diesen Plan: Wer vertritt, übernimmt in dieser Zeit Ihre Schichten darin, und Ihre anderen Pläne bleiben, wie sie sind. Um alle Ihre Alarmierungen aus jeder Bereitschaftsrichtlinie abzugeben, setzen Sie **Gilt für** auf **Alle Richtlinien**. Erreicht Ihre Rolle den Plan nicht, öffnet **Vertretung finden** stattdessen die Seite für Benutzervertretungen der Richtlinie der Schicht, für die Sie Vertretungen anlegen dürfen, oder ein Menü dieser Richtlinien, wenn es mehrere sind, und ist nur dort gesperrt und sagt, warum, wo Sie für keine davon eine anlegen dürfen. Lassen Sie **Wer vertritt?** auf **Nächste Person in der Rotation**, werden Sie stattdessen übersprungen: Jede Ihrer Schichten geht an die nächste Person in der Rotation, die nicht abwesend ist. Eine Schicht, in der Sie selbst jemanden vertreten, hat kein **Vertretung finden**: Vertretungen verketten sich nicht, eine Vertretung der Vertretung würde also nichts ändern. Siehe [Benutzerüberschreibungen](/docs/on-call/user-overrides).
 
-Derselbe persönliche Link, mit `?schedule=<id>` auf einen Plan gefiltert, wird auf der Seite jedes Plans als **Nur meine Schichten in diesem Dienstplan** angeboten, und das Bereitschaftsbanner sowie die Seite **Meine Bereitschaftsrichtlinien** enthalten einen Link **Ihre Schichten in Ihren Kalender übernehmen** zur Seite oben.
+Derselbe persönliche Link, mit `?schedule=<id>` auf einen Plan gefiltert, wird auf der Seite jedes Plans als **Nur meine Schichten in diesem Bereitschaftsplan** angeboten, und das Bereitschaftsbanner sowie die Seite **Meine Bereitschaftsrichtlinien** enthalten einen Link **Ihre Schichten in Ihren Kalender übernehmen** zur Seite oben.
 
 ### In der Mobil-App
 
-In der Mobil-App: **On-Call** > **Add shifts to my calendar** (auch unter **Settings** > **Calendar feed**), mit einem Link pro Projekt. Auf dem iPhone öffnet **Open in Calendar** das native Abonnieren-Blatt. Unter Android gibt es keine Möglichkeit, eine URL auf dem Telefon zu abonnieren; der Bildschirm bietet deshalb **Share link** und **Copy https link** und bittet Sie, den Link auf einem Computer hinzuzufügen, wonach er auf das Telefon synchronisiert wird. Die Liste **Your shifts** in der App stammt aus denselben Daten und hat dieselbe Aktion **Get cover**. Deckt Ihre Rolle nur einige Richtlinien ab, bietet sie die Richtlinien der Schicht an, für die Sie Vertretungen anlegen dürfen, und richtet die Vertretung für jede angehakte ein; wo Sie für keine davon eine anlegen dürfen, sagt sie, warum, statt das Formular anzubieten.
+In der Mobil-App: **On-Call** > **Add shifts to my calendar** (auch unter **Settings** > **Calendar feed**), mit einem Link pro Projekt. Auf dem iPhone öffnet **Open in Calendar** das native Abonnieren-Blatt. Unter Android gibt es keine Möglichkeit, eine URL auf dem Telefon zu abonnieren; der Bildschirm bietet deshalb **Share link** und **Copy https link** und bittet Sie, den Link auf einem Computer hinzuzufügen, wonach er auf das Telefon synchronisiert wird. Die Liste **Your shifts** in der App stammt aus denselben Daten und hat dieselbe Aktion **Get cover**. **Applies to** sagt, wo die Vertretung gilt, und steht zuerst auf dem Bereitschaftsplan der Schicht. Deckt Ihre Rolle nur einige Pläne und Richtlinien ab, bietet sie die der Schicht an, für die Sie Vertretungen anlegen dürfen; wo Sie für keine davon eine anlegen dürfen, sagt sie, warum, statt das Formular anzubieten.
 
 ## In Ihrer Kalender-App abonnieren
 
@@ -119,7 +119,7 @@ Die Schaltfläche **Google Kalender** öffnet Googles Seite zum Hinzufügen per 
 
 Google ruft den Feed **von Googles Servern** ab, der OneUptime-Server muss also aus dem Internet erreichbar sein — OneUptime Cloud ist es immer; für eine selbst gehostete Installation siehe Fehlerbehebung. Der erste Abruf erfolgt meist wenige Minuten nach dem Abonnieren; danach aktualisiert Google etwa alle 8 bis 24 Stunden, manchmal seltener. Es gibt keine Aktualisieren-Schaltfläche für abonnierte Kalender, und Google ignoriert die Aktualisierungshinweise im Feed. Der Status auf der Karte zeigt **Zuletzt abgerufen … von Google Calendar**, sobald Google den Link gelesen hat.
 
-Name und Zeitzone des Kalenders werden **nur beim ersten Abonnieren** gelesen: Wird ein Plan später umbenannt, ändert sich der Kalendername in Google nicht — entfernen Sie den Kalender und fügen Sie ihn erneut hinzu, wenn der Name wichtig ist. Google verwirft Erinnerungen aus Kalenderdateien; legen Sie also Standardbenachrichtigungen für diesen Kalender in den Google-Einstellungen fest oder verwenden Sie besser die eigenen Erinnerungen von OneUptime. Google merkt sich eine Adresse, die es nicht lesen konnte: Haben Sie das Problem behoben, fügen Sie den Link mit angehängtem `?nocache=1` erneut hinzu (OneUptime ignoriert unbekannte Abfrageparameter, der Feed bleibt unverändert) oder erzeugen Sie den Link neu. Die Google-Kalender-App unter Android und iOS kann keine URL abonnieren; fügen Sie den Link auf einem Computer hinzu, dann erscheint er auf dem Telefon.
+Name und Zeitzone des Kalenders werden **nur beim ersten Abonnieren** gelesen: Wird ein Bereitschaftsplan später umbenannt, ändert sich der Kalendername in Google nicht — entfernen Sie den Kalender und fügen Sie ihn erneut hinzu, wenn der Name wichtig ist. Google verwirft Erinnerungen aus Kalenderdateien; legen Sie also Standardbenachrichtigungen für diesen Kalender in den Google-Einstellungen fest oder verwenden Sie besser die eigenen Erinnerungen von OneUptime. Google merkt sich eine Adresse, die es nicht lesen konnte: Haben Sie das Problem behoben, fügen Sie den Link mit angehängtem `?nocache=1` erneut hinzu (OneUptime ignoriert unbekannte Abfrageparameter, der Feed bleibt unverändert) oder erzeugen Sie den Link neu. Die Google-Kalender-App unter Android und iOS kann keine URL abonnieren; fügen Sie den Link auf einem Computer hinzu, dann erscheint er auf dem Telefon.
 @tab Outlook im Web
 1. Öffnen Sie **Kalender** > **Kalender hinzufügen** > **Aus dem Web abonnieren**.
 2. Fügen Sie den `https://`-Link ein (**Link kopieren** in OneUptime), geben Sie dem Kalender einen Namen und klicken Sie auf **Importieren**.
@@ -189,24 +189,24 @@ Kalender-Apps liefern keine Alarme aus abonnierten Feeds — Google verwirft sie
 3. Wählen Sie, wie Erinnerungen Sie erreichen, unter **Bevor meine Bereitschaftsschicht beginnt** in **Benutzereinstellungen** > **Benachrichtigungseinstellungen** (Tab Bereitschaft). E-Mail und Push sind standardmäßig an.
 :::
 
-Jede Erinnerung wird einmal pro Schicht gesendet. Die Nachricht nennt den Plan, die Richtlinien, die Sie in dieser Schicht alarmieren, und die Startzeit in Ihrer Zeitzone. Springt jemand nur bei einer Richtlinie für Sie ein, wird diese Person an diese Richtlinie erinnert und Sie an die anderen.
+Jede Erinnerung wird einmal pro Schicht gesendet. Die Nachricht nennt den Bereitschaftsplan, die Richtlinien, die Sie in dieser Schicht alarmieren, und die Startzeit in Ihrer Zeitzone. Springt jemand nur bei einer Richtlinie für Sie ein, wird diese Person an diese Richtlinie erinnert und Sie an die anderen.
 
 - Eine Schicht, die durch eine späte Vertretung in eine Ihrer Vorlaufzeiten fällt — jemand übergibt Ihnen eine Schicht 20 Minuten vor Beginn —, erhält sofort eine einzelne Nachhol-Erinnerung.
 - Wird eine Schicht, an die Sie erinnert wurden, an jemand anderen übergeben, erhalten Sie **Meine bevorstehende Bereitschaftsschicht wird neu zugewiesen**, ein eigener Ereignistyp, der sich separat stummschalten lässt.
-- Erinnerungen werden nie nach Schichtbeginn gesendet und nie für Pläne, die keiner Eskalationsrichtlinie zugeordnet sind, weil diese niemanden alarmieren können.
-- Auf WhatsApp kommt eine Erinnerung über Metas vorab genehmigte Bereitschaftsvorlage an: Sie nennt den Plan und die Eskalationsrichtlinie und verlinkt den Plan, enthält aber die Startzeit nicht, und WhatsApp liefert sie nur auf Englisch aus. Für Meldungen über eine Neuzuweisung gibt es keine genehmigte WhatsApp-Vorlage, sie erreichen Sie deshalb über Ihre anderen Kanäle.
+- Erinnerungen werden nie nach Schichtbeginn gesendet und nie für Bereitschaftspläne, die keiner Eskalationsrichtlinie zugeordnet sind, weil diese niemanden alarmieren können.
+- Auf WhatsApp kommt eine Erinnerung über Metas vorab genehmigte Bereitschaftsvorlage an: Sie nennt den Bereitschaftsplan und die Eskalationsrichtlinie und verlinkt den Plan, enthält aber die Startzeit nicht, und WhatsApp liefert sie nur auf Englisch aus. Für Meldungen über eine Neuzuweisung gibt es keine genehmigte WhatsApp-Vorlage, sie erreichen Sie deshalb über Ihre anderen Kanäle.
 
-## Geteilte Links für einen Plan oder ein Projekt
+## Geteilte Links für einen Bereitschaftsplan oder ein Projekt
 
 Ein geteilter Link gehört dem **Projekt**, nicht der Person, die ihn kopiert hat, und er zeigt Namen, nie E-Mail-Adressen. Legen Sie den Plan-Link in einen geteilten Teamkalender — Google, Outlook oder Confluence —, dann bedient ein Abonnement das ganze Team.
 
 ### Plan-Feed
 
-Auf der Seite eines Plans hat die Karte **Diesen Dienstplan abonnieren** zwei Hälften: **Nur meine Schichten in diesem Dienstplan** (Ihr persönlicher Link mit Planfilter) und **Alle Schichten in diesem Dienstplan (geteilter Teamlink)**. Jeder mit der Berechtigung **Bearbeiten** für Pläne kann **Geteilten Link veröffentlichen** und ihn im Menü **⋯** der Karte mit **Link neu erzeugen** erneuern oder mit **Link deaktivieren** abschalten; jeder, der den Plan lesen darf, kann ihn kopieren. Der Status der Karte zeigt, wann der Link zuletzt rotiert wurde.
+Auf der Seite eines Plans hat die Karte **Diesen Bereitschaftsplan abonnieren** zwei Hälften: **Nur meine Schichten in diesem Bereitschaftsplan** (Ihr persönlicher Link mit Planfilter) und **Alle Schichten in diesem Bereitschaftsplan (geteilter Teamlink)**. Jeder mit der Berechtigung **Bearbeiten** für Pläne kann **Geteilten Link veröffentlichen** und ihn im Menü **⋯** der Karte mit **Link neu erzeugen** erneuern oder mit **Link deaktivieren** abschalten; jeder, der den Plan lesen darf, kann ihn kopieren. Der Status der Karte zeigt, wann der Link zuletzt rotiert wurde.
 
 ### Projekt-Feed
 
-**Bereitschaft** > **Kalender-Feeds** enthält die Karte **Alle Schichten in diesem Projekt (geteilter Link)** — einen geteilten Link über alle Pläne des Projekts — mit denselben Aktionen zum Veröffentlichen, Neuerzeugen und Deaktivieren, und einen Link zu Ihrer persönlichen Feed-Seite.
+**Bereitschaft** > **Kalender-Feeds** enthält die Karte **Alle Schichten in diesem Projekt (geteilter Link)** — einen geteilten Link über alle Bereitschaftspläne des Projekts — mit denselben Aktionen zum Veröffentlichen, Neuerzeugen und Deaktivieren, und einen Link zu Ihrer persönlichen Feed-Seite.
 
 ### Einstellungen geteilter Links
 
@@ -225,9 +225,9 @@ Wenn eine Person ihr letztes Team in einem Projekt verlässt, entfernt OneUptime
 
 ## Termine im Detail
 
-- Jede Schicht hat eine stabile Identität aus Plan und Schichtbeginn, sodass dieselbe Schicht in Ihrem persönlichen Feed, im Plan-Feed und nach dem Neuerzeugen eines Links derselbe Termin ist. Kalender-Apps aktualisieren ihn an Ort und Stelle; eine Änderung erhöht die Sequenznummer des Termins.
+- Jede Schicht hat eine stabile Identität aus Bereitschaftsplan und Schichtbeginn, sodass dieselbe Schicht in Ihrem persönlichen Feed, im Plan-Feed und nach dem Neuerzeugen eines Links derselbe Termin ist. Kalender-Apps aktualisieren ihn an Ort und Stelle; eine Änderung erhöht die Sequenznummer des Termins.
 - Eine Vertretung, die die ganze Schicht tauscht, behält den Termin und ändert die Person; eine Vertretung über einen Teil der Schicht erzeugt drei aneinander anschließende Termine, zum Beispiel A 09:00–12:00, B 12:00–13:00, A 13:00–17:00.
-- Ist ein Plan zwei oder mehr Eskalationsrichtlinien zugeordnet und gilt eine Vertretung nur für eine davon, unterscheiden sich die alarmierten Personen je Richtlinie. Der Feed zeigt das, statt es zu verbergen: Die Schicht behält ihren Termin für die Person, die über die anderen Richtlinien alarmiert wird, mit einem Hinweis auf die Richtlinie, die jemand anderen alarmiert, und die Vertretung erhält einen zusätzlichen Termin mit dem Titel `On-call · <Schedule> · <Policy> (covering for <Name>)`.
+- Ist ein Bereitschaftsplan zwei oder mehr Eskalationsrichtlinien zugeordnet und gilt eine Vertretung nur für eine davon, unterscheiden sich die alarmierten Personen je Richtlinie. Der Feed zeigt das, statt es zu verbergen: Die Schicht behält ihren Termin für die Person, die über die anderen Richtlinien alarmiert wird, mit einem Hinweis auf die Richtlinie, die jemand anderen alarmiert, und die Vertretung erhält einen zusätzlichen Termin mit dem Titel `On-call · <Schedule> · <Policy> (covering for <Name>)`.
 - Vergangene Schichten tragen in ihrer Beschreibung die Zeile „Past shifts reflect the current rotation, not who was actually paged“.
 - Ein Plan, der keiner Eskalationsrichtlinie zugeordnet ist, wird trotzdem angezeigt, mit dem Hinweis, dass er niemanden alarmieren wird.
 
@@ -237,7 +237,7 @@ Der Feed zeigt die Rotation, **wie sie jetzt eingerichtet ist**, auch für verga
 
 ## Sicherheit
 
-- Das Token im Link ist das einzige Zugangsmerkmal. Wer den Link hat, sieht die Schichten — Namen, Pläne, Richtlinien —, bis er neu erzeugt wird. Fügen Sie Links nicht in Chaträume oder Tickets ein; braucht ein Team einen Kalender, teilen Sie den Plan- oder Projekt-Link statt Ihres persönlichen.
+- Das Token im Link ist das einzige Zugangsmerkmal. Wer den Link hat, sieht die Schichten — Namen, Bereitschaftspläne, Richtlinien —, bis er neu erzeugt wird. Fügen Sie Links nicht in Chaträume oder Tickets ein; braucht ein Team einen Kalender, teilen Sie den Plan- oder Projekt-Link statt Ihres persönlichen.
 - Links gelten pro Projekt. Ein geleakter persönlicher Link legt die Schichten eines Projekts offen, nicht die aller Projekte, denen Sie angehören.
 - Das Neuerzeugen eines Links verschiebt das alte Token in eine 30-tägige Schonfrist (leerer Kalender, danach 404). **Link deaktivieren** liefert einen leeren Kalender. Ein unbekannter oder abgelaufener Link antwortet mit einem schlichten 404 ohne Hinweis. Leere Kalender bringen abonnierte Apps dazu, ihre Kopie zu leeren; ein 404 lässt sie die Kopie behalten — deshalb liefern Deaktivieren und Neuerzeugen leere Kalender.
 - Tokens werden gehasht gespeichert; die auf der Einstellungsseite angezeigte Kopie ist mit `ENCRYPTION_SECRET` verschlüsselt. Setzen Sie diese Variable bei einer selbst gehosteten Installation auf ein echtes Geheimnis — der Server warnt beim Start, wenn sie nicht gesetzt ist oder noch einer der Platzhalter aus diesem Repository ist (`secret` oder das `please-change-this-to-random-value`, das `config.example.env` setzt). Ändern Sie sie später, bietet die Seite **Link neu erzeugen** an, weil die gespeicherte Kopie nicht mehr gelesen werden kann; der Feed funktioniert weiter, bis Sie das tun.
@@ -315,7 +315,7 @@ Der Link ist unbekannt, wurde gelöscht oder seine Schonfrist ist abgelaufen. Er
 :::
 
 :::details Der Link antwortet mit 503
-Entweder ist `DISABLE_ON_CALL_CALENDAR_FEED` gesetzt, oder der Server ist ausgelastet: Es werden höchstens einige Feeds gleichzeitig gerendert, und ein Plan, dessen Berechnung sehr lange dauert, wird abgebrochen. Existiert eine frühere Kopie des Feeds, liefert der Server stattdessen diese mit dem Header `Warning: 110`; ein 503 bedeutet also, dass es nichts gab, worauf zurückgegriffen werden konnte. Clients behalten ihre letzte Kopie und versuchen es nach dem `Retry-After`-Intervall erneut. Fastmail deaktiviert ein Abonnement nach fünf Fehlern in Folge; fügen Sie es erneut hinzu, sobald der Server wieder in Ordnung ist. Die Metrik `oncall_calendar_render_duration_ms` zeigt Betreibern, welche Feeds langsam sind.
+Entweder ist `DISABLE_ON_CALL_CALENDAR_FEED` gesetzt, oder der Server ist ausgelastet: Es werden höchstens einige Feeds gleichzeitig gerendert, und ein Bereitschaftsplan, dessen Berechnung sehr lange dauert, wird abgebrochen. Existiert eine frühere Kopie des Feeds, liefert der Server stattdessen diese mit dem Header `Warning: 110`; ein 503 bedeutet also, dass es nichts gab, worauf zurückgegriffen werden konnte. Clients behalten ihre letzte Kopie und versuchen es nach dem `Retry-After`-Intervall erneut. Fastmail deaktiviert ein Abonnement nach fünf Fehlern in Folge; fügen Sie es erneut hinzu, sobald der Server wieder in Ordnung ist. Die Metrik `oncall_calendar_render_duration_ms` zeigt Betreibern, welche Feeds langsam sind.
 :::
 
 :::details 429 oder „zu viele Anfragen“
@@ -327,11 +327,11 @@ Diese Apps prüfen TLS auf dem Gerät. Importieren Sie Ihre interne CA in den Ve
 :::
 
 :::details Die Zeiten sind falsch
-Alle Zeiten in der Datei sind UTC; die Kalender-App rechnet in ihre eigene Zeitzone um. Wirken Schichten um einen festen Versatz verschoben, prüfen Sie die Zeitzone des Plans (**Zeitzone des Zeitplans** auf seiner Seite **Ebenen**) und Ihre eigene (**Zeitzone** in Ihrem **Benutzerprofil**). Ein Plan ohne Zeitzone wird in UTC berechnet, und der Termin weist darauf hin.
+Alle Zeiten in der Datei sind UTC; die Kalender-App rechnet in ihre eigene Zeitzone um. Wirken Schichten um einen festen Versatz verschoben, prüfen Sie die Zeitzone des Plans (**Zeitzone des Bereitschaftsplans** auf seiner Seite **Ebenen**) und Ihre eigene (**Zeitzone** in Ihrem **Benutzerprofil**). Ein Plan ohne Zeitzone wird in UTC berechnet, und der Termin weist darauf hin.
 :::
 
 :::details Der Feed sagt, er wurde gekürzt
-Mehr als 5.000 Termine fielen in das Fenster. Verringern Sie **Tage im Voraus** oder abonnieren Sie **Nur meine Schichten in diesem Dienstplan** statt eines ganzen Projekts.
+Mehr als 5.000 Termine fielen in das Fenster. Verringern Sie **Tage im Voraus** oder abonnieren Sie **Nur meine Schichten in diesem Bereitschaftsplan** statt eines ganzen Projekts.
 :::
 
 :::details Google zeigt einen alten Kalendernamen
@@ -343,7 +343,7 @@ Google liest den Namen nur beim ersten Abonnieren; entfernen Sie den Kalender un
 :::
 
 :::details Eine Schicht fehlt in meinem Feed
-Nur Planschichten erscheinen; direkte Benutzer- oder Teamzuweisungen in einer Richtlinienregel sind fest und haben keine Termine. Eine Schicht, die jemand anderes per Vertretung übernommen hat, verlässt Ihren Feed, weil sie jetzt in dessen Feed ist. Schalten Sie **Schichten einschließen, die ich für andere übernehme** ein, um Schichten zu sehen, die Sie durch Vertretungen in Plänen erhalten haben, deren Mitglied Sie nicht sind.
+Nur Planschichten erscheinen; direkte Benutzer- oder Teamzuweisungen in einer Richtlinienregel sind fest und haben keine Termine. Eine Schicht, die jemand anderes per Vertretung übernommen hat, verlässt Ihren Feed, weil sie jetzt in dessen Feed ist. Schalten Sie **Schichten einschließen, die ich für andere übernehme** ein, um Schichten zu sehen, die Sie durch Vertretungen in Bereitschaftsplänen erhalten haben, deren Mitglied Sie nicht sind.
 :::
 
 ## Nächste Schritte
@@ -351,5 +351,5 @@ Nur Planschichten erscheinen; direkte Benutzer- oder Teamzuweisungen in einer Ri
 :::cards
 - [Bereitschaftspläne](/docs/on-call/schedules): Die Rotationen einrichten, die Ihre Feeds zeigen.
 - [Zeitachse der Bereitschaftspläne](/docs/on-call/schedule-timeline): Alle Pläne im Dashboard nebeneinander sehen.
-- [Eskalationsregeln](/docs/on-call/escalation-rules): Pläne an Richtlinien anhängen, damit ihre Schichten Personen alarmieren.
+- [Eskalationsregeln](/docs/on-call/escalation-rules): Bereitschaftspläne an Richtlinien anhängen, damit ihre Schichten Personen alarmieren.
 :::

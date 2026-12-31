@@ -101,6 +101,7 @@ describe("nick-fields/retry steps", () => {
       "docker-build-agent",
       "docker-build-resource-ai-agent",
       "docker-build-test-server",
+      "docker-build-test-server",
       // Built for the Vulnerability gate, on pull requests into `release`.
       "docker-build-nginx",
       "docker-build-docker-agent",

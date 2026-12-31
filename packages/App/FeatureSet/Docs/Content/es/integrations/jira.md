@@ -1,9 +1,9 @@
 # Jira
 
-Mantén las incidencias de [Jira](https://www.atlassian.com/software/jira) al día con tus incidentes y alertas de OneUptime, en ambos sentidos. Unas plantillas de flujo de trabajo listas para usar abren una incidencia por cada incidente o alerta, la mueven a medida que avanza el registro y copian las notas en ella como comentarios. Otras declaran incidentes a partir de incidencias nuevas y traen de vuelta los cambios de estado, los comentarios y las ediciones. No hay ningún plugin: los flujos de trabajo llaman a la API REST de Jira, y Jira llama a sus URL de webhook.
+Mantén las incidencias de [Jira](https://www.atlassian.com/software/jira) al día con tus incidentes y alertas de OneUptime, en ambos sentidos. Unas plantillas de flujo de trabajo listas para usar abren una incidencia por cada incidente o alerta, la mueven a medida que avanza el registro y copian las notas en ella como comentarios. Otras declaran incidentes a partir de incidencias nuevas y traen de vuelta los cambios de estado, los comentarios y las ediciones. Otras dos abren una incidencia por cada acción de seguimiento de tus post mortem y cierran la acción cuando su incidencia está terminada. No hay ningún plugin: los flujos de trabajo llaman a la API REST de Jira, y Jira llama a sus URL de webhook.
 
 :::cards
-- [Empezar con una plantilla](#empezar-con-una-plantilla): Las 17 plantillas, qué piden y cómo configurarlas.
+- [Empezar con una plantilla](#empezar-con-una-plantilla): Las 19 plantillas, qué piden y cómo configurarlas.
 - [Cómo funcionan las plantillas](#cómo-funcionan-las-plantillas): Cómo incidencias y registros siguen vinculados, sin bucles.
 - [Construirlo tú mismo](#construirlo-tú-mismo): Cada sentido a mano, para cuando una plantilla no encaja.
 - [Solución de problemas](#solución-de-problemas): Qué significan las respuestas de Jira.
@@ -36,7 +36,7 @@ Todo lo de esta página está escrito para **Jira Cloud**. [Jira Data Center](#j
 
 ## Empezar con una plantilla
 
-El diálogo **Crear un flujo de trabajo** tiene 17 plantillas de Jira, en **Jira** dentro de su lista de categorías: nueve para incidentes y luego ocho para alertas, cada grupo bajo su propio encabezado. Comparten una convención, etiquetas en la incidencia de Jira, así que cualquier combinación de ellas funciona en conjunto.
+El diálogo **Crear un flujo de trabajo** tiene 19 plantillas de Jira, en **Jira** dentro de su lista de categorías: nueve para incidentes, ocho para alertas y dos para acciones de seguimiento, cada grupo bajo su propio encabezado. Comparten una convención, etiquetas en la incidencia de Jira, así que cualquier combinación de ellas funciona en conjunto.
 
 ### Plantillas para incidentes
 
@@ -71,7 +71,20 @@ Las plantillas para alertas hacen los mismos trabajos para las alertas. Hay una 
 | Add Jira comments to the alert as private notes | Copia cada comentario de una incidencia vinculada en la alerta, como nota privada. | Site URL, API URL, API token y un webhook de Jira para **Comment created** |
 | Add Jira issue changes to the alert as private notes | Anota cada edición de una incidencia vinculada, como la prioridad, la persona asignada o el resumen, en la alerta como nota privada. Los cambios de estado quedan para la plantilla de arriba. | Site URL y un webhook de Jira para **Issue updated** |
 
-Ninguna de las plantillas de OneUptime → Jira envía a Jira un incidente marcado como [**Incidente privado**](/docs/incidents/declaring-incidents#paso-1-detalles-del-incidente), ni una alerta marcada como **Alerta privada**: ni el registro, ni su estado, ni sus notas, ni sus ediciones. Consulta [Limitaciones](#limitaciones).
+### Plantillas para acciones de seguimiento
+
+Estas dos son para las [acciones de seguimiento de un post mortem](/docs/incidents/postmortems#controlar-las-acciones-de-seguimiento). Se encuentran entre sí por el **Enlace** de la acción, que guarda la dirección de la incidencia, así que da a ambas la misma **Jira Site URL**.
+
+| Plantilla | Qué hace | Qué pide |
+| --- | --- | --- |
+| **OneUptime → Jira** | | |
+| Create a Jira issue when a postmortem action item is added | Abre una incidencia por cada acción nueva, con su propietario, prioridad y fecha de vencimiento en la descripción, y pone la dirección de la incidencia en el **Enlace** de la acción. Una acción que ya tiene enlace se omite. | Site URL, API URL, API token, project key, issue type, OneUptime URL |
+| **Jira → OneUptime** | | |
+| Close the postmortem action item when its Jira issue is done | Cuando la incidencia pasa a un estado Done, las acciones abiertas que enlazan con ella se marcan como hechas. Si la incidencia se rechazó o se canceló, se marcan como **No se hará**. | Site URL y un webhook de Jira para **Issue updated** |
+
+Es Jira quien dice cuándo está terminado el trabajo: cerrar la acción en OneUptime deja su incidencia como está.
+
+Ninguna de las plantillas de OneUptime → Jira envía a Jira un incidente marcado como [**Incidente privado**](/docs/incidents/declaring-incidents#paso-1-detalles-del-incidente), ni una alerta marcada como **Alerta privada**: ni el registro, ni su estado, ni sus notas, ni sus ediciones, ni sus acciones de seguimiento. Consulta [Limitaciones](#limitaciones).
 
 ### Qué cambia para las alertas
 
@@ -94,14 +107,14 @@ Una alerta que toma el lado **No** termina ahí la ejecución, y no se abre ning
 
 ### Qué piden las plantillas
 
-El paso **Configurar** del asistente de creación pide hasta cinco valores. Las tablas de arriba muestran cuáles necesita cada plantilla.
+El paso **Configurar** del asistente de creación pide hasta seis valores. Las tablas de arriba muestran cuáles necesita cada plantilla.
 
 - **Jira Site URL** — la dirección en la que abres Jira, como `https://your-domain.atlassian.net`. En Jira Data Center, su URL base, como `https://jira.example.com:8443` o `https://example.com/jira`. Las plantillas que traen Jira a OneUptime enlazan la incidencia en la descripción o la nota que escriben, y ese enlace va siempre a este sitio, diga lo que diga el evento. Por eso el campo acepta la dirección de un sitio y nada más: un esquema, un host, un puerto si lo hay y, en Data Center, la ruta bajo la que se ejecuta Jira. Rechaza la dirección de una página del sitio, una consulta o un nombre de usuario, y dice qué escribir en su lugar. Una barra al final no es problema. Si la variable se vacía más adelante, la incidencia se nombra sin enlace.
 - **Jira API URL** — adonde envía el flujo de trabajo sus solicitudes a Jira: tu sitio, como `https://your-domain.atlassian.net`, sin barra al final. Con un token de API con ámbitos, lo que incluye cualquier token de cuenta de servicio, usa en su lugar `https://api.atlassian.com/ex/jira/<cloudId>`. Tu `cloudId` está en el JSON de `https://your-domain.atlassian.net/_edge/tenant_info`. Con un token clásico, es la misma dirección que la **Jira Site URL**, así que en las plantillas que piden ambas, el asistente la rellena a partir de la **Jira Site URL** hasta que escribas en ella.
 - **Jira API Token (base64 of email:token)** — no el token solo, sino el correo electrónico de la cuenta y el token codificados juntos, que es como Jira Cloud acepta la autenticación Basic. [Crear el token de API](#crear-el-token-de-api) muestra cómo. Los tokens caducan, por defecto un año después de crearse, así que apunta la fecha en algún sitio.
 - **Jira Project Key** — el proyecto (espacio) donde se crean las incidencias nuevas: el `OPS` de `OPS-123`.
 - **Jira Issue Type** — el tipo de incidencia que se crea, escrito exactamente como está en ese proyecto, como `Task`, `Bug` o `Incident`.
-- **OneUptime URL** — la dirección en la que abres OneUptime: `https://oneuptime.com`, o tu propio host. La descripción de la incidencia enlaza con ella de vuelta al incidente o la alerta.
+- **OneUptime URL** — la dirección en la que abres OneUptime: `https://oneuptime.com`, o tu propio host. La descripción de la incidencia enlaza con ella de vuelta al incidente, la alerta o el post mortem.
 
 ### Crear el token de API
 
@@ -135,7 +148,7 @@ Cada flujo de trabajo guarda su propia copia de estos valores. Cuando sustituyas
 
 ### Conectar las plantillas de webhook
 
-Las plantillas de Jira → OneUptime, cuatro para incidentes y cuatro para alertas, parten de un [disparador Webhook](/docs/workflows/triggers#webhook), así que hay que decirle a Jira adónde enviar sus eventos. Hazlo en este orden:
+Las plantillas de Jira → OneUptime, cuatro para incidentes, cuatro para alertas y una para acciones de seguimiento, parten de un [disparador Webhook](/docs/workflows/triggers#webhook), así que hay que decirle a Jira adónde enviar sus eventos. Hazlo en este orden:
 
 1. Crea el flujo de trabajo y **actívalo primero**. Un flujo de trabajo desactivado responde a Jira con `400`, y Jira no reintenta una entrega rechazada con un `4xx`. Los eventos enviados antes de activarlo se pierden, no se ponen en cola.
 2. Abre el **Constructor** del flujo de trabajo, haz clic en el bloque disparador **Webhook** (`webhook-1`) y haz clic en **Copiar URL** en la parte superior de sus ajustes. La URL tiene este aspecto:
@@ -158,6 +171,8 @@ Las plantillas de Jira → OneUptime, cuatro para incidentes y cuatro para alert
 | Acknowledge or resolve the alert when its Jira issue moves | **Issue updated** | `project = OPS` |
 | Add Jira comments to the alert as private notes | **Comment created** | `project = OPS` |
 | Add Jira issue changes to the alert as private notes | **Issue updated** | `project = OPS` |
+| **Acciones de seguimiento** | | |
+| Close the postmortem action item when its Jira issue is done | **Issue updated** | `project = OPS` |
 
 Sustituye `OPS` por la clave de tu proyecto. El filtro de las dos plantillas que crean un registro evita que les lleguen siquiera las incidencias que abrió OneUptime: las omitirían de todos modos, pero un evento que nunca llega no cuesta ninguna ejecución. `labels != oneuptime` por sí solo también descartaría cualquier incidencia sin etiquetas, por eso está `labels is EMPTY`. Las demás plantillas solo actúan sobre incidencias vinculadas, así que `project = OPS AND labels = oneuptime` es un filtro más estricto para ellas.
 
@@ -199,6 +214,8 @@ Jira guarda el vínculo. Una incidencia que pertenece a un incidente o a una ale
 - `oneuptime-incident-<incident id>` para un incidente, o `oneuptime-alert-<alert id>` para una alerta, que nombra el registro. El ID es la última parte de la dirección del registro en el panel: `/dashboard/<project id>/incidents/<incident id>`.
 
 Las dos plantillas que crean una incidencia añaden ambas etiquetas al abrirla, y las dos plantillas que crean un registro a partir de una incidencia de Jira las añaden en cuanto existe el registro. Todas las demás plantillas cruzan de un lado a otro gracias a ellas: las de OneUptime → Jira buscan en Jira la etiqueta del registro, y las de Jira → OneUptime leen el ID del registro en las etiquetas de la incidencia. Así que no las renombres ni las quites. Para vincular una incidencia abierta a mano, añade tú mismo las dos etiquetas, pero solo cuando el registro aún no tenga incidencia.
+
+Una acción de seguimiento guarda ella misma su vínculo: su **Enlace** es la dirección de la incidencia, como `https://your-domain.atlassian.net/browse/OPS-17`, y la incidencia lleva solo `oneuptime`. Para vincular una incidencia abierta a mano, pega ahí su dirección.
 
 **Una incidencia está vinculada a un incidente o a una alerta, nunca a ambos.** Las plantillas que crean un registro omiten cualquier incidencia que lleve `oneuptime`, o una etiqueta que empiece por `oneuptime-incident-` o `oneuptime-alert-`, y las plantillas de un tipo ignoran las incidencias vinculadas al otro. Cuando vincules una incidencia a mano, dale una sola etiqueta de registro, no una de cada.
 
@@ -428,7 +445,7 @@ Primero construye el flujo de trabajo que recibe:
 Actívalo y luego haz que Jira lo llame, desde una regla de automatización o desde un webhook:
 
 :::tabs
-@tab Automation rule
+@tab Regla de automatización
 1. En Jira, abre la automatización del proyecto: **Space settings → Automation**, o **Project settings → Automation** en los sitios más antiguos. Para varios proyectos, usa **Settings → System → Global automation**.
 2. Crea una regla con el disparador **Work item transitioned** (**Issue transitioned** en los sitios más antiguos), configurada para ejecutarse cuando el estado pase a **Done**. El disparador **Work item updated** deja fuera los cambios de estado.
 3. Añade la acción **Send web request**: **Web request URL** la URL del flujo de trabajo, **HTTP method** `POST`, una cabecera `Content-Type: application/json` y un cuerpo **Custom data**:
@@ -448,7 +465,7 @@ Actívalo y luego haz que Jira lo llame, desde una regla de automatización o de
 Para asegurarte de que una solicitud viene de tu regla, añade una segunda cabecera, `X-OneUptime-Secret`, con un valor que te inventes, y usa en ella la opción **Hide** de la acción. En el flujo de trabajo, pon un bloque **Si / Si no** antes de la actualización: **Valor que comprobar** `{{local.components.webhook-1.returnValues.request-headers.x-oneuptime-secret}}`, **Comparación** **es igual a** y **Comparar con** el mismo valor, guardado en una variable global secreta.
 
 Send web request solo llama a los puertos 80, 8080, 443, 6017, 8443, 8444, 7990, 8090, 8085, 8060, 8900 y 9900. Jira Cloud cuenta las ejecuciones de reglas contra una cuota mensual que depende de tu plan, así que una regla en cada transición de un proyecto con mucho movimiento acaba sumando.
-@tab Jira webhook
+@tab Webhook de Jira
 1. Como administrador de Jira, ve a **Settings → System → WebHooks** (en **Advanced**) y haz clic en **Create a WebHook**.
 2. Pega la URL del flujo de trabajo, marca **Issue updated** e introduce un filtro JQL, como `project = OPS AND labels = oneuptime`.
 3. En el flujo de trabajo, lee la carga útil propia de Jira: `issue` contiene la incidencia, y `changelog.items` contiene cada campo cambiado, antes y después. Para un cambio de estado, toma el elemento cuyo `field` es `status`. Un bloque **Ejecutar JavaScript personalizado** es la forma más fácil de leerlo.

@@ -66,8 +66,8 @@ Drei Status werden mit dem Projekt angelegt, in dieser Reihenfolge. Das Vorbeleg
 | Flag                  | Zweck |
 | --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `isCreatedState`      | Der Status, den ein Vorfall erhält, wenn niemand einen gewählt hat – es sei denn, das Projekt lässt von Hand gemeldete Vorfälle bestätigt beginnen und ein von Hand gemeldeter Vorfall alarmiert über keine Bereitschaftsrichtlinie: siehe [Von Hand gemeldete Vorfälle](#von-hand-gemeldete-vorfälle). Trägt kein Status im Projekt dieses Flag, schlägt das Anlegen eines Vorfalls mit einem Fehler fehl, der Sie auffordert, in den Einstellungen einen Erstellungsstatus für Vorfälle hinzuzufügen. |
-| `isAcknowledgedState` | Kennzeichnet den bestätigten Status des Projekts: den, in den **Bestätigen** einen Vorfall setzt und nach dem die Kennzahlenkachel für die Bestätigung benannt ist. Ein Vorfall in ihm, in einem Status danach oder ein behobener ist bestätigt – **Bestätigen** wird für ihn nicht mehr angeboten, die Bereitschaft alarmiert für ihn nicht mehr, und sein SLA gilt als beantwortet. |
-| `isResolvedState`     | Kennzeichnet den behobenen Status des Projekts: den, in den **Beheben** einen Vorfall setzt und den die Kennzahlenkachel für die Behebung zeigt. Ein Vorfall in ihm oder in einem Status danach ist behoben – er verlässt **Aktive Vorfälle** und den aktiven Bereich einer Statusseite, und sein SLA gilt als behoben. |
+| `isAcknowledgedState` | Kennzeichnet den bestätigten Status des Projekts: den, in den **Bestätigen** einen Vorfall setzt. Ein Vorfall in ihm, in einem Status danach oder ein behobener ist bestätigt – **Bestätigen** wird für ihn nicht mehr angeboten, die Bereitschaft alarmiert für ihn nicht mehr, und sein SLA gilt als beantwortet. |
+| `isResolvedState`     | Kennzeichnet den behobenen Status des Projekts: den, in den **Beheben** einen Vorfall setzt. Ein Vorfall in ihm oder in einem Status danach ist behoben – er verlässt **Aktive Vorfälle** und den aktiven Bereich einer Statusseite, und sein SLA gilt als behoben. |
 
 Ein Projekt hat zu jedem Flag genau einen Status. Die drei markierten Status tragen auf der Einstellungsseite das Etikett **Vordefiniert**; zeigen Sie darauf (oder springen Sie mit Tab hin), um zu lesen, was OneUptime mit dem Status tut. Sie lassen sich umbenennen, umfärben und ziehen, aber:
 
@@ -75,7 +75,7 @@ Ein Projekt hat zu jedem Flag genau einen Status. Die drei markierten Status tra
 - **Sie lassen sich nicht löschen.** Ihr **Löschen** bleibt im Zeilenmenü, gesperrt, mit Begründung. Ein Massenlöschen überspringt sie und listet sie als nicht gelöscht. Auch die API lehnt das Löschen des letzten Erstellungs-, bestätigten oder behobenen Status eines Projekts ab.
 - **Sie behalten ihr Flag, und kein anderer Status bekommt es.** Eine Änderung über die API, Terraform oder einen Workflow, die das Flag entfernen oder es auch einem anderen Status geben würde, wird mit Begründung abgelehnt: Benennen Sie stattdessen den Status mit dem Flag um. In einem Projekt, das von früher zwei Status mit demselben Flag hat, zählt der erste in der Reihenfolge. Beide lassen sich weiterhin umbenennen, umfärben und verschieben, und einem von ihnen lässt sich das Flag nehmen.
 
-Weil die Oberfläche Statusnamen dynamisch liest, ändert eine Umbenennung, was Sie überall sehen – die Kennzahlenkacheln (**Bestätigt nach** und **Behoben nach** mit den vorangelegten Namen), die Bestätigung **Vorfall als … markieren** eines eigenen Status und das Etikett in der Vorfallliste folgen alle dem Namen, den Sie der Zeile gegeben haben.
+Weil die Oberfläche Statusnamen dynamisch liest, ändert eine Umbenennung, was Sie überall sehen – die Statusreihe in der Kopfzeile eines Vorfalls, die Bestätigung **Vorfall als … markieren** eines eigenen Status und das Etikett in der Vorfallliste folgen alle dem Namen, den Sie der Zeile gegeben haben.
 
 ## Von Hand gemeldete Vorfälle
 
@@ -124,6 +124,7 @@ Ziehen Sie eine Zeile an ihrem Griff, um sie zu verschieben. Die neue Reihenfolg
 | **Name**        | Ja       | Mindestens zwei Zeichen. Der Platzhalter schlägt etwa „Investigating“ vor. |
 | **Beschreibung** | Nein    | Freitext, der erklärt, wann ein Vorfall in diesem Status steht. |
 | **Farbe**       | Ja       | Beim Öffnen des Formulars schon gewählt: eine Farbe, die noch kein Status der Liste verwendet, damit ein neuer Status nie im selben Rot wie der darüber erscheint. Wählen Sie eine andere aus der Reihe benannter Farben (Rot, Orange, Limette, Grün, Petrol, Blau, Indigo, Lila, Magenta, Rosa) oder nehmen Sie **Benutzerdefinierte Farbe** für eine exakte Markenfarbe wie `#fd625e`. |
+| **Nur für Vorfälle mit diesen Beschriftungen** | Nein | Unter **Weitere Felder**, bei einem Status, den Sie angelegt haben. Mit Beschriftungen wird der Status nur bei Vorfällen angeboten, die eine davon haben; leer bei jedem Vorfall. Siehe [Einen Status auf manche Vorfälle beschränken](#einen-status-auf-manche-vorfälle-beschränken). |
 
 Die Farbe färbt das Etikett des Status und den Punkt vor seinem Namen in jeder Statusauswahl: in den Melde- und Vorlagenformularen, der Massenaktion **Status ändern**, dem Statusmenü der Kopfzeile sowie in Regel- und Filterbedingungen. Jede dieser Auswahlen listet die Status in der Reihenfolge, die diese Seite vorgibt.
 
@@ -131,13 +132,36 @@ Die drei Flags können Sie in diesem Formular nicht setzen – sie gehören zu d
 
 - **Seine Position bestimmt, was er zählt.** Die Spalte **Zählt als** zeigt es und ändert sich beim Ziehen: Über dem bestätigten Status ist ein Vorfall darin **Nicht bestätigt**; ab dem bestätigten Status abwärts zählt er als **Bestätigt**, Bereitschaftsrichtlinien eskalieren ihn also nicht mehr; ab dem behobenen Status abwärts zählt er als **Behoben**, Statusseiten zeigen ihn also nicht mehr als aktiv.
 - **Über dem behobenen Status hält er den Vorfall aktiv.** **Aktive Vorfälle** enthält die Vorfälle, deren aktueller Status über dem behobenen Status liegt; ein dort angelegter Status hält den Vorfall also in der aktiven Liste und im Zähler der Seitenleiste. Ein unter den behobenen Status gezogener Status zählt überall als behoben – in den aktiven Listen, auf Statusseiten, bei Erinnerungen und beim SLA –, und einen Vorfall von **Behoben** in ihn zu verschieben ist kein zweites Beheben.
-- **Sie verschieben einen Vorfall über das Menü der Kopfzeile hinein.** Die Schaltflächen der Kopfzeile sind nur **Bestätigen** und **Beheben**; ein eigener Status steht unter **Status ändern in** im Menü **⋯** daneben, das jeden Status nach dem aktuellen listet. Seine Bestätigung heißt **Vorfall als `<state name>` markieren**, mit der Schaltfläche **Als `<state name>` markieren**.
+- **Sie verschieben einen Vorfall über die Kopfzeile hinein.** Sobald ein Vorfall bestätigt ist, ist die Hauptschaltfläche der Kopfzeile der nächste Status in Ihrer Reihenfolge: Ein eigener Status oberhalb des behobenen erscheint als **Als `<state name>` markieren**, mit **Beheben** daneben. Der Pfeil an der Hauptschaltfläche listet unter **Status ändern in** jeden weiteren Status nach dem aktuellen. Die Bestätigung heißt **Vorfall als `<state name>` markieren**, mit der Schaltfläche **Als `<state name>` markieren**.
 
 > [!TIP]
 > Eine verbreitete Form ist ein Schritt zur Eindämmung zwischen dem bestätigten und dem behobenen Status – legen Sie „Mitigated“ an, und er landet direkt über **Behoben**, nach **Bestätigt**, und zählt als bestätigt. Für einen Schritt zur Sichtung, bevor jemand den Vorfall bestätigt hat, ziehen Sie ihn über **Bestätigt**.
 
 > [!NOTE]
 > In OneUptime Cloud braucht das Hinzufügen oder Ändern von Vorfallstatus und Schweregraden den Plan **Growth** oder höher. Jeder Plan kann sie lesen, verwenden und hinzugefügte löschen.
+
+## Einen Status auf manche Vorfälle beschränken
+
+Manche Schritte gehören nur zu einer Art von Vorfall: „Behörde informiert“ bedeutet etwas bei einem Datenleck und nichts bei einer langsamen Seite. Geben Sie einem solchen Status eine Beschriftung, dann wird er nur bei Vorfällen angeboten, die diese Beschriftung haben.
+
+:::steps
+### Den Vorfällen die Beschriftung geben
+
+Wer den Vorfall meldet, kann die Beschriftung wählen, oder eine Regel fügt sie hinzu: Unter **Vorfälle → Regeln → Beschriftungsregeln** kann eine Regel auf den Titel eines Vorfalls passen, auf seinen Schweregrad, seine Monitore, deren Beschriftungen oder deren **Monitortyp**. Siehe [Beschriftungs- und Eigentümerregeln](/docs/configuration/label-and-owner-rules).
+
+### Dem Status die Beschriftung geben
+
+Gehen Sie zu **Vorfälle → Einstellungen → Status & Schweregrade → Vorfallsstatus** und bearbeiten Sie den Status. Wählen Sie unter **Weitere Felder** die Beschriftung bei **Nur für Vorfälle mit diesen Beschriftungen**; von mehreren Beschriftungen braucht ein Vorfall nur eine. Die Liste zeigt jetzt die Spalte **Angeboten bei** mit den Beschriftungen jedes Status, oder **Alle Vorfälle** bei einem Status ohne Beschriftung.
+:::
+
+Einem Vorfall ohne die Beschriftung wird der Status nicht mehr angeboten: nicht von den Schaltflächen und dem Fortschrittsbalken auf seiner Seite, nicht von **Status ändern** in der Liste, nicht auf seiner Zeitachse und auch nicht in Slack, Microsoft Teams, Mattermost oder der mobilen App. Eine Massenänderung lässt einen solchen Vorfall, wie er ist, und sagt, warum. Wenn Sie einen Vorfall melden, bietet **Anfangsstatus** den Status an, sobald Sie die Beschriftung gewählt haben.
+
+- **Die vordefinierten Status gelten für jeden Vorfall.** Bestätigen und Beheben, von Hand oder automatisch, funktionieren aus jedem Status heraus.
+- **Ein Vorfall bleibt in dem Status, in dem er ist**, auch wenn er die Beschriftung verliert, und geht von dort aus weiter.
+- **Filter listen weiterhin jeden Status auf**, damit Sie die Vorfälle in jedem davon finden.
+- **Eine Episode richtet sich nach ihren eigenen Beschriftungen**, die eine Regel auf der Registerkarte **Episodenregeln** hinzufügen kann. Ihre Vorfälle wechseln mit ihr, egal welche Beschriftungen sie haben.
+- **Löschen Sie die Beschriftung**, verschwindet sie auch vom Status. Ein Status, der ohne Beschriftung übrig bleibt, wird wieder bei jedem Vorfall angeboten.
+- **Beschriftungen entscheiden, was angeboten wird, nicht, was erlaubt ist.** Die API, Terraform und Workflows können einen Vorfall in jeden späteren Status versetzen. In der API sind die Beschriftungen das Feld `onlyForLabels` des Status.
 
 ## Die Reihenfolge ist eine echte Einschränkung, keine Anzeigevorliebe
 
@@ -204,13 +228,13 @@ Es gibt fünf Wege, auf denen ein Vorfall seinen Status ändert:
 
 | Weg                 | Wo | Was gefragt wird |
 | ------------------- | ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Schaltflächen der Kopfzeile** | Die Kopfzeile des Vorfalls: **Bestätigen** und **Beheben**, und **Status ändern in** in ihrem Menü **⋯** | Eine kurze Bestätigung – **Vorfall bestätigen** oder **Vorfall beheben** – mit **Statusseiten-Abonnenten benachrichtigen** und, eingeklappt unter **Öffentliche Notiz hinzufügen**, der optionalen **Öffentliche Notiz** und ihrer Auswahl **Notizvorlage auswählen** (wenn das Projekt Notizvorlagen hat). Beim Beheben ist außerdem eine optionale Grundursache unter **Grundursache hinzufügen** eingeklappt. |
+| **Schaltflächen der Kopfzeile** | Die Kopfzeile des Vorfalls: **Bestätigen**, **Als `<state name>` markieren** und **Beheben**, und **Status ändern in** unter dem Pfeil an der Hauptschaltfläche | Eine kurze Bestätigung – **Vorfall bestätigen** oder **Vorfall beheben** – mit **Statusseiten-Abonnenten benachrichtigen** und, eingeklappt unter **Öffentliche Notiz hinzufügen**, der optionalen **Öffentliche Notiz** und ihrer Auswahl **Notizvorlage auswählen** (wenn das Projekt Notizvorlagen hat). Beim Beheben ist außerdem eine optionale Grundursache unter **Grundursache hinzufügen** eingeklappt. |
 | **Statuszeitachse** | **Zustands-Zeitachse** im Seitenmenü des Vorfalls | Eine von Hand hinzugefügte Zeile mit **Vorfallstatus**, **Beginnt am** und **Statusseiten-Abonnenten benachrichtigen**. |
 | **Listenzeile** | Das Menü **⋯** in der Zeile eines Vorfalls in der Vorfallliste: **Bestätigen**, **Beheben** und **Status ändern** | Die Bestätigung aus dem Kopfbereich, mit dem Namen des Vorfalls. Ein Vorfall, den eine andere Änderung inzwischen weiterbewegt hat, bleibt unverändert, und der Dialog sagt, warum. Nach der Grundursache fragt sie nicht. |
 | **Massenänderung**  | **Bestätigen**, **Beheben** oder **Status ändern** für eine Auswahl in der Vorfallliste | Eine Seite mit dem Status, **Statusseiten-Abonnenten benachrichtigen** und demselben eingeklappten **Öffentliche Notiz hinzufügen**. |
 | **Automatisch**     | Ein Monitorkriterium oder Ihr eigener Code | Ein Kriterium mit eingeschaltetem **Vorfall automatisch beheben** behebt seinen Vorfall, wenn das Kriterium nicht mehr erfüllt ist. Die API ändert den Status, indem sie eine Zeile unter `/api/incident-state-timeline` anlegt. |
 
-Liegt der aktuelle Status vor dem bestätigten Status, bietet die Kopfzeile **Bestätigen** und **Beheben** an; liegt er zwischen beiden, nur **Beheben**. Das Bestätigen stoppt außerdem jede Bereitschaftseskalation des Vorfalls. Wer den Status des Vorfalls mit seiner Rolle nicht ändern darf, sieht die Schaltflächen gesperrt und kein Menü weiterer Status; zeigt man auf eine, nennt sie die Berechtigungen, die das erlauben würden.
+Liegt der aktuelle Status vor dem bestätigten Status, bietet die Kopfzeile **Bestätigen** und **Beheben** an. Danach ist die Hauptschaltfläche der nächste Status in Ihrer Reihenfolge, mit **Beheben** daneben, oder **Beheben** allein, wenn kein anderer Status davor kommt. Das Bestätigen stoppt außerdem jede Bereitschaftseskalation des Vorfalls. Wer den Status des Vorfalls mit seiner Rolle nicht ändern darf, sieht die Schaltflächen gesperrt und kein Menü weiterer Status; zeigt man auf eine, nennt sie die Berechtigungen, die das erlauben würden.
 
 Jeder dieser Wege schreibt eine Zeitachsenzeile. Ein Statuswechsel tut außerdem einiges, worum Sie nicht bitten müssen: Er postet einen Eintrag in den Vorfall-Feed, ernennt einen Vorfall-Kommandanten, falls der Vorfall noch keinen hat, und aktualisiert die SLA-Uhr. Das Wiedereröffnen eines behobenen Vorfalls startet ab dem Zeitpunkt der Wiedereröffnung einen neuen SLA-Datensatz.
 
@@ -221,8 +245,9 @@ Ein Vorfall ist bestätigt ab dem Moment, in dem er in Ihren bestätigten Status
 - **Bestätigen wird nicht mehr angeboten.** Nicht in der Kopfzeile des Vorfalls, nicht in der mobilen App (ihre Schaltfläche und ihre Wischgeste), nicht in Slack oder Microsoft Teams und nicht über `acknowledge_incident` des OneUptime-MCP-Servers. Ihn trotzdem zu bestätigen – von einer Bereitschaftsalarmierung, aus Slack oder Teams – setzt ihn nicht in seiner Liste nach oben zurück: Die Antwort sagt, wer schneller war und wann, etwa „Incident INC-2 was already acknowledged by Simon Lee at 6:07 PM.“
 - **Die Bereitschaft alarmiert für ihn nicht mehr.** Ein Responder, der seine Alarmierung bestätigt, nachdem ein Kollege den Vorfall bestätigt oder weiterbewegt hat, bekommt seine Alarmierung bestätigt, und der Vorfall bleibt, wo er ist.
 - **Das SLA gilt als beantwortet**, beim ersten solchen Wechsel; spätere Status behalten diese Zeit.
-- **Die Zeit bis zur Bestätigung läuft bis zu diesem ersten Wechsel** – die Kennzahlenkachel der **Übersicht** des Vorfalls, die Metrik **Time to Acknowledge**, eine Messung, die bei **Der Vorfall wird bestätigt** endet, und die MTTA in Slack- und Microsoft-Teams-Zusammenfassungen. Ein Vorfall, der direkt von **Identifiziert** zu **Investigating** wechselt, wurde dann bestätigt; einer, der sofort behoben wird, wurde beim Beheben bestätigt.
+- **Die Zeit bis zur Bestätigung läuft bis zu diesem ersten Wechsel** – die Zeit unter diesem Status in der Kopfzeile des Vorfalls, die Metrik **Time to Acknowledge**, eine Messung, die bei **Der Vorfall wird bestätigt** endet, und die MTTA in Slack- und Microsoft-Teams-Zusammenfassungen. Ein Vorfall, der direkt von **Identifiziert** zu **Investigating** wechselt, wurde dann bestätigt; einer, der sofort behoben wird, wurde beim Beheben bestätigt.
 - **Ein Filter Bestätigt** – etwa in einem Vorfalllisten-Widget eines Dashboards – zeigt die Vorfälle in Ihrem bestätigten Status und in jedem Status danach, vor behoben.
+- **Die Vorfallliste sagt, wer ihn bestätigt hat**, in der Spalte **Bestätigt von** oder, wo die Liste keinen Platz dafür hat, unter dem Status des Vorfalls: wer diesen ersten Wechsel vorgenommen hat, im Dashboard, in der mobilen App, über eine Alarmierung, in Slack oder in Microsoft Teams. Ein API-Schlüssel, ein Workflow oder OneUptime selbst wird als solches genannt. Ein Vorfall, der behoben wurde, bevor jemand ihn bestätigt hat, nennt die Person, die ihn behoben hat, oder niemanden, wenn es keine Person war, und ein wieder offener nennt niemanden. Der Filter **Bestätigt von** über der Liste findet die Vorfälle, die eine Person bestätigt hat.
 
 Warnungen und Episoden folgen derselben Regel, mit Ihren Warnungsstatus.
 
@@ -269,7 +294,7 @@ Der Eintrag im Seitenmenü trägt ein rotes Zähler-Badge mit derselben Abfrage,
 
 Die praktische Folge: Ein eigener Status, den Sie über dem behobenen Status anlegen, hält Vorfälle in dieser Liste – „Mitigated“ heißt nicht „erledigt“ –, und einer, den Sie danach platzieren, nimmt sie heraus, wie der behobene Status selbst. Warnungen und Episoden folgen derselben Regel mit ihren eigenen Status, und die Zähler im Seitenmenü, Erinnerungen, Statusseiten und die mobile App lesen sie alle.
 
-**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. Genau diese zählt die Glocke, und sie öffnet die Liste mit dieser Ansicht.
+**Alle Projekte**, oben in dieser Liste, wenn Sie zu mehr als einem Projekt gehören, öffnet sie für alle Projekte, zu denen Sie gehören, auf einmal, mit dem Projekt jedes Vorfalls daneben. Die Benachrichtigungsglocke und **Aktive Vorfälle** in der Befehlspalette öffnen sie ebenfalls. Die Vorfälle jedes Projekts folgen dessen eigenen Status, jeder Vorfall öffnet sich in seinem eigenen Projekt, und Sie sehen, was Sie in diesem Projekt sehen könnten: nichts aus einem Projekt, in dem Ihre Rolle keine Vorfälle lesen darf oder das Single Sign-On verlangt, bis Sie sich damit anmelden, und einen privaten Vorfall nur, wenn er Ihnen oder einem Ihrer Teams gehört. **Nicht bestätigt** beschränkt die Liste auf die Vorfälle, die noch im Erstellungsstatus ihres Projekts sind. **Wartet auf Sie** und **Wartet auf andere** teilen diese danach auf, wer sie übernehmen soll, wie es auch die Glocke tut: siehe [Was die Glocke zählt](/docs/introduction/home#was-die-glocke-zählt).
 
 ## Statusseiten-Abonnenten über einen Statuswechsel informieren
 

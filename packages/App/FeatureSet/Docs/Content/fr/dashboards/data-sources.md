@@ -79,7 +79,7 @@ Modifiez un tableau de bord, cliquez sur **Ajouter un widget** et choisissez un 
 - Choisissez la **Source de données** et écrivez la **Requête**. L'éditeur nomme le langage de requête et montre un exemple pour le type.
 - Dans un graphique, **Ajouter une requête** superpose d'autres requêtes sur les mêmes axes, et **Légende (facultative)** nomme chaque série d'après ses étiquettes : `{{instance}} — errors` écrit l'étiquette `instance` de la série en tête.
 - Pour une valeur ou une jauge, **Réduire** ramène les points à un nombre : la dernière valeur (par défaut), la première, la moyenne, la somme, le minimum ou le maximum. **Unité** ajoute un suffixe, et met à l'échelle les unités connues : `Bytes` s'affiche 1.5 MB, `ms` 2.4 s.
-- Dans un tableau, toute requête en lecture seule fonctionne, et ses lignes s'affichent telles qu'elles reviennent.
+- Dans un tableau, toute requête en lecture seule fonctionne, et ses lignes s'affichent telles qu'elles reviennent. Sous **Colonnes**, décochez une colonne pour la masquer, faites glisser les colonnes dans l'ordre voulu, et ouvrez-en une pour la nommer, pour fixer les décimales et l'unité de ses nombres, ou pour la colorer selon des seuils ou des [mappages de valeurs](/docs/dashboards/widgets#mappages-de-valeurs). Une colonne masquée trie toujours les lignes. Un nouveau tableau masque la colonne `timestamp` d'une requête PromQL, qui est la même sur chaque ligne.
 
 ## Écrire une requête
 
@@ -117,7 +117,7 @@ sum by (app) (rate({app="api"} |= "error" [5m]))
 }
 ```
 @tab REST API
-```json title="Request"
+```json title="Demande"
 {
   "path": "/api/stats?from=$__startTimeMs&to=$__endTimeMs",
   "method": "GET",
@@ -140,6 +140,8 @@ Prometheus et Loki reçoivent la plage temporelle du tableau de bord avec chaque
 | `$__rangeSeconds` | La durée de la plage, en secondes | SQL |
 
 Les macros SQL sont écrites en UTC : faites tourner vos sessions de base de données en UTC, ou convertissez dans la requête.
+
+PromQL accepte aussi `$__interval`, `$__rate_interval` et `$__range` de Grafana. À partir de la 19.1.0, `rate(http_requests_total[$__rate_interval])` remonte, sur les métriques de ce projet, d'au moins quatre fois l'écart entre les points de la métrique, et en trouve donc assez sur n'importe quelle plage temporelle. Sur votre propre Prometheus, cet écart est supposé être de 15 secondes, comme dans Grafana. Une fois par heure, OneUptime vérifie à quelle fréquence une métrique de ce projet est envoyée. Pendant environ une heure après que vous l'avez changée, ses graphiques gardent l'ancienne fenêtre, et peuvent avoir des trous si la métrique est maintenant envoyée moins souvent.
 
 ### Variables du tableau de bord
 
@@ -179,6 +181,10 @@ La requête ne commence pas par `SELECT`, `WITH`, `SHOW`, `EXPLAIN`, `DESCRIBE` 
 
 :::details "Query contains a keyword that is not allowed"
 Un mot qui écrit apparaît hors d'une chaîne, souvent comme nom de colonne, comme `delete` ou `set`. Mettez-le entre guillemets comme le fait la base de données : `"delete"` en PostgreSQL, `[delete]` en SQL Server, et entre accents graves en MySQL et ClickHouse.
+:::
+
+:::details Un widget dit qu'il n'a pas de données
+Avec **Métriques de ce projet (PromQL)**, le widget dit pourquoi : une métrique ou une étiquette qui n'existe pas, ou rien sur la période. Ses paramètres le disent sous la requête, là où vous pouvez la corriger : voir [Quand une requête ne trouve rien](/docs/telemetry/promql#quand-une-requête-ne-trouve-rien). Pour un système externe, exécutez la requête dans ce système.
 :::
 
 :::details Le graphique reste vide, mais le tableau affiche des lignes

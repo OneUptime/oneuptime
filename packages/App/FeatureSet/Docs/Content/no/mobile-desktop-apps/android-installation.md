@@ -32,6 +32,8 @@ For en telefon uten Google Play. APK-en bygges fra den samme koden for hver OneU
 3. Åpne OneUptime On-Call fra appene dine.
 
 En APK oppdaterer seg ikke selv: installer den nyeste over den innimellom. Innloggingen og innstillingene dine beholdes.
+
+En telefon uten push-tjenesten fra Google får vaktvarslingene sine gjennom en push-app, for eksempel [ntfy](https://docs.ntfy.sh/subscribe/phone/): Installer en, åpne den én gang, og åpne så OneUptime On-Call. Dette krever en versjon nyere enn 1.8.0. Se [Nå telefoner uten Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
 :::
 
 ## Logg inn
@@ -43,7 +45,7 @@ flowchart TB
     SignIn["Du logger inn: passord,<br/>Google, Microsoft,<br/>passnøkkel eller SSO"]
     Allow["Du tillater varslinger"]
     Register["Appen registrerer<br/>telefonen i hvert av<br/>prosjektene dine"]
-    Rules["Hvert prosjekt viser<br/>telefonen, med<br/>standard vaktregler"]
+    Rules["Hvert prosjekt legger<br/>telefonen til i<br/>«Slik når man meg»"]
     Cloud --> Server --> SignIn --> Allow --> Register --> Rules
 ```
 
@@ -64,7 +66,7 @@ Med tofaktorautentisering slått på skriver du inn den sekssifrede koden fra au
 ### Tillat varslinger
 Når Android spør om OneUptime On-Call kan sende varslinger, trykker du på **Tillat**. Android 13 og nyere spør; eldre versjoner tillater dem så lenge du ikke slår dem av.
 
-Appen registrerer deretter telefonen i hvert av prosjektene dine. Hvert prosjekt viser den blant push-enhetene dine med standard vaktregler, så varslene dine når den fra nå av.
+Appen registrerer deretter telefonen i hvert av prosjektene dine. Hvert prosjekt viser den blant push-enhetene dine og legger den til i «Slik når man meg», så varslene dine når den fra nå av.
 :::
 
 Appen viser ett prosjekt om gangen: trykk på prosjektets navn øverst på en skjerm for å bytte. Et prosjekt som krever single sign-on, står som **SSO Required** under **Settings → Manage Projects** til du trykker på **Authenticate with SSO** der.
@@ -110,9 +112,19 @@ Android åpner listen **Tilgang til Ikke forstyrr**. Slå på tilgangen for OneU
 
 ### Velg en alarmlyd
 Trykk på **Alarm Sound** under bryteren. I tillegg til telefonens egen lyd tilbyr appen Klaxon, Siren, Digital alarm, Smoke alarm og Rising alarm, som starter lavt og blir sterkere. Trykk på spill av ved siden av en lyd for å høre den. Et kritisk varsel spilles med telefonens alarmvolum, så hold det skrudd opp.
+
+### La det ringe til du svarer
+Et varsel spiller lyden sin én gang. Slå på **Ring Until Answered** under alarmlyden, så fortsetter det å ringe til du åpner eller avviser det, i opptil 10 minutter.
 :::
 
-Bare vaktvarsler ringer gjennom, og bare fra vaktregler satt til **Kritisk varsel**, standarden. En regel satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen på lydløs for å høre hva et varsel vil gjøre.
+Bare vaktvarsler ringer gjennom, og bare fra trinn i «Slik når man meg» som er satt til **Kritisk varsel**, standarden. Et trinn satt til **Normal** følger telefonens innstillinger uansett hva bryteren sier, så du kan bli vekket av en kritisk hendelse og varslet stille om en mindre. Send en **Testvarsling** med telefonen gjort stille på samme måte som om natten, for å høre hva et varsel vil gjøre.
+
+I versjoner nyere enn 1.8.0 ringer et kritisk varsel som en alarm, så du hører det også på en telefon satt til vibrering eller lydløs. Til og med 1.8.0 ringer det bare gjennom Ikke forstyrr: oppdater appen.
+
+**Ring Until Answered** krever også en versjon nyere enn 1.8.0. Ringingen stopper også når du åpner eller bruker appen eller drar ned varslingspanelet, og når varslingen fra en annen app lager lyd. Etter 10 minutter blir varslingen liggende i panelet uten å ringe.
+
+> [!IMPORTANT]
+> En Samsung-telefon spiller ingen varslingslyder i det hele tatt på **Lydløs** eller **Vibrer**, så da ringer ingen varsler. Vil du ha en rolig natt, lar du den stå på **Lyd** og slår på **Ikke forstyrr**, eller en modus som Søvn, med alarmer tillatt i den. Appens **Settings** sier det så lenge telefonen står på Lydløs eller Vibrer.
 
 ## Unngå at varsler kommer for sent
 
@@ -129,7 +141,7 @@ Slå på **Biometric Unlock** under **Settings** i appen, så spør appen om fin
 ## Oppdater, logg ut eller avinstaller
 
 - **Oppdater.** Google Play oppdaterer appen. For APK-en installerer du den nyeste over den. Appens versjon står nederst på skjermen **Settings**.
-- **Logg ut.** **Settings → Sign Out** logger deg ut og fjerner telefonen fra push-enhetene dine i alle prosjekter, sammen med vaktreglene. Logger du inn igjen, kommer den tilbake med standardreglene.
+- **Logg ut.** **Settings → Sign Out** logger deg ut og fjerner telefonen fra push-enhetene dine i alle prosjekter, sammen med trinnene dens i «Slik når man meg». Logger du inn igjen, kommer den tilbake med standardtrinnene.
 - **Avinstaller.** Fjern appen som enhver annen. Var du fortsatt logget inn, blir telefonen stående i listen din til et push til den mislykkes: OneUptime merker den da som **Mottar ikke varslinger**. Slett den oppføringen med **Slett**: installerer du appen igjen og logger inn, legges telefonen til som en ny oppføring med standardreglene.
 
 ## Feilsøking
@@ -141,13 +153,17 @@ Appen nådde ikke `https://<your-oneuptime>/api/status`. Sjekk adressen, inklude
 :::details Det kommer ingen varslinger
 - Sjekk i Android-innstillingene at varsler er på for appen, og at Ikke forstyrr er av eller kritiske varsler er på.
 - Sjekk at telefonen står under **Push-varslinger** i **Brukerinnstillinger → Varslingsmetoder**, og send den en **Testvarsling**.
+- På en telefon uten push-tjenesten fra Google åpner du **Settings** i appen: Der står det når en push-app, for eksempel ntfy, mangler.
 - Er telefonen merket **Mottar ikke varslinger**, åpner du appen mens du er logget inn. Den registrerer telefonen på nytt; se [Når en telefon må registreres på nytt](/docs/mobile-desktop-apps/faq-troubleshooting#når-en-telefon-må-registreres-på-nytt).
 - Sjekk vaktreglene dine under **Brukerinnstillinger → Slik når man meg**.
 - På et selvdriftet OneUptime sjekker du at serveren din når push-reléet sitt: se [Push-varslinger](/docs/self-hosted/push-notifications#nettverkstilgang).
 :::
 
-:::details Kritiske varsler er stille i Ikke forstyrr
-Åpne **Settings** i appen: linjen under **Critical On-Call Alerts** sier hva som mangler. Som oftest ble ikke tilgang til Ikke forstyrr tillatt: tillat den under **Innstillinger → Varslinger → Tilgang til Ikke forstyrr**, og gå tilbake til appen. Har du valgt en alarmlyd, må også den lydens varselkanal få overstyre Ikke forstyrr.
+:::details Kritiske varsler er stille på en lydløs telefon
+- Oppdater appen: til og med versjon 1.8.0 forblir et kritisk varsel stille på en telefon satt til vibrering eller lydløs.
+- Åpne **Settings** i appen: linjene under **Critical On-Call Alerts** sier hva som holder varsler stille, og åpner den riktige innstillingen. Ofte ble ikke tilgang til Ikke forstyrr tillatt: tillat den under **Innstillinger → Varslinger → Tilgang til Ikke forstyrr**, og gå tilbake til appen. Har du valgt en alarmlyd, må også den lydens varselkanal få overstyre Ikke forstyrr.
+- Tillat alarmer i Ikke forstyrr, og i hver modus som slår det på.
+- La en Samsung-telefon stå på **Lyd**, ikke på **Lydløs** eller **Vibrer**.
 :::
 
 :::details «Appen ble ikke installert» når du installerer APK-en

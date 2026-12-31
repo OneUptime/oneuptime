@@ -78,10 +78,33 @@ Arrastra una fila por su asa para moverla; el nuevo orden se guarda al soltarla.
 
 Un estado que añades no tiene indicador, así que su posición es lo que significa. Pon un paso de mitigación entre **Reconocido** y **Resuelto**, y un paso de triaje por encima de **Reconocido**. Un estado situado por debajo de **Resuelto** cuenta como resuelto en todas partes.
 
-Llevas una alerta a un estado propio desde el menú **⋯** de la cabecera de la alerta, en **Cambiar el estado a**, que muestra cada estado posterior al actual. Su confirmación se titula **Marcar alerta como {{state}}**, con el nombre del estado dentro.
+Llevas una alerta a un estado propio desde la cabecera de la alerta. Una vez reconocida la alerta, el botón principal es el siguiente estado de tu orden, **Marcar como {{state}}**, con **Resolver** al lado, y la flecha del botón principal muestra todos los demás estados posteriores al actual, en **Cambiar el estado a**. Su confirmación se titula **Marcar alerta como {{state}}**, con el nombre del estado dentro.
 
 > [!NOTE]
 > En OneUptime Cloud, añadir o cambiar estados y gravedades de alerta requiere el plan **Growth** o superior. Cualquier plan puede leerlos, usarlos y eliminar un estado que hayas añadido.
+
+## Limitar un estado a algunas alertas
+
+Algunos pasos son de un solo tipo de alerta: "Renovación solicitada" significa algo en un certificado que caduca y nada en un disco lleno. Dale una etiqueta a un estado así y solo se ofrecerá en las alertas que tengan esa etiqueta.
+
+:::steps
+### Etiquetar las alertas
+
+Ve a **Alertas → Reglas → Reglas de etiquetas** y crea una regla. En el paso **Coincidencia**, elige **Solo las alertas que cumplen las condiciones** y pon la condición en **Tipo de monitor**, **Es igual a**, **Certificado SSL**. En el paso **Etiquetas**, elige la etiqueta que se va a añadir. Una regla también puede coincidir con un solo monitor o con las etiquetas de un monitor: consulta [Reglas de etiquetas y propietarios](/docs/configuration/label-and-owner-rules).
+
+### Dar la etiqueta al estado
+
+Ve a **Alertas → Ajustes → Estados y gravedades → Estado de la alerta** y edita el estado. En **Más campos**, elige la etiqueta en **Solo para alertas con estas etiquetas**; si hay varias, a una alerta le basta con una. La lista muestra ahora la columna **Se ofrece en** con las etiquetas de cada estado, o **Todas las alertas** si un estado no tiene ninguna.
+:::
+
+A una alerta sin la etiqueta ya no se le ofrece el estado: ni en los botones y la barra de progreso de su página, ni en **Cambiar estado** en la lista, ni en su cronología, ni en Slack, Microsoft Teams, Mattermost o la aplicación móvil. Un cambio masivo deja esa alerta como está y dice por qué. Cuando creas una alerta, **Estado inicial** ofrece el estado en cuanto eliges la etiqueta.
+
+- **Los estados predefinidos son para todas las alertas.** Reconocer y resolver, a mano o automáticamente, funciona desde cualquier estado.
+- **Una alerta se queda en el estado en que está**, aunque pierda la etiqueta, y avanza desde ahí.
+- **Los filtros siguen mostrando todos los estados**, para que encuentres las alertas de cualquiera de ellos.
+- **Un episodio se rige por sus propias etiquetas**, que puede añadir una regla de la pestaña **Reglas de episodios**. Sus alertas cambian con él, tengan las etiquetas que tengan.
+- **Si eliminas la etiqueta**, también desaparece del estado. Un estado que se queda sin etiquetas vuelve a ofrecerse en todas las alertas.
+- **Las etiquetas deciden qué se ofrece, no qué se permite.** La API, Terraform y los flujos de trabajo pueden llevar una alerta a cualquier estado posterior. En la API, las etiquetas son el campo `onlyForLabels` del estado.
 
 ## El orden se impone
 
@@ -129,13 +152,13 @@ Archive un estado o una gravedad que su equipo ya no deba usar, en lugar de elim
 
 | Forma                       | Dónde                                                                                     | Qué pregunta                                                                                                                         |
 | --------------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Botones de la cabecera**  | La cabecera de la alerta: **Reconocer**, **Resolver** y **Cambiar el estado a** en su menú **⋯** | Una breve confirmación, **Reconocer alerta**, **Resolver alerta** o **Marcar alerta como {{state}}**, con una nota opcional en **Añadir una nota privada**. Al resolver, también se pliega una causa raíz opcional en **Añadir la causa raíz**. |
+| **Botones de la cabecera**  | La cabecera de la alerta: **Reconocer**, **Marcar como {{state}}** y **Resolver**, y **Cambiar el estado a** en la flecha del botón principal | Una breve confirmación, **Reconocer alerta**, **Resolver alerta** o **Marcar alerta como {{state}}**, con una nota opcional en **Añadir una nota privada**. Al resolver, también se pliega una causa raíz opcional en **Añadir la causa raíz**. |
 | **Cronología de estados**   | **Cronología de estados** en el menú lateral de la alerta                                 | Una fila que añades a mano, con **Estado de la alerta** y **Comienza en**.                                                            |
 | **Fila de la lista** | El menú **⋯** de la fila de una alerta en la lista de alertas: **Reconocer**, **Resolver** y **Cambiar estado** | La confirmación de la cabecera, con el nombre de la alerta. Una alerta que otro cambio ya movió se deja como está, y el diálogo dice por qué. No pide la causa raíz. |
 | **Cambio masivo**           | **Reconocer**, **Resolver** o **Cambiar estado** sobre una selección en la lista de alertas                              | El estado y una nota privada que se añade a cada alerta. Las alertas que ya están en ese estado o después se omiten.                  |
 | **Automáticamente**         | Un monitor, un episodio, un incidente vinculado o tu propio código                        | **Resolver alerta automáticamente** en los criterios de un monitor, el cambio de estado de un episodio, los interruptores de incidente de [Alertas vinculadas](/docs/incidents/linked-alerts) o una fila creada en `/api/alert-state-timeline`. |
 
-La cabecera ofrece **Reconocer** y **Resolver** mientras la alerta aún no está reconocida, y solo **Resolver** cuando ya lo está. Una alerta resuelta no muestra ninguno de los dos. Quien, por su rol, no puede cambiar el estado de la alerta ve los botones bloqueados y ningún menú de otros estados: al señalar uno, se nombran los permisos que se lo permitirían.
+La cabecera ofrece **Reconocer** y **Resolver** mientras la alerta aún no está reconocida. Cuando ya lo está, el botón principal es el siguiente estado de tu orden, con **Resolver** al lado, o solo **Resolver** cuando ningún otro estado va antes. Una alerta resuelta no muestra ni **Reconocer** ni **Resolver**. Quien, por su rol, no puede cambiar el estado de la alerta ve los botones bloqueados y ningún menú de otros estados: al señalar uno, se nombran los permisos que se lo permitirían.
 
 ## Qué hace reconocer
 
@@ -143,7 +166,8 @@ Una alerta está reconocida desde el momento en que pasa a tu estado reconocido 
 
 - **La guardia deja de avisar por ella.** Sus políticas de guardia no avisan al siguiente nivel.
 - **Reconocer ya no se ofrece**, ni en la cabecera ni en Slack y Microsoft Teams, donde un botón pulsado demasiado tarde dice quién llegó primero y cuándo, como "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Quien responda a su aviso después de eso ve su aviso reconocido, y la alerta se queda donde está.
-- **Se fija el tiempo hasta el reconocimiento**, a partir del primero de esos cambios: el primer recuadro de la **Vista general** y una medición que termina cuando **Se reconoce la alerta**.
+- **Se fija el tiempo hasta el reconocimiento**, a partir del primero de esos cambios: lo que la cabecera dice bajo ese estado y una medición que termina cuando **Se reconoce la alerta**.
+- **La lista de alertas dice quién la reconoció**, en su columna **Reconocido por** o, donde la lista no tiene sitio para ella, bajo el estado de la alerta: quien hizo ese primer cambio, desde el panel, la aplicación móvil, un aviso, Slack o Microsoft Teams. Una clave de API, un flujo de trabajo o el propio OneUptime aparecen como tales. Una alerta resuelta antes de que nadie la reconociera nombra a la persona que la resolvió, o a nadie si no fue una persona, y una que vuelve a estar abierta no nombra a nadie. El filtro **Reconocido por**, encima de la lista, encuentra las alertas que reconoció una persona.
 
 ## Qué hace resolver
 

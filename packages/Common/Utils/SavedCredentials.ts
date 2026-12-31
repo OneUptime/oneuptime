@@ -174,6 +174,71 @@ export const SavedCredentialSettings: Record<string, SavedCredentialSetting> = {
       },
     ],
   },
+  LlmProvider: {
+    bindings: [{ address: [url("baseUrl")], credentials: ["apiKey"] }],
+  },
+  NetworkDevice: {
+    bindings: [
+      {
+        /*
+         * Where SNMP is sent. The DNS name and the other addresses only say
+         * which device a flow, a trap or a log line came from.
+         */
+        address: [host("hostname"), port("snmpPort")],
+        credentials: [
+          "snmpCommunityString",
+          "snmpV3Auth",
+          "snmpV3AuthKey",
+          "snmpV3PrivKey",
+        ],
+      },
+    ],
+  },
+  NetworkDeviceDiscoveryScan: {
+    bindings: [
+      {
+        address: [name("cidr"), port("snmpPort")],
+        credentials: [
+          "snmpCommunityString",
+          "snmpConfigs",
+          "snmpV3AuthKey",
+          "snmpV3PrivKey",
+        ],
+      },
+    ],
+  },
+  ProjectOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
+  DashboardOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
+  FormOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
+  StatusPageOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
   SecurityEventConnection: connection([
     url("url"),
     url("kibanaUrl"),
@@ -386,7 +451,9 @@ export default class SavedCredentials {
 
         return (
           readAddress(address, data.saved) !== next &&
-          (next !== "" || address.part === AddressPart.Port)
+          (next !== "" ||
+            address.part === AddressPart.Port ||
+            address.part === AddressPart.Runner)
         );
       });
     });

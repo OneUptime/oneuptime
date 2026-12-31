@@ -154,6 +154,7 @@ export default class ScheduledMaintenanceCalendarFeed extends BaseModel {
     title: "Token Hash",
     description: "SHA-256 digest of the calendar link's token; the lookup key",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public tokenHash?: string = undefined;
 
@@ -187,6 +188,7 @@ export default class ScheduledMaintenanceCalendarFeed extends BaseModel {
     description:
       "Digest of the rotated-out token, answered with an empty calendar",
     hideColumnInDocumentation: true,
+    secret: true,
   })
   public previousTokenHash?: string = undefined;
 

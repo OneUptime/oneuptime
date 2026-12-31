@@ -5,7 +5,7 @@
 :::cards
 - [동기화의 작동 방식](#동기화의-작동-방식): 목록을 읽고 안정적인 키로 대조하는 예약 작업.
 - [카탈로그 가져오기](#카탈로그-가져오기): 페이지 단위로 JSON 또는 CSV를 받는 요청.
-- [자산 세부 정보](#자산-세부-정보): 호스트와 네트워크 장치에 공통인 정보와 키.
+- [자산 세부 정보](#자산-세부-정보): 호스트와 네트워크 디바이스에 공통인 정보와 키.
 - [다시 쓰기](#다시-쓰기): 자산 태그를 OneUptime으로 보내고, OneUptime이 볼 수 없는 것을 추가합니다.
 :::
 
@@ -42,7 +42,7 @@ REST 리소스는 세 가지이며, 각각 [OneUptime API](/docs/api-reference/a
 | `source` | `discovered`, `inventory`, `manual` 중 하나 |
 | `description` | 자유 형식 텍스트 |
 | `identifyingAttributes` | 항목을 그 항목이게 하는 속성으로, 결코 바뀌지 않습니다 |
-| `descriptiveAttributes` | 그 밖에 항목에서 관찰된 모든 것. 아래의 [자산 세부 정보](#자산-세부-정보), [호스트 자산 속성](#호스트-자산-속성), [네트워크 장치 자산 속성](#네트워크-장치-자산-속성) 참조 |
+| `descriptiveAttributes` | 그 밖에 항목에서 관찰된 모든 것. 아래의 [자산 세부 정보](#자산-세부-정보), [호스트 자산 속성](#호스트-자산-속성), [네트워크 디바이스 자산 속성](#네트워크-디바이스-자산-속성) 참조 |
 | `customFields` | 사용자의 필드. 필드 이름이 키입니다 |
 | `resourceType` / `resourceId` | 더 자세한 OneUptime 레코드가 있을 때 그 레코드를 가리키는 포인터 |
 | `firstSeenAt` / `lastSeenAt` | 처음과 마지막으로 관찰된 시각. `lastSeenAt`은 일부 항목에서만 앞으로 이동합니다. [최신 상태 유지](#최신-상태-유지) 참조 |
@@ -59,7 +59,7 @@ REST 리소스는 세 가지이며, 각각 [OneUptime API](/docs/api-reference/a
 
 ### 필요한 것만 주기
 
-읽기 전용 내보내기에는 **Read Inventory Item** 권한 하나가 필요합니다. 인벤토리는 자체 권한 없이 텔레메트리 권한을 함께 씁니다. 키의 페이지에서 **권한 추가**를 클릭하고 이 권한을 고릅니다. 값을 다시 쓰려면 **Edit Inventory Item**도 추가합니다.
+읽기 전용 내보내기에는 **Read Inventory Item** 권한 하나가 필요합니다. 키의 페이지에서 **권한 추가**를 클릭하고 이 권한을 고릅니다. 값을 다시 쓰려면 **Edit Inventory Item**도 추가합니다.
 
 ### 키 복사
 
@@ -100,7 +100,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
 
 자체 호스팅 설치에서는 `https://oneuptime.com` 대신 자신의 OneUptime 주소를 사용합니다. 응답은 `{ "data": [...], "count": ... }`이며, `count`는 일치하는 항목의 전체 수입니다. 모두 받을 때까지 `skip`을 `limit`만큼 늘려 가며 페이지를 넘깁니다. `limit`은 최대 10,000입니다. 날짜와 `_id`가 아닌 ID는 `{ "_type": "DateTime", "value": "..." }`, `{ "_type": "ObjectID", "value": "..." }`처럼 감싸진 채 돌아오므로 `value`에서 읽으세요.
 
-### 네트워크 장치만
+### 네트워크 디바이스만
 
 `entityType`으로 목록을 좁힙니다.
 
@@ -116,7 +116,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list' \
   }'
 ```
 
-각 네트워크 장치의 `descriptiveAttributes`에는 호스트 이름, IP 주소, 일련 번호, MAC 주소, 제조사, 모델, 펌웨어, 운영 체제, 역할, 사이트, 위치가 들어 있습니다. 아래의 [네트워크 장치 자산 속성](#네트워크-장치-자산-속성)을 참조하세요. 인터페이스와 이웃처럼 폴러가 아는 그 밖의 정보는 네트워크 디바이스 레코드 자체에 있습니다. `resourceId`를 따라 `/api/network-device/:id/get-item`을 호출하거나, `/api/network-device/get-list`를 직접 가져오세요.
+각 네트워크 디바이스의 `descriptiveAttributes`에는 호스트 이름, IP 주소, 일련 번호, MAC 주소, 제조사, 모델, 펌웨어, 운영 체제, 역할, 사이트, 위치가 들어 있습니다. 아래의 [네트워크 디바이스 자산 속성](#네트워크-디바이스-자산-속성)을 참조하세요. 인터페이스와 이웃처럼 폴러가 아는 그 밖의 정보는 네트워크 디바이스 레코드 자체에 있습니다. `resourceId`를 따라 `/api/network-device/:id/get-item`을 호출하거나, `/api/network-device/get-list`를 직접 가져오세요.
 
 ### CSV로
 
@@ -130,27 +130,27 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
   -o inventory.csv
 ```
 
-대시보드의 **모든 항목** 목록도 켜 둔 사용자 정의 필드 열을 포함해 같은 방식으로 내보냅니다. 각 [자산 세부 정보](#자산-세부-정보)도 그곳의 열입니다. **호스트 이름**, **IP 주소**, **일련 번호**, **모델** 등은 처음에 숨겨져 있으므로 열 선택기에서 켜세요. 그러면 행이 호스트이든 네트워크 장치이든 내보내기에 정보마다 열이 하나씩 들어갑니다.
+대시보드의 **모든 항목** 목록도 켜 둔 사용자 정의 필드 열을 포함해 같은 방식으로 내보냅니다. 각 [자산 세부 정보](#자산-세부-정보)도 그곳의 열입니다. **호스트 이름**, **IP 주소**, **일련 번호**, **모델** 등은 처음에 숨겨져 있으므로 열 선택기에서 켜세요. 그러면 행이 호스트이든 네트워크 디바이스이든 내보내기에 정보마다 열이 하나씩 들어갑니다.
 
 ## 자산 세부 정보
 
-호스트와 네트워크 장치는 같은 정보로 설명되고 같은 키로 저장됩니다. 행이 서버이든 스위치이든 CMDB의 한 열에 일련 번호가 들어가고, 대시보드에서 항목의 **자산 세부 정보** 카드는 둘 모두에 대해 모든 정보를 같은 순서로 보여 줍니다. 아무것도 보고되지 않은 정보는 빠지지 않고 **알 수 없음**으로 표시되므로 빈틈이 보입니다.
+호스트와 네트워크 디바이스는 같은 정보로 설명되고 같은 키로 저장됩니다. 행이 서버이든 스위치이든 CMDB의 한 열에 일련 번호가 들어가고, 대시보드에서 항목의 **자산 세부 정보** 카드는 둘 모두에 대해 모든 정보를 같은 순서로 보여 줍니다. 아무것도 보고되지 않은 정보는 빠지지 않고 **알 수 없음**으로 표시되므로 빈틈이 보입니다.
 
-| 정보 | 키 | 호스트의 경우 | 네트워크 장치의 경우 |
+| 정보 | 키 | 호스트의 경우 | 네트워크 디바이스의 경우 |
 | --- | --- | --- | --- |
-| 호스트 이름 | `host.name` | 호스트의 이름. 호스트의 식별 정보이므로 `identifyingAttributes`에 있습니다 | 장치 자체의 이름. SNMP `sysName`, 없으면 검색 중에 찾은 NetBIOS 또는 DNS 이름. IP 주소가 되는 일은 없습니다 |
+| 호스트 이름 | `host.name` | 호스트의 이름. 호스트의 식별 정보이므로 `identifyingAttributes`에 있습니다 | 디바이스 자체의 이름. SNMP `sysName`, 없으면 검색 중에 찾은 NetBIOS 또는 DNS 이름. IP 주소가 되는 일은 없습니다 |
 | IP 주소 | `host.ip` | 수집기가 보고하는 모든 주소 | OneUptime이 폴링하는 주소(IP 주소인 경우). 그렇지 않으면 프로브가 그 DNS 이름을 확인한 주소 |
-| MAC 주소 | `host.mac` | 감지됨 | 장치에 입력한 값, 순회한 라우터의 ARP 테이블에서 알아낸 값, 또는 장치 자체의 포트에서 읽은 값 |
+| MAC 주소 | `host.mac` | 감지됨 | 디바이스에 입력한 값, 순회한 라우터의 ARP 테이블에서 알아낸 값, 또는 디바이스 자체의 포트에서 읽은 값 |
 | 일련 번호 | `host.serial_number` | 지정함 | ENTITY-MIB, 없으면 벤더 자체 MIB |
 | 제조업체 | `device.manufacturer` | 지정함 | ENTITY-MIB, 없으면 `sysDescr` 또는 `sysObjectID`가 가리키는 것 |
 | 모델 | `device.model.name` | 지정함 | ENTITY-MIB, 없으면 `sysDescr`가 가리키는 것 |
 | 펌웨어 버전 | `device.firmware.version` | 지정함 | ENTITY-MIB, 없으면 `sysDescr`가 가리키는 것 |
 | 운영 체제 | `os.name` | `os.description`(또는 `os.type`) | `sysDescr`가 가리키는 것: Cisco IOS, Junos OS, Arista EOS, Linux |
 | OS 버전 | `os.version` | 감지됨 | ENTITY-MIB, 없으면 `sysDescr`가 가리키는 것 |
-| 디바이스 유형 | `device.type` | 지정함. 없으면 카드가 OS와 이름으로 분류합니다(서버, 방화벽, ...) | 장치의 역할. 지정한 역할, 없으면 토폴로지 맵이 그리는 역할 |
+| 디바이스 유형 | `device.type` | 지정함. 없으면 카드가 OS와 이름으로 분류합니다(서버, 방화벽, ...) | 디바이스의 역할. 지정한 역할, 없으면 토폴로지 맵이 그리는 역할 |
 | 위치 | `device.location` | 지정함. 없으면 카드가 클라우드 영역을 보여 줍니다 | `sysLocation`. 카드는 사이트를 먼저 보여 줍니다 |
 
-각 값의 출처는 아래의 [호스트 표](#호스트-자산-속성)와 [네트워크 장치 표](#네트워크-장치-자산-속성)에 자세히 나와 있습니다.
+각 값의 출처는 아래의 [호스트 표](#호스트-자산-속성)와 [네트워크 디바이스 표](#네트워크-디바이스-자산-속성)에 자세히 나와 있습니다.
 
 ## 호스트 자산 속성
 
@@ -169,7 +169,7 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 | 모델 | `device.model.name` | 구성 단계 하나가 필요 |
 | 펌웨어(BIOS 또는 UEFI) 버전 | `device.firmware.version` | 구성 단계 하나가 필요 |
 | 운영 체제 이름 | `os.name` | 이를 보고하는 SDK에서만. 그 밖에는 `os.description`이 OS를 나타냅니다 |
-| 장치 유형 | `device.type` | 선택 사항. 같은 방식으로 지정합니다(`Hypervisor`, `Workstation`) |
+| 디바이스 유형 | `device.type` | 선택 사항. 같은 방식으로 지정합니다(`Hypervisor`, `Workstation`) |
 | 위치 | `device.location` | 선택 사항. 같은 방식으로 지정합니다(`Frankfurt DC, Rack B4`) |
 | 보안 패치 수준 | `android.os.security_patch` | Android 기기에서. Android 에이전트나 해당 디바이스 관리 서비스에서 |
 
@@ -177,45 +177,45 @@ curl -X POST 'https://oneuptime.com/api/inventory-item/get-list?output-type=csv'
 
 `cloud.*` 키에는 그 프로세서에 클라우드 감지기가 필요합니다. `detectors: [system, env, ec2]`를 쓰고, 다른 클라우드에는 `gcp` 또는 `azure`를 씁니다. 기본 제공 구성은 `[system, env]`만 실행하므로, 감지기를 추가할 때까지 이 세 키는 비어 있습니다.
 
-일련 번호, 제조사, 모델, 펌웨어에는 리소스 감지기가 없습니다. 이 정보는 머신의 펌웨어에 있고 Windows에서는 WMI, Linux에서는 DMI로 읽으므로, 머신을 프로비저닝할 때 리소스에 한 번 지정합니다. 행에 넣고 싶은 장치 유형이나 위치도 같은 방식으로 지정합니다. 운영 체제별 정확한 스니펫은 [인벤토리 속성](/docs/telemetry/host-otel-collector#인벤토리-속성-ip-mac-일련번호-제조사-모델-펌웨어)에 있습니다. `host.manufacturer`, `host.model.name`, `host.firmware.version`, `host.bios.version`도 다른 표기로 받아들여 `device.*` 키(그리고 `device.serial_number`는 `host.serial_number`)로 저장하므로, 동기화는 정보마다 늘 키 하나만 읽습니다.
+일련 번호, 제조사, 모델, 펌웨어에는 리소스 감지기가 없습니다. 이 정보는 머신의 펌웨어에 있고 Windows에서는 WMI, Linux에서는 DMI로 읽으므로, 머신을 프로비저닝할 때 리소스에 한 번 지정합니다. 행에 넣고 싶은 디바이스 유형이나 위치도 같은 방식으로 지정합니다. 운영 체제별 정확한 스니펫은 [인벤토리 속성](/docs/telemetry/host-otel-collector#인벤토리-속성-ip-mac-일련번호-제조사-모델-펌웨어)에 있습니다. `host.manufacturer`, `host.model.name`, `host.firmware.version`, `host.bios.version`도 다른 표기로 받아들여 `device.*` 키(그리고 `device.serial_number`는 `host.serial_number`)로 저장하므로, 동기화는 정보마다 늘 키 하나만 읽습니다.
 
 CMDB가 이미 하드웨어 식별자를 키로 쓴다면 `host.id`를 대조 키로 검토해 볼 만합니다. `entityKey`와 달리 머신 자체의 ID이므로, 엔드포인트 관리 도구가 같은 머신에 대해 보고하는 값과 일치합니다.
 
 속성은 추가될 뿐 비워지지 않습니다. 더 이상 보고되지 않는 속성도 행에 남으므로, 동기화가 이미 읽은 값이 모르는 사이에 사라지는 일은 없습니다.
 
-## 네트워크 장치 자산 속성
+## 네트워크 디바이스 자산 속성
 
-네트워크 장치(`entityType: network.device`)는 네트워크 디바이스 레코드에서 미러링되며, 그 `descriptiveAttributes`는 같은 정보에 대해 호스트와 같은 키를 씁니다. 그래서 행이 서버이든 스위치이든 CMDB의 한 열에 일련 번호가 들어갑니다.
+네트워크 디바이스(`entityType: network.device`)는 네트워크 디바이스 레코드에서 미러링되며, 그 `descriptiveAttributes`는 같은 정보에 대해 호스트와 같은 키를 씁니다. 그래서 행이 서버이든 스위치이든 CMDB의 한 열에 일련 번호가 들어갑니다.
 
 | 필드 | 키 | 출처 |
 | --- | --- | --- |
-| 호스트 이름 | `host.name` | 장치 자체의 이름. SNMP `sysName`, 없으면 검색 중에 찾은 NetBIOS 또는 역방향 DNS 이름. IP 주소로만 이름이 붙는 경우에는 빠집니다 |
-| IP 주소 | `host.ip` | OneUptime이 폴링하는 주소(IP 주소인 경우). DNS 이름으로 폴링하는 장치는 프로브가 그 이름을 마지막으로 확인한 주소 |
+| 호스트 이름 | `host.name` | 디바이스 자체의 이름. SNMP `sysName`, 없으면 검색 중에 찾은 NetBIOS 또는 역방향 DNS 이름. IP 주소로만 이름이 붙는 경우에는 빠집니다 |
+| IP 주소 | `host.ip` | OneUptime이 폴링하는 주소(IP 주소인 경우). DNS 이름으로 폴링하는 디바이스는 프로브가 그 이름을 마지막으로 확인한 주소 |
 | DNS 이름 | `net.device.dns_name` | 검색 중에 찾은 역방향 DNS 이름, 또는 OneUptime이 폴링하는 DNS 이름 |
-| MAC 주소 | `host.mac` | 장치에 입력한 값, 또는 순회한 라우터의 ARP 테이블에서 알아낸 값. 없으면 SNMP 워크나 검색 스캔이 읽은 장치의 첫 번째 Ethernet 포트 MAC |
+| MAC 주소 | `host.mac` | 디바이스에 입력한 값, 또는 순회한 라우터의 ARP 테이블에서 알아낸 값. 없으면 SNMP 워크나 검색 스캔이 읽은 디바이스의 첫 번째 Ethernet 포트 MAC |
 | 제조사 | `device.manufacturer` | ENTITY-MIB `entPhysicalMfgName`, 없으면 `sysDescr`가 가리키는 제조사, 없으면 `sysObjectID`의 벤더 |
 | 모델 | `device.model.name` | ENTITY-MIB `entPhysicalModelName`, 없으면 `sysDescr`가 가리키는 모델 |
-| 일련 번호 | `host.serial_number` | ENTITY-MIB `entPhysicalSerialNum`, 없으면 FortiGate, Juniper, MikroTik, Sophos 장치에서는 벤더 자체 MIB |
-| 펌웨어 버전 | `device.firmware.version` | ENTITY-MIB `entPhysicalFirmwareRev`, 없으면 FortiGate, MikroTik, Sophos 장치에서는 벤더 자체 MIB, 없으면 Ubiquiti, HPE, Aruba 장치에서 `sysDescr`가 가리키는 펌웨어 |
+| 일련 번호 | `host.serial_number` | ENTITY-MIB `entPhysicalSerialNum`, 없으면 FortiGate, Juniper, MikroTik, Sophos 디바이스에서는 벤더 자체 MIB |
+| 펌웨어 버전 | `device.firmware.version` | ENTITY-MIB `entPhysicalFirmwareRev`, 없으면 FortiGate, MikroTik, Sophos 디바이스에서는 벤더 자체 MIB, 없으면 Ubiquiti, HPE, Aruba 디바이스에서 `sysDescr`가 가리키는 펌웨어 |
 | 운영 체제 | `os.name` | `sysDescr`가 가리키는 운영 체제, 또는 플랫폼이 항상 실행하는 운영 체제: FortiGate에서는 FortiOS, MX에서는 Meraki의 MX 펌웨어 |
 | 소프트웨어 또는 OS 버전 | `os.version` | ENTITY-MIB `entPhysicalSoftwareRev`, 없으면 벤더 자체 MIB, 없으면 `sysDescr`가 가리키는 릴리스 |
 | 시스템 설명 | `os.description` | `sysDescr` |
-| 장치 유형 | `device.type` | 장치에 지정한 역할, 없으면 토폴로지 맵이 분류한 역할. 프로젝트에서 부르는 이름으로 들어갑니다 |
+| 디바이스 유형 | `device.type` | 디바이스에 지정한 역할, 없으면 토폴로지 맵이 분류한 역할. 프로젝트에서 부르는 이름으로 들어갑니다 |
 | 위치 | `device.location` | `sysLocation`. 단, Net-SNMP의 "Sitting on the Dock of the Bay" 같은 에이전트 기본값은 제외합니다 |
-| 사이트 | `oneuptime.site.name` | 장치가 지정된 Network Site |
+| 사이트 | `oneuptime.site.name` | 디바이스가 지정된 Network Site |
 | 폴링 주소 | `net.device.hostname` | OneUptime이 폴링하는 주소. IP 주소 또는 DNS 이름입니다. `host.name`과 `host.ip`가 생기기 전에 작성된 동기화를 위해 남겨 두었습니다 |
 
-ENTITY-MIB 행은 장치의 첫 SNMP 워크 뒤에 채워집니다. ping으로만 모니터링하거나 아직 폴링하지 않아 워크되지 않는 장치도 이름, 제조사, 모델, 일련 번호, 펌웨어, 운영 체제, OS 버전, 위치는 그 주소의 마지막 검색 스캔이 SNMP로 읽은 내용에서, MAC 주소는 순회한 라우터의 ARP 테이블이나 그 스캔에서 얻습니다. ENTITY-MIB를 구현하지 않은 장치에는 보고할 일련 번호나 펌웨어가 없습니다. 다만 벤더가 OneUptime이 읽는 자체 MIB에 이를 보관하는 경우는 예외이며, FortiGate, Juniper, MikroTik, Sophos가 여기에 해당합니다. 그래도 많은 플랫폼에서 `sysDescr`가 모델과 운영 체제를 알려 줍니다. Cisco Meraki MX는 `Meraki MX85`를 보고하고, 이것으로 제조사, 모델, 운영 체제가 채워집니다. `sysDescr`가 알려진 형식이 아닌 플랫폼은 추측하지 않고 아무것도 추가하지 않습니다.
+ENTITY-MIB 행은 디바이스의 첫 SNMP 워크 뒤에 채워집니다. ping으로만 모니터링하거나 아직 폴링하지 않아 워크되지 않는 디바이스도 이름, 제조사, 모델, 일련 번호, 펌웨어, 운영 체제, OS 버전, 위치는 그 주소의 마지막 검색 스캔이 SNMP로 읽은 내용에서, MAC 주소는 순회한 라우터의 ARP 테이블이나 그 스캔에서 얻습니다. ENTITY-MIB를 구현하지 않은 디바이스에는 보고할 일련 번호나 펌웨어가 없습니다. 다만 벤더가 OneUptime이 읽는 자체 MIB에 이를 보관하는 경우는 예외이며, FortiGate, Juniper, MikroTik, Sophos가 여기에 해당합니다. 그래도 많은 플랫폼에서 `sysDescr`가 모델과 운영 체제를 알려 줍니다. Cisco Meraki MX는 `Meraki MX85`를 보고하고, 이것으로 제조사, 모델, 운영 체제가 채워집니다. `sysDescr`가 알려진 형식이 아닌 플랫폼은 추측하지 않고 아무것도 추가하지 않습니다.
 
-[Meraki 연결](/docs/monitor/network-traffic#netflow-없는-cisco-meraki)이 조직을 읽으면, Meraki 장치는 자체 폴링이 비워 둔 정보를 Meraki 대시보드에서 가져옵니다. 일련 번호, 모델, 펌웨어, 제조사, MAC 주소, 이름, 관리 주소, 등록된 주소, 유형입니다. 모델과 펌웨어에서 운영 체제와 OS 버전도 알 수 있습니다. 일련 번호나 MAC 주소가 Meraki 장치와 같은 장치, 또는 OneUptime이 Meraki 장치의 관리 주소에서 폴링하고 이름도 같은 장치가 조직의 장치로 간주됩니다. Meraki는 MX의 그런 주소를 나열하지 않고, 나열하는 MAC도 MX의 어느 포트에도 없으므로, MX는 이름과 그 MAC 바로 위의 포트 MAC으로 식별됩니다. 장치에 저장된 값과 장치 자체의 폴링이 읽은 값이 우선합니다. 유일한 예외는 MAC 주소입니다. 본체 라벨에 적힌 Meraki의 MAC 주소가 장치 자체 포트에서 읽은 MAC 주소보다 우선합니다.
+[Meraki 연결](/docs/monitor/network-traffic#netflow-없는-cisco-meraki)이 조직을 읽으면, Meraki 디바이스는 자체 폴링이 비워 둔 정보를 Meraki 대시보드에서 가져옵니다. 일련 번호, 모델, 펌웨어, 제조사, MAC 주소, 이름, 관리 주소, 등록된 주소, 유형입니다. 모델과 펌웨어에서 운영 체제와 OS 버전도 알 수 있습니다. 일련 번호나 MAC 주소가 Meraki 디바이스와 같은 디바이스, 또는 OneUptime이 Meraki 디바이스의 관리 주소에서 폴링하고 이름도 같은 디바이스가 조직의 디바이스로 간주됩니다. Meraki는 MX의 그런 주소를 나열하지 않고, 나열하는 MAC도 MX의 어느 포트에도 없으므로, MX는 이름과 그 MAC 바로 위의 포트 MAC으로 식별됩니다. 디바이스에 저장된 값과 디바이스 자체의 폴링이 읽은 값이 우선합니다. 유일한 예외는 MAC 주소입니다. 본체 라벨에 적힌 Meraki의 MAC 주소가 디바이스 자체 포트에서 읽은 MAC 주소보다 우선합니다.
 
-장치에 저장된 값(직접 입력했거나 API로 설정한 값)은 검색이 읽은 내용으로 바뀌지 않습니다. 장치 자체의 워크가 읽은 값과 스캔이 읽은 값 중에서는 더 새로운 값이 쓰입니다. 스캔이 읽은 내용은 스캔이 그 주소에서 같은 기계를 찾았을 때만 쓰입니다. 읽은 시스템 이름, `sysObjectID` 또는 NetBIOS 이름이 장치의 것과 어긋나면 그곳에서 읽은 내용은 하나도 쓰이지 않습니다. 항목의 **자산 세부 정보** 카드는 각 값의 출처와 시각을 보여 줍니다.
+디바이스에 저장된 값(직접 입력했거나 API로 설정한 값)은 검색이 읽은 내용으로 바뀌지 않습니다. 디바이스 자체의 워크가 읽은 값과 스캔이 읽은 값 중에서는 더 새로운 값이 쓰입니다. 스캔이 읽은 내용은 스캔이 그 주소에서 같은 기계를 찾았을 때만 쓰입니다. 읽은 시스템 이름, `sysObjectID` 또는 NetBIOS 이름이 디바이스의 것과 어긋나면 그곳에서 읽은 내용은 하나도 쓰이지 않습니다. 항목의 **자산 세부 정보** 카드는 각 값의 출처와 시각을 보여 줍니다.
 
-호스트 이름은 결코 IP 주소가 아닙니다. 주소로만 이름이 붙는 장치에는 `host.ip`가 있고 `host.name`은 없습니다. SNMP 워크가 시스템 이름을 보고하면 다음 처리 때 `host.name`이 생깁니다.
+호스트 이름은 결코 IP 주소가 아닙니다. 주소로만 이름이 붙는 디바이스에는 `host.ip`가 있고 `host.name`은 없습니다. SNMP 워크가 시스템 이름을 보고하면 다음 처리 때 `host.name`이 생깁니다.
 
-이 값들은 15분마다 네트워크 디바이스 레코드에서 복사되며, 이전 값에 더해지는 대신 이전 값을 **대체합니다**. 그래서 장치에서 지운 값(예를 들어 제거한 MAC 주소)은 인벤토리 항목에서도 사라집니다.
+이 값들은 15분마다 네트워크 디바이스 레코드에서 복사되며, 이전 값에 더해지는 대신 이전 값을 **대체합니다**. 그래서 디바이스에서 지운 값(예를 들어 제거한 MAC 주소)은 인벤토리 항목에서도 사라집니다.
 
-*사용 가능한 업그레이드* 버전은 없습니다. SNMP에는 이를 위한 표준 오브젝트가 없으므로, OneUptime은 장치가 실행 중인 버전을 기록합니다.
+*사용 가능한 업그레이드* 버전은 없습니다. SNMP에는 이를 위한 표준 오브젝트가 없으므로, OneUptime은 디바이스가 실행 중인 버전을 기록합니다.
 
 ## 항목과 CMDB 행 대조
 
@@ -227,9 +227,9 @@ ENTITY-MIB 행은 장치의 첫 SNMP 워크 뒤에 채워집니다. ping으로�
 
 변경 피드는 없습니다. 원하는 간격으로 목록 엔드포인트를 폴링하고 `entityKey`로 비교하세요.
 
-`lastSeenAt`은 텔레메트리에서 검색된 항목이면 텔레메트리가 도착할 때마다, 관리형 디바이스이면 디바이스 관리 서비스에 체크인할 때마다 앞으로 이동합니다. 이런 항목에서는 지난 실행 이후 조용해진 것을 찾는 가장 손쉬운 방법인 경우가 많습니다. 그 밖의 미러링된 항목(네트워크 장치, 클라우드 리소스, IoT 장치, 서버리스 함수, RUM 애플리케이션, Docker 호스트, Podman 호스트)과 직접 추가한 항목에서는 대상이 아무리 활발하게 동작해도 항목이 만들어진 시각에 머무릅니다. 이 값을 기준으로 해당 행을 제거하지 마세요. 이런 항목은 목록에 더 이상 없거나 보관되어 있을 때 사라진 것입니다.
+`lastSeenAt`은 텔레메트리에서 검색된 항목이면 텔레메트리가 도착할 때마다, 관리형 디바이스이면 디바이스 관리 서비스에 체크인할 때마다 앞으로 이동합니다. 이런 항목에서는 지난 실행 이후 조용해진 것을 찾는 가장 손쉬운 방법인 경우가 많습니다. 그 밖의 미러링된 항목(네트워크 디바이스, 클라우드 리소스, IoT 디바이스, 서버리스 함수, RUM 애플리케이션, Docker 호스트, Podman 호스트)과 직접 추가한 항목에서는 대상이 아무리 활발하게 동작해도 항목이 만들어진 시각에 머무릅니다. 이 값을 기준으로 해당 행을 제거하지 마세요. 이런 항목은 목록에 더 이상 없거나 보관되어 있을 때 사라진 것입니다.
 
-다음 폴링과 다음 복사를 기다리지 않고 네트워크 장치를 지금 다시 읽으려면, 항목의 **자산 세부 정보** 카드에서 **새로고침**을 누르거나 **Read Network Device**와 **Edit Network Device** 권한이 있는 키로 `POST /api/network-device/{id}/refresh`를 보냅니다. 프로브가 1분 안에 장치를 폴링하고, Meraki 연결이 조직을 다시 읽으며, 새 읽기 결과가 도착하는 즉시 항목이 복사됩니다.
+다음 폴링과 다음 복사를 기다리지 않고 네트워크 디바이스를 지금 다시 읽으려면, 항목의 **자산 세부 정보** 카드에서 **새로고침**을 누르거나 **Read Network Device**와 **Edit Network Device** 권한이 있는 키로 `POST /api/network-device/{id}/refresh`를 보냅니다. 프로브가 1분 안에 디바이스를 폴링하고, Meraki 연결이 조직을 다시 읽으며, 새 읽기 결과가 도착하는 즉시 항목이 복사됩니다.
 
 실행 사이에 사라진 항목은 만료되었거나(기간을 넘겨 조용했던 검색된 항목), 원본 레코드가 삭제된 것입니다. 사용자 정의 필드 값처럼 사용자가 적어 둔 것이 있는 항목은 삭제되지 않고 보관되므로, `"isArchived": true`로 조회하면 연결된 자산 데이터를 잃지 않고 폐기된 것을 볼 수 있습니다.
 

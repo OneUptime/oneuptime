@@ -1,4 +1,8 @@
 import { consumePressForAnchoredPopup } from "./LayeredDismissal";
+import {
+  DIALOG_SHEET_BELOW_WIDTH_IN_PX,
+  isWindowBelowWidth,
+} from "../Utils/UseIsBelowWidth";
 import React, {
   useCallback,
   useEffect,
@@ -32,6 +36,22 @@ const POPUP_MIN_USEFUL_HEIGHT_PX: number = 160;
  */
 export const ANCHORED_POPUP_BOUNDARY_ATTRIBUTE: string =
   "data-anchored-popup-boundary";
+
+// The search box of a list of people, a heading and three rows.
+const POPUP_THREE_ROWS_HEIGHT_PX: number = 240;
+
+/*
+ * The body of the dialog or side panel an anchor is in, on a phone, where that
+ * fills the foot of the screen and has its buttons right under this body. Null
+ * on a page, and in a wider window.
+ */
+const getPhoneDialogBody: (anchor: Element) => Element | null = (
+  anchor: Element,
+): Element | null => {
+  return isWindowBelowWidth(DIALOG_SHEET_BELOW_WIDTH_IN_PX)
+    ? anchor.closest(`[${ANCHORED_POPUP_BOUNDARY_ATTRIBUTE}]`)
+    : null;
+};
 
 type KeepPositionIfUnchangedFunction = (
   next: AnchoredFieldPopupPosition,
@@ -80,29 +100,29 @@ export type AnchoredFieldPopupPlacement = "below" | "above";
 
 /*
  * Whether the popup goes above its anchor. It goes on its preferred side
- * unless that side leaves it less than a useful height and the other side has
- * more room.
+ * unless that side leaves it less than the height it needs - a useful one,
+ * unless said otherwise - and the other side has more room.
  */
 export const shouldAnchoredPopupOpenAbove: (data: {
   preferredPlacement: AnchoredFieldPopupPlacement;
   spaceAbove: number;
   spaceBelow: number;
+  neededHeight?: number | undefined;
 }) => boolean = (data: {
   preferredPlacement: AnchoredFieldPopupPlacement;
   spaceAbove: number;
   spaceBelow: number;
+  neededHeight?: number | undefined;
 }): boolean => {
+  const neededHeight: number = data.neededHeight ?? POPUP_MIN_USEFUL_HEIGHT_PX;
+
   if (data.preferredPlacement === "above") {
     return !(
-      data.spaceAbove < POPUP_MIN_USEFUL_HEIGHT_PX &&
-      data.spaceBelow > data.spaceAbove
+      data.spaceAbove < neededHeight && data.spaceBelow > data.spaceAbove
     );
   }
 
-  return (
-    data.spaceBelow < POPUP_MIN_USEFUL_HEIGHT_PX &&
-    data.spaceAbove > data.spaceBelow
-  );
+  return data.spaceBelow < neededHeight && data.spaceAbove > data.spaceBelow;
 };
 
 export interface AnchoredPopupBox {
@@ -141,6 +161,78 @@ export const getAnchoredPopupLeft: (data: {
     Math.max(startLeft, data.minimumLeft),
     Math.max(data.minimumLeft, data.maximumRight - data.width),
   );
+};
+
+/*
+ * How wide a popup opened from a field is (#14304). The button that opens a
+ * people picker's list is one small control of a field as wide as its form:
+ * a list whose names need the room takes the field's width. Never narrower
+ * than the popup is on its own, nor wider than popupMaxWidth, past which a
+ * line is long to read.
+ */
+export const getAnchoredPopupWidth: (data: {
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+}) => number = (data: {
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+}): number => {
+  if (!data.field) {
+    return data.popupWidth;
+  }
+
+  const fieldWidth: number = data.field.right - data.field.left;
+
+  return Math.max(
+    data.popupWidth,
+    Math.min(fieldWidth, data.popupMaxWidth ?? fieldWidth),
+  );
+};
+
+/*
+ * A popup's place across the window: from its anchor's start edge, no wider
+ * than the window, and between its field's sides where it fits there, so a
+ * list as wide as its field stands right under it wherever in the field its
+ * button is.
+ */
+export const placeAnchoredPopupAcross: (data: {
+  anchor: AnchoredPopupBox;
+  viewportWidth: number;
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+  isRightToLeft: boolean;
+}) => { left: number; width: number } = (data: {
+  anchor: AnchoredPopupBox;
+  viewportWidth: number;
+  popupWidth: number;
+  popupMaxWidth?: number | undefined;
+  field?: AnchoredPopupBox | null | undefined;
+  isRightToLeft: boolean;
+}): { left: number; width: number } => {
+  const minimumLeft: number = POPUP_VIEWPORT_PADDING_PX;
+  const maximumRight: number = data.viewportWidth - POPUP_VIEWPORT_PADDING_PX;
+  const width: number = Math.min(
+    getAnchoredPopupWidth(data),
+    Math.max(0, maximumRight - minimumLeft),
+  );
+  const field: AnchoredPopupBox | undefined =
+    data.field && data.field.right - data.field.left >= width
+      ? data.field
+      : undefined;
+
+  return {
+    width: width,
+    left: getAnchoredPopupLeft({
+      anchor: data.anchor,
+      width: width,
+      minimumLeft: Math.max(minimumLeft, field?.left ?? minimumLeft),
+      maximumRight: Math.min(maximumRight, field?.right ?? maximumRight),
+      isRightToLeft: data.isRightToLeft,
+    }),
+  };
 };
 
 export interface AnchoredPopupPlacementResult
@@ -404,6 +496,12 @@ export interface AnchoredFieldPopupOptions {
   popupWidth: number;
   popupMaxHeight: number;
   /*
+   * The field the anchor is one control of: the popup is as wide as it, up
+   * to popupMaxWidth (getAnchoredPopupWidth).
+   */
+  fieldRef?: React.RefObject<HTMLElement | null> | undefined;
+  popupMaxWidth?: number | undefined;
+  /*
    * Scroll the page when the popup opens without the room it wants on
    * either side of its anchor (getAnchoredPopupRevealScroll), so a list
    * opened low on a phone's screen opens at its full height. For a popup
@@ -417,6 +515,19 @@ export interface AnchoredFieldPopupOptions {
    * the note rather than what comes after it.
    */
   preferredPlacement?: AnchoredFieldPopupPlacement | undefined;
+  /*
+   * For a list that stays open while several are picked from it. In a phone's
+   * dialog what is picked and the dialog's buttons are under its anchor: a list
+   * there lay over both, with a single row in sight (#22203). So it opens above
+   * its anchor, unless there is no room for three rows and more room under it,
+   * up to the dialog's buttons.
+   *
+   * It stays on the side it opened on while that has a useful height. Above its
+   * anchor it goes where the anchor goes: the dialog grows upwards when somebody
+   * is picked, and a list left behind would lie over its own button and the
+   * names under it.
+   */
+  opensAboveInPhoneDialog?: boolean | undefined;
   /*
    * Changes when the anchor may have moved while the popup stays open - the
    * Owners page's add button moves along as owners are added in front of it -
@@ -526,9 +637,12 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
   const {
     popupWidth,
     popupMaxHeight,
+    fieldRef,
+    popupMaxWidth,
     repositionKey,
     stayInsideBoundary,
     revealRoomOnOpen,
+    opensAboveInPhoneDialog,
   } = options;
   const getInitialFocusElementRef: React.MutableRefObject<
     AnchoredFieldPopupOptions["getInitialFocusElement"]
@@ -547,6 +661,10 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
     useRef<HTMLDivElement | null>(null);
   const popupRef: React.MutableRefObject<HTMLDivElement | null> =
     useRef<HTMLDivElement | null>(null);
+
+  // The side the popup is on. In a phone's dialog it stays there.
+  const openedOnRef: React.MutableRefObject<AnchoredFieldPopupPlacement | null> =
+    useRef<AnchoredFieldPopupPlacement | null>(null);
 
   const popupId: string = useId();
 
@@ -666,6 +784,8 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
     // The way the anchor's line reads: the popup opens from its start edge.
     const isRightToLeft: boolean =
       window.getComputedStyle(anchorRef.current).direction === "rtl";
+    const fieldRect: DOMRect | undefined =
+      fieldRef?.current?.getBoundingClientRect();
 
     if (stayInsideBoundary) {
       const boundaryElement: Element | null = anchorRef.current.closest(
@@ -696,7 +816,11 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
         viewportWidth: window.innerWidth,
         viewportHeight: window.innerHeight,
         boundary: boundaryRect,
-        popupWidth,
+        popupWidth: getAnchoredPopupWidth({
+          popupWidth,
+          popupMaxWidth,
+          field: fieldRect,
+        }),
         popupHeight: contentHeight > 0 ? contentHeight : popupMaxHeight,
         popupMaxHeight,
         preferredPlacement,
@@ -715,21 +839,24 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
       return;
     }
 
-    const availableWidth: number = Math.max(
-      0,
-      window.innerWidth - POPUP_VIEWPORT_PADDING_PX * 2,
-    );
-    const width: number = Math.min(popupWidth, availableWidth);
-    const left: number = getAnchoredPopupLeft({
-      anchor: anchorRect,
-      width: width,
-      minimumLeft: POPUP_VIEWPORT_PADDING_PX,
-      maximumRight: window.innerWidth - POPUP_VIEWPORT_PADDING_PX,
-      isRightToLeft: isRightToLeft,
-    });
+    const { left, width }: { left: number; width: number } =
+      placeAnchoredPopupAcross({
+        anchor: anchorRect,
+        viewportWidth: window.innerWidth,
+        popupWidth,
+        popupMaxWidth,
+        field: fieldRect,
+        isRightToLeft,
+      });
+    const phoneDialogBody: Element | null = opensAboveInPhoneDialog
+      ? getPhoneDialogBody(anchorRef.current)
+      : null;
     const spaceBelow: number = Math.max(
       0,
-      window.innerHeight -
+      Math.min(
+        window.innerHeight,
+        phoneDialogBody?.getBoundingClientRect().bottom ?? window.innerHeight,
+      ) -
         anchorRect.bottom -
         POPUP_GAP_PX -
         POPUP_VIEWPORT_PADDING_PX,
@@ -738,26 +865,37 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
       0,
       anchorRect.top - POPUP_GAP_PX - POPUP_VIEWPORT_PADDING_PX,
     );
+    const openedOn: AnchoredFieldPopupPlacement | null = phoneDialogBody
+      ? openedOnRef.current
+      : null;
     const shouldOpenAbove: boolean = shouldAnchoredPopupOpenAbove({
-      preferredPlacement,
+      preferredPlacement:
+        openedOn || (phoneDialogBody ? "above" : preferredPlacement),
       spaceAbove,
       spaceBelow,
+      neededHeight:
+        phoneDialogBody && !openedOn ? POPUP_THREE_ROWS_HEIGHT_PX : undefined,
     });
     const availableHeight: number = shouldOpenAbove ? spaceAbove : spaceBelow;
 
-    setPopupPosition({
-      bottom: shouldOpenAbove
-        ? window.innerHeight - anchorRect.top + POPUP_GAP_PX
-        : undefined,
-      left,
-      maxHeight: Math.min(popupMaxHeight, availableHeight),
-      top: shouldOpenAbove ? undefined : anchorRect.bottom + POPUP_GAP_PX,
-      width,
-    });
+    openedOnRef.current = shouldOpenAbove ? "above" : "below";
+    setPopupPosition(
+      keepPositionIfUnchanged({
+        bottom: shouldOpenAbove
+          ? window.innerHeight - anchorRect.top + POPUP_GAP_PX
+          : undefined,
+        left,
+        maxHeight: Math.min(popupMaxHeight, availableHeight),
+        top: shouldOpenAbove ? undefined : anchorRect.bottom + POPUP_GAP_PX,
+        width,
+      }),
+    );
   }, [
     popupWidth,
     popupMaxHeight,
+    popupMaxWidth,
     preferredPlacement,
+    opensAboveInPhoneDialog,
     stayInsideBoundary,
     closePopup,
   ]);
@@ -792,6 +930,7 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
 
   useLayoutEffect(() => {
     if (!isPopupOpen) {
+      openedOnRef.current = null;
       setPopupPosition(null);
       return;
     }
@@ -841,6 +980,30 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
       for (const child of Array.from(popupRef.current.children)) {
         resizeObserver.observe(child);
       }
+    } else if (
+      opensAboveInPhoneDialog &&
+      anchorRef.current &&
+      getPhoneDialogBody(anchorRef.current) &&
+      typeof ResizeObserver !== "undefined"
+    ) {
+      /*
+       * Above its anchor it goes where the anchor goes; below, it stays, so the
+       * next row to press does not move away. Whatever moves the anchor changes
+       * the size of something it stands in.
+       */
+      resizeObserver = new ResizeObserver((): void => {
+        if (openedOnRef.current === "above") {
+          schedulePositionUpdate();
+        }
+      });
+
+      for (
+        let element: Element | null = anchorRef.current;
+        element;
+        element = element.parentElement
+      ) {
+        resizeObserver.observe(element);
+      }
     }
 
     return () => {
@@ -851,7 +1014,13 @@ const useAnchoredFieldPopup: UseAnchoredFieldPopupFunction = (
         window.cancelAnimationFrame(animationFrame);
       }
     };
-  }, [isPopupOpen, updatePopupPosition, repositionKey, stayInsideBoundary]);
+  }, [
+    isPopupOpen,
+    updatePopupPosition,
+    repositionKey,
+    stayInsideBoundary,
+    opensAboveInPhoneDialog,
+  ]);
 
   // Outside click. Portal aware: the popup is not a DOM child of the anchor.
   useEffect(() => {

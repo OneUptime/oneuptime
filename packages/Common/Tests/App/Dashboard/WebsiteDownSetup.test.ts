@@ -57,6 +57,7 @@ import { MonitorStepProbeResponse } from "../../../Models/DatabaseModels/Monitor
 import MonitorCriteriaInstance from "../../../Types/Monitor/MonitorCriteriaInstance";
 import MonitorType from "../../../Types/Monitor/MonitorType";
 import ObjectID from "../../../Types/ObjectID";
+import { AI_ACTION_LINES } from "../../../Types/AI/AIActionWords";
 import {
   ACTIVE_MONITOR_PRICE_IN_USD_PER_MONTH,
   formatPriceInUSD,
@@ -1250,7 +1251,7 @@ describe("who is told, said only when it is true (#7409)", () => {
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoExistingHelpEmailOff);
     expect(WEBSITE_DOWN_COPY.whoExistingHelpEmailOff).toContain(
-      "Monitor status changed is off in your notification settings, so you are not emailed",
+      '"Monitor status changed" is off in your notification settings, so you are not emailed',
     );
     expect(
       getWhoIsToldHelp({
@@ -1297,7 +1298,7 @@ describe("who is told, said only when it is true (#7409)", () => {
       }),
     ).toBe(WEBSITE_DOWN_COPY.whoOwnerOnlyHelpEmailOff);
     expect(WEBSITE_DOWN_COPY.whoOwnerOnlyHelpEmailOff).toContain(
-      "Monitor status changed is off in your notification settings, so you are not emailed",
+      '"Monitor status changed" is off in your notification settings, so you are not emailed',
     );
     expect(
       getWhoIsToldHelp({
@@ -1348,7 +1349,7 @@ describe("who is told, said only when it is true (#7409)", () => {
       "You are emailed as the monitor's owner.",
     );
     expect(line(WhoIsToldMode.OwnerEmailOnly, true, false)).toBe(
-      "Monitor status changed is off in your notification settings, so you are not emailed.",
+      '"Monitor status changed" is off in your notification settings, so you are not emailed.',
     );
     expect(line(WhoIsToldMode.OwnerEmailOnly, false, true)).toBe(
       "Project Owners are emailed about incidents nobody owns.",
@@ -1814,7 +1815,7 @@ describe("the summary, read from the records", () => {
     );
 
     expect(text).toBe(
-      "You own this monitor, but Monitor status changed is off in your notification settings, so you are not emailed when its status changes.",
+      'You own this monitor, but "Monitor status changed" is off in your notification settings, so you are not emailed when its status changes.',
     );
     expect(text).not.toContain("so you are emailed");
   });
@@ -2528,5 +2529,49 @@ describe("4. Show it to customers? (#7053)", () => {
         "Acme Status",
       ),
     );
+  });
+});
+
+/*
+ * "You own this monitor, but Monitor status changed is off ..." reads as if
+ * a status had changed and were off (#21832). Monitor status changed is the
+ * name of a notification setting: in quotation marks it is one, as Ask AI's
+ * plan and the setup's summary name an on-call policy or a status page. The
+ * marks are the language's own, the ones it sets the policy's name in, in
+ * the summary's sentence right before this one.
+ */
+describe("the notification setting a sentence names stands in quotation marks (#21832)", () => {
+  const SETTING: string = "Monitor status changed";
+  const POLICY_SENTENCE: string =
+    'The on-call policy "{{policy}}" pages {{people}} for every new incident and alert.';
+  // The marks around the policy's name, with French's spaces inside them.
+  const MARKS_AROUND_THE_POLICY: RegExp = /(\p{P}\s?)\{\{policy\}\}(\s?\p{P})/u;
+
+  const sentences: ReadonlyArray<string> = [
+    WEBSITE_DOWN_COPY.whoExistingHelpEmailOff,
+    WEBSITE_DOWN_COPY.whoOwnerOnlyHelpEmailOff,
+    getWhoIsToldDoneLine({
+      translator: english,
+      mode: WhoIsToldMode.OwnerEmailOnly,
+      isMonitorOwner: true,
+      isMonitorStatusEmailOn: false,
+    }),
+    AI_ACTION_LINES.monitorOwnerEmailOff,
+    AI_ACTION_LINES.monitorOwnerEmailTurnedOn,
+  ];
+
+  test.each(["en", ...DASHBOARD_LANGUAGES])("%s", (language: string) => {
+    const words: Record<string, string> = readDashboardLocale(language);
+    const marks: RegExpExecArray | null = MARKS_AROUND_THE_POLICY.exec(
+      words[POLICY_SENTENCE] || "",
+    );
+
+    expect(marks).not.toBeNull();
+
+    const quoted: string = `${marks![1]}${words[SETTING]}${marks![2]}`;
+
+    for (const sentence of sentences) {
+      expect(words[sentence]).toContain(quoted);
+    }
   });
 });

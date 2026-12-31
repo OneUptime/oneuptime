@@ -56,7 +56,7 @@ Se uma variável é um segredo não pode ser alterado depois. Em vez disso, excl
 
 ## Valores secretos são somente de escrita
 
-O valor de um segredo é criptografado em repouso e a API **nunca o devolve**: nem ao painel, nem a um workflow, nem a uma exportação. A lista mostra **Segredo** onde uma variável simples mostra seu valor, e sua coluna **Agentes de runbook** diz quais Runners recebem cada segredo. Para alterá-lo, clique em **Substituir valor** na linha dele: o novo valor é criptografado, o antigo some para sempre e as etapas recebem o novo na próxima execução.
+O valor de um segredo é criptografado em repouso e a API **nunca o devolve**: nem ao painel, nem a um workflow, nem a uma exportação. A lista mostra **Segredo** onde uma variável simples mostra seu valor, e sua coluna **Runners** diz quais Runners recebem cada segredo. Para alterá-lo, clique em **Substituir valor** na linha dele: o novo valor é criptografado, o antigo some para sempre e as etapas recebem o novo na próxima execução.
 
 Quando uma etapa imprime um segredo que recebeu, o Runner o substitui por `[REDACTED]` antes que a saída deixe seu host, e o OneUptime faz isso de novo antes de guardar a saída. Uma linha de uma chave privada, ou o token de um kubeconfig, também fica oculta. Um segredo com menos de 4 caracteres não é procurado.
 
@@ -116,6 +116,6 @@ As credenciais de runbook foram removidas depois, e uma etapa que ainda nomeava 
 
 :::cards
 - [Criar um runbook](/docs/runbooks/authoring): Escreva as etapas SSH e kubectl que usam uma variável.
-- [Agentes de runbook](/docs/runbooks/agents): Instale o Runner ao qual um segredo é entregue.
+- [Runners](/docs/runbooks/agents): Instale o Runner ao qual um segredo é entregue.
 - [Configuração e segurança de runbooks](/docs/runbooks/configuration): Permissões e proteção de toda a pilha de runbooks.
 :::

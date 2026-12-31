@@ -1,6 +1,6 @@
 {
     "name": "@oneuptime/root",
-    "version": "19.0.0",
+    "version": "19.1.0",
     "private": true,
     "description": "One Complete Observability platform.",
     "main": "ts",
@@ -127,9 +127,9 @@
             "js-yaml": "^4.3.2"
         },
         "domutils": "^4.1.2",
-        "glob": "^14.0.9",
+        "glob": "^15.0.20",
         "test-exclude": {
-            "minimatch": "^11.0.12"
+            "minimatch": "^11.0.25"
         }
     }
 }

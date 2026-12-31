@@ -8,6 +8,7 @@ import axios, {
   InternalAxiosRequestConfig,
 } from "axios";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import * as SecureStore from "expo-secure-store";
 import * as Linking from "expo-linking";
 import * as WebBrowser from "expo-web-browser";
 import apiClient from "../api/client";
@@ -86,39 +87,59 @@ interface StorageHarness {
   hooks: StorageHooks;
 }
 
-jest.mock("@react-native-async-storage/async-storage", () => {
+jest.mock("expo-secure-store", () => {
   const state: StorageHarness = {
     values: new Map<string, string>(),
     hooks: {},
   };
   return {
+    AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY: 2,
+    __harness: state,
+    __store: state.values,
+    getItemAsync: jest.fn(async (key: string): Promise<string | null> => {
+      await Promise.resolve();
+      return state.values.get(key) ?? null;
+    }),
+    setItemAsync: jest.fn(async (key: string, value: string): Promise<void> => {
+      await Promise.resolve();
+      await state.hooks.beforeWrite?.(key, value);
+      state.values.set(key, value);
+      await state.hooks.afterWrite?.(key, value);
+    }),
+    deleteItemAsync: jest.fn(async (key: string): Promise<void> => {
+      await Promise.resolve();
+      await state.hooks.beforeRemove?.(key);
+      state.values.delete(key);
+    }),
+  };
+});
+
+jest.mock("@react-native-async-storage/async-storage", () => {
+  const values: Map<string, string> = new Map<string, string>();
+  return {
     __esModule: true,
     default: {
-      __harness: state,
       getItem: jest.fn(async (key: string): Promise<string | null> => {
         await Promise.resolve();
-        return state.values.get(key) ?? null;
+        return values.get(key) ?? null;
       }),
       setItem: jest.fn(async (key: string, value: string): Promise<void> => {
         await Promise.resolve();
-        await state.hooks.beforeWrite?.(key, value);
-        state.values.set(key, value);
-        await state.hooks.afterWrite?.(key, value);
+        values.set(key, value);
       }),
       removeItem: jest.fn(async (key: string): Promise<void> => {
         await Promise.resolve();
-        await state.hooks.beforeRemove?.(key);
-        state.values.delete(key);
+        values.delete(key);
       }),
       clear: jest.fn(async (): Promise<void> => {
-        state.values.clear();
+        values.clear();
       }),
     },
   };
 });
 
 const storage: StorageHarness = (
-  AsyncStorage as unknown as { __harness: StorageHarness }
+  SecureStore as unknown as { __harness: StorageHarness }
 ).__harness;
 const CLOUD_ORIGIN: string = "https://oneuptime.com";
 const USER_ID: string = "11111111-1111-4111-8111-111111111111";
@@ -303,6 +324,7 @@ beforeEach(async () => {
   beforeExchange = undefined;
   responseBody = undefined;
   storage.hooks = {};
+  storage.values.clear();
   await clearTokens();
   await clearAllSsoTokens();
   await AsyncStorage.clear();

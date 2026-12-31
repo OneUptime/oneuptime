@@ -1,10 +1,10 @@
-import TelemetryException from "Common/Models/DatabaseModels/TelemetryException";
 import TelemetryExceptionActivity, {
   TelemetryExceptionActivityType,
 } from "Common/Models/DatabaseModels/TelemetryExceptionActivity";
 import Select from "Common/Types/BaseDatabase/Select";
 import IconProp from "Common/Types/Icon/IconProp";
 import { translationKey } from "Common/UI/Utils/TranslateTemplate";
+import { nameException } from "./TelemetryRecordName";
 
 /*
  * AN EXCEPTION'S ACTIVITY, AS THE TIMELINE ON ITS PAGE SAYS IT.
@@ -134,9 +134,6 @@ export const API_KEY_ACTOR_TEMPLATE: string =
   translationKey("{{name}} (API key)");
 export const ONEUPTIME_ACTOR: string = "OneUptime";
 
-// The longest name of another exception the timeline writes out.
-export const RELATED_EXCEPTION_NAME_MAX_LENGTH: number = 120;
-
 export interface ExceptionActivityActor {
   // A person's name or email; an API key's name. Null: OneUptime.
   name: string | null;
@@ -249,33 +246,6 @@ export function isExceptionActivityType(
   );
 }
 
-// "TypeError: x is undefined", the first line, cut to a length a line holds.
-export function getRelatedExceptionName(
-  exception: TelemetryException | null | undefined,
-): string | null {
-  if (!exception) {
-    return null;
-  }
-
-  const type: string = readText(exception.exceptionType);
-  const message: string = readText(
-    (readText(exception.message).split("\n")[0] || "").slice(
-      0,
-      RELATED_EXCEPTION_NAME_MAX_LENGTH * 2,
-    ),
-  );
-  const name: string =
-    type && message ? `${type}: ${message}` : type || message;
-
-  if (!name) {
-    return null;
-  }
-
-  return name.length > RELATED_EXCEPTION_NAME_MAX_LENGTH
-    ? `${name.slice(0, RELATED_EXCEPTION_NAME_MAX_LENGTH - 1).trimEnd()}…`
-    : name;
-}
-
 export function getExceptionActivityActor(
   entry: TelemetryExceptionActivity,
 ): ExceptionActivityActor {
@@ -314,7 +284,7 @@ export function getExceptionActivityLine(
     entry.relatedTelemetryExceptionId?.toString() ||
     entry.relatedTelemetryException?.id?.toString() ||
     "";
-  const relatedName: string | null = getRelatedExceptionName(
+  const relatedName: string | null = nameException(
     entry.relatedTelemetryException,
   );
 

@@ -665,13 +665,13 @@ echo "KILL MUTATION WHERE database = '<database>' AND table = '<table>' AND muta
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime 已經會批次處理遙測寫入。讓批次更大、更少：調高 `config.env` 中的 `TELEMETRY_FANIN_MAX_WAIT_MS` 並調低 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS`，然後執行 `npm start`。如果合併仍然落後，請給伺服器更多 CPU。
+OneUptime 已經會批次處理遙測寫入。讓批次更大、更少：在 `config.env` 中設定 `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1`，然後執行 `npm start`。之後寫入會逐一執行，每次都帶上這段期間到達的資料，新的遙測會晚一兩秒顯示。如果合併仍然落後，請給伺服器更多 CPU。
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime 已經會批次處理遙測寫入。讓批次更大、更少：調高 `app.telemetryFanInMaxWaitMs` 並調低 `app.telemetryFanInMaxConcurrentInserts`（使用 `worker.enabled` 時，`worker` 下的同名設定也一樣）。用 `clickhouse.resources` 給 ClickHouse 更多 CPU。然後執行 `helm upgrade`。
+OneUptime 已經會批次處理遙測寫入。只有一個 Pod 接收遙測時，讓批次更大、更少：將 `app.telemetryFanInMaxConcurrentInserts` 設為 `1`（使用 `worker.enabled` 時，`worker` 下的同名設定也一樣）。之後寫入會逐一執行，每次都帶上這段期間到達的資料，新的遙測會晚一兩秒顯示。如果有多個這樣的 Pod，請維持 `4`：ClickHouse 會自行把它們的寫入彙整起來，調低反而可能產生更多 part。用 `clickhouse.resources` 給 ClickHouse 更多 CPU。然後執行 `helm upgrade`。
 :::
 
 ### ClickHouse 磁碟
@@ -827,7 +827,7 @@ kubectl exec my-oneuptime-valkey-0 -c valkey -- date -u
 
 探測器無法傳送原生 ICMP ping，因此 Ping 監測器會改用備援方式或失敗。探測器需要 `NET_RAW` 功能，或包含其使用者的 `net.ipv4.ping_group_range`。
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+參閱 [探測器執行 Ping 需要什麼](/docs/probe/custom-probe#探測器執行-ping-需要什麼)。
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ OneUptime 的探測器 `probe-1` 和 `probe-2` 已獲得 `NET_RAW`。如果該�
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-chart 會給它的探測器 `NET_RAW`，並把其 Pod 的 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`，因此即使原則移除了該功能，它們也能傳送 ping。如果探測器仍然無法傳送 ping，請在 Helm 值的 `probes.<name>.podSecurityContext.sysctls` 中加入這個 sysctl：在那裡設定的清單會取代 chart 的清單。
+chart 會把其探測器 Pod 的 sysctl `net.ipv4.ping_group_range` 設為 `0 2147483647`，因此它們不需要 `NET_RAW` 功能也能傳送 ping。如果探測器仍然無法傳送 ping，請在 Helm 值的 `probes.<name>.podSecurityContext.sysctls` 中加入這個 sysctl：在那裡設定的清單會取代 chart 的清單。
 :::
 
 ### 探測器合成瀏覽器
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 chart 會在每個探測器的 pod 中執行 `browser-runner`。如果 pod 中沒有這個容器，表示你的 Helm values 中 `probes.<name>.browserRunner.enabled` 為 `false`：請將其設為 `true`，然後執行 `helm upgrade`。你自行執行的探測器需要自己的：參見 [執行合成監測器](/docs/probe/custom-probe#執行合成監測器)。
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+18.8 之前的探測器會自行執行瀏覽器。請更新它，或為它提供 Chromium 和至少 512 MiB 的 `/dev/shm`。
 
 ### 探測器複本健康狀態
 
@@ -919,7 +919,7 @@ timedatectl status
 探測器的 Pod 使用其節點的時鐘。把探測器的時鐘與應用程式的時鐘比較：
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 
 全域探測器曾連上網際網路，之後失去連線。它在啟動時以及每十分鐘，會透過自己的代理設定以 HTTPS 詢問知名網站，而從發現所示的時間起，它一個也沒連上。在它再次連上之前，它會保留對公開位址的失敗檢查結果，讓這些監測器維持原本的狀態，而不是各自開啟一個事件，同時它仍會回報對私人位址的檢查。**測試監測器** 的執行永遠不會被保留。請恢復探測器通往網際網路的途徑：它的防火牆規則、代理（`HTTP_PROXY`、`HTTPS_PROXY`）、DNS 解析器和 NAT 閘道。自啟動以來從未連上這些網站的探測器，會被視為處於隔離網路中，並像以前一樣回報失敗的檢查。你自己執行的探測器在設定 `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false` 時會全部回報。
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+如果希望在全域探測器離線期間回報對公開位址的每一次失敗檢查，而不是保留其結果，請在 Docker Compose 的 `config.env` 中設定 `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false`（`probe-2` 則是 `GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE`）並執行 `npm start`，或在 Kubernetes 上於 Helm 值中設定 `probes.<name>.holdResultsWhenOffline: false` 並執行 `helm upgrade`。在刻意與網際網路隔離的網路中，請在同樣的位置用 `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` 或 `probes.<name>.internetAccessCheckEnabled: false` 關閉這項檢查本身：探測器隨後不會詢問其中任何網站，也不會為它顯示此發現。
 
 探測器的日誌會說明它何時失去存取、原因，以及它何時再次連上網際網路：
 
@@ -1364,7 +1364,7 @@ OneUptime 從內部檢查自己，因此看不到自身不斷重新啟動的容�
 
 ### 從主機或叢集看到的
 
-每項發現都會說明 doctor 發現了什麼，以及修正方法。執行 doctor 以查看每項的完整內容：
+每項發現都會說明 doctor 發現了什麼，以及修正方法。無法執行的檢查會列在它們下方，並附上原因與處理方式。如果 doctor 什麼都沒能檢查，這本身就是一項發現，並附上原因與它所需的條件。執行 doctor 以查看每項的完整內容：
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ npm run doctor -- --report
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+失敗的 Job 會在日誌中說明原因。在安裝或升級 OneUptime 期間，如果某次執行發現它尚未就緒，就會正常結束而不報錯，由下一次執行再次檢查。Kubernetes 會在失敗的 Job 結束一天後將其刪除。
 
 若要停止它，請在 Helm values 中把 `doctor.schedule.enabled` 設為 `false`，然後執行 `helm upgrade`。OneUptime 健康狀態會在最後一份報告的 7 天後停止等待它的報告。
 :::

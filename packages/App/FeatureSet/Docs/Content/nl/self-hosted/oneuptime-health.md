@@ -89,7 +89,7 @@ kubectl exec my-oneuptime-postgresql-0 -c postgresql -- df -h /var/lib/postgresq
 
 ### ClickHouse antwoordt niet
 
-ClickHouse bewaart logboeken, metrieken, traces en monitorresultaten. Zolang het niet antwoordt, wordt geen ervan opgeslagen. Monitors van logboeken, metrieken en traces wachten erop. Alle andere monitors, incidenten en bereikbaarheidsoproepen gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, de schijf ervan is vol, of het geheugen is op.
+ClickHouse bewaart logboeken, metrieken, traces en monitorresultaten. Zolang het niet antwoordt, wordt geen ervan opgeslagen. Monitoren van logboeken, metrieken en traces wachten erop. Alle andere monitoren, incidenten en bereikbaarheidsoproepen gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, de schijf ervan is vol, of het geheugen is op.
 
 :::tabs
 @tab Docker Compose
@@ -112,7 +112,7 @@ kubectl logs my-oneuptime-clickhouse-shard0-0 -c clickhouse --previous --tail=20
 
 ### Valkey antwoordt niet
 
-Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates en kan niemand inloggen, omdat de pogingen niet kunnen worden geteld. Monitors, bereikbaarheidsoproepen en de andere achtergrondtaken gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
+Valkey bevat de cache van OneUptime, de tellers van zijn snelheidslimieten en zijn locks, en geeft de live-updates door. Zolang het niet antwoordt, stoppen de live-updates en kan niemand inloggen, omdat de pogingen niet kunnen worden geteld. Monitoren, bereikbaarheidsoproepen en de andere achtergrondtaken gaan door. OneUptime start ook zonder en gebruikt het zodra het antwoordt. De gebruikelijke oorzaken: de container of pod ervan is gestopt, het geheugen is op, of het wachtwoord waarmee OneUptime verbinding maakt is niet dat van Valkey.
 
 :::tabs
 @tab Docker Compose
@@ -665,13 +665,13 @@ Elke insert schrijft een part, en ClickHouse voegt parts op de achtergrond samen
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: verhoog `TELEMETRY_FANIN_MAX_WAIT_MS` en verlaag `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` in `config.env`, en voer daarna `npm start` uit. Geef de server meer CPU als de merges nog steeds achterlopen.
+OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: zet `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` in `config.env`, en voer daarna `npm start` uit. De inserts lopen dan na elkaar, elk met wat er intussen is binnengekomen, en nieuwe telemetrie verschijnt een of twee seconden later. Geef de server meer CPU als de merges nog steeds achterlopen.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk: verhoog `app.telemetryFanInMaxWaitMs` en verlaag `app.telemetryFanInMaxConcurrentInserts` (hetzelfde onder `worker` met `worker.enabled`). Geef ClickHouse meer CPU met `clickhouse.resources`. Voer daarna `helm upgrade` uit.
+OneUptime groepeert inserts van telemetrie al. Maak de batches groter en minder talrijk als maar één pod telemetrie aanneemt: zet `app.telemetryFanInMaxConcurrentInserts` op `1` (hetzelfde onder `worker` met `worker.enabled`). De inserts lopen dan na elkaar, elk met wat er intussen is binnengekomen, en nieuwe telemetrie verschijnt een of twee seconden later. Laat het bij meerdere van deze pods op `4` staan: ClickHouse voegt hun inserts zelf samen, en een lager getal kan juist meer parts opleveren. Geef ClickHouse meer CPU met `clickhouse.resources`. Voer daarna `helm upgrade` uit.
 :::
 
 ### ClickHouse-schijf
@@ -722,17 +722,17 @@ Met `migrate.enabled: false` synchroniseren de app-pods het terwijl ze starten: 
 
 ### Auditlogvermeldingen niet opgeslagen
 
-Een worker slaat elke auditlogvermelding op in ClickHouse, en probeert het ongeveer een dag opnieuw wanneer ClickHouse haar weigert. De bevinding zegt hoeveel vermeldingen minstens nog niet zijn opgeslagen: de wachtrij van het auditlog bewaart de taken die ze bevatten, de nieuwste 10.000 taken, tot een hoofdbeheerder ze opnieuw probeert of negeert, en de vermeldingen worden nergens anders opgeslagen. Zoek eerst uit waarom ClickHouse inserts weigert, zoals een schijf zonder ruimte: zie [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#wanneer-clickhouse-telemetrie-weigert). Zodra het ze aanneemt, kiest u **Opnieuw proberen** onder deze bevinding op de eerste pagina van **OneUptime-gezondheid** in het Admin Dashboard. **Negeren** verwijdert ze voorgoed. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
+Een worker slaat elke auditlogvermelding op in ClickHouse, en probeert het ongeveer een dag opnieuw wanneer ClickHouse haar weigert. De bevinding zegt hoeveel vermeldingen minstens nog niet zijn opgeslagen: de wachtrij van het auditlog bewaart de taken die ze bevatten, de nieuwste 10.000 taken, tot een hoofdbeheerder ze opnieuw probeert of verwerpt, en de vermeldingen worden nergens anders opgeslagen. Zoek eerst uit waarom ClickHouse inserts weigert, zoals een schijf zonder ruimte: zie [Wanneer ClickHouse telemetrie weigert](/docs/self-hosted/clickhouse-disk#wanneer-clickhouse-telemetrie-weigert). Zodra het ze aanneemt, kiest u **Opnieuw proberen** onder deze bevinding op de eerste pagina van **OneUptime-gezondheid** in het Admin Dashboard. **Verwerpen** verwijdert ze voorgoed. Zie [Wanneer auditlogvermeldingen niet konden worden opgeslagen](/docs/self-hosted/architecture#wanneer-auditlogvermeldingen-niet-konden-worden-opgeslagen).
 
 :::tabs
 @tab Docker Compose
-`npm run doctor` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of genegeerd:
+`npm run doctor` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of verworpen:
 
 ```bash
 npm run doctor
 ```
 @tab Kubernetes
-`helm test` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of genegeerd:
+`helm test` zegt hoeveel vermeldingen niet zijn opgeslagen, tot ze zijn opgeslagen of verworpen:
 
 ```bash
 helm test my-oneuptime --logs
@@ -827,7 +827,7 @@ Verhoog `probes.<name>.monitorFetchLimit` (bijvoorbeeld naar `50`) en verlaag `p
 
 De sonde kan geen native ICMP-pings versturen, dus vallen pingmonitoren terug of mislukken ze. Een sonde heeft de capability `NET_RAW` nodig, of een `net.ipv4.ping_group_range` die haar gebruiker omvat.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Zie [Wat een sonde nodig heeft om te pingen](/docs/probe/custom-probe#wat-een-sonde-nodig-heeft-om-te-pingen).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ De sondes `probe-1` en `probe-2` van OneUptime krijgen `NET_RAW`. Noemt de bevin
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-De chart geeft zijn sondes `NET_RAW` en zet de sysctl `net.ipv4.ping_group_range` voor hun pods op `0 2147483647`, zodat ze ook pingen waar een beleid de capability weghaalt. Kan een sonde nog steeds niet pingen, voeg die sysctl dan toe aan `probes.<name>.podSecurityContext.sysctls` in uw Helm-waarden: een lijst die u daar instelt, vervangt die van de chart.
+De chart zet de sysctl `net.ipv4.ping_group_range` voor de pods van zijn sondes op `0 2147483647`, zodat ze zonder de capability `NET_RAW` pingen. Kan een sonde nog steeds niet pingen, voeg die sysctl dan toe aan `probes.<name>.podSecurityContext.sysctls` in uw Helm-waarden: een lijst die u daar instelt, vervangt die van de chart.
 :::
 
 ### Synthetische browser van sonde
@@ -855,16 +855,16 @@ npm run ps
 npm run logs -- browser-runner
 ```
 
-`npm start` start `browser-runner` naast `probe-1`: voer het uit als de lijst er geen heeft. Als de log zegt dat poort 4100 in gebruik is, zet dan `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` op een vrije poort en voer daarna `npm start` uit. Een sonde die u zelf draait, of `probe-2`, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
+`npm start` start `browser-runner` naast `probe-1`: voer het uit als de lijst er geen heeft. Als de log zegt dat poort 4100 in gebruik is, zet dan `GLOBAL_PROBE_1_BROWSER_RUNNER_PORT` in `config.env` op een vrije poort en voer daarna `npm start` uit. Een sonde die u zelf draait, of `probe-2`, heeft een eigen nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren).
 @tab Kubernetes
 ```bash
 kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 ```
 
-De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitors uitvoeren](/docs/probe/custom-probe#synthetische-monitors-uitvoeren).
+De chart draait `browser-runner` in de pod van elke sonde. Heeft de pod die container niet, dan staat `probes.<name>.browserRunner.enabled` op `false` in uw Helm-waarden: zet het op `true` en voer daarna `helm upgrade` uit. Een sonde die u zelf draait, heeft een eigen nodig: zie [Synthetische monitoren uitvoeren](/docs/probe/custom-probe#synthetische-monitoren-uitvoeren).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Een sonde ouder dan 18.8 draait de browsers zelf. Werk haar bij, of geef haar Chromium en minstens 512 MiB aan `/dev/shm`.
 
 ### Status van sondereplica's
 
@@ -919,7 +919,7 @@ timedatectl status
 De pods van een sonde gebruiken de klok van hun node. Vergelijk die van de sonde met die van de app:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ Zet tijdsynchronisatie aan op de node waarvan de klok afwijkt.
 
 Een globale sonde bereikte het internet en is die toegang daarna kwijtgeraakt. Bij het starten, en elke tien minuten, vraagt ze bekende sites op via HTTPS, via haar eigen proxy-instellingen, en sinds het tijdstip dat de bevinding noemt, heeft ze er geen enkele bereikt. Tot ze ze weer bereikt, houdt ze de resultaten van haar mislukte controles van openbare adressen vast, zodat hun monitoren hun status houden in plaats van elk een incident te openen, en meldt ze haar controles van privéadressen nog wel. Een run van **Monitor testen** wordt nooit vastgehouden. Herstel de weg van de sonde naar het internet: haar firewallregels, haar proxy (`HTTP_PROXY`, `HTTPS_PROXY`), haar DNS-resolver en haar NAT-gateway. Een sonde die de sites sinds het starten niet heeft bereikt, wordt als air-gapped beschouwd, en meldt haar mislukte controles zoals voorheen. Een sonde die u zelf draait, meldt ze allemaal met `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+Wilt u elke mislukte controle van een openbaar adres laten melden in plaats van vasthouden terwijl een globale sonde offline is, stel dan bij Docker Compose `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` in (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` voor `probe-2`) en voer `npm start` uit, of stel op Kubernetes `probes.<name>.holdResultsWhenOffline: false` in uw Helm-waarden in en voer `helm upgrade` uit. Zet in een netwerk dat bewust van het internet wordt afgehouden de controle zelf op dezelfde plaatsen uit, met `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` of `probes.<name>.internetAccessCheckEnabled: false`: de sonde vraagt dan geen van deze sites op, en deze bevinding verschijnt niet voor haar.
 
 Het log van de sonde zegt wanneer ze haar toegang verloor, waarom, en wanneer ze het internet weer bereikte:
 
@@ -1364,7 +1364,7 @@ OneUptime controleert zichzelf van binnenuit, dus het kan niet zien dat een eige
 
 ### Gezien vanaf de host of vanuit het cluster
 
-Elke bevinding geeft wat de doctor vond, en de oplossing. Voer de doctor uit om elk ervan volledig te zien:
+Elke bevinding geeft wat de doctor vond, en de oplossing. Een controle die niet kon worden uitgevoerd, staat eronder, met de reden en wat eraan te doen is. Kon de doctor niets controleren, dan is dat de bevinding, met de reden en wat hij nodig heeft. Voer de doctor uit om elk ervan volledig te zien:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Bekijk de laatste runs van de CronJob, en lees het log van een ervan:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Een mislukte Job zegt waarom in zijn log. Terwijl OneUptime wordt geïnstalleerd of bijgewerkt, eindigt een run die het nog niet gereed aantreft zonder fout, en de volgende run controleert opnieuw. Kubernetes verwijdert een mislukte Job een dag nadat hij is geëindigd.
 
 Om hem te stoppen, stelt u `doctor.schedule.enabled` in op `false` in uw Helm-waarden en voert u `helm upgrade` uit. OneUptime-gezondheid wacht 7 dagen na het laatste rapport niet langer op zijn rapporten.
 :::

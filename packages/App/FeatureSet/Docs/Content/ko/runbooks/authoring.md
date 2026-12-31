@@ -37,7 +37,7 @@ Runbook은 **단계** 페이지에서 순서 있는 단계 목록으로 작성�
 
 ### 단계 저장
 
-**단계 저장**을 클릭합니다. 저장하기 전까지 편집기에는 **저장되지 않은 변경 사항**이 표시됩니다. 저장하면 **저장됨**이 표시되고 Runbook을 [실행](/docs/runbooks/running)할 준비가 됩니다. 저장하기 전에 단계를 떠나려고 하면 먼저 묻습니다. 사이드 메뉴, 탐색 경로, 상단 바의 링크나 브라우저의 뒤로 및 앞으로 버튼을 누르면 세 가지 선택지가 있는 **저장하지 않고 나가시겠습니까?** 창이 열립니다. **변경 사항 저장**은 단계를 저장한 뒤 열려던 페이지로 이동하고, **계속 편집**은 변경 사항을 유지한 채 단계에 머무르며, **변경 사항 취소**는 저장하지 않고 이동합니다. 탭을 닫거나 새로 고칠 때는 브라우저 자체의 대화 상자가 묻습니다.
+**단계 저장**을 클릭합니다. 저장하기 전까지 편집기에는 **저장되지 않은 변경 사항**이 표시됩니다. 저장하면 **저장됨**이 표시되고 Runbook을 [실행](/docs/runbooks/running)할 준비가 됩니다. 저장하기 전에 단계를 떠나려고 하면 먼저 묻습니다. 사이드 메뉴, 탐색 경로, 상단 바의 링크나 브라우저의 뒤로 및 앞으로 버튼을 누르면 세 가지 선택지가 있는 **저장하지 않고 나가시겠습니까?** 창이 열립니다. **변경 사항 저장**은 단계를 저장한 뒤 열려던 페이지로 이동하고, **계속 편집**은 변경 사항을 유지한 채 단계에 머무르며, **변경 사항 버리기**는 저장하지 않고 이동합니다. 탭을 닫거나 새로 고칠 때는 브라우저 자체의 대화 상자가 묻습니다.
 :::
 
 ## 단계의 구성
@@ -74,7 +74,7 @@ Runbook은 **단계** 페이지에서 순서 있는 단계 목록으로 작성�
 
 ### JavaScript
 
-OneUptime Worker가 아니라 [Runbook 에이전트](/docs/runbooks/agents)의 JavaScript 샌드박스에서 실행되는 JavaScript 코드입니다. 내 Runner 중 하나에서 실행되거나, 단계가 아무것도 고르지 않으면 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)에서 실행됩니다.
+OneUptime Worker가 아니라 [Runner](/docs/runbooks/agents)의 JavaScript 샌드박스에서 실행되는 JavaScript 코드입니다. 내 Runner 중 하나에서 실행되거나, 단계가 아무것도 고르지 않으면 [글로벌 Runner](/docs/runbooks/agents#글로벌-runner)에서 실행됩니다.
 
 | 필드 | 하는 일 | 기본값 |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-자체 인프라의 [Runbook 에이전트](/docs/runbooks/agents)에서 `bash -c <script>`로 실행되는 bash 스크립트입니다. Bash는 OneUptime Worker에서 실행되지 않습니다.
+자체 인프라의 [Runner](/docs/runbooks/agents)에서 `bash -c <script>`로 실행되는 bash 스크립트입니다. Bash는 OneUptime Worker에서 실행되지 않습니다.
 
 | 필드 | 하는 일 | 기본값 |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 단계는 이미지의 사용자 `node`(UID 1000)로 실행되며, 홈 폴더는 `/home/node`입니다. 단계에서 쓰는 키와 kubeconfig는 이 사용자가 읽을 수 있게 `/home/node/.ssh`와 `/home/node/.kube`에 마운트하세요. 이미지에는 Debian의 기본 명령과 `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget`, `xz`가 있습니다.
 
-실행이 이 단계에 도달했을 때 선택한 Runner가 오프라인이면, 단계는 **claim timeout**(기본 2분)까지 기다린 뒤 시간 초과로 실패합니다. Bash 단계에 의존하기 전에 **런북 → Runbook 에이전트**에서 에이전트를 추가하세요.
+실행이 이 단계에 도달했을 때 선택한 Runner가 오프라인이면, 단계는 **claim timeout**(기본 2분)까지 기다린 뒤 시간 초과로 실패합니다. Bash 단계에 의존하기 전에 **런북 → Runner**에서 Runner를 추가하세요.
 
 > [!TIP]
 > 비밀번호와 토큰을 스크립트에 넣지 마세요. 시크릿 [Runbook 변수](/docs/runbooks/variables)로 저장하고, 값이 들어갈 자리에 `{{global.variables.NAME}}`를 쓰세요. Runner는 값이 채워진 스크립트를 받고, 단계 출력에서는 그 자리에 `[REDACTED]`가 표시됩니다.
@@ -276,6 +276,6 @@ API와 Terraform에서 이 스위치는 단계의 `requireApprovalBeforeRunning`
 :::cards
 - [Runbook 실행](/docs/runbooks/running): 실행을 시작하고 단계를 완료, 승인 또는 건너뜁니다.
 - [Runbook 규칙](/docs/runbooks/rules): 일치하는 인시던트에서 이 Runbook을 자동으로 시작합니다.
-- [Runbook 에이전트](/docs/runbooks/agents): 스크립트 단계에 필요한 Runner를 설치합니다.
+- [Runner](/docs/runbooks/agents): 스크립트 단계에 필요한 Runner를 설치합니다.
 - [Runbook 변수](/docs/runbooks/variables): 호스트, 키, 비밀번호, kubeconfig를 단계 밖에 둡니다.
 :::

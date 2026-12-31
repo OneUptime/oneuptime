@@ -46,10 +46,6 @@ import StatusBadge, {
 } from "Common/UI/Components/StatusBadge/StatusBadge";
 import API from "Common/UI/Utils/API/API";
 import ModelAPI from "Common/UI/Utils/ModelAPI/ModelAPI";
-import PermissionGate, {
-  ModelAction,
-  PermissionGateResult,
-} from "Common/UI/Utils/PermissionGate";
 import ProjectUtil from "Common/UI/Utils/Project";
 import { Translator, translationKey } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
@@ -82,10 +78,13 @@ import MonitorRecommendationCoverageApi from "./MonitorRecommendationCoverageApi
 import MonitorRecommendationCreateSideOver from "./MonitorRecommendationCreateSideOver";
 import { describeCloudReadIntervalCost } from "./ResourceTypes/CloudResourceRecommendationResource";
 import {
-  CREATE_MONITORS_LOCKED_SENTENCE,
-  loadMonitorRecommendationProjectSetup,
+  getCreateMonitorsGate,
+  loadRecommendationsPageSetup,
   MonitorRecommendationProjectSetup,
 } from "./MonitorRecommendationProjectSetup";
+import RecommendationsNoAccess, {
+  mayNotSeeMonitors,
+} from "./RecommendationsNoAccess";
 import RecommendationToolbar from "./RecommendationToolbar";
 import { notifyRecommendationsChanged } from "./RecommendationsChanged";
 import Icon from "Common/UI/Components/Icon/Icon";
@@ -334,6 +333,12 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
   type LoadFunction = () => Promise<void>;
 
   const load: LoadFunction = async (): Promise<void> => {
+    // Told so below, and nothing is asked that the server would refuse.
+    if (mayNotSeeMonitors()) {
+      setIsLoading(false);
+      return;
+    }
+
     setIsLoading(true);
     setError("");
 
@@ -348,7 +353,7 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
         MonitorRecommendationProjectSetup,
         CloudAccountRecommendationResources,
       ] = await Promise.all([
-        loadMonitorRecommendationProjectSetup(translator),
+        loadRecommendationsPageSetup(translator),
         loadCloudAccountRecommendationResources({
           projectId: projectId,
           provider: props.provider,
@@ -407,15 +412,8 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
    * monitors, not "this Monitor": the line stands at the top of a page that
    * adds them by the dozen.
    */
-  const monitorCreateGate: PermissionGateResult = PermissionGate.check(
-    new Monitor(),
-    ModelAction.Create,
-    { sentence: CREATE_MONITORS_LOCKED_SENTENCE },
-  );
   const createLockReason: string | undefined =
-    !monitorCreateGate.isAllowed && monitorCreateGate.disabledReason
-      ? monitorCreateGate.disabledReason
-      : undefined;
+    getCreateMonitorsGate().disabledReason;
 
   type OpenCreateFunction = (
     targets: Array<CloudAccountRecommendationTarget>,
@@ -704,6 +702,10 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
 
   if (isLoading) {
     return <CardListSkeleton />;
+  }
+
+  if (mayNotSeeMonitors()) {
+    return <RecommendationsNoAccess description={cardDescription} />;
   }
 
   /*
@@ -1318,7 +1320,7 @@ const CloudAccountMonitorRecommendations: FunctionComponent<ComponentProps> = (
       return (
         <EmptyState
           id="cloud-account-recommendations-none"
-          icon={IconProp.Sparkles}
+          icon={IconProp.HandThumbUp}
           title="No recommendations for this account's resources yet"
           description="The list below says why for each resource. You can still create monitors by hand."
         />

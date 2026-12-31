@@ -37,7 +37,7 @@ I passaggi vengono eseguiti **in ordine**. Per cambiare l'ordine, usa i pulsanti
 
 ### Salva i passaggi
 
-Fai clic su **Salva passaggi**. Finché non lo fai, l'editor mostra **Modifiche non salvate**. Una volta salvato, vedi **Salvato** e il runbook è pronto per essere [eseguito](/docs/runbooks/running). Lasciare i passaggi prima di salvare chiede prima conferma. Un link nel menu laterale, nel percorso di navigazione o nella barra superiore, o i pulsanti Indietro e Avanti del browser, aprono **Uscire senza salvare?** con tre scelte: **Salva modifiche** salva i passaggi e poi prosegue verso la pagina che stavi aprendo, **Continua a modificare** resta sui passaggi con le tue modifiche, e **Annulla modifiche** prosegue senza salvare. Chiudere o ricaricare la scheda chiede conferma con la finestra di dialogo del browser.
+Fai clic su **Salva passaggi**. Finché non lo fai, l'editor mostra **Modifiche non salvate**. Una volta salvato, vedi **Salvato** e il runbook è pronto per essere [eseguito](/docs/runbooks/running). Lasciare i passaggi prima di salvare chiede prima conferma. Un link nel menu laterale, nel percorso di navigazione o nella barra superiore, o i pulsanti Indietro e Avanti del browser, aprono **Uscire senza salvare?** con tre scelte: **Salva modifiche** salva i passaggi e poi prosegue verso la pagina che stavi aprendo, **Continua a modificare** resta sui passaggi con le tue modifiche, e **Scarta modifiche** prosegue senza salvare. Chiudere o ricaricare la scheda chiede conferma con la finestra di dialogo del browser.
 :::
 
 ## Anatomia di un passaggio
@@ -74,7 +74,7 @@ Usalo per ciò che solo una persona può verificare o fare: «Conferma nella das
 
 ### JavaScript
 
-Un frammento di JavaScript, eseguito nella sandbox JavaScript di un [agente di runbook](/docs/runbooks/agents), non sul Worker di OneUptime: su uno dei tuoi, oppure su un [Runner globale](/docs/runbooks/agents#runner-globali) quando il passaggio non ne sceglie nessuno.
+Un frammento di JavaScript, eseguito nella sandbox JavaScript di un [Runner](/docs/runbooks/agents), non sul Worker di OneUptime: su uno dei tuoi, oppure su un [Runner globale](/docs/runbooks/agents#runner-globali) quando il passaggio non ne sceglie nessuno.
 
 | Campo | Cosa fa | Predefinito |
 | --- | --- | --- |
@@ -135,7 +135,7 @@ config = {
 
 ### Bash
 
-Uno script bash, eseguito con `bash -c <script>` su un [agente di runbook](/docs/runbooks/agents) nella tua infrastruttura. Bash non viene mai eseguito sul Worker di OneUptime.
+Uno script bash, eseguito con `bash -c <script>` su un [Runner](/docs/runbooks/agents) nella tua infrastruttura. Bash non viene mai eseguito sul Worker di OneUptime.
 
 | Campo | Cosa fa | Predefinito |
 | --- | --- | --- |
@@ -159,7 +159,7 @@ fi
 
 Un passaggio viene eseguito come l'utente `node` (UID 1000) dell'immagine, la cui cartella home è `/home/node`: monta le chiavi e il kubeconfig usati dai tuoi passaggi in `/home/node/.ssh` e `/home/node/.kube`, leggibili da quell'utente. L'immagine ha i comandi di base di Debian, oltre a `bash`, `bzip2`, `curl`, `git`, `kubectl`, `node`, `npm`, `npx`, `openssl`, `pgrep`, `pkill`, `ps`, `scp`, `sftp`, `ssh`, `ssh-keygen`, `ssh-keyscan`, `top`, `unzip`, `wget` e `xz`.
 
-Se il Runner scelto è offline quando l'esecuzione raggiunge questo passaggio, il passaggio attende fino al **claim timeout** (2 minuti per impostazione predefinita) e poi fallisce per timeout. Aggiungi un agente in **Runbook → Agenti di runbook** prima di contare su un passaggio Bash.
+Se il Runner scelto è offline quando l'esecuzione raggiunge questo passaggio, il passaggio attende fino al **claim timeout** (2 minuti per impostazione predefinita) e poi fallisce per timeout. Aggiungi un Runner in **Runbook → Runner** prima di contare su un passaggio Bash.
 
 > [!TIP]
 > Tieni password e token fuori dallo script. Salvali come [variabili di runbook](/docs/runbooks/variables) segrete e scrivi `{{global.variables.NAME}}` dove va il valore: il Runner riceve lo script con il valore inserito, e l'output del passaggio mostra `[REDACTED]` al suo posto.
@@ -276,6 +276,6 @@ Chi interviene guarda eseguire il passaggio 1, spunta il passaggio 2, guarda ese
 :::cards
 - [Eseguire un runbook](/docs/runbooks/running): Avviare un'esecuzione e completarne, approvarne o saltarne i passaggi.
 - [Regole di runbook](/docs/runbooks/rules): Avviare questo runbook automaticamente sugli incidenti corrispondenti.
-- [Agenti di runbook](/docs/runbooks/agents): Installare il Runner di cui hanno bisogno i tuoi passaggi di script.
+- [Runner](/docs/runbooks/agents): Installare il Runner di cui hanno bisogno i tuoi passaggi di script.
 - [Variabili dei runbook](/docs/runbooks/variables): Tenere host, chiavi, password e kubeconfig fuori dai tuoi passaggi.
 :::

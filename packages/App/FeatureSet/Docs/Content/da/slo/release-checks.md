@@ -46,6 +46,8 @@ Hvad tjekket læser, afhænger af, hvad SLO'et måler:
 - Et [metrik-SLO](/docs/slo/request-slos#sloer-ud-fra-en-metrik) bedømmes ud fra metrikkens begivenheder i vinduet, talt på samme måde som dets SLI tæller dem, så `minimumRequestCount`, `goodRequestCount` og `totalRequestCount` er begivenheder. Med `serviceVersion` tæller kun de af metrikkens punkter, hvis ressourceattribut `service.version` har den værdi: Et OpenTelemetry-SDK sætter den på sine metrikker, ligesom det gør på sine spans.
 - Et SLO for monitoroppetid bedømmes ud fra dets monitorers statustidslinjer over vinduet. `minimumRequestCount` gælder ikke for det, og et tjek med `serviceVersion` afvises: Monitorer har ingen versioner.
 
+Et udgivelsestjek læser sit vindue døgnet rundt, uanset SLO'ets [servicetid](/docs/slo/introduction#servicetid): en udgivelse, der sendes ud om natten, bliver også bedømt.
+
 ## Før du begynder
 
 Du skal have et SLO, der måler det, udgivelsen påvirker. Et anmodnings-SLO for den tjeneste, du udgiver, bedømmer en canary bedst, fordi det læser netop den tjenestes egne anmodninger.

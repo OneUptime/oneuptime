@@ -2,7 +2,7 @@
 //! `LocalDiskWal`, ADR-002).
 
 use crate::wal_claim::{claim_wal_dir, log_name, name_log, WalDirClaim};
-use crate::wal_line::{self, Answer, Line, WaitingAppend, WaitingRows};
+use crate::wal_line::{self, Line, WaitingAppend, WaitingRows, Written};
 use crate::wal_segment::{
     cleanup_temp_segments, encode_frame, encode_frames, list_segment_files, read_segment_records,
     rename_earlier_segments, repair_segment_file, segment_path, temp_segment_path, Frame,
@@ -11,6 +11,7 @@ use crate::ClickHouseError;
 use async_trait::async_trait;
 use chrono::{SecondsFormat, Utc};
 use ou_config::EnvSource;
+use ou_runtime::turns::out_of_the_way;
 use parking_lot::{Mutex, MutexGuard};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -32,15 +33,13 @@ const DEFAULT_WAL_PENDING_BYTES_BASE: u64 = 128 * 1024 * 1024;
 const WAL_DISK_TO_PENDING_MULTIPLIER: u64 = 4;
 const DEAD_LETTER_FILE_NAME: &str = "dead-letter.jsonl";
 const DEAD_LETTER_ROTATED_NAME: &str = "dead-letter.jsonl.1";
-/// The most bytes of rows that are packed on a thread of the async runtime.
-const MAX_BYTES_PACKED_IN_PLACE: u64 = 16 * 1024;
 
 /// A single telemetry batch record persisted in an `IngestBuffer`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WalRecord {
     /// Target ClickHouse table name (e.g. `LogItemV3`, `MetricItemV3`, `SpanItemV3`).
     pub table: String,
-    /// Serialized RowBinary or JSONEachRow payload bytes.
+    /// Its rows, a line of JSON each (`JSONEachRow`, ADR-007).
     pub payload: Vec<u8>,
 }
 
@@ -329,14 +328,8 @@ impl LocalDiskWal {
             return Ok(0);
         }
         let rows = WaitingRows::count(&self.files, records);
-        let frames = if rows.bytes() <= MAX_BYTES_PACKED_IN_PLACE {
-            encode_frames(records)?
-        } else {
-            let records = records.to_vec();
-            tokio::task::spawn_blocking(move || encode_frames(&records))
-                .await
-                .map_err(std::io::Error::other)??
-        };
+        let bytes = usize::try_from(rows.bytes()).unwrap_or(usize::MAX);
+        let frames = out_of_the_way(bytes, || encode_frames(records)).await?;
         let written = frames.iter().map(|frame| frame.bytes.len() as u64).sum();
         wal_line::append(&self.files, frames, rows).await?;
         Ok(written)
@@ -602,38 +595,28 @@ impl LogFiles {
     }
 
     /// Writes the appends of `group` together, but for those the log has no room for, and
-    /// returns what to tell each.
-    pub(crate) fn write_group(&self, group: Vec<WaitingAppend>) -> Vec<Answer> {
+    /// returns how each of them went, in their order.
+    pub(crate) fn write_group(&self, group: &mut [WaitingAppend]) -> Vec<Written> {
         let mut state = self.state.lock();
-        let mut answers = Vec::with_capacity(group.len());
-        let mut fitting = Vec::with_capacity(group.len());
+        let mut fits = Vec::with_capacity(group.len());
         let mut frames = Vec::new();
         let mut bytes = 0u64;
         for append in group {
-            let frame_bytes = append.frames.iter().map(|frame| frame.bytes.len() as u64);
-            let append_bytes: u64 = frame_bytes.sum();
-            match self.check_room(bytes, append_bytes) {
-                Ok(()) => {
-                    bytes = bytes.saturating_add(append_bytes);
-                    frames.extend(append.frames);
-                    fitting.push((append.written, append.rows));
-                }
-                Err(full) => answers.push((append.written, Err(full))),
-            }
+            let mut of_append = std::mem::take(&mut append.frames);
+            let append_bytes: u64 = of_append.iter().map(|frame| frame.bytes.len() as u64).sum();
+            fits.push(self.check_room(bytes, append_bytes).map(|()| {
+                bytes = bytes.saturating_add(append_bytes);
+                frames.append(&mut of_append);
+            }));
         }
         let written = self.write_frames(&mut state, frames);
         // Whoever seals or deletes a segment waits for the same lock: it is their turn.
         MutexGuard::unlock_fair(state);
-        answers.extend(fitting.into_iter().map(|(waiting, rows)| {
-            // Before the answers, so that whoever has one finds nothing of it still waiting.
-            drop(rows);
-            let answer = match &written {
-                Ok(()) => Ok(()),
-                Err(err) => Err(std::io::Error::new(err.kind(), err.to_string()).into()),
-            };
-            (waiting, answer)
-        }));
-        answers
+        let went = |()| match &written {
+            Ok(()) => Ok(()),
+            Err(err) => Err(std::io::Error::new(err.kind(), err.to_string()).into()),
+        };
+        fits.into_iter().map(|fits| fits.and_then(went)).collect()
     }
 
     /// Begins a new segment unless the active one is empty; the number of the active one.

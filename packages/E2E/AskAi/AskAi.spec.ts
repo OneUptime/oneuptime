@@ -2480,7 +2480,7 @@ test.describe("on a phone", () => {
     await screenshot(page, "answer-390");
   });
 
-  test("the way back sits under the header, clear of the new version notice", async ({
+  test("the way back sits under the top bar, clear of the new version notice", async ({
     page,
   }: {
     page: Page;
@@ -2492,8 +2492,15 @@ test.describe("on a phone", () => {
     await expect(page.getByTestId("ask-ai-resume")).toBeVisible();
     await settle(page);
 
-    const box: Box = await boxOf(page.getByTestId("ask-ai-resume"));
-    expect(Math.round(box.y)).toBe(80);
+    /*
+     * As tall as the bar is: a phone's has two rows, and a height guessed
+     * here put the way back behind it (#22181).
+     */
+    const [bar, box] = (await boxesInOneFrame([
+      page.getByTestId("fixture-top-bar"),
+      page.getByTestId("ask-ai-resume"),
+    ])) as [FrameBox, FrameBox];
+    expect(Math.round(box.y - bar.y - bar.height)).toBe(8);
     expect(Math.round(390 - box.x - box.width)).toBe(16);
   });
 });

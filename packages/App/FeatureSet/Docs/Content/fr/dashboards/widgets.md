@@ -80,6 +80,24 @@ Les seuils lisent le nombre que le tableau affiche : une métrique d'utilisation
 
 Utilisez-le pour une ventilation plutôt qu'une tendance : les hôtes les plus bruyants, les erreurs par service, les requêtes par point de terminaison.
 
+### Mappages de valeurs
+
+Un nombre peut dire ce qu'il signifie. Sous **Mappages de valeurs**, dans les paramètres d'une valeur ou de la colonne d'un tableau, indiquez comment certaines de ses valeurs s'affichent : `DOWN` en rouge pour 101, du vert de 0 à 80, ou `UNKNOWN` en gris quand rien n'arrive. Chaque mappage porte sur l'un de ces trois cas :
+
+- **Valeur** : un nombre ou un texte, comme 101 ou `failed`.
+- **Plage** : tous les nombres de l'un à l'autre, les deux compris. Laissez une extrémité vide s'il n'y a pas de limite de ce côté.
+- **Aucune donnée** : il n'y a aucune valeur.
+
+Donnez-lui un texte, une couleur ou les deux. Avec une couleur seule, le nombre reste, dans cette couleur. Un texte prend la place du nombre, sauf si vous activez **Afficher la valeur à côté de son texte**. Comme les seuils, les mappages lisent le nombre que le widget affiche, et la couleur d'un mappage l'emporte sur celle d'un seuil.
+
+Si deux correspondent à la même valeur, le premier de la liste s'applique ; faites-les glisser dans l'ordre voulu. Avec des plages de 0 à 80 et de 80 à 95, une mesure de 80 est dans la première.
+
+### Suivre un moniteur
+
+Un nombre peut sembler normal alors que ce qu'il mesure est en panne. Choisissez un moniteur sous **Statut du moniteur**, dans les paramètres d'une valeur ou d'un graphique, et le widget le dit tant que ce moniteur n'est pas opérationnel. Une valeur affiche le statut du moniteur, comme « Hors ligne », dans la couleur du statut, avec le nombre à côté. Un graphique affiche le statut à côté de son titre et garde ses courbes. Dès que le moniteur est rétabli, le widget revient de lui-même à la normale à son prochain rafraîchissement.
+
+Une personne qui ne peut pas voir le moniteur voit le widget sans le statut.
+
 ## Texte, horloge et HTML
 
 Ces widgets n'ont besoin d'aucune source de données.
@@ -207,11 +225,13 @@ Utilisez-les pour une page qui réunit l'état de votre infrastructure et la té
 
 ### Carte du réseau
 
-Vos sites réseau dessinés sur la carte du monde, chacun épinglé à sa propre latitude et longitude et coloré selon le statut des moniteurs qui lui est remonté. Les sites proches partagent un marqueur avec leur nombre inscrit dedans ; un marqueur qui représente un seul site ouvre ce site quand vous cliquez dessus.
+Vos sites réseau dessinés sur la carte du monde, chacun épinglé à sa propre latitude et longitude et coloré selon son état. Les sites proches partagent un marqueur avec leur nombre inscrit dedans. Pointez un marqueur pour lire l'état de chacun de ses sites, le pire d'abord. Cliquez dessus pour ouvrir son site ou, quand il en représente plusieurs, pour en choisir un dans leur liste. Sur un tableau de bord public, un marqueur dit la même chose et n'ouvre aucune page.
 
-La carte se cadre sur les sites qu'elle a dessinés — un parc dans un seul pays remplit le cadre avec ce pays, un parc réparti sur plusieurs continents s'ouvre sur le monde. Il n'y a pas de commandes de zoom ni de déplacement : une tuile de tableau de bord est une image, et la page Carte du réseau sous Réseau est l'endroit où parcourir la hiérarchie.
+Un marqueur est rouge quand un de ses sites est hors ligne, ambre quand aucun n'est hors ligne mais qu'un site est en état dégradé, vert quand tous ses sites qui ont un statut sont opérationnels, et gris quand aucun n'a encore de statut. Un site qui n'a pas encore de statut ne change jamais la couleur d'un marqueur : survolez le marqueur pour lire combien de ses sites n'en ont pas. La légende sous la carte nomme les couleurs, et le (i) à la fin dit quand un marqueur prend chacune d'elles.
 
-Au-dessus de la carte s'affiche le nombre de sites en panne, car un point rouge de deux pixels parmi deux cents verts n'est lu par personne à distance de tableau de bord. En dessous, une ligne de couverture dit ce que la carte ne montre pas : les sites sans coordonnées, et si le plafond de lignes a été atteint.
+La carte se cadre sur les sites qu'elle a dessinés — un parc dans un seul pays remplit le cadre avec ce pays, un parc réparti sur plusieurs continents s'ouvre sur le monde. D'assez près, elle dessine aussi les frontières des États et des provinces. Il n'y a pas de commandes de zoom ni de déplacement : une tuile de tableau de bord est une image, et la page Carte du réseau sous Réseau est l'endroit où zoomer et parcourir la hiérarchie.
+
+Au-dessus de la carte s'affiche le nombre de sites hors ligne et de sites en état dégradé, car un point rouge de deux pixels parmi deux cents verts n'est lu par personne à distance de tableau de bord. En dessous, une ligne de couverture dit ce que la carte ne montre pas : les sites sans coordonnées, et si le plafond de lignes a été atteint.
 
 **Paramètres** : titre, vue carte ou liste, nombre maximal de sites dessinés, affichage ou non des noms de sites, et filtres par type de site et par statut. Les noms de sites disparaissent automatiquement quand la carte devient trop chargée pour qu'on les lise ; l'infobulle nomme toujours chaque marqueur.
 
@@ -232,7 +252,7 @@ Les chiffres sont dans la devise où Coûts les affiche : celle dans laquelle la
 
 ## Sources de données externes
 
-Le groupe External Data Sources dessine un **Graphique**, une **Valeur**, une **Jauge** ou un **Tableau** à partir d'un système qui n'appartient pas à OneUptime : Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch ou n'importe quelle API REST. Vous connectez le système une fois, puis vous écrivez la requête de chaque widget dans le langage de ce système. [Sources de données externes](/docs/dashboards/data-sources) explique comment.
+Le groupe External Data Sources dessine un **Graphique**, une **Valeur**, une **Jauge** ou un **Tableau** à partir d'un système qui n'appartient pas à OneUptime : Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch ou n'importe quelle API REST. Vous connectez le système une fois, puis vous écrivez la requête de chaque widget dans le langage de ce système. [Sources de données externes](/docs/dashboards/data-sources) explique comment. Une valeur et un tableau acceptent aussi des [mappages de valeurs](#mappages-de-valeurs), et une valeur et un graphique peuvent [suivre un moniteur](#suivre-un-moniteur).
 
 ## Trier les listes et les tableaux
 
@@ -267,6 +287,8 @@ Un [tableau de bord public](/docs/dashboards/sharing) dessine la plupart des wid
 
 - **Graphique de journaux**, **Graphique de traces**, **Tableau des traces**, **Événements de sécurité**, **Flux des événements de sécurité**, **Entonnoir**, **Rétention des utilisateurs** et **Coût cloud** indiquent à leur place qu'ils ne sont pas disponibles sur les tableaux de bord publics.
 - Les widgets du groupe External Data Sources montrent leurs données quand ils lisent **Métriques de ce projet (PromQL)**, jamais leurs requêtes. Un widget à source de données externe est entièrement retiré d'un tableau de bord public.
+- Un widget qui [suit un moniteur](#suivre-un-moniteur) montre aux visiteurs le nom et la couleur du statut tant que le moniteur n'est pas opérationnel, et rien d'autre sur le moniteur.
+- Une colonne masquée dans un tableau du groupe External Data Sources n'est jamais envoyée aux visiteurs, même quand le tableau est trié selon elle.
 
 ## Quand un widget ne peut pas être affiché
 

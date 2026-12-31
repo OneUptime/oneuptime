@@ -445,9 +445,7 @@ async fn a_mail_server_is_asked_to_sign_in_and_sent_nothing() -> TestResult {
     assert!(reason.contains("535"), "{reason}");
 
     // Not reached: could not tell, and says where to look.
-    let closed = std::net::TcpListener::bind("127.0.0.1:0")?
-        .local_addr()?
-        .port();
+    let closed = ou_runtime::testing::port_of_its_own()?;
     let outcome = smtp(closed).check_credentials().await.ok_or("an outcome")?;
     assert_eq!(outcome.result, CredentialsCheckResult::Unchecked);
     let reason = outcome.reason.unwrap_or_default();

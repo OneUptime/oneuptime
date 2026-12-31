@@ -5,7 +5,7 @@
 OneUptime के लिए कोई DISA STIG नहीं है। यह गाइड उन बातों का पालन करती है जो STIG और SRG समीक्षाएँ आमतौर पर Kubernetes पर चलने वाले किसी ऐप्लिकेशन से माँगती हैं, और बताती है कि कब कोई आवश्यकता OneUptime के बजाय आपका प्लेटफ़ॉर्म पूरी करता है। आपके प्राधिकरण को क्या चाहिए, यह आपका मूल्यांकनकर्ता तय करता है।
 
 :::cards
-- [न्यूनतम विशेषाधिकार](#कंटेनर-न्यूनतम-विशेषाधिकार-के-साथ-चलाएँ): सुरक्षा संदर्भ, और कौन-से कंटेनर root के रूप में चलते हैं और क्यों।
+- [न्यूनतम विशेषाधिकार](#कंटेनर-न्यूनतम-विशेषाधिकार-के-साथ-चलाएँ): हर कंटेनर क्या कर सकता है, और कौन-से ज़्यादा कर सकते हैं और क्यों।
 - [नेटवर्क](#ट्रैफ़िक-अपनी-सीमा-के-भीतर-रखें): अपने आप बाहर कोई कनेक्शन नहीं, और नेटवर्क नीतियाँ।
 - [पहचान](#तय-करें-कि-कौन-साइन-इन-करता-है): सभी के लिए सिंगल साइन-ऑन, दो कारक, सत्र की सीमाएँ।
 - [FIPS 140](#क्रिप्टोग्राफ़ी-और-fips-140): OneUptime की इमेज क्या इस्तेमाल करती हैं, और सत्यापित मॉड्यूल कहाँ लगता है।
@@ -13,36 +13,32 @@ OneUptime के लिए कोई DISA STIG नहीं है। यह ग
 
 ## कंटेनर न्यूनतम विशेषाधिकार के साथ चलाएँ
 
-App, वर्कर और टेलीमेट्री राइटर UID 1000 के रूप में चलते हैं, और प्रोब UID 65532 के रूप में। Kubernetes को यह बताएँ, और वह छीन लें जिसका वे कभी उपयोग नहीं करते:
+Helm चार्ट हर कंटेनर को वही देता है जो उसे चाहिए, उससे ज़्यादा नहीं, और आपको कुछ सेट नहीं करना पड़ता। OneUptime की सेवाएँ UID 1000 के रूप में चलती हैं, इनग्रेस गेटवे nginx के अपने यूज़र के रूप में, और प्रोब UID 65532 के रूप में। इनमें से कोई भी root के रूप में नहीं चलता, चलते हुए और अधिकार नहीं पाता, और न ही Kubernetes API का टोकन रखता है। ये `RuntimeDefault` seccomp प्रोफ़ाइल के तहत, ऐसे रूट फ़ाइल सिस्टम पर चलते हैं जिसमें ये लिख नहीं सकते। जो namespace Pod Security `baseline` लागू करता है, वह चार्ट के हर पॉड को स्वीकार करता है।
+
+कुछ कंटेनर जानबूझकर ज़्यादा रखते हैं:
+
+| कंटेनर | वह क्या रखता है | क्यों |
+| --- | --- | --- |
+| PostgreSQL और ClickHouse | ये root के रूप में शुरू होते हैं, फिर अपने यूज़र में बदल जाते हैं। | उस यूज़र को वह डेटा देने के लिए जो इंस्टॉलेशन के पास पहले से है। |
+| ग्लोबल Runner | यूज़र बदलने का अधिकार | हर चरण को उसके अपने यूज़र के रूप में चलाने के लिए। |
+
+इन्हें भी हटाने के लिए, जैसा Pod Security `restricted` लागू करने वाला नेमस्पेस माँगता है, एक मान सेट करें। तब हर चरण Runner के अपने यूज़र के रूप में चलता है:
 
 ```yaml title="values.yaml"
-app:
-  podSecurityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    seccompProfile:
-      type: RuntimeDefault
-  containerSecurityContext:
-    allowPrivilegeEscalation: false
-    capabilities:
-      drop:
-        - ALL
+platform:
+  preset: restricted
 ```
 
-जब आप `worker` और `telemetryWriter` चलाते हैं, तो उनके नीचे भी यही सेट करें। हर सेवा अपना `podSecurityContext` और `containerSecurityContext` लेती है; टॉप-लेवल वाले हर उस सेवा पर लागू होते हैं जो अपने सेट नहीं करती। सेटिंग्स पहले किसी स्टेजिंग क्लस्टर पर, अपनी admission नीतियों के साथ, आज़माएँ।
+OpenShift पर `openshift` सेट करें, और GKE Autopilot पर `gke-autopilot`। [हर कंटेनर क्या कर सकता है](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/configuration.md#what-each-container-may-do) में हर कंटेनर और उसका यूज़र दिया है। किसी सेवा के अपने `podSecurityContext` या `containerSecurityContext` में आप जो सेट करते हैं, वह चार्ट के मान से ऊपर रहता है।
 
-एक कंटेनर जानबूझकर root के रूप में शुरू होता है:
-
-| कंटेनर | क्यों | उसे क्या सीमित करता है |
-| --- | --- | --- |
-| इनग्रेस गेटवे (nginx) | यह इंस्टॉलेशन को सेवा देने वाला इकलौता प्रवेश बिंदु है। | आपकी नेटवर्क नीतियाँ, और उसके नेमस्पेस पर आपका लागू किया Kubernetes Pod Security स्तर। |
+चार्ट जानबूझकर कोई CPU सीमा नहीं लगाता। अपनी सीमा तक पहुँचने वाला कंटेनर हर सेकंड के दसवें हिस्से के बाकी समय के लिए रोक दिया जाता है, खाली नोड पर भी, और जिन अनुरोधों का वह जवाब दे रहा है वे सब रुके रहते हैं। अगर आपकी कोई नीति CPU सीमा माँगती है, तो `<service>.resources.limits.cpu` सेट करें।
 
 ## ट्रैफ़िक अपनी सीमा के भीतर रखें
 
 - **अपने आप बाहर कोई कनेक्शन नहीं।** [एयर-गैप्ड इंस्टॉलेशन](/docs/installation/air-gapped#अपनी-रजिस्ट्री-से-इंस्टॉल-करें) की वैल्यू के साथ, OneUptime तब तक आपके नेटवर्क से बाहर कोई कनेक्शन नहीं बनाता जब तक कोई इंटीग्रेशन सेट अप नहीं करता। [आपके नेटवर्क से बाहर जाने वाले कनेक्शन](/docs/self-hosted/architecture#आपके-नेटवर्क-से-बाहर-जाने-वाले-कनेक्शन) उनमें से हर एक को सूचीबद्ध करता है।
 - **नेटवर्क नीतियाँ।** चार्ट कोई `NetworkPolicy` नहीं बनाता। अपनी ख़ुद की लिखें: अंदर आने वाला ट्रैफ़िक केवल इनग्रेस गेटवे तक जाने दें, सेवाओं को एक-दूसरे, डेटाबेस और आपके DNS तक पहुँचने दें, और बाकी हर egress रोकें। फिर अपने सेट अप किए हर इंटीग्रेशन के लिए egress की अनुमति दें, जैसे आपका मेल सर्वर।
 - **निजी पते।** तय करें कि मॉनिटर, वेबहुक और वर्कफ़्लो आपके नेटवर्क के अंदर किन चीज़ों तक पहुँच सकते हैं। [निजी नेटवर्क पहुँच](/docs/self-hosted/private-network-access) देखें।
-- Air-gapped malware scanning: when using bundled ClamAV (`clamav.enabled: true` or `COMPOSE_PROFILES=clamav`), set `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) to an internal CVD signature mirror (with `ssl.trustedCaBundle` or `TRUSTED_CA_CERTIFICATES_FILE` for internal-CA HTTPS mirrors), or set `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) with preloaded signatures in `clamav.existingSignaturesPvc` so ClamAV never connects to `database.clamav.net`.
+- एयर-गैप्ड मैलवेयर स्कैनिंग: साथ आने वाला ClamAV (`clamav.enabled: true` या `COMPOSE_PROFILES=clamav`) इस्तेमाल करते समय, `clamav.privateMirror` (`CLAMAV_PRIVATE_MIRROR`) को किसी आंतरिक CVD सिग्नेचर मिरर पर सेट करें (आंतरिक CA वाले HTTPS मिरर के लिए `ssl.trustedCaBundle` या `TRUSTED_CA_CERTIFICATES_FILE` के साथ), या `clamav.existingSignaturesPvc` में पहले से लोड किए सिग्नेचर के साथ `clamav.disableFreshclam: true` (`CLAMAV_DISABLE_FRESHCLAM=true`) सेट करें, ताकि ClamAV कभी `database.clamav.net` से कनेक्ट न हो।
 
 ## आते-जाते ट्रैफ़िक को एन्क्रिप्ट करें
 
@@ -67,6 +63,7 @@ app:
 - **मास्टर एडमिन के लिए दो कारक।** **Admin Dashboard > सेटिंग्स > प्रमाणीकरण** में **हर मास्टर एडमिन के लिए दो-कारक प्रमाणीकरण अनिवार्य करें** चालू करें, और पासवर्ड या ईमेल से भेजे गए लिंक से साइन इन करने वाला हर मास्टर एडमिन दूसरा चरण भी पूरा करता है, जिसमें बाद में मास्टर एडमिन बनाया गया व्यक्ति भी शामिल है। इसे चालू करने पर जिन मास्टर एडमिन के पास दूसरा कारक नहीं है वे साइन आउट हो जाते हैं, सिवाय उस सत्र के जिसमें इसे चालू किया गया, और उनमें से हर एक अगली बार साइन इन करते समय एक ऑथेंटिकेटर ऐप या सुरक्षा कुंजी सेट करता है। जब तक यह चालू है, कोई भी मास्टर एडमिन अपना दो-कारक प्रमाणीकरण बंद नहीं कर सकता। जिन मास्टर एडमिन के खाते सिंगल साइन-ऑन ने बनाए, उन्हें छोड़ दिया जाता है: उनका पहचान प्रदाता दूसरा कारक माँगता है। केवल ईमेल से भेजे गए लिंक से साइन इन करने पर वे दूसरा चरण भी पूरा करते हैं।
 - **खाते।** [SCIM](/docs/identity/scim) (Enterprise Edition) से अपने पहचान प्रदाता से खाते बनाएँ और हटाएँ, ताकि जाने वाला व्यक्ति अपना खाता हटते ही पहुँच खो दे।
 - **आमंत्रण के सुझाव।** जब लोग आमंत्रित करने के लिए कोई पता टाइप करते हैं, तो OneUptime उनके प्रोजेक्ट के अपने लोगों को सुझाता है, और सर्वर का हर खाता केवल मास्टर एडमिन को सुझाता है। अगर सर्वर एक से ज़्यादा संगठनों को होस्ट करता है, तो **Admin Dashboard > सेटिंग्स > प्रमाणीकरण** में **इस सर्वर के हर खाते को सुझाएँ** बंद रहने दें: चालू होने पर, यह किसी प्रोजेक्ट में लोगों को आमंत्रित कर सकने वाले हर व्यक्ति को सर्वर के हर खाते का नाम और ईमेल दिखाता है।
+- **बिना आमंत्रण के शामिल होना।** जिसे किसी टीम में जोड़ा जाता है, वह पहले एक आमंत्रण स्वीकार करता है। अगर सर्वर एक से ज़्यादा संगठनों को होस्ट करता है, तो **Admin Dashboard > सेटिंग्स > प्रमाणीकरण** में **बिना निमंत्रण के लोगों को टीमों में जोड़ें** बंद रहने दें: चालू होने पर, जो भी लोगों को किसी टीम में जोड़ सकता है, वह सर्वर के किसी भी खाते को उसके स्वामी से पूछे बिना अपने प्रोजेक्ट में ला सकता है। देखें [बिना आमंत्रण के लोगों को जोड़ना](/docs/permissions/inviting-people#बिना-आमंत्रण-के-लोगों-को-जोड़ना)।
 - **सत्र।** [सत्र की अवधि](/docs/self-hosted/session-length) (Enterprise Edition) से सीमित करें कि साइन-इन कितनी देर चलता है, और कितनी देर बिना उपयोग के रह सकता है।
 - **न्यूनतम विशेषाधिकार।** हर व्यक्ति, टीम और API कुंजी को केवल वही अनुमतियाँ दें जिनकी उसे ज़रूरत है, और हर API कुंजी को एक समाप्ति तिथि दें। [अनुमतियाँ](/docs/permissions/index) देखें।
 
@@ -115,16 +112,16 @@ kubectl exec deploy/<release>-app -n <namespace> -- oneuptime recover-admin you@
 
 ### Docker Compose
 
-`config.env` में Docker Compose इंस्टॉलेशन का हर पासवर्ड और कुंजी होती है, इसलिए उसे केवल उसका मालिक पढ़ सके:
+`config.env` में Docker Compose इंस्टॉलेशन का हर पासवर्ड और कुंजी होती है, इसलिए उसे केवल उसका स्वामी पढ़ सके:
 
-- `npm start` और इंस्टॉलर `config.env` को ऐसा बनाते हैं कि केवल उसका मालिक उसे पढ़ और लिख सके (मोड `600`)। आपके द्वारा `config.example.env` से खुद कॉपी किए गए `config.env` के साथ भी `npm start` यही करता है, उसमें सीक्रेट लिखने से पहले।
+- `npm start` और इंस्टॉलर `config.env` को ऐसा बनाते हैं कि केवल उसका स्वामी उसे पढ़ और लिख सके (मोड `600`)। आपके द्वारा `config.example.env` से खुद कॉपी किए गए `config.env` के साथ भी `npm start` यही करता है, उसमें सीक्रेट लिखने से पहले।
 - `npm start` और `npm run doctor` ऐसे पुराने `config.env` के बारे में चेतावनी देते हैं जिसे सर्वर के दूसरे उपयोगकर्ता पढ़ या बदल सकते हैं। उसे `npm run doctor -- --fix` से निजी बनाएँ, या इससे:
 
 ```bash
 chmod 600 config.env
 ```
 
-- `npm start`, `npm run update`, `npm run doctor` और `npm run backup` उस उपयोगकर्ता के रूप में चलाएँ जो `config.env` का मालिक है, या root के रूप में। कोई दूसरा उपयोगकर्ता निजी `config.env` नहीं पढ़ सकता: `npm start`, `npm run update` और `npm run doctor` रुक जाते हैं, और बताते हैं कि वह किसका है और क्या चलाना है। इंस्टॉलेशन किसी दूसरे उपयोगकर्ता को सौंपने के लिए, उसे `sudo chown <user> config.env` से फ़ाइल दें।
+- `npm start`, `npm run update`, `npm run doctor` और `npm run backup` उस उपयोगकर्ता के रूप में चलाएँ जो `config.env` का स्वामी है, या root के रूप में। कोई दूसरा उपयोगकर्ता निजी `config.env` नहीं पढ़ सकता: `npm start`, `npm run update` और `npm run doctor` रुक जाते हैं, और बताते हैं कि वह किसका है और क्या चलाना है। इंस्टॉलेशन किसी दूसरे उपयोगकर्ता को सौंपने के लिए, उसे `sudo chown <user> config.env` से फ़ाइल दें।
 - कोई कंटेनर `config.env` नहीं पढ़ता: `npm start` उसकी सेटिंग्स Docker Compose को सौंपता है। निजी `config.env` से खुद OneUptime के लिए कुछ नहीं बदलता।
 
 किसी सीक्रेट को `config.env` से पूरी तरह बाहर रखने के लिए, उसे ऐप को Docker सीक्रेट के रूप में दें। `ENCRYPTION_SECRET` के लिए:
@@ -188,7 +185,7 @@ sh Scripts/Install/WithConfig.sh docker compose logs app | grep ENCRYPTION_SECRE
 
 कुंजी की एक कॉपी अपने बैकअप के साथ रखें: `npm run backup` डेटाबेस सहेजता है, और रीस्टोर किए गए डेटाबेस को वही `ENCRYPTION_SECRET` चाहिए।
 
-To rotate a key kept in a file without putting the old key back in `config.env`, copy the old key into a second secret file, mount it for the app, and set `ENCRYPTION_SECRET_PREVIOUS_FILE` in `config.env` to its path while the rotation runs.
+किसी फ़ाइल में रखी कुंजी को, पुरानी कुंजी फिर से `config.env` में डाले बिना, रोटेट करने के लिए, पुरानी कुंजी को एक दूसरी सीक्रेट फ़ाइल में कॉपी करें, उसे ऐप के लिए माउंट करें, और रोटेशन चलने के दौरान `config.env` में `ENCRYPTION_SECRET_PREVIOUS_FILE` को उसके पाथ पर सेट रखें।
 
 `VAPID_PRIVATE_KEY`, `LETS_ENCRYPT_ACCOUNT_KEY`, `GLOBAL_TWILIO_AUTH_TOKEN` और `GLOBAL_EMAIL_` सीक्रेट भी इसी तरह ले जाए जाते हैं, इनग्रेस के बिना: उन्हें केवल ऐप पढ़ता है। `ONEUPTIME_SECRET`, `REGISTER_PROBE_KEY`, `CLICKHOUSE_PASSWORD` और `VALKEY_PASSWORD` को `config.env` में ही रखें: इनग्रेस, प्रोब, और Docker Compose द्वारा चलाए जाने वाले ClickHouse और Valkey भी उन्हें वहीं से पढ़ते हैं।
 
@@ -217,7 +214,7 @@ extraEnv:
 
 टॉप-लेवल `extraVolumes`, `extraVolumeMounts` और `extraEnv` हर उस सेवा तक पहुँचते हैं जो ये सीक्रेट पढ़ती है, इसलिए हर सेवा वही कुंजी पढ़ती है। चार्ट अब भी अपने Secret से `ENCRYPTION_SECRET` सेट करता है: फ़ाइल का मान लागू होता है, और हर पॉड का लॉग शुरू होते समय फ़ाइल का नाम बताता है।
 
-To rotate a key mounted from your secret store without copying the old key into a Kubernetes Secret, mount the old key as a second file (such as `/mnt/secrets/encryption-secret-previous`) and set `encryptionSecretRotation.previousSecret.file` to its path. The chart sets `ENCRYPTION_SECRET_PREVIOUS_FILE` on every pod and on the rotation Job.
+अपने सीक्रेट स्टोर से माउंट की गई कुंजी को, पुरानी कुंजी किसी Kubernetes Secret में कॉपी किए बिना, रोटेट करने के लिए, पुरानी कुंजी को एक दूसरी फ़ाइल (जैसे `/mnt/secrets/encryption-secret-previous`) के रूप में माउंट करें और `encryptionSecretRotation.previousSecret.file` को उसके पाथ पर सेट करें। चार्ट हर पॉड पर और रोटेशन Job पर `ENCRYPTION_SECRET_PREVIOUS_FILE` सेट करता है।
 
 `ONEUPTIME_SECRET_FILE` के साथ, `helm test`, doctor CronJob और CloudNativePG बैकअप रिपोर्ट क्लस्टर कुंजी उसी फ़ाइल से पढ़ते हैं, इसलिए चार्ट उसे रखने वाला वॉल्यूम उनके पॉड में भी माउंट करता है। दोनों CronJob अपने-अपने सर्विस अकाउंट से चलते हैं, `<release>-doctor` और `<release>-postgresql-cnpg-backup-report`: जो स्टोर सर्विस अकाउंट को नाम से अंदर आने देता है, उसे इन्हें भी आने देना होगा।
 
@@ -307,7 +304,7 @@ OneUptime की इमेज FIPS 140-सत्यापित बिल्ड 
 जब OneUptime का nginx इनग्रेस TLS समाप्त करता है (कस्टम डोमेन पर स्थिति पृष्ठों के लिए, या `PROVISION_SSL=true` / `SSL_CERTIFICATE_FILE` के साथ आपके इंस्टॉल के पते के लिए), तो यह डिफ़ॉल्ट रूप से `TLSv1.2 TLSv1.3` का उपयोग करता है और पारंपरिक ECDHE फ़ॉलबैक से पहले पोस्ट-क्वांटम हाइब्रिड ML-KEM कुंजी-विनिमय समूहों को प्राथमिकता देता है:
 
 - **डिफ़ॉल्ट हाइब्रिड समूह:** `X25519MLKEM768`, `SecP256r1MLKEM768`, और `SecP384r1MLKEM1024` (पारंपरिक X25519 / NIST P-256 / P-384 के साथ NIST FIPS 203 ML-KEM), और उन क्लाइंट्स के लिए `X25519`, `prime256v1`, `secp384r1`, तथा `secp521r1` पर स्वचालित फ़ॉलबैक जो हाइब्रिड समूहों की घोषणा नहीं करते।
-- **सख्त TLS 1.3 या कस्टम समूह:** TLS 1.2 को अस्वीकार करने के लिए `NGINX_SSL_PROTOCOLS="TLSv1.3"` (Helm में `nginx.sslProtocols: "TLSv1.3"`) सेट करें, या OpenSSL समूह सूची को कस्टमाइज़ करने के लिए `NGINX_SSL_ECDH_CURVE` (Helm में `nginx.sslEcdhCurve`) ओवरराइड करें। पुराने प्रोटोकॉल (`TLSv1`, `TLSv1.1`, `SSLv3`) कभी स्वीकार नहीं किए जाते। The ingress offers only the groups the OpenSSL its nginx links knows, in your order, and its log names any it left out, such as the ML-KEM groups before OpenSSL 3.5, or a typo: with none it knows, it offers `auto`, OpenSSL's own choice.
+- **सख्त TLS 1.3 या कस्टम समूह:** TLS 1.2 को अस्वीकार करने के लिए `NGINX_SSL_PROTOCOLS="TLSv1.3"` (Helm में `nginx.sslProtocols: "TLSv1.3"`) सेट करें, या OpenSSL समूह सूची को कस्टमाइज़ करने के लिए `NGINX_SSL_ECDH_CURVE` (Helm में `nginx.sslEcdhCurve`) ओवरराइड करें। पुराने प्रोटोकॉल (`TLSv1`, `TLSv1.1`, `SSLv3`) कभी स्वीकार नहीं किए जाते। इनग्रेस केवल वे समूह पेश करता है जिन्हें उसके nginx से जुड़ा OpenSSL जानता है, आपके क्रम में, और उसका लॉग हर उस समूह का नाम बताता है जिसे उसने छोड़ दिया, जैसे OpenSSL 3.5 से पहले ML-KEM समूह, या कोई ग़लत लिखा नाम: जब वह कोई भी समूह नहीं जानता, तो `auto` पेश करता है, यानी OpenSSL की अपनी पसंद।
 - **अवलोकनीयता और सत्यापन:** इनग्रेस एक्सेस लॉग की हर HTTPS पंक्ति `tls_proto`, `tls_cipher`, और `tls_group` (`$ssl_curve`) रिकॉर्ड करती है, जिससे आप ऑडिट कर सकते हैं कि कितना ट्रैफ़िक पारंपरिक ECDHE के बजाय हाइब्रिड ML-KEM तय करता है। आप OpenSSL 3.5+ के साथ लाइव एंडपॉइंट का परीक्षण भी कर सकते हैं:
 
 ```bash
@@ -320,7 +317,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 
 | आवश्यकता | कहाँ पूरी होती है |
 | --- | --- |
-| कंटेनर root के बिना, विशेषाधिकार वृद्धि के बिना, हटाई गई capabilities के साथ चलते हैं | `app`, `worker` और `telemetryWriter` के सुरक्षा संदर्भ, जैसा ऊपर है; प्रोब के डिफ़ॉल्ट |
+| कंटेनर root के बिना, विशेषाधिकार वृद्धि के बिना, हटाई गई capabilities के साथ चलते हैं | Helm चार्ट के डिफ़ॉल्ट, और डेटाबेस और ग्लोबल Runner के लिए `platform.preset: restricted` |
 | ऐसे कोई आउटबाउंड कनेक्शन नहीं जिनकी ज़रूरत न हो | एयर-गैप्ड वैल्यू, और आपकी नेटवर्क नीतियाँ |
 | एन्क्रिप्टेड ट्रांसपोर्ट | आपके लोड बैलेंसर या इनग्रेस पर TLS |
 | केंद्रीय साइन-इन, बहु-कारक प्रमाणीकरण | **साइन इन के लिए SSO अनिवार्य करें** के साथ SSO, आपके पहचान प्रदाता के कारक |
@@ -328,7 +325,7 @@ openssl s_client -connect oneuptime.example.com:443 -tls1_3 -groups X25519MLKEM7
 | सत्र की सीमाएँ | सत्र की अवधि |
 | छेड़छाड़-रोधी ऑडिट ट्रेल, केंद्रीय रूप से रखा गया | ऑडिट लॉग और ऑडिट लॉग एक्सपोर्ट |
 | ज्ञात स्रोत से सॉफ़्टवेयर | इमेज और चार्ट के हस्ताक्षर, SBOM, कमज़ोरी रिपोर्ट |
-| पढ़ी जा सकने वाली फ़ाइलों से बाहर रखे गए सीक्रेट | केवल मालिक द्वारा पढ़ा जा सकने वाला `config.env`; Docker सीक्रेट या CSI सीक्रेट वॉल्यूम के साथ `NAME_FILE` सेटिंग्स |
+| पढ़ी जा सकने वाली फ़ाइलों से बाहर रखे गए सीक्रेट | केवल स्वामी द्वारा पढ़ा जा सकने वाला `config.env`; Docker सीक्रेट या CSI सीक्रेट वॉल्यूम के साथ `NAME_FILE` सेटिंग्स |
 | FIPS 140-सत्यापित क्रिप्टोग्राफ़ी | आपका लोड बैलेंसर, इनग्रेस और स्टोरेज, जैसा ऊपर है |
 
 ## अगले कदम

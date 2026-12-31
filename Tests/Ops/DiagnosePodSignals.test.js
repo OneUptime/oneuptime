@@ -509,7 +509,7 @@ describe("diagnose.sh's volume checks", () => {
       ready: false,
     });
     cluster.failures.push({
-      match: "^-n oneuptime exec oneuptime-postgresql-0 ",
+      match: "^-n oneuptime exec (-i )?oneuptime-postgresql-0 ",
       stderr:
         'error: unable to upgrade connection: container not found ("postgresql")',
     });

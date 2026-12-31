@@ -419,13 +419,17 @@ from_environment() {
 
 CLUSTER="unread"
 CONTEXT_NAME=""
+# How long a call may take. Empty in a pod, where kubectl has no context: there
+# it reads the pod's service account, but not when a flag changes its
+# configuration (#22198).
+KUBECTL_LIMIT="--request-timeout=15s"
 
 kc() {
   # shellcheck disable=SC2086
   if [ -n "$KUBE_CONTEXT" ]; then
-    $KUBECTL_COMMAND --context "$KUBE_CONTEXT" --request-timeout=15s "$@" </dev/null
+    $KUBECTL_COMMAND --context "$KUBE_CONTEXT" $KUBECTL_LIMIT "$@" </dev/null
   else
-    $KUBECTL_COMMAND --request-timeout=15s "$@" </dev/null
+    $KUBECTL_COMMAND $KUBECTL_LIMIT "$@" </dev/null
   fi
 }
 
@@ -666,13 +670,14 @@ read_cluster() {
     warn "kubectl is not on PATH, so nothing is checked against your cluster: the values follow your answers alone. Install kubectl and run this again to check them."
     return
   fi
+  CONTEXT_NAME="${KUBE_CONTEXT:-$(kc config current-context 2>/dev/null)}"
+  [ -n "$CONTEXT_NAME" ] || KUBECTL_LIMIT=""
   if ! kc get --raw /version >/dev/null 2>"$TMP_DIR/version.err"; then
     CLUSTER="unreachable"
     warn "kubectl cannot reach your cluster ($(head -n 1 "$TMP_DIR/version.err")), so nothing is checked against it: the values follow your answers alone."
     return
   fi
   CLUSTER="read"
-  CONTEXT_NAME="${KUBE_CONTEXT:-$(kc config current-context 2>/dev/null)}"
   done_line "kubectl context ${CONTEXT_NAME:-(none)}, namespace $NAMESPACE, release $RELEASE."
   read_nodes
   read_load_balancers
@@ -1476,16 +1481,13 @@ decide_platform() {
   fi
   if [ "$OPENSHIFT" = "yes" ]; then
     PRESET="openshift"
-    PRESET_NOTE="This is OpenShift, whose restricted-v2 SCC refuses the capabilities the probe adds for ping and runs each pod as a user it picks."
+    PRESET_NOTE="This is OpenShift, whose restricted-v2 SCC runs each pod as a user and a group it picks, and refuses the group the probe's pod names."
   elif [ "$AUTOPILOT" = "yes" ]; then
     PRESET="gke-autopilot"
     PRESET_NOTE="This is GKE Autopilot, which refuses pods that run as root or add capabilities."
   elif [ "$PSA_LEVEL" = "restricted" ]; then
     PRESET="restricted"
-    PRESET_NOTE="Namespace $NAMESPACE enforces Pod Security restricted, which refuses every pod that runs as root or adds a capability."
-  elif [ "$PSA_LEVEL" = "baseline" ]; then
-    PRESET="restricted"
-    PRESET_NOTE="Namespace $NAMESPACE enforces Pod Security baseline, which refuses the NET_RAW capability the probe adds for ping."
+    PRESET_NOTE="Namespace $NAMESPACE enforces Pod Security restricted, which refuses every pod that starts as root or changes users."
   fi
   if [ -n "$PRESET" ]; then
     done_line "platform.preset: $PRESET. $PRESET_NOTE"
@@ -1504,7 +1506,7 @@ decide_platform() {
   if [ -z "$found" ]; then
     case "$NAMESPACE_EXISTS" in
       yes) done_line "Nothing to set: namespace $NAMESPACE enforces ${PSA_LEVEL:-no Pod Security level}, and neither KEDA nor CloudNativePG runs here." ;;
-      unknown) warn "Could not read namespace $NAMESPACE's Pod Security level: if it enforces restricted or baseline, set platform.preset: restricted." ;;
+      unknown) warn "Could not read namespace $NAMESPACE's Pod Security level: if it enforces restricted, set platform.preset: restricted." ;;
     esac
   fi
 }

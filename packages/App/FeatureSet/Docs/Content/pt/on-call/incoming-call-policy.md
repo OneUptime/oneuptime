@@ -61,7 +61,7 @@ No segundo passo, clique em **Adicionar número de telefone**. Escolha **Usar n�
 
 ### Adicione regras de escalonamento
 
-No terceiro passo, clique em **Gerenciar regras**. Adicione uma regra para cada agendamento de plantão ou pessoa que deve tocar, na ordem em que devem tocar. Veja [Regras de escalonamento](#regras-de-escalonamento).
+No terceiro passo, clique em **Gerenciar regras**. Adicione uma regra para cada escala de plantão ou pessoa que deve tocar, na ordem em que devem tocar. Veja [Regras de escalonamento](#regras-de-escalonamento).
 
 ### Verifique o número de cada pessoa
 
@@ -75,7 +75,7 @@ Quando os três passos estiverem concluídos, o cartão vira **Números de telef
 ## Como uma chamada é roteada
 
 1. O Twilio envia a chamada para o OneUptime, que lê a **Mensagem de Saudação** da política.
-2. O OneUptime faz tocar a pessoa citada pela primeira regra de escalonamento: essa pessoa, ou quem estiver de plantão naquele momento no agendamento de plantão da regra, substituições de usuário incluídas. O telefone dela mostra o número da política como quem está ligando.
+2. O OneUptime faz tocar a pessoa citada pela primeira regra de escalonamento: essa pessoa, ou quem estiver de plantão naquele momento na escala de plantão da regra, substituições de usuário incluídas. O telefone dela mostra o número da política como quem está ligando.
 3. Se ela atender dentro do **Tempo de toque** da regra, a chamada é transferida, e o registro de chamadas guarda quem atendeu.
 4. Se não, quem liga ouve "Connecting you to the next available engineer." e a pessoa da próxima regra toca.
 5. Depois da última regra, a **Política de Repetição** da política decide: **Tocar de novo a partir da primeira regra** faz cada regra tocar de novo, quantas vezes mais ela disser, e **Encerrar a chamada** não. Depois, quem liga ouve a **Mensagem de Sem Resposta**, e a chamada termina.
@@ -98,7 +98,7 @@ sequenceDiagram
     Twilio-->>Caller: Transfere<br/>a chamada
 ```
 
-Uma regra é pulada, sem tocar para ninguém, quando agora não há ninguém para chamar por ela: o agendamento dela não tem ninguém de plantão, a pessoa não tem um número verificado neste projeto, nem para chamadas recebidas nem para chamadas de plantão, ou não é mais membro do projeto. Quando nenhuma regra tem alguém para tocar, quem liga ouve a **Mensagem de Ninguém Disponível**. Com **Atender chamadas** desligado, uma política responde a toda chamada com "Sorry, this service is currently disabled." e desliga.
+Uma regra é pulada, sem tocar para ninguém, quando agora não há ninguém para chamar por ela: a escala dela não tem ninguém de plantão, a pessoa não tem um número verificado neste projeto, nem para chamadas recebidas nem para chamadas de plantão, ou não é mais membro do projeto. Quando nenhuma regra tem alguém para tocar, quem liga ouve a **Mensagem de Ninguém Disponível**. Com **Atender chamadas** desligado, uma política responde a toda chamada com "Sorry, this service is currently disabled." e desliga.
 
 O OneUptime confere a assinatura do Twilio em cada requisição com o Auth Token da configuração do Twilio, e recusa uma requisição que não consegue verificar.
 
@@ -109,7 +109,7 @@ O OneUptime confere a assinatura do Twilio em cada requisição com o Auth Token
 
 As regras de escalonamento decidem quem toca quando alguém liga para o número da política, de cima para baixo na lista. Abra a política, escolha **Regras de escalonamento** no menu lateral dela e clique em **Adicionar regra de escalonamento**. Uma regra é um único passo curto:
 
-- **Para quem ligar**: um agendamento de plantão ou uma única pessoa. Um agendamento faz tocar quem estiver de plantão nele quando a chamada chega. As pessoas são os membros do seu projeto.
+- **Para quem ligar**: uma escala de plantão ou uma única pessoa. Uma escala faz tocar quem estiver de plantão nela quando a chamada chega. As pessoas são os membros do seu projeto.
 - **Tempo de toque (em segundos)**: por quanto tempo o telefone delas toca antes de a chamada passar para a próxima regra. Começa em 20 segundos, e o Twilio aceita de 5 a 600.
 - **Nome** e **Descrição** são opcionais, em **Mais campos**. Uma regra sem nome aparece pela posição dela na lista: **Level 1**, **Level 2**.
 
@@ -122,8 +122,8 @@ Por exemplo, três regras que tentam duas rotações e depois uma liderança:
 
 | Nível | Para quem ligar | Tempo de toque |
 | --- | --- | --- |
-| Level 1 | Agendamento de plantão principal | 20 segundos |
-| Level 2 | Agendamento de plantão secundário | 20 segundos |
+| Level 1 | Escala de plantão principal | 20 segundos |
+| Level 2 | Escala de plantão secundária | 20 segundos |
 | Level 3 | Líder de engenharia (uma pessoa) | 20 segundos |
 
 ## Números de telefone
@@ -255,7 +255,7 @@ As mensagens de uma política são os campos `greetingMessage`, `noAnswerMessage
 
 | Configuração | Campo da API | O que guarda |
 | --- | --- | --- |
-| Para quem ligar | `onCallDutyPolicyScheduleId` ou `userId` | Um dos dois, nunca ambos: o agendamento cuja pessoa de plantão toca, ou a pessoa. |
+| Para quem ligar | `onCallDutyPolicyScheduleId` ou `userId` | Um dos dois, nunca ambos: a escala cuja pessoa de plantão toca, ou a pessoa. |
 | Tempo de toque (em segundos) | `escalateAfterSeconds` | Por quanto tempo o telefone toca antes de a chamada seguir (padrão: 20; de 5 a 600). |
 | Nome e Descrição | `name`, `description` | Opcionais. Uma regra sem nome aparece como Level 1, Level 2 e assim por diante, pela posição dela na lista. |
 | Ordem | `order` | Onde a regra fica na lista: as regras são chamadas de cima para baixo. Uma regra nova sem ordem vai para o fim. |
@@ -269,7 +269,7 @@ As mensagens de uma política são os campos `greetingMessage`, `noAnswerMessage
 :::
 
 :::details A chamada é atendida, mas ninguém toca
-O registro de chamadas mostra **Falhou**. Confira se **Atender chamadas** está ligado nas **Configurações** da política, se o agendamento de plantão de cada regra tem alguém de plantão agora e se as pessoas que as regras fazem tocar têm um número verificado em **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos** ou, para chamadas de plantão, em **Configurações do usuário** > **Métodos de notificação**, neste projeto. As regras só fazem tocar membros do projeto.
+O registro de chamadas mostra **Falhou**. Confira se **Atender chamadas** está ligado nas **Configurações** da política, se a escala de plantão de cada regra tem alguém de plantão agora e se as pessoas que as regras fazem tocar têm um número verificado em **Configurações do usuário** > **Acionamentos e chamadas** > **Números de telefone recebidos** ou, para chamadas de plantão, em **Configurações do usuário** > **Métodos de notificação**, neste projeto. As regras só fazem tocar membros do projeto.
 :::
 
 :::details Quem ligou desligou, e o registro de chamadas só mostra isso um dia depois
@@ -296,7 +296,7 @@ O SMS precisa estar ligado no projeto. No OneUptime Cloud, um projeto sem uma co
 
 :::cards
 - [Regras de escalonamento](/docs/on-call/escalation-rules): Como uma política de plantão aciona as pessoas, nível a nível.
-- [Agendamentos de plantão](/docs/on-call/schedules): Monte as rotações que suas regras fazem tocar.
+- [Escalas de plantão](/docs/on-call/schedules): Monte as rotações que suas regras fazem tocar.
 - [Fluxos de trabalho](/docs/workflows/index): Reaja a chamadas perdidas: publique-as em um canal ou abra um ticket.
 - [Integração de SMS e voz do Twilio](/docs/self-hosted/twilio-integration): Configure o Twilio para uma instalação auto-hospedada.
 :::

@@ -322,7 +322,8 @@ describe("Home and the shortcuts", () => {
       screen.getByTestId("home-stat-not-operational-monitors"),
     ).toBeInTheDocument();
     expect(screen.getByTestId("home-overview-stats")).toHaveClass(
-      "xl:grid-cols-3",
+      "md:grid-cols-3",
+      "xl:grid-cols-[repeat(3,7.5rem)]",
     );
   });
 

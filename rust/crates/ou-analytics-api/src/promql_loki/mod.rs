@@ -11,6 +11,7 @@ mod loki;
 mod matcher_sql;
 mod metric_catalog;
 mod metric_names;
+mod metric_pace;
 mod metric_rows;
 mod metric_sql;
 mod prom_http;
@@ -20,6 +21,7 @@ mod promql_eval_ops;
 mod promql_parser;
 mod quoted;
 mod re2;
+mod why_empty;
 
 pub(crate) use answer_cache::SharedAnswers;
 use answer_cache::*;
@@ -31,6 +33,7 @@ use label_matchers::{
 pub use label_origins::{LabelOrigins, SeriesAttributes};
 pub use loki::*;
 use matcher_sql::append_label_op_sql;
+pub use metric_catalog::KnownMetrics;
 pub(crate) use metric_catalog::StoredMetricsCache;
 use metric_names::METRIC_NAME_LABEL;
 pub use metric_names::{
@@ -41,6 +44,7 @@ use prom_metadata::{prom_label_values, prom_labels, prom_metadata, prom_series};
 pub use promql_eval::*;
 pub use promql_eval_ops::*;
 pub use promql_parser::*;
+pub(crate) use why_empty::explain_empty_query;
 
 pub(super) use crate::caller::RequestCaller;
 pub(super) use crate::compatible_query_limit::{

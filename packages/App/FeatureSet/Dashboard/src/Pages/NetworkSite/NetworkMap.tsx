@@ -3,6 +3,7 @@ import SiteBreadcrumbs from "../../Components/NetworkSite/SiteBreadcrumbs";
 import SiteCard from "../../Components/NetworkSite/SiteCard";
 import SiteContainerGraph from "../../Components/NetworkSite/SiteContainerGraph";
 import SiteGeoMap from "../../Components/NetworkSite/SiteGeoMap";
+import SiteMonitorsNote from "../../Components/NetworkSite/SiteMonitorsNote";
 import MapSection from "../../Components/NetworkSite/NetworkMapSection";
 import { NETWORK_SITE_METRIC_DESCRIPTIONS } from "../../Components/MetricDescriptions/NetworkSiteMetricDescriptions";
 import {
@@ -82,7 +83,7 @@ import useTranslator from "Common/UI/Utils/UseTranslator";
 import useVisibilityAwareInterval from "Common/UI/Hooks/useVisibilityAwareInterval";
 import { translateRecordName } from "Common/Utils/DefaultRecordNames";
 import { StateListType } from "Common/Utils/StateOrder";
-import { Translator } from "Common/UI/Utils/TranslateTemplate";
+import { translationKey, Translator } from "Common/UI/Utils/TranslateTemplate";
 
 /*
  * The drill-down network map — the franchise-network feature's
@@ -117,8 +118,9 @@ type FetchOutcome = "loaded" | "failed" | "superseded";
 const QUERY_STRING_DEBOUNCE_MS: number = 200;
 
 const PAGE_TITLE: string = "Network Map";
-const PAGE_DESCRIPTION: string =
-  "Your whole network on one map. A marker's color is the worst status there: click it to open the site.";
+const PAGE_DESCRIPTION: string = translationKey(
+  "Your whole network on one map. A marker's color says how its sites are doing: click one to open it.",
+);
 
 const NetworkSiteMap: FunctionComponent<
   PageComponentProps
@@ -362,12 +364,18 @@ const NetworkSiteMap: FunctionComponent<
       }),
   );
 
-  // The unit view's embedded topology polls itself — skip our poll there.
-  const isUnitViewRef: React.MutableRefObject<boolean> =
-    useRef<boolean>(isUnitView);
+  /*
+   * The unit view's embedded topology polls itself — skip our poll there. It
+   * knows nothing of the monitors at the unit, so a unit with some is polled
+   * like any other level.
+   */
+  const isPolledByItself: boolean =
+    isUnitView && childrenData?.ownMonitorStats.total === 0;
+  const isPolledByItselfRef: React.MutableRefObject<boolean> =
+    useRef<boolean>(isPolledByItself);
   useEffect(() => {
-    isUnitViewRef.current = isUnitView;
-  }, [isUnitView]);
+    isPolledByItselfRef.current = isPolledByItself;
+  }, [isPolledByItself]);
 
   /*
    * How many drills' own reads are running. A refresh started on top of one
@@ -393,7 +401,7 @@ const NetworkSiteMap: FunctionComponent<
    * of a read still running, the last refresh's or a drill's.
    */
   useVisibilityAwareInterval(async (): Promise<void> => {
-    if (isUnitViewRef.current) {
+    if (isPolledByItselfRef.current) {
       return;
     }
     if (drillReadsRunning.current > 0) {
@@ -582,6 +590,14 @@ const NetworkSiteMap: FunctionComponent<
             breadcrumb={childrenData?.breadcrumb || []}
             onNavigate={changeSite}
           />
+          {childrenData ? (
+            <SiteMonitorsNote
+              siteId={currentSiteId}
+              monitorStats={childrenData.ownMonitorStats}
+            />
+          ) : (
+            <></>
+          )}
         </div>
         <NetworkTopologyLiveView
           siteId={currentSiteId}
@@ -741,14 +757,14 @@ const NetworkSiteMap: FunctionComponent<
       >
         {isHealthFiltered
           ? translator.translateTemplate(
-              "Showing {{attention}} of {{total}} — everything operational is hidden.",
+              "Showing {{attention}} of {{total}}: only what is offline or degraded, or has a unit that is.",
               {
-                attention: healthSummary.attention,
-                total: healthSummary.total,
+                attention: translator.formatNumber(healthSummary.attention),
+                total: translator.formatNumber(healthSummary.total),
               },
             )
           : translator.translateText(
-              "Narrow this level to what needs a look — a site counts if its own status is down, or if any unit beneath it is.",
+              "Narrow this level to what needs a look: a site that is offline or degraded, or has a unit in it that is.",
             )}
       </p>
     </div>
@@ -779,6 +795,14 @@ const NetworkSiteMap: FunctionComponent<
             breadcrumb={childrenData?.breadcrumb || []}
             onNavigate={changeSite}
           />
+          {childrenData ? (
+            <SiteMonitorsNote
+              siteId={currentSiteId}
+              monitorStats={childrenData.ownMonitorStats}
+            />
+          ) : (
+            <></>
+          )}
         </div>
         <Card
           title={currentSite.name}
@@ -936,7 +960,7 @@ const NetworkSiteMap: FunctionComponent<
         <MapSection
           title="Sites"
           count={0}
-          hint="Everything at this level is operational."
+          hint="Nothing at this level is offline or degraded."
         >
           <div
             className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-6 text-center"
@@ -953,7 +977,7 @@ const NetworkSiteMap: FunctionComponent<
             </div>
             <p className="mt-1 text-sm text-gray-500">
               {translator.translateText(
-                "Every site at this level is operational, and so is every unit beneath them. Switch back to All to see them.",
+                "Nothing at this level is offline or degraded, and no unit beneath it is either. Switch back to All to see every site.",
               )}
             </p>
           </div>

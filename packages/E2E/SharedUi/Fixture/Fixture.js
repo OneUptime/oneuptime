@@ -12,8 +12,8 @@
  * DeviceDiagnostics the topology drawer draws.
  *
  * One page, /dashboard/<project>/shared-ui, steered by the query string:
- *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y
- *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups and a11y when left out)
+ *   - section=buttons|dialogs|sections|pills|avatars|choices|rules|charts|states|skeletons|keyboard|popups|layered-popups|a11y|pickers|tooltips
+ *     which part to draw (all but charts, states, skeletons, keyboard, popups, layered-popups, a11y, pickers and tooltips when left out)
  *   - read=<ms>      how long the edit dialog's record read takes (600)
  *   - lang=de|ja|fa|zh-CN|ru|fr   the Dashboard's words in that language
  *   - zoomed=1       (charts) the page is zoomed, so the hints name the way back
@@ -138,12 +138,16 @@ import AIChatPermissionMode from "Common/Types/AI/AIChatPermissionMode";
 import PermissionModePicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/PermissionModePicker";
 import ProviderPicker from "../../../App/FeatureSet/Dashboard/src/Components/AIChat/ProviderPicker";
 import CodePicker from "../../../App/FeatureSet/Dashboard/src/Components/Code/CodePicker";
+import FilterChipDateRange from "../../../App/FeatureSet/Dashboard/src/Components/ResourceOwners/FilterChipDateRange";
 import ReplayUserSessionsMenu from "../../../App/FeatureSet/Dashboard/src/Components/SessionReplay/ReplayUserSessionsMenu";
 import WorkflowDuplicatePlan from "../../../App/FeatureSet/Dashboard/src/Utils/DuplicatePlans/WorkflowDuplicatePlan";
 import GlossaryTerm from "Common/Types/Docs/GlossaryTerm";
 import TimeRange from "Common/Types/Time/TimeRange";
 import EN from "../../../App/FeatureSet/Dashboard/src/Locales/en.json";
 import { localeResources } from "../../SuiteHelpers/FixtureLocales";
+import { answerUniqueNames } from "../../SuiteHelpers/UniqueNameAnswers";
+import { Pickers, readPickerRecords } from "./Pickers";
+import { Tooltips } from "./Tooltips";
 
 const PROJECT_ID = "10000000-0000-4000-8000-000000000001";
 const USER_ID = "80000000-0000-4000-8000-000000000001";
@@ -309,6 +313,10 @@ ModelAPI.getList = async (options) => {
     const views = RECORDS.TableView();
     return { data: views, count: views.length, skip: 0, limit: 10 };
   }
+  const pickerRecords = readPickerRecords(tableName, options);
+  if (pickerRecords) {
+    return pickerRecords;
+  }
   window.__fixture.unmodelled.push(`getList ${tableName}`);
   return { data: [], count: 0, skip: 0, limit: 10 };
 };
@@ -362,7 +370,13 @@ ModelAPI.deleteItem = async (options) => {
 };
 
 API.get = async (options) => {
-  window.__fixture.unmodelled.push(`API.get ${String(options && options.url)}`);
+  const url = String(options && options.url);
+  // Whether a new schedule's name is taken, asked as it is typed.
+  const names = answerUniqueNames({ url });
+  if (names) {
+    return { data: names };
+  }
+  window.__fixture.unmodelled.push(`API.get ${url}`);
   return { data: { data: [], count: 0 } };
 };
 API.post = async (options) => {
@@ -1304,18 +1318,12 @@ function Charts() {
  */
 const BELL_ITEMS = [
   {
-    id: "active-incidents",
+    id: "incidents",
     icon: IconProp.Alert,
-    title: "2 Active Incidents",
+    title: "2 Unacknowledged Incidents",
     count: 2,
     alertType: HeaderAlertType.ERROR,
-  },
-  {
-    id: "on-call",
-    icon: IconProp.Call,
-    title: "You are on call",
-    count: 1,
-    alertType: HeaderAlertType.SUCCESS,
+    section: NotificationBellSection.WaitingForYou,
   },
   /*
    * "Finish setting up your notifications" (#7040), as the Dashboard's
@@ -1907,7 +1915,9 @@ function Popups() {
  *     LLM provider and "what the AI may do" pickers;
  *   - Code's request box, which clips, with its repository picker;
  *   - a session replay player that rounds its corners, with its "N
- *     sessions" menu.
+ *     sessions" menu;
+ *   - a list's filter by date (#22133), whose popover holds two fields with
+ *     a calendar each: a popup that opens from inside another.
  *
  * Each popup must open whole, over the page, and keep its keys.
  */
@@ -2020,6 +2030,10 @@ function LayeredPopups() {
   const [provider, setProvider] = useState("provider-0");
   const [mode, setMode] = useState(AIChatPermissionMode.AskForApproval);
   const [repository, setRepository] = useState("checkout-api");
+  const [lastSeen, setLastSeen] = useState({
+    values: [],
+    operator: "between",
+  });
 
   return (
     <div className="space-y-6" data-testid="section-layered-popups">
@@ -2102,6 +2116,24 @@ function LayeredPopups() {
           onOpenUserSession={() => {}}
           nowUnixMs={REPLAY_NOW}
         />
+      </div>
+
+      {/* A list's filter by date, in a card that rounds its corners. */}
+      <div
+        className="overflow-hidden rounded-lg border border-gray-200 bg-white px-3 py-2"
+        data-testid="layered-filter"
+      >
+        <FilterChipDateRange
+          label="Last Seen"
+          values={lastSeen.values}
+          operator={lastSeen.operator}
+          onChange={(values, operator) => {
+            setLastSeen({ values: values, operator: operator });
+          }}
+        />
+        <button type="button" className="ms-2 text-sm text-gray-700">
+          Clear all
+        </button>
       </div>
     </div>
   );
@@ -2286,6 +2318,8 @@ const SECTIONS = {
   popups: Popups,
   "layered-popups": LayeredPopups,
   a11y: Accessibility,
+  pickers: Pickers,
+  tooltips: Tooltips,
 };
 
 const ONLY_WHEN_ASKED_FOR = [
@@ -2296,6 +2330,8 @@ const ONLY_WHEN_ASKED_FOR = [
   "popups",
   "layered-popups",
   "a11y",
+  "pickers",
+  "tooltips",
 ];
 
 function Gallery() {

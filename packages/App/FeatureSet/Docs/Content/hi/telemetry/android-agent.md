@@ -50,7 +50,7 @@ Esper कंसोल में `oneuptime-android-agent.apk` को **App Libra
 
 blueprint में एजेंट का **Managed Configuration** खोलें और उसकी सेटिंग्स पेस्ट करें। Esper Agent 8.00.0764 या उसके बाद के संस्करण के साथ, Esper हर डिवाइस पर प्लेसहोल्डर भर देता है:
 
-```json title="Managed configuration"
+```json title="मैनेज्ड कॉन्फ़िगरेशन"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",
@@ -161,7 +161,7 @@ Android 8 और उसके बाद के संस्करण डिव�
 adb shell dpm set-device-owner com.oneuptime.androidagent/.admin.AgentDeviceAdminReceiver
 ```
 
-जिस डिवाइस का मालिक पहले से आपका डिवाइस मैनेजर है, उसका कोई दूसरा मालिक नहीं हो सकता, इसलिए उसका CPU उपयोग उपलब्ध नहीं होता, और एजेंट की स्क्रीन यह बताती है। तब होस्ट सूची में उसका CPU उपयोग नहीं दिखता, और उसके लिए **High CPU Utilization** टेम्पलेट नहीं दिया जाता।
+जिस डिवाइस का स्वामी पहले से आपका डिवाइस मैनेजर है, उसका कोई दूसरा स्वामी नहीं हो सकता, इसलिए उसका CPU उपयोग उपलब्ध नहीं होता, और एजेंट की स्क्रीन यह बताती है। तब होस्ट सूची में उसका CPU उपयोग नहीं दिखता, और उसके लिए **High CPU Utilization** टेम्पलेट नहीं दिया जाता।
 
 ## लॉग सेशन
 

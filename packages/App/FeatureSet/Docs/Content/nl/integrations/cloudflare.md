@@ -88,7 +88,7 @@ Elke gebeurtenis heeft de leverancier `Cloudflare` en het product `Cloudflare WA
 | Vastgelegd en doorgelaten | Logged | `logged` | De statuscode van de oorsprong | Medium; High als de oorsprong faalde; Low als die de aanvraag afwees |
 | Doorgelaten door een eigen skip- of allow-regel | Allowed | `let-through` | De statuscode van de oorsprong | Zoals bij een vastgelegde aanvraag |
 
-Een aanvraag die een van je eigen skip- of allow-regels doorliet, wordt alleen geïmporteerd als ze een aanval bevat (SQL-injectie, path traversal of een Log4Shell-lookup), of als de WAF attack score van Cloudflare haar zo inschat. De rest is verkeer dat je bewust toestaat, zoals je monitors: elke run telt het en laat het weg.
+Een aanvraag die een van je eigen skip- of allow-regels doorliet, wordt alleen geïmporteerd als ze een aanval bevat (SQL-injectie, path traversal of een Log4Shell-lookup), of als de WAF attack score van Cloudflare haar zo inschat. De rest is verkeer dat je bewust toestaat, zoals je monitoren: elke run telt het en laat het weg.
 
 Cloudflare neemt steekproeven uit de gebeurtenissen van een drukke zone. Elke gebeurtenis houdt haar steekproefinterval, het aantal soortgelijke aanvragen waarvoor ze staat, en elk aantal dat OneUptime daaruit maakt zegt *ongeveer*.
 
@@ -185,7 +185,7 @@ Zolang blokkeren aan staat, voert **Verbinding testen** dezelfde controles uit: 
 | Eén lijstitem per blokkering | Het commentaar noemt de zaak en wanneer de blokkering afloopt, zoals `OneUptime case CASE-42 until 2026-11-21 10:42 UTC`. |
 | Eén IP Access Rule per netwerk dat een challenge krijgt op zijn ASN | Een heel netwerk dat vanuit **Campagnes** een challenge krijgt, als IP Access Rule met als doel `asn`, die elk abonnement heeft. De notitie ervan zegt hetzelfde als het commentaar van een lijstitem. **Rechten controleren** en **Verbinding testen** waarschuwen vooraf, onder **Challenge a network by its ASN**, als het token `Account > Account Firewall Access Rules > Edit` mist: blokkeren werkt zonder dat recht, maar de challenge wordt niet toegepast, en de **Blokkeerlijst** zegt welk recht je moet toevoegen. |
 
-Elke regel komt als eerste van de aangepaste regels van de zone, dus hij loopt vóór die van jou: een Skip-regel van jou kan een geblokkeerd adres er niet langs laten. Als je Skip-regels adressen doorlaten, zoals die van je monitors of van een partner, noemt **Blokkeerstatus** ze. **Deze adressen beschermen** voegt ze toe aan **Beschermde entiteiten**, die niemand kan blokkeren.
+Elke regel komt als eerste van de aangepaste regels van de zone, dus hij loopt vóór die van jou: een Skip-regel van jou kan een geblokkeerd adres er niet langs laten. Als je Skip-regels adressen doorlaten, zoals die van je monitoren of van een partner, noemt **Blokkeerstatus** ze. **Deze adressen beschermen** voegt ze toe aan **Beschermde entiteiten**, die niemand kan blokkeren.
 
 ### Abonnementslimieten voor blokkeren
 

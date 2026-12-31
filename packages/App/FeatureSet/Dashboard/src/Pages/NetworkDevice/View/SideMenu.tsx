@@ -146,7 +146,7 @@ const NetworkDeviceSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.Graph}
+          icon={IconProp.Heartbeat}
         />
         <SideMenuItem
           link={{
@@ -277,7 +277,7 @@ const NetworkDeviceSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.MagnifyingGlass}
+          icon={IconProp.DocumentMagnifyingGlass}
         />
         <SideMenuItem
           link={{
@@ -326,7 +326,7 @@ const NetworkDeviceSideMenu: FunctionComponent<ComponentProps> = (
               { modelId: props.modelId },
             ),
           }}
-          icon={IconProp.List}
+          icon={IconProp.ClipboardDocumentList}
         />
         <SideMenuItem
           link={{

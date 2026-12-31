@@ -28,7 +28,7 @@ flowchart TB
 1. En ny hendelse, et nytt varsel eller en ny episode kjører vaktpolicyene sine med en gang: dem som er valgt på den, og dem vaktreglene legger til. Hver policy kjører for seg. En vaktregel satt til **Bare i arbeidstiden** lar policyene den legger til, vente til arbeidstiden begynner.
 2. Den første eskaleringsregelen i en policy tilkaller med en gang: den som har vakt i vaktplanene dens akkurat nå, hvert medlem av teamene dens og personene den nevner.
 3. Er en av dem borte, sender en brukeroverstyring tilkallingen til personen som dekker for dem, eller hopper over dem.
-4. Hver person nås gjennom sine personlige vaktregler: hvilken av metodene deres som prøves, og etter hvor lang tid. En tilkalling uten regel når dem likevel på metodene de har verifisert.
+4. Hver person nås slik deres «Slik når man meg» sier: hvilken av metodene deres som prøves, og etter hvor lang tid. En tilkalling uten regel når dem likevel på metodene de har verifisert.
 5. Bekrefter ingen før ventetiden til regelen er ute, tilkaller neste regel. Etter den siste starter policyen på nytt hvis den gjentas, og ellers stopper den.
 
 Å bekrefte eller løse hendelsen, varselet eller episoden stopper alle policyer som fortsatt tilkaller for den. OneUptime fører kjørende policyer et steg videre hvert minutt og registrerer hver kjøring, regel for regel, i **Utførelseslogger**.
@@ -51,7 +51,7 @@ Se [Ordliste](/docs/introduction/glossary) for ordene som brukes på tvers av On
 | Slik når man meg | Hvordan én person nås: hvilken metode, og etter hvor lang tid | [Slik når man meg](/docs/notifications/on-call-rules) |
 | Policy for innkommende anrop | Et telefonnummer som ringer til den som har vakt | [Policy for innkommende anrop](/docs/on-call/incoming-call-policy) |
 
-Policyer, eskaleringsregler, vaktplaner og overstyringer hører til prosjektet, under **Vakt**. Varslingsmetoder og personlige vaktregler hører til hver person, under **Brukerinnstillinger**: en administrator kan se oppsettet til noen, men bare personen selv kan verifisere telefonen eller e-posten sin. Se [Slik når OneUptime deg](/docs/notifications/index).
+Policyer, eskaleringsregler, vaktplaner og overstyringer hører til prosjektet, under **Vakt**. Varslingsmetoder og «Slik når man meg» hører til hver person, under **Brukerinnstillinger**: en administrator kan se oppsettet til noen, men bare personen selv kan verifisere telefonen eller e-posten sin. Se [Slik når OneUptime deg](/docs/notifications/index).
 
 ## Sett opp vakt
 
@@ -87,16 +87,16 @@ Den første policyen i et prosjekt kan gjøre dette allerede når den opprettes:
 | Seksjon | Sider |
 | --- | --- |
 | **Policyer** | **Vaktpolicyer**, **Beredskap**: hvem policyene dine faktisk kan nå, og **Policyer for innkommende anrop**: et telefonnummer som ringer til den som har vakt |
-| **Tidsplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, **Helligdagskalendere**: helligdager lagt inn én gang for lagene og arbeidstidene som hopper over dem, og **Kalenderfeeder** |
+| **Vaktplaner** | **Vaktplaner**, **Tidslinje for vaktplaner**, **Brukeroverstyringer**: hvem som dekker for noen mens de er borte, **Helligdagskalendere**: helligdager lagt inn én gang for lagene og arbeidstidene som hopper over dem, og **Kalenderfeeder** |
 | **Avansert** | **Utførelseslogger** og **Arkiverte policyer** |
 | **Rapporter** | **Brukerens vakttid**: hvor lenge hver person hadde vakt |
 | **Arbeidsområde** | **Slack**, **Microsoft Teams**, **Mattermost** og **Matrix**: regler som legger ut vakthendelser i en kanal |
-| **Innstillinger** | **Egendefinerte felt**, **Etikettregler** og **Eierregler** |
+| **Innstillinger** | **Egendefinerte felt**, **Etikettregler**, **Eierregler** og **SMS- og anropsgrenser**: hvor mange SMS-er og anrop en storm av varsler sender til én person |
 | **Utvikler** | **Terraform**, **Crossplane**, **API**, **CLI** og **AI-assistenter**: vakt satt opp fra kode |
 
-**Policyer** og **Tidsplaner** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene i den. **Arbeidsområde** viser chatverktøyene prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen.
+**Policyer** og **Vaktplaner** er åpne; de andre seksjonene starter sammenslått, og en seksjon åpner seg selv når du er på en av sidene i den. **Arbeidsområde** viser chatverktøyene prosjektet har koblet til, eller **Koble til et arbeidsområde** når det ikke har noen.
 
-Når du har vakt for en policy, viser klokken øverst til høyre det. Klikk på den for å åpne **Mine vaktpolicyer**: alle policyer du har vakt for, i alle prosjektene dine, og om du er nevnt direkte, i et team eller i en vaktplan.
+Mens du har vakt for en policy, i et hvilket som helst av prosjektene dine, står det **På vakt** i topplinjen. På en liten skjerm er det et grønt telefonrør. Klikk på det for å åpne **Mine vaktpolicyer**: alle policyer du har vakt for, i alle prosjektene dine, og om du er nevnt direkte, i et team eller i en vaktplan.
 
 ## Feilsøking
 
@@ -109,7 +109,7 @@ Når du har vakt for en policy, viser klokken øverst til høyre det. Klikk på 
 :::
 
 :::details En person på ferie blir fortsatt tilkalt
-Legg til en brukeroverstyring med personen under **Hvem er borte?**. En under **Vakt → Tidsplaner → Brukeroverstyringer** gjelder for alle policyer; en på en policys egen side **Brukeroverstyringer** gjelder bare for den policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
+Legg til en brukeroverstyring med personen under **Hvem er borte?**. En på siden **Overstyringer** for en vaktplan gjelder bare for den vaktplanen; en under **Vakt → Vaktplaner → Brukeroverstyringer** gjelder for alle policyer; en på en policys egen side **Brukeroverstyringer** gjelder bare for den policyen. Se [Brukeroverstyringer](/docs/on-call/user-overrides).
 :::
 
 ## Neste steg

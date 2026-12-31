@@ -24,7 +24,7 @@ import IconProp from "../../Types/Icon/IconProp";
 import ObjectID from "../../Types/ObjectID";
 import Permission from "../../Types/Permission";
 import CodeRepositoryType from "../../Types/CodeRepository/CodeRepositoryType";
-import { ProductionReviewPullRequestContent } from "../../Types/CodeRepository/ProductionReview";
+import ProductionReviewPullRequestContent from "../../Types/CodeRepository/ProductionReviewPullRequestContent";
 import URL from "../../Types/API/URL";
 
 @AccessControlColumn("labels")
@@ -81,7 +81,7 @@ import URL from "../../Types/API/URL";
   tableName: "CodeRepository",
   singularName: "Code Repository",
   pluralName: "Code Repositories",
-  icon: IconProp.Code,
+  icon: IconProp.Folder,
   tableDescription:
     "Connect and manage code repositories from GitHub, GitLab, Forgejo, Gitea and any other Git server",
 })

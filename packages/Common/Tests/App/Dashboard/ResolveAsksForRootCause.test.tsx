@@ -159,7 +159,6 @@ const EVENT_ID: string = "11111111-1111-4111-8111-111111111111";
 const CREATED_ID: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
 const ACKNOWLEDGED_ID: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa2";
 const RESOLVED_ID: string = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa3";
-const TITLE: string = "Checkout latency above 2s";
 const START: Date = new Date(Date.now() - 20 * 60 * 1000);
 const ROOT_CAUSE_TEXT: string =
   "The nightly reindex starved the orders database of IOPS.";
@@ -349,13 +348,12 @@ describe("Resolve on an alert", () => {
       <ChangeAlertState
         alertId={new ObjectID(EVENT_ID)}
         eventNumber="ALT-7"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
   }
 
   async function openResolve(): Promise<HTMLElement> {
@@ -495,7 +493,6 @@ describe("Resolve on an incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(EVENT_ID)}
         eventNumber="INC-42"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         isPrivate={isPrivate}
@@ -503,7 +500,7 @@ describe("Resolve on an incident", () => {
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     fireEvent.click(document.getElementById("incident-resolve-btn")!);
 
     const dialog: HTMLElement = await dialogNamed("Resolve Incident");
@@ -568,14 +565,13 @@ describe("Resolve on an incident", () => {
       <ChangeIncidentState
         incidentId={new ObjectID(EVENT_ID)}
         eventNumber="INC-42"
-        title={TITLE}
         eventStartsAt={START}
         onActionComplete={jest.fn<() => void>()}
         notifyStatusPageSubscribersByDefault={true}
       />,
     );
 
-    await screen.findByRole("heading", { level: 2, name: TITLE });
+    await screen.findByTestId("event-header");
     fireEvent.click(document.getElementById("incident-resolve-btn")!);
 
     const dialog: HTMLElement = await dialogNamed("Resolve Incident");

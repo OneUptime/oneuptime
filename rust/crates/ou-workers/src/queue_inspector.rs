@@ -13,20 +13,25 @@ use crate::consumers::probe_ingest_queues::PROBE_INGEST_RAW_QUEUES;
 use crate::consumers::probe_offline::PROBE_OFFLINE_REPORT_QUEUE;
 use crate::queues::ALL_QUEUES;
 use axum::extract::{Path, Query, State};
-use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
-use axum::http::{HeaderValue, StatusCode};
+use axum::http::header::{
+    CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, REFERRER_POLICY, X_FRAME_OPTIONS,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_jobs::{JobError, PgJobQueue};
-use parking_lot::RwLock;
+use ou_security::client_ip::ClientIpResolver;
+use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Row};
 use std::collections::{BTreeSet, HashMap};
 use std::fmt;
 use std::sync::{Arc, LazyLock};
+use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
 /// Monitor & email raw queues registered alongside [`PROBE_INGEST_RAW_QUEUES`] and
@@ -64,12 +69,19 @@ pub fn known_raw_queues() -> Vec<&'static str> {
 
 const DEFAULT_PAGE_LIMIT: i64 = 50;
 const MAX_PAGE_LIMIT: i64 = 200;
+/// Maximum wrong-secret guesses allowed per client IP within `WRONG_SECRET_WINDOW`.
+const WRONG_SECRET_MAX_ATTEMPTS: u32 = 10;
+const WRONG_SECRET_WINDOW: Duration = Duration::from_secs(5 * 60);
+const WRONG_SECRET_MAX_BUCKETS: usize = 2048;
 
 /// Shared state for the queue inspector router.
 #[derive(Clone)]
 pub struct QueueInspectorState {
     pool: PgPool,
-    secret: Arc<String>,
+    secret_empty: bool,
+    client_ip: ClientIpResolver,
+    secret_digest: [u8; 32],
+    wrong_secret_attempts: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
 }
 
 impl fmt::Debug for QueueInspectorState {
@@ -82,20 +94,66 @@ impl fmt::Debug for QueueInspectorState {
 
 impl QueueInspectorState {
     /// Creates inspector state backed by `pool` and guarded by `secret`.
-    pub fn new(pool: PgPool, secret: String) -> Self {
+    pub fn new(pool: PgPool, secret: String, client_ip: ClientIpResolver) -> Self {
+        let digest: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
         Self {
             pool,
-            secret: Arc::new(secret),
+            secret_empty: secret.is_empty(),
+            client_ip,
+            secret_digest: digest,
+            wrong_secret_attempts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
+    /// Whose wrong secrets count together: the address the proxies in front of OneUptime saw, never
+    /// one the caller wrote into `X-Forwarded-For` itself.
+    fn client_key(&self, headers: &HeaderMap) -> String {
+        self.client_ip
+            .resolve(headers, None)
+            .unwrap_or_else(|| "unknown".to_string())
+    }
+
+    /// Length-hiding constant-time secret verification with per-IP wrong-secret throttling.
+    fn verify_secret_for(&self, headers: &HeaderMap, candidate: &str) -> bool {
+        let key = self.client_key(headers);
+        let now = Instant::now();
+        {
+            let map = self.wrong_secret_attempts.lock();
+            if let Some(&(started, count)) = map.get(&key) {
+                if now.saturating_duration_since(started) < WRONG_SECRET_WINDOW
+                    && count >= WRONG_SECRET_MAX_ATTEMPTS
+                {
+                    return false;
+                }
+            }
+        }
+        let ok = self.verify_secret(candidate);
+        if !ok {
+            let mut map = self.wrong_secret_attempts.lock();
+            if map.len() >= WRONG_SECRET_MAX_BUCKETS {
+                map.retain(|_, (started, _)| {
+                    now.saturating_duration_since(*started) < WRONG_SECRET_WINDOW
+                });
+                if map.len() >= WRONG_SECRET_MAX_BUCKETS {
+                    map.clear();
+                }
+            }
+            let entry = map.entry(key).or_insert((now, 0));
+            if now.saturating_duration_since(entry.0) >= WRONG_SECRET_WINDOW {
+                *entry = (now, 1);
+            } else {
+                entry.1 = entry.1.saturating_add(1);
+            }
+        }
+        ok
+    }
+
     fn verify_secret(&self, candidate: &str) -> bool {
-        let expected = self.secret.as_bytes();
-        let actual = candidate.as_bytes();
-        if expected.is_empty() || expected.len() != actual.len() {
+        if self.secret_empty {
             return false;
         }
-        bool::from(expected.ct_eq(actual))
+        let candidate_digest: [u8; 32] = Sha256::digest(candidate.as_bytes()).into();
+        bool::from(self.secret_digest.ct_eq(&candidate_digest))
     }
 }
 
@@ -103,8 +161,12 @@ impl QueueInspectorState {
 ///
 /// Callers should only mount this router when `ENABLE_QUEUE_DASHBOARD=true` and
 /// `QUEUE_DASHBOARD_SECRET` is non-empty.
-pub fn build_queue_inspector_router(pool: PgPool, secret: String) -> Router {
-    let state = QueueInspectorState::new(pool, secret);
+pub fn build_queue_inspector_router(
+    pool: PgPool,
+    secret: String,
+    client_ip: ClientIpResolver,
+) -> Router {
+    let state = QueueInspectorState::new(pool, secret, client_ip);
     Router::new()
         .route("/worker/inspect/queue/{secret}", get(dashboard_html))
         .route("/worker/inspect/queue/{secret}/", get(dashboard_html))
@@ -132,8 +194,10 @@ pub fn build_queue_inspector_router(pool: PgPool, secret: String) -> Router {
 }
 
 fn no_store_response(mut resp: Response) -> Response {
-    resp.headers_mut()
-        .insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    let headers = resp.headers_mut();
+    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    headers.insert(REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    headers.insert(X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     resp
 }
 
@@ -193,9 +257,10 @@ struct InspectedJob {
 
 async fn dashboard_html(
     State(state): State<QueueInspectorState>,
+    headers: HeaderMap,
     Path(secret): Path<String>,
 ) -> Response {
-    if !state.verify_secret(&secret) {
+    if !state.verify_secret_for(&headers, &secret) {
         return not_found();
     }
     let mut resp = (StatusCode::OK, INSPECTOR_HTML).into_response();
@@ -203,14 +268,21 @@ async fn dashboard_html(
         CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
     );
+    resp.headers_mut().insert(
+        CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(
+            "default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'",
+        ),
+    );
     no_store_response(resp)
 }
 
 async fn list_queues(
     State(state): State<QueueInspectorState>,
+    headers: HeaderMap,
     Path(secret): Path<String>,
 ) -> Response {
-    if !state.verify_secret(&secret) {
+    if !state.verify_secret_for(&headers, &secret) {
         return not_found();
     }
     let now = Utc::now();
@@ -231,9 +303,10 @@ async fn list_queues(
     {
         Ok(rows) => rows,
         Err(err) => {
+            tracing::error!(%err, "Queue inspector failed to query ou_jobs");
             return json_no_store(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("Failed to query ou_jobs: {err}") }),
+                json!({ "error": "Failed to query job queues." }),
             );
         }
     };
@@ -352,10 +425,11 @@ async fn list_queues(
 
 async fn list_queue_jobs(
     State(state): State<QueueInspectorState>,
+    headers: HeaderMap,
     Path((secret, queue)): Path<(String, String)>,
     Query(query): Query<ListJobsQuery>,
 ) -> Response {
-    if !state.verify_secret(&secret) {
+    if !state.verify_secret_for(&headers, &secret) {
         return not_found();
     }
     if !is_known_queue(&queue) {
@@ -389,9 +463,10 @@ async fn list_queue_jobs(
         {
             Ok(r) => r,
             Err(err) => {
+                tracing::error!(%err, queue = %queue, "Queue inspector failed to list dead letters");
                 return json_no_store(
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    json!({ "error": format!("Failed to list dead letters: {err}") }),
+                    json!({ "error": "Failed to list dead letters." }),
                 );
             }
         };
@@ -476,9 +551,10 @@ async fn list_queue_jobs(
     {
         Ok(r) => r,
         Err(err) => {
+            tracing::error!(%err, queue = %queue, "Queue inspector failed to list jobs");
             return json_no_store(
                 StatusCode::INTERNAL_SERVER_ERROR,
-                json!({ "error": format!("Failed to list jobs: {err}") }),
+                json!({ "error": "Failed to list jobs." }),
             );
         }
     };
@@ -511,9 +587,10 @@ async fn list_queue_jobs(
 
 async fn retry_dead_letter(
     State(state): State<QueueInspectorState>,
+    headers: HeaderMap,
     Path((secret, queue, dlq_id)): Path<(String, String, i64)>,
 ) -> Response {
-    if !state.verify_secret(&secret) {
+    if !state.verify_secret_for(&headers, &secret) {
         return not_found();
     }
     if !is_known_queue(&queue) {
@@ -532,10 +609,13 @@ async fn retry_dead_letter(
             StatusCode::NOT_FOUND,
             json!({ "error": "Dead-letter job not found." }),
         ),
-        Err(err) => json_no_store(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("Failed to retry dead letter: {err}") }),
-        ),
+        Err(err) => {
+            tracing::error!(%err, queue = %queue, dlq_id, "Queue inspector failed to retry dead letter");
+            json_no_store(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "Failed to retry dead letter." }),
+            )
+        }
     }
 }
 
@@ -556,9 +636,10 @@ async fn put_back(pool: &PgPool, queue: &str, dead_letter: i64) -> Result<Option
 
 async fn discard_dead_letter(
     State(state): State<QueueInspectorState>,
+    headers: HeaderMap,
     Path((secret, queue, dlq_id)): Path<(String, String, i64)>,
 ) -> Response {
-    if !state.verify_secret(&secret) {
+    if !state.verify_secret_for(&headers, &secret) {
         return not_found();
     }
     if !is_known_queue(&queue) {
@@ -582,18 +663,22 @@ async fn discard_dead_letter(
             StatusCode::NOT_FOUND,
             json!({ "error": "Dead-letter job not found." }),
         ),
-        Err(err) => json_no_store(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("Failed to discard dead letter: {err}") }),
-        ),
+        Err(err) => {
+            tracing::error!(%err, queue = %queue, dlq_id, "Queue inspector failed to discard dead letter");
+            json_no_store(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "Failed to discard dead letter." }),
+            )
+        }
     }
 }
 
 async fn promote_job(
     State(state): State<QueueInspectorState>,
+    headers: HeaderMap,
     Path((secret, queue, job_id)): Path<(String, String, i64)>,
 ) -> Response {
-    if !state.verify_secret(&secret) {
+    if !state.verify_secret_for(&headers, &secret) {
         return not_found();
     }
     if !is_known_queue(&queue) {
@@ -625,10 +710,13 @@ async fn promote_job(
             StatusCode::NOT_FOUND,
             json!({ "error": "Queued job not found." }),
         ),
-        Err(err) => json_no_store(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            json!({ "error": format!("Failed to promote job: {err}") }),
-        ),
+        Err(err) => {
+            tracing::error!(%err, queue = %queue, job_id, "Queue inspector failed to promote job");
+            json_no_store(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                json!({ "error": "Failed to promote job." }),
+            )
+        }
     }
 }
 
@@ -680,7 +768,7 @@ const INSPECTOR_HTML: &str = r#"<!doctype html>
     const base = window.location.pathname.replace(/\/$/, '');
     let activeQueue = null;
     let activeStatus = 'queued';
-    function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));}
+    function esc(s){return String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));}
     async function loadQueues(){
       const r = await fetch(base + '/api/queues');
       const d = await r.json();
@@ -764,7 +852,11 @@ mod tests {
         .fetch_one(&pool)
         .await?;
 
-        let app = build_queue_inspector_router(pool.clone(), "super-secret-token".to_string());
+        let app = build_queue_inspector_router(
+            pool.clone(),
+            "super-secret-token".to_string(),
+            ClientIpResolver::default(),
+        );
 
         // Wrong secret -> 404 with Cache-Control: no-store
         let bad = app
@@ -898,7 +990,11 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let app = build_queue_inspector_router(pool.clone(), "raw-secret".to_string());
+        let app = build_queue_inspector_router(
+            pool.clone(),
+            "raw-secret".to_string(),
+            ClientIpResolver::default(),
+        );
 
         // 1. `/api/queues` includes raw queues with live counts AND dynamically discovered raw queues.
         let queues_resp = app
@@ -986,7 +1082,11 @@ mod tests {
         queue.ensure_schema().await?;
 
         // Debug redacts secret & dynamic raw queue registration works.
-        let state = QueueInspectorState::new(pool.clone(), "tok-1".to_string());
+        let state = QueueInspectorState::new(
+            pool.clone(),
+            "tok-1".to_string(),
+            ClientIpResolver::default(),
+        );
         let dbg = format!("{state:?}");
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("tok-1"));
@@ -1018,7 +1118,11 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let app = build_queue_inspector_router(pool.clone(), "sec-xyz".to_string());
+        let app = build_queue_inspector_router(
+            pool.clone(),
+            "sec-xyz".to_string(),
+            ClientIpResolver::default(),
+        );
 
         // All valid statuses + invalid status (400) + unknown queue (404) + wrong secret (404).
         for st in [
@@ -1121,7 +1225,11 @@ mod tests {
         let bad_pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(150))
             .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
-        let bad_app = build_queue_inspector_router(bad_pool, "sec-xyz".to_string());
+        let bad_app = build_queue_inspector_router(
+            bad_pool,
+            "sec-xyz".to_string(),
+            ClientIpResolver::default(),
+        );
         for (method, uri) in [
             ("GET", "/worker/inspect/queue/sec-xyz/api/queues"),
             (
@@ -1159,7 +1267,82 @@ mod tests {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "{method} {uri}"
             );
+            let body_text =
+                String::from_utf8_lossy(&resp.into_body().collect().await?.to_bytes()).into_owned();
+            assert!(
+                !body_text.contains("postgres://") && !body_text.contains("127.0.0.1"),
+                "500 response must not echo raw sqlx error details: {body_text}"
+            );
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn queue_inspector_sets_security_headers_and_throttles_wrong_secrets(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
+        let secret = "a-strong-inspector-secret-1234";
+        let app =
+            build_queue_inspector_router(pool, secret.to_string(), ClientIpResolver::default());
+
+        // Dashboard HTML emits hardened security headers and escapes single quotes.
+        let ok = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/worker/inspect/queue/{secret}"))
+                    .header("x-forwarded-for", "198.51.100.10")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(ok.status(), StatusCode::OK);
+        assert_eq!(
+            ok.headers()
+                .get(REFERRER_POLICY)
+                .and_then(|v| v.to_str().ok()),
+            Some("no-referrer")
+        );
+        assert_eq!(
+            ok.headers()
+                .get(X_FRAME_OPTIONS)
+                .and_then(|v| v.to_str().ok()),
+            Some("DENY")
+        );
+        assert!(ok
+            .headers()
+            .get(CONTENT_SECURITY_POLICY)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|csp| csp.contains("frame-ancestors 'none'")));
+        assert!(INSPECTOR_HTML.contains("&#39;"));
+
+        // After WRONG_SECRET_MAX_ATTEMPTS failed guesses from one IP, even the real secret is refused.
+        for i in 0..WRONG_SECRET_MAX_ATTEMPTS {
+            let wrong = app
+                .clone()
+                .oneshot(
+                    Request::builder()
+                        .method("GET")
+                        .uri(format!("/worker/inspect/queue/wrong-guess-{i}"))
+                        .header("x-forwarded-for", format!("192.0.2.{i}, 198.51.100.42"))
+                        .body(Body::empty())?,
+                )
+                .await?;
+            assert_eq!(wrong.status(), StatusCode::NOT_FOUND);
+        }
+        let throttled = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("GET")
+                    .uri(format!("/worker/inspect/queue/{secret}"))
+                    .header("x-forwarded-for", "198.51.100.42")
+                    .body(Body::empty())?,
+            )
+            .await?;
+        assert_eq!(throttled.status(), StatusCode::NOT_FOUND);
         Ok(())
     }
 }

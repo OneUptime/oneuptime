@@ -217,7 +217,7 @@ Hvis Microsoft 365-leietakeren din ligger i en av Microsofts skyer for amerikans
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-For GCC High og DoD oppretter du app-registreringen og Azure Bot i Azure Government: bruk [Azure Government-portalen](https://portal.azure.us) i stedet for Azure-portalen i trinn 1 til 5. Alt annet er det samme. Kjør `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` for å se hvilken sky serveren bruker: den nevner skyen og vertene dens.
+For GCC High og DoD oppretter du app-registreringen og Azure Bot i Azure Government: bruk [Azure Government-portalen](https://portal.azure.us) i stedet for Azure-portalen i trinn 1 til 5. Alt annet er det samme. Logg inn som hovedadministrator og åpne `https://your-oneuptime-domain.com/api/microsoft-bot/test` i samme nettleser for å se hvilken sky serveren bruker: den nevner skyen og vertene dens.
 
 En verdi som ikke nevner noen sky, stopper hver Microsoft Teams-forespørsel med en feil som nevner `MICROSOFT_TEAMS_CLOUD`, slik at påloggingene til leietakeren din aldri sendes til den kommersielle skyen. Microsoft Teams drevet av 21Vianet i Kina støttes ikke.
 
@@ -334,8 +334,10 @@ En gruppechat som ikke har navn i Teams, vises med medlemmenes navn, og det er m
 
 ### Kontroller botkonfigurasjonen til denne installasjonen
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Logg inn som hovedadministrator og åpne denne adressen i samme nettleser:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Dette rapporterer hva OneUptime kan se lokalt: om `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` og `MICROSOFT_TEAMS_APP_TENANT_ID` er satt, leietakeren folk logger inn i når de kobler til kontoen sin, meldingsendepunktet denne installasjonen forventer og, mest nyttig, **bot-ID-en** som Teams-app-pakken din må inneholde.

@@ -39,6 +39,7 @@ import RouteMap, {
 } from "../../../../App/FeatureSet/Dashboard/src/Utils/RouteMap";
 import Route from "../../../Types/API/Route";
 import ObjectID from "../../../Types/ObjectID";
+import Permission from "../../../Types/Permission";
 import {
   SETUP_HEALTH_LEVEL_ORDER,
   SETUP_HEALTH_WORDS,
@@ -52,6 +53,7 @@ import {
   getSetupHealthCounts,
   makeSetupHealthFinding,
 } from "../../../Types/SetupHealth/SetupHealth";
+import PermissionUtil from "../../../UI/Utils/Permission";
 import PermissionGate from "../../../UI/Utils/PermissionGate";
 import ProductEvents from "../../../UI/Utils/ProductEvents";
 import User from "../../../UI/Utils/User";
@@ -425,7 +427,44 @@ describe("the record's line on its page", () => {
     });
   });
 
-  test("someone who may not dismiss is not offered Dismiss", async () => {
+  // Whoever may change the policy may dismiss what is said of it (#22148).
+  test("someone who may not dismiss finds Dismiss locked, with the permission it takes, beside the fix", async () => {
+    (
+      PermissionGate.check as unknown as SpyInstance<
+        typeof PermissionGate.check
+      >
+    ).mockRestore();
+
+    const holding: SpyInstance<typeof PermissionUtil.getAllPermissions> = jest
+      .spyOn(PermissionUtil, "getAllPermissions")
+      .mockReturnValue([Permission.OnCallViewer]);
+
+    getRecordFindings.mockResolvedValue([POLICY_NOT_RUN]);
+    renderLine({ kind: SetupHealthRecordKind.OnCallDutyPolicy, id: POLICY });
+
+    const line: HTMLElement = await screen.findByTestId(
+      "setup-health-record-finding",
+    );
+    const dismiss: HTMLElement = within(line).getByTestId(
+      "setup-health-dismiss",
+    );
+
+    expect(dismiss).toBeDisabled();
+    expect(
+      dismiss.closest<HTMLElement>('[tabindex="0"]'),
+    ).toHaveAccessibleDescription(
+      "You do not have permission to dismiss findings. You need this permission: Edit On-Call Policy.",
+    );
+    expect(within(line).getByTestId("setup-health-fix")).toBeInTheDocument();
+
+    cleanup();
+    holding.mockReturnValue([Permission.OnCallMember]);
+    renderLine({ kind: SetupHealthRecordKind.OnCallDutyPolicy, id: POLICY });
+
+    expect(await screen.findByTestId("setup-health-dismiss")).toBeEnabled();
+  });
+
+  test("while the reader's permissions are on their way, no Dismiss is drawn", async () => {
     jest.spyOn(PermissionGate, "check").mockReturnValue({ isAllowed: false });
     getRecordFindings.mockResolvedValue([POLICY_NOT_RUN]);
     renderLine({ kind: SetupHealthRecordKind.OnCallDutyPolicy, id: POLICY });

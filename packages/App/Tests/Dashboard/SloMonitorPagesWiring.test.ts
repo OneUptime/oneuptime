@@ -108,9 +108,13 @@ describe("SLO Monitor Rules page", () => {
   });
 
   test("puts all four match fields on the match-criteria step, so ModelForm swaps in the builder", () => {
+    // The field every rule form asks a monitor's type with.
+    expect(formFields).toContain(
+      "getMonitorTypeConditionField<ServiceLevelObjectiveMonitorRule>()",
+    );
+
     for (const field of [
       "monitorLabels",
-      "monitorType",
       "monitorNamePattern",
       "monitorDescriptionPattern",
     ]) {

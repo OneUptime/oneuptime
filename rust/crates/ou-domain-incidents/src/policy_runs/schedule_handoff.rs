@@ -23,15 +23,20 @@
 //! - A turn of active hours is told once: not "You are now on-call" again when the person
 //!   resumes their own turn after its hours closed, and not "You are no longer on-call" while
 //!   they are only between two windows of it.
+//! - Whoever is on call although an override names somebody to cover for them, whom nothing pages,
+//!   is told why the pages still go to them: as their shift begins, or as the cover would have
+//!   ([`without_cover`](super::without_cover)).
 //!
 //! Each policy's feed and channels are then told once ([`handoff_posts`]).
 
 use crate::node_dates::{dates_in_timezones, prefers_twelve_hour};
 use crate::policy_runs::chat_people::PolicyChannels;
+use crate::policy_runs::chat_text::AbsentCover;
 use crate::policy_runs::handoff_posts::{self, gap_after_off_hours, Handoff};
 use crate::policy_runs::policy_rosters::StoredRoster;
 use crate::policy_runs::rule_reach::{paged_through_schedule, read_overrides};
 use crate::policy_runs::shift_reminders::schedule_link;
+use crate::policy_runs::without_cover::WithoutCover;
 use crate::state::{DomainError, OnCallStore};
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_cache::redis_semaphore::Semaphore;
@@ -125,6 +130,7 @@ impl HandoffPolicy {
             is_next_member: new.next_user_id.is_none_or(&is_member),
             off_hours_until: new.off_hours_until,
             just_joined: None,
+            without_cover: None,
         }
     }
 }
@@ -136,6 +142,24 @@ pub(super) async fn read_handoff_policies(
 ) -> Result<Vec<HandoffPolicy>, sqlx::Error> {
     let attachments = read_attachments(pool, schedule_id).await?;
     Ok(group_handoff_policies(&attachments))
+}
+
+/// The policies in service that page through `schedule_id` - whoever is on call in it, or the next
+/// person in its rotation - each once, by id and name.
+pub(crate) async fn read_policies_through(
+    pool: &PgPool,
+    schedule_id: Uuid,
+) -> Result<Vec<(Uuid, String)>, sqlx::Error> {
+    let mut policies: Vec<(Uuid, String)> = Vec::new();
+    for attachment in read_attachments(pool, schedule_id).await? {
+        let (Some(policy), Some(_)) = (attachment.policy, attachment.rule) else {
+            continue;
+        };
+        if !policies.contains(&policy) {
+            policies.push(policy);
+        }
+    }
+    Ok(policies)
 }
 
 /// A row that attaches the schedule to an escalation rule, with what it names: each `None`
@@ -278,6 +302,8 @@ pub(super) struct PolicyHandoff {
     /// Whom it has now.
     pub(super) new: StoredRoster,
     pub(super) turn: HandoffTurn,
+    /// Who was to cover for whoever it has now, when nothing pages that cover.
+    pub(super) without_cover: Option<WithoutCover>,
 }
 
 impl PolicyHandoff {
@@ -297,6 +323,19 @@ impl PolicyHandoff {
     fn is_next(&self) -> Option<Uuid> {
         let next = self.new.next_user_id;
         next.filter(|_| next != self.previous.next_user_id)
+    }
+
+    /// What whoever is on call is told: not "You are now on-call" again while they resume their
+    /// own turn after its active hours closed, as they were told when the turn started; and "You
+    /// are still on-call" when their cover would have begun, and cannot be paged.
+    fn notice_of_being_on_call(&self) -> Option<HandoffNotice> {
+        if self.started().is_some() && !self.turn.is_resuming {
+            return Some(HandoffNotice::Started);
+        }
+        let without = self.without_cover.as_ref();
+        without
+            .is_some_and(|without| without.is_news)
+            .then_some(HandoffNotice::StillOnCall)
     }
 }
 
@@ -383,12 +422,14 @@ pub fn policy_link(public_base_url: &str, project_id: Uuid, policy_id: Uuid) -> 
     )
 }
 
-/// The "Get Cover" link for an upcoming shift (Node's `OnCallCalendarFeedUtil.getCoverShiftUrl`):
-/// User Overrides, with Add User Override filled with the shift's start and end. Empty when
-/// either is missing or the shift ends before it starts.
+/// The "Get Cover" link for an upcoming shift on `schedule_id` (Node's
+/// `OnCallCalendarFeedUtil.getCoverShiftUrl`): the schedule's Overrides, with Add User Override
+/// filled with the shift's start and end, so what is added covers that schedule and no other.
+/// Empty when either is missing or the shift ends before it starts.
 pub fn cover_shift_link(
     public_base_url: &str,
     project_id: Uuid,
+    schedule_id: Uuid,
     starts_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
 ) -> String {
@@ -404,7 +445,7 @@ pub fn cover_shift_link(
             .replace(':', "%3A")
     };
     format!(
-        "{}/dashboard/{project_id}/on-call-duty/user-overrides?coverStartsAt={}&coverEndsAt={}",
+        "{}/dashboard/{project_id}/on-call-duty/schedules/{schedule_id}/overrides?coverStartsAt={}&coverEndsAt={}",
         public_base_url.trim_end_matches('/'),
         encode(starts_at),
         encode(ends_at)
@@ -611,13 +652,14 @@ async fn read_policies_left(
 ) -> Result<Vec<Uuid>, DomainError> {
     let mut left: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT DISTINCT "onCallDutyPolicyId" FROM "OnCallDutyPolicyTimeLog"
-           WHERE "onCallDutyPolicyScheduleId" = $1 AND "userId" = $2
+           WHERE "projectId" = $4 AND "onCallDutyPolicyScheduleId" = $1 AND "userId" = $2
              AND "onCallDutyPolicyId" = ANY($3::uuid[])
              AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
     )
     .bind(schedule_id)
     .bind(person)
     .bind(policies)
+    .bind(project_id)
     .fetch_all(deps.pool)
     .await
     .map_err(db_err)?;
@@ -725,24 +767,44 @@ impl TimeReader {
     }
 }
 
-/// Which of the three things a hand-off tells somebody.
+/// Which of the things a hand-off tells somebody.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum HandoffNotice {
     /// Their shift ended.
     Ended,
     /// They are on call now.
     Started,
+    /// They are on call as before: whoever was to cover for them from now on cannot be paged.
+    StillOnCall,
     /// They are next.
     Next,
 }
 
-/// What a notice says of one shift: when it starts and ends, when its turn ends, and the
-/// link to get it covered.
-struct NoticeShift {
+/// What a notice says of one shift: when it starts and ends, when its turn ends, the link to get
+/// it covered, and who was to cover it, and cannot be paged.
+struct NoticeShift<'a> {
     starts_at: Option<DateTime<Utc>>,
     ends_at: Option<DateTime<Utc>>,
     turn_ends_at: Option<DateTime<Utc>>,
     cover_link: String,
+    absent_cover: Option<&'a AbsentCover>,
+}
+
+/// Why somebody is on call who was to be covered, as a sentence that follows another: " Eve was to
+/// cover for you until ..., but hasn't joined the project yet, so the pages still go to you."
+/// Where a message names no moment, without `until`.
+fn why_not_covered(cover: &AbsentCover, until: Option<&str>) -> String {
+    let until = until.map_or_else(String::new, |until| format!(" until {until}"));
+    let state = cover.because.in_words();
+    if cover.name.is_empty() {
+        return format!(
+            " Whoever was to cover for you{until} {state}, so the pages still go to you."
+        );
+    }
+    format!(
+        " {} was to cover for you{until}, but {state}, so the pages still go to you.",
+        cover.name
+    )
 }
 
 /// Everything one person is told for one policy, on each channel, in Node's words.
@@ -752,11 +814,18 @@ fn handoff_request(
     schedule_id: Uuid,
     user_id: Uuid,
     reader: &TimeReader,
-    shift: &NoticeShift,
+    shift: &NoticeShift<'_>,
     public_base_url: &str,
 ) -> SendUserNotificationRequest {
     let policy_name = policy.policy_name.as_str();
     let schedule_name = policy.schedule_name.as_str();
+    let (why, why_until) = match shift.absent_cover {
+        Some(cover) => (
+            why_not_covered(cover, None),
+            why_not_covered(cover, Some(&reader.date(Some(cover.until)))),
+        ),
+        None => (String::new(), String::new()),
+    };
     let (event_type, template, subject, reason, sentence, push_title, push_body, whatsapp_id) =
         match notice {
             HandoffNotice::Ended => (
@@ -778,13 +847,25 @@ fn handoff_request(
                 "UserCurrentlyOnOnCallRoster.hbs",
                 format!("You are now on-call for {policy_name}"),
                 format!(
-                    "You are now on-call for the policy {policy_name} because your on-call roster on schedule {schedule_name}"
+                    "You are now on-call for the policy {policy_name} because you are now on the roster for schedule {schedule_name}.{why_until}"
                 ),
                 format!(
-                    "You are now on-call for {policy_name} because you are now on the roster for schedule {schedule_name}."
+                    "You are now on-call for {policy_name} because you are now on the roster for schedule {schedule_name}.{why}"
                 ),
                 "On-Call Shift Started",
-                format!("You are now on-call for {policy_name} on schedule {schedule_name}."),
+                format!("You are now on-call for {policy_name} on schedule {schedule_name}.{why}"),
+                WhatsAppTemplateId::OnCallUserIsOnRosterNotification,
+            ),
+            HandoffNotice::StillOnCall => (
+                EVENT_ON_CALL_ROSTER,
+                "UserCurrentlyOnOnCallRoster.hbs",
+                format!("You are still on-call for {policy_name}"),
+                format!(
+                    "You are still on-call for the policy {policy_name} on schedule {schedule_name}.{why_until}"
+                ),
+                format!("You are still on-call for {policy_name} on schedule {schedule_name}.{why}"),
+                "Still On-Call",
+                format!("You are still on-call for {policy_name} on schedule {schedule_name}.{why}"),
                 WhatsAppTemplateId::OnCallUserIsOnRosterNotification,
             ),
             HandoffNotice::Next => (
@@ -837,7 +918,7 @@ fn handoff_request(
         format!("{event_type}-{schedule_id}-{}", policy.policy_id),
     );
     // A browser keeps it on the screen until whoever is on call now has seen it.
-    if notice == HandoffNotice::Started {
+    if matches!(notice, HandoffNotice::Started | HandoffNotice::StillOnCall) {
         vars.insert(PUSH_REQUIRE_INTERACTION_VAR.to_string(), Value::Bool(true));
     }
 
@@ -902,7 +983,7 @@ async fn tell(
     policy: &HandoffPolicy,
     schedule_id: Uuid,
     user_id: Uuid,
-    shift: NoticeShift,
+    shift: NoticeShift<'_>,
 ) -> Result<(), DomainError> {
     let reader = read_time_reader(deps.pool, user_id).await?;
     let base = deps.public_base_url;
@@ -932,27 +1013,58 @@ pub(super) async fn tell_schedule_handoff(
         return Ok(());
     };
     let reach = read_handoff_reach(deps, project_id, schedule_id, handoffs, now).await;
+    let mut posts = Vec::with_capacity(handoffs.len());
     for handoff in handoffs {
-        tell_people(deps, schedule_id, handoff, &reach, now).await?;
-    }
-    for handoff in handoffs {
+        let absent_cover = absent_cover_of(deps, handoff).await;
+        tell_people(
+            deps,
+            schedule_id,
+            handoff,
+            absent_cover.as_ref(),
+            &reach,
+            now,
+        )
+        .await?;
         let PolicyHandoff {
             policy,
             previous,
             new,
             ..
         } = handoff;
-        let handoff = policy.handoff(schedule_id, previous, new, |id| reach.is_member(id));
-        handoff_posts::post(deps.channels, deps.pool, &handoff, now).await;
+        posts.push(Handoff {
+            without_cover: absent_cover,
+            ..policy.handoff(schedule_id, previous, new, |id| reach.is_member(id))
+        });
+    }
+    for post in &posts {
+        handoff_posts::post(deps.channels, deps.pool, post, now).await;
     }
     Ok(())
 }
 
-/// Tells the people of one policy what a hand-off of `schedule_id` changes for them.
+/// Who was to cover for whoever `handoff` has on call, named, when nothing pages that cover.
+async fn absent_cover_of(deps: &HandoffDeps<'_>, handoff: &PolicyHandoff) -> Option<AbsentCover> {
+    let without = handoff.without_cover.as_ref()?;
+    let project = handoff.policy.project_id;
+    let (name, because) = deps
+        .channels
+        .name_of_not_paged(project, without.cover)
+        .await;
+    Some(AbsentCover {
+        name,
+        because,
+        until: without.until,
+        is_news: without.is_news,
+    })
+}
+
+/// Tells the people of one policy what a hand-off of `schedule_id` changes for them, and why
+/// whoever `absent_cover` was to cover for is on call.
 async fn tell_people(
     deps: &HandoffDeps<'_>,
     schedule_id: Uuid,
     handoff: &PolicyHandoff,
+    absent_cover: Option<&AbsentCover>,
     reach: &HandoffReach,
     now: DateTime<Utc>,
 ) -> Result<(), DomainError> {
@@ -961,6 +1073,7 @@ async fn tell_people(
         previous,
         new,
         turn,
+        ..
     } = handoff;
     // "No longer on-call" for the policy only when nothing on it pages them any more, and not
     // while their turn is only between two of its windows.
@@ -974,6 +1087,7 @@ async fn tell_people(
             ends_at: previous.handoff_at.map(|handoff_at| handoff_at.min(now)),
             turn_ends_at: None,
             cover_link: String::new(),
+            absent_cover: None,
         };
         tell(
             deps,
@@ -986,27 +1100,19 @@ async fn tell_people(
         .await?;
     }
 
-    // "You are now on-call" only to a member of the project, and not again while they resume their
-    // own turn after its active hours closed: they were told when the turn started.
-    let started = handoff
-        .started()
-        .filter(|person| reach.is_member(*person) && !turn.is_resuming);
-    if let Some(started) = started {
+    // "You are now on-call", or still are, only to a member of the project.
+    let on_call = new
+        .current_user_id
+        .filter(|person| reach.is_member(*person));
+    if let (Some(notice), Some(on_call)) = (handoff.notice_of_being_on_call(), on_call) {
         let shift = NoticeShift {
             starts_at: new.start_at,
             ends_at: new.handoff_at,
             turn_ends_at: turn.current_turn_ends_at,
             cover_link: String::new(),
+            absent_cover,
         };
-        tell(
-            deps,
-            HandoffNotice::Started,
-            policy,
-            schedule_id,
-            started,
-            shift,
-        )
-        .await?;
+        tell(deps, notice, policy, schedule_id, on_call, shift).await?;
     }
 
     // "You are next on-call" when who is next changed, to a member of the project.
@@ -1018,9 +1124,11 @@ async fn tell_people(
             cover_link: cover_shift_link(
                 deps.public_base_url,
                 policy.project_id,
+                schedule_id,
                 new.next_start_at,
                 turn.next_turn_ends_at.or(new.next_handoff_at),
             ),
+            absent_cover: None,
         };
         tell(deps, HandoffNotice::Next, policy, schedule_id, next, shift).await?;
     }
@@ -1038,6 +1146,7 @@ pub(crate) fn db_err(err: sqlx::Error) -> DomainError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::policy_runs::chat_text::NotPagedBecause;
     use chrono::TimeZone;
 
     fn rule(name: &str, order: Option<i32>) -> HandoffRule {
@@ -1108,16 +1217,72 @@ mod tests {
         assert!(group_handoff_policies(&[attachment((payments, "P"), &first, true)]).is_empty());
     }
 
-    /// What somebody is told of a shift on `schedule`, which the policy `policy` pages.
-    fn told(notice: HandoffNotice, policy: Uuid, schedule: Uuid) -> SendUserNotificationRequest {
-        let policy = HandoffPolicy {
+    #[test]
+    fn whoever_is_on_call_hears_that_they_are_and_that_they_still_are_once_each() {
+        let (ana, bob) = (Some(Uuid::from_u128(1)), Some(Uuid::from_u128(2)));
+        let on_call = |person| StoredRoster {
+            current_user_id: person,
+            ..StoredRoster::default()
+        };
+        let told = |previous, is_resuming, without_cover: Option<bool>| {
+            let handoff = PolicyHandoff {
+                policy: policy(Uuid::nil()),
+                previous: on_call(previous),
+                new: on_call(ana),
+                turn: HandoffTurn {
+                    is_resuming,
+                    ..HandoffTurn::default()
+                },
+                without_cover: without_cover.map(|is_news| WithoutCover {
+                    cover: Uuid::from_u128(3),
+                    until: DateTime::UNIX_EPOCH,
+                    is_news,
+                    untold: Vec::new(),
+                }),
+            };
+            handoff.notice_of_being_on_call()
+        };
+        let (now, still) = (
+            Some(HandoffNotice::Started),
+            Some(HandoffNotice::StillOnCall),
+        );
+        // Their shift begins, with somebody to cover for them who cannot be paged or without.
+        for without_cover in [None, Some(true), Some(false)] {
+            assert_eq!(told(bob, false, without_cover), now, "{without_cover:?}");
+        }
+        // It goes on, or resumes after its active hours closed.
+        for (previous, is_resuming) in [(ana, false), (None, true)] {
+            assert_eq!(told(previous, is_resuming, None), None);
+            assert_eq!(told(previous, is_resuming, Some(false)), None);
+            assert_eq!(told(previous, is_resuming, Some(true)), still);
+        }
+    }
+
+    /// The policy "Payments", which pages the schedule "Primary".
+    fn policy(id: Uuid) -> HandoffPolicy {
+        HandoffPolicy {
             project_id: Uuid::nil(),
-            policy_id: policy,
+            policy_id: id,
             policy_name: "Payments".to_string(),
             schedule_name: "Primary".to_string(),
             schedule_timezone: None,
             rules: vec![rule("First", Some(1))],
-        };
+        }
+    }
+
+    /// What somebody is told of a shift on `schedule`, which the policy `policy` pages.
+    fn told(notice: HandoffNotice, policy: Uuid, schedule: Uuid) -> SendUserNotificationRequest {
+        told_without(notice, policy, schedule, None)
+    }
+
+    /// The same, where `absent_cover` was to cover for them.
+    fn told_without(
+        notice: HandoffNotice,
+        policy: Uuid,
+        schedule: Uuid,
+        absent_cover: Option<&AbsentCover>,
+    ) -> SendUserNotificationRequest {
+        let policy = self::policy(policy);
         let reader = TimeReader {
             timezone: None,
             clock_format: None,
@@ -1127,6 +1292,7 @@ mod tests {
             ends_at: None,
             turn_ends_at: None,
             cover_link: String::new(),
+            absent_cover,
         };
         let (person, base_url) = (Uuid::nil(), "https://oneuptime.example.com/");
         handoff_request(notice, &policy, schedule, person, &reader, &shift, base_url)
@@ -1148,6 +1314,7 @@ mod tests {
         let page = format!("{on_call}/schedules/{schedule}");
         for notice in [
             HandoffNotice::Started,
+            HandoffNotice::StillOnCall,
             HandoffNotice::Ended,
             HandoffNotice::Next,
         ] {
@@ -1166,7 +1333,77 @@ mod tests {
         }
     }
 
-    /// What says that a shift began stays on the screen of a browser until it is closed.
+    /// Somebody was to cover for them, and cannot be paged: every channel says why the pages go to
+    /// them, the email also until when.
+    #[test]
+    fn whoever_is_on_call_without_their_cover_is_told_why() {
+        let until = Utc.with_ymd_and_hms(2026, 12, 17, 17, 0, 0).single();
+        let cover = |name: &str, because| AbsentCover {
+            name: name.to_string(),
+            because,
+            until: until.unwrap_or_default(),
+            is_news: true,
+        };
+        let ivy = cover("Ivy", NotPagedBecause::NotJoinedYet);
+        let tell = |notice, absent_cover: Option<&AbsentCover>| {
+            told_without(notice, Uuid::nil(), Uuid::nil(), absent_cover)
+        };
+        let in_email = |told: &SendUserNotificationRequest| {
+            let reason = told.email_envelope.vars["reason"].as_str();
+            (
+                told.email_envelope.subject.clone(),
+                reason.unwrap_or_default().to_string(),
+            )
+        };
+        let text_and_call_say = |told: &SendUserNotificationRequest, sentence: &str| {
+            assert_eq!(told.sms_message, build_notification_sms(sentence));
+            let call = &told.call_message;
+            assert!(call.contains(sentence), "{call}");
+        };
+        let still = "You are still on-call for Payments on schedule Primary.";
+        let why = " Ivy was to cover for you, but hasn't joined the project yet, so the pages still go to you.";
+        let told = tell(HandoffNotice::StillOnCall, Some(&ivy));
+        assert_eq!(told.push_body, format!("{still}{why}"));
+        text_and_call_say(&told, &told.push_body);
+        let (subject, reason) = in_email(&told);
+        assert_eq!(subject, "You are still on-call for Payments");
+        assert_eq!(
+            reason,
+            "You are still on-call for the policy Payments on schedule Primary. Ivy was to cover for you until Dec 17, 2026, 5:00 PM GMT, but hasn't joined the project yet, so the pages still go to you."
+        );
+
+        // As a shift begins, after what it always says.
+        let alone = tell(HandoffNotice::Started, None);
+        let (_, begins) = in_email(&alone);
+        assert_eq!(
+            begins,
+            "You are now on-call for the policy Payments because you are now on the roster for schedule Primary."
+        );
+        let told = tell(HandoffNotice::Started, Some(&ivy));
+        assert_eq!(told.push_body, format!("{}{why}", alone.push_body));
+        let begun = "You are now on-call for Payments because you are now on the roster for schedule Primary.";
+        text_and_call_say(&told, &format!("{begun}{why}"));
+        let (subject, reason) = in_email(&told);
+        assert_eq!(subject, "You are now on-call for Payments");
+        assert!(reason.starts_with(&format!("{begins} Ivy was to cover for you until ")));
+
+        for (absent, expected) in [
+            (
+                cover("Ivy", NotPagedBecause::NotAMember),
+                "Ivy was to cover for you, but isn't a member of the project, so the pages still go to you.",
+            ),
+            (
+                cover("", NotPagedBecause::NotJoinedYet),
+                "Whoever was to cover for you hasn't joined the project yet, so the pages still go to you.",
+            ),
+        ] {
+            let told = tell(HandoffNotice::StillOnCall, Some(&absent));
+            text_and_call_say(&told, &format!("{still} {expected}"));
+        }
+    }
+
+    /// What says that a shift began stays on the screen of a browser until it is closed, as what
+    /// says that it goes on does.
     #[test]
     fn only_a_shift_that_begins_stays_on_the_screen() {
         let stays = |notice| {
@@ -1174,6 +1411,7 @@ mod tests {
             vars.get(PUSH_REQUIRE_INTERACTION_VAR) == Some(&Value::Bool(true))
         };
         assert!(stays(HandoffNotice::Started));
+        assert!(stays(HandoffNotice::StillOnCall));
         assert!(!stays(HandoffNotice::Ended));
         assert!(!stays(HandoffNotice::Next));
     }
@@ -1229,17 +1467,19 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_link_asks_user_overrides_for_the_shift() {
-        let project = Uuid::nil();
+    fn the_cover_link_asks_the_schedules_overrides_for_the_shift() {
+        let (project, schedule) = (Uuid::nil(), Uuid::max());
         let starts = Utc.with_ymd_and_hms(2026, 12, 17, 9, 0, 0).single();
         let ends = Utc.with_ymd_and_hms(2026, 12, 17, 17, 30, 0).single();
+        let link =
+            |base: &str, starts, ends| cover_shift_link(base, project, schedule, starts, ends);
         assert_eq!(
-            cover_shift_link("https://oneuptime.test/", project, starts, ends),
+            link("https://oneuptime.test/", starts, ends),
             format!(
-                "https://oneuptime.test/dashboard/{project}/on-call-duty/user-overrides?coverStartsAt=2026-12-17T09%3A00%3A00.000Z&coverEndsAt=2026-12-17T17%3A30%3A00.000Z"
+                "https://oneuptime.test/dashboard/{project}/on-call-duty/schedules/{schedule}/overrides?coverStartsAt=2026-12-17T09%3A00%3A00.000Z&coverEndsAt=2026-12-17T17%3A30%3A00.000Z"
             )
         );
-        assert_eq!(cover_shift_link("https://x", project, ends, starts), "");
-        assert_eq!(cover_shift_link("https://x", project, None, ends), "");
+        assert_eq!(link("https://x", ends, starts), "");
+        assert_eq!(link("https://x", None, ends), "");
     }
 }

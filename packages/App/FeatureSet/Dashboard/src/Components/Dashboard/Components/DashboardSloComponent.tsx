@@ -17,9 +17,7 @@ import DashboardWidgetTimeRangeZoom, {
   DashboardWidgetTimeRangeZoomHandlers,
 } from "../Utils/DashboardWidgetTimeRangeZoom";
 import DashboardWidgetZoomHint from "./DashboardWidgetZoomHint";
-import DashboardWidgetLine, {
-  getWidgetPageLanguage,
-} from "./DashboardWidgetLine";
+import DashboardWidgetLine from "./DashboardWidgetLine";
 import { getNumberSpacingClassName } from "./DashboardWidgetDigits";
 import SloWidgetData from "../Utils/SloWidgetData";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
@@ -43,10 +41,11 @@ import {
   resolveSloWidgetSource,
   SLO_WIDGET_MULTIPLE_SELECTION_TEXT,
   SLO_WIDGET_NO_SELECTION_TEXT,
-  SLO_WIDGET_VARIABLE_MISSING_TEXT,
+  SLO_WIDGET_AMBIGUOUS_NEXT_STEP_TEXT,
   SloWidgetSource,
   SloWidgetSourceState,
 } from "Common/Utils/Dashboard/SloWidgetSource";
+import { WIDGET_VARIABLE_REMOVED_TEXT } from "Common/Utils/Dashboard/WidgetVariableWords";
 import {
   getSloStatusColor,
   getSloStatusText,
@@ -69,6 +68,7 @@ import API from "Common/UI/Utils/API/API";
 import ProjectUtil from "Common/UI/Utils/Project";
 import Icon from "Common/UI/Components/Icon/Icon";
 import Pill, { PillSize } from "Common/UI/Components/Pill/Pill";
+import ServiceHoursNote from "Common/UI/Components/ServiceHours/ServiceHoursNote";
 import TranslatedSentence from "Common/UI/Components/TranslatedSentence/TranslatedSentence";
 import { getLineDirection } from "Common/UI/Utils/LineDirection";
 import LineChartElement from "Common/UI/Components/Charts/Line/LineChart";
@@ -90,10 +90,13 @@ import YAxisType from "Common/UI/Components/Charts/Types/YAxis/YAxisType";
 import { translateText, Translator } from "Common/UI/Utils/TranslateTemplate";
 import useTranslator from "Common/UI/Utils/UseTranslator";
 import { useDashboardWidgetPlace } from "./DashboardWidgetPreview";
-import DashboardWidgetError from "./DashboardWidgetError";
+import DashboardWidgetError, {
+  DashboardWidgetState,
+} from "./DashboardWidgetError";
 import {
   DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME,
   DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
+  DashboardWidgetPlace,
   DashboardWidgetSetupNeed,
   getDashboardWidgetSetupLine,
 } from "./DashboardWidgetSetupCopy";
@@ -177,7 +180,7 @@ const SloWidgetTitle: FunctionComponent<{
   sentence: SloWidgetTitleSentence | null;
   look: SloWidgetTitleLook;
 }): ReactElement => {
-  const language: string = getWidgetPageLanguage(useTranslator().language);
+  const language: string = useTranslator().language;
   const sentence: SloWidgetTitleSentence | null = props.sentence;
 
   if (!sentence || !getLineDirection(sentence.name, language)) {
@@ -230,12 +233,22 @@ type GetPlaceholderFunction = (data: {
   icon: IconProp;
   iconClassName: string;
   iconBackgroundClassName: string;
+  /*
+   * As it is written: the widget's own title, never looked up (#22102), or
+   * the product's words, translated by who hands them over.
+   */
   title?: string | undefined;
   // A title that holds the SLO's name, drawn as SloWidgetTitle draws it.
   titleElement?: ReactElement | undefined;
   message: string;
   // The message's test id: the setup line's, while no SLO is picked.
   messageTestId?: string | undefined;
+  /*
+   * What to do about it, on a line of its own under the message. Only for who
+   * can do it where the widget is drawn: a public dashboard's visitor was
+   * told to edit the widget (issue #22194).
+   */
+  nextStep?: string | undefined;
 }) => ReactElement;
 
 const getPlaceholder: GetPlaceholderFunction = (data: {
@@ -246,26 +259,32 @@ const getPlaceholder: GetPlaceholderFunction = (data: {
   titleElement?: ReactElement | undefined;
   message: string;
   messageTestId?: string | undefined;
+  nextStep?: string | undefined;
 }): ReactElement => {
+  /*
+   * The box every widget's error is drawn in: in the smallest tile the icon
+   * gives up its room to the words, which scroll when they still do not fit.
+   */
   return (
-    <div className="flex flex-col items-center justify-center w-full h-full gap-1.5">
-      <div
-        className={`w-10 h-10 rounded-full flex items-center justify-center ${data.iconBackgroundClassName}`}
-      >
-        <div className={`h-5 w-5 ${data.iconClassName}`}>
-          <Icon icon={data.icon} className="h-5 w-5" />
+    <DashboardWidgetState
+      icon={
+        <div
+          className={`w-10 h-10 rounded-full flex items-center justify-center ${data.iconBackgroundClassName}`}
+        >
+          <div className={`h-5 w-5 ${data.iconClassName}`}>
+            <Icon icon={data.icon} className="h-5 w-5" />
+          </div>
         </div>
-      </div>
+      }
+    >
       {data.titleElement ? (
         data.titleElement
       ) : data.title ? (
         <DashboardWidgetLine
           as="p"
-          text={translateText(data.title) || data.title}
+          text={data.title}
           className="text-xs font-medium text-gray-500 truncate max-w-full"
-        >
-          {translateText(data.title)}
-        </DashboardWidgetLine>
+        />
       ) : (
         <></>
       )}
@@ -281,7 +300,17 @@ const getPlaceholder: GetPlaceholderFunction = (data: {
       >
         {translateText(data.message)}
       </p>
-    </div>
+      {data.nextStep ? (
+        <p
+          className={DASHBOARD_WIDGET_SETUP_LINE_CLASS_NAME}
+          data-testid={DASHBOARD_WIDGET_SETUP_LINE_TEST_ID}
+        >
+          {translateText(data.nextStep)}
+        </p>
+      ) : (
+        <></>
+      )}
+    </DashboardWidgetState>
   );
 };
 
@@ -339,9 +368,11 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
    * click opens its settings only on the board being edited (issue
    * #7160).
    */
+  const place: DashboardWidgetPlace = useDashboardWidgetPlace(props.isEditMode);
+  const canEditWidget: boolean = place !== DashboardWidgetPlace.Board;
   const setupMessage: string = getDashboardWidgetSetupLine(
     DashboardWidgetSetupNeed.Slo,
-    useDashboardWidgetPlace(props.isEditMode),
+    place,
   );
 
   /*
@@ -642,7 +673,9 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       icon: IconProp.Percent,
       iconClassName: "text-emerald-300",
       iconBackgroundClassName: "bg-emerald-50",
-      title: props.component.arguments.widgetTitle || "SLO Widget",
+      title:
+        props.component.arguments.widgetTitle ||
+        translator.translateText("SLO Widget"),
       message: setupMessage,
       messageTestId: DASHBOARD_WIDGET_SETUP_LINE_TEST_ID,
     });
@@ -655,7 +688,8 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       iconClassName: "text-gray-300",
       iconBackgroundClassName: "bg-gray-50",
       title: placeholderTitle,
-      message: SLO_WIDGET_VARIABLE_MISSING_TEXT,
+      message: WIDGET_VARIABLE_REMOVED_TEXT,
+      nextStep: canEditWidget ? setupMessage : undefined,
     });
   }
 
@@ -684,16 +718,20 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
   // ── Following a selection that matches no single active SLO ────────────
   if (isFollowingSelection && !slo) {
     const sloName: string = selectedSloName || "";
+    const isAmbiguous: boolean = nameMatchCount !== null && nameMatchCount > 1;
 
     return getPlaceholder({
       icon: IconProp.Percent,
       iconClassName: "text-gray-300",
       iconBackgroundClassName: "bg-gray-50",
       title: placeholderTitle,
-      message:
-        nameMatchCount !== null && nameMatchCount > 1
-          ? getSloWidgetAmbiguousText(sloName)
-          : getSloWidgetNotFoundText(sloName),
+      message: isAmbiguous
+        ? getSloWidgetAmbiguousText(sloName, translator)
+        : getSloWidgetNotFoundText(sloName, translator),
+      nextStep:
+        isAmbiguous && canEditWidget
+          ? SLO_WIDGET_AMBIGUOUS_NEXT_STEP_TEXT
+          : undefined,
     });
   }
 
@@ -883,7 +921,10 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
             }
           />
         </div>
-        <div className="flex justify-center pt-1">{statusPill}</div>
+        <div className="flex flex-wrap items-center justify-center gap-x-2 pt-1">
+          {statusPill}
+          <ServiceHoursNote record={slo} isBrief={true} />
+        </div>
         {/*
          * The title row is centred and small, so the hint floats over the
          * top corner instead of taking a row from the tile - as on an
@@ -956,6 +997,11 @@ const DashboardSloComponentElement: FunctionComponent<ComponentProps> = (
       ) : (
         <></>
       )}
+      <ServiceHoursNote
+        record={slo}
+        isBrief={true}
+        className="max-w-full truncate text-center"
+      />
 
       {/*
        * An SLO with no status yet has not been evaluated: the line above

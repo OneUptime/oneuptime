@@ -952,7 +952,7 @@ const LineageCard: FunctionComponent<NodeProps<LineageCardData>> = (
       </span>
       {columns ? (
         <span
-          className="mt-0.5 flex min-w-0 items-center gap-1 text-[11px] font-medium text-indigo-600"
+          className="mt-0.5 flex min-w-0 items-center gap-1 text-xs font-medium text-indigo-600"
           title={columns}
           data-testid="lineage-card-columns"
         >
@@ -1156,7 +1156,7 @@ const LineageArrow: FunctionComponent<EdgeProps<LineageArrowData>> = (
       {props.data?.label ? (
         <EdgeLabelRenderer>
           <div
-            className={`nodrag nopan absolute flex flex-col items-center truncate rounded px-1 text-[10px] font-medium ${
+            className={`nodrag nopan absolute flex flex-col items-center truncate rounded bg-white px-1 text-[11px] font-medium ${
               props.data.isLabelHighlighted ? "text-indigo-600" : "text-red-600"
             }`}
             style={{
@@ -1164,7 +1164,6 @@ const LineageArrow: FunctionComponent<EdgeProps<LineageArrowData>> = (
                 ? `translate(-50%, -100%) translate(${labelX}px, ${labelY - LINEAGE_EDGE_LABEL_CLEARANCE}px)`
                 : `translate(-50%, -50%) translate(${labelX}px, ${labelY}px)`,
               maxWidth: LINEAGE_EDGE_LABEL_MAX_WIDTH,
-              background: "var(--ou-surface-primary, #ffffff)",
               pointerEvents: "all",
               zIndex: LINEAGE_EDGE_LABEL_Z_INDEX,
             }}
@@ -1566,7 +1565,29 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
     }
   }, [layout, props.growth]);
 
-  // The canvas settling into its width, or the window resized: looked at afresh, until the reader moves it.
+  // Looked at afresh, for the size the canvas has now, until the reader moves it.
+  const lookAfresh: () => void = useCallback((): void => {
+    const viewport: LineageViewport | null = readViewportRef.current();
+    const current: LineageViewport | null = viewportRef.current;
+
+    if (!viewport || !flowRef.current || hasReaderMovedRef.current) {
+      return;
+    }
+
+    // A canvas of the size it was looked at for: the drawing stands where it should.
+    if (
+      current?.x === viewport.x &&
+      current.y === viewport.y &&
+      current.zoom === viewport.zoom
+    ) {
+      return;
+    }
+
+    flowRef.current.setViewport(viewport);
+    viewportRef.current = viewport;
+  }, []);
+
+  // The canvas settling into its width, or the window resized. A changed drawing too: a new observer tells at once.
   useEffect(() => {
     const canvas: HTMLDivElement | null = canvasRef.current;
 
@@ -1574,14 +1595,7 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
       return;
     }
 
-    const observer: ResizeObserver = new ResizeObserver((): void => {
-      const viewport: LineageViewport | null = readViewport();
-
-      if (viewport && flowRef.current && !hasReaderMovedRef.current) {
-        flowRef.current.setViewport(viewport);
-        viewportRef.current = viewport;
-      }
-    });
+    const observer: ResizeObserver = new ResizeObserver(lookAfresh);
 
     observer.observe(canvas);
 
@@ -1643,6 +1657,11 @@ const LineageGraph: FunctionComponent<ComponentProps> = (
           fitViewOptions={FIT_VIEW_OPTIONS}
           onInit={(instance: ReactFlowInstance): void => {
             flowRef.current = instance;
+            /*
+             * A canvas that took another width while the drawing was being
+             * made - a phone turned, a scrollbar - could tell nobody.
+             */
+            lookAfresh();
           }}
           onMoveStart={(event: MouseEvent | TouchEvent | null): void => {
             // Only the reader's own moves carry an event.

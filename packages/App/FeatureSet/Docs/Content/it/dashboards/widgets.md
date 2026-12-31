@@ -80,6 +80,24 @@ Le soglie leggono il numero che la tabella mostra, quindi una metrica di utilizz
 
 Usala per una suddivisione invece che per un andamento: gli host più rumorosi, gli errori per servizio, le richieste per endpoint.
 
+### Mappature dei valori
+
+Un numero può dire che cosa significa. In **Mappature dei valori**, nelle impostazioni di un valore o della colonna di una tabella, indica come appaiono alcuni dei suoi valori: `DOWN` in rosso per 101, verde da 0 a 80, oppure `UNKNOWN` in grigio quando non arriva nulla. Ogni mappatura riguarda uno di questi tre casi:
+
+- **Valore**: un numero o un testo, come 101 o `failed`.
+- **Intervallo**: tutti i numeri da uno a un altro, entrambi compresi. Lascia vuoto un estremo se da quella parte non c'è un limite.
+- **Nessun dato**: non c'è alcun valore.
+
+Dalle un testo, un colore o entrambi. Con il solo colore il numero resta, in quel colore. Un testo prende il posto del numero, a meno che tu non attivi **Mostra il valore accanto al suo testo**. Come le soglie, le mappature leggono il numero che il widget mostra, e il colore di una mappatura prevale su quello di una soglia.
+
+Se due corrispondono allo stesso valore, vale la prima dell'elenco; trascinale nell'ordine che vuoi. Con intervalli da 0 a 80 e da 80 a 95, una lettura di 80 è nel primo.
+
+### Seguire un monitor
+
+Un numero può sembrare normale mentre ciò che misura è fuori servizio. Scegli un monitor in **Stato del monitor**, nelle impostazioni di un valore o di un grafico, e il widget lo dice finché quel monitor non è operativo. Un valore mostra lo stato del monitor, come «Offline», nel colore dello stato, con il numero accanto. Un grafico mostra lo stato accanto al titolo e conserva le sue linee. Quando il monitor è di nuovo operativo, il widget torna da solo alla normalità al suo aggiornamento successivo.
+
+Chi non può vedere il monitor vede il widget senza lo stato.
+
 ## Testo, orologio e HTML
 
 Questi widget non hanno bisogno di una fonte di dati.
@@ -207,11 +225,13 @@ Usali per una pagina che unisca lo stato della tua infrastruttura alla telemetri
 
 ### Network Map
 
-I tuoi siti di rete disegnati sulla mappa del mondo, ciascuno fissato alla propria latitudine e longitudine e colorato in base allo stato dei monitor aggregato su di esso. I siti vicini condividono un indicatore con il conteggio stampato all'interno; un indicatore che rappresenta esattamente un sito apre quel sito quando ci fai clic.
+I tuoi siti di rete disegnati sulla mappa del mondo, ciascuno fissato alla propria latitudine e longitudine e colorato in base a come sta. I siti vicini condividono un indicatore con il conteggio stampato all'interno. Punta su un indicatore per leggere come sta ciascuno dei suoi siti, il peggiore per primo. Fai clic per aprire il suo sito oppure, quando ne rappresenta diversi, per sceglierne uno dal loro elenco. Su una dashboard pubblica un indicatore dice la stessa cosa e non apre nessuna pagina.
 
-La mappa si inquadra sui siti che ha disegnato: una rete dentro un solo paese riempie l'inquadratura con quel paese, una distribuita su più continenti si apre sul mondo. Non ci sono controlli di zoom o di spostamento: un riquadro di dashboard è un'immagine, e la pagina Network Map sotto Network è il posto dove percorrere la gerarchia.
+Un indicatore è rosso quando uno dei suoi siti è offline, ambra quando nessuno è offline ma uno è degradato, verde quando tutti i suoi siti che hanno uno stato sono operativi, e grigio quando nessuno ha ancora uno stato. Un sito che non ha ancora uno stato non cambia mai il colore di un indicatore: passa il puntatore sull'indicatore per leggere quanti dei suoi siti non ne hanno uno. La legenda sotto la mappa nomina i colori, e la (i) alla fine dice quando un indicatore prende ciascuno di essi.
 
-Sopra la mappa indica quanti siti sono inattivi, perché un puntino rosso di due pixel tra duecento verdi non è qualcosa che si legga alla distanza da cui si guarda una dashboard. Sotto, una riga di copertura dice che cosa la mappa non mostra: i siti senza coordinate, e se è stato raggiunto il limite di righe.
+La mappa si inquadra sui siti che ha disegnato: una rete dentro un solo paese riempie l'inquadratura con quel paese, una distribuita su più continenti si apre sul mondo. Abbastanza da vicino, disegna anche i confini di stati e province. Non ci sono controlli di zoom o di spostamento: un riquadro di dashboard è un'immagine, e la pagina Network Map sotto Network è il posto dove ingrandire la mappa e percorrere la gerarchia.
+
+Sopra la mappa indica quanti siti sono offline e quanti degradati, perché un puntino rosso di due pixel tra duecento verdi non è qualcosa che si legga alla distanza da cui si guarda una dashboard. Sotto, una riga di copertura dice che cosa la mappa non mostra: i siti senza coordinate, e se è stato raggiunto il limite di righe.
 
 **Impostazioni**: titolo, vista mappa o elenco, numero massimo di siti disegnati, se stampare i nomi dei siti, e filtri per tipo di sito e per stato. I nomi dei siti si nascondono automaticamente quando la mappa diventa troppo affollata per leggerli; il tooltip continua a nominare ogni indicatore.
 
@@ -232,7 +252,7 @@ Le cifre sono nella valuta in cui le mostra Costi: quella in cui è fatturata la
 
 ## Fonti di dati esterne
 
-Il gruppo Fonti di dati esterne disegna un **Grafico**, un **Valore**, un **Indicatore** o una **Tabella** da un sistema che non appartiene a OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch o qualsiasi API REST. Colleghi il sistema una volta, poi scrivi la query di ogni widget nel linguaggio di quel sistema. [Fonti di dati esterne](/docs/dashboards/data-sources) spiega come.
+Il gruppo Fonti di dati esterne disegna un **Grafico**, un **Valore**, un **Indicatore** o una **Tabella** da un sistema che non appartiene a OneUptime: Prometheus, PostgreSQL, MySQL, SQL Server, ClickHouse, Loki, Elasticsearch o qualsiasi API REST. Colleghi il sistema una volta, poi scrivi la query di ogni widget nel linguaggio di quel sistema. [Fonti di dati esterne](/docs/dashboards/data-sources) spiega come. Un valore e una tabella accettano anche le [mappature dei valori](#mappature-dei-valori), e un valore e un grafico possono [seguire un monitor](#seguire-un-monitor).
 
 ## Ordinare elenchi e tabelle
 
@@ -267,6 +287,8 @@ Una [dashboard pubblica](/docs/dashboards/sharing) disegna la maggior parte dei 
 
 - **Grafico dei log**, **Grafico delle tracce**, **Tabella delle tracce**, **Eventi di sicurezza**, **Flusso degli eventi di sicurezza**, **Funnel**, **Fidelizzazione degli utenti** e **Costo cloud** indicano al loro posto che non sono disponibili sulle dashboard pubbliche.
 - I widget di Fonti di dati esterne mostrano i loro dati quando leggono **Metriche di questo progetto (PromQL)**, mai le loro query. Un widget con un'origine dati esterna viene escluso del tutto da una dashboard pubblica.
+- Un widget che [segue un monitor](#seguire-un-monitor) mostra ai visitatori il nome e il colore dello stato finché il monitor non è operativo, e nient'altro del monitor.
+- Una colonna nascosta in una tabella del gruppo Fonti di dati esterne non viene mai inviata ai visitatori, nemmeno quando la tabella è ordinata in base a essa.
 
 ## Quando un widget non può essere mostrato
 

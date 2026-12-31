@@ -300,6 +300,13 @@ services:
     image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}edoburu/pgbouncer:v1.26.1-p0
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
     networks:
       - oneuptime
     depends_on:
@@ -323,7 +330,8 @@ services:
       - |
         set -eu
         umask 077
-        printf '"%s" "%s"\n' "$$PGB_DB_USER" "$$PGB_DB_PASSWORD" > /tmp/userlist.txt
+        esc() { printf '%s' "$$1" | sed 's/"/""/g'; }
+        printf '"%s" "%s"\n' "$$(esc "$$PGB_DB_USER")" "$$(esc "$$PGB_DB_PASSWORD")" > /tmp/userlist.txt
         cat > /tmp/pgbouncer.ini <<EOF
         [databases]
         * = host=$${PGB_BACKEND_HOST} port=$${PGB_BACKEND_PORT}
@@ -335,7 +343,7 @@ services:
         listen_addr = 0.0.0.0
         listen_port = 6432
         unix_socket_dir = /tmp
-        auth_type = plain
+        auth_type = scram-sha-256
         auth_file = /tmp/userlist.txt
         pool_mode = $${PGB_POOL_MODE}
         max_client_conn = $${PGB_MAX_CLIENT_CONN}

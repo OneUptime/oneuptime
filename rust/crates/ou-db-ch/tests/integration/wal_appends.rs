@@ -189,21 +189,29 @@ async fn a_failed_sync_is_told_to_everyone_it_was_for_and_leaves_nothing_of_them
     Ok(())
 }
 
+/// Many times over: the next append comes in the moment in which the writer that panicked ends.
 #[tokio::test]
 async fn whoever_waits_for_a_writer_that_panics_hears_of_it_and_the_next_append_has_another(
 ) -> TestResult {
     let dir = tempfile::tempdir()?;
-    let panics = AtomicBool::new(true);
+    let panics = Arc::new(AtomicBool::new(false));
+    let panicking = Arc::clone(&panics);
     let log = wal_synced_with(WalConfig::new(dir.path()), move |_| {
-        if panics.swap(false, Ordering::SeqCst) {
+        if panicking.swap(false, Ordering::SeqCst) {
             std::panic::resume_unwind(Box::new("a fault of ours"));
         }
         Ok(())
     })?;
-    let answer = tokio::time::timeout(Duration::from_secs(10), log.append(&record(1))).await?;
-    assert!(matches!(answer, Err(ClickHouseError::Io(_))));
-    log.append(&record(2)).await?;
-    assert!(numbers(&log)?.contains(&2));
+    let written = 1_000..2_000;
+    for number in written.clone() {
+        panics.store(true, Ordering::SeqCst);
+        let answer = tokio::time::timeout(Duration::from_secs(10), log.append(&record(1))).await?;
+        assert!(matches!(answer, Err(ClickHouseError::Io(_))));
+        log.append(&record(number)).await?;
+    }
+    let mut kept = numbers(&log)?;
+    kept.retain(|number| written.contains(number));
+    assert!(kept.into_iter().eq(written));
     Ok(())
 }
 

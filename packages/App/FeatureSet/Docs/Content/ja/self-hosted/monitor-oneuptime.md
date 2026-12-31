@@ -96,6 +96,7 @@ OneUptime は、エンドポイントに `/v1/traces`、`/v1/metrics`、`/v1/log
 | — | `openTelemetryExporter.existingSecret.name` | ヘッダーを保持する自前の Secret。Pod の spec にヘッダーを書かずに済みます |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime のプロジェクトには `delta`。Prometheus とほとんどのバックエンドには空 (累計値) |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | トレースを送るリクエスト、ジョブ、スケジュール実行の割合。`0` から `1` まで |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | `true` にすると、ワークフローの実行のメトリクスがワークフローを `workflow.id` と `workflow.name` で示します |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus エンドポイントのポート。 [Prometheus と Grafana](#prometheus-と-grafana) を参照 |
 
 ## 送信先
@@ -131,7 +132,7 @@ Prometheus は、次の二つの方法のどちらかで OneUptime のメトリ�
 - **スクレイプする。** OneUptime の各サービスは、`OPENTELEMETRY_PROMETHEUS_PORT` (Helm チャートでは `metrics.prometheus`) が指定するポートの `/metrics` で、Prometheus の形式でメトリクスを提供します。チャートは ServiceMonitor、以下のアラート、Grafana のダッシュボードを追加できます。OTLP のエンドポイントは必要ありません。
 - **OneUptime が送る。** Prometheus 3 を `--web.enable-otlp-receiver` 付きで起動し、OneUptime のエンドポイントを `http://prometheus:9090/api/v1/otlp`、ヘッダーを `none` にして、メトリクスのテンポラリティを空にします。すると Prometheus は各メトリクスの単位を名前に付け加え、`http.server.request.duration` は `http_server_request_duration_milliseconds_bucket` になり、単位が `1` のゲージは `_ratio` で終わります。`job` ラベルはサービスの名前です。以下のアラートとダッシュボードはスクレイプした名前を読むため、この方法で読むには各名前に単位を付け加えてください。
 
-スクレイプした名前は、メトリクスの名前のすべての `.` を `_` にしたものです。カウンターは `_total` で終わり、ヒストグラムは `_bucket`、`_sum`、`_count` になり、単位は名前に含まれません。`worker.job.count` は `worker_job_count_total`、`http.server.request.duration` は `http_server_request_duration_bucket` です。各メトリクスの属性はラベルになり、こちらも `.` が `_` になります。`target_info` は、`service_name` などのサービス自身の属性を保持します。カウンターとヒストグラムは、メトリクスのテンポラリティにかかわらず累計値です。OTLP のエクスポートと同じく、各メトリクスはサービスごとに最大 5,000 の系列を保持します。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+スクレイプした名前は、メトリクスの名前のすべての `.` を `_` にしたものです。カウンターは `_total` で終わり、ヒストグラムは `_bucket`、`_sum`、`_count` になり、単位は名前に含まれません。`worker.job.count` は `worker_job_count_total`、`http.server.request.duration` は `http_server_request_duration_bucket` です。各メトリクスの属性はラベルになり、こちらも `.` が `_` になります。`target_info` は、`service_name` などのサービス自身の属性を保持します。カウンターとヒストグラムは、メトリクスのテンポラリティにかかわらず累計値です。OTLP のエクスポートと同じく、各メトリクスはサービスごとに最大 5,000 の系列を保持します。それを超えた系列は、もう一つの系列 `otel_metric_overflow="true"` (OTLP では `otel.metric.overflow`) にまとめて数えられるため、合計は正しいままです。エクスポーターの有無にかかわらず、サービスは再起動するまで系列をメモリに保持します。
 
 このポートが公開されることはありません。Helm チャートは、ワークロードごとの ClusterIP Service `<release>-<workload>-metrics` を通じて提供し、ingress、Gateway のルート、LoadBalancer はこれを提供しません。Docker Compose はこのポートを公開しません。
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime が自身について記録するすべてのメトリクスを、測るものごとに示します。名前は OpenTelemetry のものです。スクレイプすると、 [Prometheus と Grafana](#prometheus-と-grafana) のように `.` が `_` になります。カウンターは増えるだけなので、レートを読みます。ヒストグラムは値をバケットに数えるので、パーセンタイルを読みます。ゲージとアップダウンカウンターは現在の値です。Prometheus の形式では、アップダウンカウンターはゲージになります。
 
-各属性が持つ値は、キューの名前やルートのパターンなど、少数の値のどれかで、人やレコードを指すことはありません。例外は、プロジェクトと破棄フィルターを示す `oneuptime.telemetry.ingest.dropped.count` と、カスタムチャネルを示す通知のメトリクスです。どのメトリクスにも、サービス自身の属性 (`service.name`、Kubernetes では Pod、namespace、ノード) も付きます。
+各属性が持つ値は、キューの名前やルートのパターンなど、少数の値のどれかで、人やレコードを指すことはありません。例外は、プロジェクトと破棄フィルターを示す `oneuptime.telemetry.ingest.dropped.count` と、カスタムチャネルを示す通知のメトリクスです。`OPENTELEMETRY_WORKFLOW_ATTRIBUTES` が `true` のあいだは、ワークフローの実行のメトリクスがワークフローも示すため、この OneUptime のすべてのプロジェクトのワークフロー名が含まれ、それぞれが別の系列になります。どのメトリクスにも、サービス自身の属性 (`service.name`、Kubernetes では Pod、namespace、ノード) も付きます。
 
 メトリクスは、OneUptime が最初に記録したときに現れます。プローブのメトリクスはプローブにだけ現れ、ジョブのメトリクスはジョブが実行されたときに現れます。
 
@@ -342,7 +343,7 @@ OneUptime が自身について記録するすべてのメトリクスを、測�
 
 ### HTTP リクエスト
 
-OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
+OneUptime のサーバーが応答するすべてのリクエストと、ほかのサーバーに送るすべてのリクエスト。`http.route` はルートのパターン (`/api/monitor/:id` など) で、どのルートにも一致しなかったリクエストでは `unmatched` です。アドレスそのものになることはありません。 `http.request.method` は、HTTP のメソッドのいずれか、または `_OTHER` です。
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ OneUptime がプロジェクトのために取り込むログ、メトリクス�
 
 | メトリクス | 種類 | 単位 | 属性 | 測るもの |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | カウンター | `1` | `outcome`, `mode` | ワークフローの実行。`outcome` と `mode` ごと |
-| `oneuptime.workflow.run.duration` | ヒストグラム | `ms` | `outcome`, `mode` | 各実行にかかった時間 |
+| `oneuptime.workflow.run.count` | カウンター | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | ワークフローの実行。`outcome` と `mode` ごと。[オンにする](#設定) とワークフローごとにも |
+| `oneuptime.workflow.run.duration` | ヒストグラム | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 各実行にかかった時間 |
 | `oneuptime.workflow.component.count` | カウンター | `1` | `workflow.component.id`, `outcome` | 実行したワークフローのコンポーネント。`workflow.component.id` と `outcome` ごと |
 | `oneuptime.workflow.component.duration` | ヒストグラム | `ms` | `workflow.component.id`, `outcome` | それぞれにかかった時間 |
 | `oneuptime.runbook.execution.count` | カウンター | `1` | `outcome` | Runbook の実行。`outcome` ごと |

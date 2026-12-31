@@ -515,8 +515,15 @@ impl SipInboundServer {
                 .store(socket.local_addr()?.port(), Ordering::SeqCst);
             *lock(&self.inner.udp_socket) = Some(Arc::clone(&socket));
             let weak = Arc::downgrade(&self.inner);
+            // Bound concurrent UDP handlers and rate-limit disallowed-peer 403 replies so
+            // spoofed UDP floods cannot exhaust Tokio tasks or amplify bandwidth.
+            const MAX_CONCURRENT_UDP_HANDLERS: usize = 64;
+            const MAX_DISALLOWED_UDP_REPLIES_PER_SEC: u32 = 16;
+            let udp_permits = Arc::new(tokio::sync::Semaphore::new(MAX_CONCURRENT_UDP_HANDLERS));
             let task = tokio::spawn(async move {
                 let mut buf = vec![0_u8; 65_536];
+                let mut disallowed_window_start = std::time::Instant::now();
+                let mut disallowed_replies_in_window = 0u32;
                 loop {
                     let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
                         tokio::time::sleep(std::time::Duration::from_millis(1)).await;
@@ -530,6 +537,30 @@ impl SipInboundServer {
                     let Ok(mut message) = parse_sip_message(received) else {
                         continue;
                     };
+                    let peer_ip = peer_ip_of(&peer);
+                    if !inner.is_peer_allowed(&peer_ip) {
+                        // Drop short/malformed packets lacking mandatory RFC 3261 headers so
+                        // spoofed UDP probes can never be reflected or amplified.
+                        let has_mandatory = !message.header_values("via").is_empty()
+                            && message.header("from").is_some_and(|v| !v.is_empty())
+                            && message.header("to").is_some_and(|v| !v.is_empty())
+                            && message.header("call-id").is_some_and(|v| !v.is_empty())
+                            && message.header("cseq").is_some_and(|v| !v.is_empty());
+                        if !has_mandatory {
+                            continue;
+                        }
+                        if disallowed_window_start.elapsed() >= std::time::Duration::from_secs(1) {
+                            disallowed_window_start = std::time::Instant::now();
+                            disallowed_replies_in_window = 0;
+                        }
+                        if disallowed_replies_in_window >= MAX_DISALLOWED_UDP_REPLIES_PER_SEC {
+                            continue;
+                        }
+                        disallowed_replies_in_window += 1;
+                    }
+                    let Ok(permit) = Arc::clone(&udp_permits).try_acquire_owned() else {
+                        continue;
+                    };
                     message.came_from(peer);
                     let sender = PacketSender::Udp {
                         inner: Arc::downgrade(&inner),
@@ -537,14 +568,13 @@ impl SipInboundServer {
                         station: None,
                     };
                     let local_port = inner.udp_port.load(Ordering::SeqCst);
-                    tokio::spawn(InboundInner::handle_sip_message(
-                        inner,
-                        message,
-                        peer_ip_of(&peer),
-                        "UDP",
-                        local_port,
-                        sender,
-                    ));
+                    tokio::spawn(async move {
+                        let _permit = permit;
+                        InboundInner::handle_sip_message(
+                            inner, message, peer_ip, "UDP", local_port, sender,
+                        )
+                        .await;
+                    });
                 }
             });
             *lock(&self.inner.udp_task) = Some(task);
@@ -732,11 +762,22 @@ const NOT_ACCEPTABLE_HERE: Status = (488, "Not Acceptable Here");
 /// answers.
 const SERVICE_UNAVAILABLE: Status = (503, "Service Unavailable");
 
+/// Maximum concurrent inbound SIP TCP connections accepted by the gateway.
+const MAX_INBOUND_TCP_CONNECTIONS: usize = 64;
+/// Maximum concurrent active/in-progress inbound SIP dialogs accepted by the gateway.
+const MAX_ACTIVE_INBOUND_DIALOGS: usize = 64;
+
 impl InboundInner {
     fn accept_tcp(self: &Arc<Self>, stream: tokio::net::TcpStream, peer: SocketAddr) {
         let peer_ip = peer_ip_of(&peer);
         if !self.is_peer_allowed(&peer_ip) {
             tracing::warn!("Dropping inbound SIP TCP connection from disallowed peer {peer_ip}");
+            return;
+        }
+        if lock(&self.tcp_connections).len() >= MAX_INBOUND_TCP_CONNECTIONS {
+            tracing::warn!(
+                "Dropping inbound SIP TCP connection from {peer_ip}: max concurrent TCP connections ({MAX_INBOUND_TCP_CONNECTIONS}) reached"
+            );
             return;
         }
         let (mut read_half, write_half) = stream.into_split();
@@ -795,7 +836,7 @@ impl InboundInner {
     }
 
     fn is_peer_allowed(&self, peer_ip: &str) -> bool {
-        self.allowed_ips.is_empty() || self.allowed_ips.contains(&normalize_ip(peer_ip))
+        !self.allowed_ips.is_empty() && self.allowed_ips.contains(&normalize_ip(peer_ip))
     }
 
     async fn handle_sip_message(
@@ -1014,6 +1055,12 @@ impl InboundInner {
         if in_progress.contains_key(call_id) || dialogs.contains_key(call_id) {
             let why = "the same call came by another way".to_string();
             return Err(Some((LOOP_DETECTED, why)));
+        }
+        if dialogs.len().saturating_add(in_progress.len()) >= MAX_ACTIVE_INBOUND_DIALOGS {
+            let why = format!(
+                "maximum concurrent inbound dialogs ({MAX_ACTIVE_INBOUND_DIALOGS}) reached"
+            );
+            return Err(Some((SERVICE_UNAVAILABLE, why)));
         }
         in_progress.insert(call_id.clone(), id.clone());
         Ok(InviteReservation {

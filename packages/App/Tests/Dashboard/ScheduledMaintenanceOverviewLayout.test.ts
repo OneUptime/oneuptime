@@ -197,8 +197,8 @@ describe("scheduled maintenance overview: loading", () => {
 describe("scheduled maintenance overview: header", () => {
   test("passes context facts into the header", () => {
     expect(page).toContain("facts={heroFacts}");
+    expect(page).toContain('label: "Maintenance window"');
     expect(page).toContain('label: "Status pages"');
-    expect(page).toContain('label: "Created by"');
     // Who owns it, read from the event's own owner tables.
     expect(page).toContain(
       'ownerUserModelType: ScheduledMaintenanceOwnerUser, ownerTeamModelType: ScheduledMaintenanceOwnerTeam, resourceIdField: "scheduledMaintenanceId", resourceId: modelId,',
@@ -215,7 +215,14 @@ describe("scheduled maintenance overview: header", () => {
       "addOwners: !isEventOver && owners.canAddOwners ? { target: owners.target, onOwnersChanged: async (change: OwnersChange): Promise<void> => { if (change.wasAdded) { setFeedRefreshToken((token: number) => { return token + 1; }); } await owners.refresh(); }, } : undefined,",
     );
     expect(page).toContain("statusPages: { _id: true, name: true, },");
-    expect(page).toContain("createdByUser: { name: true, email: true, },");
+    // Who created it stands under its first state, with their picture.
+    expect(page).toContain(
+      "createdByUser: { name: true, email: true, profilePictureId: true, },",
+    );
+    expect(page).toContain(
+      "openedBy={{ user: scheduledMaintenance?.createdByUser }}",
+    );
+    expect(changeState).toContain("openedBy: props.openedBy");
     expect(changeState).toContain("facts={props.facts}");
   });
 
@@ -264,80 +271,60 @@ describe("scheduled maintenance overview: header", () => {
     expect(changeState).toContain("onActionCompleteRef.current();");
   });
 
-  test("keeps the pinned action ids", () => {
-    const rawChangeState: string = readRawSource(...CHANGE_STATE_PATH);
-
-    expect(count(rawChangeState, 'id: "sm-mark-ongoing-btn"')).toBe(1);
-    expect(count(rawChangeState, 'id: "sm-mark-complete-btn"')).toBe(2);
+  /*
+   * Which states get a button is the rule every event's header shares, and
+   * so are the buttons' ids ("sm-mark-ongoing-btn", "sm-mark-complete-btn",
+   * EventHeaderStateActions).
+   */
+  test("takes its state buttons from the shared rule", () => {
+    expect(changeState).toContain(
+      "getEventHeaderStateActions({ kind: EventStateKind.ScheduledMaintenance,",
+    );
   });
 });
 
-describe("scheduled maintenance overview: stat bar", () => {
-  test("renders one stat bar of three segments under the header", () => {
-    expect(page).toContain("<EventStatBar columns={3}");
-    expect(count(page, 'variant="segment"')).toBe(3);
-    expect(page).toContain('label="Starts"');
-    expect(page).toContain('label="Ends"');
-    expect(page).toContain('label="Duration"');
-    expect(indexOf(page, "<ChangeScheduledMaintenanceState")).toBeLessThan(
-      indexOf(page, "<ScheduledMaintenanceWindowStats"),
+/*
+ * "Starts", "Ends" and "Duration" were a card of their own between the
+ * header and the grid, and the zone its times are in stood there a second
+ * time. When it is planned for is one fact of the header now, and its strip
+ * of states says when it really started and ended (#22021).
+ */
+describe("scheduled maintenance overview: the planned window", () => {
+  const fact: string = readSource(
+    "Components",
+    "ScheduledMaintenance",
+    "PlannedWindowFact.tsx",
+  );
+
+  test("is a fact of the header, not a card under it", () => {
+    expect(page).toContain(
+      "<PlannedWindowFact startsAt={eventStartsAt} endsAt={eventEndsAt} isOngoing={hasEventStarted && !isEventOver} />",
     );
-    expect(indexOf(page, "<ScheduledMaintenanceWindowStats")).toBeLessThan(
-      indexOf(
-        page,
-        'className="grid grid-cols-1 items-start gap-6 xl:grid-cols-3"',
-      ),
+    expect(indexOf(page, "<PlannedWindowFact")).toBeLessThan(
+      indexOf(page, "<ChangeScheduledMaintenanceState"),
     );
+    expect(page).not.toContain("<EventStatBar");
+    expect(page).not.toContain("<EventStatTile");
+    expect(page).not.toContain('label="Duration"');
   });
 
-  test("keeps the window length as the duration and names the timezone once, inside the bar", () => {
-    expect(page).toContain(
-      "<LiveDuration startDate={eventStartsAt} endDate={eventEndsAt} />",
-    );
-    expect(count(page, "getCurrentTimezoneString()")).toBe(1);
-    // Folded into the Duration cell, not a loose footnote under the bar.
-    expect(page).toContain("description={plannedWindowDescription}");
-    expect(page).not.toContain('"Times in "');
-    expect(page).not.toContain("Your local timezone");
-    expect(
-      indexOf(page, 'label="Duration"') <
-        indexOf(page, "description={plannedWindowDescription}"),
-    ).toBe(true);
-    expect(
-      indexOf(page, "description={plannedWindowDescription}"),
-    ).toBeLessThan(indexOf(page, "</EventStatBar>"));
+  test("says its length once, and its times by the reader's clock with the zone said once", () => {
+    expect(count(fact, "<LiveDuration")).toBe(1);
+    // The window's own words, which the calendars and graphs say it with too.
+    expect(count(fact, "<MaintenanceWindow startsAt={props.startsAt}")).toBe(1);
+
+    for (const source of [page, fact]) {
+      expect(source).not.toContain("getCurrentTimezoneString()");
+      expect(source).not.toContain("times in {{abbreviation}}");
+    }
   });
 
-  /*
-   * The zone used to be glued onto English text in code, which no locale
-   * key can match. It is one key with a placeholder, looked up and then
-   * filled in by the page (react-i18next's not-ready t() does not
-   * interpolate), and passed to EventStatTile as is since the tile does not
-   * translate its description.
-   */
-  test("looks the timezone description up as one key and fills the zone in itself", () => {
-    expect(page).toContain(
-      'export const PLANNED_WINDOW_DESCRIPTION_TEMPLATE: string = "Planned window · times in {{abbreviation}}";',
-    );
-    expect(page).not.toContain('"Planned window · times in " +');
-    expect(page).toContain(
-      "const timezoneValues: Dictionary<string> = { abbreviation: OneUptimeDate.getCurrentTimezoneString(), };",
-    );
-    expect(page).toContain(
-      "translateString(PLANNED_WINDOW_DESCRIPTION_TEMPLATE) || PLANNED_WINDOW_DESCRIPTION_TEMPLATE",
-    );
-    expect(
-      indexOf(page, "translateString(PLANNED_WINDOW_DESCRIPTION_TEMPLATE)"),
-    ).toBeLessThan(
-      indexOf(page, "return timezoneValues[name] ?? placeholder;"),
-    );
-  });
-
-  test("describes start and end relative to a clock that keeps moving", () => {
-    expect(count(page, "formatScheduledMaintenanceRelativeTime(")).toBe(2);
-    expect(page).toContain(
+  test("the bar of one that is under way moves with a clock of its own, so the page is not drawn again", () => {
+    expect(fact).toContain(
       "}, SCHEDULED_MAINTENANCE_TIMING_REFRESH_INTERVAL_IN_MS);",
     );
+    expect(fact).toContain("clearInterval(interval);");
+    expect(page).not.toContain("setInterval(");
   });
 });
 
@@ -578,10 +565,8 @@ describe("scheduled maintenance overview: affected resources", () => {
 
 describe("scheduled maintenance feed", () => {
   test("writes its notes in the event's Notes page composer, not a form of its own", () => {
-    expect(feed).toContain(
-      'const noteActions: FeedNoteActions = useFeedNoteActions({ keyPrefix: "scheduled-maintenance",',
-    );
-    expect(feed).toContain("{noteActions.dialog}");
+    expect(feed).toContain("composer={props.noteComposer}");
+    expect(page).toContain("noteComposer={noteComposer.composer}");
     // The old modal forms, their misspelt ids and borrowed copy are gone.
     expect(feed).not.toContain("<ModelFormModal");
     expect(feed).not.toContain("scheduledMaintenancet");

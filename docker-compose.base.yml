@@ -89,6 +89,9 @@ x-common-variables: &common-variables
   # config.example.env). Defaulted off so a config.env without the key keeps
   # them out.
   OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT: ${OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT:-false}
+  # Name the workflow in OneUptime's own metrics of workflow runs (see
+  # config.example.env).
+  OPENTELEMETRY_WORKFLOW_ATTRIBUTES: ${OPENTELEMETRY_WORKFLOW_ATTRIBUTES:-false}
   # Browser RUM is a separate, deliberately public channel. This key must be
   # a Browser ingestion key with an origin allowlist, never a Server key.
   PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT: ${PUBLIC_OPENTELEMETRY_EXPORTER_OTLP_ENDPOINT:-}
@@ -335,8 +338,10 @@ x-common-runtime-variables: &common-runtime-variables
   # channel's; anything else, a pinned version too, the release channel's.
   UPDATE_CHANNEL: ${APP_TAG:-release}
   DISABLE_INSTANCE_CHECK_IN: ${DISABLE_INSTANCE_CHECK_IN:-false}
-  # The heartbeat someone outside watches: empty, no call is made.
+  # The heartbeat someone outside watches, and the secret it asks for, if it
+  # asks for one: with the URL empty, no call is made.
   SELF_HEARTBEAT_URL: ${SELF_HEARTBEAT_URL:-}
+  SELF_HEARTBEAT_SECRET: ${SELF_HEARTBEAT_SECRET:-}
 
   # A self-hosted multi-tenant install keeps Forgejo, Gitea and Git
   # repositories, and the GitLab ones GitLab makes no short-lived token for,
@@ -425,6 +430,10 @@ x-common-runtime-variables: &common-runtime-variables
   # IAM roles (see config.example.env). Unset, AWS connects with an access key.
   CLOUD_CONNECT_AWS_ACCESS_KEY_ID: ${CLOUD_CONNECT_AWS_ACCESS_KEY_ID:-}
   CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY: ${CLOUD_CONNECT_AWS_SECRET_ACCESS_KEY:-}
+
+  # Security Events > Connections: whether AWS Security Hub connections may sign
+  # in as this server's own AWS identity (see config.example.env).
+  SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY: ${SECURITY_EVENT_CONNECTIONS_ALLOW_SERVER_AWS_IDENTITY:-false}
 
   # GitHub App Configuration
   GITHUB_APP_ID: ${GITHUB_APP_ID}
@@ -823,9 +832,15 @@ services:
     # counters and locks - across a restart of it, a reboot or an update, in an
     # append-only file in the valkey volume (at most a second of writes lost).
     # Off by default, as before: the jobs waiting to run are in PostgreSQL.
+    # Write requirepass to a mode-0600 config file inside the container instead
+    # of passing $$VALKEY_PASSWORD on argv so the credential never appears in
+    # container process listings (`/proc/<pid>/cmdline`).
     command: >-
-      sh -c 'exec valkey-server
-      --requirepass "$$VALKEY_PASSWORD"
+      sh -c 'umask 077;
+      conf="/tmp/valkey.conf";
+      : > "$$conf";
+      if [ -n "$$VALKEY_PASSWORD" ]; then escaped_pw=$$(printf "%s" "$$VALKEY_PASSWORD" | sed -e "s/\\\\/\\\\\\\\/g" -e "s/\"/\\\\\"/g"); printf "requirepass \"%s\"\n" "$$escaped_pw" > "$$conf"; fi;
+      exec valkey-server "$$conf"
       --save ""
       --appendonly "$${VALKEY_APPEND_ONLY:-no}"
       --appendfsync everysec
@@ -919,6 +934,10 @@ services:
     profiles:
       - sip-voice-gateway
     restart: always
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     # Once stopped it takes no new call, and lets those in progress go on for up
     # to a minute.
     stop_grace_period: 90s
@@ -967,19 +986,19 @@ services:
         max-file: "3"
 
   clickhouse:
-    # Pinned to 26.7 to match the Helm/production ClickHouse (which tracks the
-    # newer server). ClickHouse 26.7 validates that every off-key column on an
-    # AggregatingMergeTree is an aggregate measure; staying on 25.7 here
-    # diverged from production and let invalid aggregate schemas slip past the
-    # E2E stack.
+    # 26.8, the line ClickHouse supports for the longest: 26.7 gets no fixes
+    # any more (#22080). The chart runs the same one (values.yaml, clickhouse
+    # and clickhouseOperator). Move both together: while they differed, an
+    # aggregate table that only the newer server refuses got past the
+    # end-to-end tests here.
     #
-    # Pinned to the patch, not the 26.7 line: ClickHouse builds its time zone
-    # data into the server, and it cuts charts' days, weeks and months in the
-    # reader's zone with it. 26.7.1 to 26.7.12 carry tzdata 2025a, in which
-    # British Columbia still falls back to UTC-8 on 2026-11-01 (#9999); an
-    # install that pulled "26.7" before 26.7.13 kept them. 26.7.38.18 carries
-    # 2026e. The Time Zone Data workflow says when a newer patch is needed.
-    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.7.38.18
+    # Pinned to the patch, not the line: ClickHouse builds its time zone data
+    # into the server, and it cuts charts' days, weeks and months in the
+    # reader's zone with it. An install keeps the image it once pulled for a
+    # line's tag, and that day's data with it (#9999). 26.8.80.15 carries
+    # 2026e. The Time Zone Data workflow says when a newer patch is needed, and
+    # when the line gets no fixes any more.
+    image: ${IMAGE_REGISTRY:+${IMAGE_REGISTRY}/}clickhouse/clickhouse-server:26.8.80.15
     restart: always
     stop_grace_period: 60s
     environment:
@@ -1037,6 +1056,10 @@ services:
       # disable the 8 GiB uncompressed cache, bound mark caches, and raise
       # max_concurrent_queries to 10000 (matching Helm).
       - ./Clickhouse/config.d/memory-and-concurrency.xml:/etc/clickhouse-server/config.d/memory-and-concurrency.xml
+      # Shutdown drop-in: ClickHouse lets the queries that run end before it
+      # stops, for less than its stop_grace_period above, so that no insert is
+      # cut off and it ends before Docker kills it (#22080).
+      - ./Clickhouse/config.d/shutdown.xml:/etc/clickhouse-server/config.d/shutdown.xml
       # Internal PKI CA drop-in: trusts TRUSTED_CA_CERTIFICATES_FILE when set
       # for S3/Ceph/MinIO backups and cold-tier storage.
       - ./Clickhouse/config.d/trusted-ca.xml:/etc/clickhouse-server/config.d/trusted-ca.xml
@@ -1168,8 +1191,13 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # TestServer is a stateless HTTP test fixture that reads only PORT; keep
+    # runtime credentials and database/integration secrets out of its env.
     environment:
-      <<: *common-runtime-variables
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${TEST_SERVER_PORT}
@@ -1184,6 +1212,10 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 60s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     environment:
       <<: [*common-runtime-variables, *settings-by-name]
       # stop_grace_period less 5 seconds, in milliseconds: the app's shutdown
@@ -1351,8 +1383,18 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    # Home serves marketing/blog pages and forwards reseller inquiries to app
+    # using ONEUPTIME_SECRET; keep DB/ClickHouse/Valkey/encryption/integration
+    # credentials out of this internet-facing service.
     environment:
-      <<: *common-runtime-variables
+      <<: *common-variables
+      ONEUPTIME_SECRET: ${ONEUPTIME_SECRET}
+      DISABLE_MCP_OAUTH: ${DISABLE_MCP_OAUTH:-false}
+      TRUSTED_PROXY_HOPS: ${TRUSTED_PROXY_HOPS:-1}
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       PORT: ${HOME_PORT}
@@ -1397,7 +1439,7 @@ services:
       # Firefox content process and the Chromium zygote at launch. Allowing
       # the syscall in the profile, rather than adding the capability back,
       # keeps chroot(2) unusable for the root supervisor itself.
-      # Probe/Tests/Build/ProbeContainerBrowserSandbox.test.ts pins this.
+      # Tests/Ops/BrowserRunnerImageRuntime.test.js runs a browser under it.
       - seccomp=./packages/BrowserRunner/seccomp_profile.json
     environment:
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
@@ -1434,6 +1476,8 @@ services:
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       # Empty keeps the probe's own default (true): see config.example.env.
       PROBE_HOLD_RESULTS_WHEN_OFFLINE: ${GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE:-}
+      PROBE_INTERNET_ACCESS_CHECK_ENABLED: ${GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED:-}
+      PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: ${GLOBAL_PROBE_1_CERTIFICATE_REVOCATION_CHECK_ENABLED:-}
       PROBE_SEND_RECENT_LOGS: ${GLOBAL_PROBE_1_SEND_RECENT_LOGS:-}
       # Lets the probe apply the one exception to the setting above: a global
       # probe of a billing-enabled (hosted, open-signup) instance stays
@@ -1532,6 +1576,9 @@ services:
       PROBE_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_PROCESS_TREE_RSS_BYTES:-}
       PROBE_SYNTHETIC_MONITOR_MAX_DISK_BYTES: ${GLOBAL_PROBE_1_SYNTHETIC_MONITOR_MAX_DISK_BYTES:-268435456}
       PROBE_SYNTHETIC_MONITOR_CHROMIUM_SANDBOX_ENABLED: "true"
+      # Server-side enforcement of private-network egress policy (mirrors probe-1).
+      PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
+      BILLING_ENABLED: ${BILLING_ENABLED:-false}
       # The probe's proxy, which its checks' browsers go through too.
       HTTP_PROXY_URL: ${GLOBAL_PROBE_1_HTTP_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
       HTTPS_PROXY_URL: ${GLOBAL_PROBE_1_HTTPS_PROXY_URL:-${GLOBAL_PROBE_1_PROXY_URL:-}}
@@ -1595,6 +1642,8 @@ services:
       PROBE_ALLOW_PRIVATE_NETWORK_MONITORS: ${PROBE_ALLOW_PRIVATE_NETWORK_MONITORS:-false}
       # Empty keeps the probe's own default (true): see config.example.env.
       PROBE_HOLD_RESULTS_WHEN_OFFLINE: ${GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE:-}
+      PROBE_INTERNET_ACCESS_CHECK_ENABLED: ${GLOBAL_PROBE_2_INTERNET_ACCESS_CHECK_ENABLED:-}
+      PROBE_CERTIFICATE_REVOCATION_CHECK_ENABLED: ${GLOBAL_PROBE_2_CERTIFICATE_REVOCATION_CHECK_ENABLED:-}
       PROBE_SEND_RECENT_LOGS: ${GLOBAL_PROBE_2_SEND_RECENT_LOGS:-}
       # Lets the probe apply the one exception to the setting above: a global
       # probe of a billing-enabled (hosted, open-signup) instance stays
@@ -1666,6 +1715,16 @@ services:
       - oneuptime
     restart: always
     stop_grace_period: 30s
+    # Mirrors Helm _security-context.tpl: drops all Linux capabilities except
+    # SETUID, SETGID, and KILL and omits no-new-privileges so the setuid
+    # javascript-sandbox launcher can isolate each tenant's JS runbook step
+    # under its own ephemeral UID.
+    cap_drop:
+      - ALL
+    cap_add:
+      - SETUID
+      - SETGID
+      - KILL
     deploy:
       replicas: ${GLOBAL_RUNNER_REPLICAS:-1}
     environment:
@@ -1776,6 +1835,15 @@ services:
   ingress:
     restart: always
     stop_grace_period: 30s
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETUID
+      - SETGID
+    security_opt:
+      - no-new-privileges:true
     networks:
       - oneuptime
     # nginx reuses its connections to the app (NGINX_UPSTREAM_KEEPALIVE below).
@@ -1789,8 +1857,29 @@ services:
       net.ipv4.ip_local_port_range: "1024 65535"
       net.ipv4.tcp_tw_reuse: "1"
       net.ipv4.tcp_fin_timeout: "15"
+    # Ingress reads only Postgres (for custom-domain/Let's Encrypt certs),
+    # ENCRYPTION_SECRET (to decrypt stored certs), and ONEUPTIME_SECRET (for
+    # app cert refresh). Keep ClickHouse/Valkey/integration/billing secrets out
+    # of the internet-facing edge proxy.
     environment:
-      <<: *common-runtime-variables
+      <<: *common-variables
+      ONEUPTIME_SECRET: ${ONEUPTIME_SECRET}
+      ENCRYPTION_SECRET: ${ENCRYPTION_SECRET}
+      ALLOW_ENCRYPTION_SECRET_MISMATCH: ${ALLOW_ENCRYPTION_SECRET_MISMATCH:-}
+      ENCRYPTION_SECRET_PREVIOUS: ${ENCRYPTION_SECRET_PREVIOUS:-}
+      DATABASE_PORT: ${DATABASE_PORT}
+      DATABASE_USERNAME: ${DATABASE_USERNAME}
+      DATABASE_PASSWORD: ${DATABASE_PASSWORD}
+      DATABASE_NAME: ${DATABASE_NAME}
+      DATABASE_HOST: ${DATABASE_HOST}
+      DATABASE_SSL_CA: ${DATABASE_SSL_CA}
+      DATABASE_SSL_KEY: ${DATABASE_SSL_KEY}
+      DATABASE_SSL_CERT: ${DATABASE_SSL_CERT}
+      DATABASE_SSL_REJECT_UNAUTHORIZED: ${DATABASE_SSL_REJECT_UNAUTHORIZED}
+      DATABASE_SSL_ENABLED: ${DATABASE_SSL_ENABLED:-}
+      LETS_ENCRYPT_NOTIFICATION_EMAIL: ${LETS_ENCRYPT_NOTIFICATION_EMAIL}
+      CUSTOM_DOMAIN_CERTIFICATES: ${CUSTOM_DOMAIN_CERTIFICATES:-}
+      CUSTOM_DOMAIN_CERTIFICATE_EMAILS: ${CUSTOM_DOMAIN_CERTIFICATE_EMAILS:-}
       # stop_grace_period less 5 seconds, in milliseconds (#12921).
       GRACEFUL_SHUTDOWN_OVERALL_TIMEOUT_MS: "25000"
       # 80 when empty or unset, as the ports below publish it.

@@ -509,6 +509,7 @@ impl ProbeDaemon {
             "playwrightReady": playwright_ready,
             "playwrightError": playwright_error,
             "devShmFreeBytes": Value::Null,
+            "internetAccessCheckEnabled": self.config.internet_access_check_enabled,
         });
         if let Some(ref prefix) = self.config.config_env_prefix {
             diagnostics["configEnvPrefix"] = Value::String(prefix.clone());
@@ -1199,7 +1200,7 @@ mod tests {
     use super::*;
     use crate::monitors::icmp_capability::IcmpCapability;
     use crate::monitors::online_check::OnlineCheck;
-    use crate::monitors::probe_egress::ReferenceSitesVerdict;
+    use crate::monitors::probe_egress::{EgressReport, ReferenceSitesVerdict};
     use crate::monitors::snmp::{
         encode_snmp_v1_v2c_message, encode_snmp_v3_priv_pdu_message, localize_snmp_v3_key,
         localize_snmp_v3_priv_key, SnmpError, SnmpV3AuthProtocol, SnmpV3Pdu, SnmpV3PrivProtocol,
@@ -1222,6 +1223,7 @@ mod tests {
     use ou_config::EnvSource;
     use ou_http_kit::{AllowlistEntry, SsrfPolicy};
     use ou_runtime::app_metrics::cron;
+    use ou_runtime::testing::{address_of_its_own, port_of_its_own};
     use ou_runtime::ShutdownController;
     use parking_lot::Mutex;
     use std::io::Read as _;
@@ -1542,6 +1544,21 @@ mod tests {
         assert!(diagnostics["icmpFallbackActive"].is_boolean());
         assert_eq!(diagnostics["egress"]["hasReached"], json!(true));
         assert_eq!(diagnostics["egress"]["holdsResults"], json!(true));
+        assert_eq!(diagnostics["internetAccessCheckEnabled"], json!(true));
+        Ok(())
+    }
+
+    #[test]
+    fn a_heartbeat_says_that_the_internet_check_is_turned_off() -> TestResult {
+        let config = daemon_config(
+            "http://127.0.0.1:1",
+            &[("PROBE_INTERNET_ACCESS_CHECK_ENABLED", "false")],
+        )?;
+        let check_in = ProbeDaemon::new(config)?.build_alive_check_in(Utc::now());
+        let diagnostics = &check_in["diagnostics"];
+        assert_eq!(diagnostics["internetAccessCheckEnabled"], json!(false));
+        // Nothing is known of an access nobody asks about.
+        assert_eq!(diagnostics.get("egress"), None);
         Ok(())
     }
 
@@ -1661,12 +1678,6 @@ mod tests {
     /// What the probe stops with when `refusing_oneuptime` refuses it.
     const REFUSED: &str = "This probe stops: OneUptime refused its registration, and trying again would not change that. OneUptime answered (HTTP 400): Invalid Probe ID or Probe Key";
 
-    /// A TCP port nothing listens on just now, for a control server a test talks to.
-    fn free_port() -> std::io::Result<u16> {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0")?;
-        Ok(listener.local_addr()?.port())
-    }
-
     #[tokio::test]
     async fn a_refused_registration_stops_the_probe_in_oneuptime_s_words() -> TestResult {
         let cfg = daemon_config(&refusing_oneuptime().await?, &[])?;
@@ -1704,7 +1715,7 @@ mod tests {
             .with_state(cp.clone());
         let base = format!("http://{}", serve(app).await?);
         let mut cfg = daemon_config(&base, &[])?;
-        cfg.port = free_port()?;
+        cfg.port = port_of_its_own()?;
         let control = format!("http://127.0.0.1:{}", cfg.port);
         let exec = executor_asking(&cfg, Vec::new());
         let daemon = ProbeDaemon::new(cfg)?
@@ -1897,7 +1908,7 @@ mod tests {
             .route("/probe-ingest/alive", post(failing_heartbeats))
             .with_state(cp.clone());
         let mut cfg = daemon_config(&format!("http://{}", serve(app).await?), &[])?;
-        cfg.port = free_port()?;
+        cfg.port = port_of_its_own()?;
         let control = format!("http://127.0.0.1:{}", cfg.port);
         let exec = executor_asking(&cfg, Vec::new());
         let daemon = ProbeDaemon::new(cfg)?
@@ -2154,7 +2165,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_scheduled_check_retries_only_while_its_budget_has_time() -> TestResult {
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = address_of_its_own()?;
         let monitor = json!({
             "_id": "mon-port",
             "projectId": "proj-1",
@@ -2206,9 +2217,12 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn a_scheduled_check_of_a_public_address_is_held_while_the_probe_has_lost_the_internet(
-    ) -> TestResult {
+    /// A failed scheduled check of a public address, on a probe that reached the internet and
+    /// now reaches none of the sites: what the probe asked OneUptime for, and what it knows of
+    /// its internet access. `checks_internet` is `PROBE_INTERNET_ACCESS_CHECK_ENABLED`.
+    async fn failed_check_of_a_public_address(
+        checks_internet: bool,
+    ) -> Result<(Vec<String>, Option<EgressReport>), Box<dyn std::error::Error>> {
         let dns = FakeDns::start(|query| Some(dns_reply(query, 3, &[]))).await?;
         // A DNS server named in public: the probe looks it up as the fake.
         let monitor = json!({
@@ -2235,11 +2249,11 @@ mod tests {
         });
         let base = format!("http://{}", serve(app).await?);
         let config = daemon_config(&base, &[])?;
-        // A probe that reached the internet, and now reaches none of the sites.
-        let closed = std::net::TcpListener::bind("127.0.0.1:0")?.local_addr()?;
+        let closed = address_of_its_own()?;
         let public = FakeResolver::answering(&[[1, 1, 1, 1].into()]);
         let online_check =
-            OnlineCheck::self_hosted_asking(vec![format!("http://{closed}/")], public);
+            OnlineCheck::self_hosted_asking(vec![format!("http://{closed}/")], public)
+                .with_enabled(checks_internet);
         online_check
             .egress()
             .record(&ReferenceSitesVerdict::ONLINE, Utc::now());
@@ -2254,12 +2268,33 @@ mod tests {
         )
         .await??;
         daemon.batcher().flush().await;
+        let requested = requested.lock().clone();
+        Ok((requested, daemon.executor.egress_report()))
+    }
+
+    #[tokio::test]
+    async fn a_scheduled_check_of_a_public_address_is_held_while_the_probe_has_lost_the_internet(
+    ) -> TestResult {
+        let (requested, report) = failed_check_of_a_public_address(true).await?;
         // The monitor list was fetched, and the failure was never reported.
-        assert_eq!(*requested.lock(), ["/probe-ingest/monitor/list"]);
-        let report = daemon.executor.egress_report();
+        assert_eq!(requested, ["/probe-ingest/monitor/list"]);
         assert_eq!(
             report.map(|report| (report.reachable, report.held_monitor_count)),
             Some((false, 1))
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_probe_that_does_not_check_its_internet_access_reports_every_failed_check(
+    ) -> TestResult {
+        let (requested, _) = failed_check_of_a_public_address(false).await?;
+        assert_eq!(
+            requested,
+            [
+                "/probe-ingest/monitor/list",
+                "/probe-ingest/probe/response/ingest-batch"
+            ]
         );
         Ok(())
     }

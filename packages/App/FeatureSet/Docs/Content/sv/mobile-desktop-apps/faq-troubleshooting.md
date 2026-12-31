@@ -28,7 +28,7 @@ Ja. Appen registrerar telefonen i varje projekt du är medlem i, så att varje p
 :::
 
 :::details Kan jag logga in på mer än en telefon?
-Ja. Varje telefon eller surfplatta är en egen push-enhet, med egna jourregler och en egen inställning för kritiska larm.
+Ja. Varje telefon eller surfplatta är en egen push-enhet, med egna steg i ”Så når man mig” och en egen inställning för kritiska larm.
 :::
 
 :::details Vad kan jag göra i appen?
@@ -50,7 +50,7 @@ Appen pratar med ditt OneUptime bara över HTTPS. Din inloggning sparas i appens
 :::
 
 :::details Fungerar appen offline?
-Nej. Utan anslutning visar den **No internet connection** högst upp på skärmen och fortsätter så snart anslutningen är tillbaka.
+Bara delvis. Utan anslutning visar den **No internet connection** högst upp på skärmen och kan inte hämta något nytt. Det du under tiden gör med **Acknowledge**, **Resolve** eller **Add Note** sparas på telefonen och skickas så snart anslutningen är tillbaka.
 :::
 
 ## Frågor om skrivbordsappen
@@ -100,6 +100,8 @@ Appen registrerar telefonen varje gång den startar, när du loggar in och när 
 
 En webbläsare kan också sluta få aviseringar när dess push-prenumeration löper ut. Instrumentpanelen förnyar den när den kan; förblir webbläsaren markerad registrerar du den igen med **Registrera enhet** i den webbläsaren.
 
+En Android-telefon utan Googles push-tjänst får i stället sina larm via en push-app, till exempel ntfy. Tas push-appen bort, eller avslutar den telefonens registrering, visar telefonen en avisering om att larm inte längre når den och vad som ska göras. Se [Larma telefoner utan Google](/docs/self-hosted/push-notifications#air-gapped-push-med-unifiedpush).
+
 ## Felsökning
 
 ### Inloggning
@@ -125,6 +127,7 @@ Passnycklar kräver att adressen till ditt OneUptime börjar med `https://`, och
 :::details Inga aviseringar på telefonen
 - Kontrollera att telefonen tillåter aviseringar från OneUptime On-Call, och att Stör ej eller ett Fokus inte håller tillbaka dem.
 - Kontrollera under **Användarinställningar → Aviseringsmetoder**, på fliken **Push-aviseringar**, att telefonen finns i listan, och skicka en **Testavisering** till den.
+- Öppna appens **Settings** på en Android-telefon utan Googles push-tjänst: där står det när en push-app, till exempel ntfy, saknas.
 - Är den markerad som **Tar inte emot aviseringar**, öppnar du appen medan du är inloggad: se [När en telefon måste registreras igen](#när-en-telefon-måste-registreras-igen).
 - Kontrollera dina jourregler under **Användarinställningar → Så når man mig**: de avgör vilka larm som når vilken metod.
 - På ett OneUptime i egen drift kontrollerar du att servern når sitt push-relä: se [Push-aviseringar](/docs/self-hosted/push-notifications#nätverksåtkomst).
@@ -136,6 +139,8 @@ Ställ in appens batterianvändning på **Obegränsad** i Androids inställninga
 
 :::details Kritiska larm ringer inte igenom tyst läge
 Öppna **Settings** i appen: raden under **Critical On-Call Alerts** säger vad som saknas på den telefonen. Kontrollera sedan under **Användarinställningar → Så når man mig** att jourregeln som skickade larmet är satt till **Kritiskt larm**, inte **Normal**. Varje telefon har sitt eget reglage.
+
+På Android uppdaterar du också appen: till och med version 1.8.0 förblir ett kritiskt larm tyst på en telefon som står på vibration eller tyst. En Samsung-telefon måste stå på **Ljud**, med **Stör ej** för en lugn natt: se [Ring igenom tyst läge](/docs/mobile-desktop-apps/android-installation#ring-igenom-tyst-läge).
 :::
 
 ### Skrivbordsapp

@@ -216,10 +216,11 @@ export const DELETE_CONSEQUENCES: Readonly<Record<string, DeleteConsequence>> =
     },
     OnCallDutyPolicySchedule: {
       sentence: translationKey(
-        "Deleting an on-call schedule also deletes its layers and takes it out of every escalation rule that pages it.",
+        "Deleting an on-call schedule also deletes its layers and overrides, and takes it out of every escalation rule that pages it.",
       ),
       deletedWith: [
         "OnCallDutyPolicyScheduleLayer",
+        "OnCallDutyPolicyUserOverride",
         "OnCallDutyPolicyEscalationRuleSchedule",
       ],
     },
@@ -566,9 +567,9 @@ export const getDeleteConsequenceSentences: (
 /*
  * Sentences run together the way the reader's script writes them, for this
  * module's dialogs and the modules that import them from here. They live in
- * UI/Utils/SentenceSeparator, which a module that needs nothing else of this
- * one imports instead: the table above comes along with any import of this
- * module.
+ * Utils/SentenceSeparator, which a module that needs nothing else of this
+ * one imports instead (on a page through UI/Utils/SentenceSeparator): the
+ * table above comes along with any import of this module.
  */
 export { getSentenceSeparator, joinSentences };
 

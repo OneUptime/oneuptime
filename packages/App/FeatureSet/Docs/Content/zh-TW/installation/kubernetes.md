@@ -213,6 +213,24 @@ helm upgrade my-oneuptime oneuptime/oneuptime -f values.yaml
 
 每個請求都是一個帶著 OneUptime 版本的 POST，除此之外什麼都沒有。Admin Dashboard 中 **OneUptime 健康狀態** 的頂部會顯示最近一次傳送的時間，以及該 URL 的回應。
 
+如果該監測器的專案[要求每個請求都攜帶密鑰](/docs/monitor/incoming-request-monitor#要求每個請求都攜帶密鑰)，或其他服務要求 Bearer 權杖，請一併設定該密鑰。此後每個請求都會以 `Authorization: Bearer` 攜帶它，而且不會傳送到其他位址：
+
+```yaml title="values.yaml"
+selfMonitoring:
+  heartbeatUrl: https://oneuptime.com/heartbeat/YOUR_SECRET_KEY
+  heartbeatSecret: YOUR_SECRET
+```
+
+沒有密鑰或密鑰錯誤時，這樣的專案會回應 `401`，**OneUptime 健康狀態** 會指出這一點。
+
+該 URL 中帶有監測器的金鑰，因此 chart 會像存放上面的密鑰一樣，把它存放在 Secret 中，OneUptime 的 Pod 會從那裡讀取這兩者。若要改用你自己的 Secret，請把 URL 放在其中的 `heartbeatUrl` 鍵下；如果有密鑰，就放在 `heartbeatSecret` 鍵下。然後只需填寫該 Secret 的名稱：
+
+```yaml title="values.yaml"
+selfMonitoring:
+  existingSecret:
+    name: oneuptime-heartbeat
+```
+
 另外，再把一個 HTTP 監測器指向 `https://<host>/status/health`。只要 **OneUptime 健康狀態** 上沒有需要修正的問題，它就回傳 `200`；有需要修正的問題，或者 OneUptime 無法判斷時，回傳 `503`。它不需要登入，所以只會說 `ok`、`degraded` 或 `unknown`。只要 PostgreSQL、Valkey 和 ClickHouse 有回應，`/status/database`、`/status/global-cache` 和 `/status/analytics-database` 就回傳 `200`。
 
 ## 疑難排解

@@ -47,23 +47,23 @@ Ogni modello di infrastruttura mostra solo il proprio genere di risorsa, tramite
 
 ## Modificare e salvare
 
-Una dashboard si apre in modalità di lettura. Per cambiarla, apri il menu **⋯** nella sua barra degli strumenti e scegli **Modifica dashboard**. La barra degli strumenti mostra **Modifica in corso** accanto al nome, e sostituisce l'intervallo di tempo e gli altri controlli con **Aggiungi widget**, **Variabili**, **Annulla** e **Salva modifiche**, con sotto una riga per l'**Intervallo di tempo predefinito** e l'**Aggiornamento automatico predefinito** della dashboard.
+Una dashboard si apre in modalità di lettura. Per cambiarla, apri il menu **⋯** nella sua barra degli strumenti e scegli **Modifica dashboard**. La barra degli strumenti mostra **Modifica in corso** accanto al nome, e sostituisce l'intervallo di tempo e gli altri controlli con **Aggiungi widget**, **Variabili**, **Annulla** e **Salva modifiche**, con sotto una riga per l'**Intervallo di tempo predefinito**, l'**Aggiornamento automatico predefinito** e l'**Altezza delle righe** della dashboard.
 
 ```mermaid title="Dalla lettura di una dashboard alla sua modifica, e ritorno"
 flowchart TB
     view["Lettura: la dashboard<br/>si apre qui"] -->|"⋯ → Edit Dashboard"| edit["Modifica: aggiungere,<br/>cambiare, spostare e<br/>ridimensionare i widget"]
     edit -->|"Salva modifiche"| saved["Tutti vedono<br/>le modifiche"]
-    edit -->|"Annulla, poi<br/>Annulla modifiche"| dropped["Non cambia nulla"]
+    edit -->|"Annulla, poi<br/>Scarta modifiche"| dropped["Non cambia nulla"]
     saved --> back["Di nuovo<br/>in lettura"]
     dropped --> back
 ```
 
 Le tue modifiche restano solo tue finché non le salvi. Durante la modifica non viene salvato nulla, quindi gli altri continuano a vedere la dashboard com'era. Appena cambi qualcosa, la barra degli strumenti mostra **Modifiche non salvate** al posto di **Modifica in corso**.
 
-- **Salva modifiche** salva i widget, le loro posizioni e dimensioni, le variabili, e l'intervallo di tempo e l'aggiornamento automatico predefiniti, tutto insieme, e torna in modalità di lettura. Se il salvataggio viene rifiutato, per esempio perché nel frattempo hai perso l'autorizzazione, resti in modifica con le tue modifiche e il motivo sopra la griglia.
-- **Annulla** torna in modalità di lettura. Se hai cambiato qualcosa, chiede prima conferma, perché butta via le tue modifiche: **Annulla modifiche** torna alla dashboard com'era salvata, e **Continua a modificare** ti riporta al tuo lavoro.
+- **Salva modifiche** salva i widget, le loro posizioni e dimensioni, le variabili, l'intervallo di tempo e l'aggiornamento automatico predefiniti, e l'altezza delle righe, tutto insieme, e torna in modalità di lettura. Se il salvataggio viene rifiutato, per esempio perché nel frattempo hai perso l'autorizzazione, resti in modifica con le tue modifiche e il motivo sopra la griglia.
+- **Annulla** torna in modalità di lettura. Se hai cambiato qualcosa, chiede prima conferma, perché butta via le tue modifiche: **Scarta modifiche** torna alla dashboard com'era salvata, e **Continua a modificare** ti riporta al tuo lavoro.
 
-Anche lasciare la dashboard con modifiche non salvate chiede prima conferma. Un link nel menu laterale, nel percorso di navigazione o nella barra superiore, o i pulsanti Indietro e Avanti del browser, aprono **Uscire senza salvare?** con tre scelte: **Salva modifiche** salva la dashboard e poi prosegue verso la pagina che stavi aprendo, **Continua a modificare** resta sulla dashboard con le tue modifiche, e **Annulla modifiche** prosegue senza salvare. Se il salvataggio viene rifiutato, resti sulla dashboard e la domanda dice perché. Chiudere o ricaricare la scheda chiede conferma con la finestra di dialogo del browser. Una dashboard aperta in modifica e lasciata com'era non chiede nulla, e nemmeno una che hai appena salvato.
+Anche lasciare la dashboard con modifiche non salvate chiede prima conferma. Un link nel menu laterale, nel percorso di navigazione o nella barra superiore, o i pulsanti Indietro e Avanti del browser, aprono **Uscire senza salvare?** con tre scelte: **Salva modifiche** salva la dashboard e poi prosegue verso la pagina che stavi aprendo, **Continua a modificare** resta sulla dashboard con le tue modifiche, e **Scarta modifiche** prosegue senza salvare. Se il salvataggio viene rifiutato, resti sulla dashboard e la domanda dice perché. Chiudere o ricaricare la scheda chiede conferma con la finestra di dialogo del browser. Una dashboard aperta in modifica e lasciata com'era non chiede nulla, e nemmeno una che hai appena salvato.
 
 Durante la modifica, l'aggiornamento automatico è in pausa, e un intervallo di tempo ingrandito torna all'intervallo che avevi scelto.
 
@@ -80,7 +80,7 @@ Fai clic su di esso. Il widget si posiziona nel primo spazio libero della grigli
 
 ### Impostare cosa mostra
 
-La finestra delle impostazioni mostra una **Live Preview** del widget sopra le sue impostazioni, e l'anteprima segue ogni modifica che fai. Scegli che cosa legge il widget (una query di metriche, un filtro, un testo) e il suo aspetto, poi fai clic su **Applica** per mantenere le modifiche o su **Annulla** per annullare le modifiche a quel widget.
+La finestra delle impostazioni mostra una **Live Preview** del widget sopra le sue impostazioni, e l'anteprima segue ogni modifica che fai. Scegli che cosa legge il widget (una query di metriche, un filtro, un testo) e il suo aspetto, poi fai clic su **Applica** per mantenere le modifiche o su **Annulla** per scartare le modifiche a quel widget.
 
 ### Metterlo al suo posto
 
@@ -93,9 +93,11 @@ Trascina il widget per spostarlo, e trascina i suoi bordi o angoli per ridimensi
 
 Il canvas è una griglia larga dodici colonne. I widget si agganciano a essa, e la pagina cresce verso il basso man mano che aggiungi righe. Mentre trascini un widget, un contorno tratteggiato mostra dove andrà a finire, con la sua colonna e la sua riga; mentre ne ridimensioni uno, il contorno mostra la sua dimensione in unità della griglia. I widget d'intralcio si spostano, quindi due widget non si sovrappongono mai.
 
-Ogni tipo di widget ha una dimensione minima, perché ciò che disegna resti leggibile: un grafico è largo almeno sei colonne e alto tre righe, mentre un singolo numero sta in una cella.
+Ogni tipo di widget ha una dimensione minima, perché ciò che disegna resti leggibile: un grafico, un elenco o una tabella ha bisogno di tre colonne e due righe, mentre un singolo numero sta in una cella. In un widget piccolo viene prima ciò per cui esiste: un grafico tralascia la ricerca e l'ordinamento, e un elenco o una tabella scorre all'interno del widget.
 
 La griglia è larga quanto lo schermo. Su uno schermo più stretto le sue colonne si restringono e le sue righe mantengono la loro altezza. Su un telefono i widget compaiono uno sotto l'altro, ciascuno largo quanto lo schermo, nell'ordine in cui stanno sulla griglia: riga per riga dall'alto e, all'interno di una riga, da sinistra a destra. Lì un grafico viene disegnato più alto, perché il suo tracciato abbia spazio. Quando modifichi da un telefono vedi la griglia, che scorre in orizzontale.
+
+Su uno schermo più largo le righe crescono con le colonne, quindi ogni widget viene disegnato più grande. Per vedere lì più righe in una volta, imposta **Altezza delle righe** su **Compatta** mentre modifichi: una riga è allora bassa su ogni schermo come su un portatile, per tutti quelli che aprono la dashboard e anche sulla sua pagina pubblica. Con **Standard**, che ogni dashboard ha finché non lo cambi, le righe crescono con lo schermo.
 
 Per cambiare un widget in seguito, fai clic su di esso durante la modifica. Le sue impostazioni si riaprono, con due pulsanti in più in fondo:
 
@@ -114,9 +116,9 @@ Il selettore dell'intervallo di tempo, le variabili e l'aggiornamento automatico
 
 ### I valori predefiniti della dashboard
 
-Mentre modifichi la dashboard, la riga sotto i pulsanti della barra degli strumenti imposta ciò su cui tutti la aprono: **Intervallo di tempo predefinito**, un'impostazione predefinita dagli ultimi 5 minuti agli ultimi 3 mesi, e **Aggiornamento automatico predefinito**. **Salva modifiche** li salva con il resto della dashboard, per il tuo team come per i visitatori del suo link pubblico. Un inizio e una fine personalizzati non possono essere un valore predefinito: la dashboard resterebbe per sempre su quel momento. La riga compare non appena la dashboard ha un widget.
+Mentre modifichi la dashboard, la riga sotto i pulsanti della barra degli strumenti imposta ciò su cui tutti la aprono: **Intervallo di tempo predefinito**, un'impostazione predefinita dagli ultimi 5 minuti agli ultimi 3 mesi, **Aggiornamento automatico predefinito** e [**Altezza delle righe**](#i-widget-sulla-griglia). **Salva modifiche** li salva con il resto della dashboard, per il tuo team come per i visitatori del suo link pubblico. Un inizio e una fine personalizzati non possono essere un valore predefinito: la dashboard resterebbe per sempre su quel momento. La riga compare non appena la dashboard ha un widget.
 
-Le dashboard salvate prima di queste impostazioni si aprono sull'ultima ora, con l'aggiornamento automatico che avevano. Tramite l'API e Terraform, entrambi stanno nel `dashboardViewConfig` della dashboard: `timeRange`, un'impostazione predefinita scritta come nel riferimento dell'API, per esempio `Past 1 Day`, e `refreshInterval`, per esempio `1m`. Qualsiasi altro valore viene rifiutato.
+Le dashboard salvate prima di queste impostazioni si aprono sull'ultima ora, con l'aggiornamento automatico che avevano e righe di altezza standard. Tramite l'API e Terraform, tutti e tre stanno nel `dashboardViewConfig` della dashboard: `timeRange`, un'impostazione predefinita scritta come nel riferimento dell'API, per esempio `Past 1 Day`, `refreshInterval`, per esempio `1m`, e `rowHeight`, che è `Standard` o `Compact`. Qualsiasi altro valore viene rifiutato.
 
 ### Le tue scelte
 

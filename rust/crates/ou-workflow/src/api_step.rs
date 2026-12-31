@@ -2094,7 +2094,7 @@ mod tests {
 
         // A server that is not there: the request fails, and with too little
         // time left it is not tried again.
-        let closed = TcpListener::bind("127.0.0.1:0").await?.local_addr()?.port();
+        let closed = ou_runtime::testing::port_of_its_own()?;
         let mut harness = StepHarness::new();
         harness.remaining_ms = 10;
         let args = json!({ "url": format!("http://{TEST_HOST}:{closed}/closed"), "retry-count": 1, "retry-delay-ms": 50 });

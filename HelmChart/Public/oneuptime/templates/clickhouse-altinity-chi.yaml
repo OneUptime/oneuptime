@@ -14,6 +14,13 @@
 {{- $_ := set $altSettings "index_mark_cache_size" $scaleCfg.clickhouse.indexMarkCacheSize }}
 {{- end }}
 {{- end }}
+{{- /* How ClickHouse stops, as clickhouse-configmap.yaml says it for the built-in one (#22080); your own settings win. */}}
+{{- if not (hasKey $altSettings "shutdown_wait_unfinished") }}
+{{- $_ := set $altSettings "shutdown_wait_unfinished" (include "oneuptime.clickhouse.shutdownWaitSeconds" (dict "ServiceValue" $altinity.terminationGracePeriodSeconds)) }}
+{{- end }}
+{{- if not (hasKey $altSettings "shutdown_wait_unfinished_queries") }}
+{{- $_ := set $altSettings "shutdown_wait_unfinished_queries" "1" }}
+{{- end }}
 {{- $altFiles := deepCopy ($altinity.files | default dict) }}
 {{- if ($altinity.storage).enabled }}
 {{- $_ := set $altFiles "config.d/tiered-storage.xml" (printf "%s\n" (include "oneuptime.clickhouse.tieredStorageXml" (dict "Storage" $altinity.storage "ValuePrefix" "clickhouseOperator.altinity.storage") | trim)) }}
@@ -158,6 +165,9 @@ spec:
           tolerations:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- with include "oneuptime.serviceAccountToken" (dict "Values" .Values) }}
+          {{- . | nindent 10 }}
+          {{- end }}
           {{- include "oneuptime.securityContext.pod" (dict "Values" .Values "Own" $altinity.podSecurityContext "User" "clickhouse" "Indent" 10) }}
           {{- if .Values.imagePullSecrets }}
           imagePullSecrets:
@@ -167,7 +177,7 @@ spec:
             - name: clickhouse
               image: {{ include "oneuptime.imageReference" (dict "Values" $.Values "Key" "clickhouse" "Default" (printf "%s:%s" $altinity.image.repository (toString $altinity.image.tag))) | quote }}
               imagePullPolicy: {{ $altinity.image.pullPolicy | default "IfNotPresent" }}
-              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Own" $altinity.containerSecurityContext "Indent" 14) }}
+              {{- include "oneuptime.securityContext.container" (dict "Values" .Values "Capabilities" .Capabilities "Own" $altinity.containerSecurityContext "Pod" $altinity.podSecurityContext "User" "clickhouse" "Root" true "Indent" 14) }}
               {{- if $altStorageEnv }}
               env:
                 {{- $altStorageEnv | nindent 16 }}

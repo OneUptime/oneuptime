@@ -1,11 +1,12 @@
 # Netzwerkstandorte (Integritätszusammenfassung & Verfügbarkeit)
 
-Ein Netzwerkstandort ist ein Ort: eine Region, ein Markt, ein Franchisenehmer, ein Verteilzentrum, eine Filiale. Standorte sind ineinander verschachtelt, Netzwerkgeräte gehören zu ihnen, und OneUptime fasst die Integrität der Geräte den Baum hinauf zusammen, sodass ein Status an einer Region die Frage beantwortet: „Ist da draußen irgendetwas falsch?“
+Ein Netzwerkstandort ist ein Ort: eine Region, ein Markt, ein Franchisenehmer, ein Verteilzentrum, eine Filiale. Standorte sind ineinander verschachtelt, Netzwerkgeräte und Monitore gehören zu ihnen, und OneUptime fasst deren Integrität den Baum hinauf zusammen, sodass ein Status an einer Region die Frage beantwortet: „Ist da draußen irgendetwas falsch?“
 
 Sie finden sie unter **Netzwerk → Standorte** und auf einer Karte unter **Netzwerk → Karte**. Diese Seite legt fest, wie der Status eines Standorts aus dem ermittelt wird, was unter ihm liegt, was seine Verfügbarkeit bedeutet und wie geplante Wartung beides ändert.
 
 :::cards
 - [Einen Standort hinzufügen](#einen-standort-hinzufügen): Drei Schritte, oder eine CSV-Datei für einen ganzen Bestand.
+- [Monitore an einen Standort setzen](#monitore-an-einem-standort): Server und Kassen einer Filiale zählen mit, nicht nur ihr Netzwerk.
 - [Überwachungsstandards festlegen](#überwachungsstandards): Eine Sonde und Anmeldedaten für jedes Gerät eines Standorts.
 - [Festlegen, wie die Integrität zusammengefasst wird](#wie-die-integrität-übergeordneter-standorte-berechnet-wird): Schlechtester Status für eine Filiale, ein Anteil für eine Region.
 - [Die Verfügbarkeit lesen](#verfügbarkeit): Was die Prozentwerte zählen, Tag für Tag.
@@ -15,15 +16,15 @@ Sie finden sie unter **Netzwerk → Standorte** und auf einer Karte unter **Netz
 
 ```mermaid title="Die Integrität wird den Standortbaum hinauf zusammengefasst"
 flowchart BT
-    Devices1["Geräte von<br/>Filiale 1"]
-    Devices2["Geräte von<br/>Filiale 2"]
-    Devices3["Geräte von<br/>Filiale 3"]
+    Devices1["Geräte und<br/>Monitore<br/>von Filiale 1"]
+    Devices2["Geräte und<br/>Monitore<br/>von Filiale 2"]
+    Devices3["Geräte und<br/>Monitore<br/>von Filiale 3"]
     Store1["Filiale 1<br/>schlechtester<br/>Status"]
     Store2["Filiale 2<br/>schlechtester<br/>Status"]
     Store3["Filiale 3<br/>schlechtester<br/>Status"]
-    MarketA["Markt A<br/>Anteil<br/>ausgefallener<br/>Geräte"]
-    MarketB["Markt B<br/>Anteil<br/>ausgefallener<br/>Geräte"]
-    Region["Region<br/>Anteil<br/>ausgefallener<br/>Geräte"]
+    MarketA["Markt A<br/>Anteil der<br/>Ausfälle"]
+    MarketB["Markt B<br/>Anteil der<br/>Ausfälle"]
+    Region["Region<br/>Anteil der<br/>Ausfälle"]
     Devices1 --> Store1
     Devices2 --> Store2
     Devices3 --> Store3
@@ -34,22 +35,22 @@ flowchart BT
     MarketB --> Region
 ```
 
-Der Status jedes Standorts ergibt sich aus jedem Gerät in seinem Teilbaum, beurteilt nach der eigenen [Zusammenfassungsrichtlinie](#wie-die-integrität-übergeordneter-standorte-berechnet-wird) des Standorts. Die Verfügbarkeit eines Standorts ergibt sich aus seiner eigenen Status-Zeitachse, und ein [Wartungsfenster](#geplante-wartung-für-netzwerkstandorte) an einem Standort nimmt seine Geräte aus der Abstimmung darüber heraus.
+Der Status jedes Standorts ergibt sich aus jedem Gerät und jedem Monitor in seinem Teilbaum, beurteilt nach der eigenen [Zusammenfassungsrichtlinie](#wie-die-integrität-übergeordneter-standorte-berechnet-wird) des Standorts. Die Verfügbarkeit eines Standorts ergibt sich aus seiner eigenen Status-Zeitachse, und ein [Wartungsfenster](#geplante-wartung-für-netzwerkstandorte) an einem Standort nimmt alles, was an ihm ist, aus der Abstimmung darüber heraus.
 
 ## Die Hierarchie
 
-Standorte bilden einen Baum. Jeder Standort hat einen **Standorttyp** und optional einen übergeordneten Standort. Standorttypen sind die eigene Liste des Projekts, unter **Netzwerk → Einstellungen → Standorttypen**, und ein neues Projekt beginnt mit Account Type, Region, Franchisee, Market und Unit, in dieser Reihenfolge von oben, dazu Data Center und Other. Typen bilden eine eigene Hierarchie (**Übergeordneter Standorttyp**), die bestimmt, welche Standorte übergeordnete Standorte eines Standorts sein können. Ein mit **Ist Einheitenebene** markierter Typ ist die unterste Ebene Ihres Bestands, die einzelne Filiale oder Niederlassung: Seine Standorte enthalten Geräte, keine anderen Standorte.
+Standorte bilden einen Baum. Jeder Standort hat einen **Standorttyp** und optional einen übergeordneten Standort. Standorttypen sind die eigene Liste des Projekts, unter **Netzwerk → Einstellungen → Standorttypen**, und ein neues Projekt beginnt mit Account Type, Region, Franchisee, Market und Unit, in dieser Reihenfolge von oben, dazu Data Center und Other. Typen bilden eine eigene Hierarchie (**Übergeordneter Standorttyp**), die bestimmt, welche Standorte übergeordnete Standorte eines Standorts sein können. Ein mit **Ist Einheitenebene** markierter Typ ist die unterste Ebene Ihres Bestands, die einzelne Filiale oder Niederlassung: Seine Standorte enthalten Geräte und Monitore, keine anderen Standorte.
 
 Typ, Name, Beschreibung, übergeordneter Standort und Lage eines Standorts werden an einer Stelle bearbeitet: in der Karte **Standorteinstellungen** auf der **Einstellungen**-Seite des Standorts. Die Übersicht des Standorts zeigt sie mit einem Link **In den Einstellungen bearbeiten**, und die Liste **Standorte** fügt Standorte hinzu, bearbeitet sie aber nicht.
 
-Standorte, die nichts enthalten, gehen in einem Schritt: **Leere Standorte löschen** im Menü über der Liste **Standorte** listet jeden Standort ohne Geräte (auch archivierte), ohne Standorte darunter und ohne Endpunkt, Link, Regel oder Wartungsereignis, das ihn nutzt. Es nennt die ersten zehn und löscht nach Ihrer Bestätigung genau die aufgelisteten Standorte: Ein Standort, der inzwischen ein Gerät bekommt, bleibt erhalten. Es steht allen zu, die Standorte löschen dürfen.
+Standorte, die nichts enthalten, gehen in einem Schritt: **Leere Standorte löschen** im Menü über der Liste **Standorte** listet jeden Standort ohne Geräte und Monitore (auch archivierte), ohne Standorte darunter und ohne Endpunkt, Link, Regel oder Wartungsereignis, das ihn nutzt. Es nennt die ersten zehn und löscht nach Ihrer Bestätigung genau die aufgelisteten Standorte: Ein Standort, der inzwischen ein Gerät oder einen Monitor bekommt, bleibt erhalten. Es steht allen zu, die Standorte löschen dürfen.
 
-Die Karte **Hierarchie** oben auf der Seite **Standorte** zeichnet den Baum. Sie bleibt eingeklappt, bis Sie auf **Hierarchie anzeigen** klicken, und bleibt beim nächsten Mal angezeigt, wenn Sie sie angezeigt lassen. Sie listet zuerst die Standorte der obersten Ebene, jeweils fünfzig, und die untergeordneten Standorte eines Standorts, sobald Sie ihn öffnen. **Standorte nach Namen durchsuchen** findet einen Standort überall im Baum und öffnet die Standorte darüber, und **Standorte ohne Geräte ausblenden** lässt jeden Standort weg, in dem und unter dem kein Gerät ist.
+Die Karte **Hierarchie** oben auf der Seite **Standorte** zeichnet den Baum. Sie bleibt eingeklappt, bis Sie auf **Hierarchie anzeigen** klicken, und bleibt beim nächsten Mal angezeigt, wenn Sie sie angezeigt lassen. Sie listet zuerst die Standorte der obersten Ebene, jeweils fünfzig, und die untergeordneten Standorte eines Standorts, sobald Sie ihn öffnen. **Standorte nach Namen durchsuchen** findet einen Standort überall im Baum und öffnet die Standorte darüber, und **Standorte ohne Geräte und Monitore ausblenden** lässt jeden Standort weg, in dem und unter dem weder ein Gerät noch ein Monitor ist.
 
-Jedes Gerät gehört zu einem Standort. Der Teilbaum eines Standorts ist der Standort selbst plus jeder Standort darunter, und aus den Geräten des Teilbaums ergibt sich seine Integrität, eine Region ohne eigene Geräte hat also trotzdem einen Status, weil die Einheiten unter ihr einen haben.
+Ein Gerät oder ein Monitor ist jeweils an einem einzigen Standort. Der Teilbaum eines Standorts ist der Standort selbst plus jeder Standort darunter, und aus den Geräten und Monitoren des Teilbaums ergibt sich seine Integrität, eine Region ohne Eigenes hat also trotzdem einen Status, weil die Einheiten unter ihr einen haben.
 
 > [!NOTE]
-> Eine Zusammenfassung wird neu berechnet, wenn sich der Status eines Geräts ändert, wenn ein Gerät an einen anderen Standort wandert, wenn ein Standort im Baum verschoben wird, und durch eine Durchsicht alle fünf Minuten, die die Fälle erfasst, in denen nur die verstrichene Zeit die Antwort geändert hat.
+> Eine Zusammenfassung wird neu berechnet, wenn sich der Status eines Geräts oder Monitors ändert, wenn eines davon an einen anderen Standort wandert, wenn ein Standort im Baum verschoben wird, und durch eine Durchsicht alle fünf Minuten, die die Fälle erfasst, in denen nur die verstrichene Zeit die Antwort geändert hat.
 
 ## Einen Standort hinzufügen
 
@@ -97,9 +98,39 @@ Ein Import einer Meraki-Organisation legt für jedes ihrer Netzwerke einen Stand
 
 Jede Aktion ist ein Dialog und ein Speichern für die ganze Auswahl, und jeder Standort durchläuft dieselben Prüfungen wie eine Bearbeitung auf seiner eigenen Einstellungen-Seite. Wenn eine Aktion fertig ist, listet sie, wie viele Standorte sich geändert haben, welche fehlgeschlagen sind und warum (ein Standort kann weder unter sich selbst noch unter einen Standort darunter, noch unter einen Standort eines Typs, der nur Geräte enthält), und welche sie nicht geändert hat und warum: ein Standort, der schon unter diesem übergeordneten Standort liegt, oder der als übergeordnet gewählte Standort.
 
+## Monitore an einem Standort
+
+Eine Filiale ist mehr als ihr Netzwerk. Der Server unter der Theke, die Kassen und die Website haben je einen Monitor: Setzen Sie diese an den Standort, und ihr Status zählt neben seinen Geräten mit. Eine Filiale, deren Router antwortet, während ihr Server ausgefallen ist, steht dann nicht mehr auf Grün.
+
+| Wo | Was Sie tun |
+| --- | --- |
+| Die Seite **Monitore** des Standorts | **Monitore hinzufügen** setzt vorhandene Monitore an den Standort, **Monitor erstellen** legt dort einen neuen an, und **Vom Standort entfernen** nimmt einen wieder weg. |
+| Der Monitor | Wählen Sie seinen **Netzwerkstandort** unter **Weitere Felder**, wenn Sie ihn erstellen, oder später in der Karte **Monitordetails** seiner Übersicht. |
+| Die Liste **Monitore** | Wählen Sie Monitore aus und dann **Netzwerkstandort festlegen** oder **Netzwerkstandort entfernen** unter **Massenaktionen**. Der Filter **Netzwerkstandort** zeigt die Monitore der gewählten Standorte. |
+
+Ein Monitor jeder Art kann an einem Standort sein, jeweils an einem einzigen. Ein Monitor, der nur sagt, ob ein Netzwerkgerät antwortet, zählt neben diesem Gerät nicht mit, damit ein Ausfall eine Stimme ist: siehe [Was abstimmt](#was-abstimmt).
+
+Die Übersicht des Standorts zählt seine Monitore in einer Kachel neben seinen Geräten. Klicken Sie darauf, wie viele offline sind, um zu sehen, welche es sind und was ihren Status gesetzt hat. Der Tooltip der Karte sagt dasselbe in einer Zeile, etwa „2 Geräte · 1 von 4 Monitoren offline“. Wer keine Monitore lesen darf, sieht den Status des Standorts ohne sie.
+
+Die Metriken, die ein Monitor schreibt, tragen seinen Standort als `siteId`, `siteName` und `siteCode`, [wie die eines Geräts](/docs/monitor/network-device-monitor#geräte-nach-standort-in-diagrammen), ein Diagramm kann also beide enthalten.
+
+> [!NOTE]
+> **Netzwerkstandort** erscheint in Projekten, die Netzwerk nutzen: denen mit einem Standort oder einem Netzwerkgerät.
+
 ## Die Karte
 
 **Netzwerk → Karte** zeigt Ihre Standorte auf einer Karte, auf den Bereich zugeschnitten, wo sie liegen; klicken Sie auf einen Standort, um hineinzugehen. Ein Standort mit Standorten darunter zeigt diese, auf der Karte und als Graph der Verbindungen zwischen ihnen. Ein Standort ohne Standorte darunter, aber mit eigenen Geräten, oder ein Standort, dessen Typ auf Einheitenebene liegt, öffnet die Live-Topologie dieser Geräte.
+
+Die Farbe einer Markierung sagt, wie es den Standorten dahinter geht:
+
+| Farbe | Ein Standort oder mehrere nahe beieinander | Eine Gruppe, etwa eine Region |
+| --- | --- | --- |
+| Grün | Jeder Standort, der einen Status hat, ist betriebsbereit. | Jede Einheit, die einen Status hat, ist betriebsbereit. |
+| Bernstein | Mindestens einer ist beeinträchtigt, keiner ist offline. | Einige Einheiten sind offline oder beeinträchtigt, aber weniger als die Hälfte ist offline. |
+| Rot | Mindestens einer ist offline. | Mindestens die Hälfte der Einheiten, die einen Status haben, ist offline. |
+| Grau | Noch keiner hat einen Status. | Noch keine Einheit hat einen Status. |
+
+Ein Standort oder eine Einheit ohne Status wurde noch nicht geprüft, und das ist kein Zeichen für Probleme: Die Farbe einer Markierung, die auch für andere steht, ändert sich dadurch nie, und der Tooltip der Markierung sagt, wie viele es sind. Das [Widget Netzwerkkarte](/docs/dashboards/widgets#netzwerkkarte) eines Dashboards färbt seine Markierungen genauso, wobei jede für die Standorte steht, die nahe beieinander liegen.
 
 Ein Projekt ohne Standorte hat trotzdem eine Karte: Die Karte zeigt stattdessen die Topologie seiner Geräte, und das Gruppieren von Geräten in Standorte setzt sie nach ihrer Lage auf die Karte.
 
@@ -128,19 +159,19 @@ Sie reichen auch unterschiedlich weit den Baum hinunter:
 
 Jeder Standort wählt eine von zwei Zusammenfassungsrichtlinien, in der Karte **Integritätszusammenfassung** auf seiner **Einstellungen**-Seite (**Zusammenfassungsrichtlinie**).
 
-### Schlechtester Status eines Geräts (Standard)
+### Schlechtester Status (Standard)
 
-Der schlechteste Status, den ein Gerät im Teilbaum meldet, wird zum Status des Standorts. Wie schlimm ein Status ist, ergibt sich aus seiner Priorität als Monitorstatus: Die Status eines neuen Projekts sind Operational (1), Degraded (2) und Offline (3), und höher ist schlimmer. Ein Offline-Gerät macht den Standort offline, egal wie viele gesunde Geräte daneben stehen.
+Der schlechteste Status, den ein Gerät oder Monitor im Teilbaum meldet, wird zum Status des Standorts. Wie schlimm ein Status ist, ergibt sich aus seiner Priorität als Monitorstatus: Die Status eines neuen Projekts sind Operational (1), Degraded (2) und Offline (3), und höher ist schlimmer. Ist ein Gerät oder ein Monitor offline, ist es auch der Standort, egal wie viele gesunde daneben stehen.
 
 Das ist die richtige Antwort für eine Einheit. Vier Switches und eine Firewall in einem Gebäude sind nicht unabhängig: Ist einer davon dunkel, ist das ein Problem an dieser Adresse, und es wegzumitteln verdeckt einen echten Ausfall.
 
 Für eine Region über vierhundert Filialen ist es meist die falsche Antwort. Ein dunkler Switch in Filiale 12.000 färbt die ganze Region offline: im engsten Sinn wahr und in jedem praktischen nutzlos, denn die Region ist dann rot, sobald irgendeine Filiale irgendwo ein Problem hat, und sagt Ihnen nichts mehr.
 
-### Anteil ausgefallener Geräte
+### Prozentsatz der Ausfälle
 
-Der Status des Standorts ergibt sich aus dem Anteil der berichtenden Geräte des Teilbaums, die nicht in einem betriebsbereiten Status sind:
+Der Status des Standorts ergibt sich aus dem Anteil der berichtenden Geräte und Monitore des Teilbaums, zusammen gezählt, die nicht in einem betriebsbereiten Status sind:
 
-| Anteil ausgefallener Geräte | Status des Standorts |
+| Anteil der Ausfälle | Status des Standorts |
 | --- | --- |
 | 0% | Operational |
 | Über 0%, unter dem Schwellenwert | Degraded: der Status des Projekts, der weder betriebsbereit noch offline ist, oder Offline, wenn das Projekt keinen hat |
@@ -148,9 +179,9 @@ Der Status des Standorts ergibt sich aus dem Anteil der berichtenden Geräte des
 
 Der Schwellenwert wird pro Standort festgelegt, als **Offline-Schwellenwert (%)**, und ist standardmäßig 50.
 
-Nichts ausgefallen ist Operational, wie niedrig der Schwellenwert auch ist: Ein Schwellenwert von 0 bedeutet „jedes ausgefallene Gerät macht dies offline“, nicht „eine gesunde Region ist offline“.
+Nichts ausgefallen ist Operational, wie niedrig der Schwellenwert auch ist: Ein Schwellenwert von 0 bedeutet „jeder Ausfall macht dies offline“, nicht „eine gesunde Region ist offline“.
 
-### Welche Geräte abstimmen
+### Was abstimmt
 
 Hier sind sich beide Richtlinien einig, und es zählt mehr, als es klingt:
 
@@ -160,8 +191,11 @@ Hier sind sich beide Richtlinien einig, und es zählt mehr, als es klingt:
 - Ein sondenabgefragtes Gerät, die normale Art, stimmt mit dem Ergebnis seiner letzten Abfrage ab: erreichbar per Ping oder SNMP, nicht danach, wie lange sein letzter Erfolg her ist. Ein Gerät, das auf Ping antwortet, während sein SNMP-Walk fehlschlägt, ist erreichbar und stimmt so ab; der Standort sagt, dass er erreichbar ist, und die Zeile des Geräts sagt **SNMP schlägt fehl**, damit jemand die Anmeldedaten in Ordnung bringt.
 - Ein monitorgestütztes Gerät, eines, das auf seiner Einstellungen-Seite auf die Überschreibung mit gebundenem Monitor umgestellt ist, stimmt mit dem Status des daran gebundenen Monitors ab, weil nichts es abfragt. Ohne gebundenen Monitor hat es nie etwas gemeldet und stimmt also gar nicht ab.
 - Ein monitorgestütztes Gerät, dessen Monitor nicht geprüft wird, weil seine Überwachung ausgeschaltet oder er archiviert ist, stimmt ebenfalls nicht ab: Der Status dieses Monitors ist nur das, was seine letzte Prüfung gesehen hat. Das Gerät steht auf **Ausstehend**, mit **Überwachung aus** oder **Monitor archiviert** daneben, bis die Überwachung des Monitors wieder eingeschaltet oder er aus dem Archiv geholt wird.
+- Ein Monitor am Standort stimmt mit seinem eigenen Status ab. Ist er archiviert oder seine Überwachung ausgeschaltet, stimmt er nicht ab: Sein Status ist nur das, was seine letzte Prüfung gesehen hat.
+- Ein Monitor, der nur sagt, ob ein Netzwerkgerät antwortet, stimmt dort nicht ab, wo dieses Gerät zählt, damit ein Ausfall eine Stimme ist. Das sind der an ein Gerät gebundene Monitor, ein Netzwerkgerät-Monitor, der es überwacht, und ein Ping- oder IP-Monitor, der für es hinzugefügt oder angelegt wurde. Ein Monitor eines Ports oder einer Website auf demselben Gerät stimmt für sich selbst ab: Er kann ausgefallen sein, während das Gerät antwortet.
+- Ein Monitor, den ein laufendes Wartungsereignis abdeckt, stimmt nicht ab, bis das Ereignis endet.
 
-Ein Netzwerkgerät-Monitor auf einem sondenabgefragten Gerät ändert nicht, wie das Gerät abstimmt. Ein Monitor mit dem Kriterium „Schnittstelle ausgefallen, also Offline“ würde Offline auf einen Switch stempeln, der jeden Ping beantwortet, und ein dunkler Port würde einen ganzen Standort rot färben, während jede Gerätezeile darunter Up zeigt: Der Standort würde der Liste widersprechen, die er zusammenfasst. Für ein abgefragtes Gerät ist die Abfrage die Quelle seiner Integrität; der Monitor ist dafür da, Vorfälle auszulösen.
+Ein Netzwerkgerät-Monitor auf einem sondenabgefragten Gerät ändert nicht, wie das Gerät abstimmt. Ein Monitor mit dem Kriterium „Schnittstelle ausgefallen, also Offline“ würde Offline auf einen Switch stempeln, der jeden Ping beantwortet, und ein dunkler Port würde einen ganzen Standort rot färben, während jede Gerätezeile darunter Aktiv zeigt: Der Standort würde der Liste widersprechen, die er zusammenfasst. Für ein abgefragtes Gerät ist die Abfrage die Quelle seiner Integrität; der Monitor ist dafür da, Vorfälle auszulösen.
 
 ### Eine Richtlinie wählen
 
@@ -169,7 +203,7 @@ Ein vernünftiger Anfang für einen Franchise-Bestand:
 
 | Ebene | Richtlinie | Warum |
 | --- | --- | --- |
-| Einheit oder Filiale | Schlechtester Status | Ein ausgefallenes Gerät ist ein Standort mit Problemen. |
+| Einheit oder Filiale | Schlechtester Status | Ein ausgefallenes Gerät oder ein ausgefallener Monitor ist ein Standort mit Problemen. |
 | Markt | Anteil, Schwellenwert etwa 50% | Ein Markt, dessen Filialen zur Hälfte ausgefallen sind, ist ausgefallen. |
 | Region | Anteil, Schwellenwert 25% bis 50% | Der Ausfall einer einzelnen Filiale macht die Region Degraded, nicht Offline, und sie wird Offline, wenn etwas Systemisches passiert. |
 
@@ -184,7 +218,7 @@ Jeder Standort hat eine Status-Zeitachse: eine Zeile pro Änderung seines zusamm
 - Zeit, die keine Zeile abdeckt, zählt als verfügbar. Die Zeitachse bekommt erst Zeilen, wenn eine Zusammenfassung gelaufen ist, und fehlende Belege sind kein Ausfall.
 - Eine noch offene Zeile läuft bis zum Ende des gemessenen Fensters.
 
-Degraded ist nicht betriebsbereit und zählt daher ebenfalls als ausgefallen. Unter beiden Richtlinien ist die Verfügbarkeit eines Standorts also der Anteil der Zeit, in der kein berichtendes Gerät darunter ausgefallen war: Die Richtlinie ändert, welchen Status ein Teilausfall zeigt, Degraded oder Offline, nicht ob er zählt.
+Degraded ist nicht betriebsbereit und zählt daher ebenfalls als ausgefallen. Unter beiden Richtlinien ist die Verfügbarkeit eines Standorts also der Anteil der Zeit, in der nichts, was darunter berichtet, ausgefallen war: Die Richtlinie ändert, welchen Status ein Teilausfall zeigt, Degraded oder Offline, nicht ob er zählt.
 
 Ein Standort ganz ohne Zeilen in der Zeitachse zeigt `—` statt 100%: Ein Standort, für den nie eine Zusammenfassung lief, ist nicht überwacht, nicht perfekt.
 
@@ -216,7 +250,7 @@ Die Abdeckung reicht nur nach unten. Ein Fenster an einer Einheit setzt ihre Reg
 | --- | --- |
 | Der Live-Status des Standorts | Unverändert. Eine Einheit, die für geplante Arbeiten aus ist, zeigt auf der Karte und im Baum weiterhin Offline, mit einem Abzeichen „In maintenance“ daneben: Wer darauf schaut, muss wissen, dass sie aus ist. |
 | Die Verfügbarkeit des Standorts | Das Fenster wird sowohl aus der Ausfallzeit als auch aus dem gemessenen Zeitraum genommen. Zwei Stunden Wartung machen den Tag 22 Stunden lang, und nichts innerhalb dieser zwei Stunden zählt in die eine oder andere Richtung. |
-| Die Integritätszusammenfassung seiner Vorfahren | Die Geräte des gewarteten Teilbaums stimmen nicht mehr ab, die Region wird also für einen Providerwechsel, der im Kalender stand, nicht rot. |
+| Die Integritätszusammenfassung seiner Vorfahren | Die Geräte und Monitore des gewarteten Teilbaums stimmen nicht mehr ab, die Region wird also für einen Providerwechsel, der im Kalender stand, nicht rot. |
 | Die Verfügbarkeit seiner Vorfahren | Unberührt, ohne dass etwas zu korrigieren ist, weil der geplante Ausfall ihre Zeitachsen nie erreicht hat. |
 
 Die letzte Zeile ist der Grund, warum Vorfahren über das Zurückhalten von Stimmen behandelt werden statt über das Herausnehmen des Fensters aus ihrer Verfügbarkeit: Es aus dem Zeitraum der Region herauszunehmen, würde auch einen echten Ausfall anderswo in der Region während derselben Stunden löschen.
@@ -225,42 +259,47 @@ Die Verfügbarkeit wird mit dem angegebenen Beginn und Ende des Ereignisses korr
 
 ### Zusammenspiel mit Monitoren
 
-Einen Monitor an dasselbe Ereignis zu hängen, tut weiterhin, was es immer tut: Die aktive Überwachung dieses Monitors pausiert für das Fenster. Die beiden sind unabhängig: Hängen Sie den Standort an, um ihn aus der Zusammenfassung und seiner Verfügbarkeit herauszuhalten, und die Monitore, damit sie nicht mehr warnen.
+Einen Monitor an dasselbe Ereignis zu hängen, tut weiterhin, was es immer tut: Die aktive Überwachung dieses Monitors pausiert für das Fenster, und er stimmt an seinem Standort nicht ab, bis das Ereignis endet. Die beiden sind unabhängig: Hängen Sie den Standort an, um ihn aus der Zusammenfassung und seiner Verfügbarkeit herauszuhalten, und die Monitore, damit sie nicht mehr warnen. Ein Fenster nur am Standort pausiert die Monitore an ihm nicht.
 
 ## Warnungen für einen Standort
 
 Die Karte **Alarmierung** auf der **Einstellungen**-Seite eines Standorts hat **Bei fehlerhaftem Zustand warnen**: Eine Warnung öffnet sich, wenn die Zusammenfassung des Standorts in einen nicht betriebsbereiten Status wechselt, und löst sich selbst auf, wenn sich der Standort erholt. **Warnungsschweregrad** legt ihren Schweregrad fest; leer gelassen ist es der schwerste des Projekts. Den Eigentümern des Standorts auf seiner Seite **Eigentümer** gehört die Warnung.
 
-Sie warnt nur bei der Änderung: Wenn Sie sie für einen Standort einschalten, der schon fehlerhaft ist, wird die nächste Änderung scharfgeschaltet, statt über die Vergangenheit zu warnen. Degraded ist nicht betriebsbereit, ein Standort mit der Anteilsrichtlinie warnt also, sobald eines seiner berichtenden Geräte ausgefallen ist, genau wie ein Standort mit der Richtlinie des schlechtesten Status; die Warnung bleibt offen, ohne eine zweite, während der Standort zwischen Degraded und Offline wechselt, und ihr Titel nennt den Status, den der Standort zuerst erreicht hat.
+Sie warnt nur bei der Änderung: Wenn Sie sie für einen Standort einschalten, der schon fehlerhaft ist, wird die nächste Änderung scharfgeschaltet, statt über die Vergangenheit zu warnen. Degraded ist nicht betriebsbereit, ein Standort mit der Anteilsrichtlinie warnt also, sobald eines seiner berichtenden Geräte oder einer seiner Monitore ausgefallen ist, genau wie ein Standort mit der Richtlinie des schlechtesten Status; die Warnung bleibt offen, ohne eine zweite, während der Standort zwischen Degraded und Offline wechselt, und ihr Titel nennt den Status, den der Standort zuerst erreicht hat.
 
-Wenn an einem Standort nichts mehr einen Status meldet, weil die Abfrage seiner Geräte ausgeschaltet ist, sie keine Sonde haben oder bei den Monitoren dahinter die Überwachung ausgeschaltet ist oder diese archiviert oder gelöscht wurden, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Ein Gerät, das wieder ein Problem meldet, öffnet eine neue Warnung. Wird ein Standort gelöscht, löst sich seine offene Warnung ebenfalls auf.
+Wenn an einem Standort nichts mehr einen Status meldet, weil die Abfrage seiner Geräte ausgeschaltet ist, sie keine Sonde haben, bei den Monitoren am Standort oder hinter seinen Geräten die Überwachung ausgeschaltet ist oder diese archiviert oder gelöscht wurden, oder alles an andere Standorte verschoben wurde, kehrt der Standort zu keinem Status zurück, statt seinen letzten zu behalten, und seine offene Warnung löst sich mit diesem Grund als Ursache auf. Meldet ein Gerät oder ein Monitor wieder ein Problem, öffnet sich eine neue Warnung. Wird ein Standort gelöscht, löst sich seine offene Warnung ebenfalls auf.
 
 ## Fehlerbehebung
 
 :::details Eine Region ist immer rot
-Der Standort nutzt die Richtlinie des schlechtesten Status, ein Offline-Gerät irgendwo darunter macht ihn also offline. Stellen Sie die Region in ihrer Karte **Integritätszusammenfassung** auf **Percentage of devices down** um, mit einem Schwellenwert, der dazu passt, wie viel der Region ausgefallen sein muss, bevor Sie sie ausgefallen nennen.
+Der Standort nutzt die Richtlinie des schlechtesten Status, er ist also offline, sobald irgendwo darunter ein Gerät oder ein Monitor offline ist. Stellen Sie die Region in ihrer Karte **Integritätszusammenfassung** auf **Prozentsatz der Ausfälle** um, mit einem Schwellenwert, der dazu passt, wie viel der Region ausgefallen sein muss, bevor Sie sie ausgefallen nennen.
 :::
 
 :::details Ein Standort zeigt — statt einer Verfügbarkeit
-Für den Standort lief nie eine Zusammenfassung, er hat also keine Zeilen in der Zeitachse: Er ist nicht überwacht, nicht perfekt. Fügen Sie dem Standort oder den Standorten darunter Geräte hinzu, und die nächste Zusammenfassung beginnt seine Zeitachse.
+Für den Standort lief nie eine Zusammenfassung, er hat also keine Zeilen in der Zeitachse: Er ist nicht überwacht, nicht perfekt. Fügen Sie dem Standort oder den Standorten darunter Geräte oder Monitore hinzu, und die nächste Zusammenfassung beginnt seine Zeitachse.
 :::
 
 :::details Ein Gerät zählt nicht für seinen Standort
 Archivierte Geräte und Geräte, die noch nichts gemeldet haben, stimmen nie ab. Ein monitorgestütztes Gerät ohne gebundenen Monitor hat ebenfalls nie etwas gemeldet. Prüfen Sie den Status des Geräts: Ein Gerät mit **Ausstehend** stimmt nach seiner ersten Abfrage ab. Eines mit **Überwachung aus** oder **Monitor archiviert** daneben stimmt wieder ab, sobald die Überwachung seines Monitors wieder eingeschaltet oder er aus dem Archiv geholt ist. Eines mit **Abfrage aus** oder **Keine Sonde** daneben stimmt nach seiner ersten Abfrage wieder ab, sobald seine Abfrage wieder eingeschaltet ist oder es eine Sonde hat.
 :::
 
+:::details Ein Monitor zählt nicht für seinen Standort
+Ein archivierter Monitor, einer mit ausgeschalteter Überwachung und einer, den ein laufendes Wartungsereignis abdeckt, stimmen nicht ab. Ebenso wenig ein Monitor, der nur sagt, ob ein Netzwerkgerät antwortet, wo dieses Gerät selbst zählt: [Was abstimmt](#was-abstimmt) sagt, welche das sind.
+:::
+
 :::details Ein Standort hat keinen Status mehr
-Nichts an dem Standort meldet einen Status: Bei seinen Geräten ist die Abfrage ausgeschaltet oder sie haben keine Sonde, oder bei den Monitoren dahinter ist die Überwachung ausgeschaltet, sie sind archiviert oder wurden gelöscht, daher wurde der letzte Status des Standorts entfernt und seine Warnung aufgelöst. Schalten Sie die Abfrage dieser Geräte wieder ein, weisen Sie ihnen eine Sonde zu, oder schalten Sie die Überwachung dieser Monitore wieder ein oder holen Sie sie aus dem Archiv, dann ergibt sich der Status des Standorts wieder aus seinen Geräten.
+Nichts an dem Standort meldet einen Status: Bei seinen Geräten ist die Abfrage ausgeschaltet oder sie haben keine Sonde, bei den Monitoren an ihm oder hinter seinen Geräten ist die Überwachung ausgeschaltet, sie sind archiviert oder wurden gelöscht, oder alles wurde an andere Standorte verschoben, daher wurde der letzte Status des Standorts entfernt und seine Warnung aufgelöst. Schalten Sie die Abfrage dieser Geräte wieder ein, weisen Sie ihnen eine Sonde zu, oder schalten Sie die Überwachung dieser Monitore wieder ein oder holen Sie sie aus dem Archiv, dann wird der Status des Standorts wieder berechnet.
 :::
 
 :::details Die Warnung eines Standorts hat nicht ausgelöst
-**Bei fehlerhaftem Zustand warnen** löst bei einem Wechsel von einem betriebsbereiten Status in einen anderen aus, ein Standort, der beim Einschalten schon fehlerhaft war, warnt also bei seiner nächsten Änderung, nachdem er sich erholt hat. Prüfen Sie auch, ob seine Geräte abstimmen: Archivierte Geräte, Geräte, die auf ihre erste Abfrage warten, und Geräte, die niemand abfragt, tun es nie, und die Geräte eines Standorts in Wartung stimmen in den Zusammenfassungen darüber nicht ab.
+**Bei fehlerhaftem Zustand warnen** löst bei einem Wechsel von einem betriebsbereiten Status in einen anderen aus, ein Standort, der beim Einschalten schon fehlerhaft war, warnt also bei seiner nächsten Änderung, nachdem er sich erholt hat. Prüfen Sie auch, ob abstimmt, was an ihm ist: Archivierte Geräte und Monitore, Geräte, die auf ihre erste Abfrage warten, Geräte, die niemand abfragt, und Monitore mit ausgeschalteter Überwachung tun es nie, und nichts an einem Standort in Wartung stimmt in den Zusammenfassungen darüber ab.
 :::
 
 ## Nächste Schritte
 
 :::cards
 - [Netzwerkgeräte-Überwachung](/docs/monitor/network-device-monitor): Die Geräte, die zu diesen Standorten gehören, hinzufügen, abfragen und dafür warnen.
+- [Geräte nach Standort in Diagrammen](/docs/monitor/network-device-monitor#geräte-nach-standort-in-diagrammen): Latenz, Paketverlust oder Portverkehr Ihrer Standorte vergleichen.
 - [Netzwerkverkehr](/docs/monitor/network-traffic): Den Verkehr eines Standorts aus den Flow-Datensätzen seiner Geräte sehen.
 - [Inventar](/docs/inventory/overview): Netzwerkgeräte neben jedem anderen Asset, das Sie haben.
 :::

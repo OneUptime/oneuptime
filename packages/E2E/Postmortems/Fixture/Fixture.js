@@ -1,7 +1,8 @@
 /*
  * Offline fixture for the postmortems of every incident: Incidents ->
  * Postmortems (Pages/Incidents/Postmortems), an incident's Postmortem page
- * (Pages/Incidents/View/Postmortem) and Incidents -> Settings -> Postmortem
+ * (Pages/Incidents/View/Postmortem), Incidents -> Action Items
+ * (Pages/Incidents/ActionItems) and Incidents -> Settings -> Postmortem
  * Statuses (Pages/Incidents/Settings/IncidentPostmortemStatuses), each in the
  * Dashboard's own frame beside its real side menu. The pages, their tiles,
  * chips, pills, menus and dialogs are the production ones from this branch;
@@ -13,7 +14,12 @@
  *   - page=tab         an incident's Postmortem page, with incident=1 (a
  *                      written draft, the default), 2 (nothing written yet)
  *                      or 3 (published on the status page)
+ *   - page=items       Incidents -> Action Items
  *   - page=settings    Incidents -> Settings -> Postmortem Statuses
+ *   - items=1          the first two incidents track action items: with and
+ *                      without a priority, an owner, a due date and a link
+ *                      to their ticket, one with a very long address
+ *                      (always so with page=items)
  *   - custom=1         the project added In Review and archived a status of
  *                      its own (Legacy Done), with incidents in each
  *   - empty=1          the project has no incidents yet
@@ -31,6 +37,11 @@
  *   - note=rich        the postmortem written with every kind of block it
  *                      holds - a table, tasks, code, a quote, a link, a
  *                      picture - so its printout shows them all (#13585)
+ *   - note=long        a postmortem of some 22 pages, as a large team signs
+ *                      one off, with threads=<n> open threads on its words
+ *                      (200 by default) and two on the whole of it, and
+ *                      Bob Jones to answer them as the page is read:
+ *                      window.__fixture.bob (#16271)
  *   - theme=dark       dark mode (set before the bundle by server.js)
  *   - collaborator=bob Bob Jones writes the postmortem too: his cursor
  *                      shows, and he types a sentence into it (#12070)
@@ -71,6 +82,7 @@ import { setPageLanguage } from "Common/UI/Utils/PageLanguage";
 import { initReactI18next } from "react-i18next";
 import PostmortemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Postmortems";
 import IncidentPostmortemPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/Postmortem";
+import ActionItemsPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/ActionItems";
 import PostmortemStatusesPage from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/Settings/IncidentPostmortemStatuses";
 import IncidentsSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/SideMenu";
 import IncidentViewSideMenu from "../../../App/FeatureSet/Dashboard/src/Pages/Incidents/View/SideMenu";
@@ -80,6 +92,7 @@ import BaseModel from "Common/Models/DatabaseModels/DatabaseBaseModel/DatabaseBa
 import Incident from "Common/Models/DatabaseModels/Incident";
 import IncidentOwnerTeam from "Common/Models/DatabaseModels/IncidentOwnerTeam";
 import IncidentOwnerUser from "Common/Models/DatabaseModels/IncidentOwnerUser";
+import IncidentPostmortemActionItem from "Common/Models/DatabaseModels/IncidentPostmortemActionItem";
 import IncidentPostmortemStatus from "Common/Models/DatabaseModels/IncidentPostmortemStatus";
 import IncidentPostmortemTemplate from "Common/Models/DatabaseModels/IncidentPostmortemTemplate";
 import IncidentSeverity from "Common/Models/DatabaseModels/IncidentSeverity";
@@ -91,6 +104,7 @@ import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
+import URL from "Common/Types/API/URL";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import IncludesNone from "Common/Types/BaseDatabase/IncludesNone";
 import Search from "Common/Types/BaseDatabase/Search";
@@ -110,6 +124,7 @@ import IncidentInternalNote from "Common/Models/DatabaseModels/IncidentInternalN
 import IncidentPublicNote from "Common/Models/DatabaseModels/IncidentPublicNote";
 import PostmortemVersionKind from "Common/Types/Incident/PostmortemVersionKind";
 import { createLiveDocument } from "./LiveDocument";
+import { writeLongPostmortem } from "./LongPostmortem";
 import { countByGroupOf } from "../../SuiteHelpers/CountByGroupAnswers";
 import Navigation from "Common/UI/Utils/Navigation";
 import ProjectUtil from "Common/UI/Utils/Project";
@@ -122,12 +137,15 @@ const PROJECT_ID = "10000000-0000-4000-8000-0000000000a1";
 const USER_ID = "30000000-0000-4000-8000-0000000000c1";
 
 const params = new URLSearchParams(window.location.search);
-const pageName = ["list", "tab", "settings"].includes(params.get("page"))
+const pageName = ["list", "tab", "items", "settings"].includes(
+  params.get("page"),
+)
   ? params.get("page")
   : "list";
 const role = params.get("role") === "viewer" ? "viewer" : "owner";
 const isEmpty = params.get("empty") === "1";
 const withCustom = params.get("custom") === "1";
+const withActionItems = params.get("items") === "1" || pageName === "items";
 const templateCount = Math.min(
   2,
   Math.max(0, Number(params.get("templates") ?? 2)),
@@ -420,7 +438,17 @@ DETAIL:  The failed archive command was: wal-g wal-push /var/lib/postgresql/16/m
 - [ ] Automate WAL archiving to object storage.
 - [ ] Page the on-call engineer, not a channel, for disk alerts.`;
 
-const NOTE = params.get("note") === "rich" ? RICH_NOTE : PLAIN_NOTE;
+// note=long: the postmortem, and the threads on its words (LongPostmortem.js).
+const LONG_POSTMORTEM =
+  params.get("note") === "long"
+    ? writeLongPostmortem(Math.max(0, Number(params.get("threads") ?? 200)))
+    : null;
+
+const NOTE = LONG_POSTMORTEM
+  ? LONG_POSTMORTEM.markdown
+  : params.get("note") === "rich"
+    ? RICH_NOTE
+    : PLAIN_NOTE;
 
 function incident(number, fields) {
   const postmortemStatus = statusNumbered(fields.statusNumber);
@@ -623,40 +651,104 @@ function comment(fields) {
   });
 }
 
-const COMMENTS = INCIDENTS.length
-  ? [
-      comment({
-        _id: THREAD_ON_WORDS,
-        by: USERS[1],
-        note: "Do we know why the 95% disk alert did not page anyone?",
-        quotedText: "ran out of disk space",
-        createdAt: new Date("2026-10-21T10:02:00Z"),
-      }),
-      comment({
-        _id: "e0000000-0000-4000-8000-000000000011",
-        by: USERS[0],
-        threadId: new ObjectID(THREAD_ON_WORDS),
-        note: "@Bob Jones it went to the old #db-alerts channel. I added an action item to move it.",
-        mentionedUserIds: [USERS[1]._id],
-        createdAt: new Date("2026-10-21T10:09:00Z"),
-      }),
-      comment({
-        _id: THREAD_ON_ALL,
-        by: USERS[1],
-        note: "Can we add the disk usage graph from the hour before?",
-        createdAt: new Date("2026-10-21T10:15:00Z"),
-      }),
-      comment({
-        _id: THREAD_RESOLVED,
-        by: USERS[1],
-        note: "Typo in the summary: Postgres, not Postgress.",
-        isResolved: true,
-        resolvedAt: new Date("2026-10-21T09:40:00Z"),
-        resolvedByUser: USERS[0],
-        createdAt: new Date("2026-10-21T09:30:00Z"),
-      }),
-    ]
-  : [];
+// The id of the thread numbered `number` of a long postmortem, and of its replies.
+const longThreadId = (number, reply = 0) => {
+  return `e2000000-0000-4000-8${String(reply).padStart(3, "0")}-${String(number).padStart(12, "0")}`;
+};
+
+/*
+ * A long postmortem's discussion: a thread on each of its words, some with
+ * replies, written by one and answered by the other - then two on the whole
+ * postmortem, and one resolved.
+ */
+const longDiscussion = () => {
+  const at = (minutes) => {
+    return new Date(Date.UTC(2026, 9, 21, 8, minutes));
+  };
+
+  return [
+    ...LONG_POSTMORTEM.threads.flatMap((thread, index) => {
+      const number = index + 1;
+
+      return [
+        comment({
+          _id: longThreadId(number),
+          by: USERS[index % 2],
+          note: thread.note,
+          quotedText: thread.words || undefined,
+          createdAt: at(number),
+        }),
+        ...thread.replies.map((reply, replyIndex) => {
+          return comment({
+            _id: longThreadId(number, replyIndex + 1),
+            by: USERS[(index + replyIndex + 1) % 2],
+            threadId: new ObjectID(longThreadId(number)),
+            note: reply,
+            createdAt: at(number + replyIndex + 1),
+          });
+        }),
+      ];
+    }),
+    comment({
+      _id: THREAD_ON_ALL,
+      by: USERS[1],
+      note: "Can we add the disk usage graph from the hour before?",
+      createdAt: at(400),
+    }),
+    comment({
+      _id: "e0000000-0000-4000-8000-000000000004",
+      by: USERS[0],
+      note: "Ready for sign-off once the open threads are answered.",
+      createdAt: at(410),
+    }),
+    comment({
+      _id: THREAD_RESOLVED,
+      by: USERS[1],
+      note: "Typo in the summary: Postgres, not Postgress.",
+      isResolved: true,
+      resolvedAt: at(60),
+      resolvedByUser: USERS[0],
+      createdAt: at(30),
+    }),
+  ];
+};
+
+const COMMENTS = LONG_POSTMORTEM
+  ? longDiscussion()
+  : INCIDENTS.length
+    ? [
+        comment({
+          _id: THREAD_ON_WORDS,
+          by: USERS[1],
+          note: "Do we know why the 95% disk alert did not page anyone?",
+          quotedText: "ran out of disk space",
+          createdAt: new Date("2026-10-21T10:02:00Z"),
+        }),
+        comment({
+          _id: "e0000000-0000-4000-8000-000000000011",
+          by: USERS[0],
+          threadId: new ObjectID(THREAD_ON_WORDS),
+          note: "@Bob Jones it went to the old #db-alerts channel. I added an action item to move it.",
+          mentionedUserIds: [USERS[1]._id],
+          createdAt: new Date("2026-10-21T10:09:00Z"),
+        }),
+        comment({
+          _id: THREAD_ON_ALL,
+          by: USERS[1],
+          note: "Can we add the disk usage graph from the hour before?",
+          createdAt: new Date("2026-10-21T10:15:00Z"),
+        }),
+        comment({
+          _id: THREAD_RESOLVED,
+          by: USERS[1],
+          note: "Typo in the summary: Postgres, not Postgress.",
+          isResolved: true,
+          resolvedAt: new Date("2026-10-21T09:40:00Z"),
+          resolvedByUser: USERS[0],
+          createdAt: new Date("2026-10-21T09:30:00Z"),
+        }),
+      ]
+    : [];
 
 function version(number, fields) {
   return record(IncidentPostmortemVersion, {
@@ -691,6 +783,83 @@ const VERSIONS = INCIDENTS.length
       }),
     ]
   : [];
+
+/*
+ * What two of the postmortems said would be done (items=1). The days are
+ * counted from today, so one is always overdue and the others are not.
+ */
+const dayFromToday = (days) => {
+  const day = new Date();
+  day.setHours(0, 0, 0, 0);
+  day.setDate(day.getDate() + days);
+  return day;
+};
+
+function actionItem(number, fields) {
+  const { incident: about, owner, closedBy, link, ...rest } = fields;
+
+  return record(IncidentPostmortemActionItem, {
+    _id: `f1000000-0000-4000-8000-00000000000${number}`,
+    projectId: new ObjectID(PROJECT_ID),
+    incidentId: new ObjectID(about._id),
+    incident: about,
+    status: "Open",
+    createdAt: new Date(Date.UTC(2026, 9, 21, 10, number)),
+    ...(owner
+      ? { ownerUserId: new ObjectID(owner._id), ownerUser: owner }
+      : {}),
+    ...(closedBy
+      ? {
+          closedAt: dayFromToday(-1),
+          closedByUserId: new ObjectID(closedBy._id),
+          closedByUser: closedBy,
+        }
+      : {}),
+    ...(link ? { link: URL.fromString(link) } : {}),
+    ...rest,
+  });
+}
+
+const ACTION_ITEMS =
+  withActionItems && INCIDENTS.length
+    ? [
+        actionItem(1, {
+          incident: INCIDENTS[0],
+          title: "Alert at 80% disk usage instead of 95%",
+          status: "Done",
+          closedBy: USERS[0],
+          owner: USERS[0],
+          priority: "Medium",
+        }),
+        actionItem(2, {
+          incident: INCIDENTS[0],
+          title: "Automate WAL archiving to object storage",
+          owner: USERS[1],
+          priority: "High",
+          dueDate: dayFromToday(12),
+          link: "https://acme.atlassian.net/browse/OPS-1234",
+        }),
+        actionItem(3, {
+          incident: INCIDENTS[0],
+          title:
+            "Page the on-call engineer of the team that owns the database, and not a channel nobody watches at night, when a primary's disk fills up",
+          priority: "Low",
+          dueDate: dayFromToday(-3),
+          link: "https://acme.service-now.com/now/nav/ui/classic/params/target/problem_task.do%3Fsys_id%3D9d385017c611228701d22104cc95c371%26sysparm_view%3Dincident_follow_up",
+        }),
+        actionItem(4, {
+          incident: INCIDENTS[0],
+          title: "Write down how to grow a primary's disk",
+        }),
+        actionItem(5, {
+          incident: INCIDENTS[1],
+          title: "Retry webhooks from a queue of their own",
+          owner: USERS[0],
+          priority: "High",
+          link: "https://github.com/acme/payments/issues/482",
+        }),
+      ]
+    : [];
 
 const TEMPLATES = [
   record(IncidentPostmortemTemplate, {
@@ -730,6 +899,7 @@ const TABLES = {
   Incident: INCIDENTS,
   IncidentOwnerUser: OWNER_USERS,
   IncidentOwnerTeam: OWNER_TEAMS,
+  IncidentPostmortemActionItem: ACTION_ITEMS,
   IncidentPostmortemTemplate: TEMPLATES,
   IncidentStateTimeline: STATE_TIMELINES,
   IncidentInternalNote: INTERNAL_NOTES,
@@ -780,6 +950,17 @@ function sorted(items, sort) {
   return [...items].sort((first, second) => {
     const a = first[column];
     const b = second[column];
+
+    // A priority by how much it matters, not by its letters.
+    if (column === "priority") {
+      const words = [undefined, "Low", "Medium", "High"];
+      return (words.indexOf(a) - words.indexOf(b)) * sign;
+    }
+
+    // A date nobody set: last, going up.
+    if (column === "dueDate" && Boolean(a) !== Boolean(b)) {
+      return (a ? -1 : 1) * sign;
+    }
 
     if (typeof a === "number" && typeof b === "number") {
       return (a - b) * sign;
@@ -924,6 +1105,13 @@ ModelAPI.updateById = async (options) => {
     }
   }
 
+  // An action item changed: kept, an emptied field as none.
+  if (item && name === "IncidentPostmortemActionItem") {
+    for (const [key, value] of Object.entries(options.data)) {
+      item[key] = value ?? undefined;
+    }
+  }
+
   if (item && options.data && options.data.postmortemStatusId) {
     const target = STATUSES.find(
       (candidate) =>
@@ -1037,20 +1225,84 @@ const live = INCIDENTS.length
             ? NOTE
             : "",
       threads:
-        Math.max(1, Number(params.get("incident") || 1)) === 1
-          ? [{ words: "ran out of disk space", threadId: THREAD_ON_WORDS }]
-          : [],
+        Math.max(1, Number(params.get("incident") || 1)) !== 1
+          ? []
+          : LONG_POSTMORTEM
+            ? LONG_POSTMORTEM.threads
+                .map((thread, index) => {
+                  return {
+                    words: thread.words,
+                    threadId: longThreadId(index + 1),
+                  };
+                })
+                .filter((thread) => {
+                  return Boolean(thread.words);
+                })
+            : [{ words: "ran out of disk space", threadId: THREAD_ON_WORDS }],
       canEdit: liveMode !== "readonly" && role !== "viewer",
       refusal: liveMode === "refused" ? "NotAuthorized" : null,
     })
   : null;
 
+/*
+ * Nothing arrives live but the postmortem itself - and, on a long one, what
+ * Bob Jones does in its discussion meanwhile: the page is told of it as the
+ * server's realtime event tells it, and reads the comments again.
+ */
+const commentListeners = new Set();
+
+const tellOfComments = () => {
+  for (const listener of [...commentListeners]) {
+    listener();
+  }
+};
+
 Realtime.isStarted = () => {
-  return false;
+  return Boolean(LONG_POSTMORTEM);
 };
-Realtime.listenToModelEvent = () => {
-  return () => {};
+Realtime.listenToModelEvent = (options, listener) => {
+  if (options.modelType !== IncidentPostmortemComment) {
+    return () => {};
+  }
+
+  commentListeners.add(listener);
+
+  return () => {
+    commentListeners.delete(listener);
+  };
 };
+
+if (LONG_POSTMORTEM) {
+  window.__fixture.bob = {
+    // Threads by their number, as they come in the postmortem.
+    replies: (number, note) => {
+      COMMENTS.push(
+        comment({
+          _id: longThreadId(number, 900),
+          by: USERS[1],
+          threadId: new ObjectID(longThreadId(number)),
+          note: note,
+          createdAt: new Date(),
+        }),
+      );
+      tellOfComments();
+    },
+    resolves: (number) => {
+      const root = COMMENTS.find((item) => {
+        return idOf(item._id) === longThreadId(number);
+      });
+      root.isResolved = true;
+      root.resolvedAt = new Date();
+      root.resolvedByUser = USERS[1];
+      tellOfComments();
+    },
+    // Paragraphs of his, all at once at the top of the postmortem.
+    pastes: (paragraphs) => {
+      live.pasteAtTop(paragraphs);
+    },
+  };
+}
+
 Realtime.openPostmortemDocument = (options) => {
   return live.open(options.handlers);
 };
@@ -1122,6 +1374,11 @@ function Shell(props) {
   Navigation.setParams(useParams());
   const { id } = useParams();
   const route = Navigation.getCurrentRoute();
+  const ListedPage = {
+    list: PostmortemsPage,
+    items: ActionItemsPage,
+    settings: PostmortemStatusesPage,
+  }[props.kind];
 
   if (props.kind === "tab") {
     return (
@@ -1145,19 +1402,11 @@ function Shell(props) {
       sideMenu={<IncidentsSideMenu project={project} />}
       breadcrumbLinks={[]}
     >
-      {props.kind === "settings" ? (
-        <PostmortemStatusesPage
-          pageRoute={route}
-          currentProject={project}
-          hasPaymentMethod={true}
-        />
-      ) : (
-        <PostmortemsPage
-          pageRoute={route}
-          currentProject={project}
-          hasPaymentMethod={true}
-        />
-      )}
+      <ListedPage
+        pageRoute={route}
+        currentProject={project}
+        hasPaymentMethod={true}
+      />
     </Page>
   );
 }
@@ -1171,6 +1420,7 @@ const tabIncident =
 
 const target = {
   list: `/dashboard/${PROJECT_ID}/incidents/postmortems`,
+  items: `/dashboard/${PROJECT_ID}/incidents/action-items`,
   settings: `/dashboard/${PROJECT_ID}/incidents/settings/postmortem-statuses`,
   tab: `/dashboard/${PROJECT_ID}/incidents/${
     tabIncident ? tabIncident._id : "b0000000-0000-4000-8000-000000000101"
@@ -1186,6 +1436,10 @@ const routes = (
     <PageRoute
       path="/dashboard/:projectId/incidents/postmortems"
       element={<Shell kind="list" />}
+    />
+    <PageRoute
+      path="/dashboard/:projectId/incidents/action-items"
+      element={<Shell kind="items" />}
     />
     <PageRoute
       path="/dashboard/:projectId/incidents/settings/postmortem-statuses"

@@ -33,16 +33,16 @@ Een privépagina antwoordt een browser die zich erbij heeft aangemeld of haar me
 
 Een geldig gevormd ID waar geen statuspagina bij hoort, volgt hetzelfde pad als een privépagina en krijgt `401`. Antwoordt een publieke pagina met `401`, controleer dan het ID.
 
-### Reading a private status page with an API key
+### Een privéstatuspagina lezen met een API-sleutel
 
-Server-side integrations and backend proxies can read a private status page by sending a project API key in the `ApiKey` header. The key must belong to the status page's project and have permission to read status pages (such as **Status Page Viewer**, **Viewer**, **Project Member**, **Project Admin**, **Project Owner**, or **Read Project Status Page**), including any label-scoped allow or block rules on the key. See [OneUptime API Reference](/docs/api-reference/api-reference).
+Integraties aan de serverkant en backend-proxy's kunnen een privéstatuspagina lezen door een project-API-sleutel in de `ApiKey`-header mee te sturen. De sleutel moet bij het project van de statuspagina horen en statuspagina's mogen lezen (bijvoorbeeld met **Statuspaginakijker**, **Kijker**, **Projectlid**, **Projectbeheerder**, **Projecteigenaar** of **Read Project Status Page**). Ook regels op de sleutel die per label iets toestaan of blokkeren, gelden daarbij. Zie [OneUptime API-referentie](/docs/api-reference/api-reference).
 
 ```bash
 curl -H "ApiKey: $ONEUPTIME_API_KEY" \
   https://oneuptime.com/status-page-api/summary/YOUR_STATUS_PAGE_ID
 ```
 
-Keep your API key on the server and never embed a project API key in client-side browser code. Private status page responses always carry `Cache-Control: no-store`.
+Houd je API-sleutel op de server en zet een project-API-sleutel nooit in code die in de browser draait. Antwoorden van een privéstatuspagina dragen altijd `Cache-Control: no-store`.
 
 ## Voordat je begint
 
@@ -79,17 +79,17 @@ De endpoints volgen de eigen instellingen van de pagina, in de kaart **Wat uw st
 - Elke lijst reikt zo ver terug als haar instelling **De laatste … dagen weergeven** (standaard 14). De incidentenlijst bevat daarnaast elk incident dat nog niet is opgelost, de episodelijst elke episode die nog niet is opgelost, en de lijst met gepland onderhoud elke gebeurtenis die nog moet komen of loopt.
 - Op ID wordt een incident, episode, gebeurtenis of aankondiging teruggegeven hoe oud die ook is, zodat een link naar een ouder exemplaar blijft werken. Een exemplaar dat de pagina helemaal niet toont, zoals een incident op een monitor die niet op de pagina staat, komt terug als lege lijst, net als een episode die privé is of op statuspagina's is verborgen. Een episode waarvan geen enkel incident op de pagina staat, krijgt `404`.
 
-**Welke incidenten een pagina teruggeeft.** Het incidentenendpoint geeft de incidenten op de monitors van de pagina terug, min de incidenten die tot andere statuspagina's zijn beperkt, en min elk incident dat niet tot deze pagina is beperkt als de pagina alleen incidenten toont die tot haar zijn beperkt (zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience)). Tot welke pagina's een incident is beperkt, staat nooit in het antwoord.
+**Welke incidenten een pagina teruggeeft.** Het incidentenendpoint geeft de incidenten op de monitoren van de pagina terug, min de incidenten die tot andere statuspagina's zijn beperkt, en min elk incident dat niet tot deze pagina is beperkt als de pagina alleen incidenten toont die tot haar zijn beperkt (zie [Eén statuspagina per doelgroep](/docs/status-pages/one-status-page-per-audience)). Tot welke pagina's een incident is beperkt, staat nooit in het antwoord.
 
-**Hoe een pagina haar incidenten indeelt.** Het overzicht en de lijsten met incidenten en episodes noemen de modus van de pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, of `None` in het overzicht van een pagina die incidenten noch episodes toont. Zolang de pagina zowel incidenten als episodes toont en **Gerelateerde incidenten bij episodes weergeven** aanstaat, bevat elke episode in `episodes` en `activeEpisodes` ook `incidents`: haar incidenten die de pagina toont, de nieuwste eerst, elk met zijn `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` en `monitors`. Een incident dat op ID wordt opgevraagd, bevat dan `partOfEpisodes`: elke episode waar het deel van uitmaakt, met haar `_id` en `title`. Wanneer de pagina per episode groepeert, met **Incidenten gegroepeerd per episode weergeven** aan, tekent ze een episode als één kaart en laat ze de incidenten van die episode weg uit de incidentkaarten, en blijft een episode zonder incidenten die de pagina toont buiten de lijsten; `incidents` en `activeIncidents` bevatten nog altijd elk incident dat de pagina toont, zodat een lezer die episodes negeert er geen mist. Overal waar een incident of een episode `monitors` noemt, zijn dat alleen de monitors van de pagina zelf. Wanneer **Gerelateerde incidenten bij episodes weergeven** uit staat, wordt `incidents` weggelaten (er worden geen afzonderlijke incidenttitels bij de episode meegestuurd); zolang **Incidenten gegroepeerd per episode weergeven** aan staat, bevat elke episode in plaats daarvan `incidentIds`, zodat lezers die incidenten nog steeds in de episodekaart kunnen samenvoegen.
+**Hoe een pagina haar incidenten indeelt.** Het overzicht en de lijsten met incidenten en episodes noemen de modus van de pagina in `incidentListMode`: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly`, of `None` in het overzicht van een pagina die incidenten noch episodes toont. Zolang de pagina zowel incidenten als episodes toont en **Gerelateerde incidenten bij episodes weergeven** aanstaat, bevat elke episode in `episodes` en `activeEpisodes` ook `incidents`: haar incidenten die de pagina toont, de nieuwste eerst, elk met zijn `_id`, `title`, `declaredAt`, `incidentSeverity`, `currentIncidentState` en `monitors`. Een incident dat op ID wordt opgevraagd, bevat dan `partOfEpisodes`: elke episode waar het deel van uitmaakt, met haar `_id` en `title`. Wanneer de pagina per episode groepeert, met **Incidenten gegroepeerd per episode weergeven** aan, tekent ze een episode als één kaart en laat ze de incidenten van die episode weg uit de incidentkaarten, en blijft een episode zonder incidenten die de pagina toont buiten de lijsten; `incidents` en `activeIncidents` bevatten nog altijd elk incident dat de pagina toont, zodat een lezer die episodes negeert er geen mist. Overal waar een incident of een episode `monitors` noemt, zijn dat alleen de monitoren van de pagina zelf. Wanneer **Gerelateerde incidenten bij episodes weergeven** uit staat, wordt `incidents` weggelaten (er worden geen afzonderlijke incidenttitels bij de episode meegestuurd); zolang **Incidenten gegroepeerd per episode weergeven** aan staat, bevat elke episode in plaats daarvan `incidentIds`, zodat lezers die incidenten nog steeds in de episodekaart kunnen samenvoegen.
 
 ## Het overzicht lezen
 
 Het overzicht is één request voor de hele pagina. Het zijn dezelfde gegevens die de statuspagina tekent, en ze zijn hooguit 15 seconden oud.
 
-De dagen van de beschikbaarheidsbalken zijn UTC-dagen, tenzij u een tijdzone noemt: voeg `?timezone=Asia/Shanghai` toe aan een `GET`, of stuur `{"timezone": "Asia/Shanghai"}` als body van een `POST`, en `uptimeDailyAggregate` en `monitorGroupUptimeDailyAggregate` worden in de dagen van die zone verdeeld, zoals de statuspagina het voor elke bezoeker vraagt. Een zone die de server niet kent, is UTC, en beide zeggen in hun `timezone` in welke zone ze zijn verdeeld.
+De dagen van de beschikbaarheidsbalken zijn UTC-dagen, tenzij u een tijdzone noemt: voeg `?timezone=Asia/Shanghai` toe aan een `GET`, of stuur `{"timezone": "Asia/Shanghai"}` als body van een `POST`, en `uptimeDailyAggregate` en `monitorGroupUptimeDailyAggregate` worden in de dagen van die zone verdeeld, zoals de statuspagina het voor elke bezoeker vraagt. Een zone die de server niet kent, is UTC, en beide zeggen in hun `timezone` in welke zone ze zijn verdeeld. Op een pagina met [servicetijden](/docs/status-pages/resources-and-groups#uptimepercentages-en-geschiedenisgrafieken) zijn het altijd de dagen in de tijdzone van de servicetijden.
 
-`monitorStatusTimelines` bevat de statuswijzigingen van de monitors van de pagina over de periode van de beschikbaarheidsbalken, de nieuwste eerst, hooguit 10.000: op een pagina waarvan de monitors flapperen het grootste deel van het antwoord. De statuspagina tekent er niets uit en vraagt het overzicht zonder ze op, en dat kunt u ook: voeg `?monitorStatusTimelines=false` toe aan een `GET`, of stuur `{"monitorStatusTimelines": false}` als body van een `POST`. De balken en beschikbaarheidspercentages worden gelezen uit `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` en `monitorGroupMergedDowntime`, die de server uit elke statuswijziging meet.
+`monitorStatusTimelines` bevat de statuswijzigingen van de monitoren van de pagina over de periode van de beschikbaarheidsbalken, de nieuwste eerst, hooguit 10.000: op een pagina waarvan de monitoren flapperen het grootste deel van het antwoord. De statuspagina tekent er niets uit en vraagt het overzicht zonder ze op, en dat kunt u ook: voeg `?monitorStatusTimelines=false` toe aan een `GET`, of stuur `{"monitorStatusTimelines": false}` als body van een `POST`. De balken en beschikbaarheidspercentages worden gelezen uit `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate` en `monitorGroupMergedDowntime`, die de server uit elke statuswijziging meet.
 
 :::tabs
 @tab curl
@@ -128,7 +128,7 @@ print((overview.get("overallStatus") or {}).get("name"))  # Operational
 ```
 :::
 
-De algemene status is de slechtste huidige status van de monitors en monitorgroepen op de pagina, die met de hoogste prioriteit. Resources die de pagina als **Niet bewaakt** toont, vermeld in `notMonitoredResourceIds`, tellen niet mee. Een monitorstatus ziet er zo uit:
+De algemene status is de slechtste huidige status van de monitoren en monitorgroepen op de pagina, die met de hoogste prioriteit. Resources die de pagina als **Niet bewaakt** toont, vermeld in `notMonitoredResourceIds`, tellen niet mee. Een monitorstatus ziet er zo uit:
 
 ```json
 {
@@ -145,22 +145,22 @@ De algemene status is de slechtste huidige status van de monitors en monitorgroe
 | Sleutel | Wat erin staat |
 | --- | ------------- |
 | `overallStatus` | De algemene status van de pagina, een monitorstatus zoals hierboven. Een pagina waar niets op staat, krijgt de status van het project met de laagste prioriteit, en een pagina die al haar resources als **Niet bewaakt** toont, krijgt `null`. |
-| `statusPage` | De publieke instellingen van de pagina: titel, beschrijving, branding en wat ze toont. |
+| `statusPage` | De publieke instellingen van de pagina: titel, beschrijving, branding en wat ze toont. Op een pagina met [servicetijden](/docs/status-pages/resources-and-groups#uptimepercentages-en-geschiedenisgrafieken) ook `serviceHours` en `serviceHoursTimezone`, en `serviceHoursExceptHolidays` wanneer feestdagen worden weggelaten. |
 | `statusPageResources` | Elke resource: weergavenaam, beschrijving, groep, monitor of monitorgroep, en weergaveopties. |
 | `resourceGroups` | De groepen, met `parentStatusPageGroupId` voor geneste groepen. |
 | `monitorStatuses` | Elke monitorstatus van het project, van de laagste prioriteit naar de hoogste. |
-| `monitorGroupCurrentStatuses`, `monitorsInGroup` | De huidige status van elke monitorgroep op de pagina, en de monitors erin. |
-| `notMonitoredResourceIds` | De ID's van de resources die de pagina als **Niet bewaakt** toont: een monitor waarvan de bewaking uit staat, of een monitorgroep waarvan alle monitors die uit hebben staan. De lijst bevat ook de resources in `notMonitoredYetResourceIds`. Ze bepalen geen status, en zo'n groep heeft geen vermelding in `monitorGroupCurrentStatuses`. |
+| `monitorGroupCurrentStatuses`, `monitorsInGroup` | De huidige status van elke monitorgroep op de pagina, en de monitoren erin. |
+| `notMonitoredResourceIds` | De ID's van de resources die de pagina als **Niet bewaakt** toont: een monitor waarvan de bewaking uit staat, of een monitorgroep waarvan alle monitoren die uit hebben staan. De lijst bevat ook de resources in `notMonitoredYetResourceIds`. Ze bepalen geen status, en zo'n groep heeft geen vermelding in `monitorGroupCurrentStatuses`. |
 | `notMonitoredYetResourceIds` | De ID's van de resources die de pagina als **Nog niet bewaakt** toont: een monitor die nog door niets is gecontroleerd en nog in de operationele status staat waarin elke monitor begint, of een monitorgroep waarvan nog geen enkele monitor is gecontroleerd. |
-| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Waaruit de beschikbaarheidsbalken worden getekend, en de kleurregels voor de balken van de pagina. |
-| `monitorStatusTimelines` | De statuswijzigingen van de monitors van de pagina over de periode van de beschikbaarheidsbalken, de nieuwste eerst, hooguit 10.000. Weggelaten als u het overzicht zonder ze opvraagt. |
+| `uptimeDailyAggregate`, `monitorGroupUptimeDailyAggregate`, `monitorGroupMergedDowntime`, `statusPageHistoryChartBarColorRules` | Waaruit de beschikbaarheidsbalken worden getekend, en de kleurregels voor de balken van de pagina. Op een pagina met servicetijden zegt elke dag in `serviceSeconds` hoeveel van zijn seconden ze beslaan: `0` op een gesloten dag. |
+| `monitorStatusTimelines` | De statuswijzigingen van de monitoren van de pagina over de periode van de beschikbaarheidsbalken, de nieuwste eerst, hooguit 10.000. Weggelaten als u het overzicht zonder ze opvraagt. |
 | `activeIncidents`, `incidentPublicNotes`, `incidentStateTimelines`, `incidentStates` | De onopgeloste incidenten die de pagina toont, hun publieke notities en statuswijzigingen, en de incidentstatussen van het project. |
 | `timelineIncidents` | De incidenten in het venster van de beschikbaarheidsbalken, opgeloste incidenten inbegrepen, voor de tooltips van de balken. |
 | `timelineEpisodes` | Op een pagina die episodes toont maar geen incidenten — of een pagina die incidenten per episode groepeert terwijl **Gerelateerde incidenten bij episodes weergeven** uit staat — wat de tooltips en dagdialogen van de uptimebalken in plaats van die gegroepeerde incidenten tonen: elke episode achter een incident in het venster van de balken, met alleen `declaredAt` en de `monitors` van de pagina voor elk van de incidenten die de pagina zelfstandig zou tonen. Leeg op elke andere pagina. |
-| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Hetzelfde voor incidentepisodes. Elke episode bevat `monitors`, de monitors van de pagina waar de getoonde incidenten op zitten, en zolang de pagina ook incidenten toont, `incidents` (of `incidentIds` wanneer gegroepeerd met **Gerelateerde incidenten bij episodes weergeven** uit). |
+| `activeEpisodes`, `episodePublicNotes`, `episodeStateTimelines` | Hetzelfde voor incidentepisodes. Elke episode bevat `monitors`, de monitoren van de pagina waar de getoonde incidenten op zitten, en zolang de pagina ook incidenten toont, `incidents` (of `incidentIds` wanneer gegroepeerd met **Gerelateerde incidenten bij episodes weergeven** uit). |
 | `incidentListMode` | Hoe de pagina haar incidenten en episodes indeelt: `GroupedByEpisode`, `Separate`, `IncidentsOnly`, `EpisodesOnly` of `None`. |
 | `scheduledMaintenanceEvents`, `scheduledMaintenanceEventsPublicNotes`, `scheduledMaintenanceStateTimelines`, `scheduledMaintenanceStates` | De onderhoudsgebeurtenissen die nog moeten komen of lopen, hun publieke notities en statuswijzigingen. |
-| `timelineScheduledMaintenanceEvents` | De onderhoudsgebeurtenissen in het venster van de beschikbaarheidsbalken die zijn begonnen, of ze nu lopen of voorbij zijn, voor de tooltips van de balken en het dialoogvenster van elke dag: de gebeurtenissen die de pagina toont en die een van haar monitors bevatten, elk met alleen de monitors van de pagina. |
+| `timelineScheduledMaintenanceEvents` | De onderhoudsgebeurtenissen in het venster van de beschikbaarheidsbalken die zijn begonnen, of ze nu lopen of voorbij zijn, voor de tooltips van de balken en het dialoogvenster van elke dag: de gebeurtenissen die de pagina toont en die een van haar monitoren bevatten, elk met alleen de monitoren van de pagina. |
 | `activeAnnouncements` | De aankondigingen die nu worden getoond: begonnen en nog niet afgelopen. |
 
 ## De samenvatting lezen
@@ -216,7 +216,7 @@ Het antwoord:
 | `activeIncidents` | De onopgeloste incidenten die de pagina toont, elk met de `affectedResourceIds` van de resources die het raakt. Op een pagina die episodes toont maar geen incidenten, zijn het haar actieve episodes, die haar overzicht als actieve incidenten vermeldt. |
 | `ongoingScheduledMaintenance`, `upcomingScheduledMaintenance` | De onderhoudsgebeurtenissen die lopen of nog komen, elk met haar `affectedResourceIds`. |
 
-De `currentStatus` van een resource is `null` als de pagina die niet toont, en als `isMonitored` `false` is: niets controleert de resource, omdat de bewaking van haar monitor uit staat of elke monitor van haar monitorgroep die uit heeft staan, dus toont de pagina haar als **Niet bewaakt**, of niets heeft haar nog gecontroleerd, dus toont de pagina haar als **Nog niet bewaakt**. `isUnderMaintenance` is `true` zolang een lopende gebeurtenis een van de monitors van de resource noemt, of een monitor in de monitorgroep ervan, in welke status die monitors ook staan.
+De `currentStatus` van een resource is `null` als de pagina die niet toont, en als `isMonitored` `false` is: niets controleert de resource, omdat de bewaking van haar monitor uit staat of elke monitor van haar monitorgroep die uit heeft staan, dus toont de pagina haar als **Niet bewaakt**, of niets heeft haar nog gecontroleerd, dus toont de pagina haar als **Nog niet bewaakt**. `isUnderMaintenance` is `true` zolang een lopende gebeurtenis een van de monitoren van de resource noemt, of een monitor in de monitorgroep ervan, in welke status die monitoren ook staan.
 
 ## Beschikbaarheid over een periode
 
@@ -353,7 +353,7 @@ Het antwoord:
 | `currentStatus` | `null` als de resource of groep haar huidige status niet toont. |
 | `isMonitored` | `false` als de pagina de resource als **Niet bewaakt** toont, en voor een groep als dat geldt voor elke resource eronder. Haar `currentStatus` is dan `null`. |
 
-Tijd telt als downtime wanneer de monitorstatus een van de statussen onder **Telt als downtime** van de pagina is.
+Tijd telt als downtime wanneer de monitorstatus een van de statussen onder **Telt als downtime** van de pagina is. Op een pagina met servicetijden telt alleen de tijd daarbinnen, en het antwoord noemt ze met dezelfde sleutels als `statusPage` in het overzicht.
 
 ## Incidenten, episodes, onderhoud en aankondigingen
 
@@ -420,10 +420,10 @@ Een fout antwoordt met een statuscode en JSON-inhoud die de reden noemt:
 | ------ | ---- |
 | `400` | Het request vraagt om iets wat de pagina niet toont, zoals een uitgeschakelde lijst, de beschikbaarheidsperiode is langer dan 90 dagen of eindigt voordat ze begint, of de `ApiKey`-header is ongeldig, verlopen of uitgeschakeld. |
 | `401` | De pagina is privé, en het request heeft geen aangemelde sessie, wachtwoord of `ApiKey`-header ervoor. Ook een geldig gevormd ID waar geen statuspagina bij hoort, krijgt `401`. |
-| `402` | The `ApiKey` header belongs to a project whose plan does not include API keys. |
+| `402` | De `ApiKey`-header hoort bij een project waarvan het abonnement geen API-sleutels omvat. |
 | `403` | De IP-toegangslijst van de pagina bevat het adres van de aanroeper niet. |
 | `404` | Het ID is niet geldig gevormd, geen geverifieerd eigen domein komt overeen, de pagina is gearchiveerd of de `ApiKey`-header behoort tot een ander project. Ook een episode waarvan geen enkel incident op de pagina staat, krijgt `404`. |
-| `422` | The `ApiKey` header belongs to the page's project, but does not have permission to read this status page (or is excluded by label-scoped permissions or a block rule). |
+| `422` | De `ApiKey`-header hoort bij het project van de pagina, maar heeft geen toestemming om deze statuspagina te lezen (of is uitgesloten door tot labels beperkte machtigingen of een blokkeerregel). |
 
 ## Andere manieren om een statuspagina te lezen
 

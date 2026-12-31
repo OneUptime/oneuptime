@@ -14,16 +14,23 @@ import { getNumberedRecordName } from "../../../Utils/Project/RecordNumber";
 import useTranslateValue from "../../Utils/Translation";
 import GlossaryTerm from "../../../Types/Docs/GlossaryTerm";
 import DefinedTerm from "../Glossary/LazyDefinedTerm";
-import { getProductName } from "../../Utils/ProductBranding";
+import {
+  getOwnersDocumentTitleText,
+  getTrailDocumentTitle,
+  showDocumentTitle,
+} from "../../Utils/DocumentTitle";
 import { publishPageTrail } from "../../Utils/PageTrail";
+import { setRecordOnPage } from "../../Utils/RecordOnPage";
 import PageTrailEndContext from "./PageTrailEnd";
-import { getCrumbTitle, getRecordCrumbName } from "./RecordNameInTrail";
+import { getRecordOfTrail } from "./RecordNameInTrail";
 import { PAGE_RECORD_TITLE_SENTENCE } from "./PageRecordTitle";
 import React, {
   FunctionComponent,
   ReactElement,
+  RefObject,
   useContext,
   useEffect,
+  useRef,
   useState,
 } from "react";
 
@@ -115,11 +122,11 @@ export interface ComponentProps {
    */
   recordTitle?: PageRecordTitle | undefined;
   /*
-   * Whose page this is, first in the browser tab: "OneUptime | Incidents",
-   * the product's name (ProductBranding), unless the front end is someone
-   * else's. A status page is its owner's: its tab reads "Acme Status |
-   * Incidents", never OneUptime's name, and a page of it with no title of
-   * its own (its Overview) reads "Acme Status" alone (#7467).
+   * Whose page this is, where it is not the installation's own. A status
+   * page is its owner's: its tab begins with its name, "Acme Status |
+   * Incidents", and never says OneUptime's, and a page of it with no title
+   * of its own (its Overview) reads "Acme Status" alone (#7467). Every
+   * other page's tab begins with what is open (Utils/DocumentTitle).
    */
   documentTitleName?: string | undefined;
 }
@@ -158,30 +165,33 @@ export const PAGE_HEADER_RIGHT_CLASS_NAME: string =
 export const PAGE_HEADER_RIGHT_TEST_ID: string = "page-header-right";
 
 /*
- * A numbered record's heading (recordHeading): the number, then the name.
+ * A numbered record's heading (recordHeading): the number, then the name,
+ * both whole. It is the one place on the page that names the record: an
+ * event's header under it says where the event stands, not what it is called
+ * (#22021). So a long name takes the lines it needs. Cut short, the rest of
+ * it was under the pointer, which a phone does not have.
+ *
  * The number is never cut or wrapped, and keeps its place at the start of
  * the first line - on the right on a right-to-left page.
  *
- * The name gives way. On a phone the two run on as one sentence, two lines
- * at most, the name's first word beside the number. Only when the number
- * and that word are together wider than the screen does the name start on
- * the next line, whole: a no-break space between them made the line break
- * inside the word instead ("CHECKOUT-INC-1042 Che" / "ckout API ..." at
- * 320px). From 640px up the heading is one line: the number keeps its
- * whole width and the name is cut short with an ellipsis at its own end,
- * so an English name on a Persian page still reads from its start (a cut
- * across the whole line would take the name's start away there). There
- * the heading is a flex row, which draws no space between its items, so
- * its gap is that space: a quarter of an em, a word space of the heading's
- * font. The whole heading on hover.
+ * On a phone the two run on as one sentence, the name's first word beside
+ * the number. Only when the number and that word are together wider than
+ * the screen does the name start on the next line, whole: a no-break space
+ * between them made the line break inside the word instead
+ * ("CHECKOUT-INC-1042 Che" / "ckout API ..." at 320px). From 640px up the
+ * name is a column of its own beside the number, each of its lines from its
+ * own start, so an English name on a Persian page reads from its start on
+ * every line. There the heading is a flex row, which draws no space between
+ * its items, so its gap is that space: a quarter of an em, a word space of
+ * the heading's font.
  */
 export const PAGE_RECORD_HEADING_CLASS_NAME: string =
-  "line-clamp-2 break-words [overflow-wrap:anywhere] text-xl font-semibold leading-7 text-gray-900 sm:flex sm:min-w-0 sm:items-baseline sm:gap-x-[0.25em] sm:line-clamp-none sm:tracking-tight";
+  "break-words [overflow-wrap:anywhere] text-xl font-semibold leading-7 text-gray-900 sm:flex sm:min-w-0 sm:items-baseline sm:gap-x-[0.25em] sm:tracking-tight";
 
 export const PAGE_RECORD_NUMBER_CLASS_NAME: string =
   "whitespace-nowrap text-gray-500 sm:shrink-0";
 
-export const PAGE_RECORD_NAME_CLASS_NAME: string = "sm:min-w-0 sm:truncate";
+export const PAGE_RECORD_NAME_CLASS_NAME: string = "sm:min-w-0";
 
 /*
  * Between the number and the name: a plain space, the one place a phone's
@@ -264,6 +274,11 @@ const Page: FunctionComponent<ComponentProps> = (
       ? props.recordTitle
       : null;
 
+  // What that record is, in the reader's words: "Cloud Environment".
+  const recordKind: string | undefined = recordTitle?.isTitleTranslated
+    ? recordTitle.title
+    : translateString(recordTitle?.title);
+
   // A trail the page inside handed up (usePageBreadcrumbLinks), while it has one.
   const [innerBreadcrumbLinks, setInnerBreadcrumbLinks] =
     useState<Array<Link> | null>(null);
@@ -271,67 +286,51 @@ const Page: FunctionComponent<ComponentProps> = (
   const breadcrumbLinks: Array<Link> | undefined =
     innerBreadcrumbLinks || props.breadcrumbLinks;
 
+  /*
+   * One page view for a page opened. A trail is a new array whenever it is
+   * drawn anew, and once more when the record's name is read: the same page,
+   * which counted twice. Another record's page is another view, though its
+   * trail has the same titles, so the address the trail ends at counts too.
+   */
+  const pageViewed: string = (breadcrumbLinks || [])
+    .map((link: Link): string => {
+      return link.title;
+    })
+    .join(" > ");
+  const addressViewed: string | undefined =
+    breadcrumbLinks?.[breadcrumbLinks.length - 1]?.to.toString();
+
   useEffect(() => {
-    if (breadcrumbLinks && breadcrumbLinks.length > 0) {
-      Analytics.capture(
-        "Page View: " +
-          breadcrumbLinks
-            .map((link: Link) => {
-              return link.title;
-            })
-            .join(" > ")
-            .toString() || "",
-      );
+    if (pageViewed) {
+      Analytics.capture("Page View: " + pageViewed);
     }
-  }, [breadcrumbLinks]);
+  }, [pageViewed, addressViewed]);
 
   /*
-   * Give each page a unique, descriptive document title (WCAG 2.4.2 Page
-   * Titled). Without this, every page keeps the generic title set once at app
-   * startup (e.g. "OneUptime | Dashboard"), which does not describe the page.
-   * Prefer the breadcrumb trail (most specific page last) and fall back to the
-   * page title.
+   * Every page has a title of its own (WCAG 2.4.2 Page Titled), said from
+   * its trail and beginning with what is open (Utils/DocumentTitle). A page
+   * without a trail is titled by its heading, a record's by its name first.
    */
   useEffect(() => {
-    const breadcrumbTitle: string | undefined =
-      breadcrumbLinks && breadcrumbLinks.length > 0
-        ? breadcrumbLinks
-            .map((link: Link) => {
-              /*
-               * The record's name where the trail has one (Link.recordName),
-               * so a tab says which monitor it is, not "View Monitor" - and
-               * a numbered record's number before it (Link.recordNumber),
-               * so two incidents of one title are two tabs that read
-               * differently. A record's name reads as typed
-               * (Link.isRecordName), and a title in the reader's words
-               * already as given (Link.isTitleTranslated).
-               */
-              const recordCrumbName: string | undefined =
-                getRecordCrumbName(link);
+    const links: Array<Link> = breadcrumbLinks || [];
+    const ownerName: string = (props.documentTitleName || "").trim();
 
-              if (recordCrumbName) {
-                return recordCrumbName;
-              }
-
-              return getCrumbTitle(link, translateString);
-            })
-            .filter((value: string | undefined): value is string => {
-              return Boolean(value);
-            })
-            .join(" - ")
-        : undefined;
-
-    const pageTitle: string | undefined =
-      breadcrumbTitle || recordHeadingText || translatedTitle;
-
-    const documentTitleName: string = (props.documentTitleName || "").trim();
-
-    if (pageTitle) {
-      // The installation's own name when it goes by one (ProductBranding).
-      document.title = `${documentTitleName || getProductName()} | ${pageTitle}`;
-    } else if (documentTitleName) {
-      // A front end's page with no title of its own: whose page it is.
-      document.title = documentTitleName;
+    if (ownerName) {
+      document.title = getOwnersDocumentTitleText({
+        ownerName: ownerName,
+        links: links,
+        title: recordHeadingText || translatedTitle,
+        translateString: translateString,
+      });
+    } else if (links.length > 0) {
+      showDocumentTitle(getTrailDocumentTitle(links, translateString));
+    } else {
+      showDocumentTitle({
+        words: recordTitle
+          ? [recordTitle.name, recordKind || ""]
+          : [recordHeadingText || translatedTitle || ""],
+        isInProject: false,
+      });
     }
 
     // What names this page from outside it: Give Feedback's "this page (SLOs)".
@@ -342,6 +341,35 @@ const Page: FunctionComponent<ComponentProps> = (
     breadcrumbLinks,
     props.documentTitleName,
   ]);
+
+  /*
+   * Whose page it is, told to the bar above the page, which says so once the
+   * page's title has scrolled away (Utils/RecordOnPage): the record its
+   * title names, or its trail where the page draws a title of its own lower
+   * down, as a security case's does.
+   */
+  const titleRef: RefObject<HTMLHeadingElement> =
+    useRef<HTMLHeadingElement>(null);
+  const headerRef: RefObject<HTMLDivElement> = useRef<HTMLDivElement>(null);
+  const record: { number?: string | undefined; name: string } | null =
+    recordHeading || recordTitle || getRecordOfTrail(breadcrumbLinks);
+  const recordName: string | undefined = record?.name;
+  const recordNumber: string | undefined = record?.number;
+
+  useEffect(() => {
+    const title: HTMLElement | null = titleRef.current || headerRef.current;
+
+    if (!recordName || !title) {
+      return undefined;
+    }
+
+    return setRecordOnPage({
+      kind: recordKind,
+      number: recordNumber,
+      name: recordName,
+      title: title,
+    });
+  }, [recordKind, recordNumber, recordName, props.error]);
 
   if (props.error) {
     return <ErrorMessage message={props.error} />;
@@ -363,7 +391,7 @@ const Page: FunctionComponent<ComponentProps> = (
       {((breadcrumbLinks && breadcrumbLinks.length > 0) ||
         props.title ||
         recordHeading) && (
-        <div className="mb-5">
+        <div ref={headerRef} className="mb-5">
           {breadcrumbLinks && breadcrumbLinks.length > 0 && (
             <div className="mt-2">
               <Breadcrumbs links={breadcrumbLinks} />
@@ -375,8 +403,8 @@ const Page: FunctionComponent<ComponentProps> = (
                 <div className="flex flex-col gap-1 min-w-0">
                   {recordHeading ? (
                     <h1
+                      ref={titleRef}
                       className={PAGE_RECORD_HEADING_CLASS_NAME}
-                      title={recordHeadingText}
                       data-testid={PAGE_RECORD_HEADING_TEST_IDS.heading}
                     >
                       <bdi
@@ -394,6 +422,7 @@ const Page: FunctionComponent<ComponentProps> = (
                     </h1>
                   ) : recordTitle ? (
                     <h1
+                      ref={titleRef}
                       className={PAGE_RECORD_TITLE_HEADING_CLASS_NAME}
                       title={translatedTitle}
                       data-testid={PAGE_RECORD_TITLE_TEST_IDS.heading}
@@ -431,6 +460,7 @@ const Page: FunctionComponent<ComponentProps> = (
                       data-testid={PAGE_TITLE_ROW_TEST_ID}
                     >
                       <h1
+                        ref={titleRef}
                         className={`min-w-0 text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
                       >
                         {props.titleGlossaryTerm && translatedTitle ? (
@@ -445,6 +475,7 @@ const Page: FunctionComponent<ComponentProps> = (
                     </div>
                   ) : (
                     <h1
+                      ref={titleRef}
                       className={`text-xl font-semibold leading-7 text-gray-900 sm:text-xl sm:tracking-tight sm:truncate ${PRODUCT_TEXT_CLASS_NAME}`}
                     >
                       {props.titleGlossaryTerm && translatedTitle ? (

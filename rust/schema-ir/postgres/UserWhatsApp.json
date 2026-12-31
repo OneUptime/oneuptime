@@ -590,7 +590,7 @@
       "computed": true,
       "encrypted": false,
       "hashed": false,
-      "secret": false,
+      "secret": true,
       "shownOnce": false,
       "canReadOnRelationQuery": false,
       "relationReaders": null,
@@ -605,7 +605,7 @@
         "update": []
       },
       "billingAccessControl": null,
-      "description": "Keyed digest of the temporary verification code — never the code itself",
+      "description": "Keyed digest of the temporary verification code \u2014 never the code itself",
       "title": "Verification Code",
       "defaultOnCreate": true
     },

@@ -53,6 +53,10 @@ import TableEmptyValue, {
 import { showFullValueWhenCutShort } from "./FullValueTitle";
 import Columns from "./Types/Columns";
 import Color from "../../../Types/Color";
+import {
+  getDateDisplayLanguage,
+  writeFigureInLanguage,
+} from "../../../Types/DateLanguage";
 import TableDate from "./TableDate";
 import TableFoldedValues, {
   isEmptyFoldedContent,
@@ -479,20 +483,20 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
       /*
        * No amount, no share: "0 USD", "0%" - or the column's own words for
        * that, drawn as every other empty value is. An amount is held to its
-       * unit by a no-break space (#8826).
+       * unit by a no-break space (#8826), and both are in the reader's
+       * language: "12,5 USD", "99,9 %" in German (#22160).
        */
       case FieldType.USDCents:
-        return value
-          ? ((value as number) || 0) / 100 + "\u00A0USD"
-          : column.noValueMessage
-            ? getNoValue()
-            : "0\u00A0USD";
+        return !value && column.noValueMessage
+          ? getNoValue()
+          : writeFigureInLanguage(
+              `${((value as number) || 0) / 100}\u00A0USD`,
+              getDateDisplayLanguage(),
+            );
       case FieldType.Percent:
-        return value
-          ? value + "%"
-          : column.noValueMessage
-            ? getNoValue()
-            : "0%";
+        return !value && column.noValueMessage
+          ? getNoValue()
+          : writeFigureInLanguage(`${value || 0}%`, getDateDisplayLanguage());
       case FieldType.Color:
         return value ? <ColorInput value={value as Color} /> : getNoValue();
       case FieldType.LongText:
@@ -637,9 +641,13 @@ const TableRow: TableRowFunction = <T extends GenericObject>(
     })
       .map((folded: Column<T>): TableFoldedValue => {
         return {
-          title: folded.title,
+          title: folded.isTitleInFoldedValue ? undefined : folded.title,
           content: getColumnContent(folded),
-          isTitleShown: folded.showTitleWhenFolded,
+          isTitleShown:
+            typeof folded.showTitleWhenFolded === "function"
+              ? folded.showTitleWhenFolded(props.item)
+              : folded.showTitleWhenFolded,
+          isWidthTheColumns: folded.foldsFirst,
         };
       })
       .filter((value: TableFoldedValue): boolean => {

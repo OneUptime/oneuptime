@@ -7,7 +7,7 @@ import {
 } from "@playwright/test";
 import fs from "fs/promises";
 import path from "path";
-import { boxesInOneFrame } from "../SuiteHelpers/Frames";
+import { boxesInOneFrame, FrameBox } from "../SuiteHelpers/Frames";
 import { expectNoSidewaysScroll } from "../SuiteHelpers/PageFit";
 import { expectDrawnWhole } from "../SuiteHelpers/Popups";
 
@@ -217,7 +217,7 @@ async function expectPath(page: Page, pathname: string): Promise<void> {
 }
 
 function sideMenu(page: Page): Locator {
-  return page.locator('aside[role="navigation"]');
+  return page.locator('[data-testid="side-menu"]');
 }
 
 // The entries of the menu marked as the page you are on.
@@ -764,6 +764,7 @@ test.describe("a hunt's page", () => {
       direction: string;
       textAlign: string;
       searchRight: number;
+      searchBoxRight: number;
       labelRight: number;
     } = await page.getByTestId("security-hunt-saved-search").evaluate(
       (
@@ -772,6 +773,7 @@ test.describe("a hunt's page", () => {
         direction: string;
         textAlign: string;
         searchRight: number;
+        searchBoxRight: number;
         labelRight: number;
       } => {
         const code: HTMLElement = saved.querySelector("code") as HTMLElement;
@@ -784,6 +786,7 @@ test.describe("a hunt's page", () => {
           direction: style.direction,
           textAlign: style.textAlign,
           searchRight: firstTerm.right,
+          searchBoxRight: code.getBoundingClientRect().right,
           labelRight: (
             saved.firstElementChild as HTMLElement
           ).getBoundingClientRect().right,
@@ -794,6 +797,12 @@ test.describe("a hunt's page", () => {
     expect(persian.direction).toBe("ltr");
     expect(persian.textAlign).toBe("right");
     expect(Math.abs(persian.searchRight - persian.labelRight)).toBeLessThan(2);
+    /*
+     * Chrome draws the "…" of a longer search after the words, past the
+     * line they start from: the box has room for one more character there.
+     */
+    expect(persian.searchBoxRight - persian.searchRight).toBeGreaterThan(5);
+    await screenshot(page, "hunts-hunt-changed-fa-390");
     await expectNoSidewaysScroll(page);
   });
 
@@ -881,19 +890,21 @@ test.describe("a hunt's page", () => {
      */
     await open(page, HUNTS_PATH, { lang: "fa" });
 
-    const listed: Locator = rowWith(page, "Threat intel matches").getByText(
+    const listedRow: Locator = rowWith(page, "Threat intel matches");
+    const listed: Locator = listedRow.getByText(
       "Every event that names a known-bad indicator.",
     );
-    const reading: { direction: string; textAlign: string } =
-      await listed.evaluate(
-        (element: Element): { direction: string; textAlign: string } => {
-          const style: CSSStyleDeclaration = window.getComputedStyle(element);
 
-          return { direction: style.direction, textAlign: style.textAlign };
-        },
-      );
+    await expect(listed).toHaveCSS("direction", "ltr");
 
-    expect(reading).toEqual({ direction: "ltr", textAlign: "right" });
+    const [listedBox, nameBox]: Array<FrameBox> = await boxesInOneFrame([
+      listed,
+      listedRow.getByTestId("security-hunt-name"),
+    ]);
+
+    expect(
+      Math.abs(listedBox!.x + listedBox!.width - (nameBox!.x + nameBox!.width)),
+    ).toBeLessThan(2);
   });
 });
 

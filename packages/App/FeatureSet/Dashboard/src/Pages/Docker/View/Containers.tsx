@@ -1,5 +1,9 @@
 import PageComponentProps from "../../PageComponentProps";
-import { EMPTY_VALUE_MARK } from "Common/Types/EmptyValueMark";
+import {
+  formatContainerBytes,
+  formatContainerCount,
+  formatContainerPercent,
+} from "../../../Components/ContainerHost/ContainerHostFigures";
 import ObjectID from "Common/Types/ObjectID";
 import Navigation from "Common/UI/Utils/Navigation";
 import DockerHost from "Common/Models/DatabaseModels/DockerHost";
@@ -105,33 +109,6 @@ const compareByName: (a: ContainerHostRow, b: ContainerHostRow) => number = (
   b: ContainerHostRow,
 ): number => {
   return compareText(a.containerName, b.containerName);
-};
-
-const formatBytes: (bytes: number) => string = (bytes: number): string => {
-  if (!isFinite(bytes) || bytes <= 0) {
-    return "0 B";
-  }
-  const units: Array<string> = ["B", "KB", "MB", "GB", "TB"];
-  let value: number = bytes;
-  let idx: number = 0;
-  while (value >= 1024 && idx < units.length - 1) {
-    value /= 1024;
-    idx++;
-  }
-  return `${value.toFixed(value >= 100 || idx === 0 ? 0 : 1)}\u00A0${units[idx]}`;
-};
-
-const formatReadingBytes: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  return value === null ? EMPTY_VALUE_MARK : formatBytes(value);
-};
-
-// "3.1%", as the container's own page and the Overview write it.
-const formatReadingPercent: (value: number | null) => string = (
-  value: number | null,
-): string => {
-  return value === null ? EMPTY_VALUE_MARK : `${value.toFixed(1)}%`;
 };
 
 // A reading past its alert's line reads amber, as Needs attention says it.
@@ -342,7 +319,7 @@ const DockerHostContainers: FunctionComponent<
         headerTooltip: CONTAINER_HOST_METRIC_DESCRIPTIONS.containerCpu,
         getElement: (row: ContainerHostRow): ReactElement => {
           return renderReading(
-            formatReadingPercent(row.cpuPercent),
+            formatContainerPercent(row.cpuPercent),
             row.cpuTone,
           );
         },
@@ -363,16 +340,17 @@ const DockerHostContainers: FunctionComponent<
           return (
             <div className="flex flex-col">
               {renderReading(
-                formatReadingPercent(row.memoryPercent),
+                formatContainerPercent(row.memoryPercent),
                 row.memoryTone,
               )}
               {row.memoryUsage !== null ? (
                 <span className="text-xs text-gray-500">
                   {/* "24.0 MB" reads as written on a page read right to left. */}
                   <bdi>
-                    {getValueOrQuietDash(formatReadingBytes(row.memoryUsage), {
-                      isSmall: true,
-                    })}
+                    {getValueOrQuietDash(
+                      formatContainerBytes(row.memoryUsage),
+                      { isSmall: true },
+                    )}
                   </bdi>
                 </span>
               ) : (
@@ -389,7 +367,7 @@ const DockerHostContainers: FunctionComponent<
         headerTooltip: CONTAINER_HOST_METRIC_DESCRIPTIONS.containerRestarts,
         getElement: (row: ContainerHostRow): ReactElement => {
           return renderReading(
-            row.restarts === null ? EMPTY_VALUE_MARK : String(row.restarts),
+            formatContainerCount(row.restarts),
             row.restartsTone,
           );
         },

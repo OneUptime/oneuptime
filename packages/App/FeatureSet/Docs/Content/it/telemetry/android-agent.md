@@ -50,7 +50,7 @@ Nella console di Esper, carica `oneuptime-android-agent.apk` nell'**App Library*
 
 Nel blueprint, apri la **Managed Configuration** dell'agent e incolla le sue impostazioni. Esper compila i segnaposto su ogni dispositivo, con Esper Agent 8.00.0764 o successivo:
 
-```json title="Managed configuration"
+```json title="Configurazione gestita"
 {
   "oneuptime_url": "https://oneuptime.com",
   "oneuptime_token": "YOUR_TELEMETRY_INGESTION_TOKEN",

@@ -78,10 +78,33 @@ Ziehen Sie eine Zeile an ihrem Griff, um sie zu verschieben; die neue Reihenfolg
 
 Ein Status, den Sie hinzufügen, hat kein Flag, deshalb bedeutet er, wo er steht. Setzen Sie einen Schritt zur Eindämmung zwischen **Bestätigt** und **Behoben** und einen Schritt zur Einordnung über **Bestätigt**. Ein Status unter **Behoben** zählt überall als behoben.
 
-Eine Warnung setzen Sie über das Menü **⋯** im Kopfbereich der Warnung in einen eigenen Status, unter **Status ändern in**, das jeden Status nach dem aktuellen auflistet. Die Bestätigung heißt **Warnung als {{state}} markieren**, mit dem Namen des Status darin.
+Eine Warnung setzen Sie über den Kopfbereich der Warnung in einen eigenen Status. Sobald die Warnung bestätigt ist, ist die Hauptschaltfläche der nächste Status in Ihrer Reihenfolge, **Als {{state}} markieren**, mit **Beheben** daneben, und der Pfeil an der Hauptschaltfläche listet unter **Status ändern in** jeden weiteren Status nach dem aktuellen auf. Die Bestätigung heißt **Warnung als {{state}} markieren**, mit dem Namen des Status darin.
 
 > [!NOTE]
 > In OneUptime Cloud braucht das Hinzufügen oder Ändern von Warnungsstatus und Schweregraden den Plan **Growth** oder höher. Jeder Plan kann sie lesen, verwenden und einen hinzugefügten Status löschen.
+
+## Einen Status auf manche Warnungen beschränken
+
+Manche Schritte gehören nur zu einer Art von Warnung: „Erneuerung beantragt“ bedeutet etwas bei einem ablaufenden Zertifikat und nichts bei einer vollen Festplatte. Geben Sie einem solchen Status eine Beschriftung, dann wird er nur bei Warnungen angeboten, die diese Beschriftung haben.
+
+:::steps
+### Den Warnungen die Beschriftung geben
+
+Gehen Sie zu **Warnungen → Regeln → Beschriftungsregeln** und legen Sie eine Regel an. Wählen Sie im Schritt **Übereinstimmung** die Option **Nur Warnungen, die den Bedingungen entsprechen** und setzen Sie die Bedingung auf **Monitortyp**, **Gleich**, **SSL-Zertifikat**. Wählen Sie im Schritt **Beschriftungen** die Beschriftung, die hinzugefügt wird. Eine Regel kann genauso gut auf einen einzelnen Monitor oder auf die Beschriftungen eines Monitors passen: siehe [Beschriftungs- und Eigentümerregeln](/docs/configuration/label-and-owner-rules).
+
+### Dem Status die Beschriftung geben
+
+Gehen Sie zu **Warnungen → Einstellungen → Status & Schweregrade → Warnungsstatus** und bearbeiten Sie den Status. Wählen Sie unter **Weitere Felder** die Beschriftung bei **Nur für Warnungen mit diesen Beschriftungen**; von mehreren Beschriftungen braucht eine Warnung nur eine. Die Liste zeigt jetzt die Spalte **Angeboten bei** mit den Beschriftungen jedes Status, oder **Alle Warnungen** bei einem Status ohne Beschriftung.
+:::
+
+Einer Warnung ohne die Beschriftung wird der Status nicht mehr angeboten: nicht von den Schaltflächen und dem Fortschrittsbalken auf ihrer Seite, nicht von **Status ändern** in der Liste, nicht auf ihrer Zeitachse und auch nicht in Slack, Microsoft Teams, Mattermost oder der mobilen App. Eine Massenänderung lässt eine solche Warnung, wie sie ist, und sagt, warum. Wenn Sie eine Warnung erstellen, bietet **Anfangsstatus** den Status an, sobald Sie die Beschriftung gewählt haben.
+
+- **Die vordefinierten Status gelten für jede Warnung.** Bestätigen und Beheben, von Hand oder automatisch, funktionieren aus jedem Status heraus.
+- **Eine Warnung bleibt in dem Status, in dem sie ist**, auch wenn sie die Beschriftung verliert, und geht von dort aus weiter.
+- **Filter listen weiterhin jeden Status auf**, damit Sie die Warnungen in jedem davon finden.
+- **Eine Episode richtet sich nach ihren eigenen Beschriftungen**, die eine Regel auf der Registerkarte **Episodenregeln** hinzufügen kann. Ihre Warnungen wechseln mit ihr, egal welche Beschriftungen sie haben.
+- **Löschen Sie die Beschriftung**, verschwindet sie auch vom Status. Ein Status, der ohne Beschriftung übrig bleibt, wird wieder bei jeder Warnung angeboten.
+- **Beschriftungen entscheiden, was angeboten wird, nicht, was erlaubt ist.** Die API, Terraform und Workflows können eine Warnung in jeden späteren Status versetzen. In der API sind die Beschriftungen das Feld `onlyForLabels` des Status.
 
 ## Die Reihenfolge wird erzwungen
 
@@ -129,13 +152,13 @@ Archivieren Sie einen Status oder Schweregrad, den Ihr Team nicht mehr verwenden
 
 | Weg                  | Wo                                                                                        | Was abgefragt wird                                                                                                                   |
 | -------------------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| **Schaltflächen im Kopfbereich** | Der Kopfbereich der Warnung: **Bestätigen**, **Beheben** und **Status ändern in** in seinem Menü **⋯** | Eine kurze Bestätigung, **Warnung bestätigen**, **Warnung beheben** oder **Warnung als {{state}} markieren**, mit einer optionalen Notiz unter **Private Notiz hinzufügen**. Beim Beheben ist außerdem eine optionale Grundursache unter **Grundursache hinzufügen** eingeklappt. |
+| **Schaltflächen im Kopfbereich** | Der Kopfbereich der Warnung: **Bestätigen**, **Als {{state}} markieren** und **Beheben**, und **Status ändern in** unter dem Pfeil an der Hauptschaltfläche | Eine kurze Bestätigung, **Warnung bestätigen**, **Warnung beheben** oder **Warnung als {{state}} markieren**, mit einer optionalen Notiz unter **Private Notiz hinzufügen**. Beim Beheben ist außerdem eine optionale Grundursache unter **Grundursache hinzufügen** eingeklappt. |
 | **Statuszeitachse**  | **Zustands-Zeitachse** im Seitenmenü der Warnung                                         | Eine Zeile, die Sie von Hand hinzufügen, mit **Warnungsstatus** und **Beginnt am**.                                                    |
 | **Listenzeile** | Das Menü **⋯** in der Zeile einer Warnung in der Warnungsliste: **Bestätigen**, **Beheben** und **Status ändern** | Die Bestätigung aus dem Kopfbereich, mit dem Namen der Warnung. Eine Warnung, die eine andere Änderung inzwischen weiterbewegt hat, bleibt unverändert, und der Dialog sagt, warum. Nach der Grundursache fragt sie nicht. |
 | **Massenänderung**   | **Bestätigen**, **Beheben** oder **Status ändern** für eine Auswahl in der Warnungsliste                                   | Der Status und eine private Notiz, die jeder Warnung hinzugefügt wird. Warnungen, die schon in diesem Status oder danach sind, werden übersprungen. |
 | **Automatisch**      | Ein Monitor, eine Episode, ein verknüpfter Vorfall oder Ihr eigener Code                  | **Warnung automatisch beheben** in den Kriterien eines Monitors, ein Statuswechsel der Episode, die Vorfallschalter auf [Verknüpfte Warnungen](/docs/incidents/linked-alerts) oder eine Zeile, die unter `/api/alert-state-timeline` angelegt wird. |
 
-Der Kopfbereich bietet **Bestätigen** und **Beheben** an, solange die Warnung noch nicht bestätigt ist, danach nur noch **Beheben**. Eine behobene Warnung zeigt keine von beiden. Wer den Status der Warnung mit seiner Rolle nicht ändern darf, sieht die Schaltflächen gesperrt und kein Menü weiterer Status; zeigt man auf eine, nennt sie die Berechtigungen, die das erlauben würden.
+Der Kopfbereich bietet **Bestätigen** und **Beheben** an, solange die Warnung noch nicht bestätigt ist. Danach ist die Hauptschaltfläche der nächste Status in Ihrer Reihenfolge, mit **Beheben** daneben, oder **Beheben** allein, wenn kein anderer Status davor kommt. Eine behobene Warnung zeigt weder **Bestätigen** noch **Beheben**. Wer den Status der Warnung mit seiner Rolle nicht ändern darf, sieht die Schaltflächen gesperrt und kein Menü weiterer Status; zeigt man auf eine, nennt sie die Berechtigungen, die das erlauben würden.
 
 ## Was Bestätigen bewirkt
 
@@ -143,7 +166,8 @@ Eine Warnung ist bestätigt, sobald sie in Ihren bestätigten Status wechselt od
 
 - **Die Bereitschaft alarmiert nicht mehr für sie.** Ihre Bereitschaftsrichtlinien alarmieren die nächste Stufe nicht.
 - **Bestätigen wird nicht mehr angeboten**, weder im Kopfbereich noch in Slack und Microsoft Teams, wo eine zu spät gedrückte Schaltfläche sagt, wer schneller war und wann, etwa "Alert ALT-7 was already acknowledged by Simon Lee at 6:07 PM." Wer danach auf seine Alarmierung antwortet, bestätigt die Alarmierung, und die Warnung bleibt, wo sie ist.
-- **Die Zeit bis zur Bestätigung steht fest**, ab dem ersten solchen Wechsel: die erste Kachel der **Übersicht** und eine Messung, die endet, wenn **Die Warnung wird bestätigt**.
+- **Die Zeit bis zur Bestätigung steht fest**, ab dem ersten solchen Wechsel: was die Kopfzeile unter diesem Status sagt, und eine Messung, die endet, wenn **Die Warnung wird bestätigt**.
+- **Die Warnungsliste sagt, wer sie bestätigt hat**, in der Spalte **Bestätigt von** oder, wo die Liste keinen Platz dafür hat, unter dem Status der Warnung: wer diesen ersten Wechsel vorgenommen hat, im Dashboard, in der mobilen App, über eine Alarmierung, in Slack oder in Microsoft Teams. Ein API-Schlüssel, ein Workflow oder OneUptime selbst wird als solches genannt. Eine Warnung, die behoben wurde, bevor jemand sie bestätigt hat, nennt die Person, die sie behoben hat, oder niemanden, wenn es keine Person war, und eine wieder offene nennt niemanden. Der Filter **Bestätigt von** über der Liste findet die Warnungen, die eine Person bestätigt hat.
 
 ## Was Beheben bewirkt
 

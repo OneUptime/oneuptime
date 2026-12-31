@@ -14,8 +14,8 @@ instructions for maintainers and AI agents.
 - Node.js 20.19.4+, 22.13+ or 24.3+ (what React Native 0.86 and Metro accept)
 - npm
 - [Expo Go](https://expo.dev/go) app on your iOS or Android device, for a quick
-  look at screens. Push notifications, critical alerts and the Android posture
-  module (`modules/window-posture`) need a native build (below).
+  look at screens. Push notifications, critical alerts and the app's own native
+  modules (`modules/`) need a native build (below).
 - A running OneUptime instance (or use `https://oneuptime.com`)
 
 For native builds:
@@ -93,7 +93,10 @@ MobileApp/
 │   ├── theme/         # Colors, typography, spacing, theme context
 │   └── App.tsx        # Root component with providers
 ├── modules/
-│   └── window-posture/ # Android module: where the window folds, and how it is held
+│   ├── foreground-notifications/ # iPhone module: shows what arrives while the app is open
+│   ├── page-alarm/               # Android module: plays critical pages as an alarm
+│   ├── unified-push/             # Android module: pages without Google, through a push app
+│   └── window-posture/           # Android module: where the window folds, and how it is held
 ├── assets/            # App icons and splash screen
 ├── app.json           # Expo configuration
 ├── index.ts           # Entry point
@@ -299,8 +302,9 @@ handset, in this order:
    `OnCallDutyPolicyUserOverride` that starts now and runs for a preset number
    of hours. The same sheet works in reverse ("I'll take over") for picking up
    a teammate's pages. _Get cover_ on an individual shift pre-fills that shift's
-   time window. The form shows the selected project and reads back the routing
-   and duration before confirmation.
+   time window, and covers the schedule the shift is on and no other, unless
+   _Applies to_ says otherwise. The form shows the selected project and reads
+   back the routing and duration before confirmation.
 
 **Coverage** splits arrangements into active, scheduled and ended; cancellation
 requires confirmation. **My pages** highlights unanswered notifications and
@@ -444,6 +448,10 @@ dashboard's.
 
 Native push notifications (iOS/Android) are powered by Expo Push and require no server-side configuration. The mobile app registers an Expo Push Token with the backend on login. The backend sends notifications via the public Expo Push API.
 
+An Android phone without Google's push service gets its notifications through a push app the person installs, such as ntfy, instead of Expo ([UnifiedPush](https://unifiedpush.org)). See [the module that does it](modules/unified-push/README.md).
+
+A notification that arrives while the app is open is shown at once, also while the app is still opening: the app's native modules see to that, and not its JavaScript ([iPhone](modules/foreground-notifications/README.md), [Android](modules/page-alarm/README.md)).
+
 Web push uses VAPID keys (configured separately). See the [Push Notifications docs](../App/FeatureSet/Docs/Content/en/self-hosted/push-notifications.md) for details.
 
 ### Critical on-call alerts
@@ -453,13 +461,18 @@ on-call pages play a sound even when the handset is silenced or in Do Not
 Disturb. It is per device and off by default, and only on-call pages are
 escalated - never owner subscriptions or note-posted notices.
 
-- **Android** uses the `oncall_critical` notification channel, which requests
-  `bypassDnd` and plays on the alarm audio stream. The Do Not Disturb bypass
-  needs the user to grant this app **Do Not Disturb access** in system
-  settings; the app opens that screen when the switch is turned on, and turns
-  the setting on when the user comes back with access granted. Channel
-  settings are frozen by Android at creation, so changing them means shipping a
-  new channel id, not editing `src/notifications/channels.ts`.
+- **Android** plays them as an alarm, at the phone's alarm volume, with the
+  app's own native module, `modules/page-alarm`. Mute and Vibrate do not
+  silence an alarm, except on a Samsung phone, which plays no notification
+  sound at all on either, and Do Not Disturb lets alarms through unless
+  somebody turned them off in it. For that case the user grants this app **Do
+  Not Disturb access** in system settings: the app opens that screen when the
+  switch is turned on, and turns the setting on when the user comes back with
+  access granted. While something on the phone would keep a page quiet, the
+  settings screen says what, and opens the right setting. The server names the
+  channel `oncall_critical`, and the module plays the page on `oncall_alarm`:
+  read [its README](modules/page-alarm/README.md) before you change a channel,
+  because Android never lets an app change a channel's sound.
 - **iOS** needs Apple's critical-alerts entitlement. Apple has granted it to
   the team that publishes the official app, and the `production` profile in
   `eas.json` sets `EXPO_IOS_CRITICAL_ALERTS_ENTITLEMENT: "true"`, so store

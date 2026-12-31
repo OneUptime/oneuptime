@@ -1,5 +1,5 @@
-//! The control API (`Server.ts`), every request of which is signed with
-//! HMAC-SHA256 when `GATEWAY_SECRET` is set:
+//! The control API (`Server.ts`), every POST of which is signed with HMAC-SHA256 and
+//! `GATEWAY_SECRET`. Without the secret it takes none, and places no calls:
 //!
 //!   GET  /healthz  whether it runs and is registered, and the registration's
 //!                  state; with ?exclude=registration whether it runs, also
@@ -499,11 +499,19 @@ async fn route(
     };
     let raw_body = String::from_utf8_lossy(&body).into_owned();
 
-    if !verify_gateway_signature(
-        &raw_body,
-        signature.as_deref(),
-        state.config.gateway_secret.as_deref(),
-    ) {
+    let secret = state
+        .config
+        .gateway_secret
+        .as_deref()
+        .filter(|secret| !secret.is_empty());
+    if secret.is_none() {
+        return Ok(error_response(
+            503,
+            "SIP Voice Gateway GATEWAY_SECRET is not configured.",
+        ));
+    }
+
+    if !verify_gateway_signature(&raw_body, signature.as_deref(), secret) {
         return Ok(error_response(403, "Invalid HMAC signature."));
     }
 

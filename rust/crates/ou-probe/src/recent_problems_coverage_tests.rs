@@ -130,9 +130,7 @@ async fn recent_problems_covers_self_test_tee_subscriber_fleet_logs_and_resends(
     http_srv.abort();
 
     // Closed port -> TCP failed, TLS & HTTP skipped
-    let closed_l = TcpListener::bind("127.0.0.1:0").await?;
-    let closed_p = closed_l.local_addr()?.port();
-    drop(closed_l);
+    let closed_p = ou_runtime::testing::port_of_its_own()?;
     let st_closed = run_connectivity_self_test(
         &format!("http://localhost:{closed_p}/alive"),
         &cas,

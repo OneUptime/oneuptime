@@ -244,7 +244,7 @@ async fn mounts_all_654_crud_models_and_exercises_every_http_route(
         exec.seed_row("Label", row.as_object().cloned().ok_or("obj")?);
     }
     assert_eq!(summary.total_pg_models, 707);
-    assert_eq!(summary.mounted_crud_models, 654);
+    assert_eq!(summary.mounted_crud_models, 651);
     assert_eq!(summary.markdown_files_models, 80);
     assert!(summary.record_ownership_models >= 42);
     assert_eq!(summary.move_in_list_models, 45);

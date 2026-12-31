@@ -69,6 +69,7 @@ const baseGaugeProps: GaugeWidgetViewProps = {
   widthInPx: 400,
   heightInPx: 260,
   componentId: "gauge-a",
+  isEditMode: false,
   isLoading: false,
   hasEverLoaded: true,
   error: null,
@@ -258,6 +259,96 @@ describe("ValueWidgetView", () => {
       expect(screen.getByText(NO_DATA_MESSAGE)).toBeInTheDocument();
       expect(getValueNumber(container)).toBeNull();
       expect(screen.queryByText("0")).not.toBeInTheDocument();
+    });
+
+    /*
+     * Why there is no number (issue #22007). It is what someone can act on,
+     * so a tile that has no room for everything says it alone: not the icon,
+     * and not the line that only says there is none.
+     */
+    describe("with why there is none", () => {
+      const REASON: string =
+        "There is no metric called http_requsts_total. Did you mean http_requests_total?";
+
+      const drawnIn: (data: { heightInPx: number; reason?: string }) => {
+        hasIcon: boolean;
+        lines: Array<string | null>;
+      } = (data: {
+        heightInPx: number;
+        reason?: string;
+      }): { hasIcon: boolean; lines: Array<string | null> } => {
+        const container: HTMLElement = renderValue({
+          value: null,
+          title: "Requests",
+          heightInPx: data.heightInPx,
+          noDataReason: data.reason,
+        });
+
+        return {
+          hasIcon: container.querySelector("svg") !== null,
+          lines: Array.from(container.querySelectorAll("p")).map(
+            (line: HTMLElement): string | null => {
+              return line.textContent;
+            },
+          ),
+        };
+      };
+
+      test("a tall tile says both, under its icon and title", () => {
+        expect(drawnIn({ heightInPx: 220, reason: REASON })).toEqual({
+          hasIcon: true,
+          lines: ["Requests", NO_DATA_MESSAGE, REASON],
+        });
+      });
+
+      test("a tile two rows tall says why alone, in all of its room", () => {
+        expect(drawnIn({ heightInPx: 150, reason: REASON })).toEqual({
+          hasIcon: false,
+          lines: ["Requests", REASON],
+        });
+        // In a language that is longer than English it takes five or six.
+        expect(screen.getByText(REASON)).toHaveClass("line-clamp-6");
+      });
+
+      test("a short tile says why in as many lines as it has, whole under the pointer", () => {
+        expect(drawnIn({ heightInPx: 90, reason: REASON })).toEqual({
+          hasIcon: false,
+          lines: ["Requests", REASON],
+        });
+        expect(screen.getByText(REASON)).toHaveClass("line-clamp-2");
+        expect(screen.getByText(REASON)).toHaveAttribute("title", REASON);
+      });
+
+      test("and without a reason every tile is as it was", () => {
+        expect(drawnIn({ heightInPx: 150 })).toEqual({
+          hasIcon: true,
+          lines: ["Requests", NO_DATA_MESSAGE],
+        });
+        expect(drawnIn({ heightInPx: 220, reason: "" })).toEqual({
+          hasIcon: true,
+          lines: ["Requests", NO_DATA_MESSAGE],
+        });
+      });
+
+      test("a tile too narrow for words has it under the pointer", () => {
+        const container: HTMLElement = renderValue({
+          value: null,
+          title: "Requests",
+          widthInPx: 70,
+          noDataReason: REASON,
+        });
+
+        expect(container.firstElementChild).toHaveAttribute(
+          "title",
+          `Requests\n${NO_DATA_MESSAGE}\n${REASON}`,
+        );
+        expect(container.querySelectorAll("p")).toHaveLength(0);
+      });
+
+      test("a tile with a number says no reason", () => {
+        renderValue({ value: 42, noDataReason: REASON });
+        expect(screen.queryByText(REASON)).toBeNull();
+      });
     });
 
     test("a measured zero still renders a zero", () => {
@@ -497,22 +588,37 @@ describe("GaugeWidgetView", () => {
       expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
     });
 
-    test("a null mid-refresh falls through to a dimmed arc rather than flickering", () => {
+    test("a null mid-refresh keeps the message, as ValueWidgetView does", () => {
       /*
-       * Deliberately different from ValueWidgetView: the gauge keeps drawing
-       * its arc while a refresh over an empty result is in flight, so an
-       * auto-refreshing board does not blink between the arc and a message.
+       * It drew an arc at "0 / Healthy" for as long as each refresh over an
+       * empty result took, so an auto-refreshing board blinked between the
+       * arc and the message, and what the message says of an empty query
+       * (#22007) was gone before it was read.
        */
       const container: HTMLElement = renderGauge({
         value: null,
+        noDataReason: "There is no metric called http_requsts_total.",
         isLoading: true,
         hasEverLoaded: true,
       });
 
+      expect(screen.getByText(NO_DATA_MESSAGE)).toBeInTheDocument();
+      expect(
+        screen.getByText("There is no metric called http_requsts_total."),
+      ).toBeInTheDocument();
+      expect(getGaugeNumber(container)).toBeNull();
+      expect(screen.queryByText("Healthy")).not.toBeInTheDocument();
+    });
+
+    test("a null before the first answer is a skeleton, and no message", () => {
+      const container: HTMLElement = renderGauge({
+        value: null,
+        isLoading: true,
+        hasEverLoaded: false,
+      });
+
       expect(screen.queryByText(NO_DATA_MESSAGE)).not.toBeInTheDocument();
-      expect(getGaugeNumber(container)).toHaveTextContent("0");
-      expect(screen.getByText("Healthy")).toBeInTheDocument();
-      expect(container.firstElementChild).toHaveStyle({ opacity: "0.5" });
+      expect(getGaugeNumber(container)).toBeNull();
     });
   });
 

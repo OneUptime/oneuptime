@@ -75,7 +75,7 @@ sequenceDiagram
 
 スクリプトは `async` 関数の本体です。`page` はすでに開いている Playwright 互換のページです。これを操作し、`return` で結果を返し、`throw` (または Playwright の呼び出しのタイムアウト) で実行を失敗させます。次の例はサインインし、ダッシュボードが読み込まれることを確認します。
 
-```javascript title="Synthetic monitor script"
+```javascript title="合成モニターのスクリプト"
 await page.goto("https://app.example.com/login");
 screenshots["login-page"] = await page.screenshot();
 

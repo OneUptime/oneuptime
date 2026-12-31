@@ -50,7 +50,7 @@ flowchart TB
 | `browser-runner` | `oneuptime/browser-runner` | `probe-1` 运行合成监视器所用的浏览器：Chromium 和 Firefox。只有 `probe-1` 能访问它。你自己运行的探测器需要自己的 `browser-runner`：请参阅[运行合成监视器](/docs/probe/custom-probe#运行合成监视器)。 |
 | `global-runner` | `oneuptime/runner` | 内置的全局 Runner，为所有项目运行运行手册的 JavaScript 步骤和 OneUptime AI 的代码修复。 |
 | `postgres` | `postgres:17` | 配置和状态：监视器、事件、用户。保存在 `postgres` 卷中。 |
-| `clickhouse` | `clickhouse/clickhouse-server:26.7.38.18` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
+| `clickhouse` | `clickhouse/clickhouse-server:26.8.80.15` | 遥测数据：日志、指标、追踪和异常。保存在 `clickhouse` 卷中。 |
 | `valkey` | `valkey/valkey:9.1-alpine` | 供多台 OneUptime 服务器共用的缓存。只有一个 `app` 时，缓存保存在它自己的进程中，因此该服务不会自动启动：`COMPOSE_PROFILES` 中的 `ha` 配置档会启动它，扩展覆盖配置的任一配置档也会启动它。 |
 
 新安装运行 `postgres:17`：`npm start` 会在 PostgreSQL 首次启动之前，在 `config.env` 中设置 `POSTGRES_VERSION=17`。`config.env` 中没有 `POSTGRES_VERSION` 的安装运行 `postgres:15`，直到 `npm run upgrade-postgres` 把它迁移到 PostgreSQL 17 和 `postgres-17` 卷，如[将 PostgreSQL 升级到更新的主要版本](#将-postgresql-升级到更新的主要版本)所述。独立快速开始运行 `postgres:15`。
@@ -207,6 +207,11 @@ volumes:
       type: none
       o: bind
       device: /mnt/user/appdata/oneuptime/agent-secrets
+  runner-secrets:
+  postgres-secrets:
+  clickhouse-secrets:
+  valkey-secrets:
+  ingress-secrets:
   valkey:
   clamav:
   browser-runner-key:
@@ -1273,7 +1278,7 @@ ClickHouse 把遥测数据保存在 Docker 卷 `oneuptime_clickhouse` 中。如�
 - **预设** 一键设置所有开关：**监控与状态页面** 保留监视器、事件、值班、状态页面和计划维护；**事件响应** 再加上警报、SLOs、工作流和运行手册；**全部** 保留所有产品。**逐个选择产品** 可切换单个产品。用户、团队和项目设置始终开启。
 - 已关闭的产品会从每个项目的 **产品** 菜单、首页和搜索中消失，**项目设置 > 产品** 会将其显示为已关闭。指向其某个页面的链接会说明该产品已在此服务器上关闭，以及谁可以开启它。
 - API、工作流以及 Slack、Microsoft Teams、Mattermost 和 Matrix 应用拒绝创建、更改或删除该产品的记录，询问 AI 也会将其排除在外。读取仍然有效，因为保持开启的产品会显示其他产品的记录：事件会列出它的监视器。
-- OneUptime AI 不会对该产品启动任何工作：不会进行调查、起草事后分析、修复、代码修复或洞察。在运行手册关闭期间，运行手册仍会按其自身的计划、Webhook 和规则运行，其他任何东西都不会启动它：无论是人、自动修复、OneUptime AI 还是安全剧本。
+- OneUptime AI 不会对该产品启动任何工作：不会进行调查、起草事后分析、修复、代码修复或洞察。在运行手册关闭期间，运行手册仍会按其自身的计划、Webhook 和规则运行，其他任何东西都不会启动它：无论是人、自动修复、OneUptime AI、安全剧本还是工作流。
 - 不会删除任何内容，已经在运行的内容会继续运行：监视器继续检查，已发布的状态页面保持在线，遥测数据也会继续到达，除非你同时停止数据接收。重新开启的产品会恢复原样。
 
 要以代码方式设置产品，请在 `config.env` 中把 `SERVER_PRODUCTS`（Helm：`products.onThisServer`）设为 `everything`、`monitoring-and-status-pages`、`incident-response`，或按键名列出要保持开启的产品，例如 `monitors,incidents,on-call,status-pages`。这是一个初始值：一旦管理员保存了 **设置 > 产品**，就以其保存的内容为准。
@@ -1774,7 +1779,13 @@ npm run --silent doctor -- --quiet
 
 每个请求都是一个 POST，内容只有服务器运行的 OneUptime 版本，别无其他。Admin Dashboard 中 **OneUptime 健康状况** 的顶部会显示上一个请求的发送时间以及该 URL 的响应。`SELF_HEARTBEAT_URL` 为空时，OneUptime 不发送任何请求。
 
-这些请求不携带密钥标头，因此请在没有[要求每个请求都携带密钥](/docs/monitor/incoming-request-monitor#要求每个请求都携带密钥)的项目中创建该监视器：要求密钥的项目会以 `401` 响应它们。
+如果该监视器的项目[要求每个请求都携带密钥](/docs/monitor/incoming-request-monitor#要求每个请求都携带密钥)，或者其他服务要求 Bearer 令牌，请同时设置该密钥：
+
+```bash title="config.env"
+SELF_HEARTBEAT_SECRET=YOUR_SECRET
+```
+
+此后每个请求都会以 `Authorization: Bearer` 携带它，并且不会发送到其他地址。没有密钥或密钥错误时，这样的项目会响应 `401`，**OneUptime 健康状况** 会指出这一点。
 
 ### 检查它的地址
 

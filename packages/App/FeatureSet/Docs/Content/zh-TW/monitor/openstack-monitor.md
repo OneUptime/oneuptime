@@ -16,15 +16,15 @@ Agent 由 OpenTelemetry Collector 和 openstack-exporter 組成，你要把它�
 
 每個序列都標有雲端名稱 `openstack.cloud.name`，每個資料點則標有 `openstack.region.name` 和 `openstack_service`。一座雲端就是一個 Keystone，而一個 OpenStack 監測器只對應一座雲端。它每分鐘會對該雲端的指標執行查詢，並將結果與條件比對。
 
-```mermaid title="From a cloud to an incident"
+```mermaid title="從雲端到事件"
 flowchart TB
     apis["Keystone, Nova, Neutron, Cinder,<br/>Glance, Placement"] --> exporter["openstack-exporter"]
-    exporter -->|"one service at a time"| agent["OpenStack Agent"]
-    agent -->|"openstack_* metrics<br/>over OTLP"| oneuptime["OneUptime"]
-    oneuptime --> monitor["OpenStack monitor"]
-    monitor -->|"every minute"| criteria{"Criteria met?"}
-    criteria -->|"yes"| incident["Incident or alert"]
-    criteria -->|"no"| online["Monitor online"]
+    exporter -->|"一次一個服務"| agent["OpenStack Agent"]
+    agent -->|"openstack_* 指標<br/>透過 OTLP"| oneuptime["OneUptime"]
+    oneuptime --> monitor["OpenStack 監測器"]
+    monitor -->|"每分鐘"| criteria{"符合條件？"}
+    criteria -->|"是"| incident["事件或警示"]
+    criteria -->|"否"| online["監測器在線"]
 ```
 
 ## 開始之前
@@ -214,13 +214,9 @@ OneUptime 內建 120 個範本，對應常見的 OpenStack 問題，可在 **告
 
 ### 觸發時的樣子
 
-`nova-compute` 停止後，它在雲端 **服務** 頁面上的那一列會在幾分鐘內變成停機：
+`nova-compute` 停止後，它在雲端 **服務** 頁面上的那一列會在幾分鐘內變成停機。
 
-![The Services page with nova-compute down on its host for 10 minutes, and every other service and API up](/docs/static/images/OpenStackServicesComputeDown.png)
-
-一旦這個狀況持續了範本的整個視窗，**Compute Service Down** 就會開啟一個事件，指名該主機，並在服務恢復後自動解除：
-
-![An incident from the Compute Service Down template, naming the host, service and region, saying what happened, with the monitor and the cloud under Affected Resources](/docs/static/images/OpenStackIncidentComputeDown.png)
+一旦這個狀況持續了範本的整個視窗，**Compute Service Down** 就會開啟一個事件，指名該主機，並在服務恢復後自動解除。
 
 ### 服務怎麼說
 

@@ -96,6 +96,7 @@ OneUptime 會自行在端點後面加上 `/v1/traces`、`/v1/metrics` 和 `/v1/l
 | — | `openTelemetryExporter.existingSecret.name` | 保存標頭的你自己的 Secret，讓任何 Pod 規格都不需要保存它們 |
 | `OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY` | `openTelemetryExporter.metricsTemporality` | OneUptime 專案使用 `delta`；Prometheus 和大多數其他後端則留空，也就是累計總數 |
 | `OPENTELEMETRY_TRACES_SAMPLE_RATIO` | `openTelemetryExporter.tracesSampleRatio` | 會傳送追蹤的請求、工作和排程執行所占的比例，從 `0` 到 `1` |
+| `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` | `openTelemetryExporter.workflowAttributes` | 設為 `true` 時，工作流程執行的指標會指出工作流程，即 `workflow.id` 和 `workflow.name` |
 | `OPENTELEMETRY_PROMETHEUS_PORT` | `metrics.prometheus.port` | Prometheus 端點的連接埠：請參閱 [Prometheus 和 Grafana](#prometheus-和-grafana) |
 
 ## 傳送到哪裡
@@ -131,7 +132,7 @@ Prometheus 以下列兩種方式之一讀取 OneUptime 的指標：
 - **由它抓取。** 每個 OneUptime 服務都會在 `OPENTELEMETRY_PROMETHEUS_PORT` 指定的連接埠（Helm chart 中為 `metrics.prometheus`）上，於 `/metrics` 以 Prometheus 的格式提供它的指標。chart 可以加入 ServiceMonitor、下方的警示和 Grafana 儀表板。這不需要 OTLP 端點。
 - **由 OneUptime 傳送。** 以 `--web.enable-otlp-receiver` 啟動 Prometheus 3，並把 OneUptime 的端點設為 `http://prometheus:9090/api/v1/otlp`、標頭設為 `none`，指標時間性留空。Prometheus 接著會把每個指標的單位加到它的名稱中，`http.server.request.duration` 會變成 `http_server_request_duration_milliseconds_bucket`，而單位為 `1` 的 Gauge 會以 `_ratio` 結尾。它的 `job` 標籤是服務的名稱。下方的警示和儀表板讀取的是抓取的名稱：若要以這種方式讀取它們，請在每個名稱中加上單位。
 
-抓取的名稱就是指標的名稱，只是把每個 `.` 換成 `_`。計數器以 `_total` 結尾，直方圖為 `_bucket`、`_sum` 和 `_count`，而單位不在名稱中：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每個指標的屬性就是它的標籤，同樣把 `.` 換成 `_`。`target_info` 保存服務自己的屬性，例如 `service_name`。無論指標時間性怎麼設定，計數器和直方圖都是累計總數。與 OTLP 匯出一樣，每個指標在每個服務中最多保留 5,000 個序列。 What comes after them is counted in one more, `otel_metric_overflow="true"` (`otel.metric.overflow` over OTLP), so the totals stay right. A service keeps them in memory until it restarts, with or without an exporter.
+抓取的名稱就是指標的名稱，只是把每個 `.` 換成 `_`。計數器以 `_total` 結尾，直方圖為 `_bucket`、`_sum` 和 `_count`，而單位不在名稱中：`worker.job.count` 是 `worker_job_count_total`，`http.server.request.duration` 是 `http_server_request_duration_bucket`。每個指標的屬性就是它的標籤，同樣把 `.` 換成 `_`。`target_info` 保存服務自己的屬性，例如 `service_name`。無論指標時間性怎麼設定，計數器和直方圖都是累計總數。與 OTLP 匯出一樣，每個指標在每個服務中最多保留 5,000 個序列。超出的部分會計入另一個帶有 `otel_metric_overflow="true"` 的序列（透過 OTLP 時為 `otel.metric.overflow`），因此總數仍然正確。無論有沒有匯出器，服務都會把這些序列保存在記憶體中，直到重新啟動。
 
 這個連接埠絕不會公開。Helm chart 透過每個工作負載各自的 ClusterIP Service `<release>-<workload>-metrics` 提供它，任何 ingress、Gateway 路由或 LoadBalancer 都不會提供它。Docker Compose 不會為它發布任何連接埠。
 
@@ -334,7 +335,7 @@ up{namespace="oneuptime", job=~"oneuptime-.+-metrics"} == 0
 
 OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。名稱採用 OpenTelemetry 的名稱；抓取時，`.` 會變成 `_`，如 [Prometheus 和 Grafana](#prometheus-和-grafana) 所述。計數器只會增加：請讀取它的速率。直方圖把值計入分桶：請讀取它的百分位數。Gauge 和上下計數器是目前的值；在 Prometheus 的格式中，上下計數器是 Gauge。
 
-每個屬性只保存少數幾種值之一，例如佇列的名稱或路由的模式，絕不會是人員或記錄。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它會指出專案和捨棄過濾器）以及通知指標（它們會指出自訂管道）。每個指標也都帶有服務自己的屬性：`service.name`，在 Kubernetes 上還有它的 Pod、命名空間和節點。
+每個屬性只保存少數幾種值之一，例如佇列的名稱或路由的模式，絕不會是人員或記錄。例外的是 `oneuptime.telemetry.ingest.dropped.count`（它會指出專案和捨棄過濾器）以及通知指標（它們會指出自訂管道）。當 `OPENTELEMETRY_WORKFLOW_ATTRIBUTES` 為 `true` 時，工作流程執行的指標也會指出工作流程，因此包含此 OneUptime 上每個專案的工作流程名稱，每個工作流程各有一個序列。每個指標也都帶有服務自己的屬性：`service.name`，在 Kubernetes 上還有它的 Pod、命名空間和節點。
 
 指標在 OneUptime 第一次記錄它時才會出現：探測器的指標只出現在探測器中，工作的指標則在有工作執行後才出現。
 
@@ -342,7 +343,7 @@ OneUptime 記錄的每個關於自身的指標，依其衡量的內容分組。�
 
 ### HTTP 請求
 
-OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 `http.request.method` is one of HTTP's methods, or `_OTHER`.
+OneUptime 伺服器回應的每個請求，以及它向其他伺服器發出的每個請求。`http.route` 是路由的模式，例如 `/api/monitor/:id`；沒有任何路由接手的請求則為 `unmatched`：絕不會是位址本身。 `http.request.method` 是 HTTP 的方法之一，或是 `_OTHER`。
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
@@ -575,8 +576,8 @@ OneUptime 為其專案擷取的日誌、指標、追蹤等。`telemetry.signal` 
 
 | 指標 | 類型 | 單位 | 屬性 | 衡量的內容 |
 | --- | --- | --- | --- | --- |
-| `oneuptime.workflow.run.count` | 計數器 | `1` | `outcome`, `mode` | 工作流程執行次數，依 `outcome` 和 `mode` 區分 |
-| `oneuptime.workflow.run.duration` | 直方圖 | `ms` | `outcome`, `mode` | 每次執行所花的時間 |
+| `oneuptime.workflow.run.count` | 計數器 | `1` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 工作流程執行次數，依 `outcome` 和 `mode` 區分，[開啟](#設定) 後也依工作流程區分 |
+| `oneuptime.workflow.run.duration` | 直方圖 | `ms` | `outcome`, `mode`, `workflow.id`, `workflow.name` | 每次執行所花的時間 |
 | `oneuptime.workflow.component.count` | 計數器 | `1` | `workflow.component.id`, `outcome` | 執行的工作流程元件，依 `workflow.component.id` 和 `outcome` 區分 |
 | `oneuptime.workflow.component.duration` | 直方圖 | `ms` | `workflow.component.id`, `outcome` | 每一個所花的時間 |
 | `oneuptime.runbook.execution.count` | 計數器 | `1` | `outcome` | 運行手冊執行次數，依 `outcome` 區分 |

@@ -25,6 +25,7 @@ export interface StatusPageSubscriber {
   isAddedByTeam?: boolean;
   isSubscribedToAllEventTypes?: boolean;
   isSubscribedToAllResources?: boolean;
+  isSubscribedToReports?: boolean;
   isSubscriptionConfirmed?: boolean;
   isUnsubscribed?: boolean;
   language?: string | null;
@@ -66,6 +67,7 @@ export type StatusPageSubscriberColumn =
   | "isAddedByTeam"
   | "isSubscribedToAllEventTypes"
   | "isSubscribedToAllResources"
+  | "isSubscribedToReports"
   | "isSubscriptionConfirmed"
   | "isUnsubscribed"
   | "language"
@@ -97,7 +99,7 @@ export type StatusPageSubscriberRelation =
   | "statusPage"
   | "statusPageResources";
 
-const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber", "Public"];
+const TABLE_CREATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"];
 const TABLE_READ: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "Viewer", "StatusPageAdmin", "StatusPageMember", "StatusPageViewer", "ReadStatusPageSubscriber"];
 const TABLE_UPDATE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "EditStatusPageSubscriber"];
 const TABLE_DELETE: PermissionList = ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "DeleteStatusPageSubscriber"];
@@ -140,25 +142,26 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
     isAddedByTeam: { type: "Boolean", sqlType: "boolean", tsType: "boolean", required: true, computed: true, access: { read: TABLE_READ } },
     isSubscribedToAllEventTypes: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isSubscribedToAllResources: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
+    isSubscribedToReports: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isSubscriptionConfirmed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", serverOwned: "once-true", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     isUnsubscribed: { type: "Boolean", sqlType: "boolean", tsType: "boolean", serverOwned: "once-true", access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    language: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ, update: TABLE_UPDATE } },
+    language: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     lastModifiedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     lastModifiedByActorType: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, computed: true, length: 100, access: { read: TABLE_READ } },
     lastModifiedByUserId: { type: "Object ID", sqlType: "uuid", tsType: "string", nullable: true, computed: true, access: { read: TABLE_READ } },
     microsoftTeamsIncomingWebhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE } },
     microsoftTeamsWorkspaceName: { type: "Very Long Text", sqlType: "text", tsType: "string", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
+    projectId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, readOnRelation: "every-reader-of-the-relation", access: { create: TABLE_CREATE, read: TABLE_READ } },
     sendYouHaveSubscribedMessage: { type: "Boolean", sqlType: "boolean", tsType: "boolean", access: { create: TABLE_CREATE, read: TABLE_READ } },
     slackIncomingWebhookUrl: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE } },
     slackWorkspaceName: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     statusPageEventTypes: { type: "JSON", sqlType: "jsonb", tsType: "JSONValue", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
+    statusPageId: { type: "Object ID", sqlType: "uuid", tsType: "string", required: true, access: { create: TABLE_CREATE, read: TABLE_READ } },
     subscriberEmail: { type: "Email", sqlType: "varchar", tsType: "string", nullable: true, length: 100, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     subscriberPhone: { type: "Phone", sqlType: "varchar", tsType: "string", nullable: true, length: 30, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriberWebhook: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
-    subscriptionConfirmationToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, serverOwned: "always", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"] } },
+    subscriberWebhook: { type: "URL", sqlType: "text", tsType: "string", nullable: true, encrypted: true, secret: true, access: { create: TABLE_CREATE, read: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "ReadStatusPageSubscriber"], update: TABLE_UPDATE } },
+    subscriptionConfirmationToken: { type: "Text", sqlType: "varchar", tsType: "string", nullable: true, secret: true, serverOwned: "always", access: { create: TABLE_CREATE } },
     unsubscribedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { read: TABLE_READ } },
     updatedAt: { type: "Date", sqlType: "timestamptz", tsType: "Date", nullable: true, computed: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
     version: { type: "Number", sqlType: "int4", tsType: "number", nullable: true, computed: true, access: { read: TABLE_READ } },
@@ -166,8 +169,8 @@ export const StatusPageSubscriberDescriptor: DatabaseModelDescriptor<
   relations: {
     createdByUser: { type: "many-to-one", target: "User", joinColumn: "createdByUserId", nullable: true, access: { read: TABLE_READ } },
     lastModifiedByUser: { type: "many-to-one", target: "User", joinColumn: "lastModifiedByUserId", nullable: true, access: { read: TABLE_READ } },
-    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
-    statusPage: { type: "many-to-one", target: "StatusPage", joinColumn: "statusPageId", nullable: true, onDelete: "CASCADE", access: { create: ["ProjectOwner", "ProjectAdmin", "ProjectMember", "StatusPageAdmin", "StatusPageMember", "CreateStatusPageSubscriber"], read: TABLE_READ } },
+    project: { type: "many-to-one", target: "Project", joinColumn: "projectId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
+    statusPage: { type: "many-to-one", target: "StatusPage", joinColumn: "statusPageId", nullable: true, onDelete: "CASCADE", access: { create: TABLE_CREATE, read: TABLE_READ } },
     statusPageResources: { type: "many-to-many", target: "StatusPageResource", joinTable: "StatusPageSubscriberStatusPageResource", nullable: true, access: { create: TABLE_CREATE, read: TABLE_READ, update: TABLE_UPDATE } },
   },
 };

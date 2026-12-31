@@ -29,6 +29,10 @@ import {
   type CriticalAlertsState,
 } from "../hooks/useCriticalAlerts";
 import { useCriticalAlertSoundChoice } from "../hooks/useCriticalAlertSoundChoice";
+import {
+  useRingUntilAnswered,
+  type RingUntilAnswered,
+} from "../hooks/useRingUntilAnswered";
 import { useHaptics } from "../hooks/useHaptics";
 import {
   useNotificationPermission,
@@ -286,9 +290,9 @@ function AppearancePicker({
 
 /*
  * Help or status text under a group, with an icon that repeats its tone: a
- * lead in bold when it has one (what turned a switch off), and an action
- * under the text when it names one (the phone's settings), as tall to tap
- * as a Banner's.
+ * lead in bold when it has one (what is in the way), and an action under the
+ * text when it names one (the phone's settings), as tall to tap as a
+ * Banner's.
  */
 function GroupFootnote({
   tone,
@@ -387,6 +391,7 @@ export default function SettingsScreen(): React.JSX.Element {
   const criticalAlerts: CriticalAlertsState = useCriticalAlerts();
   const alarmSoundChoice: CriticalAlertSoundChoice | null =
     useCriticalAlertSoundChoice();
+  const ringUntilAnswered: RingUntilAnswered = useRingUntilAnswered();
   const calendarFeed: ReturnType<typeof useOnCallCalendarFeedAvailability> =
     useOnCallCalendarFeedAvailability();
   const notificationPermission: NotificationPermission =
@@ -453,6 +458,15 @@ export default function SettingsScreen(): React.JSX.Element {
     }
   };
 
+  const handleRingUntilAnsweredToggle: (
+    value: boolean,
+  ) => Promise<void> = async (value: boolean): Promise<void> => {
+    await ringUntilAnswered.setIsOn(value);
+    if (value) {
+      selectionFeedback();
+    }
+  };
+
   const confirmLogout: () => void = (): void => {
     Alert.alert(
       "Sign out of OneUptime?",
@@ -512,6 +526,8 @@ export default function SettingsScreen(): React.JSX.Element {
         return notificationChannels.hasRegisteredPushToken === false
           ? "Allowed · Waiting for device registration"
           : "Allowed · Device ready for push pages";
+      case NotificationPermissionState.NoPushApp:
+        return "Allowed · Install a push app, such as ntfy, to get pages";
       case NotificationPermissionState.Denied:
         return "Off in device settings · Tap to open Settings";
       case NotificationPermissionState.NotAsked:
@@ -672,7 +688,10 @@ export default function SettingsScreen(): React.JSX.Element {
           subtitle={pushPermissionSummary}
           icon="notifications-outline"
           iconColor={
-            notificationPermission.state === NotificationPermissionState.Denied
+            notificationPermission.state ===
+              NotificationPermissionState.Denied ||
+            notificationPermission.state ===
+              NotificationPermissionState.NoPushApp
               ? theme.colors.statusWarning
               : notificationPermission.state ===
                   NotificationPermissionState.Granted
@@ -693,7 +712,11 @@ export default function SettingsScreen(): React.JSX.Element {
             testID="settings-row-critical-alerts"
             title="Critical On-Call Alerts"
             icon="alert-circle-outline"
-            subtitle="Only urgent on-call notifications override silent mode or Do Not Disturb."
+            subtitle={
+              Platform.OS === "android"
+                ? "Urgent on-call pages ring as an alarm, even in Do Not Disturb."
+                : "Only urgent on-call notifications override silent mode or Do Not Disturb."
+            }
             accessibleContainer={false}
             disabled={criticalAlerts.isBusy}
             showChevron={false}
@@ -703,7 +726,11 @@ export default function SettingsScreen(): React.JSX.Element {
             trailing={
               <Switch
                 accessibilityLabel="Critical On-Call Alerts"
-                accessibilityHint="Allow urgent on-call notifications to override silent mode."
+                accessibilityHint={
+                  Platform.OS === "android"
+                    ? "Let urgent on-call pages ring as an alarm."
+                    : "Allow urgent on-call notifications to override silent mode."
+                }
                 value={criticalAlerts.isEnabled}
                 onValueChange={handleCriticalAlertsToggle}
                 disabled={criticalAlerts.isBusy}
@@ -722,6 +749,30 @@ export default function SettingsScreen(): React.JSX.Element {
             onPress={() => {
               navigation.navigate("CriticalAlertSound");
             }}
+          />
+        ) : null}
+        {criticalAlerts.isSupported &&
+        criticalAlerts.isEnabled &&
+        ringUntilAnswered.isOn !== null ? (
+          <ListItem
+            testID="settings-row-ring-until-answered"
+            title="Ring Until Answered"
+            subtitle="A page keeps ringing until you open or dismiss it, for up to 10 minutes."
+            icon="repeat-outline"
+            accessibleContainer={false}
+            showChevron={false}
+            onPress={() => {
+              void handleRingUntilAnsweredToggle(!ringUntilAnswered.isOn);
+            }}
+            trailing={
+              <Switch
+                accessibilityLabel="Ring Until Answered"
+                accessibilityHint="Keep an urgent on-call page ringing until you open or dismiss it."
+                value={ringUntilAnswered.isOn}
+                onValueChange={handleRingUntilAnsweredToggle}
+                {...getSwitchColors(theme, ringUntilAnswered.isOn)}
+              />
+            }
           />
         ) : null}
         {canSendTestPage ? (
@@ -759,24 +810,24 @@ export default function SettingsScreen(): React.JSX.Element {
         >
           {criticalAlerts.error}
         </GroupFootnote>
-      ) : criticalAlerts.isSupported && criticalAlerts.offInPhoneSettings ? (
+      ) : criticalAlerts.isSupported && criticalAlerts.phoneNotice ? (
         <GroupFootnote
-          testID="settings-critical-alerts-off-in-phone-settings"
-          tone={criticalAlerts.offInPhoneSettings.tone}
+          testID="settings-critical-alerts-phone-notice"
+          tone={criticalAlerts.phoneNotice.tone}
           icon={
-            criticalAlerts.offInPhoneSettings.tone === "danger"
+            criticalAlerts.phoneNotice.tone === "danger"
               ? "alert-circle"
               : "warning"
           }
-          title={criticalAlerts.offInPhoneSettings.title}
+          title={criticalAlerts.phoneNotice.title}
           actionLabel={getPhoneSettingsActionLabel(
-            criticalAlerts.offInPhoneSettings.place,
+            criticalAlerts.phoneNotice.place,
           )}
           onAction={() => {
             void criticalAlerts.openPhoneSettings();
           }}
         >
-          {criticalAlerts.offInPhoneSettings.message}
+          {criticalAlerts.phoneNotice.message}
         </GroupFootnote>
       ) : criticalAlerts.isSupported &&
         criticalAlerts.isEnabled &&

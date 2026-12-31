@@ -1,7 +1,6 @@
 {
   "baseline": {
-    "keys": 70193,
-    "untranslated": 7125
+    "untranslated": 6646
   },
   "sameAsEnglish": [
     "\"Error\"",
@@ -14,6 +13,7 @@
     "412 GB",
     "4xx",
     "5xx",
+    "742 Evergreen Terrace, Springfield, IL",
     "A-Z",
     "AI / LLM",
     "AI: {{prompt}}",
@@ -50,7 +50,6 @@
     "DSR-1042",
     "Database Agent",
     "Datadog URL",
-    "Deployment",
     "DeploymentConfigs",
     "Docker CLI",
     "Docker Compose",
@@ -158,6 +157,7 @@
     "Redis",
     "RegionOne",
     "Runner",
+    "Runner ID",
     "SELinux",
     "SHA",
     "SHA-256",
@@ -277,6 +277,7 @@
     "svc-backup",
     "syslog",
     "timeout|connection refused",
+    "unit-1042-*",
     "up",
     "vApp {{name}}",
     "vCenter",

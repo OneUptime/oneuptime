@@ -20,6 +20,7 @@ mod incident_templates;
 mod incidents;
 mod lifecycle;
 mod monitor_holds;
+mod moved_by;
 mod moved_together;
 mod oncall;
 mod paged_records;
@@ -67,6 +68,7 @@ pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 #[cfg(test)]
 pub(crate) use lifecycle::TimelineStateLock;
 pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
+pub(crate) use moved_by::MovedBy;
 pub(crate) use oncall::open_policy_time_log_if_needed;
 pub(crate) use oncall::waiting_message;
 pub use oncall::{
@@ -92,7 +94,7 @@ pub use shift_reminder_logs::SHIFT_REMINDER_LOGS_WORKER_ONLY_MESSAGE;
 pub use state_on_update::{
     STATE_CHANGED_WITH_ALERT, STATE_CHANGED_WITH_EPISODE, STATE_CHANGED_WITH_INCIDENT,
 };
-pub(crate) use state_repair::put_states_right;
+pub(crate) use state_repair::{put_states_right, PUT_STATES_RIGHT_JOB};
 pub use user_overrides::{
     GLOBAL_USER_OVERRIDE_ADD_REFUSAL, GLOBAL_USER_OVERRIDE_DELETE_REFUSAL,
     GLOBAL_USER_OVERRIDE_EDIT_REFUSAL, USER_OVERRIDE_CONFLICT_WHAT_TO_DO,

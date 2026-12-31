@@ -29,9 +29,15 @@ section says how to title a change.
 - A push to the `release` branch starts the release run,
   `.github/workflows/release.yml` ("Push Release Images to Docker Hub and GitHub
   Container Registry"). It refuses a version that already has a GitHub release.
-- The run builds and pushes every image (Docker Hub and GHCR), runs the release
-  E2E suites (SaaS, self-hosted, enterprise) against those images, runs the
-  release before on the database this release migrated
+- The run audits every npm lockfile and both Rust workspaces
+  (`dependency-audit`), audits the Android agent's Gradle runtime dependencies
+  (`gradle-dependency-audit`), audits the generated Go Terraform provider with
+  `govulncheck` (`generate-terraform-provider`), builds and pushes every image
+  (Docker Hub and GHCR), generates multi-arch CycloneDX SBOMs (`generate-sboms`)
+  and scans them for fixable critical, high or known exploited vulnerabilities
+  (`scan-sbom-vulnerabilities`, see "When the release run fails"), runs the
+  release E2E suites (SaaS, self-hosted, enterprise) against those images, runs
+  the release before on the database this release migrated
   (`test-previous-release-on-new-schema`, see "When the release run fails"),
   updates the release before to this one with the commands people type
   (`test-update-from-previous-release`, see there too), checks that
@@ -118,12 +124,14 @@ answers "Already up to date" when there is nothing to record.
 echo 14.0.106 > VERSION
 node Scripts/Install/SyncPackageVersions.js
 GH_TOKEN=$(gh auth token) node Scripts/Release/WriteBreakingChanges.js --to main
-git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json
+node Scripts/Release/NameUpgradeNotes.js
+git add -A VERSION '*package.json' '*package-lock.json' HelmChart/Public/oneuptime/files/breaking-changes.json \
+  HelmChart/Public/oneuptime/docs/upgrade-notes.md
 git commit -m "chore: bump version to 14.0.106"
 ```
 
 The commit is `VERSION`, the package.json / package-lock.json pairs, about 55
-files, and the list of breaking changes, nothing else.
+files, the list of breaking changes and the chart's upgrade notes, nothing else.
 
 `WriteBreakingChanges.js` adds the release's breaking changes, as its notes will
 list them, to the list every release ships
@@ -132,6 +140,12 @@ prints the ones between the release that runs and the new one without asking
 GitHub. After a fix with a `!` lands on the release branch, run it again with
 `--to release-14.0.106` and commit the list. `Tests/Ops/BreakingChanges.test.js`
 fails while the list does not run through `VERSION`.
+
+`NameUpgradeNotes.js` gives the chart's upgrade notes their release: a change
+merged into `main` writes its note as "Unreleased (after 14.0.105)", after the
+version `main` has, and the command puts the new version there.
+`Tests/Ops/HelmUpgradeNotesNamed.test.js` fails while a note waits for a release
+that is out.
 
 ### 3. Push it and open the release pull request into `release`
 
@@ -233,7 +247,12 @@ push restarts the pull request's checks with all fixes so far.
   `Scripts/Security/image-vulnerability-exceptions.json` with a reason, an
   `expires` date at most 90 days ahead, and the issue that tracks it; the
   header of `Scripts/Security/ImageVulnerabilities.js` says how. A finding
-  with no fix yet never fails the gate.
+  with no fix yet never fails the gate. A fix that Debian or Alpine published
+  since the images were built needs no upgrade: run the workflow again, as the
+  summary then says (`gh run rerun <run id>`, all of it). What is found in the
+  browser runner's Firefox and Chromium fails the gate only once a newer
+  Playwright brings a newer one, as nothing else does; until then the summary
+  lists it, and says so.
 - After every push to the release branch, merge the branch into `main`:
 
   ```bash
@@ -326,6 +345,13 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
 #### When the release run fails
 
 - A job that failed for a transient reason (a registry timeout, a runner lost):
+  `gh run rerun <run id> --failed`.
+- `read-version` refused it because Rust Test has not passed for the commit: the
+  pull request was merged before its checks were done, and nothing is built
+  yet. Let a Rust Test run of the pull request's last commit pass, repeating the
+  jobs that failed by chance (`gh run rerun <its run id> --failed`). Then cancel
+  what is left of the release run, as the Terraform jobs do not wait for
+  `read-version` (`gh run cancel <run id>`), and once it has ended,
   `gh run rerun <run id> --failed`.
 - A failure in the code, before anything was published: fix it in a release
   branch of the same name, cut from `release` as a hotfix's is
@@ -428,6 +454,51 @@ Keep `PrioritizeReleaseRuns.sh` running through it. The release is out when
   - "Look for what people had": each line `WRONG:` names something an update to
     this release takes from everybody. That is a failure in the code: fix it in
     the release branch, as in step 5.
+- `dependency-audit` failed, and `publish-npm-packages`, `push-release-tags`
+  and `finalize-github-release` wait for it. It runs
+  `Scripts/Security/npm-audit-check.sh` across every npm lockfile and
+  `cargo deny --locked check advisories` in `rust/` and `ee/Rust/`. Upgrade
+  the vulnerable dependency (or document an exception in
+  `Scripts/Security/npm-audit-exceptions.json` / `rust/deny.toml` /
+  `ee/Rust/deny.toml`) in the release branch, as in step 5.
+- `gradle-dependency-audit` failed, and `push-release-tags` and
+  `finalize-github-release` wait for it. It resolves
+  `agents/AndroidAgent`'s `releaseRuntimeClasspath`, writes a CycloneDX SBOM,
+  and scans it with Grype via `Scripts/Security/gradle-audit-check.sh` (failing
+  only on unexcepted fixable critical, high or known exploited findings).
+  Upgrade the catalog version in `agents/AndroidAgent/gradle/libs.versions.toml`
+  (or accept it in `Scripts/Security/gradle-vuln-exceptions.json` when no
+  upstream fix exists yet), as in step 5.
+- `generate-terraform-provider` failed in `Audit generated provider Go
+  dependencies with govulncheck`: `Scripts/Security/run-govulncheck.sh` found a
+  reachable Go vulnerability with a fixed version in the generated provider or
+  Go stdlib (unfixable and uncalled findings never fail it). Upgrade the module
+  or Go pin in `.github/actions/setup-release-toolchain/versions.env` (or
+  accept it in `Scripts/Security/go-vuln-exceptions.json` when blocked
+  upstream), as in step 5.
+- `scan-sbom-vulnerabilities` failed, and `push-release-tags` and
+  `finalize-github-release` wait for it. It writes a Grype report for every
+  multi-arch release SBOM, uploads `release-vulnerability-reports`, and then
+  runs the same fixable-vulnerability gate as `Build / Vulnerability gate`
+  (`Scripts/Security/ImageVulnerabilities.js gate`). A finding with no fix yet
+  never fails it.
+  - A fix that Debian or Alpine published after the images were built, in a
+    package that no Dockerfile pins (OpenSSL's library, for example): nothing
+    has to be changed. Once the run has ended, run all of it again:
+    `gh run rerun <run id>`, without `--failed`, which would scan the same
+    images again. Each image takes its distribution's newest packages when it is
+    built, distroless's libraries too, before Google has built distroless again
+    (`Scripts/Docker/NewerDebianLibraries.sh`). The run's summary says so where
+    this is enough. The version has no GitHub release yet, so the run goes
+    ahead, and what the first one published stays as it is.
+  - A fixable critical, high or known exploited vulnerability (for example an
+    `arm64`-only finding or an advisory published after the release pull
+    request passed): its run summary names what to upgrade, the Dockerfile or
+    lockfile lines that pin it, and how to clear it. Upgrade it in the release
+    branch (or accept it with a time-bounded entry in
+    `Scripts/Security/image-vulnerability-exceptions.json` when no upstream
+    release fixes it yet), as in step 5.
+  - A transient Grype database or scanner failure: `gh run rerun <run id> --failed`.
 - `docs-screens / Draw every docs screenshot again` failed: a docs screenshot
   no longer shows its page, and `push-release-tags` waits for it. Its log names
   the shots. That is a failure in the code: draw them again in the release
@@ -542,4 +613,7 @@ an agent can pick it up like any bug: the fix goes into `main` and ships with
 the next release, and the issue closes itself once a release no longer ships
 what it names. Closing one as not planned stops it being opened again; an entry
 in `Scripts/Security/image-vulnerability-exceptions.json` that names an issue
-keeps the run from opening another for what it accepts.
+keeps the run from opening another for what it accepts. The issue for the
+browser runner's Firefox and Chromium opens once a newer Playwright than
+`main`'s brings a newer one: upgrade it before the next release, whose gate
+stops on it.

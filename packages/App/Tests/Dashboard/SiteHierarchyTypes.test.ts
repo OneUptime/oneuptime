@@ -2,12 +2,15 @@ import { describe, expect, test } from "@jest/globals";
 import { emptyDeviceHealthCounts } from "Common/Utils/NetworkDevice/DeviceHealthStateUtil";
 import { JSONObject } from "Common/Types/JSON";
 import {
+  MapSiteView,
   SiteChildrenResponse,
   SiteMapResponse,
+  SiteMonitorHealthResponse,
   SiteSearchResponse,
   SiteSearchResultView,
   parseSiteChildrenResponse,
   parseSiteMapResponse,
+  parseSiteMonitorHealthResponse,
   parseSiteSearchResponse,
 } from "../../FeatureSet/Dashboard/src/Components/NetworkSite/SiteHierarchyTypes";
 
@@ -31,6 +34,7 @@ describe("parseSiteChildrenResponse", () => {
       children: [],
       links: [],
       ownDeviceStats: emptyDeviceHealthCounts(),
+      ownMonitorStats: emptyDeviceHealthCounts(),
       deviceScope: { attachedDeviceCount: 0, unattachedDeviceCount: 0 },
       childrenTruncated: false,
       descendantCountsTruncated: false,
@@ -79,7 +83,19 @@ describe("parseSiteChildrenResponse", () => {
             healthy: 44,
             unknown: 1,
           },
-          unitStats: { totalUnits: 12, operationalUnits: 11 },
+          monitorStats: {
+            total: 4,
+            down: 1,
+            degraded: 0,
+            healthy: 3,
+            unknown: 0,
+          },
+          unitStats: {
+            totalUnits: 12,
+            operationalUnits: 8,
+            degradedUnits: 1,
+            offlineUnits: 2,
+          },
           uptimePercent: 99.95,
         },
       ],
@@ -92,6 +108,13 @@ describe("parseSiteChildrenResponse", () => {
           monitorStatus: { name: "Degraded", color: "#f59e0b", priority: 3 },
         },
       ],
+      ownMonitorStats: {
+        total: 2,
+        down: 0,
+        degraded: 1,
+        healthy: 1,
+        unknown: 0,
+      },
       childrenTruncated: true,
       descendantCountsTruncated: false,
     } as unknown as JSONObject);
@@ -127,7 +150,19 @@ describe("parseSiteChildrenResponse", () => {
         healthy: 44,
         unknown: 1,
       },
-      unitStats: { totalUnits: 12, operationalUnits: 11 },
+      monitorStats: {
+        total: 4,
+        down: 1,
+        degraded: 0,
+        healthy: 3,
+        unknown: 0,
+      },
+      unitStats: {
+        totalUnits: 12,
+        operationalUnits: 8,
+        degradedUnits: 1,
+        offlineUnits: 2,
+      },
       uptimePercent: 99.95,
       dailyUptimePercent: null,
       isUnderMaintenance: false,
@@ -138,6 +173,13 @@ describe("parseSiteChildrenResponse", () => {
       fromSiteId: "m1",
       toSiteId: "m2",
       monitorStatus: { name: "Degraded", color: "#f59e0b", priority: 3 },
+    });
+    expect(parsed.ownMonitorStats).toEqual({
+      total: 2,
+      down: 0,
+      degraded: 1,
+      healthy: 1,
+      unknown: 0,
     });
     expect(parsed.childrenTruncated).toBe(true);
     expect(parsed.descendantCountsTruncated).toBe(false);
@@ -170,7 +212,14 @@ describe("parseSiteChildrenResponse", () => {
       childSiteCount: 0,
       deviceCount: 0,
       deviceStats: emptyDeviceHealthCounts(),
-      unitStats: { totalUnits: 0, operationalUnits: 0 },
+      // Nor does a server that predates them say anything of monitors.
+      monitorStats: emptyDeviceHealthCounts(),
+      unitStats: {
+        totalUnits: 0,
+        operationalUnits: 0,
+        degradedUnits: 0,
+        offlineUnits: 0,
+      },
       uptimePercent: null,
       dailyUptimePercent: null,
       isUnderMaintenance: false,
@@ -235,6 +284,8 @@ describe("parseSiteChildrenResponse", () => {
     expect(parsed.children[0]!.unitStats).toEqual({
       totalUnits: 0,
       operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
     });
     // Status with an id gets defaults for the rest.
     expect(parsed.children[1]!.currentMonitorStatus).toEqual({
@@ -322,6 +373,7 @@ describe("parseSiteMapResponse", () => {
           longitude: -94.58,
           statusPriority: 3,
           isOperational: false,
+          isOffline: true,
           parentBreadcrumb: "",
           isContainer: true,
           isDerivedLocation: true,
@@ -329,7 +381,23 @@ describe("parseSiteMapResponse", () => {
           unlocatedDescendantCount: 2,
           totalUnits: 69,
           operationalUnits: 0,
+          degradedUnits: 3,
+          offlineUnits: 60,
           childSiteCount: 4,
+          deviceStats: {
+            total: 128,
+            down: 90,
+            degraded: 3,
+            healthy: 30,
+            unknown: 5,
+          },
+          monitorStats: {
+            total: 70,
+            down: 1,
+            degraded: 2,
+            healthy: 67,
+            unknown: 0,
+          },
         },
       ],
       isTruncated: true,
@@ -345,6 +413,7 @@ describe("parseSiteMapResponse", () => {
         longitude: -94.58,
         statusPriority: 3,
         isOperational: false,
+        isOffline: true,
         parentBreadcrumb: "",
         isContainer: true,
         isDerivedLocation: true,
@@ -352,7 +421,23 @@ describe("parseSiteMapResponse", () => {
         unlocatedDescendantCount: 2,
         totalUnits: 69,
         operationalUnits: 0,
+        degradedUnits: 3,
+        offlineUnits: 60,
         childSiteCount: 4,
+        deviceStats: {
+          total: 128,
+          down: 90,
+          degraded: 3,
+          healthy: 30,
+          unknown: 5,
+        },
+        monitorStats: {
+          total: 70,
+          down: 1,
+          degraded: 2,
+          healthy: 67,
+          unknown: 0,
+        },
       },
     ]);
   });
@@ -382,6 +467,7 @@ describe("parseSiteMapResponse", () => {
       longitude: -94.58,
       statusPriority: 3,
       isOperational: false,
+      isOffline: null,
       parentBreadcrumb: "East / Acme / KC",
       isContainer: false,
       isDerivedLocation: false,
@@ -389,7 +475,11 @@ describe("parseSiteMapResponse", () => {
       unlocatedDescendantCount: 0,
       totalUnits: 0,
       operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
       childSiteCount: 0,
+      deviceStats: emptyDeviceHealthCounts(),
+      monitorStats: emptyDeviceHealthCounts(),
     });
   });
 
@@ -444,6 +534,7 @@ describe("parseSiteMapResponse", () => {
       longitude: 20,
       statusPriority: 0,
       isOperational: null,
+      isOffline: null,
       parentBreadcrumb: "",
       isContainer: false,
       isDerivedLocation: false,
@@ -451,24 +542,34 @@ describe("parseSiteMapResponse", () => {
       unlocatedDescendantCount: 0,
       totalUnits: 0,
       operationalUnits: 0,
+      degradedUnits: 0,
+      offlineUnits: 0,
       childSiteCount: 0,
+      deviceStats: emptyDeviceHealthCounts(),
+      monitorStats: emptyDeviceHealthCounts(),
     });
   });
 
-  test("isOperational keeps strict booleans and nulls everything else", () => {
+  test("isOperational and isOffline keep strict booleans and null everything else", () => {
+    const answers: Array<unknown> = [true, false, "true", null];
     const parsed: SiteMapResponse = parseSiteMapResponse({
-      sites: [
-        { id: "a", latitude: 0, longitude: 0, isOperational: true },
-        { id: "b", latitude: 0, longitude: 0, isOperational: false },
-        { id: "c", latitude: 0, longitude: 0, isOperational: "true" },
-        { id: "d", latitude: 0, longitude: 0, isOperational: null },
-      ],
-    } as unknown as JSONObject);
-    expect(
-      parsed.sites.map((site: { isOperational: boolean | null }) => {
-        return site.isOperational;
+      sites: answers.map((answer: unknown, index: number): unknown => {
+        return {
+          id: `site-${index}`,
+          latitude: 0,
+          longitude: 0,
+          isOperational: answer,
+          isOffline: answer,
+        };
       }),
-    ).toEqual([true, false, null, null]);
+    } as unknown as JSONObject);
+    for (const key of ["isOperational", "isOffline"] as const) {
+      expect(
+        parsed.sites.map((site: MapSiteView): boolean | null => {
+          return site[key];
+        }),
+      ).toEqual([true, false, null, null]);
+    }
   });
 
   test("isContainer and isDerivedLocation are strictly boolean", () => {
@@ -506,6 +607,52 @@ describe("parseSiteMapResponse", () => {
     } as unknown as JSONObject);
     expect(parsed.sites[0]!.totalUnits).toBe(4);
     expect(parsed.sites[0]!.operationalUnits).toBe(4);
+  });
+
+  test("the units of each health never add up to more than there are", () => {
+    const parsed: SiteMapResponse = parseSiteMapResponse({
+      sites: [
+        {
+          id: "a",
+          latitude: 0,
+          longitude: 0,
+          totalUnits: 10,
+          operationalUnits: 7,
+          degradedUnits: 2,
+          offlineUnits: 5,
+        },
+      ],
+    } as unknown as JSONObject);
+    expect(parsed.sites[0]).toMatchObject({
+      totalUnits: 10,
+      operationalUnits: 7,
+      degradedUnits: 2,
+      offlineUnits: 1,
+    });
+  });
+
+  /*
+   * While a server is being upgraded, the page can be newer than what
+   * answers it. One that only counts the operational units has its map drawn
+   * as it always was: an outage is not hidden for those minutes.
+   */
+  test("a server that only counts the operational units has the rest offline", () => {
+    const parsed: SiteMapResponse = parseSiteMapResponse({
+      sites: [
+        {
+          id: "a",
+          latitude: 0,
+          longitude: 0,
+          totalUnits: 10,
+          operationalUnits: 7,
+        },
+      ],
+    } as unknown as JSONObject);
+    expect(parsed.sites[0]).toMatchObject({
+      operationalUnits: 7,
+      degradedUnits: 0,
+      offlineUnits: 3,
+    });
   });
 
   test("negative and non-finite rollup counts fall back to zero", () => {
@@ -785,5 +932,85 @@ describe("parseSiteSearchResponse", () => {
         return row.isUnitLevel;
       }),
     ).toEqual([true, false, false]);
+  });
+});
+
+/*
+ * What a site's Overview reads of the monitors at the site (#22009): how
+ * many are how, and which are not operational.
+ */
+describe("parseSiteMonitorHealthResponse", () => {
+  const OFFLINE: JSONObject = {
+    id: "s3",
+    name: "Offline",
+    color: "#ef4444",
+    priority: 3,
+    isOperationalState: false,
+    isOfflineState: true,
+  };
+
+  test("a site without monitors, and an answer that is none, is all zeroes", () => {
+    const expected: SiteMonitorHealthResponse = {
+      monitorStats: emptyDeviceHealthCounts(),
+      notOperational: [],
+      isTruncated: false,
+    };
+
+    for (const answer of [
+      undefined,
+      {},
+      { monitorStats: null, notOperational: "none", isTruncated: "yes" },
+    ] as Array<JSONObject | undefined>) {
+      expect(parseSiteMonitorHealthResponse(answer)).toEqual(expected);
+    }
+  });
+
+  test("the counts and the monitors that need a look narrow faithfully", () => {
+    const parsed: SiteMonitorHealthResponse = parseSiteMonitorHealthResponse({
+      monitorStats: { total: 4, down: 1, degraded: 0, healthy: 2, unknown: 1 },
+      notOperational: [
+        { id: "m1", name: "Till server", currentMonitorStatus: OFFLINE },
+      ],
+      isTruncated: true,
+    } as unknown as JSONObject);
+
+    expect(parsed.monitorStats).toEqual({
+      total: 4,
+      down: 1,
+      degraded: 0,
+      healthy: 2,
+      unknown: 1,
+    });
+    expect(parsed.notOperational).toEqual([
+      { id: "m1", name: "Till server", currentMonitorStatus: OFFLINE },
+    ]);
+    expect(parsed.isTruncated).toBe(true);
+  });
+
+  test("a total below its parts is raised to them, never the other way round", () => {
+    expect(
+      parseSiteMonitorHealthResponse({
+        monitorStats: { total: 1, down: 2, degraded: 1, healthy: 3 },
+      } as unknown as JSONObject).monitorStats.total,
+    ).toBe(6);
+  });
+
+  test("a monitor nobody could open, or that says nothing, is left out", () => {
+    const parsed: SiteMonitorHealthResponse = parseSiteMonitorHealthResponse({
+      notOperational: [
+        null,
+        { name: "No id", currentMonitorStatus: OFFLINE },
+        { id: "no-status", name: "No status" },
+        { id: "ok", currentMonitorStatus: { id: "s2", name: "Degraded" } },
+      ],
+    } as unknown as JSONObject);
+
+    expect(parsed.notOperational).toHaveLength(1);
+    expect(parsed.notOperational[0]!.id).toBe("ok");
+    expect(parsed.notOperational[0]!.name).toBe("Unnamed monitor");
+    // Offline is only what the server says is offline.
+    expect(parsed.notOperational[0]!.currentMonitorStatus.isOfflineState).toBe(
+      false,
+    );
   });
 });

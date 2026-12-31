@@ -1,16 +1,20 @@
 /*
- * The toolchain every release build of the Terraform provider and the
- * infrastructure agent uses (#11464): Go, GoReleaser and syft, pinned to
- * exact versions in .github/actions/setup-release-toolchain/versions.env,
- * which that action installs and checks, which each release's notes name,
- * and which Scripts/Release/ReleaseToolchain.js checks every week against the
- * newest releases.
+ * The release toolchain (#11464): the Go and GoReleaser every release build
+ * of the Terraform provider uses, and the syft that writes the infrastructure
+ * agent's SBOMs, pinned to exact versions in
+ * .github/actions/setup-release-toolchain/versions.env, which that action
+ * installs and checks, and which Scripts/Release/ReleaseToolchain.js checks
+ * every week against the newest releases. The provider's release notes name
+ * its Go and GoReleaser.
  *
- * The builds are reproducible for a given toolchain: the provider's zips
- * (Scripts/TerraformProvider/Tests/GoReleaserConfig.test.ts) and the agent's
- * files (InfrastructureAgentReproducibleBuild.test.js) are the same bytes when
- * built twice. With `go-version: stable` and GoReleaser's `~> v2`, a version
- * built again weeks later got other tools, and with them other bytes.
+ * And what scans the images (#22176): that syft, which lists what is in them,
+ * and the Grype that finds the vulnerabilities, wherever they run.
+ *
+ * The provider's build is reproducible for a given toolchain: its zips are the
+ * same bytes when built twice
+ * (Scripts/TerraformProvider/Tests/GoReleaserConfig.test.ts). With
+ * `go-version: stable` and GoReleaser's `~> v2`, a version built again weeks
+ * later got other tools, and with them other bytes.
  */
 
 "use strict";
@@ -19,6 +23,7 @@ const fs = require("fs");
 const os = require("os");
 const path = require("path");
 const { spawnSync } = require("child_process");
+const { isDeepStrictEqual } = require("util");
 const yaml = require("js-yaml");
 
 const {
@@ -86,11 +91,12 @@ function scratch() {
 /* ------------------------------------------------------------- the pins */
 
 describe("versions.env", () => {
-  test("pins Go, GoReleaser and syft to exact versions, and nothing to a range", () => {
+  test("pins Go, GoReleaser, syft and Grype to exact versions, and nothing to a range", () => {
     const pins = readPins();
     expect(pins.go).toMatch(/^\d+\.\d+\.\d+$/);
     expect(pins.goreleaser).toMatch(/^v2\.\d+\.\d+$/);
     expect(pins.syft).toMatch(/^v1\.\d+\.\d+$/);
+    expect(pins.grype).toMatch(/^v0\.\d+\.\d+$/);
     expect(withoutComments(read(PINS_FILE))).not.toMatch(
       /stable|latest|~>|\^|\*/,
     );
@@ -105,10 +111,16 @@ describe("versions.env", () => {
           "GO_VERSION=1.27.4 # the newest",
           "GORELEASER_VERSION=v2.20.3",
           "SYFT_VERSION=v1.57.2",
+          "GRYPE_VERSION=v0.122.1",
           "",
         ].join("\n"),
       ),
-    ).toEqual({ go: "1.27.4", goreleaser: "v2.20.3", syft: "v1.57.2" });
+    ).toEqual({
+      go: "1.27.4",
+      goreleaser: "v2.20.3",
+      syft: "v1.57.2",
+      grype: "v0.122.1",
+    });
   });
 
   test.each([
@@ -119,6 +131,7 @@ describe("versions.env", () => {
     ["GORELEASER_VERSION=2.20.3", "GORELEASER_VERSION"],
     ["GORELEASER_VERSION=v3.0.0", "GORELEASER_VERSION"],
     ["SYFT_VERSION=latest", "SYFT_VERSION"],
+    ["GRYPE_VERSION=v0.124", "GRYPE_VERSION"],
   ])("refuses %s, which is not an exact version of its kind", (line, name) => {
     const text = read(PINS_FILE).replace(new RegExp(`^${name}=.*$`, "m"), line);
     expect(() => {
@@ -150,6 +163,15 @@ describe("describeToolchain: the toolchain as a release's notes name it", () => 
     [
       { go: "1.27.4", goreleaser: "v2.20.3", syft: "1.57.2" },
       "Go 1.27.4, GoReleaser v2.20.3 and syft v1.57.2",
+    ],
+    [
+      {
+        go: "1.27.4",
+        goreleaser: "v2.20.3",
+        syft: "v1.57.2",
+        grype: "v0.122.1",
+      },
+      "Go 1.27.4, GoReleaser v2.20.3, syft v1.57.2 and Grype v0.122.1",
     ],
   ])("%j is %j", (toolchain, described) => {
     expect(describeToolchain(toolchain)).toBe(described);
@@ -391,14 +413,103 @@ describe("every release build installs the pinned toolchain, and no other", () =
   });
 });
 
+/*
+ * Without a version, the actions' moving tags chose one (#22176): in December
+ * 2026 still a syft and a Grype of March. The syft they would have given next
+ * wrote lists that this Grype could not read, and the gate would have failed
+ * for every image on the day the tag moved.
+ */
+describe("every scan of ours is made with the pinned syft and Grype", () => {
+  const { stdout } = spawnSync("git", ["ls-files", "--", ".github"], {
+    cwd: REPO_ROOT,
+    encoding: "utf8",
+  });
+  const installs = stdout
+    .split("\n")
+    .filter((file) => {
+      return /\.ya?ml$/.test(file);
+    })
+    .flatMap((file) => {
+      const { jobs = {}, runs = {} } = yaml.load(read(file)) || {};
+      return [...Object.values(jobs), runs].flatMap((job) => {
+        return (job.steps || [])
+          .filter((step) => {
+            return /^anchore\//.test(step.uses || "");
+          })
+          .map((step) => {
+            return { file, uses: step.uses, with: step.with };
+          });
+      });
+    });
+
+  test("the gate's, the release's, the nightly re-scan's and the Android agent's", () => {
+    const found = new Set(
+      installs.map(({ file, uses }) => {
+        return `${file}: ${/download-(\w+)/.exec(uses)[1]}`;
+      }),
+    );
+
+    expect([...found].sort()).toEqual([
+      ".github/actions/image-sbom/action.yml: syft",
+      ".github/actions/setup-release-toolchain/action.yml: syft",
+      ".github/workflows/build.yml: grype",
+      ".github/workflows/dependency-audit.yml: grype",
+      ".github/workflows/release.yml: grype",
+      ".github/workflows/release.yml: syft",
+      ".github/workflows/vulnerability-rescan.yml: grype",
+    ]);
+  });
+
+  test("each step names the version that versions.env pins", () => {
+    const pins = readPins();
+    const pinned = {
+      "anchore/sbom-action/download-syft": { "syft-version": pins.syft },
+      "anchore/scan-action/download-grype": { "grype-version": pins.grype },
+    };
+
+    expect(
+      installs.filter(({ file, uses, with: inputs }) => {
+        // The toolchain's action reads the version from versions.env itself.
+        return (
+          file !== ACTION &&
+          !isDeepStrictEqual(inputs, pinned[uses.split("@")[0]])
+        );
+      }),
+    ).toEqual([]);
+  });
+
+  /*
+   * Without a version, a newer syft writes a newer CycloneDX, which whoever
+   * reads a release's lists with an older tool cannot read. It happened to our
+   * own nightly scan with the agent's (#13141).
+   */
+  test("every list that syft writes is CycloneDX 1.6, named where it is written", () => {
+    const written = spawnSync(
+      "git",
+      ["grep", "-hoE", 'cyclonedx-json[^=" ]*', "--", ".github", "Scripts"],
+      { cwd: REPO_ROOT, encoding: "utf8" },
+    );
+
+    expect([...new Set(written.stdout.trim().split("\n"))]).toEqual([
+      "cyclonedx-json@1.6",
+    ]);
+  });
+});
+
 /* ---------------------------------------------- what is behind, and why */
 
 describe("findStalePins", () => {
-  const pins = { go: "1.27.4", goreleaser: "v2.20.3", syft: "v1.57.2" };
+  const pins = {
+    go: "1.27.4",
+    goreleaser: "v2.20.3",
+    syft: "v1.57.2",
+    grype: "v0.122.1",
+  };
   const current = {
     go: ["1.27.4", "1.26.11"],
     goreleaser: ["v2.20.3", "v2.20.2", "v2.19.0"],
     syft: ["v1.57.2", "v1.57.1"],
+    grype: ["v0.122.1", "v0.122.0"],
   };
 
   test("nothing, when each pin is its newest release", () => {
@@ -433,12 +544,13 @@ describe("findStalePins", () => {
     ]);
   });
 
-  test("GoReleaser and syft, behind their newest release of the same major", () => {
+  test("GoReleaser, syft and Grype, behind their newest release of the same major", () => {
     expect(
       findStalePins(pins, {
         ...current,
         goreleaser: ["v2.21.0", ...current.goreleaser],
         syft: ["v1.58.0", ...current.syft],
+        grype: ["v0.124.0", ...current.grype],
       }),
     ).toEqual([
       expect.objectContaining({
@@ -453,6 +565,11 @@ describe("findStalePins", () => {
         variable: "SYFT_VERSION",
         newest: "v1.58.0",
       }),
+      expect.objectContaining({
+        name: "Grype",
+        variable: "GRYPE_VERSION",
+        newest: "v0.124.0",
+      }),
     ]);
   });
 
@@ -462,6 +579,7 @@ describe("findStalePins", () => {
         ...current,
         goreleaser: ["v3.0.0", ...current.goreleaser],
         syft: ["v2.0.0", ...current.syft],
+        grype: ["v1.0.0", ...current.grype],
       }),
     ).toEqual([]);
   });
@@ -472,6 +590,7 @@ describe("findStalePins", () => {
         go: ["1.27.3", "weekly.2026-11-20"],
         goreleaser: ["nightly", "v2.1.0"],
         syft: ["v1.0.0"],
+        grype: ["v0.110.0"],
       }),
     ).toEqual([]);
   });
@@ -510,12 +629,16 @@ describe("fetchReleases", () => {
       "https://api.github.com/repos/anchore/syft/releases?per_page=100": [
         { tag_name: "v1.57.2", prerelease: false, draft: false },
       ],
+      "https://api.github.com/repos/anchore/grype/releases?per_page=100": [
+        { tag_name: "v0.122.1", prerelease: false, draft: false },
+      ],
     });
 
     expect(await fetchReleases({ token: "t0ken", fetchImpl })).toEqual({
       go: ["1.27.4", "1.26.11"],
       goreleaser: ["v2.20.3"],
       syft: ["v1.57.2"],
+      grype: ["v0.122.1"],
     });
     // GitHub with the token, go.dev without it.
     expect(asked[0]).toEqual({
@@ -568,6 +691,45 @@ describe("the one issue that says a pin is behind", () => {
     expect(body).toContain(
       "[Release Toolchain Pins](https://github.com/OneUptime/oneuptime/actions/runs/1)",
     );
+  });
+
+  /*
+   * The agent's Go build went (#14322), and for two weeks this issue still
+   * sent whoever moves a pin to its workflow, which was gone too (#21833).
+   */
+  test("sends whoever moves a pin to workflows that are there, and install these pins", () => {
+    const body = renderIssue(stale);
+    // "The One workflow installs it", or "The One and Another workflows ...".
+    const named = [
+      ...body.matchAll(/(?:The|and) ((?:[A-Z][\w-]* )+)(?=and |workflows? )/g),
+    ].map((match) => {
+      return match[1].trim();
+    });
+    expect(named).toEqual(["Terraform Provider Generation", "Build"]);
+
+    const folder = path.join(REPO_ROOT, ".github", "workflows");
+    const installing = fs
+      .readdirSync(folder)
+      .map((file) => {
+        return fs.readFileSync(path.join(folder, file), "utf8");
+      })
+      .filter((text) => {
+        return /uses: (\.\/\.github\/actions\/setup-release-toolchain|anchore\/scan-action\/download-grype@)/.test(
+          text,
+        );
+      })
+      .map((text) => {
+        return yaml.load(text).name;
+      });
+    for (const name of named) {
+      expect(installing).toContain(name);
+    }
+
+    const scripts = body.match(/Scripts\/[\w/]+\.sh/g);
+    expect(scripts).toEqual(["Scripts/PackageManagers/GenerateAgentSbom.sh"]);
+    for (const script of scripts) {
+      expect(fs.existsSync(path.join(REPO_ROOT, script))).toBe(true);
+    }
   });
 
   // A stand-in gh: its answers to `issue list`, and every call it got.
@@ -625,7 +787,7 @@ describe("the one issue that says a pin is behind", () => {
       "close",
       "9",
       "--comment",
-      "Go, GoReleaser and syft are each at their newest release again.",
+      "Go, GoReleaser, syft and Grype are each at their newest release again.",
     ]);
 
     const none = fakeGh([]);
@@ -651,20 +813,12 @@ describe("the command line", () => {
     };
   }
 
-  test("describe names the pinned toolchain, syft when asked", async () => {
+  test("describe names what builds the Terraform provider", async () => {
     const pins = readPins();
     const out = capture();
     expect(await main(["describe"], { out: out.stream })).toBe(0);
     expect(out.text()).toBe(
       `Go ${pins.go} and GoReleaser ${pins.goreleaser}\n`,
-    );
-
-    const withSyft = capture();
-    expect(
-      await main(["describe", "--with-syft"], { out: withSyft.stream }),
-    ).toBe(0);
-    expect(withSyft.text()).toBe(
-      `Go ${pins.go}, GoReleaser ${pins.goreleaser} and syft ${pins.syft}\n`,
     );
   });
 
@@ -688,6 +842,7 @@ describe("the command line", () => {
             answers[url] || [
               { tag_name: pins.goreleaser },
               { tag_name: pins.syft },
+              { tag_name: pins.grype },
             ]
           );
         },
@@ -793,38 +948,13 @@ describe("the Release Toolchain Pins workflow", () => {
 
 /* --------------------------------------------------- the release notes */
 
-describe("each release's notes name the toolchain", () => {
-  const toolchain = "Go 1.27.4, GoReleaser v2.20.3 and syft v1.57.2";
-
-  test("OneUptime's: the infrastructure agent's, after the changelog", () => {
-    const notes = MainNotes.renderNotes({
-      version: "18.1.0",
-      previous: "18.0.0",
-      repository: "OneUptime/oneuptime",
-      entries: [],
-      contributors: [],
-      toolchain,
-    });
-    expect(notes).toContain(
-      `**Built with:** ${toolchain}. The infrastructure agent's archives, packages and SBOMs, built from this tag with them, are the same bytes.`,
-    );
-    expect(notes.indexOf("**Built with:**")).toBeGreaterThan(
-      notes.indexOf("**Full changelog:**"),
-    );
-  });
-
-  test("OneUptime's, when GitHub could not be read and the notes fall back", () => {
-    expect(
-      MainNotes.renderFallbackNotes({
-        version: "18.1.0",
-        previous: "18.0.0",
-        repository: "OneUptime/oneuptime",
-        toolchain,
-      }),
-    ).toContain(`**Built with:** ${toolchain}.`);
-  });
-
-  test("not when it is not known", () => {
+describe("which release's notes name the toolchain", () => {
+  /*
+   * They named it for the infrastructure agent, and promised that a build of
+   * the tag with it is the same bytes. The agent is a Rust program now, which
+   * neither Go nor GoReleaser builds.
+   */
+  test("not OneUptime's own: nothing in that release is built with it", () => {
     for (const notes of [
       MainNotes.renderNotes({
         version: "18.1.0",
@@ -839,9 +969,15 @@ describe("each release's notes name the toolchain", () => {
         repository: "OneUptime/oneuptime",
       }),
     ]) {
-      expect(notes).not.toContain("Built with");
+      expect(notes).not.toMatch(/Built with|GoReleaser|same bytes/);
       expect(notes).not.toMatch(/\n\n\n/);
     }
+    expect(() => {
+      return MainNotes.parseArguments(["--toolchain", "Go 1.27.4"], {});
+    }).toThrow("Unknown or incomplete option: --toolchain");
+    expect(read(".github/workflows/release.yml")).not.toMatch(
+      /ReleaseToolchain\.js describe|--toolchain/,
+    );
   });
 
   test("the Terraform provider's, and those of a version published again", () => {

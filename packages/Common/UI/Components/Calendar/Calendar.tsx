@@ -12,17 +12,17 @@ import OneUptimeDate from "../../../Types/Date";
 import StartAndEndTime from "../../../Types/Time/StartAndEndTime";
 import {
   getReadingDirection,
-  ReadingDirection,
   RIGHT_TO_LEFT,
 } from "../../../Types/ReadingDirection";
-import { getLineDirection } from "../../Utils/LineDirection";
 import { Translator } from "../../Utils/TranslateTemplate";
 import useTranslator from "../../Utils/UseTranslator";
 import { StyledDayEvent, layoutDayEvents } from "./CalendarDayLayout";
+import CalendarEventTitle from "./CalendarEventTitle";
 import {
   CalendarEventAppearance,
   getOverlayEventStyle,
   getSoftEventStyle,
+  NOW_EVENT_CLASS_NAME,
   OVERLAY_EVENT_CLASS_NAME,
   SOFT_EVENT_CLASS_NAME,
 } from "./CalendarEventTone";
@@ -189,6 +189,28 @@ export const getCalendarLocalizer: (
 };
 
 /*
+ * A block's hours, "9:00 AM – 5:00 PM": without an end where the block runs
+ * on past its column, and without a start where it began before it.
+ *
+ * A narrow day's column has no room for both on one line, and cut them to
+ * "9:00 AM – 5…". They go on to a second line there (Calendar.css, #22204),
+ * after the dash: each time is in one piece, and never breaks between "9:00"
+ * and "AM".
+ */
+const SPACES: RegExp = / /g;
+const NO_BREAK_SPACE: string = "\u00A0";
+
+const formatEventHours: (start: string, end: string) => string = (
+  start: string,
+  end: string,
+): string => {
+  const from: string = start.replace(SPACES, NO_BREAK_SPACE);
+  const until: string = end.replace(SPACES, NO_BREAK_SPACE);
+
+  return `${from}${from ? NO_BREAK_SPACE : " "}– ${until}`;
+};
+
+/*
  * The label for a block that starts in this column and runs past it.
  * react-big-calendar writes "7:26 PM –", implying it continues into the next
  * day. A block that ends at the midnight closing this column does not: the
@@ -208,10 +230,10 @@ const formatTimeRangeStart: (
 
   // Whole minutes, as on the grid: a hand-off a few seconds after midnight is still one at midnight.
   if (moment(range.end).isSame(followingMidnight, "minute")) {
-    return `${formatTime(range.start)} – ${formatTime(range.end)}`;
+    return formatEventHours(formatTime(range.start), formatTime(range.end));
   }
 
-  return `${formatTime(range.start)} – `;
+  return formatEventHours(formatTime(range.start), "");
 };
 
 /*
@@ -285,7 +307,16 @@ const getCalendarTimeFormats: (time: CalendarTimeWriter) => Formats = (
     timeGutterFormat: time,
     agendaTimeFormat: time,
     agendaTimeRangeFormat: between,
-    eventTimeRangeFormat: between,
+    eventTimeRangeFormat: (
+      range: DateRange,
+      culture?: Culture,
+      local?: DateLocalizer,
+    ): string => {
+      return formatEventHours(
+        time(range.start, culture, local),
+        time(range.end, culture, local),
+      );
+    },
     selectRangeFormat: between,
     eventTimeRangeStartFormat: (
       range: DateRange,
@@ -301,7 +332,7 @@ const getCalendarTimeFormats: (time: CalendarTimeWriter) => Formats = (
       culture?: Culture,
       local?: DateLocalizer,
     ): string => {
-      return ` – ${time(range.end, culture, local)}`;
+      return formatEventHours("", time(range.end, culture, local));
     },
   };
 };
@@ -740,76 +771,6 @@ export const getCalendarMessages: (
 };
 
 /*
- * The class a block carries when its title reads the other way from the
- * page (LineDirection): an English maintenance title, a person's name in
- * Latin letters, on a Persian page. Calendar.css turns the block's words
- * that way, so a title cut short in a narrow day loses its end ("Database
- * upg..."), not its start ("...rade"), and a short one still starts where
- * the page's lines do. A title that reads as the page does carries none.
- */
-export const EVENT_TITLE_DIRECTION_CLASS_NAMES: Record<
-  ReadingDirection,
-  string
-> = {
-  ltr: "oneuptime-calendar-event--reads-ltr",
-  rtl: "oneuptime-calendar-event--reads-rtl",
-};
-
-export const getEventTitleClassName: (
-  title: string | undefined,
-  pageLanguage: string | undefined,
-) => string | undefined = (
-  title: string | undefined,
-  pageLanguage: string | undefined,
-): string | undefined => {
-  const direction: ReadingDirection | undefined = getLineDirection(
-    title,
-    pageLanguage,
-  );
-
-  return direction ? EVENT_TITLE_DIRECTION_CLASS_NAMES[direction] : undefined;
-};
-
-/*
- * The box react-big-calendar draws each block in. An overlay's block - an
- * event from another calendar - opens nothing, so a keyboard does not stop
- * on it: the week's and the day's blocks are buttons a keyboard reaches
- * (TimeGridEvent), and an overlay's showed no focus ring for a stop that did
- * nothing. A screen reader still reads it where it is. Every other block is
- * left as the library draws it.
- */
-export type CalendarEventWrapperProps = EventWrapperProps<CalendarEvent> & {
-  children?: React.ReactNode;
-};
-
-// What the wrapper changes on the block it is handed.
-interface CalendarEventBlockProps {
-  tabIndex?: number | undefined;
-  role?: string | undefined;
-}
-
-export const CalendarEventWrapper: FunctionComponent<
-  CalendarEventWrapperProps
-> = (props: CalendarEventWrapperProps): ReactElement => {
-  const child: React.ReactNode = props.children;
-
-  if (
-    props.event?.appearance === CalendarEventAppearance.Overlay &&
-    React.isValidElement(child)
-  ) {
-    const block: ReactElement<CalendarEventBlockProps> =
-      child as ReactElement<CalendarEventBlockProps>;
-
-    return React.cloneElement(block, {
-      ...(block.props.tabIndex !== undefined ? { tabIndex: -1 } : {}),
-      ...(block.props.role === "button" ? { role: undefined } : {}),
-    });
-  }
-
-  return <>{child}</>;
-};
-
-/*
  * A page's own drawing of an event's block (renderEventContent), handed to
  * the block through a context rather than through a new component, as the
  * toolbar's status is: react-big-calendar remounts every block whose
@@ -825,6 +786,54 @@ export const CalendarEventContentContext: React.Context<
   undefined,
 );
 
+/*
+ * The box react-big-calendar draws each block in. In a week and a day it is
+ * a button a keyboard reaches (TimeGridEvent), and one that does nothing
+ * when it is pressed there. Two kinds of block are none:
+ *
+ *   - an overlay's, an event from another calendar: there is nothing to
+ *     open. A screen reader still reads it where it is;
+ *   - one whose page draws a button of its own in it (renderEventContent):
+ *     a keyboard stops on that button, which opens the event, and not on
+ *     the block around it first, as in the "+N more" list.
+ *
+ * Every other block is left as the library draws it.
+ */
+export type CalendarEventWrapperProps = EventWrapperProps<CalendarEvent> & {
+  children?: React.ReactNode;
+};
+
+// What the wrapper changes on the block it is handed.
+interface CalendarEventBlockProps {
+  tabIndex?: number | undefined;
+  role?: string | undefined;
+}
+
+export const CalendarEventWrapper: FunctionComponent<
+  CalendarEventWrapperProps
+> = (props: CalendarEventWrapperProps): ReactElement => {
+  const child: React.ReactNode = props.children;
+  const holdsItsOwnControl: boolean = Boolean(
+    useContext(CalendarEventContentContext),
+  );
+
+  if (
+    (holdsItsOwnControl ||
+      props.event?.appearance === CalendarEventAppearance.Overlay) &&
+    React.isValidElement(child)
+  ) {
+    const block: ReactElement<CalendarEventBlockProps> =
+      child as ReactElement<CalendarEventBlockProps>;
+
+    return React.cloneElement(block, {
+      ...(block.props.tabIndex !== undefined ? { tabIndex: -1 } : {}),
+      ...(block.props.role === "button" ? { role: undefined } : {}),
+    });
+  }
+
+  return <>{child}</>;
+};
+
 // The content react-big-calendar draws in an event's block: the same component for good.
 export const ConnectedCalendarEventContent: FunctionComponent<
   EventProps<CalendarEvent>
@@ -834,7 +843,7 @@ export const ConnectedCalendarEventContent: FunctionComponent<
     | undefined = useContext(CalendarEventContentContext);
 
   if (!renderEventContent) {
-    return <>{eventProps.title}</>;
+    return <CalendarEventTitle title={eventProps.event.title} />;
   }
 
   return renderEventContent(eventProps.event);
@@ -874,8 +883,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
   const isRightToLeft: boolean =
     getReadingDirection(translator.language) === RIGHT_TO_LEFT;
 
-  const drawsEventContent: boolean = Boolean(props.renderEventContent);
-
   /*
    * The pieces a caller replaces: an event's content, and the header of a
    * month view's day. Rebuilt only when the caller's renderers change, so
@@ -894,11 +901,8 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     const replaced: Components<CalendarEvent> = {
       toolbar: ConnectedCalendarToolbar,
       eventWrapper: CalendarEventWrapper,
+      event: ConnectedCalendarEventContent,
     };
-
-    if (drawsEventContent) {
-      replaced.event = ConnectedCalendarEventContent;
-    }
 
     const renderDayAction: ((date: Date) => ReactElement | null) | undefined =
       props.renderDayAction;
@@ -970,12 +974,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
     }
 
     return replaced;
-  }, [
-    drawsEventContent,
-    props.renderDayAction,
-    hasShortDayNames,
-    translator.language,
-  ]);
+  }, [props.renderDayAction, hasShortDayNames, translator.language]);
 
   const views: Array<View> = useMemo(() => {
     return props.views && props.views.length > 0
@@ -1009,7 +1008,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
   const eventStyleGetter: EventPropGetter<any> = (
     event: CalendarEvent,
   ): { className?: string | undefined; style?: React.CSSProperties } => {
-    const ownClassName: string | undefined = event.className
+    const className: string | undefined = event.className
       ? event.className.toString()
       : undefined;
 
@@ -1025,16 +1024,10 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
         ? { backgroundColor: event.color.toString() }
         : {};
 
-      return ownClassName
-        ? { style: backgroundStyle, className: ownClassName }
+      return className
+        ? { style: backgroundStyle, className: className }
         : { style: backgroundStyle };
     }
-
-    // The block's words read the way its title does (getEventTitleClassName).
-    const className: string | undefined =
-      [ownClassName, getEventTitleClassName(event.title, translator.language)]
-        .filter(Boolean)
-        .join(" ") || undefined;
 
     const backgroundColor: string =
       event.color?.toString() || Blue500.toString();
@@ -1048,7 +1041,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       const overlayStyle: React.CSSProperties = {
         ...getOverlayEventStyle(backgroundColor),
         borderRadius: "0.375rem",
-        display: "block",
       };
 
       return {
@@ -1059,6 +1051,23 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       };
     }
 
+    /*
+     * One of the page's own blocks, with the current time in it: the line for
+     * that time passes behind its words. react-big-calendar draws today's
+     * column again each time it moves the line, so this keeps up with it in
+     * the one column that has a line, where it is read (Calendar.css).
+     */
+    const now: Date = props.getNow?.() || OneUptimeDate.getCurrentDate();
+    const blockClassName: string | undefined =
+      [
+        className,
+        event.start <= now && now < event.end
+          ? NOW_EVENT_CLASS_NAME
+          : undefined,
+      ]
+        .filter(Boolean)
+        .join(" ") || undefined;
+
     if (appearance === CalendarEventAppearance.Soft) {
       const softStyle: React.CSSProperties = {
         // Its stripe on the leading edge of a block on this page.
@@ -1068,13 +1077,12 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
         ),
         borderRadius: "0.375rem",
         border: "0px",
-        display: "block",
       };
 
       return {
         style: softStyle,
-        className: className
-          ? `${className} ${SOFT_EVENT_CLASS_NAME}`
+        className: blockClassName
+          ? `${blockClassName} ${SOFT_EVENT_CLASS_NAME}`
           : SOFT_EVENT_CLASS_NAME,
       };
     }
@@ -1090,7 +1098,6 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
       color: computedTextColor,
       borderRadius: "0.375rem",
       border: "0px",
-      display: "block",
     };
 
     /*
@@ -1103,7 +1110,7 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
         event.accentColor.toString();
     }
 
-    return className ? { style, className } : { style };
+    return blockClassName ? { style, className: blockClassName } : { style };
   };
 
   /*
@@ -1284,9 +1291,11 @@ const CalendarElement: FunctionComponent<ComponentProps> = (
                       className="rbc-event-content"
                       title={tooltip || undefined}
                     >
-                      {props.renderEventContent
-                        ? props.renderEventContent(event)
-                        : event.title}
+                      {props.renderEventContent ? (
+                        props.renderEventContent(event)
+                      ) : (
+                        <CalendarEventTitle title={event.title} />
+                      )}
                     </div>
                   </div>
                 );

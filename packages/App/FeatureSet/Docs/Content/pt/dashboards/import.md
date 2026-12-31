@@ -33,25 +33,27 @@ flowchart TB
 :::steps
 ### Abrir a importação de painéis
 
-Abra **Produtos → Painéis** e depois **Mais opções → Import from Grafana or Datadog**.
+Abra **Produtos → Painéis** e depois **Mais opções → Importar do Grafana ou do Datadog**.
 
 ### Colar o painel
 
-No Grafana, copie o modelo JSON nas configurações do painel. No Datadog, exporte o JSON do painel. Cole-o, ou escolha **Upload a File**, e depois escolha **Pré-visualização**.
+No Grafana, copie o modelo JSON nas configurações do painel. No Datadog, exporte o JSON do painel. Cole-o, ou escolha **Carregar um arquivo**, e depois escolha **Pré-visualização**.
 
 ### Criar o painel
 
 Confira no que cada painel e cada variável se transforma, dê um nome ao painel e escolha **Criar painel**. O novo painel se abre.
 :::
 
-O PromQL do Grafana é mantido como está escrito: o OneUptime preenche `$__interval`, `$__rate_interval` e `$__range` como o Grafana faz, e uma variável em All corresponde a todos os valores. Uma consulta do Datadog vira PromQL sobre as métricas que o Datadog Agent enviou: `avg:system.cpu.user{host:web-1}` lê `system_cpu_user{resource_host_name="web-1"}`, e `.as_count()` volta a transformar uma contagem que o Agent enviou como taxa no número contado em cada intervalo. Um widget do Datadog que lista logs vira um **Fluxo de registros**, e uma série temporal que os conta, um **Gráfico de registros**, ambos sobre os logs que o Datadog Agent enviou e filtrados pela busca do Datadog.
+O PromQL do Grafana é mantido como está escrito: o OneUptime preenche `$__interval`, `$__rate_interval` e `$__range` como o Grafana faz, e uma variável em All corresponde a todos os valores. A partir da 19.1.0, `$__rate_interval` acompanha a frequência com que uma métrica é enviada, algo que é preciso informar ao Grafana: ele olha pelo menos um minuto para trás no caso de uma métrica enviada a cada 15 segundos, e pelo menos quatro minutos no de uma enviada uma vez por minuto.
+
+Uma consulta do Datadog vira PromQL sobre as métricas que o Datadog Agent enviou: `avg:system.cpu.user{host:web-1}` lê `system_cpu_user{resource_host_name="web-1"}`, e `.as_count()` volta a transformar uma contagem que o Agent enviou como taxa no número contado em cada intervalo. Um widget do Datadog que lista logs vira um **Fluxo de registros**, e uma série temporal que os conta, um **Gráfico de registros**, ambos sobre os logs que o Datadog Agent enviou e filtrados pela busca do Datadog.
 
 ## Importar regras de alerta
 
 :::steps
 ### Abrir a importação de alertas
 
-Abra **Produtos → Monitores** e depois **Mais opções → Import Alerts**.
+Abra **Produtos → Monitores** e depois **Mais opções → Importar alertas**.
 
 ### Colar as regras
 
@@ -59,10 +61,10 @@ Cole um arquivo de regras do Prometheus ou um recurso PrometheusRule, a exporta�
 
 ### Criar os monitores
 
-Desmarque as regras que não quiser, escolha em **When a rule fires** o que uma regra disparada abre e escolha **Criar monitores**.
+Desmarque as regras que não quiser, escolha em **Quando uma regra dispara** o que uma regra disparada abre e escolha **Criar monitores**.
 :::
 
-Cada regra vira um monitor Metrics com uma consulta PromQL, a condição da regra e a sua janela. Ele abre um alerta, ou um incidente, para cada série que ultrapassa o limite, e o resolve quando a série se recupera. O título e a descrição vêm do resumo ou da mensagem da regra, com os rótulos da série preenchidos.
+Cada regra vira um monitor Metrics com uma consulta PromQL, a condição da regra e a sua janela. Ele abre um alerta, ou um incidente, para cada série que ultrapassa o limite, e o resolve quando a série se recupera. O título e a descrição vêm do resumo ou da mensagem da regra, com os rótulos da série preenchidos. Em uma regra do Grafana, `$__rate_interval` vira `240s`, o bastante para uma métrica enviada uma vez por minuto.
 
 Um monitor de anomalias ou de previsões do Datadog vira um monitor Metrics com a condição de anomalia ou de previsão do OneUptime, e um monitor de logs do Datadog, um monitor Logs que conta os logs que a sua busca encontra.
 
@@ -70,15 +72,15 @@ Um monitor de anomalias ou de previsões do Datadog vira um monitor Metrics com 
 
 | Status | O que significa |
 | --- | --- |
-| **Converted exactly** | Lê os mesmos dados e os mostra da mesma maneira. |
-| **Converted approximately** | É criado, e as suas notas dizem o que muda. |
-| **Not converted** | Nada é criado para ele, e as suas notas dizem por quê. |
+| **Conversão exata** | Lê os mesmos dados e os mostra da mesma maneira. |
+| **Conversão aproximada** | É criado, e as suas notas dizem o que muda. |
+| **Sem conversão** | Nada é criado para ele, e as suas notas dizem por quê. |
 
 Não são convertidas as regras de gravação, as regras de alerta do Prometheus e do Grafana sobre logs, os widgets do Datadog que leem traces ou eventos, os monitores de valores atípicos e de mudanças do Datadog, nem os seus monitores de qualquer coisa que não sejam métricas e logs.
 
 ## Converter uma consulta com o OneUptime AI
 
-Uma consulta que nenhuma regra converte mostra **Convert with OneUptime AI**, que exige a IA ativada para o projeto. Só essa consulta, com os nomes das variáveis do painel, vai para o [provedor de LLM](/docs/ai/llm-provider) do seu projeto. A resposta é verificada como qualquer consulta e mostrada a você: escolha **Use This Query** para usá-la. Nada é criado até você criar o painel ou os monitores.
+Uma consulta que nenhuma regra converte mostra **Converter com o OneUptime AI**, que exige a IA ativada para o projeto. Só essa consulta, com os nomes das variáveis do painel, vai para o [provedor de LLM](/docs/ai/llm-provider) do seu projeto. A resposta é verificada como qualquer consulta e mostrada a você: escolha **Usar esta consulta** para usá-la. Nada é criado até você criar o painel ou os monitores.
 
 ## Próximos passos
 

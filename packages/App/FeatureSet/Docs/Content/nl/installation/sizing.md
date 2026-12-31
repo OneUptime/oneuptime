@@ -31,14 +31,14 @@ OneUptime heeft in productie drie gegevensopslagen nodig. Elk groeit met iets an
 ```mermaid title="Waarmee elke gegevensopslag groeit"
 flowchart TB
     Tel["Logs, metrics,<br/>traces"] -->|"ingestiesnelheid<br/>× bewaartermijn"| CH[("ClickHouse")]
-    State["Monitors,<br/>incidenten,<br/>gebruikers,<br/>takenwachtrijen"] -->|"aantal<br/>entiteiten,<br/>geschiedenis<br/>en taken"| PG[("PostgreSQL")]
+    State["Monitoren,<br/>incidenten,<br/>gebruikers,<br/>takenwachtrijen"] -->|"aantal<br/>entiteiten,<br/>geschiedenis<br/>en taken"| PG[("PostgreSQL")]
     Work["Cache, tellers,<br/>locks"] -->|"activiteit"| VK[("Valkey")]
 ```
 
 | Gegevensopslag | Wat erin staat | Wat de omvang bepaalt |
 | --- | --- | --- |
 | **ClickHouse** | Alle telemetrie – logs, metrics, traces, exceptions, profielen | Telemetrie: **ingestiesnelheid × bewaartermijn**. Dit is ~95% van uw opslag en de grootste kostenpost. |
-| **PostgreSQL** | Configuratie en status – monitors, incidenten, alerts, gebruikers, teams, projecten, workflows, statuspagina's, dashboards. De wachtrijen van de achtergrondtaken | **Aantal entiteiten en geschiedenis**, niet het telemetrievolume. Groeit langzaam. De schrijfacties groeien met de taken. |
+| **PostgreSQL** | Configuratie en status – monitoren, incidenten, alerts, gebruikers, teams, projecten, workflows, statuspagina's, dashboards. De wachtrijen van de achtergrondtaken | **Aantal entiteiten en geschiedenis**, niet het telemetrievolume. Groeit langzaam. De schrijfacties groeien met de taken. |
 | **Valkey** | Cache, tellers, locks en live-updates | **Activiteit**: gelijktijdige verzoeken, aanmeldingen en open pagina's. Geheugengebonden en bescheiden. Geen bron van waarheid. |
 
 OneUptime heeft nooit objectopslag (S3, MinIO) nodig om te draaien. Met de Helm-chart kan ClickHouse oudere telemetrie bewaren in een eigen S3-, GCS- of Azure-bucket, als koude laag: zie [S3 / GCS / Azure Cold Tiering](https://github.com/OneUptime/oneuptime/blob/{{RELEASE_GIT_REF}}/HelmChart/Public/oneuptime/docs/databases.md#s3--gcs--azure-cold-tiering). Ook back-ups naar objectopslag hebben een bucket nodig: de Barman Cloud-plugin voor CloudNativePG, of [clickhouse-backup](https://github.com/Altinity/clickhouse-backup) voor ClickHouse. De eigen CloudNativePG-back-up van de chart (`postgresOperator.cnpg.backup`) maakt volumesnapshots en heeft geen objectopslag nodig. CloudNativePG verwijdert oude snapshots nooit: ruim ze zelf op, anders blijven ze groeien.
@@ -84,7 +84,7 @@ Zodra de server draait, toont **Admin Dashboard → OneUptime-gezondheid → Cap
 
 PostgreSQL slaat uw configuratie en operationele status op, geen telemetrie, dus het groeit langzaam en blijft klein naast ClickHouse. Zelfs grote installaties blijven meestal in de tientallen GB. Het standaardvolume van **25 Gi** volstaat voor kleine installaties; reken op 50–100 GB voor grotere, met ruimte voor de geschiedenis van incidenten en alerts.
 
-Het bevat ook de wachtrijen van de achtergrondtaken van OneUptime: de resultaten van de sondes, bereikbaarheidsoproepen, meldingen, workflows en de geplande taken. Elke taak is een rij die wordt geschreven als ze in de wachtrij komt, wordt gewijzigd als een worker haar oppakt en als ze klaar is, en later wordt verwijderd. De schrijfacties van PostgreSQL groeien dus met het aantal controles dat uw monitors uitvoeren: zet het op een SSD. Elke server die de wachtrijen afwerkt, houdt ook één verbinding open waarop hij van nieuwe taken hoort. Zolang de workers het bijhouden, nemen de wachtrijen weinig ruimte in, omdat elke alleen haar laatste voltooide taken bewaart. Raken ze achter, of werkt geen server een wachtrij af, dan stapelen de taken zich op de schijf van PostgreSQL op tot ze draaien: zie [Wanneer geen server de wachtrijen afwerkt](/docs/self-hosted/architecture#wanneer-geen-server-de-wachtrijen-afwerkt).
+Het bevat ook de wachtrijen van de achtergrondtaken van OneUptime: de resultaten van de sondes, bereikbaarheidsoproepen, meldingen, workflows en de geplande taken. Elke taak is een rij die wordt geschreven als ze in de wachtrij komt, wordt gewijzigd als een worker haar oppakt en als ze klaar is, en later wordt verwijderd. De schrijfacties van PostgreSQL groeien dus met het aantal controles dat uw monitoren uitvoeren: zet het op een SSD. Elke server die de wachtrijen afwerkt, houdt ook één verbinding open waarop hij van nieuwe taken hoort. Zolang de workers het bijhouden, nemen de wachtrijen weinig ruimte in, omdat elke alleen haar laatste voltooide taken bewaart. Raken ze achter, of werkt geen server een wachtrij af, dan stapelen de taken zich op de schijf van PostgreSQL op tot ze draaien: zie [Wanneer geen server de wachtrijen afwerkt](/docs/self-hosted/architecture#wanneer-geen-server-de-wachtrijen-afwerkt).
 
 Opgeloste incidenten en waarschuwingen blijven tot elk project kiest hoelang het ze bewaart. Om alle projecten aan een limiet te houden, stelt u **Maximaal bewaren** in onder **Admin Dashboard → Instellingen → Server → Gegevensbewaring**: zie [Een limiet voor de hele server](/docs/incidents/settings#een-limiet-voor-de-hele-server).
 
@@ -102,7 +102,7 @@ Dimensioneer naast de gegevensopslagen ook de stateless workloads. Totdat u hun 
 | --- | --- | --- |
 | App: dashboard, API en ingestie | `app` | Gebruikers, API-aanroepen en binnenkomende telemetrie |
 | Workers, wanneer los van de app | `worker` | Telemetrie en de verwerking van achtergrondjobs |
-| Sondes | `probes` | Het aantal actieve monitors |
+| Sondes | `probes` | Het aantal actieve monitoren |
 | Ingress-gateway | `nginx` | Het aantal verzoeken |
 | Telemetry writer, wanneer aangezet | `telemetryWriter` | Niet met de belasting: hij bundelt elke telemetrie-insert in ClickHouse, dus hij wordt gedimensioneerd op wat ClickHouse aankan |
 
@@ -112,13 +112,13 @@ De chart levert **KEDA** mee, zodat de app, workers, sondes en de globale Runner
 
 U hoeft voor de replica's van de app geen sticky sessions in te stellen. Een pagina opent haar live-updates als één WebSocket: één verzoek, waarna de verbinding bij de app-pod blijft die het beantwoordde. Op een netwerk dat WebSockets blokkeert, valt de browser terug op HTTP long-polling, waarvan alle verzoeken dezelfde app-pod moeten bereiken, en de ingress-gateway houdt ze op één pod: zijn antwoord op het eerste zet de cookie `oneuptime_realtime_route`, die de app-pod noemt die antwoordde, en de latere verzoeken van de pagina gaan naar die pod zolang hij draait. Dat gebeurt via zijn verbindingspools naar de app: met `nginx.upstreamKeepalive.enabled: false` stuurt hij elk verzoek naar een willekeurige app-pod, en werkt long-polling alleen met één app-replica. Als uw eigen ingress-controller de verzoeken in plaats van de gateway naar de app stuurt (`nginx.enabled: false`), stel daar dan cookie-affiniteit in voor `/realtime`.
 
-## Veel monitors draaien
+## Veel monitoren draaien
 
-Elke worker van elke sonde vraagt de app-pods per batch om de monitors die aan de beurt zijn, en elke monitor die aan de beurt is gaat naar precies één van hen. Alle monitors die elke minuut controleren, zijn samen aan de beurt aan het begin van elke minuut, dus telt hoe snel de monitors van een hele minuut worden uitgedeeld. De getallen hieronder zijn gemeten met 39.700 monitors (28.200 elke minuut gecontroleerd en 11.500 elke vijf minuten) op één sonde met 20 replica's, waarbij elke databaseopdracht 50 of 100 ms trager was dan op een onbelaste machine, zoals op een drukke database.
+Elke worker van elke sonde vraagt de app-pods per batch om de monitoren die aan de beurt zijn, en elke monitor die aan de beurt is gaat naar precies één van hen. Alle monitoren die elke minuut controleren, zijn samen aan de beurt aan het begin van elke minuut, dus telt hoe snel de monitoren van een hele minuut worden uitgedeeld. Monitoren die minder vaak controleren, hebben elk hun eigen minuut in hun interval, zodat een minuut er maar een deel van brengt: zie [Wanneer sondes controleren](/docs/monitor/criteria-and-statuses#wanneer-sondes-controleren). De getallen hieronder zijn daarvoor gemeten, met 39.700 monitoren (28.200 elke minuut gecontroleerd en 11.500 elke vijf minuten, allemaal in dezelfde) op één sonde met 20 replica's, waarbij elke databaseopdracht 50 of 100 ms trager was dan op een onbelaste machine, zoals op een drukke database.
 
-### Monitors in grotere batches uitdelen
+### Monitoren in grotere batches uitdelen
 
-Verhoog de ophaallimiet van elke sonde (`monitorFetchLimit` in de Helm-chart, anders `PROBE_MONITOR_FETCH_LIMIT`) van 10 naar 50. Elk verzoek deelt dan vijf keer zoveel monitors uit voor ongeveer dezelfde kosten. Met drie app-pods en opdrachten die 50 ms trager waren, werden de 28.200 monitors van elke minuut binnen 19 seconden uitgedeeld, tegenover 44 met een limiet van 10, en de 39.700 die elke vijf minuten aan de beurt zijn binnen 19 seconden, tegenover 57. Een replica van de sonde voert dan tot workers × ophaallimiet controles tegelijk uit, 150 met 3 workers: geef hem daar het geheugen voor, of voeg replica's toe.
+Verhoog de ophaallimiet van elke sonde (`monitorFetchLimit` in de Helm-chart, anders `PROBE_MONITOR_FETCH_LIMIT`) van 10 naar 50. Elk verzoek deelt dan vijf keer zoveel monitoren uit voor ongeveer dezelfde kosten. Met drie app-pods en opdrachten die 50 ms trager waren, werden de 28.200 monitoren van elke minuut binnen 19 seconden uitgedeeld, tegenover 44 met een limiet van 10, en de 39.700 die elke vijf minuten aan de beurt zijn binnen 19 seconden, tegenover 57. Een replica van de sonde voert dan tot workers × ophaallimiet controles tegelijk uit, 150 met 3 workers: geef hem daar het geheugen voor, of voeg replica's toe.
 
 ```yaml
 probes:
@@ -129,15 +129,15 @@ probes:
 
 ### De planningslimiet op de standaardwaarde laten
 
-`PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` (`app.probeSchedulingMaxConcurrentRequests`) is hoeveel sondeverzoeken elke app-pod tegelijk afhandelt: een vijfde van zijn databasepool, 10 van 50. Elke pod heeft er een eigen, dus app-pods die u toevoegt, brengen de hunne mee. Met alle 39.700 tegelijk aan de beurt en opdrachten die 100 ms trager waren, kreeg één sonde 313 monitors per seconde van één app-pod, 659 van drie en 763 van zes, en de limiet verhogen naar 20 leverde 7% op. Een sonde alleen mag elke plek van een pod gebruiken, en sondes die concurreren, delen ze eerlijk. Test Monitor-runs hebben 2 eigen plekken, zodat een test een sonde binnen zijn tik van tien seconden bereikt, hoe druk de monitors ook zijn. Verhoog de limiet alleen als sondeverzoeken steeds op een plek wachten terwijl de database nog ruimte heeft, en verhoog de databasepool van de pod mee.
+`PROBE_SCHEDULING_MAX_CONCURRENT_REQUESTS` (`app.probeSchedulingMaxConcurrentRequests`) is hoeveel sondeverzoeken elke app-pod tegelijk afhandelt: een vijfde van zijn databasepool, 10 van 50. Elke pod heeft er een eigen, dus app-pods die u toevoegt, brengen de hunne mee. Met alle 39.700 tegelijk aan de beurt en opdrachten die 100 ms trager waren, kreeg één sonde 313 monitoren per seconde van één app-pod, 659 van drie en 763 van zes, en de limiet verhogen naar 20 leverde 7% op. Een sonde alleen mag elke plek van een pod gebruiken, en sondes die concurreren, delen ze eerlijk. Test Monitor-runs hebben 2 eigen plekken, zodat een test een sonde binnen zijn tik van tien seconden bereikt, hoe druk de monitoren ook zijn. Verhoog de limiet alleen als sondeverzoeken steeds op een plek wachten terwijl de database nog ruimte heeft, en verhoog de databasepool van de pod mee.
 
 ### Eén sonde of veel
 
-Zet elke monitor op de sondes van waaruit hij moet controleren. Elke monitor die aan de beurt is gaat naar één replica van zijn sonde, hoeveel replica's er ook tegelijk vragen, dus één sonde met veel replica's houdt het net zo goed bij als veel sondes. Als monitors te laat zijn en geen verzoek op een plek wacht, zijn er te weinig sondes: voeg replica's toe, of laat KEDA elke sonde schalen op de monitors die aan de beurt zijn.
+Zet elke monitor op de sondes van waaruit hij moet controleren. Elke monitor die aan de beurt is gaat naar één replica van zijn sonde, hoeveel replica's er ook tegelijk vragen, dus één sonde met veel replica's houdt het net zo goed bij als veel sondes. Als monitoren te laat zijn en geen verzoek op een plek wacht, zijn er te weinig sondes: voeg replica's toe, of laat KEDA elke sonde schalen op de monitoren die aan de beurt zijn.
 
 ### Automatisch schalen op waar sondes op wachten
 
-`/metrics/probe-scheduling`, op de poort van de app, telt het beeld van elke app-pod over de laatste minuut op. Schaal de app-pods met KEDA op de `queueDepth` ervan, naast CPU en geheugen, en geef een waarschuwing als monitors te laat worden uitgedeeld:
+`/metrics/probe-scheduling`, op de poort van de app, telt het beeld van elke app-pod over de laatste minuut op. Schaal de app-pods met KEDA op de `queueDepth` ervan, naast CPU en geheugen, en geef een waarschuwing als monitoren te laat worden uitgedeeld:
 
 ```yaml
 keda:
@@ -154,8 +154,8 @@ app:
 | `slotWaitP95Ms` | Hoe lang verzoeken op een plek wachtten, op de drukste app-pod. |
 | `refusalsPerMinute` | Sondeverzoeken die als bezet zijn beantwoord. |
 | `reconnectsAskedPerMinute` | Antwoorden die de verbinding van een sonde vroegen opnieuw te verbinden, zodat haar volgende verzoek naar een andere app-pod kan gaan: een paar per seconde zolang een app-pod achterloopt. Minutenlang boven 0: voeg app-pods toe. |
-| `dispatchLagP95Seconds` | Hoe laat monitors werden uitgedeeld, na het moment waarop hun interval ze aan de beurt maakte. Dicht bij uw kortste interval terwijl geen verzoek wacht: voeg sondereplica's toe. |
-| `monitorsLateByAnIntervalPerMinute` | Monitors die een heel interval te laat werden uitgedeeld: controles die zijn overgeslagen. |
+| `dispatchLagP95Seconds` | Hoe laat monitoren werden uitgedeeld, na het moment waarop hun interval ze aan de beurt maakte. Dicht bij uw kortste interval terwijl geen verzoek wacht: voeg sondereplica's toe. |
+| `monitorsLateByAnIntervalPerMinute` | Monitoren die een heel interval te laat werden uitgedeeld: controles die zijn overgeslagen. |
 | `monitorTestWaitP95Seconds` | Hoe lang Test Monitor-runs op een sonde wachtten. |
 
 ## Startniveaus

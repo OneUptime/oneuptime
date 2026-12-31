@@ -230,7 +230,7 @@ System Instructions، Prompt و Context سریال‌شده روی هم به ۵�
 
 ## Paging
 
-از یک گردش کاری افراد را فرا بخوانید: هر فرد، مطابق قواعد آنکال خودش، تماس، پیامک، اعلان فشاری یا ایمیل دریافت می‌کند تا وقتی کسی تأیید کند. برای هر روشِ گفتنِ اینکه چه کسی فراخوانده شود یک بلوک هست. در پنل **افزودن مؤلفه** عبارت `page` را جستجو کنید.
+از یک گردش کاری افراد را فرا بخوانید: هر فرد، مطابق «راه‌های تماس با من» خودش، تماس، پیامک، اعلان فشاری یا ایمیل دریافت می‌کند تا وقتی کسی تأیید کند. برای هر روشِ گفتنِ اینکه چه کسی فراخوانده شود یک بلوک هست. در پنل **افزودن مؤلفه** عبارت `page` را جستجو کنید.
 
 | بلوک                        | چه کسی را فرا می‌خواند |
 | --------------------------- | ---------------------- |
@@ -258,7 +258,7 @@ flowchart TB
 | **عنوان** و **پیام** | برای یک هشدار جدید. OneUptime از آن‌ها یک هشدار می‌سازد و آن هشدار مثل هر هشدار دیگری میان هشدارهای شما می‌ماند. |
 | **شناسه حادثه** یا **شناسه هشدار** | برای رخداد یا هشداری که از پیش وجود دارد، معمولاً همانی که گردش کاری با آن شروع شده است: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **فراخوان به‌عنوان** | برای حادثه یا هشداری که از قبل وجود دارد، زیر **فیلدهای بیشتر**. **پاسخ‌دهندگان** مسئولیت آن را بر عهده می‌گیرند. **ناظران** در جریان قرار می‌گیرند در حالی که دیگران پاسخ می‌دهند: تأیید فراخوانِ آن‌ها فقط نشان می‌دهد که آن را دیده‌اند، و حادثه یا هشدار تأیید نمی‌شود. |
-| **شدت** | برای یک هشدار جدید، زیر **فیلدهای بیشتر**. تعیین می‌کند کدام‌یک از قواعد آنکال هر فرد او را فرا بخواند. اگر خالی بماند، شدیدترینِ پروژه است. |
+| **شدت** | برای یک هشدار جدید، زیر **فیلدهای بیشتر**. تعیین می‌کند کدام‌یک از گام‌های «راه‌های تماس با من» هر فرد او را فرا بخواند. اگر خالی بماند، شدیدترینِ پروژه است. |
 
 بلوکی که به گردش کاری‌ای افزوده می‌شود که با یک رخداد یا هشدار شروع می‌شود، از پیش طوری تنظیم شده که درباره همان رکورد فرا بخواند، پس فقط می‌پرسد چه کسی فراخوانده شود.
 
@@ -280,11 +280,11 @@ flowchart TB
 | **کد JavaScript** | کد شما. آنچه با `return` برمی‌گرداند **مقدار** بلوک می‌شود. می‌تواند از `await` استفاده کند.                                         |
 | **آرگومان‌ها**       | یک شیء JSON از مقدارها برای کد، که کد آن‌ها را به شکل `args` می‌خواند. متغیرها و مقدارهای بلوک‌های قبلی را این‌جا بگذارید؛ خود کد نمی‌تواند آن‌ها را بخواند. |
 
-```json title="Arguments"
+```json title="آرگومان‌ها"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ return {
 | **کد JavaScript** | کد شما. `return true` مسیر **بله** را می‌گیرد. برای فرستادن مقدارها هم، شیئی با `proceed: true`، مقدارها و یک `reason` برگردانید. |
 | **آرگومان‌ها**       | یک شیء JSON از مقدارهایی که به کد داده می‌شود و کد آن‌ها را به صورت `args` می‌خواند، مانند **اجرای JavaScript سفارشی**. |
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 **اجرای JavaScript سفارشی** را به خروجی **موفق** آن اضافه کنید، با این **آرگومان‌ها**:
 
-```json title="Arguments"
+```json title="آرگومان‌ها"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ return { proceed: true, title: args.title.toUpperCase() };
 
 کد هر نشانی یک تصویر را به پیوستش می‌برد (`cid:` و `contentId` آن)، و تصویر را با همان شناسه به‌صورت درون‌خطی پیوست می‌کند:
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Microsoft Graph در پیامی که این‌گونه برایش فرستاده
 
 برای پیوست کردن فایل‌ها به ایمیلی که در [نمونهٔ بالا](#نمونه-تصویرهای-درونخطی-در-ایمیلی-که-با-microsoft-graph-فرستاده-میشود) با Microsoft Graph فرستاده می‌شود، **دریافت پیوست‌ها از رکورد** را بعد از **دریافت فایل‌ها از Markdown** اضافه کنید، `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` را در کد به **آرگومان‌ها** اضافه کنید، و هر کدام را با `isInline: false` به پیوست‌ها بیفزایید:
 
-```javascript title="JavaScript Code"
+```javascript title="کد JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

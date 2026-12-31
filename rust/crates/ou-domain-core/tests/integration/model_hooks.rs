@@ -1050,6 +1050,11 @@ async fn project_hooks_block_direct_plan_edits_and_auto_recharge_low_balances() 
         save(&billed, plan).await?,
         refusal(DIRECT_PLAN_UPDATE_REFUSED_MESSAGE)
     );
+    let clear_plan = json!({ "paymentProviderPlanId": null });
+    assert_eq!(
+        save(&billed, clear_plan).await?,
+        refusal(DIRECT_PLAN_UPDATE_REFUSED_MESSAGE)
+    );
 
     let both_on = json!({
         "enableAutoRechargeSmsOrCallBalance": true,
@@ -1517,7 +1522,7 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     let svc = PgService::new(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), cfg);
     let tm_table = ou_db_pg::metadata::find_table("TeamMember").ok_or("TeamMember table")?;
 
-    // 1. First member created accepted -> allowed on Free plan AND seeds all 55 default notification settings!
+    // 1. First member created accepted -> allowed on Free plan AND seeds all 56 default notification settings!
     let mut first = Map::new();
     first.insert(
         "projectId".to_string(),
@@ -1536,11 +1541,11 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .bind(user_1)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(seeded_count, 55);
+    assert_eq!(seeded_count, 56);
     // Two severities of each kind, for incidents and alerts and for their episodes.
     assert_eq!(address_rules(&pool, project_id, user_1).await?, (8, 2));
 
-    // 2. Adding user_1 to a second team on the Free plan succeeds (already counted!) and stays idempotent at 55.
+    // 2. Adding user_1 to a second team on the Free plan succeeds (already counted!) and stays idempotent at 56.
     let mut second_team = Map::new();
     second_team.insert(
         "projectId".to_string(),
@@ -1559,7 +1564,7 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .bind(user_1)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(seeded_after, 55);
+    assert_eq!(seeded_after, 56);
     assert_eq!(address_rules(&pool, project_id, user_1).await?, (8, 2));
 
     // 3. Adding a second distinct user on the Free plan is refused with exact Node message!
@@ -1587,7 +1592,7 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     );
 
     // 4. Switching to Growth with seatLimit = 1 refuses with seat-limit message; raising seatLimit = 2 allows pending invite,
-    //    and accepting the pending invite seeds all 55 default settings for user_2!
+    //    and accepting the pending invite seeds all 56 default settings for user_2!
     sqlx::query(r#"UPDATE "Project" SET "planName" = 'Growth', "seatLimit" = 1 WHERE "_id" = $1"#)
         .bind(project_id)
         .execute(&pool)
@@ -1648,7 +1653,7 @@ async fn team_member_hooks_seed_default_notification_settings_and_enforce_seat_l
     .bind(user_2)
     .fetch_one(&pool)
     .await?;
-    assert_eq!(after_accept, 55);
+    assert_eq!(after_accept, 56);
     assert_eq!(address_rules(&pool, project_id, user_2).await?, (8, 2));
     Ok(())
 }

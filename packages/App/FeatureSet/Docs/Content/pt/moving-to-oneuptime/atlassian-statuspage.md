@@ -69,7 +69,7 @@ Os componentes são trazidos como operacionais. A pré-visualização nomeia cad
 
 ## Limites
 
-Uma importação cria no máximo 2.000 registros: no máximo 1.000 monitores e 50 páginas de status. Os assinantes não contam para esse total: uma importação traz no máximo 5.000 assinantes. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
+Uma importação cria no máximo 2.000 registros: no máximo 1.000 monitores e 50 páginas de status. Os assinantes não contam para esse total: uma importação traz no máximo 5.000 assinantes e pula os que importações anteriores já trouxeram, sem listá-los de novo. O que passar de um limite aparece como não trazido. Execute a importação de novo para trazer o restante.
 
 No OneUptime Cloud, páginas de status e assinantes que não cabem no seu plano aparecem como não trazidos, com o que precisam.
 

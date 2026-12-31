@@ -18,6 +18,7 @@ import {
 } from "../../../Types/Monitor/Recommendation/MonitorRecommendationTypes";
 import ObjectID from "../../../Types/ObjectID";
 import RecommendationType from "../../../Types/Recommendation/RecommendationType";
+import { PermissionGateResult } from "../../../UI/Utils/PermissionGate";
 
 /*
  * The body of the recommendations page: category sections of cards, and the
@@ -176,6 +177,9 @@ interface RenderListOptions {
   groups?: Array<RecommendationCategoryGroup> | undefined;
   selectedRecommendationIds?: Set<string> | undefined;
   isDisabled?: boolean | undefined;
+  // Whoever may, unless a test says otherwise.
+  dismissGate?: PermissionGateResult | undefined;
+  restoreGate?: PermissionGateResult | undefined;
 }
 
 type RenderListFunction = (options?: RenderListOptions) => void;
@@ -190,6 +194,8 @@ const renderList: RenderListFunction = (
         options.selectedRecommendationIds || new Set<string>()
       }
       isDisabled={options.isDisabled}
+      dismissGate={options.dismissGate || { isAllowed: true }}
+      restoreGate={options.restoreGate || { isAllowed: true }}
       onSelectionChange={(selectedRecommendationIds: Set<string>) => {
         selectionChanges.push(selectedRecommendationIds);
       }}
@@ -732,6 +738,35 @@ describe("RecommendationsList", () => {
       expect(restored).toHaveLength(1);
       expect(restored[0]).toBe(JOB_FAILED);
       expect(restored[0]?.dismissalId).toBe(JOB_FAILED.dismissalId);
+    });
+
+    // A team can be kept from the one and not from the other (#22148).
+    test("each of the two is locked on its own, on every card that has it", () => {
+      renderList({
+        dismissGate: {
+          isAllowed: false,
+          disabledReason: "You do not have permission to dismiss suggestions.",
+        },
+      });
+
+      for (const name of [
+        "Dismiss API Server Down",
+        "Dismiss Etcd Has No Leader",
+        "Dismiss Pod Crash Looping",
+      ]) {
+        expect(screen.getByRole("button", { name })).toBeDisabled();
+      }
+
+      const restore: HTMLElement = screen.getByRole("button", {
+        name: "Restore",
+      });
+
+      expect(restore).toBeEnabled();
+
+      fireEvent.click(restore);
+
+      expect(restored).toEqual([JOB_FAILED]);
+      expect(dismissed).toHaveLength(0);
     });
   });
 

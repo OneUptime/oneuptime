@@ -268,18 +268,18 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ## متریک‌های گردآوری‌شده
 
-چهل‌ویک سری در هشت دسته. ستون Engines موتورهایی را نام می‌برد که واقعاً می‌توانند آن سری را فراهم کنند؛ در هر موتور دیگری آن سری فقط وجود ندارد. ستون Group گروه گردآوری‌ای است که سری به آن تعلق دارد — همان چیزی که روشن و خاموشش می‌کنید و همان چیزی که با هم از دست می‌رود.
+چهل‌ویک سری در هشت دسته. ستون «موتورها» موتورهایی را نام می‌برد که واقعاً می‌توانند آن سری را فراهم کنند؛ در هر موتور دیگری آن سری فقط وجود ندارد. ستون «گروه» گروه گردآوری‌ای است که سری به آن تعلق دارد — همان چیزی که روشن و خاموشش می‌کنید و همان چیزی که با هم از دست می‌رود.
 
 ### در دسترس بودن
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **مدت روشن بودن** (s) | `oneuptime.monitor.database.uptime.seconds` | اتصال‌ها | PostgreSQL, MySQL, SQL Server |
 | **گروه‌های متریک ناموفق** | `oneuptime.monitor.database.metric.groups.failed` | اتصال‌ها | PostgreSQL, MySQL, SQL Server |
 
 ### اتصال‌ها
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **اتصال‌ها** | `oneuptime.monitor.database.connections.total` | اتصال‌ها | PostgreSQL, MySQL, SQL Server |
 | **اتصال‌های فعال** | `oneuptime.monitor.database.connections.active` | اتصال‌ها | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### توان عملیاتی
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **تراکنش‌ها** | `oneuptime.monitor.database.transactions.total` | توان عملیاتی | PostgreSQL, SQL Server |
 | **کوئری‌ها** | `oneuptime.monitor.database.queries.total` | توان عملیاتی | MySQL, SQL Server |
@@ -302,7 +302,7 @@ ALTER SERVER ROLE ##MS_ServerStateReader## ADD MEMBER oneuptime_health;
 
 ### قفل‌ها و انسداد
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **نشست‌های مسدودشده** | `oneuptime.monitor.database.sessions.blocked` | قفل‌ها و انسداد | PostgreSQL, MySQL, SQL Server |
 | **انتظارهای قفل** | `oneuptime.monitor.database.locks.waiting` | قفل‌ها و انسداد | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ MySQL استاندارد هیچ نوع شمارندهٔ بن‌بستی ارائ
 
 ### حافظهٔ نهان و I/O
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **نسبت برخورد حافظهٔ نهان** (%) | `oneuptime.monitor.database.cache.hit.percent` | توان عملیاتی | PostgreSQL, MySQL, SQL Server |
 | **خواندن‌های دیسک** | `oneuptime.monitor.database.disk.reads.total` | توان عملیاتی | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL زمان خواندن و نوشتن I/O را فقط وقتی اندا
 
 ### ذخیره‌سازی
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **اندازه پایگاه داده** (بایت) | `oneuptime.monitor.database.size.bytes` | ذخیره‌سازی | PostgreSQL, MySQL, SQL Server |
 | **بایت‌های موقت نوشته‌شده** (بایت) | `oneuptime.monitor.database.temp.bytes.total` | ذخیره‌سازی | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL زمان خواندن و نوشتن I/O را فقط وقتی اندا
 
 ### تکثیر
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **رونوشت‌های متصل** | `oneuptime.monitor.database.replica.count` | تکثیر | PostgreSQL, SQL Server |
 | **عقب‌ماندگی تکثیر** (s) | `oneuptime.monitor.database.replication.lag.seconds` | تکثیر | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ PostgreSQL زمان خواندن و نوشتن I/O را فقط وقتی اندا
 
 ### تعمیر و نگهداری
 
-| متریک | سری | Group | Engines |
+| متریک | سری | گروه | موتورها |
 |---|---|---|---|
 | **شناسه‌های تراکنش استفاده‌شده** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | تعمیر و نگهداری | PostgreSQL |
 | **تاپل‌های مرده** | `oneuptime.monitor.database.dead.tuples` | تعمیر و نگهداری | PostgreSQL |

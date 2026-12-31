@@ -52,12 +52,44 @@ use ou_notifications::workspace_refusal::describe_mattermost_refusal;
 use ou_notifications::PressedAt;
 use ou_runtime::requests::answer_unexplained;
 use ou_wire::ErrorField;
+use parking_lot::Mutex as SyncMutex;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use serde_json::{json, Value};
 use sqlx::PgPool;
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::sync::{Arc, LazyLock};
 use uuid::Uuid;
+
+const MATTERMOST_SEEN_DIALOG_JTI_CAP: usize = 5_000;
+
+static MATTERMOST_SEEN_DIALOG_JTIS: LazyLock<SyncMutex<(HashSet<String>, VecDeque<String>)>> =
+    LazyLock::new(|| SyncMutex::new((HashSet::new(), VecDeque::new())));
+
+fn consume_mattermost_dialog_jti(jti: &str) -> bool {
+    let mut guard = MATTERMOST_SEEN_DIALOG_JTIS.lock();
+    let (set, order) = &mut *guard;
+    if set.contains(jti) {
+        return false;
+    }
+    if order.len() >= MATTERMOST_SEEN_DIALOG_JTI_CAP {
+        if let Some(oldest) = order.pop_front() {
+            set.remove(&oldest);
+        }
+    }
+    let owned = jti.to_owned();
+    set.insert(owned.clone());
+    order.push_back(owned);
+    true
+}
+
+/// Lets a form be sent once more: nothing came of it but words about what is wrong.
+fn give_back_mattermost_dialog_jti(jti: &str) {
+    let mut guard = MATTERMOST_SEEN_DIALOG_JTIS.lock();
+    let (set, order) = &mut *guard;
+    if set.remove(jti) {
+        order.retain(|seen| seen != jti);
+    }
+}
 
 const MATTERMOST_NOT_CONNECTED_MESSAGE: &str =
     "Mattermost is not connected to this project. A Project Admin connects it under Project Settings → Workspace → Mattermost.";
@@ -1323,7 +1355,12 @@ async fn open_dialog(
         .filter(|trigger_id| !trigger_id.is_empty())
         .ok_or("Mattermost did not include a trigger ID to open the form.")?;
     let (server_url, access_token) = mattermost_connection_of(state, pool, project_id).await?;
-    let signed = encode_mattermost_dialog_state(&state.config.token_signing_key, sends);
+    let opening_user = mattermost_user_of(payload);
+    if opening_user.is_empty() {
+        return Err("Mattermost did not include a user ID to open the form.".to_owned());
+    }
+    let signed =
+        encode_mattermost_dialog_state(&state.config.token_signing_key, sends, opening_user);
     dialog["state"] = json!(signed.map_err(|error| {
         tracing::error!(
             error,
@@ -1362,7 +1399,7 @@ async fn public_note_rejected(
     pool: &PgPool,
     payload: &Value,
     pressed: &MattermostPressedAction,
-) -> Response {
+) -> Value {
     let given = payload
         .get("submission")
         .and_then(|submission| submission.get(PUBLIC_NOTE_REJECT_REASON_FIELD))
@@ -1370,8 +1407,7 @@ async fn public_note_rejected(
     let reason = match validate_reject_reason(given) {
         Ok(reason) => reason,
         Err(refused) => {
-            return Json(json!({ "errors": { PUBLIC_NOTE_REJECT_REASON_FIELD: refused } }))
-                .into_response();
+            return json!({ "errors": { PUBLIC_NOTE_REJECT_REASON_FIELD: refused } });
         }
     };
     let press = PublicNotePress::Reject { reason: &reason };
@@ -1387,10 +1423,10 @@ async fn public_note_rejected(
                     "Could not tell in Mattermost what a public note's rejection came to."
                 );
             }
-            Json(json!({})).into_response()
+            json!({})
         }
-        Ok((_, PublicNotePressed::AskForReason)) => Json(json!({})).into_response(),
-        Err(refused) => Json(json!({ "error": refused })).into_response(),
+        Ok((_, PublicNotePressed::AskForReason)) => json!({}),
+        Err(refused) => json!({ "error": refused }),
     }
 }
 
@@ -1532,24 +1568,34 @@ pub(in super::super) async fn mattermost_dialog(
         return Json(json!({})).into_response();
     }
     let text = |key: &str| payload.get(key).and_then(Value::as_str);
-    let Some(press) = verify_mattermost_dialog_state(
+    let Some(verified) = verify_mattermost_dialog_state(
         &state.config.token_signing_key,
         text("state"),
         text("team_id"),
         text("channel_id"),
+        text("user_id"),
     ) else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
+    if !consume_mattermost_dialog_jti(&verified.jti) {
+        return MATTERMOST_DIALOG.unavailable_response();
+    }
+    let press = verified.action;
     let Some(pool) = state.store.pg_pool() else {
         return MATTERMOST_DIALOG.unavailable_response();
     };
-    if press.action_id == SUBMIT_REJECT_PUBLIC_NOTE {
-        return public_note_rejected(&state, pool, &payload, &press).await;
+    let answer = if press.action_id == SUBMIT_REJECT_PUBLIC_NOTE {
+        public_note_rejected(&state, pool, &payload, &press).await
+    } else if let Some(form) = MattermostForm::sent_as(&press.action_id) {
+        record_forms::sent(&state, pool, &payload, &press, form).await
+    } else {
+        json!({ "error": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })
+    };
+    // Mattermost keeps the form open with what is wrong, in a field or elsewhere, to send it again.
+    if answer.get("errors").or(answer.get("error")).is_some() {
+        give_back_mattermost_dialog_jti(&verified.jti);
     }
-    match MattermostForm::sent_as(&press.action_id) {
-        Some(form) => record_forms::sent(&state, pool, &payload, &press, form).await,
-        None => Json(json!({ "error": MATTERMOST_UNSUPPORTED_PRESS_MESSAGE })).into_response(),
-    }
+    Json(answer).into_response()
 }
 
 #[cfg(test)]

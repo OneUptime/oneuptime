@@ -17,9 +17,7 @@ on:
         type: boolean
         default: false
 
-permissions:
-  contents: write
-  packages: write
+permissions: {}
 
 # Every job checks out the commit that triggered the run (actions/checkout's
 # default), never the branch. `ref: ${{ github.ref }}` fetches the tip of
@@ -41,6 +39,9 @@ jobs:
   # skipped. The tag only holds the number, so it points at the default
   # branch's head, where the token may make a ref.
   generate-build-number:
+    # The number is a tag, which this job makes with the run's own token.
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     outputs:
       build_number: ${{ steps.buildnumber.outputs.build_number }}
@@ -274,12 +275,24 @@ jobs:
   # helm-chart-deploy used to be that gate itself, but it now runs after
   # push-release-tags (see there), and it cannot be both.
   helm-chart-check:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     needs: [read-version]
     steps:
 
       - name: Install Helm
-        run: curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: |
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in
+            X64) arch=amd64; sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea" ;;
+            ARM64) arch=arm64; sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d" ;;
+            *) echo "Unsupported arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.22.1-linux-${arch}.tar.gz"
+          echo "${sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
 
       - uses: actions/checkout@v4
         with:
@@ -355,6 +368,8 @@ jobs:
   # Such a run packages only the charts the repository lacks, and with both
   # there, pushes nothing (Tests/Ops/HelmChartPublishOnce).
   helm-chart-deploy:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     needs: [generate-build-number, read-version, push-release-tags]
     if: github.ref == 'refs/heads/release'
@@ -364,23 +379,36 @@ jobs:
     steps:
 
       - name: Install Helm
-        run: curl -fsSL --retry 5 --retry-all-errors https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
+        run: |
+          set -euo pipefail
+          case "${RUNNER_ARCH}" in
+            X64) arch=amd64; sha="896cf63684a42a723d61c980369d6e588330927deb13676ca0d85006dd6da0ea" ;;
+            ARM64) arch=arm64; sha="4c29e286b279d170fa048ddfc3e4e83dcd069ca9c52102766ba672d7149e694d" ;;
+            *) echo "Unsupported arch: ${RUNNER_ARCH}" >&2; exit 1 ;;
+          esac
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/helm.tgz" "https://get.helm.sh/helm-v3.22.1-linux-${arch}.tar.gz"
+          echo "${sha}  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" "linux-${arch}/helm"
+          sudo install -m 0755 "$RUNNER_TEMP/linux-${arch}/helm" /usr/local/bin/helm
 
       - uses: actions/checkout@v4
         with:
           sparse-checkout: HelmChart/Public
 
       - name:  Build and Package Helm chart
+        env:
+          GPG_PRIVATE_KEY: ${{ secrets.GPG_PRIVATE_KEY }}
+          HELM_CHART_GITHUB_REPO_DEPLOY_KEY: ${{ secrets.HELM_CHART_GITHUB_REPO_DEPLOY_KEY }}
         run: |
           cd ..
-          echo '${{ secrets.GPG_PRIVATE_KEY }}' > private.key
+          (umask 077 && printf '%s\n' "$GPG_PRIVATE_KEY" > private.key)
           gpg --import private.key || true
-          rm private.key
+          rm -f private.key
           echo "GPG key imported successfully"
           gpg --export-secret-keys >~/.gnupg/secring.gpg
           echo "GPG key exported successfully"
           eval `ssh-agent -s`
-          ssh-add - <<< '${{ secrets.HELM_CHART_GITHUB_REPO_DEPLOY_KEY }}'
+          ssh-add - <<< "$HELM_CHART_GITHUB_REPO_DEPLOY_KEY"
           git clone git@github.com:OneUptime/helm-chart.git
           # The charts of this version the repository lacks: the only ones
           # packaged and copied (see the job). One it has stays as it is,
@@ -526,6 +554,9 @@ jobs:
   # publishes: nothing that moves a release tag starts any earlier.
 
   nginx-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -547,9 +578,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -558,12 +587,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -576,6 +611,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   e2e-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -597,9 +635,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -608,12 +644,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -626,6 +668,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   home-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -653,9 +698,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -664,12 +707,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -703,6 +752,9 @@ jobs:
             "${EXTRA_ARGS[@]}"
 
   home-docker-image-merge:
+    permissions:
+      contents: read
+      packages: write
     needs: [home-docker-image-build, read-version]
     runs-on: ubuntu-latest
     steps:
@@ -711,7 +763,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # This job only runs `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -721,12 +773,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -737,6 +795,9 @@ jobs:
             --tags "${SANITIZED_VERSION},enterprise-${SANITIZED_VERSION}"
 
   test-server-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -758,9 +819,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -769,12 +828,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -787,6 +852,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   test-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -808,9 +876,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -819,12 +885,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -837,6 +909,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   probe-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -858,9 +933,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -873,12 +946,18 @@ jobs:
       - uses: ./.github/actions/add-swap
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -893,6 +972,9 @@ jobs:
   # The browser runner (packages/BrowserRunner/Dockerfile.tpl), where the
   # probe's synthetic monitors run their scripts: built wherever the probe is.
   browser-runner-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -914,9 +996,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -925,12 +1005,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -943,6 +1029,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   runner-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -964,9 +1053,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -975,12 +1062,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -997,6 +1090,9 @@ jobs:
   # they do not flood the 20-runner org limit at minute 0 and delay the
   # critical-path app and home builds.
   docker-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
@@ -1021,9 +1117,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1032,12 +1126,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1052,6 +1152,9 @@ jobs:
             --extra-enterprise-tags enterprise-release
 
   podman-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [generate-build-number, read-version, test-docker-image-build]
     # It moves the agent's own `release` tags, so it runs only for `release`,
     # as every job that publishes does (Tests/Ops/ReleaseCriticalPath).
@@ -1076,9 +1179,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1087,12 +1188,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1112,6 +1219,9 @@ jobs:
   # build and merge publish <version> and enterprise-<version>, and `release` /
   # `enterprise-release` move in push-release-tags after the e2e jobs pass.
   agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -1127,15 +1237,20 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1153,6 +1268,9 @@ jobs:
   # resource agent's docker-compose.yml and install.sh keeps pulling a matching
   # release image (#14470).
   resource-ai-agent-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -1168,15 +1286,20 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1204,6 +1327,9 @@ jobs:
   # them, it needs no generate-build-number and runs for any branch, as the
   # other builds push-release-tags moves `release` from do.
   sip-voice-gateway-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version, test-docker-image-build]
     strategy:
       matrix:
@@ -1225,9 +1351,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1236,12 +1360,18 @@ jobs:
         run: npm run prerun
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1254,6 +1384,9 @@ jobs:
             --git-sha "${{ github.sha }}"
 
   app-docker-image-build:
+    permissions:
+      contents: read
+      packages: write
     needs: [read-version]
     strategy:
       matrix:
@@ -1275,9 +1408,7 @@ jobs:
           node-version: 26
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      # The pinned, cached gomplate, so prerun's configure.sh does not download
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
       # it from GitHub's release CDN (see .github/actions/setup-gomplate).
       - name: Set up gomplate
         uses: ./.github/actions/setup-gomplate
@@ -1290,12 +1421,18 @@ jobs:
       - uses: ./.github/actions/add-swap
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Build and push
         run: |
@@ -1312,6 +1449,9 @@ jobs:
   # 9 full repo checkouts. home-docker-image-merge stays separate so
   # generate-sboms does not wait on the slower home build.
   merge-core-docker-images:
+    permissions:
+      contents: read
+      packages: write
     name: Merge core multi-arch manifests
     needs:
       - read-version
@@ -1333,7 +1473,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # This job only runs `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -1343,12 +1483,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -1398,6 +1544,9 @@ jobs:
   # Consolidates the 4 standalone release-tagged agent merges into one job.
   # Runs only on `release` because these merges move their `release` tags.
   merge-agent-docker-images:
+    permissions:
+      contents: read
+      packages: write
     name: Merge standalone agent multi-arch manifests
     needs:
       - read-version
@@ -1411,17 +1560,23 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Merge multi-arch manifests
         run: |
@@ -1459,9 +1614,100 @@ jobs:
             exit 1
           fi
 
+  # Audits every npm lockfile (Scripts/Security/npm-audit-check.sh) and both
+  # Rust workspaces (rust/ and ee/Rust/, via cargo-deny against RustSec) on the
+  # release commit itself, so newly disclosed advisories or expired exceptions
+  # cannot slip in between the release PR check and the release run.
+  dependency-audit:
+    name: Audit npm and Rust dependencies
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - name: Audit every npm lockfile
+        run: bash Scripts/Security/npm-audit-check.sh
+
+      # Same pinned cargo-deny release and SHA-256 digest as .github/workflows/rust.yml
+      # and .github/workflows/dependency-audit.yml.
+      - name: Install cargo-deny
+        run: |
+          mkdir -p "$HOME/.cargo/bin"
+          if [ "$("$HOME/.cargo/bin/cargo-deny" --version 2>/dev/null)" != "cargo-deny 0.22.3" ]; then
+            curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/cargo-deny.tar.gz" \
+              https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz
+            echo "f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c  $RUNNER_TEMP/cargo-deny.tar.gz" | sha256sum -c -
+            tar -xzf "$RUNNER_TEMP/cargo-deny.tar.gz" --strip-components=1 -C "$HOME/.cargo/bin" --wildcards '*/cargo-deny'
+          fi
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+
+      - name: Audit rust/ dependencies for RustSec advisories
+        working-directory: rust
+        run: cargo deny --locked check advisories
+
+      - name: Audit ee/Rust/ dependencies for RustSec advisories
+        working-directory: ee/Rust
+        run: cargo deny --locked check advisories
+
+  # Audits the Android device agent's resolved Gradle runtime dependencies
+  # (agents/AndroidAgent) as a CycloneDX SBOM scanned with Grype, failing only
+  # on unexcepted fixable Critical, High, or CISA KEV vulnerabilities.
+  gradle-dependency-audit:
+    name: Audit Android Gradle dependencies
+    needs: [read-version]
+    if: github.ref == 'refs/heads/release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 26
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+        with:
+          gradle-home-cache-strict-match: true
+          cache-read-only: false
+
+      - name: Install the Android SDK packages the agent builds with
+        run: yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;36.0.0" > /dev/null
+
+      - name: Install grype
+        id: grype
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+        with:
+          grype-version: v0.124.0
+
+      - name: Audit Android agent Gradle runtime dependencies
+        env:
+          GRYPE: ${{ steps.grype.outputs.cmd }}
+        run: |
+          PATH="$(dirname "$GRYPE"):$PATH" bash ./Scripts/Security/gradle-audit-check.sh \
+            --project-dir agents/AndroidAgent
+
   publish-npm-packages:
     runs-on: ubuntu-latest
-    needs: [generate-build-number, read-version]
+    needs: [generate-build-number, read-version, dependency-audit]
     # Publishes to npm, so it runs only for `release`, as every job that
     # publishes does (Tests/Ops/ReleaseCriticalPath).
     if: github.ref == 'refs/heads/release'
@@ -1534,10 +1780,12 @@ jobs:
           sudo apt-get install -y -qq mold pkg-config libssl-dev
 
       - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
+        with:
+          toolchain: stable
 
       - name: Cache Cargo registry & build artifacts
-        uses: Swatinem/rust-cache@v2
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: rust -> target
 
@@ -1556,6 +1804,9 @@ jobs:
 
       - name: Generate Terraform provider
         run: npm run generate-terraform-provider
+
+      - name: Audit generated provider Go dependencies with govulncheck
+        run: bash ./Scripts/Security/run-govulncheck.sh --dir ./Terraform/terraform-provider-oneuptime
 
       - name: Remove local provider binary before uploading artifact
         run: rm -f Terraform/terraform-provider-oneuptime/terraform-provider-oneuptime Terraform/terraform-provider-oneuptime/terraform-provider-oneuptime.exe
@@ -1638,6 +1889,8 @@ jobs:
   # Gate: the provider must pass the full Terraform e2e suite before anything
   # is published to the public provider repo / Terraform Registry.
   terraform-provider-e2e:
+    permissions:
+      contents: read
     needs: [generate-terraform-provider]
     uses: ./.github/workflows/terraform-provider-e2e.yml
     # A concurrency group of this run's own, so no other release run cancels
@@ -1761,7 +2014,10 @@ jobs:
       # OneUptime commit the provider's commit names, and the notes read
       # OneUptime's pull requests up to it.
       - name: Publish Terraform provider
-        run: npm run publish-terraform-provider -- --version "${{ steps.version.outputs.version }}" --prebuilt-provider-dir Terraform/terraform-provider-oneuptime --prebuilt-zips-dir "${{ runner.temp }}/tf-zips" --github-token "${{ secrets.SIMLARSEN_GITHUB_PAT }}" --github-repo-deploy-key "${{ secrets.TERRAFORM_PROVIDER_GITHUB_REPO_DEPLOY_KEY }}"
+        env:
+          GITHUB_TOKEN: ${{ secrets.SIMLARSEN_GITHUB_PAT }}
+          TERRAFORM_PROVIDER_GITHUB_REPO_DEPLOY_KEY: ${{ secrets.TERRAFORM_PROVIDER_GITHUB_REPO_DEPLOY_KEY }}
+        run: npm run publish-terraform-provider -- --version "${{ steps.version.outputs.version }}" --prebuilt-provider-dir Terraform/terraform-provider-oneuptime --prebuilt-zips-dir "${{ runner.temp }}/tf-zips"
 
   # What registry.terraform.io read for the version just published, against
   # what its release serves, as terraform init checks it, for every platform;
@@ -1786,6 +2042,8 @@ jobs:
   # build cache is warm and uploads both .xpkg packages for
   # publish-crossplane-provider.
   crossplane-provider-e2e:
+    permissions:
+      contents: read
     needs: [generate-terraform-provider]
     uses: ./.github/workflows/crossplane-provider.yml
     # A concurrency group of this run's own, so no other release run cancels
@@ -1840,12 +2098,18 @@ jobs:
           path: Crossplane/packages
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       # The arm64 package's binary is started below, on this amd64 runner:
       # QEMU runs it. By commit, as cosign's installer below, and its image
@@ -2026,15 +2290,28 @@ jobs:
   #
   # docs-screens is needed for the same reason: a stale docs screenshot holds
   # the tags, the GitHub release and everything after them back (#7510).
+  #
+  # scan-sbom-vulnerabilities, dependency-audit and gradle-dependency-audit
+  # are needed so a fixable critical, high or known exploited vulnerability in
+  # any multi-arch image or Android Gradle runtime dependency, or an npm /
+  # RustSec advisory, stops the release before `release` tags move, Helm charts
+  # publish, or the GitHub release goes out. Unfixable image/Gradle findings
+  # never fail the gate.
   push-release-tags:
+    permissions:
+      contents: read
+      packages: write
     name: Push release tags before GitHub release
     needs:
       - read-version
       - generate-build-number
+      - dependency-audit
+      - gradle-dependency-audit
       - publish-npm-packages
       - docs-screens
       - merge-core-docker-images
       - home-docker-image-merge
+      - scan-sbom-vulnerabilities
       - test-e2e-release-saas
       - test-e2e-release-self-hosted
       - test-e2e-release-enterprise
@@ -2071,7 +2348,7 @@ jobs:
           sparse-checkout: Scripts/GHA
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # This job only runs `docker buildx imagetools`, which manipulates
           # registry manifests directly and needs no buildkit container. The
@@ -2081,12 +2358,18 @@ jobs:
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       # The e2e jobs ran each image's -amd64 tags, which the builds push, not
       # the merged tags `release` moves to below, which the merge jobs build
@@ -2194,19 +2477,25 @@ jobs:
             .github/workflows
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
         with:
           # Only `docker buildx imagetools inspect` runs here, as in
           # push-release-tags: no buildkit container to boot.
           driver: docker
 
       - name: Login to Docker Hub
+        env:
+          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
         run: |
-          echo "${{ secrets.DOCKERHUB_PASSWORD }}" | bash ./Scripts/GHA/docker_login.sh --username "${{ secrets.DOCKERHUB_USERNAME }}"
+          printf '%s' "$DOCKERHUB_PASSWORD" | bash ./Scripts/GHA/docker_login.sh --username "$DOCKERHUB_USERNAME"
 
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       # By commit, with the release it is. sigstore/cosign-installer
       # publishes no major tag (its v4 releases are v4.0.0 to v4.1.3), so
@@ -2240,6 +2529,9 @@ jobs:
   # pushes: until the merge runs, it still names the previous release's image
   # (Tests/Ops/ReleaseE2eImages.test.js).
   test-e2e-release-saas:
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     needs: [app-docker-image-build, home-docker-image-build, probe-docker-image-build, browser-runner-docker-image-build, e2e-docker-image-build, helm-chart-check, read-version, nginx-docker-image-build]
     # Above the suite's own 90-minute globalTimeout, so a hang still reports.
@@ -2448,7 +2740,9 @@ jobs:
           grep -n "EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E" config.env || echo "  (not in config.env)"
           echo "runner env flag: [${EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E:-UNSET}]"
           echo "app container flag:"
-          docker compose -f docker-compose.yml exec -T app sh -lc 'echo "  APP_FLAG=[${EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E:-UNSET}]"' || echo "  (exec into app failed)"
+          # From Docker, not from a shell in the container: the image has none.
+          docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$(docker compose -f docker-compose.yml ps -q app)" \
+            | sed -n 's/^\(EXPOSE_VERIFICATION_CODE_IN_API_RESPONSE_FOR_E2E=.*\)/  \1/p' | grep . || echo "  (not set)"
       # docker-compose.base.yml hands E2E_SHARD to the e2e container, whose
       # playwright.config.ts narrows the suite to this shard's spec files and
       # prints them first.
@@ -2497,6 +2791,9 @@ jobs:
 
 
   test-e2e-release-self-hosted:
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
     # (no home, test, or test-server), so self-hosted starts ~20m earlier once
@@ -3025,6 +3322,9 @@ jobs:
   # serves (or no longer refuses) its enterprise features cannot be promoted to
   # release / enterprise-release.
   test-e2e-release-enterprise:
+    permissions:
+      contents: read
+      packages: read
     runs-on: ubuntu-latest
     # Only the images docker-compose.yml + docker-compose.e2e.yml actually boot
     # (no home, test, or test-server), matching test-e2e-release-self-hosted.
@@ -3337,21 +3637,14 @@ jobs:
       # the header of Scripts/Release/GenerateReleaseNotes.js says how to write
       # them again once it is published. Tests/Ops/ReleaseNotes.test.js holds
       # all of this.
-      #
-      # The notes name the toolchain the infrastructure agent was built with,
-      # as this commit pins it (.github/actions/setup-release-toolchain, which
-      # infrastructure-agent-build installs and checks), so anyone can build
-      # it again from the tag the same way, and get the same bytes (#11464).
       - name: Write the release notes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           VERSION: ${{ needs.read-version.outputs.major_minor }}
         run: |
-          TOOLCHAIN="$(node ./Scripts/Release/ReleaseToolchain.js describe --with-syft)" || TOOLCHAIN=""
           node ./Scripts/Release/GenerateReleaseNotes.js \
             --version "$VERSION" \
             --to "$GITHUB_SHA" \
-            --toolchain "$TOOLCHAIN" \
             --output "$RUNNER_TEMP/release-notes.md" \
             --fallback-on-error
           cat "$RUNNER_TEMP/release-notes.md" >> "$GITHUB_STEP_SUMMARY"
@@ -3441,7 +3734,7 @@ jobs:
         id: draft_release_1
         if: steps.published.outputs.published != 'true'
         continue-on-error: true
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: "${{needs.read-version.outputs.major_minor}}"
           commit: ${{ github.sha }}
@@ -3460,7 +3753,7 @@ jobs:
         id: draft_release_2
         if: steps.draft_release_1.outcome == 'failure'
         continue-on-error: true
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: "${{needs.read-version.outputs.major_minor}}"
           commit: ${{ github.sha }}
@@ -3478,7 +3771,7 @@ jobs:
       - name: Create draft release (final attempt)
         id: draft_release_3
         if: steps.draft_release_1.outcome == 'failure' && steps.draft_release_2.outcome == 'failure'
-        uses: ncipollo/release-action@v1
+        uses: ncipollo/release-action@339a81892b84b4eeb0f6e744e4574d79d0d9b8dd # v1
         with:
           tag: "${{needs.read-version.outputs.major_minor}}"
           commit: ${{ github.sha }}
@@ -3566,17 +3859,23 @@ jobs:
             /Scripts/Security/
             /.github/workflows/
             /rust/Cargo.lock
+            /rust/Dockerfile.probe
             /ee/Rust/Cargo.lock
           sparse-checkout-cone-mode: false
 
       # syft reads the manifest over the registry API using the credentials in
       # ~/.docker/config.json — no image pull, so this job stays small and fast.
       - name: Login to GitHub Container Registry
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USERNAME: ${{ github.repository_owner }}
         run: |
-          echo "${{ secrets.GITHUB_TOKEN }}" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "${{ github.repository_owner }}"
+          printf '%s' "$GITHUB_TOKEN" | bash ./Scripts/GHA/docker_login.sh --registry ghcr.io --username "$GHCR_USERNAME"
 
       - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
+        with:
+          syft-version: v1.58.0
 
       # Headroom for the docker-pull fallback in generate_sboms.sh. The fast
       # path streams blobs and needs almost no disk, but falling back means
@@ -3607,14 +3906,18 @@ jobs:
           retention-days: 30
           overwrite: true
 
-  # A Grype vulnerability report for each SBOM generate-sboms wrote, and a
-  # summary by severity, for the release to attach: a security reviewer reads
-  # what each image carried on the day it shipped. Grype reads the SBOMs, so
-  # no image is pulled again. It reports and fails on nothing it finds; a
-  # failed scan lets the release go out without the reports, as a failed app
-  # build does (finalize-github-release attaches them only when this
-  # succeeded), so a vulnerability database that cannot be reached never
-  # holds a release back.
+  # A Grype vulnerability report for each SBOM generate-sboms wrote, a summary
+  # by severity for the release to attach, and the release's own fixable-
+  # vulnerability gate (Scripts/Security/ImageVulnerabilities.js gate): Grype
+  # reads the multi-arch SBOMs, so no image is pulled again. The reports are
+  # uploaded as an artifact before the gate runs so they stay inspectable if
+  # the gate fails. The gate fails only on fixable critical, high or known
+  # exploited vulnerabilities in shipped product images that
+  # Scripts/Security/image-vulnerability-exceptions.json does not accept
+  # (never on unfixable vulnerabilities, nor on those in Playwright's browsers
+  # until a newer Playwright brings newer ones); push-release-tags and
+  # finalize-github-release wait for this job so a failure stops the release
+  # before tags move, Helm charts publish, or the GitHub release goes out.
   scan-sbom-vulnerabilities:
     name: Scan the SBOMs for vulnerabilities
     if: github.ref == 'refs/heads/release'
@@ -3624,8 +3927,10 @@ jobs:
       contents: read
     steps:
       - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
         with:
-          sparse-checkout: Scripts/GHA
+          node-version: 26
 
       - name: Download the SBOMs
         uses: actions/download-artifact@v4
@@ -3635,7 +3940,9 @@ jobs:
 
       - name: Install grype
         id: grype
-        uses: anchore/scan-action/download-grype@v7
+        uses: anchore/scan-action/download-grype@e1165082ffb1fe366ebaf02d8526e7c4989ea9d2 # v7
+        with:
+          grype-version: v0.124.0
 
       - name: Write a vulnerability report for each SBOM
         env:
@@ -3654,6 +3961,9 @@ jobs:
           retention-days: 30
           overwrite: true
 
+      - name: Fail on fixable vulnerabilities
+        run: node Scripts/Security/ImageVulnerabilities.js gate --reports vulnerabilities --require-product-images
+
   # The Android release APK.
   # Required secrets setup guide: packages/MobileApp/docs/RELEASE_SIGNING.md
   mobile-app-android-build:
@@ -3671,7 +3981,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Keep the mobile app's Gradle home cache isolated from other Gradle
           # projects in the monorepo (such as agents/AndroidAgent) and let
@@ -3694,8 +4004,11 @@ jobs:
         run: cd packages/MobileApp && npx expo prebuild --platform android --no-install
 
       - name: Decode Android keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > /tmp/release.keystore
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
 
       - name: Build release APK
         env:
@@ -3883,7 +4196,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Keep the Android agent's Gradle home cache isolated from other
           # Gradle projects in the monorepo (such as packages/MobileApp) and
@@ -3992,8 +4305,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Cache Cargo registry and target
@@ -4248,8 +4562,9 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Setup Rust toolchain
-        uses: dtolnay/rust-toolchain@stable
+        uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1
         with:
+          toolchain: stable
           targets: ${{ matrix.target }}
 
       - name: Cache Cargo registry and target
@@ -4465,14 +4780,17 @@ jobs:
   # all of this.
   finalize-github-release:
     name: Publish GitHub release
-    needs: [draft-github-release, helm-chart-deploy, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
+    needs: [draft-github-release, helm-chart-deploy, dependency-audit, gradle-dependency-audit, generate-sboms, scan-sbom-vulnerabilities, infrastructure-agent-build, android-agent-build, mobile-app-android-build, mobile-app-ios-build, oneuptime-cli-release-assets, generate-build-number, read-version]
     runs-on: ubuntu-latest
     if: >-
       ${{ !cancelled()
       && github.ref == 'refs/heads/release'
       && needs.draft-github-release.result == 'success'
       && needs.helm-chart-deploy.result == 'success'
+      && needs.dependency-audit.result == 'success'
+      && needs.gradle-dependency-audit.result == 'success'
       && needs.generate-sboms.result == 'success'
+      && needs.scan-sbom-vulnerabilities.result == 'success'
       && needs.infrastructure-agent-build.result == 'success'
       && needs.oneuptime-cli-release-assets.result == 'success'
       && needs.generate-build-number.result == 'success'
@@ -4525,14 +4843,12 @@ jobs:
         run: node Scripts/Release/AttachReleaseAssets.js --repository "$GITHUB_REPOSITORY" --release-id "$RELEASE_ID" --tag "$VERSION" --when-published skip release-assets/sboms/*.cdx.json
 
       - name: Download the vulnerability reports
-        if: needs.scan-sbom-vulnerabilities.result == 'success'
         uses: actions/download-artifact@v4
         with:
           name: release-vulnerability-reports
           path: release-assets/vulnerabilities
 
       - name: Attach vulnerability reports to release
-        if: needs.scan-sbom-vulnerabilities.result == 'success'
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RELEASE_ID: ${{ needs.draft-github-release.outputs.release_id }}
@@ -4736,7 +5052,9 @@ jobs:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
+            .github/actions/npm-install
             rust/bins/oneuptime-cli/npm
+            Scripts/GHA
             Scripts/NPM
             LICENSE
 
@@ -4787,9 +5105,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -4845,9 +5163,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -5096,9 +5414,9 @@ jobs:
     needs: [read-version, finalize-github-release]
     # Once every job it needs has succeeded, read by name after !cancelled():
     # a plain `if` is `success() && ...`, and success() is false once any job
-    # before this one failed, needed or not. The Android agent's APK, an app
-    # build and the SBOM scan may fail without holding the release back, and
-    # each kept this job from running in 17.1.0 and 17.2.0.
+    # before this one failed, needed or not. The Android agent's APK and an app
+    # build may fail without holding the release back, and each kept this job
+    # from running in 17.1.0 and 17.2.0.
     # Tests/Ops/JobsAfterToleratedFailures.test.js holds every job to this.
     if: >-
       ${{ !cancelled()
@@ -5146,7 +5464,7 @@ jobs:
           distribution: temurin
           java-version: 21
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         if: steps.secrets.outputs.publish == 'true'
         with:
           gradle-home-cache-strict-match: true
@@ -5219,6 +5537,8 @@ jobs:
   #   - ANDROID_KEY_ALIAS: Signing key alias
   #   - ANDROID_KEY_PASSWORD: Signing key password
   publish-android-to-play-store:
+    permissions:
+      contents: read
     needs: [generate-build-number, read-version]
     # Asked for by a workflow_dispatch of `release` only: a dispatch from
     # another branch would put that branch's app in the store.
@@ -5233,7 +5553,7 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - uses: gradle/actions/setup-gradle@v4
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
         with:
           # Keep the mobile app's Gradle home cache isolated from other Gradle
           # projects in the monorepo (such as agents/AndroidAgent) and let
@@ -5256,8 +5576,11 @@ jobs:
         run: cd packages/MobileApp && npx expo prebuild --platform android --no-install
 
       - name: Decode Android keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
         run: |
-          echo "${{ secrets.ANDROID_KEYSTORE_BASE64 }}" | base64 --decode > /tmp/release.keystore
+          umask 077
+          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > /tmp/release.keystore
 
       - name: Build release AAB for Play Store
         env:
@@ -5280,7 +5603,7 @@ jobs:
           retention-days: 90
 
       - name: Upload AAB to Google Play Store
-        uses: r0adkll/upload-google-play@v1
+        uses: r0adkll/upload-google-play@e738b9dd8f2476ea806d921b64aacd24f34515a5 # v1
         with:
           serviceAccountJsonPlainText: ${{ secrets.GOOGLE_PLAY_SERVICE_ACCOUNT_JSON }}
           packageName: com.oneuptime.oncall
@@ -5299,6 +5622,8 @@ jobs:
   #   - APP_STORE_CONNECT_API_ISSUER_ID: App Store Connect API issuer ID
   #   - APP_STORE_CONNECT_API_KEY_BASE64: Base64-encoded App Store Connect API private key (.p8)
   publish-ios-to-app-store:
+    permissions:
+      contents: read
     needs: [generate-build-number, read-version]
     # Asked for by a workflow_dispatch of `release` only: a dispatch from
     # another branch would put that branch's app in the store.

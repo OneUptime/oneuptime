@@ -53,11 +53,11 @@ export const THREAD_PERMISSION_MODE_STORAGE_KEY: string =
   "oneuptime.investigationConversation.permissionMode";
 
 /*
- * The mode a question runs in until the viewer picks another: act on a
- * clear request straight away, within the asker's own permissions.
+ * The mode a question runs in until the viewer picks another: ask for explicit
+ * responder approval before running mutating or external actions.
  */
 export const DEFAULT_THREAD_PERMISSION_MODE: AIChatPermissionMode =
-  AIChatPermissionMode.AutoRun;
+  AIChatPermissionMode.AskForApproval;
 
 export const AI_DISPLAY_NAME: string = "OneUptime AI";
 

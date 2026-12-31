@@ -28,7 +28,7 @@ Sì. L'app registra il telefono in ogni progetto di cui fai parte, così ogni pr
 :::
 
 :::details Posso accedere su più di un telefono?
-Sì. Ogni telefono o tablet è un dispositivo push a sé, con le sue regole di reperibilità e la sua impostazione degli avvisi critici.
+Sì. Ogni telefono o tablet è un dispositivo push a sé, con i suoi passaggi in «Come contattarmi» e la sua impostazione degli avvisi critici.
 :::
 
 :::details Cosa posso fare nell'app?
@@ -50,7 +50,7 @@ L'app parla con il tuo OneUptime solo in HTTPS. Il tuo accesso è conservato nel
 :::
 
 :::details L'app funziona offline?
-No. Senza connessione mostra **No internet connection** in cima allo schermo, e riprende appena la connessione torna.
+Solo in parte. Senza connessione mostra **No internet connection** in cima allo schermo e non può caricare nulla di nuovo. Quello che fai nel frattempo con **Acknowledge**, **Resolve** o **Add Note** resta sul telefono e viene inviato appena la connessione torna.
 :::
 
 ## Domande sull'app desktop
@@ -100,6 +100,8 @@ L'app registra il telefono a ogni avvio, quando accedi, e quando ci torni, al ma
 
 Anche un browser può smettere di ricevere notifiche, quando la sua sottoscrizione push scade. La dashboard la rinnova quando può; se il browser resta segnato, registralo di nuovo con **Registra dispositivo** in quel browser.
 
+Un telefono Android senza il servizio push di Google riceve invece i suoi avvisi tramite un'app di push, come ntfy. Se l'app di push viene rimossa o termina la registrazione del telefono, il telefono mostra una notifica che dice che gli avvisi non lo raggiungono più e cosa fare. Vedi [Avvisa i telefoni senza Google](/docs/self-hosted/push-notifications#push-nelle-reti-isolate-con-unifiedpush).
+
 ## Risoluzione dei problemi
 
 ### Accesso
@@ -125,6 +127,7 @@ Le passkey richiedono che l'indirizzo del tuo OneUptime inizi con `https://`, e 
 :::details Nessuna notifica sul telefono
 - Controlla che il telefono consenta le notifiche di OneUptime On-Call, e che Non disturbare o una modalità Full immersion non le trattengano.
 - In **Impostazioni utente → Metodi di notifica**, scheda **Notifiche push**, controlla che il telefono sia elencato, e inviagli una **Notifica di test**.
+- Su un telefono Android senza il servizio push di Google, apri **Settings** nell'app: dice se manca un'app di push, come ntfy.
 - Se è segnato **Non riceve notifiche**, apri l'app da connesso: vedi [Quando un telefono deve registrarsi di nuovo](#quando-un-telefono-deve-registrarsi-di-nuovo).
 - Controlla le tue regole di reperibilità in **Impostazioni utente → Come contattarmi**: decidono quali avvisi raggiungono quale metodo.
 - Su un OneUptime self-hosted, controlla che il server raggiunga il suo relay push: vedi [Notifiche push](/docs/self-hosted/push-notifications#accesso-di-rete).
@@ -136,6 +139,8 @@ Imposta l'utilizzo della batteria dell'app su **Senza restrizioni** nelle impost
 
 :::details Gli avvisi critici non suonano in modalità silenziosa
 Apri **Settings** nell'app: la riga sotto **Critical On-Call Alerts** dice cosa manca su quel telefono. Poi controlla in **Impostazioni utente → Come contattarmi** che la regola di reperibilità che ha inviato l'avviso sia impostata su **Avviso critico**, non su **Standard**. Ogni telefono ha il suo interruttore.
+
+Su Android, aggiorna anche l'app: fino alla versione 1.8.0, un avviso critico resta muto su un telefono in vibrazione o in silenzioso. Un telefono Samsung deve essere su **Suono**, con **Non disturbare** per una notte tranquilla: vedi [Suonare in modalità silenziosa](/docs/mobile-desktop-apps/android-installation#suonare-in-modalità-silenziosa).
 :::
 
 ### App desktop

@@ -9,8 +9,9 @@
  * Zoom, Google Meet, the sign-in apps, Cloud Connect, the cloud marketplaces,
  * Twilio, email, billing), the headers of OneUptime's own telemetry and the
  * secrets of web push, Let's Encrypt, CAPTCHA, Google Analytics, the marketing
- * and inbound email webhooks, Expo, the queue dashboard and the e2e cron in
- * the Secret <release>-integrations, which the pods read with secretKeyRef
+ * and inbound email webhooks, Expo, the heartbeat, the queue dashboard and the
+ * e2e cron in the Secret <release>-integrations, which the pods read with
+ * secretKeyRef
  * (templates/_integrations.tpl). The LLM's API key and Hugging Face token
  * were already in <release>-vllm, and are held to the same here.
  *
@@ -182,6 +183,8 @@ const INTEGRATION_CREDENTIALS = [
   inIntegrations("marketing.webhook.secret", "MARKETING_WEBHOOK_SECRET"),
   inIntegrations("inboundEmail.webhookSecret", "INBOUND_EMAIL_WEBHOOK_SECRET"),
   inIntegrations("expo.accessToken", "EXPO_ACCESS_TOKEN"),
+  inIntegrations("selfMonitoring.heartbeatUrl", "SELF_HEARTBEAT_URL"),
+  inIntegrations("selfMonitoring.heartbeatSecret", "SELF_HEARTBEAT_SECRET"),
   inIntegrations("queueDashboard.secret", "QUEUE_DASHBOARD_SECRET"),
   inIntegrations(
     "cronJobs.e2e.registeredUserPassword",
@@ -513,9 +516,10 @@ describeWithHelm("the credentials set in the values", () => {
     // read each of the server's.
     expect(readers["gitHubApp.privateKey"]).toBeGreaterThanOrEqual(5);
     expect(readers["captcha.secretKey"]).toBeGreaterThanOrEqual(5);
-    // And the release's keys, the nginx gateway too.
+    // And the release's keys: home reads ONEUPTIME_SECRET only, test-server
+    // reads none, and nginx reads ONEUPTIME_SECRET + ENCRYPTION_SECRET.
     expect(readers.oneuptimeSecret).toBeGreaterThanOrEqual(7);
-    expect(readers.encryptionSecret).toBeGreaterThanOrEqual(7);
+    expect(readers.encryptionSecret).toBeGreaterThanOrEqual(6);
   });
 
   test("are not given to the nginx gateway, but the two it reads, from the Secret", () => {
@@ -633,7 +637,6 @@ describeWithHelm("the release's keys set in the values", () => {
         `Deployment/${RELEASE}-ingest`,
         `Deployment/${RELEASE}-home`,
         `Deployment/${RELEASE}-telemetry-writer`,
-        `Deployment/${RELEASE}-test-server`,
         `Deployment/${RELEASE}-nginx`,
         `Deployment/${RELEASE}-probe-one`,
         `Deployment/${RELEASE}-global-runner`,
@@ -658,7 +661,7 @@ describeWithHelm("the release's keys set in the values", () => {
     );
   });
 
-  test("restart the server's pods and the global Runner when globalRunner.key changes, and not the probe", () => {
+  test("restart the server's pods and the global Runner when globalRunner.key changes, and not home, nginx, test-server or the probe", () => {
     expect(
       restartedBy((values) => {
         setPath(values, "globalRunner.key", "another-global-runner-key");
@@ -668,10 +671,7 @@ describeWithHelm("the release's keys set in the values", () => {
         `Deployment/${RELEASE}-app`,
         `Deployment/${RELEASE}-worker`,
         `Deployment/${RELEASE}-ingest`,
-        `Deployment/${RELEASE}-home`,
         `Deployment/${RELEASE}-telemetry-writer`,
-        `Deployment/${RELEASE}-test-server`,
-        `Deployment/${RELEASE}-nginx`,
         `Deployment/${RELEASE}-global-runner`,
       ].sort(),
     );

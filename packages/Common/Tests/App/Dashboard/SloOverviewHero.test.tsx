@@ -58,12 +58,15 @@ import { PillTone } from "../../../UI/Components/Pill/PillTone";
 import Email from "../../../Types/Email";
 import Name from "../../../Types/Name";
 import ObjectID from "../../../Types/ObjectID";
+import OneUptimeDate from "../../../Types/Date";
+import WorkingHours from "../../../Types/OnCallDutyPolicy/WorkingHours";
 import Permission from "../../../Types/Permission";
 import PermissionUtil from "../../../UI/Utils/Permission";
 import SloMultiMonitorMode from "../../../Types/ServiceLevelObjective/SloMultiMonitorMode";
 import SloStatus from "../../../Types/ServiceLevelObjective/SloStatus";
 import SloWindowType from "../../../Types/ServiceLevelObjective/SloWindowType";
 import SliType from "../../../Types/ServiceLevelObjective/SliType";
+import Timezone from "../../../Types/Timezone";
 
 /*
  * The SLO overview hero, RENDERED: the verdict, the facts every number below
@@ -103,6 +106,9 @@ function mayAddOwners(): void {
 
 beforeEach(() => {
   jest.clearAllMocks();
+  jest
+    .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
+    .mockReturnValue(false);
   window.history.replaceState({}, "", `/dashboard/${PROJECT_ID}/slos`);
   serveProject();
   createMock.mockResolvedValue({});
@@ -145,6 +151,11 @@ const buildSlo: BuildSloFunction = (
   slo.errorBudgetTotalSeconds = 2592;
   Object.assign(slo, overrides);
   return slo;
+};
+
+const SERVICE_HOURS: SloOverrides = {
+  serviceHours: WorkingHours.getDefaultHours({ timezone: "Europe/London" }),
+  serviceHoursTimezone: Timezone.EuropeLondon,
 };
 
 type RenderHeroFunction = (overrides: Partial<ComponentProps>) => void;
@@ -272,6 +283,56 @@ describe("SloOverviewHero", () => {
       expect(screen.queryByRole("img")).toBeNull();
     },
   );
+
+  /*
+   * #1599: which hours of the window count is said once, under the window,
+   * for every number below it.
+   */
+  test("an SLO of service hours says which, under its window", () => {
+    renderHero({
+      slo: buildSlo({
+        ...SERVICE_HOURS,
+        // A quarter of the seconds of 30 days, and yet all of its hours.
+        errorBudgetTotalSeconds: 617,
+      }),
+    });
+
+    const note: HTMLElement = within(
+      screen.getByLabelText("SLO at a glance"),
+    ).getByTestId("service-hours-note");
+
+    expect(note.tagName).toBe("DD");
+    expect(note.textContent?.replace(/\u2060/g, "")).toBe(
+      "Measured during service hours: Mon–Fri 09:00–17:00 (Europe/London)",
+    );
+    expect(screen.queryByTestId("slo-overview-chip-window-fill")).toBeNull();
+  });
+
+  test("an SLO that is measured around the clock says nothing of hours", () => {
+    renderHero({ slo: buildSlo({ serviceHours: null! }) });
+
+    expect(screen.queryByTestId("service-hours-note")).toBeNull();
+  });
+
+  test("an SLO that was only measured while closed waits for its service hours", () => {
+    const waiting: SloOverrides = {
+      sloStatus: SloStatus.Waiting,
+      errorBudgetTotalSeconds: undefined,
+    };
+
+    renderHero({ slo: buildSlo({ ...waiting, ...SERVICE_HOURS }) });
+
+    expect(screen.getByTestId("slo-overview-headline")).toHaveTextContent(
+      "Waiting for service hours",
+    );
+
+    cleanup();
+    renderHero({ slo: buildSlo(waiting) });
+
+    expect(screen.getByTestId("slo-overview-headline")).toHaveTextContent(
+      "Waiting for the first check",
+    );
+  });
 
   test("says when it was last evaluated, with the exact time on hover", () => {
     renderHero({});

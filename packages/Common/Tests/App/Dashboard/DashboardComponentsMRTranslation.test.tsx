@@ -28,9 +28,9 @@ import {
   OverrideSummaryRow,
   describeOverrideScope,
   describeSubstituteCoverage,
-  formatOverrideEventTitle,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/OverridePresentation";
 import ActiveOverridesCard from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard";
+import CalendarShiftTitle from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/CalendarShiftTitle";
 import FinalScheduleSummary from "../../../../App/FeatureSet/Dashboard/src/Components/OnCallPolicy/OnCallScheduleLayer/FinalScheduleSummary";
 import {
   ReadinessSummaryWire,
@@ -95,18 +95,19 @@ const GERMAN: Record<string, string> = {
   "Only for {{policy}}": "Nur für {{policy}}",
   "This override is scoped to the {{policy}} policy, so it only re-routes alerts escalating through {{policy}}.":
     "Diese Vertretung gilt nur für die Richtlinie {{policy}} und leitet nur Alarme um, die über {{policy}} eskalieren.",
-  "Global override": "Globale Vertretung",
+  "All policies": "Alle Richtlinien",
+  "This schedule": "Dieser Bereitschaftsplan",
   "Covering {{name}} and {{count}} others":
     "Vertritt {{name}} und {{count}} weitere",
   "Covering {{name}} and {{count}} others_one":
     "Vertritt {{name}} und eine weitere Person",
-  "{{substitute}} (covering {{original}})":
-    "{{substitute}} (vertritt {{original}})",
+  // OnCallPolicy/OnCallScheduleLayer/CalendarShiftTitle.tsx
+  "for {{name}}": "vertritt {{name}}",
   // OnCallPolicy/OnCallScheduleLayer/ActiveOverridesCard.tsx
   "{{count}} user overrides on this schedule":
-    "{{count}} Benutzervertretungen in diesem Dienstplan",
+    "{{count}} Benutzervertretungen in diesem Bereitschaftsplan",
   "{{count}} user overrides on this schedule_one":
-    "{{count}} Benutzervertretung in diesem Dienstplan",
+    "{{count}} Benutzervertretung in diesem Bereitschaftsplan",
   "+ {{count}} more overrides scheduled later in this window.":
     "+ {{count}} weitere Vertretungen später in diesem Zeitraum.",
   "+ {{count}} more overrides scheduled later in this window._one":
@@ -148,7 +149,7 @@ const GERMAN: Record<string, string> = {
   "Reached {{routes}}.": "Erreicht {{routes}}.",
   directly: "direkt",
   "through the {{name}} team": "über das Team {{name}}",
-  "through the {{name}} schedule": "über den Dienstplan {{name}}",
+  "through the {{name}} schedule": "über den Bereitschaftsplan {{name}}",
   "{{items}} and {{last}}": "{{items}} und {{last}}",
   "Whether the {{count}} people this level notifies can actually be paged.":
     "Ob die {{count}} Personen dieser Stufe tatsächlich alarmiert werden können.",
@@ -337,16 +338,20 @@ describe("user overrides in German", () => {
     expect(scope.detail).toBe(
       "Diese Vertretung gilt nur für die Richtlinie Database On-Call und leitet nur Alarme um, die über Database On-Call eskalieren.",
     );
-    expect(describeOverrideScope({}).label).toBe("Globale Vertretung");
+    expect(describeOverrideScope({}).label).toBe("Alle Richtlinien");
+    expect(
+      describeOverrideScope({ onCallDutyPolicyScheduleId: "schedule-1" }).label,
+    ).toBe("Dieser Bereitschaftsplan");
   });
 
-  test("the block label keeps the override marker in front of the German words", () => {
-    expect(
-      formatOverrideEventTitle({
-        substituteName: "Sam Doe",
-        originalName: "Alex Chen",
-      }),
-    ).toBe(`${OVERRIDE_TITLE_MARKER} Sam Doe (vertritt Alex Chen)`);
+  test("a calendar block says in German whose shift somebody covers", () => {
+    const container: HTMLElement = renderInGerman(
+      <CalendarShiftTitle userName="Sam Doe" coversForUserName="Alex Chen" />,
+    );
+
+    expect(container).toHaveTextContent(
+      `${OVERRIDE_TITLE_MARKER} Sam Doe vertritt Alex Chen`,
+    );
   });
 
   test("covering several people takes the German plural", () => {
@@ -386,6 +391,7 @@ describe("user overrides in German", () => {
           overrideId: `override-${index}`,
           // Global: the card's count does not depend on the scope.
           onCallDutyPolicyId: "",
+          onCallDutyPolicyScheduleId: "",
           originalUserId: USER_ALEX,
           originalName: "Alex Chen",
           substituteUserId: USER_SAM,
@@ -404,7 +410,7 @@ describe("user overrides in German", () => {
     );
 
     expect(normalizedText(container)).toContain(
-      "5 Benutzervertretungen in diesem Dienstplan",
+      "5 Benutzervertretungen in diesem Bereitschaftsplan",
     );
     // Four rows are listed; the fifth is counted in the singular.
     expect(normalizedText(container)).toContain(
@@ -412,7 +418,7 @@ describe("user overrides in German", () => {
     );
     expect(screen.getAllByText("Abwesend")).toHaveLength(4);
     expect(screen.getAllByText("Vertritt")).toHaveLength(4);
-    expect(screen.getAllByText("Globale Vertretung")).toHaveLength(4);
+    expect(screen.getAllByText("Alle Richtlinien")).toHaveLength(4);
     expect(normalizedText(container)).not.toContain("user override");
   });
 });
@@ -561,7 +567,7 @@ describe("responder readiness in German", () => {
         { kind: "schedule", label: "Weekends" },
       ]),
     ).toBe(
-      "Erreicht direkt, über das Team Payments und über den Dienstplan Weekends.",
+      "Erreicht direkt, über das Team Payments und über den Bereitschaftsplan Weekends.",
     );
   });
 });

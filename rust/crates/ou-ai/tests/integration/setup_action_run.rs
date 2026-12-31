@@ -1237,7 +1237,7 @@ async fn set_up_website_monitoring_respects_monitor_status_changed_email_setting
     let message = answer["message"].as_str().unwrap_or_default();
     assert!(
         details.contains(
-            "Monitor status changed is off in your notification settings, so you are not emailed"
+            r#"\"Monitor status changed\" is off in your notification settings, so you are not emailed"#
         ),
         "expected off detail: {details}"
     );
@@ -1300,7 +1300,7 @@ async fn set_up_website_monitoring_respects_monitor_status_changed_email_setting
     assert_eq!(status, StatusCode::OK, "{answer}");
     assert!(answer["details"]
         .to_string()
-        .contains("Monitor status changed is off"));
+        .contains(r#"\"Monitor status changed\" is off"#));
     let alert_by_email: bool = sqlx::query_scalar(
         r#"SELECT "alertByEmail" FROM "UserNotificationSetting"
            WHERE "projectId" = $1 AND "userId" = $2 AND "eventType" = $3 AND "deletedAt" IS NULL"#,
@@ -1326,7 +1326,7 @@ async fn set_up_website_monitoring_respects_monitor_status_changed_email_setting
     assert!(
         answer["details"]
             .to_string()
-            .contains("turns on Monitor status changed email for you so you are emailed"),
+            .contains(r#"turns on \"Monitor status changed\" email for you so you are emailed"#),
         "{answer}"
     );
     assert!(

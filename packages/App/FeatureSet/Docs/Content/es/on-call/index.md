@@ -28,7 +28,7 @@ flowchart TB
 1. Un incidente, una alerta o un episodio nuevo ejecuta en el acto sus políticas de guardia: las elegidas en él y las que añaden sus reglas de guardia. Cada política se ejecuta por su cuenta. Una regla de guardia configurada como **Solo en horario laboral** hace esperar las políticas que añade hasta que empieza ese horario.
 2. La primera regla de escalado de una política avisa de inmediato: a quien está de guardia ahora mismo en sus programaciones, a cada miembro de sus equipos y a las personas que nombra.
 3. Si alguna de ellas está ausente, una sustitución de usuario envía su aviso a la persona que la cubre, o la omite.
-4. Cada persona recibe el aviso según sus reglas de guardia personales: qué método se prueba y al cabo de cuánto tiempo. Un aviso sin regla le llega igualmente por los métodos que ha verificado.
+4. Cada persona recibe el aviso como dice su «Cómo contactarme»: qué método se prueba y al cabo de cuánto tiempo. Un aviso sin regla le llega igualmente por los métodos que ha verificado.
 5. Si nadie lo reconoce antes de que acabe la espera de la regla, avisa la regla siguiente. Tras la última, la política vuelve a empezar si se repite y, si no, se detiene.
 
 Reconocer o resolver el incidente, la alerta o el episodio detiene toda política que aún esté avisando por él. OneUptime hace avanzar las políticas en curso cada minuto y registra cada ejecución, regla a regla, en **Registros de ejecución**.
@@ -51,7 +51,7 @@ Las palabras que se usan en todo OneUptime están en el [Glosario](/docs/introdu
 | Cómo contactarme | Cómo se llega a una persona: por qué método y al cabo de cuánto tiempo | [Cómo contactarme](/docs/notifications/on-call-rules) |
 | Política de llamadas entrantes | Un número de teléfono que hace sonar a quien está de guardia | [Política de llamadas entrantes](/docs/on-call/incoming-call-policy) |
 
-Las políticas, las reglas de escalado, las programaciones y las sustituciones pertenecen al proyecto, en **Guardia**. Los métodos de notificación y las reglas de guardia personales pertenecen a cada persona, en **Ajustes de usuario**: un administrador puede ver la configuración de alguien, pero solo esa persona puede verificar su teléfono o su correo. Consulta [Cómo te contacta OneUptime](/docs/notifications/index).
+Las políticas, las reglas de escalado, las programaciones y las sustituciones pertenecen al proyecto, en **Guardia**. Los métodos de notificación y «Cómo contactarme» pertenecen a cada persona, en **Ajustes de usuario**: un administrador puede ver la configuración de alguien, pero solo esa persona puede verificar su teléfono o su correo. Consulta [Cómo te contacta OneUptime](/docs/notifications/index).
 
 ## Configurar las guardias
 
@@ -91,12 +91,12 @@ Abre **Guardia** desde el menú **Productos** de la barra superior. Se abre en *
 | **Avanzado** | **Registros de ejecución** y **Políticas archivadas** |
 | **Informes** | **Tiempo de guardia del usuario**: cuánto tiempo estuvo de guardia cada persona |
 | **Espacio de trabajo** | **Slack**, **Microsoft Teams**, **Mattermost** y **Matrix**: reglas que publican los eventos de guardia en un canal |
-| **Ajustes** | **Campos personalizados**, **Reglas de etiquetas** y **Reglas del propietario** |
+| **Ajustes** | **Campos personalizados**, **Reglas de etiquetas**, **Reglas del propietario** y **Límites de SMS y llamadas**: cuántos SMS y llamadas envía una tormenta de alertas a una persona |
 | **Desarrolladores** | **Terraform**, **Crossplane**, **API**, **CLI** y **Asistentes de IA**: las guardias configuradas desde código |
 
 **Políticas** y **Programaciones** están abiertas; las demás secciones empiezan plegadas, y una sección se abre sola cuando estás en una de sus páginas. **Espacio de trabajo** muestra las herramientas de chat que el proyecto ha conectado, o **Conectar un espacio de trabajo** si no tiene ninguna.
 
-Cuando estás de guardia para una política, la campana de arriba a la derecha lo indica. Haz clic en ella para abrir **Mis políticas de guardia**: cada política para la que estás de guardia, en todos tus proyectos, y si apareces en ella directamente, en un equipo o en una programación.
+Mientras estás de guardia para una política, en cualquiera de tus proyectos, la barra superior dice **De guardia**. En una pantalla pequeña es un auricular verde. Haz clic ahí para abrir **Mis políticas de guardia**: cada política para la que estás de guardia, en todos tus proyectos, y si apareces en ella directamente, en un equipo o en una programación.
 
 ## Solución de problemas
 
@@ -109,7 +109,7 @@ Abre **Guardia → Preparación** y haz clic en **Cobertura** en su fila. Verás
 :::
 
 :::details Una persona de vacaciones sigue recibiendo avisos
-Añade una sustitución de usuario con ella en **¿Quién está ausente?**. Una en **Guardia → Programaciones → Sustituciones de usuarios** cubre todas las políticas; una en la página **Sustituciones de usuarios** de una política cubre solo esa política. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
+Añade una sustitución de usuario con ella en **¿Quién está ausente?**. Una en la página **Sustituciones** de una programación cubre solo esa programación; una en **Guardia → Programaciones → Sustituciones de usuarios** cubre todas las políticas; una en la página **Sustituciones de usuarios** de una política cubre solo esa política. Consulta [Sustituciones de usuarios](/docs/on-call/user-overrides).
 :::
 
 ## Próximos pasos

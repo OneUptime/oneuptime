@@ -81,6 +81,7 @@ The fields under **More fields**:
 | **Window Type** | **Rolling**: the last N days, recovering as old downtime ages out. **Calendar Month**: each month on its own, reset on the 1st. | **Rolling** |
 | **Window (Days)** | Rolling windows only: how many days to look back, from 1 to 366. 28 or 30 is typical. | 30 |
 | **Timezone** | Calendar months only: the timezone each month starts and ends in. | UTC |
+| **Service Hours** | Which hours count: **Around the clock**, or **Only during service hours**, such as Monday to Friday from 09:00 to 17:00. See [Service hours](#service-hours). | **Around the clock** |
 | **Labels** | Labels to organize and filter SLOs. | None |
 
 Everything about how the SLO measures starts from a default that you change later:
@@ -101,6 +102,7 @@ Everything about how the SLO measures starts from a default that you change late
 | Monitors or services | Where the SLI comes from: monitors, attached by hand or with monitor rules (see [Monitors and Monitor Rules](/docs/slo/monitor-rules)), or the services whose requests a request SLO counts. |
 | Target | The share of good time the SLO promises, greater than 0 and at most 99.999. |
 | Compliance window | The time the SLI and budget are measured over: a rolling window of 1 to 366 days, or a calendar month. |
+| Service hours | Which hours of that time count: all of them, or only the hours you serve your customers. |
 | At-risk threshold | The share of the budget left at which the SLO turns **At Risk**. |
 | Downtime statuses | Which monitor statuses count as downtime. |
 | Multi-monitor mode | How downtime on several monitors combines. |
@@ -118,6 +120,21 @@ Each SLO has its own list of monitor statuses that count as downtime. A new SLO 
 | --- | --- |
 | **Rolling** | Looks back a fixed number of days from now. Old downtime ages out of the window, so the budget comes back gradually. |
 | **Calendar Month** | Measures from the first of the month, in the SLO's timezone (UTC by default). The whole budget comes back at the start of each month. |
+
+### Service hours
+
+An SLO counts every hour of every day unless you give it service hours: the hours you promise your customers that the service works, such as Monday to Saturday from 08:00 to 20:00 and Sunday from 09:00 to 19:00. An outage at night then costs none of the error budget, and a quiet night does not make up for an outage at noon.
+
+Pick **Only during service hours** under **Service Hours**, in **More fields** as you create the SLO, or later in **Settings** → **Service Hours**. The hours start as Monday to Friday from 09:00 to 17:00 in your own time zone. Change the days and the times, click **Add More Hours** for days with other times, and pick a holiday calendar under **Holidays** so that its holidays do not count: see [Holidays](/docs/on-call/schedules#holidays).
+
+- **Service hours measure, they never silence.** Checks, incidents, alerts and on-call go on around the clock.
+- **Every number is of the service hours**: the SLI, the error budget, the burn rate, the charts and the [Monthly Report](#the-monthly-report). A line beside them says which hours they are of.
+- **The window keeps its length.** A rolling 30-day window is still the last 30 days, and the budget is a share of the service hours in it: see [The budget of service hours](/docs/slo/error-budget#the-budget-of-service-hours).
+- **Outside them the SLO stands still.** Its numbers, its status and its open burn rate alerts stay as they were when the service hours ended, and go on with the next ones.
+- **You can change them at any time.** The SLO and its report are measured again over the new hours. Points already on its history charts stay.
+- **A [release check](/docs/slo/release-checks) ignores them**, because a release can go wrong at night too.
+
+Through the API or Terraform, the hours are `serviceHours`, in the same form as an on-call rule's working hours, with `serviceHoursTimezone` and `serviceHoursHolidayCalendarId`: see [Values written as JSON](/docs/api-reference/api-reference#values-written-as-json).
 
 ### Several monitors on one SLO
 
@@ -139,7 +156,7 @@ OneUptime gives every evaluated SLO a status:
 | **Healthy** | More than the at-risk threshold of the budget is left. |
 | **At Risk** | The budget left has dropped to the at-risk threshold or below: 20% by default. |
 | **Budget Exhausted** | The budget is fully spent, or overspent. |
-| **Waiting** | Nothing has checked its monitors yet: a monitor created a minute ago, or a self-hosted probe that is not connected. It is measured from their first check. |
+| **Waiting** | Nothing has checked its monitors yet: a monitor created a minute ago, or a self-hosted probe that is not connected. It is measured from their first check. An SLO that has only been measured outside its [service hours](#service-hours) waits for the next ones. |
 | **Misconfigured** | The SLO cannot be measured: it has no monitors, its monitors no longer exist or have not recorded a status in its window yet, or its target is out of range. A request SLO is misconfigured without services, without a latency threshold, or before its services have served a request in its window. |
 | **Paused** | Every monitor it measures is archived or has active monitoring turned off, by hand, by a manual incident or by scheduled maintenance. It resumes by itself once one of them is monitored again. |
 
@@ -172,7 +189,7 @@ Open an SLO to see its pages in the side menu:
 | **Burn Rate Rules** | The rules that raise alerts and declare incidents when the budget burns too fast. |
 | **Error Budget Policy** | What the team agreed to do as the error budget runs down, and the alerts and incidents each tier of the policy raises. See [Error Budget Policy](/docs/slo/error-budget-policy). |
 | **Owners** | The users and teams who hear about its status changes. |
-| **Settings** | What it measures, the objective, compliance period, downtime calculation, evaluation switch and archive card. |
+| **Settings** | What it measures, the objective, compliance period, service hours, downtime calculation, evaluation switch and archive card. |
 | **Audit Logs** | Who changed the SLO, its rules and its owners, and when. |
 | **Delete SLO** | Deletes the SLO for good, and resolves the burn rate alerts and incidents it had open. |
 
@@ -209,11 +226,12 @@ The **Settings** page holds how an SLO measures, one card each:
 | **What It Measures** | **What It Measures**, **Services**, **Latency Threshold (ms)**, **Request Filter** and **Metric**, with **Edit What It Measures**. | A request SLO counts its requests again from the start after a change. |
 | **Objective** | **Target (%)** and **At-Risk Threshold (%)**, with **Edit Objective**. | Shows the downtime the objective allows, for example "43m 12s of downtime per 30-day window". |
 | **Compliance Period** | **Window Type**, **Window (Days)** and **Timezone**, with **Edit Period**. | Burn rate rules keep their thresholds when the window changes, so review them afterwards. |
+| **Service Hours** | Which hours count, their **Service Hours Timezone** and the **Holidays** that do not count, with **Edit Service Hours**. | Around the clock until you change it. See [Service hours](#service-hours). |
 | **Downtime Calculation** | **Multi Monitor Mode** and **Downtime Monitor Statuses**, with **Edit Downtime Calculation**. | Monitor uptime SLOs only. Empty statuses count every non-operational status, including ones added later. |
 | **Evaluation** | The **Evaluate this SLO** switch, which saves as soon as you flip it. | Turning it off asks first, because it also resolves the SLO's open burn rate alerts and incidents. |
 | **Archive SLO** | **Archive** or **Unarchive**. | See [Archiving an SLO](#archiving-an-slo). |
 
-After a change to what it measures, the objective, period or downtime calculation, OneUptime re-evaluates the SLO on its next run.
+After a change to what it measures, the objective, period, service hours or downtime calculation, OneUptime re-evaluates the SLO on its next run.
 
 ### The Monthly Report
 
@@ -229,7 +247,7 @@ The **Monthly Report** shows how the SLO did in each calendar month of the last 
 
 The **Total** row measures the whole period as one. An SLO with several monitors also gets a **By Monitor** table: each monitor's own SLI in every month, with the monitor that cost the SLO most first. **Download CSV** saves the report as a file for a spreadsheet.
 
-Nothing extra is stored for the report. Each month is worked out from the monitors' status history when you open it, with the SLO's monitors, downtime statuses and target as they are now, so it reaches back to before the SLO was created. A request SLO's months come from the requests OneUptime counted for it, and a Metric SLO's from the events of its metric, which OneUptime keeps for 400 days. Months run in the SLO's timezone, or in UTC when it has none.
+Nothing extra is stored for the report. Each month is worked out from the monitors' status history when you open it, with the SLO's monitors, downtime statuses and target as they are now, so it reaches back to before the SLO was created. A request SLO's months come from the requests OneUptime counted for it, and a Metric SLO's from the events of its metric, which OneUptime keeps for 400 days. Months run in the SLO's timezone, or in UTC when it has none. An SLO with [service hours](#service-hours) has only those counted in each month, and the page and the file say which hours they are.
 
 The API answers with the same report:
 
@@ -238,7 +256,7 @@ curl -sS "https://oneuptime.com/api/service-level-objective/<slo-id>/monthly-rep
   -H "ApiKey: $ONEUPTIME_API_KEY"
 ```
 
-Ask for `months` from 1 to 24, ending with the current month, or for a calendar year with `year`, such as `year=2025`.
+Ask for `months` from 1 to 24, ending with the current month, or for a calendar year with `year`, such as `year=2025`. For an SLO with service hours the answer says so too, with `serviceHours` and `serviceHoursTimezone`, and `serviceHoursExceptHolidays` when holidays are left out.
 
 ## Archiving an SLO
 
@@ -277,7 +295,7 @@ A monitor's own side menu has an **SLOs** page too: the SLOs that measure that m
 
 A rolling-window SLO younger than its window is measured over the data that exists so far: a 30-day SLO created yesterday has one day of data. Its error budget starts small and grows as the window fills, so its first numbers move more than they will later.
 
-While that is the case, the **Overview** says so: the summary shows a **Window 23% full** chip (**Window under 1% full** on the first day), and the **Error budget left** tile repeats it under its number. Both go once the window is full. Calendar-month SLOs never show them, because their budget covers the whole month from day one, and neither do SLOs in **Monitor Seconds Average** mode, whose budget is counted across monitors. A request SLO shows them while OneUptime is still counting the older requests of its services: see [Request and Latency SLOs](/docs/slo/request-slos#how-requests-are-counted).
+While that is the case, the **Overview** says so: the summary shows a **Window 23% full** chip (**Window under 1% full** on the first day), and the **Error budget left** tile repeats it under its number. Both go once the window is full. Calendar-month SLOs never show them, because their budget covers the whole month from day one, and neither do SLOs in **Monitor Seconds Average** mode, whose budget is counted across monitors. A request SLO shows them while OneUptime is still counting the older requests of its services: see [Request and Latency SLOs](/docs/slo/request-slos#how-requests-are-counted). An SLO with [service hours](#service-hours) shows neither.
 
 ## Troubleshooting
 
@@ -288,6 +306,7 @@ A banner at the top of the SLO's pages says what stops it from measuring:
 | **No monitors attached** | The SLO has no monitors, so there is nothing to measure. | Attach monitors, or create a monitor rule. |
 | **Waiting for SLO evaluation** | Monitors are attached, but the last evaluation had no status data from them. | Check that the monitors are being checked. Numbers appear after the next evaluation that has data. |
 | **Waiting for the first check** | Monitors are attached, but nothing has checked them yet: a monitor created a minute ago, or a self-hosted probe that is not connected. | Nothing: it is measured from their first check. If it does not come, open the monitors to see why. |
+| **Waiting for service hours** | Nothing has been measured during the SLO's [service hours](#service-hours) yet: it was created after they ended for the day, for example. | Nothing: it is measured from the next ones. |
 | **Measurement is paused** | Every monitor it measures is archived or has active monitoring turned off. | Turn monitoring back on for at least one monitor, or wait for the maintenance to end. |
 | **The target is out of range** | The target is not greater than 0 and below 100. | Set a target such as 99.9 in **Settings** → **Objective**. |
 | **This SLO is disabled** | Evaluation is off. | Click **Turn evaluation on**. |

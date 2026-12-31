@@ -16,6 +16,12 @@
  *                       could not explain does: a 500 naming the reference
  *                       of its log lines (9c4e1a07)
  *   - scene=down        the doctor's read fails as a gateway's 502 does
+ *   - scene=doctor      all right but what the Helm chart's scheduled doctor
+ *                       reported (#22232): a container killed for its
+ *                       memory, and three checks it could not make, each
+ *                       with why and the fix, in a namespace with a long name
+ *   - scene=left-out    the same report with nothing found: only the three
+ *                       checks it could not make
  *   - lang=de|fa        the Admin Dashboard's German or Persian
  *
  * Recorded on window.__adminHealthFixture: every read the page makes
@@ -49,11 +55,19 @@ export const language = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
 
-export const scene = ["all-right", "reference", "down"].includes(
-  params.get("scene"),
-)
+export const scene = [
+  "all-right",
+  "reference",
+  "down",
+  "doctor",
+  "left-out",
+].includes(params.get("scene"))
   ? params.get("scene")
   : "attention";
+
+// A server where all is right but what the chart's doctor says of the cluster.
+const isDoctorsScene = ["doctor", "left-out"].includes(scene);
+const isAllRight = scene === "all-right" || isDoctorsScene;
 
 const record = { reads: [], unmodeled: [], liveUpdates: [] };
 window.__adminHealthFixture = record;
@@ -76,8 +90,6 @@ function channel(name, state) {
 
 // The server setup checklist's facts: a server set up but for email and probes.
 function setupFacts() {
-  const isAllRight = scene === "all-right";
-
   return {
     isHttpsSetUp: true,
     areSignupsClosed: true,
@@ -97,7 +109,7 @@ function setupFacts() {
     lastBackup: { succeeded: true, finishedAt: EARLIER, error: null },
     lastScriptBackup: null,
     hasScheduledBackups: true,
-    installKind: "docker-compose",
+    installKind: isDoctorsScene ? "kubernetes" : "docker-compose",
     isBrowserPushSetUp: true,
     hasAiProvider: true,
     hasSingleSignOn: true,
@@ -105,10 +117,69 @@ function setupFacts() {
   };
 }
 
+// A namespace's name may be 63 letters long, and it has no space to break at.
+const NAMESPACE = "acme-commerce-observability-production-eu-central-1";
+const DOCTOR = `system:serviceaccount:${NAMESPACE}:oneuptime-doctor`;
+
+/*
+ * A check the chart's doctor left out as Kubernetes refused it, in the
+ * words of HelmChart/Public/diagnose.sh --scheduled (refused_access).
+ */
+function refused(id, what, asked, checks, why) {
+  return {
+    id: `access-${id}-refused`,
+    component: "access",
+    title: `Kubernetes does not let the doctor ${what} in namespace ${NAMESPACE}${why ? ` (${why})` : ""}, so these were not checked: ${checks}`,
+    fix: `Run helm upgrade: it puts back the Role and the RoleBinding the chart gives the doctor's ServiceAccount, oneuptime-doctor. To see what it may do: kubectl auth can-i ${asked} -n ${NAMESPACE} --as=${DOCTOR}`,
+  };
+}
+
+// The last report of the chart's doctor CronJob, as the server keeps it.
+function doctorsReport() {
+  return {
+    source: "cluster",
+    receivedAt: EARLIER,
+    checkedAt: EARLIER,
+    everyMinutes: 15,
+    findings:
+      scene === "doctor"
+        ? [
+            {
+              id: "container-oom-killed",
+              level: "fix",
+              component: "oneuptime-worker-7c9d8b6f54-x2k8p",
+              title:
+                "OOMKilled — container memory limit too low (Container oneuptime-worker, killed 12 minutes ago, restarted 6x)",
+              fix: "Raise the container's memory limit in values.yaml for this component and run 'helm upgrade'. For clickhouse/postgresql/valkey, also raise the JVM/buffer-cache settings if applicable.",
+            },
+          ]
+        : [],
+    skipped: [
+      refused(
+        "events",
+        "list events",
+        "list events",
+        "the namespace's recent warning events",
+      ),
+      refused(
+        "volumes",
+        "list PersistentVolumeClaims",
+        "list persistentvolumeclaims",
+        "whether every PersistentVolumeClaim is bound",
+      ),
+      refused(
+        "autoscalers",
+        "list HorizontalPodAutoscalers",
+        "list horizontalpodautoscalers.autoscaling",
+        "the HorizontalPodAutoscalers",
+        `Error from server (Forbidden): horizontalpodautoscalers.autoscaling is forbidden: User "${DOCTOR}" cannot list resource "horizontalpodautoscalers" in API group "autoscaling" in the namespace "${NAMESPACE}"`,
+      ),
+    ],
+  };
+}
+
 // What the server reads of itself.
 function facts() {
-  const isAllRight = scene === "all-right";
-
   return {
     isPostgresConnected: true,
     isClickhouseConnected: true,
@@ -147,6 +218,9 @@ function facts() {
       facts: setupFacts(),
       readerUserId: ADMIN_ID,
     }),
+    ...(isDoctorsScene
+      ? { hostChecks: [{ report: doctorsReport(), isOverdue: false }] }
+      : {}),
   };
 }
 
@@ -165,7 +239,7 @@ function doctor() {
 
 // ClickHouse at a glance: one disk, as full as the doctor says it is.
 function clickhouseCapacity() {
-  const free = (scene === "all-right" ? 60 : 14) * GB;
+  const free = (isAllRight ? 60 : 14) * GB;
 
   return {
     connected: true,

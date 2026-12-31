@@ -26,6 +26,8 @@ Un réplica en lecture PostgreSQL ou SQL Server ne fait pas bouger ses compteurs
 
 La **Vue d'ensemble** indique où en sont vos données. Tant que le projet n'est pas configuré, elle liste les étapes restantes : des alertes sur chaque base de données, des propriétaires pour les tables, une vérification et les exécutions de vos pipelines. **À traiter** liste ce qui demande l'intervention de quelqu'un, le plus grave en premier : une base de données qui n'a pas pu être lue, une exécution de pipeline en échec ou en retard, une vérification en échec ou qui n'a pas pu s'exécuter, un rapprochement qui a divergé, et un produit de données ou une table en retard. Chaque élément indique à qui il appartient et si son alerte est ouverte, ou que personne n'est prévenu parce que sa base de données n'a aucune alerte activée, et ouvre la page où il se corrige. **Bases de données** montre comment s'est passée la dernière lecture de chaque base de données et si ses alertes sont activées. Le nombre à côté de **Vue d'ensemble** dans le menu compte ce qui demande quelqu'un, et **Problèmes**, juste en dessous, les liste tous, une page à la fois, filtrés par type, base de données, propriétaire (ou **Aucun propriétaire**) et selon qu'une alerte est ouverte. Chaque nombre de la **Vue d'ensemble** ouvre sa liste : **À traiter** ouvre **Problèmes**, **Tables en retard** ouvre **Tables** avec seulement les tables en retard, et **Vérifications en échec** ouvre **Vérifications** avec seulement les contrôles en échec.
 
+Tous les problèmes ne méritent pas qu'on s'en occupe. **Ignorer**, sur la ligne d'un problème, le masque pour tous les membres du projet tant que le même problème dure ; s'il est corrigé puis revient, il est de nouveau listé. Pour en ignorer plusieurs à la fois, cochez-les dans **Problèmes**, ou sélectionnez tous ceux qui correspondent aux filtres, et choisissez **Ignorer** dans **Actions groupées**. **Ignoré**, en haut de **Problèmes**, liste ce qui est masqué, avec qui l'a ignoré et quand, et **Restaurer** le fait revenir. Un problème ignoré ne compte plus dans **À traiter** ni à côté de **Vue d'ensemble** dans le menu ; son alerte, s'il en a une, reste telle quelle.
+
 ## Connecter une base de données
 
 Utilisez un **identifiant en lecture seule**. Dans la vue d'ensemble ou dans Bases de données, choisissez **Connecter une base de données**, puis l'une des options suivantes :
@@ -251,7 +253,7 @@ Les **Vérifications suggérées**, dans le même onglet, proposent les vérific
 - Un statut garde ses valeurs habituelles.
 - Une table répartie par locataire est comptée par locataire.
 
-Ajoutez-en une, ajoutez-les toutes, ou écartez-en une définitivement.
+Ajoutez-en une, ajoutez-les toutes, ou ignorez-en une définitivement.
 
 **Segmenter par** exécute une vérification une fois par valeur d'une colonne, comme un locataire ou une région : une série et une alerte chacune, pour les 100 plus grands segments. Un nombre de lignes segmenté alerte quand un locataire cesse d'envoyer des données.
 

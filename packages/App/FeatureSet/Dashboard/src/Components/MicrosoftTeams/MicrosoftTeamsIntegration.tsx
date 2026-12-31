@@ -596,6 +596,7 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
           window.open(
             getMicrosoftTeamsAppLink(MicrosoftTeamsAppClientId || ""),
             "_blank",
+            "noopener,noreferrer",
           );
         },
       },
@@ -1255,6 +1256,7 @@ const MicrosoftTeamsIntegration: FunctionComponent<ComponentProps> = (
                     window.open(
                       `${HOME_URL.toString()}api/microsoft-teams/app-manifest-zip`,
                       "_blank",
+                      "noopener,noreferrer",
                     );
                   },
                 },
@@ -1309,6 +1311,7 @@ The zip file contains the app manifest and required icons for Teams installation
                     window.open(
                       getMicrosoftTeamsAppLink(MicrosoftTeamsAppClientId || ""),
                       "_blank",
+                      "noopener,noreferrer",
                     );
                   },
                 },
@@ -1320,6 +1323,7 @@ The zip file contains the app manifest and required icons for Teams installation
                     window.open(
                       `${HOME_URL.toString()}api/microsoft-teams/app-manifest-zip`,
                       "_blank",
+                      "noopener,noreferrer",
                     );
                   },
                 },

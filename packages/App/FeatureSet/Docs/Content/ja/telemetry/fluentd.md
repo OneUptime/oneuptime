@@ -41,7 +41,7 @@ Fluentd はレコードを JSON でまとめて送ります。取り込みキー
 
 新しいキーは専用のページで開きます。その **シークレットキー** をコピーしてください。これが下の構成の `YOUR_SERVICE_TOKEN` です。
 
-![シークレットキーが表示されたテレメトリ取り込みキーのページ](/docs/static/images/TelemetryIngestionKeyView.png)
+![新しいキーのページ。「シークレットキー」の下の「クリックして表示」を枠で囲んでいます](screen:ingestion-key-server)
 :::
 
 ## Fluentd を構成する
@@ -190,7 +190,7 @@ Fluentd の既定の設定でも動作します。`content_type` と `json_array
 
 `bind 0.0.0.0` で `<security>` セクションがないと、ポート `24224` に届く人は誰でも、あなたの取り込みキーで OneUptime にログを送れます。ほかのホストの Fluentd や Fluent Bit からレコードを受け取るには、すべてのアドレスで待ち受け、送信元ごとに共有キーを求め、TLS を使います。完全な例の `<source>` セクションを次のものに置き換えます。
 
-```text title="fluentd.conf on this host"
+```text title="このホストの fluentd.conf"
 <source>
   @type forward
   port 24224
@@ -208,7 +208,7 @@ Fluentd の既定の設定でも動作します。`content_type` と `json_array
 
 `cert_path` と `private_key_path` は、このホストの名前 (ここでは `fluentd.example.com`) の証明書とその鍵で、Fluentd のユーザーが読める必要があります。鍵にパスフレーズがないと Fluentd は警告します。`private_key_passphrase` でパスフレーズを設定できます。`YOUR_SHARED_KEY` を、`openssl rand -base64 32` で作ったような長いランダムな秘密に置き換え、各送信元にも同じものを設定します。
 
-```text title="fluentd.conf on each sender"
+```text title="各送信元の fluentd.conf"
 <match **>
   @type forward
   transport tls

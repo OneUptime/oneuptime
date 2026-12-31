@@ -29,7 +29,7 @@ flowchart TB
 
 ## 启用它们
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. 让它指向一个 OneUptime 项目，并使用该项目的 Server [摄取密钥](/docs/telemetry/ingestion-keys)，或者指向任何通过 HTTP 接收 OTLP 的后端。无论有没有导出器，Admin Dashboard 中 OneUptime 健康状况下的“投递”页面都会统计每个项目最近一天的消息，以及它们失败的原因。
+在 OneUptime 有 OpenTelemetry 导出器之前，不会发送任何内容：没有它时，每个服务只在内存中保存指标的总数，直到重启，每个指标最多 5,000 个序列。让它指向一个 OneUptime 项目，并使用该项目的 Server [摄取密钥](/docs/telemetry/ingestion-keys)，或者指向任何通过 HTTP 接收 OTLP 的后端。无论有没有导出器，Admin Dashboard 中 OneUptime 健康状况下的“投递”页面都会统计每个项目最近一天的消息，以及它们失败的原因。
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ OPENTELEMETRY_EXPORTER_OTLP_METRICS_TEMPORALITY=delta
 
 ### 发送耗时
 
-`notification.time_to_send` 从呼叫的触发开始，到提供商接受通知为止。它只对呼叫开始时就到期的通知计时：第一条升级规则中的人员按其无需等待的值班规则收到的通知，以及呼叫因没有联系到任何人而立即转入的任何级别。值班配置要求的等待不是平台的延迟，因此不计入：它们计入[发送延迟](#发送延迟)。只有提供商接受的通知才会计时；失败会显示在 `notification.send.count` 中。
+`notification.time_to_send` 从呼叫的触发开始，到提供商接受通知为止。它只对呼叫开始时就到期的通知计时：第一条升级规则中的人员按其“如何联系我”中无需等待的步骤收到的通知，以及呼叫因没有联系到任何人而立即转入的任何级别。值班配置要求的等待不是平台的延迟，因此不计入：它们计入[发送延迟](#发送延迟)。只有提供商接受的通知才会计时；失败会显示在 `notification.send.count` 中。
 
 | 属性 | 值 |
 | --- | --- |

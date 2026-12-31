@@ -230,13 +230,13 @@ Conexões a endereços de loopback (`localhost`, `127.0.0.1`), link-local e de m
 
 ## Paging
 
-Acione pessoas a partir de um workflow: cada uma recebe uma ligação, um SMS, uma notificação push ou um e-mail, conforme as próprias regras de plantão, até alguém confirmar. Há um bloco para cada jeito de dizer quem acionar. No painel **Adicionar componente**, pesquise `page`.
+Acione pessoas a partir de um workflow: cada uma recebe uma ligação, um SMS, uma notificação push ou um e-mail, como diz o “Como me contatar” dela, até alguém confirmar. Há um bloco para cada jeito de dizer quem acionar. No painel **Adicionar componente**, pesquise `page`.
 
 | Bloco                       | Quem ele aciona |
 | --------------------------- | --------------- |
 | **Acionar usuários**              | As pessoas que você indicar. |
 | **Acionar uma equipe**             | Todos os membros de uma equipe. |
-| **Acionar quem está de plantão** | Quem estiver de plantão em um agendamento de plantão quando o bloco rodar. |
+| **Acionar quem está de plantão** | Quem estiver de plantão em uma escala de plantão quando o bloco rodar. |
 | **Acionar uma política de plantão**  | Uma política de plantão, que aciona pelas regras de escalonamento dela e se repete como estiver configurada. |
 
 Os três primeiros acionam ao mesmo tempo todos os que indicam, e mais ninguém depois. Para um escalonamento, use **Acionar uma política de plantão**.
@@ -253,18 +253,18 @@ Quando você cria um workflow, os modelos em **Plantão** têm este pronto, e um
 
 | Configuração | O que faz |
 | ------------ | --------- |
-| **Usuários**, **Equipes**, **Agendamentos de plantão** ou **Políticas de plantão** | Quem acionar: cada bloco tem a que combina com o nome dele. Escolha pelo nome, ou pressione **{ }** no fim da linha para adicionar um valor de um bloco anterior. Um valor pode trazer um ID ou vários e, em **Usuários**, um endereço de e-mail. |
+| **Usuários**, **Equipes**, **Escalas de plantão** ou **Políticas de plantão** | Quem acionar: cada bloco tem a que combina com o nome dele. Escolha pelo nome, ou pressione **{ }** no fim da linha para adicionar um valor de um bloco anterior. Um valor pode trazer um ID ou vários e, em **Usuários**, um endereço de e-mail. |
 | **Assunto do acionamento** | Do que trata o acionamento: **Um novo alerta**, **Um incidente** ou **Um alerta**. Confirmar o acionamento também o confirma. |
 | **Título** e **Mensagem** | Para um alerta novo. O OneUptime cria um alerta com eles, e ele fica entre os seus alertas como qualquer outro. |
 | **ID do incidente** ou **ID do alerta** | Para um incidente ou um alerta que já existe, normalmente aquele com que o workflow começou: `{{local.components.incident-on-create-1.returnValues.model._id}}`. |
 | **Acionar como** | Para um incidente ou um alerta que já existe, em **Mais campos**. Os **Destinatários** assumem o atendimento. Os **Observadores** são mantidos informados enquanto outras pessoas respondem: confirmar o aviso deles só indica que o viram, e o incidente ou o alerta não é confirmado. |
-| **Gravidade** | Para um alerta novo, em **Mais campos**. Ela decide quais regras de plantão de cada pessoa a acionam. Deixada vazia, é a mais grave do projeto. |
+| **Gravidade** | Para um alerta novo, em **Mais campos**. Ela decide quais etapas do “Como me contatar” de cada pessoa a acionam. Deixada vazia, é a mais grave do projeto. |
 
 Um bloco adicionado a um workflow que começa em um incidente ou em um alerta já vem configurado para acionar sobre esse registro, então só pergunta quem acionar.
 
-**Sucesso** roda assim que pelo menos uma pessoa é acionada, ou uma política começou. **Erro** roda quando ninguém foi acionado, e o valor **Erro** do bloco diz por quê, por exemplo que não há ninguém de plantão no agendamento. **Resumo** diz em uma frase quem foi acionado e quem ficou de fora, pronta para publicar em um canal, e **Usuários acionados** lista as pessoas acionadas.
+**Sucesso** roda assim que pelo menos uma pessoa é acionada, ou uma política começou. **Erro** roda quando ninguém foi acionado, e o valor **Erro** do bloco diz por quê, por exemplo que não há ninguém de plantão na escala. **Resumo** diz em uma frase quem foi acionado e quem ficou de fora, pronta para publicar em um canal, e **Usuários acionados** lista as pessoas acionadas.
 
-Quem está ausente não é acionado: é acionado no lugar quem a substituição de usuário dessa pessoa nomeia para cobri-la. Quem uma política de plantão ou outro acionamento já está acionando sobre isso não é acionado de novo, e continua em **Usuários acionados**: se esse acionamento terminar sem a resposta dessa pessoa, o acionamento do bloco a aciona por conta própria. Um acionamento indica no máximo 100 pessoas, equipes e agendamentos. Veja [Como cada pessoa é contatada](/docs/on-call/escalation-rules#como-cada-pessoa-é-contatada).
+Quem está ausente não é acionado: é acionado no lugar quem a substituição de usuário dessa pessoa nomeia para cobri-la. Quem uma política de plantão ou outro acionamento já está acionando sobre isso não é acionado de novo, e continua em **Usuários acionados**: se esse acionamento terminar sem a resposta dessa pessoa, o acionamento do bloco a aciona por conta própria. Um acionamento indica no máximo 100 pessoas, equipes e escalas. Veja [Como cada pessoa é contatada](/docs/on-call/escalation-rules#como-cada-pessoa-é-contatada).
 
 Um acionamento sem política de plantão por trás aparece junto às execuções das políticas como **Acionamento direto**: nos logs de plantão do incidente ou do alerta, no feed e no canal do Slack ou do Microsoft Teams dele, e nos logs de cada pessoa acionada. Ele fica aberto por 30 minutos, e depois enquanto ainda houver acionamentos saindo. Se até lá ninguém tiver confirmado, ele termina sem acionar mais ninguém.
 
@@ -280,11 +280,11 @@ Rode algumas linhas de JavaScript quando os outros blocos não conseguem fazer o
 | **Código JavaScript** | O seu código. O que ele devolver com `return` vira o **Valor** do bloco. Ele pode usar `await`.                                     |
 | **Argumentos**       | Um objeto JSON de valores a entregar ao código, que os lê como `args`. Coloque aqui as variáveis e os valores de blocos anteriores; o próprio código não consegue lê-los. |
 
-```json title="Arguments"
+```json title="Argumentos"
 { "title": "{{local.components.incident-on-create-1.returnValues.model.title}}" }
 ```
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 const words = args.title.split(" ");
 
 return {
@@ -308,7 +308,7 @@ Rode algumas linhas de JavaScript e siga por **Sim** ou **Não** conforme o que 
 | **Código JavaScript** | Seu código. `return true` segue por **Sim**. Para passar valores também, devolva um objeto com `proceed: true`, os valores e um `reason`. |
 | **Argumentos**       | Um objeto JSON de valores a passar para o código, que os lê como `args`, como em **Executar JavaScript personalizado**. |
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 if (args.environment !== "production") {
   return { proceed: false, reason: "Not production, so nothing was sent." };
 }
@@ -471,7 +471,7 @@ Adicione **Obter arquivos do Markdown** depois do gatilho. Defina **Tipo de Regi
 
 Adicione **Executar JavaScript personalizado** à saída **Sucesso** dele, com estes **Argumentos**:
 
-```json title="Arguments"
+```json title="Argumentos"
 {
   "subject": "{{local.components.incident-on-create-1.returnValues.model.title}}",
   "description": "{{local.components.incident-on-create-1.returnValues.model.description}}",
@@ -481,7 +481,7 @@ Adicione **Executar JavaScript personalizado** à saída **Sucesso** dele, com e
 
 O código aponta cada endereço de uma imagem para o anexo dela (`cid:` e o seu `contentId`) e anexa a imagem incorporada com o mesmo ID:
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 const escapeHtml = (text) =>
   text
     .replace(/&/g, "&amp;")
@@ -584,7 +584,7 @@ Ele não pode listar arquivos nem ler um pelo ID: lê só o que o registro cont�
 
 Para anexar os arquivos ao e-mail enviado pelo Microsoft Graph do [exemplo acima](#exemplo-imagens-incorporadas-num-e-mail-enviado-pelo-microsoft-graph), adicione **Obter anexos do registro** depois de **Obter arquivos do Markdown**, adicione `"attachments": {{local.components.get-attachments-from-record-1.returnValues.files}}` aos **Argumentos** do código e inclua cada um deles com `isInline: false`:
 
-```javascript title="JavaScript Code"
+```javascript title="Código JavaScript"
 for (const file of args.attachments) {
   attachments.push({
     "@odata.type": "#microsoft.graph.fileAttachment",

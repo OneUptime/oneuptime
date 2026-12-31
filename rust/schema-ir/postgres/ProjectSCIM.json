@@ -743,11 +743,11 @@
       "computed": false,
       "encrypted": false,
       "hashed": false,
-      "secret": false,
+      "secret": true,
       "shownOnce": false,
       "canReadOnRelationQuery": false,
       "relationReaders": null,
-      "serverOwned": null,
+      "serverOwned": "always",
       "manyToOneRelationColumn": null,
       "uniqueBy": [
         {
@@ -755,13 +755,9 @@
         }
       ],
       "accessControl": {
-        "create": [
-          "ProjectOwner"
-        ],
+        "create": [],
         "read": [],
-        "update": [
-          "ProjectOwner"
-        ]
+        "update": []
       },
       "billingAccessControl": null,
       "description": "SHA-256 hash of the connection's OAuth 2.0 client secret. The secret itself is shown once, when it is made, and never kept.",
@@ -820,11 +816,11 @@
       "computed": false,
       "encrypted": false,
       "hashed": false,
-      "secret": false,
+      "secret": true,
       "shownOnce": false,
       "canReadOnRelationQuery": false,
       "relationReaders": null,
-      "serverOwned": null,
+      "serverOwned": "always",
       "manyToOneRelationColumn": null,
       "uniqueBy": [
         {
@@ -832,13 +828,9 @@
         }
       ],
       "accessControl": {
-        "create": [
-          "ProjectOwner"
-        ],
+        "create": [],
         "read": [],
-        "update": [
-          "ProjectOwner"
-        ]
+        "update": []
       },
       "billingAccessControl": null,
       "description": "SHA-256 hash of the client secret the current one replaced, which keeps working until it expires or is deleted.",

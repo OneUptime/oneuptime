@@ -115,7 +115,7 @@ impl Following<'_> {
         // Side by side: one that somebody else is changing holds up nobody but itself.
         let (mut moved, linked_alone, (incidents, mut alerts)) = tokio::join!(
             self.move_alone(members.alone),
-            linked.move_alone(self.ctx, self.pool, self.steps.left()),
+            linked.move_alone(self.ctx, self.pool, &self.steps),
             self.go_on_with_lines(&moves),
         );
         self.count_alerts(is_said_itself, &incidents, &mut alerts, &linked_alone)
@@ -251,7 +251,9 @@ impl Following<'_> {
         let moving = async {
             for member in &members {
                 let of_project = (record, self.project_id);
-                if let Err(error) = move_alone(self.ctx, self.pool, of_project, member).await {
+                let by = self.steps.moved_by();
+                let moved = move_alone(self.ctx, self.pool, of_project, member, by).await;
+                if let Err(error) = moved {
                     self.steps.left().leave_unless_refused(&error);
                     tracing::error!(
                         project_id = %self.project_id,

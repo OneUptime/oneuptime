@@ -23,7 +23,7 @@ flowchart TB
 ## Voordat u begint
 
 - De OneUptime-Kubernetes-agent draait in het cluster. Zie [Kubernetes-agent (Helm-installatie)](/docs/monitor/kubernetes-agent); het cluster verschijnt een paar minuten na de installatie onder **Kubernetes**.
-- Voor de control-plane-sjablonen (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): het uitlezen van het control plane door de agent, `controlPlane.enabled`, dat de API-server direct leest; etcd en de scheduler hebben daarnaast hun opgegeven endpoints nodig (zie [Controlevlakmonitoring inschakelen](/docs/telemetry/kubernetes-agent#controlevlakmonitoring-inschakelen)). Beheerde clusters (EKS, GKE, AKS) stellen deze endpoints niet beschikbaar, dus daar krijgen die monitors nooit gegevens.
+- Voor de control-plane-sjablonen (**etcd No Leader**, **API Server Request Saturation**, **Scheduler Backlog**): het uitlezen van het control plane door de agent, `controlPlane.enabled`, dat de API-server direct leest; etcd en de scheduler hebben daarnaast hun opgegeven endpoints nodig (zie [Controlevlakmonitoring inschakelen](/docs/telemetry/kubernetes-agent#controlevlakmonitoring-inschakelen)). Beheerde clusters (EKS, GKE, AKS) stellen deze endpoints niet beschikbaar, dus daar krijgen die monitoren nooit gegevens.
 - Voor de kostensjablonen (**Cluster Daily Cost Over Budget**, **Namespace Daily Cost Over Budget**, **High Idle Spend**): de kostenmonitoring van de agent, die uit staat tot je hem aanzet met `--set cost.enabled=true` (zie [Kubernetes-kostenobservability](/docs/telemetry/kubernetes-cost)).
 
 ## Een Kubernetes-monitor maken
@@ -101,7 +101,7 @@ Het tabblad **Custom Metric** biedt deze metrieken aan, gegroepeerd per resource
 
 ### Wat wordt geëvalueerd
 
-Deze monitors evalueren altijd de **Metriekwaarde** – de waarde van de geconfigureerde metriekquery of formule. Het criteriaformulier heeft geen keuze voor het filtertype; het toont **Metriek**, **Aggregatie**, **Voorwaarde** en **Drempel**.
+Deze monitoren evalueren altijd de **Metriekwaarde** – de waarde van de geconfigureerde metriekquery of formule. Het criteriaformulier heeft geen keuze voor het filtertype; het toont **Metriek**, **Aggregatie**, **Voorwaarde** en **Drempel**.
 
 ### Aggregatietypen
 
@@ -137,7 +137,7 @@ De lijst onder **Waarover te waarschuwen** toont deze sjablonen, gegroepeerd per
 | Sjabloon | Categorie | Gaat af als | Ernst |
 | --- | --- | --- | --- |
 | Cluster Stopped Reporting | Beschikbaarheid | Er 10 minuten lang geen gegevens van de agent van het cluster binnenkomen | Kritiek |
-| CrashLoopBackOff Detection | Werklast | Een container binnen 15 minuten is herstart en minder dan de helft daarvan gereed was | Kritiek |
+| CrashLoopBackOff Detection | Werklast | Een container binnen 15 minuten meer dan eens is herstart en minder dan de helft daarvan gereed was | Kritiek |
 | Pod Stuck in Pending | Plannen | Een pod in elke meting van een venster van 15 minuten in de fase Pending staat | Waarschuwing |
 | Node Not Ready | Node | Een node NotReady meldt of zijn status niet meer meldt (Unknown) | Kritiek |
 | Node Under Pressure | Node | Een node 10 minuten lang MemoryPressure, DiskPressure of PIDPressure meldt | Waarschuwing |
@@ -198,7 +198,7 @@ Clusters registreren zichzelf uit de gegevens van de agent, onder de `clusterNam
 :::
 
 :::details Een control-plane-sjabloon gaat nooit af
-**etcd No Leader**, **API Server Request Saturation** en **Scheduler Backlog** lezen metrieken die alleen het uitlezen van het control plane door de agent verzamelt. Zet `controlPlane.enabled` aan in de Helm-waarden van de agent; standaard staat het uit. Dat leest de API-server. etcd en de scheduler draaien op de control-plane-nodes, dus **etcd No Leader** en **Scheduler Backlog** hebben ook `controlPlane.etcd.endpoints` en `controlPlane.scheduler.endpoints` nodig, ingesteld op adressen die de pod van de agent kan bereiken (zie [Controlevlakmonitoring inschakelen](/docs/telemetry/kubernetes-agent#controlevlakmonitoring-inschakelen)). Beheerde clusters (EKS, GKE, AKS) stellen deze endpoints niet beschikbaar, dus daar krijgen deze monitors nooit gegevens.
+**etcd No Leader**, **API Server Request Saturation** en **Scheduler Backlog** lezen metrieken die alleen het uitlezen van het control plane door de agent verzamelt. Zet `controlPlane.enabled` aan in de Helm-waarden van de agent; standaard staat het uit. Dat leest de API-server. etcd en de scheduler draaien op de control-plane-nodes, dus **etcd No Leader** en **Scheduler Backlog** hebben ook `controlPlane.etcd.endpoints` en `controlPlane.scheduler.endpoints` nodig, ingesteld op adressen die de pod van de agent kan bereiken (zie [Controlevlakmonitoring inschakelen](/docs/telemetry/kubernetes-agent#controlevlakmonitoring-inschakelen)). Beheerde clusters (EKS, GKE, AKS) stellen deze endpoints niet beschikbaar, dus daar krijgen deze monitoren nooit gegevens.
 :::
 
 :::details Een CPU-drempel gaat nooit af
@@ -206,7 +206,7 @@ Clusters registreren zichzelf uit de gegevens van de agent, onder de `clusterNam
 :::
 
 :::details CrashLoopBackOff Detection ging niet af bij een herstart
-Het sjabloon gaat af als een container binnen 15 minuten herstart terwijl hij minder dan de helft daarvan gereed was, dus een container die één keer herstartte en meteen terugkwam, waarschuwt niet. Het leest `k8s.container.restarts.increase`, dat een oudere agent niet stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden). Een monitor die daarvoor uit het sjabloon is gemaakt, leest hoeveel `k8s.container.restarts` groeide tussen twee metingen van dezelfde minuut, en mist de herstarts tussen de metingen van twee minuten: verwijder hem en maak het sjabloon opnieuw aan. Als `filters.metrics.include` de metrics opsomt die de agent stuurt, voeg dan `k8s.container.restarts.increase` toe. Een monitor die tot een werklast is beperkt, heeft ook de werklastnamen op `k8s.container.restarts.increase` nodig, die een oudere agent er niet bij stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden).
+Het sjabloon gaat af als een container binnen 15 minuten meer dan eens herstart terwijl hij minder dan de helft daarvan gereed was, dus één losse herstart (of een container die herstartte en meteen terugkwam) waarschuwt niet. Het leest `k8s.container.restarts.increase`, dat een oudere agent niet stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden). Een monitor die daarvoor uit het sjabloon is gemaakt, leest hoeveel `k8s.container.restarts` groeide tussen twee metingen van dezelfde minuut, en mist de herstarts tussen de metingen van twee minuten: verwijder hem en maak het sjabloon opnieuw aan. Als `filters.metrics.include` de metrics opsomt die de agent stuurt, voeg dan `k8s.container.restarts.increase` toe. Een monitor die tot een werklast is beperkt, heeft ook de werklastnamen op `k8s.container.restarts.increase` nodig, die een oudere agent er niet bij stuurt: [upgrade de agent](/docs/monitor/kubernetes-agent#upgraden).
 :::
 
 :::details Job Failures ging niet af bij een mislukte Job

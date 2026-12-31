@@ -665,13 +665,13 @@ Cada inserción escribe una parte, y ClickHouse fusiona las partes en segundo pl
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | sh Scripts/Install/WithConfig.sh docker compose exec -T clickhouse sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos: aumenta `TELEMETRY_FANIN_MAX_WAIT_MS` y reduce `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` en `config.env`, y luego ejecuta `npm start`. Da más CPU al servidor si las fusiones siguen yendo con retraso.
+OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos: pon `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS=1` en `config.env`, y luego ejecuta `npm start`. Las inserciones se ejecutan entonces una tras otra, cada una con lo que llegó mientras tanto, y la telemetría nueva aparece uno o dos segundos más tarde. Da más CPU al servidor si las fusiones siguen yendo con retraso.
 @tab Kubernetes
 ```bash
 echo "SELECT database, table, partition, count() AS parts FROM system.parts WHERE active GROUP BY 1, 2, 3 ORDER BY parts DESC LIMIT 10;" | kubectl exec -i my-oneuptime-clickhouse-shard0-0 -c clickhouse -- sh -c 'clickhouse-client --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD"'
 ```
 
-OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos: aumenta `app.telemetryFanInMaxWaitMs` y reduce `app.telemetryFanInMaxConcurrentInserts` (lo mismo bajo `worker` con `worker.enabled`). Da más CPU a ClickHouse con `clickhouse.resources`. Luego ejecuta `helm upgrade`.
+OneUptime ya agrupa en lotes las inserciones de telemetría. Haz los lotes más grandes y menos numerosos cuando solo un pod recibe telemetría: pon `app.telemetryFanInMaxConcurrentInserts` en `1` (lo mismo bajo `worker` con `worker.enabled`). Las inserciones se ejecutan entonces una tras otra, cada una con lo que llegó mientras tanto, y la telemetría nueva aparece uno o dos segundos más tarde. Con varios de estos pods, déjalo en `4`: ClickHouse une sus inserciones por sí mismo, y un número menor puede generar más partes. Da más CPU a ClickHouse con `clickhouse.resources`. Luego ejecuta `helm upgrade`.
 :::
 
 ### Disco de ClickHouse
@@ -827,7 +827,7 @@ Aumenta `probes.<name>.monitorFetchLimit` (por ejemplo, a `50`) y reduce `probes
 
 La sonda no puede enviar pings ICMP nativos, así que los monitores de ping recurren a una alternativa o fallan. Una sonda necesita la capacidad `NET_RAW` o un `net.ipv4.ping_group_range` que incluya su usuario.
 
-See [What a probe needs to ping](/docs/probe/custom-probe#what-a-probe-needs-to-ping).
+Consulta [Qué necesita una sonda para hacer ping](/docs/probe/custom-probe#qué-necesita-una-sonda-para-hacer-ping).
 
 :::tabs
 @tab Docker Compose
@@ -841,7 +841,7 @@ Las sondas `probe-1` y `probe-2` de OneUptime reciben `NET_RAW`. Si el hallazgo 
 kubectl logs deploy/my-oneuptime-probe-one --tail=200
 ```
 
-El chart da `NET_RAW` a sus sondas y define el sysctl `net.ipv4.ping_group_range` como `0 2147483647` para sus pods, de modo que hacen ping también donde una política quita la capacidad. Si una sonda sigue sin poder hacer ping, añade ese sysctl a `probes.<name>.podSecurityContext.sysctls` en tus valores de Helm: una lista que definas ahí sustituye a la del chart.
+El chart define el sysctl `net.ipv4.ping_group_range` como `0 2147483647` para los pods de sus sondas, de modo que hacen ping sin la capacidad `NET_RAW`. Si una sonda sigue sin poder hacer ping, añade ese sysctl a `probes.<name>.podSecurityContext.sysctls` en tus valores de Helm: una lista que definas ahí sustituye a la del chart.
 :::
 
 ### Navegador sintético de la sonda
@@ -864,7 +864,7 @@ kubectl logs deploy/my-oneuptime-probe-one -c browser-runner --tail=200
 El chart ejecuta `browser-runner` en el pod de cada sonda. Cuando el pod no tiene ese contenedor, `probes.<name>.browserRunner.enabled` es `false` en tus valores de Helm: ponlo en `true` y luego ejecuta `helm upgrade`. Una sonda que ejecutes tú necesita uno propio: consulta [Ejecutar monitores sintéticos](/docs/probe/custom-probe#ejecutar-monitores-sintéticos).
 :::
 
-A probe older than 18.8 runs the browsers itself. Update it, or give it Chromium and at least 512 MiB of `/dev/shm`.
+Una sonda anterior a la 18.8 ejecuta ella misma los navegadores. Actualízala, o dale Chromium y al menos 512 MiB de `/dev/shm`.
 
 ### Estado de réplicas de la sonda
 
@@ -919,7 +919,7 @@ timedatectl status
 Los pods de una sonda usan el reloj de su nodo. Compara el de la sonda con el de la aplicación:
 
 ```bash
-kubectl exec deploy/my-oneuptime-probe-one -- date -u
+kubectl exec deploy/my-oneuptime-probe-one -- oneuptime in-container date
 kubectl exec deploy/my-oneuptime-app -- oneuptime in-container date
 ```
 
@@ -930,7 +930,7 @@ Activa la sincronización horaria en el nodo cuyo reloj va desfasado.
 
 Una sonda global llegaba a internet y luego perdió el acceso. Al arrancar, y cada diez minutos, consulta sitios conocidos por HTTPS, a través de su propia configuración de proxy, y desde la hora que indica el hallazgo no ha llegado a ninguno. Hasta que vuelva a llegar a ellos, retiene los resultados de sus comprobaciones fallidas de direcciones públicas, para que sus monitores conserven su estado en lugar de abrir cada uno un incidente, y sigue informando de sus comprobaciones de direcciones privadas. Una ejecución de **Probar monitor** nunca se retiene. Restablece la salida a internet de la sonda: sus reglas de firewall, su proxy (`HTTP_PROXY`, `HTTPS_PROXY`), su resolvedor DNS y su puerta de enlace NAT. Una sonda que no ha llegado a esos sitios desde que arrancó se considera aislada (air-gapped) e informa de sus comprobaciones fallidas como antes. Una sonda que ejecutas tú mismo las informa todas con `PROBE_HOLD_RESULTS_WHEN_OFFLINE=false`.
 
-To report every failed check of a public address instead of holding it while a global probe is offline, set `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` in `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` for `probe-2`) and run `npm start` on Docker Compose, or set `probes.<name>.holdResultsWhenOffline: false` in your Helm values and run `helm upgrade` on Kubernetes.
+Para informar de cada comprobación fallida de una dirección pública en lugar de retenerla mientras una sonda global está sin conexión, establece `GLOBAL_PROBE_1_HOLD_RESULTS_WHEN_OFFLINE=false` en `config.env` (`GLOBAL_PROBE_2_HOLD_RESULTS_WHEN_OFFLINE` para `probe-2`) y ejecuta `npm start` con Docker Compose, o establece `probes.<name>.holdResultsWhenOffline: false` en tus valores de Helm y ejecuta `helm upgrade` en Kubernetes. En una red mantenida fuera de internet a propósito, desactiva la propia comprobación en los mismos lugares, con `GLOBAL_PROBE_1_INTERNET_ACCESS_CHECK_ENABLED=false` o `probes.<name>.internetAccessCheckEnabled: false`: la sonda no consulta entonces ninguno de esos sitios, y este hallazgo no aparece para ella.
 
 El registro de la sonda dice cuándo perdió el acceso, por qué y cuándo volvió a llegar a internet:
 
@@ -1364,7 +1364,7 @@ OneUptime se comprueba desde dentro, así que no puede ver un contenedor propio 
 
 ### Visto desde el host o el clúster
 
-Cada hallazgo da lo que encontró el doctor, y su solución. Ejecuta el doctor para ver cada uno completo:
+Cada hallazgo da lo que encontró el doctor, y su solución. Una comprobación que no se pudo ejecutar aparece debajo, con el motivo y lo que hay que hacer. Cuando el doctor no pudo comprobar nada, ese es el hallazgo, con el motivo y lo que necesita. Ejecuta el doctor para ver cada uno completo:
 
 :::tabs
 @tab Docker Compose
@@ -1404,6 +1404,8 @@ Mira las últimas ejecuciones del CronJob y lee el registro de una:
 kubectl get cronjob,jobs -l app.kubernetes.io/component=doctor
 kubectl logs job/<job>
 ```
+
+Un Job que falló dice por qué en su registro. Mientras OneUptime se instala o se actualiza, una ejecución que aún no lo encuentra listo termina sin error, y la siguiente vuelve a comprobar. Kubernetes elimina un Job fallido un día después de que termine.
 
 Para detenerlo, define `doctor.schedule.enabled` en `false` en tus valores de Helm y ejecuta `helm upgrade`. Estado de OneUptime deja de esperar sus informes 7 días después del último.
 :::

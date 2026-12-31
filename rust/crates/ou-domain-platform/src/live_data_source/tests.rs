@@ -557,12 +557,12 @@ fn the_host_the_headers_the_times_and_the_errors_of_a_data_source(
 
     // URL, status, time helpers
     assert_eq!(
-        build_url_with_query("http://a.test/", "v1/q", &[]),
-        "http://a.test/v1/q"
+        build_url_with_query("http://a.test/", "v1/q", &[]).as_deref(),
+        Ok("http://a.test/v1/q")
     );
     assert_eq!(
-        build_url_with_query("http://a.test/", "/v1/q", &[("k", "v 1".into())]),
-        "http://a.test/v1/q?k=v+1"
+        build_url_with_query("http://a.test/", "/v1/q", &[("k", "v 1".into())]).as_deref(),
+        Ok("http://a.test/v1/q?k=v+1")
     );
     assert!(ensure_http_ok(&bearer_ds, 200, b"ok", "Prom").is_ok());
     // It is quoted without what the data source is connected to with.

@@ -20,7 +20,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use ou_base_api::AuthResolver;
-use ou_cache::{AtomicCacheBackend, CacheBackend};
+use ou_cache::{AtomicCacheBackend, CacheBackend, LocalCacheBackend};
 use ou_config::EnvSource;
 use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::PgService;
@@ -72,7 +72,8 @@ pub use alt_callbacks::{
     map_sinch_sms_status, map_sip_voice_gateway_outcome, map_telnyx_call_status,
     map_telnyx_sms_status, map_vonage_call_status, map_vonage_sms_status,
     parse_telephony_provider_kind, project_call_sms_config_to_alternative_config,
-    provider_kind_db_name, verify_sinch_voice_callback_signature, verify_telnyx_webhook_signature,
+    provider_kind_db_name, verify_sinch_voice_callback_signature,
+    verify_sinch_voice_callback_signature_at, verify_telnyx_webhook_signature,
     verify_vonage_webhook_jwt, AltProviderCallbackSecrets, SinchVoiceAppSecret,
 };
 pub use incoming_call::{
@@ -111,6 +112,9 @@ use messaging_handlers::{
     handle_telegram_test, handle_telegram_verify_bot, handle_telegram_webhook,
     handle_telegram_webhook_info, handle_whatsapp_webhook_event, handle_whatsapp_webhook_verify,
 };
+
+/// How many people's tests are counted at a time by a router that shares no cache with others.
+const PEOPLE_COUNTED_IN_PROCESS: u64 = 10_000;
 
 /// Shared state backing all notification HTTP routers.
 pub struct NotificationRouterState {
@@ -254,11 +258,19 @@ pub struct NotificationRouterState {
     /// Which messages are being saved as notes right now, so that two people reacting to one at
     /// once save it once: all the servers of an installation share it.
     pub note_claims: Option<Arc<dyn AtomicCacheBackend>>,
+    /// Where the test SMS messages and calls that one person sends are counted, with the test pages
+    /// that the on-call routes count (`crate::test_send_limit`): in the process, or in the cache that
+    /// the servers share.
+    pub test_send_counts: Arc<dyn AtomicCacheBackend>,
     /// The calls Azure said were answered, each spoken to once.
     pub answered_azure_calls: SeenDeliveries,
     /// The events the email providers sent, each recorded once.
     pub seen_email_events: SeenDeliveries,
     pub webhook_ssrf_policy: SsrfPolicy,
+    /// Whether the server's test push to a browser goes to any address, as to a push service that
+    /// a test runs itself, and not only to those of the browsers' makers.
+    #[cfg(any(test, feature = "testkit"))]
+    pub pushes_browsers_anywhere: bool,
     /// Asks AWS which identity the server signs in as (`GET /server-aws-identity`).
     pub server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck,
     /// Server-wide product switches (`ServerProducts`, #6815) for refusing routes whose product
@@ -399,9 +411,12 @@ impl NotificationRouterState {
             seen_teams_messages: SeenDeliveries::default(),
             seen_slack_events: SeenDeliveries::default(),
             note_claims: None,
+            test_send_counts: Arc::new(LocalCacheBackend::new(PEOPLE_COUNTED_IN_PROCESS)),
             answered_azure_calls: SeenDeliveries::default(),
             seen_email_events: SeenDeliveries::default(),
             webhook_ssrf_policy: crate::custom_channel::webhook_ssrf_policy_from_process_env(),
+            #[cfg(any(test, feature = "testkit"))]
+            pushes_browsers_anywhere: false,
             server_aws_identity: crate::server_aws_identity::ServerAwsIdentityCheck::default(),
             server_products: None,
         }

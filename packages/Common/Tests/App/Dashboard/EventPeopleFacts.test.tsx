@@ -86,7 +86,6 @@ import {
   EVENT_EMPTY_PLACE_ACTION_OPEN_CLASS_NAME,
   EventAddOwners,
   OwnersFactValue,
-  PersonFactValue,
   getCommanderFact,
   getOwnersFact,
 } from "../../../../App/FeatureSet/Dashboard/src/Components/EventView/EventPeopleFacts";
@@ -399,6 +398,12 @@ describe("the commander", () => {
     expect(within(assign).getByTestId("event-empty-place")).toHaveClass(
       "border-indigo-500",
     );
+    /*
+     * As wide as its box and the 0.25rem it reaches back past it: held to
+     * the box alone, its words broke onto two lines in Swedish and Japanese.
+     */
+    expect(assign).toHaveClass("-ms-1", "max-w-[calc(100%+0.25rem)]");
+    expect(assign).not.toHaveClass("max-w-full");
   });
 
   test("a person picked is given the role, and the list closes with the keyboard where it was", async () => {
@@ -932,30 +937,6 @@ describe("the owners", () => {
     expect(screen.queryByTestId("event-empty-place")).toBeNull();
     expect(screen.queryByRole("link")).toBeNull();
     expect(screen.queryByRole("button")).toBeNull();
-  });
-});
-
-describe("a person by name", () => {
-  test("is drawn as the header's other people are: an avatar with initials and the name", () => {
-    render(<PersonFactValue name="Jordan Patel" />);
-
-    const value: HTMLElement = screen.getByTestId("event-person");
-    const entry: HTMLElement = screen.getByTestId("event-person-entry");
-
-    expect(value).toHaveClass("flex", "flex-col");
-    expect(entry).toHaveAttribute("data-kind", "user");
-    expect(shownNames(value)).toEqual(["Jordan Patel"]);
-    // The avatar is decoration: the name is read once.
-    expect(entry.querySelector("[aria-hidden='true']")).not.toBeNull();
-    expect(value).toHaveTextContent(/^JPJordan Patel$/);
-  });
-
-  test("names someone without a name by the email it is given", () => {
-    render(<PersonFactValue name="jordan.patel@acme-commerce.example" />);
-
-    expect(shownNames(screen.getByTestId("event-person"))).toEqual([
-      "jordan.patel@acme-commerce.example",
-    ]);
   });
 });
 

@@ -76,6 +76,29 @@ jest.mock(
   },
 );
 
+jest.mock(
+  "../../../../App/FeatureSet/Dashboard/src/Components/Network/NetworkSummaryApi",
+  () => {
+    return {
+      __esModule: true,
+      // A site with devices only.
+      fetchSiteMonitorHealth: async (): Promise<unknown> => {
+        return {
+          monitorStats: {
+            total: 0,
+            healthy: 0,
+            down: 0,
+            degraded: 0,
+            unknown: 0,
+          },
+          notOperational: [],
+          isTruncated: false,
+        };
+      },
+    };
+  },
+);
+
 import SiteStatusHero from "../../../../App/FeatureSet/Dashboard/src/Components/NetworkSite/SiteStatusHero";
 import MonitorStatus from "../../../Models/DatabaseModels/MonitorStatus";
 import NetworkSite from "../../../Models/DatabaseModels/NetworkSite";
@@ -238,6 +261,14 @@ describe("the network site hero's uptime titles", () => {
     expect(await drawUptimeTitles("de")).toEqual([
       `Verfügbarkeit (24${NO_BREAK_SPACE}Std.)`,
       `Verfügbarkeit (30${NO_BREAK_SPACE}T.)`,
+    ]);
+  });
+
+  // They read "(24 ساعت)" over a figure in Persian digits (#22106).
+  test("in Persian the number is in Persian digits", async () => {
+    expect(await drawUptimeTitles("fa")).toEqual([
+      `زمان کارکرد (۲۴${NO_BREAK_SPACE}ساعت)`,
+      `زمان کارکرد (۳۰${NO_BREAK_SPACE}روز)`,
     ]);
   });
 

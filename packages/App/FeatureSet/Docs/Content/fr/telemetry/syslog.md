@@ -197,7 +197,7 @@ OneUptime ajoute automatiquement les attributs suivants à chaque entrée de log
 | `syslog.structured.raw` | Les données structurées RFC 5424, telles qu'envoyées | `[env@32473 host="web-01"]` |
 | `syslog.structured.*` | Chaque paramètre des données structurées, aplati | `syslog.structured.env_32473.host` = `web-01` |
 | `syslog.raw` | Le message d'origine, pour la traçabilité | la ligne entière |
-| `syslog.deviceTime` | The device's own time, when the log is not stored at it | — |
+| `syslog.deviceTime` | L'heure donnée par l'équipement, quand le journal n'est pas stocké à cette heure-là | — |
 
 Ces attributs deviennent consultables dans l'explorateur **Produits → Journaux** — par exemple `@syslog.severity.name:error` ou `@syslog.hostname:web-01`. Voir [Syntaxe de recherche](/docs/telemetry/search-syntax).
 
@@ -216,7 +216,7 @@ Le message lui-même reste dans le corps du log. Un message au format d'un const
 
 Un message sans horodatage est stocké avec l'heure à laquelle OneUptime l'a reçu.
 
-An RFC 5424 time names its zone, and the log keeps it however late the message arrives. An RFC 3164 time, such as `Feb  5 17:32:18`, names neither a year nor a zone. OneUptime reads it as UTC, in the year that puts it nearest to when the message arrived. If the two are more than 5 minutes apart, as with a device that is set to its local time, the log is stored at the time the message arrived, and the device's time is kept in `syslog.deviceTime`. So let a relay that holds messages back send them as RFC 5424, as the rsyslog templates above do.
+Un horodatage RFC 5424 indique son fuseau horaire, et le journal garde cette heure, quel que soit le retard avec lequel le message arrive. Un horodatage RFC 3164, comme `Feb  5 17:32:18`, n'indique ni année ni fuseau horaire. OneUptime le lit en UTC, dans l'année qui le place au plus près de l'arrivée du message. Si les deux sont séparés de plus de 5 minutes, comme avec un équipement réglé sur son heure locale, le journal est stocké à l'heure d'arrivée du message, et l'heure de l'équipement est gardée dans `syslog.deviceTime`. Un relais qui retient des messages devrait donc les envoyer en RFC 5424, comme le font les modèles rsyslog ci-dessus.
 
 ### Service
 

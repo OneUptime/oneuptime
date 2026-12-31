@@ -29,7 +29,7 @@ Cada mensagem conta em `notification.send.count`, em todos os canais, não só o
 
 ## Ativá-las
 
-Nothing is sent until OneUptime has an OpenTelemetry exporter: without one, each service only keeps the metrics' totals in memory until it restarts, at most 5,000 series a metric. Aponte-o para um projeto do OneUptime, com uma [chave de ingestão](/docs/telemetry/ingestion-keys) do tipo Server desse projeto, ou para qualquer backend que aceite OTLP via HTTP. Com ou sem um exportador, a página Entrega em Integridade do OneUptime, no Admin Dashboard, conta as mensagens de todos os projetos do último dia, e por que falharam.
+Nada é enviado até que o OneUptime tenha um exportador do OpenTelemetry: sem um, cada serviço só mantém na memória os totais das métricas até reiniciar, no máximo 5.000 séries por métrica. Aponte-o para um projeto do OneUptime, com uma [chave de ingestão](/docs/telemetry/ingestion-keys) do tipo Server desse projeto, ou para qualquer backend que aceite OTLP via HTTP. Com ou sem um exportador, a página Entrega em Integridade do OneUptime, no Admin Dashboard, conta as mensagens de todos os projetos do último dia, e por que falharam.
 
 :::tabs
 @tab Kubernetes
@@ -155,7 +155,7 @@ Os status só chegam onde o provedor consegue informá-los:
 
 ### Tempo de envio
 
-`notification.time_to_send` vai do gatilho de um acionamento até o provedor aceitar a notificação. Ele cronometra apenas as notificações devidas quando o acionamento começa: as pessoas da primeira regra de escalonamento, pelas regras de plantão delas que não esperam nada, e qualquer nível para o qual o acionamento passa na hora porque não alcançou ninguém. As esperas que a configuração de plantão pede não são um atraso da plataforma, por isso ficam de fora: estão no [atraso de envio](#atraso-de-envio). Só são cronometradas as notificações que o provedor aceitou; uma falha aparece em `notification.send.count`.
+`notification.time_to_send` vai do gatilho de um acionamento até o provedor aceitar a notificação. Ele cronometra apenas as notificações devidas quando o acionamento começa: as pessoas da primeira regra de escalonamento, pelas etapas do “Como me contatar” delas que não esperam nada, e qualquer nível para o qual o acionamento passa na hora porque não alcançou ninguém. As esperas que a configuração de plantão pede não são um atraso da plataforma, por isso ficam de fora: estão no [atraso de envio](#atraso-de-envio). Só são cronometradas as notificações que o provedor aceitou; uma falha aparece em `notification.send.count`.
 
 | Atributo | Valores |
 | --- | --- |

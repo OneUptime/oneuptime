@@ -295,8 +295,10 @@ pub(super) struct OverrideRow {
     pub(super) override_user_id: String,
     pub(super) route_alerts_to_user_id: Option<String>,
     pub(super) on_call_duty_policy_id: Option<String>,
+    pub(super) on_call_duty_policy_schedule_id: Option<String>,
     pub(super) starts_at: DateTime<Utc>,
     pub(super) ends_at: DateTime<Utc>,
+    pub(super) cover_is_no_member: bool,
 }
 
 #[derive(Deserialize)]

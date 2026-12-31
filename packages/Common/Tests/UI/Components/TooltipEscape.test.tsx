@@ -265,13 +265,40 @@ describe("Escape closes a tooltip, however it was opened", () => {
     expect(await tooltipsShown()).toEqual(["Copies the link"]);
   });
 
+  test("Escape right after the click that opened a rich one closes it, and it does not come back", async () => {
+    render(
+      <Tooltip richContent={<p>What the colors mean</p>} isShownOnPress={true}>
+        <button type="button" data-testid="about">
+          About
+        </button>
+      </Tooltip>,
+    );
+
+    const about: HTMLElement = screen.getByTestId("about");
+
+    // The mouse brings it up; the click then asks for it once more.
+    fireEvent.mouseEnter(about);
+    expect(await tooltipsShown()).toEqual(["What the colors mean"]);
+    fireEvent.mouseDown(about);
+    act(() => {
+      about.focus();
+    });
+    fireEvent.mouseUp(about);
+    fireEvent.click(about);
+
+    // Before the click's own delay is over.
+    expect(pressEscape()).toBe(false);
+    expect(await tooltipsShown()).toEqual([]);
+  });
+
   test("other keys leave it open, and so does Escape while text is being composed", async () => {
     render(<Copy />);
 
     tabTo(screen.getByTestId("copy"));
     expect(await tooltipsShown()).toEqual(["Copies the link"]);
 
-    fireEvent.keyDown(screen.getByTestId("copy"), { key: "Enter" });
+    // Not Enter or Space: they press the button (TooltipPress).
+    fireEvent.keyDown(screen.getByTestId("copy"), { key: "ArrowDown" });
     fireEvent.keyDown(screen.getByTestId("copy"), { key: "Esc" });
     expect(pressEscape({ isComposing: true })).toBe(true);
 

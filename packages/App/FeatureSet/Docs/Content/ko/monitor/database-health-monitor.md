@@ -268,18 +268,18 @@ Azure SQL Database에서는 이 표에서 `VIEW SERVER STATE`라고 한 곳을 �
 
 ## 수집되는 메트릭
 
-8개 범주에 41개의 시리즈가 있습니다. Engines 열은 그 시리즈를 실제로 만들 수 있는 엔진이며, 다른 엔진에서는 시리즈가 그냥 존재하지 않습니다. Group 열은 시리즈가 속한 수집 그룹으로, 켜고 끄는 단위이자 함께 빠지는 단위입니다.
+8개 범주에 41개의 시리즈가 있습니다. 엔진 열은 그 시리즈를 실제로 만들 수 있는 엔진이며, 다른 엔진에서는 시리즈가 그냥 존재하지 않습니다. 그룹 열은 시리즈가 속한 수집 그룹으로, 켜고 끄는 단위이자 함께 빠지는 단위입니다.
 
 ### 가용성
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **가동 시간** (s) | `oneuptime.monitor.database.uptime.seconds` | 연결 | PostgreSQL, MySQL, SQL Server |
 | **실패한 메트릭 그룹** | `oneuptime.monitor.database.metric.groups.failed` | 연결 | PostgreSQL, MySQL, SQL Server |
 
 ### 연결
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **연결** | `oneuptime.monitor.database.connections.total` | 연결 | PostgreSQL, MySQL, SQL Server |
 | **활성 연결** | `oneuptime.monitor.database.connections.active` | 연결 | PostgreSQL, MySQL, SQL Server |
@@ -290,7 +290,7 @@ Azure SQL Database에서는 이 표에서 `VIEW SERVER STATE`라고 한 곳을 �
 
 ### 처리량
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **트랜잭션** | `oneuptime.monitor.database.transactions.total` | 처리량 | PostgreSQL, SQL Server |
 | **쿼리** | `oneuptime.monitor.database.queries.total` | 처리량 | MySQL, SQL Server |
@@ -302,7 +302,7 @@ Azure SQL Database에서는 이 표에서 `VIEW SERVER STATE`라고 한 곳을 �
 
 ### 잠금 및 차단
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **차단된 세션** | `oneuptime.monitor.database.sessions.blocked` | 잠금 및 차단 | PostgreSQL, MySQL, SQL Server |
 | **잠금 대기** | `oneuptime.monitor.database.locks.waiting` | 잠금 및 차단 | PostgreSQL, MySQL, SQL Server |
@@ -313,7 +313,7 @@ Azure SQL Database에서는 이 표에서 `VIEW SERVER STATE`라고 한 곳을 �
 
 ### 캐시 및 I/O
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **캐시 적중률** (%) | `oneuptime.monitor.database.cache.hit.percent` | 처리량 | PostgreSQL, MySQL, SQL Server |
 | **디스크 읽기** | `oneuptime.monitor.database.disk.reads.total` | 처리량 | PostgreSQL, MySQL, SQL Server |
@@ -327,7 +327,7 @@ PostgreSQL은 `track_io_timing`이 켜져 있을 때만 I/O 읽기 시간과 쓰
 
 ### 스토리지
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **데이터베이스 크기** (바이트) | `oneuptime.monitor.database.size.bytes` | 스토리지 | PostgreSQL, MySQL, SQL Server |
 | **쓴 임시 바이트** (바이트) | `oneuptime.monitor.database.temp.bytes.total` | 스토리지 | PostgreSQL |
@@ -337,7 +337,7 @@ PostgreSQL은 `track_io_timing`이 켜져 있을 때만 I/O 읽기 시간과 쓰
 
 ### 복제
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **연결된 복제본** | `oneuptime.monitor.database.replica.count` | 복제 | PostgreSQL, SQL Server |
 | **복제 지연** (s) | `oneuptime.monitor.database.replication.lag.seconds` | 복제 | PostgreSQL, MySQL |
@@ -351,7 +351,7 @@ PostgreSQL은 `track_io_timing`이 켜져 있을 때만 I/O 읽기 시간과 쓰
 
 ### 유지 관리
 
-| 메트릭 | 시리즈 | Group | Engines |
+| 메트릭 | 시리즈 | 그룹 | 엔진 |
 |---|---|---|---|
 | **사용된 트랜잭션 ID** (%) | `oneuptime.monitor.database.transaction.id.used.percent` | 유지 관리 | PostgreSQL |
 | **죽은 튜플** | `oneuptime.monitor.database.dead.tuples` | 유지 관리 | PostgreSQL |

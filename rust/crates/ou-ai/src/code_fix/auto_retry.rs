@@ -72,16 +72,18 @@ async fn may_have_written(pool: &PgPool, run_id: Uuid) -> Result<bool, sqlx::Err
         .collect();
     sqlx::query_scalar(
         r#"SELECT EXISTS (
-               SELECT 1 FROM "AIAgentTaskPullRequest"
-               WHERE "aiRunId" = $1 AND "deletedAt" IS NULL
+               SELECT 1 FROM "AIAgentTaskPullRequest" AS "pr"
+               JOIN "AIRun" AS "run" ON "run"."_id" = $1 AND "pr"."projectId" = "run"."projectId"
+               WHERE "pr"."aiRunId" = $1 AND "pr"."deletedAt" IS NULL
            ) OR EXISTS (
-               SELECT 1 FROM "AIRunEvent"
-               WHERE "aiRunId" = $1
-                 AND "deletedAt" IS NULL
+               SELECT 1 FROM "AIRunEvent" AS "ev"
+               JOIN "AIRun" AS "run" ON "run"."_id" = $1 AND "ev"."projectId" = "run"."projectId"
+               WHERE "ev"."aiRunId" = $1
+                 AND "ev"."deletedAt" IS NULL
                  AND (
-                     ("eventType" = 'ProgressLog'
-                      AND ("resultSummary"->>'message') LIKE ANY($2))
-                     OR ("eventType" = 'ActionExecuted' AND "toolName" = 'open_pull_request')
+                     ("ev"."eventType" = 'ProgressLog'
+                      AND ("ev"."resultSummary"->>'message') LIKE ANY($2))
+                     OR ("ev"."eventType" = 'ActionExecuted' AND "ev"."toolName" = 'open_pull_request')
                  )
            )"#,
     )
@@ -105,7 +107,9 @@ pub async fn task_may_have_written(
     sqlx::query_scalar(
         r#"SELECT EXISTS (
                SELECT 1 FROM "AIAgentTaskPullRequest" AS "pullRequest"
-               JOIN "AIRun" AS "turn" ON "turn"."_id" = "pullRequest"."aiRunId"
+               JOIN "AIRun" AS "turn"
+                 ON "turn"."_id" = "pullRequest"."aiRunId"
+                AND "turn"."projectId" = "pullRequest"."projectId"
                WHERE "pullRequest"."deletedAt" IS NULL
                  AND COALESCE("turn"."codeTaskId", "turn"."_id") = $1
            )"#,

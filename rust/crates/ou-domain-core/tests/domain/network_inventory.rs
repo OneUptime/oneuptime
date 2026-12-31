@@ -592,6 +592,7 @@ fn every_route() -> Vec<Route> {
         get_route(format!(
             "/api/cloud-connection/app-service-site/{VM}/activity"
         )),
+        post_route("/api/resource-ai-access/agents", json!({}), false),
         post_route("/api/resource-ai-access/status", resource.clone(), false),
         post_route("/api/resource-ai-access/test", resource.clone(), true),
         post_route(
@@ -727,12 +728,14 @@ const INVENTORY_SUMMARIES: [(&str, &str); 7] = [
 ];
 
 /// Whether a route reads its records from Postgres alone, so a store without
-/// it finds no such record, or nothing to count (tested in `infra_inventory_pg`
-/// and `app_platforms_pg`). As Node's, such a route answers a record the caller
-/// may not read as one that is not there.
+/// it finds no such record, or nothing to count or list (tested in
+/// `infra_inventory_pg`, `app_platforms_pg` and `project_ai_agents_pg`). As
+/// Node's, such a route answers a record the caller may not read as one that is
+/// not there.
 fn reads_postgres_inventory(uri: &str) -> bool {
     uri.starts_with("/api/kubernetes-resource/")
         || uri == "/api/cloud-resource/app-platforms-summary"
+        || uri == "/api/resource-ai-access/agents"
         || [
             "/api/network-traffic/usage-appliances",
             "/api/network-traffic/link-appliance",
@@ -1187,6 +1190,13 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
                     "healthy": 0,
                     "unknown": 0,
                 },
+                "ownMonitorStats": {
+                    "total": 0,
+                    "healthy": 0,
+                    "degraded": 0,
+                    "down": 0,
+                    "unknown": 0,
+                },
                 "deviceScope": { "attachedDeviceCount": 0, "unattachedDeviceCount": 0 },
                 "childrenTruncated": false,
                 "descendantCountsTruncated": false,
@@ -1228,7 +1238,7 @@ async fn a_project_with_no_network_counts_nothing() -> TestResult {
         (
             "/api/network-site/device-counts",
             json!({}),
-            json!({ "counts": [] }),
+            json!({ "counts": [], "monitorCounts": [] }),
         ),
         (
             "/api/network-site/empty-sites",

@@ -159,13 +159,13 @@ describe("presses in the postmortem, on a real editor", () => {
     const session: DocumentSyncSession = {
       document: document,
       awareness: new Awareness(document),
+      person: { id: "morgan", name: "Morgan Lee", color: "#4f46e5" },
     } as unknown as DocumentSyncSession;
     let made: Editor | null = null;
 
     render(
       <CollaborativeEditor
         session={session}
-        user={{ name: "Morgan Lee", color: "#4f46e5" }}
         isEditable={true}
         ariaLabel="Postmortem"
         placeholder="Write the postmortem"

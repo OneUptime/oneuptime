@@ -2,11 +2,11 @@
 
 Deze handleiding brengt u in ongeveer vijftien minuten van een nieuw account naar een werkende inrichting: een monitor die uw website elke vijf minuten controleert, een bereikbaarheidsbeleid dat u oproept wanneer de site uitvalt, en een statuspagina die uw klanten informeert. Ze volgt de checklist **Welkom bij OneUptime 👋** op de startpagina van uw project, en de begeleide installaties die de stappen ervan openen.
 
-Komt u van een andere tool? [Importeer dan eerst uw inrichting](/docs/introduction/getting-started#overstappen-van-een-andere-tool): uw monitoren, bereikbaarheidsschema's en statuspagina's gaan mee.
+Komt u van een andere tool? [Importeer dan eerst uw inrichting](/docs/introduction/getting-started#overstappen-van-een-andere-tool): uw monitoren, bereikbaarheidsroosters en statuspagina's gaan mee.
 
 ```mermaid title="Wat u in deze handleiding inricht"
 flowchart TB
-    monitor["Websitemonitor"] -->|"site is down"| incident["Incident"]
+    monitor["Websitemonitor"] -->|"de site is down"| incident["Incident"]
     incident --> rule["Bereikbaarheidsregel"]
     incident --> page["Statuspagina"]
     rule --> policy["Bereikbaarheidsbeleid"]
@@ -100,7 +100,7 @@ Klik onder **Een testoproep sturen** op **Dit beleid testen**, kies een **Ernst*
 
 Twee bereikbaarheidsregels activeren het beleid: een bij elk nieuw incident en een bij elke nieuwe waarschuwing. Om de eerste te zien, opent u **Incidenten** vanuit het menu **Producten**, klapt u **Regels** in het zijmenu uit en kiest u **Bereikbaarheidsregels**: die komt overeen met **Alle incidenten**. Om het beleid alleen bij sommige incidenten te activeren, zoals kritieke, bewerkt u de regel daar, of klikt u op **Bereikbaarheidsregel voor incidenten aanmaken** om er zelf een toe te voegen.
 
-Om in plaats daarvan veld voor veld een beleid op te bouwen, opent u **Bereikbaarheid** vanuit het menu **Producten** en klikt u op **Bereikbaarheidsbeleid aanmaken**. Voor meer niveaus, roosters en hoe lang elk niveau wacht, zie [Escalatieregels](/docs/on-call/escalation-rules) en [Bereikbaarheidsschema's](/docs/on-call/schedules).
+Om in plaats daarvan veld voor veld een beleid op te bouwen, opent u **Bereikbaarheid** vanuit het menu **Producten** en klikt u op **Bereikbaarheidsbeleid aanmaken**. Voor meer niveaus, rotaties en hoe lang elk niveau wacht, zie [Escalatieregels](/docs/on-call/escalation-rules) en [Bereikbaarheidsroosters](/docs/on-call/schedules).
 
 Voor elk scherm van de installatie, en wat u doet als een oproep niet aankomt, volgt u de handleiding [Opgeroepen worden via telefoon, sms of push](/docs/guides/paging).
 
@@ -174,7 +174,7 @@ Open de monitor en bekijk wat de sondes hebben ontvangen. Zie het gedeelte over 
 :::cards
 - [Kernbegrippen](/docs/introduction/core-concepts): De ideeën achter wat u net hebt ingericht.
 - [Woordenlijst](/docs/introduction/glossary): Elk woord dat u onderweg bent tegengekomen, in een zin of twee.
-- [Bereikbaarheidsschema's](/docs/on-call/schedules): De bereikbaarheid met uw team delen.
+- [Bereikbaarheidsroosters](/docs/on-call/schedules): De bereikbaarheid met uw team delen.
 - [Statuspagina – branding en domeinen](/docs/status-pages/branding-and-domains): De statuspagina uw eigen maken.
 - [OpenTelemetry](/docs/telemetry/open-telemetry): Logs, metrics en traces vanuit uw applicaties versturen.
 :::

@@ -34,6 +34,8 @@
  *                 overview-once  only the FIRST such read fails
  *                 resources  every Status Page count fails
  *                 upcoming   the upcoming maintenance list fails
+ *   ?hold=      overview: Home's one request is never answered, so its
+ *               skeletons stay
  *   ?lang=      de reads the German locale file, fa the Persian one (the
  *               page then reads right to left, as the Dashboard's does)
  *   ?theme=     dark adds html.dark (handled by server.js)
@@ -124,6 +126,7 @@ import ScheduledMaintenanceState from "Common/Models/DatabaseModels/ScheduledMai
 import Service from "Common/Models/DatabaseModels/Service";
 import ServiceLevelObjective from "Common/Models/DatabaseModels/ServiceLevelObjective";
 import StatusPage from "Common/Models/DatabaseModels/StatusPage";
+import Team from "Common/Models/DatabaseModels/Team";
 import TeamMember from "Common/Models/DatabaseModels/TeamMember";
 import User from "Common/Models/DatabaseModels/User";
 import TeamMemberCustomField from "Common/Models/DatabaseModels/TeamMemberCustomField";
@@ -140,6 +143,7 @@ import HTTPResponse from "Common/Types/API/HTTPResponse";
 import InBetween from "Common/Types/BaseDatabase/InBetween";
 import Includes from "Common/Types/BaseDatabase/Includes";
 import NotEqual from "Common/Types/BaseDatabase/NotEqual";
+import OwnedBy, { OwnedByMatch } from "Common/Types/BaseDatabase/OwnedBy";
 import Search from "Common/Types/BaseDatabase/Search";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import Color from "Common/Types/Color";
@@ -227,6 +231,7 @@ const scenario = SCENARIOS.includes(params.get("scenario"))
   : "busy";
 const roleMode = params.get("role") === "viewer" ? "viewer" : "owner";
 const failures = listParam("fail");
+const held = listParam("hold");
 const language = ["de", "fa"].includes(params.get("lang"))
   ? params.get("lang")
   : "en";
@@ -457,9 +462,84 @@ function matchesCondition(actual, condition) {
   return String(comparable(actual)) === String(comparable(condition));
 }
 
+/*
+ * Whose the open records are, for the rows of Needs attention (#16255) and
+ * for Home's Owner chip (#12701): Maya's, who is signed in, or a team's. A
+ * record not named here is nobody's.
+ */
+const MAYA = { kind: "user", _id: ID.user(1), name: "Maya Chen" };
+const PLATFORM = { kind: "team", _id: uuid("81000000", 1), name: "Platform" };
+const RELIABILITY = {
+  kind: "team",
+  _id: uuid("81000000", 2),
+  name: "Site Reliability Engineering, Europe and Middle East",
+};
+const OWNERS = {
+  [ID.incident(1042)]: [MAYA],
+  [ID.incident(1041)]: [PLATFORM],
+  [ID.incident(1030)]: [RELIABILITY],
+  [ID.incident(1031)]: [RELIABILITY, PLATFORM],
+  [ID.alert(311)]: [PLATFORM],
+  [ID.alert(310)]: [MAYA, PLATFORM],
+  [ID.monitor(1)]: [MAYA],
+};
+// The teams the Owner chip offers.
+for (const { _id, name } of [PLATFORM, RELIABILITY]) {
+  insert(Team, { _id, name });
+}
+// Nobody's, but it pages an on-call policy Maya is on duty for.
+const PAGING_MAYA = ID.alert(309);
+
+// The Owner chip's filter, answered as the server answers it (OwnedBy).
+function matchesOwners(record, ownedBy) {
+  const filter =
+    ownedBy instanceof OwnedBy ? ownedBy : OwnedBy.fromJSON(ownedBy);
+  const owners = OWNERS[record._id] || [];
+  const isOwnedByOneNamed = owners.some((owner) => {
+    return owner.kind === "team"
+      ? filter.teamIds.includes(owner._id)
+      : filter.userIds.includes(owner._id) || (filter.me && owner === MAYA);
+  });
+
+  switch (filter.match) {
+    case OwnedByMatch.AnyOf:
+      return isOwnedByOneNamed;
+    case OwnedByMatch.NoneOf:
+      return !isOwnedByOneNamed;
+    case OwnedByMatch.AnyOwner:
+      return owners.length > 0;
+    default:
+      return owners.length === 0;
+  }
+}
+
+// Whose each row is, as it comes with a part (DashboardHomeOverviewWhoseJSON).
+function whoseRowsAre(rows) {
+  const whose = {};
+
+  for (const { _id } of rows) {
+    const owners = OWNERS[_id] || [];
+
+    whose[_id] = {
+      owners: owners.map(({ kind, ...owner }) => {
+        return { kind, [kind]: owner };
+      }),
+      isYours: owners.includes(MAYA) || _id === PAGING_MAYA,
+    };
+  }
+
+  return whose;
+}
+
 function matches(record, query) {
   for (const [key, condition] of Object.entries(query || {})) {
     if (condition === undefined || key === "projectId") {
+      continue;
+    }
+    if (key === "owners") {
+      if (!matchesOwners(record, condition)) {
+        return false;
+      }
       continue;
     }
     if (!matchesCondition(record[key], condition)) {
@@ -550,6 +630,8 @@ function state(modelType, id, data) {
   const record = {
     _id: id,
     projectId: projectObjectId,
+    // In use, as each is made: what offers them asks for those.
+    isArchived: false,
     ...data,
     color: new Color(data.color),
   };
@@ -569,6 +651,7 @@ const incidentStates = {
     name: "Identified",
     color: "#f59e0b",
     order: 2,
+    isCreatedState: false,
     isAcknowledgedState: true,
     isResolvedState: false,
   }),
@@ -576,6 +659,7 @@ const incidentStates = {
     name: "Resolved",
     color: "#10b981",
     order: 3,
+    isCreatedState: false,
     isResolvedState: true,
   }),
 };
@@ -610,6 +694,7 @@ const alertStates = {
     name: "Acknowledged",
     color: "#f59e0b",
     order: 2,
+    isCreatedState: false,
     isAcknowledgedState: true,
     isResolvedState: false,
   }),
@@ -617,6 +702,7 @@ const alertStates = {
     name: "Resolved",
     color: "#10b981",
     order: 3,
+    isCreatedState: false,
     isResolvedState: true,
   }),
 };
@@ -1435,6 +1521,39 @@ function memberShifts() {
   };
 }
 
+// What a test page to themselves will send them (OnCallTestPagePreview).
+function memberTestPagePreview() {
+  return {
+    kind: "Self",
+    people: [
+      {
+        userId: ID.user(1),
+        userName: "Maya Chen",
+        methods: [
+          {
+            channel: "Email",
+            address: "maya@acme-commerce.example",
+            notifyAfterMinutes: 0,
+            isVerified: true,
+            canAcknowledge: true,
+          },
+        ],
+        hasNoRule: false,
+        isOptedOut: false,
+        warnings: [],
+      },
+    ],
+    notPaged: [],
+    cost: {
+      isPaid: false,
+      smsCount: 0,
+      callCount: 0,
+      whatsAppCount: 0,
+      telegramCount: 0,
+    },
+  };
+}
+
 /*
  * Setup health (#6812): the project's findings, built with the real
  * makeSetupHealthFinding, for the page (GET /setup-health) and the count
@@ -1612,6 +1731,10 @@ function handleSetupHealth(method, url) {
 function handleMember(method, url) {
   const path = new URL(url).pathname;
 
+  if (method === "POST" && path.endsWith("/on-call-test-page/preview")) {
+    return ok(memberTestPagePreview());
+  }
+
   if (method !== "GET") {
     return null;
   }
@@ -1697,7 +1820,12 @@ const HOME_OVERVIEW_PART_READS = {
         isPrivate: true,
         declaredAt: true,
         createdAt: true,
-        currentIncidentState: { _id: true, name: true, color: true },
+        currentIncidentState: {
+          _id: true,
+          name: true,
+          color: true,
+          isCreatedState: true,
+        },
         incidentSeverity: { _id: true, name: true, color: true },
       },
       sort: { createdAt: SortOrder.Descending },
@@ -1726,7 +1854,12 @@ const HOME_OVERVIEW_PART_READS = {
         alertNumber: true,
         alertNumberWithPrefix: true,
         createdAt: true,
-        currentAlertState: { _id: true, name: true, color: true },
+        currentAlertState: {
+          _id: true,
+          name: true,
+          color: true,
+          isCreatedState: true,
+        },
         alertSeverity: { _id: true, name: true, color: true },
       },
       sort: { createdAt: SortOrder.Descending },
@@ -1821,7 +1954,7 @@ function rowsMatching(modelType, query) {
 }
 
 // A part's first rows and how many match, as the server's readPage answers.
-function readHomeOverviewPart(part) {
+function readHomeOverviewPart(part, owners) {
   const read = HOME_OVERVIEW_PART_READS[part]();
 
   if (!read) {
@@ -1838,16 +1971,35 @@ function readHomeOverviewPart(part) {
     }
   }
 
-  const rows = sortRecords(rowsMatching(read.modelType, read.query), read.sort);
+  const matching = sortRecords(
+    rowsMatching(
+      read.modelType,
+      owners ? { ...read.query, owners } : read.query,
+    ),
+    read.sort,
+  );
+  // What nobody has picked up yet comes first, however old (#16255).
+  const isWaiting = (record) => {
+    return Boolean(
+      (record.currentIncidentState || record.currentAlertState)?.isCreatedState,
+    );
+  };
+  const rows = [
+    ...matching.filter(isWaiting),
+    ...matching.filter((record) => {
+      return !isWaiting(record);
+    }),
+  ].slice(0, HOME_ATTENTION_LIST_LIMIT);
 
   return {
     items: BaseModel.toJSONArray(
-      rows.slice(0, HOME_ATTENTION_LIST_LIMIT).map((record) => {
+      rows.map((record) => {
         return projectRecord(read.modelType, record, read.select);
       }),
       read.modelType,
     ),
-    count: rows.length,
+    count: matching.length,
+    whose: whoseRowsAre(rows),
   };
 }
 
@@ -1877,12 +2029,9 @@ function answerHomeOverview(options) {
   }
 
   /*
-   * The owner filter (#12729) and the products' signals (#12726) are not
-   * modelled: no scenario has owners or uses those products.
+   * The products' signals (#12726) are not modelled: no scenario uses those
+   * products. The owner filter (#12729) narrows the parts, never the totals.
    */
-  if (read.request.owners) {
-    fixture.unhandled.push({ kind: "home-overview-owners" });
-  }
   for (const signal of read.request.signals) {
     fixture.unhandled.push({ kind: "home-overview-signal", signal });
   }
@@ -1891,7 +2040,7 @@ function answerHomeOverview(options) {
 
   try {
     for (const part of read.request.parts) {
-      answer[part] = readHomeOverviewPart(part);
+      answer[part] = readHomeOverviewPart(part, read.request.owners);
     }
   } catch (err) {
     // A part that fails fails the request, as the server's does.
@@ -1914,7 +2063,10 @@ async function handleApi(method, options) {
   fixture.apiRequests.push({ method, url });
 
   if (method === "POST" && url.endsWith(DASHBOARD_HOME_OVERVIEW_ROUTE)) {
-    return answerHomeOverview(options);
+    // Held, it is never answered: Home stays as it is while it loads.
+    return held.has("overview")
+      ? new Promise(() => {})
+      : answerHomeOverview(options);
   }
 
   const welcomeResponse = handleWelcome(method, url, options);

@@ -16,8 +16,9 @@ use ou_telemetry::auth::{
     IngestionBudgetGate,
 };
 use ou_telemetry::billable::estimate_row_bytes;
+use parking_lot::Mutex;
 use serde_json::{json, Value};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use tower::ServiceExt;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
@@ -145,12 +146,30 @@ async fn of_several_signals_only_the_one_over_its_budget_is_dropped() -> TestRes
     Ok(())
 }
 
-/// A gate that counts everything, and notes what it was asked.
+/// A gate that notes what it was asked, and counts it unless it is one that refuses.
 #[derive(Debug, Default)]
 pub(crate) struct NotingGate {
-    admitted: Mutex<Vec<(BudgetSignal, u64)>>,
+    refusal: Option<BudgetRefusal>,
+    asked: Mutex<Vec<(BudgetSignal, u64)>>,
     /// What each batch counted as it arrived, and what it was settled to.
-    pub(crate) settled: Mutex<Vec<(u64, u64)>>,
+    settled: Mutex<Vec<(u64, u64)>>,
+}
+
+impl NotingGate {
+    pub(crate) fn refusing(refusal: BudgetRefusal) -> Self {
+        Self {
+            refusal: Some(refusal),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn asked(&self) -> Vec<(BudgetSignal, u64)> {
+        self.asked.lock().clone()
+    }
+
+    pub(crate) fn settled(&self) -> Vec<(u64, u64)> {
+        self.settled.lock().clone()
+    }
 }
 
 #[async_trait]
@@ -162,8 +181,9 @@ impl IngestionBudgetGate for NotingGate {
         signal: BudgetSignal,
         bytes: u64,
     ) -> Result<Option<BudgetCharge>, BudgetRefusal> {
-        if let Ok(mut admitted) = self.admitted.lock() {
-            admitted.push((signal, bytes));
+        self.asked.lock().push((signal, bytes));
+        if let Some(refusal) = &self.refusal {
+            return Err(refusal.clone());
         }
         Ok(Some(BudgetCharge {
             day_id: "20261214T0000Z".to_string(),
@@ -178,9 +198,9 @@ impl IngestionBudgetGate for NotingGate {
     }
 
     async fn settle_charge(&self, charge: &BudgetCharge, stored_bytes: u64) {
-        if let Ok(mut settled) = self.settled.lock() {
-            settled.push((charge.counted_bytes, stored_bytes));
-        }
+        self.settled
+            .lock()
+            .push((charge.counted_bytes, stored_bytes));
     }
 }
 
@@ -208,15 +228,8 @@ async fn security_events_count_against_their_own_budget_at_the_rows_they_store()
     let rows = buffer.rows_for_table("SecurityEventItemV1");
     let stored: u64 = rows.iter().map(estimate_row_bytes).sum();
     assert!(stored > 0);
-    let noted = |of: &Mutex<Vec<(BudgetSignal, u64)>>| of.lock().map(|n| n.clone()).ok();
-    assert_eq!(
-        noted(&gate.admitted),
-        Some(vec![(BudgetSignal::SecurityEvents, arrived)])
-    );
-    assert_eq!(
-        gate.settled.lock().map(|settled| settled.clone()).ok(),
-        Some(vec![(arrived, stored)])
-    );
+    assert_eq!(gate.asked(), [(BudgetSignal::SecurityEvents, arrived)]);
+    assert_eq!(gate.settled(), [(arrived, stored)]);
     Ok(())
 }
 
@@ -283,11 +296,11 @@ async fn a_probes_syslog_is_dropped_for_the_projects_over_their_budget_alone() -
     let arrived = |of: &[usize]| -> u64 { of.iter().map(|at| batch[*at].2).sum() };
     let (p1, p2) = ([&batch[0].3, &batch[2].3], [&batch[1].3]);
     assert_eq!(
-        noting.settled.lock().map(|settled| settled.clone()).ok(),
-        Some(vec![
+        noting.settled(),
+        [
             (arrived(&[0, 2]), stored(&p1)),
             (arrived(&[1]), stored(&p2)),
-        ])
+        ]
     );
 
     // A batch that could not be stored counts nothing: the probe sends it again.
@@ -296,8 +309,8 @@ async fn a_probes_syslog_is_dropped_for_the_projects_over_their_budget_alone() -
     admit_all(&mut held);
     held.settle(false).await;
     assert_eq!(
-        noting.settled.lock().map(|settled| settled.clone()).ok(),
-        Some(vec![(arrived(&[0, 2]), 0), (arrived(&[1]), 0)])
+        noting.settled(),
+        [(arrived(&[0, 2]), 0), (arrived(&[1]), 0)]
     );
     Ok(())
 }

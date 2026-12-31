@@ -457,7 +457,7 @@
   },
   {
    "language": "pt",
-   "question": "Como configuro um agendamento de plantão?",
+   "question": "Como configuro uma escala de plantão?",
    "docsPage": "on-call/schedules"
   },
   {
@@ -488,7 +488,7 @@
   },
   {
    "language": "nl",
-   "question": "Hoe stel ik een bereikbaarheidsschema in?",
+   "question": "Hoe stel ik een bereikbaarheidsrooster in?",
    "docsPage": "on-call/schedules"
   },
   {
@@ -705,7 +705,7 @@
   },
   {
    "language": "zh-CN",
-   "question": "如何设置值班计划？",
+   "question": "如何设置值班排班？",
    "docsPage": "on-call/schedules"
   },
   {
@@ -736,7 +736,7 @@
   },
   {
    "language": "zh-TW",
-   "question": "如何設定待命排程？",
+   "question": "如何設定待命排班？",
    "docsPage": "on-call/schedules"
   },
   {
@@ -767,7 +767,7 @@
   },
   {
    "language": "hi",
-   "question": "मैं ऑन-कॉल अनुसूची कैसे सेट करूँ?",
+   "question": "मैं ऑन-कॉल शेड्यूल कैसे सेट करूँ?",
    "docsPage": "on-call/schedules"
   },
   {
@@ -1893,7 +1893,7 @@
   ],
   [
    "pt",
-   "Como configuro um agendamento de plantão?",
+   "Como configuro uma escala de plantão?",
    "on-call/schedules"
   ],
   [
@@ -1998,7 +1998,7 @@
   ],
   [
    "zh-TW",
-   "如何設定待命排程？",
+   "如何設定待命排班？",
    "on-call/schedules"
   ],
   [
