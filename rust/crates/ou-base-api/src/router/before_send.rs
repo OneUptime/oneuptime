@@ -137,7 +137,11 @@ mod tests {
                 false,
             ),
             ("application/json", ("cookie", "user-token=sess-jwt"), true),
-            ("text/plain", ("apikey", "a-key"), true),
+            (
+                "text/plain",
+                ("apikey", "0b6a4e39-1f0e-4a7c-9d57-6c0f2a8a3b11"),
+                true,
+            ),
         ] {
             let request = Request::post(format!("/api/incident?tenantid={PROJECT}"))
                 .header("host", "oneuptime.example.com")
