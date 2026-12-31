@@ -7,7 +7,8 @@
  * The quickstart keeps every key - ENCRYPTION_SECRET, which encrypts the
  * passwords OneUptime stores (an SMTP server's among them), the database
  * password, the probe's key - in two Docker volumes that init-secrets
- * fills on the first start. A backup of the database alone restores onto a
+ * fills on the first start, and copies what a service needs of them into a
+ * volume of its own. A backup of the database alone restores onto a
  * server that cannot read what it encrypted, and registers its probe again.
  * The guide's "Back up the quickstart" copies the database with those
  * volumes, and "Restore the quickstart" puts the volumes back before
@@ -158,8 +159,14 @@ describe("the guide's quickstart backup", () => {
       ]),
     );
 
+    // Each other volume holds copies for one service, made again on every start.
+    const command = QUICKSTART.services["init-secrets"].command.join("\n");
     for (const key of keys) {
-      expect([serverSecrets, agentSecrets]).toContain(path.dirname(key));
+      if (![serverSecrets, agentSecrets].includes(path.dirname(key))) {
+        expect(command).toContain(
+          `cp ${serverSecrets}/${path.basename(key)} ${key}\n`,
+        );
+      }
     }
   });
 
@@ -206,7 +213,7 @@ describe("the guide's quickstart restore", () => {
       `${mountOf("server-secrets")}/DATABASE_PASSWORD`,
     );
     expect(postgres.volumes).toContain(
-      "server-secrets:/run/oneuptime-secrets:ro",
+      "postgres-secrets:/run/oneuptime-secrets:ro",
     );
   });
 
