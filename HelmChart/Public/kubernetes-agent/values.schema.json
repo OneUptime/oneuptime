@@ -342,7 +342,7 @@
               "items": { "type": "string" }
             },
             "insecureSkipVerify": {
-              "type": "boolean"
+              "type": ["boolean", "null"]
             }
           },
           "additionalProperties": false
@@ -355,7 +355,7 @@
               "items": { "type": "string" }
             },
             "insecureSkipVerify": {
-              "type": "boolean"
+              "type": ["boolean", "null"]
             }
           },
           "additionalProperties": false

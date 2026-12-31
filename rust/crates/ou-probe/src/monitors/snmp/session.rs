@@ -510,7 +510,7 @@ pub(super) fn default_table_max_rows() -> usize {
 }
 
 /// SNMPv3 authentication settings parsed from `MonitorStepSnmpMonitor.snmpV3Auth`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SnmpV3PollAuth {
     /// USM security level (`noAuthNoPriv`, `authNoPriv`, `authPriv`).
     pub security_level: SnmpSecurityLevel,
@@ -530,8 +530,23 @@ pub struct SnmpV3PollAuth {
     pub engine_id: Vec<u8>,
 }
 
+impl std::fmt::Debug for SnmpV3PollAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnmpV3PollAuth")
+            .field("security_level", &self.security_level)
+            .field("username", &self.username)
+            .field("auth_protocol", &self.auth_protocol)
+            .field("auth_key", &self.auth_key.as_ref().map(|_| "[REDACTED]"))
+            .field("priv_protocol", &self.priv_protocol)
+            .field("priv_key", &self.priv_key.as_ref().map(|_| "[REDACTED]"))
+            .field("context_name", &self.context_name)
+            .field("engine_id_len", &self.engine_id.len())
+            .finish()
+    }
+}
+
 /// Full SNMP polling specification matching `MonitorStepSnmpMonitor`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct SnmpPollConfig {
     /// Target hostname or IP address.
     pub hostname: String,
@@ -565,6 +580,29 @@ pub struct SnmpPollConfig {
     pub get_chunk_size: usize,
     /// Optional cache key enabling cross-poll SNMP inventory caching (`SnmpInventoryCache`).
     pub inventory_cache_key: Option<String>,
+}
+
+impl std::fmt::Debug for SnmpPollConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnmpPollConfig")
+            .field("hostname", &self.hostname)
+            .field("port", &self.port)
+            .field("version", &self.version)
+            .field("community", &"[REDACTED]")
+            .field("v3_auth", &self.v3_auth)
+            .field("config_error", &self.config_error)
+            .field("oids_len", &self.oids.len())
+            .field("timeout", &self.timeout)
+            .field("retries", &self.retries)
+            .field("monitor_interfaces", &self.monitor_interfaces)
+            .field("collect_transceivers", &self.collect_transceivers)
+            .field("collect_endpoints", &self.collect_endpoints)
+            .field("tables_len", &self.tables.len())
+            .field("read_system_info", &self.read_system_info)
+            .field("get_chunk_size", &self.get_chunk_size)
+            .field("inventory_cache_key", &self.inventory_cache_key)
+            .finish()
+    }
 }
 
 impl SnmpPollConfig {
@@ -883,7 +921,7 @@ pub(crate) async fn resolve_snmp_target(
         .ok_or_else(|| (format!("Could not resolve SNMP host '{trimmed}'"), false))
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct SnmpSession {
     target: SocketAddr,
     pub(super) version: SnmpVersion,
@@ -894,6 +932,21 @@ pub(crate) struct SnmpSession {
     v3_engine_time: i64,
     /// How many times a question is sent again while no answer comes.
     pub(super) retries: u32,
+}
+
+impl std::fmt::Debug for SnmpSession {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SnmpSession")
+            .field("target", &self.target)
+            .field("version", &self.version)
+            .field("community", &"[REDACTED]")
+            .field("v3_auth", &self.v3_auth)
+            .field("v3_engine_id_len", &self.v3_engine_id.len())
+            .field("v3_engine_boots", &self.v3_engine_boots)
+            .field("v3_engine_time", &self.v3_engine_time)
+            .field("retries", &self.retries)
+            .finish()
+    }
 }
 
 impl SnmpSession {

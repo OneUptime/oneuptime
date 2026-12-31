@@ -154,10 +154,8 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
             r"(?i)(?:^|;)\s*(?:commit|rollback|abort|prepare\s+transaction)\b",
             "Transaction control",
         ),
-        (
-            r"(?i)(?:^|;)\s*end(?:\s+(?:work|transaction))?(?:\s*;|\s*$)",
-            "END transaction",
-        ),
+        (r"(?i)(?:^|;)\s*end\b", "END transaction"),
+        (r"(?i)\bcreate\s+tablespace\b", "CREATE TABLESPACE"),
         (r"(?i)\bcreate\s+extension\b", "CREATE EXTENSION"),
         (r"(?i)\balter\s+system\b", "ALTER SYSTEM"),
         (r"(?i)\blo_export\b", "lo_export"),
@@ -627,13 +625,41 @@ pub fn clickhouse_statement_is_read(sql: &str) -> bool {
     )
 }
 
-/// ClickHouse-specific SQL scanner: strips `--`, `#`, and `/* ... */` comments
+/// Parses a ClickHouse HereDoc opening delimiter (`$$` or `$tag$` where ClickHouse's
+/// `Lexer.cpp` permits `isWordCharASCII` (`[A-Za-z0-9_]`), including leading digits).
+/// Returns `(end_index_exclusive, has_non_ascii)` so non-ASCII tags can be rejected fail-closed.
+fn parse_clickhouse_heredoc_tag(chars: &[char], start: usize) -> Option<(usize, bool)> {
+    let mut i = start + 1;
+    let mut has_non_ascii = false;
+    let &first = chars.get(i)?;
+    if first == '$' {
+        return Some((i + 1, false));
+    }
+    if !(first.is_ascii_alphanumeric() || first == '_' || !first.is_ascii()) {
+        return None;
+    }
+    has_non_ascii |= !first.is_ascii();
+    i += 1;
+    while let Some(&ch) = chars.get(i) {
+        if ch == '$' {
+            return Some((i + 1, has_non_ascii));
+        }
+        if !(ch.is_ascii_alphanumeric() || ch == '_' || !ch.is_ascii()) {
+            return None;
+        }
+        has_non_ascii |= !ch.is_ascii();
+        i += 1;
+    }
+    None
+}
+
+/// ClickHouse-specific SQL scanner: strips `--`, `//`, `#`, and `/* ... */` comments
 /// plus single-quoted strings (respecting ClickHouse C-style `\'`/`\\` escapes)
 /// and `$tag$...$tag$` heredoc strings. When `blank_quoted_identifiers` is true,
 /// `"..."` and `` `...` `` quoted identifiers are blanked; otherwise they are kept
 /// intact so forbidden quoted table functions cannot evade inspection.
 ///
-/// ClickHouse terminates `--` and `#` line comments strictly on `\n` (not bare `\r`),
+/// ClickHouse terminates `--`, `//`, and `#` line comments strictly on `\n` (not bare `\r`),
 /// so bare `\r` (not immediately followed by `\n`) is rejected outright to prevent
 /// comment-termination desynchronization.
 fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<String, String> {
@@ -648,7 +674,7 @@ fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<Str
     while i < chars.len() {
         let ch = chars[i];
         let next = chars.get(i + 1).copied();
-        if (ch == '-' && next == Some('-')) || ch == '#' {
+        if (ch == '-' && next == Some('-')) || (ch == '/' && next == Some('/')) || ch == '#' {
             out.push(' ');
             while i < chars.len() && chars[i] != '\n' {
                 i += 1;
@@ -743,7 +769,16 @@ fn strip_clickhouse_sql(sql: &str, blank_quoted_identifiers: bool) -> Result<Str
             continue;
         }
         if ch == '$' {
-            if let Some((after_open, has_non_ascii)) = parse_pg_dollar_tag(&chars, i) {
+            if let Some((after_open, has_non_ascii)) = parse_clickhouse_heredoc_tag(&chars, i) {
+                if let Some(prev) = i.checked_sub(1).map(|p| chars[p]) {
+                    if prev.is_ascii_alphanumeric() || matches!(prev, '_' | '$') || !prev.is_ascii()
+                    {
+                        return Err(
+                            "Put whitespace before a ClickHouse heredoc delimiter and quote identifiers containing '$'."
+                                .to_string(),
+                        );
+                    }
+                }
                 if has_non_ascii {
                     return Err(
                         "Non-ASCII dollar-quote tags are not allowed in ClickHouse SQL statements."
@@ -1426,10 +1461,10 @@ mod tests {
                 "SELECT 'a;b', \"c;d\", `e` -- f;\nFROM t /* g /* h */ i; */ ;"
             ),
             Ok(format!(
-                "SELECT{},{},{}\nFROM t{};",
+                "SELECT{},{}, `e`{}\nFROM t{};",
                 gap(6),
                 gap(6),
-                gap(10),
+                gap(6),
                 gap(20)
             ))
         );
@@ -1581,6 +1616,10 @@ mod tests {
             "PREPARE TRANSACTION 't1'",
             "END; SELECT 1",
             "END TRANSACTION",
+            "END AND NO CHAIN; SELECT 1",
+            "END WORK AND CHAIN; SELECT 1",
+            "CREATE TABLESPACE evil_ts LOCATION '/tmp'",
+            "DROP OPERATOR IF EXISTS ` (int, int); /*`*/ DO $$ BEGIN PERFORM 1; END $$;",
             "-- comment\rSELECT $é$x$é$",
         ] {
             assert!(
@@ -1710,6 +1749,29 @@ mod tests {
         )
         .is_err());
         assert!(assert_clickhouse_read_only("SELECT 1 -- crlf\r\nFROM system.one").is_ok());
+        // R5-AUTH-002: embedded `$` in BareWord, digit-starting heredoc `$1$`, and `//` line comments
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 1 AS a$$, (SELECT * FROM url('http://169.254.169.254/')) -- $$"
+        )
+        .is_err());
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT $1$'$1$, (SELECT * FROM file($$/etc/passwd$$)) -- '"
+        )
+        .is_err());
+        assert!(
+            assert_clickhouse_read_only("SELECT $1$'$1$ SETTINGS max_execution_time = 0 -- '")
+                .is_err()
+        );
+        assert!(assert_clickhouse_statement_allowed(
+            "SELECT 1 // '\nUNION ALL SELECT * FROM url($$http://169.254.169.254/$$) // '"
+        )
+        .is_err());
+        // Non-heredoc `$` sequences (bare `$+`, `$1+`, unclosed `$abc`) pass cleanly without panic;
+        // non-ASCII heredoc tags fail closed.
+        assert!(assert_clickhouse_read_only("SELECT 1 -- ok\n// line2\n").is_ok());
+        assert!(strip_clickhouse_sql("SELECT $+, $1+, $abc", false).is_ok());
+        assert!(strip_clickhouse_sql("$$leading$$", false).is_ok());
+        assert!(assert_clickhouse_statement_allowed("SELECT $é$body$é$").is_err());
         let http = ou_db_ch::ClickHouseError::Http(
             "HTTP 404 Not Found: Code: 60. Unknown table".to_string(),
         );

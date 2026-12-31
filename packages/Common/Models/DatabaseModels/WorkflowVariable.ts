@@ -307,6 +307,7 @@ export default class WorkflowVariable extends BaseModel {
     title: "Content",
     description:
       "Content of the variable. Required for Static variables. Not used by OAuth 2.0 variables, whose value is the access token OneUptime fetches.",
+    secret: true,
   })
   public content?: string = undefined;
 

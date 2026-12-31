@@ -222,7 +222,6 @@ describe("a saved credential and the address it was entered for", () => {
           claimTimeoutMs: 2000,
         }),
       }),
-      { "X-Team": "one" },
     ]);
   });
 

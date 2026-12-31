@@ -609,6 +609,9 @@
         }
 
         function readTouchFromUrl() {
+            if (window.__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__) {
+                return null;
+            }
             var urlParams = new URLSearchParams(window.location.search);
 
             var utmValues = {};

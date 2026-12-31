@@ -164,7 +164,8 @@ async fn a_gateway_that_cannot_speak_says_why_and_calls_nobody() -> TestResult {
     engines.breaks("espeak-ng", "no space left on device")?;
     let system = TelephoneSystem::over_udp(Phone::PicksUp).await?;
     let oneuptime = HttpRecorder::start().await?;
-    let (gateway, url) = engines.gateway(&system, None).await?;
+    let secret = Some("test-secret");
+    let (gateway, url) = engines.gateway(&system, secret).await?;
     let page = json!({
         "to": "+14155550100",
         "message": "Die Datenbank ist nicht erreichbar.",
@@ -174,7 +175,7 @@ async fn a_gateway_that_cannot_speak_says_why_and_calls_nobody() -> TestResult {
         "statusCallbackUrl": format!("{}/status", oneuptime.base_url),
     });
     let is_told = async || -> Result<Value, TestError> {
-        let (status, _) = post_json(&format!("{url}/call"), &page, None).await?;
+        let (status, _) = post_json(&format!("{url}/call"), &page, secret).await?;
         assert_eq!(status, 202);
         let told = oneuptime.wait_for("/status", Duration::from_secs(10)).await;
         Ok(told.ok_or("OneUptime was not told")?.json)
@@ -195,7 +196,7 @@ async fn a_gateway_that_cannot_speak_says_why_and_calls_nobody() -> TestResult {
     engines.works_again("espeak-ng")?;
     engines.said();
     let second = oneuptime.recorded().len();
-    let (status, _) = post_json(&format!("{url}/call"), &page, None).await?;
+    let (status, _) = post_json(&format!("{url}/call"), &page, secret).await?;
     assert_eq!(status, 202);
     let is_answered = || oneuptime.recorded().len() > second;
     assert!(crate::common::eventually(Duration::from_secs(10), is_answered).await);

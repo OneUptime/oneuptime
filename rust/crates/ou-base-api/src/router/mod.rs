@@ -259,7 +259,8 @@ pub struct MountedRouteSummary {
 /// OneUptime's own to write and to end - the sessions people and private pages' readers are
 /// signed in with, one-time email verification tokens and 2FA backup codes, and the links
 /// that open a license.
-pub const TABLES_WITHOUT_ROUTES: [&str; 7] = [
+pub const TABLES_WITHOUT_ROUTES: [&str; 8] = [
+    "AcmeChallenge",
     "DashboardPrivateUserSession",
     "EmailVerificationToken",
     "EnterpriseLicenseAccessLink",

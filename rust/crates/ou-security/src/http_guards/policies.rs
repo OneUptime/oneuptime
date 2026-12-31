@@ -501,10 +501,16 @@ impl SameOriginRequest {
             "/api/user-notification-log-timeline/",
             "/api/custom-notification-channel/page/",
         ];
-        if EXEMPT_PREFIXES
-            .iter()
-            .any(|prefix| lower.starts_with(prefix))
-        {
+        if EXEMPT_PREFIXES.iter().any(|prefix| {
+            if prefix.ends_with('/') {
+                lower.starts_with(prefix)
+            } else {
+                lower == *prefix
+                    || lower
+                        .strip_prefix(prefix)
+                        .is_some_and(|rest| rest.starts_with('/'))
+            }
+        }) {
             return true;
         }
         matches!(
@@ -810,6 +816,8 @@ mod round2_csrf_tests {
             "/api/notification/call/test",
             "/api/notification/call-sms-config/delivery-callback-url",
             "/api/notification/telegram/connect",
+            "/api/notification/telegram/webhook-info",
+            "/api/mattermost/interactive-admin",
             "/api/marketplace/purchase/complete",
             "/api/marketplace/purchase/details",
             "/api/marketplace/purchase/dismiss",

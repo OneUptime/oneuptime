@@ -54,6 +54,8 @@ pub(super) fn append_bound_watchlist(
     stmt.push_sql(")");
 }
 
+const MAX_MULTI_SEARCH_FIELDS: usize = 32;
+
 impl<'a> StatementGenerator<'a> {
     pub(super) fn append_multi_search(
         &self,
@@ -68,10 +70,17 @@ impl<'a> StatementGenerator<'a> {
         if term.is_empty() || fields.is_empty() {
             return Ok(());
         }
+        if fields.len() > MAX_MULTI_SEARCH_FIELDS {
+            return Err(ClickHouseError::BadQuery(format!(
+                "MultiSearch cannot specify more than {MAX_MULTI_SEARCH_FIELDS} fields."
+            )));
+        }
+        let mut seen = std::collections::HashSet::with_capacity(fields.len());
         let resolved: Vec<&ChColumnDescriptor> = fields
             .iter()
             .filter_map(Value::as_str)
             .filter_map(|f| self.table.find_column(f))
+            .filter(|col| seen.insert(col.key))
             .collect();
         if resolved.is_empty() {
             return Ok(());

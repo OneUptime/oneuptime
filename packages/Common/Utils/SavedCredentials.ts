@@ -452,7 +452,9 @@ export default class SavedCredentials {
 
         return (
           readAddress(address, data.saved) !== next &&
-          (next !== "" || address.part === AddressPart.Port)
+          (next !== "" ||
+            address.part === AddressPart.Port ||
+            address.part === AddressPart.Runner)
         );
       });
     });

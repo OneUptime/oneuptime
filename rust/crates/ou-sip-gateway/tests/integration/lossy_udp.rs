@@ -486,6 +486,7 @@ async fn a_gateway_that_stops_hangs_up_on_everybody_also_when_a_bye_is_lost() ->
     let gateway = SipVoiceGatewayServer::new(GatewayServerConfig {
         port: 0,
         host: Some("127.0.0.1".to_string()),
+        gateway_secret: Some("test-secret".to_string()),
         tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
         default_sip: Some(system.endpoint()),
         ..GatewayServerConfig::default()
@@ -495,7 +496,7 @@ async fn a_gateway_that_stops_hangs_up_on_everybody_also_when_a_bye_is_lost() ->
         "to": "5001", "message": "Checkout is down", "sync": true,
         "frameIntervalMs": 1, "dtmfTimeoutMs": 10,
     });
-    let (_, answer) = post_json(&url, &page, None).await?;
+    let (_, answer) = post_json(&url, &page, Some("test-secret")).await?;
     assert_eq!(answer["outcome"], "answered", "{answer}");
     gateway.finish(Duration::from_secs(20)).await;
     assert!(!system.seen(ToGateway, "200 BYE").is_empty());

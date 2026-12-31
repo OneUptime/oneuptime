@@ -218,7 +218,7 @@ fn the_runner_of_an_mcp_server_is_part_of_its_address() {
     }
     assert_eq!(check(json!({ "headers": through_one })), Ok(()));
     let without_a_runner = json!({ "headers": { "X-Team": "two" } });
-    assert_eq!(check(without_a_runner), Ok(()));
+    assert_eq!(check(without_a_runner), Err(bearer_token.to_string()));
 }
 
 #[test]

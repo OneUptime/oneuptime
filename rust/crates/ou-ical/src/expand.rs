@@ -592,13 +592,27 @@ fn distance(event: &CalendarEvent, now: DateTime<Utc>) -> Span {
 /// date at midnight UTC of that day.
 struct Moments {
     calendar_zone: ou_tz::Tz,
+    /// Per-calendar cache of resolved TZID strings so repeated occurrences do not re-scan IANA
+    /// timezone variants thousands of times for the same unrecognized TZID.
+    zone_cache: std::cell::RefCell<HashMap<Arc<str>, Option<ou_tz::Tz>>>,
 }
 
 impl Moments {
     fn new(zone_name: Option<&str>) -> Self {
         Self {
             calendar_zone: zone_name.and_then(iana_zone).unwrap_or(ou_tz::UTC),
+            zone_cache: std::cell::RefCell::new(HashMap::new()),
         }
+    }
+
+    fn resolve_zone(&self, name: &Arc<str>) -> Option<ou_tz::Tz> {
+        let mut cache = self.zone_cache.borrow_mut();
+        if let Some(cached) = cache.get(name) {
+            return *cached;
+        }
+        let resolved = iana_zone(name);
+        cache.insert(Arc::clone(name), resolved);
+        resolved
     }
 
     fn instant(&self, moment: &Moment) -> Option<DateTime<Utc>> {
@@ -606,7 +620,7 @@ impl Moments {
             Moment::Known(seconds) => DateTime::from_timestamp(*seconds, 0),
             Moment::Day(day) => Some(day.and_time(NaiveTime::MIN).and_utc()),
             Moment::Wall(wall, name) => {
-                let zone = name.as_deref().and_then(iana_zone);
+                let zone = name.as_ref().and_then(|n| self.resolve_zone(n));
                 instant_in(zone.unwrap_or(self.calendar_zone), *wall)
             }
         }

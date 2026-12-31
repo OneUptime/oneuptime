@@ -40,6 +40,7 @@ const accept: () => void = (): void => {
 describe("Analytics.isSessionRecordingAllowed", () => {
   afterEach(() => {
     delete measurementWindow()["oneUptimeProductAnalyticsDisabled"];
+    delete measurementWindow()["__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__"];
     delete measurementWindow()["oneUptimeConsent"];
     delete measurementWindow()["doNotTrack"];
 
@@ -131,6 +132,14 @@ describe("Analytics.isSessionRecordingAllowed", () => {
     accept();
     measurementWindow()["oneUptimeProductAnalyticsDisabled"] = true;
 
+    expect(Analytics.isSessionRecordingAllowed()).toBe(false);
+  });
+
+  it("disables both product analytics and session recording while a sensitive URL token is pending", () => {
+    accept();
+    measurementWindow()["__ONEUPTIME_SENSITIVE_URL_TOKEN_PENDING__"] = true;
+
+    expect(Analytics.isProductAnalyticsAllowed()).toBe(false);
     expect(Analytics.isSessionRecordingAllowed()).toBe(false);
   });
 

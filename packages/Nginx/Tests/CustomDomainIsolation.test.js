@@ -831,4 +831,76 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
       }
     },
   );
+
+  test("restricts custom-domain TLS SNI certificate lookup via $oneuptime_custom_domain_sni map", () => {
+    const source = readTemplate();
+    const clean = stripComments(source);
+    const mapMatch =
+      /map\s+\$ssl_server_name\s+\$oneuptime_custom_domain_sni\s*\{([\s\S]*?)\n\}/.exec(
+        clean,
+      );
+
+    assert.ok(
+      mapMatch,
+      "missing $oneuptime_custom_domain_sni SNI allowlist map",
+    );
+
+    const { tls } = readServers(source);
+    const certDirectives = getDirectives(tls.body, "ssl_certificate");
+    const keyDirectives = getDirectives(tls.body, "ssl_certificate_key");
+
+    assert.ok(
+      certDirectives.some((d) => {
+        return d.includes(
+          "/etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni.crt",
+        );
+      }),
+      `expected TLS custom-domain server to load cert via $oneuptime_custom_domain_sni, got: ${certDirectives.join(", ")}`,
+    );
+    assert.ok(
+      keyDirectives.some((d) => {
+        return d.includes(
+          "/etc/nginx/certs/StatusPageCerts/$oneuptime_custom_domain_sni.key",
+        );
+      }),
+      `expected TLS custom-domain server to load key via $oneuptime_custom_domain_sni, got: ${keyDirectives.join(", ")}`,
+    );
+    assert.ok(
+      !clean.includes("/etc/nginx/certs/StatusPageCerts/$ssl_server_name"),
+      "raw $ssl_server_name must not be interpolated directly into StatusPageCerts paths",
+    );
+
+    const ruleMatch = /"~\*([^"]+)"\s+\$ssl_server_name;/.exec(mapMatch[1]);
+    assert.ok(ruleMatch, "missing DNS-label allowlist regex in SNI map");
+    const allowRegex = new RegExp(ruleMatch[1], "i");
+
+    for (const valid of [
+      "status.acme.com",
+      "a-b_1.example.co.uk",
+      "xn--bcher-kva.example",
+    ]) {
+      assert.equal(
+        allowRegex.test(valid),
+        true,
+        `expected valid SNI ${valid} to match allowlist`,
+      );
+    }
+
+    for (const traversal of [
+      "../ServerCerts/oneuptime.example.com",
+      "..\\ServerCerts\\oneuptime.example.com",
+      "status.acme.com/../../etc/passwd",
+      ".hidden",
+      "trailing.",
+      "double..dot",
+      "",
+      "bad host",
+    ]) {
+      assert.equal(
+        allowRegex.test(traversal),
+        false,
+        `expected unsafe SNI ${traversal} to be rejected by allowlist`,
+      );
+    }
+  });
 });

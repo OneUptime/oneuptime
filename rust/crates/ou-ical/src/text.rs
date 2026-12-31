@@ -70,12 +70,6 @@ fn length_of(text: &str) -> usize {
     text.chars().map(char::len_utf16).sum()
 }
 
-/// Whether `line` is longer than a line may be. Its bytes are at least as many as its characters,
-/// so a line short enough in bytes is not counted.
-fn is_too_long(line: &str) -> bool {
-    line.len() > MAX_LINE_LENGTH && length_of(line) > MAX_LINE_LENGTH
-}
-
 /// The calendar as it is parsed, or `None` when the text is not a calendar at all: its first line
 /// must be BEGIN:VCALENDAR (a sign-in page or an error page an address answers with is not).
 pub fn prepare(raw: &str) -> Option<PreparedText> {
@@ -91,16 +85,22 @@ pub fn prepare(raw: &str) -> Option<PreparedText> {
 
     while let Some(first) = physical.next() {
         // One logical line: a physical line and those that continue it.
+        // Track UTF-16 length incrementally so folded multibyte lines never cause O(L^2) rescans.
         let mut line = first.to_string();
-        let mut too_long = is_too_long(&line);
+        let mut utf16_len = length_of(first);
+        let mut too_long = utf16_len > MAX_LINE_LENGTH;
         while let Some(continued) = physical
             .next_if(|next| next.starts_with([' ', '\t']))
             .and_then(|next| next.get(1..))
         {
             // Once it is too long nothing more of it is held.
             if !too_long {
-                line.push_str(continued);
-                too_long = is_too_long(&line);
+                utf16_len = utf16_len.saturating_add(length_of(continued));
+                if utf16_len > MAX_LINE_LENGTH {
+                    too_long = true;
+                } else {
+                    line.push_str(continued);
+                }
             }
         }
         if too_long {

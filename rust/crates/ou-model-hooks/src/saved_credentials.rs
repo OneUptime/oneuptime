@@ -295,6 +295,21 @@ pub const SECURITY_EVENT_DESTINATION: Setting = Setting {
     }],
 };
 
+pub(crate) const BACKUP_SETTING: Setting = Setting {
+    table: "BackupSetting",
+    bindings: &[Binding {
+        address: &[
+            url("endpoint"),
+            name("bucket"),
+            name("region"),
+            name("accountName"),
+            name("container"),
+            CLOUD,
+        ],
+        credentials: Credentials::Document,
+    }],
+};
+
 pub(crate) const AUDIT_LOG_EXPORT: Setting = Setting {
     table: "AuditLogExport",
     bindings: &[Binding {
@@ -443,10 +458,11 @@ impl Address {
     }
 
     /// Whether `changed` settings name another than the `saved` ones. One that is taken away is
-    /// sent nothing, but a port that is left out is the usual one.
+    /// sent nothing, except a port (which falls back to the usual port) or a Runner proxy
+    /// (removing `_oneuptimeRunnerProxy` switches requests from the Runner to direct `url`).
     fn is_moved(&self, saved: &Object, changed: &Object) -> bool {
         let (was, is) = (self.read(saved), self.read(changed));
-        was != is && (!is.is_null() || self.part == Part::Port)
+        was != is && (!is.is_null() || matches!(self.part, Part::Port | Part::Runner))
     }
 }
 

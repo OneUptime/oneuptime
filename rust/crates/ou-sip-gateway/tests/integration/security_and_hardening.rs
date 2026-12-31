@@ -34,10 +34,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
 use tokio_util::sync::CancellationToken;
 
-use crate::common::ack;
 use crate::common::telephone_system::{Phone, TelephoneSystem};
+use crate::common::{ack, post_json};
 
-type TestResult = Result<(), Box<dyn std::error::Error>>;
+type TestResult = Result<(), Box<dyn std::error::Error + Send + Sync>>;
 
 fn synthetic_tts() -> Arc<TtsEngine> {
     Arc::new(TtsEngine::new(TtsEngineConfig {
@@ -150,9 +150,11 @@ async fn inbound_tcp_drops_disallowed_peers_and_caps_stream_buffer() -> TestResu
 #[tokio::test]
 async fn control_server_rejects_crlf_invalid_callback_urls_redirects_and_returns_413_over_1mb(
 ) -> TestResult {
+    let secret = Some("test-secret");
     let server = SipVoiceGatewayServer::new(GatewayServerConfig {
         port: 0,
         host: Some("127.0.0.1".to_owned()),
+        gateway_secret: secret.map(str::to_owned),
         tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
         ..GatewayServerConfig::default()
     });
@@ -171,51 +173,55 @@ async fn control_server_rejects_crlf_invalid_callback_urls_redirects_and_returns
     assert_eq!(resp_413.status(), StatusCode::PAYLOAD_TOO_LARGE);
 
     // 2. CRLF in `callId`, `sip.domain`, and `/test`'s `sip.username` -> 400.
-    let bad_call_id = http
-        .post(format!("{base}/call"))
-        .json(&json!({
+    let (bad_call_id_status, _) = post_json(
+        &format!("{base}/call"),
+        &json!({
             "to": "+14155550100",
             "message": "Alert",
             "callId": "id1\r\nX-Injected: yes",
             "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060 }
-        }))
-        .send()
-        .await?;
-    assert_eq!(bad_call_id.status(), StatusCode::BAD_REQUEST);
+        }),
+        secret,
+    )
+    .await?;
+    assert_eq!(bad_call_id_status, StatusCode::BAD_REQUEST.as_u16());
 
-    let bad_domain = http
-        .post(format!("{base}/test"))
-        .json(&json!({
+    let (bad_domain_status, _) = post_json(
+        &format!("{base}/test"),
+        &json!({
             "sip": { "pbxHost": "127.0.0.1", "domain": "pbx.test\r\nEvil: 1", "pbxPort": 5060 }
-        }))
-        .send()
-        .await?;
-    assert_eq!(bad_domain.status(), StatusCode::BAD_REQUEST);
+        }),
+        secret,
+    )
+    .await?;
+    assert_eq!(bad_domain_status, StatusCode::BAD_REQUEST.as_u16());
 
     // 3. Non-HTTP(S) `statusCallbackUrl` and `actions` callback URLs -> 400.
-    let bad_cb = http
-        .post(format!("{base}/call"))
-        .json(&json!({
+    let (bad_cb_status, _) = post_json(
+        &format!("{base}/call"),
+        &json!({
             "to": "+14155550100",
             "message": "Alert",
             "statusCallbackUrl": "file:///etc/passwd",
             "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060 }
-        }))
-        .send()
-        .await?;
-    assert_eq!(bad_cb.status(), StatusCode::BAD_REQUEST);
+        }),
+        secret,
+    )
+    .await?;
+    assert_eq!(bad_cb_status, StatusCode::BAD_REQUEST.as_u16());
 
-    let bad_action_cb = http
-        .post(format!("{base}/call"))
-        .json(&json!({
+    let (bad_action_cb_status, _) = post_json(
+        &format!("{base}/call"),
+        &json!({
             "to": "+14155550100",
             "message": "Alert",
             "actions": { "1": "ftp://evil.test/steal" },
             "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060 }
-        }))
-        .send()
-        .await?;
-    assert_eq!(bad_action_cb.status(), StatusCode::BAD_REQUEST);
+        }),
+        secret,
+    )
+    .await?;
+    assert_eq!(bad_action_cb_status, StatusCode::BAD_REQUEST.as_u16());
 
     // 4. Callbacks must never follow 302 redirects (redirect target gets 0 hits).
     let target_hits = Arc::new(AtomicUsize::new(0));
@@ -276,17 +282,18 @@ async fn control_server_rejects_crlf_invalid_callback_urls_redirects_and_returns
 
     // Pick a closed TCP port so the async call fails fast and fires `statusCallbackUrl`.
     let closed_pbx = ou_runtime::testing::address_of_its_own()?;
-    let cb_resp = http
-        .post(format!("{base}/call"))
-        .json(&json!({
+    let (cb_status, _) = post_json(
+        &format!("{base}/call"),
+        &json!({
             "to": "+14155550100",
             "message": "Alert",
             "statusCallbackUrl": format!("http://{redirect_addr}/cb"),
             "sip": { "pbxHost": "127.0.0.1", "pbxPort": closed_pbx.port(), "transport": "tcp" }
-        }))
-        .send()
-        .await?;
-    assert_eq!(cb_resp.status(), StatusCode::ACCEPTED);
+        }),
+        secret,
+    )
+    .await?;
+    assert_eq!(cb_status, StatusCode::ACCEPTED.as_u16());
     for _ in 0..40 {
         if redirect_hits.load(Ordering::SeqCst) > 0 {
             break;
@@ -853,17 +860,16 @@ async fn registrar_accessors_start_idempotency_and_inbound_options_and_unknown_b
 
 #[tokio::test]
 async fn control_api_and_client_reject_local_ip_crlf_and_non_ip_values() -> TestResult {
+    let secret = Some("test-secret");
     let server = SipVoiceGatewayServer::new(GatewayServerConfig {
         port: 0,
         host: Some("127.0.0.1".to_owned()),
+        gateway_secret: secret.map(str::to_owned),
         tts_engine: TtsPreference::Only(TtsBackendKind::Synthetic),
         ..GatewayServerConfig::default()
     });
     let port = server.start().await?;
     let base = format!("http://127.0.0.1:{port}");
-    let http = ou_http_kit::trusting_process_roots(reqwest::Client::builder())
-        .no_proxy()
-        .build()?;
 
     // 1. `/call` rejects CRLF SDP injection in `sip.localIp`, non-IP `sip.localIp`,
     //    and control characters in `sip.fromNumber`, `to`, and `from`.
@@ -895,27 +901,24 @@ async fn control_api_and_client_reject_local_ip_crlf_and_non_ip_values() -> Test
             "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060 }
         }),
     ] {
-        let resp = http
-            .post(format!("{base}/call"))
-            .json(&payload)
-            .send()
-            .await?;
+        let (status, _) = post_json(&format!("{base}/call"), &payload, secret).await?;
         assert_eq!(
-            resp.status(),
-            StatusCode::BAD_REQUEST,
+            status,
+            StatusCode::BAD_REQUEST.as_u16(),
             "expected 400 for payload {payload}"
         );
     }
 
     // 2. `/test` rejects CRLF / invalid `sip.localIp`.
-    let test_resp = http
-        .post(format!("{base}/test"))
-        .json(&json!({
+    let (test_status, _) = post_json(
+        &format!("{base}/test"),
+        &json!({
             "sip": { "pbxHost": "127.0.0.1", "pbxPort": 5060, "localIp": "10.0.0.1\r\nc=IN IP4 1.2.3.4" }
-        }))
-        .send()
-        .await?;
-    assert_eq!(test_resp.status(), StatusCode::BAD_REQUEST);
+        }),
+        secret,
+    )
+    .await?;
+    assert_eq!(test_status, StatusCode::BAD_REQUEST.as_u16());
 
     // 3. `SipClient` itself rejects CRLF / non-IP `local_ip` across `ping_options`,
     //    `place_call`, and `dial_bridge_leg`.

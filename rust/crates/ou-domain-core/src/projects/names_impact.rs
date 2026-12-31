@@ -858,28 +858,12 @@ static OSS_DEPLOYMENT_RATE_LIMITS: std::sync::LazyLock<
 static OSS_DEPLOYMENT_WEBHOOK_PERMITS: std::sync::LazyLock<Arc<tokio::sync::Semaphore>> =
     std::sync::LazyLock::new(|| Arc::new(tokio::sync::Semaphore::new(4)));
 
-fn oss_deployment_client_key(headers: &HeaderMap) -> String {
-    if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-        if let Some(first) = xff
-            .split(',')
-            .next()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            return first.chars().take(64).collect();
-        }
-    }
-    if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-        let trimmed = real_ip.trim();
-        if !trimmed.is_empty() {
-            return trimmed.chars().take(64).collect();
-        }
-    }
-    "unknown".to_string()
-}
-
-fn check_oss_deployment_rate_limit(headers: &HeaderMap) -> Result<(), DomainError> {
-    let key = oss_deployment_client_key(headers);
+fn check_oss_deployment_rate_limit(
+    state: &CoreDomainState,
+    headers: &HeaderMap,
+    peer: Option<std::net::IpAddr>,
+) -> Result<(), DomainError> {
+    let key = crate::client_ip(state, headers, peer);
     let now = std::time::Instant::now();
     let mut map = OSS_DEPLOYMENT_RATE_LIMITS.lock();
     if map.len() >= OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS {
@@ -887,7 +871,14 @@ fn check_oss_deployment_rate_limit(headers: &HeaderMap) -> Result<(), DomainErro
             now.saturating_duration_since(*started) < OSS_DEPLOYMENT_RATE_LIMIT_WINDOW
         });
         if map.len() >= OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS {
-            map.clear();
+            // Evict only the oldest quarter of buckets so active attackers cannot reset limits.
+            let mut by_age: Vec<(String, std::time::Instant)> =
+                map.iter().map(|(k, (s, _))| (k.clone(), *s)).collect();
+            by_age.sort_unstable_by_key(|(_, started)| *started);
+            let evict_count = (OSS_DEPLOYMENT_RATE_LIMIT_MAX_BUCKETS / 4).max(1);
+            for (oldest_key, _) in by_age.into_iter().take(evict_count) {
+                map.remove(&oldest_key);
+            }
         }
     }
     let entry = map.entry(key).or_insert((now, 0));
@@ -907,10 +898,11 @@ fn check_oss_deployment_rate_limit(headers: &HeaderMap) -> Result<(), DomainErro
 /// `POST /open-source-deployment/register` (`OpenSourceDeploymentAPI.ts`, #14411).
 pub(super) async fn register_open_source_deployment(
     State(state): State<Arc<CoreDomainState>>,
+    crate::ClientPeer(peer): crate::ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    check_oss_deployment_rate_limit(&headers)?;
+    check_oss_deployment_rate_limit(&state, &headers, peer)?;
     let payload = parse_json_object(&body).unwrap_or_default();
     let str_field = |k: &str| {
         payload
@@ -993,10 +985,11 @@ pub(super) async fn register_open_source_deployment(
 /// `POST /open-source-deployment/check-in` (`OpenSourceDeploymentAPI.ts`, #14411).
 pub(super) async fn check_in_open_source_deployment(
     State(state): State<Arc<CoreDomainState>>,
+    crate::ClientPeer(peer): crate::ClientPeer,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, DomainError> {
-    check_oss_deployment_rate_limit(&headers)?;
+    check_oss_deployment_rate_limit(&state, &headers, peer)?;
     let payload = parse_json_object(&body).unwrap_or_default();
     let instance_url = payload
         .get("instanceUrl")
@@ -1087,18 +1080,35 @@ mod tests {
 
     #[test]
     fn open_source_deployment_rate_limit_throttles_excessive_requests_per_ip() {
+        let store = Arc::new(InMemoryCoreStore::new());
+        let auth = Arc::new(InMemoryAuthResolver::new("oss-rate-limit-secret"));
+        let state = CoreDomainState::with_in_memory_providers(
+            CoreDomainConfig::default(),
+            auth as Arc<dyn AuthResolver>,
+            store as Arc<dyn CoreStore>,
+        );
+        let peer = Some(std::net::IpAddr::V4(std::net::Ipv4Addr::new(10, 0, 0, 1)));
         let mut headers = HeaderMap::new();
         headers.insert(
             "x-forwarded-for",
-            "203.0.113.77, 10.0.0.1"
-                .parse()
-                .unwrap_or_else(|_| axum::http::HeaderValue::from_static("203.0.113.77")),
+            axum::http::HeaderValue::from_static("198.51.100.1, 203.0.113.77"),
         );
         for _ in 0..OSS_DEPLOYMENT_RATE_LIMIT_MAX {
-            assert!(check_oss_deployment_rate_limit(&headers).is_ok());
+            assert!(check_oss_deployment_rate_limit(&state, &headers, peer).is_ok());
         }
         assert!(matches!(
-            check_oss_deployment_rate_limit(&headers),
+            check_oss_deployment_rate_limit(&state, &headers, peer),
+            Err(DomainError::TooManyRequests(_))
+        ));
+        // Spoofing a different leftmost X-Forwarded-For behind the trusted proxy hop must not
+        // bypass the rate limit for the real client IP (203.0.113.77).
+        let mut spoofed = HeaderMap::new();
+        spoofed.insert(
+            "x-forwarded-for",
+            axum::http::HeaderValue::from_static("198.51.100.99, 203.0.113.77"),
+        );
+        assert!(matches!(
+            check_oss_deployment_rate_limit(&state, &spoofed, peer),
             Err(DomainError::TooManyRequests(_))
         ));
     }

@@ -155,14 +155,19 @@ is_shipped_secret_value() {
 }
 
 # URI-encode matching JS encodeURIComponent (RFC 2396 unreserved + !'()*~).
+# Reads input from stdin so secrets (e.g. ONEUPTIME_SECRET) never appear in awk argv.
 uri_encode() {
-  LC_ALL=C awk '
+  printf '%s' "$1" | LC_ALL=C awk '
     BEGIN {
       for (i = 0; i < 256; i++) {
         ord[sprintf("%c", i)] = i
       }
       safe = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.!~*'\''()"
-      n = split(ARGV[1], chars, "")
+      RS = "^$"
+      ORS = ""
+    }
+    {
+      n = split($0, chars, "")
       out = ""
       for (i = 1; i <= n; i++) {
         c = chars[i]
@@ -172,9 +177,9 @@ uri_encode() {
           out = out sprintf("%%%02X", ord[c])
         }
       }
-      printf "%s", out
+      print out
     }
-  ' "$1"
+  '
 }
 
 last_line_of() {

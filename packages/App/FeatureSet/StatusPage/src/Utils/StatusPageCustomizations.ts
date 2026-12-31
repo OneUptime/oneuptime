@@ -1,6 +1,8 @@
 import {
   clearAllStatusPageRequestDeepLinks,
+  clearStatusPageVerificationToken,
   hasPendingStatusPageRequestFollowUp,
+  isConfirmSubscriptionRoute,
 } from "./StatusPageRequestLinkStorage";
 import SensitiveUrlToken from "Common/UI/Utils/SensitiveUrlToken";
 
@@ -47,6 +49,7 @@ export const canRenderStatusPageCustomHtml: (data: {
   return (
     canUseStatusPageCustomizations(data.context) &&
     !SensitiveUrlToken.isTokenRoute(data.pathname) &&
+    !isConfirmSubscriptionRoute(data.pathname) &&
     !hasPendingStatusPageRequestFollowUp()
   );
 };
@@ -62,6 +65,7 @@ export const canRenderStatusPageCustomHtml: (data: {
 export const releaseCredentialsBeforeCustomCode: () => void = (): void => {
   SensitiveUrlToken.clear();
   clearAllStatusPageRequestDeepLinks();
+  clearStatusPageVerificationToken();
 };
 
 export const executeStatusPageCustomJavaScript: (
