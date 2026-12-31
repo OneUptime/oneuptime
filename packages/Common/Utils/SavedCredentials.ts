@@ -174,6 +174,72 @@ export const SavedCredentialSettings: Record<string, SavedCredentialSetting> = {
       },
     ],
   },
+  LlmProvider: {
+    bindings: [{ address: [url("baseUrl")], credentials: ["apiKey"] }],
+  },
+  NetworkDevice: {
+    bindings: [
+      {
+        address: [
+          host("hostname"),
+          host("dnsName"),
+          port("snmpPort"),
+          name("otherAddresses"),
+        ],
+        credentials: [
+          "snmpCommunityString",
+          "snmpV3Auth",
+          "snmpV3AuthKey",
+          "snmpV3PrivKey",
+        ],
+      },
+    ],
+  },
+  NetworkDeviceDiscoveryScan: {
+    bindings: [
+      {
+        address: [name("cidr"), port("snmpPort")],
+        credentials: [
+          "snmpCommunityString",
+          "snmpConfigs",
+          "snmpV3AuthKey",
+          "snmpV3PrivKey",
+        ],
+      },
+    ],
+  },
+  ProjectOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
+  DashboardOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
+  FormOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
+  StatusPageOIDC: {
+    bindings: [
+      {
+        address: [url("discoveryURL"), url("issuerURL")],
+        credentials: ["clientSecret"],
+      },
+    ],
+  },
   SecurityEventConnection: connection([
     url("url"),
     url("kibanaUrl"),

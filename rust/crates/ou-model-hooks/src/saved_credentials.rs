@@ -193,6 +193,70 @@ const WORKFLOW_VARIABLE: Setting = Setting {
     }],
 };
 
+const LLM_PROVIDER: Setting = Setting {
+    table: "LlmProvider",
+    bindings: &[Binding {
+        address: &[url("baseUrl")],
+        credentials: Credentials::Columns(&[("apiKey", "API key")]),
+    }],
+};
+
+const NETWORK_DEVICE: Setting = Setting {
+    table: "NetworkDevice",
+    bindings: &[Binding {
+        address: &[
+            host("hostname"),
+            host("dnsName"),
+            port("snmpPort"),
+            name("otherAddresses"),
+        ],
+        credentials: Credentials::Columns(&[
+            ("snmpCommunityString", "SNMP community string"),
+            ("snmpV3Auth", "SNMPv3 auth"),
+            ("snmpV3AuthKey", "SNMPv3 auth key"),
+            ("snmpV3PrivKey", "SNMPv3 privacy key"),
+        ]),
+    }],
+};
+
+const NETWORK_DEVICE_DISCOVERY_SCAN: Setting = Setting {
+    table: "NetworkDeviceDiscoveryScan",
+    bindings: &[Binding {
+        address: &[name("cidr"), port("snmpPort")],
+        credentials: Credentials::Columns(&[
+            ("snmpCommunityString", "SNMP community string"),
+            ("snmpConfigs", "SNMP configs"),
+            ("snmpV3AuthKey", "SNMPv3 auth key"),
+            ("snmpV3PrivKey", "SNMPv3 privacy key"),
+        ]),
+    }],
+};
+
+const OIDC_BINDINGS: &[Binding] = &[Binding {
+    address: &[url("discoveryURL"), url("issuerURL")],
+    credentials: Credentials::Columns(&[("clientSecret", "client secret")]),
+}];
+
+const PROJECT_OIDC: Setting = Setting {
+    table: "ProjectOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
+const DASHBOARD_OIDC: Setting = Setting {
+    table: "DashboardOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
+const FORM_OIDC: Setting = Setting {
+    table: "FormOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
+const STATUS_PAGE_OIDC: Setting = Setting {
+    table: "StatusPageOIDC",
+    bindings: OIDC_BINDINGS,
+};
+
 /// The cloud a Microsoft tenant is in.
 const CLOUD: Address = name_or("public", "cloud");
 
@@ -299,13 +363,20 @@ pub const PROJECT_CALL_SMS_CONFIG: Setting = Setting {
 };
 
 /// The settings that are kept in columns.
-const IN_COLUMNS: [Setting; 6] = [
+const IN_COLUMNS: [Setting; 13] = [
     DATA_SOURCE,
     DATA_BI_CONNECTION,
     THREAT_INTEL_FEED,
     PROJECT_SMTP_CONFIG,
     EXTERNAL_MCP_SERVER,
     WORKFLOW_VARIABLE,
+    LLM_PROVIDER,
+    NETWORK_DEVICE,
+    NETWORK_DEVICE_DISCOVERY_SCAN,
+    PROJECT_OIDC,
+    DASHBOARD_OIDC,
+    FORM_OIDC,
+    STATUS_PAGE_OIDC,
 ];
 
 /// `value` as text without the spaces around it; none where there is nothing.

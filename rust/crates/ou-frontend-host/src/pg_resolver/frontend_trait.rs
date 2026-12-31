@@ -275,10 +275,12 @@ pub(super) fn verify_status_page_session_cookie(
 }
 
 /// Verifies a status page master-password cookie (`status-page-master-password-{statusPageId}`),
-/// mirroring `StatusPageService.hasValidMasterPasswordCookie`.
+/// mirroring `StatusPageService.hasValidMasterPasswordCookie` and binding the cookie to the
+/// currently stored master password hash via `pwv` so password rotation revokes old cookies.
 pub(super) fn verify_master_password_cookie(
     headers: &HeaderMap,
     status_page_id: Uuid,
+    stored_password_hash: &str,
     signing_key: &str,
     now_ms: i64,
 ) -> bool {
@@ -294,7 +296,19 @@ pub(super) fn verify_master_password_cookie(
         return false;
     };
     let claimed_type = claims.get("type").and_then(Value::as_str);
-    token_page_id == status_page_id && claimed_type == Some(STATUS_PAGE_MASTER_PASSWORD_TYPE)
+    let expected_pwv = ou_crypto::credential_version_tag(
+        signing_key,
+        "status-page-master-password-v1",
+        &status_page_id.to_string(),
+        stored_password_hash,
+    );
+    let pwv_matches = claims
+        .get("pwv")
+        .and_then(Value::as_str)
+        .is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv));
+    token_page_id == status_page_id
+        && claimed_type == Some(STATUS_PAGE_MASTER_PASSWORD_TYPE)
+        && pwv_matches
 }
 
 /// Checks whether `client_ip` matches any line in a newline-separated status page `ipWhitelist`
@@ -400,17 +414,29 @@ mod tests {
             None
         );
 
-        // Master password cookie: missing, invalid JWT, non-UUID statusPageId, valid.
+        // Master password cookie: missing, invalid JWT, non-UUID statusPageId, missing/stale pwv, valid.
+        let stored_hash = "scrypt$N=16384,r=8,p=1$deadbeef";
+        let pwv = ou_crypto::credential_version_tag(
+            key,
+            "status-page-master-password-v1",
+            &page_id.to_string(),
+            stored_hash,
+        );
         assert!(!verify_master_password_cookie(
             &HeaderMap::new(),
             page_id,
+            stored_hash,
             key,
             now_ms
         ));
         let mp_name = format!("{STATUS_PAGE_MASTER_PASSWORD_COOKIE_PREFIX}{page_id}");
         let h_bad_jwt = make_headers(&mp_name, "not-a-jwt")?;
         assert!(!verify_master_password_cookie(
-            &h_bad_jwt, page_id, key, now_ms
+            &h_bad_jwt,
+            page_id,
+            stored_hash,
+            key,
+            now_ms
         ));
 
         let tok_bad_uuid = sign_ordered(
@@ -418,6 +444,7 @@ mod tests {
             &[
                 ("statusPageId", json!("not-a-uuid")),
                 ("type", json!(STATUS_PAGE_MASTER_PASSWORD_TYPE)),
+                ("pwv", json!(pwv)),
                 ("exp", json!(exp)),
             ],
         );
@@ -425,6 +452,25 @@ mod tests {
         assert!(!verify_master_password_cookie(
             &h_bad_uuid,
             page_id,
+            stored_hash,
+            key,
+            now_ms
+        ));
+
+        // Legacy cookie without pwv must be rejected.
+        let tok_no_pwv = sign_ordered(
+            key,
+            &[
+                ("statusPageId", json!(page_id.to_string())),
+                ("type", json!(STATUS_PAGE_MASTER_PASSWORD_TYPE)),
+                ("exp", json!(exp)),
+            ],
+        );
+        let h_no_pwv = make_headers(&mp_name, &tok_no_pwv)?;
+        assert!(!verify_master_password_cookie(
+            &h_no_pwv,
+            page_id,
+            stored_hash,
             key,
             now_ms
         ));
@@ -434,12 +480,25 @@ mod tests {
             &[
                 ("statusPageId", json!(page_id.to_string())),
                 ("type", json!(STATUS_PAGE_MASTER_PASSWORD_TYPE)),
+                ("pwv", json!(pwv)),
                 ("exp", json!(exp)),
             ],
         );
         let h_ok_mp = make_headers(&mp_name, &tok_ok_mp)?;
         assert!(verify_master_password_cookie(
-            &h_ok_mp, page_id, key, now_ms
+            &h_ok_mp,
+            page_id,
+            stored_hash,
+            key,
+            now_ms
+        ));
+        // Rotating the stored master password hash immediately revokes the cookie.
+        assert!(!verify_master_password_cookie(
+            &h_ok_mp,
+            page_id,
+            "scrypt$N=16384,r=8,p=1$rotated",
+            key,
+            now_ms
         ));
 
         Ok(())

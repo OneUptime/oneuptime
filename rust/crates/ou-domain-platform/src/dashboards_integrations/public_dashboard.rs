@@ -244,7 +244,9 @@ pub(super) async fn public_dashboard_access(
     };
     let access = decide_public_access(dash, headers.client_ip(), signed_in_as.is_some(), || {
         dash.is_some_and(|dash| {
-            has_valid_dashboard_master_password_cookie(state, headers, &dash.id)
+            dash.master_password.as_ref().is_some_and(|stored| {
+                has_valid_dashboard_master_password_cookie(state, headers, &dash.id, &stored.hash)
+            })
         })
     });
     Ok((access, signed_in_as))
@@ -270,6 +272,8 @@ pub(super) struct DashboardMasterPasswordClaims {
     #[serde(rename = "type")]
     pub(super) kind: String,
     pub(super) exp: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) pwv: Option<String>,
 }
 
 pub(super) fn dashboard_master_password_cookie_name(dashboard_id: &str) -> String {
@@ -280,7 +284,14 @@ pub(super) fn has_valid_dashboard_master_password_cookie(
     state: &PlatformDomainState,
     headers: &HeaderMap,
     dashboard_id: &str,
+    stored_password_hash: &str,
 ) -> bool {
+    let expected_pwv = ou_crypto::credential_version_tag(
+        &state.config.token_signing_key,
+        "dashboard-master-password-v1",
+        dashboard_id,
+        stored_password_hash,
+    );
     extract_cookie_value(
         headers,
         &dashboard_master_password_cookie_name(dashboard_id),
@@ -293,6 +304,10 @@ pub(super) fn has_valid_dashboard_master_password_cookie(
         claims.dashboard_id == dashboard_id
             && claims.kind == DASHBOARD_MASTER_PASSWORD_COOKIE
             && claims.exp > state.config.now().timestamp()
+            && claims
+                .pwv
+                .as_deref()
+                .is_some_and(|pwv| ou_crypto::timing_safe_equal(pwv, &expected_pwv))
     })
 }
 

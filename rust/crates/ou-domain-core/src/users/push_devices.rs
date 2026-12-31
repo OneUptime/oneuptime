@@ -338,15 +338,17 @@ async fn assert_push_is_on(state: &CoreDomainState) -> Result<(), DomainError> {
 /// left cannot give themselves a way to be reached by it again.
 async fn assert_is_member(
     state: &CoreDomainState,
+    headers: &HeaderMap,
+    props: &InteractionProps,
     project: &str,
     user: &str,
 ) -> Result<(), DomainError> {
-    if state.store.is_active_project_member(project, user).await? {
-        return Ok(());
+    if !state.store.is_active_project_member(project, user).await? {
+        return Err(DomainError::NotAuthorized(
+            NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
+        ));
     }
-    Err(DomainError::NotAuthorized(
-        NOT_AUTHORIZED_FOR_PROJECT_MESSAGE.to_string(),
-    ))
+    assert_project_standing_for_member(state, headers, props, project, user).await
 }
 
 /// The device of `user` with this id.
@@ -428,11 +430,12 @@ pub(super) async fn push_register(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
-    let (_, user) = person_who_may_change(&state, &headers, query, Some(payload.clone())).await?;
+    let (props, user) =
+        person_who_may_change(&state, &headers, query, Some(payload.clone())).await?;
     assert_push_is_on(&state).await?;
     let said = Registration::read(&payload)?;
     let project = registering_project(&payload)?;
-    assert_is_member(&state, &project, &user).await?;
+    assert_is_member(&state, &headers, &props, &project, &user).await?;
 
     let mut devices = state.store.list_push_devices_for_user(&user).await?;
     devices.retain(|device| device.project_id.eq_ignore_ascii_case(&project));
@@ -622,7 +625,8 @@ pub(super) async fn push_subscription_change(
     body: Bytes,
 ) -> Result<Json<Value>, DomainError> {
     let payload = parse_json_object(&body)?;
-    let (_, user) = person_who_may_change(&state, &headers, query, Some(payload.clone())).await?;
+    let (props, user) =
+        person_who_may_change(&state, &headers, query, Some(payload.clone())).await?;
     let old = token_of(&payload, "oldDeviceToken")
         .ok_or_else(|| DomainError::BadData("oldDeviceToken is required".to_string()))?;
     let new = payload.get("newDeviceToken").ok_or_else(|| {
@@ -671,6 +675,12 @@ pub(super) async fn push_subscription_change(
         {
             continue;
         }
+        if assert_project_standing_for_member(&state, &headers, &props, &device.project_id, &user)
+            .await
+            .is_err()
+        {
+            continue;
+        }
         let is_registered_again =
             carrying(new).any(|other| other.project_id.eq_ignore_ascii_case(&device.project_id));
         if is_registered_again {
@@ -704,7 +714,7 @@ pub(super) async fn push_test_notification(
     let (props, user) = person_who_may_change(&state, &headers, query, None).await?;
     assert_push_is_on(&state).await?;
     let device = device_of(&state, &device_id, &user).await?;
-    assert_may_send_test_in(&state, &props, &device.project_id, &user).await?;
+    assert_may_send_test_in(&state, &headers, &props, &device.project_id, &user).await?;
     if !device.is_verified {
         let message = if is_phone(&device.platform) {
             PHONE_NOT_RECEIVING_MESSAGE
@@ -921,9 +931,9 @@ pub(super) async fn push_verify(
     headers: HeaderMap,
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, DomainError> {
-    let (_, user) = person_who_may_change(&state, &headers, query, None).await?;
+    let (props, user) = person_who_may_change(&state, &headers, query, None).await?;
     let device = device_of(&state, &device_id, &user).await?;
-    assert_is_member(&state, &device.project_id, &user).await?;
+    assert_is_member(&state, &headers, &props, &device.project_id, &user).await?;
     set_verified(&state, &device, true).await?;
     give_default_rules(&state, &device.project_id, &device.user_id, &device.id).await;
     if let Some(methods) = &state.paging_methods {

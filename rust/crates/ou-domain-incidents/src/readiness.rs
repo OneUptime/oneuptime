@@ -671,8 +671,19 @@ pub async fn summary(
         Some(policy_id) => vec![policy_id.to_string()],
         None => policy_ids(store, project_id).await?,
     };
+    summary_for_policies(store, project_id, &policies, policy_id, now).await
+}
+
+/// The readiness of everybody the caller-scoped `policies` can page.
+pub async fn summary_for_policies(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    policies: &[String],
+    policy_id: Option<&str>,
+    now: DateTime<Utc>,
+) -> Result<ReadinessSummary, DomainError> {
     let settings = store.get_project_readiness_settings(project_id).await?;
-    let mut people = people_paged_by(store, project_id, &policies, &settings, now).await?;
+    let mut people = people_paged_by(store, project_id, policies, &settings, now).await?;
     people.sort_by_cached_key(|person| {
         (
             person.status,
@@ -769,6 +780,33 @@ pub async fn of_member(
         .into_iter()
         .find(|(facts, _)| facts.standing == Standing::Member)
         .map(|(_, person)| person))
+}
+
+/// The readiness of the member `user_id` of the project scoped to `policies`, so `reached_via`
+/// and `teams` reflect only policies the caller is permitted to read.
+pub async fn of_member_for_policies(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    user_id: &str,
+    policies: &[String],
+    now: DateTime<Utc>,
+) -> Result<Option<PersonReadiness>, DomainError> {
+    let people = store
+        .readiness_facts(project_id, &[user_id.to_string()])
+        .await?;
+    let Some(facts) = people
+        .into_iter()
+        .find(|facts| facts.standing == Standing::Member)
+    else {
+        return Ok(None);
+    };
+    let reached = whom_they_reach(store, project_id, policies, now).await?;
+    let settings = store.get_project_readiness_settings(project_id).await?;
+    let (reached_via, teams) = reached
+        .get(&facts.profile.user_id.to_lowercase())
+        .map(Reached::as_said)
+        .unwrap_or_default();
+    Ok(Some(assess(&facts, &settings, reached_via, teams)))
 }
 
 /// The readiness of the people `user_ids`, on a policy or not, members or not, each beside what

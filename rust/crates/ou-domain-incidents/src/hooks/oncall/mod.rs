@@ -797,14 +797,18 @@ impl ModelHooks for PolicyHooks {
             return Ok(());
         }
         if let Some(ref pool) = self.postgres {
-            // 1. Close all open OnCallDutyPolicyTimeLog stints for the deleted policies.
+            // 1. Close all open OnCallDutyPolicyTimeLog stints for the deleted policies,
+            //    strictly scoped to the same projectId as each deleted policy.
             match sqlx::query_scalar::<_, Uuid>(
-                r#"UPDATE "OnCallDutyPolicyTimeLog"
+                r#"UPDATE "OnCallDutyPolicyTimeLog" tl
                    SET "endsAt" = NOW(), "updatedAt" = NOW()
-                   WHERE "onCallDutyPolicyId" = ANY($1)
-                     AND "endsAt" IS NULL
-                     AND "deletedAt" IS NULL
-                   RETURNING "_id""#,
+                   FROM "OnCallDutyPolicy" p
+                   WHERE p."_id" = ANY($1)
+                     AND tl."onCallDutyPolicyId" = p."_id"
+                     AND tl."projectId" = p."projectId"
+                     AND tl."endsAt" IS NULL
+                     AND tl."deletedAt" IS NULL
+                   RETURNING tl."_id""#,
             )
             .bind(deleted_ids)
             .fetch_all(pool)

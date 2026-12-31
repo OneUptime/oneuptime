@@ -652,13 +652,14 @@ async fn read_policies_left(
 ) -> Result<Vec<Uuid>, DomainError> {
     let mut left: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT DISTINCT "onCallDutyPolicyId" FROM "OnCallDutyPolicyTimeLog"
-           WHERE "onCallDutyPolicyScheduleId" = $1 AND "userId" = $2
+           WHERE "projectId" = $4 AND "onCallDutyPolicyScheduleId" = $1 AND "userId" = $2
              AND "onCallDutyPolicyId" = ANY($3::uuid[])
              AND "endsAt" IS NULL AND "deletedAt" IS NULL"#,
     )
     .bind(schedule_id)
     .bind(person)
     .bind(policies)
+    .bind(project_id)
     .fetch_all(deps.pool)
     .await
     .map_err(db_err)?;

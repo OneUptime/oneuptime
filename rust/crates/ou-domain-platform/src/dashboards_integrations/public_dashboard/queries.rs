@@ -567,29 +567,41 @@ pub(in super::super) async fn dashboard_master_password(
             DASHBOARD_MASTER_PASSWORD_INVALID.to_string(),
         ));
     };
+    let mut effective_hash = stored.hash.clone();
     if let Some(upgraded) = maybe_upgraded {
-        if let Err(err) = state
+        let upgraded_hash = upgraded.hash.clone();
+        match state
             .store
             .update_dashboard_master_password(&dash.id, upgraded)
             .await
         {
-            tracing::warn!(
-                dashboard_id = %dash.id,
-                error = %err,
-                "Failed to persist upgraded dashboard master password hash."
-            );
+            Ok(()) => effective_hash = upgraded_hash,
+            Err(err) => {
+                tracing::warn!(
+                    dashboard_id = %dash.id,
+                    error = %err,
+                    "Failed to persist upgraded dashboard master password hash."
+                );
+            }
         }
     }
-    let claims = DashboardMasterPasswordClaims {
-        dashboard_id: dash.id.clone(),
-        kind: DASHBOARD_MASTER_PASSWORD_COOKIE.to_string(),
-        exp: state.config.now().timestamp() + DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
-    };
     if state.config.token_signing_key.trim().is_empty() {
         return Err(PlatformError::Internal(
             "Token signing key is not configured.".to_string(),
         ));
     }
+    let pwv = ou_crypto::credential_version_tag(
+        &state.config.token_signing_key,
+        "dashboard-master-password-v1",
+        &dash.id,
+        &effective_hash,
+    );
+    let claims = DashboardMasterPasswordClaims {
+        dashboard_id: dash.id.clone(),
+        kind: DASHBOARD_MASTER_PASSWORD_COOKIE.to_string(),
+        exp: state.config.now().timestamp() + DASHBOARD_MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
+        pwv: Some(pwv),
+    };
     let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).map_err(|err| {
         PlatformError::Internal(format!("Failed to sign master password token: {err}"))
     })?;

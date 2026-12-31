@@ -946,6 +946,7 @@ pub(super) async fn seen_profile_picture(
                 .list_team_members_for_user(&reader_id)
                 .await?
                 .iter()
+                .filter(|membership| membership.has_accepted_invitation)
                 .any(|membership| joined.contains(&membership.project_id.to_ascii_lowercase()));
         if !shares_a_project {
             return Ok(None);

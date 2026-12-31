@@ -1198,10 +1198,26 @@ async fn a_feeds_links_take_the_scheme_and_host_asked_for() -> TestResult {
             StatusPageDocumentMeta {
                 id: id.to_string(),
                 title: "Example".to_string(),
+                is_open_to_everyone: true,
                 ..Default::default()
             },
         );
     }
+    resolver.custom_domains.insert(
+        "private.example.test".to_string(),
+        CustomDomainKind::StatusPage {
+            status_page_id: "sp-private".to_string(),
+        },
+    );
+    resolver.status_pages.insert(
+        "private.example.test".to_string(),
+        StatusPageDocumentMeta {
+            id: "sp-private".to_string(),
+            title: "Private Secret Status".to_string(),
+            is_open_to_everyone: false,
+            ..Default::default()
+        },
+    );
     resolver.custom_domains.insert(
         "dash.example.test".to_string(),
         CustomDomainKind::DashboardDomain {
@@ -1247,6 +1263,10 @@ async fn a_feeds_links_take_the_scheme_and_host_asked_for() -> TestResult {
     assert!(body_text(dashboard)
         .await?
         .contains("https://dash.example.test"));
+
+    // Private status pages must not leak metadata over /llms.txt.
+    let private_llms = get(&feeds, "private.example.test", "/llms.txt").await?;
+    assert_eq!(private_llms.status(), StatusCode::NOT_FOUND);
 
     // A request that names no host is at the installation's own, where no page is.
     for path in ["/rss", "/maintenance.ics", "/llms.txt"] {

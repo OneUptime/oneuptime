@@ -407,7 +407,10 @@ async fn a_page_says_who_may_do_what() -> TestResult {
         assert!(!words.trim().is_empty(), "{permission}");
     }
     let subscriber = page(&engine, "en", "status-page-subscriber").await?;
-    assert!(subscriber.contains("<bdi>Anybody, signed in or not.</bdi>"));
+    assert!(!subscriber.contains("<bdi>Anybody, signed in or not.</bdi>"));
+    let file = page(&engine, "en", "file").await?;
+    assert!(file.contains("<bdi>Anybody who is signed in, for what is their own.</bdi>"));
+    assert!(file.contains("<bdi>Any request of somebody signed in.</bdi>"));
     let user = page(&engine, "en", "user").await?;
     assert!(user.contains("Master Admin API Only"));
     assert!(!user.contains("Read Permissions"));

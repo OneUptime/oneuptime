@@ -303,19 +303,42 @@ async fn reader_of(
     query_params: HashMap<String, String>,
     body: Map<String, Value>,
 ) -> Result<InteractionProps, AuthRefusal> {
+    let headers_for_standing = headers.clone();
     let mut props = auth_for(state, headers, query_params, Some(body)).await?;
+    if props.tenant_id.is_none()
+        && !props.is_multi_tenant_request
+        && !props.is_master_admin
+        && ou_db_pg::RbacEngine::reads_as_oneself(table, &props)
+    {
+        if let (Some(user_id), Some(project_ids)) = (
+            props.user_id.clone(),
+            props
+                .user_global_access_permission
+                .as_ref()
+                .map(|g| g.project_ids.clone()),
+        ) {
+            crate::auth::populate_across_projects_access(
+                state.auth_resolver.as_ref(),
+                &user_id,
+                props.is_master_admin,
+                &project_ids,
+                &headers_for_standing,
+                &mut props,
+            )
+            .await
+            .map_err(AuthRefusal::by_middleware)?;
+        }
+    }
     let is_held = props.tenant_id.is_none()
         && !props.is_master_admin
         && (state.service.rbac()).is_held_to_a_plan(table, DatabaseRequestType::Read);
     let mut projects = Vec::new();
     if is_held {
         let mut seen = std::collections::HashSet::new();
-        let global_projects = props
-            .user_global_access_permission
-            .as_ref()
-            .into_iter()
-            .flat_map(|caller| caller.project_ids.iter());
-        for project in global_projects.chain(props.user_tenant_access_permission.keys()) {
+        for (project, access) in &props.user_tenant_access_permission {
+            if access.is_sso_sign_in_awaited {
+                continue;
+            }
             let normalized = project.trim().to_ascii_lowercase();
             if !normalized.is_empty() && seen.insert(normalized.clone()) {
                 projects.push(normalized);

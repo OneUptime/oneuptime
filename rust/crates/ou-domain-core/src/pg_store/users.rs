@@ -293,7 +293,8 @@ impl PgCoreStore {
         .map_err(failed)?;
         let mut apps_of: HashMap<Uuid, Vec<UserTotpAuthenticator>> = HashMap::new();
         for row in &apps {
-            let (user, app) = totp_from(row).map_err(failed)?;
+            let (user, mut app) = totp_from(row).map_err(failed)?;
+            app.secret = self.read_stored(&app.secret);
             apps_of.entry(user).or_default().push(app);
         }
         let codes = sqlx::query(
@@ -462,6 +463,8 @@ impl PgCoreStore {
             } else {
                 totp_otp_url(&app.secret, &record.email.trim().to_ascii_lowercase())
             };
+            let stored_secret = self.encrypt_stored(&app.secret);
+            let stored_otp_url = self.encrypt_stored(&otp_url);
             sqlx::query(
                 r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
                    "twoFactorOtpUrl", "isVerified", "version", "createdByActorType", "createdAt",
@@ -480,8 +483,8 @@ impl PgCoreStore {
             .bind(id)
             .bind(user)
             .bind(&app.name)
-            .bind(&app.secret)
-            .bind(otp_url)
+            .bind(&stored_secret)
+            .bind(&stored_otp_url)
             .bind(app.is_verified)
             .bind(SYSTEM_ACTOR)
             .execute(&self.pool)

@@ -654,29 +654,41 @@ pub(super) async fn status_page_master_password(
     else {
         return Err(PlatformError::BadData(MASTER_PASSWORD_INVALID.to_string()));
     };
+    let mut effective_hash = stored.hash.clone();
     if let Some(upgraded) = maybe_upgraded {
-        if let Err(err) = state
+        let upgraded_hash = upgraded.hash.clone();
+        match state
             .store
             .update_status_page_master_password(&page.id, upgraded)
             .await
         {
-            tracing::warn!(
-                status_page_id = %page.id,
-                error = %err,
-                "Failed to persist upgraded status page master password hash."
-            );
+            Ok(()) => effective_hash = upgraded_hash,
+            Err(err) => {
+                tracing::warn!(
+                    status_page_id = %page.id,
+                    error = %err,
+                    "Failed to persist upgraded status page master password hash."
+                );
+            }
         }
     }
-    let claims = MasterPasswordClaims {
-        status_page_id: page.id.clone(),
-        kind: MASTER_PASSWORD_COOKIE.to_string(),
-        exp: state.config.now().timestamp() + MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
-    };
     if state.config.token_signing_key.trim().is_empty() {
         return Err(PlatformError::Internal(
             "Token signing key is not configured.".to_string(),
         ));
     }
+    let pwv = ou_crypto::credential_version_tag(
+        &state.config.token_signing_key,
+        "status-page-master-password-v1",
+        &page.id,
+        &effective_hash,
+    );
+    let claims = MasterPasswordClaims {
+        status_page_id: page.id.clone(),
+        kind: MASTER_PASSWORD_COOKIE.to_string(),
+        exp: state.config.now().timestamp() + MASTER_PASSWORD_COOKIE_MAX_AGE_SECS,
+        pwv: Some(pwv),
+    };
     // Signed with the installation's token key, as Node's
     // `JSONWebToken.signJsonPayload` signs it, so either release reads it.
     let token = sign_hs256_jwt(&claims, &state.config.token_signing_key).map_err(|err| {

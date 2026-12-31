@@ -59,6 +59,7 @@ SELECT
   sp."ipWhitelist",
   sp."enableMasterPassword",
   COALESCE(sp."masterPassword", '') <> '' AS "hasMasterPassword",
+  NULLIF(sp."masterPassword", '') AS "masterPassword",
   sp."requireSsoForLogin",
   sp."privateUserSessionLengthInHours",
   sp."showIncidentsOnStatusPage",
