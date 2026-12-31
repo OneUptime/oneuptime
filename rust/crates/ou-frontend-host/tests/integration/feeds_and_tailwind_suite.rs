@@ -2759,3 +2759,74 @@ fn feeds_rss_ical_maintenance_states_markdown_and_llms_edge_cases() -> TestResul
 
     Ok(())
 }
+
+/// R5-APP-001: preview feeds ignore untrusted Host header (prevents cache poisoning)
+/// and emit Vary: Host on public feed responses.
+#[tokio::test]
+async fn preview_feeds_ignore_untrusted_host_and_emit_vary_host() -> TestResult {
+    let now = utc(2026, 6, 1, 12, 0, 0)?;
+    let sp_id = Uuid::new_v4().to_string();
+    let mut resolver = InMemoryFrontendResolver::default();
+    resolver.status_pages.insert(
+        sp_id.clone(),
+        StatusPageDocumentMeta {
+            id: sp_id.clone(),
+            title: "Acme Status".to_string(),
+            is_open_to_everyone: true,
+            ..StatusPageDocumentMeta::default()
+        },
+    );
+    resolver.rss_feeds.insert(
+        sp_id.clone(),
+        StatusPageRssFeedData {
+            status_page_id: sp_id.clone(),
+            title: "Acme Status".to_string(),
+            is_open_to_everyone: true,
+            has_read_access: Some(true),
+            last_build_date: Some(now),
+            ..StatusPageRssFeedData::default()
+        },
+    );
+    let feeds = page_feeds(Arc::new(resolver), None);
+    let rss_resp = send_req(
+        &feeds,
+        Method::GET,
+        "evil.attacker.example",
+        &format!("/status-page/{sp_id}/rss"),
+        &[],
+    )
+    .await?;
+    assert_eq!(rss_resp.status(), StatusCode::OK);
+    assert_eq!(header_str(&rss_resp, "vary").as_deref(), Some("Host"));
+    let rss_body = body_string(rss_resp).await?;
+    assert!(
+        rss_body.contains(PRIMARY_HOST),
+        "preview RSS must link primary_host, got: {rss_body}"
+    );
+    assert!(
+        !rss_body.contains("evil.attacker.example"),
+        "preview RSS must never reflect untrusted Host header: {rss_body}"
+    );
+
+    let llms_resp = send_req(
+        &feeds,
+        Method::GET,
+        "evil.attacker.example",
+        &format!("/status-page/{sp_id}/llms.txt"),
+        &[],
+    )
+    .await?;
+    assert_eq!(llms_resp.status(), StatusCode::OK);
+    assert_eq!(header_str(&llms_resp, "vary").as_deref(), Some("Host"));
+    let llms_body = body_string(llms_resp).await?;
+    assert!(
+        llms_body.contains(PRIMARY_HOST),
+        "preview llms.txt must link primary_host, got: {llms_body}"
+    );
+    assert!(
+        !llms_body.contains("evil.attacker.example"),
+        "preview llms.txt must never reflect untrusted Host header: {llms_body}"
+    );
+
+    Ok(())
+}
