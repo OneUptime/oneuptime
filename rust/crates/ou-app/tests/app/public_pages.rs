@@ -339,6 +339,7 @@ fn a_public_dashboards_head_is_what_node_renders_it_with() {
         description: "Numbers".to_string(),
         theme: "dark".to_string(),
         is_private_or_missing: false,
+        is_open_to_everyone: true,
     });
     assert!(head.indexable);
     assert_eq!(

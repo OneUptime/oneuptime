@@ -195,6 +195,7 @@ async fn find_domain_caller_may_change(
     let id = parse_uuid(id, "The domain ID is not valid.")?;
     let not_changeable = || DomainError::BadData(DOMAIN_NOT_CHANGEABLE_MESSAGE.to_string());
     let id = Uuid::parse_str(&id).map_err(|_| not_changeable())?;
+    crate::assert_safe_cookie_get_mutation(&asked.headers, &asked.query)?;
     let props = caller(state, services, asked).await?;
     let service: &PgService = services.certificates.service();
     service

@@ -1261,35 +1261,35 @@ pub(super) struct EngineQuery {
 /// same-site sibling-origin upgrades. When a WebSocket upgrade carries session cookies, require
 /// `Sec-Fetch-Site` (if present) to be `same-origin`/`none`, require `Origin` (if present) to
 /// match the target `Host` hostname, and reject HTTP -> HTTPS scheme downgrades.
+///
+/// Decodes raw `Cookie` header bytes as Latin-1 (matching `crate::access::parse_cookies`) so a
+/// non-ASCII byte (`>= 0x80`) in another cookie on the same header line can never bypass CSWSH.
 fn is_foreign_cookie_websocket_upgrade(headers: &HeaderMap, uri: &http::Uri) -> bool {
-    let has_cookie = headers
-        .get_all(http::header::COOKIE)
-        .iter()
-        .filter_map(|v| v.to_str().ok())
-        .any(|text| {
-            text.split(';').any(|pair| {
-                pair.split_once('=').is_some_and(|(name, val)| {
-                    let name = name.trim();
-                    let val = val.trim();
-                    !val.is_empty()
-                        && (name == "user-token"
-                            || name == "user-refresh-token"
-                            || name == "global-sso-token"
-                            || name == "oneuptime-passkey-login"
-                            || name.starts_with("sso-")
-                            || name.starts_with("user-token-")
-                            || name.starts_with("user-refresh-token-")
-                            || name.starts_with("status-page-master-password-")
-                            || name.starts_with("dashboard-private-user-token-")
-                            || name.starts_with("dashboard-private-user-refresh-token-")
-                            || name.starts_with("form-private-user-token-")
-                            || name.starts_with("form-private-user-refresh-token-")
-                            || name.starts_with("status-page-user-token-")
-                            || name.starts_with("public-dashboard-user-token-")
-                            || name.starts_with("form-user-token-"))
-                })
+    let has_cookie = headers.get_all(http::header::COOKIE).iter().any(|raw| {
+        let text: String = raw.as_bytes().iter().copied().map(char::from).collect();
+        text.split(';').any(|pair| {
+            pair.split_once('=').is_some_and(|(name, val)| {
+                let name = name.trim();
+                let val = val.trim();
+                !val.is_empty()
+                    && (name == "user-token"
+                        || name == "user-refresh-token"
+                        || name == "global-sso-token"
+                        || name == "oneuptime-passkey-login"
+                        || name.starts_with("sso-")
+                        || name.starts_with("user-token-")
+                        || name.starts_with("user-refresh-token-")
+                        || name.starts_with("status-page-master-password-")
+                        || name.starts_with("dashboard-private-user-token-")
+                        || name.starts_with("dashboard-private-user-refresh-token-")
+                        || name.starts_with("form-private-user-token-")
+                        || name.starts_with("form-private-user-refresh-token-")
+                        || name.starts_with("status-page-user-token-")
+                        || name.starts_with("public-dashboard-user-token-")
+                        || name.starts_with("form-user-token-"))
             })
-        });
+        })
+    });
     if !has_cookie {
         return false;
     }
@@ -2001,5 +2001,18 @@ mod tests {
             HeaderValue::from_static("https://status.example.com"),
         );
         assert!(!is_foreign_cookie_websocket_upgrade(&cookieless, &uri));
+
+        // Non-ASCII byte in a sibling cookie on the same Cookie header must not bypass CSWSH.
+        let mut non_ascii = HeaderMap::new();
+        non_ascii.insert("host", HeaderValue::from_static("app.example.com"));
+        non_ascii.insert(
+            "origin",
+            HeaderValue::from_static("https://status.example.com"),
+        );
+        non_ascii.insert("sec-fetch-site", HeaderValue::from_static("same-site"));
+        if let Ok(raw) = HeaderValue::from_bytes(b"pref=\xc3\xa9; user-token=jwt-value") {
+            non_ascii.insert("cookie", raw);
+            assert!(is_foreign_cookie_websocket_upgrade(&non_ascii, &uri));
+        }
     }
 }

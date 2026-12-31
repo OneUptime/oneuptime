@@ -266,11 +266,13 @@ impl SameOriginRequest {
     }
 
     /// Returns `true` when `headers` carries any OneUptime browser session or SSO cookie.
+    ///
+    /// Decodes raw `Cookie` header bytes as Latin-1 (matching `ou-base-api::auth::request_cookies`
+    /// and `ou-realtime::access::parse_cookies`) so a non-ASCII cookie value (`>= 0x80`) in the
+    /// same `Cookie` header line can never hide a session cookie from CSRF guards.
     pub fn has_browser_session_cookie(headers: &HeaderMap) -> bool {
         for raw in headers.get_all(header::COOKIE) {
-            let Ok(text) = raw.to_str() else {
-                continue;
-            };
+            let text: String = raw.as_bytes().iter().copied().map(char::from).collect();
             for pair in text.split(';') {
                 let Some((name, val)) = pair.split_once('=') else {
                     continue;
@@ -714,6 +716,13 @@ mod round2_csrf_tests {
         let mut benign = HeaderMap::new();
         benign.insert(header::COOKIE, HeaderValue::from_static("theme=dark"));
         assert!(!SameOriginRequest::has_browser_session_cookie(&benign));
+
+        // Non-ASCII obs-text byte in a sibling cookie must never hide a session cookie.
+        let mut non_ascii = HeaderMap::new();
+        if let Ok(raw) = HeaderValue::from_bytes(b"pref=\xc3\xa9; user-token=abc") {
+            non_ascii.insert(header::COOKIE, raw);
+            assert!(SameOriginRequest::has_browser_session_cookie(&non_ascii));
+        }
     }
 
     #[test]

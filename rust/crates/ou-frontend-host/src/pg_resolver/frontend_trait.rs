@@ -119,6 +119,7 @@ impl FrontendDomainResolver for PgFrontendResolver {
             description: seo.description,
             // `getDashboardThemeHead(null)` follows the device.
             theme: seo.theme.unwrap_or("system").to_string(),
+            is_open_to_everyone: seo.is_open_to_everyone,
             is_private_or_missing: false,
         })
     }

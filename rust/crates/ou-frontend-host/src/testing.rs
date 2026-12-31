@@ -165,6 +165,7 @@ fn dashboard_meta(id: &str, dashboard: &Dashboard) -> PublicDashboardDocumentMet
         title: dashboard.title.clone(),
         description: dashboard.description.clone(),
         theme: public_page_theme_setting(Some(&dashboard.theme)).to_string(),
+        is_open_to_everyone: true,
         is_private_or_missing: false,
     }
 }
