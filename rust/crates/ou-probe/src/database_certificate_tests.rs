@@ -3,9 +3,11 @@
 
 use crate::trusted_ca::TrustedCas;
 use crate::{data_observability, data_security};
+use ou_database_agent::connection_string::mysql_options;
 use ou_http_kit::testing::{TestCa, TestError};
 use ou_testkit::{DatabaseProtocol, TlsDatabase};
 use serde_json::json;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
 const VARIABLE: &str = "ORDERS_DB_URL";
 
@@ -158,6 +160,42 @@ async fn a_mysql_string_asks_for_the_tls_it_asked_node_for() -> Result<(), TestE
                 assert!(error.contains(expected), "{scheme}?{settings}: {error}");
             }
         }
+    }
+    Ok(())
+}
+
+/// `localhost` is two addresses on many a machine, and a database listens at one of them. What
+/// it answers is what is reported, not that the other address is refused.
+#[tokio::test]
+async fn a_database_that_refuses_at_one_address_is_heard_though_the_other_is_unreachable(
+) -> Result<(), TestError> {
+    ou_runtime::choose_tls_cryptography();
+    let ca = TestCa::new("Database CA")?;
+    let database =
+        TlsDatabase::start(DatabaseProtocol::MySql, ca.server_config(&["localhost"])?).await?;
+    let port = database.port();
+    let options = mysql_options(&format!(
+        "mysql://reader:made-up@localhost:{port}/shop?ssl-mode=VERIFY_CA"
+    ))
+    .await?;
+    let here = IpAddr::V4(Ipv4Addr::LOCALHOST);
+    let nobody = IpAddr::V6(Ipv6Addr::LOCALHOST);
+    for addresses in [vec![here, nobody], vec![nobody, here]] {
+        let error = data_security::connect_mysql_at(&options, &addresses)
+            .await
+            .err()
+            .ok_or("connected")?;
+        assert!(
+            error.contains("Set ssl-mode=REQUIRED"),
+            "{addresses:?}: {error}"
+        );
+    }
+    for addresses in [vec![nobody], vec![]] {
+        let error = data_security::connect_mysql_at(&options, &addresses)
+            .await
+            .err()
+            .ok_or("connected")?;
+        assert!(!error.contains("ssl-mode"), "{addresses:?}: {error}");
     }
     Ok(())
 }
