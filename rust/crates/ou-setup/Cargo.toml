@@ -15,7 +15,7 @@ ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
-ou-log-redaction = { version = "19.0.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 # What each infrastructure monitor's step watches, which the upgrade ties it to.
 ou-monitor-text.workspace = true

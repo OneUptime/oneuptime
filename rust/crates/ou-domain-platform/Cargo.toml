@@ -28,20 +28,20 @@ http-body-util.workspace = true
 md-5.workspace = true
 moka.workspace = true
 mongodb.workspace = true
-ou-ai = { version = "19.0.0", path = "../ou-ai" }
-ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api" }
+ou-ai = { version = "19.1.0", path = "../ou-ai" }
+ou-analytics-api = { version = "19.1.0", path = "../ou-analytics-api" }
 ou-base-api.workspace = true
 ou-cache.workspace = true
 ou-code-host.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
-ou-data-classifier = { version = "19.0.0", path = "../ou-data-classifier" }
+ou-data-classifier = { version = "19.1.0", path = "../ou-data-classifier" }
 ou-data-source-reader.workspace = true
 ou-database-agent = { workspace = true, features = ["openssl"] }
-ou-domain-core = { version = "19.0.0", path = "../ou-domain-core" }
+ou-domain-core = { version = "19.1.0", path = "../ou-domain-core" }
 # The direct page of the project's security owners at automatic response's hourly limit, and
 # the shift materializer the on-call calendar feeds are rendered from.
-ou-domain-incidents = { version = "19.0.0", path = "../ou-domain-incidents" }
+ou-domain-incidents = { version = "19.1.0", path = "../ou-domain-incidents" }
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
@@ -49,12 +49,12 @@ ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-i18n.workspace = true
 ou-jobs.workspace = true
 ou-kubernetes.workspace = true
-ou-log-redaction = { version = "19.0.0", path = "../ou-log-redaction" }
+ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
 ou-message-queues.workspace = true
-ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
 ou-monitor.workspace = true
-ou-notifications = { version = "19.0.0", path = "../ou-notifications" }
+ou-notifications = { version = "19.1.0", path = "../ou-notifications" }
 ou-oracle-reader.workspace = true
 ou-postgres-relay = { workspace = true, features = ["openssl"] }
 ou-runtime.workspace = true
@@ -67,8 +67,8 @@ ou-telemetry.workspace = true
 ou-testkit = { workspace = true, optional = true }
 ou-tz.workspace = true
 ou-wire.workspace = true
-ou-workers = { version = "19.0.0", path = "../ou-workers" }
-ou-workflow = { version = "19.0.0", path = "../ou-workflow" }
+ou-workers = { version = "19.1.0", path = "../ou-workers" }
+ou-workflow = { version = "19.1.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 percent-encoding.workspace = true
 rand.workspace = true
@@ -92,24 +92,24 @@ yaml-rust2.workspace = true
 [dev-dependencies]
 aws-lc-rs.workspace = true
 # What OneUptime AI stores, kept in memory by a test's stand-in.
-ou-ai = { version = "19.0.0", path = "../ou-ai", features = ["testkit"] }
+ou-ai = { version = "19.1.0", path = "../ou-ai", features = ["testkit"] }
 hmac.workspace = true
 # What OneUptime AI reads a project with, as the server's app gives it to it.
-ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api", features = ["testkit"] }
+ou-analytics-api = { version = "19.1.0", path = "../ou-analytics-api", features = ["testkit"] }
 ou-data-classifier = { workspace = true, features = ["testkit"] }
 ou-db-pg = { workspace = true, features = ["testkit"] }
-ou-domain-core = { version = "19.0.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-domain-core = { version = "19.1.0", path = "../ou-domain-core", features = ["testkit"] }
 ou-mcp.workspace = true
 ou-base-api = { workspace = true, features = ["testkit"] }
 ou-monitor = { workspace = true, features = ["testkit"] }
-ou-notifications = { version = "19.0.0", path = "../ou-notifications", features = ["testkit"] }
+ou-notifications = { version = "19.1.0", path = "../ou-notifications", features = ["testkit"] }
 # Runs the notices that are owed to people.
 ou-security = { workspace = true, features = ["testkit"] }
 ou-security-rules = { workspace = true, features = ["testkit"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
-ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
 # What a test seeds and reads to see that a resource it makes took its project's rules.
-ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks", features = ["testing"] }
+ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks", features = ["testing"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-domain-platform = { path = ".", features = ["testing"] }
 # A certificate authority of a test's own, trusted by a child process of the test.
@@ -118,12 +118,12 @@ ou-postgres-relay = { workspace = true, features = ["testing"] }
 ou-tls = { workspace = true, features = ["testing"] }
 ou-security-connectors = { workspace = true, features = ["testing"] }
 # The clean-up that archives cloud resources, whose stores and addresses a test looks at after it.
-ou-telemetry-jobs = { version = "19.0.0", path = "../ou-telemetry-jobs" }
+ou-telemetry-jobs = { version = "19.1.0", path = "../ou-telemetry-jobs" }
 # What a request is answered with, and what the log says of it.
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-testkit = { workspace = true, features = ["mysql"] }
 # The engine that runs the workflow a form started, in a test.
-ou-workflow = { version = "19.0.0", path = "../ou-workflow", features = ["testing"] }
+ou-workflow = { version = "19.1.0", path = "../ou-workflow", features = ["testing"] }
 rcgen.workspace = true
 rustls.workspace = true
 # The write-ahead log of a test's own ingest.

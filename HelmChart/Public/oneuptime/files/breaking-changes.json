@@ -1,6 +1,12 @@
 {
-  "through": "19.0.0",
+  "through": "19.1.0",
   "releases": [
+    {
+      "version": "19.1.0",
+      "breakingChanges": [
+        "Security: After the upgrade, status page visitors type the page's password again, older mobile apps update before single sign-on, and etcd checks need its CA (#22340)"
+      ]
+    },
     {
       "version": "19.0.0",
       "breakingChanges": [

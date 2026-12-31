@@ -17,20 +17,20 @@ chrono.workspace = true
 data-encoding.workspace = true
 fred.workspace = true
 hmac.workspace = true
-ou-analytics-api = { version = "19.0.0", path = "../ou-analytics-api" }
+ou-analytics-api = { version = "19.1.0", path = "../ou-analytics-api" }
 ou-cache.workspace = true
 ou-config.workspace = true
 ou-crypto.workspace = true
 ou-db-ch.workspace = true
 ou-db-pg.workspace = true
 ou-delivery-ledger.workspace = true
-ou-domain-core = { version = "19.0.0", path = "../ou-domain-core" }
+ou-domain-core = { version = "19.1.0", path = "../ou-domain-core" }
 ou-http-kit = { workspace = true, features = ["openssl"] }
 ou-jobs.workspace = true
-ou-kubernetes = { version = "19.0.0", path = "../ou-kubernetes" }
-ou-log-redaction = { version = "19.0.0", path = "../ou-log-redaction" }
+ou-kubernetes = { version = "19.1.0", path = "../ou-kubernetes" }
+ou-log-redaction = { version = "19.1.0", path = "../ou-log-redaction" }
 ou-markdown.workspace = true
-ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
 ou-monitor-text.workspace = true
 ou-network-events.workspace = true
 ou-runtime.workspace = true
@@ -39,8 +39,8 @@ ou-security.workspace = true
 ou-telemetry.workspace = true
 ou-tz.workspace = true
 ou-wire.workspace = true
-ou-workers = { version = "19.0.0", path = "../ou-workers" }
-ou-workflow = { version = "19.0.0", path = "../ou-workflow" }
+ou-workers = { version = "19.1.0", path = "../ou-workers" }
+ou-workflow = { version = "19.1.0", path = "../ou-workflow" }
 parking_lot.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -58,13 +58,13 @@ ou-base-api = { workspace = true, features = ["testkit"] }
 ou-cache = { workspace = true, features = ["testing"] }
 ou-db-ch = { workspace = true, features = ["testing"] }
 ou-db-pg = { workspace = true, features = ["testing"] }
-ou-domain-core = { version = "19.0.0", path = "../ou-domain-core", features = ["testkit"] }
-ou-model-hooks = { version = "19.0.0", path = "../ou-model-hooks" }
+ou-domain-core = { version = "19.1.0", path = "../ou-domain-core", features = ["testkit"] }
+ou-model-hooks = { version = "19.1.0", path = "../ou-model-hooks" }
 ou-monitor = { path = ".", features = ["testkit"] }
 ou-runtime = { workspace = true, features = ["testing"] }
 ou-telemetry = { workspace = true, features = ["testkit"] }
 ou-testkit.workspace = true
-ou-workers = { version = "19.0.0", path = "../ou-workers", features = ["testkit"] }
+ou-workers = { version = "19.1.0", path = "../ou-workers", features = ["testkit"] }
 sqlx = { workspace = true, features = ["testkit"] }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }

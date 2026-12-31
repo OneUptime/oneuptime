@@ -15,10 +15,10 @@ image:
   # for evaluation.
   type: enterprise-edition
   overrides:
-    app: registry1.dso.mil/ironbank/oneuptime/app:18.3.0
-    nginx: registry1.dso.mil/ironbank/oneuptime/ingress:18.3.0
-    runner: registry1.dso.mil/ironbank/oneuptime/runner:18.3.0
-    probe: registry1.dso.mil/ironbank/oneuptime/probe:18.3.0
+    app: registry1.dso.mil/ironbank/oneuptime/app:19.0.0
+    nginx: registry1.dso.mil/ironbank/oneuptime/ingress:19.0.0
+    runner: registry1.dso.mil/ironbank/oneuptime/runner:19.0.0
+    probe: registry1.dso.mil/ironbank/oneuptime/probe:19.0.0
     postgres: registry1.dso.mil/ironbank/opensource/postgres/postgresql:17.11
     # The newest ClickHouse on Iron Bank (looked up on 30 December 2026), and
     # older than 26.7, the oldest OneUptime supports. Where you may run an image
