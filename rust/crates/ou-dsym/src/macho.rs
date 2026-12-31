@@ -255,8 +255,7 @@ fn read_universal_file(
 
     let mut files = Vec::new();
     let mut slice_ranges: Vec<(u64, u64)> = Vec::with_capacity(count);
-    let mut total_symbol_bytes: usize = 0;
-    const MAX_UNIVERSAL_SYMBOL_BYTES: usize = 64 * 1024 * 1024;
+    let mut name_bytes: u64 = 0;
     for index in 0..count {
         let entry = (FAT_HEADER_SIZE + index * entry_size) as u64;
         let architecture =
@@ -300,15 +299,11 @@ fn read_universal_file(
             whole: "its slice",
         };
         if let Some(parsed) = read_slice(&slice, binary_name)? {
-            let slice_sym_bytes: usize = parsed
-                .symbols
-                .iter()
-                .map(|s| s.name.len().saturating_add(24))
-                .sum();
-            total_symbol_bytes = total_symbol_bytes.saturating_add(slice_sym_bytes);
-            if total_symbol_bytes > MAX_UNIVERSAL_SYMBOL_BYTES {
+            let names = parsed.symbols.iter().map(|symbol| symbol.name.len() as u64);
+            name_bytes = name_bytes.saturating_add(names.sum());
+            if name_bytes > max_decoded_name_bytes(bytes.len()) {
                 return Err(format!(
-                    "{binary_name} is corrupt: its decoded symbol names exceed the maximum allowed size."
+                    "{binary_name} is corrupt: its symbols' names add up to more than twice its size."
                 ));
             }
             files.push(parsed);
@@ -658,38 +653,46 @@ struct SymbolNames<'a, 'b> {
     slice: &'a Slice<'b>,
     strings_offset: u64,
     strings_end: u64,
+    /// How much may be read from the string table, each name once.
     budget: u64,
     bytes_read: u64,
+    bytes_given: u64,
     cache: HashMap<u32, String>,
 }
 
-/// Absolute ceiling on cumulative symbol name bytes decoded for a single Mach-O slice (64 MiB).
-const MAX_SLICE_DECODED_SYMBOL_BYTES: u64 = 64 * 1024 * 1024;
+/// How much the names of a file's symbols may take altogether, those that many symbols share
+/// counted for each of them: this, or twice the file, whichever is more. The largest apps have
+/// names of hundreds of megabytes, and a small file cannot make names without end.
+const DECODED_NAME_BYTES_OF_ANY_FILE: u64 = 64 * 1024 * 1024;
+
+fn max_decoded_name_bytes(file_bytes: usize) -> u64 {
+    (file_bytes as u64)
+        .saturating_mul(2)
+        .max(DECODED_NAME_BYTES_OF_ANY_FILE)
+}
 
 impl<'a, 'b> SymbolNames<'a, 'b> {
     fn new(slice: &'a Slice<'b>, table: SymbolTable) -> Self {
         let strings_offset = u64::from(table.strings_offset);
-        let budget = (u64::from(table.strings_size)
-            .saturating_mul(2)
-            .saturating_add(MAX_NAME_BYTES))
-        .min(MAX_SLICE_DECODED_SYMBOL_BYTES);
+        let budget = u64::from(table.strings_size) * 2 + MAX_NAME_BYTES;
         Self {
             slice,
             strings_offset,
             strings_end: strings_offset + u64::from(table.strings_size),
             budget,
             bytes_read: 0,
+            bytes_given: 0,
             cache: HashMap::new(),
         }
     }
 
     fn read(&mut self, string_index: u32) -> Result<String, String> {
         if let Some(name) = self.cache.get(&string_index) {
-            self.bytes_read = self.bytes_read.saturating_add(name.len() as u64);
-            if self.bytes_read > self.budget {
+            self.bytes_given = self.bytes_given.saturating_add(name.len() as u64);
+            if self.bytes_given > max_decoded_name_bytes(self.slice.bytes.len()) {
                 return Err(self
                     .slice
-                    .corrupt("its symbols' names add up to more than twice its string table"));
+                    .corrupt("its symbols share names that add up to more than twice its size"));
             }
             return Ok(name.clone());
         }
