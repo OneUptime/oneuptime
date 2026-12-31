@@ -63,6 +63,12 @@ const VISITOR_WIDE_NAMES: Record<string, string> = {
     "the visitor's light or dark pick on pages that follow their device (StatusPageTheme)",
   STATUS_PAGE_LOGIN_CODE_STORAGE_KEY:
     "the single sign-on code the page's first script hands the app, in this tab's session storage, taken at once",
+  PUBLIC_DASHBOARD_LOGIN_CODE_STORAGE_KEY:
+    "the single sign-on code the public dashboard's first script hands the app, in this tab's session storage, taken at once",
+  PENDING_HEAD_LINK_STORAGE_KEY:
+    "the form follow-up link the status page's first script stashes from the address bar in this tab's session storage, taken at once",
+  statusPageRequestDeepLinkKey:
+    "only read or removed while scanning or scrubbing every page-scoped oneuptime-status-page-request:<statusPageId> entry in this tab before custom code runs",
   MASTER_PASSWORD_VALIDATED_STORAGE_KEY:
     "only removed: the one name every page shared before names ended in the page's id",
 };

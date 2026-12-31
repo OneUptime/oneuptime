@@ -1,5 +1,11 @@
 import API from "./API";
 import { STATUS_PAGE_API_URL } from "./Config";
+import {
+  clearAllStatusPageRequestDeepLinks,
+  getDeepLinkStorageKey,
+  hasPendingStatusPageRequestFollowUp,
+  PENDING_HEAD_LINK_STORAGE_KEY,
+} from "./StatusPageRequestLinkStorage";
 import HTTPResponse from "Common/Types/API/HTTPResponse";
 import URL from "Common/Types/API/URL";
 import {
@@ -42,12 +48,9 @@ export interface StatusPageRequestDeepLink {
   access: PublicFormRequestAccess;
 }
 
-const DEEP_LINK_STORAGE_PREFIX: string = "oneuptime-status-page-request:";
-
-const getDeepLinkStorageKey: (statusPageId: string) => string = (
-  statusPageId: string,
-): string => {
-  return `${DEEP_LINK_STORAGE_PREFIX}${statusPageId}`;
+export {
+  clearAllStatusPageRequestDeepLinks,
+  hasPendingStatusPageRequestFollowUp,
 };
 
 const isPlainObject: (value: unknown) => value is Record<string, unknown> = (
@@ -163,6 +166,39 @@ export const takeStatusPageRequestDeepLink: (
   if (fromUrl) {
     keepStatusPageRequestDeepLink(statusPageId, fromUrl);
     return fromUrl;
+  }
+
+  try {
+    const pendingRaw: string | null = window.sessionStorage.getItem(
+      PENDING_HEAD_LINK_STORAGE_KEY,
+    );
+    if (pendingRaw) {
+      window.sessionStorage.removeItem(PENDING_HEAD_LINK_STORAGE_KEY);
+      const pending: unknown = JSON.parse(pendingRaw);
+      if (isPlainObject(pending)) {
+        const formId: unknown = pending["formId"];
+        const followUp: unknown = pending["followUp"];
+        const request: unknown = pending["request"];
+        let fromHead: StatusPageRequestDeepLink | null = null;
+        if (typeof formId === "string" && typeof followUp === "string") {
+          fromHead = parseDeepLink({
+            formId: formId,
+            access: { credential: followUp },
+          });
+        } else if (typeof formId === "string" && typeof request === "string") {
+          fromHead = parseDeepLink({
+            formId: formId,
+            access: { submissionId: request },
+          });
+        }
+        if (fromHead) {
+          keepStatusPageRequestDeepLink(statusPageId, fromHead);
+          return fromHead;
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed stashed link.
   }
 
   try {

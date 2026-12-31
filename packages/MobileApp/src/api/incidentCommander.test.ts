@@ -3,6 +3,7 @@ import apiClient from "./client";
 import {
   createIncident,
   DEFAULT_PROJECT_DECLARE_INCIDENT_SETTINGS,
+  fetchIncidentVideoCalls,
   fetchProjectDeclareIncidentSettings,
   fetchProjectOnCallPolicies,
   INCIDENT_DECLARED_BY_HAND_KEY,
@@ -256,6 +257,31 @@ describe("incidentCommander API", () => {
       expect(isForbiddenError(makeAxiosError(500))).toBe(false);
       expect(isForbiddenError(new Error("Forbidden"))).toBe(false);
       expect(isForbiddenError(null)).toBe(false);
+    });
+  });
+
+  describe("fetchIncidentVideoCalls", () => {
+    test("drops non-http(s) and whitespace-bearing joinUrls before returning video calls", async () => {
+      postSpy().mockResolvedValue({
+        data: {
+          data: [
+            { _id: "ok-https", joinUrl: "https://meet.example.com/abc" },
+            { _id: "ok-http", joinUrl: "http://meet.internal/room" },
+            { _id: "bad-tel", joinUrl: "tel:+15551234567" },
+            { _id: "bad-intent", joinUrl: "intent://evil/#Intent;end" },
+            { _id: "bad-js", joinUrl: "javascript:alert(1)" },
+            { _id: "bad-space", joinUrl: "https://meet.example.com/a b" },
+          ],
+        },
+      } as never);
+
+      const calls: Array<{ _id: string; joinUrl: string }> =
+        await fetchIncidentVideoCalls("proj-1", "inc-1");
+      expect(
+        calls.map((c: { _id: string }): string => {
+          return c._id;
+        }),
+      ).toEqual(["ok-https", "ok-http"]);
     });
   });
 });

@@ -105,12 +105,45 @@
           handoffWindow.__ONEUPTIME_STATUS_PAGE_LOGIN_HANDOFF_PENDING__ =
             Boolean(loginCode);
 
+          var followUp = currentUrl.searchParams.get("followUp");
+          var formIdParam = currentUrl.searchParams.get("formId");
+          var requestParam = currentUrl.searchParams.get("request");
+          if (followUp !== null || requestParam !== null) {
+            if (followUp !== null) {
+              handoffWindow.__ONEUPTIME_STATUS_PAGE_FOLLOW_UP_ACTIVE__ = true;
+            }
+            if (formIdParam && (followUp !== null || requestParam !== null)) {
+              try {
+                handoffWindow.sessionStorage.setItem(
+                  "oneuptime-status-page-pending-request-link",
+                  JSON.stringify({
+                    formId: formIdParam,
+                    followUp: followUp,
+                    request: requestParam,
+                  }),
+                );
+              } catch (_pendingLinkError) {
+                // Storage blocked; keep the flag set so custom code stays off.
+              }
+            }
+          }
+
           if (
             currentUrl.searchParams.has("loginCode") ||
-            currentUrl.searchParams.has("token")
+            currentUrl.searchParams.has("token") ||
+            currentUrl.searchParams.has("followUp") ||
+            currentUrl.searchParams.has("request")
           ) {
             currentUrl.searchParams.delete("loginCode");
             currentUrl.searchParams.delete("token");
+            if (
+              currentUrl.searchParams.has("followUp") ||
+              currentUrl.searchParams.has("request")
+            ) {
+              currentUrl.searchParams.delete("formId");
+              currentUrl.searchParams.delete("followUp");
+              currentUrl.searchParams.delete("request");
+            }
             var queryString = currentUrl.searchParams.toString();
             handoffWindow.history.replaceState(
               handoffWindow.history.state,

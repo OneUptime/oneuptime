@@ -99,6 +99,37 @@
         }
       })(window);
     </script>
+    <%- include('../../../../Common/Views/Partials/SensitiveUrlToken') -%>
+    <script>
+      (function (handoffWindow) {
+        var storageKey = "oneuptime-public-dashboard-login-code";
+        try {
+          var currentUrl = new URL(handoffWindow.location.href);
+          var loginCode = currentUrl.searchParams.get("loginCode");
+          if (loginCode) {
+            try {
+              handoffWindow.sessionStorage.setItem(storageKey, loginCode);
+            } catch (_storageError) {
+              handoffWindow.__ONEUPTIME_PUBLIC_DASHBOARD_LOGIN_CODE__ =
+                loginCode;
+            }
+          }
+          if (currentUrl.searchParams.has("loginCode")) {
+            currentUrl.searchParams.delete("loginCode");
+            var queryString = currentUrl.searchParams.toString();
+            handoffWindow.history.replaceState(
+              handoffWindow.history.state,
+              "",
+              currentUrl.pathname +
+                (queryString ? "?" + queryString : "") +
+                currentUrl.hash,
+            );
+          }
+        } catch (_handoffError) {
+          // Fail closed: the application will show the normal login flow.
+        }
+      })(window);
+    </script>
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta http-equiv="X-UA-Compatible" content="IE=edge" />
     <meta charSet='utf-8' />

@@ -891,6 +891,7 @@ export async function fetchIncidentVideoCalls(
       return [];
     }
 
+    const SAFE_VIDEO_CALL_URL_PATTERN: RegExp = /^https?:\/\/[!-~]+$/i;
     const calls: IncidentVideoCallItem[] = [];
     for (const raw of rawRows) {
       if (!raw || typeof raw !== "object") {
@@ -899,7 +900,7 @@ export async function fetchIncidentVideoCalls(
       const row: Record<string, unknown> = raw as Record<string, unknown>;
       const id: string = toPlainText(row["_id"]);
       const joinUrl: string = toPlainText(row["joinUrl"]).trim();
-      if (!id || !joinUrl) {
+      if (!id || !joinUrl || !SAFE_VIDEO_CALL_URL_PATTERN.test(joinUrl)) {
         continue;
       }
       calls.push({
