@@ -5831,7 +5831,8 @@ test.describe("one AI card: the investigation and the conversation", () => {
         subjectId: INCIDENT_ID,
         content:
           "What is the most likely root cause of this incident? Investigate it and cite the evidence.",
-        permissionMode: "AutoRun",
+        // Nobody has chosen a mode: it asks before it changes anything.
+        permissionMode: "AskForApproval",
         // The language the Dashboard is read in (#7247).
         language: "en",
         /*
@@ -6560,9 +6561,9 @@ test.describe("one AI card: the investigation and the conversation", () => {
         "placeholder",
         "Ask about this incident, or ask OneUptime AI to act…",
       );
-      await expect(modePicker(page)).toHaveText("Auto-run");
+      await expect(modePicker(page)).toHaveText("Ask to act");
       await expect(modeCaption(page)).toHaveText(
-        "Acts on clear requests right away, within your permissions.",
+        "Asks for approval before it changes anything.",
       );
 
       // One row under the text: the picker, its caption, then Send at the end.
@@ -6723,7 +6724,7 @@ test.describe("one AI card: the investigation and the conversation", () => {
         await expect(menu.getByRole("menuitemradio")).toHaveCount(3);
         await expect(
           menu.getByRole("menuitemradio", { checked: true }),
-        ).toContainText("Auto-run");
+        ).toContainText("Ask to act");
 
         await page.keyboard.press("Escape");
         await expect(menu).toHaveCount(0);

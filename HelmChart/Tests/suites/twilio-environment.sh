@@ -85,9 +85,7 @@ ACCOUNT_SETTINGS=(
 # rather than quietly given -- or quietly denied -- the account.
 EXPECTED_WORKLOADS=(
     Deployment@oneuptime-app
-    Deployment@oneuptime-home
     Deployment@oneuptime-telemetry-writer
-    Deployment@oneuptime-test-server
     Deployment@oneuptime-worker
     Job@oneuptime-migrate-1
 )
