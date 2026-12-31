@@ -6,6 +6,7 @@ use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::member_set_up::{accepted_invitations_on, verified_address_on};
 use ou_db_pg::announce_update;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::settling_credentials::{is_settling, TOTP_SECRETS_MIGRATION};
 
 /// How many backup codes the account `$1` has left.
 const COUNT_UNUSED_BACKUP_CODES: &str = r#"SELECT count(*) FROM "UserTwoFactorBackupCode"
@@ -1106,11 +1107,21 @@ impl IdentityStore for PgIdentityStore {
                 "An authenticator's IDs must be UUIDs.".to_string(),
             ));
         };
-        let encrypted_secret = self.encrypt(&authenticator.secret);
-        let encrypted_otp_url = if authenticator.is_verified || authenticator.otp_url.is_empty() {
+        let is_settling = is_settling(&self.pool, TOTP_SECRETS_MIGRATION)
+            .await
+            .map_err(failed)?;
+        let stored = |value: &str| {
+            if is_settling {
+                value.to_owned()
+            } else {
+                self.encrypt(value)
+            }
+        };
+        let stored_secret = stored(&authenticator.secret);
+        let stored_otp_url = if authenticator.is_verified || authenticator.otp_url.is_empty() {
             String::new()
         } else {
-            self.encrypt(&authenticator.otp_url)
+            stored(&authenticator.otp_url)
         };
         sqlx::query(
             r#"INSERT INTO "UserTotpAuth" ("_id", "userId", "name", "twoFactorSecret",
@@ -1125,8 +1136,8 @@ impl IdentityStore for PgIdentityStore {
         .bind(id)
         .bind(user)
         .bind(&authenticator.name)
-        .bind(&encrypted_secret)
-        .bind(&encrypted_otp_url)
+        .bind(&stored_secret)
+        .bind(&stored_otp_url)
         .bind(authenticator.is_verified)
         .bind(SYSTEM_ACTOR)
         .execute(&self.pool)

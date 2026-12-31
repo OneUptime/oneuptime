@@ -82,6 +82,10 @@ pub const MOBILE_SSO_SEALING_KEY_LABEL: &str = "oneuptime-mobile-sso-sealing-key
 pub const MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE: &str =
     "This sign-in has expired or was already used. Sign in with single sign-on again in the app.";
 
+/// Said when a mobile SSO sign-in names no flow: an app from before flows asked for it.
+pub const MOBILE_SSO_APP_TOO_OLD_MESSAGE: &str =
+    "This version of the OneUptime app can no longer sign in with single sign-on. Update the app, and sign in again.";
+
 /// Mobile SSO hand-off error code when a flow expired or was already consumed.
 pub const MOBILE_SSO_HAND_OFF_EXPIRED_ERROR: &str = "sso_mobile_sign_in_expired";
 

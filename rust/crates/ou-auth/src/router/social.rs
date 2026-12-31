@@ -800,7 +800,7 @@ pub(super) async fn respond_to_mobile_sso_success(
     let Some(fid) = flow_id.filter(|id| !id.is_empty()) else {
         return found(&MobileSsoHandOff::build_error_url(
             MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
-            Some(MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE),
+            Some(crate::oidc::MOBILE_SSO_APP_TOO_OLD_MESSAGE),
         ));
     };
     let callback_url = match MobileSsoHandOff::take_flow(state.challenges.as_ref(), fid).await {
