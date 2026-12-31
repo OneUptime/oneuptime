@@ -7,7 +7,6 @@ import TableAccessControl from "../../Types/Database/AccessControl/TableAccessCo
 import AllowUserQueryWithoutTenant from "../../Types/Database/AllowUserQueryWithoutTenant";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import CurrentUserCanAccessRecordBy from "../../Types/Database/CurrentUserCanAccessRecordBy";
-import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
 import TableColumnType from "../../Types/Database/TableColumnType";
 import TableMetadata from "../../Types/Database/TableMetadata";
@@ -48,9 +47,6 @@ import Permission from "../../Types/Permission";
  * A user who could POST their own code has turned a stolen password into a
  * permanent second factor of their own devising.
  */
-@EnableDocumentation({
-  isMasterAdminApiDocs: true,
-})
 @AllowAccessIfSubscriptionIsUnpaid()
 @TableAccessControl({
   /*

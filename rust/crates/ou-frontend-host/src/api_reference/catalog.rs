@@ -75,7 +75,6 @@ pub const MASTER_ADMIN_API_TABLES: &[&str] = &[
     "Project",
     "User",
     "UserTotpAuth",
-    "UserTwoFactorBackupCode",
     "UserWebAuthn",
 ];
 
