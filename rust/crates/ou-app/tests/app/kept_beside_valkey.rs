@@ -38,13 +38,20 @@ pub async fn valkey_itself(number: u8) -> TestResult<ValkeyCacheBackend> {
     Ok(ValkeyCacheBackend::connect(url.as_str()).await?)
 }
 
-/// The number of a database of the test's Valkey that no other run of these tests has now.
+/// The number of a database of the test's Valkey that no other run of these tests has now. It is
+/// empty: a run that failed leaves there what it wrote, the mark of its copy too, with which the
+/// next one would take that Valkey for an older one and nothing of it over.
 pub async fn database_of_its_own() -> TestResult<u8> {
     for number in 4..=8 {
         let valkey = valkey_itself(number).await?;
         let taken = "a-test-of-the-app-has-this-database";
         let is_free = valkey.set_if_absent(taken, "1".to_string(), LIMIT * 4);
         if is_free.await? {
+            for key in valkey.keys_starting_with("").await? {
+                if key != taken {
+                    valkey.delete(&key).await?;
+                }
+            }
             return Ok(number);
         }
     }
