@@ -76,7 +76,7 @@ export const UserTwoFactorBackupCodeDescriptor: DatabaseModelDescriptor<
   hasTimeOrderedIds: false,
   isOperationalResource: false,
   requiresEnterprise: false,
-  enableDocumentation: true,
+  enableDocumentation: false,
   enableMcp: false,
   enableAuditLog: false,
   enableWorkflow: { create: false, read: false, update: false, delete: false },
