@@ -1480,10 +1480,12 @@ describe("agents/StorageArrayAgent/troubleshoot.sh for a PowerStore", () => {
     expect(probes[0]).toContain(
       "http://powerstore-exporter:9010/metrics/ps-prod-01.example.com/cluster",
     );
-    // No credential: Dell's exporter holds it.
+    // No credential: Dell's exporter holds it. All that a container reads on
+    // stdin is the ingestion key, for the script's own call to OneUptime.
     expect(probes[0]).not.toContain("-H");
     expect(probes[0]).not.toContain(" -i ");
-    expect(run.stdin).toBe("");
+    expect(run.stdin).toBe(`x-oneuptime-token: ${INGESTION_KEY}\n`);
+    expect(run.docker).not.toContain(INGESTION_KEY);
     expect(run.output).not.toContain(POWERSTORE_ENV.POWERSTORE_PASSWORD);
     expect(run.docker).not.toContain(POWERSTORE_ENV.POWERSTORE_PASSWORD);
     expect(run.output).toContain(
