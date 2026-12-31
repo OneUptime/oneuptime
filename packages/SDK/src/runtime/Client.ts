@@ -145,6 +145,16 @@ type RuntimeUrlConstructor = new (input: string) => ParsedRuntimeUrl;
 
 const HTTP_ORIGIN_PATTERN: RegExp = /^(https?):\/\/([^/?#@\s\\]+)(?:\/|$)/i;
 
+function hasControlChar(value: string): boolean {
+  for (let i: number = 0; i < value.length; i++) {
+    const code: number = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function parseHttpOrigin(rawUrl: string, errorLabel: string): string {
   const GlobalUrl: RuntimeUrlConstructor | undefined = (
     globalThis as { URL?: RuntimeUrlConstructor | undefined }
@@ -165,21 +175,20 @@ function parseHttpOrigin(rawUrl: string, errorLabel: string): string {
   }
 
   const match: RegExpExecArray | null = HTTP_ORIGIN_PATTERN.exec(rawUrl);
-  if (!match || !match[1] || !match[2]) {
+  if (!match) {
     throw new OneUptimeSdkError(`Invalid ${errorLabel}: ${rawUrl}`);
   }
-  return `${match[1].toLowerCase()}://${match[2].toLowerCase()}`;
+  return `${match[1]!.toLowerCase()}://${match[2]!.toLowerCase()}`;
 }
 
 export class OneUptimeClient {
   private readonly url: string;
-  private readonly origin: string;
   private readonly options: ClientOptions;
   private readonly registry: ModelRegistry;
 
   public constructor(options: ClientOptions) {
     const trimmed: string = options.url.replace(TRAILING_SLASHES, "");
-    this.origin = parseHttpOrigin(trimmed, "OneUptime client URL");
+    parseHttpOrigin(trimmed, "OneUptime client URL");
     this.url = trimmed;
     this.options = options;
     this.registry = createModelRegistry(options.models || []);
@@ -253,7 +262,8 @@ export class OneUptimeClient {
     if (
       !request.path.startsWith("/") ||
       request.path.startsWith("//") ||
-      request.path.startsWith("/\\")
+      request.path.startsWith("/\\") ||
+      hasControlChar(request.path)
     ) {
       throw new OneUptimeSdkError(
         `Request path must start with a single '/': ${request.path}`,
@@ -261,12 +271,6 @@ export class OneUptimeClient {
     }
 
     const targetUrl: string = `${this.url}${request.path}${queryString(request.params || {})}`;
-    const targetOrigin: string = parseHttpOrigin(targetUrl, "request URL");
-    if (targetOrigin !== this.origin) {
-      throw new OneUptimeSdkError(
-        `Request path resolved outside the configured OneUptime origin: ${request.path}`,
-      );
-    }
 
     const response: FetchResponse = await fetchFunction(
       targetUrl,

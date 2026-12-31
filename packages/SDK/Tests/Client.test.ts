@@ -612,6 +612,30 @@ describe("OneUptimeClient.request", () => {
       client.request({ method: "GET", path: "/\\attacker.example/steal" }),
     ).rejects.toThrow(OneUptimeSdkError);
 
+    await expect(
+      client.request({ method: "GET", path: "/\t/attacker.example/steal" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    await expect(
+      client.request({ method: "GET", path: "/api/\u007f" }),
+    ).rejects.toThrow(OneUptimeSdkError);
+
+    const savedUrl: unknown = (globalThis as { URL?: unknown }).URL;
+    try {
+      (globalThis as { URL?: unknown }).URL = undefined;
+      expect(() => {
+        return new OneUptimeClient({ url: URL, fetch: fetch });
+      }).not.toThrow();
+      expect(() => {
+        return new OneUptimeClient({
+          url: "javascript:alert(1)",
+          fetch: fetch,
+        });
+      }).toThrow(OneUptimeSdkError);
+    } finally {
+      (globalThis as { URL?: unknown }).URL = savedUrl;
+    }
+
     const model: ModelClient<
       Incident,
       keyof typeof IncidentDescriptor.columns & string,

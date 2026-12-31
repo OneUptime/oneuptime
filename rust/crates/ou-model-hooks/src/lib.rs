@@ -629,6 +629,10 @@ pub fn register_model_hooks(
         )?;
     }
     registry.register(
+        "AcmeChallenge",
+        Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(true)),
+    )?;
+    registry.register(
         "EmailVerificationToken",
         Arc::new(account_writes::ServerOnlyAccountTokenHooks::new(true)),
     )?;
@@ -902,6 +906,7 @@ mod tests {
         );
         tables.extend(ACTIVATION_MILESTONE_HOOK_TABLES);
         tables.extend([
+            "AcmeChallenge",
             "DatabaseServer",
             "DatabaseServerEndpoint",
             "EmailVerificationToken",
