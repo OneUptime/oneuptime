@@ -122,7 +122,32 @@ const FENCE_OPEN_BEFORE: RegExp = /^\s*```\s*([\w-]*)\s*$/;
 const LIST_ITEM_BEFORE: RegExp = /^(\s*)([-*+]|\d+\.)\s+(.*)$/;
 const LIST_ITEM_OR_EMPTY_BEFORE: RegExp = /^(\s*)([-*+]|\d+\.)(?:\s+(.*)|\s*)$/;
 const TASK_ITEM_BEFORE: RegExp = /^\[([ xX])\]\s+(.*)$/;
-const ALLOWED_TAG_BEFORE: RegExp = /<\/?(?:u|sub|sup|kbd|br)(?:\s[^>]*)?\/?>/gi;
+const ALLOWED_TAGS: Array<string> = ["u", "sub", "sup", "kbd", "br"];
+
+/*
+ * The text with each allowed tag that has no attributes in brackets, read a
+ * "<" at a time. One with attributes stays text: they could hold a handler.
+ */
+function withPlainTagsMarked(text: string): string {
+  const [before, ...afterEach]: Array<string> = text.split("<");
+
+  return (
+    before! +
+    afterEach
+      .map((after: string): string => {
+        const end: number = after.indexOf(">");
+        let name: string = after.slice(0, Math.max(end, 0)).toLowerCase();
+
+        name = name.startsWith("/") ? name.slice(1) : name;
+        name = name.endsWith("/") ? name.slice(0, -1) : name;
+
+        return end >= 0 && ALLOWED_TAGS.includes(name.trimEnd())
+          ? `[<${after.slice(0, end + 1)}]${after.slice(end + 1)}`
+          : `<${after}`;
+      })
+      .join("")
+  );
+}
 const BOLD_ITALIC_BEFORE: RegExp = /\*\*\*(?=\S)([\s\S]*?\S)\*\*\*/g;
 const SOURCE_LIST_ITEM_BEFORE: RegExp =
   /^([ \t]*)([-*+]|\d{1,9}[.)])([ \t]+|$)(.*)$/;
@@ -260,7 +285,7 @@ describe("each rewritten pattern matches what the pattern it replaced matched", 
     },
   );
 
-  test("RE_ALLOWED_TAG_OR_UNCLOSED stashes the tags the old pattern found, and only those", () => {
+  test("RE_ALLOWED_TAG_OR_UNCLOSED stashes each allowed tag without attributes, and only those", () => {
     const now: RegExp = namedPattern(
       CONVERTERS_FILE,
       "RE_ALLOWED_TAG_OR_UNCLOSED",
@@ -291,12 +316,7 @@ describe("each rewritten pattern matches what the pattern it replaced matched", 
       ],
       16,
     )) {
-      const expected: string = text.replace(
-        ALLOWED_TAG_BEFORE,
-        (tag: string): string => {
-          return `[${tag}]`;
-        },
-      );
+      const expected: string = withPlainTagsMarked(text);
 
       if (expected !== text) {
         replaced++;
