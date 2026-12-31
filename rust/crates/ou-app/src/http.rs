@@ -13,7 +13,7 @@ use std::sync::Arc;
 use axum::extract::{DefaultBodyLimit, Request, State};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_LENGTH, CONTENT_SECURITY_POLICY, CONTENT_TYPE, EXPIRES, PRAGMA,
-    REFERRER_POLICY, RETRY_AFTER, STRICT_TRANSPORT_SECURITY, X_CONTENT_TYPE_OPTIONS,
+    REFERRER_POLICY, RETRY_AFTER, STRICT_TRANSPORT_SECURITY, UPGRADE, X_CONTENT_TYPE_OPTIONS,
     X_FRAME_OPTIONS,
 };
 use axum::http::uri::PathAndQuery;
@@ -64,6 +64,9 @@ pub struct HttpSettings {
     /// The installation's own host name, when it is served over HTTPS and
     /// is a name a browser may be pinned to; and the `max-age` it is pinned for.
     pub hsts: Option<(String, u64)>,
+    /// The installation's own host name (`HOST`): a page there is ours, whatever `Host` a proxy
+    /// in front writes.
+    pub host: Option<String>,
 }
 
 impl HttpSettings {
@@ -79,6 +82,7 @@ impl HttpSettings {
             body_limit: ordinary.bytes,
             body_limit_json_values: ordinary.values,
             hsts,
+            host: hostname_of(&config.host),
         }
     }
 
@@ -192,7 +196,10 @@ pub fn wrap(router: Router, settings: &HttpSettings) -> Router {
     let settings = Arc::new(settings.clone());
     let router = refusals::are_said_in_words(whole_numbers::are_read_by(router));
     let inner = router
-        .layer(middleware::from_fn(cookie_csrf_guard))
+        .layer(middleware::from_fn_with_state(
+            Arc::clone(&settings),
+            cookie_csrf_guard,
+        ))
         .layer(middleware::from_fn_with_state(bodies, request_body_limit))
         .layer(middleware::from_fn(no_store_by_default))
         .layer(middleware::from_fn_with_state(settings, default_headers))
@@ -1101,28 +1108,43 @@ async fn cors(request: Request, next: Next) -> Response {
     CorsConfig::default().handle(request, next).await
 }
 
-/// Blocks cross-origin and same-site sibling-subdomain CSRF on cookie-authenticated
-/// state-changing requests across all mounted API and admin routers, while exempting
-/// external cross-origin callbacks (SAML ACS/SLO, OIDC callbacks, third-party webhooks,
-/// ingest endpoints, and public status-page/form submissions).
-async fn cookie_csrf_guard(request: Request, next: Next) -> Response {
-    if matches!(
+/// Whether `request` opens a WebSocket. That is a GET which browsers sign with their cookies and
+/// send for the page of any site, without asking the server first.
+fn opens_a_web_socket(request: &Request) -> bool {
+    request
+        .headers()
+        .get(UPGRADE)
+        .and_then(|value| value.to_str().ok())
+        .is_some_and(|value| {
+            value
+                .split(',')
+                .any(|protocol| protocol.trim().eq_ignore_ascii_case("websocket"))
+        })
+}
+
+/// Refuses what a page of another site has a browser do with the cookies of the person who is
+/// signed in there: every request that changes something, and every WebSocket, on every route
+/// behind [`wrap`]. What other sites do send (SAML and OIDC sign-ins, webhooks, telemetry, forms
+/// and subscriptions of status pages) and what carries a key of its own is let through.
+async fn cookie_csrf_guard(
+    State(settings): State<Arc<HttpSettings>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    let only_reads = matches!(
         *request.method(),
         Method::GET | Method::HEAD | Method::OPTIONS
-    ) {
-        return next.run(request).await;
-    }
-    let path = request.uri().path();
-    if SameOriginRequest::is_cross_origin_post_exempt(path) {
+    ) && !opens_a_web_socket(&request);
+    if only_reads || SameOriginRequest::is_cross_origin_post_exempt(request.uri().path()) {
         return next.run(request).await;
     }
     let headers = request.headers();
-    if !SameOriginRequest::is_cookie_authenticated_browser_request(headers) {
-        return next.run(request).await;
-    }
-    let host = SameOriginRequest::request_hostname(headers, request.uri());
-    if SameOriginRequest::is_foreign_page_request_to_host(headers, host.as_deref())
-        || SameOriginRequest::is_same_site_scheme_downgrade(headers)
+    if SameOriginRequest::is_cookie_authenticated_browser_request(headers)
+        && SameOriginRequest::is_sent_for_another_site(
+            headers,
+            request.uri(),
+            settings.host.as_deref(),
+        )
     {
         let err = build_error_response(
             ExceptionCode::NotAuthorizedException,
@@ -1318,6 +1340,7 @@ mod tests {
             body_limit: DEFAULT_REQUEST_BODY_BYTES,
             body_limit_json_values: DEFAULT_REQUEST_BODY_JSON_VALUES,
             hsts: None,
+            host: Some("oneuptime.example.com".to_string()),
         }
     }
 
@@ -2130,6 +2153,142 @@ mod tests {
                 json!({ "uri": expected_uri, "body": r#"{"ping":1}"# }),
                 "{sent_uri}"
             );
+        }
+        Ok(())
+    }
+
+    /// What a signed-in person's browser may do with its cookies: all that OneUptime's own pages ask
+    /// of it, behind any proxy, and nothing that changes something, or listens, for another site's.
+    #[tokio::test]
+    async fn the_cookies_of_who_is_signed_in_work_for_our_own_pages_alone() -> TestResult {
+        async fn echo(Json(body): Json<Value>) -> Json<Value> {
+            Json(body)
+        }
+        let routes = Router::new()
+            .route("/api/incident/get-list", post(echo))
+            .route(
+                "/api/user-notification-log-timeline/acknowledge/{id}",
+                post(echo),
+            )
+            .route(
+                "/realtime/socket",
+                axum::routing::get(|| async { "listening" }),
+            );
+        let app = wrap(routes, &default_settings());
+
+        const LIST: &str = "POST /api/incident/get-list";
+        const ACKNOWLEDGE: &str = "POST /api/user-notification-log-timeline/acknowledge/1";
+        const LISTEN: &str = "GET /realtime/socket";
+        const FORM: (&str, &str) = ("content-type", "application/x-www-form-urlencoded");
+        const JSON: (&str, &str) = ("content-type", "application/json");
+        const SIGNED_IN: (&str, &str) = ("cookie", "theme=dark; user-token=a.session.token");
+        const OURS: (&str, &str) = ("sec-fetch-site", "same-origin");
+        const SIBLING: (&str, &str) = ("sec-fetch-site", "same-site");
+        const SOCKET: (&str, &str) = ("upgrade", "websocket");
+        let cases: [(&str, &str, &[(&str, &str)], StatusCode); 12] = [
+            (
+                "our page behind a proxy that writes its own Host",
+                LIST,
+                &[JSON, SIGNED_IN, OURS, ("host", "localhost")],
+                StatusCode::OK,
+            ),
+            (
+                "our page over plain HTTP behind such a proxy, where browsers say nothing",
+                LIST,
+                &[
+                    JSON,
+                    SIGNED_IN,
+                    ("host", "backend.internal"),
+                    ("origin", "http://oneuptime.example.com"),
+                ],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's page",
+                LIST,
+                &[JSON, SIGNED_IN, SIBLING],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a sibling site's page, with nobody signed in",
+                LIST,
+                &[JSON, SIBLING],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's page with a key of its own",
+                LIST,
+                &[JSON, SIGNED_IN, SIBLING, ("apikey", "a-key")],
+                StatusCode::OK,
+            ),
+            (
+                "the button on the page behind an email's link, which hides where it is",
+                ACKNOWLEDGE,
+                &[FORM, SIGNED_IN, OURS, ("origin", "null")],
+                StatusCode::OK,
+            ),
+            (
+                "that button over plain HTTP",
+                ACKNOWLEDGE,
+                &[FORM, SIGNED_IN, ("origin", "null")],
+                StatusCode::OK,
+            ),
+            (
+                "our page's socket",
+                LISTEN,
+                &[SOCKET, SIGNED_IN, OURS, ("host", "localhost")],
+                StatusCode::OK,
+            ),
+            (
+                "a sibling site's socket",
+                LISTEN,
+                &[SOCKET, SIGNED_IN, SIBLING],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a sibling site's socket, in a browser that does not say so",
+                LISTEN,
+                &[
+                    ("upgrade", "h2c, WebSocket"),
+                    SIGNED_IN,
+                    ("origin", "https://status.example.com"),
+                ],
+                StatusCode::FORBIDDEN,
+            ),
+            (
+                "a sibling site's socket, with nobody signed in",
+                LISTEN,
+                &[SOCKET, SIBLING],
+                StatusCode::OK,
+            ),
+            (
+                "a link on a sibling site",
+                LISTEN,
+                &[SIGNED_IN, SIBLING],
+                StatusCode::OK,
+            ),
+        ];
+
+        for (what, asked, sent, expected) in cases {
+            let (method, path) = asked.split_once(' ').ok_or("no path")?;
+            let mut request = HttpRequest::builder().method(method).uri(path);
+            if !sent.iter().any(|(name, _)| *name == "host") {
+                request = request.header("host", "oneuptime.example.com");
+            }
+            for (name, value) in sent {
+                request = request.header(*name, *value);
+            }
+            let body = if sent.contains(&FORM) {
+                Body::from("token=a.link.token")
+            } else {
+                Body::from(r#"{"token":"a.link.token"}"#)
+            };
+            let response = app.clone().oneshot(request.body(body)?).await?;
+            assert_eq!(response.status(), expected, "{what}");
+            if method == "POST" && expected == StatusCode::OK {
+                let read: Value = serde_json::from_slice(&read_body(response).await?)?;
+                assert_eq!(read, json!({ "token": "a.link.token" }), "{what}");
+            }
         }
         Ok(())
     }

@@ -2,7 +2,7 @@
 //! `security_suite.rs` does not reach.
 
 use axum::body::{to_bytes, Body, Bytes};
-use axum::http::{header, HeaderMap, HeaderValue, Request, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, Request, StatusCode, Uri};
 use axum::middleware::from_fn;
 use axum::routing::post;
 use axum::Router;
@@ -653,5 +653,214 @@ async fn a_cut_off_request_body_returns_400_with_connection_close() -> TestResul
         text.contains("The request body did not arrive in full, so this did not finish."),
         "expected cut-off message, got: {text}"
     );
+    Ok(())
+}
+
+/// A page of OneUptime works behind every proxy that people put in front of it, and a page of
+/// another site never does with the cookies of whoever is signed in.
+#[test]
+fn a_page_of_another_site_is_told_from_our_own_behind_every_kind_of_proxy() -> TestResult {
+    // The headers a browser's request arrives with, and whether it was sent for another site. The
+    // installation is set up with HOST=oneuptime.example.com.
+    let cases: [(&str, &[(&str, &str)], bool); 23] = [
+        (
+            "over HTTPS, straight or behind a proxy that keeps Host",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "https://oneuptime.example.com"),
+                ("sec-fetch-site", "same-origin"),
+                ("x-forwarded-proto", "https"),
+            ],
+            false,
+        ),
+        (
+            "over HTTPS, behind a proxy that writes its own Host, as Nginx and Apache do by default",
+            &[
+                ("host", "localhost"),
+                ("origin", "https://oneuptime.example.com"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            false,
+        ),
+        (
+            "over HTTPS, at another name than HOST, behind a proxy that writes the server's",
+            &[
+                ("host", "backend.internal:8080"),
+                ("origin", "https://monitoring.example.org"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            false,
+        ),
+        (
+            "a form on a page that hides where it is, with Referrer-Policy: no-referrer",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "null"),
+                ("sec-fetch-site", "same-origin"),
+            ],
+            false,
+        ),
+        (
+            "what a person asked for, from a bookmark or an extension",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "chrome-extension://abcdefghijklmnop"),
+                ("sec-fetch-site", "none"),
+            ],
+            false,
+        ),
+        (
+            "over plain HTTP, where browsers send no Sec-Fetch-Site",
+            &[
+                ("host", "oneuptime.example.com:8080"),
+                ("origin", "http://oneuptime.example.com:8080"),
+            ],
+            false,
+        ),
+        (
+            "over plain HTTP, by the server's address",
+            &[("host", "10.0.0.7"), ("origin", "http://10.0.0.7")],
+            false,
+        ),
+        (
+            "over plain HTTP, by its IPv6 address",
+            &[
+                ("host", "[2001:db8::7]:8080"),
+                ("origin", "http://[2001:db8::7]:8080"),
+            ],
+            false,
+        ),
+        (
+            "over plain HTTP, behind a proxy that writes its own Host",
+            &[
+                ("host", "localhost:8080"),
+                ("origin", "http://oneuptime.example.com"),
+            ],
+            false,
+        ),
+        (
+            "over plain HTTP, at a name HOST does not say, behind a proxy that writes its own Host",
+            &[
+                ("host", "127.0.0.1:8080"),
+                ("origin", "http://monitoring.lan"),
+            ],
+            false,
+        ),
+        (
+            "over plain HTTP, behind a proxy that writes the name of a container",
+            &[("host", "ingress:7849"), ("origin", "http://monitoring.lan")],
+            false,
+        ),
+        (
+            "over plain HTTP, behind a proxy that hands the name on",
+            &[
+                ("host", "backend.internal"),
+                ("x-forwarded-host", "monitoring.lan, ingress"),
+                ("origin", "http://monitoring.lan"),
+            ],
+            false,
+        ),
+        (
+            "over plain HTTP, at HOST, behind a proxy that writes the server's name",
+            &[
+                ("host", "backend.internal"),
+                ("origin", "http://oneuptime.example.com"),
+            ],
+            false,
+        ),
+        (
+            "not a browser",
+            &[("host", "oneuptime.example.com")],
+            false,
+        ),
+        (
+            "a sibling site, as the browser says",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "https://status.example.com"),
+                ("sec-fetch-site", "same-site"),
+            ],
+            true,
+        ),
+        (
+            "any other site, as the browser says",
+            &[
+                ("host", "localhost"),
+                ("origin", "https://attacker.test"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+            true,
+        ),
+        (
+            "a sibling site, in a browser that does not say",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "https://status.example.com"),
+            ],
+            true,
+        ),
+        (
+            "a sibling site, behind a proxy that hands the name on",
+            &[
+                ("host", "localhost"),
+                ("x-forwarded-host", "oneuptime.example.com"),
+                ("origin", "http://status.example.com"),
+            ],
+            true,
+        ),
+        (
+            "a sandboxed frame, in a browser that does not say",
+            &[("host", "oneuptime.example.com"), ("origin", "null")],
+            true,
+        ),
+        (
+            "our own page over plain HTTP, which somebody on the way may have written",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "http://oneuptime.example.com"),
+                ("x-forwarded-proto", "https, http"),
+            ],
+            true,
+        ),
+        (
+            "two headers, one of them ours",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("sec-fetch-site", "same-origin"),
+                ("sec-fetch-site", "cross-site"),
+            ],
+            true,
+        ),
+        (
+            "a name that only begins with ours",
+            &[
+                ("host", "oneuptime.example.com"),
+                ("origin", "https://oneuptime.example.com.attacker.test"),
+            ],
+            true,
+        ),
+        (
+            "a Host that is none",
+            &[("host", "a b"), ("origin", "https://status.example.com")],
+            true,
+        ),
+    ];
+
+    let uri = Uri::from_static("/api/incident");
+    for (what, sent, is_for_another_site) in cases {
+        let mut headers = HeaderMap::new();
+        for (name, value) in sent {
+            headers.append(HeaderName::from_bytes(name.as_bytes())?, value.parse()?);
+        }
+        assert_eq!(
+            SameOriginRequest::is_sent_for_another_site(
+                &headers,
+                &uri,
+                Some("oneuptime.example.com")
+            ),
+            is_for_another_site,
+            "{what}"
+        );
+    }
     Ok(())
 }

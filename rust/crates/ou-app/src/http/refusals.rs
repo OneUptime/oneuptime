@@ -284,6 +284,7 @@ mod tests {
             body_limit: DEFAULT_REQUEST_BODY_BYTES,
             body_limit_json_values: DEFAULT_REQUEST_BODY_JSON_VALUES,
             hsts: None,
+            host: None,
         };
         wrap(routes, &settings)
     }
