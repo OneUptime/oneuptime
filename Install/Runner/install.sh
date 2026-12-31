@@ -95,6 +95,10 @@ services:
   oneuptime-runner:
     image: oneuptime/runner:${RUNNER_IMAGE_TAG:-release}
     restart: unless-stopped
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
     env_file:
       - ./.env
     logging:

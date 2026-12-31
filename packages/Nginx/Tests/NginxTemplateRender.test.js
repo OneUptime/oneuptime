@@ -1685,11 +1685,17 @@ for (const billingEnabled of [true, false]) {
           }
         }
 
-        // A status page's custom domain, on the status-page server.
+        // A status page's custom domain, on the status-page server. With
+        // BILLING_ENABLED=true, plain-HTTP auth routes redirect to HTTPS while
+        // CNAME verification stays on plain HTTP and forwards the visitor's scheme.
+        const customDomainSchemeUri = billingEnabled
+          ? "/status-page-api/cname-verification/x"
+          : "/status-page-identity-api/login/x";
+
         for (const [claim, expected] of claims) {
           const response = await getThroughIngress(
             port,
-            "/status-page-identity-api/login/x",
+            customDomainSchemeUri,
             "status.customer.com",
             claim === undefined ? {} : { "X-Forwarded-Proto": claim },
           );
@@ -1764,11 +1770,14 @@ for (const billingEnabled of [true, false]) {
           }
         }
 
-        // A custom domain reaches the app as itself, never as HOST.
+        // A custom domain reaches the app as itself, never as HOST. When
+        // BILLING_ENABLED=true, plain-HTTP custom-domain auth/API routes
+        // redirect to https://<custom-domain> (keeping CNAME verification on
+        // plain HTTP), never adopting X-Forwarded-Host.
         for (const uri of [
           "/status-page-identity-api/login/x",
-          "/status-page-api/x",
-          "/public-dashboard-api/x",
+          "/status-page-api/overview/x",
+          "/public-dashboard-api/overview/x",
         ]) {
           const response = await getThroughIngress(
             port,
@@ -1777,9 +1786,27 @@ for (const billingEnabled of [true, false]) {
             { "X-Forwarded-Host": "oneuptime.example.com" },
           );
 
-          assert.equal(response.answer?.upstream, "app", response.body);
-          assert.equal(response.answer?.host, "status.customer.com");
+          if (billingEnabled) {
+            assert.equal(response.status, 301, response.body);
+            assert.equal(
+              response.headers.location,
+              `https://status.customer.com${uri}`,
+            );
+          } else {
+            assert.equal(response.answer?.upstream, "app", response.body);
+            assert.equal(response.answer?.host, "status.customer.com");
+          }
         }
+
+        const cnameResponse = await getThroughIngress(
+          port,
+          "/status-page-api/cname-verification/tok",
+          "status.customer.com",
+          { "X-Forwarded-Host": "oneuptime.example.com" },
+        );
+
+        assert.equal(cnameResponse.answer?.upstream, "app", cnameResponse.body);
+        assert.equal(cnameResponse.answer?.host, "status.customer.com");
       });
     },
   );

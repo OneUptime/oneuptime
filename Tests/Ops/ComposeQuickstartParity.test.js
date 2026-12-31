@@ -874,7 +874,7 @@ describe("Scripts/Install/GenerateQuickstart.js", () => {
     });
     expect(valkey.volumes).toEqual([
       "valkey:/data",
-      "server-secrets:/run/oneuptime-secrets:ro",
+      "valkey-secrets:/run/oneuptime-secrets:ro",
     ]);
     expect(valkey.healthcheck).toEqual({
       test: [

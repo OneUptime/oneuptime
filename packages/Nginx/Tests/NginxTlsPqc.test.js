@@ -163,9 +163,15 @@ test("nginx.conf logs tls_proto, tls_cipher, and tls_group ($ssl_curve) before r
   assert.match(body, /'req=\$oneuptime_request_id'$/);
 });
 
-test("default.conf.template configures http-level ssl_protocols and ssl_ecdh_curve placeholders", () => {
+test("default.conf.template configures http-level ssl_protocols, AEAD+ECDHE ssl_ciphers, and ssl_ecdh_curve", () => {
   assert.deepEqual(getDirectives(template, "ssl_protocols"), [
     "ssl_protocols ${NGINX_SSL_PROTOCOLS};",
+  ]);
+  assert.deepEqual(getDirectives(template, "ssl_ciphers"), [
+    "ssl_ciphers ECDHE-ECDSA-AES128-GCM-SHA256:ECDHE-RSA-AES128-GCM-SHA256:ECDHE-ECDSA-AES256-GCM-SHA384:ECDHE-RSA-AES256-GCM-SHA384:ECDHE-ECDSA-CHACHA20-POLY1305:ECDHE-RSA-CHACHA20-POLY1305;",
+  ]);
+  assert.deepEqual(getDirectives(template, "ssl_prefer_server_ciphers"), [
+    "ssl_prefer_server_ciphers off;",
   ]);
   assert.deepEqual(getDirectives(template, "ssl_ecdh_curve"), [
     "ssl_ecdh_curve ${NGINX_SSL_ECDH_CURVE};",
@@ -585,6 +591,7 @@ function tlsRequest({
   servername,
   ca,
   ecdhCurve,
+  ciphers,
   minVersion,
   maxVersion,
 }) {
@@ -596,6 +603,7 @@ function tlsRequest({
         servername,
         ca,
         ecdhCurve,
+        ciphers,
         minVersion,
         maxVersion,
       },
@@ -818,6 +826,29 @@ test(
       });
 
       assert.equal(tls12.protocol, "TLSv1.2");
+      assert.match(
+        tls12.cipher.name,
+        /^ECDHE-(ECDSA|RSA)-(AES(128|256)-GCM-SHA(256|384)|CHACHA20-POLY1305)$/,
+      );
+
+      // Non-AEAD / CBC / static-RSA TLS 1.2 ciphers must be rejected.
+      for (const weakCipher of [
+        "ECDHE-ECDSA-AES128-SHA",
+        "ECDHE-ECDSA-AES256-SHA384",
+        "AES256-GCM-SHA384",
+      ]) {
+        await assert.rejects(
+          tlsRequest({
+            port: tlsPort,
+            servername: host,
+            ca,
+            ciphers: weakCipher,
+            minVersion: "TLSv1.2",
+            maxVersion: "TLSv1.2",
+          }),
+          `weak TLS 1.2 cipher ${weakCipher} must be rejected`,
+        );
+      }
 
       await assert.rejects(
         tlsRequest({

@@ -182,6 +182,33 @@ const BLOCKED_CUSTOM_DOMAIN_REQUESTS = [
   ["PUT", "/api/branding/settings"],
   ["POST", "/api/branding/logo"],
   ["GET", "/api"],
+  // Control-plane BaseAPI CRUD and admin routes mounted under /api/status-page
+  // and /api/dashboard must not be reachable through /status-page-api/ or
+  // /public-dashboard-api/ on custom domains.
+  ["POST", "/status-page-api/"],
+  ["POST", "/status-page-api/get-list"],
+  ["POST", "/status-page-api/count"],
+  ["POST", "/status-page-api/get-item/00000000-0000-4000-8000-000000000001"],
+  ["PUT", "/status-page-api/00000000-0000-4000-8000-000000000001"],
+  ["DELETE", "/status-page-api/00000000-0000-4000-8000-000000000001"],
+  ["POST", "/status-page-api/listing-monitors"],
+  ["POST", "/status-page-api/test-email-report"],
+  [
+    "GET",
+    "/status-page-api/undelivered-report/00000000-0000-4000-8000-000000000001",
+  ],
+  ["POST", "/public-dashboard-api/"],
+  ["POST", "/public-dashboard-api/get-list"],
+  ["POST", "/public-dashboard-api/count"],
+  [
+    "POST",
+    "/public-dashboard-api/get-item/00000000-0000-4000-8000-000000000001",
+  ],
+  ["PUT", "/public-dashboard-api/00000000-0000-4000-8000-000000000001"],
+  ["DELETE", "/public-dashboard-api/00000000-0000-4000-8000-000000000001"],
+  ["POST", "/public-dashboard-api/home-overview"],
+  ["POST", "/public-dashboard-api/header-counts"],
+  ["POST", "/public-dashboard-api/import/convert-query-with-ai"],
   // Root-mounted Identity & control-plane mutations
   ["POST", "/signup"],
   ["POST", "/login"],
@@ -281,6 +308,13 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   // Explicit custom-domain APIs
   ["GET", "/status-page-api/overview/00000000-0000-4000-8000-000000000001"],
   ["POST", "/status-page-api/subscribe/email"],
+  [
+    "POST",
+    "/status-page-api/master-password/00000000-0000-4000-8000-000000000001",
+  ],
+  ["GET", "/status-page-api/cname-verification/tok"],
+  ["GET", "/status-page-api/custom-domain-readiness/proof"],
+  ["POST", "/status-page-api/forms/sp-id/form-id/submit"],
   ["POST", "/status-page-identity-api/login"],
   ["POST", "/status-page-identity-api/forgot-password"],
   ["POST", "/status-page-identity-api/reset-password"],
@@ -289,6 +323,8 @@ const ALLOWED_CUSTOM_DOMAIN_REQUESTS = [
   ["GET", "/status-page-oidc-api/sp-id/oidc-id"],
   ["POST", "/public-dashboard-api/private-user/login/dash-id"],
   ["GET", "/public-dashboard-api/overview/dash-id"],
+  ["POST", "/public-dashboard-api/promql-query/dash-id"],
+  ["POST", "/public-dashboard-api/resource-list/dash-id/incidents"],
   // Custom-domain Form APIs
   ["GET", "/api/form/custom-domain"],
   ["GET", "/api/form/custom-domain/sign-in-state"],
@@ -503,6 +539,11 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
           ["GET", "/dashboard"],
           ["GET", "/admin"],
           ["GET", "/sso/proj-1/sso-1"],
+          ["POST", "/status-page-api/get-list"],
+          ["POST", "/status-page-api/listing-monitors"],
+          ["POST", "/public-dashboard-api/get-list"],
+          ["POST", "/public-dashboard-api/home-overview"],
+          ["POST", "/public-dashboard-api/import/convert-query-with-ai"],
         ]) {
           const response = await sendRawHttp({
             port: instance.port,
@@ -700,6 +741,80 @@ describe("custom-domain isolation and primary internal-host alias guard (#14866)
           200,
           "HOST=localhost must keep allowing LAN-IP requests over HTTP",
         );
+      } finally {
+        if (instance) {
+          await instance.stop();
+        }
+        await upstream.stop();
+      }
+    },
+  );
+
+  test(
+    "live nginx: BILLING_ENABLED=true redirects plain-HTTP custom-domain auth and API routes to HTTPS while keeping CNAME and readiness checks on HTTP",
+    { skip: nginxSkipReason },
+    async () => {
+      const upstream = await startStubUpstream();
+      let instance;
+
+      try {
+        instance = await startNginx(
+          baseEnvironment({
+            APP_PORT: String(upstream.port),
+            HOME_PORT: String(upstream.port),
+            HOST: "oneuptime.example.com",
+            BILLING_ENABLED: "true",
+          }),
+        );
+
+        for (const [method, reqPath] of [
+          ["POST", "/status-page-identity-api/login"],
+          ["GET", "/status-page-sso-api/sp-id/sso-id"],
+          ["GET", "/status-page-oidc-api/sp-id/oidc-id"],
+          ["POST", "/status-page-api/master-password/sp-id"],
+          ["POST", "/status-page-api/forms/sp-id/form-id/submit"],
+          ["POST", "/public-dashboard-api/private-user/login/dash-id"],
+          ["GET", "/public-dashboard/dash-id"],
+        ]) {
+          const response = await sendRawHttp({
+            port: instance.port,
+            method,
+            path: reqPath,
+            host: "status.customer.test",
+          });
+
+          assert.equal(
+            response.status,
+            301,
+            `BILLING_ENABLED=true must redirect ${method} ${reqPath} to HTTPS`,
+          );
+          assert.ok(
+            response.raw
+              .toLowerCase()
+              .includes(`location: https://status.customer.test${reqPath}\r\n`),
+            `expected HTTPS Location redirect for ${reqPath}, got:\n${response.raw}`,
+          );
+        }
+
+        for (const [method, reqPath] of [
+          ["GET", "/status-page-api/cname-verification/tok-123"],
+          ["GET", "/status-page-api/custom-domain-readiness/proof-123"],
+          ["GET", "/api/form/custom-domain/cname-verification/tok-123"],
+          ["GET", "/.well-known/acme-challenge/tok-123"],
+        ]) {
+          const response = await sendRawHttp({
+            port: instance.port,
+            method,
+            path: reqPath,
+            host: "status.customer.test",
+          });
+
+          assert.equal(
+            response.status,
+            200,
+            `BILLING_ENABLED=true must keep ${method} ${reqPath} reachable over HTTP`,
+          );
+        }
       } finally {
         if (instance) {
           await instance.stop();

@@ -78,7 +78,7 @@ runs:
         cache: false
 
     - name: Install GoReleaser
-      uses: goreleaser/goreleaser-action@v6.1.0
+      uses: goreleaser/goreleaser-action@9ed2f89a662bf1735a48bc8557fd212fa902bebf # v6.1.0
       with:
         install-only: true
         version: ${{ steps.pin.outputs.goreleaser }}
