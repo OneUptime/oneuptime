@@ -246,6 +246,8 @@ impl<'a> Run<'a> {
             if !self.has_time(self.last_turn) {
                 return None;
             }
+            // Asked before it looks: one that ends meanwhile may be the one that another waits for.
+            let is_sending = !self.hands.lock().under_way.is_empty();
             let looks_again = match self.look().await {
                 Ok(Found::Next(waiting)) => {
                     let of = waiting.of;
@@ -259,7 +261,7 @@ impl<'a> Run<'a> {
                     return None;
                 }
             };
-            if !looks_again && self.hands.lock().under_way.is_empty() {
+            if !looks_again && !is_sending {
                 return None;
             }
             tokio::select! {
