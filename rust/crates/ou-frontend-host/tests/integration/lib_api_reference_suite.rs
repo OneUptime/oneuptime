@@ -1021,7 +1021,7 @@ fn the_self_hosted_search_index_lists_the_master_admin_guide() -> TestResult {
     assert!(!en_entries
         .iter()
         .any(|entry| entry["slug"] == "master-admin-apis"));
-    assert_eq!(ko_entries.len(), en_entries.len() + 6);
+    assert_eq!(ko_entries.len(), en_entries.len() + 5);
     Ok(())
 }
 

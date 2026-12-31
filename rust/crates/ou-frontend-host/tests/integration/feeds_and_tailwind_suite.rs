@@ -2145,11 +2145,18 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     .bind(status_page_id)
     .execute(&pool)
     .await?;
+    let password_version = ou_crypto::credential_version_tag(
+        SIGNING_KEY,
+        "status-page-master-password-v1",
+        &status_page_str,
+        "hashed-secret",
+    );
     let mp_jwt = sign_ordered(
         SIGNING_KEY,
         &[
             ("statusPageId", serde_json::json!(status_page_str)),
             ("type", serde_json::json!("status-page-master-password")),
+            ("pwv", serde_json::json!(password_version)),
             ("exp", serde_json::json!(exp_secs)),
         ],
     );
