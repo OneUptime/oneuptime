@@ -93,16 +93,21 @@ impl ClickHouseSession {
     }
 
     /// What to ask for after ClickHouse refused this for one of its settings, if there is
-    /// something else. A login that can only read may change every setting but `readonly`
-    /// (`readonly = 2`) or none (`readonly = 1`), and any login's profile may keep one to a range.
+    /// something else. Matches strictly anchored ClickHouse exception codes (`Code: 164.` READONLY
+    /// or `Code: 452.` SETTING_CONSTRAINT_VIOLATION) so user-supplied error text cannot spoof a
+    /// downgrade.
     fn after(mut self, refusal: &str) -> Option<Self> {
-        if refusal.contains("Cannot modify 'readonly' setting in readonly mode") {
+        let trimmed = refusal.trim_start();
+        let is_readonly_code = trimmed.starts_with("Code: 164.");
+        let is_constraint_code = trimmed.starts_with(OUT_OF_RANGE);
+        if is_readonly_code && trimmed.contains("Cannot modify 'readonly' setting in readonly mode")
+        {
             let is_another = self.readonly != 2;
             self.readonly = 2;
             return is_another.then_some(self);
         }
-        let is_of_a_limit =
-            refusal.contains("setting in readonly mode") || refusal.contains(OUT_OF_RANGE);
+        let is_of_a_limit = (is_readonly_code && trimmed.contains("setting in readonly mode"))
+            || is_constraint_code;
         let is_another = is_of_a_limit && self.has_limits;
         self.has_limits = false;
         is_another.then_some(self)
@@ -549,8 +554,35 @@ impl LiveDataSourceExecutor {
             match ensure_http_ok(source, status, &body, "ClickHouse") {
                 Ok(()) => break body,
                 Err(refusal) => {
-                    let next = session.after(&String::from_utf8_lossy(&body));
-                    session = next.ok_or(refusal)?;
+                    let candidate = session.after(&String::from_utf8_lossy(&body));
+                    let Some(next) = candidate else {
+                        return Err(refusal);
+                    };
+                    // Confirm with static `SELECT 1` that the ClickHouse login profile itself
+                    // rejected these settings (never downgrade due to user-controlled SQL errors).
+                    let (probe_status, probe_body) = self
+                        .send_pinned_with_auth(
+                            source,
+                            PinnedHttpRequest {
+                                method: Method::POST,
+                                url: &build_url_with_query(&base, "/", &params),
+                                extra_headers: &header_refs,
+                                body: Some(Bytes::from_static(b"SELECT 1")),
+                                timeout: until.saturating_duration_since(Instant::now()),
+                                include_default_auth: false,
+                                certificate_check: Self::clickhouse_certificate_check(source),
+                                most_lines: Some(2),
+                            },
+                        )
+                        .await?;
+                    if ensure_http_ok(source, probe_status, &probe_body, "ClickHouse").is_ok()
+                        || session
+                            .after(&String::from_utf8_lossy(&probe_body))
+                            .is_none()
+                    {
+                        return Err(refusal);
+                    }
+                    session = next;
                 }
             }
         };

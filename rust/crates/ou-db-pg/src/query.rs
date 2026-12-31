@@ -35,7 +35,7 @@ use uuid::Uuid;
 mod json_columns;
 mod no_such_field;
 mod values;
-mod where_clause;
+pub(crate) mod where_clause;
 
 #[cfg(test)]
 use values::{accepts_json_text_on_write, value_to_plain_string};
@@ -114,11 +114,18 @@ pub struct CompiledSql {
     pub params: Vec<SqlParam>,
 }
 
+/// Maximum nesting depth of related-record `sort` objects (e.g. `a.b.c`).
+pub const MAX_SORT_RELATION_DEPTH: usize = 3;
+
+/// Maximum distinct `LEFT JOIN`s generated for `ORDER BY` relation sorting.
+const MAX_SORT_JOINS: usize = 16;
+
 /// Sequential `$1..$N` parameter allocator.
 #[derive(Debug, Default)]
 pub struct ParamBinder {
     params: Vec<SqlParam>,
     alias_counter: usize,
+    relation_subqueries: usize,
 }
 
 impl ParamBinder {
@@ -137,6 +144,18 @@ impl ParamBinder {
     pub fn next_alias(&mut self, prefix: &str) -> String {
         self.alias_counter += 1;
         format!("{prefix}{}", self.alias_counter)
+    }
+
+    /// Reserves one nested relation `EXISTS` subquery slot, failing closed when a query
+    /// attempts pathological branching fan-out across self-referential or deep relations.
+    pub(crate) fn reserve_relation_subquery(&mut self, max: usize) -> Result<(), DbError> {
+        self.relation_subqueries += 1;
+        if self.relation_subqueries > max {
+            return Err(DbError::BadData(
+                "Query filters reference too many nested relations.".to_string(),
+            ));
+        }
+        Ok(())
     }
 
     /// Borrows all parameters bound so far.
@@ -799,6 +818,12 @@ fn push_sort_items(
             order,
         ));
     };
+    if relations.len() >= MAX_SORT_RELATION_DEPTH {
+        return Err(DbError::BadData(format!(
+            "Sort relation nesting cannot exceed {MAX_SORT_RELATION_DEPTH} levels (at \"{}\").",
+            path()
+        )));
+    }
     let mut deeper = relations.to_vec();
     deeper.push(field.to_string());
     for (related_field, related_order) in fields {
@@ -1006,6 +1031,11 @@ fn sort_item_with_joins(
         let next_alias = if let Some(existing) = joined_aliases.get(&key) {
             existing.clone()
         } else {
+            if joins.len() >= MAX_SORT_JOINS {
+                return Err(DbError::BadData(format!(
+                    "Sort cannot join more than {MAX_SORT_JOINS} related tables."
+                )));
+            }
             let sub = binder.next_alias("srt");
             let conditions = sort_relation_conditions(
                 cur_table,
@@ -4357,6 +4387,65 @@ mod tests {
             !name_sql.contains("projectId"),
             "relation-label sort should not add redundant projectId conditions: {name_sql}"
         );
+
+        // R4-DATA-005: deeply nested relation sort (> MAX_SORT_RELATION_DEPTH) and filter
+        // (> MAX_FILTER_RELATION_DEPTH) are refused to prevent deep JOIN/EXISTS amplification.
+        let deep_sort = json!({
+            "monitor": {
+                "project": {
+                    "createdByUser": {
+                        "profilePictureFile": {
+                            "name": "ASC"
+                        }
+                    }
+                }
+            }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let mut deep_binder = ParamBinder::new();
+        assert!(matches!(
+            compile_sort_for(
+                table,
+                "t0",
+                Some(&deep_sort),
+                None,
+                &props,
+                &mut deep_binder
+            ),
+            Err(DbError::BadData(_))
+        ));
+
+        let deep_filter = json!({
+            "monitor": {
+                "project": {
+                    "createdByUser": {
+                        "profilePictureFile": {
+                            "name": "x"
+                        }
+                    }
+                }
+            }
+        })
+        .as_object()
+        .cloned()
+        .unwrap_or_default();
+        let mut filter_binder = ParamBinder::new();
+        assert!(matches!(
+            compile_branches_where(
+                table,
+                "t0",
+                &[ScopedQueryBranch {
+                    query: deep_filter,
+                    scope_predicates: Vec::new(),
+                }],
+                &props,
+                false,
+                &mut filter_binder,
+            ),
+            Err(DbError::BadData(_))
+        ));
         Ok(())
     }
 }
