@@ -71,12 +71,7 @@ const ANALYTICS_DESCRIPTIONS: [(&str, &str); 10] = [
 
 /// Tables whose API Reference documentation is restricted to self-hosted MasterAdmin API keys
 /// and MUST be omitted when `is_billing_enabled = true`.
-pub const MASTER_ADMIN_API_TABLES: &[&str] = &[
-    "Project",
-    "User",
-    "UserTotpAuth",
-    "UserWebAuthn",
-];
+pub const MASTER_ADMIN_API_TABLES: &[&str] = &["Project", "User", "UserTotpAuth", "UserWebAuthn"];
 
 /// categorizeApiResource (ApiResourceCategories.ts): a table's category, by the first rule a
 /// prefix of which its name (lower case, letters and digits alone) starts with; "project" when
