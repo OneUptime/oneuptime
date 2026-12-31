@@ -38,8 +38,11 @@ const METADATA_DOCUMENT_SWITCH: string =
 
 const SWITCHES: Array<string> = [KILL_SWITCH, METADATA_DOCUMENT_SWITCH];
 
-// The containers that need them: the App serves /mcp; Home serves the manifest.
-const COMPOSE_SERVICES_THAT_NEED_THEM: Array<string> = ["app", "home"];
+/*
+ * The App serves /mcp and gets the whole runtime environment. Home only
+ * describes the server in its manifest, which the kill switch takes sign-in
+ * out of: it gets that one switch, and none of the App's secrets.
+ */
 
 const RUNTIME_VARIABLES_ANCHOR: string = "common-runtime-variables";
 
@@ -203,29 +206,42 @@ describe("docker-compose.base.yml", () => {
   );
 
   test.each(SWITCHES)(
-    "%s appears nowhere else in the file: there is one place to get it wrong",
+    "%s appears nowhere else in the file but for Home's kill switch: there is one place to get it wrong",
     (name: string) => {
+      const outsideHome: string = compose.replace(
+        composeServiceBlock(compose, "home"),
+        "",
+      );
+
       expect(
-        linesOf(compose).filter((line: string): boolean => {
+        linesOf(outsideHome).filter((line: string): boolean => {
           return line.trim().startsWith(`${name}:`);
         }),
       ).toHaveLength(1);
     },
   );
 
-  test.each(COMPOSE_SERVICES_THAT_NEED_THEM)(
-    "the %s container receives the shared runtime environment",
-    (service: string) => {
-      const block: string = composeServiceBlock(compose, service);
+  test("the app container receives the shared runtime environment", () => {
+    const block: string = composeServiceBlock(compose, "app");
 
-      expect(block).toMatch(RUNTIME_VARIABLES_MERGE);
+    expect(block).toMatch(RUNTIME_VARIABLES_MERGE);
 
-      // And does not override either switch with a value of its own.
-      for (const name of SWITCHES) {
-        expect(block).not.toContain(`${name}:`);
-      }
-    },
-  );
+    // And does not override either switch with a value of its own.
+    for (const name of SWITCHES) {
+      expect(block).not.toContain(`${name}:`);
+    }
+  });
+
+  test("the home container receives the kill switch as the app does, without the rest", () => {
+    const block: string = composeServiceBlock(compose, "home");
+
+    expect(block).not.toMatch(RUNTIME_VARIABLES_MERGE);
+    expect(
+      linesOf(block).filter((line: string): boolean => {
+        return line.trim().startsWith(`${KILL_SWITCH}:`);
+      }),
+    ).toEqual([`      ${KILL_SWITCH}: \${${KILL_SWITCH}:-false}`]);
+  });
 
   test.each(SWITCHES)(
     "%s is off when unset or empty, and on only for the value the code reads as on",
@@ -282,7 +298,7 @@ describe("Helm chart", () => {
   });
 
   test.each(SWITCHES)(
-    "%s is emitted exactly once in the chart",
+    "%s is emitted exactly once by the chart's helpers",
     (name: string) => {
       expect(
         linesOf(helpers).filter((line: string): boolean => {
@@ -309,10 +325,24 @@ describe("Helm chart", () => {
     );
   });
 
-  test.each(["app", "worker", "home"])(
+  test("the home workload gets the kill switch as the helper emits it, without the rest", () => {
+    const home: string = readRepoFile(
+      "HelmChart/Public/oneuptime/templates/home.yaml",
+    );
+
+    expect(home).not.toContain('include "oneuptime.env.runtime"');
+    expect(home).toContain(
+      [
+        `            - name: ${KILL_SWITCH}`,
+        '              value: {{ dig "disabled" false ($.Values.mcpOAuth | default dict) | squote }}',
+      ].join("\n"),
+    );
+  });
+
+  test.each(["app", "worker"])(
     "the %s workload includes the runtime environment helper",
     (workload: string) => {
-      // app and worker boot the server that serves /mcp; home serves the manifest.
+      // Both boot the server that serves /mcp.
       expect(
         readRepoFile(`HelmChart/Public/oneuptime/templates/${workload}.yaml`),
       ).toContain('include "oneuptime.env.runtime"');

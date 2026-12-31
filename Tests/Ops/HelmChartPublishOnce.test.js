@@ -326,7 +326,7 @@ exec ${JSON.stringify(REAL_HELM)} "$@"
       git(workspace, "clean", "-q", "-fdx");
       const script = evaluateExpressions(STEP.run, CONTEXT);
       const jobEnv = Object.fromEntries(
-        Object.entries(JOB.env).map(([name, value]) => {
+        Object.entries({ ...JOB.env, ...STEP.env }).map(([name, value]) => {
           return [name, evaluateExpressions(String(value), CONTEXT)];
         }),
       );
@@ -372,10 +372,16 @@ describe("the step reads", () => {
   test("only the keys, the version and the committer it is given", () => {
     expect(STEP).toBeDefined();
     const expressions = new Set(
-      [...STEP.run.matchAll(/\$\{\{(.*?)\}\}/g)].map((match) => {
+      [
+        ...[STEP.run, ...Object.values(STEP.env)]
+          .join("\n")
+          .matchAll(/\$\{\{(.*?)\}\}/g),
+      ].map((match) => {
         return match[1].trim();
       }),
     );
+    // The keys come in its environment: in the script, a quote in one would end the text.
+    expect(STEP.run).not.toContain("secrets.");
     expect([...expressions].sort()).toEqual([
       "env.CI_COMMIT_AUTHOR",
       "needs.read-version.outputs.major_minor",
