@@ -82,6 +82,9 @@ const RELEASES = {
     // pipeline cannot reach; Iron Bank's nginx image copies it, with the
     // other modules, out of the official image.
     fromBase: ["nginx-module-njs"],
+    // Docker Compose's status check runs curl in the container. Iron Bank's
+    // image runs under the Helm chart, whose probes ask over HTTP.
+    leftOut: ["curl"],
     builtIn: [],
   },
   Runner: {

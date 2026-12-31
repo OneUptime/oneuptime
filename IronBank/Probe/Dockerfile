@@ -45,10 +45,10 @@ COPY --from=release /usr/src/DataSecurityModel /usr/src/DataSecurityModel
 # oneuptime-network-rights starts the probe with the rights to ping and to open
 # ports below 1024. No program keeps the rights of another user or group (su,
 # mount and the like). tcpdump runs the packet captures started from the
-# dashboard.
+# dashboard. netbase has /etc/protocols, without which fping ends at once.
 RUN apt-get update \
     && apt-get upgrade -y \
-    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates iputils-ping libcap2-bin libgssapi-krb5-2 tcpdump traceroute \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends ca-certificates iputils-ping libcap2-bin libgssapi-krb5-2 netbase tcpdump traceroute \
     && update-ca-certificates \
     && setcap cap_net_raw+p /usr/bin/ping \
     && find / -xdev -type f -perm /6000 -exec chmod a-s {} + \

@@ -45,8 +45,10 @@ FROM ${BASE_REGISTRY}/${BASE_IMAGE}:${BASE_TAG}
 # drop to the nginx user. IronBank/README.md gives the justification.
 USER root
 
-# The release's Alpine packages: bash for run.sh, curl for the status checks,
-# openssl for the placeholder certificate envsubst-on-templates.sh writes.
+# The release's Alpine packages: bash for run.sh, openssl for the placeholder
+# certificate envsubst-on-templates.sh writes. Not its curl, which only Docker
+# Compose's status check runs: the Helm chart, which runs this image, asks over
+# HTTP.
 # libxml2: njs, which nginx.conf loads, links it, and Iron Bank's image copies
 # nginx's modules without the libraries the official image installs with
 # them. Iron Bank's pipeline reaches Alpine's package repositories through its
@@ -56,7 +58,7 @@ USER root
 # /etc/nginx/*, which takes conf.d's contents and leaves the directory
 # behind).
 RUN apk upgrade --no-cache \
-    && apk add --no-cache bash curl openssl libxml2 \
+    && apk add --no-cache bash openssl libxml2 \
     && mkdir -p /etc/nginx/conf.d
 
 COPY --from=release /etc/nginx/envsubst-on-templates.sh /etc/nginx/envsubst-on-templates.sh
