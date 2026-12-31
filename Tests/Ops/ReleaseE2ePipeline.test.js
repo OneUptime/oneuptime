@@ -468,6 +468,56 @@ describe(`${TEST_RELEASE}: a started run finishes`, () => {
   });
 });
 
+/*
+ * The run's token may do nothing that a job does not ask for (`permissions: {}`
+ * for the whole workflow). GitHub refuses it a tag then, and the build number
+ * that the first job makes is one: the release would end before it began.
+ */
+describe(`${RELEASE}: a job that changes the repository's tags may do so`, () => {
+  const workflow = readYaml(RELEASE);
+  const jobs = Object.entries(workflow.jobs).filter(([, job]) => {
+    return (job.steps || []).some((step) => {
+      return /\bgit\.(create|update|delete)Ref\(/.test(
+        String((step.with || {}).script || ""),
+      );
+    });
+  });
+
+  test("the job of the build number is one (the check below is not vacuous)", () => {
+    expect(
+      jobs.map(([name]) => {
+        return name;
+      }),
+    ).toContain("generate-build-number");
+  });
+
+  test.each(jobs)("%s", (_name, job) => {
+    expect((job.permissions || workflow.permissions).contents).toBe("write");
+  });
+});
+
+/*
+ * 19.0.0 keeps the browsers' seccomp profile in packages/BrowserRunner, and the
+ * release before it in packages/Probe. The job took a list of that release's
+ * folders, the list had followed the move, and 18.7.6's probe could not start.
+ * No list here can know where another release has its files.
+ */
+describe(`${RELEASE}: an earlier release is checked out whole`, () => {
+  const jobs = new Map(jobsOfRun(RELEASE));
+
+  test.each(Object.keys(EARLIER_RELEASE_CHECKOUTS[RELEASE]))("%s", (label) => {
+    const job = jobs.get(label);
+    const checkouts = job.steps.filter((step) => {
+      return (
+        checksOutThisRepository(step) && checksOutAnEarlierRelease(job, step)
+      );
+    });
+
+    expect(checkouts).toHaveLength(1);
+    expect(checkouts[0].with).not.toHaveProperty("sparse-checkout");
+  });
+});
+
 describe.each([TEST_RELEASE, RELEASE])(
   "%s: every job builds the commit that triggered the run",
   (workflow) => {

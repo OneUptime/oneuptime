@@ -17,6 +17,7 @@
 # When the command starts the app, and an app of another release serves:
 #
 #   1. Compose starts the services the app needs, and replaces the changed ones.
+#      This waits until the databases among them answer.
 #   2. A container of its own applies this release's database migrations, as the
 #      Helm chart's migrate Job does. They may take as long as they need.
 #   3. This release's app starts in a container for the time being,
@@ -60,6 +61,11 @@
 # The memory a second app has to find free, in MB. It takes about 350 while it
 # starts, the files it reads among them.
 SECOND_APP_NEEDS=512
+
+# How many seconds the databases may take to answer once they were started. A
+# large ClickHouse reads for minutes. After that the migrations say what is
+# missing.
+DATABASES_ANSWER_WITHIN=300
 
 # How many seconds the ingress may take to finish its open requests.
 INGRESS_FINISHES_WITHIN=1
@@ -139,6 +145,32 @@ wait_until_ready() {
             echo "It is still starting, after $waited seconds. To see what it does: docker logs --follow $1"
             say_at=$((say_at * 2))
         fi
+    done
+}
+
+# Waits until the services $1 answer that were started just now. Compose is
+# done with one once its container runs, and the migrations fail on a database
+# that does not answer yet. One that failed its health check before this start
+# may work all the same, and one that ends again and again never answers: the
+# migrations say so.
+wait_for_databases() {
+    waited=0
+    say_at=30
+    for container in $(docker compose ps --quiet $1 2> /dev/null); do
+        [ "$(inspect '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container")" = "starting" ] || continue
+        while [ "$waited" -lt "$DATABASES_ANSWER_WITHIN" ]; do
+            case "$(inspect '{{.State.Status}} {{.RestartCount}} {{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container")" in
+                "running "[0-3]" starting" | "running "[0-3]" unhealthy" | "restarting "[0-3]" "*) ;;
+                *) break ;;
+            esac
+            sleep 1
+            waited=$((waited + 1))
+            if [ "$waited" -eq "$say_at" ]; then
+                name="$(inspect '{{.Name}}' "$container")"
+                echo "${name#/} is still starting, after $waited seconds. The release before goes on serving. To see what it does: docker logs --follow ${name#/}"
+                say_at=$((say_at * 2))
+            fi
+        done
     done
 }
 
@@ -322,6 +354,7 @@ fi
 needs="$(echo "$app" | sed -n 's/^needs //p')"
 if [ -n "$needs" ]; then
     docker compose up -d $needs || exit
+    wait_for_databases "$needs"
 fi
 
 if ! docker compose run --rm -T --no-deps app --version > /dev/null; then

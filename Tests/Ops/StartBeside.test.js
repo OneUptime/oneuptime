@@ -116,6 +116,16 @@ function release(behaviour) {
   return { facts: { releases: { "new-app": behaviour } } };
 }
 
+// An update that replaces ClickHouse's container too, with how the new one behaves.
+function withNewClickHouse(behaviour) {
+  return {
+    facts: { releases: { "new-clickhouse": behaviour } },
+    change: (server) => {
+      server.images["clickhouse:26"] = "new-clickhouse";
+    },
+  };
+}
+
 describe("an update, while the release before serves", () => {
   test("by docker compose up alone, nobody is answered until the new app is ready", () => {
     const { after, containers } = run(UP, release({ readyAfter: 20 }));
@@ -248,6 +258,41 @@ describe("an update, while the release before serves", () => {
 
     expect({ status, gaps: after.gaps }).toEqual({ status: 0, gaps: [2] });
     expect(answering[0]).toBe(OLD);
+  });
+
+  /*
+   * Compose is done with a database once its container runs. In the release run
+   * of 19.0.0 the migrations asked for ClickHouse 1.7 seconds after that, got
+   * "Connection refused", and the update from 18.7.6 ended there.
+   */
+  test("a database that is replaced too is waited for until it answers, before the migrations run", () => {
+    const { status, stdout, stderr, answering, after, containers } = start(
+      withNewClickHouse({ readyAfter: 12 }),
+    );
+
+    expect({ status, stderr }).toEqual({ status: 0, stderr: "" });
+    expect(stdout).not.toContain("still starting");
+    expect(answering[0]).toBe(OLD);
+    expect(after.gaps).toEqual([2]);
+    expect(containers).toEqual(
+      UPDATED.map((line) => {
+        return line.replace(" clickhouse ", " new-clickhouse ");
+      }),
+    );
+  });
+
+  // Docker calls ClickHouse unhealthy after 65 seconds; a large one reads its data for longer.
+  test("a large database is waited for beyond its health check, with a word at 30 seconds and then after twice the time", () => {
+    const { status, stdout, after } = start(
+      withNewClickHouse({ readyAfter: 130, unhealthyAfter: 65 }),
+    );
+
+    expect({ status, gaps: after.gaps }).toEqual({ status: 0, gaps: [2] });
+    expect(
+      stdout.match(
+        /^oneuptime-clickhouse-1 is still starting, after \d+ seconds\. .*docker logs --follow oneuptime-clickhouse-1$/gm,
+      ),
+    ).toHaveLength(3);
   });
 
   test("a release that takes long to start is waited for, with a word at 30 seconds and then after twice the time", () => {
@@ -403,6 +448,45 @@ They did not finish, as said above, so this release was not started. The release
     expect(after.containers).toEqual(before.containers);
     expect(commands.slice(-1)[0]).toMatch(/ app migrate$/);
   });
+
+  test.each([
+    [
+      "does not answer within five minutes",
+      withNewClickHouse({ readyAfter: 9999, unhealthyAfter: 65 }),
+      300,
+    ],
+    ["ends each time it is started", withNewClickHouse({ ends: 1 }), 4],
+    [
+      "failed its health check before the start",
+      {
+        facts: {
+          releases: { clickhouse: { readyAfter: 9999, unhealthyAfter: 65 } },
+        },
+        change: (server) => {
+          server.wait(10);
+        },
+      },
+      0,
+    ],
+  ])(
+    "a database that %s is not waited for any longer: the migrations say what is missing, and the old one serves",
+    (_how, options, seconds) => {
+      const { status, stderr, answering, commands } = start(options);
+
+      expect({ status, stderr }).toEqual({
+        status: SAID_AND_SERVED,
+        stderr: `clickhouse: Connection refused
+They did not finish, as said above, so this release was not started. The release that ran before goes on serving. Once that is corrected, run npm start. To go back to that release: npm run rollback
+`,
+      });
+      expect(answering).toEqual([OLD]);
+      expect(
+        commands.filter((command) => {
+          return command === "sleep 1";
+        }),
+      ).toHaveLength(seconds);
+    },
+  );
 
   test.each([
     ["while its migrations run", "docker compose run --rm -T --no-deps -e"],
