@@ -129,7 +129,7 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
             "COPY to/from a server file",
         ),
         (r"(?i)(?:^|;)\s*do\b", "DO"),
-        (r"(?i)\bload\b", "LOAD"),
+        (r"(?i)(?:^|;)\s*load\b", "LOAD"),
         (
             r"(?i)\bcreate\s+(?:or\s+replace\s+)?(?:(?:trusted\s+)?(?:procedural\s+)?language|function|procedure|operator|aggregate|cast|event\s+trigger|server|user\s+mapping|foreign\s+(?:data\s+wrapper|server|table))\b",
             "CREATE FUNCTION/PROCEDURE/OPERATOR/FOREIGN",
@@ -198,7 +198,7 @@ static PATTERNS: LazyLock<Option<ConsolePatterns>> = LazyLock::new(|| {
         .ok()?,
         clickhouse_settings: Regex::new(r"(?i)\bsettings\b").ok()?,
         clickhouse_external_functions: Regex::new(
-            r#"(?i)\b(url|urlcluster|s3|s3cluster|s3queue|gcs|gcscluster|hdfs|hdfscluster|azureblobstorage|azureblobstoragecluster|azurequeue|cosn|oss|remote|remotesecure|cluster|clusterallreplicas|postgresql|mysql|mongodb|redis|file|filecluster|sqlite|jdbc|odbc|input|executable|executablepool|iceberg\w*|deltalake\w*|hudi\w*|hive\w*|paimon\w*|arrowflight|ytsaurus|meilisearch)["`]?\s*\("#,
+            r#"(?i)\b(url|urlcluster|s3|s3cluster|s3queue|gcs|gcscluster|hdfs|hdfscluster|azureblobstorage|azureblobstoragecluster|azurequeue|cosn|oss|remote|remotesecure|cluster|clusterallreplicas|postgresql|mysql|mongodb|redis|file|filecluster|sqlite|jdbc|odbc|input|executable|executablepool|iceberg\w*|deltalake\w*|hudi\w*|hive(?:cluster)?|paimon\w*|arrowflight|ytsaurus|meilisearch)["`]?\s*\("#,
         )
         .ok()?,
         clickhouse_external_ddl: Regex::new(

@@ -22,6 +22,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use chrono::{DateTime, Utc};
 use ou_jobs::{JobError, PgJobQueue};
+use ou_security::client_ip::ClientIpResolver;
 use parking_lot::{Mutex, RwLock};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -78,6 +79,7 @@ const WRONG_SECRET_MAX_BUCKETS: usize = 2048;
 pub struct QueueInspectorState {
     pool: PgPool,
     secret_empty: bool,
+    client_ip: ClientIpResolver,
     secret_digest: [u8; 32],
     wrong_secret_attempts: Arc<Mutex<HashMap<String, (Instant, u32)>>>,
 }
@@ -92,39 +94,28 @@ impl fmt::Debug for QueueInspectorState {
 
 impl QueueInspectorState {
     /// Creates inspector state backed by `pool` and guarded by `secret`.
-    pub fn new(pool: PgPool, secret: String) -> Self {
+    pub fn new(pool: PgPool, secret: String, client_ip: ClientIpResolver) -> Self {
         let digest: [u8; 32] = Sha256::digest(secret.as_bytes()).into();
         Self {
             pool,
             secret_empty: secret.is_empty(),
+            client_ip,
             secret_digest: digest,
             wrong_secret_attempts: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
-    fn client_key(headers: &HeaderMap) -> String {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(first) = xff
-                .split(',')
-                .next()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                return first.chars().take(64).collect();
-            }
-        }
-        if let Some(real_ip) = headers.get("x-real-ip").and_then(|v| v.to_str().ok()) {
-            let trimmed = real_ip.trim();
-            if !trimmed.is_empty() {
-                return trimmed.chars().take(64).collect();
-            }
-        }
-        "unknown".to_string()
+    /// Whose wrong secrets count together: the address the proxies in front of OneUptime saw, never
+    /// one the caller wrote into `X-Forwarded-For` itself.
+    fn client_key(&self, headers: &HeaderMap) -> String {
+        self.client_ip
+            .resolve(headers, None)
+            .unwrap_or_else(|| "unknown".to_string())
     }
 
     /// Length-hiding constant-time secret verification with per-IP wrong-secret throttling.
     fn verify_secret_for(&self, headers: &HeaderMap, candidate: &str) -> bool {
-        let key = Self::client_key(headers);
+        let key = self.client_key(headers);
         let now = Instant::now();
         {
             let map = self.wrong_secret_attempts.lock();
@@ -170,8 +161,12 @@ impl QueueInspectorState {
 ///
 /// Callers should only mount this router when `ENABLE_QUEUE_DASHBOARD=true` and
 /// `QUEUE_DASHBOARD_SECRET` is non-empty.
-pub fn build_queue_inspector_router(pool: PgPool, secret: String) -> Router {
-    let state = QueueInspectorState::new(pool, secret);
+pub fn build_queue_inspector_router(
+    pool: PgPool,
+    secret: String,
+    client_ip: ClientIpResolver,
+) -> Router {
+    let state = QueueInspectorState::new(pool, secret, client_ip);
     Router::new()
         .route("/worker/inspect/queue/{secret}", get(dashboard_html))
         .route("/worker/inspect/queue/{secret}/", get(dashboard_html))
@@ -857,7 +852,11 @@ mod tests {
         .fetch_one(&pool)
         .await?;
 
-        let app = build_queue_inspector_router(pool.clone(), "super-secret-token".to_string());
+        let app = build_queue_inspector_router(
+            pool.clone(),
+            "super-secret-token".to_string(),
+            ClientIpResolver::default(),
+        );
 
         // Wrong secret -> 404 with Cache-Control: no-store
         let bad = app
@@ -991,7 +990,11 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let app = build_queue_inspector_router(pool.clone(), "raw-secret".to_string());
+        let app = build_queue_inspector_router(
+            pool.clone(),
+            "raw-secret".to_string(),
+            ClientIpResolver::default(),
+        );
 
         // 1. `/api/queues` includes raw queues with live counts AND dynamically discovered raw queues.
         let queues_resp = app
@@ -1079,7 +1082,11 @@ mod tests {
         queue.ensure_schema().await?;
 
         // Debug redacts secret & dynamic raw queue registration works.
-        let state = QueueInspectorState::new(pool.clone(), "tok-1".to_string());
+        let state = QueueInspectorState::new(
+            pool.clone(),
+            "tok-1".to_string(),
+            ClientIpResolver::default(),
+        );
         let dbg = format!("{state:?}");
         assert!(dbg.contains("[REDACTED]"));
         assert!(!dbg.contains("tok-1"));
@@ -1111,7 +1118,11 @@ mod tests {
         .execute(&pool)
         .await?;
 
-        let app = build_queue_inspector_router(pool.clone(), "sec-xyz".to_string());
+        let app = build_queue_inspector_router(
+            pool.clone(),
+            "sec-xyz".to_string(),
+            ClientIpResolver::default(),
+        );
 
         // All valid statuses + invalid status (400) + unknown queue (404) + wrong secret (404).
         for st in [
@@ -1214,7 +1225,11 @@ mod tests {
         let bad_pool = sqlx::postgres::PgPoolOptions::new()
             .acquire_timeout(std::time::Duration::from_millis(150))
             .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
-        let bad_app = build_queue_inspector_router(bad_pool, "sec-xyz".to_string());
+        let bad_app = build_queue_inspector_router(
+            bad_pool,
+            "sec-xyz".to_string(),
+            ClientIpResolver::default(),
+        );
         for (method, uri) in [
             ("GET", "/worker/inspect/queue/sec-xyz/api/queues"),
             (
@@ -1269,7 +1284,8 @@ mod tests {
             .acquire_timeout(std::time::Duration::from_millis(50))
             .connect_lazy("postgres://nobody@127.0.0.1:1/nothing")?;
         let secret = "a-strong-inspector-secret-1234";
-        let app = build_queue_inspector_router(pool, secret.to_string());
+        let app =
+            build_queue_inspector_router(pool, secret.to_string(), ClientIpResolver::default());
 
         // Dashboard HTML emits hardened security headers and escapes single quotes.
         let ok = app
@@ -1310,7 +1326,7 @@ mod tests {
                     Request::builder()
                         .method("GET")
                         .uri(format!("/worker/inspect/queue/wrong-guess-{i}"))
-                        .header("x-forwarded-for", "198.51.100.42")
+                        .header("x-forwarded-for", format!("192.0.2.{i}, 198.51.100.42"))
                         .body(Body::empty())?,
                 )
                 .await?;
