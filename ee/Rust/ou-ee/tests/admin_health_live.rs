@@ -1464,7 +1464,8 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
     let (_, redis) = send(&down, "GET", "/redis", &[admin], None).await?;
     assert_eq!(redis["connected"], false);
     assert_eq!(redis["configured"], false);
-    let (_, answer) = send(
+    // Nobody's sign-in is known to be confirmed while neither PostgreSQL nor a Valkey answers.
+    let (status, answer) = send(
         &down,
         "POST",
         "/query/redis",
@@ -1472,8 +1473,12 @@ async fn the_health_routes_answer_what_their_pages_parse() -> TestResult {
         Some(json!({ "query": "PING" })),
     )
     .await?;
-    assert_eq!(answer["success"], false);
-    assert_eq!(answer["error"], "This OneUptime runs without Valkey.");
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(answer["refusalCode"], "reauthentication_required");
+    assert_eq!(
+        run_valkey_commands(None, "PING", true).await,
+        Err("This OneUptime runs without Valkey.".to_string())
+    );
 
     let targets = ConsoleTargets {
         pool: &pool,

@@ -1077,7 +1077,7 @@ fn recurrence_error_display_override_and_vtimezone_edge_cases() -> TestResult {
 
     // R4-SANDBOX-001: reject excessive root VCALENDAR components.
     let mut many_cals = String::new();
-    for idx in 0..9 {
+    for idx in 0..101 {
         many_cals.push_str(&format!(
             "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nBEGIN:VEVENT\r\nUID:cal-{idx}\r\nDTSTART:20261103T090000Z\r\nDTEND:20261103T100000Z\r\nSUMMARY:E{idx}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
         ));
