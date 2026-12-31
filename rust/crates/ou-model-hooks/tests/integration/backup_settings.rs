@@ -143,6 +143,13 @@ async fn settings_an_earlier_version_stored_can_be_edited() -> TestResult {
         );
     }
 
+    let mut elsewhere = to_minio(json!({}));
+    elsewhere["config"]["endpoint"] = json!("http://10.0.0.51:9000");
+    assert_eq!(
+        refusal(world.update(SETTING, &[setting], elsewhere, &admin).await),
+        "Enter the secret access key again: a saved secret access key is only sent to the address it was entered for."
+    );
+
     // An address OneUptime never connects to, and one that leads nowhere.
     for (endpoint, said) in [
         (
@@ -162,7 +169,7 @@ async fn settings_an_earlier_version_stored_can_be_edited() -> TestResult {
             "Could not resolve backup destination endpoint host minio.invalid: ",
         ),
     ] {
-        let mut data = to_minio(json!({}));
+        let mut data = to_minio(json!({ "secretAccessKey": "minio-secret" }));
         data["config"]["endpoint"] = json!(endpoint);
         let refused = refusal(world.update(SETTING, &[setting], data, &admin).await);
         assert!(refused.starts_with(said), "{refused}");
@@ -191,7 +198,8 @@ async fn only_a_change_of_the_schedule_moves_the_next_backup() -> TestResult {
         json!({ "includesClickhouse": false }),
         json!({ "isDrillEnabled": true }),
         json!({ "retentionInDays": 7 }),
-        json!({ "config": { "accountName": "acmebackups", "container": "other" } }),
+        json!({ "config": { "accountName": "acmebackups", "container": "other",
+                            "authentication": "sas", "cloud": "usgov" } }),
     ] {
         let said = change.to_string();
         world.update(SETTING, &[setting], change, &admin).await?;

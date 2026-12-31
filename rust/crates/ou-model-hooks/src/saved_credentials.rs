@@ -296,11 +296,10 @@ pub(crate) const BACKUP_SETTING: Setting = Setting {
     table: "BackupSetting",
     bindings: &[Binding {
         address: &[
+            // Neither the bucket nor the container: another one is on the same server.
             url("endpoint"),
-            name("bucket"),
             name("region"),
             name("accountName"),
-            name("container"),
             CLOUD,
         ],
         credentials: Credentials::Document,
