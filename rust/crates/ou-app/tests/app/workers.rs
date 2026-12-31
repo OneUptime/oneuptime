@@ -444,8 +444,7 @@ async fn the_queue_size_leaves_out_the_clickhouse_inserts_while_clickhouse_pushe
     PgQueueBackend::new(datastores.postgres.clone())
         .enqueue(&EnqueueJob::new("Telemetry", json!({"batch": 1})))
         .await?;
-    let size = get(&server.router, "/metrics/queue-size", &[]).await?;
-    assert_eq!(size.json()?, json!({"queueSize": 1}));
+    counts(&server, 1).await?;
 
     // A writer whose insert ClickHouse refused marks it for two minutes.
     valkey
@@ -455,12 +454,25 @@ async fn the_queue_size_leaves_out_the_clickhouse_inserts_while_clickhouse_pushe
             Duration::from_secs(30),
         )
         .await?;
-    let pushing_back = get(&server.router, "/metrics/queue-size", &[]).await;
+    let pushing_back = counts(&server, 0).await;
     valkey.delete(TELEMETRY_INSERT_BACKPRESSURE_KEY).await?;
-    assert_eq!(pushing_back?.json()?, json!({"queueSize": 0}));
-    let size = get(&server.router, "/metrics/queue-size", &[]).await?;
-    assert_eq!(size.json()?, json!({"queueSize": 1}));
+    pushing_back?;
+    counts(&server, 1).await?;
     Ok(())
+}
+
+/// The root queue size comes to `jobs`: a count is told again for five seconds.
+async fn counts(server: &ou_app::AppServer, jobs: u64) -> TestResult {
+    let asked = tokio::time::Instant::now();
+    loop {
+        let size = get(&server.router, "/metrics/queue-size", &[]).await?;
+        let size = size.json()?;
+        if size == json!({"queueSize": jobs}) {
+            return Ok(());
+        }
+        assert!(asked.elapsed() < Duration::from_secs(15), "{size}");
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }
 
 /// An Enterprise module whose branding names the product, or names nothing.

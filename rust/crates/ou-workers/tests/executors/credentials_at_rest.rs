@@ -123,6 +123,7 @@ fn required(table: &str) -> &'static [(&'static str, &'static str)] {
             ("repositoryName", "'backend'"),
         ],
         "UserWebhook" => &[PROJECT, ("name", "'Bridge'")],
+        "UserTotpAuth" => &[("name", "'Authenticator'"), ("userId", "gen_random_uuid()")],
         "StatusPageSubscriber" => &[PROJECT, ("statusPageId", "gen_random_uuid()")],
         "OpenStackProjectNotice" => &[
             PROJECT,

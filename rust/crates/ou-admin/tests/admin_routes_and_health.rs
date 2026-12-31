@@ -6225,6 +6225,7 @@ async fn r3_admin_health_capacity_logs_failed_jobs_self_monitoring_and_live_tele
     .with_clickhouse(Arc::clone(&ch))
     .with_cache(Arc::clone(&valkey) as Arc<dyn CacheBackend>)
     .with_auth_resolver(Arc::clone(&auth) as Arc<dyn AuthResolver>)
+    .with_session_confirmation(Arc::new(Confirmations::confirming()))
     .with_pg_installation_health(HealthThresholds::default());
 
     let router = build_admin_router(state.clone());

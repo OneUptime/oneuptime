@@ -11,9 +11,11 @@ use ou_admin::support_bundle_probes::queue_diagnostics;
 use ou_jobs::{NackOutcome, PgJobQueue};
 use serde_json::{json, Value};
 use sqlx::PgPool;
+use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 use std::time::Duration;
 
-use crate::audit_coverage::{master_auth, req_json, state_with_pg};
+use crate::audit_coverage::{master_auth, req_json, state_with_pg, StubSessionConfirmation};
 use crate::support::{seed_master_admin, TestResult};
 
 const FAILED_JOBS: &str = "/api/admin/health/queues/MonitorIngest/failed-jobs";
@@ -123,10 +125,17 @@ async fn failed_reports_are_listed_retried_and_discarded_with_their_queue() -> T
         return Ok(());
     };
     seed(&pool).await?;
-    let (auth, authorization) = master_auth(seed_master_admin(&pool).await?, None)?;
+    let (auth, authorization) = master_auth(seed_master_admin(&pool).await?, Some("sess-queues"))?;
     let headers = [("authorization", authorization.as_str())];
     let state = state_with_pg(pool.clone(), EncryptionSecrets::new("enc-secret", None));
-    let router = build_admin_router(state.with_auth_resolver(auth));
+    // Putting back and discarding jobs waits for a session that confirmed it is theirs.
+    let confirmed = Arc::new(StubSessionConfirmation {
+        allow: AtomicBool::new(true),
+    });
+    let state = state
+        .with_auth_resolver(auth)
+        .with_session_confirmation(confirmed);
+    let router = build_admin_router(state);
 
     let failures = "/api/admin/health/queue-failures";
     let (status, answer) = req_json(&router, Method::GET, failures, &headers, None).await?;

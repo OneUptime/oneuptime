@@ -281,7 +281,6 @@ async fn a_record_of_every_kind_is_answered_as_it_is_described() -> TestResult {
             "UserOnCallLog",
             "UserOnCallLogTimeline",
             "UserTotpAuth",
-            "UserTwoFactorBackupCode",
             "UserWebAuthn",
         ]
     );
