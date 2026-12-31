@@ -1001,6 +1001,8 @@ fn composite_key(key: &str, own_key: &str, filter: &str) -> Result<(), DbError> 
     )))
 }
 
+const MAX_MULTI_SEARCH_FIELDS: usize = 32;
+
 fn compile_multi_search(
     table: &PgTableDescriptor,
     alias: &str,
@@ -1017,14 +1019,23 @@ fn compile_multi_search(
             "MultiSearch requires at least one field.".to_string(),
         ));
     }
+    if fields.len() > MAX_MULTI_SEARCH_FIELDS {
+        return Err(DbError::BadData(format!(
+            "MultiSearch cannot specify more than {MAX_MULTI_SEARCH_FIELDS} fields."
+        )));
+    }
     let like_val = format!("%{}%", escape_like_literal(&term));
     let p = binder.push(SqlParam::Text(like_val));
+    let mut seen: HashSet<&str> = HashSet::with_capacity(fields.len());
     let mut parts = Vec::with_capacity(fields.len());
     for f in fields {
         let name = f.as_str().ok_or_else(|| {
             DbError::BadData("MultiSearch field name must be string.".to_string())
         })?;
         let col = find_column(table, name).ok_or_else(|| filter_refusal(table, name, false))?;
+        if !seen.insert(col.name) {
+            continue;
+        }
         let col_expr = column_expr_sql(table.table_name, col.name, alias)?;
         parts.push(format!("CAST({col_expr} AS TEXT) ILIKE {p} ESCAPE '\\'"));
     }
@@ -1241,8 +1252,13 @@ fn compile_held_relation_filter(
                         if ids.is_empty() {
                             return Ok("TRUE".to_string());
                         }
+                        let mut seen = HashSet::with_capacity(ids.len());
                         let mut parts = Vec::with_capacity(ids.len());
                         for id in ids {
+                            if !seen.insert(id) {
+                                continue;
+                            }
+                            binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
                             let sub = binder.next_alias("m2m");
                             let p = binder.push(SqlParam::Uuid(id));
                             parts.push(format!(
@@ -1266,6 +1282,7 @@ fn compile_held_relation_filter(
                                 group_sql.push("FALSE".to_string());
                                 continue;
                             }
+                            binder.reserve_relation_subquery(MAX_FILTER_RELATION_SUBQUERIES)?;
                             let sub = binder.next_alias("m2m");
                             let p = binder.push(SqlParam::UuidArray(ids));
                             group_sql.push(format!(
