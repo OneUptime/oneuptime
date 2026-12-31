@@ -217,7 +217,7 @@ Microsoft Teams में **Apps > Manage your apps** खोलें, **Upload 
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-GCC High और DoD के लिए ऐप पंजीकरण और Azure Bot को Azure Government में बनाएँ: चरण 1 से 5 में Azure पोर्टल की जगह [Azure Government पोर्टल](https://portal.azure.us) उपयोग करें। बाकी सब वैसा ही है। सर्वर कौन-सा क्लाउड उपयोग करता है, यह देखने के लिए `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` चलाएँ: यह क्लाउड और उसके होस्ट बताता है।
+GCC High और DoD के लिए ऐप पंजीकरण और Azure Bot को Azure Government में बनाएँ: चरण 1 से 5 में Azure पोर्टल की जगह [Azure Government पोर्टल](https://portal.azure.us) उपयोग करें। बाकी सब वैसा ही है। सर्वर कौन-सा क्लाउड उपयोग करता है, यह देखने के लिए मास्टर एडमिन के रूप में साइन इन करें और उसी ब्राउज़र में `https://your-oneuptime-domain.com/api/microsoft-bot/test` खोलें: यह क्लाउड और उसके होस्ट बताता है।
 
 जो मान किसी क्लाउड का नाम नहीं है, वह हर Microsoft Teams अनुरोध को एक त्रुटि के साथ रोक देता है जो `MICROSOFT_TEAMS_CLOUD` का नाम लेती है, ताकि आपके टेनेंट के साइन-इन कभी कमर्शियल क्लाउड पर न भेजे जाएँ। चीन में 21Vianet द्वारा संचालित Microsoft Teams समर्थित नहीं है।
 
@@ -334,8 +334,10 @@ Teams ग्रुप चैट का नाम बॉट को भरोस�
 
 ### इस डिप्लॉयमेंट का बॉट कॉन्फ़िगरेशन जाँचें
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+मास्टर एडमिन के रूप में साइन इन करें और उसी ब्राउज़र में यह पता खोलें:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 यह बताता है कि OneUptime स्थानीय रूप से क्या देख सकता है: `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` और `MICROSOFT_TEAMS_APP_TENANT_ID` सेट हैं या नहीं, लोग अपना खाता जोड़ते समय किस टेनेंट में साइन इन करते हैं, यह डिप्लॉयमेंट किस मैसेजिंग एंडपॉइंट की अपेक्षा करता है, और सबसे काम की बात, आपके Teams ऐप पैकेज में कौन-सी **बॉट ID** होनी चाहिए।

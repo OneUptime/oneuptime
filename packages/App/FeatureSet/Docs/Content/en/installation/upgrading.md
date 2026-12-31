@@ -283,6 +283,7 @@ A release that does not know these yet handles them differently. See to them bef
 
 - **Overrides on one on-call schedule** count for every policy and schedule in a release before 19.1.0: whoever covers gets all of the away person's pages, and somebody skipped with nobody to cover is not paged at all until the override ends. Delete those that have not ended under each schedule's **Overrides**, and add the ones you still need on a policy instead.
 - **SMS messages and calls that wait for a summary**, in a project that limits them under **On-Call → Settings → SMS & Call Limits**, are not sent by a release before 19.1.0, which knows of no summaries. Turn the limit off half an hour before you go back, so that none is waiting.
+- **Codes of an authenticator app** are refused by a release before 19.1.0 once 19.1.0 has run for a day: from then on, their secrets are stored encrypted. Go back within a day. Later, whoever signs in with such codes uses a backup code or a security key, or a master admin turns off their two-factor authentication until you upgrade again.
 
 #### Going back on Docker Compose
 
@@ -616,6 +617,14 @@ still on 17, do 17 → 18 first.
     with HTTP POST. Until then, the policy's owners hear of such a call only
     after 26 hours. See
     [Incoming Call Policy](/docs/on-call/incoming-call-policy).
+11. **If you run the SIP Voice Gateway, check two of its settings before you
+    upgrade to 19.1.0.** Without `SIP_VOICE_GATEWAY_SECRET` it places no calls
+    any more, and without `SIP_INBOUND_ALLOWED_IPS` it takes none: anyone who
+    reached it could have it call, or call in. Set the first to the secret that
+    OneUptime signs its requests with, and the second to the addresses of your
+    telephone system, with commas between them. In the Helm chart they are
+    `sipVoiceGateway.gatewaySecret` and `sipVoiceGateway.inbound.allowedIps`.
+    The gateway's log says at its start which of the two is missing.
 
 ### Other changes in 19
 
@@ -811,6 +820,34 @@ script the CLI or MCP server, or run the Kubernetes or infrastructure agent.
   without its unit still finds it. A widget whose query names another unit has
   no data after the upgrade, and says so: see [When a query finds
   nothing](/docs/telemetry/promql#when-a-query-finds-nothing).
+- **From 19.1.0, people sign in again in a few places.** Visitors of a status
+  page or a dashboard with a password enter it once more after the upgrade.
+  Whoever changes their email address is signed out everywhere. A reseller's
+  token works for an hour, not a year, and those from before no longer work.
+- **From 19.1.0, single sign-on in the mobile app needs a recent version of the
+  app.** An older one is told to update.
+- **From 19.1.0, a new address needs its credential again.** When you change
+  where a saved credential is sent, such as the hostname of a network device, the
+  issuer of an OpenID Connect provider or the base URL of an LLM provider, enter
+  the credential too, or the change is refused.
+- **From 19.1.0, only Project Owners and Project Admins get the key of a probe or
+  an AI agent through the API**, or may choose it. Anyone else who may create one
+  asks them for the key. The answer to a create leaves out what its caller may
+  not read.
+- **From 19.1.0, some actions of a master admin ask who you are again**: retrying
+  or discarding queued jobs, the query console, and restoring or deleting a
+  backup. A script with an API key can no longer do them.
+- **From 19.1.0, SQL that reaches past the database is refused** in SQL monitors,
+  data checks and saved queries: functions that read the server's files or ask
+  another server, and ClickHouse settings that lift a limit. A SQL monitor with
+  such a query goes offline, and says why.
+- **From 19.1.0, AI on an incident or an alert asks before it acts.** Its thread
+  starts in **Ask to act**, not **Auto-run**. Whoever chose a mode keeps it.
+- **From 19.1.0, the Kubernetes agent checks etcd's certificate.** If you set
+  `controlPlane.etcd` with `https://` addresses, give it the CA that signed the
+  certificate.
+- **From 19.1.0, the TypeScript SDK refuses an empty or relative address of
+  OneUptime**, and a path that does not start with `/`.
 - **From 19.1.0, `$__rate_interval` on a dashboard goes by how often a metric is
   sent.** On a short time range it was one minute for every metric, so `rate()`
   found a single point, or none, of a metric sent once a minute. It is four times

@@ -282,7 +282,7 @@ A group chat that has no name in Teams is listed by its members' names by design
 
 **Checking this deployment's bot configuration**
 
-\`curl -sS ${window.location.origin}/api/microsoft-bot/test\` reports the bot id this deployment expects your Teams app package to carry, which environment variables are set, and the tenant people sign in to when they connect their account. It reads local configuration only — it does not call Azure, so it cannot confirm the Azure Bot resource, the Teams channel, the secret's validity, or that Azure can reach you. Its value is the bot id comparison against the app installed in Teams.
+A master admin who opens \`${window.location.origin}/api/microsoft-bot/test\` in the browser they are signed in with sees the bot id this deployment expects your Teams app package to carry, which environment variables are set, and the tenant people sign in to when they connect their account. It reads local configuration only — it does not call Azure, so it cannot confirm the Azure Bot resource, the Teams channel, the secret's validity, or that Azure can reach you. Its value is the bot id comparison against the app installed in Teams.
 
 **Signing in fails with AADSTS50194**
 

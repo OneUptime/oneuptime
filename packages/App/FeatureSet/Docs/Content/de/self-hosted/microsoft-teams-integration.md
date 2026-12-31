@@ -217,7 +217,7 @@ Liegt Ihr Microsoft-365-Tenant in einer der US-Government-Clouds von Microsoft, 
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Für GCC High und DoD legen Sie die App-Registrierung und den Azure Bot in Azure Government an: Nutzen Sie in den Schritten 1 bis 5 das [Azure-Government-Portal](https://portal.azure.us) statt des Azure-Portals. Alles andere bleibt gleich. Welche Cloud der Server nutzt, zeigt `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`: Es nennt die Cloud und ihre Hosts.
+Für GCC High und DoD legen Sie die App-Registrierung und den Azure Bot in Azure Government an: Nutzen Sie in den Schritten 1 bis 5 das [Azure-Government-Portal](https://portal.azure.us) statt des Azure-Portals. Alles andere bleibt gleich. Um zu prüfen, welche Cloud der Server nutzt, melden Sie sich als Master-Admin an und öffnen Sie `https://your-oneuptime-domain.com/api/microsoft-bot/test` im selben Browser: Die Antwort nennt die Cloud und ihre Hosts.
 
 Ein Wert, der keine Cloud nennt, stoppt jede Microsoft-Teams-Anfrage mit einem Fehler, der `MICROSOFT_TEAMS_CLOUD` nennt, damit die Anmeldungen Ihres Tenants nie an die kommerzielle Cloud gehen. Microsoft Teams, betrieben von 21Vianet in China, wird nicht unterstützt.
 
@@ -334,8 +334,10 @@ Ein Gruppenchat, der in Teams keinen Namen hat, wird absichtlich mit den Namen s
 
 ### Die Bot-Konfiguration dieser Bereitstellung prüfen
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Melden Sie sich als Master-Admin an, und öffnen Sie diese Adresse im selben Browser:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Das meldet, was OneUptime lokal sehen kann: ob `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` und `MICROSOFT_TEAMS_APP_TENANT_ID` gesetzt sind, den Tenant, in dem sich Personen anmelden, wenn sie ihr Konto verbinden, den Messaging-Endpunkt, den diese Bereitstellung erwartet, und — am nützlichsten — die **Bot-ID**, die Ihr Teams-App-Paket tragen muss.

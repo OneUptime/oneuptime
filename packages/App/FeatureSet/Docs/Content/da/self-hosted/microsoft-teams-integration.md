@@ -217,7 +217,7 @@ Hvis din Microsoft 365-tenant ligger i en af Microsofts US Government-clouds, s�
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-Til GCC High og DoD skal app-registreringen og Azure Bot oprettes i Azure Government: brug [Azure Government-portalen](https://portal.azure.us) i stedet for Azure-portalen i trin 1 til 5. Alt andet er det samme. Kør `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test` for at se, hvilken cloud serveren bruger: den nævner cloud'en og dens værter.
+Til GCC High og DoD skal app-registreringen og Azure Bot oprettes i Azure Government: brug [Azure Government-portalen](https://portal.azure.us) i stedet for Azure-portalen i trin 1 til 5. Alt andet er det samme. Log ind som masteradministrator, og åbn `https://your-oneuptime-domain.com/api/microsoft-bot/test` i samme browser for at se, hvilken cloud serveren bruger: den nævner cloud'en og dens værter.
 
 En værdi, der ikke nævner nogen cloud, stopper hver Microsoft Teams-anmodning med en fejl, der nævner `MICROSOFT_TEAMS_CLOUD`, så din tenants logins aldrig sendes til den kommercielle cloud. Microsoft Teams drevet af 21Vianet i Kina understøttes ikke.
 
@@ -334,8 +334,10 @@ En gruppechat, der ikke har et navn i Teams, vises med medlemmernes navne, og de
 
 ### Kontrollér denne installations botkonfiguration
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+Log ind som masteradministrator, og åbn denne adresse i samme browser:
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
 Det rapporterer, hvad OneUptime kan se lokalt: om `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET` og `MICROSOFT_TEAMS_APP_TENANT_ID` er sat, den tenant, folk logger ind i, når de forbinder deres konto, det beskedendpoint, denne installation forventer, og, mest nyttigt, det **bot-id**, som din Teams-app-pakke skal indeholde.

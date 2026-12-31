@@ -217,7 +217,7 @@ Microsoft 365 테넌트가 Microsoft의 미국 정부 클라우드 중 하나에
 | `gcc-high` | GCC High | `login.microsoftonline.us` | `graph.microsoft.us` |
 | `dod` | DoD | `login.microsoftonline.us` | `dod-graph.microsoft.us` |
 
-GCC High와 DoD에서는 앱 등록과 Azure Bot을 Azure Government에 만드세요. 1단계부터 5단계까지는 Azure Portal 대신 [Azure Government Portal](https://portal.azure.us)을 사용합니다. 나머지는 모두 같습니다. 서버가 어떤 클라우드를 사용하는지 확인하려면 `curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test`을 실행하세요. 클라우드와 그 호스트를 알려 줍니다.
+GCC High와 DoD에서는 앱 등록과 Azure Bot을 Azure Government에 만드세요. 1단계부터 5단계까지는 Azure Portal 대신 [Azure Government Portal](https://portal.azure.us)을 사용합니다. 나머지는 모두 같습니다. 서버가 어떤 클라우드를 사용하는지 확인하려면 마스터 관리자로 로그인한 뒤 같은 브라우저에서 `https://your-oneuptime-domain.com/api/microsoft-bot/test`를 여세요. 클라우드와 그 호스트를 알려 줍니다.
 
 어떤 클라우드도 가리키지 않는 값은 `MICROSOFT_TEAMS_CLOUD`를 지목하는 오류로 모든 Microsoft Teams 요청을 멈추므로, 테넌트의 로그인이 상용 클라우드로 보내지는 일은 없습니다. 중국에서 21Vianet이 운영하는 Microsoft Teams는 지원하지 않습니다.
 
@@ -334,11 +334,13 @@ Teams에서 이름이 없는 그룹 채팅은 설계상 구성원 이름으로 �
 
 ### 이 배포의 봇 구성 확인
 
-```bash
-curl -sS https://your-oneuptime-domain.com/api/microsoft-bot/test | jq
+마스터 관리자로 로그인한 뒤 같은 브라우저에서 이 주소를 여세요.
+
+```text
+https://your-oneuptime-domain.com/api/microsoft-bot/test
 ```
 
-이 명령은 OneUptime이 로컬에서 볼 수 있는 것을 알려 줍니다. `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET`, `MICROSOFT_TEAMS_APP_TENANT_ID`가 설정되어 있는지, 계정을 연결할 때 사람들이 로그인하는 테넌트, 이 배포가 기대하는 메시징 엔드포인트, 그리고 가장 유용한 것으로 Teams 앱 패키지에 들어 있어야 하는 **봇 ID**입니다.
+이 주소는 OneUptime이 로컬에서 볼 수 있는 것을 알려 줍니다. `MICROSOFT_TEAMS_APP_CLIENT_ID`, `MICROSOFT_TEAMS_APP_CLIENT_SECRET`, `MICROSOFT_TEAMS_APP_TENANT_ID`가 설정되어 있는지, 계정을 연결할 때 사람들이 로그인하는 테넌트, 이 배포가 기대하는 메시징 엔드포인트, 그리고 가장 유용한 것으로 Teams 앱 패키지에 들어 있어야 하는 **봇 ID**입니다.
 
 이 명령은 환경 변수만 읽습니다. Azure를 호출하지 않으므로 Azure Bot 리소스가 존재하는지, 그 메시징 엔드포인트가 이곳을 가리키는지, Teams 채널이 켜져 있는지, 비밀이 아직 유효한지, Azure가 여러분에게 도달할 수 있는지는 알 수 없습니다. 응답이 스스로 확인한 것과 확인하지 않은 것을 나열해 이 점을 알려 주므로, 청신호로 오해할 일이 없습니다.
 

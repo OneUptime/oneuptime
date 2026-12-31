@@ -410,7 +410,7 @@ const OwnLogsSettings: SettingGroupDefinition = {
           "Queue Dashboard",
           "When enabled, exposes the queue inspector UI at /worker/inspect/queue/<QUEUE_DASHBOARD_SECRET>.",
           "Both must be set for the dashboard to be mounted. The secret acts as the URL path segment that",
-          "operators must know to reach the UI.",
+          "operators must know to reach the UI. It has to be at least 16 characters long.",
         ],
       },
     },
