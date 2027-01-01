@@ -381,6 +381,7 @@ export function getSyntheticMonitorWorkerBootstrapSource(): string {
       if (!waiter) return;
       pending.delete(response.requestId);
       if (response.state) applyRuntimeState(response.state);
+      if (Array.isArray(response.notes)) response.notes.forEach((note) => captureLog([note]));
       if (response.ok) waiter.resolve(decode(response.value));
       else waiter.reject(new Error(typeof response.error === "string" ? response.error : "Sandbox RPC failed."));
     });

@@ -38,6 +38,16 @@ import {
   isScreenshotDescriptor,
   validateRpcRequest,
 } from "./RpcProtocol";
+import {
+  LOCATOR_CHAIN_METHODS,
+  LOCATOR_OPTIONS,
+  LiveObjects,
+  LocatorChainType,
+  MethodArguments,
+  MethodTable,
+  PLAYWRIGHT_METHODS,
+  WITHHELD_OPTIONS,
+} from "./PlaywrightMethodArguments";
 import TotpCodeIssuer from "../Utils/MonitorSecretTotp";
 import { getTimedOutPageScreenshotName } from "../Utils/SyntheticTimedOutPageScreenshot";
 import SyntheticEgressProxy, {
@@ -51,6 +61,12 @@ interface CapabilityRecord {
   readonly id: string;
   readonly type: PlaywrightCapabilityType;
   readonly value: HostObject;
+}
+
+// The argument a value is for: its method, and the live objects it may hold.
+interface ArgumentPlace {
+  readonly method: string;
+  readonly liveObjects: LiveObjects;
 }
 
 interface AxiosBridgeRequest {
@@ -115,286 +131,26 @@ const NAVIGATION_METHODS: ReadonlySet<string> = new Set([
 const TUNNEL_FAILURE_PATTERN: RegExp =
   /ERR_TUNNEL_CONNECTION_FAILED|NS_ERROR_PROXY_/;
 
-const LOCATOR_CHAIN_METHODS: ReadonlySet<string> = new Set([
-  "and",
-  "filter",
-  "first",
-  "frameLocator",
-  "getByAltText",
-  "getByLabel",
-  "getByPlaceholder",
-  "getByRole",
-  "getByTestId",
-  "getByText",
-  "getByTitle",
-  "last",
-  "locator",
-  "nth",
-  "or",
-]);
+// Which capabilities are the live objects that PlaywrightMethodArguments names.
+const LIVE_OBJECT_TYPES: Readonly<Record<LiveObjects, ReadonlyArray<string>>> =
+  {
+    none: [],
+    handles: ["element-handle", "js-handle"],
+    elements: ["element-handle"],
+    locators: ["locator"],
+  };
 
-const PAGE_METHODS: ReadonlySet<string> = new Set([
-  "$",
-  "$$",
+// Methods that hand one value to a function in the page, and refuse a second.
+const ONE_VALUE_METHODS: ReadonlySet<string> = new Set([
   "$eval",
   "$$eval",
-  "addInitScript",
-  "addScriptTag",
-  "addStyleTag",
-  "bringToFront",
-  "check",
-  "click",
-  "close",
-  "content",
-  "dblclick",
-  "dispatchEvent",
-  "dragAndDrop",
-  "emulateMedia",
   "evaluate",
   "evaluateHandle",
-  "fill",
-  "focus",
-  "getAttribute",
-  "goBack",
-  "goForward",
-  "goto",
-  "hover",
-  "innerHTML",
-  "innerText",
-  "inputValue",
-  "isChecked",
-  "isDisabled",
-  "isEditable",
-  "isEnabled",
-  "isHidden",
-  "isVisible",
-  "opener",
-  "press",
-  "reload",
-  "screenshot",
-  "selectOption",
-  "selectText",
-  "setChecked",
-  "setContent",
-  "setDefaultNavigationTimeout",
-  "setDefaultTimeout",
-  "setExtraHTTPHeaders",
-  "setInputFiles",
-  "setViewportSize",
-  "tap",
-  "textContent",
-  "title",
-  "type",
-  "uncheck",
-  "waitForEvent",
-  "waitForFunction",
-  "waitForLoadState",
-  "waitForNavigation",
-  "waitForRequest",
-  "waitForResponse",
-  "waitForSelector",
-  "waitForTimeout",
-  "waitForURL",
 ]);
 
-const LOCATOR_METHODS: ReadonlySet<string> = new Set([
-  "all",
-  "allInnerTexts",
-  "allTextContents",
-  "and",
-  "ariaSnapshot",
-  "blur",
-  "boundingBox",
-  "check",
-  "clear",
-  "click",
-  "count",
-  "dblclick",
-  "dispatchEvent",
-  "dragTo",
-  "elementHandle",
-  "elementHandles",
-  "evaluate",
-  "evaluateAll",
-  "evaluateHandle",
-  "fill",
-  "filter",
-  "focus",
-  "getAttribute",
-  "highlight",
-  "hover",
-  "innerHTML",
-  "innerText",
-  "inputValue",
-  "isChecked",
-  "isDisabled",
-  "isEditable",
-  "isEnabled",
-  "isHidden",
-  "isVisible",
-  "or",
-  "press",
-  "pressSequentially",
-  "screenshot",
-  "scrollIntoViewIfNeeded",
-  "selectOption",
-  "selectText",
-  "setChecked",
-  "setInputFiles",
-  "tap",
-  "textContent",
-  "type",
-  "uncheck",
-  "waitFor",
-]);
-
-const FRAME_METHODS: ReadonlySet<string> = new Set([
-  "$",
-  "$$",
-  "$eval",
-  "$$eval",
-  "addScriptTag",
-  "addStyleTag",
-  "check",
-  "click",
-  "content",
-  "dblclick",
-  "dispatchEvent",
-  "dragAndDrop",
-  "evaluate",
-  "evaluateHandle",
-  "fill",
-  "focus",
-  "getAttribute",
-  "goto",
-  "hover",
-  "innerHTML",
-  "innerText",
-  "inputValue",
-  "isChecked",
-  "isDisabled",
-  "isEditable",
-  "isEnabled",
-  "isHidden",
-  "isVisible",
-  "press",
-  "selectOption",
-  "setChecked",
-  "setContent",
-  "setInputFiles",
-  "tap",
-  "textContent",
-  "title",
-  "type",
-  "uncheck",
-  "waitForFunction",
-  "waitForLoadState",
-  "waitForNavigation",
-  "waitForSelector",
-  "waitForTimeout",
-  "waitForURL",
-]);
-
-const BROWSER_CONTEXT_METHODS: ReadonlySet<string> = new Set([
-  "addCookies",
-  "addInitScript",
-  "clearCookies",
-  "clearPermissions",
-  "cookies",
-  "grantPermissions",
-  "newPage",
-  "setDefaultNavigationTimeout",
-  "setDefaultTimeout",
-  "setExtraHTTPHeaders",
-  "setGeolocation",
-  "setOffline",
-  "storageState",
-]);
-
-const ELEMENT_HANDLE_METHODS: ReadonlySet<string> = new Set([
-  "$",
-  "$$",
-  "$eval",
-  "$$eval",
-  "boundingBox",
-  "check",
-  "click",
-  "contentFrame",
-  "dblclick",
-  "dispatchEvent",
-  "dispose",
-  "evaluate",
-  "evaluateHandle",
-  "fill",
-  "focus",
-  "getAttribute",
-  "hover",
-  "innerHTML",
-  "innerText",
-  "inputValue",
-  "isChecked",
-  "isDisabled",
-  "isEditable",
-  "isEnabled",
-  "isHidden",
-  "isVisible",
-  "ownerFrame",
-  "press",
-  "screenshot",
-  "scrollIntoViewIfNeeded",
-  "selectOption",
-  "selectText",
-  "setChecked",
-  "setInputFiles",
-  "tap",
-  "textContent",
-  "type",
-  "uncheck",
-  "waitForElementState",
-  "waitForSelector",
-]);
-
-const JS_HANDLE_METHODS: ReadonlySet<string> = new Set([
-  "asElement",
-  "dispose",
-  "evaluate",
-  "evaluateHandle",
-  "getProperties",
-  "getProperty",
-  "jsonValue",
-]);
-
-const RESPONSE_METHODS: ReadonlySet<string> = new Set([
-  "body",
-  "finished",
-  "json",
-  "securityDetails",
-  "serverAddr",
-  "text",
-]);
-
-const REQUEST_METHODS: ReadonlySet<string> = new Set(["response"]);
-const DIALOG_METHODS: ReadonlySet<string> = new Set(["accept", "dismiss"]);
-const FILE_CHOOSER_METHODS: ReadonlySet<string> = new Set(["setFiles"]);
-
-const KEYBOARD_METHODS: ReadonlySet<string> = new Set([
-  "down",
-  "insertText",
-  "press",
-  "type",
-  "up",
-]);
-
-const MOUSE_METHODS: ReadonlySet<string> = new Set([
-  "click",
-  "dblclick",
-  "down",
-  "move",
-  "up",
-  "wheel",
-]);
-
-const TOUCHSCREEN_METHODS: ReadonlySet<string> = new Set(["tap"]);
+// How many options the run's log names as ignored.
+const MAX_IGNORED_OPTION_NOTES: number = 20;
+const MAX_IGNORED_OPTION_NAME_LENGTH: number = 100;
 
 const RUNTIME_METHODS: ReadonlySet<string> = new Set([
   "assignScreenshot",
@@ -440,6 +196,9 @@ export default class PlaywrightCapabilityBroker {
   private readonly screenshotAssignments: Map<string, string> = new Map();
   private readonly returnedScreenshotAssignments: Map<string, string> =
     new Map();
+  // What the run's log says about ignored options, and what of it is still to be sent.
+  private readonly ignoredOptionNotes: Set<string> = new Set();
+  private readonly unsentNotes: string[] = [];
   private readonly logMessages: string[] = [];
   private readonly capturedMetrics: SandboxMetric[] = [];
   private readonly runtimeCapability: CapabilityDescriptor;
@@ -658,6 +417,7 @@ export default class PlaywrightCapabilityBroker {
           ok: true,
           value: serialized,
           state: this.createRuntimeState(request.capabilityId),
+          ...this.takeNotes(),
         };
       } finally {
         this.rpcInFlight -= 1;
@@ -669,6 +429,7 @@ export default class PlaywrightCapabilityBroker {
         ok: false,
         error: this.sanitizeError(error),
         state: this.createRuntimeState(invokedCapabilityId),
+        ...this.takeNotes(),
       };
     }
   }
@@ -694,24 +455,30 @@ export default class PlaywrightCapabilityBroker {
       );
     }
 
-    const decodedArgs: unknown[] = request.args.map((arg: unknown) => {
-      return this.deserializeArgument(arg);
-    });
-
     if (capability.type === "runtime") {
-      return this.invokeRuntime(request.method, decodedArgs);
+      return this.invokeRuntime(
+        request.method,
+        request.args.map((arg: unknown) => {
+          return this.deserializeArgument(arg, {
+            method: request.method,
+            liveObjects: "none",
+          });
+        }),
+      );
     }
 
     let target: HostObject = capability.value;
-    let targetType: PlaywrightCapabilityType = capability.type;
+    let targetType: Exclude<PlaywrightCapabilityType, "runtime"> =
+      capability.type;
 
     if (request.locatorChain && request.locatorChain.length > 0) {
       if (request.locatorChain.length > 50) {
         throw new Error("Playwright locator chain is too long.");
       }
-      for (const step of request.locatorChain) {
-        target = this.applyLocatorChainStep(target, step);
-      }
+      target = this.resolveLocatorChain(
+        capability,
+        request.locatorChain,
+      ).target;
       targetType = "locator";
     }
 
@@ -723,12 +490,29 @@ export default class PlaywrightCapabilityBroker {
       throw new Error("Synthetic monitor exceeded the browser page limit.");
     }
 
-    this.assertMethodAllowed(targetType, request.method, decodedArgs);
-    this.assertSafeMethodArguments(targetType, request.method, decodedArgs);
+    const accepted: MethodArguments | undefined = this.findMethod(
+      PLAYWRIGHT_METHODS[targetType],
+      request.method,
+    );
+    if (!accepted) {
+      throw new Error(
+        `Playwright method '${request.method}' is not available.`,
+      );
+    }
+
+    // From here on, only these count: the script's own are not passed on.
+    const args: unknown[] = this.buildArguments({
+      type: targetType,
+      method: request.method,
+      accepted,
+      args: request.args,
+    });
+    this.assertSafeMethodArguments(targetType, request.method, args);
 
     if (this.isEvaluationMethod(request.method)) {
-      return this.invokeEvaluationMethod(target, request.method, decodedArgs);
+      return this.invokeEvaluationMethod(target, request.method, args);
     }
+    // Asked of what the script sent: a callback is refused, never left out.
     if (this.containsFunctionDescriptor(request.args)) {
       throw new Error(
         `Playwright method '${request.method}' does not accept function callbacks in synthetic monitors.`,
@@ -749,14 +533,14 @@ export default class PlaywrightCapabilityBroker {
         frame: navigatedFrame,
         target,
         method: method as (...args: unknown[]) => unknown,
-        args: decodedArgs,
+        args,
       });
     }
 
     return await Reflect.apply(
       method as (...args: unknown[]) => unknown,
       target,
-      decodedArgs,
+      args,
     );
   }
 
@@ -903,97 +687,199 @@ export default class PlaywrightCapabilityBroker {
       : undefined;
   }
 
-  private applyLocatorChainStep(
-    target: HostObject,
-    step: LocatorChainStep,
-  ): HostObject {
-    if (
-      !isRecord(step) ||
-      typeof step.method !== "string" ||
-      !Array.isArray(step.args) ||
-      !LOCATOR_CHAIN_METHODS.has(step.method)
-    ) {
-      throw new Error("Invalid Playwright locator chain operation.");
-    }
-
-    const method: unknown = target[step.method];
-    if (typeof method !== "function") {
-      throw new Error("Playwright locator chain operation is unavailable.");
-    }
-
-    const args: unknown[] = step.args.map((arg: unknown) => {
-      return this.deserializeArgument(arg);
-    });
-
-    const next: unknown = Reflect.apply(
-      method as (...methodArgs: unknown[]) => unknown,
-      target,
-      args,
-    );
-
-    if (!next || typeof next !== "object") {
-      throw new Error("Playwright locator chain returned an invalid value.");
-    }
-
-    return next as HostObject;
+  // A method's own entry: a script may well ask for a method named "constructor".
+  private findMethod(
+    methods: MethodTable | undefined,
+    method: string,
+  ): MethodArguments | undefined {
+    return methods && Object.prototype.hasOwnProperty.call(methods, method)
+      ? methods[method]
+      : undefined;
   }
 
-  private assertMethodAllowed(
-    type: PlaywrightCapabilityType,
+  /*
+   * The arguments a call passes to Playwright, built from its method's entry
+   * in PlaywrightMethodArguments: no more of them than the method has, and
+   * of the options only the ones listed there, whatever else the script
+   * sent.
+   */
+  private buildArguments(data: {
+    type: PlaywrightCapabilityType | LocatorChainType;
+    method: string;
+    accepted: MethodArguments;
+    args: unknown[];
+  }): unknown[] {
+    const { type, method, accepted } = data;
+    const count: number = accepted.positional.length;
+    const built: unknown[] = data.args
+      .slice(0, count)
+      .map((arg: unknown, index: number) => {
+        return this.deserializeArgument(arg, {
+          method,
+          liveObjects: accepted.positional[index] || "none",
+        });
+      });
+
+    const rest: unknown[] = data.args.slice(count);
+    const options: unknown = this.isOptionsObject(rest[0])
+      ? rest.shift()
+      : undefined;
+
+    if (
+      ONE_VALUE_METHODS.has(method) &&
+      rest.some((arg: unknown) => {
+        return arg !== undefined && !isRecord(arg);
+      })
+    ) {
+      // As Playwright says it: the function would never see the second value.
+      throw new Error(
+        "Too many arguments. If you need to pass more than 1 argument to the function wrap them in an object.",
+      );
+    }
+
+    if (isRecord(options)) {
+      const kept: Record<string, unknown> = this.keepListedOptions({
+        callee: `${type}.${method}()`,
+        method,
+        listed: accepted.options,
+        options,
+      });
+      if (Object.keys(kept).length > 0) {
+        built.push(kept);
+      }
+    }
+
+    return built;
+  }
+
+  /*
+   * An option that is not listed is refused when Playwright has it and a
+   * script may not use it. Any other name Playwright does not know either,
+   * and ignores: so does this, as scripts that work have such names, and the
+   * run's log says so.
+   */
+  private keepListedOptions(data: {
+    callee: string;
+    method: string;
+    listed: ReadonlyArray<string>;
+    options: Record<string, unknown>;
+  }): Record<string, unknown> {
+    const kept: Record<string, unknown> = Object.create(null) as Record<
+      string,
+      unknown
+    >;
+
+    for (const [name, value] of Object.entries(data.options)) {
+      if (data.listed.includes(name)) {
+        kept[name] = this.deserializeArgument(value, {
+          method: data.method,
+          liveObjects: LOCATOR_OPTIONS.has(name) ? "locators" : "none",
+        });
+        continue;
+      }
+
+      const refusal: ((method: string) => string) | undefined =
+        WITHHELD_OPTIONS.get(name);
+      if (value === undefined || (refusal && value === false)) {
+        // Named, but not asked for.
+        continue;
+      }
+      if (refusal) {
+        throw new Error(refusal(data.method));
+      }
+      this.noteIgnoredOption(data.callee, name);
+    }
+
+    return kept;
+  }
+
+  // A plain object of the script's own, not a descriptor of the sandbox's.
+  private isOptionsObject(value: unknown): value is Record<string, unknown> {
+    return (
+      isRecord(value) &&
+      !Object.keys(value).some((key: string) => {
+        return key.startsWith("__oneuptime");
+      })
+    );
+  }
+
+  private noteIgnoredOption(callee: string, name: string): void {
+    const note: string = `${callee} has no option '${name.substring(0, MAX_IGNORED_OPTION_NAME_LENGTH)}' in Playwright, so it was ignored.`;
+    if (
+      this.ignoredOptionNotes.size >= MAX_IGNORED_OPTION_NOTES ||
+      this.ignoredOptionNotes.has(note)
+    ) {
+      return;
+    }
+    this.ignoredOptionNotes.add(note);
+    this.unsentNotes.push(note);
+  }
+
+  private takeNotes(): { notes?: string[] } {
+    return this.unsentNotes.length > 0
+      ? { notes: this.unsentNotes.splice(0) }
+      : {};
+  }
+
+  private resolveLocatorChain(
+    root: CapabilityRecord,
+    chain: LocatorChainStep[],
+  ): { target: HostObject; type: PlaywrightCapabilityType | LocatorChainType } {
+    let target: HostObject = root.value;
+    let type: PlaywrightCapabilityType | LocatorChainType = root.type;
+
+    for (const step of chain) {
+      const accepted: MethodArguments | undefined =
+        isRecord(step) &&
+        typeof step.method === "string" &&
+        Array.isArray(step.args)
+          ? this.findMethod(
+              LOCATOR_CHAIN_METHODS[type as LocatorChainType],
+              step.method,
+            )
+          : undefined;
+      if (!accepted) {
+        throw new Error("Invalid Playwright locator chain operation.");
+      }
+
+      const method: unknown = target[step.method];
+      if (typeof method !== "function") {
+        throw new Error("Playwright locator chain operation is unavailable.");
+      }
+
+      const next: unknown = Reflect.apply(
+        method as (...methodArgs: unknown[]) => unknown,
+        target,
+        this.buildArguments({
+          type,
+          method: step.method,
+          accepted,
+          args: step.args,
+        }),
+      );
+
+      if (!next || typeof next !== "object") {
+        throw new Error("Playwright locator chain returned an invalid value.");
+      }
+
+      target = next as HostObject;
+      // A frame locator's first(), last() and nth() are frame locators too.
+      type =
+        step.method === "frameLocator" ||
+        (type === "frame-locator" &&
+          ["first", "last", "nth"].includes(step.method))
+          ? "frame-locator"
+          : "locator";
+    }
+
+    return { target, type };
+  }
+
+  private assertSafeMethodArguments(
+    targetType: PlaywrightCapabilityType,
     method: string,
     args: unknown[],
   ): void {
-    let allowed: ReadonlySet<string>;
-
-    switch (type) {
-      case "page":
-        allowed = PAGE_METHODS;
-        break;
-      case "locator":
-        allowed = LOCATOR_METHODS;
-        break;
-      case "frame":
-        allowed = FRAME_METHODS;
-        break;
-      case "browser-context":
-        allowed = BROWSER_CONTEXT_METHODS;
-        break;
-      case "element-handle":
-        allowed = ELEMENT_HANDLE_METHODS;
-        break;
-      case "js-handle":
-        allowed = JS_HANDLE_METHODS;
-        break;
-      case "response":
-        allowed = RESPONSE_METHODS;
-        break;
-      case "request":
-        allowed = REQUEST_METHODS;
-        break;
-      case "dialog":
-        allowed = DIALOG_METHODS;
-        break;
-      case "file-chooser":
-        allowed = FILE_CHOOSER_METHODS;
-        break;
-      case "keyboard":
-        allowed = KEYBOARD_METHODS;
-        break;
-      case "mouse":
-        allowed = MOUSE_METHODS;
-        break;
-      case "touchscreen":
-        allowed = TOUCHSCREEN_METHODS;
-        break;
-      case "runtime":
-        allowed = RUNTIME_METHODS;
-        break;
-    }
-
-    if (!allowed.has(method)) {
-      throw new Error(`Playwright method '${method}' is not available.`);
-    }
-
     if (method === "waitForEvent") {
       const eventName: unknown = args[0];
       const allowedEvents: ReadonlySet<string> = new Set([
@@ -1010,55 +896,23 @@ export default class PlaywrightCapabilityBroker {
         throw new Error("This Playwright event is not available.");
       }
     }
-  }
 
-  private assertSafeMethodArguments(
-    targetType: PlaywrightCapabilityType,
-    method: string,
-    args: unknown[],
-  ): void {
-    const singleOptionsArgumentMethods: ReadonlySet<string> = new Set([
-      "addScriptTag",
-      "addStyleTag",
-      "pdf",
-      "screenshot",
-      "storageState",
-    ]);
-    if (singleOptionsArgumentMethods.has(method)) {
-      if (args.length > 1) {
-        throw new Error(
-          `Playwright method '${method}' received too many arguments.`,
-        );
-      }
-      const options: unknown = args[0];
-      if (isRecord(options) && options["path"] !== undefined) {
-        throw new Error(`Playwright method '${method}' cannot use host paths.`);
-      }
-      if (
-        ["addScriptTag", "addStyleTag"].includes(method) &&
-        isRecord(options) &&
-        options["url"] !== undefined &&
-        (typeof options["url"] !== "string" ||
-          !HTTP_URL_PATTERN.test(options["url"]))
-      ) {
-        throw new Error(
-          `Playwright method '${method}' requires an HTTP(S) URL.`,
-        );
-      }
-      if (
-        method === "screenshot" &&
-        isRecord(options) &&
-        options["fullPage"] === true
-      ) {
-        throw new Error("Full-page screenshots are not available.");
-      }
-      if (
-        method === "screenshot" &&
-        isRecord(options) &&
-        options["clip"] !== undefined
-      ) {
-        this.assertSafeViewport(options["clip"], "screenshot clip");
-      }
+    if (
+      ["addScriptTag", "addStyleTag"].includes(method) &&
+      isRecord(args[0]) &&
+      args[0]["url"] !== undefined &&
+      (typeof args[0]["url"] !== "string" ||
+        !HTTP_URL_PATTERN.test(args[0]["url"]))
+    ) {
+      throw new Error(`Playwright method '${method}' requires an HTTP(S) URL.`);
+    }
+
+    if (
+      method === "screenshot" &&
+      isRecord(args[0]) &&
+      args[0]["clip"] !== undefined
+    ) {
+      this.assertSafeViewport(args[0]["clip"], "screenshot clip");
     }
 
     if (
@@ -1072,15 +926,6 @@ export default class PlaywrightCapabilityBroker {
     }
 
     if (method === "setInputFiles" || method === "setFiles") {
-      const maxArguments: number =
-        method === "setInputFiles" && ["page", "frame"].includes(targetType)
-          ? 3
-          : 2;
-      if (args.length > maxArguments) {
-        throw new Error(
-          `Playwright method '${method}' received too many arguments.`,
-        );
-      }
       const files: unknown =
         method === "setInputFiles" && ["page", "frame"].includes(targetType)
           ? args[1]
@@ -1655,7 +1500,11 @@ export default class PlaywrightCapabilityBroker {
     }
   }
 
-  private deserializeArgument(value: unknown, depth: number = 0): unknown {
+  private deserializeArgument(
+    value: unknown,
+    place: ArgumentPlace,
+    depth: number = 0,
+  ): unknown {
     if (depth > 30) {
       throw new Error("Sandbox argument nesting is too deep.");
     }
@@ -1699,31 +1548,28 @@ export default class PlaywrightCapabilityBroker {
         throw new Error("Sandbox bigint argument is invalid.");
       }
     }
+    if (isCapabilityDescriptor(value) || isLocatorDescriptor(value)) {
+      return this.resolveLiveObject(value, place);
+    }
+
+    const plainData: ArgumentPlace = { ...place, liveObjects: "none" };
+
     if (isMapDescriptor(value)) {
       return new Map<unknown, unknown>(
         value.entries.map((entry: [unknown, unknown]) => {
           return [
-            this.deserializeArgument(entry[0], depth + 1),
-            this.deserializeArgument(entry[1], depth + 1),
+            this.deserializeArgument(entry[0], plainData, depth + 1),
+            this.deserializeArgument(entry[1], plainData, depth + 1),
           ];
         }),
       );
     }
-    if (isCapabilityDescriptor(value)) {
-      const capability: CapabilityRecord | undefined = this.capabilities.get(
-        value.id,
-      );
-      if (!capability || capability.type !== value.type) {
-        throw new Error("Sandbox supplied an invalid capability.");
-      }
-      return capability.value;
-    }
-    if (isLocatorDescriptor(value)) {
-      return this.resolveLocatorDescriptor(value);
-    }
     if (Array.isArray(value)) {
+      // Only a page function's value holds handles deeper than in a list.
+      const items: ArgumentPlace =
+        depth === 0 || place.liveObjects === "handles" ? place : plainData;
       return value.map((item: unknown) => {
-        return this.deserializeArgument(item, depth + 1);
+        return this.deserializeArgument(item, items, depth + 1);
       });
     }
     if (isRecord(value)) {
@@ -1731,27 +1577,55 @@ export default class PlaywrightCapabilityBroker {
         string,
         unknown
       >;
+      const properties: ArgumentPlace =
+        place.liveObjects === "handles" ? place : plainData;
       for (const [key, item] of Object.entries(value)) {
         if (["__proto__", "constructor", "prototype"].includes(key)) {
           throw new Error("Sandbox argument contains a forbidden property.");
         }
-        result[key] = this.deserializeArgument(item, depth + 1);
+        result[key] = this.deserializeArgument(item, properties, depth + 1);
       }
       return result;
     }
     throw new Error("Sandbox argument type is not supported.");
   }
 
-  private resolveLocatorDescriptor(descriptor: LocatorDescriptor): HostObject {
+  /*
+   * The Playwright object a descriptor stands for, where the argument may
+   * hold one. Anywhere else the script gets an error: Playwright would read
+   * the object's own fields there, and hand what they lead to - the
+   * connection to its server among them - to the page.
+   */
+  private resolveLiveObject(
+    descriptor: CapabilityDescriptor | LocatorDescriptor,
+    place: ArgumentPlace,
+  ): HostObject {
     const root: CapabilityRecord | undefined = this.capabilities.get(
-      descriptor.rootCapabilityId,
+      isCapabilityDescriptor(descriptor)
+        ? descriptor.id
+        : descriptor.rootCapabilityId,
     );
-    if (!root) {
-      throw new Error("Sandbox locator root is invalid.");
+    if (
+      !root ||
+      (isCapabilityDescriptor(descriptor) && root.type !== descriptor.type)
+    ) {
+      throw new Error("Sandbox supplied an invalid capability.");
     }
-    let target: HostObject = root.value;
-    for (const step of descriptor.chain) {
-      target = this.applyLocatorChainStep(target, step);
+
+    const {
+      target,
+      type,
+    }: {
+      target: HostObject;
+      type: PlaywrightCapabilityType | LocatorChainType;
+    } = this.resolveLocatorChain(
+      root,
+      isCapabilityDescriptor(descriptor) ? [] : descriptor.chain,
+    );
+    if (!LIVE_OBJECT_TYPES[place.liveObjects].includes(type)) {
+      throw new Error(
+        `'${place.method}' was given a Playwright object (${type}) where it does not take one.`,
+      );
     }
     return target;
   }
