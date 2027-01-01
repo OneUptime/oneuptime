@@ -349,13 +349,14 @@ fn max_age_directive(cache_control: &str) -> Option<u64> {
 // ============================================================================
 
 /// The rate-limit buckets of Node's `McpOAuthRateLimit` (ou-security's port of them): the five
-/// authorization-server endpoints, and `POST /mcp`, which is counted per address and per
+/// authorization-server endpoints, and `McpRequest` - `POST /mcp`, `GET /mcp/tools`,
+/// `GET /mcp/events` and `/mcp/webhooks` together - which is counted per address and per
 /// presented credential.
 pub use ou_security::McpOAuthRateLimitBucket as McpRateLimitBucket;
 
 /// Node's `McpOAuthRateLimit`: one fixed-window counter per bucket for the client's address -
 /// and, for an IPv6 client, one for its `/64` as well, with room for ten addresses, since one host
-/// can send from every address of its `/64` - plus, on `POST /mcp`, one for the presented
+/// can send from every address of its `/64` - plus, for `McpRequest`, one for the presented
 /// credential. An IPv6 address that only carries an IPv4 one (IPv4-mapped, NAT64, 6to4, Teredo)
 /// is counted as that IPv4 address.
 ///
@@ -383,7 +384,7 @@ impl McpRateLimiter {
         )
     }
 
-    /// Counts in `store`, with `config`'s window and limits for `POST /mcp`.
+    /// Counts in `store`, with `config`'s window and limits for `McpRequest`.
     pub fn with_store(store: Arc<dyn RateLimitStore>, config: McpOAuthRateLimitConfig) -> Self {
         Self {
             budgets: config,
@@ -393,7 +394,7 @@ impl McpRateLimiter {
     }
 
     /// Overrides the per-address limit of `bucket`, so a test can reach it in a few requests.
-    /// Node's budgets are fixed (only `POST /mcp`'s are settings), and so are these unless this
+    /// Node's budgets are fixed (only `McpRequest`'s are settings), and so are these unless this
     /// is called.
     #[cfg(any(test, feature = "testkit"))]
     pub fn set_limit_override(&self, bucket: McpRateLimitBucket, limit: u64) {

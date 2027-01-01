@@ -703,7 +703,8 @@ impl McpOAuthRateLimitBucket {
     }
 }
 
-/// The limits of the MCP server that are settings: those of `POST /mcp`.
+/// The limits of the MCP server that are settings: those of `McpRequest`, which counts
+/// `POST /mcp`, `GET /mcp/tools`, `GET /mcp/events` and `/mcp/webhooks` together.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct McpOAuthRateLimitConfig {
     /// Window for `McpRequest` (default `900s`).

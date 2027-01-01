@@ -1567,9 +1567,9 @@ async fn rate_limit(
     state.oauth.rate_limiter.check(bucket, &client, None).await
 }
 
-/// Counts a `POST /mcp` request against its client (3000 per window) and, when it carries a
-/// credential, against that credential (1500 per window), together, as Node's `McpRequest`
-/// bucket counts them.
+/// Counts a request to `POST /mcp`, `GET /mcp/tools`, `GET /mcp/events` or `/mcp/webhooks`
+/// against its client (3000 per window) and, when it carries a credential, against that
+/// credential (1500 per window), together, as Node's `McpRequest` bucket counts them.
 async fn check_mcp_request_rate_limits(
     state: &McpState,
     headers: &HeaderMap,

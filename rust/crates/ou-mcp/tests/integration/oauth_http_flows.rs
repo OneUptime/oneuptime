@@ -2206,20 +2206,23 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
     });
 
     // The back channel answers an OAuth error (rejectAsOAuthError), never to be stored, with
-    // the seconds left in the window.
-    for (uri, content_type, body) in [
-        ("/mcp/oauth/register", "application/json", ""),
-        ("/mcp/oauth/token", "application/x-www-form-urlencoded", ""),
-        ("/mcp/oauth/revoke", "application/x-www-form-urlencoded", ""),
-    ] {
-        let (status, headers, body) = send(
-            &h.app,
-            Method::POST,
-            uri,
-            &[("content-type", content_type.to_string())],
-            Some(body.to_string()),
+    // the seconds left in the window. Nothing is read of what was sent: these bodies would be
+    // refused for what they are.
+    let too_long = format!("token={}", "x".repeat(OAUTH_REQUEST_BODY_LIMIT.bytes));
+    let form = || {
+        (
+            "content-type",
+            "application/x-www-form-urlencoded".to_string(),
         )
-        .await?;
+    };
+    for (uri, content_type, body) in [
+        ("/mcp/oauth/register", json_headers().remove(0), "{"),
+        ("/mcp/oauth/token", form(), too_long.as_str()),
+        ("/mcp/oauth/revoke", form(), too_long.as_str()),
+    ] {
+        let body = Some(body.to_string());
+        let (status, headers, body) =
+            send(&h.app, Method::POST, uri, &[content_type], body).await?;
         assert_eq!(
             (status, &body),
             (StatusCode::TOO_MANY_REQUESTS, &too_many),
@@ -2234,41 +2237,42 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
 
     // A consent call is answered in the API's envelope (rejectAsApiError), before the endpoint
     // that says no-store.
-    let (status, headers, body) = send(
-        &h.app,
-        Method::POST,
-        "/mcp/oauth/consent/details",
-        &json_headers(),
-        Some(r#"{"request":"r"}"#.to_string()),
-    )
-    .await?;
-    assert_eq!(
-        (status, body),
-        (
-            StatusCode::TOO_MANY_REQUESTS,
-            json!({"message": "Too many requests. Please try again later."})
+    for call in ["details", "approve", "deny"] {
+        let (status, headers, body) = send(
+            &h.app,
+            Method::POST,
+            &format!("/mcp/oauth/consent/{call}"),
+            &json_headers(),
+            Some("{".to_string()),
         )
-    );
-    assert!(retry_after(&headers).is_some_and(|s| (1..=900).contains(&s)));
-    assert!(headers.get(header::CACHE_CONTROL).is_none());
+        .await?;
+        assert_eq!(
+            (status, body),
+            (
+                StatusCode::TOO_MANY_REQUESTS,
+                json!({"message": "Too many requests. Please try again later."})
+            ),
+            "{call}"
+        );
+        assert!(retry_after(&headers).is_some_and(|s| (1..=900).contains(&s)));
+        assert!(headers.get(header::CACHE_CONTROL).is_none());
+    }
 
     // An authorization request is a browser navigation: a short plain-text page.
-    let (status, headers, body) = send(
-        &h.app,
-        Method::GET,
-        "/mcp/oauth/authorize?response_type=code",
-        &[],
-        None,
-    )
-    .await?;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
-    assert_eq!(body, json!("Too many requests. Please try again later."));
-    assert!(headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/plain")));
-    assert_eq!(headers.get(header::CACHE_CONTROL).ok_or("cc")?, "no-store");
-    assert!(retry_after(&headers).is_some());
+    for (method, uri, body) in [
+        (Method::GET, "/mcp/oauth/authorize?response_type=code", None),
+        (Method::POST, "/mcp/oauth/authorize", Some(too_long)),
+    ] {
+        let (status, headers, body) = send(&h.app, method.clone(), uri, &[form()], body).await?;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "{method}");
+        assert_eq!(body, json!("Too many requests. Please try again later."));
+        assert!(headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.starts_with("text/plain")));
+        assert_eq!(headers.get(header::CACHE_CONTROL).ok_or("cc")?, "no-store");
+        assert!(retry_after(&headers).is_some());
+    }
 
     // A JSON-RPC request gets a JSON-RPC error, counted before anything about it is read.
     let (status, headers, body) = send(
@@ -2291,8 +2295,9 @@ async fn a_rate_limited_request_is_refused_in_its_endpoints_own_words() -> TestR
     assert!(retry_after(&headers).is_some());
 
     // The live events stream and the agent webhooks are counted the same way, before anything
-    // about them is read (Node's mcpRateLimitMiddleware on them).
+    // about them is read (Node's mcpRateLimitMiddleware on them), and so is the list of tools.
     for (method, uri) in [
+        (Method::GET, "/mcp/tools?toolsets=no-such-toolset"),
         (Method::GET, "/mcp/events"),
         (Method::POST, "/mcp/webhooks"),
         (Method::GET, "/mcp/webhooks"),

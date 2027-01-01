@@ -926,7 +926,12 @@ pub(super) async fn mcp_delete_handler() -> StatusCode {
 pub(super) async fn mcp_tools_rest_handler(
     State(state): State<Arc<McpState>>,
     RawQuery(query): RawQuery,
+    headers: HeaderMap,
+    extensions: Extensions,
 ) -> Response {
+    if let Err(refusal) = check_mcp_request_rate_limits(&state, &headers, &extensions).await {
+        return mcp_rate_limit_refusal(refusal);
+    }
     let explicit = match requested_toolsets(query.as_deref()) {
         Ok(toolsets) => toolsets,
         Err(invalid) => {

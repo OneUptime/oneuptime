@@ -692,15 +692,15 @@ pub(super) async fn oauth_register_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Register, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     // `ClientMetadata.parseRegistrationRequest(req.body)`: the body itself, whatever it is.
     let registered = match ClientMetadata::parse_registration_request(&body) {
         Ok(metadata) => state.oauth.register_client(metadata, Utc::now()).await,
@@ -734,15 +734,15 @@ pub(super) async fn oauth_authorize_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Authorize, &headers, &extensions).await
     {
         return authorize_rate_limit_refusal(refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     start_authorization(&state, &OAuthParameters::from_value(body)).await
 }
 
@@ -827,9 +827,9 @@ pub(super) async fn oauth_consent_deny_post(
     consent_call(&state, ConsentCall::Deny, headers, extensions, query, body).await
 }
 
-/// A consent call through Node's chain (`OAuthRoutes`): the body read as the App reads it, the
-/// call counted and refused in the API's envelope (`rejectAsApiError`), then `UserMiddleware`
-/// and the endpoint (`ConsentEndpoint`).
+/// A consent call through Node's chain (`OAuthRoutes`): the call counted and refused in the API's
+/// envelope (`rejectAsApiError`), then the body read as the App reads it, `UserMiddleware` and
+/// the endpoint (`ConsentEndpoint`). Node read the body first, also of a caller over the limit.
 async fn consent_call(
     state: &McpState,
     call: ConsentCall,
@@ -838,16 +838,16 @@ async fn consent_call(
     query: Option<String>,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     let request_id = request_id_of(&headers);
     if let Err(refusal) =
         rate_limit(state, McpRateLimitBucket::Consent, &headers, &extensions).await
     {
         return with_retry_after(consent::rate_limit_refusal(refusal, &request_id), refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     let query_params = url::form_urlencoded::parse(query.unwrap_or_default().as_bytes())
         .into_owned()
         .collect();
@@ -860,15 +860,15 @@ pub(super) async fn oauth_token_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
+    if let Err(refusal) = rate_limit(&state, McpRateLimitBucket::Token, &headers, &extensions).await
+    {
+        return oauth_rate_limit_refusal(refusal);
+    }
     let body = match read_oauth_body(&headers, body).await {
         Ok(body) => body,
         Err(refusal) => return refusal.into_response(),
     };
     let now = Utc::now();
-    if let Err(refusal) = rate_limit(&state, McpRateLimitBucket::Token, &headers, &extensions).await
-    {
-        return oauth_rate_limit_refusal(refusal);
-    }
     let params = TokenEndpointParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
@@ -887,15 +887,15 @@ pub(super) async fn oauth_revoke_post(
     extensions: Extensions,
     body: Body,
 ) -> Response {
-    let body = match read_oauth_body(&headers, body).await {
-        Ok(body) => body,
-        Err(refusal) => return refusal.into_response(),
-    };
     if let Err(refusal) =
         rate_limit(&state, McpRateLimitBucket::Revoke, &headers, &extensions).await
     {
         return oauth_rate_limit_refusal(refusal);
     }
+    let body = match read_oauth_body(&headers, body).await {
+        Ok(body) => body,
+        Err(refusal) => return refusal.into_response(),
+    };
     let params = RevocationParams::from_parameters(&OAuthParameters::from_value(body));
     let authorization = authorization_header(&headers);
     match state
