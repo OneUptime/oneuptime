@@ -38,8 +38,10 @@ use ou_ai::code_task::telemetry::{LogLine, LogSearch, TelemetryReads, TraceSpan}
 use ou_ai::code_task::{CodeTaskApiState, RepositoryReaders};
 use ou_ai::daily_usage::AiDailyUsageCounter;
 use ou_ai::investigation_card::SubjectKind;
+use ou_ai::investigation_fix::OPEN_CODE_FIX_PULL_REQUEST_ACTION;
 use ou_ai::store::pg::PgAiStore;
 use ou_ai::store::PgAiPipelinesStore;
+use ou_ai::unified_approval::private_record_refusal;
 use ou_ai::usage::AiUsage;
 use ou_ai::{
     build_app_pipelines_router, AiState, LLMCompletionRequest, LLMCompletionResponse,
@@ -186,6 +188,7 @@ struct Harness {
     _db: TestPgDatabase,
     pool: PgPool,
     service: Arc<PgService>,
+    auth: Arc<InMemoryAuthResolver>,
     app: Router,
     owner: String,
     viewer: String,
@@ -408,7 +411,7 @@ async fn harness_reading(github: Option<GitHubApp>) -> Result<Option<Harness>, F
     };
     let app = build_app_pipelines_router(Arc::new(
         AiState::over_store(provider, Arc::new(NoModel), pipelines)
-            .with_auth_resolver(auth)
+            .with_auth_resolver(auth.clone())
             .with_dashboard_url("https://oneuptime.example.com/dashboard")
             .with_server_products(ServerProducts::new(Arc::clone(&service), "", false))
             .with_suggested_fixes(SuggestedFixes::new(code, readiness))
@@ -418,6 +421,7 @@ async fn harness_reading(github: Option<GitHubApp>) -> Result<Option<Harness>, F
         _db: db,
         pool,
         service,
+        auth,
         app,
         owner,
         viewer,
@@ -468,6 +472,55 @@ impl Harness {
             .header(HEADER_MCP_DELEGATION, READING_CLIENT)
             .body(Body::from(body.to_string()))?;
         send(&self.app, request).await
+    }
+
+    /// Somebody of the project whom each of these teams gives a permission: their token.
+    async fn member(&self, held: &[(&str, Uuid)]) -> Result<String, Failure> {
+        let user = Uuid::new_v4().to_string();
+        sqlx::query(
+            r#"INSERT INTO "User" ("_id", "version", "name", "email", "slug")
+               VALUES ($1::uuid, 1, 'Someone', $1 || '@example.com', $1)"#,
+        )
+        .bind(&user)
+        .execute(&self.pool)
+        .await?;
+        for (_, team) in held {
+            sqlx::query(
+                r#"INSERT INTO "TeamMember" ("_id", "version", "projectId", "teamId", "userId",
+                       "hasAcceptedInvitation")
+                   VALUES (gen_random_uuid(), 1, $1::uuid, $2, $3::uuid, TRUE)"#,
+            )
+            .bind(PROJ)
+            .bind(team)
+            .bind(&user)
+            .execute(&self.pool)
+            .await?;
+        }
+        self.auth.set_user_global_permissions(
+            &user,
+            UserGlobalAccessPermission {
+                project_ids: vec![PROJ.to_string()],
+                global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+            },
+        );
+        let permissions = held.iter().map(|(permission, team)| {
+            UserPermission::allow(*permission).with_team(team.to_string(), None::<&str>)
+        });
+        self.auth.set_user_tenant_permissions(
+            &user,
+            PROJ,
+            UserTenantAccessPermission {
+                permissions: permissions.collect(),
+                is_sso_sign_in_awaited: false,
+            },
+            held.iter().map(|(_, team)| team.to_string()).collect(),
+        );
+        Ok(self.auth.sign_user_jwt(&UserSessionClaims {
+            user_id: user,
+            session_id: None,
+            is_master_admin: false,
+            exp: None,
+        })?)
     }
 
     async fn suggestion(&self, token: &str) -> Result<Value, Failure> {
@@ -1158,6 +1211,127 @@ async fn a_fix_is_made_only_in_a_repository_the_person_may_use() -> TestResult {
             .map(|id| id.to_string()),
         Some(REPO_BILLING.to_string())
     );
+    Ok(())
+}
+
+/// A private incident's fix is opened by whom a team that owns the incident lets approve one. To
+/// anybody else of the project there is no such incident, and whoever only sees it through that
+/// team is refused, whatever another team of theirs gives them. Nor is a permission to write
+/// something else, to create alerts, enough for a fix of any kind, for a person or an API key:
+/// each of these left a run in the project, and on the incident.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_private_incidents_fix_is_opened_through_a_team_that_owns_it() -> TestResult {
+    let h = ou_testkit::or_skip!(harness().await?);
+    let [observers, engineering] = [(); 2].map(|()| Uuid::new_v4());
+    for team in [observers, engineering] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", "version", "projectId", "name", "slug")
+               VALUES ($1, 1, $2::uuid, 'Team', $1::text)"#,
+        )
+        .bind(team)
+        .bind(PROJ)
+        .execute(&h.pool)
+        .await?;
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerTeam" ("_id", "version", "projectId", "incidentId", "teamId")
+           VALUES (gen_random_uuid(), 1, $1::uuid, $2::uuid, $3)"#,
+    )
+    .bind(PROJ)
+    .bind(INCIDENT)
+    .bind(observers)
+    .execute(&h.pool)
+    .await?;
+    sqlx::query(r#"UPDATE "Incident" SET "isPrivate" = TRUE WHERE "_id" = $1::uuid"#)
+        .bind(INCIDENT)
+        .execute(&h.pool)
+        .await?;
+
+    let missing = (
+        StatusCode::BAD_REQUEST,
+        json!("Incident not found (or you do not have access to it)."),
+    );
+    let refused = (
+        StatusCode::UNPROCESSABLE_ENTITY,
+        json!(private_record_refusal(
+            OPEN_CODE_FIX_PULL_REQUEST_ACTION,
+            "Incident"
+        )),
+    );
+    for (held, answer) in [
+        (vec![("ProjectMember", engineering)], &missing),
+        (
+            vec![("Viewer", observers), ("ProjectMember", engineering)],
+            &refused,
+        ),
+    ] {
+        let somebody = h.member(&held).await?;
+        for picked in [json!({}), json!({ "repositoryId": REPO_CHECKOUT })] {
+            let (status, body) = h.open_fix(&somebody, picked).await?;
+            assert_eq!(&(status, body["message"].clone()), answer, "{held:?}");
+        }
+    }
+
+    let alerts_only = h.member(&[("CreateAlert", observers)]).await?;
+    let api_key = Uuid::new_v4();
+    h.auth.add_project_api_key(
+        api_key,
+        PROJ,
+        Uuid::new_v4().to_string(),
+        "CI",
+        UserTenantAccessPermission {
+            permissions: vec![UserPermission::allow("CreateAlert")],
+            is_sso_sign_in_awaited: false,
+        },
+        false,
+    );
+    for (task, asked, not_theirs) in [
+        (
+            "create-fix-task",
+            json!({ "subjectType": "incident", "subjectId": INCIDENT, "aiRunId": INVESTIGATION }),
+            "You do not have permission to read incidents.",
+        ),
+        (
+            "create-performance-fix-task",
+            json!({ "traceId": SLOW_TRACE, "repositoryId": REPO_CHECKOUT }),
+            PICKED_REPOSITORY_NOT_FOUND_MESSAGE,
+        ),
+        (
+            "create-telemetry-improvement-task",
+            json!({ "telemetryServiceId": SERVICE, "taskType": "ImproveLogging" }),
+            "You do not have permission to read services.",
+        ),
+    ] {
+        let key_is_no_person = "A logged-in user session is required.";
+        for (header, credential, why) in [
+            ("authorization", format!("Bearer {alerts_only}"), not_theirs),
+            ("apikey", api_key.to_string(), key_is_no_person),
+        ] {
+            let request = Request::builder()
+                .method(Method::POST)
+                .uri(format!("/api/ai-investigation/{task}"))
+                .header(HEADER_PROJECT_ID, PROJ)
+                .header("content-type", "application/json")
+                .header(header, credential)
+                .body(Body::from(asked.to_string()))?;
+            let (status, body) = send(&h.app, request).await?;
+            let said = body["message"].as_str().unwrap_or_default();
+            assert!(
+                status.is_client_error() && said.starts_with(why),
+                "{header} {task}: {status} {body}"
+            );
+        }
+    }
+    let queued: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIRun" WHERE "runType" = 'CodeFix'"#)
+            .fetch_one(&h.pool)
+            .await?;
+    assert_eq!(queued, 0);
+
+    let responder = h.member(&[("ProjectMember", observers)]).await?;
+    let (status, body) = h.open_fix(&responder, json!({})).await?;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(h.fixes().await?.len(), 1);
     Ok(())
 }
 
