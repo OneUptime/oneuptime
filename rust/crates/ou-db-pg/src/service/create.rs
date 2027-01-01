@@ -518,6 +518,12 @@ impl PgService {
         let (stored_row, m2m_writes, lists) =
             self.prepare_create_stored_row(table, &on_create.create_by.data, &props)?;
         let rows = self.rows_to_insert(&mut on_create.rows)?;
+        // A key that senders present is given to a record that may have it (presented_keys).
+        let limits = &mut on_create.create_by.limits;
+        limits.extend(self.claims_of_new_record(table, &stored_row));
+        for with_record in &rows {
+            limits.extend(self.claims_of_new_record(with_record.table, &with_record.row));
+        }
 
         let compiled = compile_insert(table, &stored_row)?;
         let made = (record_id, &stored_row);
@@ -768,6 +774,10 @@ impl PgService {
                 .extend(name.iter().map(RequiredName::as_limit));
             let refusal = match self.executor.insert(request).await {
                 Err(refusal @ DbError::NameTaken { .. }) => refusal,
+                Err(refusal) => {
+                    let props = &create_by.props;
+                    return Err(self.word_taken_key(table, refusal, props).await);
+                }
                 inserted => return inserted,
             };
             let picked = (name.as_ref())

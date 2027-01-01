@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 Beside the message, the refusal carries a `refusalCode` that says what has the value, and a `field` that names the field whose value is taken, such as `"field": "fullDomain"`. A value of several fields together comes without a `field`. Tell the refusal apart by the code, not by the sentence, which may be reworded:
 
-- `"refusalCode": "value_taken"`: a record in service has it. Nothing was written, so the same request can be sent again once that record gives the value up: the Terraform provider asks again for up to 30 seconds.
+- `"refusalCode": "value_taken"`: a record in service has it. Nothing was written, so the same request can be sent again once that record gives the value up: the Terraform provider asks again for up to 30 seconds. The code also stands for a key that another project had before, such as a monitor's secret key: then choose another one.
 - `"refusalCode": "value_taken_by_archived"`: only an archived record has it. Unarchive that record, or choose another value: sending the request again does not help, and the Terraform provider does not.
 
 An update that sends a record's own value again, in any case, is no change, so records that held a value together before can still be changed, and given values apart.

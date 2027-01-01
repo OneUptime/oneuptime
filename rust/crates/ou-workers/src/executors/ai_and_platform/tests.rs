@@ -5,6 +5,7 @@ use crate::test_helpers::seed_row;
 use chrono::SecondsFormat;
 use ou_cache::LocalCacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::presented_keys::key_hash;
 use ou_db_pg::{PgService, PgServiceConfig, SqlxPgExecutor};
 use ou_http_kit::testing::{is_behind_a_proxy, run_behind_a_proxy, TestError};
 use std::sync::Arc;
@@ -16,6 +17,7 @@ type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 mod failed_runs;
 mod scheduled_runs;
+mod shared_keys;
 
 fn test_deps(pool: &sqlx::PgPool) -> ExecutorDeps {
     let service = PgService::new(
@@ -778,6 +780,100 @@ async fn a_key_made_after_the_hashes_were_checked_is_found_again() -> TestResult
                 .await?;
         assert_eq!(hash, legacy_hash_bare(&key, secret));
     }
+    Ok(())
+}
+
+/// The project that the key is written down as.
+async fn whose(
+    pool: &sqlx::PgPool,
+    table: &str,
+    column: &str,
+    key: &str,
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(r#"SELECT "project_id" FROM "ou_presented_keys" WHERE "key_hash" = $1"#)
+        .bind(key_hash(table, column, key))
+        .fetch_optional(pool)
+        .await
+}
+
+/// Whose the keys are that records have at the update is written down, and a day later once more: a
+/// server of the release before, which may run on for a while, gives keys without doing so.
+#[tokio::test]
+async fn whose_the_keys_are_is_written_down_at_an_update() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let ours = insert_project(&pool, "Ours", false, false).await?;
+    let theirs = insert_project(&pool, "Theirs", false, false).await?;
+    let (secret, previous) = ("the server's secret", "the one before");
+    let env = ou_config::EnvSource::from_pairs([
+        ("ENCRYPTION_SECRET", secret),
+        ("ENCRYPTION_SECRET_PREVIOUS", previous),
+    ]);
+    let deps = test_deps(&pool).with_env(env);
+
+    // Two projects share a key, which an older release let them: it is the one's that was made last.
+    // A key that nobody can read stands in no other's way.
+    let (shared, as_written) = ("Our-Hook".to_string(), Uuid::new_v4().to_string());
+    for (project, under) in [(theirs, secret), (ours, previous)] {
+        let workflow = json!({
+            "name": "Hooked",
+            "webhookSecretKey": encrypt(&shared, under),
+            "webhookSecretKeyHash": legacy_hash_bare(&shared, under),
+        });
+        seed_row(&pool, &project.to_string(), "Workflow", workflow).await?;
+    }
+    for key in ["U2FsdGVkX1broken", &as_written.to_uppercase()] {
+        let row = json!({ "name": "Ingest", "secretKey": key });
+        seed_row(&pool, &ours.to_string(), "TelemetryIngestionKey", row).await?;
+    }
+    let link = || Uuid::new_v4().to_string();
+    let links = [link(), link(), link()];
+    let form = |link: &str| {
+        let row = json!({ "name": "Form", "shareKey": link });
+        let (pool, project) = (pool.clone(), ours.to_string());
+        async move { seed_row(&pool, &project, "Form", row).await }
+    };
+    form(&links[0]).await?;
+
+    let expired = JobDeadline::none();
+    expired.end(DeadlineReason::Timeout("expired".to_string()));
+    let secrets = (secret, Some(previous));
+    assert_eq!(write_down_keys(&pool, secrets, &expired).await?, None);
+    assert_eq!(whose(&pool, "Form", "shareKey", &links[0]).await?, None);
+
+    let in_time = JobDeadline::none();
+    let run = || protect_presented_keys_at_rest(&deps, &in_time);
+    run().await?;
+    for (table, column, key) in [
+        ("Workflow", "webhookSecretKey", &shared),
+        ("TelemetryIngestionKey", "secretKey", &as_written),
+        ("Form", "shareKey", &links[0]),
+    ] {
+        let written_down = whose(&pool, table, column, key).await?;
+        assert_eq!(written_down, Some(ours), "{table}.{column}");
+    }
+
+    // It is done once, and once more when a day has passed.
+    let whose_links = || async {
+        let mut written_down = Vec::new();
+        for link in &links {
+            written_down.push(whose(&pool, "Form", "shareKey", link).await?);
+        }
+        Ok::<_, sqlx::Error>(written_down)
+    };
+    form(&links[1]).await?;
+    run().await?;
+    assert_eq!(whose_links().await?, [Some(ours), None, None]);
+    sqlx::query(
+        r#"UPDATE "DataMigrations" SET "executedAt" = now() - interval '25 hours' WHERE "name" = $1"#,
+    )
+    .bind(KEYS_WRITTEN_DOWN_MARKER)
+    .execute(&pool)
+    .await?;
+    run().await?;
+    assert_eq!(whose_links().await?, [Some(ours), Some(ours), None]);
+    form(&links[2]).await?;
+    run().await?;
+    assert_eq!(whose_links().await?, [Some(ours), Some(ours), None]);
     Ok(())
 }
 

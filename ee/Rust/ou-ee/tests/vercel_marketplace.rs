@@ -42,6 +42,7 @@ use ou_cache::redis_semaphore::{LockRequest, Semaphore};
 use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_config::{AppConfig, AppRole, EnvSource};
 use ou_db_ch::{ClickHouseClient, ClickHouseConfig};
+use ou_db_pg::presented_keys::key_hash;
 use ou_db_pg::{
     find_table, DbError, DeleteBy, InteractionProps, PermissionRefresher, PgHookRegistry,
     PgService, PgServiceConfig, PlanType, RecordingAuditEmitter, SqlxPgExecutor,
@@ -1427,6 +1428,13 @@ async fn the_audit_log_has_the_keys_of_a_resource() -> TestResult {
         let named = format!("_id = '{}'", key.as_str().ok_or("a key")?);
         let key = cloud.row("TelemetryIngestionKey", &named).await?;
         assert_eq!(key["createdByActorType"], json!(by));
+        // It is the project's for good: no other can be given it.
+        let stored = key["secretKey"].as_str().ok_or("a stored key")?;
+        let key = ou_crypto::read_stored_value(stored, SECRET, None).ok_or("its key")?;
+        let hash = key_hash("TelemetryIngestionKey", "secretKey", &key);
+        let of_the_key = format!("key_hash = '{hash}'");
+        let whose = cloud.row("ou_presented_keys", &of_the_key).await?;
+        assert_eq!(whose["project_id"], project);
     }
     Ok(())
 }

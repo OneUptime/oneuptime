@@ -64,6 +64,7 @@ pub mod password_file;
 pub mod pending_invitee_profiles;
 pub mod permission_refresh;
 pub mod pooler;
+pub mod presented_keys;
 pub mod private_user_invitations;
 pub mod product_usage;
 pub mod project_people;

@@ -432,10 +432,17 @@ async fn rotate_and_adopt_re_seal_ou_kept_values_and_ou_copied_values() -> TestR
 /// below with why it holds no long-lived encrypted values.
 #[test]
 fn every_own_table_with_sealed_values_is_rotated_or_listed() -> TestResult {
-    const UNSEALED_COMPANION_TABLES: &[(&str, &str)] = &[(
-        "ou_kept_members",
-        "stores unsealed set membership keys beside ou_kept_values in kept_values.rs",
-    )];
+    const UNSEALED_COMPANION_TABLES: &[(&str, &str)] = &[
+        (
+            "ou_kept_members",
+            "stores unsealed set membership keys beside ou_kept_values in kept_values.rs",
+        ),
+        (
+            "ou_presented_keys",
+            "stores hashes keyed by the presented keys themselves, which a change of \
+             ENCRYPTION_SECRET leaves as they are, in presented_keys.rs",
+        ),
+    ];
 
     fn collect_rs_files(dir: &Path, out: &mut Vec<std::path::PathBuf>) -> std::io::Result<()> {
         if !dir.is_dir() {

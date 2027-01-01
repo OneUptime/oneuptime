@@ -27,6 +27,7 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use ou_base_api::{AuthResolver, ProjectPlan, SubscriptionPlan};
 use ou_config::js_json;
+use ou_db_pg::presented_keys::{key_hash, newest_holder_sql};
 use ou_db_pg::{
     find_table, DbError, FindBy, InteractionProps, PgRow, PgService, PlanType, UpdateBy,
 };
@@ -354,7 +355,8 @@ impl PgWorkflowStore {
         })
     }
 
-    /// `findOneByPresentedKey`: the workflow whose `key` column holds `presented`.
+    /// `findOneByPresentedKey`: the workflow whose `key` column holds `presented`; of several, the
+    /// one that was made last.
     async fn find_by_key(
         &self,
         key: KeyColumn,
@@ -363,50 +365,38 @@ impl PgWorkflowStore {
         let Some(presented) = normalize_key(presented, key.is_object_id) else {
             return Ok(None);
         };
-        let mut found = None;
+        let mut forms = Vec::new();
         for secret in &self.secrets {
-            let hash = ou_crypto::legacy_hash_bare(&presented, secret);
-            let query = json!({ key.hash_column: hash });
-            found = self
-                .find_rows("Workflow", query, &WORKFLOW_COLUMNS, None, 1)
-                .await?
-                .into_iter()
-                .next();
-            if found.is_some() {
-                break;
-            }
+            forms.push(ou_crypto::legacy_hash_bare(&presented, secret));
         }
-        if let Some(row) = found.filter(|row| holds_key(row, key, &presented)) {
-            return Ok(Some(self.definition(&row).await?));
-        }
+        let mut holds = format!(r#"held."{}" = ANY($1)"#, key.hash_column);
         // A key kept as it was written, before keys were encrypted.
-        if key.is_object_id && Uuid::parse_str(&presented).is_err() {
-            return Ok(None);
-        }
-        if !self.may_hold_keys_as_written().await {
-            return Ok(None);
+        let may_be_as_written = !key.is_object_id || Uuid::parse_str(&presented).is_ok();
+        if may_be_as_written && self.may_hold_keys_as_written().await {
+            forms.push(presented.clone());
+            holds = format!(r#"({holds} OR held."{}" = ANY($1))"#, key.column);
         }
         let sql = format!(
-            "SELECT \"_id\"::text FROM \"Workflow\" WHERE \"{}\" = $1 AND \"deletedAt\" IS NULL LIMIT 1",
-            key.column
+            r#"SELECT held."_id"::text FROM "Workflow" held
+               WHERE {holds} AND held."deletedAt" IS NULL {}"#,
+            newest_holder_sql("held", "$2")
         );
-        let id: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql.as_str()))
-            .bind(&presented)
+        let id: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
+            .bind(forms)
+            .bind(key_hash("Workflow", key.column, &presented))
             .fetch_optional(&self.pool)
             .await
             .map_err(stored)?;
         let Some(id) = id else {
             return Ok(None);
         };
-        Ok(self.get_workflow(&id).await?.filter(|workflow| {
-            let held = match key.is_object_id {
-                true => &workflow.incoming_email_secret_key,
-                false => &workflow.webhook_secret_key,
-            };
-            held.as_deref()
-                .and_then(|held| normalize_key(held, key.is_object_id))
-                .is_some_and(|held| ou_crypto::timing_safe_equal(&presented, &held))
-        }))
+        let rows = self
+            .find_rows("Workflow", json!({ "_id": id }), &WORKFLOW_COLUMNS, None, 1)
+            .await?;
+        match rows.first().filter(|row| holds_key(row, key, &presented)) {
+            Some(row) => Ok(Some(self.definition(row).await?)),
+            None => Ok(None),
+        }
     }
 
     /// Those of the workflows `ids` of `project_id` that a grant of `access` which runs

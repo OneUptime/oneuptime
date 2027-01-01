@@ -19,13 +19,15 @@ use ou_crypto::{
     encrypt, legacy_hash_bare, read_stored_value, timing_safe_equal, ENCRYPTED_VALUE_PREFIX,
 };
 use ou_db_pg::encrypted_json::{encrypted_fields, map_encrypted_texts};
+use ou_db_pg::presented_keys::{key_hash, newest_holder_sql};
 use ou_telemetry::scrub_built_in_patterns::BuiltInFinder;
 use ou_telemetry::{canonicalize_ip, scrub_hash_token};
 use parking_lot::Mutex;
 use serde_json::Value;
 use sha2::Sha256;
-use sqlx::postgres::PgRow;
-use sqlx::{PgPool, Row};
+use sqlx::postgres::{PgArguments, PgRow};
+use sqlx::query::Query;
+use sqlx::{PgPool, Postgres, Row};
 use std::fmt;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -355,7 +357,7 @@ impl MonitorKeys {
     }
 
     /// The monitor of `monitor_type` holding `presented` in `column`, or
-    /// `None` (`findOneByPresentedKey`).
+    /// `None` (`findOneByPresentedKey`): of several, the one that was made last.
     pub async fn find_monitor(
         &self,
         column: MonitorKeyColumn,
@@ -365,33 +367,23 @@ impl MonitorKeys {
         let Some(normalized) = normalize_key(presented) else {
             return Ok(None);
         };
-        let by_hash = format!(
-            r#"SELECT {MONITOR_OF_KEY_COLUMNS}, "{key}" AS "storedKey" FROM "Monitor"
-               WHERE "{hash}" = $1 AND "monitorType" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
+        let sql = format!(
+            r#"SELECT {MONITOR_OF_KEY_COLUMNS}, "{key}" AS "storedKey" FROM "Monitor" held
+               WHERE ("{hash}" = ANY($1)
+                      OR ("{key}" = $2 AND "{key}" NOT LIKE '{ENCRYPTED_VALUE_PREFIX}%'))
+                 AND "monitorType" = $4 AND "deletedAt" IS NULL
+                 {newest_holder}"#,
             key = column.column(),
             hash = column.hash_column(),
+            newest_holder = newest_holder_sql("held", "$3"),
         );
-        let (hash, previous_hash) = self.secrets.lookup_hashes(&normalized);
-        let mut found = self.monitor_row(&by_hash, &hash, monitor_type).await?;
-        if let (None, Some(previous_hash)) = (&found, previous_hash) {
-            found = self
-                .monitor_row(&by_hash, &previous_hash, monitor_type)
-                .await?;
-        }
-        let mut matched = found.filter(|row| self.holds_row(&normalized, row));
-        if matched.is_none() && is_uuid(&normalized) && self.may_hold_keys_as_written().await {
-            let as_written = format!(
-                r#"SELECT {MONITOR_OF_KEY_COLUMNS}, "{key}" AS "storedKey" FROM "Monitor"
-                   WHERE ("{key}" = $1 AND "{key}" NOT LIKE '{ENCRYPTED_VALUE_PREFIX}%')
-                     AND "monitorType" = $2 AND "deletedAt" IS NULL LIMIT 1"#,
-                key = column.column(),
-            );
-            matched = self
-                .monitor_row(&as_written, &normalized, monitor_type)
-                .await?
-                .filter(|row| self.holds_row(&normalized, row));
-        }
-        let Some(row) = matched else {
+        let found = self
+            .by_key(&sql, "Monitor", column.column(), &normalized)
+            .await
+            .bind(monitor_type)
+            .fetch_optional(&self.pool)
+            .await?;
+        let Some(row) = found.filter(|row| self.holds_row(&normalized, row)) else {
             return Ok(None);
         };
         Ok(Some(MonitorOfKey {
@@ -415,14 +407,20 @@ impl MonitorKeys {
         }
         let sql = format!(
             r#"SELECT {MONITOR_OF_KEY_COLUMNS}
-               FROM "Monitor"
+               FROM "Monitor" held
                WHERE LOWER("incomingEmailCustomLocalPart") = $1
                  AND "monitorType" = 'Incoming Email'
                  AND "deletedAt" IS NULL
-               LIMIT 1"#
+                 {newest_holder}"#,
+            newest_holder = newest_holder_sql("held", "$2"),
         );
         let Some(row) = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(&normalized)
+            .bind(key_hash(
+                "Monitor",
+                "incomingEmailCustomLocalPart",
+                &normalized,
+            ))
             .fetch_optional(&self.pool)
             .await?
         else {
@@ -458,7 +456,8 @@ impl MonitorKeys {
     }
 
     /// Finds the workflow owning `presented` in `"Workflow"."incomingEmailSecretKey"`,
-    /// verifying the stored key in constant time (`find_workflow_by_incoming_email_key`).
+    /// verifying the stored key in constant time (`find_workflow_by_incoming_email_key`): of
+    /// several, the one that was made last.
     pub async fn find_workflow_by_incoming_email_key(
         &self,
         presented: &str,
@@ -469,49 +468,27 @@ impl MonitorKeys {
         if !is_uuid(&normalized) {
             return Ok(None);
         }
-        let by_hash = r#"SELECT w."_id", w."projectId", w."triggerId",
-                                COALESCE(w."isEnabled", false) AS "isEnabled",
-                                COALESCE(w."isArchived", false) AS "isArchived",
-                                COALESCE(p."isBlocked", false) AS "isProjectBlocked",
-                                w."incomingEmailSecretKey" AS "storedKey"
-                         FROM "Workflow" w
-                         JOIN "Project" p ON p."_id" = w."projectId" AND p."deletedAt" IS NULL
-                         WHERE w."incomingEmailSecretKeyHash" = $1
-                           AND w."deletedAt" IS NULL
-                         LIMIT 1"#;
-        let (hash, previous_hash) = self.secrets.lookup_hashes(&normalized);
-        let mut found = sqlx::query(by_hash)
-            .bind(&hash)
+        let sql = format!(
+            r#"SELECT w."_id", w."projectId", w."triggerId",
+                      COALESCE(w."isEnabled", false) AS "isEnabled",
+                      COALESCE(w."isArchived", false) AS "isArchived",
+                      COALESCE(p."isBlocked", false) AS "isProjectBlocked",
+                      w."incomingEmailSecretKey" AS "storedKey"
+               FROM "Workflow" w
+               JOIN "Project" p ON p."_id" = w."projectId" AND p."deletedAt" IS NULL
+               WHERE (w."incomingEmailSecretKeyHash" = ANY($1)
+                      OR (w."incomingEmailSecretKey" = $2
+                          AND w."incomingEmailSecretKey" NOT LIKE '{ENCRYPTED_VALUE_PREFIX}%'))
+                 AND w."deletedAt" IS NULL
+                 {newest_holder}"#,
+            newest_holder = newest_holder_sql("w", "$3"),
+        );
+        let found = self
+            .by_key(&sql, "Workflow", "incomingEmailSecretKey", &normalized)
+            .await
             .fetch_optional(&self.pool)
             .await?;
-        if let (None, Some(prev)) = (&found, previous_hash) {
-            found = sqlx::query(by_hash)
-                .bind(&prev)
-                .fetch_optional(&self.pool)
-                .await?;
-        }
-        let mut matched = found.filter(|row| self.holds_row(&normalized, row));
-        if matched.is_none() && self.may_hold_keys_as_written().await {
-            let as_written = format!(
-                r#"SELECT w."_id", w."projectId", w."triggerId",
-                          COALESCE(w."isEnabled", false) AS "isEnabled",
-                          COALESCE(w."isArchived", false) AS "isArchived",
-                          COALESCE(p."isBlocked", false) AS "isProjectBlocked",
-                          w."incomingEmailSecretKey" AS "storedKey"
-                   FROM "Workflow" w
-                   JOIN "Project" p ON p."_id" = w."projectId" AND p."deletedAt" IS NULL
-                   WHERE w."incomingEmailSecretKey" = $1
-                     AND w."incomingEmailSecretKey" NOT LIKE '{ENCRYPTED_VALUE_PREFIX}%'
-                     AND w."deletedAt" IS NULL
-                   LIMIT 1"#
-            );
-            matched = sqlx::query(sqlx::AssertSqlSafe(as_written.as_str()))
-                .bind(&normalized)
-                .fetch_optional(&self.pool)
-                .await?
-                .filter(|row| self.holds_row(&normalized, row));
-        }
-        let Some(row) = matched else {
+        let Some(row) = found.filter(|row| self.holds_row(&normalized, row)) else {
             return Ok(None);
         };
         Ok(Some(IncomingEmailWorkflowMatch {
@@ -529,17 +506,22 @@ impl MonitorKeys {
         self.secrets.holds(normalized, stored.as_deref())
     }
 
-    async fn monitor_row(
+    /// The lookup `sql` by a key of `column`, bound to its hashes (`$1`), to the key itself while
+    /// one may still be stored as written (`$2`), and to what says whose it is (`$3`).
+    async fn by_key<'q>(
         &self,
-        sql: &str,
-        value: &str,
-        monitor_type: &str,
-    ) -> Result<Option<PgRow>, sqlx::Error> {
+        sql: &'q str,
+        table: &str,
+        column: &str,
+        normalized: &'q str,
+    ) -> Query<'q, Postgres, PgArguments> {
+        let (hash, previous_hash) = self.secrets.lookup_hashes(normalized);
+        let hashes: Vec<String> = [Some(hash), previous_hash].into_iter().flatten().collect();
+        let is_as_written = is_uuid(normalized) && self.may_hold_keys_as_written().await;
         sqlx::query(sqlx::AssertSqlSafe(sql))
-            .bind(value)
-            .bind(monitor_type)
-            .fetch_optional(&self.pool)
-            .await
+            .bind(hashes)
+            .bind(is_as_written.then_some(normalized))
+            .bind(key_hash(table, column, normalized))
     }
 
     /// Whether a key may still be stored as written

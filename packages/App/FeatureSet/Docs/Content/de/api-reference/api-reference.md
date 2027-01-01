@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 Neben der Meldung enthält die Ablehnung einen `refusalCode`, der sagt, was den Wert hat, und ein `field`, das das Feld nennt, dessen Wert vergeben ist, etwa `"field": "fullDomain"`. Ein Wert aus mehreren Feldern zusammen kommt ohne `field`. Erkennen Sie die Ablehnung am Code, nicht am Satz, der umformuliert werden kann:
 
-- `"refusalCode": "value_taken"`: Ein Datensatz, der in Dienst ist, hat ihn. Es wurde nichts geschrieben, daher kann dieselbe Anfrage erneut gesendet werden, sobald dieser Datensatz den Wert aufgibt: Der Terraform-Provider fragt bis zu 30 Sekunden lang erneut an.
+- `"refusalCode": "value_taken"`: Ein Datensatz, der in Dienst ist, hat ihn. Es wurde nichts geschrieben, daher kann dieselbe Anfrage erneut gesendet werden, sobald dieser Datensatz den Wert aufgibt: Der Terraform-Provider fragt bis zu 30 Sekunden lang erneut an. Der Code steht auch für einen Schlüssel, den früher ein anderes Projekt hatte, etwa den geheimen Schlüssel eines Monitors: Wählen Sie dann einen anderen.
 - `"refusalCode": "value_taken_by_archived"`: Nur ein archivierter Datensatz hat ihn. Holen Sie diesen Datensatz aus dem Archiv, oder wählen Sie einen anderen Wert: Die Anfrage erneut zu senden hilft nicht, und der Terraform-Provider tut es nicht.
 
 Ein Update, das den eigenen Wert eines Datensatzes erneut sendet, in welcher Schreibweise auch immer, ist keine Änderung, sodass Datensätze, die sich vorher einen Wert geteilt haben, weiterhin geändert werden und jeweils einen eigenen Wert bekommen können.

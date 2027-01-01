@@ -7,6 +7,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
+use ou_db_pg::presented_keys::{write_down_holders, PRESENTED_KEY_COLUMNS};
 use ou_db_pg::testing::fresh_pool;
 use ou_db_pg::{
     find_table, InteractionProps, PermissionScope, PgService, PgServiceConfig, SqlxPgExecutor,
@@ -531,6 +532,85 @@ async fn a_workflow_is_found_by_the_key_presented() -> TestResult {
     let unsure = PgWorkflowStore::new(pool.clone(), store.service.clone(), SECRET, None);
     let found = unsure.find_workflow_by_webhook_key(legacy_key).await?;
     assert_eq!(found.map(|workflow| workflow.id), Some(legacy));
+    Ok(())
+}
+
+/// The workflows of an older release that have one key, each stored in its own way. What is sent with
+/// it starts the one that was made last, as it did until now, whatever an older one is: archived,
+/// turned off or another project's. When that one is gone, what its senders go on sending is the next
+/// one's in its project, and never the other project's.
+#[tokio::test]
+async fn a_key_that_workflows_share_is_the_newests() -> TestResult {
+    let Some(store) = start().await? else {
+        return Ok(());
+    };
+    let pool = &store.pool;
+    let (ours, theirs) = (seed_project(pool).await?, seed_project(pool).await?);
+    let (current, rotated) = (Some(SECRET), Some(PREVIOUS_SECRET));
+    for column in PRESENTED_KEY_COLUMNS
+        .iter()
+        .filter(|listed| listed.table == "Workflow")
+    {
+        let is_webhook = column.column == "webhookSecretKey";
+        // What the key of each is kept under, from the newest. The database lets no two addresses
+        // have the same hash, or be the same as they were written.
+        let stored: &[&[Option<&str>]] = match is_webhook {
+            true => &[
+                &[current; 4],
+                &[rotated, current, None, current],
+                &[None; 4],
+            ],
+            false => &[&[rotated, current, None], &[None, current, rotated]],
+        };
+        for secrets in stored {
+            let key = Uuid::new_v4().to_string();
+            let mut workflows = Vec::new();
+            let on = json!({ "isEnabled": true });
+            // One day after the other.
+            for (age, ((project, mut columns), secret)) in (0..).zip(
+                [
+                    (&ours, on.clone()),
+                    (&theirs, on),
+                    (&ours, json!({ "isArchived": true })),
+                    (&ours, json!({ "isEnabled": false })),
+                ]
+                .into_iter()
+                .zip(*secrets),
+            ) {
+                let (kept, hash) = match secret {
+                    Some(secret) => (
+                        ou_crypto::encrypt(&key, secret),
+                        Some(ou_crypto::legacy_hash_bare(&key, secret)),
+                    ),
+                    None => (key.clone(), None),
+                };
+                columns["createdAt"] = json!(Utc::now() - Duration::days(age));
+                columns[column.column] = json!(kept);
+                columns[format!("{}Hash", column.column)] = json!(hash);
+                workflows.push(seed_workflow(pool, project, columns).await?);
+            }
+            let found = || async {
+                let found = match is_webhook {
+                    true => store.store.find_workflow_by_webhook_key(&key).await,
+                    false => store.store.find_workflow_by_incoming_email_key(&key).await,
+                };
+                found.map(|found| found.map(|workflow| workflow.id))
+            };
+            assert_eq!(found().await?.as_ref(), workflows.first(), "{column:?}");
+
+            let given = [(key.clone(), Uuid::parse_str(&theirs)?)];
+            write_down_holders(pool, column, &given, (SECRET, rotated)).await?;
+            let of_ours = workflows.iter().take(1).chain(workflows.iter().skip(2));
+            for holder in of_ours {
+                assert_eq!(found().await?.as_ref(), Some(holder), "{column:?}");
+                sqlx::query("DELETE FROM \"Workflow\" WHERE \"_id\" = $1::uuid")
+                    .bind(holder)
+                    .execute(pool)
+                    .await?;
+            }
+            assert_eq!(found().await?, None, "the other project's: {column:?}");
+        }
+    }
     Ok(())
 }
 

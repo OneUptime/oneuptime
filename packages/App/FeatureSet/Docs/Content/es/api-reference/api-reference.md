@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 Junto al mensaje, el rechazo incluye un `refusalCode` que dice qué tiene el valor, y un `field` que nombra el campo cuyo valor está ocupado, como `"field": "fullDomain"`. Un valor de varios campos juntos llega sin `field`. Reconoce el rechazo por el código, no por la frase, que puede cambiar de redacción:
 
-- `"refusalCode": "value_taken"`: lo tiene un registro en servicio. No se escribió nada, así que la misma solicitud se puede volver a enviar en cuanto ese registro deje el valor: el proveedor de Terraform vuelve a pedirlo durante hasta 30 segundos.
+- `"refusalCode": "value_taken"`: lo tiene un registro en servicio. No se escribió nada, así que la misma solicitud se puede volver a enviar en cuanto ese registro deje el valor: el proveedor de Terraform vuelve a pedirlo durante hasta 30 segundos. El código también indica una clave que antes tuvo otro proyecto, como la clave secreta de un monitor: en ese caso, elige otra.
 - `"refusalCode": "value_taken_by_archived"`: solo lo tiene un registro archivado. Desarchiva ese registro o elige otro valor: volver a enviar la solicitud no sirve, y el proveedor de Terraform no lo hace.
 
 Una actualización que vuelve a enviar a un registro su propio valor, en mayúsculas o minúsculas, no es un cambio, así que los registros que antes compartían un valor se pueden seguir modificando, y recibir valores distintos.

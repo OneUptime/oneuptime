@@ -564,6 +564,7 @@ impl PgService {
                         boxed(|| self.delete_unheld_files(&update.files_let_go)).await;
                     }
                     let (name, props) = (update.name.as_ref(), &update.update_by.props);
+                    let error = boxed(|| self.word_taken_key(table, error, props)).await;
                     return Err(boxed(|| self.word_lost_name(name, error, props)).await);
                 }
             };
@@ -642,6 +643,12 @@ impl PgService {
             for (row_id, row_limits) in unique_limits {
                 update_limits.entry(row_id).or_default().extend(row_limits);
             }
+        }
+        // A key that senders present is given to a record that may have it (presented_keys).
+        let claims = self.claims_of_update(table, &stored_patch, &update_row_ids)?;
+        if let (Some(row_id), false) = (update_row_ids.first(), claims.is_empty()) {
+            let update_limits = &mut update_by.to_mut().limits;
+            update_limits.entry(*row_id).or_default().extend(claims);
         }
         let props = &update_by.props;
         // A rule OneUptime switched off because every record a list of it was limited to was
@@ -1914,6 +1921,7 @@ impl PgService {
         self.protect_write_columns(table, &mut patch, true, true)?;
         normalize_bytea_for_wire(table, &mut patch);
         let columns: Vec<String> = patch.keys().cloned().collect();
+        let limits = self.claims_of_update(table, &patch, &[id])?;
         let compiled = compile_update(table, &checked.branches, &patch, &props)?;
         // OneUptime's own write, by no one and in no project: no mark (Node marks none).
         self.config
@@ -1929,7 +1937,7 @@ impl PgService {
                 patch,
                 m2m_replacements: Default::default(),
                 list_changes: None,
-                limits: Vec::new(),
+                limits,
                 job: None,
                 writes: writes.into_iter().map(|writes| (id, writes)).collect(),
                 awaited: None,

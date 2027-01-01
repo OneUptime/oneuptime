@@ -68,7 +68,7 @@ pub(crate) const REQUIRED_NAMES_RENAMED_TOGETHER_REFUSAL: &str = "One update can
 /// A kind's name as the middle of a sentence writes it (`toSentenceTerm`): in lower case, but
 /// for a word with a capital after its first letter ("API key"). None of the kinds held to
 /// unique names has another word that keeps its capital.
-fn kind_in_sentence(kind: &str) -> String {
+pub(crate) fn kind_in_sentence(kind: &str) -> String {
     kind.split_whitespace()
         .map(|word| {
             if word.chars().skip(1).any(char::is_uppercase) {

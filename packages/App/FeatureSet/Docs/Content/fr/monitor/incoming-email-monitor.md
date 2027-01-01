@@ -85,7 +85,7 @@ Règles des adresses personnalisées :
 
 - 3 à 64 caractères : lettres minuscules, chiffres, points (`.`), traits d'union (`-`) et tirets bas (`_`), sans deux points d'affilée. Elle doit commencer et finir par une lettre ou un chiffre. Les majuscules saisies sont converties en minuscules pour vous.
 - Le domaine est toujours le domaine de réception d'e-mails du serveur.
-- Le nom ne doit pas déjà être utilisé par un autre moniteur. Tous les projets du serveur partagent le domaine de réception : le nom doit donc être unique pour tous.
+- Le nom ne doit pas déjà être utilisé par un autre moniteur, ni l'avoir été par un autre projet. Tous les projets du serveur partagent le domaine de réception : le nom doit donc être unique pour tous.
 - Les noms de la forme `monitor-{id}` et `workflow-{id}` sont réservés aux adresses générées. Les noms de boîte qui appartiennent au domaine lui-même sont aussi réservés : `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` et `webmaster`.
 
 Une adresse personnalisée est un identifiant au même titre qu'une adresse générée : quiconque la connaît peut envoyer des e-mails que ce moniteur évalue. Les adresses générées sont pratiquement impossibles à deviner, mais un nom court et évident ne l'est pas. Choisissez quelque chose de difficile à deviner si cela compte pour vous.

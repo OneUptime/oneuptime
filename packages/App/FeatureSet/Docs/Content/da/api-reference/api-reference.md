@@ -305,7 +305,7 @@ Status Page Domain with the same fullDomain already exists.
 
 Ud over meddelelsen indeholder afvisningen en `refusalCode`, der siger, hvad der har værdien, og et `field`, der navngiver det felt, hvis værdi er taget, fx `"field": "fullDomain"`. En værdi af flere felter tilsammen kommer uden `field`. Kend afvisningen på koden, ikke på sætningen, som kan blive omformuleret:
 
-- `"refusalCode": "value_taken"`: en post i drift har den. Intet blev skrevet, så den samme anmodning kan sendes igen, så snart den post opgiver værdien: Terraform-provideren spørger igen i op til 30 sekunder.
+- `"refusalCode": "value_taken"`: en post i drift har den. Intet blev skrevet, så den samme anmodning kan sendes igen, så snart den post opgiver værdien: Terraform-provideren spørger igen i op til 30 sekunder. Koden står også for en nøgle, som et andet projekt har haft før, f.eks. en monitors hemmelige nøgle: vælg så en anden.
 - `"refusalCode": "value_taken_by_archived"`: kun en arkiveret post har den. Fjern den post fra arkivet, eller vælg en anden værdi: det hjælper ikke at sende anmodningen igen, og Terraform-provideren gør det ikke.
 
 En opdatering, der sender en posts egen værdi igen, uanset store og små bogstaver, er ingen ændring, så poster, der før havde en værdi sammen, stadig kan ændres og få hver deres værdi.

@@ -13,6 +13,7 @@ use http_body_util::BodyExt;
 use ou_cache::{CacheBackend, LocalCacheBackend, PubSubBackend, ValkeyCacheBackend};
 use ou_crypto::{encrypt, legacy_hash_bare};
 use ou_db_ch::WalConfig;
+use ou_db_pg::presented_keys::{write_down_holders, PRESENTED_KEY_COLUMNS};
 use ou_telemetry::auth::{
     InMemoryBudgetGate, InMemoryQueueShedder, InMemoryRpmLimiter, KeyLookup, KeyLookupOutcome,
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, TelemetryIngestionSwitch,
@@ -444,6 +445,90 @@ async fn a_key_stored_as_written_is_found_until_the_keys_are_protected_at_rest()
         .await?;
     let unsure = keys_on(&db.pool, &clock, Setup::default());
     assert!(unsure.resolve(&as_written).await?.is_some());
+    Ok(())
+}
+
+/// The ingestion keys of an older release that share their secret, each stored in its own way. What is
+/// sent with it is the one's that was made last, as it was until now, whatever an older one is: turned
+/// off, expired or another project's. When that one is gone, what its senders go on sending is the
+/// next one's in its project, and never the other project's.
+#[tokio::test]
+async fn a_secret_that_ingestion_keys_share_is_the_newests() -> TestResult {
+    let Some(db) = db().await? else {
+        return Ok(());
+    };
+    let (ours, theirs) = (&db.project_id, &add_project(&db.pool).await?);
+    let (secret, previous) = (node_secret(), node_previous_secret());
+    let clock = ManualClock::new();
+    let (current, rotated) = (Some(secret.as_str()), Some(previous.as_str()));
+    let stored = [
+        (current, current),
+        (rotated, current),
+        (None, current),
+        (None, None),
+    ];
+    let column = PRESENTED_KEY_COLUMNS
+        .iter()
+        .find(|listed| listed.table == "TelemetryIngestionKey")
+        .ok_or("the column is listed")?;
+    for (n, (newests, olders)) in (100..).zip(stored) {
+        let key = key_of(n);
+        let row = |secret: Option<&str>| match secret {
+            Some(secret) => Row::of(&key, secret),
+            None => Row {
+                sealed: key.clone(),
+                hash: None,
+                ..Row::of(&key, "")
+            },
+        };
+        let in_use = row(newests);
+        let off = Row {
+            enabled: false,
+            ..row(olders)
+        };
+        let expired = Row {
+            expires_at: Some(Utc::now() - Span::minutes(1)),
+            ..row(olders)
+        };
+        // One day after the other.
+        for (age, (project, row)) in (0..).zip([
+            (ours, &in_use),
+            (theirs, &row(olders)),
+            (ours, &off),
+            (ours, &expired),
+        ]) {
+            insert(&db.pool, project, row).await?;
+            sqlx::query(
+                r#"UPDATE "TelemetryIngestionKey" SET "createdAt" = now() - make_interval(days => $2)
+                   WHERE _id = $1::uuid"#,
+            )
+            .bind(&row.id)
+            .bind(age)
+            .execute(&db.pool)
+            .await?;
+        }
+        // Read anew each time.
+        let keys = || {
+            let secrets = KeySecrets::new(secret.clone(), Some(previous.clone()));
+            let setup = Setup {
+                secrets,
+                ..Setup::default()
+            };
+            keys_on(&db.pool, &clock, setup)
+        };
+        assert_eq!(found(&keys(), &key).await?.ingestion_key_id, in_use.id);
+
+        let given = [(key.clone(), Uuid::parse_str(theirs)?)];
+        write_down_holders(&db.pool, column, &given, (&secret, rotated)).await?;
+        for holder in [&in_use, &off, &expired] {
+            assert_eq!(found(&keys(), &key).await?.ingestion_key_id, holder.id);
+            sqlx::query(r#"DELETE FROM "TelemetryIngestionKey" WHERE _id = $1::uuid"#)
+                .bind(&holder.id)
+                .execute(&db.pool)
+                .await?;
+        }
+        assert_eq!(keys().resolve(&key).await?, None, "the other project's");
+    }
     Ok(())
 }
 

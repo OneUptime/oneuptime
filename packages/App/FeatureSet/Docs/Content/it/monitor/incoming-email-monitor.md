@@ -85,7 +85,7 @@ Regole per gli indirizzi personalizzati:
 
 - Da 3 a 64 caratteri: lettere minuscole, numeri, punti (`.`), trattini (`-`) e trattini bassi (`_`), senza due punti di fila. Deve iniziare e finire con una lettera o un numero. Le maiuscole inserite vengono convertite in minuscole.
 - Il dominio è sempre il dominio di ricezione email del server.
-- Il nome non deve essere già usato da un altro monitor. Tutti i progetti del server condividono il dominio di ricezione, quindi il nome deve essere unico tra tutti.
+- Il nome non deve essere già usato da un altro monitor, né essere stato usato in passato da un altro progetto. Tutti i progetti del server condividono il dominio di ricezione, quindi il nome deve essere unico tra tutti.
 - I nomi nella forma `monitor-{id}` e `workflow-{id}` sono riservati agli indirizzi generati. Sono riservati anche i nomi di casella che appartengono al dominio stesso: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` e `webmaster`.
 
 Un indirizzo personalizzato è una credenziale tanto quanto uno generato: chiunque lo conosca può inviare email che questo monitor valuta. Gli indirizzi generati sono praticamente impossibili da indovinare, mentre un nome breve e ovvio non lo è. Scegliete qualcosa di difficile da indovinare, se per voi conta.

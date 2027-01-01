@@ -1,7 +1,14 @@
-//! At-rest encryption and lookup-hash repair for presented keys (`PresentedKeys:ProtectAtRest`).
+//! At-rest encryption and lookup-hash repair for presented keys (`PresentedKeys:ProtectAtRest`),
+//! and whose the keys are that were given before a record was asked for each.
 
+use super::shared_keys::tell_of_shared_keys;
 use super::*;
+use ou_crypto::read_stored_value;
+use ou_db_pg::presented_keys::{
+    shared_keys, write_down_holders, Secrets, SharedKey, PRESENTED_KEY_COLUMNS,
+};
 use ou_runtime::job_failures::one_failed;
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PresentedKeyProtection {
@@ -483,12 +490,78 @@ pub(super) async fn repair_target_lookup_hashes(
     (repaired, had_errors, false)
 }
 
+/// The mark of the writing down that is due now, if one is (see [`KEYS_WRITTEN_DOWN_MARKER`]).
+async fn write_down_due(pool: &sqlx::PgPool) -> Result<Option<&'static str>, HandlerError> {
+    let written_down_at: Option<DateTime<Utc>> = sqlx::query_scalar(
+        r#"SELECT min("executedAt") FROM "DataMigrations"
+           WHERE "name" = $1 AND "executed" = TRUE AND "deletedAt" IS NULL"#,
+    )
+    .bind(KEYS_WRITTEN_DOWN_MARKER)
+    .fetch_one(pool)
+    .await
+    .map_err(failed)?;
+    let marker = match written_down_at {
+        None => KEYS_WRITTEN_DOWN_MARKER,
+        Some(at) if at > Utc::now() - ChronoDuration::days(1) => return Ok(None),
+        Some(_) => KEYS_WRITTEN_DOWN_AGAIN_MARKER,
+    };
+    Ok((!has_data_migration_marker(pool, marker).await?).then_some(marker))
+}
+
+/// Writes down whose the keys are that records have (`ou_db_pg::presented_keys`). Once it came to
+/// the last of them, the keys that records share; nothing when its time was up before that.
+pub(super) async fn write_down_keys(
+    pool: &sqlx::PgPool,
+    secrets: Secrets<'_>,
+    deadline: &JobDeadline,
+) -> Result<Option<Vec<SharedKey>>, sqlx::Error> {
+    // By key, as it comes to one once for each of its records.
+    let mut shared = BTreeMap::new();
+    for (place, column) in PRESENTED_KEY_COLUMNS.iter().enumerate() {
+        let sql = format!(
+            r#"SELECT "_id", "{key}"::text, "projectId" FROM "{table}"
+               WHERE "_id" > $1 AND "{key}" IS NOT NULL ORDER BY "_id" LIMIT $2"#,
+            key = column.column,
+            table = column.table,
+        );
+        let mut after = Uuid::nil();
+        loop {
+            if deadline.has_passed() {
+                return Ok(None);
+            }
+            let rows: Vec<(Uuid, String, Uuid)> = sqlx::query_as(sqlx::AssertSqlSafe(sql.as_str()))
+                .bind(after)
+                .bind(BATCH_LIMIT)
+                .fetch_all(pool)
+                .await?;
+            let Some((last, _, _)) = rows.last() else {
+                break;
+            };
+            after = *last;
+            let keys: Vec<(String, Uuid)> = rows
+                .into_iter()
+                .filter_map(|(_, stored, project_id)| {
+                    let key = read_stored_value(&stored, secrets.0, secrets.1)?;
+                    (!key.is_empty()).then_some((key, project_id))
+                })
+                .collect();
+            write_down_holders(pool, column, &keys, secrets).await?;
+            for key in shared_keys(pool, column, &keys, secrets).await? {
+                shared.insert((place, key.key_hash.clone()), key);
+            }
+        }
+    }
+    Ok(Some(shared.into_values().collect()))
+}
+
 /// `PresentedKeys:ProtectAtRest` (`run_on_startup: true`, `#14424`): ports Node's
 /// `PresentedKeysInPlace` across all 16 presented-key columns, encrypting plaintext keys
 /// with `ENCRYPTION_SECRET`, hashing SCIM bearer tokens as `sha256$<keyed>`, computing
 /// `ENCRYPTION_SECRET`-keyed `legacy_hash_bare` lookup hashes on normalized plaintext,
 /// repairing missing or previously-poisoned lookup hashes, and recording completion
-/// markers in `"DataMigrations"`.
+/// markers in `"DataMigrations"`. Returns how many keys it changed. Last, it writes down which
+/// project each key is of ([`write_down_keys`]), which changes none, and tells the people concerned
+/// of the keys that records share.
 pub(super) async fn protect_presented_keys_at_rest(
     deps: &ExecutorDeps,
     deadline: &JobDeadline,
@@ -502,7 +575,8 @@ pub(super) async fn protect_presented_keys_at_rest(
     let already_protected = has_data_migration_marker(&deps.pool, PROTECTED_AT_REST_MARKER).await?;
     let hashes_repaired =
         has_data_migration_marker(&deps.pool, REPAIR_LOOKUP_HASHES_MARKER).await?;
-    if already_protected && hashes_repaired {
+    let write_down = write_down_due(&deps.pool).await?;
+    if already_protected && hashes_repaired && write_down.is_none() {
         return Ok(0);
     }
 
@@ -561,6 +635,15 @@ pub(super) async fn protect_presented_keys_at_rest(
 
         if repair_done && !deadline.has_passed() {
             record_data_migration_marker(&deps.pool, REPAIR_LOOKUP_HASHES_MARKER).await?;
+        }
+    }
+
+    if let Some(marker) = write_down {
+        let secrets = (secret.as_str(), previous_secret.as_deref());
+        let shared = write_down_keys(&deps.pool, secrets, deadline).await;
+        if let Some(shared) = shared.map_err(failed)? {
+            tell_of_shared_keys(deps, &shared).await?;
+            record_data_migration_marker(&deps.pool, marker).await?;
         }
     }
 

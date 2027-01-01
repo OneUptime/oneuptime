@@ -50,6 +50,7 @@ use ou_billing::{SubscriptionPlan, SubscriptionPlans};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::CacheBackend;
 use ou_config::EnvSource;
+use ou_db_pg::presented_keys::key_hash;
 use ou_db_pg::server_products::{
     product_off_message, OffProduct, ProductKey, ServerProducts, SERVER_PRODUCTS_ENV_VAR,
 };
@@ -1181,8 +1182,9 @@ impl VercelProvider {
     }
 
     /// A new ingestion key for the resource (`createKey`), stored as every ingestion key is, so
-    /// the ingest finds it by what the Vercel projects send. Written into `database`, which may
-    /// be the resource's own transaction; [`Self::tell_of_new_key`] tells of it afterwards.
+    /// the ingest finds it by what the Vercel projects send, and written down as the project's, so
+    /// that no other project can ever take it. Written into `database`, which may be the resource's
+    /// own transaction; [`Self::tell_of_new_key`] tells of it afterwards.
     async fn insert_ingestion_key(
         &self,
         database: impl sqlx::PgExecutor<'_>,
@@ -1192,9 +1194,13 @@ impl VercelProvider {
     ) -> Result<Uuid, sqlx::Error> {
         let id = Uuid::new_v4();
         let secrets = KeySecrets::new(self.encryption_secret.as_str(), None);
-        let (secret, lookup_hash) = secrets.stored(&Uuid::new_v4().to_string());
+        let key = Uuid::new_v4().to_string();
+        let (secret, lookup_hash) = secrets.stored(&key);
         sqlx::query(
-            r#"INSERT INTO "TelemetryIngestionKey" (_id, version, "projectId", name, description,
+            r#"WITH "whose" AS (
+                   INSERT INTO "ou_presented_keys" ("key_hash", "project_id") VALUES ($7, $2)
+               )
+               INSERT INTO "TelemetryIngestionKey" (_id, version, "projectId", name, description,
                    "createdByUserId", "createdByActorType", "secretKey", "secretKeyHash", "keyType")
                VALUES ($1, 1, $2, 'Vercel', $3, $4,
                    CASE WHEN $4::uuid IS NULL THEN 'System' ELSE 'User' END, $5, $6, 'Server')"#,
@@ -1210,6 +1216,7 @@ impl VercelProvider {
         .bind(created_by)
         .bind(secret)
         .bind(lookup_hash)
+        .bind(key_hash("TelemetryIngestionKey", "secretKey", &key))
         .execute(database)
         .await?;
         Ok(id)

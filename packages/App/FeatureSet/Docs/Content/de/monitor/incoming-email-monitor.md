@@ -85,7 +85,7 @@ Regeln für angepasste Adressen:
 
 - 3 bis 64 Zeichen: Kleinbuchstaben, Ziffern, Punkte (`.`), Bindestriche (`-`) und Unterstriche (`_`), ohne zwei Punkte hintereinander. Sie muss mit einem Buchstaben oder einer Ziffer beginnen und enden. Großbuchstaben werden für Sie in Kleinbuchstaben umgewandelt.
 - Die Domain ist immer die Domain des Servers für eingehende E-Mails.
-- Der Name darf nicht schon von einem anderen Monitor verwendet werden. Alle Projekte auf dem Server teilen sich die Domain für eingehende E-Mails, der Name muss also über alle hinweg eindeutig sein.
+- Der Name darf nicht schon von einem anderen Monitor verwendet werden und auch nicht früher von einem anderen Projekt verwendet worden sein. Alle Projekte auf dem Server teilen sich die Domain für eingehende E-Mails, der Name muss also über alle hinweg eindeutig sein.
 - Namen der Form `monitor-{id}` und `workflow-{id}` sind für erzeugte Adressen reserviert. Postfachnamen, die zur Domain selbst gehören, sind ebenfalls reserviert: `abuse`, `admin`, `administrator`, `hostmaster`, `mailer-daemon`, `noc`, `postmaster`, `root`, `security` und `webmaster`.
 
 Eine angepasste Adresse ist genauso ein Berechtigungsnachweis wie eine erzeugte: Wer sie kennt, kann E-Mails senden, die dieser Monitor prüft. Erzeugte Adressen sind praktisch nicht zu erraten, ein kurzer, naheliegender Name dagegen schon. Wählen Sie etwas schwer zu Erratendes, wenn Ihnen das wichtig ist.
