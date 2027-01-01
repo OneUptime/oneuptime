@@ -26,6 +26,7 @@ pub use compare::normalize_type;
 pub use issues::{SchemaIssue, SchemaIssueKind};
 
 use crate::client::{late_hosts, ClickHouseClient, ClickHouseError};
+use crate::statement::quote_clickhouse_string;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::OnceLock;
@@ -705,10 +706,11 @@ pub async fn apply_clickhouse_migrations(
                     ))
                 })?;
         }
-        let escaped = migration.name.replace('\'', "''");
         let insert_sql = format!(
-            "INSERT INTO {}.{} (`name`) VALUES ('{escaped}')",
-            target.database, SCHEMA_MIGRATIONS_TABLE
+            "INSERT INTO {}.{} (`name`) VALUES ({})",
+            target.database,
+            SCHEMA_MIGRATIONS_TABLE,
+            quote_clickhouse_string(migration.name)
         );
         client.execute_on_server(&insert_sql).await.map_err(|err| {
             ClickHouseError::Schema(format!(

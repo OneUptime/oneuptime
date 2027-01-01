@@ -1260,11 +1260,11 @@ pub(super) const BUCKET: &str = "bucket";
 pub(super) fn bucket_sql_expr(ts_col: &str, bucket_minutes: u64, tz: Option<&str>) -> String {
     if bucket_minutes >= 1440 {
         if let Some(t) = tz {
-            let safe_tz = t.replace('\'', "");
+            let zone = ou_db_ch::quote_clickhouse_string(t);
             // Convert the local midnight instant back to UTC so callers receive the
             // true UTC timestamp of the reader's day boundary, matching Node (#21760).
             return format!(
-                "toTimeZone(toDateTime(toStartOfDay({ts_col}, '{safe_tz}'), '{safe_tz}'), 'UTC')"
+                "toTimeZone(toDateTime(toStartOfDay({ts_col}, {zone}), {zone}), 'UTC')"
             );
         }
     }
@@ -1867,6 +1867,11 @@ mod tests {
         assert_eq!(
             bucket_sql_expr("time", 1440, Some("America/New_York")),
             "toTimeZone(toDateTime(toStartOfDay(time, 'America/New_York'), 'America/New_York'), 'UTC')"
+        );
+        // Whatever the zone is called, it stays one literal.
+        assert_eq!(
+            bucket_sql_expr("time", 1440, Some(r"Etc\'UTC\")),
+            r"toTimeZone(toDateTime(toStartOfDay(time, 'Etc\\\'UTC\\'), 'Etc\\\'UTC\\'), 'UTC')"
         );
     }
 }

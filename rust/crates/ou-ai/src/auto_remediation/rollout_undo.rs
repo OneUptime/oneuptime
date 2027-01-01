@@ -55,18 +55,18 @@ pub(super) async fn rollout_to_undo(
     project_id: Uuid,
     change_id: &str,
 ) -> Result<KubernetesRollbackTarget, NotUndone> {
-    if Uuid::parse_str(change_id).is_err() {
+    let Ok(change_id) = Uuid::parse_str(change_id) else {
         return Err(
             "changeId must be the id of a recorded change, as the Recent changes section lists it."
                 .to_string()
                 .into(),
         );
-    }
+    };
     let Some(clickhouse) = clickhouse else {
         return Err("this server keeps no recorded changes.".to_string().into());
     };
     let unread = |what: &'static str, error: String| {
-        tracing::error!(%project_id, change_id, "no rollback: {what} {error}");
+        tracing::error!(%project_id, %change_id, "no rollback: {what} {error}");
         NotUndone::Refused(what.to_string())
     };
     let change = read_change(clickhouse, project_id, change_id)
@@ -105,14 +105,12 @@ pub(super) async fn rollout_to_undo(
 async fn read_change(
     clickhouse: &dyn ClickHouseQueryClient,
     project_id: Uuid,
-    change_id: &str,
+    change_id: Uuid,
 ) -> Result<Option<RecordedChange>, String> {
     let sql = format!(
         "SELECT _id, time, eventType, title, primaryEntityId, attributes \
          FROM ChangeEventV1 \
-         WHERE projectId = '{}' AND _id = '{}' LIMIT 1",
-        project_id,
-        change_id.replace('\'', "''")
+         WHERE projectId = '{project_id}' AND _id = '{change_id}' LIMIT 1"
     );
     let rows = clickhouse.query_json_rows(&sql).await?;
     Ok(rows.first().and_then(parse_change_row))
