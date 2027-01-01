@@ -28,6 +28,7 @@ use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::session_audit::SessionAuditAction;
 use ou_db_pg::RecordingAuditEmitter;
 use sha2::{Digest, Sha512};
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tower::ServiceExt as _;
@@ -119,10 +120,10 @@ impl Idp {
             &C14nOptions {
                 exclusive: true,
                 with_comments: false,
-                inclusive_prefixes: Vec::new(),
+                inclusive_prefixes: BTreeSet::new(),
                 omit_node_id: None,
             },
-        )
+        )?
         .replacen(
             "</saml:Issuer>",
             &format!("</saml:Issuer>{signed_line_end}"),

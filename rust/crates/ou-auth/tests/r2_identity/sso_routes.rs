@@ -13,8 +13,9 @@ use ou_auth::oidc::MobileSsoHandOff;
 use ou_auth::router::{
     OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, SamlProviderConfig,
 };
-use ou_auth::saml::SamlServiceProvider;
+use ou_auth::saml::{SamlServiceProvider, SAML_PROTOCOL_NS};
 use ou_auth::HttpProtocol;
+use ou_runtime::testing::OtherWork;
 use serde_json::{json, Value};
 use uuid::Uuid;
 
@@ -800,6 +801,61 @@ async fn a_saml_response_cannot_be_replayed_under_another_uuid_spelling_of_its_p
     );
     Ok(())
 }
+
+/// A response that nobody signed costs what it is long, on each of the five routes that take one
+/// from anybody: what it names once is held once, whatever it names it for.
+#[cfg(target_os = "linux")]
+async fn a_response_nobody_signed_takes_little_memory() -> TestResult {
+    let app = App::new()?;
+    let places = app.seed_saml_of_every_kind(&Idp::new()?);
+    let namespaces: String = (0..60)
+        .map(|n| format!(" xmlns:n{n}=\"urn:{n:0>996}\""))
+        .collect();
+    let response = |children: usize| {
+        let children = "<a/>".repeat(children);
+        saml_form(&STANDARD.encode(format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}"{namespaces}>{children}</samlp:Response>"#
+        )))
+    };
+    let (small, large) = (response(1), response(2_000));
+    let mut took = Vec::new();
+    for place in places {
+        // What a first request takes by itself is taken now.
+        post_form(&app, &place.acs, &small, None).await?;
+        ou_testkit::forget_most_memory()?;
+        let before = ou_testkit::most_memory_kb()?;
+        let (status, answer) = post_form(&app, &place.acs, &large, None).await?;
+        took.push(ou_testkit::most_memory_kb()? - before);
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{}: {answer}", place.acs);
+    }
+    assert!(took.iter().all(|kb| *kb < 20_000), "{took:?} kB");
+    Ok(())
+}
+
+/// A long response is checked out of the way of what else waits for the same thread.
+#[tokio::test(flavor = "multi_thread", worker_threads = 1)]
+async fn a_long_response_holds_nobody_up() -> TestResult {
+    let went_on = tokio::spawn(async {
+        let app = App::new().map_err(|error| error.to_string())?;
+        let idp = Idp::new().map_err(|error| error.to_string())?;
+        let children = "<a>of no interest</a>".repeat(5_000);
+        let form = saml_form(&STANDARD.encode(format!(
+            r#"<samlp:Response xmlns:samlp="{SAML_PROTOCOL_NS}">{children}</samlp:Response>"#
+        )));
+        let others = OtherWork::begin();
+        let mut went_on = Vec::new();
+        for place in app.seed_saml_of_every_kind(&idp) {
+            let post = || post_form(&app, &place.acs, &form, None);
+            went_on.push(others.goes_on_during(post).await);
+        }
+        Ok::<_, String>(went_on)
+    });
+    assert_eq!(went_on.await??, [true; 5]);
+    Ok(())
+}
+
+#[cfg(target_os = "linux")]
+ou_auth::twin_tests!(a_response_nobody_signed_takes_little_memory);
 
 ou_auth::twin_tests!(
     every_route_gives_its_own_early_answer,

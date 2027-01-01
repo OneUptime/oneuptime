@@ -480,15 +480,8 @@ pub(super) async fn handle_project_saml_acs(
         &project_id,
         &provider_id,
     );
-    let xml = decode_saml_response_b64(saml_response)?;
     let now = Utc::now();
-    let verified = verify_saml_response_with_policy(
-        &xml,
-        &provider.public_certificate_pem,
-        &sp,
-        now,
-        provider.algorithm_policy(),
-    )?;
+    let verified = verify_posted_response(&provider, &sp, saml_response, now).await?;
     assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
     let resolved_provider_id = provider.id.as_str();
     let resolved_project_id = provider.owner_id.as_deref().unwrap_or(&project_id);
@@ -676,16 +669,7 @@ async fn sign_in_with_global_saml(
     let sp =
         SamlServiceProvider::for_global_sso(state.config.protocol, &state.config.host, provider_id);
     let now = Utc::now();
-    let verified = decode_saml_response_b64(saml_response).and_then(|xml| {
-        verify_saml_response_with_policy(
-            &xml,
-            &provider.public_certificate_pem,
-            &sp,
-            now,
-            provider.algorithm_policy(),
-        )
-    });
-    let verified = match verified {
+    let verified = match verify_posted_response(&provider, &sp, saml_response, now).await {
         Ok(verified) => verified,
         Err(refusal) => {
             tracing::error!(%refusal, "A global SSO response was not verified.");
@@ -1451,15 +1435,8 @@ pub(super) async fn finish_private_saml_acs(
     saml_response_b64: &str,
     meta: &RequestMeta,
 ) -> Result<Response, AuthError> {
-    let xml = decode_saml_response_b64(saml_response_b64)?;
     let now = Utc::now();
-    let verified = verify_saml_response_with_policy(
-        &xml,
-        &provider.public_certificate_pem,
-        sp,
-        now,
-        provider.algorithm_policy(),
-    )?;
+    let verified = verify_posted_response(provider, sp, saml_response_b64, now).await?;
     let mismatch = match res_kind {
         PrivateResourceKind::StatusPage => SAML_ISSUER_MISMATCH,
         PrivateResourceKind::Dashboard => DASHBOARD_SAML_ISSUER_MISMATCH,
@@ -1519,7 +1496,28 @@ pub(super) fn assert_saml_issuer(
     Err(AuthError::BadData(mismatch.to_string()))
 }
 
-pub(super) fn decode_saml_response_b64(b64: &str) -> Result<String, AuthError> {
+/// Who `provider` says signed in, in the response `b64` that a browser posted. A long one is
+/// read out of the way of what else waits for this thread.
+async fn verify_posted_response(
+    provider: &SamlProviderConfig,
+    sp: &SamlServiceProvider,
+    b64: &str,
+    now: DateTime<Utc>,
+) -> Result<crate::saml::VerifiedSamlResponse, AuthError> {
+    let xml = decode_saml_response_b64(b64)?;
+    let verify = || {
+        verify_saml_response_with_policy(
+            &xml,
+            &provider.public_certificate_pem,
+            sp,
+            now,
+            provider.algorithm_policy(),
+        )
+    };
+    ou_runtime::turns::out_of_the_way(xml.len(), verify).await
+}
+
+fn decode_saml_response_b64(b64: &str) -> Result<String, AuthError> {
     let raw = decode_message_base64(b64)
         .ok_or_else(|| AuthError::BadData("Invalid base64 SAMLResponse.".to_string()))?;
     String::from_utf8(raw)

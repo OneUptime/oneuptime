@@ -25,6 +25,7 @@ use quick_xml::Reader;
 use sha1::Sha1;
 use sha2::{Digest, Sha256, Sha384, Sha512};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 use subtle::ConstantTimeEq;
 
 /// XML Digital Signature namespace.
@@ -69,6 +70,20 @@ pub const DIGEST_SHA512: &str = "http://www.w3.org/2001/04/xmlenc#sha512";
 
 const MAX_XML_DEPTH: usize = 64;
 
+/// The most elements, attributes, namespace declarations, comments and CDATA sections read of one
+/// document. The longest response the server takes unless it is set otherwise, 1 MB in base64,
+/// holds fewer than 45,000 if it is groups and nothing else, in its canonical text too. Identity
+/// providers send a few hundred groups at most.
+const MAX_XML_PARTS: usize = 50_000;
+
+/// The longest namespace read, in bytes: those of SAML, of XML signatures and of XML Schema have
+/// fewer than 100.
+const MAX_NAMESPACE_URI: usize = 1_024;
+
+/// The longest canonical text written, in bytes. It is as long as the element it is of, but for the
+/// namespaces that its parts use of those declared around them: each may write its own again.
+const MAX_CANONICAL_XML: usize = 8 * 1024 * 1024;
+
 // ============================================================================
 // 1. Strict Hardened XML DOM
 // ============================================================================
@@ -83,7 +98,7 @@ pub struct XmlAttr {
     /// Local attribute name.
     pub local_name: String,
     /// Resolved namespace URI (`""` for unprefixed attributes).
-    pub namespace_uri: String,
+    pub namespace_uri: Arc<str>,
     /// Unescaped attribute value.
     pub value: String,
 }
@@ -101,6 +116,28 @@ pub enum XmlNode {
     Comment(String),
 }
 
+/// The namespaces in scope at an element: those it declares, and the scope around it. An element
+/// that declares none shares the scope of the one around it, so that a document takes the memory
+/// its own text is long.
+#[derive(Debug, PartialEq, Eq)]
+struct NamespaceScope {
+    /// By prefix: `""` -> default NS URI, `"prefix"` -> NS URI.
+    declared: BTreeMap<String, Arc<str>>,
+    around: Option<Arc<NamespaceScope>>,
+}
+
+impl NamespaceScope {
+    /// This scope and those around it, from the inside out.
+    fn outwards(&self) -> impl Iterator<Item = &Self> {
+        std::iter::successors(Some(self), |scope| scope.around.as_deref())
+    }
+
+    /// The namespace that `prefix` stands for, when it is declared.
+    fn uri_of(&self, prefix: &str) -> Option<&Arc<str>> {
+        self.outwards().find_map(|scope| scope.declared.get(prefix))
+    }
+}
+
 /// Parsed XML element node with full namespace scope and unique `node_id`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct XmlElement {
@@ -113,9 +150,9 @@ pub struct XmlElement {
     /// Local element name.
     pub local_name: String,
     /// Resolved namespace URI (empty string if unnamespaced).
-    pub namespace_uri: String,
-    /// Complete in-scope namespace map (`""` -> default NS URI, `"prefix"` -> NS URI).
-    pub in_scope_ns: BTreeMap<String, String>,
+    pub namespace_uri: Arc<str>,
+    /// The namespaces in scope.
+    scope: Arc<NamespaceScope>,
     /// Non-`xmlns` attributes on this element.
     pub attributes: Vec<XmlAttr>,
     /// Ordered child nodes.
@@ -153,7 +190,7 @@ impl XmlElement {
         local_name: &'a str,
     ) -> Vec<&'a XmlElement> {
         self.child_elements()
-            .filter(|e| e.namespace_uri == namespace_uri && e.local_name == local_name)
+            .filter(|e| &*e.namespace_uri == namespace_uri && e.local_name == local_name)
             .collect()
     }
 
@@ -204,7 +241,8 @@ impl XmlElement {
 /// Strictly parses XML into a hardened `XmlElement` root.
 ///
 /// Rejects `<!DOCTYPE`, `<!ENTITY` (XXE/billion laughs), and any Processing Instruction
-/// except a single root `<?xml ...?>` declaration.
+/// except a single root `<?xml ...?>` declaration. Rejects what no identity provider sends too:
+/// more than `MAX_XML_PARTS` parts, and a namespace longer than `MAX_NAMESPACE_URI`.
 pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
     if xml.trim().is_empty() {
         return Err(AuthError::BadData("Empty XML document.".to_string()));
@@ -227,6 +265,7 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
     let mut root: Option<XmlElement> = None;
     let mut seen_decl = false;
     let mut next_id: usize = 1;
+    let mut parts_left = MAX_XML_PARTS;
 
     loop {
         match reader.read_event() {
@@ -257,8 +296,8 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                         "XML document exceeds maximum nesting depth.".to_string(),
                     ));
                 }
-                let parent_ns = stack.last().map(|p| &p.in_scope_ns);
-                let elem = build_element(&e, parent_ns, next_id)?;
+                let around = stack.last().map(|p| &p.scope);
+                let elem = build_element(&e, around, next_id, &mut parts_left)?;
                 next_id += 1;
                 stack.push(elem);
             }
@@ -273,8 +312,8 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                         "XML document exceeds maximum nesting depth.".to_string(),
                     ));
                 }
-                let parent_ns = stack.last().map(|p| &p.in_scope_ns);
-                let elem = build_element(&e, parent_ns, next_id)?;
+                let around = stack.last().map(|p| &p.scope);
+                let elem = build_element(&e, around, next_id, &mut parts_left)?;
                 next_id += 1;
                 attach_element(&mut stack, &mut root, elem);
             }
@@ -293,6 +332,7 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 push_xml_text(&mut stack, &resolved)?;
             }
             Ok(Event::CData(c)) => {
+                count_part(&mut parts_left)?;
                 let text = c.into_inner().into_owned();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::CData(text));
@@ -303,6 +343,7 @@ pub fn parse_xml_strict(xml: &str) -> Result<XmlElement, AuthError> {
                 }
             }
             Ok(Event::Comment(c)) => {
+                count_part(&mut parts_left)?;
                 let text = c.into_inner().into_owned();
                 if let Some(parent) = stack.last_mut() {
                     parent.children.push(XmlNode::Comment(text));
@@ -366,18 +407,31 @@ fn attach_element(stack: &mut [XmlElement], root: &mut Option<XmlElement>, elem:
     }
 }
 
+/// Counts one more part of a document against those it may have.
+fn count_part(parts_left: &mut usize) -> Result<(), AuthError> {
+    *parts_left = parts_left.checked_sub(1).ok_or_else(|| {
+        AuthError::BadData(format!(
+            "The SAML XML has more than {MAX_XML_PARTS} elements and attributes. Set your identity provider to send fewer groups or attributes."
+        ))
+    })?;
+    Ok(())
+}
+
 fn build_element(
     start: &BytesStart<'_>,
-    parent_ns: Option<&BTreeMap<String, String>>,
+    around: Option<&Arc<NamespaceScope>>,
     node_id: usize,
+    parts_left: &mut usize,
 ) -> Result<XmlElement, AuthError> {
+    count_part(parts_left)?;
     let qname = start.name().into_inner().to_string();
 
-    let mut in_scope_ns = parent_ns.cloned().unwrap_or_default();
+    let mut declared: BTreeMap<String, Arc<str>> = BTreeMap::new();
     let mut raw_attrs: Vec<(String, String)> = Vec::new();
 
     // The reader refuses an element that names an attribute twice.
     for attr_res in start.attributes().with_checks(true) {
+        count_part(parts_left)?;
         let attr =
             attr_res.map_err(|e| AuthError::BadData(format!("Malformed XML attribute: {e}")))?;
         let key = attr.key.into_inner().to_string();
@@ -387,36 +441,50 @@ fn build_element(
         let val = unescape(&raw)
             .map_err(|e| AuthError::BadData(format!("Invalid XML attribute value: {e}")))?
             .into_owned();
-        if key == "xmlns" {
-            in_scope_ns.insert(String::new(), val);
+        let declared_prefix = if key == "xmlns" {
+            ""
         } else if let Some(prefix) = key.strip_prefix("xmlns:") {
             if prefix.is_empty() {
                 return Err(AuthError::BadData("Empty xmlns prefix.".to_string()));
             }
-            in_scope_ns.insert(prefix.to_string(), val);
+            prefix
         } else {
             raw_attrs.push((key, val));
+            continue;
+        };
+        if val.len() > MAX_NAMESPACE_URI {
+            return Err(AuthError::BadData(format!(
+                "The SAML XML names a namespace of more than {MAX_NAMESPACE_URI} bytes."
+            )));
         }
+        declared.insert(declared_prefix.to_string(), val.into());
     }
+    let scope = match around {
+        Some(around) if declared.is_empty() => around.clone(),
+        around => Arc::new(NamespaceScope {
+            declared,
+            around: around.cloned(),
+        }),
+    };
 
     let (prefix, local_name) = split_qname(&qname);
     let namespace_uri = match prefix.as_deref() {
-        Some(p) => in_scope_ns
-            .get(p)
+        Some(p) => scope
+            .uri_of(p)
             .cloned()
             .ok_or_else(|| AuthError::BadData(format!("Unbound XML namespace prefix '{p}'.")))?,
-        None => in_scope_ns.get("").cloned().unwrap_or_default(),
+        None => scope.uri_of("").cloned().unwrap_or_default(),
     };
 
     let mut attributes = Vec::with_capacity(raw_attrs.len());
     for (attr_qname, value) in raw_attrs {
         let (attr_prefix, attr_local) = split_qname(&attr_qname);
         let attr_ns = match attr_prefix.as_deref() {
-            Some("xml") => XML_NS.to_string(),
-            Some(p) => in_scope_ns.get(p).cloned().ok_or_else(|| {
+            Some("xml") => XML_NS.into(),
+            Some(p) => scope.uri_of(p).cloned().ok_or_else(|| {
                 AuthError::BadData(format!("Unbound attribute namespace prefix '{p}'."))
             })?,
-            None => String::new(),
+            None => Arc::default(),
         };
         attributes.push(XmlAttr {
             qname: attr_qname,
@@ -433,7 +501,7 @@ fn build_element(
         prefix,
         local_name,
         namespace_uri,
-        in_scope_ns,
+        scope,
         attributes,
         children: Vec::new(),
     })
@@ -457,119 +525,144 @@ pub struct C14nOptions {
     pub exclusive: bool,
     /// Preserve comments (`WithComments`).
     pub with_comments: bool,
-    /// `InclusiveNamespaces PrefixList` for Exclusive C14N.
-    pub inclusive_prefixes: Vec<String>,
+    /// `InclusiveNamespaces PrefixList` for Exclusive C14N, `""` for its `#default`.
+    pub inclusive_prefixes: BTreeSet<String>,
     /// Optional `node_id` to omit (used for `enveloped-signature` transform).
     pub omit_node_id: Option<usize>,
 }
 
-/// Canonicalizes `elem` into UTF-8 XML bytes according to W3C XML C14N / Exc-C14N 1.0.
-pub fn canonicalize_xml(elem: &XmlElement, options: &C14nOptions) -> String {
-    let mut out = String::new();
-    let rendered_ns = BTreeMap::new();
-    c14n_elem(elem, options, &rendered_ns, &mut out);
-    out
+/// Canonicalizes `elem` into UTF-8 XML bytes according to W3C XML C14N / Exc-C14N 1.0. Refused
+/// once it is longer than `MAX_CANONICAL_XML`.
+pub fn canonicalize_xml(elem: &XmlElement, options: &C14nOptions) -> Result<String, AuthError> {
+    let mut canonicalizer = Canonicalizer {
+        options,
+        written_ns: BTreeMap::new(),
+        out: String::new(),
+    };
+    canonicalizer.write(elem, None)?;
+    Ok(canonicalizer.out)
 }
 
-fn c14n_elem(
-    elem: &XmlElement,
-    options: &C14nOptions,
-    rendered_ns: &BTreeMap<String, String>,
-    out: &mut String,
-) {
-    out.push('<');
-    out.push_str(&elem.qname);
+struct Canonicalizer<'a> {
+    options: &'a C14nOptions,
+    /// What the open elements have written of each prefix last.
+    written_ns: BTreeMap<&'a str, &'a str>,
+    out: String,
+}
 
-    // Determine candidate namespace prefixes to consider rendering on this element.
-    let mut candidate_prefixes: BTreeSet<String> = BTreeSet::new();
-    if options.exclusive {
-        // Visibly utilized: element's prefix (or "" for default), attribute prefixes, inclusive list.
-        candidate_prefixes.insert(elem.prefix.clone().unwrap_or_default());
-        for attr in &elem.attributes {
-            if let Some(ref p) = attr.prefix {
-                if p != "xml" {
-                    candidate_prefixes.insert(p.clone());
-                }
-            }
+impl<'a> Canonicalizer<'a> {
+    /// Writes `elem`, which stands in the scope `around` of what is written already.
+    fn write(
+        &mut self,
+        elem: &'a XmlElement,
+        around: Option<&'a NamespaceScope>,
+    ) -> Result<(), AuthError> {
+        if self.out.len() > MAX_CANONICAL_XML {
+            return Err(AuthError::BadData(format!(
+                "The signed part of the SAML XML is longer than {} MB. Set your identity provider to send fewer groups or attributes.",
+                MAX_CANONICAL_XML / 1024 / 1024
+            )));
         }
-        for inc in &options.inclusive_prefixes {
-            let key = if inc == "#default" {
-                String::new()
-            } else {
-                inc.clone()
-            };
-            if elem.in_scope_ns.contains_key(&key) {
-                candidate_prefixes.insert(key);
-            }
-        }
-    } else {
-        for key in elem.in_scope_ns.keys() {
-            candidate_prefixes.insert(key.clone());
-        }
-    }
+        self.out.push('<');
+        self.out.push_str(&elem.qname);
 
-    let mut next_rendered = rendered_ns.clone();
-    // BTreeSet yields "" first (default xmlns), then prefixes in lexicographical order!
-    for prefix in candidate_prefixes {
-        let current_uri = elem
-            .in_scope_ns
-            .get(&prefix)
-            .map(String::as_str)
-            .unwrap_or("");
-        let prev_uri = rendered_ns.get(&prefix).map(String::as_str).unwrap_or("");
-        if current_uri != prev_uri {
+        let mut replaced = Vec::new();
+        // A BTreeMap yields "" first (default xmlns), then prefixes in lexicographical order!
+        for (prefix, uri) in self.namespaces_to_render(elem, around) {
+            if self.written_ns.get(prefix).copied().unwrap_or("") == uri {
+                continue;
+            }
             if prefix.is_empty() {
-                out.push_str(" xmlns=\"");
+                self.out.push_str(" xmlns=\"");
             } else {
-                out.push_str(" xmlns:");
-                out.push_str(&prefix);
-                out.push_str("=\"");
+                self.out.push_str(" xmlns:");
+                self.out.push_str(prefix);
+                self.out.push_str("=\"");
             }
-            push_escaped_c14n_attr(out, current_uri);
-            out.push('"');
-            next_rendered.insert(prefix, current_uri.to_string());
+            push_escaped_c14n_attr(&mut self.out, uri);
+            self.out.push('"');
+            replaced.push((prefix, self.written_ns.insert(prefix, uri)));
         }
-    }
 
-    // Attributes sorted by (namespace_uri, local_name) per XML C14N 1.0 §2.2.
-    let mut sorted_attrs: Vec<&XmlAttr> = elem.attributes.iter().collect();
-    sorted_attrs.sort_by(|a, b| {
-        a.namespace_uri
-            .as_str()
-            .cmp(b.namespace_uri.as_str())
-            .then_with(|| a.local_name.as_str().cmp(b.local_name.as_str()))
-    });
-    for attr in sorted_attrs {
-        out.push(' ');
-        out.push_str(&attr.qname);
-        out.push_str("=\"");
-        push_escaped_c14n_attr(out, &attr.value);
-        out.push('"');
-    }
-    out.push('>');
+        // Attributes sorted by (namespace_uri, local_name) per XML C14N 1.0 §2.2.
+        let mut sorted_attrs: Vec<&XmlAttr> = elem.attributes.iter().collect();
+        sorted_attrs.sort_by(|a, b| {
+            (&a.namespace_uri, &a.local_name).cmp(&(&b.namespace_uri, &b.local_name))
+        });
+        for attr in sorted_attrs {
+            self.out.push(' ');
+            self.out.push_str(&attr.qname);
+            self.out.push_str("=\"");
+            push_escaped_c14n_attr(&mut self.out, &attr.value);
+            self.out.push('"');
+        }
+        self.out.push('>');
 
-    for child in &elem.children {
-        match child {
-            XmlNode::Element(child_elem) => {
-                if options.omit_node_id == Some(child_elem.node_id) {
-                    continue;
+        for child in &elem.children {
+            match child {
+                XmlNode::Element(child_elem) => {
+                    if self.options.omit_node_id != Some(child_elem.node_id) {
+                        self.write(child_elem, Some(&elem.scope))?;
+                    }
                 }
-                c14n_elem(child_elem, options, &next_rendered, out);
-            }
-            XmlNode::Text(t) | XmlNode::CData(t) => push_escaped_c14n_text(out, t),
-            XmlNode::Comment(c) => {
-                if options.with_comments {
-                    out.push_str("<!--");
-                    out.push_str(c);
-                    out.push_str("-->");
+                XmlNode::Text(t) | XmlNode::CData(t) => push_escaped_c14n_text(&mut self.out, t),
+                XmlNode::Comment(c) => {
+                    if self.options.with_comments {
+                        self.out.push_str("<!--");
+                        self.out.push_str(c);
+                        self.out.push_str("-->");
+                    }
                 }
             }
         }
+
+        self.out.push_str("</");
+        self.out.push_str(&elem.qname);
+        self.out.push('>');
+        for (prefix, before) in replaced {
+            match before {
+                Some(uri) => self.written_ns.insert(prefix, uri),
+                None => self.written_ns.remove(prefix),
+            };
+        }
+        Ok(())
     }
 
-    out.push_str("</");
-    out.push_str(&elem.qname);
-    out.push('>');
+    /// The namespaces to render at `elem` where what is written around it says otherwise, by
+    /// prefix. Of those in scope `around` it, which are written there, none but the ones that
+    /// `elem` itself uses.
+    fn namespaces_to_render(
+        &self,
+        elem: &'a XmlElement,
+        around: Option<&'a NamespaceScope>,
+    ) -> BTreeMap<&'a str, &'a str> {
+        let C14nOptions {
+            exclusive,
+            inclusive_prefixes,
+            ..
+        } = self.options;
+        let mut to_render = BTreeMap::new();
+        if *exclusive {
+            // Visibly utilized: element's prefix (or "" for default), attribute prefixes.
+            to_render.insert(elem.prefix.as_deref().unwrap_or(""), &*elem.namespace_uri);
+            for attr in &elem.attributes {
+                if let Some(prefix) = attr.prefix.as_deref().filter(|prefix| *prefix != "xml") {
+                    to_render.insert(prefix, &*attr.namespace_uri);
+                }
+            }
+        }
+        let declared_here = elem
+            .scope
+            .outwards()
+            .take_while(|scope| !around.is_some_and(|around| std::ptr::eq(*scope, around)));
+        for (prefix, uri) in declared_here.flat_map(|scope| &scope.declared) {
+            if !exclusive || inclusive_prefixes.contains(prefix) {
+                // The innermost declaration holds.
+                to_render.entry(prefix.as_str()).or_insert(&**uri);
+            }
+        }
+        to_render
+    }
 }
 
 fn push_escaped_c14n_attr(out: &mut String, s: &str) {
@@ -1020,7 +1113,7 @@ pub fn verify_xml_signature_with_policy(
         .ok_or_else(|| AuthError::BadData("SignatureMethod missing Algorithm.".to_string()))?;
 
     // Verify cryptographic signature over canonicalized <ds:SignedInfo>
-    let canonical_signed_info = canonicalize_xml(signed_info, &signed_info_c14n_opts);
+    let canonical_signed_info = canonicalize_xml(signed_info, &signed_info_c14n_opts)?;
     verify_signature_bytes_with_policy(
         &pub_key,
         sig_alg_uri,
@@ -1029,11 +1122,11 @@ pub fn verify_xml_signature_with_policy(
         policy.allow_sha1_signature,
     )?;
 
-    // Verify EVERY <ds:Reference> in <ds:SignedInfo>
+    // Verify EVERY <ds:Reference> in <ds:SignedInfo>: one, as SAML signs (SAML 2.0 Core, 5.4.2).
     let references = signed_info.direct_children_ns(XMLDSIG_NS, "Reference");
-    if references.is_empty() {
+    if references.len() != 1 {
         return Err(AuthError::BadData(
-            "SignedInfo contains no Reference elements.".to_string(),
+            "SignedInfo must contain exactly one Reference.".to_string(),
         ));
     }
 
@@ -1052,7 +1145,7 @@ pub fn verify_xml_signature_with_policy(
             ..ref_c14n_opts
         };
 
-        let canonical_target = canonicalize_xml(target, &c14n_opts);
+        let canonical_target = canonicalize_xml(target, &c14n_opts)?;
 
         let digest_methods = reference.direct_children_ns(XMLDSIG_NS, "DigestMethod");
         let digest_values = reference.direct_children_ns(XMLDSIG_NS, "DigestValue");
@@ -1245,13 +1338,13 @@ fn parse_c14n_method(elem: &XmlElement) -> Result<C14nOptions, AuthError> {
         C14N_URI => Ok(C14nOptions {
             exclusive: false,
             with_comments: false,
-            inclusive_prefixes: Vec::new(),
+            inclusive_prefixes: BTreeSet::new(),
             omit_node_id: None,
         }),
         C14N_WITH_COMMENTS_URI => Ok(C14nOptions {
             exclusive: false,
             with_comments: true,
-            inclusive_prefixes: Vec::new(),
+            inclusive_prefixes: BTreeSet::new(),
             omit_node_id: None,
         }),
         _ => Err(AuthError::BadData(format!(
@@ -1267,7 +1360,7 @@ fn parse_reference_transforms(reference: &XmlElement) -> Result<(bool, C14nOptio
     let mut c14n = C14nOptions {
         exclusive: false,
         with_comments: false,
-        inclusive_prefixes: Vec::new(),
+        inclusive_prefixes: BTreeSet::new(),
         omit_node_id: None,
     };
 
@@ -1300,19 +1393,19 @@ fn parse_reference_transforms(reference: &XmlElement) -> Result<(bool, C14nOptio
     Ok((has_enveloped, c14n))
 }
 
-fn extract_inclusive_prefixes(elem: &XmlElement) -> Vec<String> {
+fn extract_inclusive_prefixes(elem: &XmlElement) -> BTreeSet<String> {
     for child in elem.child_elements() {
         if child.local_name == "InclusiveNamespaces" {
             if let Some(list) = child.attr("PrefixList") {
                 return list
                     .split_whitespace()
-                    .filter(|s| !s.is_empty())
+                    .map(|prefix| if prefix == "#default" { "" } else { prefix })
                     .map(ToString::to_string)
                     .collect();
             }
         }
     }
-    Vec::new()
+    BTreeSet::new()
 }
 
 #[cfg(test)]
@@ -1357,17 +1450,17 @@ pub fn build_enveloped_rsa_sha256_signature_xml(
     let c14n_opts = C14nOptions {
         exclusive: true,
         with_comments: false,
-        inclusive_prefixes: Vec::new(),
+        inclusive_prefixes: BTreeSet::new(),
         omit_node_id: None,
     };
-    let canonical_target = canonicalize_xml(target, &c14n_opts);
+    let canonical_target = canonicalize_xml(target, &c14n_opts)?;
     let digest_b64 = STANDARD.encode(Sha256::digest(canonical_target.as_bytes()));
 
     let signed_info_xml = format!(
         r##"<ds:SignedInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></ds:CanonicalizationMethod><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"></ds:SignatureMethod><ds:Reference URI="#{target_id}"><ds:Transforms><ds:Transform Algorithm="http://www.w3.org/2000/09/xmldsig#enveloped-signature"></ds:Transform><ds:Transform Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"></ds:Transform></ds:Transforms><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"></ds:DigestMethod><ds:DigestValue>{digest_b64}</ds:DigestValue></ds:Reference></ds:SignedInfo>"##
     );
     let signed_info_dom = parse_xml_strict(&signed_info_xml)?;
-    let canonical_si = canonicalize_xml(&signed_info_dom, &c14n_opts);
+    let canonical_si = canonicalize_xml(&signed_info_dom, &c14n_opts)?;
 
     let sig_b64 = STANDARD.encode(rsa_sha256_signature(key_pair, canonical_si.as_bytes())?);
 
@@ -1431,10 +1524,10 @@ mod tests {
             &C14nOptions {
                 exclusive: true,
                 with_comments: false,
-                inclusive_prefixes: Vec::new(),
+                inclusive_prefixes: BTreeSet::new(),
                 omit_node_id: None,
             },
-        );
+        )?;
         assert_eq!(
             c14n,
             r#"<ns:Root xmlns:ns="urn:test" a="1" b="2"><ns:Val>ok</ns:Val><ns:Bad>ab</ns:Bad></ns:Root>"#
@@ -1497,10 +1590,10 @@ mod tests {
             &C14nOptions {
                 exclusive: true,
                 with_comments: true,
-                inclusive_prefixes: vec!["#default".to_string(), "b".to_string()],
+                inclusive_prefixes: ["", "b"].map(str::to_string).into(),
                 omit_node_id: None,
             },
-        );
+        )?;
         assert!(exc_inc.contains("xmlns:b=\"urn:b\""));
         assert!(exc_inc.contains("<!-- keep -->"));
         assert!(exc_inc.contains("hi &amp; &lt;there&gt;"));
@@ -1510,10 +1603,10 @@ mod tests {
             &C14nOptions {
                 exclusive: false,
                 with_comments: false,
-                inclusive_prefixes: vec![],
+                inclusive_prefixes: BTreeSet::new(),
                 omit_node_id: None,
             },
-        );
+        )?;
         assert!(incl.contains("xmlns=\"urn:def\""));
         assert!(!incl.contains("<!-- keep -->"));
 
@@ -1638,7 +1731,7 @@ mod tests {
         )?;
         let parsed_c14n = parse_c14n_method(&c14n_elem)?;
         assert!(parsed_c14n.with_comments);
-        assert_eq!(parsed_c14n.inclusive_prefixes, vec!["ds", "saml"]);
+        assert!(parsed_c14n.inclusive_prefixes.iter().eq(["ds", "saml"]));
         let c14n_inc = parse_xml_strict(
             r#"<ds:CanonicalizationMethod xmlns:ds="http://www.w3.org/2000/09/xmldsig#" Algorithm="http://www.w3.org/TR/2001/REC-xml-c14n-20010315#WithComments"/>"#,
         )?;
@@ -1675,10 +1768,10 @@ mod tests {
             &C14nOptions {
                 exclusive: true,
                 with_comments: false,
-                inclusive_prefixes: vec!["nonexistent".to_string()],
+                inclusive_prefixes: ["nonexistent".to_string()].into(),
                 omit_node_id: None,
             },
-        );
+        )?;
         assert!(c14n_prefixed.contains("xmlns:p=\"urn:p\""));
         assert!(c14n_prefixed.contains("p:k=\"a&#xD;&#xA;b\""));
 
@@ -1833,10 +1926,10 @@ mod tests {
                 &C14nOptions {
                     exclusive: true,
                     with_comments: false,
-                    inclusive_prefixes: vec![],
+                    inclusive_prefixes: BTreeSet::new(),
                     omit_node_id: None,
                 },
-            );
+            )?;
             let mut sb = vec![0u8; kp.public_modulus_len()];
             kp.sign(&RSA_PKCS1_SHA256, &rng, can.as_bytes(), &mut sb)?;
             Ok(format!(
@@ -1875,16 +1968,25 @@ mod tests {
 
         // Non-enveloped (detached sibling reference) succeeds with omit_node_id: None
         let body_digest = STANDARD.encode(Sha256::digest(b"<Body ID=\"_b\">ok</Body>"));
-        let detached_si = format!(
-            r##"<ds:SignedInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/><ds:Reference URI="#_b"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>{body_digest}</ds:DigestValue></ds:Reference></ds:SignedInfo>"##
+        let reference = format!(
+            r##"<ds:Reference URI="#_b"><ds:DigestMethod Algorithm="http://www.w3.org/2001/04/xmlenc#sha256"/><ds:DigestValue>{body_digest}</ds:DigestValue></ds:Reference>"##
         );
-        let detached_doc = parse_xml_strict(&sign_si(&detached_si)?)?;
-        let verified_detached = verify_xml_signature(
-            &detached_doc,
-            detached_doc.direct_children_ns(XMLDSIG_NS, "Signature")[0],
-            &pem,
-        )?;
-        assert_eq!(verified_detached.len(), 1);
+        let verify_references = |references: &str| -> Result<_, Box<dyn std::error::Error>> {
+            let detached_si = format!(
+                r#"<ds:SignedInfo xmlns:ds="http://www.w3.org/2000/09/xmldsig#"><ds:CanonicalizationMethod Algorithm="http://www.w3.org/2001/10/xml-exc-c14n#"/><ds:SignatureMethod Algorithm="http://www.w3.org/2001/04/xmldsig-more#rsa-sha256"/>{references}</ds:SignedInfo>"#
+            );
+            let detached_doc = parse_xml_strict(&sign_si(&detached_si)?)?;
+            let signature = detached_doc.direct_children_ns(XMLDSIG_NS, "Signature")[0];
+            Ok(verify_xml_signature(&detached_doc, signature, &pem))
+        };
+        assert_eq!(verify_references(&reference)??.len(), 1);
+
+        // A signature covers one element (SAML 2.0 Core 5.4.2): its text is held for each.
+        let twice = verify_references(&reference.repeat(2))?;
+        assert_eq!(
+            twice.err().map(|refusal| refusal.to_string()).as_deref(),
+            Some("SignedInfo must contain exactly one Reference.")
+        );
 
         // parse_c14n_method: missing Algorithm + inclusive C14N_URI without comments
         assert!(parse_c14n_method(&parse_xml_strict("<m/>")?).is_err());
@@ -1921,10 +2023,10 @@ mod tests {
             &C14nOptions {
                 exclusive: true,
                 with_comments: true,
-                inclusive_prefixes: Vec::new(),
+                inclusive_prefixes: BTreeSet::new(),
                 omit_node_id: None,
             },
-        );
+        )?;
         assert_eq!(
             signed_form,
             "<r a=\"one two three four\" b=\"&#xD;&#xA;&#x9;\">x\ny\nz&#xD;\nwc\nd<!--e\nf--></r>"
@@ -1966,12 +2068,15 @@ mod tests {
         Ok(())
     }
 
-    /// Only an `InclusiveNamespaces` child's `PrefixList` names the prefixes kept.
+    /// Only an `InclusiveNamespaces` child's `PrefixList` names the prefixes kept, `#default` for
+    /// the namespace without one.
     #[test]
     fn inclusive_prefixes_come_from_a_prefix_list() -> Result<(), Box<dyn std::error::Error>> {
-        let xml = r#"<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#"><ds:Other/><ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList="a  b"/></ds:Transform>"#;
+        let xml = r#"<ds:Transform xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:ec="http://www.w3.org/2001/10/xml-exc-c14n#"><ds:Other/><ec:InclusiveNamespaces/><ec:InclusiveNamespaces PrefixList="b  #default a"/></ds:Transform>"#;
         let transform = parse_xml_strict(xml)?;
-        assert_eq!(extract_inclusive_prefixes(&transform), vec!["a", "b"]);
+        assert!(extract_inclusive_prefixes(&transform)
+            .iter()
+            .eq(["", "a", "b"]));
         Ok(())
     }
 
@@ -1995,6 +2100,192 @@ mod tests {
 
         let err = parse_xml_strict("<NameID>hello &unknown; world</NameID>");
         assert!(err.is_err(), "unknown entity must be refused");
+        Ok(())
+    }
+
+    /// `xml`'s canonical text by `algorithm`, whose `PrefixList` is `prefixes`.
+    fn canonical(
+        xml: &str,
+        algorithm: &str,
+        prefixes: &str,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        let method = parse_xml_strict(&format!(
+            r#"<m Algorithm="{algorithm}"><InclusiveNamespaces PrefixList="{prefixes}"/></m>"#
+        ))?;
+        Ok(canonicalize_xml(
+            &parse_xml_strict(xml)?,
+            &parse_c14n_method(&method)?,
+        )?)
+    }
+
+    /// Declarations of `count` namespaces, `n0` and on, each of `length` characters.
+    fn declarations(count: usize, length: usize) -> String {
+        (0..count)
+            .map(|n| format!(" xmlns:n{n}=\"urn:{n:0>width$}\"", width = length - 4))
+            .collect()
+    }
+
+    /// Elements share the namespaces in scope around them: however many these are and however long,
+    /// thousands of elements hold them once.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn elements_share_the_namespaces_around_them() -> Result<(), Box<dyn std::error::Error>> {
+        let few_long = declarations(60, 1_000);
+        let many_short = declarations(1_500, 12);
+        let mut took = Vec::new();
+        for (around, child) in [
+            (&few_long, "<a/>"),
+            (&few_long, "<n1:a/>"),
+            (&few_long, "<a n1:b=\"\"/>"),
+            (&few_long, "<a xmlns:own=\"urn:own\"/>"),
+            (&many_short, "<a/>"),
+            (&many_short, "<a xmlns:own=\"urn:own\"/>"),
+        ] {
+            let xml = format!("<r{around}>{}</r>", child.repeat(2_000));
+            ou_testkit::forget_most_memory()?;
+            let before = ou_testkit::most_memory_kb()?;
+            let doc = parse_xml_strict(&xml)?;
+            took.push((child, ou_testkit::most_memory_kb()? - before));
+            assert_eq!(doc.child_elements().count(), 2_000);
+        }
+        assert!(took.iter().all(|(_, kb)| *kb < 10_000), "{took:?} kB");
+        Ok(())
+    }
+
+    /// The canonical text costs what the document and the `PrefixList` are long, not one times the
+    /// other: a stranger writes both, and it is made before the signature is checked.
+    #[test]
+    fn canonical_text_is_made_in_time_with_its_length() -> Result<(), Box<dyn std::error::Error>> {
+        const LONGEST: std::time::Duration = std::time::Duration::from_secs(3_600);
+        let words: String = (0..4_000).map(|n| format!("w{n} ")).collect();
+        let around = declarations(1_500, 12);
+        let around_written: BTreeMap<String, String> = (0..1_500)
+            .map(|n| (format!("n{n}"), format!("urn:{n:0>8}")))
+            .collect();
+        let around_written: String = around_written
+            .iter()
+            .map(|(prefix, uri)| format!(" xmlns:{prefix}=\"{uri}\""))
+            .collect();
+        let two = " xmlns:w7=\"urn:7\" xmlns:other=\"urn:other\"";
+        let mut took = Vec::new();
+        for (declared, algorithm, prefixes, written) in [
+            (two, EXC_C14N_URI, words.as_str(), " xmlns:w7=\"urn:7\""),
+            (&around, EXC_C14N_URI, "", ""),
+            (&around, C14N_URI, "", around_written.as_str()),
+        ] {
+            let xml = format!("<r{declared}>{}</r>", "<a/>".repeat(3_000));
+            let time = ou_runtime::turns::SharedTime::of(LONGEST);
+            let text = time.work(|_| canonical(&xml, algorithm, prefixes))?;
+            took.push(LONGEST - time.left());
+            let expected = format!("<r{written}>{}</r>", "<a></a>".repeat(3_000));
+            assert!(text == expected, "{algorithm}");
+        }
+        assert!(took.iter().all(|time| time.as_secs() < 1), "{took:?}");
+        Ok(())
+    }
+
+    /// What no real response has is refused before it takes memory: a namespace longer than any,
+    /// more parts than any, and a signed text many times as long as the response.
+    #[test]
+    fn xml_past_every_real_response_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+        let refusal = |xml: &str| match canonical(xml, EXC_C14N_URI, "") {
+            Ok(_) => "it is read".to_string(),
+            Err(refusal) => refusal.to_string(),
+        };
+        let named = |length: usize| format!("<r xmlns=\"{}\"/>", "n".repeat(length));
+        assert_eq!(refusal(&named(1_024)), "it is read");
+        assert_eq!(
+            refusal(&named(1_025)),
+            "The SAML XML names a namespace of more than 1024 bytes."
+        );
+
+        let too_many = "The SAML XML has more than 50000 elements and attributes. Set your identity provider to send fewer groups or attributes.";
+        // The root element is a part too, and in the last two its one child.
+        let attributes: String = (0..50_000).map(|n| format!(" a{n}=\"\"")).collect();
+        let namespaces: String = (0..50_000).map(|n| format!(" xmlns:a{n}=\"\"")).collect();
+        for (part, count, xml) in [
+            (
+                "element",
+                49_999,
+                format!("<r>{}</r>", "<a/>".repeat(49_999)),
+            ),
+            (
+                "element",
+                50_000,
+                format!("<r>{}</r>", "<a/>".repeat(50_000)),
+            ),
+            (
+                "comment",
+                50_000,
+                format!("<r>{}</r>", "<!---->".repeat(50_000)),
+            ),
+            (
+                "CDATA",
+                50_000,
+                format!("<r>{}</r>", "<![CDATA[]]>".repeat(50_000)),
+            ),
+            ("attribute", 50_000, format!("<r{attributes}/>")),
+            ("namespace", 50_000, format!("<r{namespaces}/>")),
+        ] {
+            let expected = if count < 50_000 {
+                "it is read"
+            } else {
+                too_many
+            };
+            assert_eq!(refusal(&xml), expected, "{count} times {part}");
+        }
+
+        // Each of the children writes the namespace again, which the root declares and does not use.
+        let repeated = |times: usize| {
+            format!(
+                "<r{}>{}</r>",
+                declarations(1, 1_000),
+                "<n0:a/>".repeat(times)
+            )
+        };
+        assert_eq!(refusal(&repeated(8_000)), "it is read");
+        assert_eq!(
+            refusal(&repeated(8_300)),
+            "The signed part of the SAML XML is longer than 8 MB. Set your identity provider to send fewer groups or attributes."
+        );
+        Ok(())
+    }
+
+    /// A response of as many groups as a request of 1 MB holds, the most the server takes by
+    /// default, is read and verified, whichever way the identity provider writes them.
+    #[test]
+    fn a_response_with_thousands_of_groups_is_verified() -> Result<(), Box<dyn std::error::Error>> {
+        let kp = RsaKeyPair::generate(KeySize::Rsa2048)?;
+        let pem = build_self_signed_rsa_x509_pem(&kp, "groups.example.com")?;
+        let around = r#" xmlns="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:saml="urn:oasis:names:tc:SAML:2.0:assertion" xmlns:samlp="urn:oasis:names:tc:SAML:2.0:protocol" xmlns:ds="http://www.w3.org/2000/09/xmldsig#" xmlns:xs="http://www.w3.org/2001/XMLSchema" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:x500="urn:oasis:names:tc:SAML:2.0:profiles:attribute:X500""#;
+        for (value, at_least) in [
+            ("<AttributeValue>a</AttributeValue>", 20_000),
+            ("<AttributeValue>3f2504e0-4f89-11d3-9a0c-0305e82c3301</AttributeValue>", 10_000),
+            (r#"<saml:AttributeValue xsi:type="xs:string">a</saml:AttributeValue>"#, 10_000),
+            (
+                "\n      <saml:AttributeValue xmlns:xs=\"http://www.w3.org/2001/XMLSchema\" xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\" xsi:type=\"xs:string\">a</saml:AttributeValue>",
+                4_000,
+            ),
+        ] {
+            // Base64 writes three bytes as four.
+            let count = 1024 * 1024 / 4 * 3 / value.len();
+            assert!(count >= at_least, "{count} times {value}");
+            let assertion = format!(
+                r#"<saml:Assertion{around} ID="_a"><saml:AttributeStatement><saml:Attribute Name="groups">{}</saml:Attribute></saml:AttributeStatement></saml:Assertion>"#,
+                value.repeat(count)
+            );
+            let signature = build_enveloped_rsa_sha256_signature_xml(&assertion, "_a", &kp, None)?;
+            let signed = assertion.replace("</saml:Assertion>", &format!("{signature}</saml:Assertion>"));
+
+            let doc = parse_xml_strict(&signed)?;
+            let signature = doc.direct_children_ns(XMLDSIG_NS, "Signature")[0];
+            let verified = verify_xml_signature(&doc, signature, &pem)?;
+            // What is verified is read again.
+            let read = parse_xml_strict(&verified[0].canonical_xml)?;
+            let mut values = Vec::new();
+            read.find_all(&|e| e.local_name == "AttributeValue", &mut values);
+            assert_eq!(values.len(), count, "{value}");
+        }
         Ok(())
     }
 }
