@@ -1326,7 +1326,6 @@ fn chains_dedup_dismissals_counts_redaction_and_record_filtering() {
     );
     let readable = Readable {
         ids,
-        can_read_responders: false,
         detail_ids: HashSet::new(), // no permission for smtp-1 details!
     };
     assert!(!is_record_readable(

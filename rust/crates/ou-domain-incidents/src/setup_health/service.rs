@@ -9,6 +9,7 @@ use super::model::{
     RecordAnswer, RecordKind, READ_KINDS, SETUP_HEALTH_CACHE_TTL_IN_MS,
 };
 use super::SetupHealthSettings;
+use crate::readiness::user_ids_paged_by;
 use crate::state::{DomainError, IncidentsDomainState};
 use crate::who_is_told::reader::read_hidden_from_caller;
 use chrono::{DateTime, Duration, Utc};
@@ -344,28 +345,49 @@ async fn read_ids(
     }
 }
 
-/// Whether the caller may read who is on call: whether they may read the project's on-call
-/// policies, asked only when a finding names a person (`canReadResponders`).
-async fn can_read_responders(
+/// The people the findings name whom the caller may read to be on call: those that the on-call
+/// policies they may read can page, as Readiness shows them (`canReadResponders`).
+async fn read_responders(
     service: &PgService,
+    state: &IncidentsDomainState,
     project: Uuid,
     props: &InteractionProps,
     findings: &[Finding],
-) -> bool {
-    if record_ids(findings, RecordKind::User).is_empty() {
-        return false;
+) -> Result<HashSet<String>, DomainError> {
+    let named: HashSet<String> = record_ids(findings, RecordKind::User).into_iter().collect();
+    if named.is_empty() {
+        return Ok(named);
     }
-    let Some(table) = find_table("OnCallDutyPolicy") else {
-        return false;
+    let policies = find_table("OnCallDutyPolicy").ok_or_else(|| {
+        DomainError::Internal("On-call policies have no table to be read from.".to_string())
+    })?;
+    let project_id = project.to_string();
+    let reader = InteractionProps {
+        tenant_id: Some(project_id.clone()),
+        is_multi_tenant_request: false,
+        ..props.clone()
     };
-    let mut query = Map::new();
-    query.insert("projectId".to_string(), json!(project.to_string()));
-    let mut select = Map::new();
-    select.insert("_id".to_string(), Value::Bool(true));
-    service
-        .find_by(table, query, Some(&select), None, 0, 1, props, false)
-        .await
-        .is_ok()
+    if service.reads_every_record(policies, &reader)? {
+        return Ok(named);
+    }
+    let store = state.oncall_store.as_ref();
+    let in_service = store.list_policies_in_service(&project_id).await?;
+    let in_service: Vec<Uuid> = in_service
+        .iter()
+        .filter_map(|policy| Uuid::parse_str(&policy.id).ok())
+        .collect();
+    let read = service
+        .ids_read_among(policies, &in_service, &reader)
+        .await?;
+    if read.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let read: Vec<String> = read.iter().map(Uuid::to_string).collect();
+    let paged = user_ids_paged_by(store, &project_id, &read, state.clock.now()).await?;
+    Ok(named
+        .into_iter()
+        .filter(|user| paged.contains(&user.to_lowercase()))
+        .collect())
 }
 
 /// What the caller may read of the records the findings name (`readReadable`).
@@ -388,7 +410,12 @@ async fn read_readable(
         let ids = read_ids(&service, project, props, findings, *kind, &["_id"]).await;
         readable.ids.insert(*kind, ids);
     }
-    readable.can_read_responders = can_read_responders(&service, project, props, findings).await;
+    let responders = read_responders(&service, state, project, props, findings).await;
+    let responders = responders.unwrap_or_else(|error| {
+        tracing::debug!("Setup health: the caller may not read who is on call: {error}");
+        HashSet::new()
+    });
+    readable.ids.insert(RecordKind::User, responders);
     // What a provider said, for whoever may read a config's sending health or why a
     // connection or a rule's channel broke.
     for (kind, column) in [

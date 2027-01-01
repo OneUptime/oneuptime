@@ -14,8 +14,8 @@ use ou_ai::{ObservabilityToolExecutor, PgClickHouseToolExecutor, ToolCallerConte
 use ou_base_api::{InMemoryAuthResolver, ProjectAuthState, UserSessionClaims, HEADER_PROJECT_ID};
 use ou_config::EnvSource;
 use ou_db_pg::{
-    InteractionProps, PlanType, ReadAudience, UserGlobalAccessPermission, UserPermission,
-    UserTenantAccessPermission,
+    InteractionProps, PermissionScope, PlanType, ReadAudience, UserGlobalAccessPermission,
+    UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::ai_tool_reads::IncidentsAiToolReader;
 use ou_domain_incidents::build_router;
@@ -31,6 +31,7 @@ use ou_domain_incidents::state::{
 use serde_json::{json, Value};
 use sha2::Sha256;
 use sqlx::PgPool;
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -99,6 +100,16 @@ fn sign_in(
     user: Uuid,
     permission: &str,
 ) -> TestResult<String> {
+    let held = vec![UserPermission::allow(permission)];
+    sign_in_holding(resolver, project, user, held)
+}
+
+fn sign_in_holding(
+    resolver: &InMemoryAuthResolver,
+    project: Uuid,
+    user: Uuid,
+    permissions: Vec<UserPermission>,
+) -> TestResult<String> {
     resolver.set_user_global_permissions(
         user.to_string(),
         UserGlobalAccessPermission {
@@ -110,7 +121,7 @@ fn sign_in(
         user.to_string(),
         project.to_string(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow(permission)],
+            permissions,
             is_sso_sign_in_awaited: false,
         },
         Vec::new(),
@@ -927,6 +938,81 @@ async fn the_people_an_on_call_policy_pages_are_checked_as_readiness_sees_them()
         "{viewed}"
     );
     assert!(about_person(&viewed, "responder_has_no_phone", no_phone).is_none());
+    Ok(())
+}
+
+/// A role limited to some on-call policies is named the people that those policies page, here as
+/// in Readiness, and nobody who is on the others alone.
+#[tokio::test]
+async fn the_people_of_a_policy_are_named_to_who_may_read_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let project = project(pool).await?;
+    let rule: Uuid = sqlx::query_scalar(
+        r#"SELECT "_id" FROM "OnCallDutyPolicyEscalationRule" WHERE "onCallDutyPolicyId" = $1"#,
+    )
+    .bind(project.policy)
+    .fetch_one(&project.pool)
+    .await?;
+    // Somebody who left the project is still on each of two policies. The second one carries a
+    // label, and Ana owns it.
+    let lou = add_person(&project, rule, None, "Lou Left").await?;
+    let (nia, sam) = (Uuid::new_v4(), Uuid::new_v4());
+    add_user(&project.pool, nia, "Nia Gone").await?;
+    add_user(&project.pool, sam, "Sam Reader").await?;
+    let (id, ana) = (project.id, project.owner);
+    let (security, rule, label) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r##"INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version")
+            VALUES ('{security}', '{id}', 'Security', 'security', 1);
+            INSERT INTO "OnCallDutyPolicyEscalationRule" ("_id", "projectId", "onCallDutyPolicyId", "name", "order", "version")
+            VALUES ('{rule}', '{id}', '{security}', 'First', 1, 1);
+            INSERT INTO "OnCallDutyPolicyEscalationRuleUser" ("projectId", "onCallDutyPolicyId", "onCallDutyPolicyEscalationRuleId", "userId", "version")
+            VALUES ('{id}', '{security}', '{rule}', '{nia}', 1);
+            INSERT INTO "Label" ("_id", "projectId", "name", "slug", "color", "version")
+            VALUES ('{label}', '{id}', 'Security', 'security', '#111111', 1);
+            INSERT INTO "OnCallDutyPolicyLabel" ("onCallDutyPolicyId", "labelId")
+            VALUES ('{security}', '{label}');
+            INSERT INTO "OnCallDutyPolicyOwnerUser" ("projectId", "onCallDutyPolicyId", "userId", "version")
+            VALUES ('{id}', '{security}', '{ana}', 1);"##
+    )))
+    .execute(&project.pool)
+    .await?;
+
+    let viewer = UserPermission::allow("OnCallViewer");
+    let labelled = viewer.clone().with_labels([label.to_string()]);
+    let but_labelled = UserPermission::block("OnCallViewer").with_labels([label.to_string()]);
+    let owned = viewer.clone().with_scope(PermissionScope::Owned);
+    for (reader, held, people) in [
+        (sam, vec![viewer.clone()], vec![lou, nia]),
+        (sam, vec![labelled], vec![nia]),
+        (sam, vec![viewer, but_labelled], vec![lou]),
+        (ana, vec![owned.clone()], vec![nia]),
+        (sam, vec![owned], Vec::new()),
+        (
+            sam,
+            vec![UserPermission::allow("StatusPageViewer")],
+            Vec::new(),
+        ),
+    ] {
+        let case = format!("{held:?}");
+        let token = sign_in_holding(&project.resolver, id, reader, held)?;
+        let people: BTreeSet<String> = people.iter().map(Uuid::to_string).collect();
+        let (code, answer) = project.get_as(Some(&token), "/setup-health").await?;
+        assert_eq!(code, StatusCode::OK, "{case}: {answer}");
+        let findings = answer["findings"].as_array().into_iter().flatten();
+        let named: BTreeSet<String> = findings
+            .filter(|finding| finding["record"]["kind"] == json!("User"))
+            .filter_map(|finding| finding["record"]["id"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(named, people, "{case}: {answer}");
+        let uri = "/on-call-readiness/project";
+        let (_, readiness) = project.get_as(Some(&token), uri).await?;
+        let users = readiness["users"].as_array().into_iter().flatten();
+        let shown: BTreeSet<String> = users
+            .filter_map(|user| user["userId"].as_str().map(str::to_string))
+            .collect();
+        assert_eq!(shown, people, "{case}: {readiness}");
+    }
     Ok(())
 }
 

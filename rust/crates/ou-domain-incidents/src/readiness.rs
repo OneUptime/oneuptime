@@ -809,6 +809,17 @@ pub async fn of_member_for_policies(
     Ok(Some(assess(&facts, &settings, reached_via, teams)))
 }
 
+/// The people `policies` can page, by their ids in lower case.
+pub(crate) async fn user_ids_paged_by(
+    store: &dyn OnCallStore,
+    project_id: &str,
+    policies: &[String],
+    now: DateTime<Utc>,
+) -> Result<HashSet<String>, DomainError> {
+    let reached = whom_they_reach(store, project_id, policies, now).await?;
+    Ok(reached.into_keys().collect())
+}
+
 /// The readiness of the people `user_ids`, on a policy or not, members or not, each beside what
 /// it was worked out from. Somebody without an account is left out.
 pub(crate) async fn of_people(
