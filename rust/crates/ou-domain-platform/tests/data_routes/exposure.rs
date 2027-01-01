@@ -7,7 +7,7 @@
 //! says when - never what it says.
 
 use crate::common::TestResult;
-use crate::support::{refused, Platform};
+use crate::support::{refused, Limit, Platform};
 use async_trait::async_trait;
 use axum::extract::{Path as AxumPath, Query};
 use axum::http::{HeaderMap, StatusCode};
@@ -21,6 +21,9 @@ use ou_domain_core::cloud_savings::aws::AwsKeys;
 use ou_domain_core::cloud_savings::clouds::Clouds;
 use ou_domain_platform::caller_guard::AI_UNAVAILABLE;
 use ou_domain_platform::data_security::exposure::assessment::{Desk, DraftOutcome, DraftSkip};
+use ou_domain_platform::data_security::exposure::reader::{
+    NOT_ABOUT_A_STORE_MESSAGE, READ_REFUSED_MESSAGE,
+};
 use ou_domain_platform::data_security::exposure::run::{run, RunAiSkip, RunOutcome, RunSkip};
 use ou_domain_platform::data_security::exposure::stored::DraftPart;
 use ou_domain_platform::state::PlatformConfig;
@@ -359,6 +362,115 @@ async fn a_person_assesses_a_case_s_exposure_and_its_readers_read_what_plain_cod
     assert_eq!(status, StatusCode::OK, "{read}");
     assert_eq!(read["assessment"], taken_back["assessment"]);
     assert_eq!(read["view"]["store"], assessed["view"]["store"]);
+    Ok(())
+}
+
+/// A permission to read findings may reach those of some stores alone. Of a case's stores, each
+/// person sees and assesses those whose findings they may read, and reads the assessment of none
+/// other.
+#[tokio::test]
+async fn a_stores_exposure_is_assessed_and_read_by_who_may_read_its_findings() -> TestResult {
+    let Some(platform) = Platform::start(None).await? else {
+        return Ok(());
+    };
+    let (one, two) = (
+        store(&platform, "example-one", "Restricted").await?,
+        store(&platform, "example-two", "Internal").await?,
+    );
+    let case = case(&platform, &["example-one", "example-two"]).await?;
+    issue(&platform, one, case, "public-read", "Critical").await?;
+    let label = platform.label().await?;
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ('{one}', '{label}')"#
+        )])
+        .await?;
+    let case_text = case.to_string();
+    let of_one = json!({ "dataStoreId": one.to_string() });
+    // The stores whose findings each may read: Example One carries the label, and the last but
+    // one owns it.
+    let mut readers = Vec::new();
+    for (limits, is_owner, read) in [
+        (vec![Limit::Project], false, vec![one, two]),
+        (vec![Limit::Label(label)], false, vec![one]),
+        (
+            vec![Limit::Project, Limit::BlockedOn(label)],
+            false,
+            vec![two],
+        ),
+        (vec![Limit::Owned], true, vec![one]),
+        (vec![Limit::Owned], false, Vec::new()),
+    ] {
+        let mut grants = vec![
+            ("ReadSecurityCase", Limit::Project),
+            ("EditSecurityCase", Limit::Project),
+            ("ReadDataStore", Limit::Project),
+        ];
+        grants.extend(
+            limits
+                .into_iter()
+                .map(|limit| ("ReadDataStoreFinding", limit)),
+        );
+        let (reader, user) = platform.limited_member(&grants).await?;
+        if is_owner {
+            platform
+                .run(&[&format!(
+                    r#"INSERT INTO "DataStoreOwnerUser" ("version", "projectId", "userId", "dataStoreId")
+                       VALUES (1, '{{project}}', '{user}', '{one}')"#
+                )])
+                .await?;
+        }
+        readers.push((reader, read));
+    }
+
+    for (at, (reader, read)) in readers.iter().enumerate() {
+        let (status, answer) = ask(&platform, reader, &case_text, "", json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{at}: {answer}");
+        let mut shown: Vec<String> = answer["stores"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|store| store["dataStoreId"].as_str().map(str::to_string))
+            .collect();
+        let mut expected: Vec<String> = read.iter().map(Uuid::to_string).collect();
+        shown.sort();
+        expected.sort();
+        assert_eq!(shown, expected, "{at}");
+        if !read.contains(&one) {
+            let asked = ask(&platform, reader, &case_text, "/assess", of_one.clone()).await?;
+            let not_about = (StatusCode::NOT_FOUND, refused(NOT_ABOUT_A_STORE_MESSAGE));
+            assert_eq!(asked, not_about, "{at}");
+        }
+    }
+    assert_eq!(kept(&platform, case).await?, (Value::Null, Vec::new()));
+
+    let (status, assessed) = ask(&platform, &readers[0].0, &case_text, "/assess", of_one).await?;
+    assert_eq!(status, StatusCode::OK, "{assessed}");
+    let stored = kept(&platform, case).await?;
+    for (at, (reader, read)) in readers.iter().enumerate() {
+        let (status, mut answer) = ask(&platform, reader, &case_text, "", json!({})).await?;
+        if read.contains(&one) {
+            assert_eq!(status, StatusCode::OK, "{at}: {answer}");
+            // Each answer says when it was given.
+            answer["view"]["now"] = assessed["view"]["now"].clone();
+            assert_eq!(answer["view"], assessed["view"], "{at}");
+            continue;
+        }
+        let refusal = (
+            StatusCode::UNPROCESSABLE_ENTITY,
+            refused(READ_REFUSED_MESSAGE),
+        );
+        assert_eq!((status, answer), refusal, "{at}");
+        for (action, body) in [
+            ("/assess", json!({})),
+            ("/people", json!({ "places": ["EEA"] })),
+            ("/held-for", json!({ "forAnother": true })),
+        ] {
+            let asked = ask(&platform, reader, &case_text, action, body).await?;
+            assert_eq!(asked, refusal, "{at}: {action}");
+        }
+    }
+    assert_eq!(kept(&platform, case).await?, stored);
     Ok(())
 }
 
@@ -1293,9 +1405,6 @@ async fn a_person_reads_s3_access_logs_for_an_exposure_and_outside_principals_st
     };
 
     let (member, _) = platform.member_with(&[("SecurityMember", &[])]).await?;
-    let reader_without_access = platform
-        .member("ReadSecurityCase,ReadDataStore,ReadDataStoreFinding")
-        .await?;
     let (bucket_id, connection_id) = seed_logged_s3_store(
         &platform,
         "customer-exports",
@@ -1340,26 +1449,47 @@ async fn a_person_reads_s3_access_logs_for_an_exposure_and_outside_principals_st
     );
     assert_eq!(principals[0]["reads"], json!(1));
 
-    // A reader without ReadDataStoreAccess still sees counts, never outsidePrincipals names.
-    let (status, limited) =
-        ask(&platform, &reader_without_access, &case_text, "", json!({})).await?;
-    assert_eq!(status, StatusCode::OK, "{limited}");
-    assert_eq!(
-        limited["view"]["reads"]["fromLogs"]["outside"]["reads"],
-        json!(1)
-    );
-    assert!(
-        limited["view"]["reads"]["fromLogs"]["outsidePrincipals"]
-            .as_array()
-            .is_none_or(Vec::is_empty),
-        "{limited}"
-    );
-    assert!(
-        limited["assessment"]["logRead"]["outsidePrincipals"]
-            .as_array()
-            .is_none_or(Vec::is_empty),
-        "{limited}"
-    );
+    // ReadDataStoreAccess may reach who can reach other stores alone. Who may not read it of this
+    // very store still sees counts, never outsidePrincipals names.
+    let label = platform.label().await?;
+    platform
+        .run(&[&format!(
+            r#"INSERT INTO "DataStoreLabel" ("dataStoreId", "labelId") VALUES ('{bucket_id}', '{label}')"#
+        )])
+        .await?;
+    for (at, (access, is_named)) in [
+        (vec![Limit::Project], true),
+        (vec![Limit::Label(label)], true),
+        (Vec::new(), false),
+        (vec![Limit::Label(Uuid::new_v4())], false),
+        (vec![Limit::Project, Limit::BlockedOn(label)], false),
+        (vec![Limit::Owned], false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut grants = vec![
+            ("ReadSecurityCase", Limit::Project),
+            ("ReadDataStore", Limit::Project),
+            ("ReadDataStoreFinding", Limit::Project),
+        ];
+        grants.extend(
+            access
+                .into_iter()
+                .map(|limit| ("ReadDataStoreAccess", limit)),
+        );
+        let (reader, _) = platform.limited_member(&grants).await?;
+        let (status, shown) = ask(&platform, &reader, &case_text, "", json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{at}: {shown}");
+        let from_logs = &shown["view"]["reads"]["fromLogs"];
+        assert_eq!(from_logs["outside"]["reads"], json!(1), "{at}");
+        for read in [from_logs, &shown["assessment"]["logRead"]] {
+            let names_somebody = read["outsidePrincipals"]
+                .as_array()
+                .is_some_and(|principals| !principals.is_empty());
+            assert_eq!(names_somebody, is_named, "{at}: {read}");
+        }
+    }
 
     // Persisted on SecurityCase.exposureAssessment + SecurityCaseFeed timeline written without raw secrets/ARNs.
     let (stored, lines) = kept(&platform, case_id).await?;

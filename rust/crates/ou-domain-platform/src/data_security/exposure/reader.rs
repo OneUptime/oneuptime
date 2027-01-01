@@ -19,9 +19,9 @@
 //! - the case's tasks, matched to the playbook's checklist ([`super::checklist`]).
 //!
 //! Who reads it: the case's readers who may read the store and its findings too ([`may_read`]),
-//! since it names what the store holds. The case and its stores are read as the reader first - a
-//! case or a store a label keeps from them is not found - and the rest as OneUptime, once that
-//! read passed.
+//! since it names what the store holds. The case, its stores and whether they read the findings
+//! of each are asked as the reader first - a case or a store a label keeps from them is not
+//! found - and the rest is read as OneUptime, once that passed.
 
 use super::breach_laws::BreachPlace;
 use super::changes::{
@@ -133,11 +133,41 @@ pub fn may_read(props: &InteractionProps) -> bool {
             && holds_model_read(props, "DataStoreFinding"))
 }
 
-/// `mayReadAccess`: whether a reader of the assessment may see who read the store by name
-/// (#10951) - one who may read who can reach it, as the store's Who Can Reach It page decides.
-/// Everyone else sees the counts.
+/// `mayReadAccess`: whether a caller may read who can reach a data store, of any.
 pub fn may_read_access(props: &InteractionProps) -> bool {
     props.is_root || holds_model_read(props, "DataStoreAccess")
+}
+
+/// Whether a reader of the assessment may see who read its store by name (#10951): one who may
+/// read who can reach this very store, as its Who Can Reach It page decides. Everyone else sees
+/// the counts.
+pub(super) async fn may_read_access_of(
+    service: &PgService,
+    project_id: Uuid,
+    data_store_id: &str,
+    props: &InteractionProps,
+) -> Result<bool, DbError> {
+    Ok(may_read_access(props)
+        && reads_about_store(service, "DataStoreAccess", project_id, data_store_id, props).await?)
+}
+
+/// Whether the caller reads the records of `table_name` that are about a store: their permission
+/// to read such records may reach those of other stores alone.
+async fn reads_about_store(
+    service: &PgService,
+    table_name: &str,
+    project_id: Uuid,
+    data_store_id: &str,
+    props: &InteractionProps,
+) -> Result<bool, DbError> {
+    let about_it = json!({ "projectId": project_id, "dataStoreId": data_store_id });
+    let read = service
+        .would_read(table(table_name)?, &about_it, props)
+        .await;
+    match read {
+        Err(DbError::NotAuthorized(_)) => Ok(false),
+        answer => answer,
+    }
 }
 
 /// `mayChange`: whether a reader may change the assessment - start it, draft it, edit a draft,
@@ -220,9 +250,9 @@ fn case_store(row: &PgRow) -> CaseStore {
     }
 }
 
-/// `readScope`: the case as the caller may read it, the stores it is about that they may read,
-/// and the assessment it keeps. A caller who may not read the store's findings is refused before
-/// anything is read.
+/// `readScope`: the case as the caller may read it, the stores it is about that they may read
+/// with their findings, and the assessment it keeps. A caller who may read no store's findings
+/// is refused before anything is read, and one who may not read the assessed store's is refused.
 pub async fn read_scope(
     service: &PgService,
     pool: &PgPool,
@@ -282,7 +312,7 @@ pub async fn read_scope(
     let store_select = select(&["_id", "name", "kind", "sensitivity", "sensitivityOverride"]);
     let mut readable: Vec<PgRow> = Vec::new();
     if !store_keys.is_empty() {
-        readable = service
+        let named = service
             .find_by(
                 stores,
                 Map::from_iter([
@@ -302,6 +332,12 @@ pub async fn read_scope(
             )
             .await?
             .rows;
+        for store in named {
+            let id = text_of(&store, "_id");
+            if reads_about_store(service, "DataStoreFinding", project_id, &id, props).await? {
+                readable.push(store);
+            }
+        }
     }
 
     // The store the assessment is about, though the case no longer names it.
@@ -331,9 +367,13 @@ pub async fn read_scope(
                     .next(),
                 Err(_) => None,
             };
-            readable.push(
-                assessed.ok_or_else(|| DbError::NotAuthorized(READ_REFUSED_MESSAGE.to_string()))?,
-            );
+            let refused = || DbError::NotAuthorized(READ_REFUSED_MESSAGE.to_string());
+            let assessed = assessed.ok_or_else(refused)?;
+            let id = &stored.data_store_id;
+            if !reads_about_store(service, "DataStoreFinding", project_id, id, props).await? {
+                return Err(refused());
+            }
+            readable.push(assessed);
         }
     }
 
