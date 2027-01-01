@@ -38,6 +38,7 @@ const MISSING: &str = "cf000000-0000-4000-8000-000000000099";
 const NOT_FOUND: &str = "Custom field not found.";
 const MAY_NOT_READ: &str = "You do not have permission to read team custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Project Member, Viewer, Settings Admin, Settings Member, Settings Viewer, Read Team Custom Field.";
 const MAY_NOT_EDIT: &str = "You do not have permission to update team custom fields. Ask a Project Owner or Project Admin to give you one of these permissions: Project Owner, Project Admin, Edit Team Custom Field.";
+const EDITING_IS_BLOCKED: &str = "You are not authorized to update Team Custom Field because Edit Team Custom Field is in the \"Ops\" team's permission block list.";
 
 fn id(raw: &str) -> Result<Uuid, uuid::Error> {
     Uuid::parse_str(raw)
@@ -330,7 +331,7 @@ impl People {
                 requires_sso: false,
             });
         }
-        let members: [(&'static str, Vec<UserPermission>); 4] = [
+        let members: [(&'static str, Vec<UserPermission>); 5] = [
             ("owner", vec![UserPermission::allow("ProjectOwner")]),
             (
                 "editor",
@@ -341,6 +342,13 @@ impl People {
             ),
             ("member", vec![UserPermission::allow("ProjectMember")]),
             ("writer", vec![UserPermission::allow("EditTeamCustomField")]),
+            (
+                "blocked",
+                vec![
+                    UserPermission::allow("ProjectOwner"),
+                    UserPermission::block("EditTeamCustomField").with_team(PROJECT, Some("Ops")),
+                ],
+            ),
         ];
         let mut jwts = HashMap::new();
         for (who, permissions) in members {
@@ -578,6 +586,12 @@ async fn a_dropdowns_option_usage_is_counted_on_its_records_for_whoever_may_edit
             size.clone(),
             StatusCode::UNPROCESSABLE_ENTITY,
             MAY_NOT_EDIT,
+        ),
+        (
+            "blocked",
+            size.clone(),
+            StatusCode::UNPROCESSABLE_ENTITY,
+            EDITING_IS_BLOCKED,
         ),
         (
             "member",

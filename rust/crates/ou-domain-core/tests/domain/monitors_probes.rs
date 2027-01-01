@@ -2001,7 +2001,11 @@ async fn a_template_change_starts_over_the_linked_monitors() -> TestResult {
     assert_eq!(explicit.json["change"]["progress"]["total"], 1);
 
     // deleteTemplateWhenDone requires Delete on MonitorTemplate (`#13942`).
-    fx.make_member(&["EditProjectMonitor", "ReadMonitorTemplate"]);
+    fx.make_member(&[
+        "EditProjectMonitor",
+        "ReadProjectMonitor",
+        "ReadMonitorTemplate",
+    ]);
     fx.post(uri)
         .by_member()
         .json(json!({
@@ -3796,5 +3800,67 @@ async fn the_monitor_routes_ask_each_models_permission_in_nodes_words() -> TestR
         .send()
         .await?;
     reply.assert_ok();
+    Ok(())
+}
+
+/// A team's block on monitors holds for the changes of their template,
+/// whatever else the person is allowed: one blocked from reading monitors
+/// sees no change of them, one blocked from editing them makes none.
+#[tokio::test]
+async fn a_block_on_monitors_holds_for_changes_of_their_template() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_templates(&fx);
+    seed_template_changes(&fx).await?;
+    let change = "/api/monitor-template-change";
+    let reads = [
+        format!("{change}/change/{CHANGE}"),
+        format!("{change}/template/{TEMPLATE}/active"),
+        format!("{change}/project/active"),
+        format!("{change}/auto-import-rule/{RULE}/monitors"),
+    ];
+    let writes = [
+        format!("{change}/start"),
+        format!("{change}/change/{CHANGE}/stop"),
+        format!("{change}/change/{STOPPED_CHANGE}/retry"),
+    ];
+    let see_refused =
+        "You may not see this project's monitors, so you cannot see changes of their template.";
+    let change_refused = "You may not edit monitors in this project, so you cannot change their template. Ask a Project Owner or Project Admin.";
+    let start = json!({ "monitorTemplateId": TEMPLATE, "allLinkedToTemplate": true });
+    for blocked in ["ReadProjectMonitor", "EditProjectMonitor"] {
+        fx.make_member_rows(vec![
+            UserPermission::allow("ProjectMember"),
+            UserPermission::block(blocked).with_team(OWNERS_TEAM, Some("Ops")),
+        ]);
+        for uri in &writes {
+            fx.post(uri)
+                .by_member()
+                .json(start.clone())
+                .send()
+                .await?
+                .assert_error(StatusCode::UNPROCESSABLE_ENTITY, change_refused);
+        }
+        for uri in &reads {
+            let reply = fx.get(uri).by_member().send().await?;
+            if blocked == "ReadProjectMonitor" {
+                reply.assert_error(StatusCode::UNPROCESSABLE_ENTITY, see_refused);
+            } else {
+                assert_ne!(reply.status, StatusCode::UNPROCESSABLE_ENTITY, "{uri}");
+            }
+        }
+    }
+    // Nothing was stopped, nor started.
+    let running = stored_template_change(&fx, CHANGE).await?;
+    assert_eq!(running.stop_requested_at_ms, None);
+    let changes = fx.store.list_monitor_template_changes(PROJECT).await?;
+    assert_eq!(changes.len(), 3);
+
+    // Without the block the same person stops it.
+    fx.make_member(&["ProjectMember"]);
+    fx.post(&format!("{change}/change/{CHANGE}/stop"))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
     Ok(())
 }

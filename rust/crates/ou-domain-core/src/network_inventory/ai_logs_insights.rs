@@ -20,7 +20,7 @@ use ou_ai::activity_insights::{
     build, is_connection_test, ActivityInsights, Input, ListedInvestigation, PageReader, Resource,
 };
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::table_permission::{check_table_level_permissions, ModelPermissions};
+use ou_db_pg::table_permission::{check_model_permissions, ModelPermissions};
 use ou_db_pg::{DatabaseRequestType, InteractionProps};
 use ou_workers::monitor_resources::ResourceKind;
 use serde_json::{json, Map, Value};
@@ -115,7 +115,7 @@ fn caller_can_read_table(table_name: &str, props: &InteractionProps) -> bool {
         return false;
     };
     let perms = ModelPermissions::for_table(table);
-    check_table_level_permissions(&perms, props, DatabaseRequestType::Read).is_ok()
+    check_model_permissions(&perms, props, DatabaseRequestType::Read).is_ok()
 }
 
 fn caller_may_read_subjectless_tldr(props: &InteractionProps, project_id: &str) -> bool {
@@ -660,6 +660,30 @@ pub(super) async fn resource_ai_insights(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ou_db_pg::{UserPermission, UserTenantAccessPermission};
+
+    /// How many Runner jobs somebody is not shown is told to whoever may read Runner jobs, as the
+    /// list of them is: not to somebody whose team blocks them, whatever else they are allowed.
+    #[test]
+    fn a_block_on_a_table_holds_over_a_grant_of_it() {
+        let project = Uuid::new_v4().to_string();
+        let member = UserPermission::allow("ProjectMember");
+        let block = UserPermission::block("ReadRunbookExecution");
+        for (permissions, may_read) in [(vec![member.clone()], true), (vec![member, block], false)]
+        {
+            let held = UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            };
+            let props = InteractionProps {
+                user_id: Some(Uuid::new_v4().to_string()),
+                tenant_id: Some(project.clone()),
+                user_tenant_access_permission: [(project.clone(), held)].into(),
+                ..InteractionProps::default()
+            };
+            assert_eq!(caller_can_read_table("RunnerJob", &props), may_read);
+        }
+    }
 
     #[test]
     fn linked_as_maps_every_ai_resource_kind() {
