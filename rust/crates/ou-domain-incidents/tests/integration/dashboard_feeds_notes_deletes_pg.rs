@@ -1588,6 +1588,68 @@ async fn postmortem_hooks_versions_comments_action_items_live_pg() -> TestResult
         .await;
     assert!(matches!(bob_del_err, Err(DbError::NotAuthorized(_))));
 
+    // A role that may edit and delete comments gives nobody the words of another: a viewer of
+    // incidents with both permissions changes and deletes no comment but their own, and the
+    // Project Owner puts no word in Bob's reply, nor has it mention anybody.
+    let mut carol = member_props(outsider, project_id);
+    let roles = [
+        "IncidentViewer",
+        "EditIncidentPostmortemComment",
+        "DeleteIncidentPostmortemComment",
+    ];
+    carol.user_tenant_access_permission.insert(
+        project_id.to_string(),
+        UserTenantAccessPermission {
+            permissions: roles.map(UserPermission::allow).into(),
+            is_sso_sign_in_awaited: false,
+        },
+    );
+    let words = || async {
+        sqlx::query_as::<_, (String, Value, Option<chrono::DateTime<Utc>>)>(
+            r#"SELECT "note", "mentionedUserIds", "editedAt" FROM "IncidentPostmortemComment"
+               WHERE "deletedAt" IS NULL ORDER BY "createdAt", "_id""#,
+        )
+        .fetch_all(&pool)
+        .await
+    };
+    let written = words().await?;
+    assert_eq!(written.len(), 2);
+    let comments = table("IncidentPostmortemComment")?;
+    for (who, comment) in [
+        (&carol, &comment_id),
+        (&carol, &reply_id),
+        (&owner_a, &reply_id),
+    ] {
+        for change in [
+            json!({ "note": "Reviewed, nothing was skipped." }),
+            json!({ "mentionedUserIds": [user_b] }),
+            json!({ "note": "Reviewed.", "isResolved": true }),
+        ] {
+            let id = Uuid::parse_str(comment)?;
+            let edited = service
+                .update_one_by_id(comments, id, row(change.clone()), None, who)
+                .await;
+            let refusal = "Only the person who wrote this comment can change what it says. Reply to it instead.";
+            let refusal = DbError::NotAuthorized(refusal.to_string());
+            assert_eq!(edited, Err(refusal), "{change}");
+        }
+    }
+    for comment in [&comment_id, &reply_id] {
+        let id = Uuid::parse_str(comment)?;
+        let deleted = service.delete_one_by_id(comments, id, false, &carol).await;
+        assert!(
+            matches!(deleted, Err(DbError::NotAuthorized(_))),
+            "{deleted:?}"
+        );
+    }
+    assert_eq!(words().await?, written);
+    // Deleting another's comment is a Project Owner's to do.
+    let id = Uuid::parse_str(&reply_id)?;
+    let deleted = service
+        .delete_one_by_id(comments, id, false, &owner_a)
+        .await?;
+    assert_eq!((deleted, words().await?.len()), (1, 1));
+
     // Alice edits her own comment -> stamps `editedAt`, and resolves -> stamps `resolvedAt`/`resolvedByUserId`.
     service
         .update_by(

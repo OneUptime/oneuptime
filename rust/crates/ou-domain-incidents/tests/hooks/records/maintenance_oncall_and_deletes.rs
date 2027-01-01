@@ -1102,11 +1102,44 @@ async fn incident_update_recomputes_status_page_scope_and_enforces_read_access()
         )
         .await;
     assert_eq!(
-        denied.err(),
-        Some(DbError::BadData(format!(
+        denied.as_ref().err(),
+        Some(&DbError::BadData(format!(
             "This incident references records that are not in this project: Status Pages \"{STATUS_PAGE}\". Please pick values from this project and try again."
         )))
     );
+
+    //    So is the page added by itself, which the hook never saw, and one added by somebody who
+    //    may read no status page at all: it named a page to put the incident on all the same.
+    let blind = holding(
+        Some(USER_A),
+        ["ReadProjectIncident", "EditProjectIncident"]
+            .map(UserPermission::allow)
+            .into(),
+    );
+    let by_entry = ListChange {
+        add: vec![Uuid::parse_str(STATUS_PAGE)?],
+        remove: Vec::new(),
+    };
+    let by_entry = ListChanges::from([("statusPages".to_string(), by_entry)]);
+    let whole = json!({"statusPages": [{"_id": LABELLED_PAGE}, {"_id": STATUS_PAGE}]});
+    let unreadable = DbError::NotAuthorized(unreadable_status_pages_message("incident"));
+    for (sent, entries, who, refusal) in [
+        (json!({}), Some(by_entry.clone()), &editor, denied.err()),
+        (json!({}), Some(by_entry), &blind, Some(unreadable.clone())),
+        (whole, None, &blind, Some(unreadable)),
+    ] {
+        let refused = svc
+            .update_one_by_id(incident_table, inc_uuid, row(sent), entries, who)
+            .await;
+        assert_eq!(refused.err(), refusal);
+    }
+    let shown_on: Vec<String> = sqlx::query_scalar(
+        r#"SELECT "statusPageId"::text FROM "IncidentStatusPage" WHERE "incidentId" = $1::uuid"#,
+    )
+    .bind(&inc_id)
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(shown_on, [LABELLED_PAGE]);
 
     // 5. Root scopes the incident to BOTH `LABELLED_PAGE` and `STATUS_PAGE` (hidden from editor).
     svc.update_one_by_id(

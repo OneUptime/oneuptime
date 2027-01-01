@@ -731,6 +731,216 @@ async fn bulk_add_incidents_and_alerts_to_episode_fires_workflows_audits_and_sev
     Ok(())
 }
 
+/// Adding records to an episode takes what one of them alone does: a team that owns a private
+/// record, or a private episode, and may add to episodes. One team that lets its people see the
+/// record and another that lets them add to episodes do not make up such a team.
+#[tokio::test]
+async fn bulk_add_takes_the_permission_of_the_teams_that_own_a_private_record_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let f = seed_fixtures(&pool).await?;
+    let wired = build_wired_service(&pool)?;
+    let [observers, engineering] = [(); 2].map(|()| Uuid::new_v4());
+    for (team, name) in [(observers, "Observers"), (engineering, "Engineering")] {
+        sqlx::query(
+            r#"INSERT INTO "Team" ("_id", version, "projectId", name, slug)
+               VALUES ($1, 1, $2, $3, $1::text)"#,
+        )
+        .bind(team)
+        .bind(f.project_id)
+        .bind(name)
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "TeamMember" ("_id", version, "projectId", "teamId", "userId", "hasAcceptedInvitation")
+               VALUES (gen_random_uuid(), 1, $1, $2, $3, TRUE)"#,
+        )
+        .bind(f.project_id)
+        .bind(team)
+        .bind(f.limited_user)
+        .execute(&pool)
+        .await?;
+    }
+    let owned_by_observers = async |table: &str, key: &str, record: Uuid| {
+        let sql = format!(
+            r#"INSERT INTO "{table}" ("_id", version, "projectId", "{key}", "teamId")
+               VALUES (gen_random_uuid(), 1, $1, $2, $3)"#
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(f.project_id)
+            .bind(record)
+            .bind(observers)
+            .execute(&pool)
+            .await
+    };
+
+    let resolver = Arc::new(InMemoryAuthResolver::default());
+    resolver.add_project(ProjectAuthState {
+        project_id: f.project_id.to_string(),
+        is_blocked: false,
+        current_plan: Some(PlanType::Enterprise),
+        is_subscription_unpaid: false,
+        requires_sso: false,
+    });
+    resolver.set_user_global_permissions(
+        f.limited_user.to_string(),
+        UserGlobalAccessPermission {
+            project_ids: vec![f.project_id.to_string()],
+            global_permissions: vec!["CurrentUser".to_string(), "User".to_string()],
+        },
+    );
+    let observers_may = |permission: &str| {
+        let teams = [(permission, observers), ("ProjectMember", engineering)];
+        resolver.set_user_tenant_permissions(
+            f.limited_user.to_string(),
+            f.project_id.to_string(),
+            UserTenantAccessPermission {
+                permissions: teams
+                    .map(|(permission, team)| {
+                        UserPermission::allow(permission).with_team(team.to_string(), None::<&str>)
+                    })
+                    .into(),
+                is_sso_sign_in_awaited: false,
+            },
+            teams.map(|(_, team)| team.to_string()).into(),
+        );
+    };
+    let jwt = resolver.sign_user_jwt(&UserSessionClaims {
+        user_id: f.limited_user.to_string(),
+        session_id: None,
+        is_master_admin: false,
+        exp: None,
+    })?;
+    let (auth, project) = (format!("Bearer {jwt}"), f.project_id.to_string());
+    let state = IncidentsDomainState::new(
+        resolver.clone(),
+        Arc::new(PgIncidentsStore::new(pool.clone())),
+        Arc::new(PgOnCallStore::new(pool.clone(), "test-secret", None)),
+        Arc::new(ReferenceAiDraftProvider),
+        Arc::new(ReferenceTranscriptProvider::default()),
+        Arc::new(UndeliveredNotificationDispatcher),
+        "test-secret",
+        Arc::new(SystemClock),
+        IncidentsSharedParts::in_process(),
+    );
+    state.set_record_service(Arc::clone(&wired.service));
+    let router = build_router(state);
+
+    for (singular, kind) in [("incident", "Incident"), ("alert", "Alert")] {
+        let is_incident = kind == "Incident";
+        let mut records = Vec::new();
+        for (number, is_private) in [(1, false), (2, true), (3, false)] {
+            let record = if is_incident {
+                let (state, severity) = (f.inc_created_state, f.inc_sev3);
+                insert_incident(
+                    &pool,
+                    f.project_id,
+                    state,
+                    severity,
+                    number,
+                    "Breach",
+                    is_private,
+                )
+                .await?
+            } else {
+                let (state, severity) = (f.alert_created_state, f.alert_sev3);
+                insert_alert(
+                    &pool,
+                    f.project_id,
+                    state,
+                    severity,
+                    number,
+                    "Breach",
+                    is_private,
+                )
+                .await?
+            };
+            records.push(record);
+        }
+        let [open, private, also_open] = records[..] else {
+            return Err("three records".into());
+        };
+        let mut episodes = Vec::new();
+        for is_private in [false, true] {
+            let episode = Uuid::new_v4();
+            let sql = format!(
+                r#"INSERT INTO "{kind}Episode" ("_id", version, "projectId", title, "current{kind}StateId", "isPrivate")
+                   VALUES ($1, 1, $2, 'Checkout', $3, $4)"#
+            );
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(episode)
+                .bind(f.project_id)
+                .bind(if is_incident {
+                    f.inc_created_state
+                } else {
+                    f.alert_created_state
+                })
+                .bind(is_private)
+                .execute(&pool)
+                .await?;
+            episodes.push(episode);
+        }
+        let [open_episode, private_episode] = episodes[..] else {
+            return Err("two episodes".into());
+        };
+        owned_by_observers(
+            &format!("{kind}OwnerTeam"),
+            &format!("{singular}Id"),
+            private,
+        )
+        .await?;
+        owned_by_observers(
+            &format!("{kind}EpisodeOwnerTeam"),
+            &format!("{singular}EpisodeId"),
+            private_episode,
+        )
+        .await?;
+        let add = async |records: &[Uuid], episode: Uuid| {
+            post_json(
+                &router,
+                &format!("/{singular}-episode-member/add-{singular}s"),
+                &[
+                    ("authorization", auth.as_str()),
+                    (HEADER_PROJECT_ID, project.as_str()),
+                ],
+                &json!({ format!("{singular}EpisodeId"): episode, format!("{singular}Ids"): records }),
+            )
+            .await
+        };
+        let members = async || {
+            let sql = format!(
+                r#"SELECT "{singular}Id", "{singular}EpisodeId" FROM "{kind}EpisodeMember"
+                   WHERE "deletedAt" IS NULL ORDER BY "createdAt""#
+            );
+            sqlx::query_as::<_, (Uuid, Uuid)>(sqlx::AssertSqlSafe(sql))
+                .fetch_all(&pool)
+                .await
+        };
+
+        // The team that owns them may only view them.
+        observers_may("Viewer");
+        let (status, body) = add(&[open], private_episode).await?;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{kind}: {body}");
+        let refusal = format!("You do not have permission to add {singular}s to this episode. ");
+        let message = body["message"].as_str().unwrap_or_default();
+        assert!(message.starts_with(&refusal), "{kind}: {body}");
+        assert_eq!(members().await?, []);
+        let (status, body) = add(&[open, private], open_episode).await?;
+        assert_eq!(status, StatusCode::OK, "{kind}: {body}");
+        assert_eq!(body["added"], json!([open]), "{kind}");
+        let reason = format!("This {singular} is private, and none of the teams of yours that own it may add it to an episode.");
+        let not_added = json!([{ "id": private, "reason": reason }]);
+        assert_eq!(body["notAdded"], not_added, "{kind}");
+        assert_eq!(members().await?, [(open, open_episode)]);
+
+        // Where it may add to episodes as well, so may they.
+        observers_may("ProjectMember");
+        let (status, body) = add(&[private, also_open], private_episode).await?;
+        assert_eq!(status, StatusCode::OK, "{kind}: {body}");
+        assert_eq!(body["added"], json!([private, also_open]), "{kind}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn create_episode_with_initial_members_validates_atomically_and_adds_founders_pg(
 ) -> TestResult {

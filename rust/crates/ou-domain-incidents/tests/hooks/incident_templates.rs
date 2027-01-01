@@ -4,8 +4,8 @@
 use crate::common::{member, row, service, TestResult, PROJECT, USER_A, USER_B};
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    CreateBy, DbError, InteractionProps, PermissionScope, PgRow, PgService, PlanType,
-    UserPermission, UserTenantAccessPermission,
+    CreateBy, DbError, InteractionProps, ListChange, ListChanges, PermissionScope, PgRow,
+    PgService, PlanType, UserPermission, UserTenantAccessPermission,
 };
 use ou_domain_incidents::hooks::unreadable_status_pages_message;
 use serde_json::{json, Value};
@@ -357,13 +357,27 @@ async fn a_templates_status_pages_are_ones_its_writer_can_read() -> TestResult {
     let sent = json!({"statusPages": [PAGE, OTHER_PAGE]});
     assert_eq!(
         update(&service, &public, sent, &labelled).await,
-        Err(not_theirs)
+        Err(not_theirs.clone())
     );
     let sent = json!({"statusPages": [OTHER_PAGE]});
     assert_eq!(
         update(&service, &public, sent, &blind).await,
-        Err(unreadable)
+        Err(unreadable.clone())
     );
+    // Also where the one added is sent by itself.
+    let table = find_table("IncidentTemplate").ok_or("IncidentTemplate")?;
+    for (writer, refusal) in [(&labelled, not_theirs), (&blind, unreadable)] {
+        let added = ListChange {
+            add: vec![Uuid::parse_str(OTHER_PAGE)?],
+            remove: Vec::new(),
+        };
+        let added = ListChanges::from([("statusPages".to_string(), added)]);
+        let id = Uuid::parse_str(&public)?;
+        let refused = service
+            .update_one_by_id(table, id, row(json!({})), Some(added), writer)
+            .await;
+        assert_eq!(refused, Err(refusal));
+    }
     // Taking pages away asks nothing.
     let sent = json!({"statusPages": [PAGE]});
     assert_eq!(update(&service, &internal, sent, &blind).await, Ok(1));

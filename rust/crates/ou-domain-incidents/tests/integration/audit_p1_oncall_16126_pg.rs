@@ -2076,12 +2076,14 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
     let team_id = Uuid::new_v4();
     let owner_id = Uuid::new_v4();
     let other_member_id = Uuid::new_v4();
+    let responder_id = Uuid::new_v4();
     seed_project_and_users(
         &pool,
         project_id,
         &[
             (owner_id, "Incident Owner", "owner@example.com"),
             (other_member_id, "Non Owner", "other@example.com"),
+            (responder_id, "Responder", "responder@example.com"),
         ],
         team_id,
     )
@@ -2112,7 +2114,7 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
     .bind(project_id)
     .execute(&pool)
     .await?;
-    // Private incident owned ONLY by owner_id!
+    // Private incident that other_member_id does not own!
     sqlx::query(
         r#"INSERT INTO "Incident" ("_id", "version", "projectId", "title", "slug",
              "currentIncidentStateId", "incidentSeverityId", "incidentNumber",
@@ -2126,16 +2128,18 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
     .bind(inc_sev_id)
     .execute(&pool)
     .await?;
-    sqlx::query(
-        r#"INSERT INTO "IncidentOwnerUser" ("_id", "version", "projectId", "incidentId", "userId")
-           VALUES ($1, 1, $2, $3, $4)"#,
-    )
-    .bind(Uuid::new_v4())
-    .bind(project_id)
-    .bind(inc_id)
-    .bind(owner_id)
-    .execute(&pool)
-    .await?;
+    for owner in [owner_id, responder_id] {
+        sqlx::query(
+            r#"INSERT INTO "IncidentOwnerUser" ("_id", "version", "projectId", "incidentId", "userId")
+               VALUES ($1, 1, $2, $3, $4)"#,
+        )
+        .bind(Uuid::new_v4())
+        .bind(project_id)
+        .bind(inc_id)
+        .bind(owner)
+        .execute(&pool)
+        .await?;
+    }
     sqlx::query(
         r#"INSERT INTO "IncidentPostmortemActionItem"
            ("_id", "version", "projectId", "incidentId", "title", "description", "status")
@@ -2237,7 +2241,7 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
         .with_encryption_secret(SECRET),
     );
     let state = IncidentsDomainState::new(
-        resolver,
+        resolver.clone(),
         Arc::new(PgIncidentsStore::new(pool.clone())),
         Arc::new(PgOnCallStore::new(pool.clone(), SECRET, None)),
         ai_provider,
@@ -2381,6 +2385,41 @@ async fn r3_t7_01_postmortem_action_item_code_task_rbac_gate_privacy_and_claim_p
     .bind(project_id)
     .execute(&pool)
     .await?;
+
+    // A role in incidents alone asks for no work in a repository, and who may only read one is
+    // told what it takes. Either queued what they wrote for the AI to do, in any repository.
+    for (in_code, refusal) in [
+        (None, StatusCode::NOT_FOUND),
+        (Some("ReadCodeRepository"), StatusCode::UNPROCESSABLE_ENTITY),
+    ] {
+        let roles = ["IncidentMember"].into_iter().chain(in_code);
+        let responder_jwt = sign_member_jwt(
+            &resolver,
+            project_id,
+            responder_id,
+            roles.map(UserPermission::allow).collect(),
+            vec![team_id.to_string()],
+        )?;
+        let (status, body) = send_router_json(
+            &app,
+            Method::POST,
+            "/incident-postmortem-action-item/start-code-task",
+            &responder_jwt,
+            project_id,
+            Some(json!({
+                "kind": "PullRequest",
+                "actionItemId": item_id.to_string(),
+                "repositoryId": repo_id.to_string(),
+                "instructions": "Add unit tests",
+            })),
+        )
+        .await?;
+        assert_eq!(status, refusal, "{in_code:?}: {body}");
+    }
+    let queued: i64 = sqlx::query_scalar(r#"SELECT count(*) FROM "AIRun""#)
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(queued, 0);
 
     let (st_ok, ok_body) = send_router_json(
         &app,
