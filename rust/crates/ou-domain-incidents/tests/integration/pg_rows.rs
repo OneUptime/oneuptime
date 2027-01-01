@@ -22,6 +22,8 @@ use ou_domain_incidents::state::{
     NoteKind, OnCallScheduleRecord, OnCallStore, PagingLadderStep, PostmortemActionItemRecord,
     PrivacyScope, StateTimelineRecordKind, StoredScheduleLayer, StoredScheduleLayerUser,
 };
+use ou_domain_incidents::who_is_told::owners::OwnersReached;
+use ou_domain_incidents::who_is_told::record_rules::InheritSource;
 use ou_notifications::twilio_requests::{PgTwilioAccounts, TwilioAccountSource as _};
 use serde_json::{json, Value};
 use sqlx::{PgPool, Row};
@@ -557,6 +559,86 @@ async fn a_policy_and_its_rule_node_wrote_are_read_by_rust() -> TestResult {
     assert_eq!(rules[0].escalate_after_in_minutes, 15);
     assert_eq!(rules[0].user_ids, [ADA]);
     assert_eq!(rules[0].team_ids, [TEAM]);
+    Ok(())
+}
+
+/// An owner row that an earlier release stored in another project than its record's makes nobody
+/// an owner.
+#[tokio::test]
+async fn an_owner_row_of_another_project_names_no_owner() -> TestResult {
+    const ELSEWHERE: &str = "c1d2e3f4-a5b6-4c7d-8e9f-a0b1c2d3e4f5";
+    const THEIR_TEAM: &str = "d2e3f4a5-b6c7-4d8e-9fa0-b1c2d3e4f5a6";
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    node_writes_a_project(&pool).await?;
+    node_writes_an_incident(&pool).await?;
+    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+        r#"INSERT INTO "Project" ("_id", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{ELSEWHERE}', 'Elsewhere', 'elsewhere-9c0d', 1, now(), now());
+           INSERT INTO "Team" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{THEIR_TEAM}', '{ELSEWHERE}', 'Theirs', 'theirs', 1, now(), now());
+           INSERT INTO "OnCallDutyPolicy" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{POLICY}', '{PROJECT}', 'Payments', 'payments', 1, now(), now());
+           INSERT INTO "OnCallDutyPolicySchedule" ("_id", "projectId", "name", "slug", "version", "createdAt", "updatedAt")
+           VALUES ('{SCHEDULE}', '{PROJECT}', 'Primary', 'primary', 1, now(), now());
+           INSERT INTO "MonitorStatus" ("_id", "projectId", "name", "slug", "color", "priority", "version")
+           VALUES ('{MONITOR}', '{PROJECT}', 'Operational', 'operational', '#10b981', 1, 1);
+           INSERT INTO "Monitor" ("_id", "projectId", "name", "slug", "monitorType", "currentMonitorStatusId", "version")
+           VALUES ('{MONITOR}', '{PROJECT}', 'Checkout', 'checkout', 'Manual', '{MONITOR}', 1);"#
+    )))
+    .execute(&pool)
+    .await?;
+    let of_policy = ("OnCallDutyPolicyOwner", "onCallDutyPolicyId", POLICY);
+    let of_schedule = (
+        "OnCallDutyPolicyScheduleOwner",
+        "onCallDutyPolicyScheduleId",
+        SCHEDULE,
+    );
+    let of_incident = ("IncidentOwner", "incidentId", INCIDENT);
+    let of_monitor = ("MonitorOwner", "monitorId", MONITOR);
+    for ((table, record_column, record), kind, owner, project) in [
+        (of_incident, "User", ADA, ELSEWHERE),
+        (of_incident, "Team", THEIR_TEAM, ELSEWHERE),
+        (of_policy, "Team", TEAM, PROJECT),
+        (of_policy, "Team", THEIR_TEAM, ELSEWHERE),
+        (of_schedule, "Team", TEAM, PROJECT),
+        (of_schedule, "Team", THEIR_TEAM, ELSEWHERE),
+        (of_schedule, "User", GRACE, PROJECT),
+        (of_schedule, "User", ADA, ELSEWHERE),
+        (of_monitor, "Team", TEAM, PROJECT),
+        (of_monitor, "Team", THEIR_TEAM, ELSEWHERE),
+        (of_monitor, "User", GRACE, PROJECT),
+        (of_monitor, "User", ADA, ELSEWHERE),
+    ] {
+        let owner_column = format!("{}Id", kind.to_lowercase());
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{table}{kind}" ("_id", "projectId", "{record_column}",
+                   "{owner_column}", "version", "createdAt", "updatedAt")
+               VALUES (gen_random_uuid(), '{project}', '{record}', '{owner}', 1, now(), now())"#
+        )))
+        .execute(&pool)
+        .await?;
+    }
+
+    let incident = PgIncidentsStore::new(pool.clone());
+    let incident = incident
+        .get_incident(INCIDENT)
+        .await?
+        .ok_or("no incident")?;
+    assert_eq!(incident.privacy.owner_user_ids, [GRACE]);
+    assert!(incident.privacy.owner_team_ids.is_empty());
+    let on_call = PgOnCallStore::new(pool.clone(), SECRET.to_string(), None);
+    let policy = on_call.get_policy(POLICY).await?.ok_or("no policy")?;
+    assert_eq!(policy.owner_team_ids, [TEAM]);
+    let schedule = on_call.get_schedule(SCHEDULE).await?.ok_or("no schedule")?;
+    assert_eq!(schedule.owner_team_ids, [TEAM]);
+    assert_eq!(schedule.owner_user_ids, [GRACE]);
+    // Nor an owner of what a monitor's owners are to own as well.
+    let monitors = [MONITOR.to_string()];
+    let inherited = OwnersReached::default()
+        .owners_of(&pool, PROJECT.parse()?, InheritSource::Monitors, &monitors)
+        .await?;
+    assert_eq!(inherited.team_ids, [TEAM]);
+    assert_eq!(inherited.user_ids, [GRACE]);
     Ok(())
 }
 

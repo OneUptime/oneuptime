@@ -920,6 +920,7 @@ pub fn data_security_issue_read_scope(props: &InteractionProps) -> DataSecurityI
 fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut ParamBinder) -> String {
     let mut parts = vec![format!("{issue}.\"deletedAt\" IS NULL")];
     let store = format!("{issue}.\"dataStoreId\"");
+    let project = format!("{issue}.\"projectId\"");
     if !scope.granted_label_ids.is_empty() || scope.owned_team_ids.is_some() {
         let mut grants: Vec<String> = Vec::new();
         if !scope.granted_label_ids.is_empty() {
@@ -934,14 +935,14 @@ fn readable_issue_sql(issue: &str, scope: &LabelledIssueScope, binder: &mut Para
                 let user = binder.push(SqlParam::Uuid(user));
                 let alias = binder.next_alias("airdsownu");
                 grants.push(one_row_exists(&format!(
-                    "SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL"
+                    "SELECT 1 FROM \"DataStoreOwnerUser\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"projectId\" = {project} AND {alias}.\"userId\" = {user} AND {alias}.\"deletedAt\" IS NULL"
                 )));
             }
             if !teams.is_empty() {
                 let teams = binder.push(SqlParam::UuidArray(teams.clone()));
                 let alias = binder.next_alias("airdsownt");
                 grants.push(one_row_exists(&format!(
-                    "SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL"
+                    "SELECT 1 FROM \"DataStoreOwnerTeam\" {alias} WHERE {alias}.\"dataStoreId\" = {store} AND {alias}.\"projectId\" = {project} AND {alias}.\"teamId\" = ANY({teams}::uuid[]) AND {alias}.\"deletedAt\" IS NULL"
                 )));
             }
         }

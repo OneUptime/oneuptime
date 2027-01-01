@@ -184,7 +184,7 @@ pub(super) async fn resolve_monitor_who_is_told_pg(
     };
     let monitor_owner_ids = match (creator, monitor_uuid) {
         (Some(creator), _) => vec![creator.to_string()],
-        (None, Some(mid)) => read_monitor_owner_ids(pool, mid).await?,
+        (None, Some(mid)) => read_monitor_owner_ids(pool, project_uuid, mid).await?,
         (None, None) => Vec::new(),
     };
     let (user_names_by_id, team_names_by_id) =
@@ -623,10 +623,16 @@ async fn read_monitor_owners(
 /// go by these, whoever of them is told.
 async fn read_monitor_owner_ids(
     pool: &PgPool,
+    project_uuid: Uuid,
     monitor_uuid: Uuid,
 ) -> Result<Vec<String>, DomainError> {
     let mut owners = OwnersReached::default()
-        .owners_of(pool, InheritSource::Monitors, &[monitor_uuid.to_string()])
+        .owners_of(
+            pool,
+            project_uuid,
+            InheritSource::Monitors,
+            &[monitor_uuid.to_string()],
+        )
         .await?;
     owners.user_ids.append(&mut owners.team_ids);
     Ok(owners.user_ids)

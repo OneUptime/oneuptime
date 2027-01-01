@@ -610,6 +610,13 @@ fn failed_read(error: sqlx::Error, table: &str) -> DbError {
     }
 }
 
+/// The table of the records whose owners `owner_user_table` names.
+pub(super) fn records_owned_in(owner_user_table: &str) -> Result<&'static str, DbError> {
+    OwnerTableRegistry::owned_in(owner_user_table)
+        .map(|kind| kind.table_name)
+        .ok_or_else(|| DbError::Database(format!("{owner_user_table} names owners of no record.")))
+}
+
 /// A failure of the database itself (no connection, no transaction), or of a step no input
 /// can make fail: a 500.
 pub(super) fn database_error(e: impl std::fmt::Display) -> DbError {
@@ -1620,12 +1627,15 @@ impl PgExecutor for SqlxPgExecutor {
         let q_ut = quote_ident(owner_user_table)?;
         let q_tt = quote_ident(owner_team_table)?;
         let q_fk = quote_ident(fk_col)?;
-        let u_sql = format!(
-            "SELECT {q_fk}, \"userId\" FROM {q_ut} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
-        );
-        let t_sql = format!(
-            "SELECT {q_fk}, \"teamId\" FROM {q_tt} WHERE {q_fk} = ANY($1::uuid[]) AND \"deletedAt\" IS NULL"
-        );
+        let q_records = quote_table_ident(records_owned_in(owner_user_table)?)?;
+        // An owner row of another project than its record's makes nobody its owner.
+        let owners = |owner_column: &str, owners: &str| {
+            format!(
+                "SELECT o.{q_fk}, o.\"{owner_column}\" FROM {owners} o INNER JOIN {q_records} r ON r.\"_id\" = o.{q_fk} AND r.\"projectId\" = o.\"projectId\" WHERE o.{q_fk} = ANY($1::uuid[]) AND o.\"deletedAt\" IS NULL"
+            )
+        };
+        let u_sql = owners("userId", &q_ut);
+        let t_sql = owners("teamId", &q_tt);
         let ids_u = record_ids.to_vec();
         let u_rows = self
             .primary

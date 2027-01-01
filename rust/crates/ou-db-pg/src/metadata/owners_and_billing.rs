@@ -402,6 +402,14 @@ impl OwnerTableRegistry {
             .find(|e| e.table_name == table_name)
     }
 
+    /// The kind of record whose owners `owner_user_table` names.
+    pub fn owned_in(owner_user_table: &str) -> Option<OwnerTableEntry> {
+        Self::ALL
+            .iter()
+            .copied()
+            .find(|e| e.owner_user_table == owner_user_table)
+    }
+
     /// Returns `true` if `table_name` has dedicated user/team owner tables.
     pub fn has_owner_tables(table_name: &str) -> bool {
         Self::get(table_name).is_some()

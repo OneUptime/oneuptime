@@ -1,5 +1,6 @@
 //! Deterministic in-memory `PgExecutor` (`InMemoryPgExecutor`) for unit and integration tests.
 
+use super::executor::records_owned_in;
 use super::*;
 use crate::labelled_references::LabelJoin;
 use crate::metadata::{
@@ -431,43 +432,12 @@ pub(super) fn eval_scope_pred(state: &InMemoryState, row: &PgRow, pred: &ScopePr
             user_id,
             grant_team_ids,
         } => {
-            let Some(rid) = row_id else {
-                return false;
-            };
-            let rid_str = rid.to_string();
-            let user_owns = user_id.is_some_and(|uid| {
-                let uid_str = uid.to_string();
-                state.tables.get(owner_user_table).is_some_and(|rows| {
-                    rows.iter().any(|r| {
-                        r.get("deletedAt").is_none_or(Value::is_null)
-                            && r.get(fk_column)
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref()
-                                == Some(rid_str.as_str())
-                            && r.get("userId")
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref()
-                                == Some(uid_str.as_str())
-                    })
-                })
-            });
-            let team_owns = !grant_team_ids.is_empty()
-                && state.tables.get(owner_team_table).is_some_and(|rows| {
-                    rows.iter().any(|r| {
-                        r.get("deletedAt").is_none_or(Value::is_null)
-                            && r.get(fk_column)
-                                .and_then(Value::as_str)
-                                .map(str::to_ascii_lowercase)
-                                .as_deref()
-                                == Some(rid_str.as_str())
-                            && r.get("teamId")
-                                .and_then(|v| extract_uuid(v).ok())
-                                .is_some_and(|tid| grant_team_ids.contains(&tid))
-                    })
-                });
-            user_owns || team_owns
+            user_id.is_some_and(|user| {
+                owner_rows(state, owner_user_table, fk_column, row)
+                    .any(|owner| names(owner, "userId", user))
+            }) || owner_rows(state, owner_team_table, fk_column, row)
+                .filter_map(|owner| id_in(owner, "teamId"))
+                .any(|team| grant_team_ids.contains(&team))
         }
         ScopePredicate::InOwnedRecords {
             column,
@@ -641,13 +611,13 @@ fn eval_private_record(
             user_id,
         } => {
             let owns =
-                |record: Uuid| user_id.is_some_and(|user| owns_record(state, kind, record, user));
+                |record: &PgRow| user_id.is_some_and(|user| owns_record(state, kind, record, user));
             match reach {
-                RecordReach::Itself => !is_private(row) || id_in(row, "_id").is_some_and(owns),
+                RecordReach::Itself => !is_private(row) || owns(row),
                 RecordReach::PartOf { column, optional } => {
                     id_in(row, column).map_or(*optional, |record| {
                         live_rows(state, kind.table).any(|found| {
-                            names(found, "_id", record) && (!is_private(found) || owns(record))
+                            names(found, "_id", record) && (!is_private(found) || owns(found))
                         })
                     })
                 }
@@ -658,7 +628,7 @@ fn eval_private_record(
                         .into_iter()
                         .flatten()
                         .any(|found| {
-                            names(found, "_id", record) && is_private(found) && !owns(record)
+                            names(found, "_id", record) && is_private(found) && !owns(found)
                         })
                 }),
             }
@@ -671,7 +641,7 @@ fn eval_private_record(
         } => id_in(row, column).map_or(*allows_no_record, |record| {
             live_rows(state, kind.table).any(|found| {
                 names(found, "_id", record)
-                    && (!is_private(found) || reach_owns(state, kind, record, reach))
+                    && (!is_private(found) || reach_owns(state, kind, found, reach))
             })
         }),
         PrivateRecordCondition::Unreachable { kind, reach } => {
@@ -679,7 +649,7 @@ fn eval_private_record(
                 live_rows(state, kind.table).any(|found| {
                     names(found, "_id", record)
                         && is_private(found)
-                        && !reach_owns(state, kind, record, reach)
+                        && !reach_owns(state, kind, found, reach)
                 })
             })
         }
@@ -761,9 +731,14 @@ fn is_private(row: &PgRow) -> bool {
 
 /// Whether `user` owns the private record `record`: named on it, or a member of a team named
 /// on it who has accepted their invitation.
-fn owns_record(state: &InMemoryState, kind: &PrivateRecordKind, record: Uuid, user: Uuid) -> bool {
-    let by_name = live_rows(state, kind.owner_user_table)
-        .any(|owner| names(owner, kind.key, record) && names(owner, "userId", user));
+fn owns_record(
+    state: &InMemoryState,
+    kind: &PrivateRecordKind,
+    record: &PgRow,
+    user: Uuid,
+) -> bool {
+    let by_name = owner_rows(state, kind.owner_user_table, kind.key, record)
+        .any(|owner| names(owner, "userId", user));
     by_name
         || owner_teams(state, kind, record).any(|team| {
             live_rows(state, "TeamMember").any(|member| {
@@ -779,19 +754,19 @@ fn owns_record(state: &InMemoryState, kind: &PrivateRecordKind, record: Uuid, us
 fn reach_owns(
     state: &InMemoryState,
     kind: &PrivateRecordKind,
-    record: Uuid,
+    record: &PgRow,
     reach: &WriteReach,
 ) -> bool {
     let by_name = reach.user_id.is_some_and(|user| {
-        live_rows(state, kind.owner_user_table)
-            .any(|owner| names(owner, kind.key, record) && names(owner, "userId", user))
+        owner_rows(state, kind.owner_user_table, kind.key, record)
+            .any(|owner| names(owner, "userId", user))
     });
     let labelled = |team: Uuid, labels: &[Uuid]| {
         owner_teams(state, kind, record).any(|owner| owner == team)
             && state.m2m.get(kind.label_table).is_some_and(|pairs| {
                 pairs
                     .iter()
-                    .any(|(on, label)| *on == record && labels.contains(label))
+                    .any(|(on, label)| names(record, "_id", *on) && labels.contains(label))
             })
     };
     by_name
@@ -806,11 +781,50 @@ fn reach_owns(
 fn owner_teams<'a>(
     state: &'a InMemoryState,
     kind: &'a PrivateRecordKind,
-    record: Uuid,
+    record: &'a PgRow,
 ) -> impl Iterator<Item = Uuid> + 'a {
-    live_rows(state, kind.owner_team_table)
-        .filter(move |owner| names(owner, kind.key, record))
+    owner_rows(state, kind.owner_team_table, kind.key, record)
         .filter_map(|owner| id_in(owner, "teamId"))
+}
+
+/// The rows of `owners` that name `record` in their `key` and are of its project, which alone
+/// makes somebody its owner.
+fn owner_rows<'a>(
+    state: &'a InMemoryState,
+    owners: &str,
+    key: &'a str,
+    record: &'a PgRow,
+) -> impl Iterator<Item = &'a PgRow> {
+    let id = id_in(record, "_id");
+    live_rows(state, owners).filter(move |owner| {
+        id.is_some()
+            && id_in(owner, key) == id
+            && are_of_one_project((owner, "projectId"), (record, "projectId"))
+    })
+}
+
+/// Whether two rows, each with the column that holds its project, are of one project. A row that
+/// was stored without that column is of any.
+fn are_of_one_project((one, its_project): (&PgRow, &str), (other, its): (&PgRow, &str)) -> bool {
+    match (one.get(its_project), other.get(its)) {
+        (Some(_), Some(_)) => {
+            id_in(one, its_project).is_some() && id_in(one, its_project) == id_in(other, its)
+        }
+        _ => true,
+    }
+}
+
+/// Whether a filter on `row` through a relation reads the `related` row of `target`, as
+/// PostgreSQL does (`in_one_project`): one of its project, or of none.
+fn leads_to(
+    (table, row): (&PgTableDescriptor, &PgRow),
+    (target, related): (&PgTableDescriptor, &PgRow),
+) -> bool {
+    let (Some(own), Some(theirs)) = (table.tenant_column, target.tenant_column) else {
+        return true;
+    };
+    related.get(theirs).is_some_and(Value::is_null)
+        || are_of_one_project((row, own), (related, theirs))
 }
 
 /// The rows of `table` in memory that are not deleted.
@@ -891,45 +905,13 @@ pub(super) fn eval_field_cond(
                         }
                     }
                 }
-                let rid = row.get("_id").and_then(|v| extract_uuid(v).ok());
-                let Some(rid) = rid else {
-                    return false;
+                let named_in = |owners: &str, column: &str| -> Vec<Uuid> {
+                    owner_rows(state, owners, entry.fk_column, row)
+                        .filter_map(|owner| id_in(owner, column))
+                        .collect()
                 };
-                let rid_s = rid.to_string();
-                let row_uids: Vec<Uuid> = state
-                    .tables
-                    .get(entry.owner_user_table)
-                    .map(|rs| {
-                        rs.iter()
-                            .filter(|r| {
-                                r.get("deletedAt").is_none_or(Value::is_null)
-                                    && r.get(entry.fk_column)
-                                        .and_then(Value::as_str)
-                                        .map(str::to_ascii_lowercase)
-                                        .as_deref()
-                                        == Some(rid_s.as_str())
-                            })
-                            .filter_map(|r| r.get("userId").and_then(|v| extract_uuid(v).ok()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
-                let row_tids: Vec<Uuid> = state
-                    .tables
-                    .get(entry.owner_team_table)
-                    .map(|rs| {
-                        rs.iter()
-                            .filter(|r| {
-                                r.get("deletedAt").is_none_or(Value::is_null)
-                                    && r.get(entry.fk_column)
-                                        .and_then(Value::as_str)
-                                        .map(str::to_ascii_lowercase)
-                                        .as_deref()
-                                        == Some(rid_s.as_str())
-                            })
-                            .filter_map(|r| r.get("teamId").and_then(|v| extract_uuid(v).ok()))
-                            .collect()
-                    })
-                    .unwrap_or_default();
+                let row_uids = named_in(entry.owner_user_table, "userId");
+                let row_tids = named_in(entry.owner_team_table, "teamId");
                 return match mode {
                     "AnyOwner" => !row_uids.is_empty() || !row_tids.is_empty(),
                     "NoOwner" => row_uids.is_empty() && row_tids.is_empty(),
@@ -1073,6 +1055,7 @@ pub(super) fn eval_field_cond(
                                 .map(str::to_ascii_lowercase)
                                 .as_deref()
                                 == Some(lid_s.as_str())
+                                && leads_to((table, row), (target, tr))
                                 && nested.iter().all(|(nk, nv)| {
                                     eval_field_cond(state, target, tr, nk, nv, &deeper)
                                 })
@@ -1146,6 +1129,7 @@ fn eval_m2o_nested_relation(
                 .map(str::to_ascii_lowercase)
                 .as_deref()
                 == Some(fk_s.as_str())
+                && leads_to((table, row), (target, tr))
                 && nested.iter().all(|(nk, nv)| {
                     if nk == pending_invitee_profiles::ADDRESS_COLUMN && !nv.is_null() {
                         if let Some(reader) = pending_reader {
@@ -1372,25 +1356,49 @@ pub(super) fn like_matches_ci(haystack: &str, pattern: &str) -> bool {
     pi == p.len()
 }
 
-/// The value a sort item orders `row` by: its column, or a related record's, read through the
-/// related rows the row holds.
-fn sort_value<'a>(row: &'a PgRow, item: &SortItem) -> Option<&'a Value> {
-    let mut path = item
-        .relations
-        .iter()
-        .map(String::as_str)
-        .chain([item.column.as_str()]);
-    let mut value = row.get(path.next()?)?;
-    for key in path {
-        value = value.get(key)?;
+/// The value a sort item orders `row` of `table` by: its column, or a related record's. That
+/// record is one that the row holds or names, and PostgreSQL joins (`sort_relation_conditions`):
+/// not deleted, of the row's project, and one that `props` see, and read the column of or the
+/// relation that leads on.
+fn sort_value<'a>(
+    state: &'a InMemoryState,
+    (mut table, mut row): (&'a PgTableDescriptor, &'a PgRow),
+    item: &SortItem,
+    props: &InteractionProps,
+) -> Option<&'a Value> {
+    for (at, name) in item.relations.iter().enumerate() {
+        let relation = find_relation(table, name)?;
+        let target = target_table_of(relation)?;
+        let held = row.get(name).and_then(Value::as_object);
+        let related = held.or_else(|| {
+            let id = id_in(row, relation.join_column?)?;
+            live_rows(state, target.table_name).find(|related| names(related, "_id", id))
+        })?;
+        let read = item.relations.get(at + 1).unwrap_or(&item.column);
+        let read = Map::from_iter([(read.clone(), Value::Bool(true))]);
+        let mut asked = relation_conditions(table, name, props, true);
+        asked.extend(filter_conditions(target, &read, props, None));
+        let is_joined = leads_to((table, row), (target, related))
+            && asked
+                .iter()
+                .all(|condition| eval_scope_pred(state, related, condition));
+        if !is_joined {
+            return None;
+        }
+        (table, row) = (target, related);
     }
-    Some(value)
+    row.get(&item.column)
 }
 
-pub(super) fn compare_rows(a: &PgRow, b: &PgRow, sort_items: &[SortItem]) -> std::cmp::Ordering {
-    for item in sort_items {
-        let va = sort_value(a, item).filter(|value| !value.is_null());
-        let vb = sort_value(b, item).filter(|value| !value.is_null());
+/// The order of two rows by what each of `sort_items` orders them by.
+pub(super) fn compare_values(
+    a: &[Option<&Value>],
+    b: &[Option<&Value>],
+    sort_items: &[SortItem],
+) -> std::cmp::Ordering {
+    for (item, (a, b)) in sort_items.iter().zip(a.iter().zip(b)) {
+        let va = a.filter(|value| !value.is_null());
+        let vb = b.filter(|value| !value.is_null());
         // Where a record holding no value goes: where the sort says, else where Postgres puts
         // it - last ascending, first descending.
         let nulls_first = match item.nulls {
@@ -1470,34 +1478,39 @@ impl PgExecutor for InMemoryPgExecutor {
         state.executed_sql.push(req.compiled.clone());
         Self::take_injected_error(&mut state, req.table.table_name)?;
 
-        let mut matched: Vec<PgRow> = state
+        let sorted_by = |row| {
+            let values = req
+                .sort_items
+                .iter()
+                .map(|item| sort_value(&state, (req.table, row), item, &req.props));
+            values.collect::<Vec<Option<&Value>>>()
+        };
+        let mut matched: Vec<(Vec<Option<&Value>>, &PgRow)> = state
             .tables
             .get(req.table.table_name)
-            .map(|rows| {
-                rows.iter()
-                    .filter(|r| {
-                        eval_branches(
-                            &state,
-                            req.table,
-                            r,
-                            &req.branches,
-                            &req.props,
-                            req.include_deleted,
-                        )
-                    })
-                    .cloned()
-                    .collect()
+            .into_iter()
+            .flatten()
+            .filter(|row| {
+                eval_branches(
+                    &state,
+                    req.table,
+                    row,
+                    &req.branches,
+                    &req.props,
+                    req.include_deleted,
+                )
             })
-            .unwrap_or_default();
+            .map(|row| (sorted_by(row), row))
+            .collect();
 
-        matched.sort_by(|a, b| compare_rows(a, b, &req.sort_items));
+        matched.sort_by(|(a, _), (b, _)| compare_values(a, b, &req.sort_items));
 
         let skip = usize::try_from(req.skip).unwrap_or(usize::MAX);
         let limit = req.limit as usize;
         let page = matched.into_iter().skip(skip).take(limit);
 
         let mut projected = Vec::new();
-        for row in page {
+        for (_, row) in page {
             let mut out = Map::new();
             for col in &req.select_plan.scalar_columns {
                 if let Some(v) = row.get(col) {
@@ -1759,43 +1772,21 @@ impl PgExecutor for InMemoryPgExecutor {
     ) -> Result<HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)>, DbError> {
         let state = self.state.lock();
         let mut out: HashMap<Uuid, (Vec<Uuid>, Vec<Uuid>)> = HashMap::new();
-        for &rid in record_ids {
-            let rid_s = rid.to_string();
-            let uids: Vec<Uuid> = state
-                .tables
-                .get(owner_user_table)
-                .map(|rs| {
-                    rs.iter()
-                        .filter(|r| {
-                            r.get("deletedAt").is_none_or(Value::is_null)
-                                && r.get(fk_col)
-                                    .and_then(Value::as_str)
-                                    .map(str::to_ascii_lowercase)
-                                    .as_deref()
-                                    == Some(rid_s.as_str())
-                        })
-                        .filter_map(|r| r.get("userId").and_then(|v| extract_uuid(v).ok()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let tids: Vec<Uuid> = state
-                .tables
-                .get(owner_team_table)
-                .map(|rs| {
-                    rs.iter()
-                        .filter(|r| {
-                            r.get("deletedAt").is_none_or(Value::is_null)
-                                && r.get(fk_col)
-                                    .and_then(Value::as_str)
-                                    .map(str::to_ascii_lowercase)
-                                    .as_deref()
-                                    == Some(rid_s.as_str())
-                        })
-                        .filter_map(|r| r.get("teamId").and_then(|v| extract_uuid(v).ok()))
-                        .collect()
-                })
-                .unwrap_or_default();
-            out.insert(rid, (uids, tids));
+        let records = state.tables.get(records_owned_in(owner_user_table)?);
+        for record in records.into_iter().flatten() {
+            let Some(id) = id_in(record, "_id").filter(|id| record_ids.contains(id)) else {
+                continue;
+            };
+            let named_in = |owners: &str, column: &str| -> Vec<Uuid> {
+                owner_rows(&state, owners, fk_col, record)
+                    .filter_map(|owner| id_in(owner, column))
+                    .collect()
+            };
+            let owners = (
+                named_in(owner_user_table, "userId"),
+                named_in(owner_team_table, "teamId"),
+            );
+            out.insert(id, owners);
         }
         Ok(out)
     }

@@ -19,7 +19,7 @@
 
 use crate::metadata::operational_wildcard_for;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps, UserPermission, UserType};
-use crate::query::{quote_ident, ParamBinder, ScopePredicate, SqlParam};
+use crate::query::{quote_ident, record_in_project, ParamBinder, ScopePredicate, SqlParam};
 use crate::rbac::{HeldPermissions, RbacEngine};
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use uuid::Uuid;
@@ -454,12 +454,14 @@ fn readable_record(
         binder.next_alias("ptm"),
     );
     Ok(format!(
-        "({not_private} OR {record}.\"_id\" IN (SELECT {owner_user}.{key} FROM {owner_users} \
-         {owner_user} WHERE {owner_user}.\"userId\" = {user} AND {owner_user}.\"deletedAt\" IS \
-         NULL) OR {record}.\"_id\" IN (SELECT {owner_team}.{key} FROM {owner_teams} {owner_team} \
-         INNER JOIN \"TeamMember\" {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" \
-         WHERE {member}.\"userId\" = {user} AND {member}.\"deletedAt\" IS NULL AND \
-         {member}.\"hasAcceptedInvitation\" = TRUE AND {owner_team}.\"deletedAt\" IS NULL))"
+        "({not_private} OR {named} IN (SELECT {owner_user}.{key}, {owner_user}.\"projectId\" FROM \
+         {owner_users} {owner_user} WHERE {owner_user}.\"userId\" = {user} AND \
+         {owner_user}.\"deletedAt\" IS NULL) OR {named} IN (SELECT {owner_team}.{key}, \
+         {owner_team}.\"projectId\" FROM {owner_teams} {owner_team} INNER JOIN \"TeamMember\" \
+         {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE {member}.\"userId\" = \
+         {user} AND {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = TRUE \
+         AND {owner_team}.\"deletedAt\" IS NULL))",
+        named = record_in_project(record),
     ))
 }
 
@@ -485,13 +487,15 @@ fn unseen_by(
         binder.next_alias("prtm"),
     );
     Ok(format!(
-        " AND {record}.\"_id\" NOT IN (SELECT {owner_user}.{key} FROM {owner_users} {owner_user} \
-         WHERE {owner_user}.\"userId\" = {user} AND {owner_user}.\"deletedAt\" IS NULL AND \
-         {owner_user}.{key} IS NOT NULL) AND {record}.\"_id\" NOT IN (SELECT {owner_team}.{key} \
-         FROM {owner_teams} {owner_team} INNER JOIN \"TeamMember\" {member} ON \
-         {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE {member}.\"userId\" = {user} AND \
-         {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = TRUE AND \
-         {owner_team}.\"deletedAt\" IS NULL AND {owner_team}.{key} IS NOT NULL)"
+        " AND {named} NOT IN (SELECT {owner_user}.{key}, {owner_user}.\"projectId\" FROM \
+         {owner_users} {owner_user} WHERE {owner_user}.\"userId\" = {user} AND \
+         {owner_user}.\"deletedAt\" IS NULL AND {owner_user}.{key} IS NOT NULL) AND {named} NOT \
+         IN (SELECT {owner_team}.{key}, {owner_team}.\"projectId\" FROM {owner_teams} {owner_team} \
+         INNER JOIN \"TeamMember\" {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" \
+         WHERE {member}.\"userId\" = {user} AND {member}.\"deletedAt\" IS NULL AND \
+         {member}.\"hasAcceptedInvitation\" = TRUE AND {owner_team}.\"deletedAt\" IS NULL AND \
+         {owner_team}.{key} IS NOT NULL)",
+        named = record_in_project(record),
     ))
 }
 
@@ -522,11 +526,12 @@ pub(crate) fn compile_named_one_row(
             );
             format!(
                 " AND ((SELECT 1 FROM {owner_users} {owner_user} WHERE {owner_user}.{key} = \
-                 {record}.\"_id\" AND {owner_user}.\"userId\" = {user} AND \
-                 {owner_user}.\"deletedAt\" IS NULL LIMIT 1) IS NULL) AND ((SELECT 1 FROM \
-                 {owner_teams} {owner_team} INNER JOIN \"TeamMember\" {member} ON \
-                 {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE {owner_team}.{key} = \
-                 {record}.\"_id\" AND {member}.\"userId\" = {user} AND \
+                 {record}.\"_id\" AND {owner_user}.\"projectId\" = {record}.\"projectId\" AND \
+                 {owner_user}.\"userId\" = {user} AND {owner_user}.\"deletedAt\" IS NULL LIMIT 1) \
+                 IS NULL) AND ((SELECT 1 FROM {owner_teams} {owner_team} INNER JOIN \
+                 \"TeamMember\" {member} ON {member}.\"teamId\" = {owner_team}.\"teamId\" WHERE \
+                 {owner_team}.{key} = {record}.\"_id\" AND {owner_team}.\"projectId\" = \
+                 {record}.\"projectId\" AND {member}.\"userId\" = {user} AND \
                  {member}.\"deletedAt\" IS NULL AND {member}.\"hasAcceptedInvitation\" = TRUE AND \
                  {owner_team}.\"deletedAt\" IS NULL LIMIT 1) IS NULL)"
             )
@@ -552,21 +557,22 @@ fn owned_by(
     let owner_users = quote_ident(kind.owner_user_table)?;
     let owner_teams = quote_ident(kind.owner_team_table)?;
     let labels = quote_ident(kind.label_table)?;
+    let named = record_in_project(record);
     let mut owned = Vec::new();
     if let Some(user_id) = reach.user_id {
         let user = binder.push(SqlParam::Uuid(user_id));
         let owner = binder.next_alias("pou");
         owned.push(format!(
-            "{record}.\"_id\" IN (SELECT {owner}.{key} FROM {owner_users} {owner} WHERE \
-             {owner}.\"userId\" = {user} AND {owner}.\"deletedAt\" IS NULL)"
+            "{named} IN (SELECT {owner}.{key}, {owner}.\"projectId\" FROM {owner_users} {owner} \
+             WHERE {owner}.\"userId\" = {user} AND {owner}.\"deletedAt\" IS NULL)"
         ));
     }
     if !reach.team_ids.is_empty() {
         let teams = binder.push(SqlParam::UuidArray(reach.team_ids.clone()));
         let owner = binder.next_alias("pot");
         owned.push(format!(
-            "{record}.\"_id\" IN (SELECT {owner}.{key} FROM {owner_teams} {owner} WHERE \
-             {owner}.\"teamId\" = ANY({teams}::uuid[]) AND {owner}.\"deletedAt\" IS NULL)"
+            "{named} IN (SELECT {owner}.{key}, {owner}.\"projectId\" FROM {owner_teams} {owner} \
+             WHERE {owner}.\"teamId\" = ANY({teams}::uuid[]) AND {owner}.\"deletedAt\" IS NULL)"
         ));
     }
     for (team_id, label_ids) in &reach.labelled_teams {
@@ -574,10 +580,10 @@ fn owned_by(
         let held = binder.push(SqlParam::UuidArray(label_ids.clone()));
         let (owner, label) = (binder.next_alias("plt"), binder.next_alias("pl"));
         owned.push(format!(
-            "({record}.\"_id\" IN (SELECT {owner}.{key} FROM {owner_teams} {owner} WHERE \
-             {owner}.\"teamId\" = {team} AND {owner}.\"deletedAt\" IS NULL) AND {record}.\"_id\" \
-             IN (SELECT {label}.{key} FROM {labels} {label} WHERE {label}.\"labelId\" = \
-             ANY({held}::uuid[])))"
+            "({named} IN (SELECT {owner}.{key}, {owner}.\"projectId\" FROM {owner_teams} {owner} \
+             WHERE {owner}.\"teamId\" = {team} AND {owner}.\"deletedAt\" IS NULL) AND \
+             {record}.\"_id\" IN (SELECT {label}.{key} FROM {labels} {label} WHERE \
+             {label}.\"labelId\" = ANY({held}::uuid[])))"
         ));
     }
     Ok((!owned.is_empty()).then(|| owned.join(" OR ")))
@@ -1462,7 +1468,7 @@ mod tests {
         };
 
         let (itself, params) = compile(INCIDENT.self_filter(&reader))?;
-        assert!(itself.starts_with("(t0.\"isPrivate\" IS NULL OR t0.\"isPrivate\" = FALSE OR t0.\"_id\" IN (SELECT pou1.\"incidentId\" FROM \"IncidentOwnerUser\" pou1 WHERE pou1.\"userId\" = $1"));
+        assert!(itself.starts_with("(t0.\"isPrivate\" IS NULL OR t0.\"isPrivate\" = FALSE OR (t0.\"_id\", t0.\"projectId\") IN (SELECT pou1.\"incidentId\", pou1.\"projectId\" FROM \"IncidentOwnerUser\" pou1 WHERE pou1.\"userId\" = $1"));
         assert!(
             itself.contains("INNER JOIN \"TeamMember\" ptm3 ON ptm3.\"teamId\" = pot2.\"teamId\"")
         );
@@ -1475,7 +1481,7 @@ mod tests {
         assert!(optional.starts_with("(t0.\"causeAlertId\" IS NULL OR EXISTS ("));
 
         let (names, _) = compile(INCIDENT_EPISODE.names_filter("incidentEpisodeId", &reader))?;
-        assert!(names.starts_with("(t0.\"incidentEpisodeId\" IS NULL OR NOT EXISTS (SELECT 1 FROM \"IncidentEpisode\" pr1 WHERE pr1.\"_id\" = t0.\"incidentEpisodeId\" AND pr1.\"isPrivate\" = TRUE AND pr1.\"_id\" NOT IN (SELECT prou2.\"incidentEpisodeId\""));
+        assert!(names.starts_with("(t0.\"incidentEpisodeId\" IS NULL OR NOT EXISTS (SELECT 1 FROM \"IncidentEpisode\" pr1 WHERE pr1.\"_id\" = t0.\"incidentEpisodeId\" AND pr1.\"isPrivate\" = TRUE AND (pr1.\"_id\", pr1.\"projectId\") NOT IN (SELECT prou2.\"incidentEpisodeId\", prou2.\"projectId\""));
         assert!(names.contains("prot3.\"incidentEpisodeId\" IS NOT NULL)"));
 
         // One who is no person reads no private record.
@@ -1699,9 +1705,9 @@ mod tests {
         let mut binder = ParamBinder::new();
         let condition = narrowing.first().ok_or("no condition")?;
         let sql = condition.compile("t0", &mut binder)?;
-        assert!(sql.starts_with("(t0.\"incidentId\" IS NULL OR EXISTS (SELECT 1 FROM \"Incident\" r1 WHERE r1.\"_id\" = t0.\"incidentId\" AND r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE OR r1.\"_id\" IN (SELECT pou2.\"incidentId\" FROM \"IncidentOwnerUser\" pou2"));
+        assert!(sql.starts_with("(t0.\"incidentId\" IS NULL OR EXISTS (SELECT 1 FROM \"Incident\" r1 WHERE r1.\"_id\" = t0.\"incidentId\" AND r1.\"deletedAt\" IS NULL AND (r1.\"isPrivate\" IS NULL OR r1.\"isPrivate\" = FALSE OR (r1.\"_id\", r1.\"projectId\") IN (SELECT pou2.\"incidentId\", pou2.\"projectId\" FROM \"IncidentOwnerUser\" pou2"));
         assert!(sql.contains("pot3.\"teamId\" = ANY($2::uuid[])"));
-        assert!(sql.contains("(r1.\"_id\" IN (SELECT plt4.\"incidentId\" FROM \"IncidentOwnerTeam\" plt4 WHERE plt4.\"teamId\" = $3 AND plt4.\"deletedAt\" IS NULL) AND r1.\"_id\" IN (SELECT pl5.\"incidentId\" FROM \"IncidentLabel\" pl5 WHERE pl5.\"labelId\" = ANY($4::uuid[])))"));
+        assert!(sql.contains("((r1.\"_id\", r1.\"projectId\") IN (SELECT plt4.\"incidentId\", plt4.\"projectId\" FROM \"IncidentOwnerTeam\" plt4 WHERE plt4.\"teamId\" = $3 AND plt4.\"deletedAt\" IS NULL) AND r1.\"_id\" IN (SELECT pl5.\"incidentId\" FROM \"IncidentLabel\" pl5 WHERE pl5.\"labelId\" = ANY($4::uuid[])))"));
 
         // The record itself lets no row through that names none; nothing for a create or a
         // read, nor for those the rule does not narrow.
@@ -1746,7 +1752,7 @@ mod tests {
         };
         let mut binder = ParamBinder::new();
         let sql = person.compile("t0", &mut binder)?;
-        assert!(sql.ends_with("r1.\"isPrivate\" = TRUE AND NOT (r1.\"_id\" IN (SELECT pou2.\"alertId\" FROM \"AlertOwnerUser\" pou2 WHERE pou2.\"userId\" = $1 AND pou2.\"deletedAt\" IS NULL))))"));
+        assert!(sql.ends_with("r1.\"isPrivate\" = TRUE AND NOT ((r1.\"_id\", r1.\"projectId\") IN (SELECT pou2.\"alertId\", pou2.\"projectId\" FROM \"AlertOwnerUser\" pou2 WHERE pou2.\"userId\" = $1 AND pou2.\"deletedAt\" IS NULL))))"));
         let reachable = PrivateRecordCondition::Reachable {
             kind: ALERT,
             column: "_id".to_string(),

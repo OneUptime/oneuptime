@@ -120,6 +120,8 @@ struct NamedRecord {
     /// Whether it is of the project whose log names it, which every person is: the name of a
     /// record of another project is not this one's to read.
     is_of_project: bool,
+    /// Whether it is of no project, as a probe that OneUptime runs for everybody.
+    is_of_none: bool,
 }
 
 /// Whether nobody may read `relation`, which then is in no entry.
@@ -336,8 +338,9 @@ impl PgService {
     }
 
     /// The names of the records `reference` named and names now, by id. Best effort: a read that
-    /// fails leaves the ids, and never costs the entry (`addRelationNames`). A record the row did
-    /// not hold before is named only when it is the project's: its id is the caller's.
+    /// fails leaves the ids, and never costs the entry (`addRelationNames`). A record of another
+    /// project is not named, and one of none only where the row held it before: else its id is the
+    /// caller's.
     async fn names_of_reference(
         &self,
         reference: &ChangedReference,
@@ -357,7 +360,9 @@ impl PgService {
         match self.named_records(related, ids, project).await {
             Ok(records) => records
                 .into_iter()
-                .filter(|(id, record)| record.is_of_project || reference.was.contains(id))
+                .filter(|(id, record)| {
+                    record.is_of_project || record.is_of_none && reference.was.contains(id)
+                })
                 .filter_map(|(id, record)| Some((id, record.name?)))
                 .collect(),
             Err(error) => {
@@ -417,6 +422,7 @@ impl PgService {
             let record = NamedRecord {
                 name,
                 is_of_project,
+                is_of_none: tenant.is_none(),
             };
             Some((id, record))
         };

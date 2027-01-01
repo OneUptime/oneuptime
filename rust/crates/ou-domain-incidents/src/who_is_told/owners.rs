@@ -347,7 +347,7 @@ impl OwnersReached {
                     "networkDeviceId",
                     "userId",
                     id,
-                    Some(project),
+                    project,
                 )
                 .await?,
                 team_ids: owner_rows(
@@ -356,7 +356,7 @@ impl OwnersReached {
                     "networkDeviceId",
                     "teamId",
                     id,
-                    Some(project),
+                    project,
                 )
                 .await?,
             },
@@ -366,11 +366,12 @@ impl OwnersReached {
         Ok(owners)
     }
 
-    /// Who owns one resource a record is about, read once (`InheritedOwnersCache`): every row
-    /// of its owner tables, of whichever project.
+    /// Who owns one resource a record of the project is about, read once
+    /// (`InheritedOwnersCache`): by the rows of its owner tables in that project.
     pub async fn resource_owners(
         &mut self,
         pool: &PgPool,
+        project: Uuid,
         source: InheritSource,
         resource: &str,
     ) -> Result<OwnerIdLists, DomainError> {
@@ -381,8 +382,8 @@ impl OwnersReached {
         let (users, teams, column) = owner_tables(source);
         let owners = match Uuid::parse_str(&key.1) {
             Ok(id) => OwnerIdLists {
-                user_ids: owner_rows(pool, users, column, "userId", id, None).await?,
-                team_ids: owner_rows(pool, teams, column, "teamId", id, None).await?,
+                user_ids: owner_rows(pool, users, column, "userId", id, project).await?,
+                team_ids: owner_rows(pool, teams, column, "teamId", id, project).await?,
             },
             Err(_) => OwnerIdLists::default(),
         };
@@ -395,13 +396,16 @@ impl OwnersReached {
     pub async fn owners_of(
         &mut self,
         pool: &PgPool,
+        project: Uuid,
         source: InheritSource,
         resources: &[String],
     ) -> Result<OwnerIdLists, DomainError> {
         let mut user_ids: Vec<String> = Vec::new();
         let mut team_ids: Vec<String> = Vec::new();
         for resource in resources {
-            let owners = self.resource_owners(pool, source, resource).await?;
+            let owners = self
+                .resource_owners(pool, project, source, resource)
+                .await?;
             user_ids.extend(owners.user_ids);
             team_ids.extend(owners.team_ids);
         }
@@ -441,19 +445,19 @@ fn owner_tables(source: InheritSource) -> (&'static str, &'static str, &'static 
     }
 }
 
-/// The owner ids of a resource's owner table.
+/// The owner ids of a resource's owner table, by its rows in the project.
 async fn owner_rows(
     pool: &PgPool,
     table: &str,
     column: &str,
     owner_column: &str,
     resource: Uuid,
-    project: Option<Uuid>,
+    project: Uuid,
 ) -> Result<Vec<String>, DomainError> {
     sqlx::query_scalar::<_, String>(sqlx::AssertSqlSafe(format!(
         r#"SELECT "{owner_column}"::text FROM "{table}"
-           WHERE "{column}" = $1 AND ($2::uuid IS NULL OR "projectId" = $2)
-             AND "deletedAt" IS NULL AND "{owner_column}" IS NOT NULL
+           WHERE "{column}" = $1 AND "projectId" = $2 AND "deletedAt" IS NULL
+             AND "{owner_column}" IS NOT NULL
            ORDER BY "createdAt" ASC, "_id" ASC LIMIT $3"#
     )))
     .bind(resource)

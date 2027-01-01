@@ -18,8 +18,8 @@ use crate::deleted_resource_limits;
 use crate::empty_values::falls_back_to_its_default;
 use crate::last_collected;
 use crate::metadata::{
-    find_column, find_relation, is_count_by_group_column, is_retired_column, list_order_spec,
-    target_table_of, ListOrderSpec,
+    find_column, find_relation, find_table, is_count_by_group_column, is_retired_column,
+    list_order_spec, target_table_of, ListOrderSpec,
 };
 use crate::props::{DbError, InteractionProps};
 use crate::typed_values::refused_value;
@@ -45,6 +45,7 @@ pub use values::{
     written_boolean,
 };
 pub(crate) use values::{clean_nul_write_columns, stringify_json_text_columns};
+pub(crate) use where_clause::record_in_project;
 pub use where_clause::{
     compile_branches_where, OwnerTables, ScopePredicate, ScopedQueryBranch, WhereOptions,
 };
@@ -52,7 +53,7 @@ pub use where_clause::{
 use where_clause::{compile_owned_by, compile_relation_filter, m2m_join_table, m2o_join_column};
 #[cfg(any(test, feature = "testkit"))]
 pub(crate) use where_clause::{extract_wildcard_patterns, searched_text};
-use where_clause::{parse_uuid_list, relation_target};
+use where_clause::{in_one_project, parse_uuid_list, relation_target};
 
 /// Example UUID cited in malformed UUID validation errors.
 pub const EXAMPLE_UUID: &str = "550e8400-e29b-41d4-a716-446655440000";
@@ -619,7 +620,8 @@ pub struct SelectedRelation {
 pub struct SelectPlan {
     /// Sanitized select map (always contains `"_id": true`; entity `true` coerced to `{"_id": true}`).
     pub select_map: Map<String, Value>,
-    /// Scalar columns selected on the root table.
+    /// Scalar columns read of the root table: those selected, and what its relations are read by,
+    /// which the rows do not keep: the columns naming the related rows, and the rows' own project.
     pub scalar_columns: Vec<String>,
     /// Many-to-One relations selected.
     pub m2o_relations: Vec<SelectedRelation>,
@@ -703,6 +705,18 @@ pub fn sanitize_select(
                 return Err(no_such_field::select_refusal(table, key));
             }
         }
+    }
+
+    // A related row is read for one of its own project alone (`service::read`).
+    let is_of_a_project = |rel: &SelectedRelation| {
+        find_table(rel.target_table).is_some_and(|target| target.tenant_column.is_some())
+    };
+    if m2o_relations
+        .iter()
+        .chain(&m2m_relations)
+        .any(is_of_a_project)
+    {
+        scalar_set.extend(table.tenant_column.map(str::to_string));
     }
 
     Ok(SelectPlan {
@@ -1047,6 +1061,7 @@ fn sort_relation_conditions(
     if find_column(target, "deletedAt").is_some() {
         conditions.push(format!("{sub}.\"deletedAt\" IS NULL"));
     }
+    conditions.extend(in_one_project(table, alias, target, sub)?);
     let mut held = crate::record_privacy::relation_conditions(table, rel_name, props, true);
     let read = Map::from_iter([(read.to_string(), Value::Bool(true))]);
     if props.is_multi_tenant_request
@@ -3697,7 +3712,7 @@ mod tests {
         .compile("t0", &mut binder)?;
         assert_eq!(
             grant_sql,
-            "t0.\"_id\" IN (SELECT ou1.\"incidentId\" FROM \"IncidentOwnerUser\" ou1 WHERE ou1.\"deletedAt\" IS NULL AND ou1.\"userId\" = $1 UNION ALL SELECT ot2.\"incidentId\" FROM \"IncidentOwnerTeam\" ot2 WHERE ot2.\"deletedAt\" IS NULL AND ot2.\"teamId\" = ANY($2::uuid[]))"
+            "(t0.\"_id\", t0.\"projectId\") IN (SELECT ou1.\"incidentId\", ou1.\"projectId\" FROM \"IncidentOwnerUser\" ou1 WHERE ou1.\"deletedAt\" IS NULL AND ou1.\"userId\" = $1 UNION ALL SELECT ot2.\"incidentId\", ot2.\"projectId\" FROM \"IncidentOwnerTeam\" ot2 WHERE ot2.\"deletedAt\" IS NULL AND ot2.\"teamId\" = ANY($2::uuid[]))"
         );
         let kept = ScopePredicate::InOwnedRecords {
             column: "telemetryServiceId".into(),
@@ -4125,7 +4140,7 @@ mod tests {
         );
         assert_eq!(
             sql,
-            "(SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL) DESC, t0.\"title\" DESC NULLS LAST, t0.\"rootCause\" ASC NULLS FIRST, t0.\"_id\" ASC"
+            "(SELECT srt1.\"order\" FROM \"IncidentState\" srt1 WHERE srt1.\"_id\" = t0.\"currentIncidentStateId\" AND srt1.\"deletedAt\" IS NULL AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL) DESC, t0.\"title\" DESC NULLS LAST, t0.\"rootCause\" ASC NULLS FIRST, t0.\"_id\" ASC"
         );
 
         // Through two relations: the incident a timeline entry is of, then its state.
@@ -4135,7 +4150,7 @@ mod tests {
         assert_eq!(items[0].relations, ["incident", "currentIncidentState"]);
         assert_eq!(
             sql,
-            "(SELECT (SELECT srt2.\"order\" FROM \"IncidentState\" srt2 WHERE srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL) FROM \"Incident\" srt1 WHERE srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL) ASC, t0.\"_id\" ASC"
+            "(SELECT (SELECT srt2.\"order\" FROM \"IncidentState\" srt2 WHERE srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL AND NULLIF(srt2.\"projectId\" = srt1.\"projectId\", FALSE) IS NOT NULL) FROM \"Incident\" srt1 WHERE srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL) ASC, t0.\"_id\" ASC"
         );
 
         // What TypeORM could not read as written is refused, saying what to send.
@@ -4278,7 +4293,7 @@ mod tests {
         )?;
         assert!(
             nested_plan.primary_sql.sql.contains(
-                "LEFT JOIN \"Incident\" srt1 ON srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL LEFT JOIN \"IncidentState\" srt2 ON srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL"
+                "LEFT JOIN \"Incident\" srt1 ON srt1.\"_id\" = t0.\"incidentId\" AND srt1.\"deletedAt\" IS NULL AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL LEFT JOIN \"IncidentState\" srt2 ON srt2.\"_id\" = srt1.\"currentIncidentStateId\" AND srt2.\"deletedAt\" IS NULL AND NULLIF(srt2.\"projectId\" = srt1.\"projectId\", FALSE) IS NOT NULL"
             ),
             "{}",
             nested_plan.primary_sql.sql
@@ -4568,7 +4583,7 @@ mod tests {
         );
 
         // A relation-label column (`name`) readable by every reader of the relation needs no
-        // per-project reach clause at all.
+        // per-project reach clause at all: only to be of the project of the row that names it.
         let name_sort = json!({ "monitor": { "name": "ASC" } })
             .as_object()
             .cloned()
@@ -4583,7 +4598,9 @@ mod tests {
             &mut name_binder,
         )?;
         assert!(
-            !name_sql.contains("projectId"),
+            name_sql.contains(
+                "AND NULLIF(srt1.\"projectId\" = t0.\"projectId\", FALSE) IS NOT NULL) ASC"
+            ) && name_sql.matches("projectId").count() == 2,
             "relation-label sort should not add redundant projectId conditions: {name_sql}"
         );
 
@@ -5127,6 +5144,58 @@ mod tests {
                 let some = compiled(json!({ "projectId": U1, related: asked }))?.sql;
                 let itself = some.split("CASE WHEN ").next().unwrap_or_default();
                 assert!(itself.contains(set), "{some}");
+            }
+        }
+        Ok(())
+    }
+
+    /// The owner rows of a list of one project are held to that project, in words that PostgreSQL
+    /// does not count with: it would take them for a few, and read a list of thousands for minutes.
+    #[test]
+    fn owner_rows_are_held_to_the_project_of_the_list() -> Result<(), Box<dyn std::error::Error>> {
+        let member = InteractionProps::for_user(U2, Some(U1));
+        let owned = ScopePredicate::OwnedByGrant {
+            owner_user_table: "MonitorOwnerUser".to_string(),
+            owner_team_table: "MonitorOwnerTeam".to_string(),
+            fk_column: "monitorId".to_string(),
+            user_id: Some(validate_uuid(U2)?),
+            grant_team_ids: vec![validate_uuid(U3)?],
+        };
+        let monitor = find_pg_table("Monitor").ok_or("Monitor")?;
+        let mine = typed(
+            "OwnedBy",
+            json!({ "match": "AnyOf", "userIds": [U2], "teamIds": [U3] }),
+        );
+        for (project, named, columns, same) in [
+            (
+                Some(U1),
+                "t0.\"_id\" IN (SELECT ",
+                "\"monitorId\" FROM",
+                "NULLIF(ou1.\"projectId\" = $1, FALSE) IS NOT NULL",
+            ),
+            (
+                None,
+                "(t0.\"_id\", t0.\"projectId\") IN (SELECT ",
+                "\"projectId\" FROM",
+                "",
+            ),
+        ] {
+            let mut asked = branch(json!({ "owners": mine }));
+            asked.scope_predicates.push(owned.clone());
+            if let Some(project) = project {
+                asked.query.insert("projectId".to_string(), json!(project));
+            }
+            let compiled = compile_capped_count(monitor, &[asked], None, &member, false)?;
+            let sql = &compiled.sql;
+            assert_eq!(sql.matches(named).count(), 2, "{sql}");
+            assert_eq!(sql.matches(columns).count(), 4, "{sql}");
+            assert_eq!(
+                sql.matches("IS NOT NULL").count(),
+                if project.is_some() { 4 } else { 0 }
+            );
+            assert!(sql.contains(same), "{sql}");
+            for at in 1..=compiled.params.len() {
+                assert!(sql.contains(&format!("${at}")), "{at} of {sql}");
             }
         }
         Ok(())

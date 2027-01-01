@@ -33,6 +33,35 @@ fn bytes_of_copies(related: &HashMap<Uuid, PgRow>, named: impl Iterator<Item = U
     named.filter_map(|id| bytes.get(&id)).sum()
 }
 
+/// Whether `plan` selects more of the records of `rel` than the id, which the row itself stores.
+fn reads_beyond_id(plan: &SelectPlan, rel: &SelectedRelation) -> bool {
+    plan.select_map
+        .get(rel.property_name)
+        .and_then(Value::as_object)
+        .is_some_and(|select| {
+            select
+                .iter()
+                .any(|(key, wanted)| key != "_id" && project_references::is_truthy(wanted))
+        })
+}
+
+/// The related records that a read fills in, by id, with the project of each that has one.
+#[derive(Default)]
+struct Related {
+    records: HashMap<Uuid, PgRow>,
+    projects: HashMap<Uuid, Uuid>,
+}
+
+impl Related {
+    /// Whether the record `id` is of `project`, or of none, as a person is, or a probe that
+    /// OneUptime runs for everybody.
+    fn is_of(&self, id: Uuid, project: Option<Uuid>) -> bool {
+        self.projects
+            .get(&id)
+            .is_none_or(|theirs| project == Some(*theirs))
+    }
+}
+
 pub(super) struct ReadRowsRequest<'a> {
     pub(super) table: &'static PgTableDescriptor,
     pub(super) branches: Vec<ScopedQueryBranch>,
@@ -287,8 +316,11 @@ impl PgService {
     /// relations, loaded with the read). A related row that is deleted is left out, as
     /// TypeORM's join leaves it out, and the column holding a related row's id is only kept
     /// when the read selects it as well. A related record that is, or is a part of, a private
-    /// record `props` does not see is left out too (`seen_related`). Each record that names a
-    /// related one gets a copy of it: `memory` counts them all before the first is made.
+    /// record `props` does not see is left out too (`seen_related`). So is one of another project
+    /// than the row that names it, whoever reads: an earlier release could store such an id. The
+    /// id alone is told as it is stored: a grant or a rule limited to that record alone must not
+    /// read as one without a limit. Each record that names a related one gets a copy of it:
+    /// `memory` counts them all before the first is made.
     async fn load_relations(
         &self,
         table: &PgTableDescriptor,
@@ -298,33 +330,44 @@ impl PgService {
         audience_project_id: Option<Uuid>,
         memory: &RecordMemory,
     ) -> Result<(), DbError> {
+        if plan.m2o_relations.is_empty() && plan.m2m_relations.is_empty() {
+            return Ok(());
+        }
+        let project_of = |row: &PgRow| table.tenant_column.and_then(|column| id_in(row, column));
+        let projects: Vec<Option<Uuid>> = rows.iter().map(project_of).collect();
+        let is_told =
+            |rel: &SelectedRelation, related: &Related, id: Uuid, project: Option<Uuid>| {
+                table.tenant_column.is_none()
+                    || !reads_beyond_id(plan, rel)
+                    || related.is_of(id, project)
+            };
         let many_to_one = plan
             .m2o_relations
             .iter()
             .filter_map(|rel| Some((rel, rel.join_column?, find_table(rel.target_table)?)));
         for (rel, fk, target) in many_to_one {
-            let fk_of = |row: &PgRow| row.get(fk).and_then(|v| extract_uuid(v).ok());
-            let ids = rows.iter().filter_map(fk_of).collect();
+            let ids = rows.iter().filter_map(|row| id_in(row, fk)).collect();
             let taken_before = memory.taken();
             let mut related = self
                 .read_related(target, plan, rel, ids, audience_project_id, memory)
                 .await?;
-            self.seen_related(table, (rel, target), plan, props, &mut related)
+            let named: Vec<Option<Uuid>> = rows
+                .iter()
+                .zip(&projects)
+                .map(|(row, project)| {
+                    id_in(row, fk).filter(|id| is_told(rel, &related, *id, *project))
+                })
+                .collect();
+            let related = &mut related.records;
+            self.seen_related(table, (rel, target), plan, props, related)
                 .await?;
-            self.withhold_pending_user_rows(
-                target,
-                rel,
-                plan,
-                props,
-                audience_project_id,
-                &mut related,
-            )
-            .await?;
+            self.withhold_pending_user_rows(target, rel, plan, props, audience_project_id, related)
+                .await?;
             let keep_fk = plan.select_map.contains_key(fk);
-            let copies = bytes_of_copies(&related, rows.iter().filter_map(fk_of));
+            let copies = bytes_of_copies(related, named.iter().copied().flatten());
             memory.take(copies)?;
-            for row in rows.iter_mut() {
-                let found = fk_of(row).and_then(|id| related.get(&id)).cloned();
+            for (row, named) in rows.iter_mut().zip(named) {
+                let found = named.and_then(|id| related.get(&id)).cloned();
                 row.insert(
                     rel.property_name.to_string(),
                     found.map_or(Value::Null, Value::Object),
@@ -336,10 +379,12 @@ impl PgService {
             memory.back_to(taken_before + copies);
         }
 
-        let row_ids: Vec<Uuid> = rows
+        let projects: HashMap<Uuid, Uuid> = rows
             .iter()
-            .filter_map(|r| r.get("_id").and_then(|v| extract_uuid(v).ok()))
+            .zip(projects)
+            .filter_map(|(row, project)| Some((id_in(row, "_id")?, project?)))
             .collect();
+        let row_ids: Vec<Uuid> = rows.iter().filter_map(|row| id_in(row, "_id")).collect();
         let many_to_many = plan.m2m_relations.iter().filter_map(|rel| {
             let relation = find_relation(table, rel.property_name)?;
             Some((
@@ -351,7 +396,7 @@ impl PgService {
         });
         for (rel, relation, join_table, target) in many_to_many {
             let (src_col, dst_col) = join_table_columns(table, relation);
-            let pairs = self
+            let mut pairs = self
                 .executor
                 .read_m2m_pairs(join_table, &src_col, &dst_col, &row_ids)
                 .await?;
@@ -360,18 +405,13 @@ impl PgService {
             let mut related = self
                 .read_related(target, plan, rel, ids, audience_project_id, memory)
                 .await?;
-            self.seen_related(table, (rel, target), plan, props, &mut related)
+            pairs.retain(|(src, dst)| is_told(rel, &related, *dst, projects.get(src).copied()));
+            let related = &mut related.records;
+            self.seen_related(table, (rel, target), plan, props, related)
                 .await?;
-            self.withhold_pending_user_rows(
-                target,
-                rel,
-                plan,
-                props,
-                audience_project_id,
-                &mut related,
-            )
-            .await?;
-            let copies = bytes_of_copies(&related, pairs.iter().map(|(_, dst)| *dst));
+            self.withhold_pending_user_rows(target, rel, plan, props, audience_project_id, related)
+                .await?;
+            let copies = bytes_of_copies(related, pairs.iter().map(|(_, dst)| *dst));
             memory.take(copies)?;
             let mut lists: HashMap<Uuid, Vec<Value>> = HashMap::new();
             for (src, dst) in pairs {
@@ -391,6 +431,14 @@ impl PgService {
                 row.insert(rel.property_name.to_string(), Value::Array(list));
             }
             memory.back_to(taken_before + copies);
+        }
+        let read_to_compare = table
+            .tenant_column
+            .filter(|column| !plan.select_map.contains_key(*column));
+        if let Some(column) = read_to_compare {
+            for row in rows.iter_mut() {
+                row.remove(column);
+            }
         }
         Ok(())
     }
@@ -413,16 +461,7 @@ impl PgService {
         {
             return Ok(());
         }
-        let reads_beyond_id = plan
-            .select_map
-            .get(rel.property_name)
-            .and_then(Value::as_object)
-            .is_some_and(|select| {
-                select
-                    .iter()
-                    .any(|(key, wanted)| key != "_id" && project_references::is_truthy(wanted))
-            });
-        if !reads_beyond_id {
+        if !reads_beyond_id(plan, rel) {
             return Ok(());
         }
 
@@ -608,17 +647,8 @@ impl PgService {
         props: &InteractionProps,
         related: &mut HashMap<Uuid, PgRow>,
     ) -> Result<(), DbError> {
-        let reads_beyond_id = plan
-            .select_map
-            .get(rel.property_name)
-            .and_then(Value::as_object)
-            .is_some_and(|select| {
-                select
-                    .iter()
-                    .any(|(key, wanted)| key != "_id" && project_references::is_truthy(wanted))
-            });
         let seen = relation_conditions(table, rel.property_name, props, true);
-        if related.is_empty() || !reads_beyond_id || seen.is_empty() {
+        if related.is_empty() || !reads_beyond_id(plan, rel) || seen.is_empty() {
             return Ok(());
         }
         let ids: Vec<Uuid> = related.keys().copied().collect();
@@ -668,7 +698,7 @@ impl PgService {
     }
 
     /// The rows of `target` with the ids `ids` that are not deleted, read as root with the
-    /// columns (and their own related records) `plan` selects of `rel`, by id.
+    /// columns (and their own related records) `plan` selects of `rel`.
     fn read_related<'a>(
         &'a self,
         target: &'static PgTableDescriptor,
@@ -677,10 +707,11 @@ impl PgService {
         mut ids: Vec<Uuid>,
         audience_project_id: Option<Uuid>,
         memory: &'a RecordMemory,
-    ) -> RelatedRows<'a> {
+    ) -> BoxFuture<'a, Result<Related, DbError>> {
         Box::pin(async move {
+            let mut related = Related::default();
             if ids.is_empty() {
-                return Ok(HashMap::new());
+                return Ok(related);
             }
             ids.sort_unstable();
             ids.dedup();
@@ -696,16 +727,22 @@ impl PgService {
             };
             let mut root = InteractionProps::root();
             root.ignore_hooks = true;
-            let select = plan
-                .select_map
-                .get(rel.property_name)
-                .and_then(Value::as_object);
+            let asked = plan.select_map.get(rel.property_name);
+            let mut select = asked
+                .and_then(Value::as_object)
+                .cloned()
+                .unwrap_or_default();
+            let read_to_compare = target.tenant_column.filter(|column| {
+                select
+                    .insert((*column).to_string(), Value::Bool(true))
+                    .is_none()
+            });
             let limit = u32::try_from(ids.len()).unwrap_or(u32::MAX);
             let (rows, _) = self
                 .read_rows(ReadRowsRequest {
                     table: target,
                     branches: vec![branch],
-                    raw_select: select,
+                    raw_select: Some(&select),
                     raw_sort: None,
                     sort_keys: None,
                     page: (0, limit),
@@ -716,10 +753,20 @@ impl PgService {
                     memory: memory.clone(),
                 })
                 .await?;
-            Ok(rows
-                .into_iter()
-                .filter_map(|row| Some((row.get("_id").and_then(|v| extract_uuid(v).ok())?, row)))
-                .collect())
+            for mut row in rows {
+                let Some(id) = id_in(&row, "_id") else {
+                    continue;
+                };
+                let project = target.tenant_column.and_then(|column| id_in(&row, column));
+                related
+                    .projects
+                    .extend(project.map(|project| (id, project)));
+                if let Some(column) = read_to_compare {
+                    row.remove(column);
+                }
+                related.records.insert(id, row);
+            }
+            Ok(related)
         })
     }
 

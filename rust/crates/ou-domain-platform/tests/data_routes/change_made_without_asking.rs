@@ -17,7 +17,7 @@ use ou_domain_platform::data_security::kinds::{kind, telemetry_store_key};
 use ou_domain_platform::testing::refused_writes::{refuse_updates, PASSES};
 use ou_notifications::test_mail::TestMail;
 use ou_workers::catalog::DomainExecutorRegistry;
-use ou_workers::testing::{run_owed_notices, seed};
+use ou_workers::testing::{run_owed_notices, seed, seed_project};
 use ou_workers::ExecutorDeps;
 use serde_json::json;
 use std::sync::Arc;
@@ -290,6 +290,37 @@ async fn a_change_made_without_asking_is_noted_and_told_once_the_database_takes_
     assert_eq!(status, "AppliedWithoutAsking");
     assert!(w.tell().await?.is_empty());
     assert_eq!(w.mail.taken().len(), 2);
+    Ok(())
+}
+
+/// An owner row that an earlier release stored in another project than its store's or service's
+/// makes nobody an owner.
+#[tokio::test]
+async fn an_owner_row_of_another_project_has_nobody_told_of_a_change() -> TestResult {
+    let Some(w) = World::start().await? else {
+        return Ok(());
+    };
+    let pool = &w.platform.pool;
+    let (elsewhere, people) = seed_project(pool, &["cleo"]).await?;
+    let team: Uuid =
+        sqlx::query_scalar(r#"SELECT "teamId" FROM "TeamMember" WHERE "projectId" = $1"#)
+            .bind(elsewhere)
+            .fetch_one(pool)
+            .await?;
+    for (owners, of, record) in [
+        ("DataStoreOwner", "dataStoreId", w.store),
+        ("ServiceOwner", "serviceId", w.service),
+    ] {
+        let person = json!({ of: record, "userId": people[0] });
+        seed(pool, elsewhere, &format!("{owners}User"), person).await?;
+        let team = json!({ of: record, "teamId": team });
+        seed(pool, elsewhere, &format!("{owners}Team"), team).await?;
+    }
+    w.hide_the_addresses().await?;
+    assert!(w.tell().await?.is_empty());
+    let mut told: Vec<String> = w.mail.taken().into_iter().map(|(to, _)| to).collect();
+    told.sort();
+    assert_eq!(told, ["ada@example.com", "ben@example.com"]);
     Ok(())
 }
 

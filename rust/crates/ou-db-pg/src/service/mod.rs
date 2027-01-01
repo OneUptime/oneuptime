@@ -236,11 +236,6 @@ pub struct CountResult {
     pub is_capped: bool,
 }
 
-/// The related rows a read fills in, by id: a boxed future, as the read of them is itself a
-/// read that may fill in related rows of its own.
-type RelatedRows<'a> =
-    Pin<Box<dyn Future<Output = Result<HashMap<Uuid, PgRow>, DbError>> + Send + 'a>>;
-
 /// The ids of the related records a reader sees, read as `read_rows` reads, which reads them.
 pub(crate) type SeenIds<'a> =
     Pin<Box<dyn Future<Output = Result<HashSet<Uuid>, DbError>> + Send + 'a>>;

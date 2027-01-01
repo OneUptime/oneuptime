@@ -325,25 +325,31 @@ struct Owner {
 }
 
 /// `DataSecurityIntegrations.getOwnerUsers`: a store's owners, directly or as accepted members of
-/// an owning team - at most 50, newest account first.
-async fn owner_users(pool: &PgPool, data_store_id: Uuid) -> Result<Vec<Owner>, DbError> {
+/// an owning team, by the owner rows of its project - at most 50, newest account first.
+async fn owner_users(
+    pool: &PgPool,
+    project_id: Uuid,
+    data_store_id: Uuid,
+) -> Result<Vec<Owner>, DbError> {
     let direct: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "userId" FROM "DataStoreOwnerUser"
-           WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL
+           WHERE "dataStoreId" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT $2"#,
     )
     .bind(data_store_id)
     .bind(MAX_OWNERS)
+    .bind(project_id)
     .fetch_all(pool)
     .await
     .map_err(db)?;
     let teams: Vec<Uuid> = sqlx::query_scalar(
         r#"SELECT "teamId" FROM "DataStoreOwnerTeam"
-           WHERE "dataStoreId" = $1 AND "deletedAt" IS NULL
+           WHERE "dataStoreId" = $1 AND "projectId" = $3 AND "deletedAt" IS NULL
            ORDER BY "createdAt" DESC LIMIT $2"#,
     )
     .bind(data_store_id)
     .bind(MAX_OWNERS)
+    .bind(project_id)
     .fetch_all(pool)
     .await
     .map_err(db)?;
@@ -885,7 +891,7 @@ impl RecordReader<'_> {
         // The stores' owners, each as the project knows them (#10697).
         let mut owners: Vec<Vec<Owner>> = Vec::new();
         for store in &recorded {
-            owners.push(owner_users(self.pool, store.id).await?);
+            owners.push(owner_users(self.pool, project_id, store.id).await?);
         }
         let mut owner_ids: Vec<Uuid> = Vec::new();
         for owner in owners.iter().flatten() {

@@ -2338,8 +2338,7 @@ fn the_in_memory_executor_reads_each_condition_as_its_sql_does(
         direction: SortDirection::Asc,
         nulls: None,
     }];
-    let cmp =
-        |a: Value, b: Value| compare_rows(&row_of(json!({"v": a})), &row_of(json!({"v": b})), &asc);
+    let cmp = |a: Value, b: Value| compare_values(&[Some(&a)], &[Some(&b)], &asc);
     assert_eq!(cmp(Value::Null, Value::Null), Equal);
     assert_eq!(cmp(Value::Null, json!(1)), Greater);
     assert_eq!(cmp(json!(1), Value::Null), Less);

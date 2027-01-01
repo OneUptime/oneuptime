@@ -459,7 +459,7 @@ impl PgOnCallStore {
                        GREATEST(p."repeatPolicyIfNoOneAcknowledgesNoOfTimes", 0),
                    'ownerTeamIds', COALESCE((SELECT jsonb_agg(o."teamId" ORDER BY o."createdAt", o."_id")
                        FROM "OnCallDutyPolicyOwnerTeam" o WHERE o."onCallDutyPolicyId" = p."_id"
-                       AND o."deletedAt" IS NULL), '[]'::jsonb))
+                       AND o."projectId" = p."projectId" AND o."deletedAt" IS NULL), '[]'::jsonb))
                FROM "OnCallDutyPolicy" p WHERE {filter} AND p."deletedAt" IS NULL
                ORDER BY p."name", p."_id""#
         );
@@ -480,10 +480,12 @@ impl PgOnCallStore {
                    'shiftConfigVersion', COALESCE(s."shiftConfigVersion", 0),
                    'ownerTeamIds', COALESCE((SELECT jsonb_agg(o."teamId" ORDER BY o."createdAt", o."_id")
                        FROM "OnCallDutyPolicyScheduleOwnerTeam" o
-                       WHERE o."onCallDutyPolicyScheduleId" = s."_id" AND o."deletedAt" IS NULL), '[]'::jsonb),
+                       WHERE o."onCallDutyPolicyScheduleId" = s."_id"
+                       AND o."projectId" = s."projectId" AND o."deletedAt" IS NULL), '[]'::jsonb),
                    'ownerUserIds', COALESCE((SELECT jsonb_agg(u."userId" ORDER BY u."createdAt", u."_id")
                        FROM "OnCallDutyPolicyScheduleOwnerUser" u
-                       WHERE u."onCallDutyPolicyScheduleId" = s."_id" AND u."deletedAt" IS NULL), '[]'::jsonb),
+                       WHERE u."onCallDutyPolicyScheduleId" = s."_id"
+                       AND u."projectId" = s."projectId" AND u."deletedAt" IS NULL), '[]'::jsonb),
                    'labelIds', COALESCE((SELECT jsonb_agg(l."labelId" ORDER BY l."labelId")
                        FROM "OnCallDutyPolicyScheduleLabel" l
                        WHERE l."onCallDutyPolicyScheduleId" = s."_id"), '[]'::jsonb),

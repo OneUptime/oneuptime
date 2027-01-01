@@ -635,6 +635,58 @@ fn compile_column_in(
     Ok(format!("({alias}.{column} = ANY({p}::text[]))"))
 }
 
+/// The record `alias` with its project, which an owner row names both of to make somebody its owner.
+/// One that names a record of another project, as an earlier release could store, makes nobody one.
+/// Nor does any for a record of no project, such as the probes and AI agents that OneUptime runs
+/// for everybody: nobody in a project owns those.
+pub(crate) fn record_in_project(alias: &str) -> String {
+    format!("({alias}.\"_id\", {alias}.\"projectId\")")
+}
+
+/// That the owner row `row` is of the project of the record `alias`, which it names.
+fn is_of_its_project(row: &str, alias: &str) -> String {
+    as_a_check(&format!("{row}.\"projectId\" = {alias}.\"projectId\""))
+}
+
+/// The record `alias` as it is looked for among owner rows ([`record_in_project`]): without its
+/// project where that is known, which the owner rows are held to then.
+struct OwnedRecord<'a> {
+    alias: &'a str,
+    /// The project that the record is held to, as SQL.
+    project: Option<String>,
+}
+
+impl<'a> OwnedRecord<'a> {
+    fn new(alias: &'a str, binder: &mut ParamBinder) -> Self {
+        let project = binder.project_of(alias);
+        let project = project.map(|project| binder.push(SqlParam::Uuid(project)));
+        Self { alias, project }
+    }
+
+    /// The records that `row` of the owner table `owners` names in `fk`, where it is `owned_by`.
+    fn select(&self, owners: &str, row: &str, fk: &str, owned_by: &str) -> String {
+        let (project, held) = match &self.project {
+            None => (format!(", {row}.\"projectId\""), String::new()),
+            Some(project) => {
+                let same = as_a_check(&format!("{row}.\"projectId\" = {project}"));
+                (String::new(), format!(" AND {same}"))
+            }
+        };
+        format!(
+            "SELECT {row}.{fk}{project} FROM {owners} {row} WHERE {row}.\"deletedAt\" IS NULL{owned_by}{held}"
+        )
+    }
+
+    /// That one of `selects` holds it.
+    fn is_in(&self, selects: &[String]) -> String {
+        let named = match self.project {
+            None => record_in_project(self.alias),
+            Some(_) => format!("{}.\"_id\"", self.alias),
+        };
+        format!("{named} IN ({})", selects.join(" UNION ALL "))
+    }
+}
+
 struct CompileCtx<'a> {
     alias: &'a str,
     binder: &'a mut ParamBinder,
@@ -652,6 +704,7 @@ fn compile_owned_by_grant(
     grant_team_ids: &[Uuid],
 ) -> Result<String, DbError> {
     let fk = quote_ident(fk_column)?;
+    let alias = ctx.alias;
     if ctx.style != ExistsStyle::Exists {
         let mut branches = Vec::new();
         if let Some(uid) = user_id {
@@ -661,8 +714,7 @@ fn compile_owned_by_grant(
             branches.push(format_exists(
                 false,
                 &format!(
-                    "SELECT 1 FROM {ut} {sub} WHERE {sub}.{fk} = {}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"userId\" = {p}",
-                    ctx.alias
+                    "SELECT 1 FROM {ut} {sub} WHERE {sub}.{fk} = {alias}.\"_id\" AND {} AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"userId\" = {p}", is_of_its_project(&sub, alias)
                 ),
                 ctx.style,
             ));
@@ -676,8 +728,7 @@ fn compile_owned_by_grant(
             branches.push(format_exists(
                 false,
                 &format!(
-                    "SELECT 1 FROM {tt} {sub} WHERE {sub}.{fk} = {}.\"_id\" AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[])",
-                    ctx.alias
+                    "SELECT 1 FROM {tt} {sub} WHERE {sub}.{fk} = {alias}.\"_id\" AND {} AND {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[])", is_of_its_project(&sub, alias)
                 ),
                 ctx.style,
             ));
@@ -688,14 +739,17 @@ fn compile_owned_by_grant(
             Ok(format!("({})", branches.join(" OR ")))
         };
     }
+    if user_id.is_none() && grant_team_ids.is_empty() {
+        return Ok("FALSE".to_string());
+    }
+    let record = OwnedRecord::new(alias, ctx.binder);
     let mut selects = Vec::new();
     if let Some(uid) = user_id {
         let ut = quote_ident(owner_user_table)?;
         let sub = ctx.binder.next_alias("ou");
         let p = ctx.binder.push(SqlParam::Uuid(uid));
-        selects.push(format!(
-            "SELECT {sub}.{fk} FROM {ut} {sub} WHERE {sub}.\"deletedAt\" IS NULL AND {sub}.\"userId\" = {p}"
-        ));
+        let owned_by = format!(" AND {sub}.\"userId\" = {p}");
+        selects.push(record.select(&ut, &sub, &fk, &owned_by));
     }
     if !grant_team_ids.is_empty() {
         let tt = quote_ident(owner_team_table)?;
@@ -703,19 +757,10 @@ fn compile_owned_by_grant(
         let p = ctx
             .binder
             .push(SqlParam::UuidArray(grant_team_ids.to_vec()));
-        selects.push(format!(
-            "SELECT {sub}.{fk} FROM {tt} {sub} WHERE {sub}.\"deletedAt\" IS NULL AND {sub}.\"teamId\" = ANY({p}::uuid[])"
-        ));
+        let owned_by = format!(" AND {sub}.\"teamId\" = ANY({p}::uuid[])");
+        selects.push(record.select(&tt, &sub, &fk, &owned_by));
     }
-    if selects.is_empty() {
-        Ok("FALSE".to_string())
-    } else {
-        Ok(format!(
-            "{}.\"_id\" IN ({})",
-            ctx.alias,
-            selects.join(" UNION ALL ")
-        ))
-    }
+    Ok(record.is_in(&selects))
 }
 
 struct InOwnedRecordsSpec<'a> {
@@ -1960,43 +2005,43 @@ pub(super) fn compile_owned_by(
 
     match asked.matches {
         OwnersMatch::AnyOwner => {
+            let record = OwnedRecord::new(alias, binder);
             let su = binder.next_alias("ou");
             let st = binder.next_alias("ot");
-            Ok(format!(
-                "{alias}.\"_id\" IN (SELECT {su}.{q_fk} FROM {q_ut} {su} WHERE {su}.\"deletedAt\" IS NULL UNION ALL SELECT {st}.{q_fk} FROM {q_tt} {st} WHERE {st}.\"deletedAt\" IS NULL)"
-            ))
+            Ok(record.is_in(&[
+                record.select(&q_ut, &su, &q_fk, ""),
+                record.select(&q_tt, &st, &q_fk, ""),
+            ]))
         }
         OwnersMatch::NoOwner => {
             let su = binder.next_alias("ou");
             let st = binder.next_alias("ot");
             Ok(format!(
-                "(NOT EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL) AND NOT EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL))"
+                "(NOT EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {} AND {su}.\"deletedAt\" IS NULL) AND NOT EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {} AND {st}.\"deletedAt\" IS NULL))",
+                is_of_its_project(&su, alias),
+                is_of_its_project(&st, alias),
             ))
         }
         OwnersMatch::AnyOf => {
+            // The teams of somebody who is in none own nothing.
+            if user_ids.is_empty() && team_ids.is_empty() {
+                return Ok("FALSE".to_string());
+            }
+            let record = OwnedRecord::new(alias, binder);
             let mut selects = Vec::new();
             if !user_ids.is_empty() {
                 let su = binder.next_alias("ou");
                 let p = binder.push(SqlParam::UuidArray(user_ids));
-                selects.push(format!(
-                    "SELECT {su}.{q_fk} FROM {q_ut} {su} WHERE {su}.\"deletedAt\" IS NULL AND {su}.\"userId\" = ANY({p}::uuid[])"
-                ));
+                let owned_by = format!(" AND {su}.\"userId\" = ANY({p}::uuid[])");
+                selects.push(record.select(&q_ut, &su, &q_fk, &owned_by));
             }
             if !team_ids.is_empty() {
                 let st = binder.next_alias("ot");
                 let p = binder.push(SqlParam::UuidArray(team_ids));
-                selects.push(format!(
-                    "SELECT {st}.{q_fk} FROM {q_tt} {st} WHERE {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[])"
-                ));
+                let owned_by = format!(" AND {st}.\"teamId\" = ANY({p}::uuid[])");
+                selects.push(record.select(&q_tt, &st, &q_fk, &owned_by));
             }
-            // The teams of somebody who is in none own nothing.
-            if selects.is_empty() {
-                return Ok("FALSE".to_string());
-            }
-            Ok(format!(
-                "{alias}.\"_id\" IN ({})",
-                selects.join(" UNION ALL ")
-            ))
+            Ok(record.is_in(&selects))
         }
         OwnersMatch::NoneOf => {
             let mut branches = Vec::new();
@@ -2004,14 +2049,14 @@ pub(super) fn compile_owned_by(
                 let su = binder.next_alias("ou");
                 let p = binder.push(SqlParam::UuidArray(user_ids));
                 branches.push(format!(
-                    "EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {su}.\"deletedAt\" IS NULL AND {su}.\"userId\" = ANY({p}::uuid[]))"
+                    "EXISTS (SELECT 1 FROM {q_ut} {su} WHERE {su}.{q_fk} = {alias}.\"_id\" AND {} AND {su}.\"deletedAt\" IS NULL AND {su}.\"userId\" = ANY({p}::uuid[]))", is_of_its_project(&su, alias)
                 ));
             }
             if !team_ids.is_empty() {
                 let st = binder.next_alias("ot");
                 let p = binder.push(SqlParam::UuidArray(team_ids));
                 branches.push(format!(
-                    "EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[]))"
+                    "EXISTS (SELECT 1 FROM {q_tt} {st} WHERE {st}.{q_fk} = {alias}.\"_id\" AND {} AND {st}.\"deletedAt\" IS NULL AND {st}.\"teamId\" = ANY({p}::uuid[]))", is_of_its_project(&st, alias)
                 ));
             }
             // The teams of somebody who is in none own nothing.
