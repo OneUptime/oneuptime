@@ -2,6 +2,7 @@
 //! service of its project, under a time-ordered id, and kept as long as that service or the
 //! project says. Whatever stores security events makes its rows here.
 
+use crate::kept_names::kept_name;
 use chrono::{DateTime, Duration, Utc};
 use ou_db_ch::{format_clickhouse_datetime, format_clickhouse_datetime64};
 use ou_security::log_parsers::helpers::{fold_resource_id_observables, get_resource_id_match_key};
@@ -59,6 +60,11 @@ fn storable_strings(items: &[String]) -> Vec<String> {
         .iter()
         .map(|item| storable_text(item).into_owned())
         .collect()
+}
+
+/// A name that a table of security events, or a summary of it, is ordered by.
+fn name_text(name: &str) -> String {
+    kept_name(&storable_text(name)).to_string()
 }
 
 fn telemetry_id(value: Option<&String>) -> String {
@@ -132,7 +138,7 @@ pub fn build_security_event_row(
         json!(storable_text(&event.category_name)),
     );
     row.insert("classUid".into(), json!(event.class_uid));
-    row.insert("className".into(), json!(storable_text(&event.class_name)));
+    row.insert("className".into(), json!(name_text(&event.class_name)));
     row.insert(
         "activityName".into(),
         json!(storable_text(&event.activity_name)),
@@ -140,21 +146,15 @@ pub fn build_security_event_row(
     row.insert("severityId".into(), json!(event.severity_id));
     row.insert(
         "severityName".into(),
-        json!(storable_text(&event.severity_name)),
+        json!(name_text(&event.severity_name)),
     );
     row.insert(
         "statusName".into(),
         json!(storable_text(&event.status_name)),
     );
     row.insert("message".into(), json!(storable_text(&event.message)));
-    row.insert(
-        "vendorName".into(),
-        json!(storable_text(&event.vendor_name)),
-    );
-    row.insert(
-        "productName".into(),
-        json!(storable_text(&event.product_name)),
-    );
+    row.insert("vendorName".into(), json!(name_text(&event.vendor_name)));
+    row.insert("productName".into(), json!(name_text(&event.product_name)));
     row.insert("ruleId".into(), json!(storable_text(&event.rule_id)));
     row.insert("ruleName".into(), json!(storable_text(&event.rule_name)));
     row.insert(
@@ -289,5 +289,35 @@ mod tests {
             row["attributes"]["user\u{FFFD}key"],
             json!("bad\u{FFFD}val")
         );
+    }
+
+    /// The names that a table of security events is ordered by are held in the memory of all who
+    /// read it, so no sender says how long they are.
+    #[test]
+    fn a_class_a_severity_a_vendor_and_a_product_are_stored_up_to_512_characters_long() {
+        let now = Utc::now();
+        let service = TelemetryServiceMetadata {
+            service_id: Uuid::nil(),
+            entity_type: "Service",
+            retention_days: 30,
+        };
+        for length in [512, 513, 1 << 20] {
+            let name = "a".repeat(length);
+            let event = NormalizedEvent {
+                time: now,
+                class_name: name.clone(),
+                severity_name: name.clone(),
+                vendor_name: name.clone(),
+                product_name: name.clone(),
+                message: name.clone(),
+                ..NormalizedEvent::default()
+            };
+            let row = build_security_event_row(&event, Uuid::nil(), &service, now);
+            let stored = |key: &str| row[key].as_str().map(str::len);
+            for key in ["className", "severityName", "vendorName", "productName"] {
+                assert_eq!(stored(key), Some(512), "{key} of {length}");
+            }
+            assert_eq!(stored("message"), Some(length));
+        }
     }
 }

@@ -1,6 +1,7 @@
 //! ClickHouse V3 row models and OTLP conversion helpers.
 
 use super::*;
+use crate::kept_names::kept_name;
 use ou_config::each_once;
 use ou_config::js::json_number;
 
@@ -909,11 +910,11 @@ pub fn extract_exemplar_ids(exemplars: &[OtlpExemplar]) -> (Option<String>, Opti
     for ex in exemplars {
         if !ex.trace_id.is_empty() {
             return (
-                Some(ex.trace_id.clone()),
+                Some(kept_name(&ex.trace_id).to_string()),
                 if ex.span_id.is_empty() {
                     None
                 } else {
-                    Some(ex.span_id.clone())
+                    Some(kept_name(&ex.span_id).to_string())
                 },
             );
         }
@@ -983,12 +984,12 @@ pub fn log_record_to_row(
         trace_id: if rec.trace_id.is_empty() {
             None
         } else {
-            Some(rec.trace_id.clone())
+            Some(kept_name(&rec.trace_id).to_string())
         },
         span_id: if rec.span_id.is_empty() {
             None
         } else {
-            Some(rec.span_id.clone())
+            Some(kept_name(&rec.span_id).to_string())
         },
         session_id,
         body: rec
@@ -1033,7 +1034,7 @@ pub fn span_to_row(
     let effective_parent_span_id = if sp.parent_span_id.is_empty() || parent_is_synthetic {
         None
     } else {
-        Some(sp.parent_span_id.clone())
+        Some(kept_name(&sp.parent_span_id).to_string())
     };
     let is_root_span = effective_parent_span_id.is_none();
     let kind_str = span_kind_to_str(sp.kind);
@@ -1070,8 +1071,8 @@ pub fn span_to_row(
             let (attributes, numbers) = flat_json_attributes(&lk.attributes);
             sent.numbers_of_links.push(numbers);
             serde_json::json!({
-                "traceId": lk.trace_id,
-                "spanId": lk.span_id,
+                "traceId": kept_name(&lk.trace_id),
+                "spanId": kept_name(&lk.span_id),
                 "attributes": attributes,
             })
         })
@@ -1088,8 +1089,8 @@ pub fn span_to_row(
         start_time_unix_nano,
         duration_unix_nano: end_time_unix_nano.saturating_sub(start_time_unix_nano),
         end_time_unix_nano,
-        trace_id: sp.trace_id.clone(),
-        span_id: sp.span_id.clone(),
+        trace_id: kept_name(&sp.trace_id).to_string(),
+        span_id: kept_name(&sp.span_id).to_string(),
         session_id,
         parent_span_id: effective_parent_span_id,
         trace_state: if parsed_ts.remaining_trace_state.is_empty() {
@@ -1175,7 +1176,7 @@ pub(crate) fn metric_rows<'a>(
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: None,
                 metric_point_type: Some("Gauge".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
@@ -1227,7 +1228,7 @@ pub(crate) fn metric_rows<'a>(
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("Sum".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
@@ -1278,7 +1279,7 @@ pub(crate) fn metric_rows<'a>(
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("Histogram".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
@@ -1334,7 +1335,7 @@ pub(crate) fn metric_rows<'a>(
                 project_id: ctx.project_id.clone(),
                 primary_entity_id: ctx.primary_entity_id.clone(),
                 primary_entity_type: Some(ctx.primary_entity_type.clone()),
-                name: metric.name.clone(),
+                name: kept_name(&metric.name).to_string(),
                 aggregation_temporality: temporality_to_str(*aggregation_temporality),
                 metric_point_type: Some("ExponentialHistogram".to_string()),
                 time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
@@ -1425,7 +1426,7 @@ fn summary_metric_row(
         project_id: ctx.project_id.clone(),
         primary_entity_id: ctx.primary_entity_id.clone(),
         primary_entity_type: Some(ctx.primary_entity_type.clone()),
-        name: metric.name.clone(),
+        name: kept_name(&metric.name).to_string(),
         aggregation_temporality: None,
         metric_point_type: Some("Summary".to_string()),
         time: format_ch_datetime64(dp.time_unix_nano, ctx.now),
@@ -1501,7 +1502,7 @@ fn is_empty_hex_id(value: &str) -> bool {
 
 fn non_empty_hex_id(value: &str) -> Option<String> {
     let trimmed = value.trim();
-    (!is_empty_hex_id(trimmed)).then(|| trimmed.to_string())
+    (!is_empty_hex_id(trimmed)).then(|| kept_name(trimmed).to_string())
 }
 
 fn find_profile_correlation_id(attrs: &BTreeMap<String, String>, keys: &[&str]) -> Option<String> {
@@ -1555,7 +1556,7 @@ pub fn profile_to_rows(
     let profile_type = prof
         .sample_type
         .as_ref()
-        .map(|vt| str_at(vt.type_strindex))
+        .map(|vt| kept_name(&str_at(vt.type_strindex)).to_string())
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| "unknown".to_string());
     let unit = prof
@@ -1573,7 +1574,7 @@ pub fn profile_to_rows(
     let profile_id = if prof.profile_id.is_empty() {
         Uuid::now_v7().simple().to_string()
     } else {
-        prof.profile_id.clone()
+        kept_name(&prof.profile_id).to_string()
     };
 
     let start_nano = point_time(prof.time_unix_nano, ctx);

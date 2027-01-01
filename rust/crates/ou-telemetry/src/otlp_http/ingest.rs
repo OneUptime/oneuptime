@@ -2,6 +2,7 @@ use super::request_rows::RequestRows;
 use super::whole_request::{Sent, WholeRequest};
 use super::*;
 use crate::host_readings::batch_arrival_time;
+use crate::kept_names::kept_name;
 use crate::long_readings::{times_read_by, RulesTurn, TO_COMPILE};
 use crate::named_logs::complete_network_event;
 use crate::otlp_codec::{retention_date, LogItemV3};
@@ -1201,8 +1202,9 @@ impl OtlpIngestService {
                     };
 
                     // Node stored a metric under its name in lower case, whatever case it
-                    // was sent in.
-                    let metric_name = m.name.to_lowercase();
+                    // was sent in. The catalog, the rules and the points all have what is kept
+                    // of a long one.
+                    let metric_name = kept_name(&m.name.to_lowercase()).to_string();
                     // The unit its values are in, where its scraper says another or none.
                     let scope_name = sm.scope.as_ref().map(|scope| scope.name.as_str());
                     let unit = inventory::storage_array::stored_unit(

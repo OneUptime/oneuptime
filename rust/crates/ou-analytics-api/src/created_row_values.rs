@@ -14,6 +14,7 @@ use ou_db_ch::{
 };
 use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor};
 use ou_telemetry::inventory::js::parse_js_date;
+use ou_telemetry::kept_names::{kept_name, MAX_NAME_CHARACTERS};
 use serde_json::{Map, Number, Value};
 
 use crate::AnalyticsApiError;
@@ -70,6 +71,11 @@ pub(crate) fn read_created_row(
             Wrong::Kind => refused(column.key, takes(column.column_type)),
             Wrong::Range(range) => refused(column.key, &range),
         })?;
+        if is_of_a_key(table, column) && is_too_long(&value) {
+            let takes = takes(column.column_type);
+            let short = format!("{takes} of at most {MAX_NAME_CHARACTERS} characters");
+            return Err(refused(column.key, &short));
+        }
         row.insert(column.key.to_string(), value);
     }
     Ok(row)
@@ -87,6 +93,35 @@ pub(crate) fn refused_row(table: &ChTableDescriptor, error: ClickHouseError) -> 
             AnalyticsApiError::BadData("One of the values is not what its field takes.".to_string())
         }
     }
+}
+
+/// The names and the ids that a projection or a summary of a table is ordered by, beside those of
+/// its own key.
+const NAMES_OF_OTHER_KEYS: [&str; 9] = [
+    "severityText",
+    "serviceEntityKey",
+    "hostEntityKey",
+    "containerEntityKey",
+    "k8sClusterEntityKey",
+    "severityName",
+    "className",
+    "vendorName",
+    "productName",
+];
+
+/// Whether `column` is of a key, whose texts ClickHouse holds in memory. What an indicator of a
+/// threat intel feed matches is one, and no name: it may be the long address of a page.
+fn is_of_a_key(table: &ChTableDescriptor, column: &ChColumnDescriptor) -> bool {
+    if column.key == "indicatorValue" {
+        return false;
+    }
+    table.primary_keys().contains(&column.key) || NAMES_OF_OTHER_KEYS.contains(&column.key)
+}
+
+/// Whether `value` is a longer text than is kept of a name or an id.
+fn is_too_long(value: &Value) -> bool {
+    let text = value.as_str();
+    text.is_some_and(|text| kept_name(text).len() < text.len())
 }
 
 fn refused(column: &str, takes: &str) -> AnalyticsApiError {

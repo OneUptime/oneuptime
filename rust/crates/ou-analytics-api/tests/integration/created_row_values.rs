@@ -44,7 +44,12 @@ async fn each_kind_of_column_stores_what_was_sent() -> TestResult {
     );
     let state = AnalyticsApiState::new(ch.clone(), Arc::new(HeaderCallers));
     let router = analytics_router(Arc::new(state));
+    let longest_name = "é".repeat(512);
+    let long_text = "a".repeat(10_000);
     let cases = [
+        ("/metrics", "name", json!(longest_name), &*longest_name),
+        ("/logs", "severityText", json!(longest_name), &longest_name),
+        ("/logs", "body", json!(long_text), &long_text),
         ("/logs", "primaryEntityId", json!("web"), "web"),
         (
             "/logs",
@@ -194,7 +199,37 @@ async fn a_value_of_another_kind_is_refused_with_the_name_of_its_field() -> Test
     let mock = MockClickHouse::start(|_| (200, String::new())).await?;
     let router = mock.router()?;
     let whole = "a whole number, or a string of its digits";
+    let long = json!("x".repeat(513));
+    let short_text = "text of at most 512 characters";
     for (path, column, sent, takes) in [
+        // ClickHouse holds these in the memory of each query: its tables, their projections and
+        // their summaries are ordered by them.
+        ("/logs", "severityText", long.clone(), short_text),
+        (
+            "/logs",
+            "primaryEntityId",
+            long.clone(),
+            "an ID of at most 512 characters",
+        ),
+        ("/metrics", "name", long.clone(), short_text),
+        ("/metrics", "hostEntityKey", long.clone(), short_text),
+        ("/span", "traceId", long.clone(), short_text),
+        ("/profile", "profileType", long.clone(), short_text),
+        (
+            "/profile-sample",
+            "stacktraceHash",
+            long.clone(),
+            short_text,
+        ),
+        ("/exceptions", "fingerprint", long.clone(), short_text),
+        (
+            "/kubernetes-cost-allocation",
+            "namespace",
+            long.clone(),
+            short_text,
+        ),
+        ("/security-events", "className", long.clone(), short_text),
+        ("/security-events", "productName", long, short_text),
         ("/logs", "primaryEntityId", json!(["web"]), "an ID"),
         ("/logs", "body", json!({ "a": 1 }), "text"),
         ("/metrics", "isMonotonic", json!("yes"), "true or false"),

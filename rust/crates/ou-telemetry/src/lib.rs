@@ -44,6 +44,7 @@ pub mod ingest_refusals;
 pub mod ingestion_keys;
 pub mod inventory;
 mod js_pattern;
+pub mod kept_names;
 pub mod key_rate_limit;
 pub mod key_refusals;
 pub mod llm_calls;

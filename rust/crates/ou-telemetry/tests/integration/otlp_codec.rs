@@ -2216,6 +2216,166 @@ fn ids_read_as_nodes_convert_otlp_id_to_hex_reads_them() -> TestResult {
     Ok(())
 }
 
+/// The texts of `rows` that a table is ordered by, or is found by: the names and the ids.
+fn key_texts_of_rows_with(text: &str) -> Vec<(&'static str, String)> {
+    let ctx = sample_ctx();
+    let id = |of: &'static str, id: Option<String>| (of, id.unwrap_or_default());
+    let log = OtlpLogRecord {
+        trace_id: text.to_string(),
+        span_id: text.to_string(),
+        ..OtlpLogRecord::default()
+    };
+    let log = log_record_to_row(&log, None, None, &ctx);
+    let span = OtlpSpan {
+        trace_id: text.to_string(),
+        span_id: text.to_string(),
+        parent_span_id: text.to_string(),
+        links: vec![OtlpSpanLink {
+            trace_id: text.to_string(),
+            span_id: text.to_string(),
+            ..OtlpSpanLink::default()
+        }],
+        ..OtlpSpan::default()
+    };
+    let span = span_to_row(&span, None, None, &ctx);
+    let of_link = |key: &str| span.links[0][key].as_str().map(str::to_string);
+    let mut texts = vec![
+        id("a log's trace", log.trace_id),
+        id("a log's span", log.span_id),
+        id("a linked trace", of_link("traceId")),
+        id("a linked span", of_link("spanId")),
+        id("a span's trace", Some(span.trace_id)),
+        id("a span", Some(span.span_id)),
+        id("a span's parent", span.parent_span_id),
+    ];
+    let exemplars = vec![OtlpExemplar {
+        trace_id: text.to_string(),
+        span_id: text.to_string(),
+        ..OtlpExemplar::default()
+    }];
+    let point = NumberDataPoint {
+        exemplars: exemplars.clone(),
+        ..NumberDataPoint::default()
+    };
+    let of_every_kind = [
+        OtlpMetricData::Gauge(vec![point.clone()]),
+        OtlpMetricData::Sum {
+            data_points: vec![point],
+            aggregation_temporality: 2,
+            is_monotonic: true,
+        },
+        OtlpMetricData::Histogram {
+            data_points: vec![HistogramDataPoint {
+                exemplars: exemplars.clone(),
+                ..HistogramDataPoint::default()
+            }],
+            aggregation_temporality: 2,
+        },
+        OtlpMetricData::ExponentialHistogram {
+            data_points: vec![ExponentialHistogramDataPoint {
+                exemplars,
+                ..ExponentialHistogramDataPoint::default()
+            }],
+            aggregation_temporality: 2,
+        },
+        OtlpMetricData::Summary(vec![SummaryDataPoint::default()]),
+    ];
+    for data in of_every_kind {
+        let metric = OtlpMetric {
+            name: text.to_string(),
+            data,
+            ..OtlpMetric::default()
+        };
+        for row in metric_to_rows(&metric, None, None, &ctx) {
+            texts.push(id("a metric's name", Some(row.name)));
+            // A summary has no exemplars.
+            if let (Some(trace), Some(span)) = (row.trace_id, row.span_id) {
+                texts.push(id("a point's trace", Some(trace)));
+                texts.push(id("a point's span", Some(span)));
+            }
+        }
+    }
+    let dict = ProfilesDictionary {
+        string_table: vec![String::new(), text.to_string(), "trace_id".to_string()],
+        link_table: vec![
+            ProfileLink::default(),
+            ProfileLink {
+                trace_id: text.to_string(),
+                span_id: text.to_string(),
+            },
+        ],
+        attribute_table: vec![ProfileKeyValueAndUnit {
+            key_strindex: 2,
+            value: Some(AnyValue::String(text.to_string())),
+            ..ProfileKeyValueAndUnit::default()
+        }],
+        ..ProfilesDictionary::default()
+    };
+    let of_a_type = |profile: OtlpProfile| OtlpProfile {
+        profile_id: text.to_string(),
+        sample_type: Some(ProfileValueType {
+            type_strindex: 1,
+            ..ProfileValueType::default()
+        }),
+        ..profile
+    };
+    let linked = of_a_type(OtlpProfile {
+        samples: vec![OtlpProfileSample {
+            link_index: 1,
+            ..OtlpProfileSample::default()
+        }],
+        ..OtlpProfile::default()
+    });
+    let labelled = of_a_type(OtlpProfile {
+        samples: vec![OtlpProfileSample {
+            attribute_indices: vec![0],
+            ..OtlpProfileSample::default()
+        }],
+        ..OtlpProfile::default()
+    });
+    for profile in [linked, labelled] {
+        let (row, samples, _) = profile_to_rows(&profile, &dict, None, None, &ctx);
+        texts.extend([
+            id("a profile", Some(row.profile_id)),
+            id("a profile's type", Some(row.profile_type)),
+            id("a profile's trace", row.trace_id),
+        ]);
+        for sample in samples {
+            texts.extend([
+                id("a sample's profile", Some(sample.profile_id)),
+                id("a sample's type", Some(sample.profile_type)),
+                id("a sample's trace", sample.trace_id),
+            ]);
+        }
+    }
+    texts
+}
+
+/// ClickHouse keeps the texts of a table's key as they are, in the memory of all who read it. So
+/// no sender says how long they are. A name or an id of up to 512 characters stays as it was sent.
+#[test]
+fn a_name_and_an_id_are_stored_up_to_512_characters_long() {
+    let long = "é".repeat(512);
+    for sent in [
+        "a".repeat(512),
+        long.clone(),
+        format!("{long}!"),
+        long.repeat(200),
+    ] {
+        let stored = key_texts_of_rows_with(&sent);
+        assert_eq!(stored.len(), 7 + 5 + 4 * 2 + 2 * 6, "{stored:?}");
+        let expected: String = sent.chars().take(512).collect();
+        for (of, text) in stored {
+            assert!(
+                text == expected,
+                "{of}: {} of {} characters",
+                text.chars().count(),
+                sent.chars().count()
+            );
+        }
+    }
+}
+
 #[test]
 fn encoders_write_what_decoders_read_back_for_the_rarer_fields() -> TestResult {
     let kv = |k: &str| KeyValue {

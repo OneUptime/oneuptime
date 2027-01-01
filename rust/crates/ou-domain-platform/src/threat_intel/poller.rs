@@ -47,6 +47,7 @@ use ou_security::log_parsers::js::js_date_parse;
 use ou_security_connectors::redaction::short_error_text;
 use ou_security_connectors::transport::GuardedTransport;
 use ou_security_connectors::ConnectorTransport;
+use ou_telemetry::kept_names::kept_name;
 use ou_workers::ExecutorDeps;
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
@@ -307,7 +308,7 @@ pub fn parse_stix_indicator(
     if object.get("type").and_then(Value::as_str) != Some("indicator") {
         return StixOutcome::NotIndicator;
     }
-    let stix_id = js_text(object.get("id")).trim().to_string();
+    let stix_id = kept_name(js_text(object.get("id")).trim()).to_string();
     let version = u64::try_from(
         stix_date(object.get("modified"))
             .or_else(|| stix_date(object.get("created")))
@@ -1342,6 +1343,29 @@ mod tests {
         assert_eq!(rows[0]["validUntil"], "2100-01-01 00:00:00.000000000");
         assert_eq!(rows[0]["validFrom"], "2026-12-01 00:00:00.000000000");
         assert_eq!(rows[0]["retentionDate"], "2100-01-02 00:00:00");
+        Ok(())
+    }
+
+    /// A feed's server says what its ids are. ClickHouse holds them in memory, as it does every
+    /// text that its table is ordered by.
+    #[test]
+    fn an_indicators_id_is_kept_up_to_512_characters_long() -> Result<(), String> {
+        for length in [512, 513, 1 << 20] {
+            let outcome = parse_stix_indicator(
+                &object(json!({
+                    "type": "indicator",
+                    "id": "i".repeat(length),
+                    "pattern": "[ipv4-addr:value = '198.51.100.7']",
+                })),
+                &context(),
+                now(),
+            );
+            let StixOutcome::Ingested { rows, stix_id, .. } = outcome else {
+                return Err(format!("{length}: not ingested"));
+            };
+            assert_eq!(stix_id.len(), 512, "{length}");
+            assert_eq!(rows[0]["stixId"], json!(stix_id), "{length}");
+        }
         Ok(())
     }
 
