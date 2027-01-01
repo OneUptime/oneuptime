@@ -21,7 +21,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - ./otel-collector-config.yaml:/etc/otelcol-contrib/config.yaml:ro
     # Uncomment (together with the syslog receivers and the logs pipeline
@@ -88,7 +88,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     # Uncomment (and set VCENTER_CA_FILE=/etc/oneuptime/vcenter-ca.pem) to
     # verify vCenter's certificate against its own CA (the VMCA root, from
     # https://<vcenter>/certs/download.zip) instead of skipping verification.

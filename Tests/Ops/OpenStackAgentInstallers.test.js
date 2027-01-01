@@ -3211,7 +3211,7 @@ describe("the compose file, for the installer", () => {
     expect(exporter.user).toBe("${OPENSTACK_EXPORTER_USER:-65532:65532}");
     expect(exporter.read_only).toBe(true);
     expect(exporter.cap_drop).toEqual(["ALL"]);
-    expect(exporter.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(exporter.security_opt).toEqual(["no-new-privileges=true"]);
     expect(exporter.volumes).toEqual([
       "./clouds.yaml:/etc/openstack/clouds.yaml:ro",
       "${OPENSTACK_CA_FILE:-/dev/null}:/etc/openstack/ca.pem:ro",

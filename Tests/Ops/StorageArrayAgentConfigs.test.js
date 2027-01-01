@@ -853,7 +853,7 @@ describe("agents/StorageArrayAgent/docker-compose.yml", () => {
       expect(service).not.toHaveProperty("environment");
       expect(service.read_only).toBe(true);
       expect(service.cap_drop).toEqual(["ALL"]);
-      expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+      expect(service.security_opt).toEqual(["no-new-privileges=true"]);
     },
   );
 
@@ -892,7 +892,7 @@ describe("agents/StorageArrayAgent/docker-compose.yml", () => {
     expect(service.read_only).toBe(true);
     expect(service.tmpfs).toEqual(["/tmp"]);
     expect(service.cap_drop).toEqual(["ALL"]);
-    expect(service.security_opt).toEqual(["no-new-privileges:true"]);
+    expect(service.security_opt).toEqual(["no-new-privileges=true"]);
   });
 
   test("names every shipped config where it explains the choice", () => {
