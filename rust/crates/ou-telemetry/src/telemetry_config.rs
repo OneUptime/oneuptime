@@ -30,6 +30,7 @@ use futures::future::{BoxFuture, FutureExt, Shared};
 use ou_cache::{CacheBackend, PubSubBackend};
 use ou_db_pg::written_rows::{RowsWritten, WrittenRowsListener};
 use ou_db_pg::{HookRegistryError, PgHookRegistry};
+use ou_runtime::requests::spawn;
 use parking_lot::Mutex;
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -655,8 +656,7 @@ impl ProjectSet {
             }
             if state.load.is_none() {
                 // Read again in the background; what was read is answered meanwhile.
-                let load = self.start(&mut state, None);
-                ou_runtime::requests::spawn(load);
+                drop(self.start(&mut state, None));
             }
         }
         Ok(cached.value)
@@ -712,6 +712,9 @@ impl ProjectSet {
             version,
             future: future.clone(),
         });
+        // To its end, also when whoever asked for it leaves: nobody else would move it on, and it
+        // would keep its connection to PostgreSQL.
+        spawn(future.clone());
         future
     }
 }
@@ -1051,6 +1054,8 @@ impl<T: Clone + Send + Sync + 'static> PipelineCache<T> {
                     future: future.clone(),
                 },
             );
+            // To its end, as in `ProjectSet::start`.
+            spawn(future.clone());
         }
         future
     }

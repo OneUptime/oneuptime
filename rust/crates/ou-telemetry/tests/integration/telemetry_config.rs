@@ -360,6 +360,7 @@ fn without_a_runtime_a_change_is_told_when_read_next() -> TestResult {
 struct Rows {
     projects: Mutex<HashSet<String>>,
     reads: AtomicUsize,
+    ended: AtomicUsize,
     fail: AtomicBool,
     hold: AtomicBool,
     held: Notify,
@@ -388,6 +389,7 @@ impl Rows {
                     rows.held.notify_one();
                     rows.let_go.notified().await;
                 }
+                rows.ended.fetch_add(1, Ordering::SeqCst);
                 if rows.fail.load(Ordering::SeqCst) {
                     return Err(ConfigReadError::Unreadable("Postgres is down".into()));
                 }
@@ -573,6 +575,32 @@ async fn reads_of_a_set_that_overlap_share_one_and_a_forgotten_one_stores_nothin
     Ok(())
 }
 
+/// Whoever asked for it may be gone before it ends: a sender that hung up, a limit that ran out.
+#[tokio::test]
+async fn a_read_of_a_set_whose_asker_left_still_ends() -> TestResult {
+    let clock = ManualClock::new();
+    let rows = Rows::with(&["p1"]);
+    let set = project_set(&rows, &clock);
+    for version in [Some("v1"), None] {
+        let reads = rows.reads();
+        rows.hold.store(true, Ordering::SeqCst);
+        let left = tokio::spawn({
+            let set = set.clone();
+            async move { set.get_if_read(version).await }
+        });
+        tokio::time::timeout(Duration::from_secs(5), rows.held.notified()).await?;
+        left.abort();
+        assert!(left.await.is_err_and(|left| left.is_cancelled()));
+        rows.let_go.notify_one();
+        eventually(|| rows.ended.load(Ordering::SeqCst) == reads + 1).await?;
+        // What it found is kept.
+        assert_eq!(as_set(set.get_if_read(version).await), Some(ids(&["p1"])));
+        assert_eq!(rows.reads(), reads + 1, "{version:?}");
+        set.forget();
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn configured_projects_say_which_projects_have_a_kind() -> TestResult {
     let valkey = TestValkey::new();
@@ -631,6 +659,7 @@ async fn configured_projects_say_which_projects_have_a_kind() -> TestResult {
 struct Loads {
     value: Mutex<Vec<String>>,
     loads: AtomicUsize,
+    ended: AtomicUsize,
     fail: AtomicBool,
     hold: AtomicBool,
     held: Notify,
@@ -662,6 +691,7 @@ impl Loads {
                     loads.held.notify_one();
                     loads.let_go.notified().await;
                 }
+                loads.ended.fetch_add(1, Ordering::SeqCst);
                 if loads.fail.load(Ordering::SeqCst) {
                     return Err(ConfigReadError::Unreadable("Postgres is down".into()));
                 }
@@ -966,6 +996,29 @@ async fn loads_that_overlap_share_one_read_begun_under_the_same_version() -> Tes
     loads.fail.store(false, Ordering::SeqCst);
     assert_eq!(get(&cache, "p1", &loads).await?, "c");
     assert_eq!(loads.loads(), 5);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_load_whose_asker_left_still_ends() -> TestResult {
+    let valkey = TestValkey::new();
+    let clock = ManualClock::new();
+    let versions = versions_on(&valkey, &clock);
+    let cache = cache_of(&versions, &clock, 1);
+    let loads = Loads::with("a");
+    loads.hold.store(true, Ordering::SeqCst);
+    let left = spawn_get(&cache, "p1", &loads);
+    tokio::time::timeout(Duration::from_secs(5), loads.held.notified()).await?;
+    left.abort();
+    assert!(left.await.is_err_and(|left| left.is_cancelled()));
+    loads.let_go.notify_one();
+    eventually(|| loads.ended.load(Ordering::SeqCst) == 1).await?;
+    // What it found is kept, and it gave up the one place there is for a load.
+    assert_eq!(get(&cache, "p1", &loads).await?, "a");
+    assert_eq!(loads.loads(), 1);
+    assert_eq!(get(&cache, "p2", &loads).await?, "a");
+    assert_eq!(get(&cache, "p2", &loads).await?, "a");
+    assert_eq!(loads.loads(), 2);
     Ok(())
 }
 

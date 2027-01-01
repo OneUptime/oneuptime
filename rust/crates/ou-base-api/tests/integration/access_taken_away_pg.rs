@@ -29,6 +29,7 @@ use ou_testkit::TestPgDatabase;
 use parking_lot::Mutex;
 use serde_json::json;
 use sqlx::pool::PoolConnection;
+use sqlx::postgres::{PgConnectOptions, PgPoolOptions};
 use sqlx::{PgPool, Postgres};
 use std::collections::BTreeSet;
 use std::error::Error;
@@ -926,6 +927,52 @@ async fn after_a_restore_every_server_asks_again() -> TestResult {
             listening.abort();
         }
     }
+    Ok(())
+}
+
+/// Whoever asks for a project may leave before it is read, with any id: each read still ends, and
+/// gives its connection to PostgreSQL back.
+#[tokio::test]
+async fn a_request_that_leaves_while_its_project_is_read_leaves_no_connection_taken() -> TestResult
+{
+    const CONNECTIONS: u32 = 2;
+    let (_db, pool) = ou_testkit::or_skip!(seeded().await?);
+    let few = PgPoolOptions::new()
+        .max_connections(CONNECTIONS)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_with(PgConnectOptions::clone(&pool.connect_options()))
+        .await?;
+    let server = PgAuthResolver::with_signing_key(few, settings(), SECRET.to_string())
+        .with_clock(FixedClock::at(NOW_MS));
+
+    let mut lock = pool.begin().await?;
+    sqlx::query(r#"LOCK TABLE "Project" IN ACCESS EXCLUSIVE MODE"#)
+        .execute(&mut *lock)
+        .await?;
+    for reads in 1..=i64::from(CONNECTIONS) {
+        let project_id = Uuid::new_v4().to_string();
+        let they_wait = async {
+            while sqlx::query_scalar::<_, i64>(
+                r#"SELECT count(*) FROM pg_locks WHERE NOT "granted"
+                   AND "relation" = '"Project"'::regclass"#,
+            )
+            .fetch_one(&pool)
+            .await?
+                < reads
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            Ok::<_, sqlx::Error>(())
+        };
+        tokio::select! {
+            found = server.get_project(&project_id) => {
+                return Err(format!("read through the lock: {found:?}").into());
+            }
+            waiting = they_wait => waiting?,
+        }
+    }
+    lock.rollback().await?;
+    acme(&server).await?;
     Ok(())
 }
 
