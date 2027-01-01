@@ -1,6 +1,7 @@
 //! TeamPermissionHooks and MonitorTemplateHooks.
 
 use super::*;
+use ou_db_pg::{unwrap_typed_wire_scalar, PermissionScope};
 use ou_model_hooks::monitor_steps;
 use ou_model_hooks::saved_monitor_steps::{
     complete_steps_of_new_template, complete_steps_of_templates,
@@ -194,6 +195,20 @@ pub(super) fn stored_labels(row: &PgRow) -> Vec<String> {
     labels_written(row.get("labels"))
 }
 
+/// The scope a row holds once a write of `scope` is stored: what it says, plain or as a typed
+/// value, and All, the column's default, for nothing. `unnamed` is the one of a row whose write
+/// does not name a scope.
+fn scope_written(
+    scope: Option<&Value>,
+    unnamed: Option<PermissionScope>,
+) -> Result<Option<PermissionScope>, DbError> {
+    let Some(scope) = scope else {
+        return Ok(unnamed);
+    };
+    let scope = unwrap_typed_wire_scalar(scope)?;
+    Ok(grant_ceiling::scope_of(Some(&scope)).or(Some(PermissionScope::All)))
+}
+
 pub(super) fn is_block_row(row: &PgRow) -> bool {
     row.get("isBlockPermission").and_then(Value::as_bool) == Some(true)
 }
@@ -375,7 +390,7 @@ impl ModelHooks for TeamPermissionHooks {
         grant_ceiling::assert_can_grant_team_permission(
             &props,
             &permission_text,
-            grant_ceiling::scope_of(create_by.data.get("scope")),
+            scope_written(create_by.data.get("scope"), Some(PermissionScope::All))?,
             &labels,
             None,
         )?;
@@ -522,16 +537,14 @@ impl ModelHooks for TeamPermissionHooks {
                 Some(labels @ Value::Array(_)) => labels_written(Some(labels)),
                 _ => stored_labels(row),
             };
-            let requested_scope = match data.get("scope") {
-                Some(scope @ Value::String(_)) => grant_ceiling::scope_of(Some(scope)),
-                _ => grant_ceiling::scope_of(row.get("scope")),
-            };
+            let stored_scope = grant_ceiling::scope_of(row.get("scope"));
+            let requested_scope = scope_written(data.get("scope"), stored_scope)?;
             // Retargeting or narrowing a block also removes its original restriction.
             if is_block_row(row) {
                 grant_ceiling::assert_can_grant_team_permission(
                     &props,
                     stored_permission,
-                    grant_ceiling::scope_of(row.get("scope")),
+                    stored_scope,
                     &stored_labels(row),
                     None,
                 )?;

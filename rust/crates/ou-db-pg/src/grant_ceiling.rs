@@ -660,14 +660,15 @@ pub fn scope_of(value: Option<&Value>) -> Option<PermissionScope> {
     scope_named(value.and_then(Value::as_str))
 }
 
-/// A scope by its name: `All`, `Owned`, `Labels`, or none.
+/// A scope by its name: `All`, `Owned`, `Labels`, or none. A name that is no scope, such as an
+/// empty text, is All, the column's default: that is what the members of a team with such a row
+/// hold.
 pub fn scope_named(name: Option<&str>) -> Option<PermissionScope> {
-    match name {
-        Some("Owned") => Some(PermissionScope::Owned),
-        Some("Labels") => Some(PermissionScope::Labels),
-        Some("All") => Some(PermissionScope::All),
-        _ => None,
-    }
+    name.map(|name| match name {
+        "Owned" => PermissionScope::Owned,
+        "Labels" => PermissionScope::Labels,
+        _ => PermissionScope::All,
+    })
 }
 
 /// The most rows one read takes (`LIMIT_MAX`).
@@ -2385,7 +2386,10 @@ mod tests {
             scope_of(Some(&json!("Labels"))),
             Some(PermissionScope::Labels)
         );
-        assert_eq!(scope_of(Some(&json!("Unknown"))), None);
+        // What the cached permissions of a team's members say of such a row.
+        for no_scope in ["", "Unknown"] {
+            assert_eq!(scope_of(Some(&json!(no_scope))), Some(PermissionScope::All));
+        }
         assert_eq!(scope_of(None), None);
         assert_eq!(object(json!("not-an-object")), Map::new());
         assert!(table("NonExistentTableForCeilingTest").is_err());

@@ -596,6 +596,109 @@ async fn a_team_is_given_only_what_its_giver_holds(world: &World) -> TestResult 
     Ok(())
 }
 
+/// A row whose scope is sent as nothing, or left out, holds every record, and one sent in a typed
+/// value what that says: somebody whose own access is limited to a label gives neither, whatever
+/// labels the row has.
+async fn a_permissions_scope_is_weighed_as_the_row_will_hold_it(world: &World) -> TestResult {
+    let on_l1 = labels(&[&world.l1]);
+    let target = team(world, "Responders", true, &[]).await?;
+    let limited_row = on_labels("ProjectAdmin", &[&world.l1]);
+    let limited = team(world, "One Label", true, std::slice::from_ref(&limited_row)).await?;
+    let viewers_row = on_labels("MonitorViewer", &[&world.l1]);
+    let editor = person(
+        world,
+        &[
+            allow("ProjectMember"),
+            allow("EditProjectTeamPermissions"),
+            limited_row,
+            viewers_row,
+        ],
+    )
+    .await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let held = |team: &str| {
+        sqlx::query_as::<_, (String, String)>(
+            r#"SELECT "permission", "scope" FROM "TeamPermission" WHERE "teamId" = $1::uuid
+               ORDER BY "permission""#,
+        )
+        .bind(team.to_string())
+        .fetch_all(&world.pool)
+    };
+    let give = |permission: &str, scope: Option<Value>| {
+        let mut row = json!({ "teamId": target, "permission": permission, "labels": on_l1 });
+        if let Some(scope) = scope {
+            row["scope"] = scope;
+        }
+        create(world, &editor, "team-permission", row)
+    };
+    let typed = |scope: &str| json!({ "_type": "Name", "value": scope });
+
+    for (permission, title, scope) in [
+        ("ProjectAdmin", "Project Admin", None),
+        ("ProjectAdmin", "Project Admin", Some(Value::Null)),
+        ("ProjectAdmin", "Project Admin", Some(json!(""))),
+        ("ProjectAdmin", "Project Admin", Some(typed("All"))),
+        ("ProjectAdmin", "Project Admin", Some(typed("Owned"))),
+        ("MonitorViewer", "Monitor Viewer", Some(typed("Owned"))),
+    ] {
+        let refused = give(permission, scope.clone()).await?;
+        assert_eq!(
+            (refused.status, refused.message()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                grant_refused(title).as_str()
+            ),
+            "{permission} {scope:?}: {}",
+            refused.body
+        );
+    }
+    assert!(held(&target).await?.is_empty());
+
+    // What they hold they give: the labels limit a Monitor Viewer whatever the scope.
+    for (permission, scope) in [
+        ("MonitorViewer", None),
+        ("ProjectAdmin", Some(typed("Labels"))),
+    ] {
+        let given = give(permission, scope).await?;
+        assert_eq!(given.status, StatusCode::OK, "{permission}: {}", given.body);
+    }
+    let row = |permission: &str, scope: &str| (permission.to_string(), scope.to_string());
+    assert_eq!(
+        held(&target).await?,
+        [row("MonitorViewer", "All"), row("ProjectAdmin", "Labels")]
+    );
+
+    // A row they could give is not made into one they could not.
+    let id: String =
+        sqlx::query_scalar(r#"SELECT "_id"::text FROM "TeamPermission" WHERE "teamId" = $1::uuid"#)
+            .bind(&limited)
+            .fetch_one(&world.pool)
+            .await?;
+    let uri = format!("/api/team-permission/{id}");
+    let change = |token: &str, scope: &Value| {
+        let (name, value) = signed_in(token);
+        let (uri, body) = (uri.clone(), json!({ "data": { "scope": scope } }));
+        async move { ask(world, Method::PUT, &uri, (name, &value), body).await }
+    };
+    for scope in [Value::Null, json!(""), typed("All"), typed("Owned")] {
+        let refused = change(&editor, &scope).await?;
+        assert_eq!(
+            (refused.status, refused.message()),
+            (
+                StatusCode::UNPROCESSABLE_ENTITY,
+                grant_refused("Project Admin").as_str()
+            ),
+            "{scope}: {}",
+            refused.body
+        );
+        assert_eq!(held(&limited).await?, [row("ProjectAdmin", "Labels")]);
+    }
+    let widened = change(&owner, &Value::Null).await?;
+    assert_eq!(widened.status, StatusCode::OK, "{}", widened.body);
+    assert_eq!(held(&limited).await?, [row("ProjectAdmin", "All")]);
+    Ok(())
+}
+
 async fn someone_joins_a_team_only_through_who_could_grant_its_rows(world: &World) -> TestResult {
     let owners = team(world, "Owners", false, &[allow("ProjectOwner")]).await?;
     let members = team(world, "Members", false, &[allow("ProjectMember")]).await?;
@@ -1103,6 +1206,7 @@ async fn a_team_and_its_members_are_handed_only_what_the_giver_holds_as_the_dash
         return Ok(());
     };
     a_team_is_given_only_what_its_giver_holds(&scene(&shared).await?).await?;
+    a_permissions_scope_is_weighed_as_the_row_will_hold_it(&scene(&shared).await?).await?;
     someone_joins_a_team_only_through_who_could_grant_its_rows(&scene(&shared).await?).await?;
     taking_someone_out_of_a_team_lifts_its_blocks_only_for_who_could_grant_them(
         &scene(&shared).await?,
@@ -1341,6 +1445,39 @@ async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(
     assert_eq!(removed.status, StatusCode::OK, "{}", removed.body);
     assert!(!team_exists(&no_delete_project).await?);
     assert_eq!(member_count(&no_delete_project).await?, 0);
+    Ok(())
+}
+
+/// A team's row whose scope is nothing holds every record, as one of the scope All does: nobody
+/// whose own access is limited to its labels adds somebody to that team.
+#[tokio::test]
+async fn nobody_is_added_to_a_team_whose_row_without_a_scope_holds_more_than_they_do() -> TestResult
+{
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    let world = &scene(&shared).await?;
+    let limited_row = on_labels("ProjectAdmin", &[&world.l1]);
+    let limited = team(world, "One Label", true, std::slice::from_ref(&limited_row)).await?;
+    let unscoped_row = Row {
+        scope: "",
+        ..limited_row.clone()
+    };
+    let unscoped = team(world, "No Scope", true, &[unscoped_row]).await?;
+    let inviter = person(world, &[allow("InviteProjectTeamMembers"), limited_row]).await?;
+    let (_, newcomer) = person_with_id(world, &[]).await?;
+    let add_to = |team: &str| {
+        let member = json!({ "teamId": team, "userId": newcomer });
+        create(world, &inviter, "team-member", member)
+    };
+    let refused = add_to(&unscoped).await?;
+    assert_refused(
+        &refused,
+        StatusCode::UNPROCESSABLE_ENTITY,
+        &grant_refused("Project Admin"),
+    );
+    let added = add_to(&limited).await?;
+    assert_eq!(added.status, StatusCode::OK, "{}", added.body);
     Ok(())
 }
 
