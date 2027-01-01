@@ -8,6 +8,7 @@ use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use http_body_util::BodyExt as _;
+use ou_ai::code_fix::pull_request_record::RUN_ENDED_TOO_LONG_AGO_MESSAGE;
 use ou_ai::store::{
     AiAgentRecord, AiPipelineStore, AiRunRecord, AiRunUpdate, CodeFixAgentSource,
     CodeFixExceptionDetails, CodeFixRepositoryRecord, InMemoryAiPipelinesStore, PgAiPipelinesStore,
@@ -3357,6 +3358,236 @@ async fn a_run_that_a_worker_does_not_hold_is_answered_as_a_missing_one() -> Tes
             assert_eq!(answer["message"], json!(words), "{route} {run_id}");
         }
     }
+    Ok(())
+}
+
+/// The work of a repository that picks a Runner in Code is that Runner's alone. Another worker of
+/// the project - an AI agent of somebody's own - is handed none of its fixes, and records no pull
+/// request in it on a run of theirs. In its run's own repository, and in one that picks no Runner,
+/// it records what it opened, at an address of the web - while the run is at work, and for a day
+/// after it ended.
+#[tokio::test]
+async fn pg_a_worker_takes_work_and_records_pull_requests_only_where_it_may_work() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "unit-test-encryption-secret-picked-runner";
+    let agent_key = "project-agent-key-0123456789abcdefghij";
+    let [project, agent, build_host] = [(); 3].map(|()| Uuid::new_v4());
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Acme', $1::text)"#,
+    )
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "AIAgent" ("_id", "version", "projectId", "name", "slug", "key", "aiAgentVersion")
+           VALUES ($1, 1, $2, 'mine', $1::text, $3, '1.0.0')"#,
+    )
+    .bind(agent)
+    .bind(project)
+    .bind(encrypt(agent_key, secret))
+    .execute(&pool)
+    .await?;
+    sqlx::query(
+        r#"INSERT INTO "Runner" ("_id", "version", "projectId", "name", "slug", "key")
+           VALUES ($1, 1, $2, 'build-host', $1::text, $1::text)"#,
+    )
+    .bind(build_host)
+    .bind(project)
+    .execute(&pool)
+    .await?;
+    let [infra, web, docs] = [(); 3].map(|()| Uuid::new_v4());
+    for (repository, name, runner) in [
+        (infra, "infra", Some(build_host)),
+        (web, "web", None),
+        (docs, "docs", None),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "CodeRepository" ("_id", "version", "projectId", "name", "slug",
+                   "repositoryHostedAt", "organizationName", "repositoryName", "mainBranchName",
+                   "runnerId")
+               VALUES ($1, 1, $2, $3, $1::text, 'Forgejo', 'acme', $3, 'main', $4)"#,
+        )
+        .bind(repository)
+        .bind(project)
+        .bind(name)
+        .bind(runner)
+        .execute(&pool)
+        .await?;
+    }
+    let [fix_of_infra, fix_of_web, fix_of_none] = [(); 3].map(|()| Uuid::new_v4());
+    for (run, repository, minutes) in [
+        (fix_of_infra, Some(infra), 3),
+        (fix_of_web, Some(web), 2),
+        (fix_of_none, None, 1),
+    ] {
+        sqlx::query(
+            r#"INSERT INTO "AIRun" ("_id", "version", "projectId", "runType", "status",
+                   "codeFixTaskType", "codeRepositoryId", "createdAt")
+               VALUES ($1, 1, $2, 'CodeFix', 'Queued', 'FixException', $3,
+                       now() - make_interval(mins => $4))"#,
+        )
+        .bind(run)
+        .bind(project)
+        .bind(repository)
+        .bind(minutes)
+        .execute(&pool)
+        .await?;
+    }
+    let store = PgAiPipelinesStore::new(pool.clone()).with_encryption_keys(secret, None);
+    let app = build_app_pipelines_router(Arc::new(AiState::over_store(
+        default_provider(),
+        Arc::new(RecordingLlm::default()),
+        Arc::new(store),
+    )));
+    let ask = async |route: &str, mut asked: Value| {
+        asked["aiAgentId"] = json!(agent);
+        asked["aiAgentKey"] = json!(agent_key);
+        post_json(&app, &format!("/api/{route}"), asked).await
+    };
+
+    let (_, pending) = ask("ai-agent-task/get-pending-task-count", json!({})).await?;
+    assert_eq!(pending["count"]["value"], json!(2), "{pending}");
+    for next in [json!(fix_of_web), json!(fix_of_none), Value::Null] {
+        let (status, taken) = ask("ai-agent-task/get-pending-task", json!({})).await?;
+        assert_eq!(status, StatusCode::OK, "{taken}");
+        assert_eq!(taken["task"]["_id"], next, "{taken}");
+    }
+
+    let page = |number: i64| format!("https://git.example.com/acme/web/pulls/{number}");
+    let opened = |run: Uuid, repository: Uuid, url: String, number: i64| {
+        json!({
+            "taskId": run, "codeRepositoryId": repository, "pullRequestUrl": url,
+            "pullRequestNumber": number, "title": "Merge me", "headRefName": "someones-branch",
+        })
+    };
+    let recorded = async || {
+        sqlx::query_as::<_, (Option<Uuid>, Option<i32>, Option<String>)>(
+            r#"SELECT "codeRepositoryId", "pullRequestNumber", "pullRequestUrl"
+               FROM "AIAgentTaskPullRequest" ORDER BY "pullRequestNumber""#,
+        )
+        .fetch_all(&pool)
+        .await
+    };
+    const RECORD: &str = "ai-agent-data/record-pull-request";
+    for run in [fix_of_web, fix_of_none] {
+        let (status, refused) = ask(RECORD, opened(run, infra, page(1), 1)).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{refused}");
+        assert_eq!(
+            refused["message"],
+            json!(ou_ai::store::CODE_REPOSITORY_RUNNER_TOKEN_REFUSAL)
+        );
+        for url in [
+            "javascript:alert(document.domain)",
+            " JavaScript:alert(1)//https://git.example.com/acme/web/pulls/2",
+            "data:text/html,<script>alert(1)</script>",
+            "ftp://git.example.com/acme/web/pulls/2",
+        ] {
+            let (status, refused) = ask(RECORD, opened(run, web, url.to_string(), 2)).await?;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {refused}");
+            assert_eq!(
+                refused["message"],
+                json!("pullRequestUrl must be an address that starts with http:// or https://")
+            );
+        }
+    }
+    assert_eq!(recorded().await?, []);
+
+    // One run may open pull requests in several repositories, and ask again about each.
+    let (_, first) = ask(RECORD, opened(fix_of_web, web, page(3), 3)).await?;
+    let (_, again) = ask(RECORD, opened(fix_of_web, web, page(3), 3)).await?;
+    assert!(first["pullRequestId"].is_string(), "{first}");
+    assert_eq!(again, first);
+    let (status, second) = ask(RECORD, opened(fix_of_web, docs, page(4), 4)).await?;
+    assert_eq!(status, StatusCode::OK, "{second}");
+    // One it opened before its run's own repository picked a Runner is that run's still, and one
+    // recorded elsewhere before is there when it asks again.
+    sqlx::query(r#"UPDATE "CodeRepository" SET "runnerId" = $1 WHERE "_id" = ANY($2)"#)
+        .bind(build_host)
+        .bind([web, docs].as_slice())
+        .execute(&pool)
+        .await?;
+    let (status, own) = ask(RECORD, opened(fix_of_web, web, page(5), 5)).await?;
+    assert_eq!(status, StatusCode::OK, "{own}");
+    let (_, again) = ask(RECORD, opened(fix_of_web, docs, page(4), 4)).await?;
+    assert_eq!(again, second);
+
+    // What a finished run says it could not record is held to the same, and never keeps the run
+    // from finishing.
+    let (status, finished) = ask(
+        "ai-agent-task/update-task-status",
+        json!({
+            "taskId": fix_of_web,
+            "status": "Completed",
+            "unrecordedPullRequests": [
+                opened(fix_of_web, infra, page(6), 6),
+                opened(fix_of_web, docs, page(7), 7),
+                opened(fix_of_web, web, "javascript:alert(1)".to_string(), 8),
+                opened(fix_of_web, web, page(9), 9),
+            ],
+        }),
+    )
+    .await?;
+    assert_eq!(status, StatusCode::OK, "{finished}");
+    let expected = [(web, 3), (docs, 4), (web, 5), (web, 9)]
+        .map(|(repository, number)| (Some(repository), Some(number), Some(page(number.into()))));
+    assert_eq!(recorded().await?, expected);
+    let runs: Vec<(Uuid, String, Option<Uuid>)> = sqlx::query_as(
+        r#"SELECT "_id", "status", "codeRepositoryId" FROM "AIRun" ORDER BY "createdAt""#,
+    )
+    .fetch_all(&pool)
+    .await?;
+    assert_eq!(
+        runs,
+        [
+            (fix_of_infra, "Queued".to_string(), Some(infra)),
+            (fix_of_web, "Completed".to_string(), Some(web)),
+            (fix_of_none, "Running".to_string(), None),
+        ]
+    );
+
+    // A day after the run ended the worker records nothing new on it, in any repository, and
+    // saying once more that the run is over gives it no other day. What it recorded is there.
+    let ended = async |hours: i32| {
+        sqlx::query(
+            r#"UPDATE "AIRun" SET "completedAt" = now() - make_interval(hours => $2)
+               WHERE "_id" = $1"#,
+        )
+        .bind(fix_of_web)
+        .bind(hours)
+        .execute(&pool)
+        .await
+    };
+    ended(23).await?;
+    let (status, late) = ask(RECORD, opened(fix_of_web, web, page(10), 10)).await?;
+    assert_eq!(status, StatusCode::OK, "{late}");
+    ended(25).await?;
+    sqlx::query(r#"UPDATE "CodeRepository" SET "runnerId" = NULL WHERE "_id" = $1"#)
+        .bind(docs)
+        .execute(&pool)
+        .await?;
+    let over = json!({
+        "taskId": fix_of_web,
+        "status": "Completed",
+        "unrecordedPullRequests": [opened(fix_of_web, web, page(11), 11)],
+    });
+    let (status, finished) = ask("ai-agent-task/update-task-status", over).await?;
+    assert_eq!(status, StatusCode::OK, "{finished}");
+    for repository in [web, docs] {
+        let (status, refused) = ask(RECORD, opened(fix_of_web, repository, page(11), 11)).await?;
+        assert_eq!(
+            (status, &refused["message"]),
+            (
+                StatusCode::BAD_REQUEST,
+                &json!(RUN_ENDED_TOO_LONG_AGO_MESSAGE)
+            )
+        );
+    }
+    for (number, answered) in [(3, &first), (5, &own), (10, &late)] {
+        let (_, again) = ask(RECORD, opened(fix_of_web, web, page(number), number)).await?;
+        assert_eq!(&again, answered);
+    }
+    let numbers: Vec<_> = recorded().await?.into_iter().map(|row| row.1).collect();
+    assert_eq!(numbers, [3, 4, 5, 9, 10].map(Some));
     Ok(())
 }
 

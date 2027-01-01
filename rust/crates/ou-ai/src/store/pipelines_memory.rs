@@ -1466,6 +1466,7 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
         &self,
         ai_run_id: &str,
         code_repository_id: &str,
+        pull_request_number: Option<i32>,
     ) -> Result<Option<PullRequestRecord>, DbError> {
         Ok(self
             .tables
@@ -1480,6 +1481,8 @@ impl AiPipelineStore for InMemoryAiPipelinesStore {
                         .code_repository_id
                         .as_deref()
                         .is_some_and(|repo| repo.eq_ignore_ascii_case(code_repository_id))
+                    && (pull_request_number.is_none()
+                        || pr.pull_request_number == pull_request_number)
             })
             .min_by_key(|pr| pr.created_at)
             .cloned())

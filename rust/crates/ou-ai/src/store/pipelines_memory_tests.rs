@@ -668,10 +668,10 @@ async fn in_memory_pipeline_store_covers_remediation_code_fix_prs_agents_insight
     let (_, inserted_new) = store.record_opened_pull_request(pr2).await?;
     assert!(inserted_new);
     assert_eq!(store.recorded_pull_requests().len(), 2);
-    assert!(store
-        .find_recorded_pull_request("cf-1", "repo-1")
-        .await?
-        .is_some());
+    for (number, is_recorded) in [(None, true), (Some(12), true), (Some(13), false)] {
+        let found = store.find_recorded_pull_request("cf-1", "repo-1", number);
+        assert_eq!(found.await?.is_some(), is_recorded, "{number:?}");
+    }
     assert_eq!(
         store
             .count_open_pull_requests_for_repo(Some("proj-1"), "acme", "api")

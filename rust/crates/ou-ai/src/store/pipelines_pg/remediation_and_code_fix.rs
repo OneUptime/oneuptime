@@ -1043,6 +1043,7 @@ impl PgAiPipelinesStore {
         &self,
         ai_run_id: &str,
         code_repository_id: &str,
+        pull_request_number: Option<i32>,
     ) -> Result<Option<PullRequestRecord>, DbError> {
         let (Some(run_id), Some(repository_id)) = (
             parse_lookup_uuid(ai_run_id),
@@ -1055,6 +1056,7 @@ impl PgAiPipelinesStore {
                FROM "AIAgentTaskPullRequest"
                WHERE "aiRunId" = $1
                  AND "codeRepositoryId" = $2
+                 AND ($3::integer IS NULL OR "pullRequestNumber" = $3)
                  AND "deletedAt" IS NULL
                ORDER BY "createdAt" ASC
                LIMIT 1"#
@@ -1062,6 +1064,7 @@ impl PgAiPipelinesStore {
         let row = sqlx::query(sqlx::AssertSqlSafe(sql.as_str()))
             .bind(run_id)
             .bind(repository_id)
+            .bind(pull_request_number)
             .fetch_optional(&self.pool)
             .await
             .map_err(failed("AIAgentTaskPullRequest"))?;

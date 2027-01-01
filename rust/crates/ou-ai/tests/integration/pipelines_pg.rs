@@ -1031,13 +1031,17 @@ async fn pg_code_fix_tasks_pull_requests_cap_and_agent_heartbeat() -> TestResult
     let (again, created_again) = store.record_opened_pull_request(opened(42)).await?;
     assert!(!created_again);
     assert_eq!(again.id, first.id);
-    assert_eq!(
-        store
-            .find_recorded_pull_request(&task2.id, &repo_id.to_string())
+    for (number, found) in [
+        (None, Some(&first.id)),
+        (Some(42), Some(&first.id)),
+        (Some(43), None),
+    ] {
+        let recorded = store
+            .find_recorded_pull_request(&task2.id, &repo_id.to_string(), number)
             .await?
-            .map(|pr| pr.id),
-        Some(first.id.clone())
-    );
+            .map(|pr| pr.id);
+        assert_eq!(recorded.as_ref(), found, "{number:?}");
+    }
     let rows: i64 =
         sqlx::query_scalar(r#"SELECT COUNT(*) FROM "AIAgentTaskPullRequest" WHERE "aiRunId" = $1"#)
             .bind(Uuid::parse_str(&task2.id)?)
