@@ -418,6 +418,7 @@ async fn scenario(service: &PgService, audit: &RecordingAuditEmitter) -> TestRes
     a_change_keeps_a_record_to_the_labels_of_what_it_follows(service).await?;
     the_ids_a_caller_reaches_are_those_their_list_finds(service).await?;
     a_row_of_a_list_is_moved_only_by_who_may_change_it(service, audit).await?;
+    who_changes_some_on_call_puts_only_that_in_order(service).await?;
     a_read_across_projects_keeps_to_what_each_project_lets_through(service).await?;
     a_managed_device_is_about_no_labelled_record(service).await
 }
@@ -1796,6 +1797,111 @@ async fn a_row_of_a_list_is_moved_only_by_who_may_change_it(
             ),
         ]
     );
+    Ok(())
+}
+
+/// The order on-call pages in - the escalation rules of a policy, the layers of a schedule - is
+/// changed by a member limited to a label, or to what they own, for the one policy and schedule
+/// they may change. A move of the rest went through for whoever read it. One limited to what
+/// they own in their reading too is not told which schedule a layer is of, and a move within
+/// theirs numbered the layers of every other schedule.
+async fn who_changes_some_on_call_puts_only_that_in_order(service: &PgService) -> TestResult {
+    let mut root = InteractionProps::root();
+    root.ignore_hooks = true;
+    let create = |name: &'static str, data: Value| {
+        let root = root.clone();
+        async move {
+            let created = service.create(table(name)?, row(data), &root, Vec::new());
+            Ok::<_, Box<dyn std::error::Error>>(created.await?)
+        }
+    };
+    for (parents, owners, key, rows, name) in [
+        (
+            "OnCallDutyPolicy",
+            "OnCallDutyPolicyOwnerTeam",
+            "onCallDutyPolicyId",
+            "OnCallDutyPolicyEscalationRule",
+            "escalation rule",
+        ),
+        (
+            "OnCallDutyPolicySchedule",
+            "OnCallDutyPolicyScheduleOwnerTeam",
+            "onCallDutyPolicyScheduleId",
+            "OnCallDutyPolicyScheduleLayer",
+            "on-call schedule layer",
+        ),
+    ] {
+        // Theirs carries the label and is their team's; the other is neither.
+        let [theirs, other] = [(); 2].map(|()| Uuid::new_v4().to_string());
+        let mut lists = Vec::new();
+        for (parent, label) in [(&theirs, PAYMENTS), (&other, SEARCH)] {
+            let data = json!({ "_id": parent, "projectId": PROJECT, "name": "Primary", "slug": parent, "labels": [label] });
+            create(parents, data).await?;
+            let list = [(); 3].map(|()| Uuid::new_v4());
+            for (id, order) in list.iter().zip(1..) {
+                let mut data =
+                    json!({ "_id": id, "projectId": PROJECT, "name": "Step", "order": order });
+                data[key] = json!(parent);
+                if rows == "OnCallDutyPolicyScheduleLayer" {
+                    data["startsAt"] = json!("2026-01-01T00:00:00.000Z");
+                    data["handOffTime"] = json!("2026-01-02T00:00:00.000Z");
+                }
+                create(rows, data).await?;
+            }
+            lists.push(list);
+        }
+        let owner = json!({ "projectId": PROJECT, key: theirs, "teamId": TEAM });
+        create(owners, owner).await?;
+        let [own, others] = lists[..] else {
+            return Err("two lists".into());
+        };
+        let rows = table(rows)?;
+        let orders = async |list: [Uuid; 3]| {
+            let mut orders = Vec::new();
+            for id in list {
+                let found = service.find_one_by_id(rows, id, None, &root).await?;
+                orders.push(found.and_then(|row| row.get("order").and_then(Value::as_i64)));
+            }
+            Ok::<_, DbError>(orders)
+        };
+
+        // A grant of what somebody owns leaves their reading of schedules as it is.
+        let schedules = rows.table_name == "OnCallDutyPolicyScheduleLayer";
+        let member = || grant("OnCallMember");
+        let owned = || member().with_scope(PermissionScope::Owned);
+        let on_the_label = || member().with_labels([PAYMENTS]);
+        for (held, reads_others) in [
+            (vec![grant("Viewer"), on_the_label()], true),
+            (vec![grant("Viewer"), owned()], true),
+            (vec![on_the_label()], false),
+            (vec![owned()], schedules),
+        ] {
+            let mover = reader(held.clone());
+            let refusal = match reads_others {
+                true => DbError::NotAuthorized(format!(
+                    "You do not have permission to update this {name}."
+                )),
+                false => DbError::NotFound(format!("{} not found.", rows.singular_name)),
+            };
+            let moved = |id: Uuid, place_of: Uuid| service.move_in_list(rows, id, place_of, &mover);
+            let refused = moved(others[2], others[0]).await;
+            assert_eq!(refused.err(), Some(refusal), "{held:?}");
+            // Nor is a place in the other list one of theirs.
+            let mixed = moved(own[2], others[0]).await;
+            assert!(matches!(mixed, Err(DbError::BadData(_))), "{held:?}");
+            assert_eq!(orders(own).await?, [Some(1), Some(2), Some(3)], "{held:?}");
+
+            let changed = moved(own[2], own[0]).await?.changed_rows.len();
+            assert_eq!(changed, 3, "{held:?}");
+            assert_eq!(orders(own).await?, [Some(2), Some(3), Some(1)], "{held:?}");
+            assert_eq!(
+                orders(others).await?,
+                [Some(1), Some(2), Some(3)],
+                "{held:?}"
+            );
+            moved(own[2], own[1]).await?;
+        }
+    }
     Ok(())
 }
 

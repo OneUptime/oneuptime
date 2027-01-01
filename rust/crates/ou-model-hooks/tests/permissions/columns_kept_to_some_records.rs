@@ -2,7 +2,8 @@
 //! takes email at, for a Viewer who may edit only some monitors - is left out of the others, and
 //! not read there another way (Node's `OwnedScopePermission.getColumnsKeptToOwners` and
 //! `AccessControlPermission.getColumnsKeptToLabels`): a filter on it matches only the records it
-//! is read on, a count by it counts only those, and the list is not put in its order. Each scene
+//! is read on, a count by it counts only those, and the list is not put in its order. One that is
+//! read by fewer people than the records, or by nobody, is asked about by nobody else. Each scene
 //! shows what is answered, and the same requests of somebody who reads the column everywhere.
 
 use crate::support::{Answer, Member, TestResult, World};
@@ -195,6 +196,237 @@ async fn a_column_read_only_on_owned_records_is_matched_and_ordered_on_no_other_
 
     let editor = world.member(&["Viewer", "EditProjectMonitor"]).await?;
     assert_read_on_every_monitor(&world, &editor).await
+}
+
+/// The keys of a monitor and a workflow: each is read only by who may change it, which is fewer
+/// people than read the records.
+const KEYS: [(&str, &str, &[&str]); 2] = [
+    (
+        "monitor",
+        "Monitor",
+        &[
+            "incomingRequestSecretKey",
+            "serverMonitorSecretKey",
+            "incomingEmailSecretKey",
+            ADDRESS,
+        ],
+    ),
+    (
+        "workflow",
+        "Workflow",
+        &["webhookSecretKey", "incomingEmailSecretKey"],
+    ),
+];
+
+/// Read All Operational Resources reads a record's keys no more than a Viewer does: it stands for
+/// the permissions that read all of a record, and a key keeps to fewer of them.
+#[tokio::test]
+async fn reading_all_operational_resources_reads_no_key_of_them() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let payments = world.label("payments").await?;
+    monitors(&world, payments).await?;
+    world
+        .row(
+            "Workflow",
+            json!({ "projectId": world.project, "name": "Deploy", "slug": "deploy" }),
+        )
+        .await?;
+    for (_, table, keys) in KEYS {
+        for key in keys.iter().filter(|key| **key != ADDRESS) {
+            let sql = format!(r#"UPDATE "{table}" SET "{key}" = 'the-' || "name" || '-key'"#);
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&world.pool)
+                .await?;
+        }
+    }
+
+    let reader = world.member(&["ReadAllOperationalResources"]).await?;
+    let admin = world.member(&["ProjectAdmin"]).await?;
+    for (path, _, keys) in KEYS {
+        let list = format!("{path}/get-list");
+        for key in keys {
+            let body = json!({ "query": {}, "select": { "name": true, *key: true } });
+            let refused = world
+                .ask(&reader, Method::POST, &list, body.clone())
+                .await?;
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            assert_eq!(refused.status, status, "{key}: {refused:?}");
+            // Asked for what it may read of them, it gets the rest of the records.
+            let what_it_may = format!("{list}?readableColumnsOnly=true");
+            let listed = world
+                .ask(&reader, Method::POST, &what_it_may, body.clone())
+                .await?;
+            assert_eq!(listed.status, StatusCode::OK, "{key}: {listed:?}");
+            let rows = listed.body["data"].as_array().ok_or("the records")?;
+            assert!(!rows.is_empty(), "{key}");
+            for row in rows {
+                assert!(row["name"].is_string(), "{key}: {row}");
+                assert!(row.get(*key).is_none_or(Value::is_null), "{key}: {row}");
+            }
+            let shown = world.ask(&admin, Method::POST, &list, body).await?;
+            assert!(!shown.body["data"][0][*key].is_null(), "{key}: {shown:?}");
+        }
+    }
+    let message = |does: &str| {
+        format!("You do not have permissions to {does} on - {ADDRESS}. You need one of these permissions: ")
+    };
+    for (query, sort, does) in [
+        (at("search-desk"), by_name(), "query"),
+        (json!({}), by_address(), "sort"),
+    ] {
+        let refused = world
+            .ask(
+                &reader,
+                Method::POST,
+                LIST,
+                json!({ "query": query, "select": { "name": true }, "sort": sort }),
+            )
+            .await?;
+        assert_eq!(refused.status, StatusCode::UNPROCESSABLE_ENTITY);
+        assert!(
+            refused.message().starts_with(&message(does)),
+            "{does}: {refused:?}"
+        );
+    }
+
+    // Who may also edit some monitors reads the keys of those, and of no others.
+    let editor = world.member(&["ReadAllOperationalResources"]).await?;
+    world
+        .grant_on_label(&editor, "EditProjectMonitor", payments)
+        .await?;
+    assert_read_on_payments_alone(
+        &world,
+        &editor,
+        "Your access lets you read the Incoming Email Custom Address only of the Monitors carrying some labels, so you cannot sort Monitors by it.",
+    )
+    .await
+}
+
+/// A column that nobody reads finds no record either, in any way of asking, whoever asks: counting
+/// the variables whose secret value starts with a letter said whether it does, and letter by letter
+/// what it is.
+#[tokio::test]
+async fn a_column_nobody_reads_finds_and_orders_no_record() -> TestResult {
+    let Some(world) = World::new().await? else {
+        return Ok(());
+    };
+    let project = world.project;
+    let workflow = world
+        .row(
+            "Workflow",
+            json!({ "projectId": project, "name": "Deploy", "slug": "deploy" }),
+        )
+        .await?;
+    world
+        .row(
+            "WorkflowVariable",
+            json!({
+                "projectId": project, "workflowId": workflow, "name": "DEPLOY_TOKEN",
+                "content": "aB3-token", "isSecret": true,
+            }),
+        )
+        .await?;
+    let page = world
+        .row(
+            "StatusPage",
+            json!({ "projectId": project, "name": "Status", "slug": "status" }),
+        )
+        .await?;
+    let domain = world
+        .row(
+            "Domain",
+            json!({
+                "projectId": project, "domain": "example.com", "slug": "example-com",
+                "domainVerificationText": "verify-me",
+            }),
+        )
+        .await?;
+    world
+        .row(
+            "StatusPageDomain",
+            json!({
+                "projectId": project, "statusPageId": page, "domainId": domain,
+                "subdomain": "status", "fullDomain": "status.example.com",
+                "cnameVerificationToken": "aB3-token",
+            }),
+        )
+        .await?;
+
+    let viewer = world.member(&["Viewer"]).await?;
+    let owner = world.member(&["ProjectOwner"]).await?;
+    // Nobody is named as a reader of either: what a custom domain is proved with is marked as no
+    // secret, and the value of a variable is one.
+    for (path, column) in [
+        ("status-page-domain", "cnameVerificationToken"),
+        ("workflow-variable", "content"),
+    ] {
+        let like = |kind: &str| json!({ "_type": kind, "value": "aB3" });
+        let queries = [
+            json!({ column: "aB3-token" }),
+            json!({ column: like("StartsWith") }),
+            json!({ column: like("Search") }),
+            json!({ column: like("GreaterThanOrEqual") }),
+            json!({ column: { "_type": "NotNull" } }),
+            json!({ "anywhere": { "_type": "MultiSearch", "value": "aB3", "fields": [column] } }),
+            json!({ "either": {
+                "_type": "FilterGroups", "match": "AnyOf", "groups": [{ column: like("StartsWith") }],
+            } }),
+        ];
+        for who in [&viewer, &owner] {
+            let asks = async |route: &str, body: Value| {
+                world
+                    .ask(who, Method::POST, &format!("{path}/{route}"), body)
+                    .await
+            };
+            let all = asks("count", json!({ "query": {} })).await?;
+            assert_eq!(all.body["count"], 1, "{path}: {all:?}");
+            for query in &queries {
+                for route in ["count", "get-list"] {
+                    let refused = asks(route, json!({ "query": query })).await?;
+                    assert_refused(
+                        &refused,
+                        &format!("You do not have permissions to query on - {column}. No permission allows it: the column cannot be filtered on through the API."),
+                    );
+                }
+            }
+            let ordered = json!({ "query": {}, "sort": { column: "ASC" } });
+            let refused = asks("get-list", ordered).await?;
+            assert_refused(
+                &refused,
+                &format!("You do not have permissions to sort on - {column}. No permission allows it: a list cannot be sorted by the column through the API."),
+            );
+            let grouped = json!({ "query": {}, "groupBy": [column] });
+            let refused = asks("count-by-group", grouped).await?;
+            assert_refused(
+                &refused,
+                &format!("You do not have permissions to select on - {column}. No permission allows it: the column is not readable through the API."),
+            );
+        }
+    }
+
+    // Nor through a relation: a list of a team's members told who runs the whole server.
+    for who in [&viewer, &owner] {
+        for of_person in [
+            json!({ "isMasterAdmin": false }),
+            json!({ "passwordSalt": { "_type": "IsNull" } }),
+        ] {
+            let body = json!({ "query": { "user": of_person } });
+            let refused = world
+                .ask(who, Method::POST, "team-member/count", body)
+                .await?;
+            let status = StatusCode::UNPROCESSABLE_ENTITY;
+            assert_eq!(refused.status, status, "{of_person}: {refused:?}");
+        }
+        let body = json!({ "query": {}, "sort": { "user": { "isMasterAdmin": "ASC" } } });
+        let refused = world
+            .ask(who, Method::POST, "team-member/get-list", body)
+            .await?;
+        let status = StatusCode::UNPROCESSABLE_ENTITY;
+        assert_eq!(refused.status, status, "{refused:?}");
+    }
+    Ok(())
 }
 
 /// The versions `who` counts the probes by, each with its count.

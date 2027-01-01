@@ -1680,6 +1680,71 @@ async fn runbook_execution_and_runner_job_privacy_and_pending_hints() -> TestRes
         assert_eq!(counted.count, sees as u64);
     }
 
+    // A job its reader may not see is found by no way of writing its ID, nor once the run, the
+    // private incident or the chat it belongs to is deleted. A chat's job is its own person's: a
+    // Project Owner, who reads the private incident's, does not read it either.
+    let found = async |reader: &InteractionProps, id: Value| -> Result<(usize, u64), DbError> {
+        let job = row(json!({ "projectId": h.project_id.to_string(), "_id": id }));
+        let select = row(json!({ "_id": true }));
+        let read = h
+            .service
+            .find_by(
+                job_tbl,
+                job.clone(),
+                Some(&select),
+                None,
+                0,
+                50,
+                reader,
+                false,
+            )
+            .await?;
+        let counted = h.service.count_by(job_tbl, job, None, reader, false);
+        Ok((read.rows.len(), counted.await?.count))
+    };
+    let owner = owner_props(&h);
+    let hidden = [
+        (&bob_member, &job_priv_id),
+        (&alice_member, &job_chat_id),
+        (&owner, &job_chat_id),
+    ];
+    let shown = [
+        (&alice_member, &job_priv_id),
+        (&bob_member, &job_chat_id),
+        (&owner, &job_priv_id),
+    ];
+    for (jobs, finds) in [(hidden, (0, 0)), (shown, (1, 1))] {
+        for (reader, id) in jobs {
+            let uuid = Uuid::parse_str(id)?;
+            let object = json!({ "_type": "ObjectID", "value": id });
+            for written in [
+                json!(uuid.simple().to_string()),
+                json!(uuid.braced().to_string()),
+                json!(uuid.urn().to_string()),
+                json!(format!(" {} ", id.to_uppercase())),
+                object.clone(),
+                json!({ "_type": "Includes", "value": [object] }),
+                json!({ "_type": "Includes", "value": [uuid.simple().to_string()] }),
+            ] {
+                assert_eq!(found(reader, written.clone()).await?, finds, "{written}");
+            }
+        }
+    }
+    for (table, id) in [
+        ("Incident", priv_inc_id),
+        ("RunbookExecution", exec_id),
+        ("AIRun", ai_run_id),
+    ] {
+        let delete = format!(r#"UPDATE "{table}" SET "deletedAt" = now() WHERE "_id" = $1"#);
+        sqlx::query(sqlx::AssertSqlSafe(delete))
+            .bind(id)
+            .execute(&pool)
+            .await?;
+        for (reader, id) in hidden {
+            assert_eq!(found(reader, json!(id)).await?, (0, 0), "{table} deleted");
+        }
+    }
+
     Ok(())
 }
 
