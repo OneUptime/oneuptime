@@ -1192,12 +1192,14 @@ impl std::fmt::Debug for ClickHouseCatalog {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::http::MAX_PROVIDER_MESSAGE_LENGTH;
     use ou_http_kit::AllowlistEntry;
     use ou_security_connectors::testing::{answer, timed_out, with_header, FakeApi};
     use ou_security_connectors::transport::{GuardedTransport, HttpResponse};
     use ou_testkit::{or_skip, run_detached, unique_name, ClickHouseServer};
     use serde_json::json;
     use std::collections::BTreeMap;
+    use std::time::Instant;
 
     #[test]
     fn parses_clickhouse_connections_and_rejects_native_ports() {
@@ -1474,6 +1476,37 @@ mod tests {
             );
             Box::new(cat).close().await;
         }
+    }
+
+    /// The page that a server answers with is read in a time that follows its size, whatever is in
+    /// it, and what it says is shown.
+    #[tokio::test]
+    async fn an_error_page_is_read_as_fast_whatever_is_in_it() -> Result<(), String> {
+        for (part, parts, is_shown) in [
+            ("<", 32 * 1024, true),
+            ("<style>", 16 * 1024, false),
+            ("eyJ", 32 * 1024, true),
+        ] {
+            let text = format!("Down for an hour {}", part.repeat(parts));
+            let page = format!("<html><p>{text}");
+            let server =
+                FakeApi::new(move |_, _| Ok(HttpResponse::new(404, page.clone(), BTreeMap::new())));
+            let asked = Instant::now();
+            let opened = ClickHouseCatalog::open("http://default:@ch.internal:8123", server).await;
+            let took = asked.elapsed();
+            let error = opened.err().ok_or("it was opened")?;
+            let said: String = if is_shown {
+                text.chars().take(MAX_PROVIDER_MESSAGE_LENGTH).collect()
+            } else {
+                "Down for an hour".to_string()
+            };
+            assert_eq!(
+                error.message,
+                format!("ClickHouse answered 404 while checking the connection: {said}.")
+            );
+            assert!(took < Duration::from_secs(3), "{part}: {took:?}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
