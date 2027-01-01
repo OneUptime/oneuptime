@@ -291,7 +291,7 @@ async fn uploaded_certificates(
                 tracing::error!(
                     service = LOG_SERVICE,
                     domain = %domain,
-                    "Not sending the uploaded certificate of the {} domain {domain} to the ingress: its certificate or key is missing.",
+                    "Not sending the uploaded certificate of the {} domain {domain} to the ingress: its certificate or private key could not be read. Check that ENCRYPTION_SECRET is the one it was stored with.",
                     kind.words()
                 );
                 continue;
