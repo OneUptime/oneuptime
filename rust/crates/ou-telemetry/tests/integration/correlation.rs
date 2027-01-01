@@ -756,6 +756,56 @@ fn resolvers_keep_resolving_once_their_memo_is_full() {
     assert_eq!(db.resolve_key(&attrs(&[("db.system", "postgresql")])), None);
 }
 
+/// Each row has a copy of the names in its resource's attributes, and is let go once it is stored.
+/// What is remembered of the rows lasts as long as their request: it is little, also when the
+/// names are long. Their keys are the same.
+#[cfg(target_os = "linux")]
+#[test]
+fn long_names_are_not_remembered_for_each_row() -> TestResult {
+    let long = "n".repeat(256 * 1024);
+    let mut db = DatabaseCallEntityKeys::new("proj-1");
+    let mut mq = MessagingEntityKeys::new("proj-1");
+    let mut os = OpenStackTraceEntityKeys::new("proj-1");
+    ou_testkit::forget_most_memory()?;
+    let before = ou_testkit::most_memory_kb()?;
+    for i in 0..150 {
+        let host = format!("db-{i}.example.com");
+        let key = db.resolve_key(&attrs(&[
+            ("db.system", "postgresql"),
+            ("server.address", &host),
+            ("resource.host.name", &long),
+        ]));
+        let expected = key_for_database_endpoint("proj-1", &host, Some(5432), None);
+        assert_eq!(key, Some(expected));
+
+        let group = format!("{long}-{i}");
+        let sent = attrs(&[
+            ("messaging.system", "kafka"),
+            ("messaging.destination.name", "orders"),
+            ("messaging.consumer.group.name", &group),
+        ]);
+        let expected = Some(key_for_message_queue("proj-1", "kafka", "orders", None));
+        assert_eq!(mq.span_key(&sent, Some("SPAN_KIND_PRODUCER")), expected);
+        let of_metric = mq.metric_key("messaging.client.sent.messages", &sent);
+        assert_eq!(of_metric, expected);
+
+        let (instance, volume) = (format!("vm-{i}"), format!("disk-{i}"));
+        let of_a_cloud = attrs(&[
+            ("resource.openstack.cloud.name", &long),
+            ("openstack.instance_id", &instance),
+            ("openstack.volume_id", &volume),
+        ]);
+        let mut span = blank_span("SPAN_KIND_CLIENT", of_a_cloud);
+        assert_eq!(os.append_to_span(&mut span), 2);
+        let expected = [("Instance", instance), ("Volume", volume)]
+            .map(|(kind, id)| key_for_openstack_resource("proj-1", &long, kind, &id));
+        assert_eq!(span.entity_keys, expected);
+    }
+    let more = ou_testkit::most_memory_kb()? - before;
+    assert!(more < 32 * 1024, "{more} kB");
+    Ok(())
+}
+
 #[test]
 fn messaging_systems_take_nodes_canonical_names() {
     // MessagingSystem.ts: an alias maps to its descriptor's system - "aws.sns" with a dot,

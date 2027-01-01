@@ -28,7 +28,7 @@ pub(super) trait SignalRequest: OfResources {
     }
 
     /// What its rows come to, for a log that holds `max_log_bytes`.
-    fn bytes_of_rows(&self, max_log_bytes: usize) -> Result<usize, UnpackedTooLarge>;
+    fn bytes_of_rows(&self, max_log_bytes: usize) -> Result<RowsBytes, UnpackedTooLarge>;
 }
 
 macro_rules! signal_requests {
@@ -52,7 +52,7 @@ macro_rules! signal_requests {
                 $repaired(request)
             })?
 
-            fn bytes_of_rows(&self, max_log_bytes: usize) -> Result<usize, UnpackedTooLarge> {
+            fn bytes_of_rows(&self, max_log_bytes: usize) -> Result<RowsBytes, UnpackedTooLarge> {
                 $bytes_of_rows(self, max_log_bytes)
             }
         }
@@ -74,7 +74,7 @@ signal_requests! {
 pub(super) struct WholeRequest<'a, Request: Clone> {
     request: Cow<'a, Request>,
     /// About what its rows come to.
-    pub(super) bytes_of_rows: Result<usize, UnpackedTooLarge>,
+    pub(super) bytes_of_rows: Result<RowsBytes, UnpackedTooLarge>,
     /// How long it was, decompressed.
     bytes: usize,
 }
@@ -191,9 +191,12 @@ mod tests {
             request
         }
 
-        fn bytes_of_rows(&self, max_log_bytes: usize) -> Result<usize, UnpackedTooLarge> {
+        fn bytes_of_rows(&self, max_log_bytes: usize) -> Result<RowsBytes, UnpackedTooLarge> {
             doing("count its rows");
-            Ok(max_log_bytes)
+            Ok(RowsBytes {
+                all: max_log_bytes,
+                largest: 1,
+            })
         }
     }
 
@@ -228,7 +231,8 @@ mod tests {
             };
             let key = sent_with(0);
             let request: WholeRequest<'_, Slow> = WholeRequest::read(read(true), &key, 7).await?;
-            assert_eq!(request.bytes_of_rows, Ok(7));
+            let counted = RowsBytes { all: 7, largest: 1 };
+            assert_eq!(request.bytes_of_rows, Ok(counted));
             assert_eq!(
                 done(),
                 [
@@ -271,7 +275,7 @@ mod tests {
         let lent = Sent::Read(Cow::Borrowed(&logs));
         let request = WholeRequest::read(lent, &sent_with(BYTES_IN_PLACE + 1), 1_000).await?;
         assert!(matches!(request.request, Cow::Borrowed(_)));
-        assert_eq!(request.bytes_of_rows, Ok(0));
+        assert_eq!(request.bytes_of_rows, Ok(RowsBytes::default()));
         request.let_go().await;
         assert_eq!(logs, OtlpLogsRequest::default());
         Ok(())

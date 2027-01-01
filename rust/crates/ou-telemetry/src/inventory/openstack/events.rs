@@ -21,6 +21,7 @@ use super::notifications::{
     PROBE_ACTION_MESSAGE_PREFIX,
 };
 use super::short_host_name;
+use crate::kept_names::kept_name;
 use crate::otlp_codec::TABLE_CHANGE_EVENT_V1;
 use crate::server_cache::server_cache;
 use crate::wal_writer::WalBatchWriter;
@@ -136,10 +137,15 @@ pub struct BufferEntry {
     pub events: Vec<RecordedEvent>,
 }
 
+/// The most events that are kept of a batch, for all of its clouds. A collector sends some 8,000
+/// records at once. The logs that the others came in are stored all the same.
+const MAX_EVENTS: usize = 10_000;
+
 /// The events of one batch, by the id of the cloud they are of.
 #[derive(Debug, Clone, Default)]
 pub struct EventBuffer {
     clouds: BTreeMap<String, BufferEntry>,
+    events: usize,
 }
 
 impl EventBuffer {
@@ -158,7 +164,14 @@ impl EventBuffer {
         event: OpenStackEvent,
         at: DateTime<Utc>,
     ) {
-        let text = |key: &str| attributes.get(key).cloned().unwrap_or_default();
+        if self.events == MAX_EVENTS {
+            return;
+        }
+        self.events += 1;
+        let text = |key: &str| {
+            let text = attributes.get(key).map_or("", |text| kept_name(text));
+            text.to_string()
+        };
         let entry = self
             .clouds
             .entry(cloud_id.to_string())

@@ -663,7 +663,7 @@ async fn read_firehose_delivery(
 /// Notes that a stream sent more at once than is accepted. One that there was only no room for
 /// just now did nothing wrong.
 fn note_too_large(state: &TelemetryState, conn: &CloudStreamConnection, refusal: UnpackedTooLarge) {
-    if matches!(refusal, UnpackedTooLarge::Always { .. }) {
+    if !matches!(refusal, UnpackedTooLarge::Now(_)) {
         state
             .key_store
             .note_cloud_stream_refusal(&conn.connection_id, CloudStreamRefusalReason::TooLarge);

@@ -7,6 +7,9 @@
 //! `LocalDiskWal` before asynchronously draining and compacting them into
 //! ClickHouse.
 
+use crate::decode_budget::{
+    DecodeByteLease, TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
+};
 use crate::valkey_gates::{is_retryable_clickhouse_insert_error, TelemetryInsertBackpressure};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
@@ -57,7 +60,8 @@ pub struct WalBatcherConfig {
     pub max_batch_bytes: usize,
     /// Periodic flush interval from memory to WAL (and WAL to ClickHouse).
     pub flush_interval: Duration,
-    /// Hard ceiling on total buffered in-memory bytes across all tables.
+    /// Hard ceiling on total buffered in-memory bytes across all tables, and on the rows that
+    /// requests have beside them until the log takes them.
     pub max_in_memory_bytes: usize,
     /// HTTP status code surfaced on memory or WAL backpressure (`429` or `503`).
     pub backpressure_status: u16,
@@ -279,6 +283,8 @@ pub struct WalPressureSnapshot {
 /// Memory-bounded, per-table NDJSON batching writer backed by `LocalDiskWal`
 /// and `ClickHouseClient`.
 pub struct WalBatchWriter {
+    /// The room for the rows of the requests that are being stored.
+    room: TelemetryDecodeByteBudget,
     config: WalBatcherConfig,
     wal: Arc<LocalDiskWal>,
     state: Mutex<BatcherState>,
@@ -409,6 +415,7 @@ impl WalBatchWriter {
     /// Creates a `WalBatchWriter` over a log that is open.
     pub fn with_wal(config: WalBatcherConfig, wal: LocalDiskWal) -> Self {
         Self {
+            room: TelemetryDecodeByteBudget::new(config.max_in_memory_bytes),
             config,
             wal: Arc::new(wal),
             state: Mutex::new(BatcherState {
@@ -477,6 +484,37 @@ impl WalBatchWriter {
     /// The most bytes the log takes on the disk: it holds at least as many bytes of rows.
     pub(crate) fn max_disk_bytes(&self) -> usize {
         usize::try_from(self.wal.max_total_bytes()).unwrap_or(usize::MAX)
+    }
+
+    /// Waits until there is room in memory for `bytes` of the rows of a request of `project_id`,
+    /// beside those of the other requests. One that takes more than the requests of a project may
+    /// has as much as they may. One with a very large record waits only for what is free beside a
+    /// project that has all it may, as whoever comes after it waits behind it, and has the rest
+    /// beyond the limit.
+    pub(crate) async fn room_for_rows(
+        &self,
+        project_id: &str,
+        bytes: usize,
+    ) -> Result<DecodeByteLease, WalWriterError> {
+        let bytes = bytes.min(self.room.part());
+        let first = bytes.min(self.room.beside_a_part());
+        let timeout = Some(DEFAULT_DECODE_BUDGET_TIMEOUT);
+        let refusal = match self.room.acquire_of(Some(project_id), first, timeout).await {
+            Ok(mut room) => {
+                // It does not count for more where all would come to twice the limit.
+                let _ = room.grow(bytes);
+                return Ok(room);
+            }
+            Err(refusal) => refusal,
+        };
+        // ClickHouse is not marked as pushing back: it may be the project's own requests, or a few
+        // large ones, that take the room while their rows are made.
+        self.backpressure_rejections_total
+            .fetch_add(1, Ordering::Relaxed);
+        Err(WalWriterError::Backpressure {
+            status_code: self.config.backpressure_status,
+            message: refusal.to_string(),
+        })
     }
 
     /// Refuses a request while there is no room for it: for its first `part` in memory, for the
@@ -1505,6 +1543,40 @@ mod tests {
     use std::sync::atomic::AtomicBool;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     use tokio::net::TcpListener;
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rows_of_a_request_wait_for_those_of_others(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let mut config = WalBatcherConfig::new(WalConfig::new(dir.path().to_path_buf()));
+        config.max_in_memory_bytes = 1_000;
+        let cache = Arc::new(LocalCacheBackend::new(8));
+        let pressure = Arc::new(TelemetryInsertBackpressure::new(cache));
+        let writer = WalBatchWriter::open(config)?.with_backpressure(Arc::clone(&pressure));
+        // What one project may have, and what another needs for a very large record.
+        let of_a_shop = writer.room_for_rows("shop", 5_000).await?;
+        assert_eq!(of_a_shop.bytes(), 750);
+        let of_a_bank = writer.room_for_rows("bank", 600).await?;
+        assert_eq!(of_a_bank.bytes(), 600);
+        for project in ["shop", "bank"] {
+            let Err(WalWriterError::Backpressure {
+                status_code,
+                message,
+            }) = writer.room_for_rows(project, 1).await
+            else {
+                return Err(format!("there was room for {project}").into());
+            };
+            assert_eq!(status_code, 503);
+            assert!(message.contains("again in a few seconds"), "{message}");
+        }
+        assert_eq!(writer.stats().backpressure_rejections_total, 2);
+        // ClickHouse has nothing to do with it.
+        assert!(!pressure.is_active().await);
+        drop(of_a_shop);
+        assert_eq!(writer.room_for_rows("shop", 750).await?.bytes(), 750);
+        drop(of_a_bank);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn non_durable_batching_backpressure_and_background_flusher_lifecycle(

@@ -245,7 +245,7 @@ impl OtlpIngestService {
         now: DateTime<Utc>,
     ) -> Result<(), IngestProcessError> {
         let row = build_change_event_db_row(change, project_id, entity, retention_days, None, now);
-        let mut rows = RequestRows::new(self, project_id, now, 0);
+        let mut rows = RequestRows::few(self, project_id, now);
         rows.add(TABLE_CHANGE_EVENT_V1, &row)?;
         rows.finish(&ScrubSidecars::default()).await
     }
@@ -377,7 +377,7 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows = RequestRows::of_request(self, project_id, now, req.bytes_of_rows?).await?;
 
         // Fail-closed: load scrub rules BEFORE accepting any log rows.
         let scrub_rules =
@@ -593,9 +593,11 @@ impl OtlpIngestService {
                             rows.add_exception(exc, fps, stored_only, log_bytes(shared, rec));
                         }
                     }
+                    drop(pre_scrub);
                     meter.record_row(metered, None, &row);
                     stats.accepted_rows += 1;
                     rows.add(TABLE_LOG_V3, &row)?;
+                    drop(row);
                     rows.store_part().await?;
                 }
             }
@@ -677,7 +679,7 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows = RequestRows::of_request(self, project_id, now, req.bytes_of_rows?).await?;
 
         // Fail-closed: load trace scrub rules BEFORE accepting any spans.
         let scrub_rules =
@@ -795,20 +797,23 @@ impl OtlpIngestService {
                         now,
                         row_retention,
                     );
-                    // The span and its exceptions each have a copy of its attributes.
                     let reported = pre_scrub_events
                         .iter()
                         .filter(|e| is_reported_exception_event(e));
-                    let exception_bytes = span_bytes(shared, sp) / (1 + reported.count());
+                    let bytes = span_bytes(shared, sp);
+                    let exception_bytes = (bytes.all - bytes.largest) / reported.count().max(1);
                     for (exc, fps) in exceptions {
                         meter.record_row(metered, None, &exc);
                         stats.exception_rows += 1;
                         rows.add_exception(exc, fps, Vec::new(), exception_bytes);
+                        rows.store_part().await?;
                         rows.next_record().await;
                     }
+                    drop(pre_scrub_events);
                     meter.record_row(metered, None, &row);
                     stats.accepted_rows += 1;
                     rows.add(TABLE_SPAN_V3, &row)?;
+                    drop(row);
                     rows.store_part().await?;
                 }
             }
@@ -1032,7 +1037,7 @@ impl OtlpIngestService {
         let now = Utc::now();
         let heartbeat_arrival = batch_arrival_time(received_at, now);
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows = RequestRows::of_request(self, project_id, now, req.bytes_of_rows?).await?;
 
         let mut db_keys = DatabaseCallEntityKeys::new(project_id);
         let mut msg_keys = MessagingEntityKeys::new(project_id);
@@ -1271,6 +1276,7 @@ impl OtlpIngestService {
                         meter.record_row(metered, Some(&row.name), &row);
                         stats.accepted_rows += 1;
                         rows.add(TABLE_METRIC_V3, &row)?;
+                        drop(row);
                         rows.store_part().await?;
                     }
                 }
@@ -1369,7 +1375,7 @@ impl OtlpIngestService {
             return;
         }
         let stored: Result<(), IngestProcessError> = async {
-            let mut rows = RequestRows::new(self, project_id, Utc::now(), 0);
+            let mut rows = RequestRows::few(self, project_id, Utc::now());
             for row in &points {
                 rows.add(TABLE_METRIC_V3, row)?;
             }
@@ -1432,7 +1438,7 @@ impl OtlpIngestService {
             .await?;
         let now = Utc::now();
         let mut stats = IngestResultStats::default();
-        let mut rows = RequestRows::new(self, project_id, now, req.bytes_of_rows?);
+        let mut rows = RequestRows::of_request(self, project_id, now, req.bytes_of_rows?).await?;
         let stored_stacks = &self.service_resolver.stored_stacks;
         let mut stacks = stored_stacks.of_request();
 

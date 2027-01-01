@@ -90,7 +90,7 @@ pub(super) use crate::special_logs::{
 };
 pub(super) use crate::unpacked::{
     log_bytes, logs_bytes, metrics_bytes, profiles_bytes, shared_bytes, span_bytes, traces_bytes,
-    UnpackedTooLarge,
+    RowsBytes, UnpackedTooLarge,
 };
 pub(super) use crate::wal_writer::{WalBatchWriter, WalWriterError};
 pub(super) use axum::body::Body;

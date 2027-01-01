@@ -8,11 +8,12 @@
 
 use crate::decode_budget::TelemetryDecodeBudgetTimeoutError;
 use crate::decode_share::take_of_share;
+use crate::decompress::MAX_DECOMPRESSED_OTLP_BODY_BYTES;
 use crate::kept_names::kept_name;
 use crate::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, OtlpLogRecord, OtlpLogsRequest, OtlpMetric,
     OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
-    OtlpTracesRequest, ProfilesDictionary, MAX_DECODED_BYTES,
+    OtlpSpanEvent, OtlpTracesRequest, ProfilesDictionary, MAX_DECODED_BYTES,
 };
 use ou_security::{JsonElementTally, RequestBodyLimit};
 use parking_lot::Mutex;
@@ -23,8 +24,12 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
-/// The most a request, or one record of it, may come to in memory.
+/// The most a request, or a profile in it, may come to in memory.
 pub const MAX_UNPACKED_BYTES: usize = 256 * 1024 * 1024;
+/// The most the row of a log, of a span or of a point may come to. It is as much as a body may, so
+/// there is room for all that a record says. The largest that are sent are objects of Kubernetes,
+/// of 1.5 MB at most.
+const MAX_RECORD_BYTES: usize = MAX_DECOMPRESSED_OTLP_BODY_BYTES;
 
 /// What a record takes beside its texts: its ids, its times and its other columns.
 pub(crate) const RECORD_BYTES: usize = 1024;
@@ -47,6 +52,9 @@ pub enum UnpackedTooLarge {
     /// More than any request may.
     #[error("This request comes to more than {megabytes} MB once its records are unpacked, more than is accepted at once. Send fewer records in a request: lower the client's batch size.")]
     Always { megabytes: usize },
+    /// One record comes to more than any may.
+    #[error("A record of this request comes to more than {megabytes} MB once it is unpacked, more than is accepted at once. Send less in one record: fewer or shorter attributes, or a shorter profile.")]
+    Record { megabytes: usize },
     /// More than there is room for beside the requests that are being read.
     #[error(transparent)]
     Now(#[from] TelemetryDecodeBudgetTimeoutError),
@@ -88,11 +96,31 @@ fn is_news(logged: &mut HashMap<String, Instant>, project_id: &str, now: Instant
     true
 }
 
+/// What the rows of a request, or some of them, come to.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RowsBytes {
+    pub(crate) all: usize,
+    /// What those come to that are made at once, where they come to most.
+    pub(crate) largest: usize,
+}
+
+impl RowsBytes {
+    /// What each of the rows of a record comes to, one made after the other.
+    fn of_each(rows: impl IntoIterator<Item = usize>) -> Self {
+        rows.into_iter().fold(Self::default(), |before, row| Self {
+            all: before.all.saturating_add(row),
+            largest: before.largest.max(row),
+        })
+    }
+}
+
 /// Counts what a request comes to.
 #[derive(Debug)]
 pub struct Unpacked {
     bytes: usize,
     limit: usize,
+    /// The most that one of its records comes to, as [`RowsBytes::largest`].
+    largest: usize,
     /// How much of it was counted towards the request's share, `None` where that is not done.
     of_share: Option<usize>,
 }
@@ -102,6 +130,7 @@ impl Default for Unpacked {
         Self {
             bytes: 0,
             limit: MAX_UNPACKED_BYTES,
+            largest: 0,
             of_share: Some(0),
         }
     }
@@ -119,16 +148,29 @@ impl Unpacked {
     /// The rows of a request, which go to the write-ahead log in parts: as many as it holds.
     fn rows(max_log_bytes: usize) -> Self {
         Self {
-            bytes: 0,
             limit: max_log_bytes.max(MAX_UNPACKED_BYTES),
             of_share: None,
+            ..Self::default()
         }
     }
 
-    /// Counts a record whose rows are made at once: `bytes` of them.
-    fn record(&mut self, bytes: usize) -> Result<(), UnpackedTooLarge> {
-        Self::default().with(bytes)?;
-        self.add(bytes)
+    /// Counts the `rows` of a record, of which those that are made at once may come to `most`.
+    fn record(&mut self, rows: RowsBytes, most: usize) -> Result<(), UnpackedTooLarge> {
+        if rows.largest > most {
+            return Err(UnpackedTooLarge::Record {
+                megabytes: most / (1024 * 1024),
+            });
+        }
+        self.largest = self.largest.max(rows.largest);
+        self.add(rows.all)
+    }
+
+    /// What the rows that were counted come to.
+    fn rows_bytes(&self) -> RowsBytes {
+        RowsBytes {
+            all: self.bytes,
+            largest: self.largest,
+        }
     }
 
     /// Whether the request may come to `bytes` more: what it then comes to.
@@ -209,10 +251,10 @@ const MAX_JSON_IN_A_RECORD_BYTES: usize = 64 * 1024 * 1024;
 /// Whether `text`, which a record holds, takes no more than it may once it is read as JSON.
 pub(crate) fn may_be_read_as_json(text: &str) -> bool {
     let mut read = Unpacked {
-        bytes: 0,
         limit: MAX_JSON_IN_A_RECORD_BYTES,
         // It is let go before the next text is read.
         of_share: None,
+        ..Unpacked::default()
     };
     read.json(text.as_bytes()).is_ok()
 }
@@ -290,69 +332,71 @@ pub(crate) fn shared_bytes(
 pub(crate) fn logs_bytes(
     request: &OtlpLogsRequest,
     max_log_bytes: usize,
-) -> Result<usize, UnpackedTooLarge> {
+) -> Result<RowsBytes, UnpackedTooLarge> {
     let mut unpacked = Unpacked::rows(max_log_bytes);
     for sent in &request.resource_logs {
         for logs in &sent.scope_logs {
             let shared = shared_bytes(sent.resource.as_ref(), logs.scope.as_ref());
             for record in &logs.log_records {
-                unpacked.record(log_bytes(shared, record))?;
+                let row = RowsBytes::of_each([log_bytes(shared, record)]);
+                unpacked.record(row, MAX_RECORD_BYTES)?;
             }
         }
     }
-    Ok(unpacked.bytes)
+    Ok(unpacked.rows_bytes())
 }
 
 /// [`logs_bytes`] of spans.
 pub(crate) fn traces_bytes(
     request: &OtlpTracesRequest,
     max_log_bytes: usize,
-) -> Result<usize, UnpackedTooLarge> {
+) -> Result<RowsBytes, UnpackedTooLarge> {
     let mut unpacked = Unpacked::rows(max_log_bytes);
     for sent in &request.resource_spans {
         for spans in &sent.scope_spans {
             let shared = shared_bytes(sent.resource.as_ref(), spans.scope.as_ref());
             for span in &spans.spans {
-                unpacked.record(span_bytes(shared, span))?;
+                unpacked.record(span_bytes(shared, span), MAX_RECORD_BYTES)?;
             }
         }
     }
-    Ok(unpacked.bytes)
+    Ok(unpacked.rows_bytes())
 }
 
 /// [`logs_bytes`] of metrics, whose rows are made point by point.
 pub(crate) fn metrics_bytes(
     request: &OtlpMetricsRequest,
     max_log_bytes: usize,
-) -> Result<usize, UnpackedTooLarge> {
+) -> Result<RowsBytes, UnpackedTooLarge> {
     let mut unpacked = Unpacked::rows(max_log_bytes);
     for sent in &request.resource_metrics {
         for metrics in &sent.scope_metrics {
             let shared = shared_bytes(sent.resource.as_ref(), metrics.scope.as_ref());
             for metric in &metrics.metrics {
-                unpacked.add(metric_bytes(shared, metric))?;
+                unpacked.record(metric_bytes(shared, metric), MAX_RECORD_BYTES)?;
             }
         }
     }
-    Ok(unpacked.bytes)
+    Ok(unpacked.rows_bytes())
 }
 
 /// [`logs_bytes`] of profiles.
 pub(crate) fn profiles_bytes(
     request: &OtlpProfilesRequest,
     max_log_bytes: usize,
-) -> Result<usize, UnpackedTooLarge> {
+) -> Result<RowsBytes, UnpackedTooLarge> {
     let tables = ProfileTables::of(&request.dictionary);
     let mut unpacked = Unpacked::rows(max_log_bytes);
     for sent in &request.resource_profiles {
         for profiles in &sent.scope_profiles {
             let shared = shared_bytes(sent.resource.as_ref(), profiles.scope.as_ref());
             for profile in &profiles.profiles {
-                unpacked.record(tables.profile_bytes(shared, profile))?;
+                let rows = RowsBytes::of_each([tables.profile_bytes(shared, profile)]);
+                unpacked.record(rows, MAX_UNPACKED_BYTES)?;
             }
         }
     }
-    Ok(unpacked.bytes)
+    Ok(unpacked.rows_bytes())
 }
 
 /// What the row of `record` comes to, `shared` of it its resource's and its scope's.
@@ -366,11 +410,11 @@ pub(crate) fn log_bytes(shared: usize, record: &OtlpLogRecord) -> usize {
     ])
 }
 
-/// What the rows of `span` come to: its own, and one for each exception it reports. That has the
-/// span's name and its ids too, what the span's attributes say of the release and the user, and
-/// what its event says.
-pub(crate) fn span_bytes(shared: usize, span: &OtlpSpan) -> usize {
-    let row = total([
+/// What the rows of `span` come to: its own, which is the largest, and one for each exception it
+/// reports. That has the span's name and its ids too, what the span's attributes say of the
+/// release and the user, and what its event says.
+pub(crate) fn span_bytes(shared: usize, span: &OtlpSpan) -> RowsBytes {
+    let copied = total([
         RECORD_BYTES,
         shared,
         attributes_bytes(&span.attributes),
@@ -378,28 +422,30 @@ pub(crate) fn span_bytes(shared: usize, span: &OtlpSpan) -> usize {
         kept_name(&span.trace_id).len(),
         kept_name(&span.span_id).len(),
     ]);
-    let events = span.events.iter();
-    let exceptions = events.clone().filter(|event| event.name == "exception");
-    total([
-        row.saturating_mul(1 + exceptions.clone().count()),
+    let of_event = |event: &OtlpSpanEvent| {
+        total([
+            EVENT_BYTES,
+            event.name.len(),
+            attributes_bytes(&event.attributes),
+        ])
+    };
+    let row = total([
+        copied,
         span.status_message.len(),
-        total(events.chain(exceptions).map(|event| {
-            total([
-                EVENT_BYTES,
-                event.name.len(),
-                attributes_bytes(&event.attributes),
-            ])
-        })),
+        total(span.events.iter().map(of_event)),
         total(
             span.links
                 .iter()
                 .map(|link| total([EVENT_BYTES, attributes_bytes(&link.attributes)])),
         ),
-    ])
+    ]);
+    let exceptions = span.events.iter().filter(|event| event.name == "exception");
+    let exceptions = exceptions.map(|event| copied.saturating_add(of_event(event)));
+    RowsBytes::of_each(std::iter::once(row).chain(exceptions))
 }
 
 /// What the rows of `metric` come to, one for each of its points.
-pub(crate) fn metric_bytes(shared: usize, metric: &OtlpMetric) -> usize {
+pub(crate) fn metric_bytes(shared: usize, metric: &OtlpMetric) -> RowsBytes {
     let point = |attributes: &[KeyValue], numbers: usize| {
         total([
             RECORD_BYTES,
@@ -413,27 +459,29 @@ pub(crate) fn metric_bytes(shared: usize, metric: &OtlpMetric) -> usize {
         ])
     };
     match &metric.data {
-        OtlpMetricData::Empty => 0,
+        OtlpMetricData::Empty => RowsBytes::default(),
         OtlpMetricData::Gauge(points)
         | OtlpMetricData::Sum {
             data_points: points,
             ..
-        } => total(points.iter().map(|sent| point(&sent.attributes, 0))),
-        OtlpMetricData::Histogram { data_points, .. } => total(data_points.iter().map(|sent| {
-            point(
-                &sent.attributes,
-                sent.bucket_counts.len() + sent.explicit_bounds.len(),
-            )
-        })),
+        } => RowsBytes::of_each(points.iter().map(|sent| point(&sent.attributes, 0))),
+        OtlpMetricData::Histogram { data_points, .. } => {
+            RowsBytes::of_each(data_points.iter().map(|sent| {
+                point(
+                    &sent.attributes,
+                    sent.bucket_counts.len() + sent.explicit_bounds.len(),
+                )
+            }))
+        }
         OtlpMetricData::ExponentialHistogram { data_points, .. } => {
-            total(data_points.iter().map(|sent| {
+            RowsBytes::of_each(data_points.iter().map(|sent| {
                 point(
                     &sent.attributes,
                     sent.positive.bucket_counts.len() + sent.negative.bucket_counts.len(),
                 )
             }))
         }
-        OtlpMetricData::Summary(points) => total(
+        OtlpMetricData::Summary(points) => RowsBytes::of_each(
             points
                 .iter()
                 .map(|sent| point(&sent.attributes, 2 * sent.quantile_values.len())),
@@ -565,8 +613,8 @@ mod tests {
     use crate::exception::extract_exceptions_from_span;
     use crate::otlp_codec::{
         log_record_to_row, metric_to_rows, profile_to_rows, span_to_row, NumberDataPoint,
-        OtlpProfileSample, OtlpSpanEvent, ProfileFunction, ProfileLine, ProfileLocation,
-        ProfileStack, RowMaterializeContext, ScalarEntityKeys,
+        OtlpProfileSample, ProfileFunction, ProfileLine, ProfileLocation, ProfileStack,
+        RowMaterializeContext, ScalarEntityKeys,
     };
     use chrono::Utc;
     use serde::Serialize;
@@ -723,17 +771,17 @@ mod tests {
                 ),
                 (
                     "span",
-                    span_bytes(shared, &span),
+                    span_bytes(shared, &span).all,
                     in_the_log(&[span_to_row(&span, resource, None, &context)])?,
                 ),
                 (
                     "span with exceptions",
-                    span_bytes(shared, &failed),
+                    span_bytes(shared, &failed).all,
                     in_the_log(&[failed_row])? + in_the_log(&exceptions)?,
                 ),
                 (
                     "metric",
-                    metric_bytes(shared, &metric),
+                    metric_bytes(shared, &metric).all,
                     in_the_log(&metric_to_rows(&metric, resource, None, &context))?,
                 ),
                 (
@@ -769,8 +817,15 @@ mod tests {
             rows.add(megabytes * MB)?;
             assert_eq!(rows.add(1), Err(UnpackedTooLarge::Always { megabytes }));
             // The rows of one record are made at once, whatever the log takes.
-            let refused = Unpacked::rows(log * MB).record(256 * MB + 1);
-            assert_eq!(refused, Err(UnpackedTooLarge::Always { megabytes: 256 }));
+            for most in [64, 256] {
+                let record = |bytes| {
+                    let rows = RowsBytes::of_each([bytes]);
+                    Unpacked::rows(log * MB).record(rows, most * MB)
+                };
+                record(most * MB)?;
+                let refused = Err(UnpackedTooLarge::Record { megabytes: most });
+                assert_eq!(record(most * MB + 1), refused);
+            }
         }
         Ok(())
     }
@@ -835,6 +890,7 @@ mod tests {
             unit: "ms".to_string(),
             data,
         };
+        let metric_bytes = |shared, metric: &OtlpMetric| metric_bytes(shared, metric).all;
         assert_eq!(metric_bytes(16, &make(OtlpMetricData::Empty)), 0);
         assert!(
             metric_bytes(

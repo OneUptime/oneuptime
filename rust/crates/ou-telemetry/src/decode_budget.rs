@@ -255,6 +255,16 @@ impl TelemetryDecodeByteBudget {
         self.inner.max_bytes
     }
 
+    /// The most that several requests of one project hold.
+    pub(crate) fn part(&self) -> usize {
+        self.inner.part()
+    }
+
+    /// What is free beside a project that holds its part.
+    pub(crate) fn beside_a_part(&self) -> usize {
+        self.inner.max_bytes - self.inner.part()
+    }
+
     /// Currently reserved in-flight bytes.
     pub fn in_flight_bytes(&self) -> usize {
         self.inner.state.lock().in_flight
