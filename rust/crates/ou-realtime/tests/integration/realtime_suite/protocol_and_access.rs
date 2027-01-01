@@ -157,6 +157,25 @@ fn a_packet_holds_a_bounded_number_of_json_values() -> Result<(), Box<dyn std::e
     Ok(())
 }
 
+/// serde_json reads the text under this key as JSON of its own: of values that nobody counted, and
+/// as many levels deep again. The thread has room for far more levels than that.
+#[test]
+fn a_packet_hides_no_json_values_from_the_count() -> Result<(), Box<dyn std::error::Error>> {
+    const KEY: &str = "$serde_json::private::RawValue";
+    let nested = |inside: &str| format!("{}{inside}{}", "[".repeat(100), "]".repeat(100));
+    let deep = nested(&serde_json::json!({ KEY: nested("") }).to_string());
+    let many = format!("[{}0]", "0,".repeat(MAX_PACKET_JSON_VALUES));
+    let many = serde_json::json!({ KEY: many }).to_string();
+    let packets = [deep, many].map(|json| format!("2[\"noop\",{json}]"));
+    let read = std::thread::Builder::new()
+        .stack_size(64 * 1024 * 1024)
+        .spawn(move || packets.map(|packet| SocketPacket::decode(&packet).err()))?;
+    for refusal in read.join().map_err(|_| "a packet was not read")? {
+        assert_eq!(refusal, Some(ProtocolError::TooManyJsonValues));
+    }
+    Ok(())
+}
+
 #[test]
 fn rooms_builders_parsers_and_postmortem_validation() {
     let m_room = model_room_id(TENANT_1, "Incident", ModelEventType::Update);

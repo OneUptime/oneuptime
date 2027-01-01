@@ -15,9 +15,9 @@ use crate::otlp_codec::{
     OtlpMetricData, OtlpMetricsRequest, OtlpProfile, OtlpProfilesRequest, OtlpResource, OtlpSpan,
     OtlpSpanEvent, OtlpTracesRequest, ProfilesDictionary, MAX_DECODED_BYTES,
 };
-use ou_security::{JsonElementTally, RequestBodyLimit};
+use ou_security::{JsonElementLimit, JsonElementTally, RequestBodyLimit};
 use parking_lot::Mutex;
-use serde_json::Value;
+use serde_json::{Value, RAW_VALUE_KEY};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Display;
 use std::sync::LazyLock;
@@ -52,6 +52,9 @@ pub enum UnpackedTooLarge {
     /// More than any request may.
     #[error("This request comes to more than {megabytes} MB once its records are unpacked, more than is accepted at once. Send fewer records in a request: lower the client's batch size.")]
     Always { megabytes: usize },
+    /// JSON whose values cannot all be counted: [`RAW_VALUE_KEY`] hides some.
+    #[error("This request has the JSON key \"{RAW_VALUE_KEY}\", which is not accepted. Leave that key out, or give it another name.")]
+    Uncounted,
     /// One record comes to more than any may.
     #[error("A record of this request comes to more than {megabytes} MB once it is unpacked, more than is accepted at once. Send less in one record: fewer or shorter attributes, or a shorter profile.")]
     Record { megabytes: usize },
@@ -236,6 +239,9 @@ impl Unpacked {
         // Past either limit it stops, with more counted than is taken.
         values.add(json);
         let count = values.count();
+        if count.passed == Some(JsonElementLimit::UncountedValues) {
+            return Err(UnpackedTooLarge::Uncounted);
+        }
         let parts = count.objects_arrays_and_strings;
         self.add(parts * JSON_PART_BYTES + (count.values - parts) * JSON_VALUE_BYTES)
     }
@@ -866,6 +872,9 @@ mod tests {
         let read = json_in_a_record("{\"kind\":\"Pod\"}");
         assert_eq!(read, Some(json!({ "kind": "Pod" })));
         assert_eq!(json_in_a_record("{\"kind\""), None);
+        // serde_json reads the text under this key as JSON of its own, whose values nobody counts.
+        let uncounted = json!({ "$serde_json::private::RawValue": "[1,2]" }).to_string();
+        assert_eq!(json_in_a_record(&uncounted), None);
         let objects = |count| format!("[{}0]", "{\"a\":0},".repeat(count));
         assert!(json_in_a_record(&objects(100_000)).is_some());
         assert_eq!(json_in_a_record(&objects(120_000)), None);

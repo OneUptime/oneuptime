@@ -448,6 +448,7 @@ fn ceiling_of(limit: RequestBodyLimit, passed: JsonElementLimit) -> usize {
     match passed {
         JsonElementLimit::Values => limit.values,
         JsonElementLimit::ObjectsArraysAndStrings => limit.objects_arrays_and_strings,
+        JsonElementLimit::UncountedValues => 0,
     }
 }
 

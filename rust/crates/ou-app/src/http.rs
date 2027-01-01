@@ -1326,6 +1326,7 @@ mod tests {
         DEFAULT_REQUEST_BODY_BYTES, DEFAULT_REQUEST_BODY_JSON_VALUES, LARGE_REQUEST_BODY_BYTES,
     };
     use std::collections::HashMap;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -1930,6 +1931,50 @@ mod tests {
         let isize_val = u32::try_from(data.len() % (1usize << 32)).unwrap_or(0);
         out.extend_from_slice(&isize_val.to_le_bytes());
         out
+    }
+
+    /// serde_json reads the text under this key as JSON of its own: of values that nobody counted,
+    /// and as many levels deep again. The thread has room for far more levels than that.
+    #[test]
+    fn a_body_that_hides_values_from_the_count_never_reaches_its_route() -> TestResult {
+        const KEY: &str = "$serde_json::private::RawValue";
+        let nested = |inside: &str| format!("{}{inside}{}", "[".repeat(100), "]".repeat(100));
+        let deep = nested(&json!({ KEY: nested("") }).to_string());
+        let many = format!("[{}0]", "0,".repeat(DEFAULT_REQUEST_BODY_JSON_VALUES));
+        let bodies = [deep, json!({ KEY: many }).to_string()];
+
+        let ask = |body: String| async move {
+            let reached = Arc::new(AtomicBool::new(false));
+            let is_reached = Arc::clone(&reached);
+            let route = post(move |Json(_): Json<Value>| async move {
+                is_reached.store(true, Ordering::Relaxed);
+            });
+            let app = wrap(
+                Router::new().route("/api/status-page", route),
+                &default_settings(),
+            );
+            let request = HttpRequest::post("/api/status-page")
+                .header(CONTENT_TYPE, "application/json")
+                .body(Body::from(body))?;
+            let answer = app.oneshot(request).await?;
+            let status = answer.status();
+            let said = String::from_utf8(read_body(answer).await?)?;
+            Ok::<_, Box<dyn std::error::Error>>((status, said, reached.load(Ordering::Relaxed)))
+        };
+        let asked = std::thread::Builder::new()
+            .stack_size(64 * 1024 * 1024)
+            .spawn(move || {
+                let runtime = tokio::runtime::Builder::new_current_thread().build()?;
+                let answers = bodies.map(|body| runtime.block_on(ask(body)));
+                Ok::<_, std::io::Error>(answers.map(|answer| answer.map_err(|err| err.to_string())))
+            })?;
+        for answer in asked.join().map_err(|_| "a body was not answered")?? {
+            let (status, said, is_reached) = answer?;
+            assert!(!is_reached, "{status} {said}");
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{said}");
+            assert!(said.contains(KEY), "{said}");
+        }
+        Ok(())
     }
 
     #[tokio::test]
