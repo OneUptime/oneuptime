@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "شناسه تقویم تعطیلات",
   "Holiday Calendars": "تقویم‌های تعطیلات",
   "Holiday calendars": "تقویم‌های تعطیلات",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "تقویم‌های تعطیلات میان کل پروژه مشترک‌اند و دسترسی شما فقط بخشی از زمان‌بندی‌های آنکال آن را پوشش می‌دهد. کسی که دسترسی‌اش همه زمان‌بندی‌های آنکال را پوشش می‌دهد می‌تواند تقویم‌های تعطیلات را اضافه یا تغییر دهد.",
   "Holidays": "تعطیلات",
   "Holidays from the Calendar Link": "تعطیلات از پیوند تقویم",
   "Home": "خانه",

@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "ID del calendario delle festività",
   "Holiday Calendars": "Calendari delle festività",
   "Holiday calendars": "Calendari delle festività",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "I calendari delle festività sono condivisi da tutto il progetto, e il tuo permesso copre solo alcune delle sue pianificazioni di reperibilità. Può aggiungerli o modificarli chi ha un permesso che copre tutte le pianificazioni di reperibilità.",
   "Holidays": "Festività",
   "Holidays from the Calendar Link": "Festività dal link del calendario",
   "Home": "Home",

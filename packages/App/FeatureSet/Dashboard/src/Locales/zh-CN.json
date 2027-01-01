@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "节假日日历 ID",
   "Holiday Calendars": "节假日日历",
   "Holiday calendars": "节假日日历",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "节假日日历由整个项目共用，而你的权限只涵盖其中一部分值班排班。权限涵盖所有值班排班的人可以添加或更改节假日日历。",
   "Holidays": "节假日",
   "Holidays from the Calendar Link": "来自日历链接的节假日",
   "Home": "首页",

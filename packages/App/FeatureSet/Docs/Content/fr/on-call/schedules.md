@@ -124,6 +124,8 @@ Les jours fériés sont enregistrés une seule fois, dans un calendrier de jours
 
 Plutôt que de saisir les jours fériés, un calendrier peut suivre un calendrier public de jours fériés : sous **Lien du calendrier** sur sa page, cliquez sur **Ajouter un lien** et collez le lien iCal (.ics) de ce calendrier. OneUptime le lit aussitôt, puis chaque jour, et garde ses événements d'une journée entière comme jours fériés : ceux de l'année prochaine sont ainsi déjà là sans que personne ait à les saisir. Le lien est stocké chiffré et n'est plus jamais affiché : la carte indique le site d'où il est lu, quand il a été lu pour la dernière fois, et ce qui n'a pas fonctionné si une lecture a échoué.
 
+Un calendrier est partagé par tout le projet : les plannings de n'importe quelle équipe peuvent le suivre. En créer, en modifier ou en supprimer un, ou l'un de ses jours fériés, demande donc une autorisation sur les plannings d'astreinte [dont la portée couvre toutes les ressources du projet](/docs/permissions/index#portée-jusquoù-va-une-autorisation-accordée). Si votre rôle se limite à ce que vous possédez ou à certaines étiquettes, les boutons sont verrouillés et disent pourquoi ; vous voyez toujours tous les calendriers et pouvez en choisir un pour une couche de vos propres plannings.
+
 Chaque jour férié, du début à la fin de la journée selon l'horloge du planning, personne dans la couche n'est d'astreinte :
 
 - Les couches en dessous d'elle prennent le relais, comme en dehors de ses heures actives. Sans couche en dessous, personne n'est alerté.

@@ -1,9 +1,13 @@
 //! `HolidayService`: the days of a holiday that is typed in, as they are written and as they are
 //! kept, and the schedules that are told when they change.
 
-use crate::common::{database, member, row, service_with, TestResult, PROJECT, USER_A};
+use crate::common::{
+    database, member, member_with, row, service_with, TestResult, PROJECT, USER_A, USER_B,
+};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DbError, PgService, UpdateBy};
+use ou_db_pg::{
+    DbError, DeleteBy, InteractionProps, PermissionScope, PgService, UpdateBy, UserPermission,
+};
 use ou_domain_incidents::hooks::IncidentsHookDeps;
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -274,5 +278,120 @@ async fn a_holiday_s_days_are_written_with_all_their_digits() -> TestResult {
     assert_eq!(calendar.days(id).await?, kept);
     let a_year = json!({ "endsOn": "2027-12-23" });
     assert_eq!(calendar.change(of, a_year).await?, 1);
+    Ok(())
+}
+
+/// Every team's schedules can follow a holiday calendar, so changing one, or a holiday in it, takes
+/// a role over the whole project, as a global user override does. Somebody whose role reaches only
+/// some schedules still reads them all.
+#[tokio::test]
+async fn a_holiday_calendar_is_changed_only_with_a_role_over_the_whole_project() -> TestResult {
+    const LABEL: &str = "77777777-7777-4777-8777-777777777777";
+    let (_db, pool) = ou_testkit::or_skip!(database().await?);
+    let calendar = Calendar::new(&pool).await?;
+    let holiday = calendar.add(json!({ "startsOn": "2026-12-24" })).await?;
+    let (calendars, holidays) = (find_table("HolidayCalendar"), find_table("Holiday"));
+    let (calendars, holidays) = (calendars.ok_or("no table")?, holidays.ok_or("no table")?);
+    let (new_calendar, renamed) = (json!({ "name": "Sales" }), json!({ "name": "Ours" }));
+    let new_holiday = json!({
+        "holidayCalendarId": calendar.id,
+        "name": "Nobody works",
+        "startsOn": "2027-01-01",
+        "endsOn": "2027-06-30",
+    });
+    let longer = json!({ "endsOn": "2027-06-30" });
+    let changes = [
+        (calendars, calendar.id, new_calendar, renamed),
+        (holidays, holiday, new_holiday, longer),
+    ];
+    let refusal = DbError::NotAuthorized(
+        "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars."
+            .to_string(),
+    );
+    let service = &calendar.service;
+    let by_id = |id: Uuid| row(json!({ "_id": id }));
+    let allow = |permission: &str| UserPermission::allow(permission);
+    let block = |permission: &str| UserPermission::block(permission);
+
+    for rows in [
+        vec![
+            allow("OnCallMember").with_scope(PermissionScope::Owned),
+            allow("Viewer"),
+        ],
+        vec![allow("OnCallMember").with_labels([LABEL]), allow("Viewer")],
+        // Some schedules are kept from them by a team's block.
+        vec![
+            allow("OnCallMember"),
+            block("CreateProjectOnCallDutyPolicySchedule").with_labels([LABEL]),
+            block("EditProjectOnCallDutyPolicySchedule").with_labels([LABEL]),
+            block("DeleteProjectOnCallDutyPolicySchedule").with_labels([LABEL]),
+        ],
+    ] {
+        let props = member_with(USER_B, rows.clone());
+        for (table, id, added, changed) in &changes {
+            let create = service.create(table, row(added.clone()), &props, Vec::new());
+            assert_eq!(
+                create.await.err(),
+                Some(refusal.clone()),
+                "{rows:?} {added}"
+            );
+            let update = UpdateBy::new(by_id(*id), row(changed.clone()), props.clone());
+            assert_eq!(
+                service.update_by(table, update).await,
+                Err(refusal.clone()),
+                "{rows:?} {changed}"
+            );
+            let delete = DeleteBy::new(by_id(*id), props.clone());
+            assert_eq!(
+                service.delete_by(table, delete).await,
+                Err(refusal.clone()),
+                "{rows:?} {}",
+                table.table_name
+            );
+            let read = service.count_by(table, by_id(*id), None, &props, false);
+            assert_eq!(read.await?.count, 1, "{rows:?} {}", table.table_name);
+        }
+    }
+    let one_day = from_to("2026-12-24", "2026-12-24");
+    assert_eq!(calendar.days(holiday).await?, one_day);
+    assert!(calendar.is_told().await?, "the holiday typed in first");
+    assert!(!calendar.is_told().await?);
+
+    // Who may change no schedule is told which permission they lack, as before.
+    let viewer = member_with(USER_B, vec![allow("Viewer")]);
+    let update = UpdateBy::new(by_id(holiday), row(json!({ "name": "Closed" })), viewer);
+    let refused = service.update_by(holidays, update).await;
+    assert!(
+        matches!(&refused, Err(error) if *error != refusal),
+        "{refused:?}"
+    );
+
+    // A role over the whole project changes them, also beside a narrower one; so do a server admin
+    // and OneUptime itself.
+    let mut admin = member_with(USER_A, Vec::new());
+    admin.is_master_admin = true;
+    for props in [
+        member_with(
+            USER_B,
+            vec![
+                allow("OnCallMember").with_scope(PermissionScope::Owned),
+                allow("OnCallMember"),
+            ],
+        ),
+        admin,
+        InteractionProps::root(),
+    ] {
+        for (table, _, added, changed) in &changes {
+            let mut added = added.clone();
+            added["projectId"] = json!(PROJECT);
+            let create = service.create(table, row(added), &props, Vec::new());
+            let created = create.await?.record;
+            let id = Uuid::parse_str(created["_id"].as_str().ok_or("no _id")?)?;
+            let update = UpdateBy::new(by_id(id), row(changed.clone()), props.clone());
+            assert_eq!(service.update_by(table, update).await?, 1);
+            let delete = DeleteBy::new(by_id(id), props.clone());
+            assert_eq!(service.delete_by(table, delete).await?, 1);
+        }
+    }
     Ok(())
 }

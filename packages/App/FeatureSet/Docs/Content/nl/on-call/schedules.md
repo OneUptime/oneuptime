@@ -124,6 +124,8 @@ Feestdagen worden één keer bijgehouden, in een feestdagenagenda, in plaats van
 
 In plaats van de feestdagen in te voeren, kan een agenda een openbare feestdagenagenda volgen: klik op de pagina ervan onder **Agendalink** op **Link toevoegen** en plak de iCal-link (.ics) van die agenda. OneUptime leest hem meteen en daarna elke dag, en neemt de gebeurtenissen van een hele dag over als feestdagen, zodat die van volgend jaar er al staan zonder dat iemand ze invoert. De link wordt versleuteld opgeslagen en nooit meer getoond: de kaart toont de site waarvan hij wordt gelezen, wanneer hij voor het laatst is gelezen en wat er misging als een leesactie mislukte.
 
+Een agenda wordt door het hele project gedeeld: de roosters van elk team kunnen hem volgen. Daarom vraagt het maken, bewerken of verwijderen van een agenda, of van een feestdag erin, een machtiging voor bereikbaarheidsroosters [met een bereik over alle resources in het project](/docs/permissions/index#bereik-hoe-ver-een-toegestane-machtiging-reikt). Is uw rol beperkt tot wat u bezit of tot enkele labels, dan zijn de knoppen vergrendeld en zeggen ze waarom; u ziet nog steeds elke agenda en kunt er een kiezen voor een laag van uw eigen roosters.
+
 Op elke feestdag heeft niemand in de laag dienst, van het begin van de dag tot het einde ervan op de klok van het rooster:
 
 - De lagen eronder nemen het over, zoals ze dat buiten de actieve uren van de laag doen. Zonder laag eronder wordt niemand opgeroepen.

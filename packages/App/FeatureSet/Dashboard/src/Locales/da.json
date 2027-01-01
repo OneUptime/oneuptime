@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "ID for helligdagskalender",
   "Holiday Calendars": "Helligdagskalendere",
   "Holiday calendars": "Helligdagskalendere",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "Helligdagskalendere deles af hele projektet, og din tilladelse dækker kun nogle af dets vagtplaner. En person, hvis tilladelse dækker alle vagtplaner, kan tilføje eller ændre helligdagskalendere.",
   "Holidays": "Helligdage",
   "Holidays from the Calendar Link": "Helligdage fra kalenderlinket",
   "Home": "Hjem",

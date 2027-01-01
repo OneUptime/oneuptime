@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "Идентификатор календаря праздников",
   "Holiday Calendars": "Календари праздников",
   "Holiday calendars": "Календари праздников",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "Календари праздников общие для всего проекта, а ваше разрешение распространяется только на некоторые из его расписаний дежурств. Добавлять и изменять календари праздников может тот, чьё разрешение распространяется на все расписания дежурств.",
   "Holidays": "Праздники",
   "Holidays from the Calendar Link": "Праздники из ссылки на календарь",
   "Home": "Главная",

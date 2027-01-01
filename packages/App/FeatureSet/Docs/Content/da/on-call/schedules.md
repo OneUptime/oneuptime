@@ -124,6 +124,8 @@ Helligdage registreres én gang, i en helligdagskalender, i stedet for som en ov
 
 I stedet for at indtaste helligdagene kan en kalender følge en offentlig helligdagskalender: under **Kalenderlink** på dens side skal du klikke på **Tilføj link** og indsætte den kalenders iCal-link (.ics). OneUptime læser linket med det samme og derefter hver dag og gemmer kalenderens heldagsbegivenheder som helligdage, så næste års helligdage er der, uden at nogen skal indtaste dem. Linket gemmes krypteret og vises aldrig igen: kortet viser det websted, det læses fra, hvornår det sidst blev læst, og hvad der gik galt, hvis en læsning mislykkedes.
 
+En kalender deles af hele projektet: alle teams vagtplaner kan følge den. Derfor kræver det en tilladelse til vagtplaner [med omfang over alle ressourcer i projektet](/docs/permissions/index#omfang-hvor-langt-en-tilladt-rettighed-rækker) at oprette, redigere eller slette en kalender eller en helligdag i den. Er din rolle begrænset til det, du ejer, eller til nogle labels, er knapperne låst og siger hvorfor; du ser stadig alle kalendere og kan vælge en til et lag i dine egne vagtplaner.
+
 På hver helligdag har ingen i laget vagt, fra dagens start til dens slutning efter vagtplanens ur:
 
 - Lagene under det tager over, som de gør uden for dets aktive timer. Er der intet lag under, tilkaldes ingen.

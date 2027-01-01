@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "休日カレンダー ID",
   "Holiday Calendars": "休日カレンダー",
   "Holiday calendars": "休日カレンダー",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "休日カレンダーはプロジェクト全体で共有されますが、あなたの権限はその一部のオンコールスケジュールにしか及びません。すべてのオンコールスケジュールに権限がある人が、休日カレンダーを追加または変更できます。",
   "Holidays": "休日",
   "Holidays from the Calendar Link": "カレンダーリンクの休日",
   "Home": "ホーム",

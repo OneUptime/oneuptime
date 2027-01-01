@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "ID du calendrier de jours fériés",
   "Holiday Calendars": "Calendriers de jours fériés",
   "Holiday calendars": "Calendriers de jours fériés",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "Les calendriers de jours fériés sont partagés par tout le projet, et votre autorisation ne couvre que certains de ses plannings d'astreinte. Une personne dont l'autorisation couvre tous les plannings d'astreinte peut ajouter ou modifier des calendriers de jours fériés.",
   "Holidays": "Jours fériés",
   "Holidays from the Calendar Link": "Jours fériés issus du lien du calendrier",
   "Home": "Accueil",

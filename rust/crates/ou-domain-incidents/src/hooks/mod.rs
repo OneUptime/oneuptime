@@ -69,12 +69,14 @@ pub use incidents::PRIMARY_ROLE_TAKES_ONE_MESSAGE;
 pub(crate) use lifecycle::TimelineStateLock;
 pub use monitor_holds::{register_monitor_pause_hooks, MONITOR_STATUS_LOCKED_AFTER_START_MESSAGE};
 pub(crate) use moved_by::MovedBy;
+pub(crate) use oncall::check_holiday_calendar_access;
 pub(crate) use oncall::open_policy_time_log_if_needed;
 pub(crate) use oncall::waiting_message;
 pub use oncall::{
     OnCallDutyPolicyCreateCarryForward, OnCallRunCreateCarryForward,
-    LAST_ACTIVE_ON_CALL_POLICY_MESSAGE, ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE,
-    ON_CALL_POLICY_REQUIRED_MESSAGE, ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
+    HOLIDAY_CALENDAR_CHANGE_REFUSAL, LAST_ACTIVE_ON_CALL_POLICY_MESSAGE,
+    ON_CALL_POLICY_ARCHIVED_NOT_EXECUTED_MESSAGE, ON_CALL_POLICY_REQUIRED_MESSAGE,
+    ON_CALL_TEST_PAGE_STARTED_ELSEWHERE_MESSAGE,
 };
 pub(crate) use policy_roles::PagedByPolicy;
 pub use postmortem_hooks::MAX_POSTMORTEM_VERSION_NAME_LENGTH;

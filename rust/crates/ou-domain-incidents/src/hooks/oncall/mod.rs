@@ -44,10 +44,10 @@ use ou_db_pg::workspace_messaging::{
 };
 use ou_db_pg::{
     announce_insert, announce_update, project_reference_table,
-    validate_references_belong_to_project, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
-    HookRegistryError, InteractionProps, ModelHooks, MovedRow, OnCreate, OnDelete, OnUpdate,
-    PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType, ProjectScopedReference,
-    SqlxPgExecutor, UpdateBy,
+    validate_references_belong_to_project, CarryForward, CreateBy, DatabaseRequestType, DbError,
+    DeleteBy, HookContext, HookRegistryError, InteractionProps, ModelHooks, MovedRow, OnCreate,
+    OnDelete, OnUpdate, PgHookRegistry, PgRow, PgService, PgServiceConfig, PlanType,
+    ProjectScopedReference, SqlxPgExecutor, UpdateBy,
 };
 use ou_i18n::{to_supported_language, ServerTranslator};
 use ou_model_hooks::js;
@@ -1635,12 +1635,15 @@ impl ModelHooks for EscalationRuleHooks {
 
 mod already_paged;
 mod first_responders;
+mod holiday_calendar_access;
 mod in_service;
 mod methods_and_runs;
 mod on_call_hours;
 mod schedules_and_holidays;
 
 use first_responders::{are_in_project, FirstResponders};
+pub(crate) use holiday_calendar_access::check_holiday_calendar_access;
+pub use holiday_calendar_access::HOLIDAY_CALENDAR_CHANGE_REFUSAL;
 use in_service::InServiceHooks;
 pub(crate) use methods_and_runs::waiting_message;
 use methods_and_runs::*;

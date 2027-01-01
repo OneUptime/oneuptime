@@ -654,6 +654,7 @@ impl ModelHooks for HolidayCalendarHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        check_holiday_calendar_access(ctx.table, DatabaseRequestType::Create, &create_by.props)?;
         let Some(project_id) = project_of(&create_by.data, create_by.props.tenant_id.as_deref())
         else {
             return refuse("projectId is required");
@@ -692,9 +693,10 @@ impl ModelHooks for HolidayCalendarHooks {
 
     async fn on_before_update(
         &self,
-        _ctx: HookContext<'_>,
+        ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        check_holiday_calendar_access(ctx.table, DatabaseRequestType::Update, &update_by.props)?;
         trim_name(&mut update_by.data);
         if !update_by.data.contains_key("calendarUrl") {
             return Ok(OnUpdate::new(update_by));
@@ -821,6 +823,7 @@ impl ModelHooks for HolidayCalendarHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        check_holiday_calendar_access(ctx.table, DatabaseRequestType::Delete, &delete_by.props)?;
         let rows = ctx
             .service
             .find_rows_and_hold_delete_to_them(ctx.table, &mut delete_by, &columns(&["_id"]))
@@ -984,6 +987,7 @@ impl ModelHooks for HolidayHooks {
         ctx: HookContext<'_>,
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
+        check_holiday_calendar_access(ctx.table, DatabaseRequestType::Create, &create_by.props)?;
         name_holiday(&mut create_by.data)?;
         let starts_on = written_day(&create_by.data, "startsOn")?.unwrap_or_default();
         // A holiday of one day can leave its last day out.
@@ -1040,6 +1044,7 @@ impl ModelHooks for HolidayHooks {
         ctx: HookContext<'_>,
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
+        check_holiday_calendar_access(ctx.table, DatabaseRequestType::Update, &update_by.props)?;
         let select = object([
             ("_id", json!(true)),
             ("holidayCalendarId", json!(true)),
@@ -1133,6 +1138,7 @@ impl ModelHooks for HolidayHooks {
         ctx: HookContext<'_>,
         mut delete_by: DeleteBy,
     ) -> Result<OnDelete, DbError> {
+        check_holiday_calendar_access(ctx.table, DatabaseRequestType::Delete, &delete_by.props)?;
         let select = object([
             ("_id", json!(true)),
             ("holidayCalendarId", json!(true)),

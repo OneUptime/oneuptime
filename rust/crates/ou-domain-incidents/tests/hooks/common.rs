@@ -98,12 +98,17 @@ pub fn row(value: Value) -> PgRow {
 
 /// `user`, signed in to the project as its owner.
 pub fn member(user: &str) -> InteractionProps {
+    member_with(user, vec![UserPermission::allow("ProjectOwner")])
+}
+
+/// `user`, signed in to the project with these permissions in it.
+pub fn member_with(user: &str, permissions: Vec<UserPermission>) -> InteractionProps {
     let mut props = InteractionProps::for_user(user, Some(PROJECT));
     props.current_plan = Some(PlanType::Enterprise);
     props.user_tenant_access_permission.insert(
         PROJECT.to_string(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
+            permissions,
             is_sso_sign_in_awaited: false,
         },
     );

@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "ID feestdagenagenda",
   "Holiday Calendars": "Feestdagenagenda's",
   "Holiday calendars": "Feestdagenagenda's",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "Feestdagenagenda's worden door het hele project gedeeld, en je toestemming geldt maar voor een deel van de bereikbaarheidsroosters ervan. Iemand met toestemming voor elk bereikbaarheidsrooster kan feestdagenagenda's toevoegen of wijzigen.",
   "Holidays": "Feestdagen",
   "Holidays from the Calendar Link": "Feestdagen uit de agendalink",
   "Home": "Start",

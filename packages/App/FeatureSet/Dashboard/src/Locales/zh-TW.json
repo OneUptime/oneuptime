@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "假日行事曆 ID",
   "Holiday Calendars": "假日行事曆",
   "Holiday calendars": "假日行事曆",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "假日行事曆由整個專案共用，而你的權限只涵蓋其中一部分待命排班。權限涵蓋所有待命排班的人可以新增或變更假日行事曆。",
   "Holidays": "假日",
   "Holidays from the Calendar Link": "來自行事曆連結的假日",
   "Home": "首頁",

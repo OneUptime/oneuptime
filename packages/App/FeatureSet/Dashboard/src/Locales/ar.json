@@ -19949,6 +19949,7 @@
   "Holiday Calendar ID": "معرّف تقويم العطلات",
   "Holiday Calendars": "تقويمات العطلات",
   "Holiday calendars": "تقويمات العطلات",
+  "Holiday calendars are shared by the whole project, and your permission covers only some of its on-call schedules. Someone whose permission covers every on-call schedule can add or change holiday calendars.": "تقويمات العطلات مشتركة بين المشروع كله، وإذنك لا يشمل إلا بعض جداول المناوبة فيه. يمكن لشخص يشمل إذنه كل جداول المناوبة إضافة تقويمات العطلات أو تغييرها.",
   "Holidays": "العطلات",
   "Holidays from the Calendar Link": "العطلات من رابط التقويم",
   "Home": "الرئيسية",

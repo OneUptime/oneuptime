@@ -124,6 +124,8 @@ Allmänna helgdagar läggs in en gång, i en helgdagskalender, i stället för s
 
 I stället för att helgdagarna skrivs in kan en kalender följa en offentlig helgdagskalender: under **Kalenderlänk** på kalenderns sida klickar du på **Lägg till länk** och klistrar in den kalenderns iCal-länk (.ics). OneUptime läser den direkt och sedan varje dag, och behåller dess heldagshändelser som helgdagar, så att nästa års helgdagar finns där utan att någon behöver skriva in dem. Länken lagras krypterad och visas aldrig igen: kortet visar webbplatsen den läses från, när den senast lästes och vad som gick fel om en läsning misslyckades.
 
+En kalender delas av hela projektet: alla teams scheman kan följa den. Därför kräver det en behörighet för jourscheman [med omfattning över alla resurser i projektet](/docs/permissions/index#omfattning-hur-långt-en-tillåten-behörighet-når) att skapa, redigera eller ta bort en kalender, eller en helgdag i den. Om din roll är begränsad till det du äger eller till några etiketter är knapparna låsta och talar om varför; du ser fortfarande alla kalendrar och kan välja en till ett lager i dina egna scheman.
+
 På varje helgdag, från dagens början till dess slut enligt schemats klocka, har ingen i lagret jour:
 
 - Lagren under det tar över, som de gör utanför dess aktiva tider. Finns det inget lager under larmas ingen.
