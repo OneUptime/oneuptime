@@ -1628,6 +1628,74 @@ async fn claims_monitor_tests_as_node_does() -> TestResult {
     Ok(())
 }
 
+/// A step that was stored with a browser twice, as somebody wrote it, and a test of one: a probe
+/// of an earlier release runs the script for each pair of the names.
+#[tokio::test]
+async fn hands_out_each_browser_and_screen_size_of_a_monitor_and_of_a_test_once() -> TestResult {
+    let Some(fx) = fixture().await? else {
+        return Ok(());
+    };
+    let pool = &fx.pool;
+    let project_id = project(pool, Uuid::new_v4()).await?;
+    let probe_id = probe(pool, "k", "P", true).await?;
+    let monitor_type = "Synthetic Monitor";
+    let steps = json!({
+        "_type": "MonitorSteps",
+        "value": { "monitorStepsInstanceArray": [{
+            "_type": "MonitorStep",
+            "value": {
+                "id": "s",
+                "customCode": "return 1;",
+                "browserTypes": ["Firefox", "Firefox", "Chromium", "Firefox"],
+                "screenSizeTypes": ["Mobile", "Mobile"],
+            }
+        }] }
+    });
+    let monitor_id = monitor(
+        pool,
+        MonitorSeed {
+            id: Uuid::new_v4(),
+            project_id,
+            status_id: monitor_status(pool, project_id).await?,
+            monitor_type,
+            interval: Some("* * * * *"),
+            steps: steps.clone(),
+        },
+    )
+    .await?;
+    let due = Some(Utc::now() - Duration::minutes(1));
+    monitor_probe(pool, project_id, probe_id, monitor_id, due).await?;
+    sqlx::query(
+        r#"INSERT INTO "MonitorTest" ("_id", "version", "projectId", "monitorType", "probeId",
+             "monitorSteps", "isInQueue")
+           VALUES ($1, 1, $2, $3, $4, $5, true)"#,
+    )
+    .bind(Uuid::new_v4())
+    .bind(project_id)
+    .bind(monitor_type)
+    .bind(probe_id)
+    .bind(steps)
+    .execute(pool)
+    .await?;
+
+    let (probe_id, asked) = (probe_id.to_string(), json!({}));
+    let claim = fx
+        .store
+        .claim_monitors_for_request(&probe_id, 10, None, &asked)
+        .await?;
+    let (tests, _, _) = fx
+        .store
+        .claim_monitor_tests_for_request(&probe_id, 10, &asked)
+        .await?;
+    for handed_out in [claim.monitors, tests] {
+        assert_eq!(handed_out.len(), 1);
+        let step = &handed_out[0]["monitorSteps"]["value"]["monitorStepsInstanceArray"][0]["value"];
+        assert_eq!(step["browserTypes"], json!(["Firefox", "Chromium"]));
+        assert_eq!(step["screenSizeTypes"], json!(["Mobile"]));
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn keeps_probe_steps_only_on_the_row_version_they_were_made_from() -> TestResult {
     let Some(fx) = fixture().await? else {

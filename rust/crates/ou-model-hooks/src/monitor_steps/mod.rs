@@ -41,6 +41,10 @@ const SYNTHETIC_LISTS: [(&str, &str); 2] = [
     ),
 ];
 
+/// Secrets that the server hands a probe with a step (`PROBE_ONLY_FIELDS` of `MonitorStep.ts`).
+/// They are never the step's own.
+const HANDED_SECRETS: [&str; 2] = ["totpSecrets", "secretValuesToHide"];
+
 const FILTERS: &str = "filters";
 const FILTER_CONDITION: &str = "filterCondition";
 const RECOVERY_FILTERS: &str = "recoveryFilters";
@@ -79,6 +83,9 @@ fn read_step(step: &mut Value) -> Result<(), DbError> {
     read_request_type(step)?;
     rolling_time::read_step(step);
     request_body::read_step(step);
+    for handed in HANDED_SECRETS {
+        step.remove(handed);
+    }
     let criteria = step
         .get_mut("monitorCriteria")
         .and_then(|criteria| opened(criteria, "MonitorCriteria"))

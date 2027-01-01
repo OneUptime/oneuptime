@@ -176,6 +176,39 @@ fn a_number_of_a_window_and_a_body_are_saved_as_a_probe_reads_them() -> TestResu
     Ok(())
 }
 
+/// Terraform reads back what it wrote, and ends with an error when a list came back shorter. A
+/// probe is handed each name once all the same (`probe_step_gate.rs` of `ou-monitor`).
+#[test]
+fn a_browser_or_a_screen_size_named_again_is_saved_as_it_was_sent() -> TestResult {
+    let fixture = fixture()?;
+    let browsers = json!(["Chromium", "Firefox", "Chromium", "Netscape"]);
+    let screens = json!(["Mobile", "Mobile"]);
+    let written = json!({ "browserTypes": browsers, "screenSizeTypes": screens });
+    let mut steps = steps_with(&fixture, &written, &json!({}));
+    assert_eq!(refusal_of("Synthetic Monitor", &mut steps)?, None);
+    for (list, sent) in [("browserTypes", browsers), ("screenSizeTypes", screens)] {
+        assert_eq!(steps.pointer(&format!("{FIRST_STEP}/{list}")), Some(&sent));
+    }
+    Ok(())
+}
+
+/// What the server hands a probe with a step is never the step's own: with a one-time code's
+/// secret written into it, a step counted as one that older probes cannot run.
+#[test]
+fn what_a_step_carries_only_to_its_probe_is_not_saved() -> TestResult {
+    let fixture = fixture()?;
+    let handed = json!({
+        "totpSecrets": { "Mfa": { "secret": "x" } },
+        "secretValuesToHide": ["x"],
+    });
+    let mut steps = steps_with(&fixture, &handed, &json!({}));
+    assert_eq!(refusal_of("API", &mut steps)?, None);
+    let mut without = steps_with(&fixture, &json!({}), &json!({}));
+    assert_eq!(refusal_of("API", &mut without)?, None);
+    assert_eq!(steps, without);
+    Ok(())
+}
+
 /// What is saved at `key` of a step that is written with it, or why the step is refused.
 fn read_at(
     key: &str,
