@@ -24,7 +24,7 @@
 use crate::defaults::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 use crate::deps::{HookCache, ServerEmailStatus, UserSeatLimitChecker};
 use crate::js;
-use crate::resource_defaults::validate_new_password_for;
+use crate::resource_defaults::validate_new_password;
 use crate::user_totp_auth::{
     assert_reauthenticated, count_verified_two_factor_methods, is_master_admin_two_factor_required,
     ReauthenticationPurpose,
@@ -653,7 +653,7 @@ impl ModelHooks for AccountWriteHooks {
         }
         normalize_language_in_write(&mut create_by.data)?;
         reject_empty_password_for(create_by.data.get("password"), create_by.props.is_root)?;
-        validate_new_password_for(create_by.data.get("password"), create_by.props.is_root)?;
+        validate_new_password(create_by.data.get("password"))?;
         // Enterprise seat limit (`UserService.onBeforeCreate`, #16133): intentionally enforced
         // even for `is_root` writes because team invitations create invited users as root.
         if let Some(checker) = &self.seat_limit_checker {
@@ -727,7 +727,7 @@ impl ModelHooks for AccountWriteHooks {
         {
             assert_may_change_local_sign_in(ctx, caller).await?;
         }
-        validate_new_password_for(update_by.data.get("password"), update_by.props.is_root)?;
+        validate_new_password(update_by.data.get("password"))?;
         self.assert_sign_in_change_is_confirmed(
             ctx,
             &props,
@@ -1143,8 +1143,10 @@ mod tests {
     use ou_schema_ir::find_pg_table;
     use serde_json::json;
 
+    /// A password is held to the rule for a new one whatever it looks like and whoever writes it,
+    /// OneUptime for somebody too: it is hashed as it is stored, and never taken for a hash.
     #[tokio::test]
-    async fn account_and_private_user_hooks_reject_non_root_spoofed_hashed_passwords(
+    async fn account_and_private_user_hooks_reject_spoofed_hashed_passwords(
     ) -> Result<(), Box<dyn std::error::Error>> {
         let exec = Arc::new(InMemoryPgExecutor::new());
         let service = PgService::new(exec, PgServiceConfig::default());
@@ -1165,7 +1167,11 @@ mod tests {
             json!("0".repeat(64)),
         ];
 
-        for bad_pw in &spoofed_values {
+        let writers = [&non_root, &InteractionProps::root()];
+        for (bad_pw, props) in spoofed_values
+            .iter()
+            .flat_map(|value| writers.map(|props| (value, props)))
+        {
             let mut user_data = PgRow::new();
             user_data.insert("password".to_string(), bad_pw.clone());
             let err = account_hooks
@@ -1174,12 +1180,12 @@ mod tests {
                         service: &service,
                         table: user_table,
                     },
-                    CreateBy::new(user_data, non_root.clone()),
+                    CreateBy::new(user_data, props.clone()),
                 )
                 .await;
             assert!(
                 matches!(err, Err(DbError::BadData(_))),
-                "AccountWriteHooks must reject non-root spoofed password {bad_pw}: {err:?}"
+                "AccountWriteHooks must reject spoofed password {bad_pw}: {err:?}"
             );
 
             let mut sp_data = PgRow::new();
@@ -1191,31 +1197,14 @@ mod tests {
                         service: &service,
                         table: sp_user_table,
                     },
-                    CreateBy::new(sp_data, non_root.clone()),
+                    CreateBy::new(sp_data, props.clone()),
                 )
                 .await;
             assert!(
                 matches!(err, Err(DbError::BadData(_))),
-                "PrivateUserHooks must reject non-root spoofed password {bad_pw}: {err:?}"
+                "PrivateUserHooks must reject spoofed password {bad_pw}: {err:?}"
             );
         }
-
-        // Root writes carrying pre-hashed values remain accepted.
-        let mut root_user_data = PgRow::new();
-        root_user_data.insert(
-            "password".to_string(),
-            json!("scrypt$N=16384,r=8,p=1$deadbeef"),
-        );
-        account_hooks
-            .on_before_create(
-                HookContext {
-                    service: &service,
-                    table: user_table,
-                },
-                CreateBy::new(root_user_data, InteractionProps::root()),
-            )
-            .await?;
-
         Ok(())
     }
 

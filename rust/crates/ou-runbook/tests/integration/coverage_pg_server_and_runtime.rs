@@ -220,8 +220,10 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         .any(|s| s == "oauth-super-secret"));
 
     let mcp_enc_hdr_id = Uuid::new_v4();
+    // A value that looks encrypted in headers that are encrypted whole is what somebody typed.
+    let typed = encrypt("the password of another", ENC_SECRET);
     let whole_hdr_cipher = encrypt(
-        r#"{"X-Api-Key":"hdr-secret-99","X-Empty":"   "}"#,
+        &json!({ "X-Api-Key": "hdr-secret-99", "X-Empty": "   ", "X-Typed": typed }).to_string(),
         ENC_SECRET,
     );
     sqlx::query(
@@ -242,6 +244,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         hdr_cfg.headers.get("X-Api-Key").map(String::as_str),
         Some("hdr-secret-99")
     );
+    assert_eq!(hdr_cfg.headers.get("X-Typed"), Some(&typed));
     assert!(hdr_cfg.mcp_proxy_credential().is_some());
     assert!(format!("{hdr_cfg:?}").contains("header_count"));
 
@@ -346,7 +349,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
         })
         .await?;
 
-    // Seed shared WorkflowVariable rows (plain + encrypted secret) for fallback loading.
+    // Seed shared WorkflowVariable rows (one of them a secret) for fallback loading.
     sqlx::query(
         r#"INSERT INTO "WorkflowVariable" ("_id", "version", "projectId", "name", "isSecret", "content")
            VALUES ($1, 1, $2, 'WF_SHARED_PLAIN', false, 'wf-plain-val'),
@@ -355,7 +358,7 @@ async fn pg_store_covers_agents_keys_mcp_variables_secrets_linked_records_and_wo
     .bind(Uuid::new_v4())
     .bind(project_id)
     .bind(Uuid::new_v4())
-    .bind(encrypt("wf-secret-val", ENC_SECRET))
+    .bind("wf-secret-val")
     .execute(&pool)
     .await?;
 

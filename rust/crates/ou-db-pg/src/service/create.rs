@@ -494,7 +494,7 @@ impl PgService {
         stringify_json_text_columns(table, &mut create_by.data);
         clean_nul_write_columns(table, &mut create_by.data);
         refuse_longer_texts(table, &create_by.data, &create_by.props)?;
-        store_typed_values(table, &mut create_by.data, false, create_by.props.is_root)?;
+        store_typed_values(table, &mut create_by.data, false)?;
 
         // Enforce @TotalItemsBy (e.g. StatusPageHeaderLink / StatusPageFooterLink max 3 per
         // status page), serialized under a transactional lock so concurrent creates cannot pass it.
@@ -801,7 +801,7 @@ impl PgService {
             let mut row = data.clone();
             stringify_json_text_columns(table, &mut row);
             clean_nul_write_columns(table, &mut row);
-            store_typed_values(table, &mut row, false, true)?;
+            store_typed_values(table, &mut row, false)?;
             self.protect_write_columns(table, &mut row, false, true)?;
             normalize_bytea_for_wire(table, &mut row);
             if self.executor.enforces_required_fields() {

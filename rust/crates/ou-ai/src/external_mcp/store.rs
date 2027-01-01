@@ -279,14 +279,11 @@ impl PgExternalMcpServerStore {
     }
 
     /// The headers column as Node reads it: each value decrypted (Node encrypts every value
-    /// and keeps the names readable); a column encrypted whole holds their JSON; a value saved
-    /// before that, or by this server's CRUD (#14588), is read as it is.
+    /// and keeps the names readable); a column encrypted whole holds their JSON, each value as it
+    /// was typed; a value saved before that, or by this server's CRUD (#14588), is read as it is.
     fn decrypted_headers(&self, stored: Option<Value>) -> Option<Value> {
         match stored? {
-            Value::String(text) => serde_json::from_str::<Value>(&self.decrypted(&text))
-                .ok()
-                .map(|parsed| self.decrypted_headers(Some(parsed)))
-                .unwrap_or_default(),
+            Value::String(text) => serde_json::from_str(&self.decrypted(&text)).ok(),
             Value::Object(headers) => Some(Value::Object(
                 headers
                     .into_iter()
@@ -310,6 +307,27 @@ impl PgExternalMcpServerStore {
             claim_deadline_at: row.try_get("claimDeadlineAt")?,
             lease_expires_at: row.try_get("leaseExpiresAt")?,
         })
+    }
+}
+
+/// Whether `read`, which the CRUD service has decrypted, still looks encrypted: no key of this
+/// server reads it, or somebody typed it so. It is never decrypted a second time, which would read
+/// out what a secret that they have seen is the ciphertext of.
+fn is_still_encrypted(read: &Value) -> bool {
+    read.as_str()
+        .is_some_and(|text| text.trim().starts_with(ENCRYPTED_VALUE_PREFIX))
+}
+
+/// Clears each header of a server the CRUD service read that it could not decrypt, rather than
+/// have the ciphertext sent or saved (#21464).
+pub(crate) fn clear_unread_headers(row: &mut PgRow) {
+    if let Some(Value::Object(headers)) = row.get_mut("headers") {
+        for value in headers
+            .values_mut()
+            .filter(|value| is_still_encrypted(value))
+        {
+            *value = Value::String(String::new());
+        }
     }
 }
 
@@ -348,20 +366,15 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
             return Ok(None);
         };
         for secret_col in ["bearerToken", "oauthClientSecret"] {
-            let Some(text) = row.get(secret_col).and_then(Value::as_str) else {
-                continue;
-            };
-            let plain = self.decrypted(text);
-            if plain.is_empty() {
+            if row.get(secret_col).is_some_and(is_still_encrypted) {
                 row.remove(secret_col);
-            } else {
-                row.insert(secret_col.to_string(), Value::String(plain));
             }
         }
-        let headers = self.decrypted_headers(row.remove("headers"));
-        if let Some(headers) = headers {
+        if let Some(Value::String(whole)) = row.get("headers") {
+            let headers = serde_json::from_str(whole).unwrap_or_default();
             row.insert("headers".to_string(), headers);
         }
+        clear_unread_headers(&mut row);
         Ok(StoredMcpServer::from_row(&row))
     }
 

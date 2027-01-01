@@ -662,7 +662,8 @@ pub(super) fn truncate_chars(s: &str, max: usize) -> String {
     s.chars().take(max).collect()
 }
 
-/// Helper to decrypt `DataSource.customHeaders` JSON column from PostgreSQL.
+/// The headers of a data source from its `customHeaders` column, each value decrypted once: in a
+/// column that was encrypted whole, the values are what somebody typed.
 pub(crate) fn decrypt_custom_headers<F>(raw: Option<Value>, decrypt: F) -> BTreeMap<String, String>
 where
     F: Fn(String) -> String,
@@ -671,23 +672,27 @@ where
     let Some(val) = raw else {
         return out;
     };
-    let unwrapped = match val {
+    let (unwrapped, is_decrypted) = match val {
         Value::String(s) => {
             let plain = decrypt(s);
-            serde_json::from_str::<Value>(&plain).unwrap_or(Value::Null)
+            let headers = serde_json::from_str::<Value>(&plain).unwrap_or(Value::Null);
+            (headers, true)
         }
         Value::Object(ref map) if map.get("_type").and_then(Value::as_str) == Some("Encrypted") => {
-            map.get("value")
+            let headers = map
+                .get("value")
                 .and_then(Value::as_str)
                 .map(|s| decrypt(s.to_string()))
                 .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
-                .unwrap_or(Value::Null)
+                .unwrap_or(Value::Null);
+            (headers, true)
         }
-        other => other,
+        other => (other, false),
     };
     if let Some(obj) = unwrapped.as_object() {
         for (k, v) in obj {
             let text = match v {
+                Value::String(s) if is_decrypted => s.clone(),
                 Value::String(s) => decrypt(s.clone()),
                 Value::Null => continue,
                 other => other.to_string(),

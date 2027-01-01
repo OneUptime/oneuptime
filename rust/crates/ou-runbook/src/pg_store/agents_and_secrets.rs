@@ -613,18 +613,18 @@ impl PgRunbookStore {
     }
 
     /// The saved headers of an `ExternalMcpServer` (`readExternalMcpServerHeaders`), each value
-    /// decrypted: Node encrypts every value and keeps the names readable; a value written before
-    /// that, or by this server's CRUD, is read as it is. The proxy's own metadata
+    /// decrypted once: Node encrypts every value and keeps the names readable; a value written
+    /// before that, or by this server's CRUD, is read as it is. The proxy's own metadata
     /// (`_oneuptimeRunnerProxy`, an object) and empty values are left out.
     pub(super) fn decrypted_mcp_headers(&self, stored: Option<Value>) -> Vec<(String, String)> {
-        let map = match stored {
-            Some(Value::Object(map)) => map,
-            // A column encrypted whole holds the JSON of the headers.
+        let (map, is_decrypted) = match stored {
+            Some(Value::Object(map)) => (map, false),
+            // A column encrypted whole holds the JSON of the headers, each value as it was typed.
             Some(Value::String(text)) => match self
                 .decrypt_secret_column(Some(text))
                 .and_then(|plain| serde_json::from_str::<Value>(&plain).ok())
             {
-                Some(Value::Object(map)) => map,
+                Some(Value::Object(map)) => (map, true),
                 _ => return Vec::new(),
             },
             _ => return Vec::new(),
@@ -635,10 +635,12 @@ impl PgRunbookStore {
                 continue;
             };
             let name = name.trim().to_string();
-            let Some(value) = self.decrypted_secret(Some(value)) else {
-                continue;
+            let value = if is_decrypted {
+                value.trim().to_string()
+            } else {
+                self.decrypted_secret(Some(value)).unwrap_or_default()
             };
-            if !name.is_empty() {
+            if !name.is_empty() && !value.is_empty() {
                 headers.push((name, value));
             }
         }
@@ -1077,16 +1079,17 @@ impl PgRunbookStore {
                     Ok(stored.filter(|stored| !stored.is_empty()))
                 };
                 // An OAuth 2.0 variable's value is the access token last fetched for it, a
-                // secret whatever the variable says of itself; its content is empty.
+                // secret whatever the variable says of itself; its content is empty. Only the
+                // token is kept encrypted: a content is what somebody typed, whatever it looks like.
                 let is_oauth2 =
                     stored("variableType")?.as_deref() == Some(OAUTH2_WORKFLOW_VARIABLE_TYPE);
                 let is_secret = is_oauth2 || row.try_get::<bool, _>("isSecret")?;
                 let content = match is_oauth2 {
-                    true => stored("oauthAccessToken")?,
+                    true => self.decrypt_secret_column(stored("oauthAccessToken")?),
                     false => stored("content")?,
                 };
                 let (value, secret_value) = match is_secret {
-                    true => (None, self.decrypt_secret_column(content)),
+                    true => (None, content),
                     false => (content, None),
                 };
                 records.push(RunbookVariableRecord {

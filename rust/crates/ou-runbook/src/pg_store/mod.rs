@@ -466,7 +466,7 @@ impl PgRunbookStore {
     }
 
     fn encrypt_secret_column(&self, plaintext: &str) -> String {
-        if plaintext.is_empty() || plaintext.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+        if plaintext.is_empty() {
             return plaintext.to_string();
         }
         match self.encryption_secret.as_deref() {

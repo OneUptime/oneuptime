@@ -276,9 +276,9 @@ impl PgCoreStore {
     }
 
     /// Encrypts `value` for an encrypted column using this store's current
-    /// encryption secret, preserving empty or already-encrypted values.
+    /// encryption secret, whatever it looks like; an empty one stays empty.
     pub(super) fn encrypt_stored(&self, value: &str) -> String {
-        if value.is_empty() || value.starts_with(ou_crypto::ENCRYPTED_VALUE_PREFIX) {
+        if value.is_empty() {
             return value.to_string();
         }
         match self.encryption_secret.as_deref().filter(|s| !s.is_empty()) {

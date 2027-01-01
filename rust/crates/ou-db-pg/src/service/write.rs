@@ -484,7 +484,7 @@ impl PgService {
         stringify_json_text_columns(table, &mut update_by.data);
         clean_nul_write_columns(table, &mut update_by.data);
         refuse_longer_texts(table, &update_by.data, &update_by.props)?;
-        store_typed_values(table, &mut update_by.data, true, update_by.props.is_root)?;
+        store_typed_values(table, &mut update_by.data, true)?;
         if self.executor.enforces_required_fields() {
             check_emptied_fields(table, &on_update.update_by.data)?;
         }

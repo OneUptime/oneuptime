@@ -103,12 +103,14 @@ fn config_of(
         });
         Ok::<_, sqlx::Error>(read.filter(|read| !read.trim().is_empty()))
     };
+    // No secret: it is what somebody typed, whatever it looks like.
+    let account_sid = text("twilioAccountSID")?.map(|sid| sid.trim().to_owned());
     Ok(ProjectCallSmsConfigRecord {
         id: id.to_string(),
         project_id: project_id.to_string(),
         provider_type: text("providerType")?,
         used_for: text("usedFor")?,
-        twilio_account_sid: secret("twilioAccountSID")?,
+        twilio_account_sid: account_sid.filter(|sid| !sid.is_empty()),
         twilio_auth_token: secret("twilioAuthToken")?,
         twilio_primary_phone_number: text("twilioPrimaryPhoneNumber")?,
         twilio_secondary_phone_numbers: text("twilioSecondaryPhoneNumbers")?,
@@ -165,4 +167,45 @@ pub async fn own_telephony(
     )
     .await?;
     Ok(default.filter(|account| account.sends(is_call)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The account is no secret, and its provider is asked for it in the open: what somebody typed
+    /// is it, and never what that is the ciphertext of.
+    #[tokio::test]
+    async fn an_account_that_looks_encrypted_is_the_one_that_was_typed(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+        let secret = "project-telephony-test-secret";
+        let typed = ou_crypto::encrypt("the password of another", secret);
+        let project = Uuid::new_v4();
+        sqlx::query(
+            r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Ours', $2)"#,
+        )
+        .bind(project)
+        .bind(format!("ours-{project}"))
+        .execute(&pool)
+        .await?;
+        sqlx::query(
+            r#"INSERT INTO "ProjectCallSMSConfig" ("version", "projectId", "name", "slug",
+                   "providerType", "twilioAccountSID", "twilioAuthToken",
+                   "twilioPrimaryPhoneNumber", "isProjectDefault")
+               VALUES (1, $1, 'Ours', $2, 'Twilio', $3, $4, '+14155550100', TRUE)"#,
+        )
+        .bind(project)
+        .bind(format!("ours-{project}"))
+        .bind(&typed)
+        .bind(ou_crypto::encrypt("its token", secret))
+        .execute(&pool)
+        .await?;
+
+        let read = read_project_telephony(&pool, project, None, false, secret, None).await?;
+        let config = read.ok_or("no account")?.config;
+        assert_eq!(config.twilio_account_sid, Some(typed));
+        assert_eq!(config.twilio_auth_token.as_deref(), Some("its token"));
+        Ok(())
+    }
 }

@@ -13,12 +13,14 @@ use crate::props::{
     UserTenantAccessPermission,
 };
 use crate::query::{
-    sanitize_select, validate_uuid, CompiledSql, SortDirection, SortItem, SqlParam, EXAMPLE_UUID,
+    sanitize_select, unwrap_typed_wire_scalar, validate_uuid, CompiledSql, SortDirection, SortItem,
+    SqlParam, EXAMPLE_UUID,
 };
 use crate::read_replica::ReplicaReads;
 use crate::record_memory::RecordMemory;
 use crate::record_privacy::private_parent_write_reason;
 use async_trait::async_trait;
+use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use parking_lot::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -4653,14 +4655,14 @@ async fn non_root_scrypt_prefix_password_is_hashed_and_salted(
         &secret
     )?);
 
-    // Root writes of pre-hashed scrypt$ values continue to pass through unchanged.
+    // A write on OneUptime's own behalf is hashed the same way. It may name the salt.
     let root = InteractionProps::root();
-    let prehashed = "scrypt$N=16384,r=8,p=1$cafebabe";
+    let looks_hashed = "scrypt$N=16384,r=8,p=1$cafebabe";
     svc.update_one_by_id(
         status_pages,
         id,
         row_of(json!({
-            "masterPassword": prehashed,
+            "masterPassword": looks_hashed,
             "masterPasswordSalt": "root-provided-salt",
         })),
         None,
@@ -4668,7 +4670,10 @@ async fn non_root_scrypt_prefix_password_is_hashed_and_salted(
     )
     .await?;
     let root_stored = exec.all_rows("StatusPage");
-    assert_eq!(root_stored[0]["masterPassword"], json!(prehashed));
+    assert_eq!(
+        root_stored[0]["masterPassword"],
+        json!(hash_password(looks_hashed, "root-provided-salt", &secret)?)
+    );
     assert_eq!(
         root_stored[0]["masterPasswordSalt"],
         json!("root-provided-salt")
@@ -5041,7 +5046,8 @@ async fn hashed_string_password_envelopes_unwrap_before_hooks_and_decrypt_legacy
         .ok_or("after update")?;
     assert_eq!(after_update["apiToken"], json!("xcp-token-2"));
 
-    // 3. Create with empty or already-encrypted HashedString keeps plain strings, not JSON objects.
+    // 3. Create with empty HashedString, or one that looks encrypted, keeps plain strings, not JSON
+    // objects. What looks encrypted is encrypted as any other text.
     let pre_encrypted = encrypt("pre-sealed-token", "current-secret-key-21288");
     let created_edge = service
         .create(
@@ -5066,9 +5072,10 @@ async fn hashed_string_password_envelopes_unwrap_before_hooks_and_decrypt_legacy
         .find(|r| r.get("_id").and_then(Value::as_str) == Some(edge_id))
         .ok_or("raw edge")?;
     assert_eq!(raw_edge["name"], json!("feed-plain-name"));
-    assert_eq!(raw_edge["apiToken"], json!(pre_encrypted));
+    let raw_token = raw_edge["apiToken"].as_str().ok_or("raw token")?;
+    assert!(raw_token.starts_with(ENCRYPTED_VALUE_PREFIX) && raw_token != pre_encrypted);
     assert_eq!(raw_edge["basicAuthPassword"], json!(""));
-    assert_eq!(created_edge.record["apiToken"], json!("pre-sealed-token"));
+    assert_eq!(created_edge.record["apiToken"], json!(pre_encrypted));
 
     // 4. Legacy pre-repair HashedString envelopes stored in encrypted columns decrypt on read
     // under both current and previous keys, and pre-encryption envelopes unwrap to plaintext.
@@ -5572,7 +5579,7 @@ async fn non_root_writes_encrypt_prefix_values_and_compute_lookup_hash(
         .ok_or("updated back")?;
     assert_eq!(updated_back["apiToken"], json!(victim_cipher_2));
 
-    // Root create keeps already-encrypted ciphertext as-is.
+    // And so does a write on OneUptime's own behalf: it may pass on what somebody sent.
     let root_created = svc
         .create(
             xcp,
@@ -5585,13 +5592,23 @@ async fn non_root_writes_encrypt_prefix_values_and_compute_lookup_hash(
             Vec::new(),
         )
         .await?;
-    assert_eq!(
-        root_created.record["apiToken"],
-        json!("victim-secret-value")
-    );
+    assert_eq!(root_created.record["apiToken"], json!(victim_cipher));
+    svc.update_one_by_id(
+        xcp,
+        created_id,
+        row_of(json!({ "apiToken": victim_cipher })),
+        None,
+        &root,
+    )
+    .await?;
+    let updated_by_root = svc
+        .find_one_by_id(xcp, created_id, None, &root)
+        .await?
+        .ok_or("updated by root")?;
+    assert_eq!(updated_by_root["apiToken"], json!(victim_cipher));
 
-    // 2. Lookup-hash companion column: non-root write with ciphertext-prefixed value still
-    // computes the lookup hash and encrypts the stored column, while root write leaves it alone.
+    // 2. Lookup-hash companion column: a write with a ciphertext-prefixed value, whoever's, still
+    // computes the lookup hash and encrypts the stored column.
     let ingestion_key = find_table("TelemetryIngestionKey").ok_or("TelemetryIngestionKey")?;
     let mut non_root_key_row = row_of(json!({ "secretKey": victim_cipher }));
     svc.protect_write_columns(ingestion_key, &mut non_root_key_row, false, false)?;
@@ -5613,8 +5630,11 @@ async fn non_root_writes_encrypt_prefix_values_and_compute_lookup_hash(
 
     let mut root_key_row = row_of(json!({ "secretKey": victim_cipher }));
     svc.protect_write_columns(ingestion_key, &mut root_key_row, false, true)?;
-    assert_eq!(root_key_row.get("secretKey"), Some(&json!(victim_cipher)));
-    assert_eq!(root_key_row.get("secretKeyHash"), None);
+    assert_ne!(root_key_row.get("secretKey"), Some(&json!(victim_cipher)));
+    assert_eq!(
+        root_key_row.get("secretKeyHash"),
+        non_root_key_row.get("secretKeyHash")
+    );
 
     let workflow = find_table("Workflow").ok_or("Workflow")?;
     let mut wf_row = row_of(json!({ "webhookSecretKey": victim_cipher }));
@@ -5693,6 +5713,180 @@ async fn non_root_writes_encrypt_prefix_values_and_compute_lookup_hash(
         source_after["customHeaders"]["Authorization"],
         json!(victim_cipher_2)
     );
+    Ok(())
+}
+
+/// What a column that keeps secrets is protected by is the value that is stored, however it was
+/// sent: in an envelope or two, around a text, an object or a list, or looking encrypted already.
+/// A write on OneUptime's own behalf passes on what callers and other servers sent.
+#[test]
+fn no_shape_of_a_secret_is_stored_as_it_was_sent() -> Result<(), Box<dyn std::error::Error>> {
+    const SCALARS: [&str; 17] = [
+        "ObjectID",
+        "Decimal",
+        "Name",
+        "Email",
+        "Phone",
+        "Color",
+        "Domain",
+        "Version",
+        "IP",
+        "Route",
+        "URL",
+        "Permission",
+        "Port",
+        "Hostname",
+        "HashedString",
+        "DateTime",
+        "PositiveNumber",
+    ];
+    let config = PgServiceConfig::default();
+    let cipher = encrypt("a secret of somebody else", &config.encryption_secret);
+    let svc = PgService::new(Arc::new(InMemoryPgExecutor::new()), config);
+    let typed = |tag: &str, value: &Value| json!({ "_type": tag, "value": value });
+    let (mut stored_json, mut stored_texts, mut refused) = (0, 0, 0);
+    for table in ou_schema_ir::pg_tables() {
+        for column in table.columns().iter().filter(|column| column.encrypted) {
+            let is_json = is_encrypted_json(column);
+            let fields = encrypted_fields(table.table_name, column.name);
+            let field = fields.map_or("X-Key", |fields| fields[0]);
+            let mut try_every_way = |value: Value, sent: &str| -> Result<(), String> {
+                for (is_update, is_root) in
+                    [(false, false), (false, true), (true, false), (true, true)]
+                {
+                    let named = format!(
+                        "{}.{} {value} update {is_update} root {is_root}",
+                        table.table_name, column.name
+                    );
+                    let mut row = PgRow::from_iter([(column.name.to_string(), value.clone())]);
+                    match svc.protect_write_columns(table, &mut row, is_update, is_root) {
+                        Ok(()) => {
+                            let bound = unwrap_typed_wire_scalar(&row[column.name])
+                                .map_err(|error| error.to_string())?;
+                            if bound.to_string().contains(sent) {
+                                return Err(format!("{named} stores {bound}"));
+                            }
+                            *(if is_json {
+                                &mut stored_json
+                            } else {
+                                &mut stored_texts
+                            }) += 1;
+                        }
+                        Err(error) if error.http_status() == 400 => refused += 1,
+                        Err(error) => return Err(format!("{named}: {error}")),
+                    }
+                }
+                Ok(())
+            };
+            for sent in ["a secret that is typed", &cipher] {
+                let text = json!(sent);
+                let list = if fields.is_some() {
+                    json!([{ field: text }, text])
+                } else {
+                    json!([text])
+                };
+                for value in [text.clone(), json!({ field: text }), list] {
+                    try_every_way(value.clone(), sent)?;
+                    for tag in SCALARS {
+                        try_every_way(typed(tag, &value), sent)?;
+                    }
+                    try_every_way(typed("Name", &typed("Name", &value)), sent)?;
+                }
+                if is_json {
+                    for tag in SCALARS {
+                        try_every_way(json!({ field: typed(tag, &text) }), sent)?;
+                    }
+                }
+            }
+        }
+    }
+    assert!(stored_json > 500, "{stored_json}");
+    assert!(stored_texts > 10_000, "{stored_texts}");
+    assert!(refused > 10_000, "{refused}");
+    Ok(())
+}
+
+/// An envelope around a JSON value is taken off where the value is bound: what is encrypted is
+/// what it holds. Every caller reads back what was sent, never what a ciphertext of it says.
+#[tokio::test]
+async fn an_encrypted_json_column_protects_what_an_envelope_holds(
+) -> Result<(), Box<dyn std::error::Error>> {
+    let exec = Arc::new(InMemoryPgExecutor::new());
+    let config = PgServiceConfig::default();
+    let cipher = encrypt("a secret of somebody else", &config.encryption_secret);
+    let svc = PgService::new(exec.clone(), config);
+    let root = InteractionProps::root();
+    let devices = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let auth = json!({ "username": "netops", "authKey": cipher, "privKey": "priv-key" });
+    let of = |auth: Value| {
+        row_of(json!({
+            "projectId": P1, "name": "dev-1", "hostname": "10.0.0.2", "snmpV3Auth": auth,
+        }))
+    };
+    let device = svc
+        .create(
+            devices,
+            of(json!({ "_type": "Name", "value": auth })),
+            &root,
+            Vec::new(),
+        )
+        .await?;
+    assert_eq!(device.record["snmpV3Auth"], auth);
+    let id = validate_uuid(device.record["_id"].as_str().ok_or("_id")?)?;
+    let stored = || exec.all_rows("NetworkDevice")[0]["snmpV3Auth"].clone();
+    assert_eq!(stored()["username"], "netops");
+    assert_ne!(stored()["authKey"], auth["authKey"]);
+    assert_ne!(stored()["privKey"], auth["privKey"]);
+
+    let update = |auth: Value| {
+        let sent = row_of(json!({ "snmpV3Auth": auth }));
+        svc.update_one_by_id(devices, id, sent, None, &root)
+    };
+    for (sent, read) in [
+        // A secret in the settings that is sent in an envelope of its own is its text.
+        (
+            json!({ "authKey": { "_type": "HashedString", "value": cipher } }),
+            json!({ "authKey": cipher }),
+        ),
+        // Nothing in it: an update leaves what is stored, and a null takes it away.
+        (
+            json!({ "_type": "Name", "value": "" }),
+            json!({ "authKey": cipher }),
+        ),
+        (json!({ "_type": "Name", "value": null }), Value::Null),
+        (json!({ "_type": "Name", "value": auth }), auth.clone()),
+    ] {
+        update(sent.clone()).await?;
+        assert!(!stored().to_string().contains(&cipher), "{sent}");
+        let device = svc
+            .find_one_by_id(devices, id, None, &root)
+            .await?
+            .ok_or("device")?;
+        assert_eq!(device["snmpV3Auth"], read, "{sent}");
+    }
+
+    // Its readers know an object, or a list of them, and nothing else is one of them. An envelope
+    // says nothing but its type and its value.
+    let kept = stored();
+    for refused in [
+        json!(cipher),
+        json!({ "_type": "Name", "value": cipher }),
+        json!({ "_type": "HashedString", "value": cipher }),
+        json!(5),
+        json!({ "_type": "Name", "value": { "_type": "Name", "value": auth } }),
+        json!({ "_type": "Name", "value": auth, "authKey": cipher }),
+    ] {
+        let error = update(refused.clone())
+            .await
+            .err()
+            .ok_or_else(|| format!("{refused} is taken"))?;
+        assert_eq!(error.http_status(), 400, "{refused}: {error}");
+        assert!(error.to_string().contains("snmpV3Auth"), "{error}");
+        assert!(!error.to_string().contains(&cipher), "{error}");
+        let created = svc.create(devices, of(refused), &root, Vec::new()).await;
+        assert!(created.is_err());
+        assert_eq!(stored(), kept);
+    }
     Ok(())
 }
 

@@ -16,7 +16,6 @@ use crate::props::DbError;
 use crate::query::unwrap_typed_wire_scalar;
 use crate::typed_values::{domain, email, phone, refused_value, url_from_string, version};
 use ou_config::js;
-use ou_crypto::ENCRYPTED_VALUE_PREFIX;
 use ou_schema_ir::{PgColumnDescriptor, PgTableDescriptor};
 use ou_wire::{read_whole_numbers, ObjectType};
 use serde_json::{Map, Value};
@@ -282,7 +281,6 @@ pub(crate) fn store_typed_values(
     table: &PgTableDescriptor,
     data: &mut Map<String, Value>,
     is_update: bool,
-    is_root: bool,
 ) -> Result<(), DbError> {
     for (name, value) in data.iter_mut() {
         let Some(column) = find_column(table, name) else {
@@ -335,9 +333,6 @@ pub(crate) fn store_typed_values(
             continue;
         }
         let text = js::value_to_string(value);
-        if is_root && column.encrypted && text.starts_with(ENCRYPTED_VALUE_PREFIX) {
-            continue;
-        }
         *value = stored_value(kind.read(&text).map_err(DbError::BadData)?);
     }
     Ok(())
@@ -359,7 +354,7 @@ mod tests {
         let table = find_table(table).ok_or_else(|| format!("no {table}"))?;
         let mut data = Map::from_iter([(column.to_string(), value.clone())]);
         read_typed_values(table, &mut data).map_err(|error| error.to_string())?;
-        store_typed_values(table, &mut data, false, false).map_err(|error| error.to_string())?;
+        store_typed_values(table, &mut data, false).map_err(|error| error.to_string())?;
         let stored = data.remove(column).unwrap_or_default();
         unwrap_typed_wire_scalar(&stored).map_err(|error| error.to_string())
     }
@@ -536,46 +531,37 @@ mod tests {
         for sent in [json!(""), json!({ "_type": "ObjectID", "value": "" })] {
             for is_update in [false, true] {
                 let mut data = Map::from_iter([("incidentSeverityId".to_string(), sent.clone())]);
-                store_typed_values(table, &mut data, is_update, false)?;
+                store_typed_values(table, &mut data, is_update)?;
                 assert_eq!(data["incidentSeverityId"], Value::Null, "{sent}");
             }
         }
         Ok(())
     }
 
-    /// A text already encrypted is left alone only on root writes; non-root writes still
-    /// validate typed values so ciphertext-prefixed strings cannot bypass URL validation. An
-    /// update that sends an encrypted address empty leaves the one it has.
+    /// A text that looks encrypted is an address like any other, whoever writes it. An update that
+    /// sends an encrypted address empty leaves the one it has.
     #[test]
-    fn an_encrypted_address_is_left_alone() -> TestResult {
+    fn an_encrypted_address_is_read_as_any_other() -> TestResult {
         let table = find_table("StatusPageSubscriber").ok_or("StatusPageSubscriber")?;
         let encrypted = ou_crypto::encrypt("https://hooks.example.com/x", "a secret of the tests");
         for (sent, created, updated) in [
-            (json!(encrypted), json!(encrypted), json!(encrypted)),
             (json!(""), Value::Null, json!("")),
             (Value::Null, Value::Null, Value::Null),
         ] {
             for (is_update, stored) in [(false, created), (true, updated)] {
                 let mut data = Map::from_iter([("subscriberWebhook".to_string(), sent.clone())]);
-                store_typed_values(table, &mut data, is_update, true)?;
+                store_typed_values(table, &mut data, is_update)?;
                 assert_eq!(data["subscriberWebhook"], stored, "{sent} {is_update}");
             }
         }
         for is_update in [false, true] {
             let mut data = Map::from_iter([("subscriberWebhook".to_string(), json!(encrypted))]);
-            if let Ok(()) = store_typed_values(table, &mut data, is_update, false) {
-                assert_ne!(
-                    data["subscriberWebhook"],
-                    json!(encrypted),
-                    "non-root write must not skip typed-column handling for ciphertext-prefixed strings"
-                );
+            if store_typed_values(table, &mut data, is_update).is_ok() {
+                assert_ne!(data["subscriberWebhook"], json!(encrypted));
             }
-            let invalid = format!("{ENCRYPTED_VALUE_PREFIX} bad url with spaces");
-            let mut bad_data = Map::from_iter([("subscriberWebhook".to_string(), json!(invalid))]);
-            assert!(
-                store_typed_values(table, &mut bad_data, is_update, false).is_err(),
-                "non-root write with invalid ciphertext-prefixed URL must fail validation"
-            );
+            let invalid = format!("{} bad url with spaces", &encrypted[..10]);
+            let mut data = Map::from_iter([("subscriberWebhook".to_string(), json!(invalid))]);
+            assert!(store_typed_values(table, &mut data, is_update).is_err());
         }
         Ok(())
     }

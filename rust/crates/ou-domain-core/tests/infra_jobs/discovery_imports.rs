@@ -399,6 +399,35 @@ async fn an_import_makes_each_hosts_device_and_monitor_as_the_person_who_asked()
     Ok(())
 }
 
+/// A device is given the credential that the scan holds, one that looks encrypted too: whoever
+/// wrote it there reads back what they wrote, and not what it is the ciphertext of.
+#[tokio::test]
+async fn an_imported_device_keeps_the_scans_credential_as_it_was_written() -> TestResult {
+    let (db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let fleet = fleet(&db, &pool).await?;
+    let key = fleet.service.encryption_secret();
+    let seen = ou_crypto::encrypt("the password of another", key);
+    let stored = ou_crypto::encrypt(&seen, key);
+    sqlx::query(r#"UPDATE "NetworkDeviceDiscoveryScan" SET "snmpConfigs" = $2 WHERE "_id" = $1"#)
+        .bind(fleet.scan)
+        .bind(json!([{ "id": "a", "snmpVersion": "V2c", "snmpCommunityString": stored }]))
+        .execute(&pool)
+        .await?;
+    let view = fleet.imported(&fleet.body(&["10.0.0.1"])?).await?;
+    assert_eq!(view["progress"]["devicesCreated"], json!(1), "{view}");
+    let device = fleet.device("10.0.0.1").await?;
+    let id = device["_id"].as_str().ok_or("the device's id")?.parse()?;
+    let table = find_table("NetworkDevice").ok_or("NetworkDevice")?;
+    let select = Map::from_iter([("snmpCommunityString".to_string(), json!(true))]);
+    let root = InteractionProps::root();
+    let read = fleet
+        .service
+        .find_one_by_id(table, id, Some(&select), &root);
+    let device = read.await?.ok_or("no device")?;
+    assert_eq!(device["snmpCommunityString"], json!(seen));
+    Ok(())
+}
+
 /// A monitor that somebody made for one device and then gave another's address is the other's
 /// (#17192): an import gives the first a monitor of its own, and the second no other.
 #[tokio::test]

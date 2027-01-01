@@ -34,7 +34,7 @@ use uuid::Uuid;
 
 mod json_columns;
 mod no_such_field;
-mod values;
+pub(crate) mod values;
 pub(crate) mod where_clause;
 
 #[cfg(test)]

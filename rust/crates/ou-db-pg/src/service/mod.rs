@@ -15,9 +15,9 @@ use crate::metadata::{
 };
 use crate::milestones::{ActivationMilestone, ProjectMilestones, ProjectMilestonesRelay};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
+use crate::query::values::out_of_envelope;
 use crate::query::{
-    extract_uuid, quote_ident, quote_table_ident, unwrap_typed_wire_scalar, FindStrategy,
-    ScopePredicate, ScopedQueryBranch,
+    extract_uuid, quote_ident, quote_table_ident, FindStrategy, ScopePredicate, ScopedQueryBranch,
 };
 use crate::rbac::{
     effective_column_permissions, stamp_tenant_on_create, ColumnWithholdingPlan, RbacEngine,
@@ -34,7 +34,6 @@ use crate::written_rows::RowsWritten;
 use chrono::{DateTime, Utc};
 use ou_crypto::{
     encrypt, generate_password_salt, hash_password, legacy_hash_bare, read_stored_value,
-    ENCRYPTED_VALUE_PREFIX,
 };
 use ou_schema_ir::PgTableDescriptor;
 use serde_json::{json, Map, Value};
@@ -650,6 +649,12 @@ impl PgService {
         }
     }
 
+    /// Encrypts or hashes what `row` gives the columns of `table` that are kept so, and refuses what
+    /// is no text there. What is protected is the value that is stored, out of any envelope, and
+    /// every one is: a text that looks encrypted or hashed is what somebody typed or what another
+    /// server answered, in a write on OneUptime's own behalf too. Kept as it came, a stored
+    /// ciphertext would be read out to whoever sends it back, and a hash would be a password of its
+    /// sender's choice. What has encrypted or hashed a value itself writes it with its own SQL.
     fn protect_write_columns(
         &self,
         table: &PgTableDescriptor,
@@ -703,54 +708,42 @@ impl PgService {
             let Some(mut val) = row.get(col.name).cloned() else {
                 continue;
             };
+            let is_protected = col.encrypted || col.hashed || lookup_hash.is_some();
+            if val.is_object() {
+                unwrap_hashed_string_for_unhashed_column(col, &mut val);
+                let inside = if is_protected {
+                    out_of_envelope(col, &val)?
+                } else {
+                    None
+                };
+                val = inside.unwrap_or(val);
+                row.insert(col.name.to_string(), val.clone());
+            }
             // A JSON column keeps its shape, and the texts in it that are secrets are encrypted.
             // An empty text is read below as any secret's is.
             if is_encrypted_json(col) && !val.is_null() && val.as_str() != Some("") {
-                let stored = encrypt_json_for_write(
-                    &val,
-                    encrypted_fields(table.table_name, col.name),
-                    self.key_of(table, col.name)?,
-                    is_root,
-                );
+                let fields = encrypted_fields(table.table_name, col.name);
+                if fields.is_some() && !val.is_object() && !val.is_array() {
+                    return Err(DbError::BadData(format!(
+                        "{} must be a JSON object or a list.",
+                        col.name
+                    )));
+                }
+                let stored = encrypt_json_for_write(&val, fields, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), stored);
                 continue;
             }
-            if val.is_object() {
-                unwrap_hashed_string_for_unhashed_column(col, &mut val);
-                if val.is_string() {
-                    row.insert(col.name.to_string(), val.clone());
-                }
-            }
-            let is_protected = col.encrypted || col.hashed || lookup_hash.is_some();
-            let mut is_null_value = val.is_null();
+            let is_null_value = val.is_null();
             let raw_str_opt = match &val {
                 Value::Null => None,
                 Value::String(s) => Some(s.clone()),
-                Value::Object(map) => {
-                    if is_protected {
-                        match unwrap_typed_wire_scalar(&val)? {
-                            Value::Null => {
-                                is_null_value = true;
-                                row.insert(col.name.to_string(), Value::Null);
-                                None
-                            }
-                            Value::String(s) => Some(s),
-                            _ => {
-                                return Err(DbError::BadData(format!(
-                                    "{} must be a string.",
-                                    col.name
-                                )));
-                            }
-                        }
-                    } else {
-                        map.get("value")
-                            .and_then(Value::as_str)
-                            .map(ToString::to_string)
-                    }
-                }
                 _ if is_protected => {
                     return Err(DbError::BadData(format!("{} must be a string.", col.name)));
                 }
+                Value::Object(map) => map
+                    .get("value")
+                    .and_then(Value::as_str)
+                    .map(ToString::to_string),
                 _ => None,
             };
 
@@ -774,30 +767,27 @@ impl PgService {
             };
 
             if let Some((_, _, hash_col, is_object_id)) = lookup_hash {
-                if !(is_root && raw_str.starts_with(ENCRYPTED_VALUE_PREFIX)) {
-                    let normalized = if is_object_id {
-                        raw_str.trim().to_ascii_lowercase()
-                    } else {
-                        raw_str.to_string()
-                    };
-                    if normalized.is_empty() {
-                        row.insert(hash_col.to_string(), Value::Null);
-                    } else {
-                        let hash = legacy_hash_bare(&normalized, self.key_of(table, col.name)?);
-                        row.insert(hash_col.to_string(), Value::String(hash));
-                    }
+                let normalized = if is_object_id {
+                    raw_str.trim().to_ascii_lowercase()
+                } else {
+                    raw_str.to_string()
+                };
+                if normalized.is_empty() {
+                    row.insert(hash_col.to_string(), Value::Null);
+                } else {
+                    let hash = legacy_hash_bare(&normalized, self.key_of(table, col.name)?);
+                    row.insert(hash_col.to_string(), Value::String(hash));
                 }
             }
 
-            if col.encrypted && !(is_root && raw_str.starts_with(ENCRYPTED_VALUE_PREFIX)) {
+            if col.encrypted {
                 let cipher = encrypt(raw_str, self.key_of(table, col.name)?);
                 row.insert(col.name.to_string(), Value::String(cipher));
-            } else if col.hashed && !(is_root && raw_str.starts_with("scrypt$")) {
+            } else if col.hashed {
                 // Hashed with the column's own salt column, as Node's `hashSaltColumn` names it
                 // for every hashed column there is (`password` -> `passwordSalt`,
                 // `masterPassword` -> `masterPasswordSalt`): a fresh salt unless a root write
-                // names one. Non-root writes always hash with a fresh salt, even if the value
-                // begins with `scrypt$`.
+                // names one.
                 let salt_column = format!("{}Salt", col.name);
                 let hashed = if find_column(table, &salt_column).is_some() {
                     let salt = if is_root {

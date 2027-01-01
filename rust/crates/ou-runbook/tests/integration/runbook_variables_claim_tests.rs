@@ -972,6 +972,9 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
     // As the workflow variables' own form saves them: an OAuth 2.0 one is not marked secret and
     // has no content, and its token is encrypted.
     let token = encrypt("access-token-1", encryption_secret);
+    // Somebody typed a ciphertext that they have seen: it is that text, and never what it is the
+    // ciphertext of.
+    let typed = encrypt("the password of another", encryption_secret);
     let no_workflow = None::<Uuid>;
     for (project, workflow, name, is_secret, content, variable_type, access_token) in [
         (
@@ -989,6 +992,15 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
             "PASSWORD",
             true,
             "hunter-22",
+            "Static",
+            None,
+        ),
+        (
+            project_id,
+            no_workflow,
+            "TYPED",
+            true,
+            typed.as_str(),
             "Static",
             None,
         ),
@@ -1073,6 +1085,7 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
     let names = [
         "REGION",
         "PASSWORD",
+        "TYPED",
         "API_TOKEN",
         "NOT_FETCHED",
         "LISTED",
@@ -1113,13 +1126,14 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
             [
                 value("eu"),
                 value(password),
+                value(&typed),
                 value(token),
                 no_value(),
                 value("of the runbooks"),
                 missing(),
                 missing(),
             ],
-            [password, token, "of the runbooks"]
+            [password, &typed, token, "of the runbooks"]
                 .map(String::from)
                 .to_vec(),
         )
@@ -1130,13 +1144,14 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
             [
                 value("eu"),
                 value(password),
+                value(&typed),
                 value(token),
                 no_value(),
                 not_for(RunbookVariableProblemReason::NotForThisRunner),
                 missing(),
                 missing(),
             ],
-            [password, token].map(String::from).to_vec(),
+            [password, &typed, token].map(String::from).to_vec(),
         )
     );
     let not_for_global = || not_for(RunbookVariableProblemReason::NotForGlobalRunners);
@@ -1145,6 +1160,7 @@ async fn a_projects_own_runners_use_its_workflow_variables() -> TestResult {
         (
             [
                 value("eu"),
+                not_for_global(),
                 not_for_global(),
                 not_for_global(),
                 not_for_global(),

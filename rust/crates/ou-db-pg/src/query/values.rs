@@ -229,6 +229,36 @@ pub fn unwrap_typed_wire_scalar(val: &Value) -> Result<Value, DbError> {
     }
 }
 
+/// What a write that sends `raw` in an envelope stores of it in `column`, and `None` for a value in
+/// none. An envelope holds its type and its value. One with anything beside them, or with another
+/// envelope in it, is refused: whoever checks the write could read something else there than what
+/// is stored.
+pub(crate) fn out_of_envelope(
+    column: &PgColumnDescriptor,
+    raw: &Value,
+) -> Result<Option<Value>, DbError> {
+    let Some(envelope) = raw
+        .as_object()
+        .filter(|_| is_unwrapped_scalar_envelope(raw))
+    else {
+        return Ok(None);
+    };
+    // A hash may say that it is one.
+    let may_be_hashed =
+        envelope.get("_type").and_then(Value::as_str) == Some(ObjectType::HashedString.as_str());
+    let is_expected = |key: &String| {
+        matches!(key.as_str(), "_type" | "value") || may_be_hashed && key == "isHashed"
+    };
+    let value = unwrap_typed_wire_scalar(raw)?;
+    if !envelope.keys().all(is_expected) || is_unwrapped_scalar_envelope(&value) {
+        return Err(DbError::BadData(format!(
+            "Invalid value for column '{}'. Send the value itself, or an object with its _type and its value and nothing else.",
+            column.name
+        )));
+    }
+    Ok(Some(value))
+}
+
 pub(super) fn value_to_plain_string(column: &str, val: &Value) -> Result<String, DbError> {
     match val {
         Value::String(s) => Ok(s.clone()),

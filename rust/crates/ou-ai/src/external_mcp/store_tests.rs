@@ -269,3 +269,81 @@ async fn pg_external_mcp_server_store_covers_decryption_marks_runners_and_proxy_
 
     Ok(())
 }
+
+/// Somebody gives their own server a ciphertext they have seen as its secret: it goes out as they
+/// typed it or not at all, and never as what it is the ciphertext of.
+#[tokio::test]
+async fn a_secret_that_looks_encrypted_is_never_sent_as_what_it_is_the_ciphertext_of() -> TestResult
+{
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let secret = "mcp-store-test-secret";
+    let service = Arc::new(PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            encryption_secret: secret.to_string(),
+            ..PgServiceConfig::default()
+        },
+    ));
+    let store = PgExternalMcpServerStore::new(pool.clone(), Arc::clone(&service), secret, None);
+    let project_id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "Project" ("_id", "version", "name", "slug") VALUES ($1, 1, 'Seen', $2)"#,
+    )
+    .bind(project_id)
+    .bind(format!("seen-{}", project_id.simple()))
+    .execute(&pool)
+    .await?;
+    let seen = encrypt("the password of another", secret);
+    // As what they typed is stored.
+    let stored = encrypt(&seen, secret);
+    let id = Uuid::new_v4();
+    sqlx::query(
+        r#"INSERT INTO "ExternalMcpServer" (
+               "_id", "version", "projectId", "name", "url", "authType", "bearerToken",
+               "oauthClientSecret", "headers", "isEnabled"
+           ) VALUES ($1, 1, $2, 'Mine', 'https://mcp.example.com/mcp', 'BearerToken', $3, $3, $4,
+                     TRUE)"#,
+    )
+    .bind(id)
+    .bind(project_id)
+    .bind(&stored)
+    .bind(json!({ "X-Key": stored, "X-Plain": "ok" }))
+    .execute(&pool)
+    .await?;
+
+    let props = InteractionProps::root();
+    let to_test = store.server_to_test(id, &props).await?.ok_or("no server")?;
+    assert_eq!(to_test.bearer_token, None);
+    assert_eq!(to_test.oauth_client_secret, None);
+    assert_eq!(
+        to_test.headers,
+        Some(json!({ "X-Key": "", "X-Plain": "ok" }))
+    );
+    let for_run = store.servers_for_run(project_id).await?;
+    let (for_run, _) = for_run.first().ok_or("no server")?;
+    assert_eq!(for_run.bearer_token.as_deref(), Some(seen.as_str()));
+    assert_eq!(
+        for_run.headers,
+        Some(json!({ "X-Key": seen, "X-Plain": "ok" }))
+    );
+
+    // Headers that are encrypted whole hold their values as they were typed.
+    let whole = json!({ "X-Key": seen, "X-Plain": "ok" }).to_string();
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "headers" = $2 WHERE "_id" = $1"#)
+        .bind(id)
+        .bind(json!(encrypt(&whole, secret)))
+        .execute(&pool)
+        .await?;
+    let to_test = store.server_to_test(id, &props).await?.ok_or("no server")?;
+    assert_eq!(
+        to_test.headers,
+        Some(json!({ "X-Key": "", "X-Plain": "ok" }))
+    );
+    let for_run = store.servers_for_run(project_id).await?;
+    let (for_run, _) = for_run.first().ok_or("no server")?;
+    assert_eq!(
+        for_run.headers,
+        Some(json!({ "X-Key": seen, "X-Plain": "ok" }))
+    );
+    Ok(())
+}
