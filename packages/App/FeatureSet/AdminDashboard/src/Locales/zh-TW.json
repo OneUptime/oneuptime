@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "擁有整個平台的完整存取權，包括此管理員儀表板。",
       "masterAdminSwitchOffDescription": "僅能存取此使用者所屬的專案。",
       "masterAdminGrantConfirmTitle": "要將此使用者設為主管理員嗎？",
-      "masterAdminGrantConfirmDescription": "該使用者將獲得整個平台的完整存取權：每個專案、每個使用者和此管理員儀表板，包括將他人設為主管理員。",
+      "masterAdminGrantConfirmDescription": "該使用者將獲得整個平台的完整存取權，並會在所有位置登出。要重新登入，該使用者需要密碼或伺服器自身的單一登入。",
       "masterAdminGrantConfirmButton": "設為主管理員",
       "masterAdminRevokeConfirmTitle": "要移除主管理員存取權嗎？",
       "masterAdminRevokeConfirmDescription": "此使用者將無法再存取此管理員儀表板。其所屬的專案維持不變。",

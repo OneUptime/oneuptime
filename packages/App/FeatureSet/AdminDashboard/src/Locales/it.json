@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Accesso completo all'intera piattaforma, compreso questo pannello amministratore.",
       "masterAdminSwitchOffDescription": "Accesso solo ai progetti di cui questo utente è membro.",
       "masterAdminGrantConfirmTitle": "Rendere questo utente un amministratore master?",
-      "masterAdminGrantConfirmDescription": "Ottiene accesso completo all'intera piattaforma: ogni progetto, ogni utente e questo pannello amministratore, compresa la nomina di altri amministratori master.",
+      "masterAdminGrantConfirmDescription": "Ottiene accesso completo all'intera piattaforma e viene disconnesso ovunque. Per accedere di nuovo gli serve una password o il single sign-on del server stesso.",
       "masterAdminGrantConfirmButton": "Rendi amministratore master",
       "masterAdminRevokeConfirmTitle": "Rimuovere l'accesso di amministratore master?",
       "masterAdminRevokeConfirmDescription": "Perderà l'accesso a questo pannello amministratore. I progetti di cui è membro restano invariati.",

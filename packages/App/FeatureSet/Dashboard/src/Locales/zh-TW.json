@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "因確認本人身分的錯誤嘗試過多，已被登出",
   "Signed out by a server admin because single sign-on is required": "因需要單一登入 (SSO)，已被伺服器管理員登出",
   "Signed out by a server admin who cleared their sign-in settings": "伺服器管理員清除了登入設定，已被登出",
+  "Signed out when they were made a server admin": "被設為伺服器管理員時已被登出",
   "Signed out {{count}} other sessions.": "已登出其他 {{count}} 個工作階段。",
   "Signed out {{count}} other sessions._one": "已登出其他 {{count}} 個工作階段。",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "已登出：連線它的帳戶移除了 OneUptime。重新連線 {{provider}} 以再次開始通話。",

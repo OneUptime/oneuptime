@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Accès complet à toute la plateforme, y compris ce tableau de bord admin.",
       "masterAdminSwitchOffDescription": "Accès uniquement aux projets dont cet utilisateur est membre.",
       "masterAdminGrantConfirmTitle": "Faire de cet utilisateur un administrateur principal ?",
-      "masterAdminGrantConfirmDescription": "Cette personne obtient un accès complet à toute la plateforme : chaque projet, chaque utilisateur et ce tableau de bord admin, y compris pour nommer d'autres administrateurs principaux.",
+      "masterAdminGrantConfirmDescription": "Cette personne obtient un accès complet à toute la plateforme et est déconnectée partout. Pour se reconnecter, il lui faut un mot de passe ou l'authentification unique du serveur lui-même.",
       "masterAdminGrantConfirmButton": "Nommer administrateur principal",
       "masterAdminRevokeConfirmTitle": "Retirer l'accès administrateur principal ?",
       "masterAdminRevokeConfirmDescription": "Cette personne perdra l'accès à ce tableau de bord admin. Les projets dont elle est membre restent inchangés.",

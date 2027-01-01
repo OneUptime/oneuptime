@@ -702,6 +702,78 @@ async fn a_master_admins_changes_to_accounts_wait_for_theirs(world: &World) -> T
     Ok(())
 }
 
+/// Whoever is made a master admin signs in again as one: the sessions they had were opened under
+/// the rules for everybody else, by a project's own provider or with a password alone. It makes
+/// no difference that the server asks no second step of its master admins, or that they have
+/// one. An account that is a master admin already stays signed in when it is written again.
+async fn whoever_is_made_a_master_admin_signs_in_again(world: &World) -> TestResult {
+    let admin = world.person(true).await?;
+    world.confirms(&admin).await?;
+    let signed_in_twice = world.person(false).await?;
+    world.session_of(&signed_in_twice.id, false).await?;
+    let with_second_step = world.person(false).await?;
+    sqlx::query(r#"UPDATE "User" SET "enableTwoFactorAuth" = true WHERE "_id" = $1::uuid"#)
+        .bind(&with_second_step.id)
+        .execute(&world.pool)
+        .await?;
+    let from_single_sign_on = world.person(false).await?;
+    sqlx::query(r#"UPDATE "User" SET "isPasswordGenerated" = true WHERE "_id" = $1::uuid"#)
+        .bind(&from_single_sign_on.id)
+        .execute(&world.pool)
+        .await?;
+    let ended = Some("Made a master admin".to_string());
+    let promoted = json!({ "isMasterAdmin": true });
+    for (person, sessions) in [
+        (&signed_in_twice, 2),
+        (&with_second_step, 1),
+        (&from_single_sign_on, 1),
+    ] {
+        let saved = world.change(&admin, &person.id, promoted.clone()).await?;
+        assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
+        assert_eq!(
+            world.ends(&person.id).await?,
+            vec![ended.clone(); sessions],
+            "{}",
+            person.id
+        );
+    }
+
+    // Written again, with somebody who is none yet: only theirs end.
+    let (session, _) = world.session_of(&with_second_step.id, true).await?;
+    let another = world.person(false).await?;
+    let both = json!({ "_id": {
+        "_type": "Includes", "value": [&with_second_step.id, &another.id],
+    }});
+    world
+        .service
+        .update_by(
+            find_table("User").ok_or("no User table")?,
+            UpdateBy::new(
+                both.as_object().cloned().unwrap_or_default(),
+                promoted.as_object().cloned().unwrap_or_default(),
+                InteractionProps::root(),
+            ),
+        )
+        .await?;
+    assert_eq!(
+        world.ends(&with_second_step.id).await?,
+        [ended.clone(), None]
+    );
+    assert_eq!(world.ends(&another.id).await?, std::slice::from_ref(&ended));
+    assert_eq!(world.ends(&admin.id).await?, [None]);
+
+    // Taking it away leaves them signed in, as the docs say.
+    let demoted = json!({ "isMasterAdmin": false });
+    let saved = world.change(&admin, &with_second_step.id, demoted).await?;
+    assert_eq!(saved.status, StatusCode::OK, "{saved:?}");
+    assert_eq!(
+        world.ends(&with_second_step.id).await?,
+        [ended, None],
+        "{session}"
+    );
+    Ok(())
+}
+
 /// A switch means what it is stored as, however it is sent: making a master admin waits for a
 /// confirmation, and a block ends the account's sessions.
 async fn a_switch_sent_as_a_word_guards_accounts_as_true_does(world: &World) -> TestResult {
@@ -1130,6 +1202,7 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_server_without_email_refuses_a_persons_new_address(&world).await?;
     two_factor_authentication_is_its_owners_to_switch(&world).await?;
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
+    whoever_is_made_a_master_admin_signs_in_again(&world).await?;
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
     what_oneuptime_keeps_of_an_account_is_written_by_nobody_else(&world).await?;

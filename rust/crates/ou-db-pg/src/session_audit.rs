@@ -232,6 +232,10 @@ pub fn user_session_end(revoked_reason: Option<&str>) -> (SessionAuditAction, &'
             SessionRevoked,
             "Signed out after too many wrong attempts to confirm it was them",
         ),
+        "Made a master admin" => (
+            SessionRevoked,
+            "Signed out when they were made a server admin",
+        ),
         _ => (SessionRevoked, "Session ended"),
     }
 }
@@ -397,6 +401,11 @@ mod tests {
                 Some("Too many failed re-authentications"),
                 SessionRevoked,
                 "Signed out after too many wrong attempts to confirm it was them",
+            ),
+            (
+                Some("Made a master admin"),
+                SessionRevoked,
+                "Signed out when they were made a server admin",
             ),
         ] {
             assert_eq!(user_session_end(reason), (action, desc), "{reason:?}");

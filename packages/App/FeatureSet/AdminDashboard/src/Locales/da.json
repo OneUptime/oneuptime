@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Fuld adgang til hele platformen, også dette admin-dashboard.",
       "masterAdminSwitchOffDescription": "Kun adgang til de projekter, som denne bruger er medlem af.",
       "masterAdminGrantConfirmTitle": "Gør denne bruger til masteradministrator?",
-      "masterAdminGrantConfirmDescription": "Personen får fuld adgang til hele platformen: alle projekter, alle brugere og dette admin-dashboard, herunder at gøre andre til masteradministratorer.",
+      "masterAdminGrantConfirmDescription": "Personen får fuld adgang til hele platformen og logges ud overalt. For at logge ind igen skal personen have en adgangskode eller bruge serverens egen single sign-on.",
       "masterAdminGrantConfirmButton": "Gør til masteradministrator",
       "masterAdminRevokeConfirmTitle": "Fjern masteradministratoradgang?",
       "masterAdminRevokeConfirmDescription": "Personen mister adgangen til dette admin-dashboard. De projekter, personen er medlem af, forbliver uændrede.",

@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Signed out after too many wrong attempts to confirm it was them",
   "Signed out by a server admin because single sign-on is required": "Signed out by a server admin because single sign-on is required",
   "Signed out by a server admin who cleared their sign-in settings": "Signed out by a server admin who cleared their sign-in settings",
+  "Signed out when they were made a server admin": "Signed out when they were made a server admin",
   "Signed out {{count}} other sessions.": "Signed out {{count}} other sessions.",
   "Signed out {{count}} other sessions._one": "Signed out {{count}} other session.",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.",

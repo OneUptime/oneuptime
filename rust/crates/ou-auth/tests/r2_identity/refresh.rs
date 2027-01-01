@@ -10,6 +10,8 @@ use crate::common::{user, App, Idp, TestResult, HOST, PROJECT, SECRET};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine as _;
 use chrono::{DateTime, Duration, Utc};
 use ou_auth::crypto_tokens::{cookie_names, DecodeOptions, JsonWebToken};
 use ou_auth::router::{build_identity_router, IdentityStore, SessionTimes};
@@ -409,6 +411,73 @@ async fn refused_sessions_are_ended_for_nodes_reasons() -> TestResult {
     Ok(())
 }
 
+/// The refresh token a browser was given.
+fn refresh_token(headers: &HeaderMap) -> Result<String, Box<dyn std::error::Error>> {
+    let prefix = format!("{}=", cookie_names::USER_REFRESH_TOKEN);
+    let cookies = set_cookies(headers);
+    let cookie = cookies
+        .iter()
+        .find_map(|cookie| cookie.strip_prefix(&prefix));
+    let token = cookie.and_then(|rest| rest.split(';').next());
+    Ok(token.ok_or("no refresh token")?.to_string())
+}
+
+/// A project's own provider may not sign a master admin in, so a session it opened is ended
+/// once its account is one, however that came about. A session of the server's own provider,
+/// and one of the account's password, are renewed as a master admin's.
+async fn a_projects_provider_keeps_no_master_admin_signed_in() -> TestResult {
+    let app = App::new()?;
+    let idp = Idp::new()?;
+    account(&app).await?;
+    let places = app.seed_saml_of_every_kind(&idp);
+    let mut opened = Vec::new();
+    for place in &places[..2] {
+        let response = STANDARD.encode(idp.response(&place.sp, ADA)?);
+        let form = [("SAMLResponse", response.as_str())];
+        let (status, headers, _) = app.post_form(&place.acs, &form).await?;
+        assert_eq!(status, StatusCode::FOUND, "{}", place.acs);
+        opened.push(refresh_token(&headers)?);
+    }
+    let (with_password, _) = sign_in(&app).await?;
+    opened.push(with_password);
+
+    let renewals = opened.iter().zip([false, true, true]);
+    let mut renewed = Vec::new();
+    for (token, _) in renewals.clone() {
+        let (status, _, answer) = refresh(&app, None, json!({ "refreshToken": token })).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let token = answer["refreshToken"].as_str().ok_or("no refresh token")?;
+        renewed.push(token.to_string());
+    }
+
+    let mut ada = app.account(ADA).await?;
+    ada.is_master_admin = true;
+    app.store.upsert_user(ada).await?;
+    for (token, (_, stays)) in renewed.iter().zip(renewals) {
+        let (status, cookies, answer) =
+            refresh(&app, None, json!({ "refreshToken": token })).await?;
+        if stays {
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let access_token = answer["accessToken"].as_str().ok_or("no access token")?;
+            let claims = JsonWebToken::decode_json_payload(
+                &app.state.config.token_signing_key,
+                access_token,
+                DecodeOptions::default(),
+            )?;
+            assert_eq!(claims["isMasterAdmin"], true);
+            continue;
+        }
+        // It tells whoever runs the provider nothing of what the account became.
+        assert_eq!((status, answer), refused(EXPIRED));
+        assert!(cookies
+            .iter()
+            .all(|cookie| cookie.contains("Expires=Thu, 01 Jan 1970")));
+        let reason = app.store.session_end_reason(token).await?;
+        assert_eq!(reason.as_deref(), Some("Made a master admin"));
+    }
+    Ok(())
+}
+
 /// An SSO sign-in's token, and its cookie, live as long as the server lets
 /// a session signed in through SSO last. Before, always 30 days.
 async fn an_sso_sign_in_lives_no_longer_than_the_sso_length() -> TestResult {
@@ -519,6 +588,7 @@ ou_auth::twin_tests!(
     a_renewal_keeps_the_reported_activity,
     a_token_sent_twice_is_given_the_same_session,
     refused_sessions_are_ended_for_nodes_reasons,
+    a_projects_provider_keeps_no_master_admin_signed_in,
     an_sso_sign_in_lives_no_longer_than_the_sso_length,
     sign_in_checks_session_lengths_before_creating_session_and_caps_access_token_ttl,
 );

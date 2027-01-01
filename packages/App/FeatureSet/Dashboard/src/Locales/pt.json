@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Sessão encerrada após tentativas incorretas demais de confirmar a identidade",
   "Signed out by a server admin because single sign-on is required": "Sessão encerrada por um administrador do servidor porque o login único (SSO) é obrigatório",
   "Signed out by a server admin who cleared their sign-in settings": "Sessão encerrada por um administrador do servidor que apagou as configurações de login",
+  "Signed out when they were made a server admin": "Sessão encerrada ao se tornar administrador do servidor",
   "Signed out {{count}} other sessions.": "{{count}} outras sessões encerradas.",
   "Signed out {{count}} other sessions._one": "{{count}} outra sessão encerrada.",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "Desconectada: a conta que a conectou removeu o OneUptime. Reconecte o {{provider}} para iniciar chamadas de novo.",

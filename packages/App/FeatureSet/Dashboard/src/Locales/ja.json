@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "本人確認に何度も失敗したことによるサインアウト",
   "Signed out by a server admin because single sign-on is required": "シングルサインオン（SSO）必須のため、サーバー管理者によるサインアウト",
   "Signed out by a server admin who cleared their sign-in settings": "サインイン設定を消去したサーバー管理者によるサインアウト",
+  "Signed out when they were made a server admin": "サーバー管理者になったことによるサインアウト",
   "Signed out {{count}} other sessions.": "他の {{count}} 件のセッションからサインアウトしました。",
   "Signed out {{count}} other sessions._one": "他の {{count}} 件のセッションからサインアウトしました。",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "サインアウト済み: 接続したアカウントが OneUptime を削除しました。通話をもう一度開始するには、{{provider}} を再接続してください。",

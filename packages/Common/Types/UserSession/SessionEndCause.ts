@@ -8,8 +8,9 @@
  * a new password, a blocked account, two factor authentication reset or
  * required by a server admin, a server admin signing out everyone who
  * signed in without SSO while the server requires it, a server admin
- * clearing someone's sign-in settings, or too many wrong attempts in the
- * session to confirm it is its person's (#10155).
+ * clearing someone's sign-in settings, their promotion to master admin, or
+ * too many wrong attempts in the session to confirm it is its person's
+ * (#10155).
  *
  * Each cause is revoked with the words sessions have always been revoked
  * with (UserSession.revokedReason, a ShortText column): a refresh that comes
@@ -46,6 +47,8 @@ export enum SessionEndCause {
    * Reauthentication): the session ends, never the account's sign-in.
    */
   ReauthenticationFailed = "ReauthenticationFailed",
+  // They were made a master admin, who signs in by rules of their own.
+  MadeMasterAdmin = "MadeMasterAdmin",
   // A revocation that names none of the causes above.
   Other = "Other",
 }
@@ -76,6 +79,7 @@ export const SESSION_END_CAUSE_REVOKED_REASONS: Readonly<
   [SessionEndCause.SignInSettingsCleared]: "Sign-in settings cleared by admin",
   [SessionEndCause.ReauthenticationFailed]:
     "Too many failed re-authentications",
+  [SessionEndCause.MadeMasterAdmin]: "Made a master admin",
 };
 
 // The words a session revoked for `cause` is kept with.

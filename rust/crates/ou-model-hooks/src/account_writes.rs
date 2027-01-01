@@ -86,6 +86,9 @@ mod revoked_reason {
     pub(super) const EMAIL_CHANGED: &str = "Email changed";
     /// `SessionEndCause.AccountBlocked`.
     pub(super) const ACCOUNT_BLOCKED: &str = "User blocked";
+    /// `SessionEndCause.MadeMasterAdmin`, as the refresh of a session a project's provider opened
+    /// ends it too (`ou-auth`).
+    pub(super) const MADE_MASTER_ADMIN: &str = "Made a master admin";
     /// `SessionEndCause.TwoFactorRequired`.
     pub(super) const TWO_FACTOR_REQUIRED: &str = "Two factor auth required by admin";
 }
@@ -620,28 +623,16 @@ pub(crate) async fn revoke_sessions_of(
     Ok(())
 }
 
-/// Signs out the master admins among `among` (all of them without it) whose own two-factor
-/// authentication is off, but for session `except`
-/// (`MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt` and
-/// `endSessionsOfNewMasterAdminsWithoutIt`): while the server requires it of them, none stays
-/// signed in with a password alone.
+/// Signs out the master admins whose own two-factor authentication is off, but for session
+/// `except` (`MasterAdminTwoFactorRequirement.endSessionsOfMasterAdminsWithoutIt`): while the
+/// server requires it of them, none stays signed in with a password alone.
 pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
     ctx: HookContext<'_>,
-    among: Option<&[Uuid]>,
     except: Option<&str>,
 ) -> Result<(), DbError> {
-    let mut query = json!({
+    let query = json!({
         "isMasterAdmin": true, "enableTwoFactorAuth": false, "isPasswordGenerated": false,
     });
-    if let (Some(among), Some(query)) = (among, query.as_object_mut()) {
-        if among.is_empty() {
-            return Ok(());
-        }
-        query.insert(
-            "_id".to_string(),
-            json!({ "_type": "Includes", "value": among }),
-        );
-    }
     let without: Vec<String> = rows_of(ctx, USER_TABLE, query, json!({ "_id": true }), LIMIT_MAX)
         .await?
         .iter()
@@ -650,10 +641,12 @@ pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
     revoke_sessions_of(ctx, &without, revoked_reason::TWO_FACTOR_REQUIRED, except).await
 }
 
-/// The accounts whose password or email address a write changes, as they were before it.
+/// The accounts whose password or email address a write changes, or that it makes master admins,
+/// as they were before it.
 struct AccountUpdateCarry {
     new_passwords: Vec<String>,
     moved_emails: Vec<String>,
+    new_master_admins: Vec<String>,
 }
 
 /// What a write of an account's password or address, or of its two-factor authentication, is
@@ -750,7 +743,11 @@ impl ModelHooks for AccountWriteHooks {
         let changes_password = writes_password(&update_by.data);
         let new_email = written_email(&update_by.data);
         let switches_two_factor_auth = two_factor_auth.filter(|_| !props.is_root);
-        let rows = if changes_password || new_email.is_some() || switches_two_factor_auth.is_some()
+        let makes_master_admins = update_by.data.get("isMasterAdmin") == Some(&Value::Bool(true));
+        let rows = if changes_password
+            || new_email.is_some()
+            || switches_two_factor_auth.is_some()
+            || makes_master_admins
         {
             ctx.service
                 .find_rows_and_hold_update_to_them(ctx.table, &mut update_by, &account_select())
@@ -806,12 +803,18 @@ impl ModelHooks for AccountWriteHooks {
         } else {
             Vec::new()
         };
-        if !new_passwords.is_empty() || !moved_emails.is_empty() {
+        let new_master_admins: Vec<String> = rows
+            .iter()
+            .filter(|row| makes_master_admins && !flag(row, "isMasterAdmin"))
+            .filter_map(id_of)
+            .collect();
+        if !new_passwords.is_empty() || !moved_emails.is_empty() || !new_master_admins.is_empty() {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
                 CarryForward::new(AccountUpdateCarry {
                     new_passwords,
                     moved_emails,
+                    new_master_admins,
                 }),
             ));
         }
@@ -876,21 +879,20 @@ impl ModelHooks for AccountWriteHooks {
             let blocked: Vec<String> = updated_ids.iter().map(Uuid::to_string).collect();
             revoke_sessions_of(ctx, &blocked, revoked_reason::ACCOUNT_BLOCKED, None).await?;
         }
-        if data.get("isMasterAdmin") == Some(&Value::Bool(true)) {
-            // Never fails the write, which is saved: they are asked at their next sign-in.
-            let ended = match is_master_admin_two_factor_required(ctx).await {
-                Ok(true) => {
-                    end_sessions_of_master_admins_without_two_factor(ctx, Some(updated_ids), None)
-                        .await
-                }
-                Ok(false) => Ok(()),
-                Err(err) => Err(err),
-            };
-            if let Err(err) = ended {
-                tracing::error!(error = %err, "accounts were made master admins, but the sessions of those without the two-factor authentication the server requires of them could not be ended");
-            }
-        }
         if let Some(carry) = on_update.carry_forward.take::<AccountUpdateCarry>() {
+            // They sign in again as master admins: the rules for those - a second step where the
+            // server requires one, no project's own provider - were not asked of their sessions.
+            // Never fails the write, which is saved.
+            let ended = revoke_sessions_of(
+                ctx,
+                &carry.new_master_admins,
+                revoked_reason::MADE_MASTER_ADMIN,
+                None,
+            )
+            .await;
+            if let Err(err) = ended {
+                tracing::error!(error = %err, "accounts were made master admins, but the sessions they had could not be ended");
+            }
             if !carry.new_passwords.is_empty() {
                 revoke_sessions_of(
                     ctx,

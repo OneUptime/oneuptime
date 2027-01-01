@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "पहचान की पुष्टि के बहुत अधिक गलत प्रयासों के बाद साइन आउट किया गया",
   "Signed out by a server admin because single sign-on is required": "सिंगल साइन ऑन (SSO) ज़रूरी होने के कारण सर्वर एडमिन ने साइन आउट किया",
   "Signed out by a server admin who cleared their sign-in settings": "साइन-इन सेटिंग्स हटाने वाले सर्वर एडमिन ने साइन आउट किया",
+  "Signed out when they were made a server admin": "सर्वर एडमिन बनाए जाने पर साइन आउट किया गया",
   "Signed out {{count}} other sessions.": "{{count}} अन्य सत्र साइन आउट किए गए।",
   "Signed out {{count}} other sessions._one": "{{count}} अन्य सत्र साइन आउट किया गया।",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "साइन आउट है: इसे कनेक्ट करने वाले खाते ने OneUptime हटा दिया। फिर से कॉल शुरू करने के लिए {{provider}} को फिर से कनेक्ट करें।",

@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Full tilgang til hele plattformen, også dette admin-dashbordet.",
       "masterAdminSwitchOffDescription": "Bare tilgang til prosjektene denne brukeren er medlem av.",
       "masterAdminGrantConfirmTitle": "Gjøre denne brukeren til hovedadministrator?",
-      "masterAdminGrantConfirmDescription": "Personen får full tilgang til hele plattformen: alle prosjekter, alle brukere og dette admin-dashbordet, inkludert å gjøre andre til hovedadministratorer.",
+      "masterAdminGrantConfirmDescription": "Personen får full tilgang til hele plattformen og logges ut overalt. For å logge inn igjen trenger personen et passord eller serverens egen enkle pålogging.",
       "masterAdminGrantConfirmButton": "Gjør til hovedadministrator",
       "masterAdminRevokeConfirmTitle": "Fjerne hovedadministratortilgang?",
       "masterAdminRevokeConfirmDescription": "Personen mister tilgangen til dette admin-dashbordet. Prosjektene personen er medlem av, forblir som de er.",

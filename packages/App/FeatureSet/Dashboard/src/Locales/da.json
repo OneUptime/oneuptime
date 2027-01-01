@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Logget ud efter for mange forkerte forsøg på at bekræfte sin identitet",
   "Signed out by a server admin because single sign-on is required": "Logget ud af en serveradministrator, fordi single sign-on (SSO) er påkrævet",
   "Signed out by a server admin who cleared their sign-in settings": "Logget ud af en serveradministrator, der ryddede loginindstillingerne",
+  "Signed out when they were made a server admin": "Logget ud, da personen blev gjort til serveradministrator",
   "Signed out {{count}} other sessions.": "{{count}} andre sessioner blev logget ud.",
   "Signed out {{count}} other sessions._one": "{{count}} anden session blev logget ud.",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "Logget ud: kontoen, der forbandt den, har fjernet OneUptime. Forbind {{provider}} igen for at starte opkald igen.",

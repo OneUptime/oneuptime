@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "拥有整个平台的完全访问权限，包括此管理员仪表板。",
       "masterAdminSwitchOffDescription": "仅能访问此用户所属的项目。",
       "masterAdminGrantConfirmTitle": "要将此用户设为主管理员吗？",
-      "masterAdminGrantConfirmDescription": "该用户将获得整个平台的完全访问权限：每个项目、每个用户和此管理员仪表板，包括将他人设为主管理员。",
+      "masterAdminGrantConfirmDescription": "该用户将获得整个平台的完全访问权限，并会在所有位置退出登录。要重新登录，该用户需要密码或服务器自身的单点登录。",
       "masterAdminGrantConfirmButton": "设为主管理员",
       "masterAdminRevokeConfirmTitle": "要移除主管理员访问权限吗？",
       "masterAdminRevokeConfirmDescription": "此用户将无法再访问此管理员仪表板。其所属的项目保持不变。",

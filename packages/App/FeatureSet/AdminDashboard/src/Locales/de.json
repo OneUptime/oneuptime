@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Voller Zugriff auf die gesamte Plattform, einschließlich dieses Admin-Dashboards.",
       "masterAdminSwitchOffDescription": "Zugriff nur auf die Projekte, in denen dieser Benutzer Mitglied ist.",
       "masterAdminGrantConfirmTitle": "Diesen Benutzer zum Master-Administrator machen?",
-      "masterAdminGrantConfirmDescription": "Die Person erhält vollen Zugriff auf die gesamte Plattform: jedes Projekt, jeden Benutzer und dieses Admin-Dashboard, auch um andere zu Master-Administratoren zu machen.",
+      "masterAdminGrantConfirmDescription": "Die Person erhält vollen Zugriff auf die gesamte Plattform und wird überall abgemeldet. Um sich wieder anzumelden, braucht sie ein Passwort oder das eigene Single Sign-On des Servers.",
       "masterAdminGrantConfirmButton": "Zum Master-Administrator machen",
       "masterAdminRevokeConfirmTitle": "Master-Admin-Zugriff entfernen?",
       "masterAdminRevokeConfirmDescription": "Die Person verliert den Zugriff auf dieses Admin-Dashboard. Die Projekte, in denen sie Mitglied ist, bleiben unverändert.",

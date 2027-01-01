@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Acceso completo a toda la plataforma, incluido este panel de administración.",
       "masterAdminSwitchOffDescription": "Acceso solo a los proyectos de los que este usuario es miembro.",
       "masterAdminGrantConfirmTitle": "¿Hacer administrador maestro a este usuario?",
-      "masterAdminGrantConfirmDescription": "Obtiene acceso completo a toda la plataforma: cada proyecto, cada usuario y este panel de administración, incluido hacer administradores maestros a otros.",
+      "masterAdminGrantConfirmDescription": "Obtiene acceso completo a toda la plataforma y se cierra su sesión en todas partes. Para volver a iniciar sesión, necesita una contraseña o el inicio de sesión único del propio servidor.",
       "masterAdminGrantConfirmButton": "Hacer administrador maestro",
       "masterAdminRevokeConfirmTitle": "¿Quitar el acceso de administrador maestro?",
       "masterAdminRevokeConfirmDescription": "Perderá el acceso a este panel de administración. Los proyectos de los que es miembro siguen igual.",

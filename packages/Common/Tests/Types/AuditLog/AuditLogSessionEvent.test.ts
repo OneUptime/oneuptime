@@ -34,7 +34,10 @@ import {
 } from "../../../Types/Translator";
 import UserSession from "../../../Models/DatabaseModels/UserSession";
 import User from "../../../Models/DatabaseModels/User";
-import { SessionEndCause } from "../../../Types/UserSession/SessionEndCause";
+import {
+  readSessionEndCause,
+  SessionEndCause,
+} from "../../../Types/UserSession/SessionEndCause";
 import { DEFAULT_SESSION_IDLE_DAYS } from "../../../Types/UserSession/SessionLength";
 import { JSONValue } from "../../../Types/JSON";
 
@@ -122,6 +125,7 @@ describe("what a session's end is recorded as", () => {
       SessionEndCause.SignedInWithoutSso,
       // A master admin cleared their sign-in settings (#9762).
       SessionEndCause.SignInSettingsCleared,
+      SessionEndCause.MadeMasterAdmin,
       SessionEndCause.Other,
     ]) {
       expect(getSessionEndAuditLogAction(cause)).toBe(
@@ -145,6 +149,12 @@ describe("what a session's end is recorded as", () => {
     expect(
       SESSION_END_CAUSE_DESCRIPTIONS[SessionEndCause.SignInSettingsCleared],
     ).toBe("Signed out by a server admin who cleared their sign-in settings");
+    // By the words its session is kept with.
+    expect(
+      SESSION_END_CAUSE_DESCRIPTIONS[
+        readSessionEndCause("Made a master admin")
+      ],
+    ).toBe("Signed out when they were made a server admin");
   });
 });
 

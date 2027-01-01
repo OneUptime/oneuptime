@@ -248,7 +248,7 @@
       "masterAdminSwitchOnDescription": "Volledige toegang tot het hele platform, inclusief dit admin-dashboard.",
       "masterAdminSwitchOffDescription": "Alleen toegang tot de projecten waarvan deze gebruiker lid is.",
       "masterAdminGrantConfirmTitle": "Deze gebruiker hoofdbeheerder maken?",
-      "masterAdminGrantConfirmDescription": "Diegene krijgt volledige toegang tot het hele platform: elk project, elke gebruiker en dit admin-dashboard, inclusief anderen hoofdbeheerder maken.",
+      "masterAdminGrantConfirmDescription": "Diegene krijgt volledige toegang tot het hele platform en wordt overal afgemeld. Om opnieuw in te loggen heeft diegene een wachtwoord of de single sign-on van de server zelf nodig.",
       "masterAdminGrantConfirmButton": "Hoofdbeheerder maken",
       "masterAdminRevokeConfirmTitle": "Hoofdbeheerderstoegang intrekken?",
       "masterAdminRevokeConfirmDescription": "Deze persoon verliest de toegang tot dit admin-dashboard. De projecten waarvan hij of zij lid is, blijven zoals ze zijn.",

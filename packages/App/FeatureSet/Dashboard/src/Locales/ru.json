@@ -46372,6 +46372,7 @@
   "Signed out after too many wrong attempts to confirm it was them": "Сеанс завершён после слишком большого числа неверных попыток подтвердить личность",
   "Signed out by a server admin because single sign-on is required": "Сеанс завершён администратором сервера: требуется единый вход (SSO)",
   "Signed out by a server admin who cleared their sign-in settings": "Сеанс завершён администратором сервера, удалившим настройки входа",
+  "Signed out when they were made a server admin": "Сеанс завершён: пользователь стал администратором сервера",
   "Signed out {{count}} other sessions.": "Завершено других сеансов: {{count}}.",
   "Signed out {{count}} other sessions._one": "Завершён {{count}} другой сеанс.",
   "Signed out: the account that connected it removed OneUptime. Reconnect {{provider}} to start calls again.": "Выход выполнен: учётная запись, которая его подключила, удалила OneUptime. Переподключите {{provider}}, чтобы снова начинать звонки.",
