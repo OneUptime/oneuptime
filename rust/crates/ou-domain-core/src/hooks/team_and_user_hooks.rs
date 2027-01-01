@@ -1,7 +1,7 @@
 //! TeamPermissionHooks and MonitorTemplateHooks.
 
 use super::*;
-use ou_db_pg::{unwrap_typed_wire_scalar, PermissionScope};
+use ou_db_pg::{unwrap_typed_wire_scalar, weighed_permissions, PermissionScope};
 use ou_model_hooks::monitor_steps;
 use ou_model_hooks::saved_monitor_steps::{
     complete_steps_of_new_template, complete_steps_of_templates,
@@ -596,6 +596,7 @@ impl ModelHooks for TeamPermissionHooks {
                 }
             }
         }
+        weighed_permissions::hold_update(ctx.table, &rows, &mut update_by);
         let teams: Vec<(String, String)> = rows
             .into_iter()
             .filter_map(|row| {
@@ -690,6 +691,7 @@ impl ModelHooks for TeamPermissionHooks {
                 )?;
             }
         }
+        weighed_permissions::hold_delete(ctx.table, &rows, &mut delete_by);
         let teams: Vec<(String, String)> = rows
             .into_iter()
             .filter_map(|row| {

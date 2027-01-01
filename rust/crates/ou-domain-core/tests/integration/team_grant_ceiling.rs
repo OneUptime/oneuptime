@@ -18,7 +18,7 @@ use ou_cache::{CacheBackend, LocalCacheBackend};
 use ou_db_pg::{PgHookRegistry, PgServiceConfig, SqlxPgExecutor};
 use ou_domain_core::hooks::register_model_hooks as register_domain_hooks;
 use ou_model_hooks::{register_model_hooks, HookCache, ModelHookDeps};
-use ou_testkit::{spellings_of_an_id, TestPgDatabase};
+use ou_testkit::{spellings_of_an_id, until_statements_wait, TestPgDatabase};
 use serde_json::{json, Value};
 use sqlx::{AssertSqlSafe, PgPool};
 use std::sync::Arc;
@@ -1543,6 +1543,204 @@ async fn a_blocked_label_is_known_however_its_id_is_written(world: &World) -> Te
     Ok(())
 }
 
+/// What a change of a row is told that was changed since its author's rights were weighed.
+const CHANGED_MEANWHILE: &str =
+    "This permission was changed in the meantime. Load it again and try once more.";
+
+/// Each of two changes may be fine by itself, and both together more than their author holds: of
+/// two at the same moment, the second is weighed again with what the first one left. The editor
+/// holds Monitor Viewer for the whole project, and Monitor Admin for the records of one label.
+async fn two_changes_at_once_give_no_more_than_either(world: &World) -> TestResult {
+    let (l1, pool) = (&world.l1, &world.pool);
+    let target = team(world, "Responders", true, &[]).await?;
+    let watchers = role(world, "Watchers", &[]).await?;
+    let key = api_key(world).await?;
+    let deleted = insert_label(pool, &world.project).await?;
+    sqlx::query(r#"UPDATE "Label" SET "deletedAt" = now() WHERE "_id" = $1::uuid"#)
+        .bind(&deleted)
+        .execute(pool)
+        .await?;
+    let editor = person(
+        world,
+        &[
+            allow("ProjectMember"),
+            allow("EditProjectTeamPermissions"),
+            allow("ReadProjectApiKey"),
+            allow("EditProjectApiKeyPermissions"),
+            allow("MonitorViewer"),
+            on_labels("MonitorAdmin", &[l1]),
+        ],
+    )
+    .await?;
+    for (path, table, holder, column) in [
+        (
+            "team-permission",
+            "TeamPermission",
+            json!({ "teamId": target, "scope": "Labels" }),
+            "TeamPermissionLabel.teamPermissionId",
+        ),
+        (
+            "api-key-permission",
+            "ApiKeyPermission",
+            json!({ "apiKeyId": key }),
+            "ApiKeyPermissionLabel.apiKeyPermissionId",
+        ),
+        (
+            "custom-role-permission",
+            "CustomRolePermission",
+            json!({ "customRoleId": watchers, "scope": "Labels" }),
+            "CustomRolePermissionLabel.customRolePermissionId",
+        ),
+    ] {
+        let has_scopes = holder.get("scope").is_some();
+        let mut permission = holder;
+        permission["permission"] = json!("MonitorViewer");
+        permission["labels"] = labels(&[l1]);
+        let given = create(world, &editor, path, permission).await?;
+        assert_eq!(given.status, StatusCode::OK, "{path}: {}", given.body);
+        let id = given.body["_id"]
+            .as_str()
+            .or_else(|| given.body["data"]["_id"].as_str())
+            .unwrap_or_default();
+        // A label that was deleted by a server of before does not count as a change of it.
+        let (links, row) = column.split_once('.').ok_or("no join table")?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"INSERT INTO "{links}" ("{row}", "labelId") VALUES ($1::uuid, $2::uuid)"#
+        )))
+        .bind(id)
+        .bind(&deleted)
+        .execute(pool)
+        .await?;
+
+        let mut held = pool.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"SELECT 1 FROM "{table}" WHERE "_id" = $1::uuid FOR UPDATE"#
+        )))
+        .bind(id)
+        .execute(&mut *held)
+        .await?;
+        let uri = format!("/api/{path}/{id}");
+        let (name, value) = signed_in(&editor);
+        let change = |data: Value| {
+            let credential = (name, value.as_str());
+            ask(
+                world,
+                Method::PUT,
+                &uri,
+                credential,
+                json!({ "data": data }),
+            )
+        };
+        let mut everywhere = json!({ "labels": [] });
+        if has_scopes {
+            everywhere["scope"] = json!("All");
+        }
+        let (stronger, wider, both_waited) = tokio::join!(
+            change(json!({ "permission": "MonitorAdmin" })),
+            change(everywhere),
+            async {
+                until_statements_wait(pool, 2).await?;
+                held.rollback().await?;
+                TestResult::<()>::Ok(())
+            }
+        );
+        both_waited?;
+        let answers = [stronger?, wider?];
+        let refused: Vec<(StatusCode, &str)> = answers
+            .iter()
+            .filter(|answer| answer.status != StatusCode::OK)
+            .map(|answer| (answer.status, answer.message()))
+            .collect();
+        assert_eq!(
+            refused,
+            [(StatusCode::BAD_REQUEST, CHANGED_MEANWHILE)],
+            "{path}"
+        );
+        let stored: String = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "permission" FROM "{table}" WHERE "_id" = $1::uuid"#
+        )))
+        .bind(id)
+        .fetch_one(pool)
+        .await?;
+        let limits = labels_held(world, column, id).await?;
+        assert!(
+            (stored == "MonitorAdmin") != limits.is_empty(),
+            "{path}: {stored} for {limits:?}"
+        );
+    }
+    Ok(())
+}
+
+/// Taking a block off is giving what it blocks. Somebody who may take off the block they see does
+/// not take off the one that an owner makes of it at that moment.
+async fn a_block_that_is_changed_while_somebody_deletes_it_stays(world: &World) -> TestResult {
+    let pool = &world.pool;
+    let target = team(world, "Contractors", true, &[]).await?;
+    let key = api_key(world).await?;
+    let owner = person(world, &[allow("ProjectOwner")]).await?;
+    let editor = person(
+        world,
+        &[
+            allow("ProjectMember"),
+            allow("EditProjectTeamPermissions"),
+            allow("ReadProjectApiKey"),
+            allow("EditProjectApiKeyPermissions"),
+            allow("MonitorViewer"),
+        ],
+    )
+    .await?;
+    for (path, table, holder) in [
+        (
+            "team-permission",
+            "TeamPermission",
+            json!({ "teamId": target }),
+        ),
+        (
+            "api-key-permission",
+            "ApiKeyPermission",
+            json!({ "apiKeyId": key }),
+        ),
+    ] {
+        let mut blocks = holder;
+        blocks["permission"] = json!("MonitorViewer");
+        blocks["isBlockPermission"] = json!(true);
+        let made = create(world, &owner, path, blocks).await?;
+        assert_eq!(made.status, StatusCode::OK, "{path}: {}", made.body);
+        let id = made.body["_id"]
+            .as_str()
+            .or_else(|| made.body["data"]["_id"].as_str())
+            .unwrap_or_default();
+
+        let mut change = pool.begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            r#"UPDATE "{table}" SET "permission" = 'DeleteProject' WHERE "_id" = $1::uuid"#
+        )))
+        .bind(id)
+        .execute(&mut *change)
+        .await?;
+        let uri = format!("/api/{path}/{id}");
+        let (name, value) = signed_in(&editor);
+        let (deleted, changed) = tokio::join!(
+            ask(world, Method::DELETE, &uri, (name, &value), json!({})),
+            async {
+                until_statements_wait(pool, 1).await?;
+                change.commit().await?;
+                TestResult::<()>::Ok(())
+            }
+        );
+        changed?;
+        assert_refused(&deleted?, StatusCode::BAD_REQUEST, CHANGED_MEANWHILE);
+        let blocks: Vec<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+            r#"SELECT "permission" FROM "{table}" WHERE "_id" = $1::uuid AND "deletedAt" IS NULL"#
+        )))
+        .bind(id)
+        .fetch_all(pool)
+        .await?;
+        assert_eq!(blocks, ["DeleteProject"], "{path}");
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn nobody_hands_a_second_account_what_a_block_takes_from_them() -> TestResult {
     let Some(shared) = shared().await? else {
@@ -1573,6 +1771,22 @@ async fn nobody_hands_a_team_a_blocked_label_however_its_id_is_written() -> Test
         return Ok(());
     };
     a_blocked_label_is_known_however_its_id_is_written(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn nobody_hands_on_more_by_two_changes_at_once() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    two_changes_at_once_give_no_more_than_either(&scene(&shared).await?).await
+}
+
+#[tokio::test]
+async fn nobody_hands_on_more_by_two_changes_when_one_deletes_a_block() -> TestResult {
+    let Some(shared) = shared().await? else {
+        return Ok(());
+    };
+    a_block_that_is_changed_while_somebody_deletes_it_stays(&scene(&shared).await?).await
 }
 
 async fn deleting_a_team_lifts_its_blocks_only_for_who_could_grant_them(

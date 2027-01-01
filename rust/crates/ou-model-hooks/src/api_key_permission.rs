@@ -27,8 +27,8 @@ use ou_db_pg::grant_ceiling::{
     tenant_permission_problem, PermissionHolder,
 };
 use ou_db_pg::{
-    find_table, relation_id, CarryForward, CreateBy, DbError, DeleteBy, HookContext,
-    InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
+    find_table, relation_id, weighed_permissions, CarryForward, CreateBy, DbError, DeleteBy,
+    HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -650,6 +650,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
             }
         }
 
+        weighed_permissions::hold_update(ctx.table, &existing, &mut update_by);
         let projects = distinct_projects(&existing);
         Ok(OnUpdate::with_carry_forward(
             update_by,
@@ -733,6 +734,7 @@ impl ModelHooks for ApiKeyPermissionHooks {
                     &stored_label_ids(row),
                 )?;
             }
+            weighed_permissions::hold_delete(ctx.table, &rows, &mut delete_by);
             distinct_projects(&rows)
         };
         Ok(OnDelete::with_carry_forward(

@@ -325,15 +325,19 @@ pub async fn execute_admin(admin_url: &str, statement: &str) -> Result<(), Testk
 /// Returns once a statement on the test's database waits for what another transaction holds, a row
 /// that it has changed say: for the tests of two changes at the same moment.
 pub async fn until_a_statement_waits(pool: &PgPool) -> Result<(), TestkitError> {
+    until_statements_wait(pool, 1).await
+}
+
+/// Returns once `count` statements on the test's database wait for what others hold.
+pub async fn until_statements_wait(pool: &PgPool, count: i64) -> Result<(), TestkitError> {
     for _ in 0..600 {
-        let waits: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                 SELECT 1 FROM pg_stat_activity
-                 WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#,
+        let waiting: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM pg_stat_activity
+               WHERE "datname" = current_database() AND "wait_event_type" = 'Lock'"#,
         )
         .fetch_one(pool)
         .await?;
-        if waits {
+        if waiting >= count {
             return Ok(());
         }
         tokio::time::sleep(Duration::from_millis(50)).await;

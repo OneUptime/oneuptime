@@ -1,5 +1,6 @@
 use super::*;
 use ou_db_pg::grant_ceiling::RolePermissionRow;
+use ou_db_pg::weighed_permissions;
 
 /// Hook for `CustomRolePermission` (`CustomRolePermissionService`): syncs copies on create,
 /// update, and delete.
@@ -224,6 +225,7 @@ impl ModelHooks for CustomRolePermissionHooks {
                 ));
             }
         }
+        weighed_permissions::hold_update(ctx.table, &rows, &mut update_by);
         let pairs: Vec<(Uuid, Uuid)> = rows
             .iter()
             .filter_map(|r| {
