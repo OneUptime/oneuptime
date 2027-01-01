@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use crate::common::{encryption_secret, Backing, Stores, TestResult, PROJECT};
 use crate::external_mcp_client::{fake_mcp, settings_reaching_loopback, Answers, FakeMcp, TOKEN};
+use crate::external_mcp_runner::{ingress_and_runner, run_jobs_during, runner_reaching_loopback};
 use crate::hooks::{object, registry, service, table};
 
 type Failure = Box<dyn std::error::Error>;
@@ -226,6 +227,54 @@ async fn an_approved_fix_makes_exactly_its_changes_in_order_and_keeps_what_each_
     // Made once: the job again sends nothing more.
     run_approved_plan(&f.services, fix).await;
     assert_eq!(f.calls_sent().len(), 2);
+    Ok(())
+}
+
+/// A change sent through the project's Runner is kept as the run's that proposed it: who reads
+/// what was sent and answered is who reads the run.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_change_made_through_a_runner_is_kept_as_the_run_s_that_proposed_it() -> TestResult {
+    let Some(f) = fixture().await? else {
+        return Ok(());
+    };
+    let (ingress, runner_id) = ingress_and_runner(&f.pool).await?;
+    sqlx::query(r#"UPDATE "ExternalMcpServer" SET "headers" = $2 WHERE "_id" = $1"#)
+        .bind(f.server)
+        .bind(json!({"_oneuptimeRunnerProxy": {
+            "runnerId": runner_id.to_string(), "transportMode": "PrivateHttp",
+            "targetUrl": f.fake.url, "allowPrivateNetwork": true,
+        }}))
+        .execute(&f.pool)
+        .await?;
+    let change = f.call(1, "restart_deployment", json!({"name": "web"}), "Proposed");
+    let deadline = Utc::now() + Duration::minutes(15);
+    let fix = f.fix("Approved", "Pending", deadline, vec![change]).await?;
+    let run: Uuid = sqlx::query_scalar(
+        r#"WITH run AS (
+               INSERT INTO "AIRun" (version, "projectId", "runType", status, "triggeredByIncidentId")
+               VALUES (1, $1, 'RemediationExecution', 'Completed', $2) RETURNING "_id")
+           UPDATE "AutoRemediationSuggestion" SET "aiRunId" = (SELECT "_id" FROM run)
+            WHERE "_id" = $3 RETURNING "aiRunId""#,
+    )
+    .bind(PROJECT)
+    .bind(f.incident)
+    .bind(fix)
+    .fetch_one(&f.pool)
+    .await?;
+
+    let services = f.services.clone();
+    let made = tokio::spawn(async move { run_approved_plan(&services, fix).await });
+    let runner = runner_reaching_loopback()?;
+    let jobs = run_jobs_during(&made, &ingress, runner_id, &runner).await?;
+    made.await?;
+    assert_eq!(
+        f.calls_sent(),
+        [("restart_deployment".to_string(), json!({"name": "web"}))]
+    );
+    let kept_for: Vec<Option<Uuid>> = sqlx::query_scalar(r#"SELECT "aiRunId" FROM "RunnerJob""#)
+        .fetch_all(&f.pool)
+        .await?;
+    assert_eq!(kept_for, vec![Some(run); jobs.len()]);
     Ok(())
 }
 

@@ -127,11 +127,12 @@ async fn pg_external_mcp_server_store_covers_decryption_marks_runners_and_proxy_
     assert_eq!(runner.name.as_deref(), Some("Edge Runner"));
     assert_eq!(runner.can_run_runbooks, Some(true));
 
-    let job_id = Uuid::new_v4();
+    let (job_id, run_id) = (Uuid::new_v4(), Uuid::new_v4());
     let job = McpProxyJob {
         id: job_id,
         project_id,
         runner_id,
+        ai_run_id: Some(run_id),
         step_id: "mcp-proxy-list-1".to_string(),
         payload: json!({"op": "list"}),
         timeout_in_ms: 15_000,
@@ -140,6 +141,13 @@ async fn pg_external_mcp_server_store_covers_decryption_marks_runners_and_proxy_
     store.insert_mcp_proxy_job(&job).await?;
     let state = store.read_runner_job(job_id).await?.ok_or("job missing")?;
     assert_eq!(state.status, "Pending");
+    // Who reads a call is who reads the run it was made for.
+    let sent_for: Option<Uuid> =
+        sqlx::query_scalar(r#"SELECT "aiRunId" FROM "RunnerJob" WHERE "_id" = $1"#)
+            .bind(job_id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(sent_for, Some(run_id));
     assert!(format!("{state:?}").contains("RunnerJobState"));
 
     let timed_out = store

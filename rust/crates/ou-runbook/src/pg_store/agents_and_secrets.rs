@@ -1,5 +1,7 @@
 use super::*;
+use crate::server_api::mcp_program_secrets;
 use ou_model_hooks::resource_ai_access::agent_keys::AccountAgentKeys;
+use ou_model_hooks::saved_credentials::RUNNER_PROXY_KEY;
 use sqlx::PgConnection;
 
 impl PgRunbookStore {
@@ -647,12 +649,27 @@ impl PgRunbookStore {
         headers
     }
 
+    /// The program an `ExternalMcpServer` is when its Runner starts it, with its arguments, its
+    /// working directory and its environment: what its settings keep beside its `headers`.
+    fn stored_mcp_program(&self, headers: Option<&Value>) -> Option<Value> {
+        // A column encrypted whole holds the JSON of the headers.
+        let whole = headers
+            .and_then(Value::as_str)
+            .and_then(|text| self.decrypt_secret_column(Some(text.to_string())))
+            .and_then(|plain| serde_json::from_str::<Value>(&plain).ok());
+        let proxy = whole.as_ref().or(headers)?.get(RUNNER_PROXY_KEY)?;
+        proxy
+            .get("stdio")
+            .filter(|stdio| stdio.is_object())
+            .cloned()
+    }
+
     /// Loads an `ExternalMcpServer` of `project_id` for an `McpProxy` job, its sign-in secrets
     /// decrypted (Node's `prepareMcpProxyClaim`): the headers to send - `Authorization: Bearer`
     /// for `BearerToken`, the saved headers for `Headers` - or the OAuth client for
-    /// `OAuthClientCredentials`, and the values to keep out of the job's output. `None` when
-    /// there is no such server in the project; a disabled server is returned with
-    /// `is_enabled: false`.
+    /// `OAuthClientCredentials`, and the values to keep out of the job's output; and the program
+    /// to start, for a server that is one. `None` when there is no such server in the project; a
+    /// disabled server is returned with `is_enabled: false`.
     pub async fn get_external_mcp_server(
         &self,
         id: Uuid,
@@ -728,6 +745,7 @@ impl PgRunbookStore {
             _ => {}
         }
         let transport = text("transport")?.unwrap_or_else(|| "http".to_string());
+        let stored_headers: Option<Value> = row.try_get("headers")?;
 
         Ok(Some(ExternalMcpServerConfig {
             id: row.try_get("_id")?,
@@ -737,6 +755,7 @@ impl PgRunbookStore {
             headers,
             oauth,
             secret_values,
+            stdio: self.stored_mcp_program(stored_headers.as_ref()),
             is_enabled: row.try_get::<Option<bool>, _>("isEnabled")?.unwrap_or(true),
         }))
     }
@@ -1124,22 +1143,8 @@ impl PgRunbookStore {
         }
 
         if job.step_type == RunbookStepType::McpProxy {
-            let mut secrets: Vec<String> = Vec::new();
-            if let Some(env_map) = job
-                .payload
-                .get("stdio")
-                .and_then(Value::as_object)
-                .and_then(|s| s.get("env"))
-                .and_then(Value::as_object)
-            {
-                for env_val in env_map.values() {
-                    if let Some(s) = env_val.as_str() {
-                        if s.len() >= 4 {
-                            secrets.push(s.to_owned());
-                        }
-                    }
-                }
-            }
+            // A job stored before the program was left to the server's settings holds it itself.
+            let mut secrets = mcp_program_secrets(job.payload.get("stdio"));
 
             let server_id = job
                 .payload
@@ -1175,7 +1180,10 @@ impl PgRunbookStore {
             if let Some(oauth_secret) = self.decrypted_secret(row.try_get("oauthClientSecret")?) {
                 secrets.push(oauth_secret);
             }
-            for (_name, value) in self.decrypted_mcp_headers(row.try_get("headers")?) {
+            let headers: Option<Value> = row.try_get("headers")?;
+            let program = self.stored_mcp_program(headers.as_ref());
+            secrets.extend(mcp_program_secrets(program.as_ref()));
+            for (_name, value) in self.decrypted_mcp_headers(headers) {
                 secrets.push(value.clone());
                 let trimmed = value.trim();
                 let lower = trimmed.to_ascii_lowercase();

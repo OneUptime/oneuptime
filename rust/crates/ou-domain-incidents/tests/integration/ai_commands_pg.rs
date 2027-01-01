@@ -90,7 +90,8 @@ async fn ask(w: &OnCallWorld, permissions: &[&str], slug: &str, page: &str) -> T
 }
 
 /// OneUptime AI's run of `run_type` about `record`, which `asker` asked for, with `commands` that
-/// failed, each the payload and the script of its Runner job.
+/// failed, each the payload and the script of its Runner job. A call of an MCP server that the run
+/// sent through a Runner failed as well, which is no command.
 async fn failed_commands(
     w: &OnCallWorld,
     (kind, record): (Kind, Uuid),
@@ -116,6 +117,13 @@ async fn failed_commands(
                    {payload}, '{script}', 30000, now(), 1, 'Not allowed', now());"#
         ));
     }
+    sql.push_str(&format!(
+        r#"INSERT INTO "RunnerJob" ("version", "projectId", "aiRunId", "origin", "stepId",
+               "stepType", "status", "payload", "script", "timeoutInMs", "claimDeadlineAt",
+               "errorMessage", "completedAt")
+           VALUES (1, '{PROJECT}', '{run}', 'Runbook', 'mcp-proxy-calltool-1', 'McpProxy',
+               'Failed', '{{"operation": "CallTool"}}', '', 30000, now(), 'Not allowed', now());"#
+    ));
     run_sql(&w.pool, sql).await
 }
 

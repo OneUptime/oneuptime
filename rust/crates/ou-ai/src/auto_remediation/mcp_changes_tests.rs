@@ -47,6 +47,7 @@ async fn mcp_changes_covers_capped_truncation_missing_access_and_error_paths() -
             timeouts: McpTimeouts::default(),
             egress: McpEgress::default(),
             app_version: None,
+            ai_run_id: None,
         },
     };
     let with_mcp = RemediationServices::new(

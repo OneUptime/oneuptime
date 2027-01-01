@@ -1748,6 +1748,146 @@ async fn runbook_execution_and_runner_job_privacy_and_pending_hints() -> TestRes
     Ok(())
 }
 
+/// A call of an MCP server that OneUptime AI sends through a Runner holds what was asked and what
+/// was answered. It is read by those who read the AI run it was made for: one of a security case's
+/// run by a server admin alone, and one that names no run by nobody but OneUptime.
+#[tokio::test]
+async fn a_call_of_an_mcp_server_through_a_runner_is_read_by_those_who_read_its_ai_run(
+) -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let state: Uuid = sqlx::query_scalar(
+        r##"INSERT INTO "IncidentState" (version, "projectId", name, slug, color, "order", "isCreatedState")
+            VALUES (1, $1, 'Created', 'created', '#ff0000', 1, TRUE) RETURNING "_id""##,
+    )
+    .bind(h.project_id)
+    .fetch_one(&pool)
+    .await?;
+    let severity: Uuid = sqlx::query_scalar(
+        r##"INSERT INTO "IncidentSeverity" (version, "projectId", name, slug, color, "order")
+            VALUES (1, $1, 'SEV1', 'sev1', '#ff0000', 1) RETURNING "_id""##,
+    )
+    .bind(h.project_id)
+    .fetch_one(&pool)
+    .await?;
+    // A private incident, whose owner is Alice, and one that everybody reads.
+    let mut incidents = Vec::new();
+    for is_private in [true, false] {
+        let incident: Uuid = sqlx::query_scalar(
+            r#"INSERT INTO "Incident" (version, "projectId", title, slug, "currentIncidentStateId",
+                   "incidentSeverityId", "isPrivate")
+               VALUES (1, $1, 'Breach', gen_random_uuid()::text, $2, $3, $4) RETURNING "_id""#,
+        )
+        .bind(h.project_id)
+        .bind(state)
+        .bind(severity)
+        .bind(is_private)
+        .fetch_one(&pool)
+        .await?;
+        incidents.push(incident);
+    }
+    sqlx::query(
+        r#"INSERT INTO "IncidentOwnerUser" (version, "projectId", "incidentId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(h.project_id)
+    .bind(incidents[0])
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
+
+    // A call of Bob's chat, one of the investigation of each incident, one of each run OneUptime
+    // starts for a security case, and one of no run.
+    let bob = Some(h.other_user_id);
+    let case = Some(Uuid::new_v4());
+    let (private, public) = (Some(incidents[0]), Some(incidents[1]));
+    for (call, run) in [
+        ("chat", Some(("Chat", bob, None, None))),
+        ("private", Some(("Investigation", None, private, None))),
+        ("public", Some(("Investigation", None, public, None))),
+        ("response", Some(("SecurityCaseResponse", None, None, case))),
+        ("triage", Some(("Investigation", None, None, case))),
+        ("unnamed", None),
+    ] {
+        let run: Option<Uuid> = match run {
+            None => None,
+            Some((run_type, asker, incident, security_case)) => Some(
+                sqlx::query_scalar(
+                    r#"INSERT INTO "AIRun" (version, "projectId", "runType", status, "userId",
+                           "triggeredByIncidentId", "triggeredBySecurityCaseId")
+                       VALUES (1, $1, $2, 'Completed', $3, $4, $5) RETURNING "_id""#,
+                )
+                .bind(h.project_id)
+                .bind(run_type)
+                .bind(asker)
+                .bind(incident)
+                .bind(security_case)
+                .fetch_one(&pool)
+                .await?,
+            ),
+        };
+        sqlx::query(
+            r#"INSERT INTO "RunnerJob" (version, "projectId", "aiRunId", origin, "stepId",
+                   "stepType", status, script, output, "timeoutInMs", "claimDeadlineAt")
+               VALUES (1, $1, $2, 'Runbook', $3, 'McpProxy', 'Succeeded', '', 'logs', 30000,
+                   now())"#,
+        )
+        .bind(h.project_id)
+        .bind(run)
+        .bind(call)
+        .execute(&pool)
+        .await?;
+    }
+
+    let reads = ["ReadRunbookExecution"];
+    let readers: [(InteractionProps, &[&str]); 5] = [
+        (member_props(&h, h.user_id, &reads), &["private", "public"]),
+        (
+            member_props(&h, h.other_user_id, &reads),
+            &["chat", "public"],
+        ),
+        (owner_props(&h), &["private", "public"]),
+        (
+            InteractionProps::master_admin(Some(h.user_id.to_string())),
+            &["chat", "private", "public", "response", "triage"],
+        ),
+        (
+            InteractionProps::root(),
+            &["chat", "private", "public", "response", "triage", "unnamed"],
+        ),
+    ];
+    let jobs = table("RunnerJob")?;
+    let of_the_project = row(json!({ "projectId": h.project_id.to_string() }));
+    for (reader, calls) in readers {
+        let read = h
+            .service
+            .find_by(
+                jobs,
+                of_the_project.clone(),
+                Some(&row(json!({ "stepId": true }))),
+                None,
+                0,
+                50,
+                &reader,
+                false,
+            )
+            .await?;
+        let mut told: Vec<&str> = read
+            .rows
+            .iter()
+            .filter_map(|job| job.get("stepId").and_then(Value::as_str))
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, calls, "{reader:?}");
+        let counted = h
+            .service
+            .count_by(jobs, of_the_project.clone(), None, &reader, false)
+            .await?;
+        assert_eq!(counted.count, calls.len() as u64, "{reader:?}");
+    }
+    Ok(())
+}
+
 /// Whoever may start a runbook is told how it is done when they create a run as a record. What
 /// OneUptime starts is written.
 #[tokio::test]

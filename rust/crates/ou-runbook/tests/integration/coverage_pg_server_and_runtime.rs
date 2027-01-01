@@ -1328,7 +1328,7 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
         })
         .await?;
 
-    // Disabled ExternalMcpServer + Enabled ExternalMcpServer
+    // Disabled ExternalMcpServer + Enabled ExternalMcpServer, a program its Runner starts
     let disabled_mcp_id = Uuid::new_v4();
     sqlx::query(
         r#"INSERT INTO "ExternalMcpServer" ("_id", "version", "projectId", "name", "url", "authType", "isEnabled")
@@ -1340,12 +1340,17 @@ async fn pg_backed_server_api_covers_ai_agents_data_obs_legacy_k8s_and_operators
     .await?;
     let enabled_mcp_id = Uuid::new_v4();
     sqlx::query(
-        r#"INSERT INTO "ExternalMcpServer" ("_id", "version", "projectId", "name", "url", "authType", "bearerToken", "isEnabled")
-           VALUES ($1, 1, $2, 'Enabled MCP', 'https://en.internal', 'BearerToken', $3, true)"#,
+        r#"INSERT INTO "ExternalMcpServer" ("_id", "version", "projectId", "name", "url", "authType", "bearerToken", "headers", "isEnabled")
+           VALUES ($1, 1, $2, 'Enabled MCP', 'https://en.internal', 'BearerToken', $3, $4, true)"#,
     )
     .bind(enabled_mcp_id)
     .bind(project_id)
     .bind(encrypt("mcp-tok-secret", ENC_SECRET))
+    .bind(json!({ "_oneuptimeRunnerProxy": {
+        "runnerId": proj_runner_id.to_string(),
+        "transportMode": "Stdio",
+        "stdio": { "command": "mcp-server" },
+    } }))
     .execute(&pool)
     .await?;
 

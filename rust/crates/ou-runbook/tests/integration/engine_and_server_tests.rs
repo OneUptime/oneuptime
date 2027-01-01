@@ -960,6 +960,7 @@ async fn runner_ingress_lockout_ephemeral_secret_omission_k8s_and_resource_ai_ag
         )]),
         oauth: None,
         secret_values: vec!["mcp-secret-tok".to_string()],
+        stdio: None,
         is_enabled: true,
     });
 

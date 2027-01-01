@@ -10,6 +10,7 @@ use ou_db_pg::{DbError, PgRow, ScopePredicate};
 use serde_json::json;
 use uuid::Uuid;
 
+use super::activity_log::COMMAND_ORIGINS;
 use super::reads::{
     any_of, id_in, ids_in, investigation, is_not_set, is_set, once, subject, subject_rows, uuid,
     PageReader, Reads, Rows, FIX_COLUMNS, INVESTIGATION_COLUMNS,
@@ -228,7 +229,9 @@ impl Reads<'_> {
             if ids.is_empty() {
                 continue;
             }
-            let ran = Rows::of("RunnerJob", &["_id", "status"]).with(column, any_of(&ids));
+            let ran = Rows::of("RunnerJob", &["_id", "status"])
+                .with(column, any_of(&ids))
+                .with("origin", any_of(&COMMAND_ORIGINS));
             read.push(self.own(ran.scan(MAX_COMMANDS)).await?);
         }
         let jobs = once(read);

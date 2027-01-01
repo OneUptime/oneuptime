@@ -204,13 +204,24 @@ impl From<&str> for ClaimStopped {
     }
 }
 
-/// Node's `prepareMcpProxyClaim` for a claimed `McpProxy` job: `Ok(Some(server))` with the
-/// server whose sign-in goes with the job, or `Ok(None)` when it goes without one (a call over
-/// stdio, or a server that signs in with nothing).
+/// What the Runner that claimed an `McpProxy` job is handed beside it. The settings of the
+/// server say it as it is now, and the stored job holds none of it: who reads a job is told none
+/// of the server's secrets.
+pub(super) struct McpProxyHandover {
+    /// The sign-in of a server reached over private HTTP; none when it takes none.
+    credential: Option<Value>,
+    /// The program to start, with its environment, for a server that is one.
+    stdio: Option<Value>,
+    /// What is kept out of the call's output.
+    secret_values: Vec<String>,
+}
+
+/// Node's `prepareMcpProxyClaim` for a claimed `McpProxy` job: what goes with it, or why it is
+/// not sent.
 pub(super) async fn prepare_mcp_proxy_claim(
     state: &RunbookServerState,
     job: &RunnerJob,
-) -> Result<Option<ExternalMcpServerConfig>, ClaimStopped> {
+) -> Result<McpProxyHandover, ClaimStopped> {
     let request = job.payload.as_object();
     let field = |name: &str| request.and_then(|request| request.get(name));
     if field("isConnectionTest").and_then(Value::as_bool) != Some(true) {
@@ -256,13 +267,24 @@ pub(super) async fn prepare_mcp_proxy_claim(
     if !server.is_enabled {
         return Err(MCP_PROXY_SERVER_DISABLED_MESSAGE.into());
     }
-    // Only a call over private HTTP signs in from here; a stdio server gets its secrets
-    // from the Runner's own configuration.
+    // Only a call over private HTTP signs in from here; a program that the Runner starts gets its
+    // secrets in its environment.
     let transport_mode = field("transportMode").and_then(Value::as_str);
     if transport_mode.is_some_and(|mode| mode != "PrivateHttp") {
-        return Ok(None);
+        if server.stdio.is_none() {
+            return Err(MCP_PROXY_NO_PROGRAM_MESSAGE.into());
+        }
+        return Ok(McpProxyHandover {
+            credential: None,
+            secret_values: mcp_program_secrets(server.stdio.as_ref()),
+            stdio: server.stdio,
+        });
     }
-    Ok(Some(server))
+    Ok(McpProxyHandover {
+        credential: server.mcp_proxy_credential(),
+        stdio: None,
+        secret_values: server.secret_values,
+    })
 }
 
 /// Renews the caller's lease on a job. A job it does not hold (missing,
@@ -1007,7 +1029,8 @@ async fn prepare_claimed_job_variables(
     }
 }
 
-/// Injects `ExternalMcpServer` credentials for `McpProxy` (Project Runners only).
+/// Injects `ExternalMcpServer` credentials, or the program to start, for `McpProxy` (Project
+/// Runners only).
 async fn prepare_claimed_mcp_proxy(
     state: &Arc<RunbookServerState>,
     runner: &RegisteredRunner,
@@ -1042,22 +1065,20 @@ async fn prepare_claimed_mcp_proxy(
     // Node's `prepareMcpProxyClaim`: held to Enable AI except Test connection, the server
     // must be this project's and turned on, and only a private HTTP call signs in.
     match prepare_mcp_proxy_claim(state, job).await {
-        Ok(Some(cfg)) => {
-            if let Some(credential) = cfg.mcp_proxy_credential() {
-                prepared.secret_values.extend(
-                    cfg.secret_values
-                        .iter()
-                        .filter(|value| !value.is_empty())
-                        .cloned(),
-                );
-                state
-                    .engine
-                    .set_job_resolved_secrets(job.job_id, prepared.secret_values.clone());
-                prepared.credential = Some(credential);
+        Ok(handover) => {
+            let secrets = handover.secret_values.into_iter();
+            prepared
+                .secret_values
+                .extend(secrets.filter(|value| !value.is_empty()));
+            state
+                .engine
+                .set_job_resolved_secrets(job.job_id, prepared.secret_values.clone());
+            prepared.credential = handover.credential;
+            if let Some((payload, stdio)) = prepared.payload.as_object_mut().zip(handover.stdio) {
+                payload.insert("stdio".to_string(), stdio);
             }
             Ok(())
         }
-        Ok(None) => Ok(()),
         Err(ClaimStopped::Failed(answer)) => Err(answer),
         Err(ClaimStopped::Refused(refusal)) => {
             fail_claimed_job(state, job, runner.id, &runner.key, refusal, Utc::now()).await;

@@ -162,6 +162,7 @@ async fn make(services: &RemediationServices, id: Uuid) -> Result<(), String> {
         return Ok(());
     };
     let suggestion = Suggestion::of_row(&row).map_err(|error| error.to_string())?;
+    let access = access.clone().for_ai_run(suggestion.ai_run_id);
     let status: Option<String> = row
         .try_get("fixStatus")
         .map_err(|error| error.to_string())?;
@@ -291,7 +292,7 @@ async fn make(services: &RemediationServices, id: Uuid) -> Result<(), String> {
             continue;
         };
         let answered = call_server_tool(
-            access,
+            &access,
             server,
             &tool_name,
             &arguments,

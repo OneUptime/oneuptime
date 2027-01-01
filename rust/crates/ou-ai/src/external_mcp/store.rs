@@ -135,9 +135,12 @@ pub struct McpProxyJob {
     pub project_id: Uuid,
     /// The Runner that is to pick it up.
     pub runner_id: Uuid,
+    /// The AI run it is sent for: what is asked and answered is read by those who read the run.
+    pub ai_run_id: Option<Uuid>,
     /// `mcp-proxy-<operation>-<request>`.
     pub step_id: String,
-    /// The proxied request.
+    /// The proxied request, without what the server's settings hand the Runner when it picks the
+    /// job up: the sign-in, and the program that is started.
     pub payload: Value,
     /// How long the Runner may take.
     pub timeout_in_ms: i32,
@@ -511,12 +514,13 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
                    "_id", "createdAt", "updatedAt", "version", "projectId",
                    "origin", "stepId", "stepType", "targetAgentId", "runsOnGlobalRunner",
                    "script", "payload", "timeoutInMs", "status", "claimDeadlineAt",
-                   "createdByActorType"
+                   "aiRunId", "createdByActorType"
                )
                VALUES (
                    $1, NOW(), NOW(), 1, $2,
                    'Runbook', $3, 'McpProxy', $4, FALSE,
-                   '', $5, $6, 'Pending', $7, 'System'
+                   '', $5, $6, 'Pending', $7,
+                   $8, 'System'
                )"#,
         )
         .bind(job.id)
@@ -526,6 +530,7 @@ impl ExternalMcpServerStore for PgExternalMcpServerStore {
         .bind(&job.payload)
         .bind(job.timeout_in_ms)
         .bind(job.claim_deadline_at)
+        .bind(job.ai_run_id)
         .execute(&self.pool)
         .await
         .map_err(|error| format!("Could not enqueue the MCP proxy job on the Runner: {error}"))?;

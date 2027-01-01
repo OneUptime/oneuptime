@@ -85,6 +85,16 @@ pub struct ExternalMcpAccess {
     pub settings: ExternalMcpSettings,
 }
 
+impl ExternalMcpAccess {
+    /// The same for the AI run `run_id`: what a Runner is sent for it, and answers, is read by
+    /// those who read the run.
+    #[must_use]
+    pub(crate) fn for_ai_run(mut self, run_id: Option<Uuid>) -> Self {
+        self.settings.ai_run_id = run_id;
+        self
+    }
+}
+
 /// Whether `props` may use the project's servers in a conversation (`mayUseServers`): whoever
 /// may read them.
 pub fn may_use_servers(props: &InteractionProps) -> bool {
@@ -697,6 +707,13 @@ impl McpRunToolkit {
         if let Some(shared) = shared {
             self.run_shared = Arc::clone(shared);
         }
+        self
+    }
+
+    /// The toolkit, whose servers are asked for the AI run `run_id`.
+    #[must_use]
+    pub(crate) fn for_ai_run(mut self, run_id: Uuid) -> Self {
+        self.access = self.access.for_ai_run(Some(run_id));
         self
     }
 

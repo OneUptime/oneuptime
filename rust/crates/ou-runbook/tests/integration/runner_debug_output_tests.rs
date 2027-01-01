@@ -144,6 +144,10 @@ fn what_the_runbook_server_holds_secret_is_never_printed() -> TestResult {
             "clientSecret": mcp_header_secret.clone(),
         })),
         secret_values: vec![mcp_header_secret.clone()],
+        stdio: Some(json!({
+            "command": "mcp-server",
+            "env": { "API_TOKEN": mcp_header_secret.clone() },
+        })),
         is_enabled: true,
     };
 
