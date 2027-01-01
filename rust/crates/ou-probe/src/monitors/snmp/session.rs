@@ -5,6 +5,7 @@ use super::fibre_channel::read_fibre_channel_ports;
 use super::hardware_identity::add_what_its_maker_keeps;
 use super::transceivers::read_optics;
 use super::*;
+use crate::monitors::step_limits::{MAX_TYPE_RETRIES, MAX_TYPE_TIMEOUT_MS};
 
 /// Parses SNMPv2 system group varbinds (`1.3.6.1.2.1.1.*`) into `SnmpSystemInfo`.
 pub fn parse_system_info(varbinds: &[SnmpVarbind]) -> SnmpSystemInfo {
@@ -631,12 +632,12 @@ impl SnmpPollConfig {
             .get("timeout")
             .and_then(Value::as_u64)
             .filter(|&ms| ms >= 100)
-            .unwrap_or(5_000);
+            .map_or(5_000, |ms| ms.min(MAX_TYPE_TIMEOUT_MS));
         let retries = value
             .get("retries")
             .and_then(Value::as_u64)
             .and_then(|r| u32::try_from(r).ok())
-            .unwrap_or(2);
+            .map_or(2, |retries| retries.min(MAX_TYPE_RETRIES));
         let monitor_interfaces = value
             .get("monitorInterfaces")
             .and_then(Value::as_bool)
@@ -1640,7 +1641,7 @@ async fn poll_initial_oids_with_retries(
 ) {
     let chunk_size = config.get_chunk_size.max(1);
     let max_attempts = config.retries.saturating_add(1).max(1);
-    let mut attempts: Vec<ProbeAttempt> = Vec::with_capacity(max_attempts as usize);
+    let mut attempts: Vec<ProbeAttempt> = Vec::new();
     let mut last_error: Option<(String, bool)> = None;
     let mut get_varbinds: Option<Vec<SnmpVarbind>> = None;
 

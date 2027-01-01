@@ -791,6 +791,24 @@ fn build_oid_responses_returns_empty_when_no_oids_were_configured() {
 }
 
 #[test]
+fn a_poll_waits_a_quarter_of_an_hour_and_tries_again_twenty_times_at_most() {
+    let limits = |config: Value| {
+        let config = SnmpPollConfig::from_json(&config);
+        (config.timeout, config.retries)
+    };
+    let (seconds, most) = (Duration::from_secs, Duration::from_secs(15 * 60));
+    for (timeout, retries, read) in [
+        (json!(null), json!(null), (seconds(5), 2)),
+        (json!(120_000), json!(7), (seconds(120), 7)),
+        (json!(900_001), json!(21), (most, 20)),
+        (json!(u64::MAX), json!(u32::MAX), (most, 20)),
+    ] {
+        let config = json!({ "timeout": timeout, "retries": retries });
+        assert_eq!(limits(config.clone()), read, "{config}");
+    }
+}
+
+#[test]
 fn interfaces_without_a_hardware_address_have_no_mac() {
     let interfaces = parse_if_mib_interfaces(&[
         vb("1.3.6.1.2.1.2.2.1.6.1", SnmpValue::OctetString(Vec::new())), // loopback
