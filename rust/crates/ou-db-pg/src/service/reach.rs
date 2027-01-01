@@ -2,12 +2,13 @@
 //! its own: the ones that the table's list finds for them. Such a statement keeps to the project
 //! itself.
 
-use super::executor::push_compiled;
+use super::executor::{database_error, push_compiled};
 use super::{unhooked_root, PgService};
 use crate::hooks::FindBy;
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
 use crate::query::{compile_branches_where, CompiledSql, ParamBinder};
 use crate::rbac::RbacEngine;
+use crate::record_privacy::{service_narrowing, ServiceRequest};
 use crate::{operational_wildcard_for, ScopePredicate, ScopedQueryBranch};
 use ou_schema_ir::PgTableDescriptor;
 use ou_wire::LIMIT_MAX;
@@ -45,19 +46,62 @@ impl ReadCondition {
 
 impl PgService {
     /// The condition under which the caller reads a record of `table`; `None` where they read
-    /// every one of the project. Refused when they may read none. It takes no read to tell.
+    /// every one of the project. Refused when they may read none. It takes no read to tell. A part
+    /// of a private record, such as a note on it, is read as the record is.
     pub fn read_condition(
         &self,
         table: &'static PgTableDescriptor,
         props: &InteractionProps,
     ) -> Result<Option<ReadCondition>, DbError> {
-        Ok(self
-            .scope_of_read(table, props)?
-            .map(|branches| ReadCondition {
-                table,
-                branches,
-                props: props.clone(),
-            }))
+        let scope = self.scope_of_read(table, props)?;
+        let privacy = service_narrowing(table.table_name, props, ServiceRequest::Find);
+        if scope.is_none() && privacy.is_empty() {
+            return Ok(None);
+        }
+        let mut branches = scope.unwrap_or_else(|| {
+            vec![ScopedQueryBranch {
+                query: Map::new(),
+                scope_predicates: Vec::new(),
+            }]
+        });
+        for branch in &mut branches {
+            for condition in &privacy {
+                if !branch.scope_predicates.contains(condition) {
+                    branch.scope_predicates.push(condition.clone());
+                }
+            }
+        }
+        Ok(Some(ReadCondition {
+            table,
+            branches,
+            props: props.clone(),
+        }))
+    }
+
+    /// Whether the caller would read a record of `table` that holds `values`: its project's id,
+    /// and the id of the record it is a part of. There need not be one, so who may read the notes
+    /// of a record is told also where it has none. Refused when they may read none of the table.
+    pub async fn would_read(
+        &self,
+        table: &'static PgTableDescriptor,
+        values: &Value,
+        props: &InteractionProps,
+    ) -> Result<bool, DbError> {
+        let Some(condition) = self.read_condition(table, props)? else {
+            return Ok(true);
+        };
+        let pool = self.primary_pool().ok_or_else(|| {
+            database_error("Who may read a part of a record is asked of PostgreSQL.")
+        })?;
+        let mut asked: QueryBuilder<Postgres> = QueryBuilder::new(format!(
+            r#"SELECT EXISTS (SELECT 1 FROM jsonb_populate_record(NULL::"{}", "#,
+            table.table_name
+        ));
+        asked.push_bind(values).push(") AS asked WHERE ");
+        condition.push(&mut asked, "asked")?;
+        asked.push(")");
+        let is_read = asked.build_query_scalar().fetch_one(pool).await;
+        is_read.map_err(database_error)
     }
 
     /// The ids of the project's records of `table` that the caller reads; `None` for every one,

@@ -17,7 +17,7 @@ Med **Opfølgning** slået til kan de personer, der sender en formular, følge d
 
 ## Svar fra postens side
 
-En post, som en indsendelse oprettede, viser et kort **Opfølgning**: den formular, den kom fra, de personer, der følger, og samtalen. Det kræver tilladelse til at redigere posten at svare.
+En post, som en indsendelse oprettede, viser et kort **Opfølgning**: den formular, den kom fra, de personer, der følger, og samtalen. For at se kortet kræves tilladelse til at læse postens private noter, og for at svare kræves også tilladelse til at redigere posten.
 
 - **Send svar** sender dit svar på e-mail til alle, der følger, og gemmer det som din private note på posten.
 - **Tilføj person** sender nogen deres eget link; **Fjern** får deres til at holde op med at virke.

@@ -17,7 +17,7 @@ Ouvrez la page **À la soumission** du formulaire et activez les **Suivis**. Ils
 
 ## Répondre depuis la page de l'enregistrement
 
-Un enregistrement créé par une soumission affiche une carte **Suivis** : le formulaire d'origine, les personnes qui suivent et les échanges. Pour répondre, il faut l'autorisation de modifier l'enregistrement.
+Un enregistrement créé par une soumission affiche une carte **Suivis** : le formulaire d'origine, les personnes qui suivent et les échanges. Pour voir la carte, il faut l'autorisation de lire les notes privées de l'enregistrement, et pour répondre, il faut aussi l'autorisation de modifier l'enregistrement.
 
 - **Envoyer la réponse** envoie votre réponse par e-mail à toutes les personnes qui suivent, et la conserve comme votre note privée sur l'enregistrement.
 - **Ajouter une personne** envoie à quelqu'un son propre lien ; **Supprimer** arrête le sien.

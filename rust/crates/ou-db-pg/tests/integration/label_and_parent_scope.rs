@@ -2073,6 +2073,69 @@ async fn a_statement_held_to_a_read_finds_what_the_list_finds() -> TestResult {
     Ok(())
 }
 
+/// Whether somebody would read a note of an incident is told as their list of notes has it, and is
+/// told the same once the incident has no note.
+#[tokio::test]
+async fn who_would_read_a_note_of_an_incident_is_told_without_the_note() -> TestResult {
+    const INCIDENTS: [(&str, &str); 3] = [
+        (ON_PAYMENTS, NOTE_ON_PAYMENTS),
+        (ON_SEARCH, NOTE_ON_SEARCH),
+        (TEAMS_OWN, NOTE_ON_TEAMS_OWN),
+    ];
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let audit = Arc::new(RecordingAuditEmitter::default());
+    let service = service(Arc::new(SqlxPgExecutor::new(pool.clone(), None)), &audit);
+    seed(&service).await?;
+    // For its owners alone, and the reader is none of them.
+    sqlx::query(r#"UPDATE "Incident" SET "isPrivate" = TRUE WHERE "_id" = $1"#)
+        .bind(uuid(ON_SEARCH)?)
+        .execute(&pool)
+        .await?;
+    let notes = table("IncidentInternalNote")?;
+    let read = "ReadIncidentInternalNote";
+    let holding = |held| reader(with(vec![grant("ReadProjectIncident")], held));
+    let readers = [
+        (InteractionProps::root(), [true, true, true]),
+        (holding(vec![grant(read)]), [true, false, true]),
+        (holding(vec![on_payments(read)]), [true, false, false]),
+        (
+            holding(vec![grant(read), blocked_on_payments(read)]),
+            [false, false, true],
+        ),
+        (
+            holding(vec![grant(read).with_scope(PermissionScope::Owned)]),
+            [false, false, true],
+        ),
+    ];
+    for (props, expected) in &readers {
+        let listed = notes_read(&service, props).await?;
+        let listed = INCIDENTS.map(|(_, note)| listed.iter().any(|id| id == note));
+        assert_eq!(
+            &listed, expected,
+            "{:?}",
+            props.user_tenant_access_permission
+        );
+    }
+    sqlx::query(r#"DELETE FROM "IncidentInternalNote""#)
+        .execute(&pool)
+        .await?;
+    for (props, expected) in &readers {
+        for ((incident, _), is_read) in INCIDENTS.iter().zip(expected) {
+            let note = json!({ "projectId": PROJECT, "incidentId": incident });
+            let would_read = service.would_read(notes, &note, props).await?;
+            let held = &props.user_tenant_access_permission;
+            assert_eq!(would_read, *is_read, "{incident} {held:?}");
+        }
+    }
+    let note = json!({ "projectId": PROJECT, "incidentId": ON_PAYMENTS });
+    let refused = service.would_read(notes, &note, &holding(Vec::new())).await;
+    assert!(
+        matches!(refused, Err(DbError::NotAuthorized(_))),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// More records than one read takes are all found.
 #[tokio::test]
 async fn every_id_a_caller_reads_is_found_however_many_there_are() -> TestResult {

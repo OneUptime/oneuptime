@@ -17,7 +17,7 @@ Apri la pagina **All'invio** del modulo e attiva il **Seguito delle richieste**.
 
 ## Rispondere dalla pagina del record
 
-Un record creato da un invio mostra una scheda **Seguito delle richieste**: il modulo da cui proviene, le persone che lo seguono e la conversazione. Per rispondere serve il permesso di modificare il record.
+Un record creato da un invio mostra una scheda **Seguito delle richieste**: il modulo da cui proviene, le persone che lo seguono e la conversazione. Per vedere la scheda serve il permesso di leggere le note private del record, e per rispondere serve anche il permesso di modificare il record.
 
 - **Invia risposta** invia la tua risposta via e-mail a tutte le persone che lo seguono e la salva come tua nota privata sul record.
 - **Aggiungi persona** invia a qualcuno un proprio link; **Rimuovi** fa smettere di funzionare il suo.

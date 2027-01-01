@@ -6,8 +6,8 @@ use std::sync::Arc;
 
 use crate::common::statements::Statements;
 use crate::common::{
-    api_key_headers, member_headers, resolver, send, send_json, user_headers, HttpResponse,
-    TestResult,
+    api_key_headers, api_key_holding, member_headers, resolver, send, send_json, user_headers,
+    HttpResponse, TestResult,
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
@@ -1760,6 +1760,207 @@ async fn a_requests_follow_up_is_for_who_may_read_and_edit_its_record() -> TestR
         )
         .await?;
     assert_eq!(answer.status, StatusCode::NOT_FOUND, "{}", answer.text()?);
+    Ok(())
+}
+
+/// The records a form can create, the column that names each, and its name in the permissions.
+const FOLLOWED: [(&str, &str, &str); 3] = [
+    ("Incident", "incident", "ProjectIncident"),
+    ("Alert", "alert", "Alert"),
+    (
+        "ScheduledMaintenance",
+        "scheduledMaintenance",
+        "ProjectScheduledMaintenance",
+    ),
+];
+
+/// The session of a member of `project` who may edit every record a form can create and write
+/// private notes on it, and holds what `of_notes` makes of the permission to read those notes.
+fn editor<'a>(
+    user: &'a str,
+    project: &'a str,
+    of_notes: impl Fn(String) -> Vec<UserPermission>,
+) -> Vec<(&'a str, &'a str)> {
+    let session = member_headers(user, project, "");
+    let mut permissions = Vec::new();
+    for (kind, _, name) in FOLLOWED {
+        permissions.push(UserPermission::allow(format!("Read{name}")));
+        permissions.push(UserPermission::allow(format!("Edit{name}")));
+        permissions.push(UserPermission::allow(format!("Create{kind}InternalNote")));
+        permissions.extend(of_notes(format!("Read{kind}InternalNote")));
+    }
+    let held = UserTenantAccessPermission {
+        permissions,
+        is_sso_sign_in_awaited: false,
+    };
+    resolver().set_user_tenant_permissions(user, project, held, Vec::new());
+    session
+}
+
+/// That somebody is of the project opens no follow-up of its records, whichever a request
+/// created: a member's or a key's permissions have to open the record and its private notes, not
+/// those of other records alone, and who changes it is a person who may edit the record. The
+/// request's own ID opens it to nobody.
+#[tokio::test]
+async fn being_of_the_project_opens_no_follow_up_of_its_records() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, other_project, form_id) = (id(), id(), id());
+    platform.store.seed_form(form(&form_id, &project)).await?;
+    let (label, other_label) = (id(), id());
+    for (label, name) in [(&label, "Team A"), (&other_label, "Team B")] {
+        let row = json!({ "_id": label, "projectId": project, "name": name, "color": "#000000" });
+        platform.store.seed_row("Label", row).await?;
+    }
+    let on = |label: &str, read: UserPermission| {
+        read.with_scope(PermissionScope::Labels)
+            .with_labels([label.to_string()])
+    };
+
+    let [owner, viewer, no_notes, its_notes, other_notes, no_notes_of_it] = [(); 6].map(|()| id());
+    let owner = user_headers(&owner, &project);
+    let viewer = member_headers(&viewer, &project, "Viewer");
+    let no_notes = editor(&no_notes, &project, |_| Vec::new());
+    let its_notes = editor(&its_notes, &project, |read| {
+        vec![on(&label, UserPermission::allow(read))]
+    });
+    let other_notes = editor(&other_notes, &project, |read| {
+        vec![on(&other_label, UserPermission::allow(read))]
+    });
+    let no_notes_of_it = editor(&no_notes_of_it, &project, |read| {
+        let blocked = on(&label, UserPermission::block(read.as_str()));
+        vec![UserPermission::allow(read), blocked]
+    });
+    let of_labels = vec![UserPermission::allow("ReadProjectLabel")];
+    let label_key = api_key_holding(&project, &id(), of_labels, false);
+    let bare_key = api_key_holding(&project, &id(), Vec::new(), false);
+    let foreign_key = api_key_headers(&other_project);
+
+    let mut let_through = Vec::new();
+    for (kind, column, _) in FOLLOWED {
+        let (state, severity, record, submission) = (id(), id(), id(), id());
+        let named = |id: &str| {
+            json!({
+                "_id": id, "projectId": project, "name": "First", "color": "#ef4444", "order": 1,
+            })
+        };
+        let mut row = Map::from_iter([
+            ("_id".to_string(), json!(record)),
+            ("projectId".to_string(), json!(project)),
+            ("title".to_string(), json!("Another customer's invoice")),
+            (format!("current{kind}StateId"), json!(state)),
+        ]);
+        let states = format!("{kind}State");
+        platform.store.seed_row(&states, named(&state)).await?;
+        if kind == "ScheduledMaintenance" {
+            let now = Utc::now();
+            row.insert("startsAt".to_string(), json!(now));
+            row.insert("endsAt".to_string(), json!(now + Duration::hours(1)));
+        } else {
+            let severities = format!("{kind}Severity");
+            platform
+                .store
+                .seed_row(&severities, named(&severity))
+                .await?;
+            row.insert(format!("{column}SeverityId"), json!(severity));
+        }
+        platform.store.seed_row(kind, Value::Object(row)).await?;
+        let row = json!({ format!("{column}Id"): record, "labelId": label });
+        platform
+            .store
+            .seed_row(&format!("{kind}Label"), row)
+            .await?;
+        let row = json!({
+            "_id": submission, "projectId": project, "formId": form_id, "targetType": kind,
+            format!("{column}Id"): record, "submitterEmail": "customer@elsewhere.test",
+        });
+        platform.store.seed_row("FormSubmission", row).await?;
+
+        let of_record = format!("/api/form-follow-up/{kind}/{record}");
+        let of_request = format!("/api/form-follow-up/{kind}/{submission}");
+        let kim = json!({ "email": "kim@elsewhere.test" });
+        let added = platform
+            .post(&format!("{of_record}/people"), &owner, &kim)
+            .await?;
+        assert_eq!(added.status, StatusCode::OK, "{kind}: {}", added.text()?);
+        let view = added.json()?;
+        assert_eq!(view["submitterEmail"], "customer@elsewhere.test");
+        let people = view["people"].as_array().into_iter().flatten();
+        let kim = people
+            .filter(|person| person["email"] == "kim@elsewhere.test")
+            .find_map(|person| person["id"].as_str())
+            .ok_or("Kim does not follow the request")?;
+        let changes = [
+            (
+                "reply".to_string(),
+                json!({ "message": "Nothing happened" }),
+            ),
+            (
+                "people".to_string(),
+                json!({ "email": "mallory@elsewhere.test" }),
+            ),
+            (format!("people/{kim}/remove"), json!({})),
+        ];
+
+        let stored = async || -> TestResult<Vec<Value>> {
+            let notes = format!("{kind}InternalNote");
+            let mut rows = Vec::new();
+            for table in ["FormSubmissionFollower", "FormSubmissionMessage", &notes] {
+                let of_table = format!(r#"SELECT to_jsonb(r) FROM "{table}" r ORDER BY r."_id""#);
+                let of_table = sqlx::query_scalar(sqlx::AssertSqlSafe(of_table));
+                rows.extend(of_table.fetch_all(&pool).await?);
+            }
+            Ok(rows)
+        };
+        let before = stored().await?;
+        for (who, headers, follow_up, may_read) in [
+            ("a visitor", &Vec::new(), &of_record, false),
+            ("another project's key", &foreign_key, &of_record, false),
+            ("a key that reads labels", &label_key, &of_record, false),
+            ("a key without permissions", &bare_key, &of_record, false),
+            ("who reads no notes", &no_notes, &of_record, false),
+            ("who reads another label's", &other_notes, &of_record, false),
+            (
+                "who reads all but its label's",
+                &no_notes_of_it,
+                &of_record,
+                false,
+            ),
+            ("a viewer", &viewer, &of_record, true),
+            ("the owner, by the request", &owner, &of_request, false),
+        ] {
+            let read = platform.get(follow_up, headers).await?;
+            let said = read.text()?;
+            let is_read = read.status == StatusCode::OK;
+            if (is_read, said.contains("elsewhere.test")) != (may_read, may_read) {
+                let_through.push(format!("{kind}, {who}: {said}"));
+            }
+            for (change, body) in &changes {
+                let path = format!("{follow_up}/{change}");
+                let refused = platform.post(&path, headers, body).await?;
+                let said = refused.text()?;
+                if !refused.status.is_client_error() || said.contains("elsewhere.test") {
+                    let_through.push(format!("{kind}, {who}: {change}: {said}"));
+                }
+            }
+        }
+        if stored().await? != before {
+            let_through.push(format!("{kind}: a follow-up was changed"));
+            continue;
+        }
+        // Who reads the notes of its label, and edits it, is one of those it is for.
+        let opened = platform.get(&of_record, &its_notes).await?;
+        let said = opened.text()?;
+        assert_eq!(opened.status, StatusCode::OK, "{kind}: {said}");
+        assert_eq!(opened.json()?["canReply"], json!(true), "{kind}: {said}");
+        for (change, body) in &changes {
+            let path = format!("{of_record}/{change}");
+            let changed = platform.post(&path, &its_notes, body).await?;
+            let said = changed.text()?;
+            assert_eq!(changed.status, StatusCode::OK, "{kind}, {change}: {said}");
+        }
+    }
+    assert!(let_through.is_empty(), "{let_through:#?}");
     Ok(())
 }
 

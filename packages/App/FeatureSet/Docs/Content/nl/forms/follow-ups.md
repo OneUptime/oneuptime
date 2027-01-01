@@ -17,7 +17,7 @@ Open de pagina **Bij verzenden** van het formulier en zet **Opvolging** aan. Opv
 
 ## Antwoorden vanaf de pagina van het record
 
-Een record dat een inzending heeft gemaakt, toont een kaart **Opvolging**: het formulier waar het vandaan kwam, de mensen die volgen en het gesprek. Om te antwoorden hebt u toestemming nodig om het record te bewerken.
+Een record dat een inzending heeft gemaakt, toont een kaart **Opvolging**: het formulier waar het vandaan kwam, de mensen die volgen en het gesprek. Om de kaart te zien hebt u toestemming nodig om de privénotities van het record te lezen, en om te antwoorden ook toestemming om het record te bewerken.
 
 - **Antwoord versturen** stuurt uw antwoord per e-mail naar iedereen die volgt, en bewaart het als uw privénotitie bij het record.
 - **Persoon toevoegen** stuurt iemand een eigen link; met **Verwijderen** werkt die link niet meer.
