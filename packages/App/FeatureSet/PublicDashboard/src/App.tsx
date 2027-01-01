@@ -227,7 +227,8 @@ const App: () => JSX.Element = () => {
         RouteMap[PageMap.PREVIEW_OVERVIEW]!,
       );
       if (id) {
-        return new ObjectID(id);
+        // Nothing but an id passes: every request of this tab has it in its path.
+        return Navigation.parseIdParam(id);
       }
     }
 

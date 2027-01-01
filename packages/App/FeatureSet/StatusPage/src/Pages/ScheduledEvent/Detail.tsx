@@ -405,8 +405,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
         throw new BadDataException("Status Page ID is required");
       }
 
-      const eventId: string | undefined =
-        Navigation.getLastParamAsObjectID().toString();
+      const eventId: string | undefined = Navigation.parseIdParam(
+        Navigation.getLastParamAsString(),
+      )?.toString();
+
+      // No id: nothing is asked for, and the empty state says so.
+      if (!eventId) {
+        setIsLoading(false);
+        props.onLoadComplete();
+        return;
+      }
 
       /*
        * Read with GET (#12391): a page for everyone answers with an ETag

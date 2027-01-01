@@ -77,7 +77,10 @@ const ConfirmSubscription: FunctionComponent<ComponentProps> = (
     let statusPageSubscriberId: string = "";
 
     try {
-      statusPageSubscriberId = Navigation.getLastParamAsObjectID().toString();
+      statusPageSubscriberId =
+        Navigation.parseIdParam(
+          Navigation.getLastParamAsString(),
+        )?.toString() || "";
     } catch {
       statusPageSubscriberId = "";
     }

@@ -18,6 +18,7 @@ import {
   StatusPageBootstrap,
 } from "../../../Types/StatusPage/StatusPageBootstrap";
 import StatusPageTheme from "../../../Types/StatusPage/StatusPageTheme";
+import English from "../../../../App/FeatureSet/StatusPage/src/Locales/en.json";
 import Navigation from "../../../UI/Utils/Navigation";
 import { getJestSpyOn } from "../../Spy";
 
@@ -185,7 +186,7 @@ const answer: () => void = (): void => {
   );
 };
 
-const renderMasterPage: () => Promise<void> = async (): Promise<void> => {
+const mountMasterPage: () => Promise<void> = async (): Promise<void> => {
   await act(async () => {
     render(
       <MemoryRouter>
@@ -201,6 +202,10 @@ const renderMasterPage: () => Promise<void> = async (): Promise<void> => {
       </MemoryRouter>,
     );
   });
+};
+
+const renderMasterPage: () => Promise<void> = async (): Promise<void> => {
+  await mountMasterPage();
 
   await screen.findByTestId("content");
 };
@@ -325,6 +330,58 @@ describe("the app asks the API which page the address is, as it always did", () 
 
       expect(askedWhichPage()).toBe(true);
       expect(settingsReadFor()).toEqual([API_PAGE_ID]);
+    },
+  );
+});
+
+/*
+ * OneUptime's own address shows every status page at /status-page/<id>, and
+ * the id goes into the path of every request the page sends. The ingress
+ * and the browser decode and resolve that path before they pick who answers
+ * it, so anything but an id there could ask another route than the page's
+ * own, and the page takes the answer for its settings.
+ */
+describe("an address on OneUptime's own host names its page by a real id only", () => {
+  test.each([
+    ["as the API writes it", PAGE_ID, PAGE_ID],
+    ["in capitals", PAGE_ID.toUpperCase(), PAGE_ID.toUpperCase()],
+    ["percent-encoded", `%61${PAGE_ID.slice(1)}`, PAGE_ID],
+    ["with a space after it", `${PAGE_ID}%20`, PAGE_ID],
+  ])(
+    "an id %s opens that page",
+    async (_label: string, segment: string, id: string) => {
+      openAt(`/status-page/${segment}`);
+
+      await mountMasterPage();
+
+      expect(askedWhichPage()).toBe(false);
+      expect(settingsReadFor()).toEqual([id]);
+      expect(StatusPageUtil.getStatusPageId()?.toString()).toBe(PAGE_ID);
+    },
+  );
+
+  test.each([
+    `..%2Felsewhere%2F${PAGE_ID}`,
+    `%2e%2e%2felsewhere%2f${PAGE_ID}`,
+    `..%252Felsewhere%252F${PAGE_ID}`,
+    `${PAGE_ID}%2F..%2F..%2Felsewhere%2F${PAGE_ID}`,
+    `${PAGE_ID}%3F`,
+    `${PAGE_ID}%`,
+    "status.example.com",
+    "not-an-id",
+  ])(
+    "/status-page/%s is not found, and sends no request",
+    async (segment: string) => {
+      openAt(`/status-page/${segment}`);
+
+      await mountMasterPage();
+
+      expect(
+        await screen.findByText(English.errors.notFound.title),
+      ).toBeInTheDocument();
+      expect(screen.queryByTestId("content")).toBeNull();
+      expect(requests).toEqual([]);
+      expect(StatusPageUtil.getStatusPageId()).toBeNull();
     },
   );
 });

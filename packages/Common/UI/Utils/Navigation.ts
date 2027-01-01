@@ -198,6 +198,25 @@ abstract class Navigation {
     return new ObjectID(this.getLastParamAsString(getFromLastRoute));
   }
 
+  /*
+   * The id a part of the address names, or null when it names none: for an
+   * id that goes into the path of a request. Whoever answers it - the
+   * ingress first - decodes that path and resolves its "../" before picking
+   * the route, so anything but an id there could ask another route than the
+   * page's own, and encoding it again is no help. Every spelling of an id is
+   * read: in capitals, percent-encoded, with a space pasted after it.
+   */
+  public static parseIdParam(param: string | null): ObjectID | null {
+    try {
+      const id: string = decodeURIComponent(param || "").trim();
+
+      return ObjectID.isValidUUID(id) ? new ObjectID(id) : null;
+    } catch {
+      // An escape that cannot be decoded is no id either.
+      return null;
+    }
+  }
+
   public static getCurrentRoute(): Route {
     /*
      * The router hands us its location once it has rendered. An API error can

@@ -316,7 +316,17 @@ const DashboardMasterPage: FunctionComponent<ComponentProps> = (
         RouteMap[PageMap.PREVIEW_OVERVIEW]!,
       );
       if (id) {
-        return new ObjectID(id);
+        /*
+         * Nothing but an id passes: every request of this tab has it in its
+         * path, and the answer to the first is taken for the page's settings.
+         */
+        const idInAddress: ObjectID | null = Navigation.parseIdParam(id);
+
+        if (!idInAddress) {
+          throw new BadDataException(t("errors.notFound.title"));
+        }
+
+        return idInAddress;
       }
     }
 

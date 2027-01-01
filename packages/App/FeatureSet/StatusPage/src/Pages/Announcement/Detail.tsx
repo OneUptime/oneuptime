@@ -228,8 +228,16 @@ const Overview: FunctionComponent<PageComponentProps> = (
 
       setStatusPageId(id);
 
-      const announcementId: string | undefined =
-        Navigation.getLastParamAsObjectID().toString();
+      const announcementId: string | undefined = Navigation.parseIdParam(
+        Navigation.getLastParamAsString(),
+      )?.toString();
+
+      // No id: nothing is asked for, and the empty state says so.
+      if (!announcementId) {
+        setIsLoading(false);
+        props.onLoadComplete();
+        return;
+      }
 
       /*
        * Read with GET (#12391): a page for everyone answers with an ETag
