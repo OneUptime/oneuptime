@@ -1284,6 +1284,8 @@ function pageResetButton(): HTMLElement {
 
 const SLICE_LABEL: string = getTimeRangeButtonLabel(
   custom(SLICE_START, SLICE_END),
+  // The clock the tests run on, not the day's: it decides on the year.
+  NOW,
 );
 
 describe.each(SHELLS)(
