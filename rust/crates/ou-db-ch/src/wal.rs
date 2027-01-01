@@ -54,6 +54,11 @@ pub trait IngestBuffer: Send + Sync {
     async fn append_own(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
         self.append(record).await
     }
+    /// [`Self::append`] of rows of a history, which ClickHouse is to write apart from others'
+    /// rows: these would wait for it, and fail with it.
+    async fn append_history(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        self.append(record).await
+    }
     /// Reads all currently pending committed records in FIFO order.
     async fn read_pending(&self) -> Result<Vec<WalRecord>, ClickHouseError>;
     /// Returns current buffered disk/queue usage in bytes.
@@ -173,6 +178,8 @@ pub(crate) struct LogFiles {
     /// Held while a file is written, synced or deleted: never locked on a thread of the async
     /// runtime.
     state: Mutex<WalState>,
+    /// The number of the active segment, for who must not wait for `state`.
+    active_segment: AtomicU64,
     total_bytes: AtomicU64,
     /// The bytes of the rows that wait to be on the disk ([`WaitingRows`]).
     pub(crate) waiting_bytes: AtomicU64,
@@ -245,6 +252,7 @@ impl LocalDiskWal {
                     active_unpacked_bytes: 0,
                     begun,
                 }),
+                active_segment: AtomicU64::new(next_id),
                 total_bytes: AtomicU64::new(total_bytes),
                 waiting_bytes: AtomicU64::new(0),
                 dead_letter_lock: Mutex::new(()),
@@ -302,6 +310,12 @@ impl LocalDiskWal {
     /// The bytes of the rows that are not on the disk yet: they wait in memory.
     pub fn waiting_bytes(&self) -> u64 {
         self.files.waiting_bytes.load(Ordering::Relaxed)
+    }
+
+    /// The number of the segment that rows are appended to now. Those of a segment are written to
+    /// ClickHouse together.
+    pub fn active_segment(&self) -> u64 {
+        self.files.active_segment.load(Ordering::Relaxed)
     }
 
     /// Serializes concurrent flushes on this WAL without blocking appends.
@@ -549,7 +563,7 @@ impl LogFiles {
         for segment in segments {
             state.begun.entry(segment).or_insert(begun);
         }
-        state.active_segment_id = seg_id;
+        self.activate(state, seg_id);
         state.active_segment_bytes = seg_bytes;
         state.active_unpacked_bytes = seg_unpacked;
         self.total_bytes.fetch_add(written, Ordering::Relaxed);
@@ -619,11 +633,17 @@ impl LogFiles {
         fits.into_iter().map(|fits| fits.and_then(went)).collect()
     }
 
+    /// Makes the segment `segment_id` the one that rows are appended to.
+    fn activate(&self, state: &mut WalState, segment_id: u64) {
+        state.active_segment_id = segment_id;
+        self.active_segment.store(segment_id, Ordering::Relaxed);
+    }
+
     /// Begins a new segment unless the active one is empty; the number of the active one.
     fn seal(&self, state: &mut WalState) -> u64 {
         if state.active_segment_bytes > 0 {
             self.date_back(state, state.active_segment_id);
-            state.active_segment_id = state.active_segment_id.saturating_add(1);
+            self.activate(state, state.active_segment_id.saturating_add(1));
             state.active_segment_bytes = 0;
             state.active_unpacked_bytes = 0;
         }
@@ -764,7 +784,7 @@ impl LogFiles {
                 self.freed(len);
                 guard.begun.remove(&seg_id);
                 if seg_id == guard.active_segment_id {
-                    guard.active_segment_id = guard.active_segment_id.saturating_add(1);
+                    self.activate(&mut guard, seg_id.saturating_add(1));
                     guard.active_segment_bytes = 0;
                     guard.active_unpacked_bytes = 0;
                 }
@@ -1016,9 +1036,11 @@ mod tests {
 
         let seg1 = wal.append_sync(&r1)?;
         assert_eq!(wal.append_sync(&r2)?, seg1);
+        assert_eq!(wal.active_segment(), seg1);
 
         // Sealing rotates active_segment_id past seg1 so subsequent appends land in seg2.
         assert_eq!(wal.sealed_segments().await?, [seg1]);
+        assert!(wal.active_segment() > seg1);
         assert_eq!(
             wal.read_sealed_segment(seg1).await?,
             [r1.clone(), r2.clone()]
@@ -1026,6 +1048,7 @@ mod tests {
 
         let seg2 = wal.append_sync(&r3)?;
         assert!(seg2 > seg1);
+        assert_eq!(wal.active_segment(), seg2);
 
         // compact_sealed_segment refuses to delete the active segment (seg2).
         assert!(!wal.compact_sealed_segment(seg2).await?);

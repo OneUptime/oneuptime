@@ -91,7 +91,7 @@ Enquanto o OneUptime ainda está armazenando métricas que um projeto enviou ant
 - **Os histogramas nativos** viram histogramas exponenciais, e os histogramas nativos com buckets personalizados viram histogramas.
 - **Os exemplars levam aos traces.** Um exemplar com um rótulo `trace_id` (ou `traceID`) liga o seu ponto de dados a esse trace e a esse span: no gráfico da métrica, clique no ponto para ver o trace ou os logs dele. O valor e os outros rótulos não são mantidos, nem um exemplar cujo ponto de dados chegou em outra requisição.
 - **Não mantidos:** marcadores de obsolescência e outros valores NaN ou infinitos, e as séries `_created` dos contadores. Mesmo assim, contam como gravados, para que o emissor não relate amostras com falha.
-- **Recusados:** dados que nenhuma versão do remote write permite, como uma série sem nome de métrica ou uma amostra com carimbo de data/hora negativo. O resto da requisição é armazenado, e o emissor recebe `400` com o que foi recusado.
+- **Recusados:** dados que nenhuma versão do remote write permite, como uma série sem nome de métrica ou uma amostra com carimbo de data/hora negativo, e amostras de mais de 400 dias atrás (`TELEMETRY_MAX_AGE_DAYS` em uma instalação auto-hospedada). O resto da requisição é armazenado, e o emissor recebe `400` com o que foi recusado.
 
 ## Loki
 

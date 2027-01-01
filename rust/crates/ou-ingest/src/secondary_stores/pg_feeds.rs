@@ -1,4 +1,5 @@
 use super::*;
+use ou_telemetry::kept_times::{is_metric_left_out, say_left_out};
 
 #[async_trait]
 impl SecondaryFeedStore for PgSecondaryFeedStore {
@@ -187,6 +188,16 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
             )
             .await?;
 
+        // Of the results of an older history no metric is made.
+        let mut metric_rows = tests.metric_rows;
+        let results_of = run_results_read.as_ref().map(|read| read.generated_at);
+        if results_of.is_some_and(|at| is_metric_left_out(at, now)) {
+            let left_out = metric_rows.len() + pipeline_metric_rows.len();
+            say_left_out(project_id, "metrics of dbt results", left_out);
+            metric_rows.clear();
+            pipeline_metric_rows.clear();
+        }
+
         // `DbtIngestSummary`.
         Ok(DbtIngestOutcome {
             summary: json!({
@@ -198,7 +209,7 @@ impl SecondaryFeedStore for PgSecondaryFeedStore {
                 "testResults": tests.results,
                 "run": run_state,
             }),
-            metric_rows: tests.metric_rows,
+            metric_rows,
             pipeline_metric_rows,
         })
     }

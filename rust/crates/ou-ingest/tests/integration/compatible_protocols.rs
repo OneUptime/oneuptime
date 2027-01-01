@@ -5,12 +5,14 @@ use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 use base64::Engine as _;
+use chrono::{TimeDelta, Utc};
 use flate2::write::GzEncoder;
 use flate2::Compression;
 use http_body_util::BodyExt;
 use ou_ingest::auth::{IngestSignal, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::compatible;
 use ou_ingest::wire::{snappy_compress_block, ProtoWriter};
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use sqlx::Row as _;
 use std::io::Write;
@@ -73,6 +75,7 @@ fn build_loki_push_proto(labels: &str, line: &str, secs: i64, nanos: u32) -> Vec
 
 #[tokio::test]
 async fn prometheus_remote_write_snappy_raw_and_503_shed() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
     let app = compatible::router(state.clone());
@@ -237,6 +240,7 @@ async fn loki_push_json_and_snappy_protobuf() -> TestResult {
 
 #[tokio::test]
 async fn splunk_hec_events_raw_health_errors_and_shed() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "splunk-key"));
     let app = compatible::router(state.clone());
@@ -462,6 +466,7 @@ async fn what_senders_ask_before_they_send_is_answered() -> TestResult {
 
 #[tokio::test]
 async fn datadog_all_14_endpoints_and_root_dd_api_key_guard() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
     let app = compatible::router(state.clone());
@@ -740,6 +745,7 @@ async fn sentry_envelope_and_store_allow_browser_key_and_route_signals() -> Test
 
 #[tokio::test]
 async fn compatible_protocols_edge_cases_and_error_paths() -> TestResult {
+    keep_fixed_times();
     let (state, store, buf, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server(
         "k-ce",
@@ -1239,6 +1245,7 @@ async fn answer(
 
 #[tokio::test]
 async fn compatible_endpoints_read_the_ingestion_key_where_node_does() -> TestResult {
+    keep_fixed_times();
     // Node: CompatibleIngestCredential.ts. Keys are UUIDs; Sentry's DSN
     // parser and the Datadog Agent only take one as its 32 hex digits.
     const KEY: &str = "8c5d1b2e-4f6a-4b7c-9d8e-1f2a3b4c5d6e";
@@ -1482,6 +1489,7 @@ fn prom_request(series: &[Vec<u8>]) -> Vec<u8> {
 
 #[tokio::test]
 async fn remote_write_refuses_what_node_refuses_and_keeps_the_rest() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
     let app = compatible::router(state);
@@ -1579,10 +1587,60 @@ fn prom_v2_request(samples: &[(f64, i64)]) -> Vec<u8> {
     request.into_bytes()
 }
 
+/// Stored as of its arrival, a sample of years ago would be a value of now, on which monitors act.
+/// So it is refused, which its sender logs. One that a clock dates that was never set is of now.
+#[tokio::test]
+async fn remote_write_refuses_samples_of_an_older_history_and_keeps_the_rest() -> TestResult {
+    let (state, store, buffer, _, _) = TelemetryState::in_memory();
+    store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
+    let app = compatible::router(state);
+    let now = Utc::now();
+    let of_days_ago = |days: i64| {
+        let time = now - TimeDelta::days(days);
+        (days as f64, time.timestamp_millis())
+    };
+    let body = prom_v2_request(&[0, 399, 401, 3_649, 3_651].map(of_days_ago));
+    let request = || {
+        Request::builder()
+            .method(Method::POST)
+            .uri("/prometheus/api/v1/write")
+            .header("authorization", "Bearer prom-key")
+            .header(
+                "content-type",
+                "application/x-protobuf;proto=io.prometheus.write.v2.Request",
+            )
+            .body(Body::from(body.clone()))
+    };
+    let (status, headers, text) = send(&app, request()?).await?;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        String::from_utf8(text)?,
+        "Refused 2 samples of more than 400 days ago. The rest of the request (3 samples and 0 \
+         native histograms) was accepted."
+    );
+    let written = headers.get("x-prometheus-remote-write-samples-written");
+    assert_eq!(written.and_then(|count| count.to_str().ok()), Some("3"));
+    let rows = buffer.rows_for_table("MetricItemV3");
+    let values: Vec<Option<f64>> = rows.iter().map(|row| row["value"].as_f64()).collect();
+    assert_eq!(values, [Some(0.0), Some(399.0), Some(3_651.0)]);
+    let time = rows[2]["time"].as_str().unwrap_or_default();
+    assert!(
+        time >= now.format("%Y-%m-%d").to_string().as_str(),
+        "{time}"
+    );
+
+    // Who runs the server lets an older history in.
+    keep_fixed_times();
+    assert_eq!(send(&app, request()?).await?.0, StatusCode::NO_CONTENT);
+    assert_eq!(buffer.rows_for_table("MetricItemV3").len(), 3 + 5);
+    Ok(())
+}
+
 /// A sender of remote write 2.0 reads in the specification's headers how much was written, and
 /// takes an answer without them for nothing. One that sends another message is told what is read.
 #[tokio::test]
 async fn remote_write_answers_as_its_specification_asks() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "prom-key"));
     let app = compatible::router(state);
@@ -1676,6 +1734,7 @@ async fn remote_write_answers_as_its_specification_asks() -> TestResult {
 
 #[tokio::test]
 async fn loki_pushes_are_read_as_node_reads_them() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "loki-key"));
     let app = compatible::router(state);
@@ -1921,6 +1980,7 @@ async fn loki_label_sets_are_read_as_node_reads_them() -> TestResult {
 
 #[tokio::test]
 async fn splunk_metric_events_are_read_as_node_reads_them() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "hec-key"));
     let app = compatible::router(state);
@@ -1974,6 +2034,7 @@ async fn splunk_metric_events_are_read_as_node_reads_them() -> TestResult {
 
 #[tokio::test]
 async fn datadog_series_are_read_as_node_reads_them() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("k1", "proj-1", "dd-key"));
     let app = compatible::router(state);

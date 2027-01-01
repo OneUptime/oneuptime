@@ -2,12 +2,15 @@
 //! (#14694): it posts them to a telemetry writer, keeps them until the writer took them, and
 //! never inserts them into ClickHouse itself.
 
+use chrono::{TimeDelta, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::{
     gzip_decompress_bounded, ClickHouseClient, ClickHouseConfig, LocalDiskWal,
     TelemetryWriterClient, TelemetryWriterSettings, WalConfig, WalRecord,
+    TELEMETRY_WRITER_HISTORY_HEADER,
 };
 use parking_lot::Mutex;
+use std::ops::Range;
 use std::sync::Arc;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
@@ -23,6 +26,7 @@ struct Post {
     cluster_key: String,
     content_type: String,
     was_compressed: bool,
+    is_of_a_history: bool,
     body: String,
 }
 
@@ -73,6 +77,7 @@ async fn read_post(socket: &mut TcpStream) -> std::io::Result<Post> {
         cluster_key: header("clusterkey"),
         content_type: header("content-type"),
         was_compressed,
+        is_of_a_history: !header(TELEMETRY_WRITER_HISTORY_HEADER).is_empty(),
         body: String::from_utf8_lossy(&body).to_string(),
     })
 }
@@ -175,6 +180,36 @@ async fn what_the_log_drains_is_posted_to_the_writer_and_forgotten_once_it_took_
         .ok_or("no spans")?;
     assert!(spans.was_compressed);
     assert_eq!(spans.rows(), [large.trim_end()]);
+    Ok(())
+}
+
+/// The writer writes them apart from others' rows, which would wait for them.
+#[tokio::test]
+async fn the_rows_of_a_history_are_posted_as_such() -> TestResult {
+    let writer = writer(|_| 200).await?;
+    let directory = tempfile::tempdir()?;
+    let now = Utc::now();
+    let logs = |days: Range<i64>| -> String {
+        let row = |day| {
+            let time = (now - TimeDelta::days(day)).format("%Y-%m-%d %H:%M:%S");
+            format!("{{\"time\":\"{time}\"}}\n")
+        };
+        days.map(row).collect()
+    };
+    let (year, today) = (logs(0..365), logs(0..1));
+    let log = log_of(&directory, &[("LogItemV3", &year), ("LogItemV3", &today)])?;
+    forwarding(&writer.url, &[])?
+        .flush_wal_detailed(&log)
+        .await?;
+    assert!(log.read_all_sync()?.is_empty());
+
+    let posts = writer.posts.lock().clone();
+    let shape = |post: &Post| (post.is_of_a_history, post.rows().len());
+    let mut shapes: Vec<_> = posts.iter().map(shape).collect();
+    // Those of the last week first, with what others sent.
+    assert_eq!(shapes.remove(0), (false, 9));
+    shapes.sort_unstable();
+    assert_eq!(shapes, [(true, 57), (true, 100), (true, 100), (true, 100)]);
     Ok(())
 }
 

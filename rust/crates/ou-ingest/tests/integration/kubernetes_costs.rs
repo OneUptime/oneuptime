@@ -3,10 +3,12 @@
 //! whoever sends it and however many servers take it in, and under the key the cluster's other
 //! telemetry is found by.
 
+use crate::logged::Logged;
 use crate::otlp_service::Pipeline;
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
+use chrono::{TimeDelta, Utc};
 use ou_cache::redis_semaphore::Semaphore;
 use ou_cache::ValkeyCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -16,6 +18,7 @@ use ou_ingest::auth::{MemoryIngestBuffer, TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::kubernetes_cost::KubernetesCostTable;
 use ou_ingest::otlp_bridge::materialize_otlp_metrics_to_json;
 use ou_ingest::secondary;
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::metric_catalog::MetricTypeEntry;
 use ou_telemetry::otlp_codec::decode_metrics_json;
 use ou_telemetry::otlp_http::ProjectPipelineConfig;
@@ -27,7 +30,7 @@ use parking_lot::Mutex;
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::collections::{BTreeMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -237,9 +240,10 @@ fn is_absent(value: &Value) -> bool {
 /// metrics and the catalog's entries Node stored, the hours sent again and corrected among them.
 #[tokio::test]
 async fn a_clusters_costs_are_stored_as_node_stored_them() -> TestResult {
+    keep_fixed_times();
     let (_pg, pool) = or_skip!(fresh_pool().await?);
     let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&[COSTS]).await?);
-    // The hours are of 2026: they stay for the test although they are kept for nine days.
+    // They stay for the test although they are kept for nine days.
     clickhouse
         .execute(&format!("SYSTEM STOP TTL MERGES {COSTS}Local"))
         .await?;
@@ -302,11 +306,18 @@ async fn a_clusters_costs_are_stored_as_node_stored_them() -> TestResult {
     Ok(())
 }
 
+/// The day of the reports that are made here, not long ago.
+static DAY: LazyLock<String> = LazyLock::new(|| {
+    let day = Utc::now() - TimeDelta::days(2);
+    day.format("%Y-%m-%d").to_string()
+});
+
 /// A report of the hour that begins at `hour` o'clock: a container that cost 1.5, and what its
 /// node had left, 0.5.
 fn report_of(cluster: &str, shipment: &str, hour: u32) -> Value {
-    let begins = format!("2026-12-20T{hour:02}:00:00Z");
-    let ends = format!("2026-12-20T{:02}:00:00Z", hour + 1);
+    let day = DAY.as_str();
+    let begins = format!("{day}T{hour:02}:00:00Z");
+    let ends = format!("{day}T{:02}:00:00Z", hour + 1);
     json!({
         "clusterName": cluster,
         "currency": "USD",
@@ -317,6 +328,48 @@ fn report_of(cluster: &str, shipment: &str, hour: u32) -> Value {
             { "windowStart": begins, "windowEnd": ends, "namespace": "__idle__", "totalCost": 0.5 },
         ],
     })
+}
+
+/// The costs of an hour of years ago, or of a day to come, are left out, and those beside them
+/// stored: each such day would be one of its own in the table.
+#[tokio::test]
+async fn costs_of_more_than_a_year_ago_or_of_a_day_to_come_are_left_out() -> TestResult {
+    let (_pg, pool) = or_skip!(fresh_pool().await?);
+    let (_ch, clickhouse) = or_skip!(fresh_clickhouse_tables(&[COSTS]).await?);
+    clickhouse
+        .execute(&format!("SYSTEM STOP TTL MERGES {COSTS}Local"))
+        .await?;
+    let project = Uuid::new_v4();
+    add_project(&pool, project).await?;
+    let table = KubernetesCostTable::new(&clickhouse, Semaphore::from_backend(None));
+    let server = Server::over(&pool, project, table)?;
+    let mut report = report_of("prod-eu", "s-one", 3);
+    let allocations = report["allocations"].as_array_mut().ok_or("no costs")?;
+    for days_ago in [20_000, 401, -2] {
+        let begins = Utc::now() - TimeDelta::days(days_ago);
+        let mut other = allocations[0].clone();
+        other["windowStart"] = json!(begins.to_rfc3339());
+        other["windowEnd"] = json!((begins + TimeDelta::hours(1)).to_rfc3339());
+        allocations.push(other);
+    }
+    let (logged, _guard) = Logged::start();
+    assert_eq!(server.send(&report).await?, (StatusCode::OK, None));
+    let said = logged.with("Kubernetes costs that are not of the last 400 days");
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].contains("left_out=3"), "{said:?}");
+    let days: Vec<String> = stored(&clickhouse)
+        .await?
+        .iter()
+        .filter_map(|row| row["windowStart"].as_str()?.get(..10).map(str::to_string))
+        .collect();
+    assert_eq!(days, [DAY.as_str(), DAY.as_str()]);
+    let metrics = server.metrics();
+    assert!(!metrics.is_empty());
+    for metric in metrics {
+        let time = metric["time"].as_str().unwrap_or_default();
+        assert!(time.starts_with(DAY.as_str()), "{metric}");
+    }
+    Ok(())
 }
 
 /// Two replicas of an agent send each hour at the same time, each to another server.

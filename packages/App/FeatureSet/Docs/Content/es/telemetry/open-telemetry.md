@@ -387,10 +387,12 @@ OneUptime responde a una exportación en cuanto los datos están en cola, y los 
 | `413` | — | La solicitud supera el límite de tamaño. | Envía lotes más pequeños. |
 | `415` | — | `Content-Encoding` no admitido. | Usa `gzip`, `deflate` o `zstd`, o ninguna compresión. |
 | `422` | `PERMISSION_DENIED` | La clave está deshabilitada, o es una clave de navegador usada fuera de sus orígenes permitidos. | Vuelve a habilitar la clave, o envía con una clave de servidor. |
-| `429` | `RESOURCE_EXHAUSTED` | Se alcanzó el **Límite de solicitudes por minuto** de la clave. | Nada al principio: los exportadores reintentan tras el tiempo de `Retry-After`. Sube el límite si sigue pasando. |
+| `429` | `RESOURCE_EXHAUSTED` | Se alcanzó el **Límite de solicitudes por minuto** de la clave, o el proyecto envió de una vez telemetría de muchísimos días pasados distintos. La respuesta dice cuál de las dos cosas. | Nada al principio: los exportadores reintentan tras el tiempo de `Retry-After`. Si sigue pasando, sube el límite o envía la telemetría antigua en orden cronológico. Un collector que la envía en otro orden necesita `max_elapsed_time: 0` en `retry_on_failure`; si no, descarta lo que se rechaza durante unos minutos. |
 | `503` | `UNAVAILABLE` | OneUptime se está iniciando, o la cola de ingesta no está disponible. | Nada: los exportadores OTLP reintentan un `503` por sí mismos, pasado el tiempo de `Retry-After` (5 segundos). |
 
 `401`, `402`, `413`, `415` y `422` son errores permanentes para los exportadores OTLP: el exportador descarta el lote y registra el error en lugar de reintentarlo.
+
+Un elemento que supera los 64 MB una vez descomprimido se rechaza con `413`. Las métricas de hace más de 400 días (`TELEMETRY_MAX_AGE_DAYS` en una instalación autoalojada) se omiten. Los registros, spans y perfiles así de antiguos se guardan con la hora de su llegada, igual que todo lo que tiene fecha de más de un día de adelanto o de hace más de diez años: los gráficos y los monitores lo cuentan como de hoy. Un registro, un span o un perfil conserva entonces la hora con la que se envió en el atributo `oneuptime.original_time`. Por eso, envía un historial más antiguo solo a una instalación autoalojada, y aumenta allí primero el ajuste.
 
 ### Reinicios y actualizaciones
 

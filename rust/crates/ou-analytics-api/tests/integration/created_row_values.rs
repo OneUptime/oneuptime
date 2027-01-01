@@ -6,9 +6,11 @@ use crate::common::{
 };
 use axum::http::{Method, StatusCode};
 use axum::Router;
+use chrono::{Duration, Utc};
 use futures::future::try_join_all;
 use ou_analytics_api::{analytics_router, AnalyticsApiState};
 use ou_schema_ir::ChTableDescriptor;
+use ou_telemetry::kept_times::keep_fixed_times;
 use serde_json::{json, Value};
 use std::sync::Arc;
 
@@ -32,6 +34,7 @@ async fn create(
 
 #[tokio::test]
 async fn each_kind_of_column_stores_what_was_sent() -> TestResult {
+    keep_fixed_times();
     let (_db, ch) = ou_testkit::or_skip!(
         ou_db_ch::testing::fresh_clickhouse_tables(&[
             "LogItemV3",
@@ -46,6 +49,11 @@ async fn each_kind_of_column_stores_what_was_sent() -> TestResult {
     let router = analytics_router(Arc::new(state));
     let longest_name = "é".repeat(512);
     let long_text = "a".repeat(10_000);
+    // Rows are stored under no time that is long past.
+    let day = Utc::now() - Duration::days(1);
+    let in_words = day.format("%a, %d %b %Y 10:00:00 GMT").to_string();
+    let day = day.format("%Y-%m-%d").to_string();
+    let (midnight, morning) = (format!("{day} 00:00:00"), format!("{day} 10:00:00"));
     let cases = [
         ("/metrics", "name", json!(longest_name), &*longest_name),
         ("/logs", "severityText", json!(longest_name), &longest_name),
@@ -87,45 +95,35 @@ async fn each_kind_of_column_stores_what_was_sent() -> TestResult {
             json!("170141183460469231731687303715884105727"),
             "170141183460469231731687303715884105727",
         ),
+        ("/slo-history", "bucketStart", json!(day), &midnight),
+        ("/slo-history", "bucketStart", json!(in_words), &morning),
         (
-            "/slo-history",
-            "bucketStart",
-            json!("2026-12-16"),
-            "2026-12-16 00:00:00",
-        ),
-        (
-            "/slo-history",
-            "bucketStart",
-            json!("Wed, 16 Dec 2026 10:00:00 GMT"),
-            "2026-12-16 10:00:00",
-        ),
-        (
-            "/logs",
-            "time",
+            "/span",
+            "endTime",
             json!("2026-12-16T12:00:00.123456789+02:00"),
             "2026-12-16 10:00:00.123456789",
         ),
         (
-            "/logs",
-            "time",
+            "/span",
+            "endTime",
             json!("2026-12-16 12:00+0200"),
             "2026-12-16 10:00:00.000000000",
         ),
         (
-            "/logs",
-            "time",
+            "/span",
+            "endTime",
             json!({ "_type": "DateTime", "value": "2026-12-16T10:00:00.000Z" }),
             "2026-12-16 10:00:00.000000000",
         ),
         (
-            "/logs",
-            "time",
+            "/span",
+            "endTime",
             json!("1678-01-01"),
             "1678-01-01 00:00:00.000000000",
         ),
         (
-            "/logs",
-            "time",
+            "/span",
+            "endTime",
             json!("2261-12-31"),
             "2261-12-31 00:00:00.000000000",
         ),
@@ -358,7 +356,7 @@ async fn a_row_without_a_required_field_is_refused_with_the_first_one_missing() 
     assert_eq!(mock.request_count(), 0);
 
     // A column with a default is none that has to be sent.
-    let data = json!({ "time": "2026-12-16 10:00:00", "title": "v2" });
+    let data = json!({ "time": Utc::now().to_rfc3339(), "title": "v2" });
     let (status, body) = create(&router, "/change-events", data).await?;
     assert_eq!(status, StatusCode::OK, "{body}");
     let created: Value = serde_json::from_str(&body)?;
@@ -462,5 +460,50 @@ async fn a_value_that_only_clickhouse_refuses_is_no_error_of_the_server() -> Tes
     });
     let (status, body) = create(&router, "/logs", row()).await?;
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR, "{body}");
+    Ok(())
+}
+
+/// ClickHouse keeps the rows of each day of a table by themselves, and takes no more from anyone
+/// once there are too many of them.
+#[tokio::test]
+async fn a_row_of_years_ago_or_of_a_day_to_come_is_refused_by_every_table() -> TestResult {
+    let mock = MockClickHouse::start(|_| (200, String::new())).await?;
+    let router = mock.router()?;
+    let mut checked = Vec::new();
+    for table in ou_schema_ir::ch_tables() {
+        let by_time = ou_db_ch::insert_partitions::table_rows_partition(table.table_name);
+        let (Some(path), Some(by_time)) = (table.crud_api_path, by_time) else {
+            continue;
+        };
+        let by_server = ["createdAt", "retentionDate"].contains(&by_time.column);
+        if table.create_permissions().is_empty() || by_server {
+            continue;
+        }
+        let ago = |days| (Utc::now() - Duration::days(days)).to_rfc3339();
+        for (time, is_kept) in [
+            ("1971-01-02".to_string(), false),
+            (ago(401), false),
+            (ago(399), true),
+            ("2100-01-01".to_string(), false),
+        ] {
+            let row = smallest_row(path, json!({ by_time.column: time }));
+            let (status, body) = create(&router, path, row).await?;
+            if is_kept {
+                assert_eq!(status, StatusCode::OK, "{path} {time}: {body}");
+                continue;
+            }
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{path} {time}: {body}");
+            let said = format!(
+                "Invalid value for {}. It must be a date and time between 400 days ago and tomorrow.",
+                by_time.column
+            );
+            assert!(body.contains(&said), "{path} {time}: {body}");
+        }
+        checked.push(table.table_name);
+    }
+    assert!(
+        checked.contains(&"LogItemV3") && checked.len() > 9,
+        "{checked:?}"
+    );
     Ok(())
 }

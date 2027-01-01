@@ -260,11 +260,12 @@ pub struct AppServer {
 
 /// The settings that hold the whole process, read once as it starts, as
 /// Node read them as its modules loaded (#14400): the requests of one mail
-/// config in flight at once (`MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG`), and how
+/// config in flight at once (`MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG`), how
 /// long a shared cache generation read from Valkey is gone by
-/// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`); and with which settings it sends,
-/// which what it learns of its email, SMS, calls and pushes is marked with
-/// (#17970). What is wrong with the core
+/// (`CACHE_GENERATIONS_SHARED_READ_TTL_MS`), and for how many days back
+/// telemetry is stored under its own time (`TELEMETRY_MAX_AGE_DAYS`); and with
+/// which settings it sends, which what it learns of its email, SMS, calls and
+/// pushes is marked with (#17970). What is wrong with the core
 /// routes' own settings, with the private servers webhooks may reach, and with
 /// the cloud Microsoft Teams is in, is said here too, once, though each part of
 /// the server that needs them reads them ([`core_domain::setting_warnings`],
@@ -285,6 +286,7 @@ pub fn apply_process_settings(env: &EnvSource) {
         usize::try_from(in_flight).unwrap_or(default),
     );
     ou_cache::generations::apply_env_settings(env, &mut warnings);
+    ou_telemetry::kept_times::apply_env_settings(env, &mut warnings);
     ou_notifications::sending_settings::send_with_environment(env);
     warnings.extend(core_domain::setting_warnings(env));
     warnings.extend(webhook_allowlist_warning(env));

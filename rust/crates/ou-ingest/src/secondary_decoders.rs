@@ -5,6 +5,7 @@
 use crate::otlp_bridge::{format_ch_datetime, format_ch_datetime64};
 use chrono::{DateTime, Utc};
 use ou_db_ch::generate_time_ordered_id;
+use ou_telemetry::kept_times::is_time_of_probe_kept;
 use serde_json::{json, Map, Value};
 
 mod pyroscope;
@@ -103,7 +104,10 @@ pub fn build_network_flow_rows(
             .and_then(Value::as_u64)
             .unwrap_or(0);
         let packets = obj.get("packets").and_then(Value::as_u64).unwrap_or(0);
-        let flow_start = parse_event_time(obj.get("flowStartAt"), now);
+        // An exporter that does not know the time says one long past, or one to come.
+        let flow_start = Some(parse_event_time(obj.get("flowStartAt"), now))
+            .filter(|start| is_time_of_probe_kept(*start, now))
+            .unwrap_or(now);
         let flow_end = parse_event_time(obj.get("flowEndAt"), flow_start).max(flow_start);
         let input_if = obj
             .get("inputInterfaceIndex")
@@ -173,6 +177,7 @@ pub fn build_network_flow_rows(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use chrono::Duration;
     use serde_json::json;
 
     #[test]
@@ -196,5 +201,36 @@ mod tests {
         assert_ne!(parse_event_time(Some(&json!(1_700_000_000)), now), now);
         assert_eq!(parse_event_time(Some(&json!("not-a-time")), now), now);
         assert_eq!(parse_event_time(None, now), now);
+    }
+
+    #[test]
+    fn a_flow_of_an_exporter_that_does_not_know_the_time_is_of_when_it_arrived() {
+        let now = Utc::now();
+        for (days, is_kept) in [
+            (-20_000, false),
+            (-8, false),
+            (-6, true),
+            (0, true),
+            (2, false),
+        ] {
+            let began = json!((now + Duration::days(days)).to_rfc3339());
+            let flow = json!({
+                "exporterIpAddress": "10.0.0.1",
+                "sourceIpAddress": "10.0.0.2",
+                "destinationIpAddress": "10.0.0.3",
+                "flowStartAt": began,
+            });
+            let rows = build_network_flow_rows("shop", "probe", &[flow], None, now);
+            let time = if is_kept {
+                parse_event_time(Some(&began), now)
+            } else {
+                now
+            };
+            assert_eq!(
+                rows[0]["flowStartAt"],
+                format_ch_datetime64(time),
+                "{began}"
+            );
+        }
     }
 }

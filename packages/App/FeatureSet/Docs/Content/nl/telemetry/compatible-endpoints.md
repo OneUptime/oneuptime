@@ -91,7 +91,7 @@ Zolang OneUptime nog metrics opslaat die een project eerder heeft gestuurd, krij
 - **Native histogrammen** worden exponentiële histogrammen, en native histogrammen met eigen buckets worden gewone histogrammen.
 - **Exemplars linken naar traces.** Een exemplar met een label `trace_id` (of `traceID`) koppelt zijn datapunt aan die trace en span: klik in de grafiek van de metriek op zijn punt om de trace of de logs ervan te bekijken. De waarde en de andere labels worden niet bewaard, en een exemplar waarvan het datapunt in een ander request binnenkwam evenmin.
 - **Niet bewaard:** staleness-markeringen en andere waarden die NaN of oneindig zijn, en de `_created`-reeksen van tellers. Ze tellen wel als geschreven, zodat de afzender geen mislukte samples meldt.
-- **Geweigerd:** gegevens die geen enkele versie van remote write toestaat, zoals een reeks zonder metrieknaam of een sample met een negatieve tijdstempel. De rest van het request wordt opgeslagen, en de afzender krijgt `400` met wat er geweigerd is.
+- **Geweigerd:** gegevens die geen enkele versie van remote write toestaat, zoals een reeks zonder metrieknaam of een sample met een negatieve tijdstempel, en samples van meer dan 400 dagen geleden (`TELEMETRY_MAX_AGE_DAYS` op een zelf gehoste installatie). De rest van het request wordt opgeslagen, en de afzender krijgt `400` met wat er geweigerd is.
 
 ## Loki
 

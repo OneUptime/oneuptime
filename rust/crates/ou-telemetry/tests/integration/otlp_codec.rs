@@ -3,6 +3,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use chrono::Utc;
 use ou_db_ch::ClickHouseBaseline;
 use ou_telemetry::exception::extract_exceptions_from_span;
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{
     compute_is_entry_span, decode_logs_json, decode_logs_protobuf, decode_metrics_json,
     decode_metrics_protobuf, decode_profiles_json, decode_profiles_protobuf, decode_traces_json,
@@ -3098,6 +3099,7 @@ fn a_summarys_stale_marker_keeps_its_quantiles_in_json_and_in_protobuf(
 #[test]
 fn a_metric_point_without_a_time_is_stored_at_the_time_it_arrived(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    keep_fixed_times();
     let points = serde_json::json!([
         {},
         { "timeUnixNano": "0" },

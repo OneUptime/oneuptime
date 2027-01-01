@@ -8,12 +8,14 @@ use crate::device_names::DeviceNames;
 use crate::evaluation_summary::OnCallPageTiming;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::probe_store::{active_project_sql, active_statuses};
-use chrono::{DateTime, NaiveDateTime, Utc};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use ou_db_ch::change_events::change_event_attr::ORIGINAL_TIME;
 use ou_db_ch::{quote_clickhouse_in_list, quote_clickhouse_string, ClickHouseClient};
 use ou_network_events::device_vendor::device_vendor_text;
 use ou_network_events::mark_network_event;
 use ou_network_events::snmp_trap::{snmp_trap_event_attributes, snmp_trap_interface_index};
 use ou_network_events::text::{is_js_whitespace, js_prefix, js_trim};
+use ou_telemetry::kept_times::is_time_of_probe_kept;
 use ou_telemetry::named_logs::{named_log_retention_date, NamedLogFiler};
 use ou_telemetry::otlp_codec::{
     format_ch_datetime, format_ch_datetime64, LogItemV3, ScalarEntityKeys, SentAttributes,
@@ -801,11 +803,15 @@ pub fn build_snmp_trap_log_row(
     );
 
     // The row's time is when the probe received the trap; its retention counts from now.
-    let received_at = trap
-        .get("receivedAt")
-        .and_then(Value::as_str)
-        .and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok())
-        .map_or(now, |at| at.with_timezone(&Utc));
+    let sent = trap.get("receivedAt").and_then(Value::as_str);
+    let sent = sent.and_then(|text| DateTime::parse_from_rfc3339(text.trim()).ok());
+    let sent = sent.map(|at| at.with_timezone(&Utc));
+    let kept = sent.filter(|at| is_time_of_probe_kept(*at, now));
+    if let Some(sent) = sent.filter(|_| kept.is_none()) {
+        let sent = sent.to_rfc3339_opts(SecondsFormat::Millis, true);
+        attrs.insert(ORIGINAL_TIME.to_string(), Value::String(sent));
+    }
+    let received_at = kept.unwrap_or(now);
     let time_unix_nano =
         u64::try_from(received_at.timestamp_nanos_opt().unwrap_or(0).max(0)).unwrap_or(0);
     let attributes: BTreeMap<String, String> = attrs
@@ -1375,11 +1381,12 @@ mod tests {
         let probe_id = Uuid::new_v4();
         let device = core_switch(project_id);
         let now = Utc::now();
+        let received_at = now - chrono::Duration::seconds(5);
         let trap = json!({
             "sourceIpAddress": "10.0.0.1",
             "trapOid": "1.3.6.1.6.3.1.1.5.3",
             "snmpVersion": "2c",
-            "receivedAt": "2026-12-17T10:00:00.000Z",
+            "receivedAt": received_at.to_rfc3339(),
             "varbinds": [{ "oid": "1.3.6.1.2.1.2.2.1.1.3", "value": "3" }],
             "interfaceName": "Gi1/0/3"
         });
@@ -1415,7 +1422,8 @@ mod tests {
             Some("SNMP trap 1.3.6.1.6.3.1.1.5.3 (linkDown) received from 10.0.0.1")
         );
         // The row's time is when the probe received the trap.
-        assert_eq!(row.time, "2026-12-17 10:00:00.000000");
+        let received = received_at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+        assert_eq!(row.time, received);
     }
 
     #[test]
@@ -1472,6 +1480,25 @@ mod tests {
             row.body.as_deref(),
             Some("SNMP trap 1.3.6.1.4.1.9.9.41.2.0.1 received from 10.0.0.9")
         );
+    }
+
+    #[test]
+    fn a_trap_of_a_probe_whose_clock_is_more_than_a_week_off_is_of_when_it_arrived() {
+        let now = Utc::now();
+        for (days, is_kept) in [(-8, false), (-6, true), (0, true), (2, false)] {
+            let received_at = now + chrono::Duration::days(days);
+            let trap = json!({
+                "sourceIpAddress": "10.0.0.1",
+                "receivedAt": received_at.to_rfc3339(),
+            });
+            let row = build_snmp_trap_log_row(Uuid::new_v4(), Uuid::new_v4(), None, &trap, now);
+            let time = if is_kept { received_at } else { now };
+            let stored = i64::try_from(row.time_unix_nano).ok();
+            assert_eq!(stored, time.timestamp_nanos_opt(), "{days}");
+            let sent = received_at.to_rfc3339_opts(SecondsFormat::Millis, true);
+            let original = (!is_kept).then_some(sent.as_str());
+            assert_eq!(text(&row, ORIGINAL_TIME), original, "{days}");
+        }
     }
 
     #[test]

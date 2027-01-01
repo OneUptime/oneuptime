@@ -51,6 +51,7 @@ use ou_telemetry::ingestion_keys::{
     KeySecrets, PayAsYouGo, PgIngestionKeys, ProjectAdmission,
     PAY_AS_YOU_GO_PAYMENT_REQUIRED_MESSAGE,
 };
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::ttl_cache::ManualClock;
 use ou_telemetry::valkey_gates::{QueueShedderSettings, ValkeyQueueShedder};
 use ou_telemetry::wal_writer::{WalBatchWriter, WalBatcherConfig};
@@ -1022,6 +1023,7 @@ async fn issue_14127_vercel_log_drain_multi_secret_and_raw_plus_decoded_hmac() -
 /// message among them; and a line that was cut off does not cost the delivery its others.
 #[tokio::test]
 async fn a_vercel_drains_records_are_stored_one_by_one() -> TestResult {
+    keep_fixed_times();
     let (state, store, buffer, _, _) = TelemetryState::in_memory();
     let key = TelemetryKeyPolicy::server("vk-1", "proj-v", "vercel-ingest-key");
     store.upsert_key(key);

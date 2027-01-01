@@ -3,7 +3,7 @@ use axum::body::Bytes;
 use axum::extract::State;
 use axum::routing::post;
 use axum::Router;
-use chrono::TimeZone;
+use chrono::{DateTime, TimeZone, Utc};
 use flate2::read::GzDecoder;
 use fred::interfaces::KeysInterface;
 use ou_admin::health_catalogue::HealthFinding;
@@ -41,7 +41,7 @@ use std::time::Duration;
 use tokio::net::TcpListener;
 
 type TestResult = Result<(), Box<dyn std::error::Error>>;
-type InsertLog = Arc<Mutex<Vec<(String, String)>>>;
+pub(crate) type InsertLog = Arc<Mutex<Vec<(String, String)>>>;
 
 #[derive(Debug, Clone, Serialize)]
 struct TestRow {
@@ -49,7 +49,7 @@ struct TestRow {
     msg: String,
 }
 
-async fn start_mock_clickhouse(
+pub(crate) async fn start_mock_clickhouse(
 ) -> Result<(String, InsertLog, tokio::sync::oneshot::Sender<()>), Box<dyn std::error::Error>> {
     let received: InsertLog = Arc::new(Mutex::new(Vec::new()));
     let state = Arc::clone(&received);
@@ -1046,15 +1046,9 @@ async fn telemetry_clickhouse_refuses_for_good_is_counted_and_recorded_as_lost()
     Ok(())
 }
 
-#[test]
-fn out_of_range_timestamps_past_2262_fall_back_to_arrival_across_all_signals() -> TestResult {
-    let now = chrono::Utc
-        .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
-        .single()
-        .ok_or("valid timestamp")?;
-    let now_ns = now.timestamp_nanos_opt().ok_or("now_ns")? as u64;
-    let valid_obs_ns = now_ns - 5_000_000_000;
-    let ctx = RowMaterializeContext {
+/// What a request that arrived at `now` has its rows made with.
+fn arrived_at(now: DateTime<Utc>) -> RowMaterializeContext {
+    RowMaterializeContext {
         project_id: "proj-1".to_string(),
         primary_entity_id: "svc-1".to_string(),
         primary_entity_type: "OpenTelemetry".to_string(),
@@ -1063,7 +1057,94 @@ fn out_of_range_timestamps_past_2262_fall_back_to_arrival_across_all_signals() -
         resource_stamps: BTreeMap::new(),
         retention_days: 15,
         now,
-    };
+    }
+}
+
+/// A metric of each kind, with a point of `unix_nano`.
+fn points_of(unix_nano: u64) -> [OtlpMetric; 5] {
+    [
+        OtlpMetric {
+            name: "g".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Gauge(vec![NumberDataPoint {
+                start_time_unix_nano: unix_nano,
+                time_unix_nano: unix_nano,
+                value: Some(NumberValue::Double(1.0)),
+                ..NumberDataPoint::default()
+            }]),
+        },
+        OtlpMetric {
+            name: "s".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Sum {
+                data_points: vec![NumberDataPoint {
+                    start_time_unix_nano: unix_nano,
+                    time_unix_nano: unix_nano,
+                    value: Some(NumberValue::Int(2)),
+                    ..NumberDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+                is_monotonic: true,
+            },
+        },
+        OtlpMetric {
+            name: "h".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Histogram {
+                data_points: vec![HistogramDataPoint {
+                    start_time_unix_nano: unix_nano,
+                    time_unix_nano: unix_nano,
+                    count: 1,
+                    sum: Some(3.0),
+                    ..HistogramDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+            },
+        },
+        OtlpMetric {
+            name: "eh".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::ExponentialHistogram {
+                data_points: vec![ExponentialHistogramDataPoint {
+                    start_time_unix_nano: unix_nano,
+                    time_unix_nano: unix_nano,
+                    count: 1,
+                    sum: Some(4.0),
+                    positive: ExponentialBuckets::default(),
+                    negative: ExponentialBuckets::default(),
+                    ..ExponentialHistogramDataPoint::default()
+                }],
+                aggregation_temporality: 2,
+            },
+        },
+        OtlpMetric {
+            name: "sum".to_string(),
+            description: String::new(),
+            unit: String::new(),
+            data: OtlpMetricData::Summary(vec![SummaryDataPoint {
+                start_time_unix_nano: unix_nano,
+                time_unix_nano: unix_nano,
+                count: 1,
+                sum: 5.0,
+                ..SummaryDataPoint::default()
+            }]),
+        },
+    ]
+}
+
+#[test]
+fn out_of_range_timestamps_past_2262_fall_back_to_arrival_across_all_signals() -> TestResult {
+    let now = chrono::Utc
+        .with_ymd_and_hms(2026, 12, 28, 12, 0, 0)
+        .single()
+        .ok_or("valid timestamp")?;
+    let now_ns = now.timestamp_nanos_opt().ok_or("now_ns")? as u64;
+    let valid_obs_ns = now_ns - 5_000_000_000;
+    let ctx = arrived_at(now);
 
     // 1. Logs: timeUnixNano past 2262 falls back to valid observedTimeUnixNano, else arrival.
     let log_with_obs = OtlpLogRecord {
@@ -1132,79 +1213,7 @@ fn out_of_range_timestamps_past_2262_fall_back_to_arrival_across_all_signals() -
         .is_some_and(|dt| dt.timestamp() > 0));
 
     // 3. Metrics (all 5 point types): bad time falls back to arrival, bad startTime becomes None.
-    let metrics = [
-        OtlpMetric {
-            name: "g".to_string(),
-            description: String::new(),
-            unit: String::new(),
-            data: OtlpMetricData::Gauge(vec![NumberDataPoint {
-                start_time_unix_nano: u64::MAX,
-                time_unix_nano: u64::MAX,
-                value: Some(NumberValue::Double(1.0)),
-                ..NumberDataPoint::default()
-            }]),
-        },
-        OtlpMetric {
-            name: "s".to_string(),
-            description: String::new(),
-            unit: String::new(),
-            data: OtlpMetricData::Sum {
-                data_points: vec![NumberDataPoint {
-                    start_time_unix_nano: u64::MAX,
-                    time_unix_nano: u64::MAX,
-                    value: Some(NumberValue::Int(2)),
-                    ..NumberDataPoint::default()
-                }],
-                aggregation_temporality: 2,
-                is_monotonic: true,
-            },
-        },
-        OtlpMetric {
-            name: "h".to_string(),
-            description: String::new(),
-            unit: String::new(),
-            data: OtlpMetricData::Histogram {
-                data_points: vec![HistogramDataPoint {
-                    start_time_unix_nano: u64::MAX,
-                    time_unix_nano: u64::MAX,
-                    count: 1,
-                    sum: Some(3.0),
-                    ..HistogramDataPoint::default()
-                }],
-                aggregation_temporality: 2,
-            },
-        },
-        OtlpMetric {
-            name: "eh".to_string(),
-            description: String::new(),
-            unit: String::new(),
-            data: OtlpMetricData::ExponentialHistogram {
-                data_points: vec![ExponentialHistogramDataPoint {
-                    start_time_unix_nano: u64::MAX,
-                    time_unix_nano: u64::MAX,
-                    count: 1,
-                    sum: Some(4.0),
-                    positive: ExponentialBuckets::default(),
-                    negative: ExponentialBuckets::default(),
-                    ..ExponentialHistogramDataPoint::default()
-                }],
-                aggregation_temporality: 2,
-            },
-        },
-        OtlpMetric {
-            name: "sum".to_string(),
-            description: String::new(),
-            unit: String::new(),
-            data: OtlpMetricData::Summary(vec![SummaryDataPoint {
-                start_time_unix_nano: u64::MAX,
-                time_unix_nano: u64::MAX,
-                count: 1,
-                sum: 5.0,
-                ..SummaryDataPoint::default()
-            }]),
-        },
-    ];
-    for metric in &metrics {
+    for metric in &points_of(u64::MAX) {
         let rows = metric_to_rows(metric, None, None, &ctx);
         assert_eq!(rows.len(), 1, "{}", metric.name);
         assert_eq!(rows[0].time_unix_nano, now_ns, "{}", metric.name);
@@ -1239,5 +1248,168 @@ fn out_of_range_timestamps_past_2262_fall_back_to_arrival_across_all_signals() -
     assert_eq!(sample_rows[0].time_unix_nano, now_ns);
     assert!(sample_rows[0].time.starts_with("2026-12-28 12:00:00"));
 
+    Ok(())
+}
+
+/// ClickHouse keeps the rows of each day of a table by themselves, and takes no more from anyone
+/// once there are too many of them. So a record of more than a year and a month ago, or of a day to
+/// come, is stored as of its arrival, and says which time it was sent with. A metric has no place to
+/// say it. One of an older history is left out, as it would be a value of now.
+#[test]
+fn a_record_of_years_ago_or_of_a_day_to_come_is_stored_as_of_its_arrival() -> TestResult {
+    const SECOND: u64 = 1_000_000_000;
+    let now: DateTime<Utc> = "2026-12-28T12:00:00Z".parse()?;
+    let ctx = arrived_at(now);
+    let arrival = 1_798_459_200 * SECOND;
+    let sent = [
+        ("1971-01-02T03:04:05Z", false),
+        ("2016-12-29T12:00:00Z", false),
+        // 3,650 days ago.
+        ("2016-12-30T12:00:00Z", false),
+        ("2025-11-22T12:00:00Z", false),
+        // 400 days ago.
+        ("2025-11-23T12:00:00Z", true),
+        ("2026-09-29T12:00:00Z", true),
+        // A clock that says its local time and calls it UTC.
+        ("2026-12-29T02:00:00Z", true),
+        ("2026-12-30T12:00:00Z", false),
+        ("2200-01-01T00:00:00Z", false),
+    ];
+    for (text, is_kept) in sent {
+        let time: DateTime<Utc> = text.parse()?;
+        let sent_at = u64::try_from(time.timestamp())? * SECOND;
+        let stored = if is_kept { sent_at } else { arrival };
+        let day = if is_kept { &text[..10] } else { "2026-12-28" };
+        let original = (!is_kept).then_some(text);
+
+        let log = OtlpLogRecord {
+            time_unix_nano: sent_at,
+            ..OtlpLogRecord::default()
+        };
+        let log = log_record_to_row(&log, None, None, &ctx);
+        assert_eq!(
+            (log.time_unix_nano, &log.time[..10]),
+            (stored, day),
+            "{text}"
+        );
+        let says = |attributes: &BTreeMap<String, String>| {
+            let time = attributes.get("oneuptime.original_time");
+            time.map(ToString::to_string)
+        };
+        assert_eq!(says(&log.attributes).as_deref(), original, "{text}");
+
+        // It took two seconds, and broke after one.
+        let span = OtlpSpan {
+            start_time_unix_nano: sent_at,
+            end_time_unix_nano: sent_at + 2 * SECOND,
+            events: vec![OtlpSpanEvent {
+                time_unix_nano: sent_at + SECOND,
+                name: "exception".to_string(),
+                attributes: vec![KeyValue {
+                    key: "exception.message".to_string(),
+                    value: AnyValue::String("boom".to_string()),
+                }],
+                dropped_attributes_count: 0,
+            }],
+            ..OtlpSpan::default()
+        };
+        let span = span_to_row(&span, None, None, &ctx);
+        let begins = (span.start_time_unix_nano, &span.start_time[..10]);
+        assert_eq!(begins, (stored, day), "{text}");
+        assert_eq!(span.end_time_unix_nano, stored + 2 * SECOND, "{text}");
+        assert_eq!(span.duration_unix_nano, 2 * SECOND, "{text}");
+        assert_eq!(says(&span.attributes).as_deref(), original, "{text}");
+        let exceptions = extract_exceptions_from_span(&span, None, "secret", now, 15);
+        assert_eq!(exceptions[0].time_unix_nano, stored + SECOND, "{text}");
+        assert_eq!(&exceptions[0].time[..10], day, "{text}");
+
+        let is_of_a_history = ["2016-12-30", "2025-11-22"].contains(&&text[..10]);
+        for metric in &points_of(sent_at) {
+            let rows = metric_to_rows(metric, None, None, &ctx);
+            let expected = usize::from(!is_of_a_history);
+            assert_eq!(rows.len(), expected, "{text}: {}", metric.name);
+            for row in rows {
+                let time = (row.time_unix_nano, &row.time[..10]);
+                assert_eq!(time, (stored, day), "{text}: {}", metric.name);
+                // A series is told by its attributes, so a point does not say it.
+                assert_eq!(says(&row.attributes), None, "{text}: {}", metric.name);
+            }
+        }
+
+        let profile = OtlpProfile {
+            time_unix_nano: sent_at,
+            samples: vec![OtlpProfileSample {
+                timestamps_unix_nano: vec![sent_at],
+                values: vec![10],
+                ..OtlpProfileSample::default()
+            }],
+            ..OtlpProfile::default()
+        };
+        let dictionary = ProfilesDictionary::default();
+        let (profile, samples, _) = profile_to_rows(&profile, &dictionary, None, None, &ctx);
+        let begins = (profile.start_time_unix_nano, &profile.start_time[..10]);
+        assert_eq!(begins, (stored, day), "{text}");
+        assert_eq!(says(&profile.attributes).as_deref(), original, "{text}");
+        let sample = (samples[0].time_unix_nano, &samples[0].time[..10]);
+        assert_eq!(sample, (stored, day), "{text}");
+    }
+    Ok(())
+}
+
+/// A log without a time of its own has that at which it was seen, when telemetry of that time is
+/// kept. An exception of a span that is kept is of its own time under the same condition.
+#[test]
+fn the_times_beside_a_records_own_are_held_to_the_same_days() -> TestResult {
+    const SECOND: u64 = 1_000_000_000;
+    let now: DateTime<Utc> = "2026-12-28T12:00:00Z".parse()?;
+    let ctx = arrived_at(now);
+    let arrival = 1_798_459_200 * SECOND;
+    let long_ago = 31_536_000 * SECOND;
+    for (time, observed, stored) in [
+        (0, arrival - SECOND, arrival - SECOND),
+        (long_ago, arrival - SECOND, arrival - SECOND),
+        (0, long_ago, arrival),
+        (0, 0, arrival),
+    ] {
+        let log = OtlpLogRecord {
+            time_unix_nano: time,
+            observed_time_unix_nano: observed,
+            ..OtlpLogRecord::default()
+        };
+        let log = log_record_to_row(&log, None, None, &ctx);
+        assert_eq!(log.time_unix_nano, stored, "{time}, seen at {observed}");
+        let seen = (observed > 0).then_some(observed);
+        assert_eq!(log.observed_time_unix_nano, seen);
+    }
+
+    let span = OtlpSpan {
+        start_time_unix_nano: arrival - 2 * SECOND,
+        end_time_unix_nano: arrival - SECOND,
+        events: vec![OtlpSpanEvent {
+            time_unix_nano: long_ago,
+            name: "exception".to_string(),
+            attributes: vec![KeyValue {
+                key: "exception.message".to_string(),
+                value: AnyValue::String("boom".to_string()),
+            }],
+            dropped_attributes_count: 0,
+        }],
+        ..OtlpSpan::default()
+    };
+    let span = span_to_row(&span, None, None, &ctx);
+    let exceptions = extract_exceptions_from_span(&span, None, "secret", now, 15);
+    assert_eq!(exceptions[0].time_unix_nano, arrival);
+
+    let profile = OtlpProfile {
+        time_unix_nano: arrival - SECOND,
+        samples: vec![OtlpProfileSample {
+            timestamps_unix_nano: vec![long_ago],
+            ..OtlpProfileSample::default()
+        }],
+        ..OtlpProfile::default()
+    };
+    let dictionary = ProfilesDictionary::default();
+    let (_, samples, _) = profile_to_rows(&profile, &dictionary, None, None, &ctx);
+    assert_eq!(samples[0].time_unix_nano, arrival - SECOND);
     Ok(())
 }

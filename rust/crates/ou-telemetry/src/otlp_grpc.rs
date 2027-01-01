@@ -31,6 +31,7 @@ use crate::otlp_http::{
     SERVICE_UNRESOLVED_MESSAGE,
 };
 use crate::service_resolution::service_name_header;
+use crate::wal_writer::WalWriterError;
 use axum::serve::Listener;
 use base64::engine::general_purpose::STANDARD_NO_PAD as BASE64_GRPC_BIN;
 use base64::Engine as _;
@@ -505,6 +506,11 @@ fn refused_records_response(
             GRPC_STATUS_UNAVAILABLE,
             "Telemetry scrub rules temporarily unavailable. Please retry.",
             Some(SERVICE_UNAVAILABLE_RETRY_AFTER_SECS),
+        ),
+        IngestProcessError::Wal(WalWriterError::TooManyPastDays(err)) => grpc_error_response(
+            GRPC_STATUS_RESOURCE_EXHAUSTED,
+            &err.to_string(),
+            Some(err.seconds),
         ),
         IngestProcessError::Wal(_)
         | IngestProcessError::ServiceUnresolved(_)

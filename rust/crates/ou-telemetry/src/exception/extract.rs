@@ -1,4 +1,5 @@
 use super::*;
+use crate::kept_times::kept_unix_nano;
 use std::fmt;
 
 // ============================================================================
@@ -185,8 +186,8 @@ pub fn extract_exceptions_with_fingerprints_from_span<'a>(
             .get("timeUnixNano")
             .and_then(|v| v.as_str())
             .and_then(|digits| digits.parse::<u64>().ok())
-            .and_then(crate::otlp_codec::storable_unix_nano)
-            .or_else(|| crate::otlp_codec::storable_unix_nano(span.start_time_unix_nano))
+            .and_then(|unix_nano| kept_unix_nano(unix_nano, now))
+            .or_else(|| kept_unix_nano(span.start_time_unix_nano, now))
             .unwrap_or_else(|| now.timestamp_nanos_opt().unwrap_or(0) as u64);
         let escaped = stored_attrs
             .and_then(|a| a.get("exception.escaped"))

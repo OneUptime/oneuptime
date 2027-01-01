@@ -10,6 +10,7 @@ use ou_db_ch::IngestBuffer;
 use ou_telemetry::auth::{
     TelemetryIngestionKeyPolicy, TelemetryIngestionKeyType, HEADER_ONEUPTIME_TOKEN,
 };
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{
     decode_logs_json, decode_metrics_json, decode_profiles_json, decode_traces_json,
     encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
@@ -61,6 +62,7 @@ pub(super) fn text(key: &str, value: &str) -> Value {
 /// One request of each signal from `resource`, as OTLP/JSON writes it: a log of an error, a span
 /// that recorded an exception, a metric and a profile.
 pub(super) fn requests(resource: Option<&Value>) -> [(&'static str, &'static str, Value); 4] {
+    keep_fixed_times();
     let batch = |scopes: &str, records: Value| {
         let mut batch = json!({ scopes: [records] });
         if let Some(resource) = resource {

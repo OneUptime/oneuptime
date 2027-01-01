@@ -8,12 +8,14 @@ use ou_testkit::CapturedLog;
 use std::time::Duration;
 
 #[test]
-fn what_the_settings_say_holds_every_mail_api_and_cache_generation_made_after() {
+fn what_the_settings_say_holds_every_mail_api_cache_generation_and_record_after() {
     let env = EnvSource::from_pairs([
         ("MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG", "3"),
         ("CACHE_GENERATIONS_SHARED_READ_TTL_MS", "250"),
+        ("TELEMETRY_MAX_AGE_DAYS", "1500"),
     ]);
     ou_app::apply_process_settings(&env);
+    assert_eq!(ou_telemetry::kept_times::max_age_days(), 1_500);
     assert_eq!(max_in_flight_per_config(), 3);
     assert_eq!(HttpMailApi::default().max_in_flight_per_config, 3);
     assert_eq!(
@@ -27,9 +29,11 @@ fn unset_or_unusable_they_are_nodes_defaults() {
     let env = EnvSource::from_pairs([
         ("MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG", "0"),
         ("CACHE_GENERATIONS_SHARED_READ_TTL_MS", "50"),
+        ("TELEMETRY_MAX_AGE_DAYS", "4000"),
     ]);
     ou_app::apply_process_settings(&env);
     assert_eq!(max_in_flight_per_config(), 10);
+    assert_eq!(ou_telemetry::kept_times::max_age_days(), 400);
     assert_eq!(
         ou_cache::generations::shared_read_ttl(),
         Duration::from_secs(1)
@@ -37,6 +41,7 @@ fn unset_or_unusable_they_are_nodes_defaults() {
     let invalid = ou_config::invalid_settings();
     assert!(invalid.contains(&"MAIL_HTTP_MAX_IN_FLIGHT_PER_CONFIG".to_string()));
     assert!(invalid.contains(&"CACHE_GENERATIONS_SHARED_READ_TTL_MS".to_string()));
+    assert!(invalid.contains(&"TELEMETRY_MAX_AGE_DAYS".to_string()));
     ou_app::apply_process_settings(&EnvSource::new());
     assert_eq!(max_in_flight_per_config(), 10);
 }

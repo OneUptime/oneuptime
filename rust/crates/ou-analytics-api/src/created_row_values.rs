@@ -8,6 +8,7 @@
 
 use chrono::{DateTime, Utc};
 use ou_config::js::number_to_string;
+use ou_db_ch::insert_partitions::table_rows_partition;
 use ou_db_ch::{
     format_clickhouse_datetime, format_clickhouse_datetime64, parse_datetime_str, unreadable_value,
     ClickHouseError, UnreadableValue,
@@ -15,6 +16,7 @@ use ou_db_ch::{
 use ou_schema_ir::{ChColumnDescriptor, ChTableDescriptor};
 use ou_telemetry::inventory::js::parse_js_date;
 use ou_telemetry::kept_names::{kept_name, MAX_NAME_CHARACTERS};
+use ou_telemetry::kept_times::{is_time_kept, max_age_days};
 use serde_json::{Map, Number, Value};
 
 use crate::AnalyticsApiError;
@@ -76,6 +78,11 @@ pub(crate) fn read_created_row(
             let short = format!("{takes} of at most {MAX_NAME_CHARACTERS} characters");
             return Err(refused(column.key, &short));
         }
+        if is_partition(table, column) && !is_kept(&value) {
+            let days = max_age_days();
+            let times = format!("a date and time between {days} days ago and tomorrow");
+            return Err(refused(column.key, &times));
+        }
         row.insert(column.key.to_string(), value);
     }
     Ok(row)
@@ -122,6 +129,19 @@ fn is_of_a_key(table: &ChTableDescriptor, column: &ChColumnDescriptor) -> bool {
 fn is_too_long(value: &Value) -> bool {
     let text = value.as_str();
     text.is_some_and(|text| kept_name(text).len() < text.len())
+}
+
+/// Whether ClickHouse keeps the rows of each day, or month, of `column` in parts of their own. A
+/// `retentionDate` is the server's.
+fn is_partition(table: &ChTableDescriptor, column: &ChColumnDescriptor) -> bool {
+    let by_time = table_rows_partition(table.table_name);
+    by_time.is_some_and(|by_time| by_time.column == column.key) && column.key != "retentionDate"
+}
+
+/// Whether rows are stored under the time `value`.
+fn is_kept(value: &Value) -> bool {
+    let time = value.as_str().map(parse_datetime_str);
+    time.is_some_and(|time| time.is_ok_and(|time| is_time_kept(time, Utc::now())))
 }
 
 fn refused(column: &str, takes: &str) -> AnalyticsApiError {

@@ -23,7 +23,9 @@ use crate::security_entity_risk::recorder::NotedRisk;
 use crate::security_event_dedupe::{
     find_existing_event_uids, lookup_of, DedupeError, DedupeSource, LookupOptions,
 };
-use crate::security_event_rows::{build_security_event_row, telemetry_service_from_name};
+use crate::security_event_rows::{
+    build_security_event_row, telemetry_service_from_name, turn_to_write,
+};
 use crate::security_threats_waiting::WAITING_FOR_CASE_KEY;
 use chrono::{DateTime, Utc};
 use ou_cache::redis_semaphore::LockRequest;
@@ -924,6 +926,7 @@ pub(super) async fn insert_at_once(
             body.push_str(&row.to_string());
             body.push('\n');
         }
+        let _turn = turn_to_write(chunk).await;
         // The next read of the source starts where the last one stored did.
         let stored = clickhouse.insert_json_each_row_bytes_with_settings(
             "SecurityEventItemV1",
@@ -960,8 +963,18 @@ fn left_of(options: FetchOptions, requests: u64, records: u64, took: Duration) -
 
 #[cfg(test)]
 mod tests {
-    use super::{add_to, FetchResult};
+    use super::{add_to, insert_at_once, FetchResult};
+    use crate::security_event_rows::tests::histories_are_written_one_after_the_other;
     use serde_json::{json, Value};
+
+    #[tokio::test]
+    async fn the_histories_of_several_products_are_written_one_after_the_other(
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        histories_are_written_one_after_the_other(|clickhouse, rows| async move {
+            insert_at_once(&clickhouse, &rows).await
+        })
+        .await
+    }
 
     #[test]
     fn two_reads_of_one_import_are_told_as_one() {

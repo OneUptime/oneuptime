@@ -91,7 +91,7 @@ Tant que OneUptime stocke encore des métriques qu'un projet a envoyées plus t�
 - **Les histogrammes natifs** deviennent des histogrammes exponentiels, et les histogrammes natifs à buckets personnalisés deviennent des histogrammes.
 - **Les exemplars renvoient aux traces.** Un exemplar avec un label `trace_id` (ou `traceID`) relie son point de données à cette trace et à ce span : sur le graphique de la métrique, cliquez sur son point pour voir la trace ou ses logs. Sa valeur et ses autres labels ne sont pas conservés, pas plus qu'un exemplar dont le point de données est arrivé dans une autre requête.
 - **Non conservés :** les marqueurs d'obsolescence et autres valeurs NaN ou infinies, ainsi que les séries `_created` des compteurs. Ils sont tout de même comptés comme écrits, si bien que l'émetteur ne signale aucun échantillon en échec.
-- **Refusées :** les données qu'aucune version de remote write n'autorise, comme une série sans nom de métrique ou un échantillon à l'horodatage négatif. Le reste de la requête est stocké, et l'émetteur reçoit un `400` qui indique ce qui a été refusé.
+- **Refusées :** les données qu'aucune version de remote write n'autorise, comme une série sans nom de métrique ou un échantillon à l'horodatage négatif, et les échantillons de plus de 400 jours (`TELEMETRY_MAX_AGE_DAYS` sur une installation auto-hébergée). Le reste de la requête est stocké, et l'émetteur reçoit un `400` qui indique ce qui a été refusé.
 
 ## Loki
 

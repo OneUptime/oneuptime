@@ -13,6 +13,7 @@ mod values;
 
 use super::*;
 use envelope::{read_envelope, read_event, SentryTelemetry};
+use ou_telemetry::kept_times::kept_unix_nano;
 use ou_telemetry::otlp_codec::OtlpProfilesRequest;
 
 #[derive(Debug, Deserialize, Default)]
@@ -266,7 +267,8 @@ async fn store_telemetry(
                     turns.next().await;
                     let mut row =
                         log_record_to_row(record, effective_res.as_ref(), sl.scope.as_ref(), &ctx);
-                    apply_special_log_parsers(&mut row, record.time_unix_nano > 0);
+                    let has_time = kept_unix_nano(record.time_unix_nano, now).is_some();
+                    apply_special_log_parsers(&mut row, has_time);
                     if let Some((exc, fps, stored_only)) = extract_exception_from_log_with_stored(
                         &row,
                         &row,

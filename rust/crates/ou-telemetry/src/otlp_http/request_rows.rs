@@ -8,10 +8,14 @@
 //!
 //! The rows that all requests hold are held to a limit together. A request waits for room before
 //! its first row is made, and never while it has some: the others wait for what it holds.
+//!
+//! A request whose rows are of many days long past may have to come again later
+//! ([`crate::past_days`]).
 
 use super::*;
 use crate::decode_budget::DecodeByteLease;
 use crate::otlp_codec::ExceptionItemV3;
+use crate::past_days::{PastDays, MAX_PAST_DAYS_OF_PUBLIC_REQUEST, MAX_PAST_DAYS_OF_REQUEST};
 use ou_runtime::turns::Turns;
 
 /// The rows of a request that the log does not have yet.
@@ -31,18 +35,46 @@ pub(super) struct RequestRows<'a> {
     /// The room there is for them beside the rows of other requests, and how many bytes of them it
     /// is for. A few rows take none.
     room: Option<(DecodeByteLease, usize)>,
+    /// The days long past that the rows are of, and how many those of its parts before were of.
+    past_days: PastDays,
+    opened_days: usize,
+    /// Whether the request was let in with rows of past days.
+    is_let_in: bool,
+    /// Whether the request was sent with a key that anyone can read; `None` for rows that
+    /// OneUptime adds, which are of no day that a sender chose.
+    is_public: Option<bool>,
     /// The turns in which the request's records are read.
     turns: Turns,
+}
+
+/// Adds `row` to the `lines` of `table`. Returns its line.
+fn add_line<'l>(
+    lines: &'l mut Vec<(&'static str, Vec<u8>, usize)>,
+    table: &'static str,
+    row: &impl Serialize,
+) -> Result<&'l [u8], serde_json::Error> {
+    let index = lines.iter().position(|(name, ..)| *name == table);
+    let index = index.unwrap_or_else(|| {
+        lines.push((table, Vec::new(), 0));
+        lines.len() - 1
+    });
+    let (_, lines, rows) = &mut lines[index];
+    let before = lines.len();
+    serde_json::to_writer(&mut *lines, row)?;
+    lines.push(b'\n');
+    *rows += 1;
+    Ok(lines[before..].trim_ascii_end())
 }
 
 impl<'a> RequestRows<'a> {
     /// The rows of a request that come to about `whole`, once there is room for a part of them.
     pub(super) async fn of_request(
         service: &'a OtlpIngestService,
-        project_id: &'a str,
+        policy: &'a TelemetryIngestionKeyPolicy,
         now: DateTime<Utc>,
         whole: RowsBytes,
     ) -> Result<Self, WalWriterError> {
+        let project_id = &policy.project_id;
         let log = &service.wal_writer;
         let part = whole.all.min(log.max_batch_bytes());
         // One record is there twice: its row, and that as it was sent, or its line. That counts
@@ -53,6 +85,7 @@ impl<'a> RequestRows<'a> {
         Ok(Self {
             whole: Some(whole.all),
             room: Some((room, part)),
+            is_public: Some(policy.key_type.is_public()),
             ..Self::few(service, project_id, now)
         })
     }
@@ -73,6 +106,10 @@ impl<'a> RequestRows<'a> {
             stored_only: Vec::new(),
             bytes: 0,
             room: None,
+            past_days: PastDays::before(now),
+            opened_days: 0,
+            is_let_in: false,
+            is_public: None,
             turns: Turns::start(),
         }
     }
@@ -88,18 +125,15 @@ impl<'a> RequestRows<'a> {
         table: &'static str,
         row: &impl Serialize,
     ) -> Result<(), WalWriterError> {
-        let index = self.lines.iter().position(|(name, ..)| *name == table);
-        let index = index.unwrap_or_else(|| {
-            self.lines.push((table, Vec::new(), 0));
-            self.lines.len() - 1
-        });
-        let (_, lines, rows) = &mut self.lines[index];
-        let before = lines.len();
-        serde_json::to_writer(&mut *lines, row)?;
-        lines.push(b'\n');
-        *rows += 1;
-        self.bytes += lines.len() - before;
+        let line = add_line(&mut self.lines, table, row)?;
+        self.past_days.add_line(table, line);
+        self.bytes += line.len() + 1;
         Ok(())
+    }
+
+    /// Counts the day of a row of `table` that is written once the request is stored.
+    pub(super) fn add_day(&mut self, table: &'static str, time: DateTime<Utc>) {
+        self.past_days.add(table, &time.to_rfc3339());
     }
 
     /// Adds an exception, whose row comes to about `bytes`, with the fingerprints it is only
@@ -111,6 +145,7 @@ impl<'a> RequestRows<'a> {
         stored_only: Vec<String>,
         bytes: usize,
     ) {
+        self.past_days.add(TABLE_EXCEPTION_V3, &exception.time);
         self.exceptions.push((exception, fingerprints));
         self.stored_only.push(stored_only);
         self.bytes = self.bytes.saturating_add(bytes);
@@ -148,7 +183,39 @@ impl<'a> RequestRows<'a> {
         self.store().await
     }
 
+    /// Refuses a request whose rows are of too many past days, and one whose project has to wait:
+    /// before its first part is stored, as far as its size tells that there are others.
+    fn open_past_days(&mut self) -> Result<(), IngestProcessError> {
+        let Some(is_public) = self.is_public else {
+            return Ok(());
+        };
+        let log = &self.service.wal_writer;
+        let days = self.past_days.len();
+        self.opened_days += days;
+        // Before the first part, as if each part had as many: none is stored of a request that
+        // would be refused after it.
+        let parts = self
+            .whole
+            .map_or(0, |whole| whole.div_ceil(log.max_batch_bytes()));
+        let of_parts = days.saturating_mul(parts);
+        let most = if is_public {
+            MAX_PAST_DAYS_OF_PUBLIC_REQUEST
+        } else {
+            MAX_PAST_DAYS_OF_REQUEST
+        };
+        if self.opened_days.max(of_parts) > most {
+            return Err(UnpackedTooLarge::PastDays.into());
+        }
+        // Which days the other parts are of is only known once they are made.
+        if !self.is_let_in && (days > 0 || parts > 1) {
+            log.open_past_days(self.project_id, is_public, &self.past_days)?;
+            self.is_let_in = true;
+        }
+        Ok(())
+    }
+
     async fn store(&mut self) -> Result<(), IngestProcessError> {
+        self.open_past_days()?;
         let mut exceptions = std::mem::take(&mut self.exceptions);
         let stored_only = std::mem::take(&mut self.stored_only);
         let pool = self.service.service_resolver.pg_pool();
@@ -157,7 +224,7 @@ impl<'a> RequestRows<'a> {
             None => Vec::new(),
         };
         for (row, _) in exceptions {
-            self.add(TABLE_EXCEPTION_V3, &row)?;
+            add_line(&mut self.lines, TABLE_EXCEPTION_V3, &row).map_err(WalWriterError::from)?;
         }
 
         let part = std::mem::take(&mut self.lines).into_iter();
@@ -167,6 +234,11 @@ impl<'a> RequestRows<'a> {
             .wal_writer
             .commit_request_part(self.project_id, part.collect(), self.whole.take())
             .await?;
+        if let Some(is_public) = self.is_public {
+            let log = &self.service.wal_writer;
+            log.count_past_days(self.project_id, is_public, &self.past_days);
+        }
+        self.past_days.clear();
 
         if let Some(pool) = pool.filter(|_| !issues.is_empty()) {
             if let Err(err) =

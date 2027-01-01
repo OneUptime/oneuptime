@@ -91,7 +91,7 @@ While OneUptime is still storing metrics a project sent earlier, its remote writ
 - **Native histograms** become exponential histograms, and native histograms with custom buckets become histograms.
 - **Exemplars link to traces.** An exemplar with a `trace_id` (or `traceID`) label links its datapoint to that trace and span: on the metric's chart, click its dot to view the trace or its logs. Its value and its other labels are not kept, nor is an exemplar whose datapoint arrived in another request.
 - **Not kept:** staleness markers and other NaN or infinite values, and the `_created` series of counters. They are still counted as written, so the sender reports no failed samples.
-- **Refused:** data neither remote write version allows, such as a series with no metric name or a sample with a negative timestamp. The rest of the request is stored, and the sender is answered `400` with what was refused.
+- **Refused:** data neither remote write version allows, such as a series with no metric name or a sample with a negative timestamp, and samples of more than 400 days ago (`TELEMETRY_MAX_AGE_DAYS` on a self-hosted installation). The rest of the request is stored, and the sender is answered `400` with what was refused.
 
 ## Loki
 

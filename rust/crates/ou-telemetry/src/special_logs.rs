@@ -11,6 +11,7 @@
 
 use crate::inventory::openstack::notifications::OpenStackEvent;
 use crate::inventory::proxmox_notifications;
+use crate::kept_times::is_time_kept;
 use crate::openstack_logs::stamp_openstack_log_record;
 use crate::openstack_scrub::{remove_openstack_secret_fields, scrub_openstack_secrets};
 use crate::otlp_codec::{normalize_severity_text, AnyValue, LogItemV3};
@@ -613,13 +614,7 @@ pub fn stamp_kubernetes_event(row: &mut LogItemV3, has_record_time: bool) {
         row.attributes
             .insert("k8s.event.last_seen".to_string(), last.to_rfc3339());
         if !has_record_time {
-            if let Some(ns) = last
-                .timestamp_nanos_opt()
-                .and_then(|n| u64::try_from(n).ok())
-            {
-                row.time_unix_nano = ns;
-                row.time = crate::otlp_codec::format_ch_datetime64(ns, last);
-            }
+            date_by_content(row, last);
         }
     }
 
@@ -838,6 +833,17 @@ pub fn strip_ansi_codes(input: &str) -> String {
     out
 }
 
+/// Gives `row`, whose record came with no time, the one that its content says, when rows are
+/// stored under it.
+fn date_by_content(row: &mut LogItemV3, time: DateTime<Utc>) {
+    let unix_nano = time.timestamp_nanos_opt();
+    let unix_nano = unix_nano.and_then(|unix_nano| u64::try_from(unix_nano).ok());
+    if let Some(unix_nano) = unix_nano.filter(|_| is_time_kept(time, Utc::now())) {
+        row.time_unix_nano = unix_nano;
+        row.time = crate::otlp_codec::format_ch_datetime64(unix_nano, time);
+    }
+}
+
 /// Reads and stamps an OpenStack service's record as Node's ingest did with
 /// `stampOpenStackLogRecord` ([`crate::openstack_logs::stamp_openstack_log_record`]): the
 /// attributes it says are written over the record's, a traceback the agent handed over beside
@@ -861,13 +867,7 @@ pub fn stamp_openstack_log(row: &mut LogItemV3, has_record_time: bool) -> Option
         row.severity_text = canonical;
     }
     if let Some(time) = stamp.time.filter(|_| !has_record_time) {
-        if let Some(ns) = time
-            .timestamp_nanos_opt()
-            .and_then(|n| u64::try_from(n).ok())
-        {
-            row.time_unix_nano = ns;
-            row.time = crate::otlp_codec::format_ch_datetime64(ns, time);
-        }
+        date_by_content(row, time);
     }
     stamp.event
 }
@@ -1263,14 +1263,47 @@ mod tests {
             key: "k8s.resource.name".to_string(),
             value: AnyValue::String("events".to_string()),
         });
-        norm_ev.body = Some(AnyValue::String(
-            r#"{"type":"Normal","reason":"Scheduled","message":"ok","firstTimestamp":"2026-06-01T10:00:00Z","lastTimestamp":"2026-06-01T10:05:00Z","involvedObject":{"kind":"Pod","name":"p1","namespace":"default"}}"#.to_string(),
-        ));
+        let last_seen = Utc::now() - chrono::Duration::days(2);
+        let event = serde_json::json!({
+            "type": "Normal", "reason": "Scheduled", "message": "ok",
+            "firstTimestamp": (last_seen - chrono::Duration::minutes(5)).to_rfc3339(),
+            "lastTimestamp": last_seen.to_rfc3339(),
+            "involvedObject": { "kind": "Pod", "name": "p1", "namespace": "default" }
+        });
+        norm_ev.body = Some(AnyValue::String(event.to_string()));
         let mut ev_row = log_record_to_row(&norm_ev, None, None, &sample_ctx());
         apply_special_log_parsers(&mut ev_row, false);
         assert_eq!(ev_row.severity_text, "Information");
         assert!(ev_row.attributes.contains_key("k8s.event.first_seen"));
         assert!(ev_row.attributes.contains_key("k8s.event.last_seen"));
+        let second = last_seen.format("%Y-%m-%d %H:%M:%S").to_string();
+        assert!(ev_row.time.starts_with(&second), "{}", ev_row.time);
+
+        // 3. An event, and a line of OpenStack, of years ago: the record is of when it arrived.
+        let old_event = r#"{"type":"Normal","reason":"Scheduled","message":"ok","lastTimestamp":"1971-06-01T10:05:00Z","involvedObject":{"kind":"Pod","name":"p1","namespace":"default"}}"#;
+        let old_line = "1971-06-01 10:05:00.123 7 INFO nova.compute.manager [-] Started";
+        let says = |key: &str, value: &str| KeyValue {
+            key: key.to_string(),
+            value: AnyValue::String(value.to_string()),
+        };
+        let cloud = OtlpResource {
+            attributes: vec![says("openstack.cloud.name", "edge-cloud")],
+            ..OtlpResource::default()
+        };
+        for (resource, attributes, body) in [
+            (None, vec![says("k8s.resource.name", "events")], old_event),
+            (Some(&cloud), Vec::new(), old_line),
+        ] {
+            let record = OtlpLogRecord {
+                attributes,
+                body: Some(AnyValue::String(body.to_string())),
+                ..OtlpLogRecord::default()
+            };
+            let mut row = log_record_to_row(&record, resource, None, &sample_ctx());
+            let arrival = (row.time.clone(), row.time_unix_nano);
+            apply_special_log_parsers(&mut row, false);
+            assert_eq!((row.time, row.time_unix_nano), arrival, "{body}");
+        }
 
         // 4. OpenStack secret scrubbing edge cases: ANSI strip, truncation, PEM key vs cert,
         //    cut URL password vs port, JWT, escaped quotes, single quotes, CLI flag, Authorization Bearer,

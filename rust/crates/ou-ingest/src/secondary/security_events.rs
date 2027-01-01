@@ -6,16 +6,22 @@ use super::*;
 use crate::pushed_alerts::{
     requested_connection_id, PushedConnectionAlerts, PushedConnectionRefusal,
 };
-use crate::wire::{about_bytes, count_json, too_large_http};
+use crate::wire::{
+    about_bytes, count_json, open_past_days_http, too_large_http, too_many_past_days,
+};
 use async_trait::async_trait;
 use ou_security::event_normalizer::{normalize, SecurityEventFormat, SentEvents};
 use ou_security::log_parsers::json::JsObject;
 use ou_security::normalized_event::NormalizedEvent;
 use ou_telemetry::billable::estimate_row_bytes;
-use ou_telemetry::security_event_rows::{build_security_event_row, TelemetryServiceMetadata};
+use ou_telemetry::past_days::open_past_days;
+use ou_telemetry::security_event_rows::{
+    build_security_event_row, is_security_event_time_kept, TelemetryServiceMetadata,
+};
 use ou_telemetry::service_resolution::SERVICE_ENTITY_TYPE;
 use ou_telemetry::unpacked::{texts_bytes, Unpacked};
 
+const EVENT_TABLE: &str = "SecurityEventItemV1";
 /// The service of events that name neither one, nor a product, nor a vendor.
 const DEFAULT_SERVICE_NAME: &str = "Security Events";
 const FORMAT_HEADER: &str = "x-oneuptime-security-event-format";
@@ -195,13 +201,14 @@ async fn store(
     let row = |event| build_security_event_row(event, project, &service, arrived_at);
     let rows = || events.iter().map(row).collect::<Vec<Value>>();
     let rows = out_of_the_way(about_bytes(events.len()), rows).await;
+    open_past_days_http(&project.to_string(), EVENT_TABLE, &rows)?;
     // They judge them once they can be read.
     if let Some(pool) = &state.pg_pool {
         ou_security_rules::real_time::screen(pool, project, &rows)
             .await
             .map_err(|error| not_stored(project, &error))?;
     }
-    write_rows_http(state.ingest_buffer.as_ref(), "SecurityEventItemV1", &rows).await?;
+    write_rows_http(state.ingest_buffer.as_ref(), EVENT_TABLE, &rows).await?;
     Ok(rows)
 }
 
@@ -290,6 +297,14 @@ async fn receive_pushed_alerts(
         Ok(events) => events,
         Err(refusal) => return Err(not_taken(state, charge.as_ref(), refusal).await),
     };
+    let now = Utc::now();
+    let kept = events.iter().map(|event| event.time);
+    let days = kept
+        .filter(|time| is_security_event_time_kept(*time, now))
+        .map(|time| (EVENT_TABLE, time.date_naive().to_string()));
+    if let Err(refusal) = open_past_days(&project.to_string(), days) {
+        return Err(not_taken(state, charge.as_ref(), too_many_past_days(&refusal)).await);
+    }
     match pushed.receive(project, &connection, events).await {
         Ok(stored) => {
             settle(state, charge.as_ref(), &stored.rows).await;

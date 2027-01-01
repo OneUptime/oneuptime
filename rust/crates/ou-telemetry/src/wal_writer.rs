@@ -10,12 +10,13 @@
 use crate::decode_budget::{
     DecodeByteLease, TelemetryDecodeByteBudget, DEFAULT_DECODE_BUDGET_TIMEOUT,
 };
+use crate::past_days::{OpenedPastDays, PastDays, Together, TooManyPastDays};
 use crate::valkey_gates::{is_retryable_clickhouse_insert_error, TelemetryInsertBackpressure};
 use chrono::{DateTime, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::{
     active_wal_inserts, collection_name, ClickHouseClient, ClickHouseError, IngestBuffer,
-    LocalDiskWal, WalConfig, WalFlushOutcome, WalFlushReport, WalRecord, WalTableHold,
+    LocalDiskWal, WalConfig, WalFlushOutcome, WalFlushReport, WalRecord, WalRows, WalTableHold,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::faults::{caught, essential};
@@ -188,6 +189,9 @@ pub enum WalWriterError {
         /// Explanation.
         message: String,
     },
+    /// The rows are of more days long past than their project may send for now.
+    #[error(transparent)]
+    TooManyPastDays(#[from] TooManyPastDays),
     /// Row JSON serialization failure.
     #[error("row serialization error: {0}")]
     Serialize(#[from] serde_json::Error),
@@ -285,6 +289,8 @@ pub struct WalPressureSnapshot {
 pub struct WalBatchWriter {
     /// The room for the rows of the requests that are being stored.
     room: TelemetryDecodeByteBudget,
+    /// The days long past that each project has opened lately.
+    past_days: OpenedPastDays,
     config: WalBatcherConfig,
     wal: Arc<LocalDiskWal>,
     state: Mutex<BatcherState>,
@@ -416,6 +422,7 @@ impl WalBatchWriter {
     pub fn with_wal(config: WalBatcherConfig, wal: LocalDiskWal) -> Self {
         Self {
             room: TelemetryDecodeByteBudget::new(config.max_in_memory_bytes),
+            past_days: OpenedPastDays::default(),
             config,
             wal: Arc::new(wal),
             state: Mutex::new(BatcherState {
@@ -515,6 +522,25 @@ impl WalBatchWriter {
             status_code: self.config.backpressure_status,
             message: refusal.to_string(),
         })
+    }
+
+    /// Lets a request of `project_id` in whose first part has rows of the past `days`, sent with a
+    /// key that anyone can read or not. Its project may have to wait.
+    pub(crate) fn open_past_days(
+        &self,
+        project_id: &str,
+        is_public: bool,
+        days: &PastDays,
+    ) -> Result<(), WalWriterError> {
+        let segment = Together::Segment(self.wal.active_segment());
+        Ok(self.past_days.open(project_id, is_public, days, segment)?)
+    }
+
+    /// Counts the past `days` of a part that is stored. Its rows may have come into a later segment
+    /// of the log than that which the request was let in for.
+    pub(crate) fn count_past_days(&self, project_id: &str, is_public: bool, days: &PastDays) {
+        let segment = Together::Segment(self.wal.active_segment());
+        self.past_days.count(project_id, is_public, days, segment);
     }
 
     /// Refuses a request while there is no room for it: for its first `part` in memory, for the
@@ -1216,7 +1242,7 @@ impl WalBatchWriter {
     async fn drain_wal_with_holds(
         &self,
         client: &ClickHouseClient,
-        holds: &mut HashMap<String, WalTableHold>,
+        holds: &mut HashMap<WalRows, WalTableHold>,
         base_backoff: Duration,
         max_backoff: Duration,
     ) -> Result<WalFlushOutcome, WalWriterError> {
@@ -1317,7 +1343,7 @@ impl WalBatchWriter {
         Ok(outcome)
     }
 
-    fn should_drain_with_holds(&self, holds: &HashMap<String, WalTableHold>) -> bool {
+    fn should_drain_with_holds(&self, holds: &HashMap<WalRows, WalTableHold>) -> bool {
         if holds.is_empty() {
             return true;
         }
@@ -1326,7 +1352,9 @@ impl WalBatchWriter {
             return true;
         }
         let committed = self.committed_tables_since_drain.lock();
-        committed.iter().any(|table| !holds.contains_key(table))
+        committed
+            .iter()
+            .any(|table| !holds.contains_key(&WalRows::of_now(table)))
     }
 
     /// Records dead-lettered telemetry metrics and reports storage-level refusals to the
@@ -1378,11 +1406,12 @@ impl WalBatchWriter {
     async fn try_drain_with_holds(
         &self,
         client: &ClickHouseClient,
-        holds: &mut HashMap<String, WalTableHold>,
+        holds: &mut HashMap<WalRows, WalTableHold>,
         base_backoff: Duration,
         max_backoff: Duration,
     ) -> Result<bool, String> {
         self.committed_tables_since_drain.lock().clear();
+        self.past_days.begin_write();
         match caught(self.drain_wal_with_holds(client, holds, base_backoff, max_backoff)).await {
             Ok(Ok(outcome)) => Ok(outcome.first_held_error.is_none()),
             Ok(Err(err)) => Err(err.to_string()),
@@ -1406,11 +1435,18 @@ impl WalBatchWriter {
         let max_backoff = self.config.retry_max_delay.max(base_backoff);
         tokio::spawn(essential("The writer of telemetry", async move {
             let mut ticker = tokio::time::interval(interval_dur);
-            let mut table_holds: HashMap<String, WalTableHold> = HashMap::new();
+            let mut table_holds: HashMap<WalRows, WalTableHold> = HashMap::new();
             let mut drain_failures: u32 = 0;
             let mut next_global_retry_at: Option<Instant> = None;
 
             loop {
+                // Should the ticker come first, it writes these rows with the others.
+                let rows_to_write = async {
+                    notify.notified().await;
+                    if let Some(next_write) = writer.past_days.next_write() {
+                        tokio::time::sleep_until(next_write).await;
+                    }
+                };
                 tokio::select! {
                     _ = ticker.tick() => {
                         if let Err(err) = writer.flush_expired_to_wal().await {
@@ -1452,7 +1488,7 @@ impl WalBatchWriter {
                             }
                         }
                     }
-                    _ = notify.notified() => {
+                    () = rows_to_write => {
                         if next_global_retry_at.is_none_or(|at| Instant::now() >= at)
                             && writer.should_drain_with_holds(&table_holds)
                         {

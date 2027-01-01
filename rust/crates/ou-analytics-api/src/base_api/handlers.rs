@@ -1,6 +1,10 @@
 //! HTTP CRUD, aggregate, count, and AuditLog handlers for `BaseAnalyticsAPI`.
 
 use super::*;
+use axum::http::HeaderValue;
+use ou_db_ch::insert_partitions::day_column;
+use ou_telemetry::past_days::open_past_days;
+use ou_wire::ExceptionCode;
 
 // ============================================================================
 // Core CRUD & Aggregate Handlers
@@ -610,6 +614,9 @@ pub(super) async fn handle_create_item(
     // From here on the row is what is stored, and each check and column worked out reads that.
     let mut item = read_created_row(table, item)?;
     check_create_row_scope(&caller, table, &item)?;
+    if let Some(refusal) = refusal_of_past_day(table, &item) {
+        return Ok(refusal);
+    }
     if table.find_column("retentionDate").is_some() && !item.contains_key("retentionDate") {
         // The retention its table's service gives the row (`getRetentionDateOnCreate`): a
         // telemetry row its resource's, a cost allocation its cluster's, a monitor log the
@@ -676,6 +683,23 @@ pub(super) async fn handle_create_item(
 
     serialize_analytics_row_for_wire(table, &mut row_val);
     Ok((StatusCode::OK, Json(row_val)).into_response())
+}
+
+/// The refusal of a row of a day long past, while its project sent rows of too many of them: each
+/// of these makes ClickHouse a part of its own.
+fn refusal_of_past_day(
+    table: &'static ChTableDescriptor,
+    row: &Map<String, Value>,
+) -> Option<Response> {
+    let time = row.get(day_column(table.table_name)?)?.as_str()?;
+    let project_id = row.get("projectId")?.as_str()?;
+    let refusal = open_past_days(project_id, [(table.table_name, time)]).err()?;
+    let code = ExceptionCode::TooManyRequestsException;
+    let error = AnalyticsApiError::Refused(code, refusal.to_string());
+    let mut answer = RouteError::from(error).into_response();
+    let seconds = HeaderValue::from(refusal.seconds);
+    answer.headers_mut().insert(header::RETRY_AFTER, seconds);
+    Some(answer)
 }
 
 pub(super) async fn handle_update_item(

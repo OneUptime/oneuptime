@@ -9,6 +9,7 @@ use chrono::Utc;
 use http_body_util::BodyExt as _;
 use ou_ingest::auth::{TelemetryKeyPolicy, TelemetryState};
 use ou_ingest::{compatible, secondary};
+use ou_telemetry::kept_times::keep_fixed_times;
 use tower::ServiceExt;
 
 const PROJECT: &str = "17019000-1111-4111-8111-111111111111";
@@ -16,6 +17,7 @@ const PROJECT: &str = "17019000-1111-4111-8111-111111111111";
 #[tokio::test]
 async fn a_text_cut_in_an_emoji_and_a_number_past_any_double_are_taken(
 ) -> Result<(), Box<dyn std::error::Error>> {
+    keep_fixed_times();
     let (mut state, store, stored, _, _) = TelemetryState::in_memory();
     store.upsert_key(TelemetryKeyPolicy::server("key", PROJECT, "a-key"));
     let pipeline = Pipeline::in_memory()?;

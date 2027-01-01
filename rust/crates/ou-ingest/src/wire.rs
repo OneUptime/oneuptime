@@ -22,6 +22,7 @@ use flate2::read::ZlibDecoder;
 use hmac::{Hmac, Mac};
 use http_body_util::BodyExt as _;
 use ou_config::js_json;
+use ou_db_ch::insert_partitions::day_column;
 use ou_db_ch::{ClickHouseError, IngestBuffer, WalRecord};
 use ou_runtime::turns::out_of_the_way;
 use ou_security::{is_private_network_address, ClientIpResolver};
@@ -30,6 +31,7 @@ use ou_telemetry::decode_share::{in_its_share, share_is_of, unpack_in_share, wai
 use ou_telemetry::decompress::{
     decompress_payload_with_limit, gunzip, unpack_out_of_the_way, ContentEncoding, DecompressError,
 };
+use ou_telemetry::past_days::{open_past_days, TooManyPastDays};
 use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value};
@@ -1492,6 +1494,30 @@ pub fn json_refusal_with_retry_after(
         HeaderValue::from(retry_after_seconds.max(1)),
     );
     resp
+}
+
+/// Lets in `rows` for `table`, which ClickHouse is given at once, unless they are of more days long
+/// past than their project may send for now.
+pub(crate) fn open_past_days_http(
+    project_id: &str,
+    table: &'static str,
+    rows: &[Value],
+) -> Result<(), Response> {
+    let Some(column) = day_column(table) else {
+        return Ok(());
+    };
+    let times = rows.iter().filter_map(|row| row.get(column)?.as_str());
+    open_past_days(project_id, times.map(|time| (table, time)))
+        .map_err(|refusal| too_many_past_days(&refusal))
+}
+
+/// The refusal of rows of too many days long past, with when to send them again.
+pub(crate) fn too_many_past_days(refusal: &TooManyPastDays) -> Response {
+    json_refusal_with_retry_after(
+        StatusCode::TOO_MANY_REQUESTS,
+        refusal.to_string(),
+        refusal.seconds,
+    )
 }
 
 /// Maps a [`WireCodecError`] into the refusal of a body, `{ "error": ... }`

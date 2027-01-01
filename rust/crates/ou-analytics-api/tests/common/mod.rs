@@ -213,7 +213,9 @@ pub fn smallest_row(path: &str, more: Value) -> Value {
             let value = match column.column_type {
                 "Object ID" => json!(TEST_SERVICE_ID),
                 "Text" => json!("text"),
-                "Date" | "DateTime64" => json!("2026-12-16 10:00:00"),
+                "Date" | "DateTime64" => {
+                    json!(Utc::now().format("%Y-%m-%d %H:%M:%S").to_string())
+                }
                 _ => json!(1),
             };
             (column.key.to_string(), value)

@@ -51,7 +51,7 @@ pub use client::{
     is_missing_table_or_database_error, is_permanent_clickhouse_insert_error,
     is_row_data_clickhouse_error, is_too_many_partitions_error, BudgetedRows, ClickHouseClient,
     ClickHouseConfig, ClickHouseError, JsonRowStream, ReleaseTables, RowDeletionKind,
-    RowDeletionStatements, RowsLeft, WalFlushOutcome, WalFlushReport, WalTableHold,
+    RowDeletionStatements, RowsLeft, WalFlushOutcome, WalFlushReport, WalRows, WalTableHold,
     DEFAULT_IDLE_CONNECTION_TTL, DEFAULT_MAX_OPEN_CONNECTIONS,
 };
 pub use insert_partitions::{
@@ -126,7 +126,8 @@ pub use statement::{
 pub use telemetry_writer::{
     TelemetryWriterClient, TelemetryWriterSettings, ROWS_REFUSED,
     TELEMETRY_WAL_HANDOFF_FROM_HEADER, TELEMETRY_WAL_HANDOFF_ROUTE,
-    TELEMETRY_WAL_HANDOFF_WAITED_HEADER, TELEMETRY_WRITER_INSERT_ROUTE,
+    TELEMETRY_WAL_HANDOFF_WAITED_HEADER, TELEMETRY_WRITER_HISTORY_HEADER,
+    TELEMETRY_WRITER_INSERT_ROUTE,
 };
 pub use wal::{
     IngestBuffer, LocalDiskWal, WalConfig, WalRecord, DEFAULT_WAL_MAX_DEAD_LETTER_BYTES,

@@ -20,6 +20,7 @@ use ou_network_events::syslog::normalizer::{
     normalize as normalize_syslog, NormalizedSyslogMessage,
 };
 use ou_network_events::{mark_network_event, NetworkEventAttribute};
+use ou_telemetry::kept_times::is_time_of_probe_kept;
 use serde_json::{json, Map, Value};
 use sqlx::PgPool;
 use std::collections::hash_map::Entry;
@@ -181,12 +182,14 @@ pub async fn build_network_flow_v1_rows(
             }
         };
 
+        // An exporter that does not know the time says one long past, or one to come.
+        let is_off = |time| time > max_future || !is_time_of_probe_kept(time, ingested_at);
         let mut flow_start = date_at(obj.get("flowStartAt")).unwrap_or(ingested_at);
-        if flow_start > max_future {
+        if is_off(flow_start) {
             flow_start = ingested_at;
         }
         let mut flow_end = date_at(obj.get("flowEndAt")).unwrap_or(flow_start);
-        if flow_end > max_future {
+        if is_off(flow_end) {
             flow_end = ingested_at;
         }
         if flow_end < flow_start {

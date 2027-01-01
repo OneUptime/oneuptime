@@ -17,6 +17,7 @@ use ou_ingest::secondary::{
     MQTT_CONNACK_OTHER_VERSION, MQTT_CONNACK_UNAVAILABLE,
 };
 use ou_telemetry::ingestion_keys::PROJECT_BLOCKED_MESSAGE;
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_testkit::FailingListener;
 use serde_json::{json, Value};
 use std::net::SocketAddr;
@@ -654,6 +655,7 @@ async fn a_device_that_asks_for_no_keep_alive_may_be_quiet_over_tcp() -> TestRes
 /// missed later. A reading that says itself whether the device is up is taken at its word.
 #[tokio::test]
 async fn a_reading_says_that_its_device_is_up() -> TestResult {
+    keep_fixed_times();
     let server = Server::start(LONG).await?;
     let mut gateway = server.reach(Way::Tcp).await?;
     let sign_in = sign_in("gateway", KEY, 60);

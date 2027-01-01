@@ -15,6 +15,7 @@
 //!   post is read, so a writer that is behind spends nothing on it.
 //! - 503: ClickHouse did not take the rows now - or does not know the table
 //!   yet, as while an upgrade rolls through - and the caller posts them again.
+//!   504: it did not get through them in time.
 //!
 //! Posts are inserted `TELEMETRY_FANIN_MAX_CONCURRENT_INSERTS` at a time, the
 //! others waiting their turn: the inserts ClickHouse runs at once are that
@@ -34,6 +35,7 @@ use ou_db_ch::insert_refusals::of_kept_rows;
 use ou_db_ch::{
     is_permanent_clickhouse_insert_error, ClickHouseError, WalRecord, ROWS_REFUSED,
     TELEMETRY_WAL_HANDOFF_FROM_HEADER, TELEMETRY_WAL_HANDOFF_WAITED_HEADER,
+    TELEMETRY_WRITER_HISTORY_HEADER,
 };
 use ou_runtime::app_metrics::telemetry_ingest;
 use ou_runtime::turns::out_of_the_way;
@@ -231,10 +233,15 @@ async fn take_writer_insert(
     known_writer_table(&batch.table)?;
 
     if rows > 0 {
+        let inserts = if parts.headers.contains_key(TELEMETRY_WRITER_HISTORY_HEADER) {
+            state.ingest_buffer.append_history(&batch)
+        } else {
+            state.ingest_buffer.append(&batch)
+        };
         // Its turn among the inserts this writer runs at once.
         let turn = state.writer_insert_turns.acquire().await;
         // The server that posts them has them in its write-ahead log until they are taken.
-        let inserted = of_kept_rows(state.ingest_buffer.append(&batch)).await;
+        let inserted = of_kept_rows(inserts).await;
         drop(turn);
         inserted.map_err(|error| refused_insert(&batch.table, rows, &error))?;
     }
@@ -387,8 +394,14 @@ fn refused_insert(table: &str, rows: usize, error: &ClickHouseError) -> Response
         error = %reason,
         "ClickHouse did not take a batch of telemetry posted to this writer; it is posted again"
     );
+    // The caller sends fewer days of a history at once if it takes too long.
+    let status = if error.is_timeout() {
+        StatusCode::GATEWAY_TIMEOUT
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
     json_error_with_retry_after(
-        StatusCode::SERVICE_UNAVAILABLE,
+        status,
         "ClickHouse did not take the rows; retry with backoff.",
         5,
     )

@@ -10,6 +10,7 @@
 //! check's does.
 
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
+use ou_telemetry::kept_times::{is_metric_left_out, is_time_kept};
 use ou_tz::{earlier, later};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::{json, Map, Value};
@@ -238,7 +239,7 @@ pub struct DbtNodeResult {
 pub struct DbtRunResults {
     /// dbt's invocation id, a UUID in lower case: one run of the project's pipeline.
     pub invocation_id: Option<String>,
-    /// When dbt wrote the results; a clock far ahead is the producer's, read as now.
+    /// When dbt wrote the results; a clock that is far off is the producer's, read as now.
     pub generated_at: DateTime<Utc>,
     /// How long the invocation took.
     pub elapsed_time_in_seconds: Option<f64>,
@@ -750,6 +751,10 @@ pub fn read_dbt_run_results(
         metadata.and_then(|metadata| metadata.get("invocation_id")),
         100,
     );
+    // A clock that is off says a time to come, or one of many years ago: the results are taken as
+    // now. Those of an older history keep their time, and no metric is made of them.
+    let is_kept =
+        |at: &DateTime<Utc>| *at <= now + ChronoDuration::minutes(5) && is_time_kept(*at, now);
     let generated_at = read_date(metadata.and_then(|metadata| metadata.get("generated_at")));
     let mut read = Vec::new();
     for result in results.iter().take(MAX_DBT_RESULTS) {
@@ -762,7 +767,7 @@ pub fn read_dbt_run_results(
         read.push(DbtNodeResult {
             unique_id,
             status: DbtResultStatus::read(result.get("status")),
-            completed_at: read_completed_at(result.get("timing")),
+            completed_at: read_completed_at(result.get("timing")).filter(is_kept),
             message: read_text(result.get("message"), MAX_DBT_MESSAGE_LENGTH),
             failures: read_number(result.get("failures")).map(f64::floor),
             execution_time_in_seconds: read_number(result.get("execution_time")),
@@ -772,9 +777,8 @@ pub fn read_dbt_run_results(
         invocation_id: invocation_id
             .filter(|id| is_uuid(id))
             .map(|id| id.to_lowercase()),
-        // A clock far ahead is the producer's: the results are taken as now.
         generated_at: generated_at
-            .filter(|at| *at <= now + ChronoDuration::minutes(5))
+            .filter(|at| is_kept(at) || is_metric_left_out(*at, now))
             .unwrap_or(now),
         elapsed_time_in_seconds: read_number(value.get("elapsed_time")),
         results: read,
@@ -1125,6 +1129,8 @@ mod tests {
     #[test]
     fn run_results_are_read_and_judged_as_node_did() -> Result<(), &'static str> {
         let now = Utc::now();
+        let ended = (now - ChronoDuration::seconds(15)).to_rfc3339();
+        let before = (now - ChronoDuration::seconds(20)).to_rfc3339();
         let results = object(json!({
             "metadata": {
                 "invocation_id": "8E2E6E2A-1111-4222-8333-944444444444",
@@ -1135,7 +1141,7 @@ mod tests {
                 { "unique_id": "model.w.orders", "status": "success" },
                 { "unique_id": "test.a", "status": "pass", "failures": 0 },
                 { "unique_id": "test.b", "status": "fail", "failures": 7.9, "message": "Got 7 results",
-                  "timing": [ { "completed_at": "2026-12-16T10:00:00Z" }, { "completed_at": "2026-12-16T10:00:05.5Z" } ] },
+                  "timing": [ { "completed_at": ended }, { "completed_at": before } ] },
                 { "unique_id": "test.c", "status": "warn" },
                 { "unique_id": "test.d", "status": "Runtime Error", "message": "relation does not exist" },
                 { "unique_id": "test.e", "status": "skipped" },
@@ -1175,8 +1181,8 @@ mod tests {
             .iter()
             .find(|result| result.unique_id == "test.b");
         assert_eq!(
-            b.and_then(|b| b.completed_at).map(|at| at.to_rfc3339()),
-            Some("2026-12-16T10:00:05.500+00:00".to_string())
+            b.and_then(|b| b.completed_at),
+            read_date(Some(&json!(ended)))
         );
         let outcome = dbt_invocation_outcome(&read);
         assert_eq!(outcome.state, "FAIL");
@@ -1239,15 +1245,29 @@ mod tests {
     }
 
     #[test]
-    fn a_clock_far_ahead_and_an_invocation_id_that_is_no_uuid_are_not_taken() {
+    fn a_clock_that_is_far_off_and_an_invocation_id_that_is_no_uuid_are_not_taken() {
         let now = Utc::now();
-        let results = object(json!({
-            "metadata": { "invocation_id": "not-a-uuid", "generated_at": (now + ChronoDuration::hours(1)).to_rfc3339() },
-            "results": []
-        }));
-        let read = read_dbt_run_results(&results, now);
-        assert_eq!(read.as_ref().and_then(|r| r.invocation_id.clone()), None);
-        assert_eq!(read.map(|r| r.generated_at), Some(now));
+        for (hours, is_taken, is_taken_of_a_test) in [
+            (1, false, false),
+            (-1, true, true),
+            (-399 * 24, true, true),
+            (-401 * 24, true, false),
+            (-3_651 * 24, false, false),
+        ] {
+            let at = json!((now + ChronoDuration::hours(hours)).to_rfc3339());
+            let results = object(json!({
+                "metadata": { "invocation_id": "not-a-uuid", "generated_at": at },
+                "results": [{ "unique_id": "test.a", "timing": [{ "completed_at": at }] }]
+            }));
+            let read = read_dbt_run_results(&results, now);
+            assert_eq!(read.as_ref().and_then(|r| r.invocation_id.clone()), None);
+            let sent = read_date(Some(&at));
+            let generated_at = read.as_ref().map(|r| r.generated_at);
+            let taken = sent.filter(|_| is_taken).unwrap_or(now);
+            assert_eq!(generated_at, Some(taken), "{hours}");
+            let completed_at = read.and_then(|r| r.results[0].completed_at);
+            assert_eq!(completed_at, sent.filter(|_| is_taken_of_a_test), "{hours}");
+        }
         assert_eq!(
             read_dbt_run_results(&object(json!({ "metadata": {} })), now),
             None

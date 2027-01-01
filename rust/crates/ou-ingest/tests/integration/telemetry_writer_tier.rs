@@ -5,6 +5,7 @@
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use axum::Router;
+use chrono::{TimeDelta, Utc};
 use ou_config::EnvSource;
 use ou_db_ch::{
     ClickHouseClient, ClickHouseConfig, ClickHouseError, IngestBuffer, LocalDiskWal,
@@ -12,7 +13,10 @@ use ou_db_ch::{
 };
 use ou_ingest::auth::TelemetryState;
 use ou_ingest::secondary;
+use ou_wire::ndjson_rows;
 use parking_lot::Mutex;
+use std::collections::HashMap;
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -23,10 +27,12 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 const CLUSTER_KEY: &str = "the-cluster-key-of-this-install";
 
 /// The writer's ClickHouse: keeps what it is told to insert, refuses a batch that holds a row it
-/// cannot read, and says how many inserts ran at once.
+/// cannot read, does not get through one of more than 50 rows of a history, and says how many
+/// inserts ran at once.
 #[derive(Default)]
 struct FakeClickHouse {
     inserted: Mutex<Vec<WalRecord>>,
+    of_histories: Mutex<Vec<WalRecord>>,
     running: AtomicUsize,
     most_at_once: AtomicUsize,
 }
@@ -44,6 +50,14 @@ impl IngestBuffer for FakeClickHouse {
             ));
         }
         self.inserted.lock().push(record.clone());
+        Ok(())
+    }
+
+    async fn append_history(&self, record: &WalRecord) -> Result<(), ClickHouseError> {
+        if ndjson_rows(&record.payload).count() > 50 {
+            return Err(ClickHouseError::Timeout("no answer".to_string()));
+        }
+        self.of_histories.lock().push(record.clone());
         Ok(())
     }
 
@@ -115,6 +129,44 @@ async fn rows_drained_by_one_process_are_inserted_by_the_writer() -> TestResult 
     assert_eq!(log.read_all_sync()?.len(), 0);
     let inserted = clickhouse.inserted.lock().clone();
     assert_eq!(inserted, [record("LogItemV3", "{\"a\":1}\n{\"a\":2}\n")]);
+    Ok(())
+}
+
+/// The process that posts a history says so, and the writer says when ClickHouse did not get
+/// through it, so that it posts fewer days at once.
+#[tokio::test]
+async fn a_history_is_inserted_apart_and_in_smaller_pieces_when_it_takes_too_long() -> TestResult {
+    let (app, _state, clickhouse) = writer();
+    let url = serve(app).await?;
+    let directory = tempfile::tempdir()?;
+    let log = LocalDiskWal::open(WalConfig::new(directory.path()))?;
+    let now = Utc::now();
+    let logs = |days: Range<i64>| {
+        let row = |day| {
+            let time = (now - TimeDelta::days(day)).format("%Y-%m-%d %H:%M:%S");
+            format!("{{\"time\":\"{time}\"}}\n")
+        };
+        record("LogItemV3", &days.map(row).collect::<String>())
+    };
+    log.append_sync(&logs(10..210))?;
+    log.append_sync(&logs(0..1))?;
+
+    let client = forwarding(&url, CLUSTER_KEY)?;
+    let (mut holds, no_time) = (HashMap::new(), Duration::ZERO);
+    let mut passes = 0;
+    while !log.read_all_sync()?.is_empty() {
+        passes += 1;
+        assert!(passes < 10, "{holds:?}");
+        client
+            .flush_wal_with_holds(&log, &mut holds, no_time, no_time, &|_, _| {})
+            .await?;
+        // What is of now is inserted whatever becomes of the history.
+        assert_eq!(*clickhouse.inserted.lock(), [logs(0..1)]);
+    }
+    let of_histories = clickhouse.of_histories.lock();
+    let rows_of = |batch: &WalRecord| ndjson_rows(&batch.payload).count();
+    let rows: Vec<usize> = of_histories.iter().map(rows_of).collect();
+    assert_eq!(rows, [50; 4]);
     Ok(())
 }
 

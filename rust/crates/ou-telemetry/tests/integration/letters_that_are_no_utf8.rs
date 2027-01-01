@@ -7,6 +7,7 @@ use axum::body::Body;
 use http::{Method, Request, StatusCode};
 use ou_db_ch::IngestBuffer;
 use ou_telemetry::auth::HEADER_ONEUPTIME_TOKEN;
+use ou_telemetry::kept_times::keep_fixed_times;
 use ou_telemetry::otlp_codec::{
     encode_logs_protobuf, encode_metrics_protobuf, encode_profiles_protobuf,
     encode_traces_protobuf, AnyValue, KeyValue, NumberDataPoint, NumberValue, OtlpLogRecord,
@@ -202,6 +203,7 @@ async fn answer(
 
 #[tokio::test]
 async fn a_letter_that_is_no_utf8_costs_nothing_that_was_sent_with_it() -> TestResult {
+    keep_fixed_times();
     let signals = [
         ("logs", GRPC_PATH_LOGS, logs()),
         ("traces", GRPC_PATH_TRACES, traces()),

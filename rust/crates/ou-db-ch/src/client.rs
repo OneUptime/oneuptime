@@ -1770,6 +1770,21 @@ impl ClickHouseClient {
         Ok(())
     }
 
+    /// [`Self::insert_received_telemetry`] of rows of a history, in an insert of their own: what
+    /// ClickHouse puts together with others' rows holds those up, and fails them with it.
+    pub async fn insert_received_history(
+        &self,
+        table: &str,
+        ndjson_bytes: &[u8],
+    ) -> Result<(), ClickHouseError> {
+        let settings = self.isolated_sync_insert_settings();
+        self.insert_json_each_row_bytes_with_settings(table, ndjson_bytes, &settings)
+            .await?;
+        let note = || self.note_received_telemetry(table, ndjson_bytes);
+        out_of_the_way(ndjson_bytes.len(), note).await;
+        Ok(())
+    }
+
     /// Inserts gzip-compressed `JSONEachRow` payload bytes into `table` with explicit
     /// ClickHouse HTTP insert settings (`max_partitions_per_insert_block`, `async_insert`, etc.).
     pub async fn insert_json_each_row_bytes_with_settings(

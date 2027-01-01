@@ -387,10 +387,12 @@ OneUptime answers an export as soon as the data is queued, and the data appears 
 | `413` | — | The request is larger than the size limit. | Send smaller batches. |
 | `415` | — | Unsupported `Content-Encoding`. | Use `gzip`, `deflate` or `zstd`, or no compression. |
 | `422` | `PERMISSION_DENIED` | The key is disabled, or it is a Browser key used outside its allowed origins. | Re-enable the key, or send with a Server key. |
-| `429` | `RESOURCE_EXHAUSTED` | The key's **Requests Per Minute Limit** is reached. | Nothing at first: exporters retry after the `Retry-After` time. Raise the limit if it keeps happening. |
+| `429` | `RESOURCE_EXHAUSTED` | The key's **Requests Per Minute Limit** is reached, or the project sent telemetry of very many different past days at once. The answer says which. | Nothing at first: exporters retry after the `Retry-After` time. If it keeps happening, raise the limit, or send old telemetry in the order of its time. A collector that sends it in another order needs `max_elapsed_time: 0` under `retry_on_failure`, or it drops what is refused for some minutes. |
 | `503` | `UNAVAILABLE` | OneUptime is starting up, or the ingest queue is unavailable. | Nothing: OTLP exporters retry `503` by themselves, after the `Retry-After` time (5 seconds). |
 
 `401`, `402`, `413`, `415` and `422` are permanent errors for OTLP exporters: the exporter drops the batch and logs the error rather than retrying it.
+
+A record that comes to more than 64 MB once it is unpacked is refused with `413`. Metrics of more than 400 days ago (`TELEMETRY_MAX_AGE_DAYS` on a self-hosted installation) are left out. Logs, spans and profiles that old are stored as of their arrival, and so is everything dated more than a day ahead or more than ten years ago: charts and monitors count it as today's. A log, a span or a profile then keeps the time it was sent with in the attribute `oneuptime.original_time`. So send an older history only to a self-hosted installation, and raise the setting there first.
 
 ### Restarts and upgrades
 

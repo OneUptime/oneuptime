@@ -387,10 +387,12 @@ O OneUptime responde a uma exportação assim que os dados entram na fila, e os 
 | `413` | — | A requisição é maior que o limite de tamanho. | Envie lotes menores. |
 | `415` | — | `Content-Encoding` não suportado. | Use `gzip`, `deflate` ou `zstd`, ou nenhuma compressão. |
 | `422` | `PERMISSION_DENIED` | A chave está desativada, ou é uma chave de navegador usada fora das origens permitidas. | Reative a chave, ou envie com uma chave de servidor. |
-| `429` | `RESOURCE_EXHAUSTED` | O **Limite de solicitações por minuto** da chave foi atingido. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Aumente o limite se continuar acontecendo. |
+| `429` | `RESOURCE_EXHAUSTED` | O **Limite de solicitações por minuto** da chave foi atingido, ou o projeto enviou de uma vez telemetria de muitíssimos dias passados diferentes. A resposta diz qual dos dois. | Nada no início: os exportadores tentam de novo depois do tempo de `Retry-After`. Se continuar acontecendo, aumente o limite ou envie a telemetria antiga em ordem cronológica. Um collector que a envia em outra ordem precisa de `max_elapsed_time: 0` em `retry_on_failure`; senão, descarta o que é recusado por alguns minutos. |
 | `503` | `UNAVAILABLE` | O OneUptime está iniciando, ou a fila de ingestão está indisponível. | Nada: os exportadores OTLP repetem um `503` sozinhos, depois do tempo de `Retry-After` (5 segundos). |
 
 `401`, `402`, `413`, `415` e `422` são erros permanentes para os exportadores OTLP: o exportador descarta o lote e registra o erro em vez de tentar de novo.
+
+Um registro que passa de 64 MB depois de descompactado é recusado com `413`. Métricas de mais de 400 dias atrás (`TELEMETRY_MAX_AGE_DAYS` em uma instalação auto-hospedada) são deixadas de fora. Logs, spans e perfis igualmente antigos são armazenados com a hora em que chegaram, assim como tudo o que tem data de mais de um dia à frente ou de mais de dez anos atrás: gráficos e monitores contam isso como de hoje. Um log, um span ou um perfil guarda então a hora com que foi enviado no atributo `oneuptime.original_time`. Por isso, envie um histórico mais antigo somente para uma instalação auto-hospedada, e aumente a configuração lá primeiro.
 
 ### Reinícios e atualizações
 

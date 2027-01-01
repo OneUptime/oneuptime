@@ -1,3 +1,4 @@
+use ou_telemetry::kept_times::keep_fixed_times;
 use std::io::Write;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -2046,6 +2047,7 @@ impl TelemetryServiceStore for RecordingMetricCatalogStore {
 #[tokio::test]
 async fn otlp_metrics_ingestion_indexes_metric_type_catalog_and_only_links_otel_services(
 ) -> TestResult {
+    keep_fixed_times();
     let h = TestHarness::new()?;
     let catalog_store = Arc::new(RecordingMetricCatalogStore::new());
     let resolver = Arc::new(TelemetryServiceResolver::new(
@@ -2864,6 +2866,7 @@ async fn a4_t4_03_llm_enrichment_runs_before_trace_drop_filters_and_recomputes_p
 /// host-only resource).
 #[tokio::test]
 async fn header_and_container_named_services_receive_service_entity_keys() -> TestResult {
+    keep_fixed_times();
     let h = TestHarness::new()?;
     let app = build_otlp_http_router(Arc::clone(&h.service));
 

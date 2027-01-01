@@ -346,7 +346,7 @@ impl std::fmt::Debug for OtlpIngestService {
 pub struct IngestResultStats {
     /// Rows accepted into WAL for the primary signal table.
     pub accepted_rows: usize,
-    /// Rows dropped by drop filters or metric rules.
+    /// Rows dropped by drop filters or metric rules, and metric points left out for their time.
     pub dropped_rows: usize,
     /// Exception rows extracted and written.
     pub exception_rows: usize,
@@ -780,6 +780,19 @@ fn refused_records_response(
             });
             build_response(
                 StatusCode::SERVICE_UNAVAILABLE,
+                "application/json",
+                retry_hdr,
+                serde_json::to_vec(&payload).unwrap_or_default(),
+            )
+        }
+        IngestProcessError::Wal(WalWriterError::TooManyPastDays(err)) => {
+            let retry_hdr = vec![(header::RETRY_AFTER, HeaderValue::from(err.seconds))];
+            let payload = serde_json::json!({
+                "error": "too-many-past-days",
+                "message": err.to_string(),
+            });
+            build_response(
+                StatusCode::TOO_MANY_REQUESTS,
                 "application/json",
                 retry_hdr,
                 serde_json::to_vec(&payload).unwrap_or_default(),

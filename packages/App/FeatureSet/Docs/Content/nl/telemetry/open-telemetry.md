@@ -387,10 +387,12 @@ OneUptime beantwoordt een export zodra de gegevens in de wachtrij staan, en de g
 | `413` | — | Het verzoek is groter dan de groottelimiet. | Stuur kleinere batches. |
 | `415` | — | Niet-ondersteunde `Content-Encoding`. | Gebruik `gzip`, `deflate` of `zstd`, of geen compressie. |
 | `422` | `PERMISSION_DENIED` | De sleutel is uitgeschakeld, of het is een browsersleutel die buiten zijn toegestane origins wordt gebruikt. | Schakel de sleutel weer in, of stuur met een serversleutel. |
-| `429` | `RESOURCE_EXHAUSTED` | De **Limiet voor verzoeken per minuut** van de sleutel is bereikt. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Verhoog de limiet als het blijft gebeuren. |
+| `429` | `RESOURCE_EXHAUSTED` | De **Limiet voor verzoeken per minuut** van de sleutel is bereikt, of het project heeft in één keer telemetrie van heel veel verschillende voorbije dagen gestuurd. Het antwoord zegt welke van de twee. | In eerste instantie niets: exporters proberen het opnieuw na de `Retry-After`-tijd. Blijft het gebeuren, verhoog dan de limiet of stuur oude telemetrie in de volgorde van de tijd. Een collector die ze in een andere volgorde stuurt, heeft `max_elapsed_time: 0` onder `retry_on_failure` nodig; anders laat hij vallen wat een paar minuten lang wordt geweigerd. |
 | `503` | `UNAVAILABLE` | OneUptime is aan het opstarten, of de ingestiewachtrij is niet beschikbaar. | Niets: OTLP-exporters herhalen een `503` uit zichzelf, na de tijd van `Retry-After` (5 seconden). |
 
 `401`, `402`, `413`, `415` en `422` zijn permanente fouten voor OTLP-exporters: de exporter laat de batch vallen en logt de fout in plaats van het opnieuw te proberen.
+
+Een record dat uitgepakt groter is dan 64 MB wordt geweigerd met `413`. Metrieken van meer dan 400 dagen geleden (`TELEMETRY_MAX_AGE_DAYS` op een zelf gehoste installatie) worden weggelaten. Logs, spans en profielen die zo oud zijn, worden opgeslagen met het tijdstip van aankomst, net als alles met een tijd van meer dan een dag vooruit of meer dan tien jaar geleden: grafieken en monitoren tellen het mee bij vandaag. Een log, een span of een profiel bewaart dan de tijd waarmee het is verstuurd in het attribuut `oneuptime.original_time`. Stuur een oudere geschiedenis daarom alleen naar een zelf gehoste installatie, en verhoog daar eerst de instelling.
 
 ### Herstarts en upgrades
 

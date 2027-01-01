@@ -1251,6 +1251,14 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
             "octets": 512,
             "packets": 4
         }),
+        // An exporter that does not know the time.
+        json!({
+            "exporterIpAddress": "10.10.10.1",
+            "sourceIpAddress": "192.168.1.5",
+            "destinationIpAddress": "8.8.4.4",
+            "flowStartAt": "1971-01-02T03:04:05Z",
+            "flowEndAt": "1971-01-02T03:04:09Z"
+        }),
     ];
     let flows = build_network_flow_v1_rows(
         &pool,
@@ -1262,7 +1270,11 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         false,
     )
     .await?;
-    assert_eq!(flows.len(), 2);
+    assert_eq!(flows.len(), 3);
+    for flow in &flows {
+        let times = (&flow["flowStartAt"], &flow["flowEndAt"]);
+        assert_eq!(times, (&flow["ingestedAt"], &flow["ingestedAt"]), "{flow}");
+    }
     let global_flows = build_network_flow_v1_rows(
         &pool,
         probe_id,
@@ -1273,7 +1285,7 @@ async fn snmp_walk_traps_stale_hydration_secrets_and_flows_live_pg_ch() -> TestR
         true,
     )
     .await?;
-    assert_eq!(global_flows.len(), 1);
+    assert_eq!(global_flows.len(), 2);
 
     let syslogs = build_probe_syslog_logs(
         &pool,

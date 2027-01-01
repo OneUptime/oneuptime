@@ -816,6 +816,15 @@ const PerformanceSettings: SettingGroupDefinition = {
       defaultValue: "true",
     },
     {
+      name: "TELEMETRY_MAX_AGE_DAYS",
+      type: SettingType.Integer,
+      description:
+        "How many days back telemetry is stored under its own time. Older metrics are left out. Older logs, spans and profiles are stored as of their arrival, their own time in the attribute oneuptime.original_time, and count as today's for charts and monitors. So raise it before you send an older history, and only while you do: ClickHouse keeps each day of a table in files of its own.",
+      defaultValue: "400",
+      min: 1,
+      max: 3650,
+    },
+    {
       name: "TELEMETRY_METRICS_DISTRIBUTED_FOREGROUND_INSERT",
       type: SettingType.Boolean,
       description:

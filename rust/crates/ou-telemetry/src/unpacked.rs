@@ -55,6 +55,9 @@ pub enum UnpackedTooLarge {
     /// One record comes to more than any may.
     #[error("A record of this request comes to more than {megabytes} MB once it is unpacked, more than is accepted at once. Send less in one record: fewer or shorter attributes, or a shorter profile.")]
     Record { megabytes: usize },
+    /// Its records are of more days than those of any may.
+    #[error("The records of this request are of too many different days long past. Send those of fewer days in one request.")]
+    PastDays,
     /// More than there is room for beside the requests that are being read.
     #[error(transparent)]
     Now(#[from] TelemetryDecodeBudgetTimeoutError),

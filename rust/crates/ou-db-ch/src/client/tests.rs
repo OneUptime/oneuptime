@@ -9,6 +9,7 @@ use ou_runtime::app_metrics::database::{self as db_metrics};
 use ou_runtime::own_telemetry::{own_telemetry_collector, OtlpSpanStatus};
 use ou_runtime::testing::{others_go_on, OtherWork};
 use parking_lot::Mutex;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -1135,6 +1136,73 @@ async fn an_answer_is_read_up_to_a_size_and_no_further() -> Result<(), Box<dyn s
     Ok(())
 }
 
+/// The history that one project sends is written after what others send now, and a day of it makes
+/// one part, however many records it came in.
+#[test]
+fn the_rows_of_a_history_are_taken_out_of_a_segment_and_put_together_by_the_day() {
+    let now = chrono::Utc::now();
+    // A row of each of the `days`, which are so many days ago, sent by `of`.
+    let record = |table: &str, of: &str, days: std::ops::Range<i64>| {
+        let row = |day| {
+            let time = (now - chrono::Duration::days(day)).format("%Y-%m-%d %H:%M:%S");
+            format!("{{\"projectId\":\"{of}\",\"time\":\"{time}\"}}\n")
+        };
+        WalRecord {
+            table: table.to_string(),
+            payload: days.map(row).collect::<String>().into_bytes(),
+        }
+    };
+    let segment = || {
+        vec![
+            record("LogItemV3", "bank", 0..2),
+            record("LogItemV3", "shop", 0..160),
+            // Of no more days than some devices may have been out of reach for.
+            record("SpanItemV3", "shop", 0..38),
+            record("LogItemV3", "shop", 60..160),
+            record("LogItemV3", "bank", 10..11),
+            // Not kept by the day.
+            record("AuditLogV2", "shop", 0..160),
+        ]
+    };
+    let mut records = segment();
+    let no_holds = HashMap::new();
+    let histories = take_histories(&mut records, now, usize::MAX, usize::MAX, &no_holds);
+    assert!(histories.iter().all(|batch| batch.table == "LogItemV3"));
+    assert!(histories.iter().all(|batch| batch.isolated_by_partition));
+    // A hundred days first, which have a row of two records each, and then the other 52.
+    let shape = |batch: &MergedWalBatch| (batch.rows, batch.source_records);
+    let shapes: Vec<_> = histories.iter().map(shape).collect();
+    assert_eq!(shapes, [(200, 2), (53, 0)]);
+    let day_of = |row: &[u8]| {
+        let time = ou_wire::text_of_row(row, "time")?;
+        time.get(..10).map(String::from)
+    };
+    let rows = histories.iter();
+    let rows = rows.flat_map(|batch| ndjson_rows(&batch.payload));
+    let mut days: Vec<String> = rows.filter_map(day_of).collect();
+    assert_eq!(days.len(), 253);
+    days.dedup();
+    assert_eq!(days.len(), 152, "{days:?}");
+
+    // The others stay where they are, each in its record.
+    let left = [
+        record("LogItemV3", "bank", 0..2),
+        record("LogItemV3", "shop", 0..8),
+        record("SpanItemV3", "shop", 0..38),
+        record("LogItemV3", "shop", 0..0),
+        record("LogItemV3", "bank", 0..0),
+        record("AuditLogV2", "shop", 0..160),
+    ];
+    assert_eq!(records, left);
+
+    // As far as the limits of an insert allow.
+    let one_by_one = take_histories(&mut segment(), now, usize::MAX, 1, &no_holds);
+    assert_eq!(one_by_one.len(), 253);
+    let small = take_histories(&mut segment(), now, 1_000, usize::MAX, &no_holds);
+    assert!(small.iter().all(|batch| batch.payload.len() <= 1_000));
+    assert_eq!(small.iter().map(|batch| batch.rows).sum::<usize>(), 253);
+}
+
 #[tokio::test]
 async fn wide_span_backfill_is_isolated_and_sliced_across_direct_and_wal_inserts(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -1218,42 +1286,45 @@ async fn wide_span_backfill_is_isolated_and_sliced_across_direct_and_wal_inserts
     assert_eq!(calls[3].1, 1);
     assert!(calls[4].0.contains("async_insert=0"), "{}", calls[4].0);
     assert_eq!(calls[4].1, 1);
+    // One that is said to be of a history goes by itself at once.
+    recorded.lock().clear();
+    client
+        .insert_received_history("LogItemV3", normal.as_bytes())
+        .await?;
+    let calls = recorded.lock().clone();
+    assert_eq!(calls.len(), 1, "{calls:?}");
+    assert!(calls[0].0.contains("async_insert=0"), "{}", calls[0].0);
 
     // 2. WAL coalescing & flush: a 1,250-day backfill WAL record placed between two normal
-    //    today records is NEVER merged with them and flushes in 2 isolated synchronous inserts.
+    //    today records is NEVER merged with them. They are inserted first, and it follows in
+    //    isolated synchronous inserts of at most 100 days.
     recorded.lock().clear();
     let dir = tempfile::tempdir()?;
     let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
-    wal.append_sync(&WalRecord {
-        table: "LogItemV3".into(),
-        payload: make_log_row(2_100, 1).into_bytes(),
-    })?;
-    wal.append_sync(&WalRecord {
-        table: "LogItemV3".into(),
-        payload: wide.into_bytes(),
-    })?;
-    wal.append_sync(&WalRecord {
-        table: "LogItemV3".into(),
-        payload: make_log_row(2_100, 2).into_bytes(),
-    })?;
+    let today = format!(
+        "{{\"_id\":\"today\",\"time\":\"{} 10:00:00.000000000\",\"body\":\"msg\"}}\n",
+        chrono::Utc::now().format("%Y-%m-%d")
+    );
+    for payload in [today.clone(), wide, today] {
+        wal.append_sync(&WalRecord {
+            table: "LogItemV3".into(),
+            payload: payload.into_bytes(),
+        })?;
+    }
 
     let report = client.flush_wal_detailed(&wal).await?;
     assert_eq!(report.dead_lettered_records, 0);
     assert_eq!(report.flushed_records, 3);
     let wal_calls = recorded.lock().clone();
-    assert_eq!(
-        wal_calls.len(),
-        4,
-        "expected today(async) + backfill(2 sync) + today(async), got {wal_calls:?}"
-    );
-    assert!(wal_calls[0].0.contains("async_insert=1"));
-    assert_eq!(wal_calls[0].1, 1);
-    assert!(wal_calls[1].0.contains("async_insert=0"));
-    assert_eq!(wal_calls[1].1, 1_000);
-    assert!(wal_calls[2].0.contains("async_insert=0"));
-    assert_eq!(wal_calls[2].1, 250);
-    assert!(wal_calls[3].0.contains("async_insert=1"));
-    assert_eq!(wal_calls[3].1, 1);
+    let (today, backfill) = wal_calls.split_first().ok_or("nothing was inserted")?;
+    assert!(today.0.contains("async_insert=1"), "{}", today.0);
+    assert_eq!(today.1, 2);
+    assert!(backfill
+        .iter()
+        .all(|(line, _)| line.contains("async_insert=0")));
+    let mut rows: Vec<usize> = backfill.iter().map(|(_, rows)| *rows).collect();
+    rows.sort_unstable();
+    assert_eq!(rows, [&[50], &[100; 12][..]].concat());
 
     handle.abort();
     Ok(())
@@ -1323,7 +1394,7 @@ async fn wal_flush_drains_healthy_tables_in_later_segments_while_one_table_retur
     .await?;
 
     let client = ClickHouseClient::new(ClickHouseConfig::new(url))?;
-    let mut holds = std::collections::HashMap::new();
+    let mut holds = HashMap::new();
     let outcome = client
         .flush_wal_with_holds(
             &wal,
@@ -1343,7 +1414,7 @@ async fn wal_flush_drains_healthy_tables_in_later_segments_while_one_table_retur
         1,
         "LogItemV3 must not be retried in segment 2 after failing in segment 1"
     );
-    assert!(holds.contains_key("LogItemV3"));
+    assert!(holds.contains_key(&WalRows::of_now("LogItemV3")));
 
     // Both SpanItemV3 records and MetricItemV3 were delivered; only LogItemV3 remains in WAL.
     let remaining: Vec<String> = wal
@@ -1379,7 +1450,7 @@ async fn wal_flush_drains_healthy_tables_in_later_segments_while_one_table_retur
 
     // Heal LogItemV3 and expire its hold: both LogItemV3 segments flush and compact.
     refuse_logs.store(false, Ordering::SeqCst);
-    if let Some(hold) = holds.get_mut("LogItemV3") {
+    if let Some(hold) = holds.get_mut(&WalRows::of_now("LogItemV3")) {
         hold.retry_after = Instant::now();
     }
     let outcome3 = client
@@ -1394,9 +1465,105 @@ async fn wal_flush_drains_healthy_tables_in_later_segments_while_one_table_retur
     assert!(outcome3.first_held_error.is_none());
     assert!(outcome3.held_tables.is_empty());
     assert_eq!(outcome3.report.flushed_records, 2);
-    assert!(!holds.contains_key("LogItemV3"));
+    assert!(holds.is_empty());
     assert!(wal.read_all_sync()?.is_empty());
 
+    server.abort();
+    Ok(())
+}
+
+/// A history is much work for ClickHouse, which may not get through it. What others send of now is
+/// stored all the same meanwhile, and the history is tried again with fewer days at once.
+#[tokio::test]
+async fn a_history_that_clickhouse_does_not_take_holds_up_nothing_else(
+) -> Result<(), Box<dyn std::error::Error>> {
+    async fn flush(
+        client: &ClickHouseClient,
+        wal: &LocalDiskWal,
+        holds: &mut HashMap<WalRows, WalTableHold>,
+    ) -> Result<Vec<String>, ClickHouseError> {
+        for hold in holds.values_mut() {
+            hold.retry_after = Instant::now();
+        }
+        let minute = Duration::from_secs(60);
+        let flushed = client.flush_wal_with_holds(wal, holds, minute, minute, &|_, _| {});
+        Ok(flushed.await?.held_tables)
+    }
+    // A log of each of the `days`, which are so many days ago.
+    let logs = |of: &str, days: std::ops::Range<i64>| {
+        let now = chrono::Utc::now();
+        let row = |day| {
+            let time = (now - chrono::Duration::days(day)).format("%Y-%m-%d %H:%M:%S");
+            format!("{{\"projectId\":\"{of}\",\"time\":\"{time}\"}}\n")
+        };
+        WalRecord {
+            table: "LogItemV3".to_string(),
+            payload: days.map(row).collect::<String>().into_bytes(),
+        }
+    };
+
+    // Of the rows that ClickHouse is given by themselves it takes this many inserts.
+    let takes = Arc::new(AtomicUsize::new(0));
+    // The inserts it was given: whether by themselves, and of how many rows, which is of how many
+    // days here.
+    let given: Arc<Mutex<Vec<(bool, usize)>>> = Arc::default();
+    let (takes_there, given_there) = (Arc::clone(&takes), Arc::clone(&given));
+    let (url, server) = spawn_custom_ch_server(move |line, body| {
+        let is_alone = line.contains("async_insert=0");
+        given_there.lock().push((is_alone, body.lines().count()));
+        let one_less = |left: usize| left.checked_sub(1);
+        let sure = Ordering::SeqCst;
+        if is_alone && takes_there.try_update(sure, sure, one_less).is_err() {
+            let said = b"Code: 241. DB::Exception: Memory limit exceeded. (MEMORY_LIMIT_EXCEEDED)";
+            return ("500 Internal Server Error", said.to_vec());
+        }
+        ("200 OK", Vec::new())
+    })
+    .await?;
+    let given = || std::mem::take(&mut *given.lock());
+    let client_of = |url: String| {
+        let mut config = ClickHouseConfig::new(url);
+        config.insert_settings.async_insert = true;
+        config.insert_settings.max_concurrent_inserts = 1;
+        ClickHouseClient::new(config)
+    };
+    let client = client_of(url)?;
+
+    let dir = tempfile::tempdir()?;
+    let wal = LocalDiskWal::open(WalConfig::new(dir.path().join("wal")))?;
+    wal.append_sync(&logs("shop", 0..365))?;
+    wal.seal_active_segment();
+    wal.append_sync(&logs("bank", 0..1))?;
+
+    // The logs of now, those of a later segment too, are stored in the first pass.
+    let mut holds = HashMap::new();
+    let history = [WalRows::of_a_history("LogItemV3").to_string()];
+    assert_eq!(flush(&client, &wal, &mut holds).await?, history);
+    assert_eq!(given(), [(false, 8), (true, 100), (false, 1)]);
+
+    // That it could not be reached says nothing of how much it gets through.
+    let away = client_of("http://127.0.0.1:1".to_string())?;
+    for _ in 0..3 {
+        assert_eq!(flush(&away, &wal, &mut holds).await?, history);
+    }
+    for days in [100, 50, 50, 25, 25, 12, 12, 6, 6, 3, 3, 1, 1, 1] {
+        assert_eq!(flush(&client, &wal, &mut holds).await?, history);
+        assert_eq!(given(), [(true, days)]);
+    }
+
+    // What is left of the history is written by itself, however few its days are by then.
+    takes.store(340, Ordering::SeqCst);
+    assert_eq!(flush(&client, &wal, &mut holds).await?, history);
+    assert_eq!(given().len(), 341);
+    wal.append_sync(&logs("bank", 0..1))?;
+    assert_eq!(flush(&client, &wal, &mut holds).await?, history);
+    assert_eq!(given(), [(true, 1), (false, 1)]);
+
+    takes.store(usize::MAX, Ordering::SeqCst);
+    assert!(flush(&client, &wal, &mut holds).await?.is_empty());
+    assert_eq!(given(), [(true, 1); 17]);
+    assert!(holds.is_empty());
+    assert!(wal.read_all_sync()?.is_empty());
     server.abort();
     Ok(())
 }

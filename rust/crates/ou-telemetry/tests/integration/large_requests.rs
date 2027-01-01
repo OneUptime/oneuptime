@@ -68,7 +68,7 @@ async fn send(
 }
 
 /// A project of its own in `pool`.
-async fn add_project(pool: &PgPool) -> Result<String, AnyError> {
+pub(crate) async fn add_project(pool: &PgPool) -> Result<String, AnyError> {
     let project_id = Uuid::new_v4().to_string();
     sqlx::query(
         r#"INSERT INTO "Project" ("_id", "name", "slug", "version") VALUES ($1::uuid, 'Shop', $1, 1)"#,
@@ -79,7 +79,7 @@ async fn add_project(pool: &PgPool) -> Result<String, AnyError> {
     Ok(project_id)
 }
 
-fn server_key_of(project_id: &str) -> TelemetryIngestionKeyPolicy {
+pub(crate) fn server_key_of(project_id: &str) -> TelemetryIngestionKeyPolicy {
     TelemetryIngestionKeyPolicy {
         project_id: project_id.to_string(),
         ingestion_key_id: Uuid::new_v4().to_string(),
@@ -92,14 +92,14 @@ fn server_key_of(project_id: &str) -> TelemetryIngestionKeyPolicy {
     }
 }
 
-fn service_resolver(pool: &PgPool) -> Arc<TelemetryServiceResolver> {
+pub(crate) fn service_resolver(pool: &PgPool) -> Arc<TelemetryServiceResolver> {
     Arc::new(TelemetryServiceResolver::new(
         Arc::new(PgTelemetryServiceStore::new(pool.clone())),
         Arc::new(LocalCacheBackend::new(100)),
     ))
 }
 
-fn key_values(attributes: &[(&str, &str)]) -> Vec<KeyValue> {
+pub(crate) fn key_values(attributes: &[(&str, &str)]) -> Vec<KeyValue> {
     let key_value = |(key, value): &(&str, &str)| KeyValue {
         key: key.to_string(),
         value: AnyValue::String(value.to_string()),

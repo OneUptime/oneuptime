@@ -91,7 +91,7 @@ Medan OneUptime fortfarande sparar mätvärden som ett projekt skickade tidigare
 - **Nativa histogram** blir exponentiella histogram, och nativa histogram med anpassade buckets blir vanliga histogram.
 - **Exemplars länkar till traces.** Ett exemplar med en etikett `trace_id` (eller `traceID`) knyter sin datapunkt till den tracen och det spanet: klicka på dess punkt i mätvärdets diagram för att se tracen eller dess loggar. Dess värde och dess andra etiketter behålls inte, och inte heller ett exemplar vars datapunkt kom i en annan request.
 - **Behålls inte:** staleness-markörer och andra värden som är NaN eller oändliga, och räknares `_created`-serier. De räknas ändå som skrivna, så att avsändaren inte rapporterar misslyckade samples.
-- **Avvisas:** data som ingen version av remote write tillåter, till exempel en serie utan mätvärdesnamn eller ett sample med en negativ tidsstämpel. Resten av requesten sparas, och avsändaren får `400` med det som avvisades.
+- **Avvisas:** data som ingen version av remote write tillåter, till exempel en serie utan mätvärdesnamn eller ett sample med en negativ tidsstämpel, och samples som är mer än 400 dagar gamla (`TELEMETRY_MAX_AGE_DAYS` på en installation i egen drift). Resten av requesten sparas, och avsändaren får `400` med det som avvisades.
 
 ## Loki
 

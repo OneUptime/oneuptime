@@ -652,6 +652,7 @@ fn failure_in_events(events: &[Value]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::kept_times::keep_fixed_times;
     use crate::otlp_codec::{decode_traces_json, span_to_row, OtlpSpanLink, RowMaterializeContext};
     use crate::span_repair::{apply_span_repairs, repair_request};
     use serde_json::json;
@@ -781,6 +782,7 @@ mod tests {
 
     #[test]
     fn what_two_real_clouds_sent_is_stored_as_node_stored_it() -> TestResult {
+        keep_fixed_times();
         let node = node()?;
         let recordings = node["recordings"].as_object().ok_or("recordings")?;
         assert_eq!(recordings.len(), 48);
@@ -805,6 +807,7 @@ mod tests {
 
     #[test]
     fn generated_spans_are_stored_as_node_stored_them() -> TestResult {
+        keep_fixed_times();
         let node = node()?;
         for sender in ["driver", "oslo"] {
             let rows = rows(node[sender]["document"].to_string().as_bytes())?;
