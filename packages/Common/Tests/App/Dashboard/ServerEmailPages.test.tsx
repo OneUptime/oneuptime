@@ -186,18 +186,44 @@ describe("the invitation link a master admin is handed", () => {
   });
 
   test.each([
-    [new HTTPErrorResponse(403, { message: "Forbidden" }, {})],
     [new Error("Network Error")],
     [{ link: "", isRegistered: false }],
     [{ isRegistered: true }],
   ])(
     "an answer that is not a link reads as none: %p",
-    async (data: JSONObject | HTTPErrorResponse | Error) => {
+    async (data: JSONObject | Error) => {
       answerWith(data);
 
       await expect(fetchInvitationLink(TEAM_MEMBER_ID)).resolves.toBeNull();
     },
   );
+
+  test("a refusal is handed on as it came, and the dialog says why", async () => {
+    const refusal: HTTPErrorResponse = new HTTPErrorResponse(
+      400,
+      { message: "This invitation was not found." },
+      {},
+    );
+
+    answerWith(refusal);
+
+    await expect(fetchInvitationLink(TEAM_MEMBER_ID)).resolves.toBe(refusal);
+
+    await act(async () => {
+      render(
+        <InvitationLinkModal
+          teamMemberId={TEAM_MEMBER_ID}
+          onClose={(): void => {
+            return undefined;
+          }}
+        />,
+      );
+    });
+
+    expect(screen.getByTestId("invitation-link-failed").textContent).toBe(
+      "This invitation was not found.",
+    );
+  });
 
   test("someone new: the link, to copy, and its rules", async () => {
     answerWith({

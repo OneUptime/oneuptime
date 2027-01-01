@@ -17,10 +17,13 @@
 //!   admin's signed in without the second step the server requires of them. Every server hears
 //!   of an account blocked, made a master admin, or deleted, and reads it again.
 //! - An account in a project is not deleted.
+//! - Whether a password is its person's own, and the links that sign them in, are written by
+//!   OneUptime alone.
 //!
 //! What OneUptime writes itself (root: a reset link, single sign-on, SCIM, the Admin
 //! Dashboard's own routes) is not asked to confirm, and ends the same sessions.
 
+use crate::column_writers::column_write_refusal;
 use crate::defaults::{PENDING_EMAIL, PENDING_EMAIL_EXPIRES};
 use crate::deps::{HookCache, ServerEmailStatus, UserSeatLimitChecker};
 use crate::js;
@@ -32,8 +35,8 @@ use crate::user_totp_auth::{
 use async_trait::async_trait;
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,
-    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate, OnDelete, OnUpdate,
-    PgRow, UpdateBy,
+    DatabaseRequestType, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
+    OnDelete, OnUpdate, PgRow, UpdateBy,
 };
 use ou_wire::LIMIT_MAX;
 use serde_json::{json, Map, Value};
@@ -85,6 +88,38 @@ mod revoked_reason {
     pub(super) const ACCOUNT_BLOCKED: &str = "User blocked";
     /// `SessionEndCause.TwoFactorRequired`.
     pub(super) const TWO_FACTOR_REQUIRED: &str = "Two factor auth required by admin";
+}
+
+/// What OneUptime keeps of how an account signs in, and writes itself: whether its password was
+/// made up for it, and the links that were sent. They decide who is asked for two-factor
+/// authentication and who a link signs in, so a master admin sets none of them by hand, where no
+/// confirmation is asked.
+const SIGN_IN_COLUMNS_ONEUPTIME_WRITES: [&str; 6] = [
+    "isPasswordGenerated",
+    "passwordSalt",
+    "resetPasswordToken",
+    "resetPasswordExpires",
+    "magicLinkToken",
+    "magicLinkExpires",
+];
+
+/// Refuses a write by anybody but OneUptime of [`SIGN_IN_COLUMNS_ONEUPTIME_WRITES`].
+fn refuse_sign_in_columns_oneuptime_writes(
+    write: DatabaseRequestType,
+    data: &PgRow,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    let named = SIGN_IN_COLUMNS_ONEUPTIME_WRITES
+        .into_iter()
+        .find(|column| !props.is_root && data.contains_key(*column));
+    named.map_or(Ok(()), |column| {
+        Err(DbError::BadData(column_write_refusal(
+            write,
+            USER_TABLE,
+            column,
+            &[],
+        )))
+    })
 }
 
 /// Where an account's wrong second-step codes are counted (`TwoFactorWrongCodes`).
@@ -644,6 +679,11 @@ impl ModelHooks for AccountWriteHooks {
         mut create_by: CreateBy,
     ) -> Result<OnCreate, DbError> {
         let props = &create_by.props;
+        refuse_sign_in_columns_oneuptime_writes(
+            DatabaseRequestType::Create,
+            &create_by.data,
+            props,
+        )?;
         if !props.is_root
             && props.is_master_admin
             && create_by.data.get("isMasterAdmin") == Some(&Value::Bool(true))
@@ -686,6 +726,11 @@ impl ModelHooks for AccountWriteHooks {
         mut update_by: UpdateBy,
     ) -> Result<OnUpdate, DbError> {
         let props = update_by.props.clone();
+        refuse_sign_in_columns_oneuptime_writes(
+            DatabaseRequestType::Update,
+            &update_by.data,
+            &props,
+        )?;
         let two_factor_auth = match update_by.data.get("enableTwoFactorAuth") {
             None => None,
             Some(Value::Bool(on)) => Some(*on),

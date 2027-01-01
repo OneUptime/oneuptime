@@ -466,6 +466,8 @@ pub(super) async fn invitation_link(
     let link = if is_registered {
         format!("{origin}/accounts")
     } else {
+        // Whoever opens the link is signed in to the account, as with a set-password link.
+        reauthentication::assert_session_confirmed(&state, &props).await?;
         let token = Uuid::new_v4().to_string();
         let lives_for_ms = REGISTRATION_LINK_EXPIRY_DAYS.saturating_mul(86_400_000);
         let expires_at_ms = state.now_ms().saturating_add(lives_for_ms);

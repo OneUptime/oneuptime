@@ -523,9 +523,12 @@ describe("an invitation email that was not sent", () => {
   }
 
   let linkAsks: Array<JSONObject> = [];
+  // What the server answers in place of a link, when it refuses one.
+  let linkRefusal: string | null = null;
 
   beforeEach(() => {
     linkAsks = [];
+    linkRefusal = null;
 
     // The log's pages as before, and the invitation link's own answer.
     getJestSpyOn(API, "fetch").mockImplementation(
@@ -535,6 +538,10 @@ describe("an invitation email that was not sent", () => {
 
         if (String(request.url).endsWith(INVITATION_LINK_ROUTE)) {
           linkAsks.push(request.data || {});
+
+          if (linkRefusal) {
+            return new HTTPErrorResponse(400, { message: linkRefusal }, {});
+          }
 
           return new HTTPResponse<JSONObject>(
             200,
@@ -610,6 +617,36 @@ describe("an invitation email that was not sent", () => {
       ),
     ).toBeTruthy();
   });
+
+  /*
+   * The server's sentence is English. Where the reader's language has no
+   * words for it, the dialog's own says the same in that language.
+   */
+  test.each(["en", "de", "fa"])(
+    "%s: someone invited no more is said so, in the reader's language",
+    async (code: string) => {
+      linkRefusal =
+        "This person is not invited to this project any more, so there is no invitation link to send. Invite them again from the project's Users page.";
+      pages = [page([failedInvitation()])];
+
+      await renderIn(code);
+
+      await act(async () => {
+        fireEvent.click(
+          screen.getByTestId(SERVER_EMAIL_LOG_INVITATION_LINK_TEST_ID),
+        );
+      });
+      await flush();
+
+      expect(
+        await screen.findByTestId("invitation-link-failed"),
+      ).toHaveTextContent(
+        code === "en"
+          ? linkRefusal
+          : readLocale(code)[INVITATION_LINK_COPY.notSentFailed]!,
+      );
+    },
+  );
 
   test.each([
     ["an invitation that was sent", { status: ServerEmailLogStatus.Sent }],

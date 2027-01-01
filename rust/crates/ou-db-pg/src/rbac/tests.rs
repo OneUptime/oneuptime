@@ -1565,6 +1565,51 @@ fn anonymous_401_readonly_422_and_edition_master_admin_rules(
     Ok(())
 }
 
+/// A record is deleted by deleting it, which a hook may refuse or ask a confirmation for, and
+/// OneUptime counts its versions: an edit sets neither, whoever makes it and whatever it changes
+/// beside them.
+#[test]
+fn nobody_but_oneuptime_deletes_a_record_by_editing_it() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let owner = user_with_perms(P1, vec![UserPermission::allow("ProjectOwner")]);
+    let admin = InteractionProps::master_admin(Some(U1));
+    let master_key = InteractionProps::master_admin(None::<String>);
+    for (table, name) in [("User", "name"), ("Project", "name"), ("Incident", "title")] {
+        let table = find_table(table).ok_or(table)?;
+        let of = |error: DbError| (error.http_status(), error.to_string());
+        for (column, value) in [
+            ("deletedAt", json!("2026-12-01T00:00:00.000Z")),
+            ("deletedAt", Value::Null),
+            ("version", json!(7)),
+        ] {
+            let edit = object(json!({ name: "Renamed", column: value }));
+            let refusal = (
+                400,
+                format!(
+                    "User is not allowed to update on {column} column of {}. No permission allows it: the column is changed by the server, not by a request.",
+                    table.singular_name
+                ),
+            );
+            for caller in [&admin, &master_key, &owner] {
+                let before_hooks = rbac.check_update_system_columns(table, &edit, caller);
+                assert_eq!(before_hooks.map_err(of), Err(refusal.clone()), "{column}");
+            }
+            for caller in [&admin, &master_key] {
+                let after_hooks = rbac.check_update_permission(table, &Map::new(), &edit, caller);
+                let refused = after_hooks.map(|_| ()).map_err(of);
+                assert_eq!(refused, Err(refusal.clone()), "{column}");
+            }
+            let own = InteractionProps::root();
+            rbac.check_update_system_columns(table, &edit, &own)?;
+            rbac.check_update_permission(table, &Map::new(), &edit, &own)?;
+        }
+        let renamed = object(json!({ name: "Renamed" }));
+        rbac.check_update_system_columns(table, &renamed, &admin)?;
+        rbac.check_update_permission(table, &Map::new(), &renamed, &admin)?;
+    }
+    Ok(())
+}
+
 #[test]
 fn table_wide_block_overrides_allow_and_wildcards_work() -> Result<(), Box<dyn std::error::Error>> {
     let rbac = RbacEngine::new();

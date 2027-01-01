@@ -143,6 +143,26 @@ fn server_owned_refusal(table: &PgTableDescriptor, column: &PgColumnDescriptor) 
     ))
 }
 
+/// The columns an update takes from nobody but OneUptime, a master admin included: a record is
+/// deleted by deleting it, which a hook may refuse or ask a confirmation for, and OneUptime counts
+/// its versions.
+const COLUMNS_NO_EDIT_SETS: [&str; 2] = ["deletedAt", "version"];
+
+fn refuse_columns_no_edit_sets(
+    table: &PgTableDescriptor,
+    data: &Map<String, Value>,
+    props: &InteractionProps,
+) -> Result<(), DbError> {
+    if props.is_root {
+        return Ok(());
+    }
+    COLUMNS_NO_EDIT_SETS
+        .into_iter()
+        .filter(|name| data.contains_key(*name))
+        .find_map(|name| find_column(table, name))
+        .map_or(Ok(()), |column| Err(server_owned_refusal(table, column)))
+}
+
 impl RbacEngine {
     /// Holds the filters of `query` to what the caller may read, as
     /// [`Self::check_query_columns_permission_inner`] does, with the query itself saying whether
@@ -1491,7 +1511,7 @@ impl RbacEngine {
         props: &InteractionProps,
     ) -> Result<(), DbError> {
         if props.is_root || props.is_master_admin {
-            return Ok(());
+            return refuse_columns_no_edit_sets(table, raw_data, props);
         }
         for key in raw_data.keys() {
             if is_retired_column(table, key) {
@@ -1544,6 +1564,7 @@ impl RbacEngine {
         )?;
 
         if props.is_root || props.is_master_admin {
+            refuse_columns_no_edit_sets(table, raw_data, props)?;
             return Ok(RbacUpdateResult {
                 branches: query_res.branches,
                 data: raw_data.clone(),

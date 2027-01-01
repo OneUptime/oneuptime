@@ -87,9 +87,15 @@ import {
   runBulkAction,
 } from "../../../UI/Components/BulkUpdate/BulkActionRunner";
 import { BulkActionOnClickProps } from "../../../UI/Components/BulkUpdate/BulkUpdateForm";
+import InvitationLinkModal, {
+  ComponentProps as InvitationLinkModalProps,
+  INVITATION_LINK_ROUTE,
+} from "../../../UI/Components/InvitationLink/InvitationLinkModal";
 import DeletePage from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Users/View/Delete";
 import SettingsAPIKey from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/APIKey/Index";
 import { MASTER_API_KEY_SWITCH_TEST_ID } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/APIKey/MasterApiKeyCopy";
+import SavedSignInSettings from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/SSO/SavedSignInSettings";
+import { SAVED_SIGN_IN_SETTINGS_TEST_ID } from "../../../../App/FeatureSet/AdminDashboard/src/Pages/Settings/SSO/SsoSettingsCopy";
 import AdminModelAPI from "../../../../App/FeatureSet/AdminDashboard/src/Utils/ModelAPI";
 import PageMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/PageMap";
 import RouteMap from "../../../../App/FeatureSet/AdminDashboard/src/Utils/RouteMap";
@@ -108,6 +114,10 @@ import Email from "../../../Types/Email";
 import { REFUSAL_CODE_FIELD } from "../../../Types/Exception/NameTakenException";
 import { MASTER_API_KEY_ROUTE } from "../../../Types/MasterApiKey/MasterApiKeyAnswer";
 import ObjectID from "../../../Types/ObjectID";
+import {
+  CLEAR_SAVED_SIGN_IN_SETTINGS_ROUTE,
+  SAVED_SIGN_IN_SETTINGS_ROUTE,
+} from "../../../Types/SSO/LocalSignInClearing";
 import Navigation from "../../../UI/Utils/Navigation";
 import Reauthentication from "../../../UI/Utils/Reauthentication";
 import UserUtil from "../../../UI/Utils/User";
@@ -127,7 +137,8 @@ import { withoutIsolateMarks } from "../../Helpers/IsolateMarks";
  * reader's language, and, once the server took the password, sends the
  * same request again. Cancelled, nothing changes, and the page says why in
  * the reader's language. The Users list's bulk Delete asks once for every
- * user it deletes, and a cancelled prompt stops it.
+ * user it deletes, and a cancelled prompt stops it. Clearing everyone's
+ * saved sign-in settings and reading an invitation link ask alike.
  *
  * The real pages, the real prompt and the real API client (Common/UI/Utils
  * /API), against a stand-in for the server's answers (FakeAxiosServer):
@@ -644,5 +655,128 @@ describe("the Users list's bulk Delete", () => {
     ).toEqual([]);
     // Asked once: the prompt never opened again.
     expect(server.requestsTo(HTTPMethod.GET, STATUS_URL)).toHaveLength(1);
+  });
+});
+
+/*
+ * Clearing the saved sign-in settings of everyone on the server, and handing
+ * out the invitation link of somebody without a password - whoever opens it
+ * is signed in to that account - wait for the same confirmation.
+ */
+describe("what signs other people in", () => {
+  beforeEach(() => {
+    server.on(HTTPMethod.GET, STATUS_URL, [NOT_CONFIRMED]);
+  });
+
+  test("clearing everyone's sign-in settings asks first: confirmed, the same clear is sent again", async () => {
+    const clearUrl: string = `${API_ORIGIN}${CLEAR_SAVED_SIGN_IN_SETTINGS_ROUTE}`;
+
+    server
+      .on(HTTPMethod.GET, `${API_ORIGIN}${SAVED_SIGN_IN_SETTINGS_ROUTE}`, [
+        { status: 200, data: { peopleCount: 3 } },
+        { status: 200, data: { peopleCount: 0 } },
+      ])
+      .on(HTTPMethod.POST, clearUrl, [
+        REFUSAL,
+        { status: 200, data: { peopleCleared: 3 } },
+      ])
+      .on(HTTPMethod.POST, STATUS_URL, [CONFIRMED]);
+
+    await renderInLanguage(LANGUAGES[0]!, <SavedSignInSettings />);
+
+    fireEvent.click(
+      await screen.findByTestId(`${SAVED_SIGN_IN_SETTINGS_TEST_ID}-clear`),
+    );
+    await act(async (): Promise<void> => {
+      fireEvent.click(screen.getByTestId("modal-footer-submit-button"));
+    });
+    await waitForPrompt();
+
+    expect(server.requestsTo(HTTPMethod.POST, clearUrl)).toHaveLength(1);
+
+    await confirmWithPassword();
+
+    // Nobody is left, so the card says nothing any more.
+    await waitFor(() => {
+      expect(screen.queryByTestId(SAVED_SIGN_IN_SETTINGS_TEST_ID)).toBeNull();
+    });
+    expect(server.requestsTo(HTTPMethod.POST, clearUrl)).toHaveLength(2);
+  });
+
+  const LINK: string = `${DASHBOARD_ORIGIN}/accounts/register?token=one`;
+  const LINK_URL: string = `${API_ORIGIN}${INVITATION_LINK_ROUTE}`;
+
+  // Whom the dialog reads the link for: a row of a list, or the email log.
+  type LinkFor = Pick<InvitationLinkModalProps, "teamMemberId" | "invitee">;
+
+  const ROW: LinkFor = { teamMemberId: SOMEONE_ID };
+  const EMAIL_LOG: LinkFor = {
+    invitee: {
+      projectId: "ffffffff-0000-4000-8000-000000000003",
+      email: "new@example.com",
+    },
+  };
+
+  async function openInvitationLink(
+    language: Language,
+    linkFor: LinkFor,
+  ): Promise<void> {
+    server.on(HTTPMethod.POST, LINK_URL, [
+      REFUSAL,
+      {
+        status: 200,
+        data: { link: LINK, isRegistered: false, email: "new@example.com" },
+      },
+    ]);
+
+    await renderInLanguage(
+      language,
+      <InvitationLinkModal {...linkFor} onClose={(): void => {}} />,
+    );
+    await waitForPrompt();
+
+    expect(screen.queryByTestId("invitation-link")).toBeNull();
+  }
+
+  test("an invitation link asks first: confirmed, the dialog shows it", async () => {
+    server.on(HTTPMethod.POST, STATUS_URL, [CONFIRMED]);
+
+    await openInvitationLink(LANGUAGES[0]!, ROW);
+    await confirmWithPassword();
+
+    await waitFor(() => {
+      expect(screen.getByTestId("invitation-link-value")).toHaveTextContent(
+        LINK,
+      );
+    });
+  });
+
+  /*
+   * Nothing is wrong with the link or the invitation then: the dialog says
+   * to confirm, and never to set a password or to invite them again.
+   */
+  describe.each(LANGUAGES)("cancelled, in $name", (language: Language) => {
+    test.each([
+      ["a person's row", ROW],
+      ["the server's email log", EMAIL_LOG],
+    ])(
+      "the dialog opened from %s says to confirm it's you",
+      async (_from: string, linkFor: LinkFor) => {
+        await openInvitationLink(language, linkFor);
+        await cancelPrompt();
+
+        await waitFor(() => {
+          expect(readText(screen.getByTestId("invitation-link-failed"))).toBe(
+            wordsFor(
+              language,
+              REAUTHENTICATION_REQUIRED_MESSAGES[
+                ReauthenticationPurpose.AdminChange
+              ],
+            ),
+          );
+        });
+        expect(server.requestsTo(HTTPMethod.POST, LINK_URL)).toHaveLength(1);
+      },
+    );
   });
 });

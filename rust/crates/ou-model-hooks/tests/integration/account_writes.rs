@@ -798,6 +798,67 @@ async fn an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed
     Ok(())
 }
 
+/// What OneUptime keeps of an account itself is written by nobody else, a master admin whose
+/// session confirmed it's theirs included: when it was deleted (deleting one asks first, and not
+/// while it is in a project), whether its password is its person's own, and the links it was
+/// sent.
+async fn what_oneuptime_keeps_of_an_account_is_written_by_nobody_else(world: &World) -> TestResult {
+    let admin = world.person(true).await?;
+    let person = world.person(false).await?;
+    let later = (Utc::now() + TimeDelta::days(365)).to_rfc3339();
+    let sign_in = [
+        ("isPasswordGenerated", json!(true)),
+        ("passwordSalt", json!("another")),
+        ("resetPasswordToken", json!("a-token")),
+        ("resetPasswordExpires", json!(later)),
+        ("magicLinkToken", json!("a-token")),
+        ("magicLinkExpires", json!(later)),
+    ];
+    let mut kept = vec![
+        ("deletedAt", json!(Utc::now().to_rfc3339())),
+        ("version", json!(7)),
+    ];
+    kept.extend(sign_in.clone());
+    let row = || async {
+        let row: TestResult<Value> = Ok(sqlx::query_scalar(
+            r#"SELECT to_jsonb("User") FROM "User" WHERE "_id" = $1::uuid"#,
+        )
+        .bind(&person.id)
+        .fetch_one(&world.pool)
+        .await?);
+        row
+    };
+    let before = row().await?;
+    for has_confirmed in [false, true] {
+        if has_confirmed {
+            world.confirms(&admin).await?;
+        }
+        for (column, value) in &kept {
+            let edit = json!({ "name": "Renamed", *column: value });
+            let refused = world.change(&admin, &person.id, edit).await?;
+            let words = format!("User is not allowed to update on {column} column of User. No permission allows it: the column is changed by the server, not by a request.");
+            assert_eq!(
+                (refused.status, refused.message()),
+                (StatusCode::BAD_REQUEST, words.as_str()),
+                "{refused:?}"
+            );
+        }
+        for (column, value) in &sign_in {
+            let email = format!("kept-{}@example.com", Uuid::new_v4());
+            let account = json!({ "data": { "email": email, *column: value } });
+            let refused = world.ask(&admin, Method::POST, "user", account).await?;
+            let words = format!("User is not allowed to create on {column} column of User. No permission allows it: the column is set by the server, not by a request.");
+            assert_eq!(
+                (refused.status, refused.message()),
+                (StatusCode::BAD_REQUEST, words.as_str()),
+                "{refused:?}"
+            );
+        }
+    }
+    assert_eq!(row().await?, before);
+    Ok(())
+}
+
 async fn the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(
     world: &World,
 ) -> TestResult {
@@ -1071,6 +1132,7 @@ async fn changes_to_how_people_sign_in_wait_for_a_confirmation_and_end_what_they
     a_master_admins_changes_to_accounts_wait_for_theirs(&world).await?;
     a_switch_sent_as_a_word_guards_accounts_as_true_does(&world).await?;
     an_account_is_deleted_once_it_is_in_no_project_and_its_person_confirmed(&world).await?;
+    what_oneuptime_keeps_of_an_account_is_written_by_nobody_else(&world).await?;
     no_password_or_app_is_added_while_single_sign_on_manages_the_sign_in(&world).await?;
     the_servers_sign_in_settings_wait_for_a_master_admins_confirmation(&world).await?;
     adding_people_without_an_invitation_is_a_confirmed_master_admins_to_turn_on(&world).await

@@ -1655,11 +1655,8 @@ async fn links_and_waiting_address_of(
     Ok(held.bind(parse_id(user)?).fetch_one(pool).await?)
 }
 
-#[tokio::test]
-async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
-{
-    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
-    let h = seed_and_build(&pool, None).await?;
+/// The master admin's session confirmed it's them, just now.
+async fn confirm_master(h: &TestHarness) -> TestResult {
     h.reauthentication
         .set(
             &format!("reauthentication:confirmed:{}", h.master_session_id),
@@ -1667,6 +1664,15 @@ async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postg
             Duration::from_secs(600),
         )
         .await?;
+    Ok(())
+}
+
+#[tokio::test]
+async fn admin_set_password_and_sign_in_clearing_clear_magic_link_token_on_postgres() -> TestResult
+{
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = seed_and_build(&pool, None).await?;
+    confirm_master(&h).await?;
 
     // 1. Seed a live magic link token on TARGET, then run POST /api/user/:id/set-password.
     sqlx::query(
@@ -2271,6 +2277,7 @@ async fn global_config_sso_sql_paths_never_scan_files_or_clobber_users_and_upser
     // 5. POST /api/global-config/saved-sign-in-settings/clear clears the 3 covered people
     //    (OWNER, EDITOR, TARGET) AND explicitly revokes OWNER's concurrent non-SSO session
     //    with SignInSettingsCleared's reason.
+    confirm_master(&h).await?;
     let (st, body) = send_json(
         &h.app,
         Method::POST,

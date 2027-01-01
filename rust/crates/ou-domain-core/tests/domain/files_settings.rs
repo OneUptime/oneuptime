@@ -856,10 +856,10 @@ async fn nobody_is_signed_out_or_cleared_while_sso_is_not_required() -> TestResu
 }
 
 /// Once the server requires SSO, a master admin signs out everybody but
-/// master admins who signed in without it, and clears what everybody but
-/// master admins saved to sign in with: password, authenticator app,
-/// backup codes and security keys. Somebody with nothing saved is left
-/// alone, and so is every master admin.
+/// master admins who signed in without it, and, once they confirmed it's
+/// them, clears what everybody but master admins saved to sign in with:
+/// password, authenticator app, backup codes and security keys. Somebody
+/// with nothing saved is left alone, and so is every master admin.
 #[tokio::test]
 async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_cleared() -> TestResult
 {
@@ -901,7 +901,7 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
     let mut master = user(&fx, MASTER).await?;
     master.password_hash = Some("master-hash".to_string());
     master.sessions_without_sso = 2;
-    fx.store.upsert_user(master.clone()).await?;
+    fx.store.upsert_user(master).await?;
 
     let reply = fx.post(END_SESSIONS).by_master().send().await?;
     reply.assert_ok();
@@ -921,6 +921,24 @@ async fn once_sso_is_required_everybody_but_master_admins_is_signed_out_and_clea
         ]
     );
 
+    // As for one person's settings, it waits until the master admin confirmed it's them.
+    let before = serde_json::to_value(users_by_id(&fx).await?)?;
+    let refused = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
+    refused.assert_error(
+        StatusCode::BAD_REQUEST,
+        "Confirm it's you before you make this change, then try again.",
+    );
+    assert_eq!(
+        (
+            &refused.json["refusalCode"],
+            &refused.json["reauthenticationPurpose"]
+        ),
+        (&json!("reauthentication_required"), &json!("AdminChange"))
+    );
+    assert_eq!(serde_json::to_value(users_by_id(&fx).await?)?, before);
+
+    fx.confirm_master().await?;
+    let master = user(&fx, MASTER).await?;
     let reply = fx.post(CLEAR_SIGN_IN).by_master().send().await?;
     reply.assert_ok();
     assert_eq!(reply.json, json!({ "peopleCleared": 2 }));
