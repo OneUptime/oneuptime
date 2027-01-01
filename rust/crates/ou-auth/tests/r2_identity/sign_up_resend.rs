@@ -607,19 +607,21 @@ async fn a_new_account_verified_since_is_told_so() -> TestResult {
     let link = sent[0].link.as_deref().unwrap_or_default();
     let welcome = link.rsplit('/').next().unwrap_or_default().to_string();
     let verify = json!({ "data": { "token": { "_type": "ObjectID", "value": welcome } } });
-    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
-    assert_eq!(status, StatusCode::OK, "{answer}");
+    // A mail scanner opens the link, and then the person it was sent to.
+    for _ in 0..2 {
+        let (status, _, answer) = app
+            .post("/api/identity/verify-email", verify.clone())
+            .await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
     let later = two_minutes_on(&app, "ada@example.com", &token)?;
     for token in [&token, &later] {
         assert_eq!(resend(&app, token).await?, reply(false, true, 0));
     }
-    // Once consumed by verify-email, the one-time verification token cannot be replayed on resend.
+    // So is the link it was verified with.
     let body = json!({ "data": { "verificationToken": welcome } });
     let (status, _, answer) = app.post(RESEND, body).await?;
-    assert_eq!(
-        (status, answer),
-        (StatusCode::BAD_REQUEST, json!({ "error": INVALID }))
-    );
+    assert_eq!((status, answer), reply(false, true, 0));
     // An account that had signed up is sent its email whether or not its
     // address is verified: that is not what the sign-up asked about.
     let taken = app
