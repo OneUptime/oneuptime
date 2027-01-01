@@ -1,11 +1,13 @@
 import LabelsElement from "Common/UI/Components/Label/Labels";
 import PageComponentProps from "../../PageComponentProps";
+import HTTPErrorResponse from "Common/Types/API/HTTPErrorResponse";
 import URL from "Common/Types/API/URL";
 import SortOrder from "Common/Types/BaseDatabase/SortOrder";
 import { Gray500, Green } from "Common/Types/BrandColors";
 import Color from "Common/Types/Color";
 import { LIMIT_PER_PROJECT } from "Common/Types/Database/LimitMax";
 import OneUptimeDate from "Common/Types/Date";
+import ExceptionCode from "Common/Types/Exception/ExceptionCode";
 import { PromiseVoidFunction } from "Common/Types/FunctionTypes";
 import ObjectID from "Common/Types/ObjectID";
 import Card from "Common/UI/Components/Card/Card";
@@ -98,9 +100,9 @@ const MonitorGroupView: FunctionComponent<
    */
   const [uptimeSummary, setUptimeSummary] =
     useState<MonitorGroupUptimeSummary | null>(null);
-  const [statusTimelines, setStatusTimelines] = useState<
-    Array<MonitorStatusTimeline>
-  >([]);
+  // Null for a reader who may not read them: no uptime is shown to them.
+  const [statusTimelines, setStatusTimelines] =
+    useState<Array<MonitorStatusTimeline> | null>([]);
   // Every status of the project, to name and colour the server's days.
   const [monitorStatuses, setMonitorStatuses] = useState<Array<MonitorStatus>>(
     [],
@@ -151,7 +153,8 @@ const MonitorGroupView: FunctionComponent<
           summary: uptimeSummary,
           precision: UptimePrecision.THREE_DECIMAL,
         })
-      : UptimeUtil.calculateUptimePercentageOfMonitoredTime(
+      : statusTimelines &&
+        UptimeUtil.calculateUptimePercentageOfMonitoredTime(
           statusTimelines,
           UptimePrecision.THREE_DECIMAL,
           downTimeMonitorStatues,
@@ -324,10 +327,10 @@ const MonitorGroupView: FunctionComponent<
    */
   const getUptime: () => Promise<{
     summary: MonitorGroupUptimeSummary | null;
-    timelines: Array<MonitorStatusTimeline>;
+    timelines: Array<MonitorStatusTimeline> | null;
   }> = async (): Promise<{
     summary: MonitorGroupUptimeSummary | null;
-    timelines: Array<MonitorStatusTimeline>;
+    timelines: Array<MonitorStatusTimeline> | null;
   }> => {
     const summary: MonitorGroupUptimeSummary | null =
       await fetchMonitorGroupUptimeSummary({
@@ -343,7 +346,22 @@ const MonitorGroupView: FunctionComponent<
       return { summary: summary, timelines: [] };
     }
 
-    return { summary: null, timelines: (await getStatusTimelines()).data };
+    try {
+      return { summary: null, timelines: (await getStatusTimelines()).data };
+    } catch (err) {
+      /*
+       * The server gives neither the days nor the rows to somebody who may
+       * not read status events: they see the group, without its uptime.
+       */
+      if (
+        err instanceof HTTPErrorResponse &&
+        err.statusCode === ExceptionCode.NotAuthorizedException
+      ) {
+        return { summary: null, timelines: null };
+      }
+
+      throw err;
+    }
   };
 
   /*
@@ -371,7 +389,7 @@ const MonitorGroupView: FunctionComponent<
       .then(
         (uptime: {
           summary: MonitorGroupUptimeSummary | null;
-          timelines: Array<MonitorStatusTimeline>;
+          timelines: Array<MonitorStatusTimeline> | null;
         }) => {
           setUptimeSummary(uptime.summary);
           setStatusTimelines(uptime.timelines);
@@ -389,7 +407,7 @@ const MonitorGroupView: FunctionComponent<
     try {
       const uptime: {
         summary: MonitorGroupUptimeSummary | null;
-        timelines: Array<MonitorStatusTimeline>;
+        timelines: Array<MonitorStatusTimeline> | null;
       } = await getUptime();
 
       const monitorStatuses: ListResult<MonitorStatus> = await ModelAPI.getList(
@@ -668,7 +686,7 @@ const MonitorGroupView: FunctionComponent<
              */
             <MonitorUptimeGraph
               error={error}
-              items={statusTimelines}
+              items={statusTimelines || []}
               labels={getUptimeHistoryLabels(translator)}
               startDate={OneUptimeDate.getSomeDaysAgo(90)}
               endDate={OneUptimeDate.getCurrentDate()}

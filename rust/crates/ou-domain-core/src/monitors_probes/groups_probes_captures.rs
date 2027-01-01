@@ -132,6 +132,13 @@ pub(super) async fn monitor_group_timeline(
             .into_iter()
             .filter(|m| !m.is_archived)
             .collect();
+    // The events are read as OneUptime, so the caller's right to read them is asked here.
+    assert_can_operate_on_table(
+        &MONITOR_STATUS_TIMELINE,
+        &props,
+        DatabaseRequestType::Read,
+        READ_GROUP_HISTORY_REFUSED_MESSAGE,
+    )?;
     let events = status_events(&state, &project_id, &monitors).await?;
     // Every event is served, whatever these two say (Node's `Response.sendJsonArrayResponse`).
     let of_query = |name: &str| qp.get(name).and_then(|number| number.parse::<u64>().ok());

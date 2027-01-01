@@ -3589,6 +3589,52 @@ async fn reading_a_group_or_a_template_takes_its_models_permission() -> TestResu
     Ok(())
 }
 
+/// A group's status events are its monitors' status history: who may read
+/// the group and its monitors, and not that history, is not told them.
+#[tokio::test]
+async fn a_groups_timeline_takes_the_read_of_status_history() -> TestResult {
+    let fx = Fixture::new()?;
+    seed_groups(&fx);
+    let timeline = format!("/api/monitor-group/timeline/{GROUP}");
+    let reads_both = ["ReadMonitorGroup", "ReadProjectMonitor"];
+    fx.make_member(&reads_both);
+    fx.post(&format!("/api/monitor-group/current-status/{GROUP}"))
+        .by_member()
+        .send()
+        .await?
+        .assert_ok();
+    let refused = "You do not have permission to read this monitor group's status history.";
+    fx.post(&timeline)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(StatusCode::UNPROCESSABLE_ENTITY, refused);
+
+    // A team's block on the history holds, whatever else is allowed.
+    fx.make_member_rows(vec![
+        UserPermission::allow("ProjectMember"),
+        UserPermission::block("ReadMonitorStatusTimeline").with_team(OWNERS_TEAM, Some("Ops")),
+    ]);
+    fx.post(&timeline)
+        .by_member()
+        .send()
+        .await?
+        .assert_error(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "You are not authorized to read Monitor Status Event because Read Monitor Status Timeline is in the \"Ops\" team's permission block list.",
+        );
+
+    let [group, monitors] = reads_both;
+    fx.make_member(&[group, monitors, "ReadMonitorStatusTimeline"]);
+    let reply = fx.post(&timeline).by_member().send().await?;
+    reply.assert_ok();
+    assert!(reply.json["data"].is_array());
+    // A key reads what its permissions let it, as before.
+    let reply = fx.post(&timeline).with_viewer_api_key().send().await?;
+    reply.assert_ok();
+    Ok(())
+}
+
 /// A group, a template or a monitor whose labels the caller's grants do not
 /// reach is not found, and a block on a label takes the records carrying it
 /// away; a monitor of the group the caller may not change is not switched.
