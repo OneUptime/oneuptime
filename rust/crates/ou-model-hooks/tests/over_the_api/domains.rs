@@ -10,9 +10,10 @@ use ou_model_hooks::resource_defaults::DOMAIN_VERIFIED_BY_ITS_TXT_RECORD_MESSAGE
 use ou_model_hooks::{DomainTxtRecord, DomainTxtRecords};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, Transaction};
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 /// DNS as a test sets it.
 #[derive(Debug, Default)]
@@ -357,6 +358,77 @@ async fn a_renamed_domain_is_verified_again_under_its_new_name() -> TestResult {
         assert_eq!(status, StatusCode::OK, "{who} {answer}");
         assert_eq!(stored(&server, &id).await?, (ours, false), "{who}");
         assert!(dns.looked_up().is_empty(), "{who}");
+    }
+    Ok(())
+}
+
+/// Commits `first` once somebody waits for the row it holds.
+async fn commit_once_waited_for(pool: &PgPool, first: Transaction<'_, Postgres>) -> TestResult {
+    let is_waited_for = r#"SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+         WHERE "datname" = current_database() AND "wait_event_type" = 'Lock')"#;
+    for _ in 0..250 {
+        if sqlx::query_scalar(is_waited_for).fetch_one(pool).await? {
+            return Ok(first.commit().await?);
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    Err("nobody waited for the row".into())
+}
+
+/// Saving the name a domain has leaves its verification. One that the domain was given under
+/// another name, after the save had read it and before it is written, is not this name's.
+#[tokio::test]
+async fn a_saved_name_does_not_keep_the_verification_of_another_one() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let owners = server.team(&[allow("ProjectOwner", &[])]).await?;
+    let owner = server.member_of(&owners).await?;
+    let id = domain(&server, "globex.io", false).await?;
+    let mut meanwhile = server.pool.begin().await?;
+    sqlx::query(
+        r#"UPDATE "Domain" SET "domain" = 'acme.io', "isVerified" = true WHERE "_id" = $1::uuid"#,
+    )
+    .bind(&id)
+    .execute(&mut *meanwhile)
+    .await?;
+    let (saved, verified) = tokio::join!(
+        change(&server, &owner, &id, json!({ "domain": "globex.io" })),
+        commit_once_waited_for(&server.pool, meanwhile),
+    );
+    verified?;
+    let (status, answer) = saved?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let unproved = ("globex.io".to_string(), false);
+    assert_eq!(stored(&server, &id).await?, unproved);
+    Ok(())
+}
+
+/// A name kept from before names were cleaned is the same one once it is: the domain stays
+/// verified. A save that takes the verification off as well takes it off.
+#[tokio::test]
+async fn a_name_stored_in_capitals_is_cleaned_and_stays_verified() -> TestResult {
+    let Some(server) = Server::start().await? else {
+        return Ok(());
+    };
+    let owners = server.team(&[allow("ProjectOwner", &[])]).await?;
+    let owner = server.member_of(&owners).await?;
+    for written in ["Status.ACME.io", "status.acme.io.", " status.acme.io "] {
+        let id = verified_domain(&server, written).await?;
+        for (data, is_verified) in [
+            (json!({ "domain": "status.acme.io" }), true),
+            (
+                json!({ "domain": "status.acme.io", "isVerified": false }),
+                false,
+            ),
+        ] {
+            let (status, answer) = change(&server, &owner, &id, data).await?;
+            assert_eq!(status, StatusCode::OK, "{written:?} {answer}");
+            let cleaned = ("status.acme.io".to_string(), is_verified);
+            assert_eq!(stored(&server, &id).await?, cleaned, "{written:?}");
+        }
+        let delete = r#"DELETE FROM "Domain" WHERE "_id" = $1::uuid"#;
+        server.run(delete, &[&id]).await?;
     }
     Ok(())
 }

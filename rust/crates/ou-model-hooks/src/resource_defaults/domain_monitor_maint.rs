@@ -88,6 +88,17 @@ pub(super) fn stored_domain(value: &Value) -> Result<String, DbError> {
     Ok(name)
 }
 
+/// SQL that says whether a domain still has the name it was read with in `rows`, which the
+/// database knows as the row is written; none where no row was read.
+fn has_the_name_read(rows: &[PgRow]) -> Option<String> {
+    let names: Vec<String> = rows
+        .iter()
+        .filter_map(|row| row.get("domain")?.as_str())
+        .map(|name| format!("'{}'", name.replace('\'', "''")))
+        .collect();
+    (!names.is_empty()).then(|| format!(r#""domain" IN ({})"#, names.join(", ")))
+}
+
 /// `Domain` hooks (`DomainService.onBeforeCreate`, `onBeforeUpdate`).
 ///
 /// A domain is verified by its name. A verified one offers its project's single sign-on to
@@ -126,7 +137,6 @@ impl DomainHooks {
                 "Project ID is required to verify the domain.".to_string(),
             ));
         }
-        let mut names = Vec::with_capacity(rows.len());
         for row in rows {
             let name = extract_str(row.get("domain"))
                 .ok_or_else(|| DbError::BadData("Domain not found.".to_string()))?;
@@ -134,12 +144,10 @@ impl DomainHooks {
             if row.get("isVerified") != Some(&Value::Bool(true)) {
                 self.require_txt_record(row, &name).await?;
             }
-            names.push(format!("'{}'", name.replace('\'', "''")));
         }
-        // Renamed since it was looked up, a domain is one nobody has proved: the database, which
-        // knows the name as the row is written, marks only those that were looked up.
-        if !names.is_empty() {
-            let is_looked_up = format!(r#""domain" IN ({})"#, names.join(", "));
+        // Renamed since it was looked up, a domain is one nobody has proved: only those that were
+        // looked up are marked.
+        if let Some(is_looked_up) = has_the_name_read(rows) {
             update_by
                 .row_write_sql
                 .insert("isVerified".to_string(), is_looked_up);
@@ -255,6 +263,15 @@ impl ModelHooks for DomainHooks {
                 .insert("isVerified".to_string(), Value::Bool(false));
         } else if is_marked {
             self.require_txt_records(update_by, &rows).await?;
+        } else if !update_by.data.contains_key("isVerified") {
+            // The name it has is saved, and its mark stays. Renamed since it was read, the domain
+            // may have been verified under the other name: that mark is not this name's.
+            if let Some(is_still_named) = has_the_name_read(&rows) {
+                let keeps_its_mark = format!(r#""isVerified" AND {is_still_named}"#);
+                update_by
+                    .row_write_sql
+                    .insert("isVerified".to_string(), keeps_its_mark);
+            }
         }
         Ok(())
     }
