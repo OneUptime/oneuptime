@@ -11,6 +11,9 @@ use serde_json::Value;
 const QUOTED_CHARS: usize = 300;
 /// How much of a long text is read for it: masking may make what comes first shorter.
 const READ_CHARS: usize = 16 * 1024;
+/// How much a record says of one thing, in UTF-16 units: it is a sentence or two, and only longer
+/// where it quotes a text that somebody else writes.
+const SAID_CHARS: usize = 4_000;
 
 pub(crate) fn quoted(value: &Value) -> String {
     quoted_up_to(value, QUOTED_CHARS)
@@ -28,6 +31,13 @@ pub(super) fn quoted_up_to(value: &Value, max: usize) -> String {
         value => redact_json(value).to_string(),
     };
     cut(&on_one_line(&text), max)
+}
+
+/// Why a check failed, as a record says it. A script, a database or a server words that itself, and
+/// may have a token or somebody's address in it.
+pub(crate) fn why_it_failed(cause: &str) -> String {
+    let cause = ou_config::js::utf16_prefix(cause, READ_CHARS);
+    cut(&redact_text(cause), SAID_CHARS)
 }
 
 /// At most `max` UTF-16 units of a text, and a mark when there was more.

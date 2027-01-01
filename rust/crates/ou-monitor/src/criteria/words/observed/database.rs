@@ -146,9 +146,9 @@ pub(super) fn is_online(judged: Judged<'_>) -> EvaluationText {
     }
     // The probe leaves the login out of what it says.
     let cause = judged
-        .text("/databaseMonitorResponse/connectionError")
-        .or_else(|| judged.text("/databaseMonitorResponse/failureCause"))
-        .or_else(|| judged.text("/failureCause"));
+        .cause("/databaseMonitorResponse/connectionError")
+        .or_else(|| judged.cause("/databaseMonitorResponse/failureCause"))
+        .or_else(|| judged.cause("/failureCause"));
     match cause {
         Some(cause) => format!("The database was not reachable: {cause}").into(),
         None => "The database was not reachable.".into(),
@@ -231,7 +231,7 @@ fn unavailable_groups(judged: Judged<'_>) -> impl Iterator<Item = &Value> {
 pub(super) fn collection_error(judged: Judged<'_>) -> EvaluationText {
     let text = |group: &Value, field: &str| {
         let text = group.get(field).and_then(Value::as_str);
-        text.unwrap_or_default().to_string()
+        why_it_failed(text.unwrap_or_default())
     };
     let issues: Vec<String> = unavailable_groups(judged)
         .map(|group| format!("{}: {}", text(group, "group"), text(group, "message")))

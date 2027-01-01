@@ -1418,3 +1418,56 @@ async fn holds_a_request_to_its_projects_secret_as_node_does() -> TestResult {
         .is_err());
     Ok(())
 }
+
+/// A sender that has one secret for a monitor and sends it to another one: whoever may read that
+/// monitor's incidents may not read the project's secrets.
+#[tokio::test]
+async fn a_secret_of_other_monitors_is_kept_out_of_what_a_monitor_is_judged_on() -> TestResult {
+    let Some((_db, pool)) = fresh_pool().await? else {
+        return Ok(());
+    };
+    let now = at("2026-12-13T12:00:00.000Z")?;
+    let fence: Arc<dyn DistributedLock> = Arc::new(LocalCacheBackend::new(100));
+    let secrets = KeySecrets::new(key_secrets().0, None);
+    let gate = SecretGate::new(pool.clone(), secrets, Some(fence));
+    for (is_required, verdict) in [
+        (false, SecretVerdict::NotRequired),
+        (true, SecretVerdict::NotRecognized),
+    ] {
+        let project = seed_project(&pool, is_required).await?;
+        let covered = seed_monitor(&pool, project, INCOMING_REQUEST).await?;
+        let other = seed_monitor(&pool, project, INCOMING_REQUEST).await?;
+        let value = Uuid::new_v4().to_string();
+        let seeded = SeededSecret {
+            project,
+            stored: &value,
+            access: "Specific Monitors",
+            created_at: now,
+        };
+        let secret = seed_secret(&pool, seeded).await?;
+        sqlx::query(
+            r#"INSERT INTO "IncomingRequestSecretMonitor" ("incomingRequestSecretId", "monitorId") VALUES ($1, $2)"#,
+        )
+        .bind(secret)
+        .bind(covered)
+        .execute(&pool)
+        .await?;
+
+        let sent = |token: &str| json!({ "authorization": format!("Bearer {token}"), "a": "b" });
+        let judged = gate
+            .decide_in_worker(project, other, &[], &sent(&value), None, now)
+            .await?;
+        assert_eq!(judged.verdict, verdict);
+        assert_eq!(Value::Object(judged.request_headers), sent("[REDACTED]"));
+        // It was not used: the monitor is none of those it is for.
+        assert_eq!(last_used(&pool, secret).await?, None);
+
+        // A token that is none of the project's secrets is the sender's own, as the docs say.
+        let of_the_sender = sent("the sender's own");
+        let judged = gate
+            .decide_in_worker(project, other, &[], &of_the_sender, None, now)
+            .await?;
+        assert_eq!(Value::Object(judged.request_headers), of_the_sender);
+    }
+    Ok(())
+}

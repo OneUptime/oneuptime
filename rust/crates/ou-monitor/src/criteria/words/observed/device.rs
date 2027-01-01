@@ -79,10 +79,10 @@ fn is_of_the_probe(cause: &str) -> bool {
 /// Whether the device answered its ping or its walk: one without credentials is only pinged.
 fn reachability(judged: Judged<'_>) -> String {
     let is_online = judged.at("/isOnline").and_then(Value::as_bool);
-    match (is_online, judged.text("/failureCause")) {
+    match (is_online, judged.cause("/failureCause")) {
         (None, _) => "Device reachability was not recorded.".to_string(),
         (Some(true), _) => "Device is reachable (answered ping or SNMP).".to_string(),
-        (_, Some(cause)) if is_of_the_probe(cause) => {
+        (_, Some(cause)) if is_of_the_probe(&cause) => {
             format!("Device could not be checked from this probe: {cause}")
         }
         (_, Some(cause)) => format!("Device is unreachable by ping and SNMP: {cause}"),
@@ -97,7 +97,7 @@ fn walk(judged: Judged<'_>) -> String {
     if truthy(judged.at("/snmpResponse/isOnline")) {
         return "SNMP walk succeeded.".to_string();
     }
-    match judged.text("/snmpResponse/failureCause") {
+    match judged.cause("/snmpResponse/failureCause") {
         Some(cause) => format!("SNMP walk failed: {cause}"),
         None => "SNMP walk failed.".to_string(),
     }
@@ -134,10 +134,10 @@ fn ping(judged: Judged<'_>) -> String {
             // Beside a walk, the poll's own cause is about SNMP.
             let was_walked = judged.at("/snmpResponse").is_some();
             let cause = judged
-                .text("/pingResponse/failureCause")
-                .or_else(|| judged.text("/failureCause").filter(|_| !was_walked));
+                .cause("/pingResponse/failureCause")
+                .or_else(|| judged.cause("/failureCause").filter(|_| !was_walked));
             match cause {
-                Some(cause) if is_of_the_probe(cause) => {
+                Some(cause) if is_of_the_probe(&cause) => {
                     format!("The device's ping could not be sent from this probe: {cause}")
                 }
                 Some(cause) => format!("Device did not answer ping (ICMP): {cause}"),
@@ -365,6 +365,7 @@ fn table(judged: Judged<'_>) -> String {
     };
     let name = text_of(table, "name").unwrap_or(key);
     if let Some(cause) = text_of(table, "failureCause") {
+        let cause = why_it_failed(cause);
         return format!("SNMP table {name} could not be walked: {cause}");
     }
     let scope = option(judged, "tableRow");

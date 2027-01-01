@@ -39,6 +39,7 @@ use self::types::{
     why_not_read, NameOfRow, EVERY_ENTITY, EVERY_SERIES_TIMES,
 };
 use self::words::compared::{boolean_found, number_found, Condition, NumberStyle};
+use self::words::quoted::why_it_failed;
 use crate::active_hours::is_criteria_active;
 use crate::anomaly::hour_baseline::BaselineWindow;
 use crate::anomaly::settings::AnomalySettings;
@@ -1046,7 +1047,7 @@ pub fn request_context(
         let value = failed
             .and_then(|failed| failed.get(key))
             .filter(|value| truthy(Some(value)));
-        failure.extend(value.map(|value| detail(label, &js_string(value))));
+        failure.extend(value.map(|value| detail(label, &why_it_failed(&js_string(value)))));
     }
 
     joined([
@@ -1091,7 +1092,7 @@ fn network_device_snapshot(response: &Value) -> Vec<MarkdownText> {
         // The poll's own cause stands on a line of its own.
         let ping_error = text_at(ping, "failureCause")
             .filter(|cause| Some(*cause) != text_at(response, "failureCause"));
-        lines.extend(ping_error.map(|cause| detail("- Ping Error: ", cause)));
+        lines.extend(ping_error.map(|cause| detail("- Ping Error: ", &why_it_failed(cause))));
     }
     if let Some(timed_out) = response.get("isTimeout").and_then(Value::as_bool) {
         let timed_out = if timed_out { "Yes" } else { "No" };
@@ -1241,14 +1242,14 @@ fn rich_non_request_context(
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                details.push(detail("- Connection Error: ", err));
+                details.push(detail("- Connection Error: ", &why_it_failed(err)));
             }
             if let Some(err) = resp_obj
                 .and_then(|o| o.get("queryError"))
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
             {
-                details.push(detail("- Query Error: ", err));
+                details.push(detail("- Query Error: ", &why_it_failed(err)));
             }
             section("**Database Context**\n", &details)
         }
@@ -1377,9 +1378,10 @@ pub fn render_root_cause(
         );
     }
     for cause in failure_cause.filter(|cause| !cause.is_empty()).into_iter() {
+        let cause = why_it_failed(cause);
         rendered = FeedMarkdown::template(
             &["", "\n**Cause**: ", "\n"],
-            &[MarkdownArg::Markdown(&rendered), MarkdownArg::Text(cause)],
+            &[MarkdownArg::Markdown(&rendered), MarkdownArg::Text(&cause)],
         );
     }
     rendered.into_string()

@@ -4,6 +4,7 @@
 use super::snmp_table_rows::table_with_key;
 use super::{extra_check_on, interface_matches_scope, text_of};
 use crate::criteria::text_at;
+use crate::criteria::words::quoted::why_it_failed;
 use serde_json::{Map, Value};
 
 /// How a Node probe says that nobody asks a device for anything over SNMP. It calls the device
@@ -55,7 +56,7 @@ pub(super) fn why_poll_did_not_read(check: &Value, filter: &Map<String, Value>) 
             let table = option("tableKey").and_then(|key| table_with_key(walk, key));
             table.and_then(|table| {
                 let (name, cause) = (text_at(table, "name"), text_at(table, "failureCause")?);
-                let name = name.unwrap_or_default();
+                let (name, cause) = (name.unwrap_or_default(), why_it_failed(cause));
                 Some(format!(
                     "The SNMP table {name} could not be read on this check: {cause}"
                 ))
@@ -82,6 +83,7 @@ fn why_port_was_not_read(walk: &Value, name: Option<&str>) -> Option<String> {
         return None;
     }
     if let Some(cause) = why_ports_were_not_read(walk) {
+        let cause = why_it_failed(cause);
         return Some(format!(
             "The ports of the device could not be read on this check: {cause}"
         ));
