@@ -501,8 +501,9 @@ async fn rows_of(
              {of_projects} AND ($5::text IS NULL OR "regionName" = $5)"#,
         rule.kind
     );
+    // By the ID last: two regions have parts of one name, which would change places at random.
     let mut rows: Vec<PartRow> = sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT {PART_COLUMNS} {from} ORDER BY {} LIMIT $6",
+        r#"SELECT {PART_COLUMNS} {from} ORDER BY {}, "externalId" ASC LIMIT $6"#,
         rule.order
     )))
     .bind(cloud.project_id)

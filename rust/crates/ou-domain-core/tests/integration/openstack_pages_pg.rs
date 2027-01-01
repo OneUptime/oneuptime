@@ -108,6 +108,27 @@ async fn what_may_need_somebody_is_answered_and_nothing_else() -> TestResult {
     Ok(())
 }
 
+/// Two regions have parts of one name. They stand in one order, however their rows are stored.
+#[tokio::test]
+async fn parts_of_one_name_keep_their_places() -> TestResult {
+    let (_db, pool) = or_skip!(fresh_pool().await?);
+    let here = Installation::new(pool).await?;
+    let parts: Value = ["RegionTwo", "RegionThree", "RegionOne"]
+        .iter()
+        .map(|region| {
+            json!({ "kind": "Api", "externalId": format!("{region}/object-store"),
+                    "name": "object-store", "regionName": region, "status": "down" })
+        })
+        .collect();
+    here.add_parts(CLOUD, &parts).await?;
+
+    let answer = here.ask("needs-attention", json!({})).await?;
+    let rows = answer["rows"].as_array().ok_or("no rows")?;
+    let regions: Vec<&Value> = rows.iter().map(|row| &row["regionName"]).collect();
+    assert_eq!(regions, ["RegionOne", "RegionThree", "RegionTwo"]);
+    Ok(())
+}
+
 /// A cloud of more parts than a map can draw: what stands and what fails is read, and the rest is
 /// counted.
 #[tokio::test]
