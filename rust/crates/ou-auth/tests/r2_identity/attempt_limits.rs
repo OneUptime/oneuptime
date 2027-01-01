@@ -3,14 +3,14 @@
 //! per account from a client and per client, before the route reads
 //! anything.
 
-use crate::common::{App, NoFetcher, Refreshed, TestResult, HOST, SECRET};
+use crate::common::{user, App, NoFetcher, Refreshed, TestResult, HOST, SECRET};
 use async_trait::async_trait;
 use axum::body::Body;
 use axum::http::{header, HeaderMap, Method, Request, StatusCode};
 use ou_auth::account_mail::InMemoryAccountMailer;
 use ou_auth::attempt_limits::AttemptLimits;
 use ou_auth::passkeys::InMemoryChallengeStore;
-use ou_auth::router::{build_identity_router, IdentityAppState};
+use ou_auth::router::{build_identity_router, IdentityAppState, IdentityStore};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_security::{
     ClientIpResolver, DistinctRefusal, IdentityBucketConfig, IdentityRateLimit,
@@ -403,8 +403,74 @@ async fn a_body_express_would_refuse_is_not_counted() -> TestResult {
     Ok(())
 }
 
+/// Whatever a body says it is, an attempt counts for the account whose password the route tries:
+/// what the route reads as JSON, the count does not read as a form.
+async fn an_attempt_counts_for_the_account_that_the_route_tries() -> TestResult {
+    let app = counting(limits([(Bucket::Login, 1, 1000)]))?;
+    let login = "/api/identity/login";
+    let client = "192.0.2.7";
+    let right = ["Correct", "Horse", "Battery", "1"].join("-");
+    let types = [
+        "application/json",
+        "application/json; charset=utf-8",
+        "Application/JSON;charset=utf-8",
+        "application/vnd.api+json",
+        "application/json+x",
+        "application/x-www-form-urlencoded+json",
+        "application/x-www-form-urlencoded+json; charset=utf-8",
+    ];
+    for (number, content_type) in types.into_iter().enumerate() {
+        let tried = format!("ada{number}@example.com");
+        app.store.upsert_user(user(&tried, &right)?).await?;
+        let wrong = |named: &str| {
+            let body = json!({
+                "email": tried, "password": "Wrong-Horse-1", "note": format!("&email={named}&"),
+            });
+            serde_json::to_vec(&body)
+        };
+        let answer = attempt_with(&app, login, client, content_type, wrong("bob@x.example")?);
+        let (status, _, body) = answer.await?;
+        let body = String::from_utf8(body)?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{content_type}: {body}");
+        assert!(body.contains("password"), "{content_type}: {body}");
+        let answer = attempt_with(&app, login, client, content_type, wrong("cy@x.example")?);
+        let answer = answer.await?;
+        assert!(
+            is_over_limit(&answer, Bucket::Login)?,
+            "{content_type}: {answer:?}"
+        );
+    }
+    Ok(())
+}
+
+/// However its address is typed, an account has one count: whatever blank the route cuts off, the
+/// count does too.
+async fn an_account_has_one_count_however_its_address_is_typed() -> TestResult {
+    let app = counting(limits([(Bucket::Login, 2, 1000)]))?;
+    let (login, client) = ("/api/identity/login", "192.0.2.7");
+    let right = ["Correct", "Horse", "Battery", "1"].join("-");
+    for (number, blank) in [" ", "\t", "\u{a0}", "\u{85}"].into_iter().enumerate() {
+        let address = format!("ada{number}@example.com");
+        app.store.upsert_user(user(&address, &right)?).await?;
+        let typed = format!("{blank}{address}{blank}");
+        let tries = |email: &str, password: &str| json!({ "email": email, "password": password });
+        let (status, ..) = attempt(&app, login, client, tries(&typed, &right)).await?;
+        assert_eq!(status, StatusCode::OK, "{typed:?}");
+        let (status, ..) = attempt(&app, login, client, tries(&address, "Wrong-Horse-1")).await?;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{typed:?}");
+        let answer = attempt(&app, login, client, tries(&typed, "Wrong-Horse-2")).await?;
+        assert!(
+            is_over_limit(&answer, Bucket::Login)?,
+            "{typed:?}: {answer:?}"
+        );
+    }
+    Ok(())
+}
+
 ou_auth::twin_tests!(
     each_credential_route_counts_its_attempts_in_nodes_bucket,
+    an_attempt_counts_for_the_account_that_the_route_tries,
+    an_account_has_one_count_however_its_address_is_typed,
     an_account_is_counted_from_each_client_and_a_client_across_accounts,
     every_attempt_is_refused_while_the_count_cannot_be_kept,
     a_body_express_would_refuse_is_not_counted,

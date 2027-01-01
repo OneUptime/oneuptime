@@ -378,6 +378,8 @@ fn a_resource_is_counted_under_its_hyphenated_id_alone() {
 /// Node trims with JavaScript's `trim()`, lowercases with `toLowerCase()` and cuts
 /// a key segment at 64 UTF-16 code units. These are the keys Node gives (checked
 /// against Node itself); the counters are shared, so Rust must give the same ones.
+/// Only an address is trimmed as Rust's sign-in trims it: another key would be another
+/// count of tries at the same account.
 #[test]
 fn rate_limit_keys_are_spelled_as_node_spells_them() {
     let account = |email: &str| {
@@ -385,11 +387,9 @@ fn rate_limit_keys_are_spelled_as_node_spells_them() {
     };
     // The Kelvin sign lowercases to "k".
     assert_eq!(account("\u{212A}ATE@Example.com"), "kate@example.com");
-    // trim() takes off the byte-order mark but not U+0085.
-    assert_eq!(
-        account("\u{FEFF} kate@example.com \u{85}"),
-        "kate@example.com__"
-    );
+    // Rust takes U+0085 off but not the byte-order mark; JavaScript the other way round.
+    assert_eq!(account(" kate@example.com \u{85}"), "kate@example.com");
+    assert_eq!(account("\u{FEFF}kate@example.com"), "_kate@example.com");
     // "İ" lowercases to "i" and a combining dot.
     assert_eq!(account("\u{130}@x.io"), "i_@x.io");
     // An emoji is two code units: two "_", and the cut falls after 32 of them.

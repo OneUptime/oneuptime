@@ -22,13 +22,17 @@ impl From<String> for PathId {
 /// What Express's body parsers leave on `req.body`: a posted form's fields
 /// as text (a field sent more than once as a list, as the `qs` parser lists
 /// it), a JSON body as it is, and no fields (`{}`) for anything else.
+///
+/// A body is JSON here whenever the routes that take JSON read it as such, one of
+/// `application/vnd.api+json` included: an attempt is counted for the account its route tries.
 pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, AuthError> {
     let content_type = headers
         .get(http::header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if content_type.starts_with("application/x-www-form-urlencoded") {
+    let media_type = content_type.split(';').next().unwrap_or_default().trim();
+    if media_type == "application/x-www-form-urlencoded" {
         let mut fields = serde_json::Map::new();
         for (name, value) in url::form_urlencoded::parse(body) {
             let value = Value::String(value.into_owned());
@@ -44,11 +48,22 @@ pub(crate) fn posted_fields(headers: &HeaderMap, body: &[u8]) -> Result<Value, A
         }
         return Ok(Value::Object(fields));
     }
-    if content_type.starts_with("application/json") {
+    if is_json(media_type) {
         return serde_json::from_slice(body)
             .map_err(|_| AuthError::BadData(BodyRefusal::NotJson.to_string()));
     }
     Ok(Value::Object(serde_json::Map::new()))
+}
+
+/// Whether axum's `Json` reads a body of `media_type`, in small letters and without parameters: one
+/// that has `json` on either side of its last `+`, or no `+`.
+fn is_json(media_type: &str) -> bool {
+    media_type
+        .strip_prefix("application/")
+        .is_some_and(|subtype| {
+            let (name, suffix) = subtype.rsplit_once('+').unwrap_or((subtype, ""));
+            name == "json" || suffix == "json"
+        })
 }
 
 pub(super) fn payload_data(body: &Value) -> &Value {
