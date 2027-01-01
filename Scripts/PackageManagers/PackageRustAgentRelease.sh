@@ -368,6 +368,8 @@ rpm_arch_for() {
 	esac
 }
 
+# In rpm's format 4, which every supported distribution's rpm was made for:
+# rpm 6 (Ubuntu 26.04, where releases are built) writes its own 6 otherwise.
 build_rpm() {
 	local arch="$1" binary="$2" dest="$3"
 	local rpm_arch
@@ -383,6 +385,7 @@ build_rpm() {
 
 	local spec="$topdir/SPECS/$PACKAGE.spec"
 	cat >"$spec" <<EOF
+%define _rpmformat 4
 %define debug_package %{nil}
 %define __strip /bin/true
 %define __os_install_post %{nil}

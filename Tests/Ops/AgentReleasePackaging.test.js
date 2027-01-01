@@ -824,6 +824,8 @@ describe(`${SCRIPTS}/PackageRustAgentRelease.sh end-to-end packaging and determi
       expect(spec).toContain("%define clamp_mtime_to_source_date_epoch 1");
       expect(spec).toContain("%define use_source_date_epoch_as_buildtime 1");
       expect(spec).toContain("%define _binary_payload w9.gzdio");
+      // Not rpm 6's own format, for the rpm of RHEL 8 and 9.
+      expect(spec).toContain("%define _rpmformat 4");
       expect(spec).toContain("/usr/bin/oneuptime-infrastructure-agent");
       expect(spec).toContain("/usr/bin/oneuptime-agent");
       expect(spec).not.toContain("git");
