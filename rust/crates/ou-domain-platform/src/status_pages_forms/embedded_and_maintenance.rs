@@ -15,6 +15,7 @@ use axum::Json;
 use chrono::{DateTime, Utc};
 use ou_base_api::extract_cookie_value;
 use ou_crypto::{timing_safe_equal, verify_hs256_jwt};
+use ou_http_kit::request_host::request_host;
 use ou_security::{FormRateLimit, FormRateLimitBucket, RateLimitDecision, SameOriginRequest};
 use serde_json::{json, Map, Value};
 use std::sync::Arc;
@@ -50,9 +51,11 @@ pub(super) async fn status_page_list_forms(
     headers: RequestHeaders,
     Path(status_page_id): Path<String>,
 ) -> Result<Response, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     let no_form = FormRateLimit::resolve_form_key(None);
     enforce_form_rate_limit(&state, &headers, FormRateLimitBucket::Read, &no_form).await?;
     let page = resolve_visitor_readable_status_page(&state, &headers, &status_page_id).await?;
+    guard_from_other_status_pages(&state, &headers, Some(&page.id)).await?;
     let reader = signed_in_status_page_reader(&state, &headers, &page.id).await?;
     let reader = parse_follow_up_email(reader.as_deref());
     let mut forms = Vec::new();
@@ -132,6 +135,7 @@ pub(super) async fn resolve_embedded_form(
     wanted: FormUse,
 ) -> Result<EmbeddedForm, PlatformError> {
     let page = resolve_visitor_readable_status_page(state, headers, status_page_id).await?;
+    guard_from_other_status_pages(state, headers, Some(&page.id)).await?;
     let reader = signed_in_status_page_reader(state, headers, &page.id).await?;
     let attached = page
         .embedded_form_ids
@@ -158,6 +162,41 @@ pub(super) async fn resolve_embedded_form(
         status_page_id: page.id,
         reader,
     })
+}
+
+/// A form shown on a status page answers only that page's script: of the page at the
+/// installation's own address, or on the domain the request itself was sent to. Whose domain that
+/// is, [`guard_from_other_status_pages`] asks once the page is read.
+fn guard_embedded_form_same_origin(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+) -> Result<(), PlatformError> {
+    if guard_form_same_origin(state, headers, None).is_ok() {
+        return Ok(());
+    }
+    guard_form_same_origin(state, headers, Some(&extract_host_without_port(headers)))
+}
+
+/// Refuses what was sent to the domain of a status page that is not `own`. Its script, which its own
+/// project writes, is another website's to the forms of every other page, and to a form's own link.
+/// At the installation's own address no page's script is served.
+async fn guard_from_other_status_pages(
+    state: &PlatformDomainState,
+    headers: &HeaderMap,
+    own: Option<&str>,
+) -> Result<(), PlatformError> {
+    let host =
+        request_host(headers).filter(|host| !is_primary_status_page_host(host, &state.config.host));
+    let shown_there = match host {
+        Some(host) => state.store.find_status_page(&host).await?,
+        None => None,
+    };
+    if shown_there.is_some_and(|page| !own.is_some_and(|own| own.eq_ignore_ascii_case(&page.id))) {
+        return Err(PlatformError::Forbidden(
+            "This form can only be used from its own page.".to_string(),
+        ));
+    }
+    Ok(())
 }
 
 /// Counts a request to a status page's form under that form, as on the form's own page
@@ -187,6 +226,7 @@ pub(super) async fn status_page_get_form(
     headers: RequestHeaders,
     Path((status_page_id, form_id)): Path<(String, String)>,
 ) -> Result<Response, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
     let embedded = resolve_embedded_form(
         &state,
@@ -207,6 +247,7 @@ pub(super) async fn status_page_submit_form(
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
     let embedded = resolve_embedded_form(
@@ -226,6 +267,7 @@ pub(super) async fn status_page_form_follow_up(
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Read, &form_id).await?;
     let embedded = resolve_embedded_form(
@@ -245,6 +287,7 @@ pub(super) async fn status_page_form_follow_up_reply(
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
     let embedded = resolve_embedded_form(
@@ -264,6 +307,7 @@ pub(super) async fn status_page_form_follow_up_people(
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
     let embedded = resolve_embedded_form(
@@ -284,6 +328,7 @@ pub(super) async fn status_page_form_follow_up_stop(
     Path((status_page_id, form_id)): Path<(String, String)>,
     body: Bytes,
 ) -> Result<Json<Value>, PlatformError> {
+    guard_embedded_form_same_origin(&state, &headers)?;
     let payload = embedded_form_payload(&headers, &body)?;
     limit_embedded_form(&state, &headers, FormRateLimitBucket::Submit, &form_id).await?;
     let embedded = resolve_embedded_form(
@@ -469,6 +514,7 @@ pub(super) async fn resolve_public_form(
     headers: &RequestHeaders,
     wanted: FormUse,
 ) -> Result<FormRecord, PlatformError> {
+    guard_from_other_status_pages(state, headers, None).await?;
     let found = state.store.find_form_by_share_key(share_key).await?;
     open_form(state, found, headers, wanted)
 }

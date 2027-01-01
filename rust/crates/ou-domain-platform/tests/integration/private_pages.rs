@@ -981,6 +981,225 @@ async fn requests_to_a_pages_form_are_counted_under_the_form() -> TestResult {
     Ok(())
 }
 
+/// What a page's visitor asks of its forms: for all of them, and everything there is to ask of one.
+fn page_form_requests(page: &str, form: &str) -> Vec<(Method, String)> {
+    let forms = format!("/api/status-page/forms/{page}");
+    let one = format!("{forms}/{form}");
+    let mut requests = vec![(Method::GET, forms), (Method::GET, one.clone())];
+    for part in [
+        "submit",
+        "follow-up",
+        "follow-up/reply",
+        "follow-up/people",
+        "follow-up/stop",
+    ] {
+        requests.push((Method::POST, format!("{one}/{part}")));
+    }
+    requests
+}
+
+/// A form shown on a status page answers that page's own script and no other website's, as on
+/// the form's own link, and refuses the others before a rate limit counts them.
+#[tokio::test]
+async fn a_pages_forms_answer_no_other_website() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, form_id, page) = (id(), id(), id());
+    platform.store.seed_form(form(&form_id, &project)).await?;
+    platform
+        .store
+        .seed_status_page(StatusPageRecord {
+            embedded_form_ids: vec![form_id.clone()],
+            ..status_page(&page, &project, true)
+        })
+        .await?;
+    let own = ("host", "status.acme.test");
+    let ask = async |method: &Method, uri: &str, from: &str, headers: &[(&str, &str)]| {
+        let mut sent = headers.to_vec();
+        sent.extend([
+            ("content-type", "application/json"),
+            ("x-forwarded-for", from),
+        ]);
+        let body = (*method == Method::POST).then(|| b"{}".to_vec());
+        send(&platform.router, method.clone(), uri, &sent, body).await
+    };
+    // One visitor after another, so that the form takes each of their requests.
+    let mut visitors = (1..=254).map(|visitor| format!("192.0.2.{visitor}"));
+    for (method, uri) in page_form_requests(&page, &form_id) {
+        for foreign in [
+            ("origin", "https://elsewhere.test"),
+            ("origin", "null"),
+            ("sec-fetch-site", "cross-site"),
+            ("sec-fetch-site", "same-site"),
+        ] {
+            let refused = ask(&method, &uri, ELSEWHERE, &[own, foreign]).await?;
+            assert_eq!(
+                (refused.status, message(&refused)?.as_str()),
+                (
+                    StatusCode::FORBIDDEN,
+                    "This form can only be used from its own page."
+                ),
+                "{method} {uri} {foreign:?}"
+            );
+        }
+        // The page on a domain of its own, and its preview at the installation's address, also
+        // behind a proxy that names the server and not the address; and who is no browser.
+        for from_the_page in [
+            &[
+                own,
+                ("origin", "https://status.acme.test"),
+                ("sec-fetch-site", "same-origin"),
+            ][..],
+            &[
+                ("host", "oneuptime.com"),
+                ("origin", "https://oneuptime.com"),
+            ][..],
+            &[("host", "app"), ("origin", "https://oneuptime.com")][..],
+            &[own][..],
+            &[][..],
+        ] {
+            let visitor = visitors.next().ok_or("no visitor is left")?;
+            let answer = ask(&method, &uri, &visitor, from_the_page).await?;
+            let refused = [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS];
+            assert!(
+                !refused.contains(&answer.status),
+                "{method} {uri} {from_the_page:?}: {} {}",
+                answer.status,
+                answer.text()?
+            );
+            assert!(
+                method == Method::POST || answer.status == StatusCode::OK,
+                "{uri} {from_the_page:?}: {}",
+                answer.text()?
+            );
+        }
+    }
+    let submit = format!("/api/status-page/forms/{page}/{form_id}/submit");
+    for _ in 0..200 {
+        let refused = ask(
+            &Method::POST,
+            &submit,
+            ELSEWHERE,
+            &[own, ("sec-fetch-site", "cross-site")],
+        )
+        .await?;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+    }
+    let counted = ask(&Method::POST, &submit, ELSEWHERE, &[own]).await?;
+    assert_ne!(counted.status, StatusCode::TOO_MANY_REQUESTS);
+    Ok(())
+}
+
+/// Another status page is another website too. Opened on its own domain by somebody in the one
+/// network that Acme's page is for, its script reads none of that page's forms, and sends none, nor
+/// does it read one by the form's own link. Each page that a form is on still shows it on its own
+/// domain, and in its preview at the installation's address.
+#[tokio::test]
+async fn a_pages_forms_answer_no_other_status_page() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (acme, form_id) = (id(), id());
+    let on_its_pages = form(&form_id, &acme);
+    let link = format!("/api/form/public/{}", on_its_pages.share_key);
+    platform.store.seed_form(on_its_pages).await?;
+    // A page of `project` for one network, with `forms`: the domain that it is on.
+    let put_up = async |page: &str, project: &str, forms: &[&str]| -> TestResult<String> {
+        let page = StatusPageRecord {
+            embedded_form_ids: forms.iter().map(ToString::to_string).collect(),
+            ip_allowlist: vec!["192.0.2.0/24".to_string()],
+            ..status_page(page, project, true)
+        };
+        let domain = page.domains[0].full_domain.clone();
+        platform.store.seed_status_page(page).await?;
+        Ok(domain)
+    };
+    let (page, second_page, rivals_page) = (id(), id(), id());
+    let own = put_up(&page, &acme, &[&form_id]).await?;
+    let seconds = put_up(&second_page, &acme, &[&form_id]).await?;
+    let rivals = put_up(&rivals_page, &id(), &[]).await?;
+    let shown_there = platform.store.find_status_page(&rivals).await?;
+    assert_eq!(shown_there.map(|page| page.id), Some(rivals_page));
+    // A page shows at no address of the installation's, also where somebody gave it that one.
+    let mut at_our_address = status_page(&id(), &id(), true);
+    at_our_address.domains[0].full_domain = "oneuptime.com".to_string();
+    platform.store.seed_status_page(at_our_address).await?;
+    assert!(platform
+        .store
+        .find_status_page("oneuptime.com")
+        .await?
+        .is_some());
+
+    // As a browser asks on a website at `host`, for one visitor of that network after another, so
+    // that the form takes each of their requests. An old browser does not say who asks in a GET.
+    let mut visitors = (1..=254).map(|visitor| format!("192.0.2.{visitor}"));
+    let mut ask = async |method: &Method, uri: &str, host: &str, is_old: bool| {
+        let visitor = visitors.next().ok_or("no visitor is left")?;
+        let origin = format!("https://{host}");
+        let mut sent = vec![
+            ("host", host),
+            ("content-type", "application/json"),
+            ("x-forwarded-for", visitor.as_str()),
+            ("x-oneuptime-form", "1"),
+        ];
+        if !is_old {
+            sent.push(("sec-fetch-site", "same-origin"));
+        }
+        let mut answers = None;
+        if *method == Method::POST {
+            sent.push(("origin", origin.as_str()));
+            answers = Some(br#"{"data":{"answers":{}}}"#.to_vec());
+        }
+        send(&platform.router, method.clone(), uri, &sent, answers).await
+    };
+    let written_otherwise = format!("{rivals}.:8443");
+    let by_its_link = ["", "/sign-in-state", "/follow-up/mine"];
+    let by_its_link = by_its_link.map(|part| (Method::GET, format!("{link}{part}")));
+    let on_the_page = page_form_requests(&page, &form_id);
+    for (method, uri) in on_the_page.into_iter().chain(by_its_link) {
+        for (host, is_old) in [
+            (&rivals, false),
+            (&rivals, true),
+            (&written_otherwise, false),
+        ] {
+            let refused = ask(&method, &uri, host, is_old).await?;
+            assert_eq!(
+                (refused.status, message(&refused)?.as_str()),
+                (
+                    StatusCode::FORBIDDEN,
+                    "This form can only be used from its own page."
+                ),
+                "{method} {uri} on {host}"
+            );
+        }
+    }
+    for (page, host) in [
+        (&page, own.as_str()),
+        (&second_page, seconds.as_str()),
+        (&page, "oneuptime.com"),
+        (&second_page, "oneuptime.com"),
+    ] {
+        for (method, uri) in page_form_requests(page, &form_id) {
+            let answer = ask(&method, &uri, host, false).await?;
+            let refused = [StatusCode::FORBIDDEN, StatusCode::TOO_MANY_REQUESTS];
+            assert!(
+                !refused.contains(&answer.status)
+                    && (method == Method::POST || answer.status == StatusCode::OK),
+                "{method} {uri} on {host}: {} {}",
+                answer.status,
+                answer.text()?
+            );
+        }
+    }
+    let by_its_link = ask(&Method::GET, &link, "oneuptime.com", false).await?;
+    assert_eq!(
+        by_its_link.status,
+        StatusCode::OK,
+        "{}",
+        by_its_link.text()?
+    );
+    Ok(())
+}
+
 /// A dashboard whose name and description nobody should learn who may not view it.
 async fn seed_dashboard(platform: &Platform, project: &str, changes: Value) -> TestResult<String> {
     let dashboard = id();
