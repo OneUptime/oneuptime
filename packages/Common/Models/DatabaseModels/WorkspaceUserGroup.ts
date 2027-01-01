@@ -5,8 +5,10 @@ import BaseModel from "./DatabaseBaseModel/DatabaseBaseModel";
 import Route from "../../Types/API/Route";
 import { PlanType } from "../../Types/Billing/SubscriptionPlan";
 import ColumnAccessControl from "../../Types/Database/AccessControl/ColumnAccessControl";
+import OwnedThrough from "../../Types/Database/AccessControl/OwnedThrough";
 import TableAccessControl from "../../Types/Database/AccessControl/TableAccessControl";
 import TableBillingAccessControl from "../../Types/Database/AccessControl/TableBillingAccessControl";
+import CanAccessIfCanReadOn from "../../Types/Database/CanAccessIfCanReadOn";
 import CrudApiEndpoint from "../../Types/Database/CrudApiEndpoint";
 import EnableDocumentation from "../../Types/Database/EnableDocumentation";
 import TableColumn from "../../Types/Database/TableColumn";
@@ -29,11 +31,15 @@ import WorkspaceType from "../../Types/Workspace/WorkspaceType";
  *
  * Whoever may edit an on-call schedule may link a group to it: the group
  * then holds whoever that schedule puts on call, as its page shows them.
+ * A role limited to labels, or to owned records, reaches a group through
+ * the schedules it follows, as an announcement through its status pages.
  * The sync columns are the server's own: what the last sync came to, when
  * it last matched, and when OneUptime looks again.
  */
 @EnableDocumentation()
 @TenantColumn("projectId")
+@CanAccessIfCanReadOn("onCallDutyPolicySchedules")
+@OwnedThrough("onCallDutyPolicySchedules", OnCallDutyPolicySchedule)
 @TableAccessControl({
   create: [
     Permission.ProjectOwner,

@@ -566,6 +566,12 @@ pub const OWNED_THROUGH: &[OwnedThrough] = &[
         "OnCallDutyPolicySchedule"
     ),
     declared!(
+        "WorkspaceUserGroup",
+        "onCallDutyPolicySchedules",
+        "OnCallDutyPolicySchedule"
+    )
+    .naming_a_list(),
+    declared!(
         "OnCallDutyPolicyFeed",
         "onCallDutyPolicyId",
         "OnCallDutyPolicy"

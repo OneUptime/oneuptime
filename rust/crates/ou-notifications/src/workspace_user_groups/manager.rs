@@ -6,14 +6,18 @@
 //!
 //! Everything a person asks is read and written with their own permissions
 //! in their own project: a schedule they may not read, or a group, is
-//! answered like one that is not there. What OneUptime reads to draw it -
-//! names of the people on call, the workspace - it reads itself, once the
-//! person may read the group.
+//! answered like one that is not there, and a group that follows only
+//! schedules they may not change is left as it is, here and in the
+//! workspace. What OneUptime reads to draw it - names of the people on
+//! call, the workspace - it reads itself, once the person may read the
+//! group.
 
 use std::cmp::Ordering;
 use std::fmt;
 
-use ou_db_pg::{find_table, relation_id, DbError, DeleteBy, InteractionProps, PgRow};
+use ou_db_pg::{
+    find_table, relation_id, DbError, DeleteBy, InteractionProps, ListChange, ListChanges, PgRow,
+};
 use ou_wire::ExceptionCode;
 use serde::Serialize;
 use serde_json::{json, Map, Value};
@@ -41,6 +45,10 @@ pub const NOT_FOUND_SCHEDULE_MESSAGE: &str =
 /// there (`NOT_FOUND_GROUP_MESSAGE`).
 pub const NOT_FOUND_GROUP_MESSAGE: &str =
     "This user group was not found in this project, or you do not have access to it.";
+
+/// What a person is told for a group that follows only schedules their role to change them does
+/// not reach: another team's.
+const GROUP_OF_OTHERS_MESSAGE: &str = "This user group follows on-call schedules that you do not have permission to change. Ask a project admin to make this change.";
 
 /// The most records of a project read for one answer (`LIMIT_PER_PROJECT`).
 const LIMIT_PER_PROJECT: u32 = 10_000;
@@ -89,6 +97,10 @@ impl From<DbError> for ManagerError {
     fn from(err: DbError) -> Self {
         Self::Db(err)
     }
+}
+
+fn group_of_others() -> ManagerError {
+    DbError::NotAuthorized(GROUP_OF_OTHERS_MESSAGE.to_string()).into()
 }
 
 fn bad_data(message: impl Into<String>) -> ManagerError {
@@ -637,6 +649,30 @@ impl<'a> WorkspaceUserGroupManager<'a> {
             .readable_schedule(schedule_id, project_id, props)
             .await?;
         let project_auth = self.connection(project_id, workspace).await?;
+        let Some(table) = find_table(WORKSPACE_USER_GROUP_TABLE) else {
+            return Err(ManagerError::NotFound(NOT_FOUND_GROUP_MESSAGE.to_string()));
+        };
+        let mut new_group = PgRow::new();
+        new_group.insert("projectId".into(), json!(project_id.to_string()));
+        new_group.insert("workspaceType".into(), json!(workspace.as_str()));
+        new_group.insert(
+            "onCallDutyPolicySchedules".into(),
+            json!([schedule_id.to_string()]),
+        );
+        // Before the workspace is asked for anything: whether the person may change the group they
+        // picked or, where it follows no schedule yet, add one that follows this schedule. A tag
+        // found by the name they typed is asked about as its record is written.
+        let picked_id = request.workspace_group_id.as_deref().unwrap_or_default();
+        let followed = self.followed_group(project_id, workspace, picked_id);
+        match followed.await? {
+            Some(group) => self.assert_may_change(group, props).await?,
+            None => {
+                let service = self.engine.service();
+                service
+                    .check_caller_may_create(table, new_group.clone(), props)
+                    .await?;
+            }
+        }
         let picked = match workspace {
             GroupWorkspace::Slack => {
                 self.pick_slack_group(project_id, request, &project_auth)
@@ -648,44 +684,22 @@ impl<'a> WorkspaceUserGroupManager<'a> {
             }
         };
 
-        let existing: Option<Uuid> = sqlx::query_scalar(
-            r#"SELECT "_id" FROM "WorkspaceUserGroup"
-               WHERE "projectId" = $1 AND "workspaceType" = $2 AND "workspaceGroupId" = $3
-                 AND "deletedAt" IS NULL
-               ORDER BY "createdAt" DESC
-               LIMIT 1"#,
-        )
-        .bind(project_id)
-        .bind(workspace.as_str())
-        .bind(&picked.workspace_group_id)
-        .fetch_optional(self.engine.pool())
-        .await
-        .map_err(|err| DbError::Database(err.to_string()))?;
-        let Some(table) = find_table(WORKSPACE_USER_GROUP_TABLE) else {
-            return Err(ManagerError::NotFound(NOT_FOUND_GROUP_MESSAGE.to_string()));
-        };
-
+        let existing = self
+            .followed_group(project_id, workspace, &picked.workspace_group_id)
+            .await?;
         let group_id = match existing {
             Some(existing) => {
-                let mut schedule_ids = self.schedule_ids(existing).await?;
-                if !schedule_ids.contains(&schedule_id) {
-                    schedule_ids.push(schedule_id);
-                    let mut data = PgRow::new();
-                    data.insert(
-                        "onCallDutyPolicySchedules".into(),
-                        json!(schedule_ids.iter().map(Uuid::to_string).collect::<Vec<_>>()),
-                    );
-                    self.engine
-                        .service()
-                        .update_one_by_id(table, existing, data, None, props)
-                        .await?;
+                if !self.schedule_ids(existing).await?.contains(&schedule_id) {
+                    let follows = ListChange {
+                        add: vec![schedule_id],
+                        ..ListChange::default()
+                    };
+                    self.change_schedules(existing, follows, props).await?;
                 }
                 existing
             }
             None => {
-                let mut data = PgRow::new();
-                data.insert("projectId".into(), json!(project_id.to_string()));
-                data.insert("workspaceType".into(), json!(workspace.as_str()));
+                let mut data = new_group;
                 data.insert("workspaceGroupId".into(), json!(picked.workspace_group_id));
                 if let Some(team_id) = &picked.workspace_team_id {
                     data.insert("workspaceTeamId".into(), json!(team_id));
@@ -694,10 +708,6 @@ impl<'a> WorkspaceUserGroupManager<'a> {
                 if let Some(handle) = &picked.handle {
                     data.insert("handle".into(), json!(handle));
                 }
-                data.insert(
-                    "onCallDutyPolicySchedules".into(),
-                    json!([schedule_id.to_string()]),
-                );
                 let created = self
                     .engine
                     .service()
@@ -714,6 +724,84 @@ impl<'a> WorkspaceUserGroupManager<'a> {
             .ok_or_else(|| ManagerError::NotFound(NOT_FOUND_GROUP_MESSAGE.to_string()))
     }
 
+    /// The record of a group of the workspace that follows schedules already, if it has one.
+    async fn followed_group(
+        &self,
+        project_id: Uuid,
+        workspace: GroupWorkspace,
+        workspace_group_id: &str,
+    ) -> Result<Option<Uuid>, ManagerError> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT "_id" FROM "WorkspaceUserGroup"
+               WHERE "projectId" = $1 AND "workspaceType" = $2 AND "workspaceGroupId" = $3
+                 AND "deletedAt" IS NULL
+               ORDER BY "createdAt" DESC
+               LIMIT 1"#,
+        )
+        .bind(project_id)
+        .bind(workspace.as_str())
+        .bind(workspace_group_id)
+        .fetch_optional(self.engine.pool())
+        .await
+        .map_err(|err| DbError::Database(err.to_string()))?)
+    }
+
+    /// Whether the person may change the record `id`: a role limited to labels, or to what they
+    /// own, reaches a group through the schedules it follows.
+    async fn may_change(
+        &self,
+        table_name: &str,
+        id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<bool, ManagerError> {
+        let Some(table) = find_table(table_name) else {
+            return Ok(false);
+        };
+        let found = self
+            .engine
+            .service()
+            .find_one_updatable_by_id(table, id, &Map::new(), props)
+            .await?;
+        Ok(found.is_some())
+    }
+
+    async fn assert_may_change(
+        &self,
+        group_id: Uuid,
+        props: &InteractionProps,
+    ) -> Result<(), ManagerError> {
+        if !self
+            .may_change(WORKSPACE_USER_GROUP_TABLE, group_id, props)
+            .await?
+        {
+            return Err(group_of_others());
+        }
+        Ok(())
+    }
+
+    /// Writes which schedules a group follows, by the one it starts or stops following: what it
+    /// follows besides, and everything else of it, stays. A write that reaches no group is
+    /// refused.
+    async fn change_schedules(
+        &self,
+        group_id: Uuid,
+        change: ListChange,
+        props: &InteractionProps,
+    ) -> Result<(), ManagerError> {
+        let Some(table) = find_table(WORKSPACE_USER_GROUP_TABLE) else {
+            return Err(ManagerError::NotFound(NOT_FOUND_GROUP_MESSAGE.to_string()));
+        };
+        let changes = ListChanges::from([("onCallDutyPolicySchedules".to_string(), change)]);
+        let service = self.engine.service();
+        let written = service
+            .update_one_by_id(table, group_id, PgRow::new(), Some(changes), props)
+            .await?;
+        if written == 0 {
+            return Err(group_of_others());
+        }
+        Ok(())
+    }
+
     /// A group stops following a schedule (`disconnect`). One that follows
     /// no other is no longer kept in step: OneUptime forgets it, and leaves
     /// it in the workspace as it is.
@@ -726,35 +814,38 @@ impl<'a> WorkspaceUserGroupManager<'a> {
     ) -> Result<(), ManagerError> {
         self.readable_group(group_id, project_id, props).await?;
         let schedule_ids = self.schedule_ids(group_id).await?;
-        let remaining: Vec<Uuid> = schedule_ids
-            .iter()
-            .copied()
-            .filter(|id| *id != schedule_id)
-            .collect();
-        if remaining.len() == schedule_ids.len() {
+        if !schedule_ids.contains(&schedule_id) {
             return Ok(());
+        }
+        if schedule_ids.len() > 1 {
+            let stops = ListChange {
+                remove: vec![schedule_id],
+                ..ListChange::default()
+            };
+            // A schedule they may change is theirs to take out, also where only other teams'
+            // schedules stay and the group is out of their reach from then on. So OneUptime writes
+            // it for them, recorded as theirs.
+            let is_theirs = self
+                .may_change(WORKSPACE_USER_GROUP_TABLE, group_id, props)
+                .await?
+                && self
+                    .may_change("OnCallDutyPolicySchedule", schedule_id, props)
+                    .await?;
+            let for_them = is_theirs.then(|| props.on_behalf_of());
+            let props = for_them.as_ref().unwrap_or(props);
+            return self.change_schedules(group_id, stops, props).await;
         }
         let Some(table) = find_table(WORKSPACE_USER_GROUP_TABLE) else {
             return Err(ManagerError::NotFound(NOT_FOUND_GROUP_MESSAGE.to_string()));
         };
-        if remaining.is_empty() {
-            let mut query = Map::new();
-            query.insert("_id".into(), json!(group_id.to_string()));
-            query.insert("projectId".into(), json!(project_id.to_string()));
-            let mut delete_by = DeleteBy::new(query, props.clone());
-            delete_by.limit = 1;
-            self.engine.service().delete_by(table, delete_by).await?;
-            return Ok(());
+        let mut query = Map::new();
+        query.insert("_id".into(), json!(group_id.to_string()));
+        query.insert("projectId".into(), json!(project_id.to_string()));
+        let mut delete_by = DeleteBy::new(query, props.clone());
+        delete_by.limit = 1;
+        if self.engine.service().delete_by(table, delete_by).await? == 0 {
+            return Err(group_of_others());
         }
-        let mut data = PgRow::new();
-        data.insert(
-            "onCallDutyPolicySchedules".into(),
-            json!(remaining.iter().map(Uuid::to_string).collect::<Vec<_>>()),
-        );
-        self.engine
-            .service()
-            .update_one_by_id(table, group_id, data, None, props)
-            .await?;
         Ok(())
     }
 
@@ -768,6 +859,7 @@ impl<'a> WorkspaceUserGroupManager<'a> {
         props: &InteractionProps,
     ) -> Result<GroupView, ManagerError> {
         self.readable_group(group_id, project_id, props).await?;
+        self.assert_may_change(group_id, props).await?;
         self.engine.sync_now(group_id).await;
         self.view(group_id, schedule_id, project_id, props)
             .await?

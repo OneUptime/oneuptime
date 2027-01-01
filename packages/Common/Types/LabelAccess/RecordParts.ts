@@ -44,6 +44,7 @@ export const PARTS_NAMING_OTHER_LABELLED_RECORDS: ReadonlyArray<string> = [
   "StatusPageResource",
   "UserOnCallLog",
   "UserOnCallLogTimeline",
+  "WorkspaceUserGroup",
 ];
 
 const NAMING_OTHERS: ReadonlySet<string> = new Set<string>(
@@ -102,6 +103,7 @@ export const OTHER_LABELLED_RECORDS_OF_PARTS: Readonly<
     "triggeredByIncident",
     "triggeredByIncidentEpisode",
   ],
+  WorkspaceUserGroup: ["onCallDutyPolicySchedules"],
 };
 
 // What the rule reads of a model to tell whether it is a part, and of what.

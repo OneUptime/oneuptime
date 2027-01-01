@@ -7,7 +7,8 @@ use crate::common;
 use std::sync::Arc;
 
 use crate::common::{
-    api_key_headers, member_headers, outsider_headers, send, send_json, TestResult,
+    api_key_headers, member_headers, member_with_grants, outsider_headers, send, send_json,
+    TestResult,
 };
 use axum::body::Bytes;
 use axum::extract::State;
@@ -44,6 +45,9 @@ const NOT_AUTHORIZED_FOR_PROJECT: &str = "You are not authorized to access this 
 
 /// `DatabaseCommonInteractionPropsUtil.READ_ONLY_CREDENTIAL_MESSAGE`.
 const READ_ONLY_CREDENTIAL: &str = "This MCP client was connected with read-only access, so it cannot make changes. Connect it again and allow read and write access.";
+
+/// What somebody is told for a group that follows only schedules they may not change.
+const GROUP_OF_OTHERS: &str = "This user group follows on-call schedules that you do not have permission to change. Ask a project admin to make this change.";
 
 const SECRET: &str = "user-group-routes-secret";
 
@@ -92,6 +96,7 @@ async fn slack_answer(State(slack): State<Arc<Mutex<Slack>>>, uri: Uri, body: By
         "usergroups.create" if field("handle") == "taken" => {
             json!({ "ok": false, "error": "handle_already_exists" })
         }
+        "usergroups.create" => json!({ "ok": true, "usergroup": group(&slack) }),
         _ => json!({ "ok": false, "error": "unknown_method" }),
     };
     Json(answer).into_response()
@@ -670,5 +675,280 @@ async fn a_slack_group_is_offered_connected_drawn_tried_again_and_disconnected()
     )
     .await?;
     assert_eq!(empty.json()?, json!({ "userGroups": [] }));
+    Ok(())
+}
+
+/// Three teams' schedules, and who changes the user group that Slack has: `limited` by a role that
+/// reaches Payments Primary alone, by its label, `reader` by the same role beside one that reads
+/// every schedule, and `admin`, who runs the whole project.
+struct Teams {
+    fixture: Fixture,
+    router: Router,
+    /// Payments Primary, the fixture's own.
+    payments: Uuid,
+    /// Checkout Primary and Security Primary.
+    checkout: Uuid,
+    security: Uuid,
+    limited: String,
+    reader: String,
+    admin: String,
+}
+
+impl Teams {
+    async fn new() -> TestResult<Option<Self>> {
+        let Some(fixture) = fixture().await? else {
+            return Ok(None);
+        };
+        fixture.connect_slack().await?;
+        let [label, checkout, security] = [(); 3].map(|()| Uuid::new_v4());
+        let project = &fixture.project;
+        let mut statements = vec![
+            format!(
+                r##"INSERT INTO "Label" ("_id", "version", "projectId", "name", "slug", "color")
+                    VALUES ('{label}', 1, '{project}', 'Payments', 'payments', '#000000')"##
+            ),
+            format!(
+                r#"INSERT INTO "OnCallDutyPolicyScheduleLabel" ("onCallDutyPolicyScheduleId", "labelId")
+                   VALUES ('{}', '{label}')"#,
+                fixture.schedule
+            ),
+        ];
+        for (schedule, name) in [(checkout, "Checkout"), (security, "Security")] {
+            statements.push(format!(
+                r#"INSERT INTO "OnCallDutyPolicySchedule" ("_id", "version", "projectId", "name", "slug")
+                   VALUES ('{schedule}', 1, '{project}', '{name} Primary', '{schedule}')"#
+            ));
+        }
+        let [limited, reader, admin] = [(); 3].map(|()| Uuid::new_v4().to_string());
+        let (every, payments) = ([], [label.to_string()]);
+        let changes_payments = ("OnCallMember", &payments[..]);
+        for (person, grants) in [
+            (&limited, vec![changes_payments]),
+            (
+                &reader,
+                vec![("OnCallViewer", &every[..]), changes_payments],
+            ),
+            (&admin, vec![("ProjectAdmin", &every[..])]),
+        ] {
+            statements.push(format!(
+                r#"INSERT INTO "User" ("_id", "version", "email", "slug")
+                   VALUES ('{person}', 1, '{person}@acme.test', '{person}')"#
+            ));
+            member_with_grants(person, project, &grants);
+        }
+        for sql in statements {
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .execute(&fixture.pool)
+                .await?;
+        }
+        Ok(Some(Self {
+            router: fixture.router(),
+            payments: fixture.schedule,
+            checkout,
+            security,
+            limited,
+            reader,
+            admin,
+            fixture,
+        }))
+    }
+
+    /// What the card's route `action` answers `person`.
+    async fn ask(
+        &self,
+        person: &str,
+        action: &str,
+        body: Value,
+    ) -> TestResult<(StatusCode, Value)> {
+        let uri = format!("/api/workspace-user-group/{action}");
+        let headers = [
+            ("authorization", common::bearer(person)),
+            ("tenantid", self.fixture.project.as_str()),
+        ];
+        let answer = send_json(&self.router, Method::POST, &uri, &headers, &body).await?;
+        Ok((answer.status, answer.json()?))
+    }
+
+    /// `person` connects Slack's group to `schedule`.
+    async fn connect(&self, person: &str, schedule: Uuid) -> TestResult<(StatusCode, Value)> {
+        let body = json!({
+            "onCallDutyPolicyScheduleId": schedule.to_string(),
+            "workspaceType": "Slack",
+            "workspaceGroupId": "S0PAY",
+        });
+        self.ask(person, "connect", body).await
+    }
+
+    /// `person` takes `schedule` out of the group.
+    async fn disconnect(&self, person: &str, schedule: Uuid) -> TestResult<(StatusCode, Value)> {
+        let body = json!({
+            "workspaceUserGroupId": self.group().await?.0,
+            "onCallDutyPolicyScheduleId": schedule.to_string(),
+        });
+        self.ask(person, "disconnect", body).await
+    }
+
+    /// `person` presses Try again.
+    async fn sync(&self, person: &str) -> TestResult<(StatusCode, Value)> {
+        let action = format!("sync/{}", self.group().await?.0);
+        self.ask(person, &action, json!({})).await
+    }
+
+    /// The group OneUptime keeps in step: its id, who changed it last, and the rest of its record.
+    async fn group(&self) -> TestResult<(String, Option<String>, Value)> {
+        Ok(sqlx::query_as(
+            r#"SELECT g."_id"::text, g."lastModifiedByUserId"::text, to_jsonb(g) - ARRAY[
+                   'updatedAt', 'version', 'nextSyncAt', 'lastModifiedAt', 'lastModifiedByUserId',
+                   'lastModifiedByActorId', 'lastModifiedByActorType']
+               FROM "WorkspaceUserGroup" g WHERE g."deletedAt" IS NULL"#,
+        )
+        .fetch_one(&self.fixture.pool)
+        .await?)
+    }
+
+    /// The schedules it follows, by name: none once OneUptime forgot it.
+    async fn followed(&self) -> TestResult<Vec<String>> {
+        Ok(sqlx::query_scalar(
+            r#"SELECT s."name"::text
+               FROM "WorkspaceUserGroup" g
+               JOIN "WorkspaceUserGroupOnCallDutyPolicySchedule" f ON f."workspaceUserGroupId" = g."_id"
+               JOIN "OnCallDutyPolicySchedule" s ON s."_id" = f."onCallDutyPolicyScheduleId"
+               WHERE g."deletedAt" IS NULL ORDER BY 1"#,
+        )
+        .fetch_all(&self.fixture.pool)
+        .await?)
+    }
+}
+
+/// Somebody who changes only their own team's schedules neither connects one of them to a group
+/// that only other teams' schedules keep, nor takes those out of it, nor has it looked at again.
+/// They are told so before Slack is asked for anything: the group, turned off there, stays so.
+#[tokio::test]
+async fn a_group_of_other_teams_schedules_is_refused_before_slack_is_asked() -> TestResult {
+    let Some(teams) = Teams::new().await? else {
+        return Ok(());
+    };
+    for schedule in [teams.checkout, teams.security] {
+        let (status, answer) = teams.connect(&teams.admin, schedule).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+    }
+    let before = (teams.group().await?, teams.followed().await?);
+    assert_eq!(before.1, ["Checkout Primary", "Security Primary"]);
+    teams.fixture.slack.lock().date_delete = 1_760_400_000;
+    teams.fixture.slack.lock().calls.clear();
+
+    let of_others = thrown(StatusCode::UNPROCESSABLE_ENTITY, GROUP_OF_OTHERS);
+    for person in [&teams.limited, &teams.reader] {
+        assert_eq!(teams.connect(person, teams.payments).await?, of_others);
+    }
+    // Who may not read the other teams' schedules is not told that one of them has a group.
+    let not_found = thrown(StatusCode::NOT_FOUND, NOT_FOUND_GROUP_MESSAGE);
+    for (person, refusal) in [(&teams.limited, not_found), (&teams.reader, of_others)] {
+        assert_eq!(teams.disconnect(person, teams.checkout).await?, refusal);
+        assert_eq!(teams.sync(person).await?, refusal);
+    }
+    // Nor is one made in Slack for a schedule that is not theirs to change.
+    let new_group = json!({
+        "onCallDutyPolicyScheduleId": teams.checkout.to_string(),
+        "workspaceType": "Slack",
+        "newGroupName": "Checkout on-call",
+        "newGroupHandle": "checkout-oncall",
+    });
+    let (status, answer) = teams.ask(&teams.reader, "connect", new_group).await?;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{answer}");
+
+    assert_eq!(teams.fixture.slack.lock().calls, Vec::<String>::new());
+    assert_eq!((teams.group().await?, teams.followed().await?), before);
+
+    // The last of the group's schedules is refused them as well.
+    let (status, answer) = teams.disconnect(&teams.admin, teams.security).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let of_others = thrown(StatusCode::UNPROCESSABLE_ENTITY, GROUP_OF_OTHERS);
+    let refused = teams.disconnect(&teams.reader, teams.checkout).await?;
+    assert_eq!(refused, of_others);
+    assert_eq!(teams.followed().await?, ["Checkout Primary"]);
+    Ok(())
+}
+
+/// They take their own schedule out of a group that it shares with other teams', though the group
+/// is out of their reach from then on. The others stay, nothing else of the group changes, and
+/// the change is recorded as theirs.
+#[tokio::test]
+async fn a_schedule_leaves_a_shared_group_by_whoever_may_change_it() -> TestResult {
+    let Some(teams) = Teams::new().await? else {
+        return Ok(());
+    };
+    for person in [&teams.limited, &teams.reader] {
+        for schedule in [teams.checkout, teams.payments, teams.security] {
+            let (status, answer) = teams.connect(&teams.admin, schedule).await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+        }
+        let (id, _, rest) = teams.group().await?;
+        assert_eq!(teams.followed().await?.len(), 3);
+        let answer = teams.disconnect(person, teams.payments).await?;
+        assert_eq!(answer, (StatusCode::OK, json!({})));
+        let others = ["Checkout Primary", "Security Primary"];
+        assert_eq!(teams.followed().await?, others);
+        assert_eq!(teams.group().await?, (id, Some(person.clone()), rest));
+    }
+    Ok(())
+}
+
+/// A group that only their own schedule keeps is theirs to connect, to look at again and to
+/// disconnect, as before.
+#[tokio::test]
+async fn a_group_of_their_own_is_connected_and_disconnected_as_before() -> TestResult {
+    let Some(teams) = Teams::new().await? else {
+        return Ok(());
+    };
+    for person in [&teams.limited, &teams.reader] {
+        let new_group = json!({
+            "onCallDutyPolicyScheduleId": teams.payments.to_string(),
+            "workspaceType": "Slack",
+            "newGroupName": "Payments on-call",
+            "newGroupHandle": "payments-oncall",
+        });
+        // Picked from Slack's groups, and made there.
+        for made in [None, Some(new_group)] {
+            let (status, answer) = match made {
+                None => teams.connect(person, teams.payments).await?,
+                Some(new_group) => teams.ask(person, "connect", new_group).await?,
+            };
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            assert_eq!(teams.followed().await?, ["Payments Primary"]);
+            let (status, answer) = teams.sync(person).await?;
+            assert_eq!(status, StatusCode::OK, "{answer}");
+            let answer = teams.disconnect(person, teams.payments).await?;
+            assert_eq!(answer, (StatusCode::OK, json!({})));
+            assert_eq!(teams.followed().await?, Vec::<String>::new());
+        }
+    }
+    Ok(())
+}
+
+/// A project admin does all of it for every team's schedules, as before.
+#[tokio::test]
+async fn a_project_admin_changes_every_teams_groups_as_before() -> TestResult {
+    let Some(teams) = Teams::new().await? else {
+        return Ok(());
+    };
+    let admin = &teams.admin;
+    for (schedule, followed) in [
+        (teams.checkout, &["Checkout Primary"][..]),
+        (teams.payments, &["Checkout Primary", "Payments Primary"]),
+    ] {
+        let (status, answer) = teams.connect(admin, schedule).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(teams.followed().await?, followed);
+    }
+    let (status, answer) = teams.sync(admin).await?;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    let answer = teams.disconnect(admin, teams.payments).await?;
+    assert_eq!(answer, (StatusCode::OK, json!({})));
+    assert_eq!(teams.followed().await?, ["Checkout Primary"]);
+    assert_eq!(teams.group().await?.1.as_ref(), Some(admin));
+    let answer = teams.disconnect(admin, teams.checkout).await?;
+    assert_eq!(answer, (StatusCode::OK, json!({})));
+    assert_eq!(teams.followed().await?, Vec::<String>::new());
     Ok(())
 }

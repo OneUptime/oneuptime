@@ -16,6 +16,7 @@ mod monitor_addresses;
 mod monitor_parents;
 mod monitor_steps;
 mod on_call_policies;
+mod on_call_user_groups;
 mod owned_records;
 mod owner_filters;
 mod parts_of_parents;

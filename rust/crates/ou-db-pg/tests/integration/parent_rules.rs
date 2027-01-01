@@ -1,7 +1,8 @@
 //! Every model Node reads through another record (`@CanAccessIfCanReadOn`), as its model file
 //! declares it: the parent registry (`parent_access_rule`) names the same relation for each and
 //! for no other model, and holds the parent read optional (`isParentReadOptional`) for the same
-//! ones. A list of parents (an announcement's status pages) is followed by `parent_list_rule`.
+//! ones. A list of parents (an announcement's status pages, a user group's on-call schedules) is
+//! followed by `parent_list_rule`.
 
 use ou_db_pg::{is_parent_read_optional, parent_access_rule, parent_list_rule};
 use ou_schema_ir::pg_tables;
@@ -11,7 +12,11 @@ use std::path::Path;
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 /// The models read through a list of parents.
-const READ_THROUGH_A_LIST: &[&str] = &["StatusPageAnnouncement", "StatusPageAnnouncementTemplate"];
+const READ_THROUGH_A_LIST: &[&str] = &[
+    "StatusPageAnnouncement",
+    "StatusPageAnnouncementTemplate",
+    "WorkspaceUserGroup",
+];
 
 /// What follows `marker` in `source`, up to the next double quote.
 fn quoted_after<'a>(source: &'a str, marker: &str) -> Option<&'a str> {
@@ -65,7 +70,7 @@ fn node_rules() -> Result<BTreeMap<String, (String, bool)>, Box<dyn std::error::
 #[test]
 fn every_model_node_reads_through_another_has_its_parent_rule() -> TestResult {
     let node = node_rules()?;
-    assert_eq!(node.len(), 220);
+    assert_eq!(node.len(), 221);
     let tables: Vec<&str> = pg_tables().iter().map(|table| table.table_name).collect();
     for name in node.keys() {
         assert!(tables.contains(&name.as_str()), "{name}");

@@ -12,7 +12,8 @@
 //! announcements, a host's log sessions and a service's source maps. So do sixteen that only have
 //! to name a record with owners (#18600), two of them links that name two (`orKey`). An AI insight
 //! takes them from the resource it is about, of whatever kind (#18911). A user override on an
-//! on-call schedule takes them from the schedule, and not from a policy (`orOn`, #16273).
+//! on-call schedule takes them from the schedule, and not from a policy (`orOn`, #16273). A user
+//! group takes them from the on-call schedules it follows.
 
 use ou_db_pg::{
     find_table, has_owners, leaves_reads_alone, narrows_records, owned_through,

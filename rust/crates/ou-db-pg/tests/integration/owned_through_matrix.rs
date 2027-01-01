@@ -599,6 +599,7 @@ async fn an_owned_grant_reaches_only_the_rows_of_owned_parents_on_every_model_ow
             "TeamOwnerTeam",
             "TeamOwnerUser",
             "OnCallDutyPolicyScheduleCalendarFeed",
+            "WorkspaceUserGroup",
             "MonitorTest",
             "HostLogSession",
             "DatabaseServerEndpoint",
