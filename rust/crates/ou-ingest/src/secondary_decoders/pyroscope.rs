@@ -1,7 +1,7 @@
 //! Pyroscope's profiles (`pprof` protobuf and folded stacks) as OTLP profiles.
 
 use crate::otlp_bridge::{datetime_to_unix_nano, kv_str};
-use crate::wire::{gunzip_bounded, is_gzip_magic, text_of_bytes, ProtoReader, WireCodecError};
+use crate::wire::{gunzip_part, is_gzip_magic, text_of_bytes, ProtoReader, WireCodecError};
 use chrono::{DateTime, Utc};
 use ou_telemetry::otlp_codec::{
     AnyValue, InstrumentationScope, KeyValue, OtlpProfile, OtlpProfileSample, OtlpProfilesRequest,
@@ -404,38 +404,40 @@ fn is_plausible(unix_nano: u64, now: DateTime<Utc>) -> bool {
 }
 
 /// Inflates `raw` when it carries the gzip magic (`0x1f 0x8b`), enforcing BOTH
-/// `max_profile_bytes` (per-profile ceiling) and `remaining_request_budget`
-/// (aggregate per-request budget), returning `(bytes, decompressed_bytes_spent)`.
-/// Identity (non-gzip) payloads pass through unchanged spending `0` budget.
+/// `max_profile_bytes` (per-profile ceiling) and `request_budget` (what the
+/// request may still come to), which it lowers by what was inflated, also of a
+/// profile that breaks off. Identity (non-gzip) payloads pass through unchanged
+/// spending none of it.
 pub fn decompress_pyroscope_if_needed(
     raw: &[u8],
     max_profile_bytes: usize,
-    remaining_request_budget: usize,
-) -> Result<(Vec<u8>, usize), PyroscopeDecodeError> {
+    request_budget: &mut usize,
+) -> Result<Vec<u8>, PyroscopeDecodeError> {
     if is_gzip_magic(raw) {
-        let ceiling = max_profile_bytes.min(remaining_request_budget);
+        let ceiling = max_profile_bytes.min(*request_budget);
         if ceiling == 0 {
             return Err(PyroscopeDecodeError::TooLarge);
         }
-        let inflated = gunzip_bounded(raw, ceiling)?;
-        let spent = inflated.len();
-        return Ok((inflated, spent));
+        let mut spent = 0;
+        let inflated = gunzip_part(raw, ceiling, &mut spent);
+        *request_budget = request_budget.saturating_sub(spent);
+        return Ok(inflated?);
     }
-    Ok((raw.to_vec(), 0))
+    Ok(raw.to_vec())
 }
 
 /// [`decompress_pyroscope_if_needed`] of the one profile of an upload, which must have one.
 pub fn unpack_pyroscope_upload(
     raw: &[u8],
     max_profile_bytes: usize,
-    remaining_request_budget: usize,
-) -> Result<(Vec<u8>, usize), PyroscopeDecodeError> {
+    mut request_budget: usize,
+) -> Result<Vec<u8>, PyroscopeDecodeError> {
     if raw.is_empty() {
         return Err(PyroscopeDecodeError::Invalid(
             "Empty Pyroscope profile payload.".to_string(),
         ));
     }
-    decompress_pyroscope_if_needed(raw, max_profile_bytes, remaining_request_budget)
+    decompress_pyroscope_if_needed(raw, max_profile_bytes, &mut request_budget)
 }
 
 /// Inputs for decoding a single Pyroscope profile.
@@ -845,7 +847,7 @@ mod tests {
         max_decoded_bytes: usize,
         now: DateTime<Utc>,
     ) -> Result<(OtlpProfilesRequest, usize), String> {
-        let (profile, _) = unpack_pyroscope_upload(raw, max_decoded_bytes, max_decoded_bytes)
+        let profile = unpack_pyroscope_upload(raw, max_decoded_bytes, max_decoded_bytes)
             .map_err(|err| err.to_string())?;
         let input = PyroscopeDecodeInput {
             service_name,
@@ -1260,50 +1262,55 @@ mod tests {
 
         // 1. Ample budget inflates normally and reports exact spent bytes.
         let gz_small = gzip_bytes(b"profile bytes")?;
-        let (out, spent) = decompress_pyroscope_if_needed(
+        let mut budget = MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES;
+        let out = decompress_pyroscope_if_needed(
             &gz_small,
             MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-            MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+            &mut budget,
         )?;
         assert_eq!(out, b"profile bytes");
-        assert_eq!(spent, 13);
+        assert_eq!(budget, MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES - 13);
 
         // 2. Payload exactly AT remaining budget is allowed; 1 byte over is refused as TooLarge.
         let gz_1024 = gzip_bytes(&vec![0_u8; 1024])?;
-        let (exact, spent_exact) = decompress_pyroscope_if_needed(
+        let mut budget = 1024;
+        let exact = decompress_pyroscope_if_needed(
             &gz_1024,
             MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-            1024,
+            &mut budget,
         )?;
         assert_eq!(exact.len(), 1024);
-        assert_eq!(spent_exact, 1024);
+        assert_eq!(budget, 0);
 
         let gz_1025 = gzip_bytes(&vec![0_u8; 1025])?;
         assert_eq!(
             decompress_pyroscope_if_needed(
                 &gz_1025,
                 MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-                1024,
+                &mut 1024,
             ),
             Err(PyroscopeDecodeError::TooLarge)
         );
 
         // 3. Per-profile ceiling still applies when remaining request budget is larger.
         assert_eq!(
-            decompress_pyroscope_if_needed(&gz_1025, 1024, 64 * 1024),
+            decompress_pyroscope_if_needed(&gz_1025, 1024, &mut (64 * 1024)),
             Err(PyroscopeDecodeError::TooLarge)
         );
 
         // 4. Exhausted (0) budget refuses gzip payloads immediately instead of treating 0 as unlimited.
         assert_eq!(
-            decompress_pyroscope_if_needed(&gz_small, MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES, 0),
+            decompress_pyroscope_if_needed(
+                &gz_small,
+                MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
+                &mut 0,
+            ),
             Err(PyroscopeDecodeError::TooLarge)
         );
 
         // 5. Identity bytes pass through untouched spending 0 budget even when budget is 0.
-        let (plain, plain_spent) = decompress_pyroscope_if_needed(b"not gzip", 1024, 0)?;
+        let plain = decompress_pyroscope_if_needed(b"not gzip", 1024, &mut 0)?;
         assert_eq!(plain, b"not gzip");
-        assert_eq!(plain_spent, 0);
 
         // 6. Corrupt gzip stream surfaces as Invalid (400), never TooLarge (413).
         let mut corrupt = vec![0x1f_u8, 0x8b];
@@ -1312,7 +1319,7 @@ mod tests {
             decompress_pyroscope_if_needed(
                 &corrupt,
                 MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-                MAX_DECOMPRESSED_PYROSCOPE_REQUEST_BYTES,
+                &mut 1024,
             ),
             Err(PyroscopeDecodeError::Invalid(_))
         ));

@@ -5,7 +5,7 @@ use super::*;
 use crate::auth::CloudStreamConnection;
 use crate::cloud_logging::{read_message, PushedMessage};
 use crate::cloudwatch_logs::{log_of_line, read_document, to_otlp, GroupedLogs};
-use crate::wire::{note_project, text_of_bytes};
+use crate::wire::{gunzip_part, note_project, text_of_bytes};
 use ou_security::log_parsers::cloud_audit_resources::is_aws_region;
 use ou_telemetry::aws_stream_stack::AwsStreamStack;
 use ou_telemetry::unpacked::{Unpacked, UnpackedTooLarge};
@@ -540,13 +540,13 @@ impl UnreadableDelivery {
 }
 
 /// The bytes of a record, unpacked; `None` for one that cannot be. Fails for one that unpacks to
-/// more than a record may.
-fn bytes_of_record(data: &str) -> Result<Option<Vec<u8>>, WireCodecError> {
+/// more than a record may. Adds to `unpacked` what it came to, also of one that breaks off.
+fn bytes_of_record(data: &str, unpacked: &mut usize) -> Result<Option<Vec<u8>>, WireCodecError> {
     let Ok(sent) = BASE64_STD.decode(data.trim()) else {
         return Ok(None);
     };
     if is_gzip_magic(&sent) {
-        return match gunzip_bounded(&sent, FIREHOSE_MAX_RECORD_BYTES) {
+        return match gunzip_part(&sent, FIREHOSE_MAX_RECORD_BYTES, unpacked) {
             Err(error @ WireCodecError::TooLarge { .. }) => Err(error),
             read => Ok(read.ok()),
         };
@@ -555,6 +555,7 @@ fn bytes_of_record(data: &str) -> Result<Option<Vec<u8>>, WireCodecError> {
         let max_bytes = FIREHOSE_MAX_RECORD_BYTES;
         return Err(WireCodecError::TooLarge { max_bytes });
     }
+    *unpacked += sent.len();
     Ok(Some(sent))
 }
 
@@ -604,18 +605,18 @@ fn unpack_firehose_delivery(
     let mut records = Vec::with_capacity(envelope.records.len());
     let (mut unpacked_bytes, mut unreadable) = (0, 0);
     for record in envelope.records {
-        let bytes = bytes_of_record(record.data.as_deref().unwrap_or("")).map_err(|_| {
+        let data = record.data.as_deref().unwrap_or("");
+        let bytes = bytes_of_record(data, &mut unpacked_bytes).map_err(|_| {
             UnreadableDelivery::too_large("Firehose record exceeds 8 MiB decoded limit.")
         })?;
-        let Some(bytes) = bytes else {
-            unreadable += 1;
-            continue;
-        };
-        unpacked_bytes += bytes.len();
         if unpacked_bytes > max_decoded {
             let message = "Firehose batch exceeds 32 MiB total decoded limit.";
             return Err(UnreadableDelivery::too_large(message));
         }
+        let Some(bytes) = bytes else {
+            unreadable += 1;
+            continue;
+        };
         records.push(bytes);
     }
     let request_id = envelope.request_id.as_str().unwrap_or_default();

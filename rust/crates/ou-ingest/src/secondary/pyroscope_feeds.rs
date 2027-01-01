@@ -201,7 +201,7 @@ pub(super) async fn pyroscope_ingest(
         };
 
         let raw_len = raw_profile.len() as u64;
-        let (profile, _) = unpack_pyroscope_upload(
+        let profile = unpack_pyroscope_upload(
             &raw_profile,
             MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
             budget_remaining,
@@ -283,14 +283,12 @@ pub(super) async fn pyroscope_push_ingest(
         // Handle raw gzipped PushRequest envelopes sent without HTTP Content-Encoding
         // (matching Node's `PyroscopeProfiles.translatePush`).
         if !is_json && is_gzip_magic(&decoded) {
-            let (inflated, env_spent) = decompress_pyroscope_if_needed(
+            decoded = decompress_pyroscope_if_needed(
                 &decoded,
                 MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-                budget_remaining,
+                &mut budget_remaining,
             )
             .map_err(map_pyroscope_decode_error)?;
-            budget_remaining = budget_remaining.saturating_sub(env_spent);
-            decoded = inflated;
         }
         let bytes = decoded.len();
         Ok(((decoded, budget_remaining), bytes))
@@ -317,10 +315,9 @@ pub(super) async fn pyroscope_push_ingest(
             match decompress_pyroscope_if_needed(
                 &raw_profile,
                 MAX_DECOMPRESSED_PYROSCOPE_PROFILE_BYTES,
-                budget_remaining,
+                &mut budget_remaining,
             ) {
-                Ok((profile, spent)) => {
-                    budget_remaining = budget_remaining.saturating_sub(spent);
+                Ok(profile) => {
                     unpacked_bytes += profile.len();
                     let raw_len = raw_profile.len() as u64;
                     profiles.push(((svc_name, extra_labels, profile), raw_len));

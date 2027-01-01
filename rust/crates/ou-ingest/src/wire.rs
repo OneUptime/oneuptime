@@ -29,7 +29,8 @@ use ou_security::{is_private_network_address, ClientIpResolver};
 use ou_telemetry::decode_budget;
 use ou_telemetry::decode_share::{in_its_share, share_is_of, unpack_in_share, wait_for_share};
 use ou_telemetry::decompress::{
-    decompress_payload_with_limit, gunzip, unpack_out_of_the_way, ContentEncoding, DecompressError,
+    decompress_payload_with_limit, gunzip_into, unpack_out_of_the_way, ContentEncoding,
+    DecompressError,
 };
 use ou_telemetry::past_days::{open_past_days, TooManyPastDays};
 use ou_telemetry::unpacked::{note_request_refused, Unpacked, UnpackedTooLarge};
@@ -473,7 +474,20 @@ pub fn snappy_compress_block(input: &[u8]) -> Vec<u8> {
 
 /// Decompresses gzip, in one stream or several, up to `max_bytes`, failing fast with `TooLarge`.
 pub fn gunzip_bounded(input: &[u8], max_bytes: usize) -> Result<Vec<u8>, WireCodecError> {
-    gunzip(input, max_bytes).map_err(|refusal| match refusal {
+    gunzip_part(input, max_bytes, &mut 0)
+}
+
+/// [`gunzip_bounded`] of one of the parts of a request. Adds to `unpacked` what it came to, also
+/// of a part that breaks off: to unpack that one took as long.
+pub(crate) fn gunzip_part(
+    part: &[u8],
+    max_bytes: usize,
+    unpacked: &mut usize,
+) -> Result<Vec<u8>, WireCodecError> {
+    let mut out = Vec::new();
+    let read = gunzip_into(&mut out, part, max_bytes);
+    *unpacked += out.len();
+    read.map(|()| out).map_err(|refusal| match refusal {
         DecompressError::DecompressedTooLarge { limit } => {
             WireCodecError::TooLarge { max_bytes: limit }
         }

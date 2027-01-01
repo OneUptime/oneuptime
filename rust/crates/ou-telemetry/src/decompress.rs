@@ -414,13 +414,20 @@ pub async fn unpack_out_of_the_way<T, E>(
 /// Unpacks gzip, to `limit` bytes at most. It may be several streams, one after another: all are
 /// read, as zlib does, up to zeros that only fill it up.
 pub fn gunzip(packed: &[u8], limit: usize) -> Result<Vec<u8>, DecompressError> {
-    let (mut out, mut rest) = (Vec::new(), packed);
+    let mut out = Vec::new();
+    gunzip_into(&mut out, packed, limit)?;
+    Ok(out)
+}
+
+/// [`gunzip`] into `out`, which is empty. What was unpacked of a stream that breaks off is in it.
+pub fn gunzip_into(out: &mut Vec<u8>, packed: &[u8], limit: usize) -> Result<(), DecompressError> {
+    let mut rest = packed;
     for _ in 0..MAX_GZIP_STREAMS {
         let mut stream = GzDecoder::new(rest);
-        read_bounded(&mut stream, &mut out, limit)?;
+        read_bounded(&mut stream, out, limit)?;
         rest = stream.into_inner();
         if rest.first().is_none_or(|next| *next == 0) {
-            return Ok(out);
+            return Ok(());
         }
     }
     Err(DecompressError::DecompressedTooLarge { limit })

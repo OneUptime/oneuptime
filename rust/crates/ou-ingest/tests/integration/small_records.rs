@@ -280,6 +280,49 @@ async fn a_firehose_delivery_is_held_to_a_limit_before_it_is_read() -> TestResul
     Ok(())
 }
 
+/// A record or a profile that breaks off is left out, but it was unpacked until there. That counts
+/// toward what its request may come to, or a small one could hold thousands of them.
+#[tokio::test]
+async fn packed_parts_that_break_off_count_too() -> TestResult {
+    let broken = |mebibytes: usize| -> std::io::Result<String> {
+        let mut packed = GzEncoder::new(Vec::new(), Compression::default());
+        packed.write_all(&vec![0; mebibytes * 1024 * 1024])?;
+        let packed = packed.finish()?;
+        // Without the checksum at its end.
+        Ok(BASE64_STD.encode(&packed[..packed.len() - 8]))
+    };
+    let delivery = |parts: &[&str]| {
+        let records: Vec<_> = parts.iter().map(|part| json!({ "data": part })).collect();
+        let body = json!({ "requestId": "delivery-1", "records": records }).to_string();
+        sent("/aws-firehose/v1/logs", JSON, body.into(), "LogItemV3")
+    };
+    let push = |parts: &[&str]| {
+        let samples: Vec<_> = parts
+            .iter()
+            .map(|part| json!({ "rawProfile": part }))
+            .collect();
+        let body = json!({ "series": [{ "labels": [], "samples": samples }] }).to_string();
+        let uri = "/pyroscope/push.v1.PusherService/Push";
+        sent(uri, JSON, body.into(), "ProfileItemV3")
+    };
+    let whole = BASE64_STD.encode("main;handle 5");
+    let (record, profile) = (broken(7)?, broken(30)?);
+    let mut answers = Vec::new();
+    for request in [
+        delivery(&[&record, &whole]),
+        push(&[&profile, &whole]),
+        delivery(&[&record, &record, &record, &record, &record, &whole]),
+        push(&[&profile, &profile, &profile, &whole]),
+    ] {
+        let (status, _, rows) = answer(request).await?;
+        answers.push((status, rows > 0));
+    }
+    let stored = (StatusCode::OK, true);
+    let refused = (StatusCode::PAYLOAD_TOO_LARGE, false);
+    assert_eq!(answers, [stored, stored, refused, refused]);
+    Ok(())
+}
+
 /// A sender that goes on with such requests is one line in the log: whose it is, where it sends
 /// them and what it was told. A cloud's stream is of a project too, as a key is.
 #[tokio::test]
