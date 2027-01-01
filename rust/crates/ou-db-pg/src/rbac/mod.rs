@@ -427,10 +427,11 @@ fn carrying(kind: LabelJoin, label_ids: &[Uuid]) -> ScopePredicate {
 /// without labels of its own - the rows that belong to, or name, no record carrying one of
 /// `label_ids`. The parents of a list it is read through (an announcement's status pages) carry
 /// none of them; and each labelled record a row names by key (its parent among them, and the
-/// resource whose telemetry it is) carries none, a row naming none there staying. A resource that
-/// is deleted counts by the labels it carried ([`deleted_resource_limits`]). A row that is to say
-/// what it is about, and says nothing, is left out ([`crate::owned_scope::SaysKind`]). A record
-/// without labels that the row follows ([`followed_references`]) is one the block leaves itself.
+/// resource whose telemetry it is) carries none, a row naming none there staying. A resource, or a
+/// parent of a list, that is deleted counts by the labels it carried
+/// ([`deleted_resource_limits`]). A row that is to say what it is about, and says nothing, is left
+/// out ([`crate::owned_scope::SaysKind`]). A record without labels that the row follows
+/// ([`followed_references`]) is one the block leaves itself.
 fn blocked_labels_condition_for_unlabelled(
     table: &PgTableDescriptor,
     label_ids: &[Uuid],
@@ -445,7 +446,8 @@ fn left_by_a_block(
     label_ids: &[Uuid],
 ) -> Vec<ScopePredicate> {
     let on_no_parent = labelled_parent_list(table)
-        .map(|(list, labels)| label_condition(&list, vec![carrying(labels, label_ids)], false));
+        .into_iter()
+        .flat_map(|(list, labels)| on_none_carrying(&list, labels, label_ids));
     let naming_none = references_of(table).into_iter().map(|mut reference| {
         if deleted_resource_limits::can_name_deleted(table, reference.column) {
             reference
@@ -466,7 +468,6 @@ fn left_by_a_block(
         following_or_none(table, reference, left)
     });
     on_no_parent
-        .into_iter()
         .chain(naming_none)
         .chain(saying_a_kind)
         .chain(following_one_left)
@@ -699,16 +700,18 @@ fn reached_by_labels(
         }
         _ => {}
     }
-    let mut ways = vec![naming_no_labelled_record(table, followed)];
+    let mut ways = vec![naming_no_labelled_record(table, followed, label_ids)];
     ways.extend(carrying_one_of(table, followed, label_ids));
     Some(ScopePredicate::Or(ways))
 }
 
 /// The rows of `table` that are about no labelled record: they name none, are on no parent, and the
-/// records they follow are about none either.
+/// records they follow are about none either. A row whose parent is deleted is still about that one,
+/// for a grant that did not reach it: unless the parent carried one of `label_ids`, or no label.
 fn naming_no_labelled_record(
     table: &PgTableDescriptor,
     followed: &[FollowedReference],
+    label_ids: &[Uuid],
 ) -> ScopePredicate {
     let says_kind =
         owned_through(table.table_name).and_then(|model| Some((model, model.says_kind?)));
@@ -722,13 +725,19 @@ fn naming_no_labelled_record(
             ScopePredicate::AllColumnsNull(keys.collect())
         }
     };
-    let on_no_parent =
-        labelled_parent_list(table).map(|(list, _)| label_condition(&list, Vec::new(), false));
+    let on_no_parent = labelled_parent_list(table)
+        .into_iter()
+        .flat_map(|(list, _)| {
+            [
+                label_condition(&list, Vec::new(), false),
+                was_on_none_or_one_carrying(label_ids),
+            ]
+        });
     let following_such = followed.iter().map(|reference| {
-        let naming_none = naming_no_labelled_record(reference.table, &reference.through);
+        let naming_none = naming_no_labelled_record(reference.table, &reference.through, label_ids);
         following_or_none(table, reference, vec![naming_none])
     });
-    let others: Vec<ScopePredicate> = on_no_parent.into_iter().chain(following_such).collect();
+    let others: Vec<ScopePredicate> = on_no_parent.chain(following_such).collect();
     if others.is_empty() {
         return naming_none;
     }
@@ -867,13 +876,12 @@ pub(crate) fn list_conditions(
                 target_fk,
                 label_ids,
             } => {
-                let carrying = ScopePredicate::HasAnyLabel {
+                let labels = LabelJoin {
                     join_table,
                     source_fk,
                     target_fk,
-                    label_ids,
                 };
-                conditions.push(label_condition(list, vec![carrying], false));
+                conditions.extend(on_none_carrying(list, labels, &label_ids));
             }
             other => reached.push(other),
         }
@@ -882,6 +890,41 @@ pub(crate) fn list_conditions(
         conditions.push(list_condition(list, reached, (true, true)));
     }
     conditions
+}
+
+/// The rows on none of the parents `list` names that carries one of `label_ids`, and that were on
+/// none that did before it was deleted, and its line in the list with it
+/// ([`deleted_resource_limits`]).
+fn on_none_carrying(
+    list: &ParentListRule,
+    labels: LabelJoin,
+    label_ids: &[Uuid],
+) -> [ScopePredicate; 2] {
+    let LabelJoin {
+        join_table,
+        source_fk,
+        target_fk,
+    } = deleted_resource_limits::labels_of_deleted();
+    [
+        label_condition(list, vec![carrying(labels, label_ids)], false),
+        ScopePredicate::NotHasAnyLabel {
+            join_table,
+            source_fk,
+            target_fk,
+            label_ids: label_ids.to_vec(),
+        },
+    ]
+}
+
+/// The rows that were on no parent with labels that is deleted, and those of which one such parent
+/// carried one of `label_ids`.
+fn was_on_none_or_one_carrying(label_ids: &[Uuid]) -> ScopePredicate {
+    let labels = deleted_resource_limits::labels_of_deleted();
+    let on_none = ScopePredicate::LinkedToNothing {
+        join_table: labels.join_table.clone(),
+        source_fk: labels.source_fk.clone(),
+    };
+    ScopePredicate::Or(vec![on_none, carrying(labels, label_ids)])
 }
 
 /// The rows on one of the parents `list` names that meets `parent_predicates` - or, unless

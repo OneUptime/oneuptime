@@ -1,6 +1,7 @@
 //! What kept the telemetry of a resource from somebody is written down as the resource is deleted
 //! (#18735), over a real PostgreSQL: for every kind that telemetry is kept of, whether it had an
-//! owner and which labels it carried.
+//! owner and which labels it carried. And so are the labels of a status page, for the announcements
+//! that were on it.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
@@ -197,5 +198,88 @@ async fn it_is_kept_as_long_as_the_telemetry_can_be() -> TestResult {
         .fetch_one(&pool)
         .await?;
     assert_eq!(labels, 1, "the labels go with their resource");
+    Ok(())
+}
+
+/// The labels of each deleted status page are written down for what was on it, and kept for as long as
+/// that is there: an announcement is not telemetry, which comes to an end.
+#[tokio::test]
+async fn the_labels_of_a_status_page_are_kept_as_long_as_what_was_on_it() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(fresh_pool().await?);
+    let db = service(&pool);
+    let (project, [first, second]) = (id(1), [id(2), id(3)]);
+    let [of_first, of_second, unlabelled] = [4, 5, 6].map(id);
+    let [on_both, on_first, on_unlabelled, template] = [7, 8, 9, 10].map(id);
+    stored(&pool, "Project", project, project, json!({})).await?;
+    for page in [of_first, of_second, unlabelled] {
+        stored(&pool, "StatusPage", page, project, json!({})).await?;
+    }
+    give_label(&pool, "StatusPage", of_first, first).await?;
+    give_label(&pool, "StatusPage", of_second, second).await?;
+    for (kind, list, key, record, pages) in [
+        (
+            "StatusPageAnnouncement",
+            "AnnouncementStatusPage",
+            "announcementId",
+            on_both,
+            vec![of_first, of_second],
+        ),
+        (
+            "StatusPageAnnouncement",
+            "AnnouncementStatusPage",
+            "announcementId",
+            on_first,
+            vec![of_first],
+        ),
+        (
+            "StatusPageAnnouncement",
+            "AnnouncementStatusPage",
+            "announcementId",
+            on_unlabelled,
+            vec![unlabelled],
+        ),
+        (
+            "StatusPageAnnouncementTemplate",
+            "AnnouncementTemplateStatusPage",
+            "announcementTemplateId",
+            template,
+            vec![of_first],
+        ),
+    ] {
+        stored(&pool, kind, record, project, json!({})).await?;
+        for page in pages {
+            let on_it = json!({ key: record, "statusPageId": page });
+            store_record(&pool, list, on_it.as_object().ok_or("row")?).await?;
+        }
+    }
+    let root = InteractionProps::root();
+    for page in [of_first, of_second, unlabelled] {
+        let pages = find_table("StatusPage").ok_or("no table")?;
+        assert_eq!(db.delete_one_by_id(pages, page, false, &root).await?, 1);
+    }
+    let announcement =
+        |id: Uuid, labels: Vec<Uuid>| (id, "StatusPageAnnouncement".to_string(), false, labels);
+    let of_template = (
+        template,
+        "StatusPageAnnouncementTemplate".to_string(),
+        false,
+        vec![first],
+    );
+    let expected = [
+        announcement(on_both, vec![first, second]),
+        announcement(on_first, vec![first]),
+        of_template.clone(),
+    ];
+    assert_eq!(noted(&pool, project).await?, BTreeSet::from(expected));
+
+    sqlx::query(r#"UPDATE "ou_deleted_resources" SET "deleted_at" = now() - interval '99 years'"#)
+        .execute(&pool)
+        .await?;
+    let announcements = find_table("StatusPageAnnouncement").ok_or("no table")?;
+    db.delete_one_by_id(announcements, on_both, false, &root)
+        .await?;
+    assert_eq!(forget_old(&pool).await?, 1);
+    let expected = [announcement(on_first, vec![first]), of_template];
+    assert_eq!(noted(&pool, project).await?, BTreeSet::from(expected));
     Ok(())
 }

@@ -1686,8 +1686,8 @@ pub fn compile_update_with_row_sql(
 ///   legacy rows are not matched, and deletes live rows outright (freeing non-partial unique
 ///   indexes and firing PostgreSQL `ON DELETE CASCADE` / `RESTRICT` constraints).
 /// - `hard_delete == true` (`hard_delete_by`): purges rows regardless of `deletedAt`.
-/// - The delete of a resource that telemetry is kept of also writes down what limited who reads
-///   it, as the telemetry is kept longer than the row ([`crate::deleted_resource_limits`]).
+/// - The delete of a resource also writes down what limited who reads what is kept longer than its
+///   row: its telemetry, a status page's announcements ([`crate::deleted_resource_limits`]).
 pub fn compile_delete(
     table: &PgTableDescriptor,
     branches: &[ScopedQueryBranch],

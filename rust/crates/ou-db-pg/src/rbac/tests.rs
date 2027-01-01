@@ -3045,7 +3045,8 @@ fn a_record_goes_with_what_the_unlabelled_one_it_belongs_to_names(
 /// Announcements, read through the status pages they are on: within the caller's read of
 /// status pages - on one they read, on none their block on reading pages takes away - and
 /// refused without one, as Node's `BasePermission` holds them. A grant on announcements
-/// limited to labels reaches those on a page carrying one.
+/// limited to labels reaches those on a page carrying one. A page that is deleted keeps them from
+/// whoever it did before.
 #[test]
 fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
 ) -> Result<(), Box<dyn std::error::Error>> {
@@ -3070,6 +3071,14 @@ fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
             label_ids: vec![uuid(label)?],
         }])
     };
+    let [of_deleted, row, label] =
+        ["ou_deleted_resource_labels", "resource_id", "label_id"].map(str::to_string);
+    let blocked_of_deleted = ScopePredicate::NotHasAnyLabel {
+        join_table: of_deleted.clone(),
+        source_fk: row.clone(),
+        target_fk: label.clone(),
+        label_ids: vec![uuid(L2)?],
+    };
     let reads = || UserPermission::allow("ReadStatusPageAnnouncement");
     let pages = || UserPermission::allow("ReadProjectStatusPage");
     let scope = |rows: Vec<UserPermission>| {
@@ -3081,19 +3090,34 @@ fn rows_read_through_a_list_of_parents_keep_to_the_parents_read(
         scope(vec![reads(), pages().with_labels([L1])])?,
         vec![on(carrying(L1)?, true, true)]
     );
-    let blocked = UserPermission::block("ReadProjectStatusPage").with_labels([L2]);
-    assert_eq!(
-        scope(vec![reads(), pages(), blocked])?,
-        vec![on(carrying(L2)?, false, false)]
-    );
+    for blocked in ["ReadProjectStatusPage", "ReadStatusPageAnnouncement"] {
+        let blocked = UserPermission::block(blocked).with_labels([L2]);
+        assert_eq!(
+            scope(vec![reads(), pages(), blocked])?,
+            vec![on(carrying(L2)?, false, false), blocked_of_deleted.clone()]
+        );
+    }
     assert_eq!(scope(vec![reads(), pages()])?, Vec::new());
-    // The announcements' own grant: the ones on a page carrying the label, and on no page.
+    // The announcements' own grant: the ones on a page carrying the label, and on no page, unless
+    // they were on one that carried others.
     assert_eq!(
         scope(vec![reads().with_labels([L1]), pages()])?,
         vec![ScopePredicate::Or(vec![
             ScopePredicate::And(vec![
                 ScopePredicate::AllColumnsNull(Vec::new()),
                 on(Vec::new(), false, false),
+                ScopePredicate::Or(vec![
+                    ScopePredicate::LinkedToNothing {
+                        join_table: of_deleted.clone(),
+                        source_fk: row.clone(),
+                    },
+                    ScopePredicate::HasAnyLabel {
+                        join_table: of_deleted,
+                        source_fk: row,
+                        target_fk: label,
+                        label_ids: vec![uuid(L1)?],
+                    },
+                ]),
             ]),
             on(carrying(L1)?, true, false),
         ])]
