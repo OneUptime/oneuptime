@@ -22,22 +22,25 @@
 #     the GPG_PRIVATE_KEY secret holds it; publishes the first release to an
 #     empty repository; pushes nothing for a version the site already has;
 #     and replaces the site's one commit with another, with no parent, for
-#     the next release, without a CNAME for a site that is not on https.
+#     the next release, without a CNAME for a site that is not on https;
+#   - the .rpm is one that rpm 6 wrote in its own format, as 19.0.0's and
+#     19.1.0's were: RHEL 8's rpm finds its signature all the same, and one
+#     the site has without that signature is signed again.
 #
 # Needs docker and network access to the distributions' package mirrors. Not
 # part of `npm test`; the "Ops Config Test" workflow runs it on every PR.
 #
 # Usage: bash Tests/Ops/package-repository-e2e.sh [--apt-image IMAGE]
 #            [--dnf-image IMAGE] [--builder-image IMAGE] [--server-image IMAGE]
-#   apt and the builder default to public.ecr.aws/docker/library/ubuntu:24.04
-#   (the builder runs on the Ubuntu release.yml's job runs on), dnf to
-#   public.ecr.aws/docker/library/rockylinux:8: the images the workflow warms.
+#   apt defaults to public.ecr.aws/docker/library/ubuntu:24.04, the builder to
+#   ubuntu:26.04 there (the Ubuntu that release.yml's job runs on, with rpm 6),
+#   and dnf to rockylinux:8 there: the images the workflow warms.
 
 set -euo pipefail
 
 APT_IMAGE="public.ecr.aws/docker/library/ubuntu:24.04"
 DNF_IMAGE="public.ecr.aws/docker/library/rockylinux:8"
-BUILDER_IMAGE="public.ecr.aws/docker/library/ubuntu:24.04"
+BUILDER_IMAGE="public.ecr.aws/docker/library/ubuntu:26.04"
 SERVER_IMAGE="public.ecr.aws/docker/library/busybox:1.37"
 # nfpm is what GoReleaser builds the agent's .deb and .rpm with.
 NFPM_IMAGE="ghcr.io/goreleaser/nfpm:v2.43.1"
@@ -154,6 +157,32 @@ GPG_PRIVATE_KEY="$(gpg --batch --armor --export-secret-keys key@oneuptime.com | 
 export GPG_PRIVATE_KEY
 unset GNUPGHOME
 
+# The .rpm packages again, by this rpm and in the format it writes by itself.
+for version in 1.0.0 1.0.1; do
+	for arch in amd64:x86_64 arm64:aarch64; do
+		cat >/tmp/agent.spec <<SPEC
+%define __strip /bin/true
+Name: oneuptime-infrastructure-agent
+Version: $version
+Release: 1
+Summary: Stand-in for the OneUptime infrastructure agent
+License: Apache-2.0
+AutoReqProv: no
+%description
+Stand-in for the OneUptime infrastructure agent
+%install
+mkdir -p %{buildroot}/usr/bin
+printf '#!/bin/sh\necho "oneuptime-infrastructure-agent $version"\n' >%{buildroot}/usr/bin/oneuptime-infrastructure-agent
+%files
+%attr(0755, root, root) /usr/bin/oneuptime-infrastructure-agent
+SPEC
+		rpmbuild -bb --quiet --target "${arch#*:}-linux" --define "_topdir /tmp/rpmbuild" \
+			--define "_binary_payload w9.gzdio" /tmp/agent.spec
+		cp "/tmp/rpmbuild/RPMS/${arch#*:}/oneuptime-infrastructure-agent-$version-1.${arch#*:}.rpm" \
+			"/work/packages-$version/oneuptime-infrastructure-agent_${arch%:*}.rpm"
+	done
+done
+
 git init --quiet --bare --initial-branch=main /work/packages.git
 
 publish() {
@@ -173,8 +202,25 @@ first="$(site_commit)"
 publish 1.0.0
 [ "$(site_commit)" = "$first" ] || fail "publishing 1.0.0 again pushed a commit"
 
+# The site as 19.0.0 and 19.1.0 left it: signed for rpm 6 alone.
+rpm6_only() {
+	rpm --query --package --queryformat '%|RSAHEADER?{no}:{yes}|' "$1" 2>/dev/null
+}
+git clone --quiet /work/packages.git /tmp/broken
+mapfile -t packages < <(find /tmp/broken/rpm/Packages -name '*.rpm')
+GNUPGHOME=/tmp/keys rpmsign --resign --define "_gpg_name key@oneuptime.com" "${packages[@]}" >/dev/null
+[ "$(rpm6_only "${packages[0]}")" = yes ] || fail "this rpm signs for older ones by itself: the builder image shows nothing"
+git -C /tmp/broken -c user.name=e2e -c user.email=e2e@example.com commit --quiet --all -m "signed for rpm 6 alone"
+git -C /tmp/broken push --quiet origin main
+broken="$(site_commit)"
+publish 1.0.0
+[ "$(site_commit)" != "$broken" ] || fail "packages that older systems cannot verify were left on the site"
+repaired="$(site_commit)"
+publish 1.0.0
+[ "$(site_commit)" = "$repaired" ] || fail "publishing 1.0.0 after the repair pushed a commit"
+
 publish 1.0.1
-[ "$(site_commit)" != "$first" ] || fail "1.0.1 pushed nothing"
+[ "$(site_commit)" != "$repaired" ] || fail "1.0.1 pushed nothing"
 [ "$(git --git-dir=/work/packages.git rev-list --count refs/heads/main)" = 1 ] ||
 	fail "the site's commit has a parent"
 
