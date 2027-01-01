@@ -2,7 +2,7 @@
 
 use super::in_memory::{
     insert_account, remove_other_ways_in, save_account, write_account, BackupCodeRecord,
-    InMemoryInvitationMeta,
+    ConsentRow, InMemoryInvitationMeta,
 };
 use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
@@ -19,6 +19,7 @@ use crate::server_sending::{
     can_send_email_publicly as eval_can_send_email_publicly,
     is_email_known_not_set_up as eval_is_email_known_not_set_up,
 };
+use crate::sso_consent::{asked_since, AskedConsent, ConsentProvider, ProjectSsoConsent};
 use chrono::Duration as ChronoDuration;
 use uuid::Uuid;
 
@@ -198,6 +199,7 @@ impl IdentityStore for InMemoryIdentityStore {
         for session in inner.sessions.values_mut() {
             session.is_revoked |= session.user_id == read.id;
         }
+        inner.end_consents_of(&read.id);
         Ok(true)
     }
 
@@ -1239,31 +1241,93 @@ impl IdentityStore for InMemoryIdentityStore {
         }
     }
 
-    async fn has_project_sso_consent(
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError> {
         let guard = self.inner.read();
-        Ok(guard
-            .sso_consents
-            .contains(&(project_id.to_string(), user_id.to_string()))
-            && guard
-                .project_members
-                .get(project_id)
-                .is_some_and(|members| members.contains(user_id)))
+        let members = guard.project_members.get(project_id);
+        let is_member = members.is_some_and(|members| members.contains(user_id));
+        let since = asked_since(Utc::now());
+        let holds = |row: &&ConsentRow| {
+            let of = &row.asked;
+            of.project_id == project_id
+                && of.user_id == user_id
+                && of.provider == *provider
+                && (is_member || of.asked_at > since)
+        };
+        let given = guard.sso_consents.iter().filter(holds);
+        let past_second_step = given.filter_map(|row| row.given).max();
+        Ok(
+            past_second_step.map(|is_second_step_passed| ProjectSsoConsent {
+                is_second_step_passed,
+            }),
+        )
     }
 
-    async fn grant_project_sso_consent(
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError> {
+        self.inner.write().sso_consents.push(ConsentRow {
+            asked: asked.clone(),
+            given: None,
+        });
+        Ok(())
+    }
+
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError> {
+        let guard = self.inner.read();
+        let mut asked = guard.sso_consents.iter().filter(|row| row.given.is_none());
+        let found = asked.find(|row| row.asked.token.eq_ignore_ascii_case(token));
+        Ok(found.map(|row| row.asked.clone()))
+    }
+
+    async fn give_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<(), AuthError> {
-        self.inner
-            .write()
-            .sso_consents
-            .insert((project_id.to_string(), user_id.to_string()));
-        Ok(())
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        let mut inner = self.inner.write();
+        if !inner.users.contains_key(user_id) {
+            return Ok(false);
+        }
+        let is_for_provider = |row: &ConsentRow| {
+            let of = &row.asked;
+            of.project_id == project_id
+                && of.user_id == user_id
+                && (of.provider.kind, &of.provider.id) == (provider.kind, &provider.id)
+        };
+        let now = Utc::now();
+        if let Some(token) = spends {
+            let is_live = |row: &ConsentRow| {
+                row.given.is_none()
+                    && row.asked.token.eq_ignore_ascii_case(token)
+                    && row.asked.provider.fingerprint == provider.fingerprint
+                    && row.asked.asked_at > asked_since(now)
+            };
+            let mut rows = inner.sso_consents.iter();
+            if !rows.any(|row| is_for_provider(row) && is_live(row)) {
+                return Ok(false);
+            }
+        }
+        inner.sso_consents.retain(|row| !is_for_provider(row));
+        inner.sso_consents.push(ConsentRow {
+            asked: AskedConsent {
+                token: Uuid::new_v4().to_string(),
+                user_id: user_id.to_string(),
+                project_id: project_id.to_string(),
+                provider: provider.clone(),
+                asked_at: now,
+            },
+            given: Some(is_second_step_passed),
+        });
+        Ok(true)
     }
 
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {

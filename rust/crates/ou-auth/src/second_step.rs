@@ -65,16 +65,25 @@ pub async fn assert_may_enrol(
             ENROLMENT_NOT_REQUIRED_MESSAGE.to_string(),
         ));
     }
-    let has_key = !store.list_webauthn_credentials(&user.id).await?.is_empty();
-    let has_app = store
-        .list_totp_authenticators(&user.id)
-        .await?
-        .iter()
-        .any(|app| app.is_verified);
-    if has_key || has_app {
+    if has_app_or_key(store, &user.id).await? {
         return Err(AuthError::BadData(
             ENROLMENT_ALREADY_SET_UP_MESSAGE.to_string(),
         ));
     }
     assert_may_change_local_sign_in(store, user).await
+}
+
+/// Whether `user_id` has anything to pass a second step with: an authenticator app that was set up
+/// to its end, a security key or passkey, or a backup code that is left.
+pub async fn is_set_up(store: &dyn IdentityStore, user_id: &str) -> Result<bool, AuthError> {
+    Ok(
+        has_app_or_key(store, user_id).await?
+            || store.count_unused_backup_codes(user_id).await? > 0,
+    )
+}
+
+async fn has_app_or_key(store: &dyn IdentityStore, user_id: &str) -> Result<bool, AuthError> {
+    let apps = store.list_totp_authenticators(user_id).await?;
+    Ok(apps.iter().any(|app| app.is_verified)
+        || !store.list_webauthn_credentials(user_id).await?.is_empty())
 }

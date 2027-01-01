@@ -38423,6 +38423,8 @@
   "Project Name": "نام پروژه",
   "Project Network Quota": "سهمیه شبکه پروژه",
   "Project Notices": "اطلاعیه‌های پروژه",
+  "Project OIDC": "OIDC پروژه",
+  "Project OIDC ID": "شناسه OIDC پروژه",
   "Project On-Call Calendar Feed": "فید تقویم آنکال پروژه",
   "Project On-Call Calendar Feeds": "فیدهای تقویم آنکال پروژه",
   "Project Owner": "مالک پروژه",

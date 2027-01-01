@@ -3,6 +3,7 @@
 use super::*;
 use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::request_origin::SignedInFrom;
+use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use ou_db_pg::job_with_record::JobWithRecord;
 
 /// Pluggable persistence backend for all OneUptime Identity HTTP routers.
@@ -479,17 +480,35 @@ pub trait IdentityStore: Send + Sync + std::fmt::Debug {
         user_id: &str,
         object_id: &str,
     ) -> Result<bool, AuthError>;
-    /// Project SSO hosted mailbox consent check & grant.
-    async fn has_project_sso_consent(
+    /// The consent the account `user_id` gave to `provider` of `project_id`, as it is set up
+    /// now, if one holds: the one given past a second step first.
+    ///
+    /// It holds while its person is in the project, and for as long as an emailed link works
+    /// after it was given: somebody new to the project joins it by signing in with it.
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError>;
+    /// Keeps the link that asks for a consent, before its person is handed it.
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError>;
+    /// The link that carries `token`, until it is spent or ended. It may have expired.
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError>;
+    /// Records that the account `user_id` lets `provider` of `project_id` sign it in, in place
+    /// of every link and consent of theirs for that provider. Spends the link `spends`, if one is
+    /// named: `false`, with nothing recorded, when it was spent or ended before, or expired.
+    async fn give_project_sso_consent(
+        &self,
+        project_id: &str,
+        user_id: &str,
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
     ) -> Result<bool, AuthError>;
-    async fn grant_project_sso_consent(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<(), AuthError>;
     /// Valid teams of `project_id`, and adding `user_id` to `team_ids` respecting seat limits.
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError>;
     async fn add_user_to_project_teams(

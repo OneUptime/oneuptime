@@ -191,7 +191,11 @@ const LoginWithProjectSsoPage: FunctionComponent = (): ReactElement => {
    * The invitation's link said first, when the page was opened with one,
    * then the provider's sign-in, whatever came of it (#10178).
    */
-  const signInWith: (route: string) => Promise<void> = async (
+  const signInWith: (
+    provider: SsoSignInProvider,
+    route: string,
+  ) => Promise<void> = async (
+    provider: SsoSignInProvider,
     route: string,
   ): Promise<void> => {
     if (invitationLink) {
@@ -199,6 +203,7 @@ const LoginWithProjectSsoPage: FunctionComponent = (): ReactElement => {
         token: invitationLink.token,
         signature: invitationLink.signature,
         projectId: projectId,
+        provider: provider,
       });
     }
 
@@ -240,7 +245,7 @@ const LoginWithProjectSsoPage: FunctionComponent = (): ReactElement => {
           rememberSsoProvider({ provider: provider, projectId: projectId });
 
           setIsLeaving(true);
-          void signInWith(route);
+          void signInWith(provider, route);
         },
       };
     },

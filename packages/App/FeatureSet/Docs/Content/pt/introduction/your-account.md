@@ -110,7 +110,7 @@ O link funciona uma vez, por 15 minutos, e um link mais recente o substitui. Voc
 
 ### Ativar a autenticação de dois fatores
 
-A autenticação de dois fatores vale quando você entra com sua senha ou com um link enviado por e-mail. Ela só é ativada quando sua segunda etapa funciona, então nunca pede uma etapa que você não tem.
+A autenticação de dois fatores vale quando você entra com sua senha ou com um link enviado por e-mail. Ela só é ativada quando sua segunda etapa funciona, então nunca pede uma etapa que você não tem. No OneUptime Cloud, o login único também a pede, uma vez para cada provedor que faz o seu login.
 
 :::steps
 ### Escolher sua segunda etapa
@@ -236,11 +236,11 @@ Quando alguém entra só com a sua senha, de um dispositivo ou de um país de on
 :::
 
 :::details Perdi meu app autenticador
-Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta. Se você for o único, veja [Deixar um administrador mestre entrar de novo](/docs/self-hosted/hardening#deixar-um-administrador-mestre-entrar-de-novo).
+Na segunda etapa do login, escolha **Perdeu o acesso ao seu autenticador?** e digite um dos seus códigos de backup. Depois abra **Segurança → Autenticação de dois fatores** e adicione seu novo app. Sem códigos de backup, peça a um administrador da sua instalação do OneUptime para redefinir a autenticação de dois fatores da sua conta. Se você for o único, veja [Deixar um administrador mestre entrar de novo](/docs/self-hosted/hardening#deixar-um-administrador-mestre-entrar-de-novo). No OneUptime Cloud, escreva em vez disso para support@oneuptime.com ou, se o SSO gerencia o seu login, peça a um Proprietário do projeto para limpar as suas configurações de login.
 :::
 
 :::details O login pede que eu espere antes de tentar outro código
-Depois de cinco códigos errados seguidos, cada código seguinte espera antes de ser verificado: um minuto, depois dois, depois quatro, e assim por diante, até uma hora. O OneUptime conta os códigos errados da sua conta de onde quer que sejam digitados, envia um e-mail quando as esperas começam e recomeça a contagem quando você acerta um código. Espere e tente de novo, entre com uma chave de segurança ou escolha **Perdeu o acesso ao seu autenticador?** e digite um código de backup. Se não foi você quem digitou esses códigos, alguém sabe a sua senha ou consegue ler o seu e-mail, e o e-mail enviado pelo OneUptime diz qual dos dois. Se essa pessoa consegue ler o seu e-mail, primeiro altere a senha da sua conta de e-mail e remova qualquer encaminhamento que você não tenha configurado: uma nova senha do OneUptime, sozinha, não a impede de pedir outro link de acesso. Depois, redefina a sua senha com **Esqueceu a senha?** na página de login, o que encerra a espera e invalida qualquer link de acesso já enviado.
+Depois de cinco códigos errados seguidos, cada código seguinte espera antes de ser verificado: um minuto, depois dois, depois quatro, e assim por diante, até uma hora. O OneUptime conta os códigos errados da sua conta de onde quer que sejam digitados, envia um e-mail quando as esperas começam e recomeça a contagem quando você acerta um código. Espere e tente de novo, entre com uma chave de segurança ou escolha **Perdeu o acesso ao seu autenticador?** e digite um código de backup. Se não foi você quem digitou esses códigos, alguém sabe a sua senha, consegue ler o seu e-mail ou, no OneUptime Cloud, entrou como você pelo login único de um projeto, e o e-mail enviado pelo OneUptime diz qual dos três. Se essa pessoa consegue ler o seu e-mail, primeiro altere a senha da sua conta de e-mail e remova qualquer encaminhamento que você não tenha configurado: uma nova senha do OneUptime, sozinha, não a impede de pedir outro link de acesso. Depois, redefina a sua senha com **Esqueceu a senha?** na página de login, o que encerra a espera e invalida qualquer link de acesso já enviado. No OneUptime Cloud, nenhum projeto pode então fazer o seu login pelo login único dele até você confirmá-lo de novo pelo seu e-mail: se a pessoa veio por aí, avise também um administrador do projeto.
 :::
 
 :::details Os horários do painel estão uma hora errados

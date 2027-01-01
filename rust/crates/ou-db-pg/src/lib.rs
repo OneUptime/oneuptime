@@ -73,6 +73,7 @@ pub mod project_people;
 pub mod project_reference_json;
 mod project_reference_tables;
 pub mod project_references;
+pub mod project_sso_consents;
 pub mod props;
 pub mod query;
 pub mod query_timeout;

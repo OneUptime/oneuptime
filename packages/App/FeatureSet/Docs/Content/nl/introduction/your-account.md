@@ -110,7 +110,7 @@ De link werkt één keer, gedurende 15 minuten, en een nieuwere link vervangt he
 
 ### Tweefactorauthenticatie aanzetten
 
-Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt.
+Tweefactorauthenticatie geldt wanneer u zich aanmeldt met uw wachtwoord of met een gemailde link. Ze wordt pas ingeschakeld als uw tweede stap werkt, dus ze vraagt nooit om een stap die u niet hebt. Op OneUptime Cloud vraagt ook single sign-on erom, één keer voor elke provider die u aanmeldt.
 
 :::steps
 ### Uw tweede stap kiezen
@@ -236,11 +236,11 @@ Wanneer iemand zich met alleen uw wachtwoord aanmeldt, vanaf een apparaat of van
 :::
 
 :::details Ik ben mijn authenticator-app kwijt
-Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten. Bent u de enige, zie dan [Een hoofdbeheerder weer binnenlaten](/docs/self-hosted/hardening#een-hoofdbeheerder-weer-binnenlaten).
+Kies bij de tweede stap van het inloggen **Geen toegang meer tot uw authenticator-app?** en voer een van uw back-upcodes in. Open daarna **Beveiliging → Tweefactorauthenticatie** en voeg uw nieuwe app toe. Zonder back-upcodes vraagt u een beheerder van uw OneUptime-installatie om de tweefactorauthenticatie van uw account te resetten. Bent u de enige, zie dan [Een hoofdbeheerder weer binnenlaten](/docs/self-hosted/hardening#een-hoofdbeheerder-weer-binnenlaten). Op OneUptime Cloud schrijft u in plaats daarvan naar support@oneuptime.com, of vraagt u, als SSO uw aanmelding beheert, een Projecteigenaar om uw aanmeldinstellingen te wissen.
 :::
 
 :::details Inloggen laat mij wachten voordat ik een andere code probeer
-Na vijf verkeerde codes op rij wacht elke volgende code voordat die wordt gecontroleerd: één minuut, dan twee, dan vier, enzovoort, tot een uur. OneUptime telt verkeerde codes voor uw account, waar ze ook worden ingevoerd, stuurt u een e-mail wanneer het wachten begint, en begint opnieuw te tellen zodra u een code goed invoert. Wacht en probeer het opnieuw, log in met een beveiligingssleutel, of kies **Geen toegang meer tot uw authenticator-app?** en voer een back-upcode in. Hebt u die codes niet ingevoerd, dan kent iemand uw wachtwoord of kan iemand uw e-mail lezen, en de e-mail die OneUptime u heeft gestuurd, zegt welke van de twee. Kan iemand uw e-mail lezen, wijzig dan eerst het wachtwoord van uw e-mailaccount en verwijder elke doorstuurregel die u niet zelf hebt ingesteld: een nieuw OneUptime-wachtwoord alleen houdt diegene niet tegen om nog een inloglink aan te vragen. Reset daarna uw wachtwoord met **Wachtwoord vergeten?** op de inlogpagina, wat het wachten beëindigt en elke al verzonden inloglink ongeldig maakt.
+Na vijf verkeerde codes op rij wacht elke volgende code voordat die wordt gecontroleerd: één minuut, dan twee, dan vier, enzovoort, tot een uur. OneUptime telt verkeerde codes voor uw account, waar ze ook worden ingevoerd, stuurt u een e-mail wanneer het wachten begint, en begint opnieuw te tellen zodra u een code goed invoert. Wacht en probeer het opnieuw, log in met een beveiligingssleutel, of kies **Geen toegang meer tot uw authenticator-app?** en voer een back-upcode in. Hebt u die codes niet ingevoerd, dan kent iemand uw wachtwoord, kan iemand uw e-mail lezen of heeft iemand zich op OneUptime Cloud als u aangemeld via de single sign-on van een project, en de e-mail die OneUptime u heeft gestuurd, zegt welke van de drie. Kan iemand uw e-mail lezen, wijzig dan eerst het wachtwoord van uw e-mailaccount en verwijder elke doorstuurregel die u niet zelf hebt ingesteld: een nieuw OneUptime-wachtwoord alleen houdt diegene niet tegen om nog een inloglink aan te vragen. Reset daarna uw wachtwoord met **Wachtwoord vergeten?** op de inlogpagina, wat het wachten beëindigt en elke al verzonden inloglink ongeldig maakt. Op OneUptime Cloud kan daarna geen project u met zijn single sign-on aanmelden tot u die opnieuw bevestigt vanuit uw e-mail: kwam diegene langs die weg, zeg het dan ook tegen een beheerder van het project.
 :::
 
 :::details Tijden in het dashboard wijken een uur af

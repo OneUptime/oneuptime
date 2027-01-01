@@ -21,8 +21,10 @@
 //! its person's is kept in the cache (`Reauthentication`), and an OIDC
 //! provider's authorization endpoint is read from its discovery document.
 
+mod consents_from_before;
 mod helpers;
 mod identity_store;
+mod sso_consent;
 mod sso_private;
 
 use helpers::*;

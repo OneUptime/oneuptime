@@ -37,10 +37,11 @@ export const SIGN_UP_INVITATION_ROUTE: string = "/sign-up-invitation";
  * confirmed it from their mailbox, so an invitee who picked a provider here
  * went through it, was asked to check their email, confirmed, and went
  * through it again. The link's token already proves the mailbox - it went
- * only to it - so the server takes it as that confirmation, once, and the
- * provider's sign-in goes through the first time. Sent with the address,
- * the token and the project the page showed; answered alike whatever it
- * found, and the page goes on to the provider either way.
+ * only to it - so the server takes it as that confirmation, once, for the
+ * provider they picked, whose sign-in goes through the first time. Sent
+ * with the address, the token, the project the page showed and that
+ * provider; answered alike whatever it found, and the page goes on to the
+ * provider either way.
  */
 export const SIGN_UP_INVITATION_SSO_ROUTE: string = `${SIGN_UP_INVITATION_ROUTE}/sso`;
 

@@ -11,13 +11,14 @@
   never have tried to sign in at all: the wording does not assume they did, and
   the closing note says what happens if they ignore it.
 
-  signInSummary names the project, whose name its admins choose, so it is
-  printed through plainInfo -- escaped -- and never through the raw `info`.
+  signInSummary names the provider and the project, whose names its admins
+  choose, so it is printed through plainInfo -- escaped -- and never through
+  the raw `info`.
 --}}
 
 {{> InfoBlock plainInfo=signInSummary}}
 
-{{> InfoBlock plainInfo=(concat "Confirming lets this project's single sign-on sign you in to " (brandName) " from now on. You only need to do this once for each project.")}}
+{{> InfoBlock plainInfo=(concat "Confirming lets this provider sign you in to your whole " (brandName) " account from now on, not only to this project. You only need to do this once for each provider.")}}
 
 {{> ButtonBlock buttonUrl=confirmationUrl buttonText="Confirm Sign-In"}}
 
@@ -42,7 +43,7 @@
 {{> DetailBoxEnd this }}
 {{/if}}
 
-{{> InfoBlock plainInfo=(concat "If you weren't expecting this, you can safely ignore this email. This project's single sign-on cannot sign in to your " (brandName) " account unless the button above is used.")}}
+{{> InfoBlock plainInfo=(concat "If you weren't expecting this, you can safely ignore this email. This provider cannot sign in to your " (brandName) " account unless the button above is used.")}}
 
 {{> SupportBlock this }}
 

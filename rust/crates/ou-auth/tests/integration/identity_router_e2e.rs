@@ -32,17 +32,17 @@ use ou_auth::passkeys::{
     challenge_keys::{self, sha256_b64url},
     ChallengeStore, InMemoryChallengeStore,
 };
-use ou_auth::project_sso_confirmation::confirmation_signature;
+use ou_auth::project_sso_confirmation::{account_link, LinkKind};
 use ou_auth::router::{
-    build_identity_router, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState,
-    IdentityStore, InvitationRecord, OidcProviderConfig, PrivateResourceConfig,
-    PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, TotpAuthenticatorRecord,
-    UserRecord,
+    build_identity_router, GlobalAuthSettings, IdentityAppState, IdentityStore, InvitationRecord,
+    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, PrivateUserRecord,
+    SamlProviderConfig, TotpAuthenticatorRecord, UserRecord,
 };
 use ou_auth::saml::{
     cert_pem_to_raw_b64, GlobalSsoAttachment, SamlServiceProvider, SamlSigningKey,
     SAML2_ASSERTION_NS, SAML_BEARER_METHOD, SAML_PROTOCOL_NS, SAML_STATUS_SUCCESS,
 };
+use ou_auth::sso_consent::{AskedConsent, ProviderToConfirm};
 use ou_auth::xml_dsig::{build_enveloped_rsa_sha256_signature_xml, build_self_signed_rsa_x509_pem};
 use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use parking_lot::RwLock;
@@ -3695,50 +3695,11 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
     let team_e = Uuid::new_v4().to_string();
     app.store.seed_project(&proj_e, vec![team_e.clone()], None);
 
-    // Project SSO confirmation for a blocked account, and for one whose
-    // provider is not the project's any more.
-    let provider_c = Uuid::new_v4().to_string();
-    for (email, title) in [
-        ("blocked@example.com", "Account blocked."),
-        ("nopass@example.com", "Single sign-on is not available."),
-    ] {
-        let user = app
-            .store
-            .find_user_by_email(email)
-            .await?
-            .ok_or("confirming user")?;
-        let token = Uuid::new_v4().to_string();
-        app.store
-            .save_email_verification_token(EmailVerificationTokenRecord {
-                token: token.clone(),
-                user_id: user.id,
-                email: user.email,
-                expires_at: Utc::now() + ChronoDuration::hours(1),
-                created_at: Utc::now(),
-            })
-            .await?;
-        let signature = confirmation_signature(
-            &app.state.config.token_signing_key,
-            &token,
-            "saml",
-            &proj_e,
-            &provider_c,
-        );
-        let (st, page) = app
-            .post_for_page(
-                &format!("/api/identity/sso-sign-in-confirmation/saml/{proj_e}/{provider_c}"),
-                json!({"token": token, "signature": signature}),
-            )
-            .await?;
-        assert_eq!(st, StatusCode::OK);
-        assert!(page.contains(&format!("\"sso-confirmation-title\">{title}</h2>")));
-    }
-
     // Disabled SAML & OIDC providers + 404s across scopes
     let dis_saml = Uuid::new_v4().to_string();
     let idp_kp = RsaKeyPair::generate(KeySize::Rsa2048).map_err(|_| "rsa")?;
     let idp_cert = build_self_signed_rsa_x509_pem(&idp_kp, "idp.edge")?;
-    app.store.seed_saml_provider(SamlProviderConfig {
+    let disabled = SamlProviderConfig {
         id: dis_saml.clone(),
         owner_id: Some(proj_e.clone()),
         name: "Disabled".into(),
@@ -3754,11 +3715,43 @@ async fn e2e_router_exhaustive_error_and_edge_branches() -> Result<(), Box<dyn s
         default_team_ids: vec![],
         disable_sign_up_with_sso: false,
         global_attachments: vec![],
-    });
+    };
+    app.store.seed_saml_provider(disabled.clone());
     let (st, _, _) = app
         .get_req(&format!("/api/identity/sso/{proj_e}/{dis_saml}"), &[])
         .await?;
     assert_eq!(st, StatusCode::BAD_REQUEST);
+    // A confirmation link of a blocked account, and one whose provider was turned off since.
+    for (email, title) in [
+        ("blocked@example.com", "Account blocked."),
+        ("nopass@example.com", "Single sign-on is not available."),
+    ] {
+        let user = app
+            .store
+            .find_user_by_email(email)
+            .await?
+            .ok_or("confirming user")?;
+        let asked = AskedConsent {
+            token: Uuid::new_v4().to_string(),
+            user_id: user.id,
+            project_id: proj_e.clone(),
+            provider: ProviderToConfirm::from(&disabled).consent,
+            asked_at: Utc::now(),
+        };
+        app.store.ask_project_sso_consent(&asked).await?;
+        let link = Url::parse(&account_link(
+            &app.state,
+            LinkKind::Mailbox,
+            &asked,
+            &user.email,
+        ))?;
+        let signed: HashMap<String, String> = link.query_pairs().into_owned().collect();
+        let (st, page) = app
+            .post_for_page(&format!("/api{}", link.path()), json!(signed))
+            .await?;
+        assert_eq!(st, StatusCode::OK);
+        assert!(page.contains(&format!("\"sso-confirmation-title\">{title}</h2>")));
+    }
     // A discovery by email asks for an address.
     let (st, _, _) = app
         .get_req(

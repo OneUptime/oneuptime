@@ -4,8 +4,10 @@ use super::*;
 use crate::account_links::EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE;
 use crate::account_mail::{JobOf, SpentBackupCode};
 use crate::member_set_up::{accepted_invitations_on, verified_address_on};
+use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use ou_db_pg::announce_update;
 use ou_db_pg::job_with_record::JobWithRecord;
+use ou_db_pg::project_sso_consents::end_consents_of;
 use ou_db_pg::settling_credentials::{is_settling, TOTP_SECRETS_MIGRATION};
 
 /// How many backup codes the account `$1` has left.
@@ -21,8 +23,9 @@ pub(super) const ACCEPTED_INVITATION_COLUMNS: [&str; 2] =
 // ============================================================================
 
 impl PgIdentityStore {
-    /// Writes a new password, ends the sessions of the old one and queues `told`: all of it, or
-    /// nothing. `false` when the registration token `spends` was spent before.
+    /// Writes a new password, ends the sessions of the old one and the consents to single sign-on,
+    /// and queues `told`: all of it, or nothing. `false` when the registration token `spends` was
+    /// spent before.
     async fn write_password(
         &self,
         (read, changed): (&UserRecord, &UserRecord),
@@ -69,6 +72,9 @@ impl PgIdentityStore {
             remove_other_ways_in(&mut write, user, None).await?;
         }
         let ended = end_sessions(&mut *write, r#""userId" = $1"#, &[user], PASSWORD_RESET).await?;
+        end_consents_of(&mut *write, &[user])
+            .await
+            .map_err(failed)?;
         if let Some(job) = told {
             job.queue_on(&mut write).await.map_err(failed)?;
         }
@@ -1417,45 +1423,7 @@ impl IdentityStore for PgIdentityStore {
         user_id: &str,
         limit: usize,
     ) -> Result<Vec<UserSsoProject>, AuthError> {
-        let Some(user) = id_of(user_id) else {
-            return Ok(Vec::new());
-        };
-        let rows = sqlx::query(
-            r#"SELECT DISTINCT p."_id", p."name"
-               FROM "TeamMember" tm
-               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
-                 AND p."isBlocked" = false
-               WHERE tm."userId" = $1
-                 AND tm."hasAcceptedInvitation" = true
-                 AND tm."deletedAt" IS NULL
-                 AND (
-                   EXISTS (
-                     SELECT 1 FROM "ProjectSSO" s
-                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
-                   )
-                   OR EXISTS (
-                     SELECT 1 FROM "ProjectOIDC" o
-                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
-                   )
-                 )
-               ORDER BY p."name" ASC
-               LIMIT $2"#,
-        )
-        .bind(user)
-        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
-        .fetch_all(&self.pool)
-        .await
-        .map_err(failed)?;
-        let mut out = Vec::with_capacity(rows.len());
-        for row in rows {
-            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
-            let project_name = text(&row, "name").map_err(failed)?;
-            out.push(UserSsoProject {
-                project_id: project_id.to_string(),
-                project_name,
-            });
-        }
-        Ok(out)
+        self.pg_find_user_sso_projects(user_id, limit).await
     }
 
     async fn find_sign_up_invitation_details(
@@ -1708,20 +1676,43 @@ impl IdentityStore for PgIdentityStore {
             .await
     }
 
-    async fn has_project_sso_consent(
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
-        self.pg_has_project_sso_consent(project_id, user_id).await
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError> {
+        self.pg_find_project_sso_consent(project_id, user_id, provider)
+            .await
     }
 
-    async fn grant_project_sso_consent(
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError> {
+        self.pg_ask_project_sso_consent(asked).await
+    }
+
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError> {
+        self.pg_find_asked_project_sso_consent(token).await
+    }
+
+    async fn give_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<(), AuthError> {
-        self.pg_grant_project_sso_consent(project_id, user_id).await
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
+        self.pg_give_project_sso_consent(
+            project_id,
+            user_id,
+            provider,
+            is_second_step_passed,
+            spends,
+        )
+        .await
     }
 
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {

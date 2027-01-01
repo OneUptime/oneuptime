@@ -12,10 +12,11 @@ use async_trait::async_trait;
 use ou_auth::account_mail::{
     AccountMail, AccountMailError, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, NewPassword, PRODUCT_NAME,
+    ExtendedAccountMailKind, NewPassword, SignInBegunWith, PRODUCT_NAME,
 };
 use ou_auth::account_mail::{PageAddressChangedMail, StatusPageEmailDelivery};
 use ou_auth::request_origin::RequestOriginEmailVars;
+use ou_auth::sso_consent::quoted;
 use ou_db_pg::job_with_record::JobWithRecord;
 use ou_db_pg::private_user_invitations::PrivateUserAddressChanger;
 use ou_i18n::ServerTranslator;
@@ -451,11 +452,22 @@ impl NotificationAccountMailer {
         let (subject, template) = match &mail.event {
             AccountSecurityEvent::WrongTwoFactorCodes {
                 in_a_row,
-                is_link_sign_in,
+                begun_with,
             } => {
                 set("enteredAt", at);
                 set("wrongCodeCount", in_a_row.to_string());
+                let is_link_sign_in = *begun_with == SignInBegunWith::EmailedLink;
                 set("isMagicLinkSignIn", is_link_sign_in.to_string());
+                if let SignInBegunWith::ProjectSso {
+                    provider,
+                    project_name,
+                    is_managed,
+                } = begun_with
+                {
+                    let project = quoted(project_name);
+                    set("ssoSignInSummary", format!("Someone signed in as you through {provider}, a single sign-on provider of the {PRODUCT_NAME} project {project}, then entered wrong codes at the second step of signing in."));
+                    set("isManagedBySso", flag(*is_managed));
+                }
                 set("forgotPasswordUrl", new_password_page);
                 (
                     format!("Wrong two factor codes were entered for your {PRODUCT_NAME} account"),
@@ -655,18 +667,19 @@ impl NotificationAccountMailer {
     }
 }
 
-/// What the email that asks to confirm a project's single sign-on says: which project just signed
-/// the address in, `ask`, and until when its link works. The project's admins choose its name, and
-/// the template prints the sentence as text.
+/// What the email that asks to confirm a project's single sign-on says: which provider of which
+/// project just signed the address in, `ask`, and until when its link works. The project's admins
+/// choose both names, and the template prints the sentence as text.
 fn insert_sso_confirmation(
     vars: &mut Map<String, Value>,
     mail: &ExtendedAccountMail,
     ask: String,
     expiry: String,
 ) {
-    let project = mail.resource_name.as_deref().unwrap_or_default();
+    let project = quoted(mail.resource_name.as_deref().unwrap_or_default());
+    let provider = mail.sso_provider.as_deref().unwrap_or_default();
     let summary = format!(
-        "Someone just signed in through the single sign-on of the {PRODUCT_NAME} project \"{project}\" as {}. {ask}",
+        "Someone just signed in through {provider}, a single sign-on provider of the {PRODUCT_NAME} project {project}, as {}. {ask}",
         mail.to
     );
     let link = mail.link.clone().unwrap_or_default();

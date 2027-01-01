@@ -1494,7 +1494,7 @@ pub const PROJECT_SSO_CONFIRMATION_REQUIRED_TITLE: &str = "Check your email.";
 /// Uniform hosted confirmation mobile error code.
 pub const PROJECT_SSO_CONFIRMATION_REQUIRED_ERROR: &str = "sso_confirmation_required";
 /// Uniform hosted confirmation message.
-pub const PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE: &str = "If this address can sign in through this project's single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam.";
+pub const PROJECT_SSO_CONFIRMATION_REQUIRED_MESSAGE: &str = "If this address can sign in through this project's single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this provider. Please do not forget to check spam.";
 /// Self-hosted refusal title (blocked or master admin).
 pub const PROJECT_SSO_SIGN_IN_REFUSED_TITLE: &str = "We could not sign you in with single sign-on.";
 /// Self-hosted refusal error code.

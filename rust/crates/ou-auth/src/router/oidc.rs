@@ -354,9 +354,7 @@ pub(super) async fn sign_in_with_project_oidc(
         state,
         ProjectSsoCompletion {
             project_id: resolved_project_id,
-            provider_id: resolved_provider_id,
-            provider_name: &provider.name,
-            kind: "oidc",
+            provider: &ProviderToConfirm::from(&provider),
             provider_type: PROJECT_OIDC,
             default_team_ids: &provider.default_team_ids,
             email: &outcome.email,
@@ -977,9 +975,8 @@ pub(super) fn oidc_sign_in_for_sign_out(
 
 pub(super) struct ProjectSsoCompletion<'a> {
     pub(super) project_id: &'a str,
-    pub(super) provider_id: &'a str,
-    pub(super) provider_name: &'a str,
-    pub(super) kind: &'a str,
+    /// The provider whose settings the sign-in was checked with.
+    pub(super) provider: &'a ProviderToConfirm,
     pub(super) provider_type: &'a str,
     pub(super) default_team_ids: &'a [String],
     pub(super) email: &'a str,
@@ -1022,15 +1019,96 @@ async fn assert_still_signs_people_in(
     }
 }
 
+/// What a sign-in is answered whose consent ended while it was under way.
+const CONSENT_ENDED_MESSAGE: &str = "Single sign-on has to be confirmed again for this account. Sign in with it again and we will email you a new link.";
+
+/// What somebody's consent lets a project's provider do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Consented {
+    /// Nothing: there is none for what the provider is now.
+    Nothing,
+    /// It would sign them in, had it been given past the second step that their account has.
+    LacksSecondStep,
+    SignsIn,
+}
+
+/// What `user` lets `provider` of a project do.
+async fn consented(
+    state: &IdentityAppState,
+    project_id: &str,
+    user: Option<&UserRecord>,
+    provider: &ConsentProvider,
+) -> Result<Consented, AuthError> {
+    // Asked of every address: its account's consent, or a stand-in's when it
+    // has none, so no sign-in answers sooner for the account behind it
+    // (`ProjectSsoSignInGate.decideOnHostedService`).
+    let consent_of = user.map_or(NO_ACCOUNT_CONSENT_STAND_IN, |u| u.id.as_str());
+    let consent = state
+        .store
+        .find_project_sso_consent(project_id, consent_of, provider)
+        .await?;
+    let (Some(consent), Some(user)) = (consent, user) else {
+        return Ok(Consented::Nothing);
+    };
+    // One from the mailbox alone does for an account that has nothing else: nobody else would
+    // ask for its second step.
+    let does = consent.is_second_step_passed || !has_second_step(state, user).await?;
+    Ok(match does {
+        true => Consented::SignsIn,
+        false => Consented::LacksSecondStep,
+    })
+}
+
+/// What a sign-in was started with that the page in its way hands on to the next one: what the
+/// mobile app asked with, or that the person is to sign in afresh. `Err` answers an app that could
+/// not go on after the page, before anybody enters a code for nothing.
+async fn started_with(
+    state: &IdentityAppState,
+    provider_id: &str,
+    (headers, meta): (&HeaderMap, &RequestMeta),
+    relay_state: Option<&str>,
+    oidc_mobile_flow: Option<Option<&str>>,
+    is_again: bool,
+) -> Result<Vec<(&'static str, String)>, Response> {
+    if !is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow) {
+        let again = is_again.then(|| (REAUTHENTICATE_QUERY_PARAM, "true".to_string()));
+        return Ok(again.into_iter().collect());
+    }
+    let to_app = |error, said: &str| sso_message_response("", said, error, true);
+    let (expired, expired_said) = (
+        MOBILE_SSO_HAND_OFF_EXPIRED_ERROR,
+        MOBILE_SSO_HAND_OFF_EXPIRED_MESSAGE,
+    );
+    let protocol = meta.cookie_protocol;
+    let flow = mobile_flow_id(
+        provider_id,
+        headers,
+        protocol,
+        relay_state,
+        oidc_mobile_flow,
+    );
+    let Some(flow) = flow.filter(|id| !id.is_empty()) else {
+        return Err(to_app(expired, crate::oidc::MOBILE_SSO_APP_TOO_OLD_MESSAGE));
+    };
+    match MobileSsoHandOff::take_flow(state.challenges.as_ref(), &flow).await {
+        Ok(Some(asked)) => Ok(vec![
+            ("mobile", "true".to_string()),
+            ("state", asked.state),
+            ("codeChallenge", asked.code_challenge),
+            ("codeChallengeMethod", asked.code_challenge_method),
+        ]),
+        Ok(None) => Err(to_app(expired, expired_said)),
+        Err(error) => Err(to_app(MOBILE_SSO_HAND_OFF_FAILED_ERROR, &error.to_string())),
+    }
+}
+
 pub(super) async fn complete_project_sso_login(
     state: &IdentityAppState,
     completion: ProjectSsoCompletion<'_>,
 ) -> Result<Response, AuthError> {
     let ProjectSsoCompletion {
         project_id,
-        provider_id,
-        provider_name,
-        kind,
+        provider,
         provider_type,
         default_team_ids,
         email,
@@ -1043,6 +1121,8 @@ pub(super) async fn complete_project_sso_login(
         provider_sign_in,
         sign_in_again,
     } = completion;
+    let (kind, provider_id) = (provider.consent.kind, provider.consent.id.as_str());
+    let provider_name = provider.name.as_str();
     let is_mobile = is_mobile_sso_callback(provider_id, headers, relay_state, oidc_mobile_flow);
     // A sign-in the provider vouched for that OneUptime refuses, for the audit log of every
     // project the account's person is a member of (issue #6788), after the answer. The provider
@@ -1057,6 +1137,14 @@ pub(super) async fn complete_project_sso_login(
         let sign_in = AttemptedSignIn::through(method, Some(provider_name), project);
         state.record_failed_sign_in(user_id, reason, sign_in, &meta.origin);
     };
+    let of_another_person = || {
+        sso_message_response(
+            PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
+            PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
+            PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
+            is_mobile,
+        )
+    };
     let existing = state.store.find_user_by_email(email).await?;
     if let Some(ref u) = existing {
         let bound = state
@@ -1065,25 +1153,13 @@ pub(super) async fn complete_project_sso_login(
             .await?;
         if ProjectSsoIdentityBinding::is_bound_to_another_person(bound.as_deref(), object_id) {
             refused(&u.id, SignInFailureReason::SingleSignOnRefused);
-            return Ok(sso_message_response(
-                PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
-                PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
-                PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
-                is_mobile,
-            ));
+            return Ok(of_another_person());
         }
     }
 
     let valid_teams = state.store.valid_project_teams(project_id).await?;
     let joinable_teams = filter_project_teams(default_team_ids, &valid_teams);
-    // Asked of every address: its account's consent, or a stand-in's when it
-    // has none, so no sign-in answers sooner for the account behind it
-    // (`ProjectSsoSignInGate.decideOnHostedService`).
-    let consent_of = existing
-        .as_ref()
-        .map_or(NO_ACCOUNT_CONSENT_STAND_IN, |u| u.id.as_str());
-    let consent = state.store.has_project_sso_consent(project_id, consent_of);
-    let has_consent = consent.await? && existing.is_some();
+    let consent = consented(state, project_id, existing.as_ref(), &provider.consent).await?;
 
     let decision = ProjectSsoSignInGate::evaluate(
         state.config.is_billing_enabled,
@@ -1091,7 +1167,7 @@ pub(super) async fn complete_project_sso_login(
             is_blocked: u.is_blocked,
             is_master_admin: u.is_master_admin,
             is_email_verified: u.is_email_verified,
-            has_project_consent: has_consent,
+            has_project_consent: consent != Consented::Nothing,
         }),
         !joinable_teams.is_empty(),
     );
@@ -1118,24 +1194,18 @@ pub(super) async fn complete_project_sso_login(
             if decision.should_send_confirmation_email {
                 let state = state.clone();
                 let (email, name) = (email.to_string(), name.map(str::to_string));
-                let (kind, project, provider) = (
-                    kind.to_string(),
-                    project_id.to_string(),
-                    provider_id.to_string(),
-                );
+                let (project, provider) = (project_id.to_string(), provider.clone());
                 let origin = meta.origin.clone();
                 let after_answer = state.after_answer.clone();
                 after_answer.run(async move {
-                    let (kind, project, provider) = (&kind, &project, &provider);
                     match existing {
                         Some(user) => {
-                            request_confirmation(&state, &user, kind, project, provider, &origin)
-                                .await
+                            request_confirmation(&state, &user, &project, &provider, &origin).await
                         }
                         None => {
                             let name = name.as_deref();
                             let ask = request_confirmation_for_new_account;
-                            ask(&state, &email, name, kind, project, provider, &origin).await
+                            ask(&state, &email, name, &project, &provider, &origin).await
                         }
                     }
                 });
@@ -1166,6 +1236,29 @@ pub(super) async fn complete_project_sso_login(
         ProjectSsoGateOutcome::SignIn => {}
     }
 
+    // Who lacks nothing but their second step is asked for it at once: their mailbox could say
+    // no more than that they agreed to this provider, which they have.
+    if let (true, Consented::LacksSecondStep, Some(user)) =
+        (state.config.is_billing_enabled, consent, existing.as_ref())
+    {
+        let (request, is_again) = ((headers, meta), sign_in_again.is_some());
+        let started = started_with(
+            state,
+            provider_id,
+            request,
+            relay_state,
+            oidc_mobile_flow,
+            is_again,
+        );
+        let started = match started.await {
+            Ok(started) => started,
+            Err(answer) => return Ok(answer),
+        };
+        let page = second_step_page(state, user, project_id, &provider.consent).await?;
+        let mut page = url::form_urlencoded::Serializer::new(page);
+        return found(&page.extend_pairs(started).finish());
+    }
+
     // Past the gate, an account that exists signs in as itself and an
     // address with none gets one (should_provision_new_user).
     let mut user = match existing {
@@ -1181,12 +1274,7 @@ pub(super) async fn complete_project_sso_login(
         let bound = binding.await?;
         if !bound {
             refused(&user.id, SignInFailureReason::SingleSignOnRefused);
-            return Ok(sso_message_response(
-                PROJECT_SSO_IDENTITY_MISMATCH_TITLE,
-                PROJECT_SSO_IDENTITY_MISMATCH_MESSAGE,
-                PROJECT_SSO_IDENTITY_MISMATCH_ERROR,
-                is_mobile,
-            ));
+            return Ok(of_another_person());
         }
     }
 
@@ -1228,6 +1316,13 @@ pub(super) async fn complete_project_sso_login(
     user = state.store.find_user_by_id(&user.id).await?.unwrap_or(user);
     refresh_all_permissions(state, &user).await?;
     assert_still_signs_people_in(state, kind, project_id, provider_id).await?;
+    if state.config.is_billing_enabled {
+        // A password reset, or the second step turned on, may have ended it meanwhile.
+        let consent = consented(state, project_id, Some(&user), &provider.consent).await?;
+        if consent != Consented::SignsIn {
+            return Err(AuthError::BadData(CONSENT_ENDED_MESSAGE.to_string()));
+        }
+    }
     let sign_in = SessionSignIn {
         method: if kind == "saml" {
             SignInMethod::Saml

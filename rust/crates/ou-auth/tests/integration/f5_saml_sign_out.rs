@@ -276,19 +276,10 @@ async fn saml_sign_ins_reach_each_outcome() -> TestResult {
     assert_eq!(status, StatusCode::FOUND);
     assert_eq!(live_sessions(&app, "global@example.com").await?, 0);
 
-    // A member who agreed to the project's provider signs in with it: a
-    // RelayState that asks for the mobile app but names no hand-off is a
-    // browser's sign-in.
+    // A member signs in with the project's provider: a RelayState that asks
+    // for the mobile app but names no hand-off is a browser's sign-in.
     app.store
         .seed_saml_provider(provider(PROVIDER, Some(PROJECT), &idp, &[TEAM]));
-    let member = app
-        .store
-        .find_user_by_email("global@example.com")
-        .await?
-        .ok_or("member")?;
-    app.store
-        .grant_project_sso_consent(PROJECT, &member.id)
-        .await?;
     let sp = SamlServiceProvider::for_project_sso(HttpProtocol::Https, HOST, PROJECT, PROVIDER);
     let response = STANDARD.encode(idp.response(&sp, "global@example.com")?);
     let acs = format!("/api/identity/idp-login/{PROJECT}/{PROVIDER}");

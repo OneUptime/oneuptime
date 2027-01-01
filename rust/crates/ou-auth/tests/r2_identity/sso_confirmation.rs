@@ -1,7 +1,7 @@
-//! Confirming project single sign-on from the mailbox on OneUptime's cloud,
-//! as Node's `ProjectSsoSignInConfirmation` does: the sign-in's answer never
-//! carries the link, the link goes to the address the provider asserted, and
-//! an account's link works once.
+//! Confirming a project's single sign-on provider from the mailbox on
+//! OneUptime's cloud: the sign-in's answer never carries the link, the link
+//! goes to the address the provider asserted, and it works once. What the
+//! consent it gives covers is in `sso_consents`.
 
 use crate::common::{
     query_value, saml_provider, user, App, Idp, NoFetcher, TestResult, HOST, PROJECT, PROVIDER,
@@ -9,7 +9,6 @@ use crate::common::{
 };
 use crate::first_sign_ins::{oidc_sign_in, LONG_NAME, SHORTENED};
 use crate::oidc_checks::{project_provider, Es256, Provider};
-use crate::proved_address::is_signed_in;
 use crate::sso_links_and_sign_up_invitation::unclaimed_user;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
@@ -20,8 +19,8 @@ use ou_auth::account_mail::{AccountMailKind, ExtendedAccountMailKind};
 use ou_auth::crypto_tokens::JsonWebToken;
 use ou_auth::passkeys::{FailingChallengeStore, InMemoryChallengeStore};
 use ou_auth::project_sso_confirmation::{
-    check_link, confirmation_signature, request_confirmation, request_confirmation_for_new_account,
-    spend_and_join, ProjectSsoConfirmationOutcome,
+    account_link, check_link, confirmation_signature, request_confirmation,
+    request_confirmation_for_new_account, spend_link, LinkKind, ProjectSsoConfirmationOutcome,
 };
 use ou_auth::request_origin::RequestOrigin;
 use ou_auth::router::{
@@ -29,6 +28,7 @@ use ou_auth::router::{
     IdentityStore, InMemoryIdentityStore, OidcProviderConfig,
 };
 use ou_auth::saml::SamlServiceProvider;
+use ou_auth::sso_consent::{AskedConsent, ProjectSsoConsent, ProviderToConfirm, OIDC, SAML};
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_security::disposable_email::{
     DISPOSABLE_EMAIL_SIGN_IN_TITLE, DISPOSABLE_EMAIL_SIGN_UP_MESSAGE,
@@ -40,39 +40,78 @@ use uuid::Uuid;
 
 const CONFIRM: &str = "/api/identity/sso-sign-in-confirmation";
 
-fn confirm_uri(kind: &str, provider: &str) -> String {
+/// What a page that asks for a code tells whoever has none any more.
+pub const NO_CODE_HINT: &str = "No longer have a code? Ask a Project Owner to clear your sign-in settings, or write to support@oneuptime.com.";
+
+/// The test's own provider, as the email and the page name it.
+pub const IDP_IN_WORDS: &str = "\"Project IdP\" (idp.example.com)";
+
+pub fn confirm_uri(kind: &str, provider: &str) -> String {
     format!("{CONFIRM}/{kind}/{PROJECT}/{provider}")
 }
 
-/// Stores a link for `email`'s account, as the sign-in would, that stops
-/// working at `expires_at`; answers its token and signature.
-async fn stored_link(
+/// The provider `id` of the test's project, as it is set up now.
+pub async fn provider_now(
+    app: &App,
+    kind: &str,
+    id: &str,
+) -> Result<ProviderToConfirm, Box<dyn std::error::Error>> {
+    let found = match kind {
+        SAML => {
+            let provider = app.store.find_saml_provider(id).await?;
+            provider.as_ref().map(ProviderToConfirm::from)
+        }
+        _ => {
+            let provider = app.store.find_oidc_provider(id).await?;
+            provider.as_ref().map(ProviderToConfirm::from)
+        }
+    };
+    Ok(found.ok_or("no provider")?)
+}
+
+/// What lets the provider `id` sign `email`'s account in, if anything does.
+pub async fn consent_of(
+    app: &App,
+    email: &str,
+    (kind, id): (&str, &str),
+) -> Result<Option<ProjectSsoConsent>, Box<dyn std::error::Error>> {
+    let account = app.account(email).await?;
+    let provider = provider_now(app, kind, id).await?.consent;
+    let consent = app
+        .store
+        .find_project_sso_consent(PROJECT, &account.id, &provider);
+    Ok(consent.await?)
+}
+
+/// Stores a link for `email`'s account, as a sign-in `age` ago would have; answers its token and
+/// signature.
+pub async fn stored_link(
     app: &App,
     email: &str,
     kind: &str,
     provider: &str,
-    expires_at: chrono::DateTime<Utc>,
+    age: Duration,
 ) -> Result<(String, String), Box<dyn std::error::Error>> {
     let account = app.account(email).await?;
-    let token = Uuid::new_v4().to_string();
-    app.store
-        .save_email_verification_token(EmailVerificationTokenRecord {
-            token: token.clone(),
-            user_id: account.id,
-            email: account.email,
-            expires_at,
-            created_at: Utc::now(),
-        })
-        .await?;
-    let key = &app.state.config.token_signing_key;
-    let signature = confirmation_signature(key, &token, kind, PROJECT, provider);
-    Ok((token, signature))
+    let asked = AskedConsent {
+        token: Uuid::new_v4().to_string(),
+        user_id: account.id,
+        project_id: PROJECT.to_string(),
+        provider: provider_now(app, kind, provider).await?.consent,
+        asked_at: Utc::now() - age,
+    };
+    app.store.ask_project_sso_consent(&asked).await?;
+    let link = account_link(&app.state, LinkKind::Mailbox, &asked, email);
+    Ok((
+        query_value(&link, "token")?,
+        query_value(&link, "signature")?,
+    ))
 }
 
 /// What a confirmation page shows, read back from its HTML as the view's
 /// variables (`SsoSignInConfirmation.ejs`): its title and message, its
 /// form's action, fields and button, and its link.
-fn page_vars(html: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
+pub fn page_vars(html: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
     let html = std::str::from_utf8(html)?;
     let unescape = |text: &str| {
         text.replace("&lt;", "<")
@@ -105,7 +144,41 @@ fn page_vars(html: &[u8]) -> Result<Value, Box<dyn std::error::Error>> {
         ("formAction", "<form method=\"POST\"", "action=\"", "\""),
         ("token", "name=\"token\"", "value=\"", "\""),
         ("signature", "name=\"signature\"", "value=\"", "\""),
+        ("secondStep", "name=\"secondStep\"", "value=\"", "\""),
+        ("mobile", "name=\"mobile\"", "value=\"", "\""),
+        ("state", "name=\"state\"", "value=\"", "\""),
+        ("codeChallenge", "name=\"codeChallenge\"", "value=\"", "\""),
+        (
+            "codeChallengeMethod",
+            "name=\"codeChallengeMethod\"",
+            "value=\"",
+            "\"",
+        ),
+        (
+            "reauthenticate",
+            "name=\"reauthenticate\"",
+            "value=\"",
+            "\"",
+        ),
         ("account", "name=\"account\"", "value=\"", "\""),
+        (
+            "codeLabel",
+            "<label for=\"sso-confirmation-code\"",
+            ">",
+            "</label>",
+        ),
+        (
+            "codeRefusal",
+            "data-testid=\"sso-confirmation-code-error\"",
+            ">",
+            "</p>",
+        ),
+        (
+            "noCodeHint",
+            "data-testid=\"sso-confirmation-no-code\"",
+            ">",
+            "</p>",
+        ),
         (
             "buttonText",
             "data-testid=\"sso-confirmation-submit\"",
@@ -139,7 +212,7 @@ async fn page(
 }
 
 /// The page a link to `uri` opens.
-async fn open_page(
+pub async fn open_page(
     app: &App,
     uri: &str,
 ) -> Result<(StatusCode, Value), Box<dyn std::error::Error>> {
@@ -170,7 +243,7 @@ pub async fn confirm_page(
 }
 
 /// A new account's claim, signed as the sign-in signs it, `age` ago.
-fn new_account_claim(
+async fn new_account_claim(
     app: &App,
     email: &str,
     provider: &str,
@@ -186,6 +259,9 @@ fn new_account_claim(
     claims.insert("kind".into(), "saml".into());
     claims.insert("projectId".into(), PROJECT.to_uppercase().into());
     claims.insert("providerId".into(), provider.into());
+    let now = provider_now(app, SAML, provider).await;
+    let fingerprint = now.map_or(String::new(), |provider| provider.consent.fingerprint);
+    claims.insert("providerFingerprint".into(), fingerprint.into());
     let key = &app.state.config.token_signing_key;
     Ok(JsonWebToken::sign_json_payload(
         key,
@@ -217,7 +293,7 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     );
     let html = String::from_utf8(body)?;
     assert!(html.contains("Check your email."));
-    assert!(html.contains("If this address can sign in through this project&#39;s single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this project. Please do not forget to check spam."));
+    assert!(html.contains("If this address can sign in through this project&#39;s single sign-on, we have emailed it a link to finish signing in. You only need to do this once for this provider. Please do not forget to check spam."));
 
     let outbox = app.extended_outbox().await?;
     assert_eq!(outbox.len(), 1);
@@ -240,7 +316,13 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
     let key = &app.state.config.token_signing_key;
     assert_eq!(
         signature,
-        confirmation_signature(key, &token, "saml", PROJECT, PROVIDER)
+        confirmation_signature(
+            LinkKind::Mailbox,
+            key,
+            &token,
+            (SAML, PROJECT, PROVIDER),
+            "ada@example.com"
+        )
     );
     assert!(!format!("{mail:?}").contains(&token));
 
@@ -270,19 +352,23 @@ async fn a_cloud_sign_in_mails_the_link_and_never_answers_it() -> TestResult {
         format!("/identity/sso/{PROJECT}/{PROVIDER}")
     );
     let ada = app.account("ada@example.com").await?;
-    assert!(app.store.has_project_sso_consent(PROJECT, &ada.id).await?);
-    assert!(app.store.user_projects(&ada.id).await?.contains(PROJECT));
-    assert_eq!(app.refreshed.users(), vec![ada.id.clone()]);
-    assert_eq!(app.refreshed.projects(), [[PROJECT]]);
+    let given = consent_of(&app, "ada@example.com", (SAML, PROVIDER)).await?;
+    let given = given.ok_or("no consent")?;
+    assert!(!given.is_second_step_passed);
+    // It says who may sign Ada in, and adds her to nothing.
+    assert!(app.store.user_projects(&ada.id).await?.is_empty());
+    assert!(app.refreshed.users().is_empty());
 
     // Once: the same link again is one already used.
     let page = confirm_page(&app, "saml", PROVIDER, body).await?;
     assert_eq!(page["title"], "This link is not valid.");
 
-    // And the provider now signs Ada in.
+    // And the provider now signs Ada in, which adds her to its project.
     let (status, _, _) = app.saml_sign_in(&idp, "ada@example.com").await?;
     assert_eq!(status, StatusCode::FOUND);
-    assert_eq!(app.refreshed.users(), [ada.id.clone(), ada.id]);
+    assert!(app.store.user_projects(&ada.id).await?.contains(PROJECT));
+    assert_eq!(app.refreshed.users(), [ada.id]);
+    assert_eq!(app.refreshed.projects(), [[PROJECT]]);
     Ok(())
 }
 
@@ -314,10 +400,11 @@ async fn blocked_and_administrator_accounts_get_the_answer_and_no_email() -> Tes
     Ok(())
 }
 
-/// Whoever administers a project can name any address there: the email says which project asks,
-/// and when, from where and on which device its sign-in came, on the clock of the account's
-/// person - in UTC for an address with no account, which is told that confirming sets one up.
-async fn the_email_names_the_project_and_where_its_sign_in_came_from() -> TestResult {
+/// Whoever administers a project can name any address there: the email says which provider of
+/// which project asks, and when, from where and on which device its sign-in came, on the clock of
+/// the account's person - in UTC for an address with no account, which is told that confirming
+/// sets one up.
+async fn the_email_names_the_provider_and_where_its_sign_in_came_from() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 10);
@@ -357,6 +444,9 @@ async fn the_email_names_the_project_and_where_its_sign_in_came_from() -> TestRe
             (mail.kind, mail.resource_name.as_deref()),
             (kind, Some("Acme"))
         );
+        let provider = provider_now(&app, SAML, PROVIDER).await?;
+        assert_eq!(mail.sso_provider, Some(provider.in_words()));
+        assert_eq!(provider.in_words(), IDP_IN_WORDS);
         let origin = mail.origin.as_ref().ok_or("no origin")?;
         assert!(origin.requested_at.ends_with(zone), "{origin:?}");
         assert_eq!(
@@ -370,9 +460,10 @@ async fn the_email_names_the_project_and_where_its_sign_in_came_from() -> TestRe
     Ok(())
 }
 
-/// At most one email per account and project, and per new address and
-/// project, in five minutes (`takeEmailSlot`).
-async fn one_email_per_account_and_project_in_five_minutes() -> TestResult {
+/// At most one email per account and provider, and per new address and
+/// provider, in five minutes, and at most three for all of a project's
+/// providers: its admins can add and change as many as they like.
+async fn a_mailbox_gets_one_email_a_provider_and_three_a_project_in_five_minutes() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 10);
@@ -389,10 +480,24 @@ async fn one_email_per_account_and_project_in_five_minutes() -> TestResult {
         assert_eq!(status, StatusCode::OK);
     }
     // The emails are sent after the answers, in no set order.
-    let sent = app.extended_outbox().await?.into_iter();
-    let mut sent: Vec<String> = sent.map(|mail| mail.to).collect();
-    sent.sort();
-    assert_eq!(sent, vec!["ada@example.com", "new@example.com"]);
+    let sent_to = || async {
+        let sent = app.extended_outbox().await?.into_iter();
+        let mut sent: Vec<String> = sent.map(|mail| mail.to).collect();
+        sent.sort();
+        Ok::<_, Box<dyn std::error::Error>>(sent)
+    };
+    assert_eq!(sent_to().await?, ["ada@example.com", "new@example.com"]);
+
+    // The same provider set up anew is another one, and a mailbox hears of three.
+    for turn in 1..=4 {
+        let mut provider = saml_provider(PROVIDER, &idp, &[TEAM]);
+        provider.sign_on_url = format!("https://idp.example.com/{turn}");
+        app.store.seed_saml_provider(provider);
+        let (status, _, _) = app.saml_sign_in(&idp, "ada@example.com").await?;
+        assert_eq!(status, StatusCode::OK);
+    }
+    let sent = sent_to().await?;
+    assert_eq!(sent.iter().filter(|to| *to == "ada@example.com").count(), 3);
     Ok(())
 }
 
@@ -404,17 +509,10 @@ async fn a_failure_while_asking_sends_nothing() -> TestResult {
     let app = App::with_challenges(config, Arc::new(FailingChallengeStore))?;
     let ada = user("ada@example.com", "Ada-Password-1")?;
     let origin = RequestOrigin::default();
-    request_confirmation(&app.state, &ada, "saml", PROJECT, PROVIDER, &origin).await;
-    request_confirmation_for_new_account(
-        &app.state,
-        "new@example.com",
-        None,
-        "saml",
-        PROJECT,
-        PROVIDER,
-        &origin,
-    )
-    .await;
+    let provider = ProviderToConfirm::from(&saml_provider(PROVIDER, &Idp::new()?, &[TEAM]));
+    request_confirmation(&app.state, &ada, PROJECT, &provider, &origin).await;
+    let new = "new@example.com";
+    request_confirmation_for_new_account(&app.state, new, None, PROJECT, &provider, &origin).await;
     assert!(app.extended_outbox().await?.is_empty());
     Ok(())
 }
@@ -452,7 +550,7 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 1);
-    let in_an_hour = Utc::now() + Duration::hours(1);
+    let now = Duration::zero();
     for email in ["ada@example.com", "moved@example.com", "late@example.com"] {
         app.store
             .upsert_user(user(email, "Some-Password-1")?)
@@ -466,8 +564,7 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     app.store.upsert_user(blocked).await?;
 
     let invalid = "This link is not valid.";
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", PROVIDER, now).await?;
     for (kind, token, signature) in [
         ("ldap", token.as_str(), signature.as_str()),
         ("saml", "not-a-uuid", signature.as_str()),
@@ -495,7 +592,9 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     // Signed, but never stored.
     let unknown = Uuid::new_v4().to_string();
     let key = &app.state.config.token_signing_key;
-    let unknown_signature = confirmation_signature(key, &unknown, "saml", PROJECT, PROVIDER);
+    let address = (SAML, PROJECT, PROVIDER);
+    let unknown_signature =
+        confirmation_signature(LinkKind::Mailbox, key, &unknown, address, "ada@example.com");
     let body = json!({ "token": unknown, "signature": unknown_signature });
     assert_eq!(
         confirm_page(&app, "saml", PROVIDER, body).await?["title"],
@@ -503,9 +602,9 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     );
 
     // Past its time, the link says so, and stays so.
-    let long_ago = Utc::now() - Duration::seconds(1);
+    let a_day_ago = Duration::hours(24) + Duration::seconds(1);
     let (token, signature) =
-        stored_link(&app, "late@example.com", "saml", PROVIDER, long_ago).await?;
+        stored_link(&app, "late@example.com", "saml", PROVIDER, a_day_ago).await?;
     let body = json!({ "token": token, "signature": signature });
     for _ in 0..2 {
         let page = confirm_page(&app, "saml", PROVIDER, body.clone()).await?;
@@ -513,8 +612,7 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     }
 
     // The account no longer has the address the link went to.
-    let (token, signature) =
-        stored_link(&app, "moved@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let (token, signature) = stored_link(&app, "moved@example.com", "saml", PROVIDER, now).await?;
     let mut moved = app.account("moved@example.com").await?;
     moved.email = "elsewhere@example.com".to_string();
     app.store.upsert_user(moved).await?;
@@ -525,8 +623,7 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     );
 
     // A OneUptime administrator never signs in through a project's provider.
-    let (token, signature) =
-        stored_link(&app, "boss@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let (token, signature) = stored_link(&app, "boss@example.com", "saml", PROVIDER, now).await?;
     let body = json!({ "token": token, "signature": signature });
     assert_eq!(
         confirm_page(&app, "saml", PROVIDER, body).await?["title"],
@@ -534,7 +631,7 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     );
 
     let (token, signature) =
-        stored_link(&app, "blocked@example.com", "saml", PROVIDER, in_an_hour).await?;
+        stored_link(&app, "blocked@example.com", "saml", PROVIDER, now).await?;
     let body = json!({ "token": token, "signature": signature });
     assert_eq!(
         confirm_page(&app, "saml", PROVIDER, body).await?["title"],
@@ -546,7 +643,7 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     let mut provider = saml_provider(&off, &idp, &[TEAM]);
     provider.is_enabled = false;
     app.store.seed_saml_provider(provider);
-    let (token, signature) = stored_link(&app, "ada@example.com", "saml", &off, in_an_hour).await?;
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", &off, now).await?;
     let body = json!({ "token": token, "signature": signature });
     let page = confirm_page(&app, "saml", &off, body.clone()).await?;
     assert_eq!(page["title"], "Single sign-on is not available.");
@@ -555,43 +652,38 @@ async fn an_accounts_link_is_checked_as_node_checks_it() -> TestResult {
     let teamless = Uuid::new_v4().to_string();
     app.store
         .seed_saml_provider(saml_provider(&teamless, &idp, &["another-projects-team"]));
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "saml", &teamless, in_an_hour).await?;
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", &teamless, now).await?;
     let body = json!({ "token": token, "signature": signature });
     assert_eq!(
         confirm_page(&app, "saml", &teamless, body).await?["title"],
         "No teams added."
     );
 
-    // The project's one seat goes to Ada; the next newcomer finds no room.
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
-    let body = json!({ "token": token, "signature": signature });
-    assert_eq!(
-        confirm_page(&app, "saml", PROVIDER, body).await?["title"],
-        "Single sign-on confirmed."
-    );
-    app.store
-        .upsert_user(user("next@example.com", "Next-Password-1")?)
-        .await?;
-    let (token, signature) =
-        stored_link(&app, "next@example.com", "saml", PROVIDER, in_an_hour).await?;
-    let body = json!({ "token": token, "signature": signature });
-    let page = confirm_page(&app, "saml", PROVIDER, body).await?;
-    assert_eq!(page["title"], "No room in this project.");
-    assert!(
-        page["message"]
-            .as_str()
-            .is_some_and(|message| message.contains("Ask a Project Owner")),
-        "{page}"
-    );
+    // Ada confirms, and takes the project's one seat with her next sign-in. The next newcomer
+    // confirms as well, and is told at theirs that there is no room.
+    for (email, status) in [
+        ("ada@example.com", StatusCode::FOUND),
+        ("late@example.com", StatusCode::OK),
+    ] {
+        let (token, signature) = stored_link(&app, email, "saml", PROVIDER, now).await?;
+        let body = json!({ "token": token, "signature": signature });
+        assert_eq!(
+            confirm_page(&app, "saml", PROVIDER, body).await?["title"],
+            "Single sign-on confirmed."
+        );
+        let (answered, _, answer) = app.saml_sign_in(&idp, email).await?;
+        let answer = String::from_utf8_lossy(&answer);
+        assert_eq!(answered, status, "{email}: {answer}");
+        if status != StatusCode::FOUND {
+            assert!(answer.contains("Ask a Project Owner"), "{answer}");
+        }
+    }
     Ok(())
 }
 
 /// An OIDC provider's link confirms the same way, and continues to its own
-/// sign-in; an account already in the project joins no team again, and an
-/// unverified one is verified by the link, which ends a password that was
-/// chosen for it before.
+/// sign-in; an unverified account is verified by the link, which ends a
+/// password that was chosen for it before.
 async fn an_oidc_providers_link_confirms_too() -> TestResult {
     let app = App::new()?;
     app.store
@@ -621,16 +713,16 @@ async fn an_oidc_providers_link_confirms_too() -> TestResult {
     app.store
         .add_user_to_project_teams(PROJECT, &ada.id, &[TEAM.to_string()])
         .await?;
-    let in_an_hour = Utc::now() + Duration::hours(1);
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "oidc", &oidc, in_an_hour).await?;
+    let now = Duration::zero();
+    let (token, signature) = stored_link(&app, "ada@example.com", "oidc", &oidc, now).await?;
     let body = json!({ "token": token, "signature": signature });
     let page = confirm_page(&app, "oidc", &oidc, body).await?;
     assert_eq!(page["title"], "Single sign-on confirmed.");
     assert_eq!(page["linkUrl"], format!("/identity/oidc/{PROJECT}/{oidc}"));
     let ada = app.account("ada@example.com").await?;
     assert!(ada.is_email_verified && ada.is_password_generated);
-    assert!(app.store.has_project_sso_consent(PROJECT, &ada.id).await?);
+    let given = consent_of(&app, "ada@example.com", (OIDC, &oidc)).await?;
+    assert!(given.is_some());
     let sent = app.outbox().await?;
     let told: Vec<_> = sent.iter().map(|mail| (&*mail.to, mail.kind)).collect();
     assert_eq!(
@@ -641,8 +733,9 @@ async fn an_oidc_providers_link_confirms_too() -> TestResult {
 }
 
 /// An address with no account gets a signed claim instead of a stored
-/// token: it sets the account up, works until it expires, and is read only
-/// for its own kind, project and provider.
+/// token: it sets the account up, works for 24 hours and once - while there
+/// is no account at the address - and is read only for its own kind, project
+/// and provider.
 async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult {
     let app = App::cloud()?;
     let idp = Idp::new()?;
@@ -671,23 +764,24 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
     assert_eq!(page["title"], "Single sign-on confirmed.");
     let grace = app.account("grace@example.com").await?;
     assert!(grace.is_email_verified && grace.is_password_generated);
-    assert!(
-        app.store
-            .has_project_sso_consent(PROJECT, &grace.id)
-            .await?
-    );
-    // Not stored, so not spent: it works until it expires, as Node's does.
+    let given = consent_of(&app, "grace@example.com", (SAML, PROVIDER)).await?;
+    assert!(given.is_some());
+    // Its account is there now: the link is one already used.
+    let invalid = "This link is not valid.";
     let page = confirm_page(&app, "saml", PROVIDER, body).await?;
-    assert_eq!(page["title"], "Single sign-on confirmed.");
+    assert_eq!(page["title"], invalid);
+    // Grace is in the project with the sign-in that follows.
+    assert!(app.store.user_projects(&grace.id).await?.is_empty());
+    let (status, _, _) = app.saml_sign_in(&idp, "grace@example.com").await?;
+    assert_eq!(status, StatusCode::FOUND);
+    assert!(app.store.user_projects(&grace.id).await?.contains(PROJECT));
     // The link proved the address, which a project's own provider alone does not.
-    let (_, headers, _) = app.saml_sign_in(&idp, "grace@example.com").await?;
-    assert!(is_signed_in(&headers), "{headers:?}");
     assert!(!app.store.is_address_unproved(&grace.id).await?);
 
     // A claim read for its own link only, and one past its 24 hours.
-    let expired = new_account_claim(&app, "late@example.com", PROVIDER, Duration::hours(25))?;
+    let (now, a_day_ago) = (Duration::zero(), Duration::hours(25));
+    let expired = new_account_claim(&app, "late@example.com", PROVIDER, a_day_ago).await?;
     let other_provider = Uuid::new_v4().to_string();
-    let invalid = "This link is not valid.";
     for (claim, kind, path_provider, title) in [
         (expired.as_str(), "saml", PROVIDER, "This link has expired."),
         ("not-a-claim", "saml", PROVIDER, invalid),
@@ -703,33 +797,32 @@ async fn an_address_with_no_account_confirms_with_a_signed_claim() -> TestResult
         );
     }
 
-    // The claim's account is refused as the stored token's is.
-    let mut boss = user("boss@example.com", "Boss-Password-1")?;
-    boss.is_master_admin = true;
-    app.store.upsert_user(boss).await?;
-    let mut blocked = user("blocked@example.com", "Blocked-Password-1")?;
-    blocked.is_blocked = true;
-    app.store.upsert_user(blocked).await?;
+    // An account somebody made at the address since is not the claim's to let in, and a provider
+    // that is gone sets none up.
+    app.store
+        .upsert_user(user("made.since@example.com", "Made-Password-1")?)
+        .await?;
     for (email, provider, title) in [
-        ("boss@example.com", PROVIDER, "This link is not valid."),
-        ("blocked@example.com", PROVIDER, "Account blocked."),
+        ("made.since@example.com", PROVIDER, invalid),
         (
             "gone@example.com",
             other_provider.as_str(),
             "Single sign-on is not available.",
         ),
     ] {
-        let claim = new_account_claim(&app, email, provider, Duration::zero())?;
+        let claim = new_account_claim(&app, email, provider, now).await?;
         let body = json!({ "account": claim });
         assert_eq!(
             confirm_page(&app, "saml", provider, body).await?["title"],
             title
         );
     }
+    let made_since = consent_of(&app, "made.since@example.com", (SAML, PROVIDER)).await?;
+    assert!(made_since.is_none());
     let teamless = Uuid::new_v4().to_string();
     app.store
         .seed_saml_provider(saml_provider(&teamless, &idp, &["another-projects-team"]));
-    let claim = new_account_claim(&app, "lin@example.com", &teamless, Duration::zero())?;
+    let claim = new_account_claim(&app, "lin@example.com", &teamless, now).await?;
     let body = json!({ "account": claim });
     assert_eq!(
         confirm_page(&app, "saml", &teamless, body).await?["title"],
@@ -758,30 +851,29 @@ async fn single_sign_on_opens_no_account_that_may_not_sign_up() -> TestResult {
     ] {
         let refused = (json!(DISPOSABLE_EMAIL_SIGN_IN_TITLE), json!(reason));
         let told = |page: Value| (page["title"].clone(), page["message"].clone());
-        let claim = new_account_claim(&app, email, PROVIDER, Duration::zero())?;
+        let claim = new_account_claim(&app, email, PROVIDER, Duration::zero()).await?;
         let body = json!({ "account": claim });
         let page = confirm_page(&app, "saml", PROVIDER, body).await?;
         assert_eq!(told(page), refused);
         assert!(app.store.find_user_by_email(email).await?.is_none());
 
-        let invited = app.store.upsert_user(unclaimed_user(email)).await?;
-        let in_an_hour = Utc::now() + Duration::hours(1);
-        let link = stored_link(&app, email, "saml", PROVIDER, in_an_hour);
+        app.store.upsert_user(unclaimed_user(email)).await?;
+        let now = Duration::zero();
+        let link = stored_link(&app, email, "saml", PROVIDER, now);
         let (token, signature) = link.await?;
         let body = json!({ "token": token, "signature": signature });
         let page = confirm_page(&app, "saml", PROVIDER, body).await?;
         assert_eq!(told(page), refused);
-        let has_consent = app.store.has_project_sso_consent(PROJECT, &invited.id);
-        assert!(!has_consent.await?);
+        let given = consent_of(&app, email, (SAML, PROVIDER)).await?;
+        assert!(given.is_none());
         assert!(!app.account(email).await?.is_email_verified);
     }
     Ok(())
 }
 
 /// Two confirmations of one link that both pass the checks before either
-/// spends it: only the first lets the account in, as Node's `deleteOneBy`
-/// answering 1 lets only one in. And teams removed between the checks and
-/// the join leave none to add the account to.
+/// spends it: only the first lets the provider in. And what ends an
+/// account's links ends one that was checked just before.
 async fn a_link_spent_since_it_was_checked_is_one_already_used() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
@@ -789,31 +881,32 @@ async fn a_link_spent_since_it_was_checked_is_one_already_used() -> TestResult {
     app.store
         .upsert_user(user("ada@example.com", "Ada-Password-1")?)
         .await?;
-    let in_an_hour = Utc::now() + Duration::hours(1);
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
-    let check = || check_link(&app.state, &token, &signature, "saml", PROJECT, PROVIDER);
+    let now = Duration::zero();
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", PROVIDER, now).await?;
+    let address = (SAML, PROJECT, PROVIDER);
+    let check = || check_link(&app.state, (LinkKind::Mailbox, &token, &signature), address);
     let first = check().await?.map_err(|o| format!("{o:?}"))?;
     let second = check().await?.map_err(|o| format!("{o:?}"))?;
     assert!(!format!("{first:?}").contains(&token));
-    let outcome = spend_and_join(&app.state, first).await?;
+    let outcome = spend_link(&app.state, first, false).await?;
     assert_eq!(outcome, ProjectSsoConfirmationOutcome::Confirmed);
-    let outcome = spend_and_join(&app.state, second).await?;
+    let outcome = spend_link(&app.state, second, false).await?;
     assert_eq!(outcome, ProjectSsoConfirmationOutcome::InvalidLink);
 
     app.store
         .upsert_user(user("lin@example.com", "Lin-Password-1")?)
         .await?;
-    let (token, signature) =
-        stored_link(&app, "lin@example.com", "saml", PROVIDER, in_an_hour).await?;
-    let checked = check_link(&app.state, &token, &signature, "saml", PROJECT, PROVIDER).await?;
+    let (token, signature) = stored_link(&app, "lin@example.com", "saml", PROVIDER, now).await?;
+    let checked = check_link(&app.state, (LinkKind::Mailbox, &token, &signature), address).await?;
     let checked = checked.map_err(|o| format!("{o:?}"))?;
-    // The project's teams are now another, and none of the provider's.
-    let another_team = "2d3e4f5a-6b7c-4d8e-9f0a-1b2c3d4e5f6a".to_string();
-    app.store
-        .seed_project(PROJECT, vec![another_team], Some(10));
-    let outcome = spend_and_join(&app.state, checked).await?;
-    assert_eq!(outcome, ProjectSsoConfirmationOutcome::NoDefaultTeams);
+    let lin = app.account("lin@example.com").await?;
+    let mut with_second_step = lin.clone();
+    with_second_step.enable_two_factor_auth = true;
+    app.store.update_user(&lin, &with_second_step).await?;
+    let outcome = spend_link(&app.state, checked, false).await?;
+    assert_eq!(outcome, ProjectSsoConfirmationOutcome::InvalidLink);
+    let given = consent_of(&app, "lin@example.com", (SAML, PROVIDER)).await?;
+    assert!(given.is_none());
     Ok(())
 }
 
@@ -834,8 +927,18 @@ async fn a_server_that_cannot_email_sends_nothing() -> TestResult {
         .upsert_user(user("ada@example.com", "Ada-Password-1")?)
         .await?;
     let origin = RequestOrigin::default();
-    request_confirmation(&state, &ada, "saml", PROJECT, PROVIDER, &origin).await;
+    let provider = ProviderToConfirm::from(&saml_provider(PROVIDER, &Idp::new()?, &[TEAM]));
+    request_confirmation(&state, &ada, PROJECT, &provider, &origin).await;
 
+    let asked = AskedConsent {
+        token: "c0ffee00-0000-4000-8000-000000000001".to_string(),
+        user_id: ada.id.clone(),
+        project_id: PROJECT.to_string(),
+        provider: provider.consent,
+        asked_at: Utc::now(),
+    };
+    let printed = format!("{asked:?}");
+    assert!(!printed.contains("c0ffee00") && printed.contains(&ada.id));
     let record = EmailVerificationTokenRecord {
         token: "c0ffee00-0000-4000-8000-000000000001".to_string(),
         user_id: ada.id,
@@ -860,9 +963,8 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
     app.store
         .upsert_user(user("ada@example.com", "Ada-Password-1")?)
         .await?;
-    let in_an_hour = Utc::now() + Duration::hours(1);
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let now = Duration::zero();
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", PROVIDER, now).await?;
     let (token, signature) = (token.as_str(), signature.as_str());
     let uri = confirm_uri("saml", PROVIDER);
     let page_of = |bytes: Vec<u8>| page_vars(&bytes);
@@ -909,28 +1011,26 @@ async fn a_posted_form_is_read_as_express_reads_it() -> TestResult {
     Ok(())
 }
 
-/// The page a link opens is Node's view, as HTML: it names the project
-/// whose single sign-on it confirms - "your organization" when the project
-/// has no name or is not there - escaped as EJS escapes it, and carries the
-/// link back in its form.
-async fn a_links_page_is_nodes_html_and_names_the_project() -> TestResult {
+/// The page a link opens names the provider it confirms, with the host its
+/// people sign in at, and the provider's project - "your organization" when
+/// the project has no name - escaped, and carries the link back in its form.
+async fn a_links_page_names_the_provider_and_its_project() -> TestResult {
     let app = App::new()?;
     let idp = Idp::new()?;
     app.seed_project_saml(&idp, 10);
     app.store
         .upsert_user(user("ada@example.com", "Ada-Password-1")?)
         .await?;
-    let in_an_hour = Utc::now() + Duration::hours(1);
-    let (token, signature) =
-        stored_link(&app, "ada@example.com", "saml", PROVIDER, in_an_hour).await?;
+    let now = Duration::zero();
+    let (token, signature) = stored_link(&app, "ada@example.com", "saml", PROVIDER, now).await?;
     let uri = format!(
         "{}?token={token}&signature={signature}",
         confirm_uri("saml", PROVIDER)
     );
     let asks = |name: &str| {
-        format!("Allow the single sign-on of the OneUptime project \"{name}\" to sign you in to your OneUptime account? You only need to do this once for this project. If you did not just try to sign in through it, close this page.")
+        format!("Allow {IDP_IN_WORDS}, a single sign-on provider of the OneUptime project \"{name}\", to sign you in? It can then sign you in to your whole OneUptime account, not only to this project. You only need to do this once for this provider. If you did not just try to sign in through it, close this page.")
     };
-    for (name, named) in [("", "your organization"), ("Acme <\"&'>", "Acme <\"&'>")] {
+    for (name, named) in [("", "your organization"), ("Acme <\"&'>", "Acme <'&'>")] {
         app.store.name_project(PROJECT, name);
         let (status, page) = open_page(&app, &uri).await?;
         assert_eq!(status, StatusCode::OK);
@@ -942,7 +1042,7 @@ async fn a_links_page_is_nodes_html_and_names_the_project() -> TestResult {
     let action = format!("/identity/sso-sign-in-confirmation/saml/{PROJECT}/{PROVIDER}");
     for shown in [
         "<title> Confirm single sign-on. </title>".to_string(),
-        "project &#34;Acme &lt;&#34;&amp;&#39;&gt;&#34; to sign you in".to_string(),
+        "project &#34;Acme &lt;&#39;&amp;&#39;&gt;&#34;, to sign you in".to_string(),
         format!("<form method=\"POST\" action=\"{action}\" class=\"mt-6\">\n"),
         format!("    <input type=\"hidden\" name=\"token\" value=\"{token}\" />\n"),
         format!("    <input type=\"hidden\" name=\"signature\" value=\"{signature}\" />\n"),
@@ -951,30 +1051,31 @@ async fn a_links_page_is_nodes_html_and_names_the_project() -> TestResult {
         assert!(html.contains(&shown), "{shown}");
     }
 
-    // A new account's page names the project as well.
-    let claim = new_account_claim(&app, "grace@example.com", PROVIDER, Duration::zero())?;
+    // A new account's page names them as well.
+    let claim = new_account_claim(&app, "grace@example.com", PROVIDER, now).await?;
     let uri = format!("{}?account={claim}", confirm_uri("saml", PROVIDER));
     let (_, page) = open_page(&app, &uri).await?;
-    let asks_new = "Allow the single sign-on of the OneUptime project \"Acme <\"&'>\" to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page.";
+    let asks_new = format!("Allow {IDP_IN_WORDS}, a single sign-on provider of the OneUptime project \"Acme <'&'>\", to set up your OneUptime account and sign you in? If you did not just try to sign in through it, close this page.");
     assert_eq!(page["message"], asks_new);
     assert_eq!(page["account"], claim.as_str());
 
-    // A project not on the server any more is "your organization".
-    let gone = Uuid::new_v4().to_string();
-    let key = &app.state.config.token_signing_key;
-    let gone_signature = confirmation_signature(key, &token, "saml", &gone, PROVIDER);
-    let uri = format!("{CONFIRM}/saml/{gone}/{PROVIDER}?token={token}&signature={gone_signature}");
+    // The same link, sent to another provider's page, is none.
+    let other = Uuid::new_v4().to_string();
+    let uri = format!(
+        "{}?token={token}&signature={signature}",
+        confirm_uri("saml", &other)
+    );
     let (_, page) = open_page(&app, &uri).await?;
-    assert_eq!(page["message"], asks("your organization"));
+    assert_eq!(page["title"], "This link is not valid.");
     Ok(())
 }
 
 ou_auth::twin_tests!(
     a_cloud_sign_in_mails_the_link_and_never_answers_it,
-    a_links_page_is_nodes_html_and_names_the_project,
+    a_links_page_names_the_provider_and_its_project,
     blocked_and_administrator_accounts_get_the_answer_and_no_email,
-    the_email_names_the_project_and_where_its_sign_in_came_from,
-    one_email_per_account_and_project_in_five_minutes,
+    the_email_names_the_provider_and_where_its_sign_in_came_from,
+    a_mailbox_gets_one_email_a_provider_and_three_a_project_in_five_minutes,
     a_failure_while_asking_sends_nothing,
     a_name_too_long_for_an_account_is_cut_when_its_owner_confirms,
     an_accounts_link_is_checked_as_node_checks_it,

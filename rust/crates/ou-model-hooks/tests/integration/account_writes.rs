@@ -625,8 +625,35 @@ async fn two_factor_authentication_is_its_owners_to_switch(world: &World) -> Tes
     .bind(&person.id)
     .execute(&world.pool)
     .await?;
+    // They and somebody else let a project's single sign-on sign them in, without a second step,
+    // and were emailed a link that asks for another of its providers: a deleted row.
+    let another = world.person(false).await?;
+    let people = [&person.id, &another.id];
+    sqlx::query(
+        r#"WITH p AS (INSERT INTO "Project" ("_id", "version", "name", "slug")
+                      VALUES (gen_random_uuid(), 1, 'Acme', $1[1]) RETURNING "_id")
+           INSERT INTO "UserProjectSsoConsent" ("_id", "version", "projectId", "userId", "deletedAt")
+           SELECT gen_random_uuid(), 1, p."_id", who::uuid, asked
+           FROM p, unnest($1::text[]) AS who, unnest(ARRAY[NULL, now()]) AS asked"#,
+    )
+    .bind(people.map(String::as_str))
+    .execute(&world.pool)
+    .await?;
+    let consents = async || {
+        sqlx::query_as::<_, (i64, i64)>(
+            r#"SELECT COUNT(*) FILTER (WHERE "userId" = $1::uuid),
+                 COUNT(*) FILTER (WHERE "userId" = $2::uuid) FROM "UserProjectSsoConsent""#,
+        )
+        .bind(&person.id)
+        .bind(&another.id)
+        .fetch_one(&world.pool)
+        .await
+    };
+    assert_eq!(consents().await?, (2, 2));
     let turned_on = world.change(&person, &person.id, on.clone()).await?;
     assert_eq!(turned_on.status, StatusCode::OK, "{turned_on:?}");
+    // Each asks their mailbox again, and for the second step.
+    assert_eq!(consents().await?, (0, 2));
     let asked = world.change(&person, &person.id, off.clone()).await?;
     assert!(asked.asks_to_confirm("OwnSignIn"), "{asked:?}");
 

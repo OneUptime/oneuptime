@@ -199,6 +199,39 @@
       "title": "Deleted At"
     },
     {
+      "name": "isSecondStepPassed",
+      "sqlType": "boolean",
+      "columnType": "Boolean",
+      "nullable": false,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": "false",
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "Whether the account's second step was passed when this was confirmed. Without it, this signs in no account that has a second step set up.",
+      "title": "Two Factor Auth",
+      "defaultOnCreate": true,
+      "documentedDefault": "false"
+    },
+    {
       "name": "lastModifiedAt",
       "sqlType": "timestamptz",
       "columnType": "Date",
@@ -363,6 +396,99 @@
       "title": "Project ID"
     },
     {
+      "name": "projectOidcId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the OpenID Connect provider that may sign this user in. Empty for a SAML provider.",
+      "title": "Project OIDC ID"
+    },
+    {
+      "name": "projectSsoId",
+      "sqlType": "uuid",
+      "columnType": "Object ID",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": null,
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "ID of the SAML provider that may sign this user in. Empty for an OpenID Connect provider.",
+      "title": "Project SSO ID"
+    },
+    {
+      "name": "providerFingerprint",
+      "sqlType": "varchar",
+      "columnType": "Text",
+      "nullable": true,
+      "primary": false,
+      "unique": false,
+      "length": "100",
+      "defaultValue": null,
+      "required": false,
+      "computed": false,
+      "encrypted": false,
+      "hashed": false,
+      "secret": false,
+      "shownOnce": false,
+      "canReadOnRelationQuery": false,
+      "relationReaders": null,
+      "serverOwned": null,
+      "manyToOneRelationColumn": null,
+      "uniqueBy": [
+        {}
+      ],
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      },
+      "billingAccessControl": null,
+      "description": "A digest of the settings that made the provider what it was when this was confirmed: its issuer, its addresses, and its certificate or client ID. Once they differ, it is confirmed again.",
+      "title": "Fingerprint"
+    },
+    {
       "name": "updatedAt",
       "sqlType": "timestamptz",
       "columnType": "Date",
@@ -486,6 +612,40 @@
       }
     },
     {
+      "propertyName": "projectOidc",
+      "relationType": "many-to-one",
+      "targetTable": "ProjectOIDC",
+      "joinColumn": "projectOidcId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The OpenID Connect provider that may sign this user in.",
+      "title": "Project OIDC",
+      "manyToOneRelationColumn": "projectOidcId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
+      "propertyName": "projectSso",
+      "relationType": "many-to-one",
+      "targetTable": "ProjectSSO",
+      "joinColumn": "projectSsoId",
+      "joinTable": null,
+      "nullable": true,
+      "onDelete": "CASCADE",
+      "description": "The SAML provider that may sign this user in.",
+      "title": "Project SSO",
+      "manyToOneRelationColumn": "projectSsoId",
+      "accessControl": {
+        "create": [],
+        "read": [],
+        "update": []
+      }
+    },
+    {
       "propertyName": "user",
       "relationType": "many-to-one",
       "targetTable": "User",
@@ -516,6 +676,24 @@
     {
       "name": null,
       "columns": [
+        "projectOidcId"
+      ],
+      "unique": false,
+      "whereClause": "\"projectOidcId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
+        "projectSsoId"
+      ],
+      "unique": false,
+      "whereClause": "\"projectSsoId\" IS NOT NULL",
+      "synchronize": true
+    },
+    {
+      "name": null,
+      "columns": [
         "userId"
       ],
       "unique": false,
@@ -523,10 +701,20 @@
       "synchronize": true
     },
     {
-      "name": "IDX_UserProjectSsoConsent_userId_projectId",
+      "name": "IDX_UserProjectSsoConsent_projectOidcId_userId",
       "columns": [
-        "userId",
-        "projectId"
+        "projectOidcId",
+        "userId"
+      ],
+      "unique": true,
+      "whereClause": "\"deletedAt\" IS NULL",
+      "synchronize": true
+    },
+    {
+      "name": "IDX_UserProjectSsoConsent_projectSsoId_userId",
+      "columns": [
+        "projectSsoId",
+        "userId"
       ],
       "unique": true,
       "whereClause": "\"deletedAt\" IS NULL",
@@ -551,6 +739,12 @@
     "user",
     "userId",
     "project",
-    "projectId"
+    "projectId",
+    "projectSso",
+    "projectSsoId",
+    "projectOidc",
+    "projectOidcId",
+    "providerFingerprint",
+    "isSecondStepPassed"
   ]
 }

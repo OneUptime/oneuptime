@@ -1,9 +1,9 @@
-//! SAML signing certificate, Project SSO confirmation, and all 5 SAML scopes (including Project/Global SLO).
+//! SAML signing certificate, and all 5 SAML scopes (including Project/Global SLO).
 
 use super::*;
 
 // ============================================================================
-// 4. SAML Signing Cert, Project SSO Confirmation & All 5 SAML Scopes
+// 4. SAML Signing Cert & All 5 SAML Scopes
 // ============================================================================
 
 pub(super) async fn handle_saml_signing_certificate(
@@ -29,75 +29,6 @@ pub(super) async fn handle_saml_signing_certificate(
 /// A text parameter as Node's `readString` reads it: `""` unless it is text.
 pub(super) fn text_of<'a>(source: &'a Value, key: &str) -> &'a str {
     source.get(key).and_then(Value::as_str).unwrap_or_default()
-}
-
-/// `GET /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: the page
-/// a confirmation link opens, asking to confirm, or saying why it cannot
-/// (Node's `API/ProjectSsoSignInConfirmation.ts`). It spends nothing.
-pub(super) async fn handle_project_sso_confirmation_get(
-    State(state): State<Arc<IdentityAppState>>,
-    Path((kind, PathId(project_id), PathId(provider_id))): Path<(String, PathId, PathId)>,
-    Query(query): Query<HashMap<String, String>>,
-) -> Result<Response, AuthError> {
-    let read = |key: &str| query.get(key).map(String::as_str).unwrap_or_default();
-    let key = &state.config.token_signing_key;
-    let account = read(PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
-    let route = (kind.as_str(), project_id.as_str(), provider_id.as_str());
-    let page = if !account.is_empty() {
-        match read_new_account_token(key, account, &kind, &project_id, &provider_id) {
-            None => invalid_link_page(),
-            Some(claims) if claims.is_expired => expired_link_page(),
-            Some(_) => {
-                let name = project_name(&state, &project_id).await?;
-                confirm_new_account_page(route, &name, account)
-            }
-        }
-    } else {
-        let (token, signature) = (read("token"), read("signature"));
-        let is_signed_link = is_project_sso_kind(&kind)
-            && is_hyphenated_uuid(&project_id)
-            && is_hyphenated_uuid(&provider_id)
-            && is_hyphenated_uuid(token)
-            && is_confirmation_signature_valid(
-                key,
-                token,
-                signature,
-                &kind,
-                &project_id,
-                &provider_id,
-            );
-        match is_signed_link {
-            true => {
-                let name = project_name(&state, &project_id).await?;
-                confirm_account_page(route, &name, token, signature)
-            }
-            false => invalid_link_page(),
-        }
-    };
-    Ok(confirmation_page::response(&page))
-}
-
-/// `POST /sso-sign-in-confirmation/{kind}/{projectId}/{providerId}`: confirms
-/// the link the page carries - an account's signed token, spent here, or a
-/// new account's claim - and answers the page it ends on.
-pub(super) async fn handle_project_sso_confirmation_post(
-    State(state): State<Arc<IdentityAppState>>,
-    Path((kind, PathId(project_id), PathId(provider_id))): Path<(String, PathId, PathId)>,
-    headers: HeaderMap,
-    body: bytes::Bytes,
-) -> Result<Response, AuthError> {
-    let body = posted_fields(&headers, &body)?;
-    let account = text_of(&body, PROJECT_SSO_NEW_ACCOUNT_PARAMETER);
-    let outcome = if !account.is_empty() {
-        let confirm = crate::project_sso_confirmation::confirm_new_account;
-        confirm(&state, account, &kind, &project_id, &provider_id).await?
-    } else {
-        let (token, signature) = (text_of(&body, "token"), text_of(&body, "signature"));
-        let confirm = crate::project_sso_confirmation::confirm;
-        confirm(&state, token, signature, &kind, &project_id, &provider_id).await?
-    };
-    let page = outcome_page(outcome, &kind, &project_id, &provider_id);
-    Ok(confirmation_page::response(&page))
 }
 
 #[derive(Debug, Deserialize)]
@@ -483,6 +414,7 @@ pub(super) async fn handle_project_saml_acs(
     let now = Utc::now();
     let verified = verify_posted_response(&provider, &sp, saml_response, now).await?;
     assert_saml_issuer(&provider.issuer_url, &verified, SAML_ISSUER_MISMATCH, true)?;
+    let to_confirm = ProviderToConfirm::from(&provider);
     let resolved_provider_id = provider.id.as_str();
     let resolved_project_id = provider.owner_id.as_deref().unwrap_or(&project_id);
     SamlAssertionOneTimeUse::claim(
@@ -515,9 +447,7 @@ pub(super) async fn handle_project_saml_acs(
         &state,
         ProjectSsoCompletion {
             project_id: resolved_project_id,
-            provider_id: resolved_provider_id,
-            provider_name: &provider.name,
-            kind: "saml",
+            provider: &to_confirm,
             provider_type: "ProjectSSO",
             default_team_ids: &provider.default_team_ids,
             email: &verified.email,

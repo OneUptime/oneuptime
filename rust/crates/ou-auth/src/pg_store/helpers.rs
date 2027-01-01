@@ -4,6 +4,7 @@ use super::*;
 use crate::member_set_up::verified_address_on;
 use ou_db_pg::check_text_length;
 use ou_db_pg::page_addresses::{custom_domains_of, PageAddresses};
+use ou_db_pg::project_sso_consents::end_consents_of;
 use ou_db_pg::typed_values::stored_url;
 use ou_db_pg::{DbError, PostgresErrorTranslator};
 use serde_json::Map;
@@ -31,6 +32,7 @@ pub(super) fn check_name(name: &str) -> Result<(), AuthError> {
 
 /// Writes what `changed` changes of the account `read` in `conn`'s transaction, and nothing else;
 /// with an address that is verified now, what its owner starts with in each project they are in.
+/// With two-factor authentication turned on, the consents given without it end.
 pub(super) async fn write_account(
     conn: &mut PgConnection,
     read: &UserRecord,
@@ -89,6 +91,9 @@ pub(super) async fn write_account(
         .push_bind(id)
         .push(r#" AND "deletedAt" IS NULL"#);
     update.build().execute(&mut *conn).await.map_err(failed)?;
+    if changed.enable_two_factor_auth && !read.enable_two_factor_auth {
+        end_consents_of(&mut *conn, &[id]).await.map_err(failed)?;
+    }
     if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
         verified_address_on(conn, id).await.map_err(failed)?;
     }

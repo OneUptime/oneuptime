@@ -6,13 +6,15 @@ use axum::http::StatusCode;
 use chrono::{Duration, Utc};
 use ou_auth::crypto_tokens::{generate_totp_secret, totp_otp_url};
 use ou_auth::invitation_sso_sign_in::{
-    check_link, confirm, invitation_sso_sign_in_signature, mint_invitation_sso_sign_in_link,
-    spend_link, InvitationSsoSignInOutcome as Outcome,
+    self, check_link, invitation_sso_sign_in_signature, mint_invitation_sso_sign_in_link,
+    spend_link, InvitationSsoSignInOutcome as Outcome, PickedProvider,
 };
 use ou_auth::router::{
-    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore, InvitationRecord,
-    OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind, TotpAuthenticatorRecord,
+    EmailVerificationTokenRecord, GlobalAuthSettings, IdentityAppState, IdentityStore,
+    InvitationRecord, OidcProviderConfig, PrivateResourceConfig, PrivateResourceKind,
+    TotpAuthenticatorRecord,
 };
+use ou_auth::sso_consent::ProviderToConfirm;
 use ou_auth::{AuthConfig, HttpProtocol};
 use serde_json::json;
 use uuid::Uuid;
@@ -553,9 +555,10 @@ async fn an_invitation_never_takes_over_an_existing_account() -> TestResult {
 /// Node's `/invitation-sso-sign-in` answers every request with the same empty
 /// success, never cached (`Authentication.ts`), whatever came of it. It takes
 /// an invitation's single-use link - a stored token, its signature for this
-/// purpose and the project, and the project - as the mailbox's consent, on
-/// OneUptime Cloud only, and spends it (`InvitationSsoSignIn.confirm`). An
-/// invitation's own token, which the route took before, is no such link.
+/// purpose and the project, the project, and the provider picked on its page -
+/// as the mailbox's consent, on OneUptime Cloud only, and spends it
+/// (`InvitationSsoSignIn.confirm`). An invitation's own token, which the route
+/// took before, is no such link.
 async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_link() -> TestResult {
     const PROJECT: &str = "5f1c1b9e-6a0e-4a8e-9d55-0b6c8a3e2f10";
     // Each server's invitation, in a database the two may share.
@@ -602,7 +605,13 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
     for (app, (invitation, account, (token, signature))) in
         [&cloud, &self_hosted].into_iter().zip(&links)
     {
-        let link = json!({ "token": token, "signature": signature, "projectId": PROJECT });
+        let link = json!({
+            "token": token,
+            "signature": signature,
+            "projectId": PROJECT,
+            "providerType": PICKED.provider_type,
+            "providerId": PICKED.id,
+        });
         for body in [
             json!({}),
             json!({ "token": invitation }),
@@ -632,10 +641,11 @@ async fn an_invitation_sso_sign_in_is_answered_alike_and_takes_only_a_signed_lin
             );
         }
         let is_cloud = std::ptr::eq(app, &cloud);
-        assert_eq!(
-            app.store.has_project_sso_consent(PROJECT, account).await?,
-            is_cloud
-        );
+        let picked = ProviderToConfirm::from(&project_oidc_provider(PROJECT)).consent;
+        let consent = app
+            .store
+            .find_project_sso_consent(PROJECT, account, &picked);
+        assert_eq!(consent.await?.is_some(), is_cloud);
         // On the cloud the link was spent, the invitation accepted and the
         // address verified, which ended the password chosen before; a
         // self-hosted server wrote nothing.
@@ -894,11 +904,11 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
         .await,
         Outcome::Confirmed
     );
-    assert!(
-        app.store
-            .has_project_sso_consent(PROJECT, &account.id)
-            .await?
-    );
+    let picked = ProviderToConfirm::from(&project_oidc_provider(PROJECT)).consent;
+    let consent = app
+        .store
+        .find_project_sso_consent(PROJECT, &account.id, &picked);
+    assert!(consent.await?.is_some());
     assert_eq!(
         confirm(state, &token, &signature, PROJECT).await,
         Outcome::LinkNotLive
@@ -916,9 +926,9 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
     let printed = format!("{first:?}");
     assert!(!printed.contains(&token), "{printed}");
     assert!(printed.contains(&account.id), "{printed}");
-    assert_eq!(spend_link(state, first).await?, Outcome::Confirmed);
+    assert_eq!(spend_link(state, first, PICKED).await?, Outcome::Confirmed);
     assert_eq!(
-        spend_link(state, second).await?,
+        spend_link(state, second, PICKED).await?,
         Outcome::LinkSpentMeanwhile
     );
 
@@ -937,8 +947,8 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
     let (Ok(first), Ok(second)) = (first, second) else {
         return Err("both links pass every check".into());
     };
-    assert_eq!(spend_link(state, first).await?, Outcome::Confirmed);
-    assert_eq!(spend_link(state, second).await?, Outcome::NotJoined);
+    assert_eq!(spend_link(state, first, PICKED).await?, Outcome::Confirmed);
+    assert_eq!(spend_link(state, second, PICKED).await?, Outcome::NotJoined);
 
     // A self-hosted server asks no mailbox.
     let self_hosted = App::new()?;
@@ -953,6 +963,7 @@ async fn an_invitation_link_confirms_only_what_node_confirms() -> TestResult {
 fn an_invitation_links_outcomes_read_as_nodes() {
     for (outcome, said) in [
         (Outcome::Confirmed, "confirmed"),
+        (Outcome::JoinedOnly, "the person is in the project, and confirms its single sign-on from the email their first sign-in sends: no provider of the project was named, or their account has two-factor authentication"),
         (Outcome::NotNeeded, "this server signs people in through a project's single sign-on without asking their mailbox"),
         (Outcome::LinkNotAsked, "the request did not name a link's token, its signature and a project"),
         (Outcome::LinkNotSigned, "the link's signature is not the server's, for this project"),
@@ -971,10 +982,21 @@ fn an_invitation_links_outcomes_read_as_nodes() {
     }
 }
 
+/// The provider of [`project_oidc_provider`], as the page posts it.
+const PICKED: PickedProvider<'static> = PickedProvider {
+    provider_type: "ProjectOIDC",
+    id: "6f0a7f0e-3a86-4a35-8a06-7b6f2f6c9d11",
+};
+
+/// Confirms a link whose person picked [`PICKED`].
+async fn confirm(state: &IdentityAppState, token: &str, signature: &str, project: &str) -> Outcome {
+    invitation_sso_sign_in::confirm(state, token, signature, project, PICKED).await
+}
+
 /// An enabled OIDC provider of `project`'s own.
 fn project_oidc_provider(project: &str) -> OidcProviderConfig {
     OidcProviderConfig {
-        id: Uuid::new_v4().to_string(),
+        id: PICKED.id.to_string(),
         owner_id: Some(project.to_string()),
         name: "Okta".to_string(),
         description: String::new(),

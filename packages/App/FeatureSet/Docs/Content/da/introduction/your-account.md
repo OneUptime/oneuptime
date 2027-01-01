@@ -110,7 +110,7 @@ Linket virker én gang, i 15 minutter, og et nyere link erstatter det. Du kan å
 
 ### Slå tofaktorgodkendelse til
 
-Tofaktorgodkendelse gælder, når du logger ind med din adgangskode eller et link i en e-mail. Den slås først til, når dit andet trin virker, så den beder aldrig om et trin, du ikke har.
+Tofaktorgodkendelse gælder, når du logger ind med din adgangskode eller et link i en e-mail. Den slås først til, når dit andet trin virker, så den beder aldrig om et trin, du ikke har. På OneUptime Cloud beder også single sign-on om den, én gang for hver udbyder, der logger dig ind.
 
 :::steps
 ### Vælg dit andet trin
@@ -236,11 +236,11 @@ Når nogen logger ind med din adgangskode alene, fra en enhed eller et land, din
 :::
 
 :::details Jeg har mistet min godkendelsesapp
-Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen).
+Ved det andet trin af login vælger du **Mistet adgangen til din godkendelsesapp?** og indtaster en af dine backupkoder. Åbn derefter **Sikkerhed → Tofaktorgodkendelse**, og tilføj din nye app. Uden backupkoder beder du en administrator af din OneUptime-installation om at nulstille tofaktorgodkendelsen på din konto. Er du den eneste, så se [Luk en masteradministrator ind igen](/docs/self-hosted/hardening#luk-en-masteradministrator-ind-igen). På OneUptime Cloud skriver du i stedet til support@oneuptime.com, eller du beder, hvis SSO styrer dit login, en Projektejer om at rydde dine loginindstillinger.
 :::
 
 :::details Login beder mig vente, før jeg prøver en ny kode
-Efter fem forkerte koder i træk venter hver næste kode, før den bliver tjekket: et minut, så to, så fire og så videre, op til en time. OneUptime tæller forkerte koder for din konto, uanset hvor de indtastes, sender dig en e-mail, når ventetiderne begynder, og tæller forfra, når du indtaster en rigtig kode. Vent og prøv igen, log ind med en sikkerhedsnøgle, eller vælg **Mistet adgangen til din godkendelsesapp?** og indtast en backupkode. Hvis det ikke var dig, der indtastede de koder, kender nogen din adgangskode eller kan læse din e-mail, og den e-mail, OneUptime har sendt dig, fortæller hvilket af delene. Hvis de kan læse din e-mail, skal du først ændre adgangskoden til din e-mailkonto og fjerne enhver videresendelse, du ikke selv har sat op: en ny OneUptime-adgangskode alene forhindrer dem ikke i at bede om et nyt login-link. Nulstil derefter din adgangskode med **Glemt adgangskode?** på loginsiden, hvilket afslutter ventetiden og ugyldiggør ethvert login-link, der allerede er sendt.
+Efter fem forkerte koder i træk venter hver næste kode, før den bliver tjekket: et minut, så to, så fire og så videre, op til en time. OneUptime tæller forkerte koder for din konto, uanset hvor de indtastes, sender dig en e-mail, når ventetiderne begynder, og tæller forfra, når du indtaster en rigtig kode. Vent og prøv igen, log ind med en sikkerhedsnøgle, eller vælg **Mistet adgangen til din godkendelsesapp?** og indtast en backupkode. Hvis det ikke var dig, der indtastede de koder, kender nogen din adgangskode, kan læse din e-mail eller er på OneUptime Cloud logget ind som dig via et projekts single sign-on, og den e-mail, OneUptime har sendt dig, fortæller hvilket af delene. Hvis de kan læse din e-mail, skal du først ændre adgangskoden til din e-mailkonto og fjerne enhver videresendelse, du ikke selv har sat op: en ny OneUptime-adgangskode alene forhindrer dem ikke i at bede om et nyt login-link. Nulstil derefter din adgangskode med **Glemt adgangskode?** på loginsiden, hvilket afslutter ventetiden og ugyldiggør ethvert login-link, der allerede er sendt. På OneUptime Cloud logger intet projekts single sign-on dig derefter ind, før du bekræfter det igen fra din e-mail: kom de den vej, så sig det også til en administrator af projektet.
 :::
 
 :::details Tiderne i dashboardet er en time forkerte

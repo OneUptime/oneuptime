@@ -7,6 +7,15 @@ use super::leaving_a_project_pg::{Person, Scene, Server, TestResult, SECRET};
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use chrono::{DateTime, Utc};
+use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
+use ou_auth::passkeys::InMemoryChallengeStore;
+use ou_auth::pg_store::PgIdentityStore;
+use ou_auth::project_sso_confirmation::{
+    account_link, check_link, LinkKind, ProjectSsoConfirmationOutcome,
+};
+use ou_auth::router::{IdentityAppState, IdentityStore as _};
+use ou_auth::sso_consent::{AskedConsent, ProviderToConfirm, SAML};
+use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::LocalCacheBackend;
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::testing::Outage;
@@ -435,6 +444,12 @@ impl Records {
                 rows.push(Map::from_iter([("sentAt".to_string(), json!(Utc::now()))]));
             } else if table == "UserOnCallCalendarFeed" {
                 rows[0].insert("isEnabled".to_string(), json!(true));
+            } else if table == "UserProjectSsoConsent" {
+                // The link that asks for one is a deleted row until it is answered.
+                rows.push(Map::from_iter([(
+                    "deletedAt".to_string(),
+                    json!(Utc::now()),
+                )]));
             }
             for mut row in rows {
                 row.extend(theirs.as_object().cloned().unwrap_or_default());
@@ -551,6 +566,76 @@ async fn leaving_and_being_removed_leave_the_same_behind() -> TestResult {
     }
     assert_eq!(rows_naming(&pool, stays.id).await?, had);
     assert_eq!(world.clean_up_later().await?, 0, "all of it is done");
+    Ok(())
+}
+
+/// Somebody who was removed does not let themselves back in with an email from before: the link
+/// that asks them to confirm the project's single sign-on is none any more.
+#[tokio::test]
+async fn a_link_from_before_somebody_left_confirms_nothing() -> TestResult {
+    let (_db, pool) = or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let world = World::start(pool.clone()).await?;
+    let owners = world.scene.team("ProjectOwner").await?;
+    let members = world.scene.team("ProjectMember").await?;
+    let (owner, _) = world.scene.person(false, &[owners]).await?;
+    let (stays, _) = world.scene.person(false, &[members]).await?;
+    let (removed, _) = world.scene.person(false, &[members]).await?;
+    let provider: Uuid = sqlx::query_scalar(
+        r#"INSERT INTO "ProjectSSO" ("_id", "version", "projectId", "name", "description",
+               "isEnabled", "signOnURL", "issuerURL", "publicCertificate", "signatureMethod",
+               "digestMethod")
+           VALUES (gen_random_uuid(), 1, $1, 'Okta', 'For our staff', true,
+               'https://idp.example.com/sso', 'https://idp.example.com', 'CERT', 'RSA-SHA256',
+               'SHA256') RETURNING "_id""#,
+    )
+    .bind(world.scene.project)
+    .fetch_one(&pool)
+    .await?;
+    let mut server = AuthConfig::new("localhost", HttpProtocol::Http, SECRET);
+    server.is_billing_enabled = true;
+    let accounts = Arc::new(PgIdentityStore::new(pool.clone(), &server));
+    let sign_in = IdentityAppState::new(
+        server,
+        accounts.clone(),
+        Arc::new(InMemoryChallengeStore::new()),
+        Arc::new(SsrfGuardedOidcHttpFetcher::default()),
+    )?;
+    let (project, provider) = (world.scene.project.to_string(), provider.to_string());
+    let asks = accounts.find_saml_provider(&provider).await?;
+    let asks = ProviderToConfirm::from(&asks.ok_or("no provider")?).consent;
+    let address = (SAML, project.as_str(), provider.as_str());
+
+    let mut links = Vec::new();
+    for person in [&stays, &removed] {
+        let account = accounts.find_user_by_id(&person.id.to_string()).await?;
+        let account = account.ok_or("no account")?;
+        let asked = AskedConsent {
+            token: Uuid::new_v4().to_string(),
+            user_id: account.id.clone(),
+            project_id: project.clone(),
+            provider: asks.clone(),
+            asked_at: Utc::now(),
+        };
+        accounts.ask_project_sso_consent(&asked).await?;
+        let link = account_link(&sign_in, LinkKind::Mailbox, &asked, &account.email);
+        let (_, signature) = link.rsplit_once("&signature=").ok_or("no signature")?;
+        links.push((asked.token, signature.to_string()));
+        let checked = check_link(
+            &sign_in,
+            (LinkKind::Mailbox, &links[links.len() - 1].0, signature),
+            address,
+        )
+        .await?;
+        assert!(checked.is_ok(), "{checked:?}");
+    }
+    world.remove(&owner, removed.id).await?;
+    for ((token, signature), refused) in links
+        .iter()
+        .zip([None, Some(ProjectSsoConfirmationOutcome::InvalidLink)])
+    {
+        let checked = check_link(&sign_in, (LinkKind::Mailbox, token, signature), address).await?;
+        assert_eq!(checked.err(), refused);
+    }
     Ok(())
 }
 

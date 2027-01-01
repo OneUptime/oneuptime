@@ -52,6 +52,7 @@ import {
   SIGN_UP_INVITATION_SSO_ROUTE,
   SignUpInvitation,
 } from "../../../Types/Accounts/SignUpInvitation";
+import { SsoSignInProvider } from "../../../Types/SSO/SignInMethods";
 import SsoProviderType from "../../../Types/SSO/SsoProviderType";
 
 /*
@@ -119,6 +120,12 @@ type InvitationAnswer =
 
 const OKTA_ID: string = "74300000-0000-4000-8000-000000000001";
 const ENTRA_ID: string = "74300000-0000-4000-8000-000000000002";
+const OKTA: SsoSignInProvider = {
+  type: SsoProviderType.ProjectSSO,
+  id: OKTA_ID,
+  name: "Okta",
+  description: "",
+};
 
 let answer: InvitationAnswer = "pending";
 let asked: Array<{ url: string; data: unknown }> = [];
@@ -772,8 +779,9 @@ describe("opened from an invitation whose sign-in is single sign-on", () => {
  * confirmed it from their mailbox: picking it here went through it, said
  * "Check your email", and took a second email and a second trip. The link
  * this page was opened with proves the mailbox already, so picking a
- * provider first tells the server so - the link's address and token, and
- * the project the page showed - and only then starts its sign-in. Whatever
+ * provider first tells the server so - the link's address and token, the
+ * project the page showed and the provider they picked - and only then
+ * starts its sign-in. Whatever
  * the server says, or if it says nothing in time, the sign-in starts.
  */
 describe("picking a provider tells the server the invitation's link first", () => {
@@ -796,7 +804,7 @@ describe("picking a provider tells the server the invitation's link first", () =
     });
   }
 
-  test("with the link's address and token and the project the page showed, then starts the sign-in", async () => {
+  test("with the link's address and token, the project the page showed and the provider picked, then starts the sign-in", async () => {
     await pickOkta();
 
     await waitFor(() => {
@@ -806,7 +814,13 @@ describe("picking a provider tells the server the invitation's link first", () =
     expect(told).toEqual([
       {
         url: SIGN_UP_INVITATION_SSO_API_URL.toString(),
-        data: { email: EMAIL, token: TOKEN, projectId: PROJECT_ID },
+        data: {
+          email: EMAIL,
+          token: TOKEN,
+          projectId: PROJECT_ID,
+          providerType: SsoProviderType.ProjectSSO,
+          providerId: OKTA_ID,
+        },
       },
     ]);
     // Told first: the provider's answer must find what the server wrote.
@@ -865,6 +879,7 @@ describe("picking a provider tells the server the invitation's link first", () =
       email: EMAIL,
       token: TOKEN,
       projectId: PROJECT_ID,
+      provider: OKTA,
     });
 
     jest.advanceTimersByTime(SIGN_UP_INVITATION_SSO_TIMEOUT_IN_MS);
@@ -882,6 +897,7 @@ describe("picking a provider tells the server the invitation's link first", () =
           email: EMAIL,
           token: TOKEN,
           projectId: PROJECT_ID,
+          provider: OKTA,
         }),
       ).resolves.toBeUndefined();
     }

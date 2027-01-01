@@ -110,7 +110,7 @@ Länken fungerar en gång, i 15 minuter, och en nyare länk ersätter den. Du ka
 
 ### Slå på tvåfaktorsautentisering
 
-Tvåfaktorsautentisering gäller när du loggar in med ditt lösenord eller en länk via e-post. Den aktiveras först när ditt andra steg fungerar, så den ber aldrig om ett steg du inte har.
+Tvåfaktorsautentisering gäller när du loggar in med ditt lösenord eller en länk via e-post. Den aktiveras först när ditt andra steg fungerar, så den ber aldrig om ett steg du inte har. På OneUptime Cloud ber även enkel inloggning om den, en gång för varje leverantör som loggar in dig.
 
 :::steps
 ### Välj ditt andra steg
@@ -236,11 +236,11 @@ När någon loggar in med enbart ditt lösenord, från en enhet eller ett land s
 :::
 
 :::details Jag har tappat bort min autentiseringsapp
-I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto. Är du den enda, se [Släpp in en huvudadministratör igen](/docs/self-hosted/hardening#släpp-in-en-huvudadministratör-igen).
+I inloggningens andra steg väljer du **Förlorat åtkomsten till din autentiseringsapp?** och anger en av dina reservkoder. Öppna sedan **Säkerhet → Tvåfaktorsautentisering** och lägg till din nya app. Utan reservkoder ber du en administratör för din OneUptime-installation att återställa tvåfaktorsautentiseringen för ditt konto. Är du den enda, se [Släpp in en huvudadministratör igen](/docs/self-hosted/hardening#släpp-in-en-huvudadministratör-igen). På OneUptime Cloud skriver du i stället till support@oneuptime.com eller ber, om SSO hanterar din inloggning, en Projektägare att rensa dina inloggningsinställningar.
 :::
 
 :::details Inloggningen ber mig vänta innan jag provar en annan kod
-Efter fem felaktiga koder i rad väntar varje nästa kod innan den kontrolleras: en minut, sedan två, sedan fyra och så vidare, upp till en timme. OneUptime räknar felaktiga koder för ditt konto var de än anges, skickar ett e-postmeddelande till dig när väntetiderna börjar och börjar räkna om när du anger en rätt kod. Vänta och försök igen, logga in med en säkerhetsnyckel, eller välj **Förlorat åtkomsten till din autentiseringsapp?** och ange en reservkod. Om det inte var du som angav de koderna känner någon till ditt lösenord eller kan läsa din e-post, och e-postmeddelandet som OneUptime skickade till dig talar om vilket. Om någon kan läsa din e-post ändrar du först lösenordet till ditt e-postkonto och tar bort all vidarebefordran som du inte själv har ställt in: ett nytt OneUptime-lösenord räcker inte för att hindra dem från att be om en ny inloggningslänk. Återställ sedan ditt lösenord med **Glömt lösenord?** på inloggningssidan, vilket avslutar väntan och gör varje inloggningslänk som redan skickats ogiltig.
+Efter fem felaktiga koder i rad väntar varje nästa kod innan den kontrolleras: en minut, sedan två, sedan fyra och så vidare, upp till en timme. OneUptime räknar felaktiga koder för ditt konto var de än anges, skickar ett e-postmeddelande till dig när väntetiderna börjar och börjar räkna om när du anger en rätt kod. Vänta och försök igen, logga in med en säkerhetsnyckel, eller välj **Förlorat åtkomsten till din autentiseringsapp?** och ange en reservkod. Om det inte var du som angav de koderna känner någon till ditt lösenord, kan läsa din e-post eller har på OneUptime Cloud loggat in som du med enkel inloggning i ett projekt, och e-postmeddelandet som OneUptime skickade till dig talar om vilket. Om någon kan läsa din e-post ändrar du först lösenordet till ditt e-postkonto och tar bort all vidarebefordran som du inte själv har ställt in: ett nytt OneUptime-lösenord räcker inte för att hindra dem från att be om en ny inloggningslänk. Återställ sedan ditt lösenord med **Glömt lösenord?** på inloggningssidan, vilket avslutar väntan och gör varje inloggningslänk som redan skickats ogiltig. På OneUptime Cloud kan inget projekt därefter logga in dig med sin enkla inloggning förrän du bekräftar den igen från din e-post: kom personen den vägen, säg det också till en administratör i projektet.
 :::
 
 :::details Tiderna i instrumentpanelen är en timme fel

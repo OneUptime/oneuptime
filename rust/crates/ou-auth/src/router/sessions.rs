@@ -797,6 +797,7 @@ pub(super) async fn send_sso_sign_in_links_in_background(
             status_page_delivery: None,
             sso_projects,
             has_more_sso_projects: has_more,
+            sso_provider: None,
             language: user.language,
         })
         .await;

@@ -17,10 +17,13 @@ mod refused_addresses;
 mod saml;
 mod sessions;
 mod social;
+mod sso_confirmation;
 mod two_factor;
 
 pub use crate::store::*;
-pub(crate) use helpers::{posted_fields, refresh_all_permissions};
+pub(crate) use helpers::{
+    has_second_step, posted_fields, refresh_all_permissions, requires_two_factor,
+};
 pub(crate) use proved_address::confirm_proved_address;
 pub(crate) use refused_addresses::opening_refusal;
 pub(crate) use saml::is_object_id;
@@ -38,6 +41,7 @@ use proved_address::{
 use saml::*;
 use sessions::*;
 use social::*;
+use sso_confirmation::*;
 use two_factor::*;
 
 use crate::account_links::{
@@ -55,8 +59,8 @@ use crate::account_links::{
 use crate::account_mail::{
     mask_email_address, AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent,
     AccountSecurityMail, BackupCodeUse, EmailAddressChanger, ExtendedAccountMail,
-    ExtendedAccountMailKind, NewPassword, SsoSignInProjectLink, StatusPageEmailDelivery,
-    UndeliveredAccountMailer, PRODUCT_NAME,
+    ExtendedAccountMailKind, NewPassword, SignInBegunWith, SsoSignInProjectLink,
+    StatusPageEmailDelivery, UndeliveredAccountMailer, PRODUCT_NAME,
 };
 use crate::after_answer::AfterAnswer;
 use crate::attempt_limits::{count_attempt, AttemptLimits};
@@ -84,7 +88,7 @@ use crate::identity_provider_sign_out::{
     post_logout_redirect_uri, OidcSessionSignIn, GLOBAL_OIDC, PROJECT_OIDC,
 };
 use crate::invitation_email_window::InvitationEmailWindow;
-use crate::invitation_sso_sign_in;
+use crate::invitation_sso_sign_in::{self, PickedProvider};
 use crate::message_limits::{MessageKind, MessageLimits, MessagePermit};
 use crate::message_page;
 use crate::oidc::{
@@ -110,10 +114,7 @@ use crate::passkeys::{
 };
 use crate::password_rule::{password_validation_error, supplied_password_error};
 use crate::project_sso_confirmation::{
-    confirm_account_page, confirm_new_account_page, expired_link_page, invalid_link_page,
-    is_confirmation_signature_valid, is_project_sso_kind, outcome_page, project_name,
-    read_new_account_token, request_confirmation, request_confirmation_for_new_account,
-    PROJECT_SSO_NEW_ACCOUNT_PARAMETER,
+    request_confirmation, request_confirmation_for_new_account, second_step_page,
 };
 use crate::reauthentication::is_reauthentication_confirmed;
 use crate::request_fields::{self, present_password, typed_text, TextType};
@@ -152,6 +153,7 @@ use crate::session_length::{
     SessionLengths, REPORTS_ACTIVITY_WHILE_IN_USE_FIELD,
 };
 use crate::sign_up_attempt::{self, SignUpAttemptKind};
+use crate::sso_consent::{ConsentProvider, ProviderToConfirm};
 use crate::two_factor_wrong_codes::{CodeCheck, TwoFactorCodeKind, TwoFactorWrongCodes};
 use crate::verification_resend::{
     evaluate, fence_retry_after_seconds, generate_sign_up_resend_token, resend_reply,

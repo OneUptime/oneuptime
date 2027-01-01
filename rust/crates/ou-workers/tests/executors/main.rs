@@ -44,6 +44,7 @@ mod server_credentials;
 mod serverless_instances;
 mod shown_images;
 mod silence;
+mod sso_consents;
 mod stored_checks;
 mod subscriber_notification_workflows;
 mod support;

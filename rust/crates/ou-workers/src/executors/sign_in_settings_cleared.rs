@@ -23,13 +23,11 @@
 //! waits is the job already there; and once it went, its key is kept for
 //! [`EMAIL_SENT_WINDOW`], and a job that finds it there sends nothing.
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::{managing_sso_provider_names, SsoManagedBy};
-use ou_auth::store::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_db_pg::job_with_record::{JobWithRecord, BEHIND_THE_OTHERS};
 use ou_i18n::dates::{Clock, DateShape};
@@ -632,7 +630,7 @@ async fn read_management(
 /// The names of the providers that sign them in. A courtesy: a list that cannot be read is
 /// logged and left empty.
 async fn read_provider_names(deps: &ExecutorDeps, managed_by: &SsoManagedBy) -> Vec<String> {
-    let names = managing_sso_provider_names(identity_store(deps).as_ref(), managed_by).await;
+    let names = managing_sso_provider_names(&identity_store(deps), managed_by).await;
     names.unwrap_or_else(|error| {
         tracing::error!(
             %error,
@@ -643,7 +641,7 @@ async fn read_provider_names(deps: &ExecutorDeps, managed_by: &SsoManagedBy) -> 
 }
 
 /// The identity store the providers are read from.
-fn identity_store(deps: &ExecutorDeps) -> Arc<dyn IdentityStore> {
+pub(super) fn identity_store(deps: &ExecutorDeps) -> PgIdentityStore {
     let protocol = if deps.env.http_protocol() == "https" {
         HttpProtocol::Https
     } else {
@@ -656,7 +654,7 @@ fn identity_store(deps: &ExecutorDeps) -> Arc<dyn IdentityStore> {
             .get_non_empty("ENCRYPTION_SECRET")
             .unwrap_or_default(),
     );
-    Arc::new(PgIdentityStore::new(deps.pool.clone(), &config))
+    PgIdentityStore::new(deps.pool.clone(), &config)
 }
 
 /// The providers' names as the email's row lists them (`getSsoProviderNamesForEmail`):
@@ -790,6 +788,7 @@ mod tests {
     use super::*;
     use chrono::TimeZone;
     use ou_jobs::PgJobQueue;
+    use std::sync::Arc;
 
     fn email(cleared_by: SignInSettingsClearedBy) -> SignInSettingsClearedEmail {
         SignInSettingsClearedEmail {

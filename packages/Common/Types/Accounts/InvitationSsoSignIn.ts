@@ -16,10 +16,12 @@
  * account and the invited address, as long-lived as an invitation's
  * sign-up link, and signed by the server for this purpose and the project.
  * It opens the project's SSO page (/accounts/sso/<project id>), which lists
- * its providers; picking one first sends the link here, and the server
- * takes it as that confirmation, once, so the provider signs them in the
- * first time. Only the invited mailbox is sent the link, and whatever the
- * server finds, every ask is answered alike.
+ * its providers; picking one first sends the link here with that provider,
+ * and the server takes it as that confirmation, once, so the provider signs
+ * them in the first time. Someone with a second step set up has to pass it
+ * too, so they confirm from the email of that first sign-in. Only the
+ * invited mailbox is sent the link, and whatever the server finds, every ask
+ * is answered alike.
  *
  * This module is the route and the link's query parameters, read the same
  * way by the Identity service, the invitation email and the Accounts page.

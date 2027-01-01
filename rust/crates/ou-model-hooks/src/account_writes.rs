@@ -14,8 +14,10 @@
 //!   it, before their session is asked to confirm anything.
 //! - A new password ends what was given under the old one: every session, and the reset and
 //!   sign-in links already sent. A blocked person's sessions end, and so do a new master
-//!   admin's signed in without the second step the server requires of them. Every server hears
-//!   of an account blocked, made a master admin, or deleted, and reads it again.
+//!   admin's signed in without the second step the server requires of them. Two-factor
+//!   authentication turned on ends the consents given without it: each project's single
+//!   sign-on asks for both. Every server hears of an account blocked, made a master admin, or
+//!   deleted, and reads it again.
 //! - An account in a project is not deleted.
 //! - Whether a password is its person's own, and the links that sign them in, are written by
 //!   OneUptime alone.
@@ -33,6 +35,7 @@ use crate::user_totp_auth::{
     ReauthenticationPurpose,
 };
 use async_trait::async_trait;
+use ou_db_pg::project_sso_consents::end_consents_of;
 use ou_db_pg::{
     find_table, AccessChange, AccessChangeAnnouncer, AccessChangeRelay, CarryForward, CreateBy,
     DatabaseRequestType, DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnCreate,
@@ -643,11 +646,12 @@ pub(crate) async fn end_sessions_of_master_admins_without_two_factor(
 }
 
 /// The accounts whose password or email address a write changes, or that it makes master admins,
-/// as they were before it.
+/// as they were before it, and those it turns two-factor authentication on for.
 struct AccountUpdateCarry {
     new_passwords: Vec<String>,
     moved_emails: Vec<String>,
     new_master_admins: Vec<String>,
+    second_step_added: Vec<Uuid>,
 }
 
 /// What a write of an account's password or address, or of its two-factor authentication, is
@@ -809,13 +813,25 @@ impl ModelHooks for AccountWriteHooks {
             .filter(|row| makes_master_admins && !flag(row, "isMasterAdmin"))
             .filter_map(id_of)
             .collect();
-        if !new_passwords.is_empty() || !moved_emails.is_empty() || !new_master_admins.is_empty() {
+        let second_step_added: Vec<Uuid> = rows
+            .iter()
+            .filter(|row| {
+                switches_two_factor_auth == Some(true) && !flag(row, "enableTwoFactorAuth")
+            })
+            .filter_map(|row| Uuid::parse_str(&id_of(row)?).ok())
+            .collect();
+        if !new_passwords.is_empty()
+            || !moved_emails.is_empty()
+            || !new_master_admins.is_empty()
+            || !second_step_added.is_empty()
+        {
             return Ok(OnUpdate::with_carry_forward(
                 update_by,
                 CarryForward::new(AccountUpdateCarry {
                     new_passwords,
                     moved_emails,
                     new_master_admins,
+                    second_step_added,
                 }),
             ));
         }
@@ -918,6 +934,12 @@ impl ModelHooks for AccountWriteHooks {
                 .collect();
             if !email_only.is_empty() {
                 revoke_sessions_of(ctx, &email_only, revoked_reason::EMAIL_CHANGED, None).await?;
+            }
+            let pool = ctx.service.primary_pool();
+            if let Some(pool) = pool.filter(|_| !carry.second_step_added.is_empty()) {
+                end_consents_of(pool, &carry.second_step_added)
+                    .await
+                    .map_err(|e| DbError::Database(e.to_string()))?;
             }
         }
         Ok(())

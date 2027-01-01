@@ -59,7 +59,7 @@ fn record_wrong_authenticator_code(
 
 /// Uses `code` up as one of `app`'s: refused when the app does not show it
 /// now, or when it was used before.
-async fn take_authenticator_code(
+pub(super) async fn take_authenticator_code(
     state: &IdentityAppState,
     app: &TotpAuthenticatorRecord,
     code: &str,

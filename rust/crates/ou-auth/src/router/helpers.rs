@@ -719,9 +719,10 @@ async fn try_send_verification_email_of_kind(
 
 /// Whether `user`, who signs in with a password or an emailed link, takes a second step too:
 /// their own two-factor authentication is on, or the server requires it of every master admin.
-/// An account that single sign-on made is no exception here: single sign-on never asks this, and
-/// no identity provider has a part in the sign-ins that do.
-pub(super) async fn requires_two_factor(
+/// An account that single sign-on made is no exception here: no identity provider has a part in
+/// these sign-ins. A project's single sign-on asks for the step once for each provider on
+/// OneUptime Cloud, of whoever has one set up ([`has_second_step`]), and not on other servers.
+pub(crate) async fn requires_two_factor(
     state: &IdentityAppState,
     user: &UserRecord,
 ) -> Result<bool, AuthError> {
@@ -740,6 +741,17 @@ pub(super) async fn requires_two_factor(
     MasterAdminTwoFactorRequirement::is_required_of(account, || {
         Ok(settings.require_two_factor_for_master_admins)
     })
+}
+
+/// Whether `user` has a second step to be asked for before a project's single sign-on may sign
+/// them in. Where it is on with nothing set up behind it, as after an administrator has reset it,
+/// there is nothing to ask for: only a password or an emailed link sets one up.
+pub(crate) async fn has_second_step(
+    state: &IdentityAppState,
+    user: &UserRecord,
+) -> Result<bool, AuthError> {
+    Ok(requires_two_factor(state, user).await?
+        && second_step::is_set_up(state.store.as_ref(), &user.id).await?)
 }
 
 /// Refuses setting up a first second step at sign-in to anyone but the holder
@@ -960,7 +972,10 @@ pub(super) async fn tell_owner_of_wrong_codes(
     tracing::warn!(user_id = %user.id, in_a_row, "Wrong two-factor codes in a row: each next code now waits.");
     let event = AccountSecurityEvent::WrongTwoFactorCodes {
         in_a_row,
-        is_link_sign_in: read_magic_link_token(data).is_some(),
+        begun_with: match read_magic_link_token(data) {
+            Some(_) => SignInBegunWith::EmailedLink,
+            None => SignInBegunWith::Password,
+        },
     };
     tell_owner(state, user, event, origin);
 }

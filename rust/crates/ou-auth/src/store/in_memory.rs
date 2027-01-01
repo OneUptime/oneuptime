@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::server_sending::ServerEmailConfig;
+use crate::sso_consent::AskedConsent;
 use ou_config::EnvSource;
 use parking_lot::RwLock;
 use serde_json::json;
@@ -26,6 +27,16 @@ pub(super) struct BackupCodeRecord {
     pub(super) user_id: String,
     pub(super) code_hash: String,
     pub(super) used_at: Option<DateTime<Utc>>,
+}
+
+/// A consent to sign in through a project's provider: one that was given, or the link that asks
+/// for it.
+#[derive(Clone)]
+pub(super) struct ConsentRow {
+    /// What it is about. Once it is given, `asked_at` is when.
+    pub(super) asked: AskedConsent,
+    /// Whether it was given past the second step, once it is given.
+    pub(super) given: Option<bool>,
 }
 
 #[derive(Default)]
@@ -54,7 +65,7 @@ pub(super) struct MemState {
     /// Projects' names, by lowercase ID.
     pub(super) project_names: HashMap<String, String>,
     pub(super) sso_bindings: HashMap<(String, String), String>,
-    pub(super) sso_consents: HashSet<(String, String)>,
+    pub(super) sso_consents: Vec<ConsentRow>,
     pub(super) project_teams: HashMap<String, HashSet<String>>,
     pub(super) project_members: HashMap<String, HashSet<String>>,
     pub(super) project_seat_limits: HashMap<String, usize>,
@@ -168,6 +179,9 @@ pub(super) fn write_account(
     if changed.is_email_verified && !read.is_email_verified {
         state.unproved_addresses.remove(&read.id);
     }
+    if changed.enable_two_factor_auth && !read.enable_two_factor_auth {
+        state.end_consents_of(&read.id);
+    }
     if changed.is_email_verified && !(read.is_email_verified && read.email == changed.email) {
         state.email_verified_events.push(read.id.clone());
     }
@@ -208,6 +222,10 @@ impl MemState {
     pub(super) fn is_blocked(&self, project_id: &str) -> bool {
         let project = project_id.to_ascii_lowercase();
         self.blocked_projects.contains(&project)
+    }
+
+    pub(super) fn end_consents_of(&mut self, user_id: &str) {
+        self.sso_consents.retain(|row| row.asked.user_id != user_id);
     }
 }
 

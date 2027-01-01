@@ -29,7 +29,8 @@ use ou_auth::router::{
     PrivateResourceKind, PrivateUserRecord, SamlProviderConfig, SsoInviteMessageSource, UserRecord,
 };
 use ou_auth::saml::SamlServiceProvider;
-use ou_auth::{AuthConfig, HttpProtocol};
+use ou_auth::sso_consent::ProviderToConfirm;
+use ou_auth::{AuthConfig, AuthError, HttpProtocol};
 use parking_lot::Mutex;
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
@@ -1541,9 +1542,10 @@ async fn verify_webauthn_auth_refuses_when_counter_update_returns_false() -> Tes
     Ok(())
 }
 
-/// Project SSO consent requires an active accepted `TeamMember` row, and
-/// blocked or deleted projects archive StatusPage, Dashboard, and Form private
-/// resources (and withhold status-page logo delivery).
+/// A consent to a project's provider older than a day requires an active
+/// accepted `TeamMember` row, and blocked or deleted projects archive
+/// StatusPage, Dashboard, and Form private resources (and withhold status-page
+/// logo delivery).
 async fn project_sso_consent_and_blocked_project_private_resources() -> TestResult {
     let app = App::new()?;
     let project_id = Uuid::new_v4().to_string();
@@ -1574,25 +1576,25 @@ async fn project_sso_consent_and_blocked_project_private_resources() -> TestResu
         })
         .await?;
 
-    // Stale consent without active project membership must return false.
+    let mut provider = saml_provider(&Uuid::new_v4().to_string(), &Idp::new()?, &[&team_id]);
+    provider.owner_id = Some(project_id.clone());
+    app.store.seed_saml_provider(provider.clone());
+    let provider = ProviderToConfirm::from(&provider).consent;
+    let holds = || async {
+        let store = &app.store;
+        let consent = store.find_project_sso_consent(&project_id, &user_id, &provider);
+        Ok::<_, AuthError>(consent.await?.is_some())
+    };
+    assert!(!holds().await?);
+    // For a day, in which its provider's next sign-in adds somebody new to the project.
     app.store
-        .grant_project_sso_consent(&project_id, &user_id)
+        .give_project_sso_consent(&project_id, &user_id, &provider, false, None)
         .await?;
-    assert!(
-        !app.store
-            .has_project_sso_consent(&project_id, &user_id)
-            .await?
-    );
-
-    // Once an active accepted membership exists, consent returns true.
+    assert!(holds().await?);
     app.store
         .add_user_to_project_teams(&project_id, &user_id, &[team_id])
         .await?;
-    assert!(
-        app.store
-            .has_project_sso_consent(&project_id, &user_id)
-            .await?
-    );
+    assert!(holds().await?);
 
     // On PostgreSQL, also verify soft-deleted / unaccepted TeamMember revokes consent
     // and blocked/deleted projects archive StatusPage, Dashboard, and Form resources.
@@ -1602,6 +1604,12 @@ async fn project_sso_consent_and_blocked_project_private_resources() -> TestResu
         let user_uuid = Uuid::parse_str(&user_id)?;
 
         sqlx::query(
+            r#"UPDATE "UserProjectSsoConsent" SET "createdAt" = now() - interval '25 hours'"#,
+        )
+        .execute(pool)
+        .await?;
+        assert!(holds().await?);
+        sqlx::query(
             r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = false
                WHERE "projectId" = $1 AND "userId" = $2"#,
         )
@@ -1609,11 +1617,7 @@ async fn project_sso_consent_and_blocked_project_private_resources() -> TestResu
         .bind(user_uuid)
         .execute(pool)
         .await?;
-        assert!(
-            !app.store
-                .has_project_sso_consent(&project_id, &user_id)
-                .await?
-        );
+        assert!(!holds().await?);
 
         sqlx::query(
             r#"UPDATE "TeamMember" SET "hasAcceptedInvitation" = true, "deletedAt" = now()
@@ -1623,11 +1627,7 @@ async fn project_sso_consent_and_blocked_project_private_resources() -> TestResu
         .bind(user_uuid)
         .execute(pool)
         .await?;
-        assert!(
-            !app.store
-                .has_project_sso_consent(&project_id, &user_id)
-                .await?
-        );
+        assert!(!holds().await?);
 
         let sp_id = Uuid::new_v4().to_string();
         let dash_id = Uuid::new_v4().to_string();

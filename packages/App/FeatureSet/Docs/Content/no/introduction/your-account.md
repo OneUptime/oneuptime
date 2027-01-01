@@ -110,7 +110,7 @@ Lenken virker én gang, i 15 minutter, og en nyere lenke erstatter den. Du kan �
 
 ### Slå på tofaktorautentisering
 
-Tofaktorautentisering gjelder når du logger på med passordet ditt eller en lenke på e-post. Den slås først på når det andre trinnet ditt virker, så den ber aldri om et trinn du ikke har.
+Tofaktorautentisering gjelder når du logger på med passordet ditt eller en lenke på e-post. Den slås først på når det andre trinnet ditt virker, så den ber aldri om et trinn du ikke har. På OneUptime Cloud ber også enkel pålogging om den, én gang for hver leverandør som logger deg inn.
 
 :::steps
 ### Velg det andre trinnet
@@ -236,11 +236,11 @@ Når noen logger inn med passordet ditt alene, fra en enhet eller et land kontoe
 :::
 
 :::details Jeg har mistet autentiseringsappen min
-Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din. Er du den eneste, se [Slipp en hovedadministrator inn igjen](/docs/self-hosted/hardening#slipp-en-hovedadministrator-inn-igjen).
+Ved det andre steget av innloggingen velger du **Mistet tilgangen til autentiseringsappen din?** og skriver inn en av reservekodene dine. Åpne deretter **Sikkerhet → Tofaktorautentisering**, og legg til den nye appen. Uten reservekoder ber du en administrator av OneUptime-installasjonen din om å tilbakestille tofaktorautentiseringen på kontoen din. Er du den eneste, se [Slipp en hovedadministrator inn igjen](/docs/self-hosted/hardening#slipp-en-hovedadministrator-inn-igjen). På OneUptime Cloud skriver du i stedet til support@oneuptime.com, eller du ber, hvis SSO styrer påloggingen din, en Prosjekteier om å fjerne påloggingsinnstillingene dine.
 :::
 
 :::details Innloggingen ber meg vente før jeg prøver en ny kode
-Etter fem feil koder på rad venter hver neste kode før den blir sjekket: ett minutt, så to, så fire og så videre, opptil en time. OneUptime teller feil koder for kontoen din uansett hvor de skrives inn, sender deg en e-post når ventetidene begynner, og begynner å telle på nytt når du skriver inn en riktig kode. Vent og prøv igjen, logg inn med en sikkerhetsnøkkel, eller velg **Mistet tilgangen til autentiseringsappen din?** og skriv inn en reservekode. Hvis det ikke var du som skrev inn de kodene, kjenner noen passordet ditt eller kan lese e-posten din, og e-posten OneUptime har sendt deg, sier hvilket av dem. Hvis de kan lese e-posten din, må du først endre passordet til e-postkontoen din og fjerne all videresending du ikke har satt opp selv: et nytt OneUptime-passord alene hindrer dem ikke i å be om en ny innloggingslenke. Tilbakestill deretter passordet ditt med **Glemt passord?** på innloggingssiden, som avslutter ventetiden og gjør enhver innloggingslenke som allerede er sendt, ugyldig.
+Etter fem feil koder på rad venter hver neste kode før den blir sjekket: ett minutt, så to, så fire og så videre, opptil en time. OneUptime teller feil koder for kontoen din uansett hvor de skrives inn, sender deg en e-post når ventetidene begynner, og begynner å telle på nytt når du skriver inn en riktig kode. Vent og prøv igjen, logg inn med en sikkerhetsnøkkel, eller velg **Mistet tilgangen til autentiseringsappen din?** og skriv inn en reservekode. Hvis det ikke var du som skrev inn de kodene, kjenner noen passordet ditt, kan lese e-posten din eller har på OneUptime Cloud logget inn som deg med enkel pålogging i et prosjekt, og e-posten OneUptime har sendt deg, sier hvilket av dem. Hvis de kan lese e-posten din, må du først endre passordet til e-postkontoen din og fjerne all videresending du ikke har satt opp selv: et nytt OneUptime-passord alene hindrer dem ikke i å be om en ny innloggingslenke. Tilbakestill deretter passordet ditt med **Glemt passord?** på innloggingssiden, som avslutter ventetiden og gjør enhver innloggingslenke som allerede er sendt, ugyldig. På OneUptime Cloud kan ingen prosjekter deretter logge deg inn med enkel pålogging før du bekrefter den på nytt fra e-posten din: kom de den veien, si det også til en administrator i prosjektet.
 :::
 
 :::details Tidene i dashbordet er en time feil

@@ -920,8 +920,9 @@ pub(super) async fn read_sign_up_invitation(
 
 /// `POST /sign-up-invitation/sso` (`SignUpInvitationUtil.confirmSsoSignIn`, #13904):
 /// on OneUptime Cloud, takes the sign-up page's registration token as mailbox
-/// confirmation for `projectId`'s SSO when the invitee chooses a project SSO
-/// provider. Always answers `200 OK {}` with `Cache-Control: no-store`.
+/// confirmation for the provider of `projectId` the invitee picks
+/// (`providerType`, `providerId`). Always answers `200 OK {}` with
+/// `Cache-Control: no-store`.
 pub(super) async fn handle_sign_up_invitation_sso(
     State(state): State<Arc<IdentityAppState>>,
     Json(body): Json<Value>,
@@ -936,16 +937,21 @@ pub(super) async fn handle_sign_up_invitation_sso(
     let project_id = field_str(data, "projectId")
         .or_else(|| field_str(&body, "projectId"))
         .unwrap_or_default();
-    invitation_sso_sign_in::confirm_sign_up_invitation_sso(&state, email, token, project_id).await;
+    let picked = PickedProvider {
+        provider_type: field_str(data, "providerType").unwrap_or_default(),
+        id: field_str(data, "providerId").unwrap_or_default(),
+    };
+    let confirm = invitation_sso_sign_in::confirm_sign_up_invitation_sso;
+    confirm(&state, email, token, project_id, picked).await;
     never_cached(empty_success())
 }
 
 /// `POST /invitation-sso-sign-in` (`Authentication.ts`): the project's SSO
 /// page an invitation opened, as its person picks one of the project's
-/// providers, with the invitation's single-use link - its `token` and
-/// `signature` - and the `projectId`, at the top of the body as the page
-/// sends them. On OneUptime's cloud the link is taken as the mailbox's
-/// confirmation of that project's single sign-on
+/// providers (`providerType`, `providerId`), with the invitation's
+/// single-use link - its `token` and `signature` - and the `projectId`, at
+/// the top of the body as the page sends them. On OneUptime's cloud the link
+/// is taken as the mailbox's confirmation of that provider
 /// ([`invitation_sso_sign_in::confirm`]). Every request is answered alike -
 /// the same empty success, never cached - whatever came of it, so asking
 /// tells nobody whether a link is live, which project it is for, or whether
@@ -955,8 +961,12 @@ pub(super) async fn handle_invitation_sso_sign_in(
     Json(body): Json<Value>,
 ) -> Response {
     let text = |name: &str| field_str(&body, name).unwrap_or_default();
-    invitation_sso_sign_in::confirm(&state, text("token"), text("signature"), text("projectId"))
-        .await;
+    let (token, signature) = (text("token"), text("signature"));
+    let picked = PickedProvider {
+        provider_type: text("providerType"),
+        id: text("providerId"),
+    };
+    invitation_sso_sign_in::confirm(&state, token, signature, text("projectId"), picked).await;
     never_cached(empty_success())
 }
 

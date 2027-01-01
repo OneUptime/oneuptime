@@ -22,6 +22,7 @@ use crate::pg_store::{PgIdentityStore, IDENTITY_STORE_UNAVAILABLE_MESSAGE};
 use crate::request_origin::SignedInFrom;
 use crate::saml::SsoTeamMembershipOutcome;
 use crate::server_sending::ServerEmailConfig;
+use crate::sso_consent::{AskedConsent, ConsentProvider, ProjectSsoConsent};
 use crate::store::{
     ConfirmedEmailChange, CreatePrivateSessionInput, CreateSessionInput, DiscoveredProtocol,
     DiscoveredProvider, EmailVerificationTokenRecord, GlobalAuthSettings, IdentityStore,
@@ -1177,22 +1178,42 @@ impl IdentityStore for TwinStore {
             .await
     }
 
-    async fn has_project_sso_consent(
+    async fn find_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<bool, AuthError> {
+        provider: &ConsentProvider,
+    ) -> Result<Option<ProjectSsoConsent>, AuthError> {
         let store = self.ready().await?;
-        store.has_project_sso_consent(project_id, user_id).await
+        store
+            .find_project_sso_consent(project_id, user_id, provider)
+            .await
     }
 
-    async fn grant_project_sso_consent(
+    async fn ask_project_sso_consent(&self, asked: &AskedConsent) -> Result<(), AuthError> {
+        self.ready().await?.ask_project_sso_consent(asked).await
+    }
+
+    async fn find_asked_project_sso_consent(
+        &self,
+        token: &str,
+    ) -> Result<Option<AskedConsent>, AuthError> {
+        let store = self.ready().await?;
+        store.find_asked_project_sso_consent(token).await
+    }
+
+    async fn give_project_sso_consent(
         &self,
         project_id: &str,
         user_id: &str,
-    ) -> Result<(), AuthError> {
+        provider: &ConsentProvider,
+        is_second_step_passed: bool,
+        spends: Option<&str>,
+    ) -> Result<bool, AuthError> {
         let store = self.ready().await?;
-        store.grant_project_sso_consent(project_id, user_id).await
+        store
+            .give_project_sso_consent(project_id, user_id, provider, is_second_step_passed, spends)
+            .await
     }
 
     async fn valid_project_teams(&self, project_id: &str) -> Result<HashSet<String>, AuthError> {

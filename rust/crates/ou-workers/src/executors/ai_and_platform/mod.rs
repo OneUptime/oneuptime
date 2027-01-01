@@ -1,9 +1,10 @@
 //! Production executors for AI, AI Chat, AI Insights, AutoRemediation,
 //! InstanceHealth, ServerAlerts, Maintenance (HardDelete), Platform, Workflow,
-//! Runbook, Runner, Certificates, and Integrations (13 domains, 68 core jobs).
+//! Runbook, Runner, Certificates, and Integrations (13 domains, 70 core jobs).
 //!
 //! The `run_on_startup` jobs in these domains (`CredentialsAtRest:EncryptInPlace`,
-//! `PresentedKeys:ProtectAtRest`, `ShownImages:RecordMissedDuringUpgrade`) execute purely
+//! `PresentedKeys:ProtectAtRest`, `ProjectSsoConsents:CarryOver`,
+//! `ShownImages:RecordMissedDuringUpgrade`) execute purely
 //! against local Postgres/env with zero outbound internet calls and finish in milliseconds
 //! on an empty baseline database. (`CoreSSL:EnsurePrimaryHostCertificate`, which orders
 //! `HOST`'s certificate, is `ou_domain_core`'s.) `InstanceUpdate:CheckForNewVersion` also runs
@@ -248,13 +249,16 @@ impl DomainJobExecutor for AiAndPlatformExecutor {
             "HardDelete:HardDeleteOlderItemsInDatabase" => {
                 retention::hard_delete_older_items(&self.deps, &ctx.deadline, &ctx.report).await?
             }
-            // Platform (includes 4 run_on_startup jobs — zero outbound HTTP on empty baseline!)
+            // Platform (includes 5 run_on_startup jobs — zero outbound HTTP on empty baseline!)
             "CredentialsAtRest:EncryptInPlace" => {
                 super::credentials_at_rest::encrypt_credentials_at_rest(&self.deps, &ctx.deadline)
                     .await?
             }
             "PresentedKeys:ProtectAtRest" => {
                 protect_presented_keys_at_rest(&self.deps, &ctx.deadline).await?
+            }
+            "ProjectSsoConsents:CarryOver" => {
+                super::sso_consents::carry_over_sso_consents(&self.deps, &ctx.deadline).await?
             }
             "ShownImages:RecordMissedDuringUpgrade" => {
                 super::shown_images::record_missed_shown_images(&self.deps, &ctx.deadline).await?

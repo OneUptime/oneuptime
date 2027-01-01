@@ -110,7 +110,7 @@ The link works once, for 15 minutes, and a newer link replaces it. You can open 
 
 ### Turn on two-factor authentication
 
-Two-factor authentication applies when you sign in with your password or an emailed link. It turns on only once your second step works, so it never asks for a step you do not have.
+Two-factor authentication applies when you sign in with your password or an emailed link. It turns on only once your second step works, so it never asks for a step you do not have. On OneUptime Cloud, single sign-on asks for it too, once for each provider that signs you in.
 
 :::steps
 ### Choose your second step
@@ -236,11 +236,11 @@ When someone signs in with nothing but your password, from a device or a country
 :::
 
 :::details I lost my authenticator app
-At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account. If you are the only one, see [Let a master admin back in](/docs/self-hosted/hardening#let-a-master-admin-back-in).
+At the second step of signing in, choose **Lost access to your authenticator?** and enter one of your backup codes. Then open **Security → Two-factor authentication** and add your new app. Without backup codes, ask an administrator of your OneUptime installation to reset two-factor authentication on your account. If you are the only one, see [Let a master admin back in](/docs/self-hosted/hardening#let-a-master-admin-back-in). On OneUptime Cloud, write to support@oneuptime.com instead, or, where SSO manages your sign-in, ask a Project Owner to clear your sign-in settings.
 :::
 
 :::details Signing in asks me to wait before I try another code
-After five wrong codes in a row, each next code waits before it is checked: one minute, then two, then four, and so on, up to an hour. OneUptime counts wrong codes for your account wherever they are entered, emails you when the waits begin, and starts counting again when you get a code right. Wait and try again, sign in with a security key, or choose **Lost access to your authenticator?** and enter a backup code. If you did not enter those codes, someone knows your password or can read your email, and the email OneUptime sent you says which. If they can read your email, first change your email account's password and remove any forwarding you did not set up: a new OneUptime password alone does not stop them asking for another sign-in link. Then reset your password with **Forgot password?** on the sign-in page, which ends the wait and any sign-in link already sent.
+After five wrong codes in a row, each next code waits before it is checked: one minute, then two, then four, and so on, up to an hour. OneUptime counts wrong codes for your account wherever they are entered, emails you when the waits begin, and starts counting again when you get a code right. Wait and try again, sign in with a security key, or choose **Lost access to your authenticator?** and enter a backup code. If you did not enter those codes, someone knows your password, can read your email or, on OneUptime Cloud, signed in as you through a project's single sign-on, and the email OneUptime sent you says which. If they can read your email, first change your email account's password and remove any forwarding you did not set up: a new OneUptime password alone does not stop them asking for another sign-in link. Then reset your password with **Forgot password?** on the sign-in page, which ends the wait and any sign-in link already sent. On OneUptime Cloud, no project's single sign-on then signs you in until you confirm it again from your email: if they came that way, tell an admin of that project too.
 :::
 
 :::details Times in the dashboard are an hour off

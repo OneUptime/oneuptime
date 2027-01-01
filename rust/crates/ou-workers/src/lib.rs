@@ -111,6 +111,7 @@ pub mod executors {
     pub mod server_sending_states;
     pub mod shown_images;
     pub mod sign_in_settings_cleared;
+    pub mod sso_consents;
     pub mod status_page_subscribers;
     pub mod status_pages;
     pub mod stored_checks;

@@ -123,6 +123,7 @@ impl IdentityPrivateUserInvitations {
             status_page_delivery: is_of_a_page.then_some(page),
             sso_projects: Vec::new(),
             has_more_sso_projects: false,
+            sso_provider: None,
             language: None,
         }))
     }

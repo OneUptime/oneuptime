@@ -274,6 +274,6 @@ async fn all_354_core_jobs_and_startup_jobs_execute_cleanly_on_baseline_postgres
     // `CoreSSL:EnsurePrimaryHostCertificate` orders `HOST`'s certificate and is
     // `ou_domain_core`'s, and `TelemetryException:MergeBackExceptionsSplitByFailedLookups`
     // merges back what a failed lookup split and is `ou_telemetry_jobs`'.
-    assert_eq!(startup_count, 6);
+    assert_eq!(startup_count, 7);
     Ok(())
 }

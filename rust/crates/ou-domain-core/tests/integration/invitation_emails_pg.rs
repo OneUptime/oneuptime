@@ -8,12 +8,13 @@ use super::team_memberships_pg::{memberships, object, owner, project_and_team};
 use async_trait::async_trait;
 use axum::http::{Method, StatusCode};
 use ou_auth::invitation_email_window::InvitationEmailWindow;
-use ou_auth::invitation_sso_sign_in::{confirm, InvitationSsoSignInOutcome};
+use ou_auth::invitation_sso_sign_in::{confirm, InvitationSsoSignInOutcome, PickedProvider};
 use ou_auth::message_limits::{MessageLimitConfig, MessageLimits};
 use ou_auth::oidc::SsrfGuardedOidcHttpFetcher;
 use ou_auth::passkeys::InMemoryChallengeStore;
 use ou_auth::pg_store::PgIdentityStore;
 use ou_auth::router::IdentityAppState;
+use ou_auth::sso_consent::ProviderToConfirm;
 use ou_auth::store::IdentityStore;
 use ou_auth::{AuthConfig, HttpProtocol};
 use ou_cache::LocalCacheBackend;
@@ -642,12 +643,23 @@ async fn an_invitation_offers_the_single_sign_on_that_manages_the_sign_in() -> T
             Arc::new(SsrfGuardedOidcHttpFetcher::default()),
         )?;
         let (project, grace) = (project.to_string(), grace.to_string());
-        assert!(!accounts.has_project_sso_consent(&project, &grace).await?);
+        let okta: Uuid = sqlx::query_scalar(r#"SELECT "_id" FROM "ProjectSSO""#)
+            .fetch_one(acme.pool())
+            .await?;
+        let okta = okta.to_string();
+        let provider = accounts.find_saml_provider(&okta).await?.ok_or("no Okta")?;
+        let provider = ProviderToConfirm::from(&provider).consent;
+        let consent = || accounts.find_project_sso_consent(&project, &grace, &provider);
+        assert!(consent().await?.is_none());
+        let picked = PickedProvider {
+            provider_type: "ProjectSSO",
+            id: &okta,
+        };
         assert_eq!(
-            confirm(&sign_in, token, signature, &project).await,
+            confirm(&sign_in, token, signature, &project, picked).await,
             InvitationSsoSignInOutcome::Confirmed
         );
-        assert!(accounts.has_project_sso_consent(&project, &grace).await?);
+        assert!(consent().await?.is_some());
     }
     Ok(())
 }

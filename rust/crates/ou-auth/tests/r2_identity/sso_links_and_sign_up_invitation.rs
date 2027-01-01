@@ -6,6 +6,7 @@
 //!   `miscDataProps.registrationToken` and `miscDataProps.invitationProjectId`
 
 use crate::common::{no_text, saml_provider, sends_email, App, Idp, TestResult, HOST, SECRET};
+use crate::sso_confirmation::provider_now;
 use axum::body::Body;
 use axum::http::{header, Method, Request, StatusCode};
 use chrono::{Duration, Utc};
@@ -423,7 +424,14 @@ async fn sign_up_invitation_reads_metadata_and_sso_providers_without_spending_to
         "email": "newcomer@example.com",
         "token": reg_token,
         "projectId": proj_id,
+        "providerType": "ProjectSSO",
+        "providerId": saml_id,
     });
+    let provider = provider_now(&app, "saml", &saml_id).await?.consent;
+    let consent = || {
+        let store = &app.store;
+        store.find_project_sso_consent(&proj_id, &invitee.id, &provider)
+    };
     app.store.set_global_settings(GlobalAuthSettings {
         blocked_email_domains: Some("example.com".to_string()),
         ..GlobalAuthSettings::default()
@@ -432,8 +440,7 @@ async fn sign_up_invitation_reads_metadata_and_sso_providers_without_spending_to
         .post("/api/identity/sign-up-invitation/sso", confirm.clone())
         .await?;
     assert_eq!((st, ans), (StatusCode::OK, json!({})));
-    let consent = app.store.has_project_sso_consent(&proj_id, &invitee.id);
-    assert!(!consent.await?);
+    assert!(consent().await?.is_none());
     app.store.set_global_settings(GlobalAuthSettings::default());
 
     // Confirming SSO on Cloud consumes token, accepts invitation, verifies email, and records consent.
@@ -446,11 +453,7 @@ async fn sign_up_invitation_reads_metadata_and_sso_providers_without_spending_to
             .and_then(|v| v.to_str().ok()),
         Some("no-store, no-cache, must-revalidate")
     );
-    assert!(
-        app.store
-            .has_project_sso_consent(&proj_id, &invitee.id)
-            .await?
-    );
+    assert!(consent().await?.is_some());
     assert!(app.account("newcomer@example.com").await?.is_email_verified);
     assert!(app
         .store

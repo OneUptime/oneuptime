@@ -10,6 +10,7 @@ import {
   SignUpInvitation,
   readSignUpInvitationAnswer,
 } from "Common/Types/Accounts/SignUpInvitation";
+import { SsoSignInProvider } from "Common/Types/SSO/SignInMethods";
 import API from "Common/UI/Utils/API/API";
 
 /*
@@ -78,10 +79,10 @@ export const fetchSignUpInvitation: (
 /*
  * Client half of POST /identity/sign-up-invitation/sso (#9898): said as the
  * person picks one of the project's single sign-on providers, with the
- * link's address and token and the project the page showed. On OneUptime
- * Cloud the server takes the link as the mailbox's confirmation of that
- * project's sign-in, so the provider signs them in the first time, with no
- * second email.
+ * link's address and token, the project the page showed and the provider
+ * they picked. On OneUptime Cloud the server takes the link as the mailbox's
+ * confirmation that this provider may sign them in, so it does the first
+ * time, with no second email.
  *
  * The answer is the same whatever the server found, so nothing is read
  * from it, and the page goes on to the provider whatever happens: an
@@ -98,10 +99,20 @@ export const fetchSignUpInvitation: (
 export const SIGN_UP_INVITATION_SSO_TIMEOUT_IN_MS: number = 10000;
 
 export const confirmSignUpInvitationSsoSignIn: (
-  data: { email: string; token: string; projectId: string },
+  data: {
+    email: string;
+    token: string;
+    projectId: string;
+    provider: SsoSignInProvider;
+  },
   timeoutInMs?: number,
 ) => Promise<void> = async (
-  data: { email: string; token: string; projectId: string },
+  data: {
+    email: string;
+    token: string;
+    projectId: string;
+    provider: SsoSignInProvider;
+  },
   timeoutInMs: number = SIGN_UP_INVITATION_SSO_TIMEOUT_IN_MS,
 ): Promise<void> => {
   const tell: () => Promise<void> = async (): Promise<void> => {
@@ -112,6 +123,8 @@ export const confirmSignUpInvitationSsoSignIn: (
           email: data.email,
           token: data.token,
           projectId: data.projectId,
+          providerType: data.provider.type,
+          providerId: data.provider.id,
         },
       });
     } catch {
@@ -142,15 +155,26 @@ export const confirmSignUpInvitationSsoSignIn: (
  * Client half of POST /identity/invitation-sso-sign-in (#10178): said as
  * someone who has signed up already picks one of the project's providers
  * on the project's SSO page their invitation opened, with the invitation's
- * single-use link and the project. Like the sign-up page's (above): the
- * answer is the same whatever the server found, so nothing is read from it,
- * and the page goes on to the provider whatever happens. Never throws.
+ * single-use link, the project and the provider they picked. Like the
+ * sign-up page's (above): the answer is the same whatever the server found,
+ * so nothing is read from it, and the page goes on to the provider whatever
+ * happens. Never throws.
  */
 export const confirmInvitationSsoSignIn: (
-  data: { token: string; signature: string; projectId: string },
+  data: {
+    token: string;
+    signature: string;
+    projectId: string;
+    provider: SsoSignInProvider;
+  },
   timeoutInMs?: number,
 ) => Promise<void> = async (
-  data: { token: string; signature: string; projectId: string },
+  data: {
+    token: string;
+    signature: string;
+    projectId: string;
+    provider: SsoSignInProvider;
+  },
   timeoutInMs: number = SIGN_UP_INVITATION_SSO_TIMEOUT_IN_MS,
 ): Promise<void> => {
   const tell: () => Promise<void> = async (): Promise<void> => {
@@ -161,6 +185,8 @@ export const confirmInvitationSsoSignIn: (
           token: data.token,
           signature: data.signature,
           projectId: data.projectId,
+          providerType: data.provider.type,
+          providerId: data.provider.id,
         },
       });
     } catch {

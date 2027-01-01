@@ -34,6 +34,52 @@ impl PgIdentityStore {
             .map_err(failed)
     }
 
+    pub(super) async fn pg_find_user_sso_projects(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<UserSsoProject>, AuthError> {
+        let Some(user) = id_of(user_id) else {
+            return Ok(Vec::new());
+        };
+        let rows = sqlx::query(
+            r#"SELECT DISTINCT p."_id", p."name"
+               FROM "TeamMember" tm
+               INNER JOIN "Project" p ON p."_id" = tm."projectId" AND p."deletedAt" IS NULL
+                 AND p."isBlocked" = false
+               WHERE tm."userId" = $1
+                 AND tm."hasAcceptedInvitation" = true
+                 AND tm."deletedAt" IS NULL
+                 AND (
+                   EXISTS (
+                     SELECT 1 FROM "ProjectSSO" s
+                     WHERE s."projectId" = p."_id" AND s."isEnabled" = true AND s."deletedAt" IS NULL
+                   )
+                   OR EXISTS (
+                     SELECT 1 FROM "ProjectOIDC" o
+                     WHERE o."projectId" = p."_id" AND o."isEnabled" = true AND o."deletedAt" IS NULL
+                   )
+                 )
+               ORDER BY p."name" ASC
+               LIMIT $2"#,
+        )
+        .bind(user)
+        .bind(i64::try_from(limit).unwrap_or(i64::MAX))
+        .fetch_all(&self.pool)
+        .await
+        .map_err(failed)?;
+        let mut out = Vec::with_capacity(rows.len());
+        for row in rows {
+            let project_id: Uuid = row.try_get("_id").map_err(failed)?;
+            let project_name = text(&row, "name").map_err(failed)?;
+            out.push(UserSsoProject {
+                project_id: project_id.to_string(),
+                project_name,
+            });
+        }
+        Ok(out)
+    }
+
     pub(super) async fn pg_discover_project_providers(
         &self,
         protocol: DiscoveredProtocol,
@@ -359,60 +405,6 @@ impl PgIdentityStore {
             .get_project_sso_binding(provider_id, user_id)
             .await?
             .is_none_or(|bound| bound == object_id))
-    }
-
-    pub(super) async fn pg_has_project_sso_consent(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<bool, AuthError> {
-        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
-            return Ok(false);
-        };
-        let has_consent: bool = sqlx::query_scalar(
-            r#"SELECT EXISTS (
-                   SELECT 1 FROM "UserProjectSsoConsent" c
-                   WHERE c."projectId" = $1
-                     AND c."userId" = $2
-                     AND c."deletedAt" IS NULL
-                     AND EXISTS (
-                         SELECT 1 FROM "TeamMember" m
-                         WHERE m."projectId" = $1
-                           AND m."userId" = $2
-                           AND m."hasAcceptedInvitation" = true
-                           AND m."deletedAt" IS NULL
-                     )
-               )"#,
-        )
-        .bind(project)
-        .bind(user)
-        .fetch_one(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(has_consent)
-    }
-
-    pub(super) async fn pg_grant_project_sso_consent(
-        &self,
-        project_id: &str,
-        user_id: &str,
-    ) -> Result<(), AuthError> {
-        let (Some(project), Some(user)) = (id_of(project_id), id_of(user_id)) else {
-            return Ok(());
-        };
-        sqlx::query(
-            r#"INSERT INTO "UserProjectSsoConsent" ("_id", "userId", "projectId", "version",
-               "createdByActorType", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, 1, $4, now(), now()) ON CONFLICT DO NOTHING"#,
-        )
-        .bind(Uuid::new_v4())
-        .bind(user)
-        .bind(project)
-        .bind(SYSTEM_ACTOR)
-        .execute(&self.pool)
-        .await
-        .map_err(failed)?;
-        Ok(())
     }
 
     pub(super) async fn pg_valid_project_teams(

@@ -38423,6 +38423,8 @@
   "Project Name": "Nombre del proyecto",
   "Project Network Quota": "Cuota de redes del proyecto",
   "Project Notices": "Avisos de proyecto",
+  "Project OIDC": "OIDC del proyecto",
+  "Project OIDC ID": "ID de OIDC del proyecto",
   "Project On-Call Calendar Feed": "Feed de calendario de guardias del proyecto",
   "Project On-Call Calendar Feeds": "Feeds de calendario de guardias del proyecto",
   "Project Owner": "Propietario del proyecto",
