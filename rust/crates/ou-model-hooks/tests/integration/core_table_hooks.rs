@@ -3290,6 +3290,78 @@ async fn a_runners_key_and_default_are_set_and_read_only_by_those_who_may() -> T
     Ok(())
 }
 
+/// A Runner's key is changed only where a permission to change it reaches, however many Runners its
+/// caller may edit: who chooses the key of one signs in as it, and is handed its jobs and their
+/// secrets. What they may edit of the others, they still edit.
+#[tokio::test]
+async fn a_runners_key_is_changed_only_where_the_permission_to_change_it_reaches() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let h = build_harness(&pool).await?;
+    let tbl = table("Runner")?;
+    let (_, payments) = labelled_runbooks(&h, &pool).await?;
+    let runner = async |name: &str| -> Result<Uuid, sqlx::Error> {
+        sqlx::query_scalar(
+            r#"INSERT INTO "Runner" (version, "projectId", name, slug, key)
+               VALUES (1, $1, $2, $2, $3) RETURNING "_id""#,
+        )
+        .bind(h.project_id)
+        .bind(name)
+        .bind(format!("first key of {name}"))
+        .fetch_one(&pool)
+        .await
+    };
+    let (labelled, owned) = (runner("labelled").await?, runner("owned").await?);
+    sqlx::query(r#"INSERT INTO "RunnerLabel" ("runnerId", "labelId") VALUES ($1, $2)"#)
+        .bind(labelled)
+        .bind(payments)
+        .execute(&pool)
+        .await?;
+    sqlx::query(
+        r#"INSERT INTO "RunnerOwnerUser" (version, "projectId", "runnerId", "userId")
+           VALUES (1, $1, $2, $3)"#,
+    )
+    .bind(h.project_id)
+    .bind(owned)
+    .bind(h.user_id)
+    .execute(&pool)
+    .await?;
+    let key_of = async |id: Uuid| -> Result<String, sqlx::Error> {
+        sqlx::query_scalar(r#"SELECT key FROM "Runner" WHERE "_id" = $1"#)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+    };
+
+    let admin = || UserPermission::allow("RunbookAdmin");
+    for (grant, reached, other) in [
+        (limited_to(payments, admin()), labelled, owned),
+        (owned_only(admin()), owned, labelled),
+    ] {
+        let everywhere = ["Viewer", "EditRunner"].map(UserPermission::allow);
+        let permissions = everywhere.into_iter().chain([grant]).collect();
+        let editor = user_props_with_perms(h.user_id, h.project_id, permissions);
+        let update = |id: Uuid, data: Value| {
+            let by_id = UpdateBy::by_id(id, row(data), editor.clone());
+            h.service.update_by(tbl, by_id)
+        };
+        let chosen = json!({ "key": format!("a-key-of-my-own-choosing-{reached}") });
+        let (of_reached, of_other) = (key_of(reached).await?, key_of(other).await?);
+
+        let refused = update(other, chosen.clone()).await;
+        assert!(
+            matches!(&refused, Err(DbError::NotAuthorized(m)) if m.starts_with("Your access lets you change the Agent Key of some Runners, but not of this one.")),
+            "{refused:?}"
+        );
+        assert_eq!(key_of(other).await?, of_other);
+        let described = json!({ "description": "Runs the nightly jobs" });
+        assert_eq!(update(other, described).await, Ok(1));
+
+        assert_eq!(update(reached, chosen).await, Ok(1));
+        assert_ne!(key_of(reached).await?, of_reached);
+    }
+    Ok(())
+}
+
 /// A runbook's steps that run are written only by those who may change its steps, and its
 /// schedule or webhook set up only by those who may also run it (`RunbookService`).
 #[tokio::test]

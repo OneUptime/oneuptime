@@ -1128,6 +1128,116 @@ fn a_write_reaches_only_the_records_its_read_reaches_too() -> Result<(), Box<dyn
     Ok(())
 }
 
+/// An update reaches the records on which its caller may write each column it sends. A column with
+/// fewer permissions than its table goes by their grants and blocks, which may reach fewer of the
+/// records: whoever edits every runner, and is a Runbook Admin of some, sets the key of those.
+#[test]
+fn a_column_is_written_only_where_its_own_grants_reach() -> Result<(), Box<dyn std::error::Error>> {
+    let rbac = RbacEngine::new();
+    let checked = |model: &'static str, data: Value, props: &InteractionProps| {
+        let table = find_table(model).ok_or_else(|| DbError::BadData(model.to_string()))?;
+        let checked = rbac.check_update_permission(table, &Map::new(), &object(data), props)?;
+        let branches = checked.branches.into_iter();
+        Ok::<Vec<_>, DbError>(
+            branches
+                .flat_map(|branch| branch.scope_predicates)
+                .collect(),
+        )
+    };
+    let editor = |also: &[UserPermission]| {
+        let everywhere = ["Viewer", "ProjectMember", "EditRunner"].map(UserPermission::allow);
+        user_with_perms(P1, everywhere.iter().chain(also).cloned().collect())
+    };
+    let admin = || UserPermission::allow("RunbookAdmin");
+    let (key, name) = (json!({ "key": "my-key" }), json!({ "name": "Nightly" }));
+
+    let of_payments = || admin().with_labels([L1]);
+    let of_a_team = || {
+        admin()
+            .with_scope(PermissionScope::Owned)
+            .with_team(T1, None::<String>)
+    };
+    let labelled = ScopePredicate::HasAnyLabel {
+        join_table: "RunnerLabel".to_string(),
+        source_fk: "runnerId".to_string(),
+        target_fk: "labelId".to_string(),
+        label_ids: vec![uuid(L1)?],
+    };
+    let owned = ScopePredicate::OwnedByGrant {
+        owner_user_table: "RunnerOwnerUser".to_string(),
+        owner_team_table: "RunnerOwnerTeam".to_string(),
+        fk_column: "runnerId".to_string(),
+        user_id: Some(uuid(U1)?),
+        grant_team_ids: vec![uuid(T1)?],
+    };
+    let blocked_from = |join_table: &str, source_fk: &str| -> Result<_, uuid::Error> {
+        Ok(ScopePredicate::NotHasAnyLabel {
+            join_table: join_table.to_string(),
+            source_fk: source_fk.to_string(),
+            target_fk: "labelId".to_string(),
+            label_ids: vec![uuid(L1)?],
+        })
+    };
+    let either = ScopePredicate::Or(vec![labelled.clone(), owned.clone()]);
+    let not_payments = UserPermission::block("RunbookAdmin").with_labels([L1]);
+    for (grants, reached) in [
+        (vec![admin()], Vec::new()),
+        (vec![of_payments(), admin()], Vec::new()),
+        (vec![of_payments()], vec![labelled.clone()]),
+        (vec![of_a_team()], vec![owned]),
+        (vec![of_payments(), of_a_team()], vec![either]),
+    ] {
+        let props = editor(&grants);
+        assert_eq!(checked("Runner", key.clone(), &props)?, reached);
+        let both = json!({ "key": "my-key", "name": "Nightly" });
+        assert_eq!(checked("Runner", both, &props)?, reached);
+        assert_eq!(checked("Runner", name.clone(), &props)?, Vec::new());
+    }
+    // What holds the table's records already is asked once.
+    let blocked = editor(&[admin(), not_payments]);
+    let but_payments = vec![blocked_from("RunnerLabel", "runnerId")?];
+    for data in [key.clone(), name.clone()] {
+        assert_eq!(checked("Runner", data, &blocked)?, but_payments);
+    }
+    let of_payments_alone = vec![UserPermission::allow("Viewer"), of_payments()];
+    let of_payments_alone = user_with_perms(P1, of_payments_alone);
+    for data in [key.clone(), name.clone()] {
+        assert_eq!(
+            checked("Runner", data, &of_payments_alone)?,
+            vec![labelled.clone()]
+        );
+    }
+
+    // A block of a permission that only the column names keeps the column from those records.
+    let no_runbooks = UserPermission::block("EditRunbook").with_labels([L1]);
+    let props = editor(&[admin(), no_runbooks]);
+    let command = json!({ "buildCommand": "make" });
+    let but_payments = blocked_from("CodeRepositoryLabel", "codeRepositoryId")?;
+    assert_eq!(
+        checked("CodeRepository", command, &props)?,
+        vec![but_payments]
+    );
+    assert_eq!(checked("CodeRepository", name.clone(), &props)?, Vec::new());
+
+    // A kind without labels goes by those of the records it names.
+    let props = editor(&[UserPermission::allow("NetworkAdmin").with_labels([L1])]);
+    let vendor = json!({ "vendor": "Acme" });
+    assert_eq!(checked("NetworkEndpoint", vendor, &props)?.len(), 1);
+    let kind = json!({ "classification": "Printer" });
+    assert_eq!(checked("NetworkEndpoint", kind, &props)?, Vec::new());
+
+    // Nothing holds a server admin, and whoever holds no permission of the column is told so.
+    let mut server_admin = editor(&[of_payments()]);
+    server_admin.is_master_admin = true;
+    assert_eq!(checked("Runner", key.clone(), &server_admin)?, Vec::new());
+    let refused = checked("Runner", key, &editor(&[]));
+    assert!(
+        matches!(&refused, Err(DbError::BadData(words)) if words.starts_with("User is not allowed to update on key column of Runner.")),
+        "{refused:?}"
+    );
+    Ok(())
+}
+
 /// A model without labels read through a parent that carries them: a grant on it limited
 /// to labels reaches the rows whose parent carries one of them (Node's `ReadPermission
 /// .getGrantedLabelsCondition`, by the key naming the parent), within the caller's read of

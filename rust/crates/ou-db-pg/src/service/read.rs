@@ -1294,6 +1294,8 @@ impl PgService {
         )?;
         let mut narrowing = privacy_narrowing(table, props, ServiceRequest::Update);
         narrowing.extend(update_by.narrowed_by.clone());
+        let fields = RbacEngine::fields_written_on_fewer_records(table, &update_by.data, props);
+        narrowing.extend(fields.into_iter().flat_map(|field| field.reach));
         let branches = narrowed(checked.branches, &narrowing);
         let page = (update_by.skip, update_by.limit);
         self.read_rows_of_write(table, branches, select, page, (props, false))

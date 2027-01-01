@@ -4874,7 +4874,7 @@ async fn owned_inviter_cannot_rename_invitee_of_unowned_team() -> TestResult {
     assert_eq!(
         denied_t2,
         Err(DbError::NotAuthorized(
-            "You do not have permission to update this team member.".to_string()
+            "Your access lets you change the Invitee Name of some Team Members, but not of this one. You need one of these permissions for this Team Member: Project Owner, Project Admin, Invite New Members.".to_string()
         ))
     );
     let name_t2: Option<String> =

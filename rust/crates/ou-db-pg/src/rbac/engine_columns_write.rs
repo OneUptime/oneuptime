@@ -112,6 +112,19 @@ fn too_many_relations(relation: &str) -> DbError {
     ))
 }
 
+/// A column, or a list of related records, that an update writes and its caller may write on fewer
+/// of the records than they may change.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct FieldWrittenOnFewer {
+    pub(crate) name: &'static str,
+    /// What a refusal calls it.
+    pub(crate) title: &'static str,
+    /// The permissions to write it.
+    pub(crate) permissions: Vec<&'static str>,
+    /// What holds an update to the records those reach.
+    pub(crate) reach: Vec<ScopePredicate>,
+}
+
 /// Columns OneUptime fills in whose value a create leaves out whoever sends it
 /// (`COMPUTED_COLUMNS_REPLACED_ON_CREATE`): clients send a project's id with every create, and
 /// what is sent for the others was always said to be replaced.
@@ -1575,11 +1588,75 @@ impl RbacEngine {
         Ok(())
     }
 
+    /// What `written` names of `table` that the caller may write on fewer of its records than they
+    /// may change: whoever edits every runner, and is a Runbook Admin of one label, sets the keys
+    /// of the runners that carry it. Each goes by the grants and the blocks of its own update
+    /// permissions, as the table's records go by the table's. What the caller may write on no
+    /// record is refused as such, and left out.
+    pub(crate) fn fields_written_on_fewer_records(
+        table: &PgTableDescriptor,
+        written: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Vec<FieldWrittenOnFewer> {
+        if props.is_root || props.is_master_admin {
+            return Vec::new();
+        }
+        let op = DatabaseRequestType::Update;
+        let held = Self::held_permissions_for(props, props.normalized_tenant_id().as_deref());
+        let of_the_table = Self::own_record_scope_predicates(table, props, op, &held);
+        let reach_of = |name: &String| {
+            let (name, title, permissions) = if let Some(column) = find_column(table, name) {
+                let permissions = effective_column_permissions(table, column, op);
+                (column.name, column.title, permissions)
+            } else {
+                let list = find_relation(table, name)
+                    .filter(|relation| relation.relation_type == "many-to-many")?;
+                let permissions = effective_relation_permissions(table, list, op);
+                (list.property_name, list.title, permissions)
+            };
+            let wildcard = column_wildcard_for(table, op, &permissions);
+            if !held.is_granted_any(&permissions, wildcard) {
+                return None;
+            }
+            let by = (permissions.as_slice(), wildcard);
+            let mut reach = Self::record_scope_predicates_by(table, props, op, &held, by);
+            reach.retain(|condition| !of_the_table.contains(condition));
+            (!reach.is_empty()).then_some(FieldWrittenOnFewer {
+                name,
+                title: title.unwrap_or(name),
+                permissions,
+                reach,
+            })
+        };
+        written.keys().filter_map(reach_of).collect()
+    }
+
     /// Evaluates `UpdatePermission`:
     /// - Enforces `EditionPermissions` even for master admins (with SCIM tighten-only exception)
     /// - Refuses `ColumnsOnlyOneUptimeWrites` & computed columns with `400 BadData` (unlike Create!)
     /// - Checks Read-for-Write, column `update_permissions()`, `@OwnerOnlyColumn`, and record scope
+    /// - Keeps to the records on which the caller may write all of `raw_data`
+    ///   ([`Self::fields_written_on_fewer_records`])
     pub fn check_update_permission(
+        &self,
+        table: &PgTableDescriptor,
+        raw_query: &Map<String, Value>,
+        raw_data: &Map<String, Value>,
+        props: &InteractionProps,
+    ) -> Result<RbacUpdateResult, DbError> {
+        let mut checked = self.check_update_columns(table, raw_query, raw_data, props)?;
+        for field in Self::fields_written_on_fewer_records(table, raw_data, props) {
+            for branch in &mut checked.branches {
+                branch.scope_predicates.extend(field.reach.iter().cloned());
+            }
+        }
+        Ok(checked)
+    }
+
+    /// [`Self::check_update_permission`], of the records the table's permissions reach: for an
+    /// update that hooks have added columns to, which is held beside it to the records its caller
+    /// may write what they sent on.
+    pub(crate) fn check_update_columns(
         &self,
         table: &PgTableDescriptor,
         raw_query: &Map<String, Value>,

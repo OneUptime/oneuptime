@@ -14,8 +14,9 @@
 
 use ou_db_pg::testing::store_record;
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, PermissionScope, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    DbError, DeleteBy, HookContext, InteractionProps, ModelHooks, OnUpdate, PermissionScope,
+    PgHookRegistry, PgService, PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_schema_ir::{find_pg_table, PgTableDescriptor};
 use serde_json::{json, Map, Value};
@@ -1335,6 +1336,212 @@ async fn owned_scoped_column_filter_narrows_update_and_delete_to_owned_records()
         remaining,
         json!([{ "_id": INCIDENT_OF_SECRET, "name": "Unowned Monitor" }])
     );
+    Ok(())
+}
+
+/// A hook that gives a runner a new key with every new description.
+struct NewKeyWithDescription;
+
+#[async_trait::async_trait]
+impl ModelHooks for NewKeyWithDescription {
+    async fn on_before_update(
+        &self,
+        _ctx: HookContext<'_>,
+        mut update_by: UpdateBy,
+    ) -> Result<OnUpdate, DbError> {
+        if let Some(description) = update_by.data.get("description").cloned() {
+            update_by.data.insert("key".to_string(), description);
+        }
+        Ok(OnUpdate::new(update_by))
+    }
+}
+
+/// A column is written where a permission to write it reaches, however many of the table's records
+/// its caller may change: who edits every runner, and is a Runbook Admin of some, sets the key of
+/// those and the name of each. What a hook writes beside it is held to no grant of theirs.
+#[tokio::test]
+async fn a_column_is_written_only_where_a_permission_to_write_it_reaches() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let service = project(&pool).await?;
+    let mut hooks = PgHookRegistry::new();
+    hooks.register("Runner", Arc::new(NewKeyWithDescription))?;
+    let hooked = PgService::new(
+        Arc::new(SqlxPgExecutor::new(pool.clone(), None)),
+        PgServiceConfig {
+            hooks,
+            ..PgServiceConfig::default()
+        },
+    );
+    let (owned, labelled) = (Uuid::parse_str(OWN_RUNNER)?, Uuid::parse_str(OTHER_RUNNER)?);
+    run(&pool, vec![
+        format!("INSERT INTO \"Runner\" (_id, version, \"projectId\", name, slug, key) VALUES ('{owned}', 1, '{PROJECT}', 'Owned', 'owned', 'key-of-owned'), ('{labelled}', 1, '{PROJECT}', 'Labelled', 'labelled', 'key-of-labelled')"),
+        format!("INSERT INTO \"RunnerOwnerUser\" (_id, version, \"projectId\", \"runnerId\", \"userId\") VALUES (gen_random_uuid(), 1, '{PROJECT}', '{owned}', '{CALLER}')"),
+        format!("INSERT INTO \"RunnerLabel\" (\"runnerId\", \"labelId\") VALUES ('{labelled}', '{PAYMENTS}')"),
+        format!("INSERT INTO \"CodeRepository\" (_id, version, \"projectId\", name, slug, \"repositoryHostedAt\", \"organizationName\", \"repositoryName\") VALUES ('{SERVICE_OF_PAYMENTS}', 1, '{PROJECT}', 'Payments', 'payments', 'GitHub', 'acme', 'payments'), ('{SERVICE_OF_SECRET}', 1, '{PROJECT}', 'Search', 'search', 'GitHub', 'acme', 'search')"),
+        format!("INSERT INTO \"CodeRepositoryLabel\" (\"codeRepositoryId\", \"labelId\") VALUES ('{SERVICE_OF_PAYMENTS}', '{PAYMENTS}')"),
+    ])
+    .await?;
+
+    let admin = || UserPermission::allow("RunbookAdmin");
+    let editor = |also: Vec<UserPermission>| {
+        let everywhere = ["Viewer", "EditRunner", "ProjectMember"].map(UserPermission::allow);
+        caller(everywhere.into_iter().chain(also).collect())
+    };
+    let of_what_they_own = editor(vec![admin().with_scope(PermissionScope::Owned)]);
+    let of_payments = editor(vec![admin().with_labels([PAYMENTS])]);
+    let of_either = editor(vec![
+        admin().with_scope(PermissionScope::Owned),
+        admin().with_labels([PAYMENTS]),
+    ]);
+    let (writes, refuses) = (true, false);
+    let refusal = DbError::NotAuthorized(
+        "Your access lets you change the Agent Key of some Runners, but not of this one. You need one of these permissions for this Runner: Project Owner, Project Admin, Runbook Admin."
+            .to_string(),
+    );
+    let runners = table("Runner")?;
+    let key_of = async |id: Uuid| -> Result<String, sqlx::Error> {
+        sqlx::query_scalar("SELECT key FROM \"Runner\" WHERE _id = $1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+    };
+    // Nobody is told that they guessed the key of a runner whose key they do not read.
+    let guess = object(json!({ "name": "Mine", "key": "key-of-owned" }));
+    let guess = UpdateBy::by_id(owned, guess, of_payments.clone());
+    assert_eq!(
+        service.update_by(runners, guess).await,
+        Err(refusal.clone())
+    );
+    let mut keys = 0;
+    for (who, props, writes_owned, writes_labelled) in [
+        ("of what they own", &of_what_they_own, writes, refuses),
+        ("of a label", &of_payments, refuses, writes),
+        ("of either", &of_either, writes, writes),
+        ("of every runner", &editor(vec![admin()]), writes, writes),
+    ] {
+        for (runner, is_written) in [(owned, writes_owned), (labelled, writes_labelled)] {
+            for service in [&service, &hooked] {
+                let before = key_of(runner).await?;
+                let update = |data: Value| {
+                    let by_id = UpdateBy::by_id(runner, object(data), props.clone());
+                    service.update_by(runners, by_id)
+                };
+                keys += 1;
+                let (name, key) = (format!("{runner} {keys}"), format!("my-own-key-{keys}"));
+                // A form that does not show the key may send it blank: it stays as it is.
+                for data in [json!({ "name": name }), json!({ "name": name, "key": "" })] {
+                    assert_eq!(update(data).await, Ok(1), "{who}: {runner}");
+                }
+                assert_eq!(key_of(runner).await?, before, "{who}: {runner}");
+                // With the key, the rest of the same change is refused too.
+                let changed = update(json!({ "name": "Mine", "key": key })).await;
+                let expected = if is_written {
+                    Ok(1)
+                } else {
+                    Err(refusal.clone())
+                };
+                assert_eq!(changed, expected, "{who}: {runner}");
+                let is_changed = key_of(runner).await? != before;
+                assert_eq!(is_changed, is_written, "{who}: {runner}");
+                update(json!({ "name": name })).await?;
+            }
+            // The hook writes it, for somebody who may write the key of some runner.
+            let before = key_of(runner).await?;
+            let described = object(json!({ "description": format!("{who}: {runner}") }));
+            let by_id = UpdateBy::by_id(runner, described, props.clone());
+            assert_eq!(hooked.update_by(runners, by_id).await, Ok(1), "{who}");
+            assert_ne!(key_of(runner).await?, before, "{who}: {runner}");
+        }
+    }
+    // An update of more than one runner writes those the permission reaches.
+    let (of_owned, of_labelled) = (key_of(owned).await?, key_of(labelled).await?);
+    let every = UpdateBy::new(
+        object(json!({ "isGlobalRunner": false })),
+        object(json!({ "key": "one-more-key-of-my-own" })),
+        of_payments.clone(),
+    );
+    assert_eq!(service.update_by(runners, every).await, Ok(1));
+    assert_eq!(key_of(owned).await?, of_owned);
+    assert_ne!(key_of(labelled).await?, of_labelled);
+    // And an update of one that is not there is told of nothing.
+    let missing = object(json!({ "key": "a-key-of-none" }));
+    let missing = UpdateBy::by_id(Uuid::new_v4(), missing, of_payments);
+    assert_eq!(service.update_by(runners, missing).await, Ok(0));
+
+    // The commands OneUptime AI runs in a repository are written as a runbook's steps are.
+    let repositories = table("CodeRepository")?;
+    for (who, also, writes_payments, writes_search) in [
+        (
+            "of a label",
+            vec![admin().with_labels([PAYMENTS])],
+            writes,
+            refuses,
+        ),
+        (
+            "blocked on a label",
+            vec![
+                admin(),
+                UserPermission::block("EditRunbook").with_labels([PAYMENTS]),
+            ],
+            refuses,
+            writes,
+        ),
+    ] {
+        let props = editor(also);
+        for (id, is_written) in [
+            (SERVICE_OF_PAYMENTS, writes_payments),
+            (SERVICE_OF_SECRET, writes_search),
+        ] {
+            let id = Uuid::parse_str(id)?;
+            let data = object(json!({ "buildCommand": format!("make for {who}") }));
+            let changed = service.update_by(repositories, UpdateBy::by_id(id, data, props.clone()));
+            let changed = changed.await;
+            assert_eq!(changed.is_ok(), is_written, "{who}: {changed:?}");
+            // A form sends the command it shows, and saves the rest where that is as it was.
+            let command: Option<String> = sqlx::query_scalar(
+                "SELECT \"buildCommand\" FROM \"CodeRepository\" WHERE _id = $1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await?;
+            for data in [
+                json!({ "description": who }),
+                json!({ "description": who, "buildCommand": command }),
+                json!({ "buildCommand": command }),
+            ] {
+                let saved = UpdateBy::by_id(id, object(data), props.clone());
+                assert_eq!(service.update_by(repositories, saved).await, Ok(1), "{who}");
+            }
+            if is_written {
+                continue;
+            }
+            // A script or a Terraform file spells out what a repository has none of. A blank, or a
+            // switch that is off, is no change there: it is one where there is something.
+            let send = |field: &str, value: Value| {
+                let data = object(json!({ "description": who, field: value }));
+                service.update_by(repositories, UpdateBy::by_id(id, data, props.clone()))
+            };
+            for (field, blank) in [
+                ("testCommand", json!("")),
+                ("testCommand", json!("  ")),
+                ("isGlobalRunnerPicked", json!(false)),
+                ("runnerId", json!("")),
+            ] {
+                assert_eq!(send(field, blank).await, Ok(1), "{who}: {field}");
+            }
+            let taken_away = send("buildCommand", json!("")).await;
+            assert_eq!(taken_away.is_ok(), command.is_none(), "{who}");
+            assert!(send("isGlobalRunnerPicked", json!(true)).await.is_err());
+            let stored: (Option<String>, Option<String>, Option<bool>, Option<Uuid>) =
+                sqlx::query_as(
+                    "SELECT \"buildCommand\", \"testCommand\", \"isGlobalRunnerPicked\", \"runnerId\" FROM \"CodeRepository\" WHERE _id = $1",
+                )
+                .bind(id)
+                .fetch_one(&pool)
+                .await?;
+            assert_eq!(stored, (command, None, None, None), "{who}");
+        }
+    }
     Ok(())
 }
 

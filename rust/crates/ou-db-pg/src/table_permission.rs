@@ -279,6 +279,14 @@ pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
         }
         .to_string();
     }
+    format!(
+        "You need one of these permissions: {}.",
+        titles_of(permissions)
+    )
+}
+
+/// The titles of `permissions`, without those no admin can grant unless there are no others.
+fn titles_of(permissions: &[&str]) -> String {
     let named: Vec<&str> = permissions
         .iter()
         .copied()
@@ -293,7 +301,23 @@ pub fn column_who_may(operation: &str, permissions: &[&str]) -> String {
         .iter()
         .map(|perm| permission_display_title(perm))
         .collect();
-    format!("You need one of these permissions: {}.", titles.join(", "))
+    titles.join(", ")
+}
+
+/// Refusal of an update of one record that the caller may change, for a column or a list of it,
+/// called `title`, that they may write on other records only: they hold its `permissions` for
+/// those with some labels or owners, or are blocked from one for a label this record carries.
+pub(crate) fn written_on_others_refusal(
+    table: &PgTableDescriptor,
+    title: &str,
+    permissions: &[&str],
+) -> String {
+    format!(
+        "Your access lets you change the {title} of some {}, but not of this one. You need one of these permissions for this {}: {}.",
+        table.plural_name,
+        table.singular_name,
+        titles_of(permissions)
+    )
 }
 
 /// Refusal when a create or an update (`operation`) gives a value to a column the caller may

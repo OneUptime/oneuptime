@@ -15,7 +15,7 @@ use crate::hooks::{
 use crate::id_values::refuse_values_that_are_no_id;
 use crate::job_with_record::JobWithRecord;
 use crate::longest_texts::{cut_longer_texts, refuse_longer_texts};
-use crate::metadata::{find_column, list_order_spec};
+use crate::metadata::{find_column, keeps_its_value_when_sent_empty, list_order_spec};
 use crate::named_records::AskedOfUpdate;
 use crate::project_references::{self, RefusedRecords};
 use crate::props::{DatabaseRequestType, DbError, InteractionProps};
@@ -35,6 +35,7 @@ use crate::rule_emptied_limits;
 use crate::stored_boolean::{
     make_switches_booleans, refuse_values_no_switch_stores, to_stored_boolean,
 };
+use crate::table_permission::written_on_others_refusal;
 use crate::typed_columns::{read_typed_values, store_typed_values};
 use crate::unique_constraints::{
     is_numbers_taken_name, unique_when_required_spec, FREE_NAME_ATTEMPTS,
@@ -349,6 +350,8 @@ impl PgService {
                 DatabaseRequestType::Update,
                 Some(&update_by.data),
             )?;
+            boxed(|| self.hold_to_reach_of_fields(table, &mut update_by, &pre_query.branches))
+                .await?;
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
             boxed(|| self.refuse_new_unknown_time_zones(table, &update_by, &pre_query.branches))
@@ -391,7 +394,7 @@ impl PgService {
             // Node's checkUpdateQueryPermissions: the update as the hooks leave it, including
             // column-level update permissions and `@OwnerOnlyColumn`.
             let update_by = &on_update.update_by;
-            let checked = self.config.rbac.check_update_permission(
+            let checked = self.config.rbac.check_update_columns(
                 table,
                 &update_by.query,
                 &update_by.data,
@@ -413,12 +416,16 @@ impl PgService {
             (on_update, checked)
         } else {
             read_emptied_settings(table, &mut update_by.data);
-            let checked = self.config.rbac.check_update_permission(
+            let mut checked = self.config.rbac.check_update_columns(
                 table,
                 &update_by.query,
                 &update_by.data,
                 &update_by.props,
             )?;
+            boxed(|| self.hold_to_reach_of_fields(table, &mut update_by, &checked.branches))
+                .await?;
+            let written = &update_by.data;
+            checked.data.retain(|name, _| written.contains_key(name));
             refuse_nothing_to_change(&taken_out, &update_by)?;
             refuse_values_no_switch_stores(table, &update_by.data)?;
             refuse_values_that_are_no_id(table, &update_by.data, &[])?;
@@ -1431,6 +1438,59 @@ impl PgService {
         project_references::check_references_of_update(ctx, hooks, update_by).await
     }
 
+    /// Holds an update to the rows, of those `branches` reach, on which its caller may write every
+    /// field they sent (`fields_written_on_fewer_records`), before a hook adds to it. An update of
+    /// one row that they may change, but not in such a field, is refused, with the field that is
+    /// why. A form sends every field it shows, though: one that they read there as they sent it
+    /// ([`says_the_same`]), or a secret that they sent empty, is left out of the update instead.
+    async fn hold_to_reach_of_fields(
+        &self,
+        table: &'static PgTableDescriptor,
+        update_by: &mut UpdateBy,
+        branches: &[ScopedQueryBranch],
+    ) -> Result<(), DbError> {
+        let (props, page) = (&update_by.props, (update_by.skip, update_by.limit));
+        let fields = RbacEngine::fields_written_on_fewer_records(table, &update_by.data, props);
+        let one = single_pk_lookup_id(branches);
+        for field in fields {
+            let rows = narrowed(branches.to_vec(), &update_by.narrowed_by);
+            let reached = narrowed(rows.clone(), &field.reach);
+            if let Some(id) = one {
+                let found = self.read_ids(table, &rows, props, page, false).await?;
+                let reached = self.read_ids(table, &reached, props, page, false).await?;
+                if reached.is_empty() && !found.is_empty() {
+                    let asked = Map::from_iter([(field.name.to_string(), Value::Bool(true))]);
+                    let rbac = &self.config.rbac;
+                    let select = rbac.without_unreadable_columns(table, &asked, props);
+                    let by_id = id_query(id);
+                    let read = self.find_by(table, by_id, Some(&select), None, 0, 1, props, false);
+                    let stored = read.await?.rows.pop().unwrap_or_default();
+                    let sent = update_by.data.get(field.name);
+                    let is_kept = sent.and_then(Value::as_str) == Some("")
+                        && find_column(table, field.name)
+                            .is_some_and(|column| keeps_its_value_when_sent_empty(table, column));
+                    let both = stored.get(field.name).zip(sent);
+                    let is_same = both.is_some_and(|(stored, sent)| says_the_same(stored, sent));
+                    if !is_kept && !is_same {
+                        return Err(DbError::NotAuthorized(written_on_others_refusal(
+                            table,
+                            field.title,
+                            &field.permissions,
+                        )));
+                    }
+                    update_by.data.remove(field.name);
+                    continue;
+                }
+            }
+            for condition in field.reach {
+                if !update_by.narrowed_by.contains(&condition) {
+                    update_by.narrowed_by.push(condition);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Node's `keepRowsCallerMayWrite`: holds an update to those of its rows, which `branches`
     /// reach, that its caller may write. Whether there is one.
     async fn keep_rows_caller_writes(
@@ -1894,6 +1954,16 @@ fn columns_written(update_by: &UpdateBy) -> Vec<&str> {
         .chain(update_by.row_write_sql.keys())
         .map(String::as_str)
         .collect()
+}
+
+/// Whether `sent` leaves a field that holds `stored` as it is. That a field holds nothing, a script
+/// or a Terraform file may say with a blank text, or with a switch that is off.
+fn says_the_same(stored: &Value, sent: &Value) -> bool {
+    match sent {
+        Value::String(text) if stored.is_null() => text.trim().is_empty(),
+        Value::Bool(is_on) if stored.is_null() => !is_on,
+        _ => stored == sent,
+    }
 }
 
 /// Takes the stamps out of what one row is written with where nothing of it changed: who turned a
