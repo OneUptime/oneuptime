@@ -5,6 +5,7 @@ use super::*;
 use crate::empty_values::falls_back_to_its_default;
 use crate::hooks::create_limit::{decide, CreateLimit};
 use crate::job_with_record::JobWithRecord;
+use crate::kept_statements::{execute_by_itself, fetch_by_itself, statement, ByItself};
 use crate::metadata::{find_column, find_relation, join_table_columns};
 use crate::props::{DbError, InteractionProps};
 use crate::query::{
@@ -504,11 +505,7 @@ impl SqlxPgExecutor {
             let params_owned = params.to_vec();
             if let Some(rows) = replica
                 .run_read(move |conn| {
-                    Box::pin(async move {
-                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                            .fetch_all(conn)
-                            .await
-                    })
+                    Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
                 })
                 .await?
             {
@@ -519,11 +516,7 @@ impl SqlxPgExecutor {
         let params_owned = params.to_vec();
         self.primary
             .execute_with(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
             })
             .await
     }
@@ -574,8 +567,13 @@ impl RecordReader {
     /// they take more than their room: with an error after which the connection is closed, and
     /// PostgreSQL works no further on the rest.
     async fn read(self, conn: &mut PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
-        let query = bind_sqlx_params(sqlx::query(compiled_sql(&self.sql)), &self.params);
-        let mut rows = query.fetch(conn);
+        let mut by_itself = ByItself::begin(conn, &self.sql).await?;
+        let records = self.records(by_itself.connection()).await;
+        by_itself.end(records).await
+    }
+
+    async fn records(&self, conn: &mut PgConnection) -> Result<Vec<PgRow>, sqlx::Error> {
+        let mut rows = statement(&self.sql, &self.params).fetch(conn);
         let mut records = Vec::new();
         while let Some(row) = rows.try_next().await? {
             let Some(record) = self.record_of(&row).map_err(end_read)? else {
@@ -945,12 +943,7 @@ async fn insert_with_record(
     let CompiledSql { sql, params } = with_record.compiled.clone();
     let inserted = tx
         .run(move |conn| {
-            Box::pin(async move {
-                bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
-                    .execute(conn)
-                    .await
-                    .map(|_| ())
-            })
+            Box::pin(async move { statement(&sql, &params).execute(conn).await.map(|_| ()) })
         })
         .await;
     let table = with_record.table.table_name;
@@ -983,7 +976,7 @@ impl LockedList for SqlxLockedList {
             let params_owned = compiled.params;
             tx.run(move |conn| {
                 Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
+                    statement(&sql_owned, &params_owned)
                         .execute(conn)
                         .await
                         .map(|_| ())
@@ -1098,7 +1091,7 @@ async fn delete_in(
                 for read in &reads {
                     read.before(conn).await?;
                 }
-                let rows = bind_sqlx_params(sqlx::query(compiled_sql(&sql)), &params)
+                let rows = statement(&sql, &params)
                     .fetch_all(&mut *conn)
                     .await
                     .map_err(refused)?;
@@ -1243,11 +1236,7 @@ async fn update_in(tx: &mut TimedTransaction, req: &UpdateExecRequest) -> Result
     let params_owned = req.compiled.params.clone();
     let written = tx
         .run(move |conn| {
-            Box::pin(async move {
-                bind_sqlx_params(sqlx::query(compiled_sql(&returning)), &params_owned)
-                    .fetch_all(conn)
-                    .await
-            })
+            Box::pin(async move { statement(&returning, &params_owned).fetch_all(conn).await })
         })
         .await;
     let written = written
@@ -1425,11 +1414,9 @@ impl PgExecutor for SqlxPgExecutor {
         let insert_params = req.compiled.params.clone();
         let inserted = tx
             .run(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&insert_sql)), &insert_params)
-                        .fetch_one(conn)
-                        .await
-                })
+                Box::pin(
+                    async move { statement(&insert_sql, &insert_params).fetch_one(conn).await },
+                )
             })
             .await;
         let inserted = inserted
@@ -1507,11 +1494,9 @@ impl PgExecutor for SqlxPgExecutor {
             let res = self
                 .primary
                 .execute_with(move |conn| {
-                    Box::pin(async move {
-                        bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                            .execute(conn)
-                            .await
-                    })
+                    Box::pin(
+                        async move { execute_by_itself(conn, &sql_owned, &params_owned).await },
+                    )
                 })
                 .await;
             let res = res.map_err(|e| {
@@ -1537,11 +1522,7 @@ impl PgExecutor for SqlxPgExecutor {
             let sql_owned = req.compiled.sql.clone();
             let params_owned = req.compiled.params.clone();
             let rows = self.primary.execute_with(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
             });
             let rows = rows.await.map_err(refused)?;
             let deleted_ids: Vec<Uuid> = rows
@@ -1574,11 +1555,7 @@ impl PgExecutor for SqlxPgExecutor {
         let params_owned = compiled.params;
         let rows = tx
             .run(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { statement(&sql_owned, &params_owned).fetch_all(conn).await })
             })
             .await;
         let rows = rows
@@ -1615,11 +1592,7 @@ impl PgExecutor for SqlxPgExecutor {
         let rows = self
             .primary
             .execute_with(move |conn| {
-                Box::pin(async move {
-                    bind_sqlx_params(sqlx::query(compiled_sql(&sql_owned)), &params_owned)
-                        .fetch_all(conn)
-                        .await
-                })
+                Box::pin(async move { fetch_by_itself(conn, &sql_owned, &params_owned).await })
             })
             .await;
         let rows =

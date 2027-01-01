@@ -9,9 +9,9 @@ use ou_db_ch::{
     StatementGenerator,
 };
 use ou_db_pg::{
-    bind_sqlx_params, column_expr_sql, compile_branches_where, find_table, quote_ident,
-    quote_table_ident, DbError, ParamBinder, PgRow, PostgresErrorTranslator, ScopedQueryBranch,
-    SqlParam,
+    column_expr_sql, compile_branches_where, fetch_compiled, find_table, quote_ident,
+    quote_table_ident, CompiledSql, DbError, ParamBinder, PgRow, PostgresErrorTranslator,
+    ScopedQueryBranch, SqlParam,
 };
 use ou_db_pg::{FindBy, InteractionProps, PgService};
 use ou_model_hooks::state_order;
@@ -150,10 +150,8 @@ pub(super) async fn read_ordered_ids(
         order.join(", "),
     );
     let params = binder.into_params();
-    let rows = bind_sqlx_params(sqlx::query(sqlx::AssertSqlSafe(sql.as_str())), &params)
-        .fetch_all(pool)
-        .await
-        .map_err(sqlx_error)?;
+    let ordered = CompiledSql { sql, params };
+    let rows = fetch_compiled(pool, &ordered).await.map_err(sqlx_error)?;
     rows.iter()
         .map(|row| row.try_get::<Uuid, _>("_id").map_err(sqlx_error))
         .collect()

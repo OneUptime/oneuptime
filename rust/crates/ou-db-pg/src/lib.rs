@@ -35,6 +35,7 @@ pub mod instance_change_events;
 pub mod inventory_items;
 pub mod job_with_record;
 mod kept_columns;
+mod kept_statements;
 pub mod kept_values;
 pub mod key_from_name;
 pub mod labelled_references;
@@ -133,6 +134,7 @@ pub use hooks::{
     StepFailure, StepsLeft, UpdateBy, WriteStep,
 };
 pub use id_values::invalid_id_in_query;
+pub use kept_statements::fetch_compiled;
 pub use labelled_references::LabelJoin;
 pub use longest_texts::check_text_length;
 pub use migration_lock::{AdvisoryLockPolicy, AdvisoryLockTimeout};
