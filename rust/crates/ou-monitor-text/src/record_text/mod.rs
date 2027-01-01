@@ -556,10 +556,15 @@ fn replace_loop_variables(scope: &EachLoopScope<'_>, body: &str, room: &TextRoom
     let replace_vars = |chunk: &str| {
         replace_placeholders_in_text(chunk, true, room, &|path| scope.value_named(path, room))
     };
-    let Some(this_element) = scope.this_element else {
+    // A loop in this one comes here once for each of its elements: what may be a long text is
+    // copied where the body names it, and nowhere else.
+    let Some(this_element) = scope.this_element.filter(|_| body.contains(THIS)) else {
         return replace_vars(body);
     };
-    let written = write_text(this_element);
+    let written = match this_element {
+        Json::String(text) => Cow::Borrowed(text.as_str()),
+        other => Cow::Owned(write_text(other)),
+    };
     let mut replaced = String::new();
     for (index, chunk) in body.split(THIS).enumerate() {
         if index > 0 {
@@ -698,13 +703,15 @@ pub(super) fn replace_in_place<'a>(template: &str, map: &'a Json, room: &TextRoo
 
 /// `MonitorTemplateUtil.processTemplateString`: `""` for none, the value of
 /// a template that is one placeholder as `String(value)` (`""` for `null`).
-/// A text that values were left out of ([`MAX_FILLED_MB`]) says so at its end.
 pub(super) fn process(template: Option<&str>, map: &Json) -> String {
-    let Some(template) = template.filter(|template| !template.is_empty()) else {
-        return String::new();
-    };
     let room = TextRoom::of_megabytes(MAX_FILLED_MB);
-    let text = match replace_in_place(template, map, &room) {
+    render_text_in(template.unwrap_or_default(), map, &room)
+}
+
+/// The text of [`render_text`], with `room` for what `template` names. One that values were left
+/// out of says so at its end.
+pub fn render_text_in(template: &str, map: &Json, room: &TextRoom) -> String {
+    let text = match replace_in_place(template, map, room) {
         Replaced::Whole(value) if *value == Json::Null => String::new(),
         Replaced::Whole(value) => write_text(&value),
         Replaced::Text(text) => text,
@@ -806,21 +813,17 @@ pub fn markdown_storage_map(map: &Json, template: &str) -> Json {
 /// `MonitorTemplateUtil.processMarkdownTemplateString(template, map)`: renders
 /// `{{path}}` and `{{#each}}` placeholders using the neutralized Markdown storage map.
 pub fn render_markdown(template: Option<&str>, map: &Json) -> Rendered {
-    let Some(template) = template.filter(|template| !template.is_empty()) else {
-        return Rendered {
-            text: String::new(),
-            as_written: false,
-        };
-    };
-    if !template.contains("{{") {
-        return Rendered {
-            text: template.to_string(),
-            as_written: false,
-        };
-    }
-    let md_map = markdown_storage_map(map, template);
+    let room = TextRoom::of_megabytes(MAX_FILLED_MB);
     Rendered {
-        text: process(Some(template), &md_map),
+        text: render_markdown_in(template.unwrap_or_default(), map, &room),
         as_written: false,
     }
+}
+
+/// The text of [`render_markdown`], as [`render_text_in`] fills it in.
+pub fn render_markdown_in(template: &str, map: &Json, room: &TextRoom) -> String {
+    if !template.contains("{{") {
+        return template.to_string();
+    }
+    render_text_in(template, &markdown_storage_map(map, template), room)
 }

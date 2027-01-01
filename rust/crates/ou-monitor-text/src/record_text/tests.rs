@@ -3,6 +3,7 @@ use super::*;
 use serde::de::Deserialize;
 
 use serde_json::json;
+use std::time::{Duration, Instant};
 
 /// What Node's `FeedMarkdown.reportedValue` answered (at `9d77202ce4e`): a fence's diagram
 /// word is broken wherever it sits in the info string, right after the fence among them, after
@@ -470,6 +471,45 @@ fn what_a_text_takes_of_its_values_has_a_limit() {
         let text = process(Some(&template), &map);
         assert!(text.ends_with(NOTE), "{inner:?}: {} bytes", text.len());
     }
+}
+
+/// A long text that a loop goes over is copied where a template names it and nowhere else: a loop
+/// in that loop may have hundreds of thousands of rounds.
+#[test]
+fn a_loop_over_a_long_text_copies_it_only_where_it_is_named() {
+    const LONG: usize = 4 * 1024 * 1024;
+    let filled = |over: &str, rounds: usize, body: &str| {
+        let map = Json::from(&json!({
+            "long": ["~".repeat(LONG)],
+            "short": ["~"],
+            "many": vec![0; rounds],
+            "name": "disk",
+        }));
+        let template =
+            format!("{{{{#each {over}}}}}{{{{#each many}}}}{body}{{{{/each}}}}.{{{{/each}}}}");
+        let started = Instant::now();
+        let text = process(Some(&template), &map);
+        // To copy it in each round takes some twenty seconds.
+        let took = started.elapsed();
+        assert!(took < Duration::from_secs(5), "{template} took {took:?}");
+        text
+    };
+    const ROUNDS: usize = 200_000;
+    for (body, text) in [
+        ("", ""),
+        ("-", "-"),
+        ("{{name}}", "disk"),
+        ("{{that}}", "{{that}}"),
+    ] {
+        let expected = format!("{}.", text.repeat(ROUNDS));
+        assert!(filled("short", ROUNDS, body) == expected, "{body:?}");
+        assert!(filled("long", ROUNDS, body) == expected, "{body:?}");
+    }
+    // Where it is named it is there as often as there is room for it, and the text says so.
+    let text = filled("long", 50_000, "{{this}}");
+    assert_eq!(text.matches('~').count(), 3 * LONG);
+    assert_eq!(text.matches("{{this}}").count(), 50_000 - 3);
+    assert!(text.ends_with("more than 16 MB of text."));
 }
 
 #[test]

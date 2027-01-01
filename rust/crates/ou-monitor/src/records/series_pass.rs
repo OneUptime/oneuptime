@@ -186,7 +186,8 @@ impl<'a> RecordToOpen<'a> {
 
     /// The title it is opened with.
     pub(crate) fn title(&self, kind: RecordKind, opening: &Opening<'_>) -> String {
-        let words = words_of_record(kind, opening, self.template, &self.about);
+        let mut memory = TextMemory::default();
+        let words = words_of_record(kind, opening, self.template, &self.about, &mut memory);
         words.map(|words| words.title).unwrap_or_default()
     }
 
