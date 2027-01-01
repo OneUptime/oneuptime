@@ -4,10 +4,10 @@
 //! a schedule or a project shares is its one feed, of a schedule in its project, with a token
 //! minted for it, and its settings in bounds.
 
-use crate::common::{member, row, service, TestResult, PROJECT, USER_A, USER_B};
+use crate::common::{member, member_with, row, service, TestResult, PROJECT, USER_A, USER_B};
 use chrono::{DateTime, Duration, Utc};
 use ou_db_pg::metadata::find_table;
-use ou_db_pg::{DbError, InteractionProps};
+use ou_db_pg::{DbError, InteractionProps, PermissionScope, UserPermission};
 use ou_domain_incidents::hooks::CALENDAR_FEEDS_FROM_THE_API_MESSAGE;
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -640,6 +640,133 @@ async fn a_projects_feed_is_its_one_feed() -> TestResult {
         (OTHER_PROJECT, 2, 90)
     );
     assert_eq!(feeds_in(&pool, PROJECT_FEEDS).await?, 2);
+    Ok(())
+}
+
+/// The project's feed shows every schedule, so whoever reads only some of them neither publishes
+/// it nor switches it back on, as the calendar page's own Publish and Rotate refuse them, nor
+/// stops it from getting a new link when somebody leaves the project; they still switch it off,
+/// and change what else their role lets them.
+#[tokio::test]
+async fn a_projects_feed_is_switched_on_only_by_who_reads_every_schedule() -> TestResult {
+    const LABEL: &str = "77777777-7777-4777-8777-777777777777";
+    let (_db, pool) = ou_testkit::or_skip!(crate::common::database().await?);
+    schedules(&pool).await?;
+    let service = service(&pool)?;
+    let feeds = shared(PROJECT_FEEDS)?;
+    let allow = UserPermission::allow;
+    let whole = || member_with(USER_B, vec![allow("OnCallMember")]);
+    let narrower = [
+        vec![allow("OnCallMember").with_labels([LABEL])],
+        // Some schedules are kept from them by a team's block.
+        vec![
+            allow("OnCallMember"),
+            UserPermission::block("ReadProjectOnCallDutyPolicySchedule").with_labels([LABEL]),
+        ],
+    ];
+    let reads_none = [vec![allow("CreateProjectOnCallDutyPolicySchedule")]];
+    let refusal = DbError::NotAuthorized(
+        "You can see only some of this project's on-call schedules, so its calendar link is not yours to publish or rotate."
+            .to_string(),
+    );
+    let change = |feed: Uuid, data: Value, props: InteractionProps| {
+        let service = &service;
+        async move {
+            service
+                .update_one_by_id(feeds, feed, row(data), None, &props)
+                .await
+                .err()
+        }
+    };
+    let is_enabled = || {
+        sqlx::query_scalar::<_, bool>(r#"SELECT "isEnabled" FROM "ProjectOnCallCalendarFeed""#)
+            .fetch_one(&pool)
+    };
+    let rotates = || {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "rotateWhenMemberLeaves" FROM "ProjectOnCallCalendarFeed""#,
+        )
+        .fetch_one(&pool)
+    };
+
+    for rows in narrower.iter().chain(&reads_none) {
+        let props = member_with(USER_B, rows.clone());
+        let created = service.create(feeds, row(json!({})), &props, vec![]).await;
+        assert_eq!(created.err(), Some(refusal.clone()), "{rows:?}");
+    }
+    assert_eq!(feeds_in(&pool, PROJECT_FEEDS).await?, 0);
+    let created = service
+        .create(feeds, row(json!({})), &whole(), vec![])
+        .await?;
+    let (feed, _) = id_and_token(&created.record)?;
+    assert!(is_enabled().await?);
+
+    for rows in &narrower {
+        let props = || member_with(USER_B, rows.clone());
+        assert_eq!(
+            change(feed, json!({ "isEnabled": false, "pastDays": 9 }), props()).await,
+            None,
+            "{rows:?}"
+        );
+        assert!(!is_enabled().await?);
+        for on in [json!(true), json!("true")] {
+            assert_eq!(
+                change(feed, json!({ "isEnabled": on }), props()).await,
+                Some(refusal.clone()),
+                "{rows:?} {on}"
+            );
+        }
+        assert!(!is_enabled().await?);
+        assert_eq!(
+            change(feed, json!({ "pastDays": 5 }), props()).await,
+            None,
+            "{rows:?}"
+        );
+        assert_eq!(
+            stored_shared(&pool, PROJECT_FEEDS, feed).await?.past_days,
+            5
+        );
+
+        // The form sends every setting of the link: what it leaves as it is is no change.
+        let settings = |on: Value| json!({ "pastDays": 5, "rotateWhenMemberLeaves": on });
+        for on in [false, true, true] {
+            assert_eq!(
+                change(feed, settings(json!(on)), props()).await,
+                None,
+                "{rows:?} {on}"
+            );
+        }
+        for off in [json!(false), json!("false")] {
+            assert_eq!(
+                change(feed, settings(off.clone()), props()).await,
+                Some(refusal.clone()),
+                "{rows:?} {off}"
+            );
+        }
+        assert!(rotates().await?);
+        assert_eq!(change(feed, settings(json!(false)), whole()).await, None);
+        assert!(!rotates().await?);
+
+        assert_eq!(
+            change(feed, json!({ "isEnabled": true }), whole()).await,
+            None
+        );
+        assert!(is_enabled().await?);
+    }
+
+    // Whoever changes only the schedules they own reads them all. OneUptime itself and a server
+    // admin are held to no read.
+    let owned = vec![allow("OnCallMember").with_scope(PermissionScope::Owned)];
+    for props in [
+        member_with(USER_B, owned),
+        InteractionProps::root(),
+        master_admin(),
+    ] {
+        assert_eq!(
+            change(feed, json!({ "isEnabled": true }), props).await,
+            None
+        );
+    }
     Ok(())
 }
 

@@ -7,8 +7,9 @@
 
 use ou_db_pg::metadata::find_table;
 use ou_db_pg::{
-    DbError, DeleteBy, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UpdateBy, UserPermission, UserTenantAccessPermission,
+    DbError, DeleteBy, InteractionProps, PermissionScope, PgHookRegistry, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UpdateBy, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_model_hooks::defaults::SCHEDULED_MAINTENANCE_CALENDAR_FEED_EXISTS_MESSAGE;
 use ou_model_hooks::{register_model_hooks, ModelHookDeps};
@@ -51,12 +52,25 @@ fn service(pool: &PgPool) -> TestResult<PgService> {
 }
 
 fn project_owner(user_id: &str, project_id: &str) -> InteractionProps {
+    member_with(
+        user_id,
+        project_id,
+        vec![UserPermission::allow("ProjectOwner")],
+    )
+}
+
+/// A member of the project who holds these permissions in it.
+fn member_with(
+    user_id: &str,
+    project_id: &str,
+    permissions: Vec<UserPermission>,
+) -> InteractionProps {
     let mut props = InteractionProps::for_user(user_id, Some(project_id));
     props.current_plan = Some(PlanType::Enterprise);
     props.user_tenant_access_permission.insert(
         project_id.to_string(),
         UserTenantAccessPermission {
-            permissions: vec![UserPermission::allow("ProjectOwner")],
+            permissions,
             is_sso_sign_in_awaited: false,
         },
     );
@@ -1210,6 +1224,91 @@ async fn r3_t9_08_network_device_role_calendar_feed_and_footer_link_hooks() -> T
     .await?;
     assert_eq!(sibling_left, 1);
 
+    Ok(())
+}
+
+/// The maintenance calendar link shows every event of the project, so whoever reads only some of
+/// them neither publishes it nor switches it back on, as the page's own Publish and Rotate refuse
+/// them; they still switch it off.
+#[tokio::test]
+async fn the_maintenance_calendar_link_is_switched_on_only_by_who_reads_every_event() -> TestResult
+{
+    const FEED: &str = "ScheduledMaintenanceCalendarFeed";
+    const LABEL: &str = "77777777-7777-4777-8777-777777777777";
+    let Some((_db, pool)) = ou_db_pg::testing::fresh_pool().await? else {
+        return Ok(());
+    };
+    let svc = service(&pool)?;
+    let (project_id, user_id) = seed_project_and_owner(&pool, &svc).await?;
+    let table = find_table(FEED).ok_or(FEED)?;
+    let allow = UserPermission::allow;
+    let holding = |rows: &[UserPermission]| member_with(&user_id, &project_id, rows.to_vec());
+    let whole = || holding(&[allow("ScheduledMaintenanceMember")]);
+    let narrower = [
+        vec![allow("ScheduledMaintenanceMember").with_labels([LABEL])],
+        vec![allow("ScheduledMaintenanceMember").with_scope(PermissionScope::Owned)],
+        // Some events are kept from them by a team's block.
+        vec![
+            allow("ScheduledMaintenanceMember"),
+            UserPermission::block("ReadProjectScheduledMaintenance").with_labels([LABEL]),
+        ],
+    ];
+    let reads_none = [vec![allow("CreateProjectScheduledMaintenance")]];
+    let refusal = DbError::NotAuthorized(
+        "You must be able to read every scheduled maintenance in the project to manage its calendar link."
+            .to_string(),
+    );
+    let switch = |feed: Uuid, on: Value, props: InteractionProps| {
+        let svc = &svc;
+        async move {
+            let data = Map::from_iter([("isEnabled".to_string(), on)]);
+            svc.update_one_by_id(table, feed, data, None, &props)
+                .await
+                .err()
+        }
+    };
+    let is_enabled = || {
+        sqlx::query_scalar::<_, bool>(
+            r#"SELECT "isEnabled" FROM "ScheduledMaintenanceCalendarFeed""#,
+        )
+        .fetch_optional(&pool)
+    };
+
+    for rows in narrower.iter().chain(&reads_none) {
+        let created = create_row(&svc, FEED, json!({}), &holding(rows)).await;
+        assert_eq!(created.err(), Some(refusal.clone()), "{rows:?}");
+    }
+    assert_eq!(is_enabled().await?, None);
+    let created = create_row(&svc, FEED, json!({}), &whole()).await?;
+    let feed = Uuid::parse_str(&id_of(&created)?)?;
+    assert_eq!(is_enabled().await?, Some(true));
+
+    for rows in &narrower {
+        assert_eq!(
+            switch(feed, json!(false), holding(rows)).await,
+            None,
+            "{rows:?}"
+        );
+        for on in [json!(true), json!("true")] {
+            assert_eq!(
+                switch(feed, on.clone(), holding(rows)).await,
+                Some(refusal.clone()),
+                "{rows:?} {on}"
+            );
+        }
+        assert_eq!(is_enabled().await?, Some(false));
+
+        assert_eq!(switch(feed, json!(true), whole()).await, None);
+        assert_eq!(is_enabled().await?, Some(true));
+    }
+
+    // OneUptime itself and a server admin are held to no read.
+    for props in [
+        InteractionProps::root(),
+        InteractionProps::master_admin(Some(user_id.clone())),
+    ] {
+        assert_eq!(switch(feed, json!(true), props).await, None);
+    }
     Ok(())
 }
 
