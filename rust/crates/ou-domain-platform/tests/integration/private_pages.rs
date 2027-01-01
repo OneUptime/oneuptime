@@ -1168,6 +1168,74 @@ async fn a_dashboards_public_link_answers_only_whom_its_sharing_lets_in() -> Tes
     Ok(())
 }
 
+/// An allow list of blank lines names no address, so it lets nobody in, as the Dashboard says
+/// of one: a list is in force as soon as it holds anything. Cleared, it lets everybody in.
+#[tokio::test]
+async fn an_allow_list_of_blank_lines_lets_nobody_in() -> TestResult {
+    let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let platform = platform(&pool);
+    let (project, page) = (id(), id());
+    platform
+        .store
+        .seed_status_page(status_page(&page, &project, true))
+        .await?;
+    let dashboard = seed_dashboard(&platform, &project, json!({})).await?;
+    let from = [("x-forwarded-for", ALLOWED)];
+    for (stored, is_in_force) in [
+        (Some("\n"), true),
+        (Some(" \r\n\t\n"), true),
+        (Some(""), false),
+        (None, false),
+    ] {
+        for (table, row) in [("StatusPage", &page), ("Dashboard", &dashboard)] {
+            let sql = format!(r#"UPDATE "{table}" SET "ipWhitelist" = $2 WHERE "_id" = $1::uuid"#);
+            sqlx::query(sqlx::AssertSqlSafe(sql))
+                .bind(row)
+                .bind(stored)
+                .execute(&pool)
+                .await?;
+        }
+        for (method, uri) in page_reads(&page) {
+            let body = (method == Method::POST).then(|| b"{}".to_vec());
+            let sent = [from[0], ("content-type", "application/json")];
+            let answer = send(&platform.router, method.clone(), &uri, &sent, body).await?;
+            let refused = (answer.status, message(&answer)?);
+            let blocked =
+                format!("Your IP address {ALLOWED} is blocked from accessing this status page.");
+            assert_eq!(
+                refused == (StatusCode::FORBIDDEN, blocked),
+                is_in_force,
+                "{stored:?} {method} {uri}: {refused:?}"
+            );
+            assert!(
+                is_in_force || refused.0 == StatusCode::OK,
+                "{uri}: {refused:?}"
+            );
+        }
+        for (uri, status, says) in dashboard_reads(&platform, &dashboard, &from).await? {
+            let blocked =
+                format!("Your IP address {ALLOWED} is blocked from accessing this dashboard.");
+            assert_eq!(
+                (status, says.as_str()) == (StatusCode::FORBIDDEN, blocked.as_str()),
+                is_in_force,
+                "{stored:?} {uri}: {status} {says}"
+            );
+        }
+        // Nor is the page's head kept for everyone where the page is not.
+        for part in ["seo", "master-page"] {
+            let uri = format!("/api/status-page/{part}/{page}");
+            let head = platform.get(&uri, &from).await?;
+            let kept = head.header("cache-control").unwrap_or_default();
+            assert_eq!(
+                kept.contains("public"),
+                !is_in_force,
+                "{stored:?} {uri}: {kept}"
+            );
+        }
+    }
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_dashboards_reader_is_signed_in_while_their_sign_in_counts() -> TestResult {
     let (_pg, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);

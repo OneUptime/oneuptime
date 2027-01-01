@@ -8,7 +8,7 @@ use crate::maintenance_calendar::{
 };
 use crate::oncall_calendar_feed::{segments_from_materialized, ScheduleSegments, SegmentsFallback};
 use crate::pg_files::DASHBOARD_IMAGES;
-use crate::pg_store::{failed, id_of, id_text, ip_allowlist_of, PgPlatformStore, SYSTEM_ACTOR};
+use crate::pg_store::{failed, id_of, id_text, PgPlatformStore, SYSTEM_ACTOR};
 use crate::public_dashboard::extract_stored_promql_queries;
 use crate::state::{
     CalendarFeedFacts, CalendarFeedKind, CalendarFeedRecord, CalendarFeedSchedule, DashboardRecord,
@@ -20,6 +20,7 @@ use ou_db_pg::list_order::in_list_order;
 use ou_db_pg::PlanType;
 use ou_domain_incidents::pg::PgOnCallStore;
 use ou_domain_incidents::policy_runs::shift_materializer::materialize_for_schedules;
+use ou_security::page_ip_allowlist_entries;
 use serde_json::Value;
 use sqlx::postgres::PgRow;
 use sqlx::Row;
@@ -236,7 +237,11 @@ impl PgPlatformStore {
                 hash,
                 salt: master_password_salt,
             });
-        let ip_whitelist = ip_allowlist_of(row.try_get("ipWhitelist").map_err(failed)?);
+        let ip_whitelist = page_ip_allowlist_entries(
+            row.try_get::<Option<&str>, _>("ipWhitelist")
+                .map_err(failed)?
+                .unwrap_or_default(),
+        );
 
         let view_config: Value = row.try_get("dashboardViewConfig").map_err(failed)?;
         let stored_promql_queries = extract_stored_promql_queries(&view_config);

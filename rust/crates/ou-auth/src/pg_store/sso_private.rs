@@ -6,6 +6,7 @@ use crate::member_set_up::{accepted_invitations_on, put_in_teams_on};
 use ou_db_pg::hooks::create_limit::{self, CreateLimit};
 use ou_db_pg::hooks::people_limit::ProjectPeopleLimit;
 use ou_db_pg::{announce_insert, announce_update, announce_upsert};
+use ou_security::page_ip_allowlist_entries;
 use sqlx::postgres::PgArguments;
 use sqlx::query::Query;
 use sqlx::PgConnection;
@@ -833,6 +834,15 @@ impl PgIdentityStore {
                 .await?
             }
         };
+        let stored: Option<&str> = row.try_get("ipWhitelist").map_err(failed)?;
+        let stored = stored.unwrap_or_default();
+        // A form's list of blank lines is no list.
+        let is_no_list = kind == PrivateResourceKind::Form && stored.trim().is_empty();
+        let ip_allowlist = if is_no_list {
+            Vec::new()
+        } else {
+            page_ip_allowlist_entries(stored)
+        };
         let logo_url = is_logo_served.then(|| {
             format!(
                 "{}{}/status-page-api/logo/{id}",
@@ -853,15 +863,7 @@ impl PgIdentityStore {
             },
             is_archived,
             has_master_password,
-            ip_allowlist: row
-                .try_get::<Option<String>, _>("ipWhitelist")
-                .map_err(failed)?
-                .unwrap_or_default()
-                .lines()
-                .map(str::trim)
-                .filter(|entry| !entry.is_empty())
-                .map(ToString::to_string)
-                .collect(),
+            ip_allowlist,
             logo_url,
             smtp_config_id,
         }))

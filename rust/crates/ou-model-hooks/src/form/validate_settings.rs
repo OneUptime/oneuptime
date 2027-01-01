@@ -343,6 +343,21 @@ fn get_ip_entry_problem(entry: &str) -> Option<String> {
     Some("is not an IP address or a CIDR range".to_string())
 }
 
+/// Validates the IP allowlist of a status page or a dashboard. One of blank lines only would let
+/// nobody in: it is refused in the Dashboard's words (`IpAllowlistCopy.blank`).
+pub fn validate_page_ip_allowlist(value: &Value) -> Option<String> {
+    if value
+        .as_str()
+        .is_some_and(|text| !text.is_empty() && js::trim(text).is_empty())
+    {
+        return Some(
+            "Enter at least one IP address or range, or clear the list to allow every address."
+                .to_string(),
+        );
+    }
+    validate_form_ip_allowlist(value)
+}
+
 /// Validates `Form.ipWhitelist` (`validateFormIpAllowlist`).
 pub fn validate_form_ip_allowlist(value: &Value) -> Option<String> {
     if value.is_null() {

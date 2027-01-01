@@ -16,7 +16,7 @@ pub use schema::{assert_valid_share_key, get_default_form_fields, FormTargetType
 pub use validate_fields::validate_form_fields;
 pub use validate_settings::{
     describe_form_template, validate_form_ip_allowlist, validate_form_target_settings,
-    validate_form_templates,
+    validate_form_templates, validate_page_ip_allowlist,
 };
 
 /// Refusal when `Form.shareKey` on update is missing or not a UUID.

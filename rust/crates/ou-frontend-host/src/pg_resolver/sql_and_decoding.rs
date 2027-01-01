@@ -461,7 +461,7 @@ pub(super) fn status_page_seo_of(row: &PgRow) -> Result<Option<StatusPageSeo>, s
     let page_title: Option<String> = row.try_get("pageTitle")?;
     let name: Option<String> = row.try_get("name")?;
     let is_open_to_everyone = is_true("isPublicStatusPage")?
-        && js_trim(ip_whitelist.as_deref().unwrap_or_default()).is_empty()
+        && ip_whitelist.as_deref().is_none_or(str::is_empty)
         && !is_true("requireSsoForLogin")?
         && !(is_true("enableMasterPassword")? && is_true("hasMasterPassword")?);
     Ok(Some(StatusPageSeo {

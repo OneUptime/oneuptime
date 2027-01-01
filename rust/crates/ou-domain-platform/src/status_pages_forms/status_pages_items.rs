@@ -325,10 +325,7 @@ pub(super) fn is_status_page_open_to_everyone(page: &StatusPageMasterPageRecord)
     !page.is_archived
         && !page.is_project_blocked
         && page.is_public_status_page
-        && page
-            .ip_whitelist
-            .as_deref()
-            .is_none_or(|list| list.trim().is_empty())
+        && page.ip_whitelist.as_deref().is_none_or(str::is_empty)
         && !page.require_sso_for_login
         && !(page.enable_master_password && page.has_master_password)
 }

@@ -2376,6 +2376,30 @@ async fn pg_resolver_end_to_end_rss_maintenance_ics_and_llms_txt() -> TestResult
     )
     .await?;
     assert_eq!(ip_denied_ev.status(), StatusCode::UNAUTHORIZED);
+
+    // A list of blank lines names no address, so the feeds answer nobody.
+    rows::set(&pool, "StatusPage", &status_page_str, "ipWhitelist", "\n").await?;
+    let of_nobody = send_req_with_ip(
+        &feeds,
+        Method::GET,
+        "status.acme.test",
+        "/rss",
+        &[],
+        allowed_ip,
+    )
+    .await?;
+    assert_eq!(of_nobody.status(), StatusCode::OK);
+    assert!(!body_string(of_nobody).await?.contains("<item>"));
+    let of_nobody = send_req_with_ip(
+        &feeds,
+        Method::GET,
+        "status.acme.test",
+        &format!("/maintenance.ics?event={ev_upcoming}"),
+        &[],
+        allowed_ip,
+    )
+    .await?;
+    assert_eq!(of_nobody.status(), StatusCode::UNAUTHORIZED);
     rows::set(
         &pool,
         "StatusPage",

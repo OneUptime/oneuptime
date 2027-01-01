@@ -219,7 +219,7 @@ impl PgFrontendResolver {
         let private_user_session_length_in_hours: Option<i32> =
             row.try_get("privateUserSessionLengthInHours")?;
         let is_open_to_everyone = is_public_status_page
-            && js_trim(ip_whitelist.as_deref().unwrap_or_default()).is_empty()
+            && ip_whitelist.as_deref().is_none_or(str::is_empty)
             && !require_sso_for_login
             && !(enable_master_password && has_master_password);
         let page_title: Option<String> = row.try_get("pageTitle")?;
@@ -412,7 +412,7 @@ impl PgFrontendResolver {
         client_ip: Option<IpAddr>,
     ) -> Result<bool, sqlx::Error> {
         if let Some(ref whitelist_raw) = page.ip_whitelist {
-            if !js_trim(whitelist_raw).is_empty() {
+            if !whitelist_raw.is_empty() {
                 let Some(ip) = client_ip else {
                     return Ok(false);
                 };
