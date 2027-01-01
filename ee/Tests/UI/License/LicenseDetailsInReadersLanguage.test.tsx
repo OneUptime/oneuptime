@@ -429,6 +429,10 @@ describe("the license details in the reader's language", () => {
       const prefers12Hours: jest.SpyInstance = jest
         .spyOn(OneUptimeDate, "getUserPrefers12HourFormat")
         .mockReturnValue(true);
+      // In the report's own year: another year's date is shown without a time.
+      const now: jest.SpyInstance = jest
+        .spyOn(OneUptimeDate, "getCurrentDate")
+        .mockReturnValue(new Date("2026-03-15T12:00:00.000Z"));
 
       try {
         const time: string = withDateDisplayLanguage(language, (): string => {
@@ -444,6 +448,7 @@ describe("the license details in the reader's language", () => {
         expect(drawn).not.toContain(`${time}.`);
       } finally {
         prefers12Hours.mockRestore();
+        now.mockRestore();
       }
     },
   );
