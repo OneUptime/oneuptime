@@ -180,6 +180,7 @@ pub use schema_migrations::{
 pub use sql_script::split_statements;
 pub use storable::{
     one_of_many, read_whole_json, whole_json, StorableJson, StorableText, StoredJson,
+    StoredJsonText,
 };
 
 pub use criteria_switch::{reminder_rule_is_on_sql, REMINDER_RULE_TABLES};

@@ -3,9 +3,10 @@
 
 use super::{
     build_domain, build_evaluator, build_worker_runtime, heartbeat_steps, iso, pending_job,
-    queued_pending_jobs, request_saying, seed_monitor_with_key, seed_project_with_statuses,
-    status_of, sweep_context, ungrouped_body_steps, TestResult, DOWN, UP,
+    request_saying, seed_monitor_with_key, seed_project_with_statuses, status_of, sweep_context,
+    ungrouped_body_steps, TestResult, DOWN, UP,
 };
+use crate::large_steps::{add_small_objects, work_off};
 use chrono::{Duration as ChronoDuration, Utc};
 use ou_cache::LocalCacheBackend;
 use ou_db_ch::testing::fresh_clickhouse_tables;
@@ -15,9 +16,11 @@ use ou_monitor::evaluator::{CoreStatusWriter, PgMonitorEvaluator};
 use ou_monitor::incoming_email_sweep::IncomingEmailOnlineStatusExecutor;
 use ou_monitor::incoming_jobs::{
     CheckHeartbeat, MonitorIngestQueueSink, MonitorSweepEvaluationJob, PgMonitorIngestQueueSink,
+    MAX_ATTEMPTS_PER_REQUEST,
 };
 use ou_monitor::incoming_request_stores::{IncomingRequestPendingStore, PendingRequestLimits};
-use ou_monitor::ingest_jobs::{incoming_request_pending_job, QUEUE};
+use ou_monitor::ingest_jobs::{incoming_request_pending_job, IngestError, IngestJob, QUEUE};
+use ou_monitor::leave_no_room;
 use ou_monitor::monitor_keys::KeySecrets;
 use ou_testkit::{
     forget_most_memory, most_memory_kb, or_skip, TestClickHouseDatabase, TestPgDatabase,
@@ -25,7 +28,7 @@ use ou_testkit::{
 use ou_workers::catalog::{find_job_spec, DomainJobExecutor};
 use ou_workers::cron::WorkerJobContext;
 use ou_workers::execution::JobDeadline;
-use ou_workers::WorkerRuntime;
+use ou_workers::{JobProcessOutcome, WorkerRuntime};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::error::Error;
@@ -78,13 +81,16 @@ impl Server {
         IncomingRequestPendingStore::postgres(pool.clone(), PendingRequestLimits::default())
     }
 
-    /// A worker for the requests that wait for their monitors.
-    async fn worker(&self) -> Result<WorkerRuntime, Box<dyn Error>> {
+    /// The job that judges the requests that wait for their monitors, and a worker for it.
+    fn judges_requests(&self) -> Arc<dyn IngestJob> {
         let key_secrets = KeySecrets::new(self.key_secret.clone(), None);
         let waiting = self.waiting(&self.pool);
         let pools = (&self.pool, &self.pool);
-        let job = pending_job(pools.0, pools.1, &self.evaluator, &key_secrets, waiting);
-        build_worker_runtime(&self.pool, &[job]).await
+        pending_job(pools.0, pools.1, &self.evaluator, &key_secrets, waiting)
+    }
+
+    async fn worker(&self) -> Result<WorkerRuntime, Box<dyn Error>> {
+        build_worker_runtime(&self.pool, &[self.judges_requests()]).await
     }
 
     /// `requests` come in, each with its key, over connections that are closed afterwards.
@@ -221,30 +227,66 @@ async fn large_requests_of_several_monitors_are_judged_a_few_at_a_time() -> Test
         server.receives(requests).await?;
         forget_most_memory()?;
         let before = most_memory_kb()?;
-        let jobs = [(); MONITORS].map(|()| {
-            let (worker, pool) = (Arc::clone(&worker), server.pool.clone());
-            tokio::spawn(async move {
-                // One that there was no memory for comes back to the queue.
-                while queued_pending_jobs(&pool)
-                    .await
-                    .map_err(|e| e.to_string())?
-                    > 0
-                {
-                    let ran = worker.process_next_job(QUEUE).await;
-                    ran.map_err(|error| error.to_string())?;
-                    tokio::time::sleep(Duration::from_millis(50)).await;
-                }
-                Ok::<_, String>(())
-            })
-        });
-        for job in jobs {
-            job.await??;
-        }
+        work_off(&worker, &server.pool, QUEUE, MONITORS).await?;
         let grown = grown_since(before)?;
         server.are_down(&monitors).await?;
         assert!(grown < most, "{grown} MiB");
     }
     Ok(())
+}
+
+/// A request that finds no memory for the steps of its monitor was not judged, and so did not fail
+/// either: it waits for as long as that lasts.
+#[tokio::test]
+async fn a_request_waits_while_there_is_no_memory_for_the_steps() -> TestResult {
+    let server = or_skip!(Server::start().await?);
+    let (monitor, key) = server.monitor(&ungrouped_body_steps()).await?;
+    add_small_objects(&server.pool, &[monitor], 50_000).await?;
+    let hash = IncomingRequestPendingStore::get_secret_key_hash(&key);
+    let job = json!({ "secretKeyHash": hash });
+    server
+        .receives([(key.clone(), request_saying(&key, "down"))])
+        .await?;
+    let judges = server.judges_requests();
+    let all_taken = leave_no_room(None).await?;
+    for _ in 0..=MAX_ATTEMPTS_PER_REQUEST {
+        let judged = judges.apply(&job).await;
+        assert!(
+            matches!(judged, Err(IngestError::NotItsTurn(_))),
+            "{judged:?}"
+        );
+    }
+    drop(all_taken);
+    judges.apply(&job).await?;
+    server.are_down(&[monitor]).await
+}
+
+/// The last request of a silent monitor waits for the large ones of its project, and not for those
+/// of another.
+#[tokio::test]
+async fn the_last_request_of_a_silent_monitor_waits_for_those_of_its_project() -> TestResult {
+    let server = or_skip!(Server::start().await?);
+    let of_type = ("Incoming Request", &heartbeat_steps(1));
+    let silent = server
+        .silent_monitors(1, of_type, LATEST_REQUEST, 1)
+        .await?;
+    let context = sweep_context(JobDeadline::none());
+    server.sweep().sweep(&context, Utc::now()).await?;
+    let job = Arc::new(MonitorSweepEvaluationJob::new(server.evaluator.clone()));
+    let worker = build_worker_runtime(&server.pool, &[job]).await?;
+    let own = leave_no_room(Some(server.project)).await?;
+    let ran = worker.process_next_job(QUEUE).await?;
+    assert!(
+        matches!(ran, Some(JobProcessOutcome::WaitsItsTurn { .. })),
+        "{ran:?}"
+    );
+    drop(own);
+    let _others = leave_no_room(Some(Uuid::new_v4())).await?;
+    sqlx::query(r#"UPDATE "ou_jobs" SET "available_at" = now()"#)
+        .execute(&server.pool)
+        .await?;
+    worker.process_next_job(QUEUE).await?;
+    server.are_down(&silent).await
 }
 
 /// Where a monitor keeps its latest request: the column, and in it the body and when it came.
@@ -311,22 +353,44 @@ async fn the_heartbeat_sweep_reads_large_steps_of_a_few_monitors_at_a_time() -> 
     let sweep = server.sweep();
     let of_type = ("Incoming Request", &heartbeat_steps(1));
     for (notes, most) in [(500, usize::MAX), (50_000, 200)] {
-        server
+        let silent = server
             .silent_monitors(MONITORS, of_type, LATEST_REQUEST, 0)
             .await?;
-        sqlx::query(
-            r#"UPDATE "Monitor" SET "monitorSteps" = "monitorSteps" || jsonb_build_object(
-                   'notes', (SELECT jsonb_agg('{"": 0}'::jsonb) FROM generate_series(1, $1)))"#,
-        )
-        .bind(notes)
-        .execute(&server.pool)
-        .await?;
+        add_small_objects(&server.pool, &silent, notes).await?;
         forget_most_memory()?;
         let before = most_memory_kb()?;
         let context = sweep_context(JobDeadline::none());
         let swept = sweep.sweep(&context, Utc::now()).await?;
         assert_eq!(swept.dispatched_to_queue, MONITORS as u64);
         let grown = grown_since(before)?;
+        assert!(grown < most, "{grown} MiB");
+        server.are_done().await?;
+    }
+    Ok(())
+}
+
+/// The jobs that judge these monitors run side by side, and each needs the steps of its own.
+#[tokio::test(flavor = "multi_thread")]
+async fn monitors_with_large_steps_are_judged_a_few_at_a_time() -> TestResult {
+    const MONITORS: usize = 12;
+    let server = or_skip!(Server::start().await?);
+    let job = Arc::new(MonitorSweepEvaluationJob::new(server.evaluator.clone()));
+    let worker = Arc::new(build_worker_runtime(&server.pool, &[job]).await?);
+    let of_type = ("Incoming Request", &heartbeat_steps(1));
+    // Without the limit it is more than 700. With it, most is what the system's allocator keeps for
+    // the threads that gave it back: up to 360 here, and 10 when they share one store.
+    for (notes, most) in [(500, usize::MAX), (50_000, 500)] {
+        let silent = server
+            .silent_monitors(MONITORS, of_type, LATEST_REQUEST, 0)
+            .await?;
+        add_small_objects(&server.pool, &silent, notes).await?;
+        let context = sweep_context(JobDeadline::none());
+        server.sweep().sweep(&context, Utc::now()).await?;
+        forget_most_memory()?;
+        let before = most_memory_kb()?;
+        work_off(&worker, &server.pool, QUEUE, MONITORS).await?;
+        let grown = grown_since(before)?;
+        server.are_down(&silent).await?;
         assert!(grown < most, "{grown} MiB");
         server.are_done().await?;
     }

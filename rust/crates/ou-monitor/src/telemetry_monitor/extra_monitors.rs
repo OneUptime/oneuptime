@@ -24,6 +24,7 @@ use crate::monitor_sweep::{cut_where_steps_are_large, next_page_size};
 use crate::probe_behind::ProbeBehind;
 use crate::probe_store::{ACTIVE_SUBSCRIPTION_STATUSES, CONNECTED};
 use crate::records::{steps_of_row, MessageKey};
+use crate::requests_at_once::{read_with_steps, Room, LENGTH_OF_STEPS, STEPS_UP_TO};
 use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -764,20 +765,20 @@ impl ProbeStatusMonitorEvaluator {
         monitor_id: Uuid,
         now: DateTime<Utc>,
     ) -> Result<Vec<Evaluation>, EvaluationError> {
-        let row = sqlx::query(
-            r#"SELECT "projectId", "monitorType", "monitorSteps" FROM "Monitor"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(monitor_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let sql = format!(
+            r#"SELECT "projectId", "monitorType", {STEPS_UP_TO} FROM "Monitor" {LENGTH_OF_STEPS}
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let (row, room) = read_with_steps(&self.pool, Room::for_steps(), &sql, monitor_id)
+            .await?
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
         let monitor_type: Option<String> = row.try_get("monitorType")?;
         if monitor_type.as_deref() != Some(monitor_type::PROBE_STATUS) {
             return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
         }
         let monitor = ProbeStatusMonitor::of_row(monitor_id, &row)?;
-        drop(row);
+        // The evaluator reads the steps again, and waits for memory of its own.
+        drop((row, room));
         self.evaluate(&monitor, now).await
     }
 

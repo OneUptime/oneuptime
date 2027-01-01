@@ -6,6 +6,7 @@ use super::status_of_steps::WorseStep;
 use super::*;
 use crate::evaluation_events::{status_changed, RecordEvent, ResolvedBy, StatusChangedBy};
 use crate::records::{steps_of_row, OpenRecord, SeriesToOpen};
+use crate::requests_at_once::{read_with_steps, LENGTH_OF_STEPS, STEPS_UP_TO};
 use ou_telemetry::resource_attributes::resource_attributes;
 use ou_wire::storable_text;
 
@@ -1186,7 +1187,8 @@ impl PgMonitorEvaluator {
     }
 
     /// The monitor a check is for, with the key column `key` when the check
-    /// came with a key; a monitor that is not there is refused.
+    /// came with a key; a monitor that is not there is refused. One with large
+    /// steps waits for the memory that others take.
     pub(super) async fn checked_monitor(
         &self,
         monitor_id: Uuid,
@@ -1195,8 +1197,8 @@ impl PgMonitorEvaluator {
         let key_column = key.map_or("NULL::text".to_string(), |key| {
             format!(r#""{}""#, key.column())
         });
-        let row = sqlx::query(sqlx::AssertSqlSafe(format!(
-            r#"SELECT "projectId", "name", "description", "slug", "monitorType", "monitorSteps",
+        let sql = format!(
+            r#"SELECT "projectId", "name", "description", "slug", "monitorType", {STEPS_UP_TO},
                       "monitoringInterval", "customFields",
                       ARRAY(SELECT l."name"::text FROM "MonitorLabel" ml
                             JOIN "Label" l ON l."_id" = ml."labelId" AND l."deletedAt" IS NULL
@@ -1210,15 +1212,15 @@ impl PgMonitorEvaluator {
                       "disableActiveMonitoringBecauseOfManualIncident",
                       "disableActiveMonitoringBecauseOfScheduledMaintenanceEvent"
                FROM "Monitor"
+               {LENGTH_OF_STEPS}
                LEFT JOIN (SELECT "_id" AS "siteKey", "name" AS "siteName", "code" AS "siteCode"
                           FROM "NetworkSite" WHERE "deletedAt" IS NULL) s
                  ON s."siteKey" = "Monitor"."siteId"
                WHERE "_id" = $1 AND "deletedAt" IS NULL"#
-        )))
-        .bind(monitor_id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        );
+        let (row, room) = read_with_steps(&self.pool, Room::for_steps(), &sql, monitor_id)
+            .await?
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
         let flag = |column: &str| -> Result<bool, sqlx::Error> {
             Ok(row.try_get::<Option<bool>, _>(column)?.unwrap_or(false))
         };
@@ -1268,6 +1270,7 @@ impl PgMonitorEvaluator {
                     .unwrap_or_default(),
             },
             steps: steps_of_row(&row)?,
+            _room: room,
             monitoring_interval: row.try_get("monitoringInterval")?,
             current_status: row.try_get("currentMonitorStatusId")?,
             first_measured_at: row.try_get("firstMeasuredAt")?,

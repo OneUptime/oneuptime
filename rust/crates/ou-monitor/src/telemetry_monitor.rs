@@ -22,6 +22,7 @@ use crate::metric_formula::{MetricPoint, SeriesAttributes};
 use crate::monitor_log::ClickHouseMonitorLogWriter;
 use crate::receiving_coverage::INGEST_BACKLOG_ALLOWANCE_MS;
 use crate::records::steps_of_row;
+use crate::requests_at_once::{read_with_steps, Room, LENGTH_OF_STEPS, ROOM_WITHIN, STEPS_UP_TO};
 use crate::silent_series::BETWEEN_READINGS;
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -188,6 +189,8 @@ struct CheckedMonitor {
     mtype: String,
     interval: Option<String>,
     steps: Value,
+    /// The memory that they take.
+    _room: Room,
 }
 
 impl CheckedMonitor {
@@ -427,15 +430,14 @@ impl TelemetryMonitorEvaluator {
     }
 
     async fn read_monitor(&self, id: Uuid) -> Result<CheckedMonitor, EvaluationError> {
-        let row = sqlx::query(
-            r#"SELECT "projectId", "monitorType", "monitoringInterval", "monitorSteps"
-               FROM "Monitor"
-               WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(id)
-        .fetch_optional(&self.pool)
-        .await?
-        .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
+        let sql = format!(
+            r#"SELECT "projectId", "monitorType", "monitoringInterval", {STEPS_UP_TO}
+               FROM "Monitor" {LENGTH_OF_STEPS}
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let (row, room) = read_with_steps(&self.pool, Room::for_queries(), &sql, id)
+            .await?
+            .ok_or(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND))?;
         let mtype: Option<String> = row.try_get("monitorType")?;
         Ok(CheckedMonitor {
             id,
@@ -443,6 +445,7 @@ impl TelemetryMonitorEvaluator {
             mtype: mtype.unwrap_or_default(),
             interval: row.try_get("monitoringInterval")?,
             steps: steps_of_row(&row)?,
+            _room: room,
         })
     }
 
@@ -701,6 +704,10 @@ impl WorkerJobHandler for TelemetryMonitorEvaluationJob {
                     Ok(Some(wait)) => Err(HandlerError::NotItsTurn {
                         wait,
                         reason: "telemetry of its window can still arrive".to_string(),
+                    }),
+                    Err(EvaluationError::NoRoom(others)) => Err(HandlerError::NotItsTurn {
+                        wait: ROOM_WITHIN,
+                        reason: others.to_string(),
                     }),
                     Err(EvaluationError::Refused(reason)) => {
                         tracing::debug!(monitor_id = %mid, "{reason} Skipping telemetry evaluation.");
@@ -1005,6 +1012,7 @@ mod incoming_email_and_lookback_tests {
                 mtype: monitor_type::LOGS.to_string(),
                 interval: interval.map(str::to_string),
                 steps: Value::Null,
+                _room: Room::for_queries(),
             };
             let step = json!({ "logMonitor": { "lastXSecondsOfLogs": window } });
             let step = step.as_object().cloned().unwrap_or_default();

@@ -3,6 +3,7 @@
 //! that cannot be judged for now is judged then (#17754). On PostgreSQL, by the jobs of a server.
 
 use crate::complete_monitoring::{records_on, seed_monitor, single_criteria_steps, statuses_in};
+use crate::large_steps::add_small_objects;
 use crate::snmp_traps::{Network, TestError, TestResult};
 use async_trait::async_trait;
 use chrono::{DateTime, Duration as ChronoDuration, Utc};
@@ -23,6 +24,7 @@ use ou_monitor::incoming_secrets::SecretGate;
 use ou_monitor::ingest_jobs::{
     incoming_request_pending_job, ingest_job, jobs, register, IngestJob, QUEUE,
 };
+use ou_monitor::leave_no_room;
 use ou_monitor::monitor_keys::{KeySecrets, MonitorKeys};
 use ou_monitor::monitor_log::{MonitorLogRecord, MonitorLogWriter};
 use ou_monitor::snmp_trap_queue::{
@@ -303,7 +305,7 @@ impl World {
         self.send_body(sent, address, json!({ "says": text })).await
     }
 
-    /// [`Self::send`] of a request with this body, or of what it `says`.
+    /// [`Self::send`] of a request or an email with this body, or of what it `says`.
     async fn send_body(&self, sent: Sent, address: &str, body: Value) -> TestResult {
         let queue = PgJobQueue::new(self.network.pool.clone());
         let now = Utc::now().to_rfc3339();
@@ -326,7 +328,8 @@ impl World {
                         .push(address, &id, &request, None)
                         .await?;
                     let hash = IncomingRequestPendingStore::get_secret_key_hash(address);
-                    incoming_request_pending_job(&hash, Duration::ZERO)
+                    let project = self.network.seeded.project_id;
+                    incoming_request_pending_job(&hash, Some(project), Duration::ZERO)
                 };
                 queue.enqueue(&job).await?;
             }
@@ -336,7 +339,7 @@ impl World {
                     "emailFrom": "backup@example.com",
                     "emailTo": "monitor@example.com",
                     "emailSubject": text,
-                    "emailBody": text,
+                    "emailBody": body.to_string(),
                     "emailHeaders": { "message-id": format!("<{}@example.com>", Uuid::new_v4()) },
                     "receivedAt": now,
                 });
@@ -648,6 +651,108 @@ async fn what_cannot_be_judged_for_now_is_judged_later_and_in_its_order() -> Tes
         assert_eq!(world.opened(monitor).await?, resolved, "{sent:?}");
         assert_eq!(world.try_again().await?, 0, "{sent:?}");
         assert_eq!(world.told(monitor).await?, Vec::<Value>::new(), "{sent:?}");
+    }
+    Ok(())
+}
+
+/// A monitor with large settings finds no memory for them while other checks take it. What it was
+/// sent waits for as long as that lasts: it did not fail.
+#[tokio::test]
+async fn what_finds_no_memory_is_never_given_up() -> TestResult {
+    let Some(world) = World::open().await? else {
+        return Ok(());
+    };
+    for sent in ALL_WAYS {
+        let (monitor, address) = world.monitor(sent).await?;
+        add_small_objects(&world.network.pool, &[monitor], 10_000).await?;
+        world.statuses.away_for.store(1_000, Ordering::SeqCst);
+        world.send(sent, &address, "down").await?;
+        world.work().await?;
+        world.statuses.away_for.store(0, Ordering::SeqCst);
+        let all_taken = leave_no_room(None).await?;
+        for _ in 0..20 {
+            world.try_again().await?;
+        }
+        assert_eq!(world.told(monitor).await?, Vec::<Value>::new(), "{sent:?}");
+        assert_eq!(world.opened(monitor).await?, NOTHING, "{sent:?}");
+        drop(all_taken);
+        assert_eq!(world.try_again().await?, 0, "{sent:?}");
+        assert_eq!(world.opened(monitor).await?, ONE_OF_EACH, "{sent:?}");
+    }
+    Ok(())
+}
+
+/// What was sent after it is judged after it, also when there is memory again by then.
+#[tokio::test]
+async fn what_finds_no_memory_is_judged_before_what_was_sent_after_it() -> TestResult {
+    let Some(world) = World::open().await? else {
+        return Ok(());
+    };
+    for sent in ALL_WAYS {
+        let (monitor, address) = world.monitor(sent).await?;
+        add_small_objects(&world.network.pool, &[monitor], 10_000).await?;
+        let all_taken = leave_no_room(None).await?;
+        world.send(sent, &address, "down").await?;
+        world.work().await?;
+        drop(all_taken);
+        world.send(sent, &address, "up").await?;
+        world.work().await?;
+        assert_eq!(world.try_again().await?, 0, "{sent:?}");
+        let (statuses, opened) = if sent == Sent::KeptRequest {
+            // Of requests that wait together the newest says how things are.
+            (vec![], NOTHING)
+        } else {
+            let resolved = Opened {
+                incidents: (0, 1),
+                alerts: (0, 1),
+                pages: (1, 1),
+            };
+            (vec!["down", "up"], resolved)
+        };
+        assert_eq!(world.statuses_of(monitor).await?, statuses, "{sent:?}");
+        assert_eq!(world.opened(monitor).await?, opened, "{sent:?}");
+    }
+    Ok(())
+}
+
+/// Large settings and large messages wait for the memory that others of their project take. What
+/// another project takes leaves them a part.
+#[tokio::test]
+async fn what_is_sent_waits_for_the_memory_of_its_own_project() -> TestResult {
+    let Some(world) = World::open().await? else {
+        return Ok(());
+    };
+    let project = world.network.seeded.project_id;
+    for (settings, message) in [(10_000, 0), (0, 600_000)] {
+        for sent in ALL_WAYS {
+            let is_kept = sent == Sent::KeptRequest;
+            // A trap comes in one packet.
+            if sent == Sent::Trap && message > 0 {
+                continue;
+            }
+            let (monitor, address) = world.monitor(sent).await?;
+            add_small_objects(&world.network.pool, &[monitor], settings).await?;
+            let down = json!({ "says": "down", "filler": "x".repeat(message) });
+            if !is_kept {
+                // It waits with its monitor's others then, where a kept one is from the start.
+                world.statuses.away_for.store(1_000, Ordering::SeqCst);
+                world.send_body(sent, &address, down.clone()).await?;
+                world.work().await?;
+                world.statuses.away_for.store(0, Ordering::SeqCst);
+            }
+            let of_project = leave_no_room(Some(project)).await?;
+            if is_kept {
+                world.send_body(sent, &address, down).await?;
+            }
+            world.try_again().await?;
+            let judged = world.statuses_of(monitor).await?;
+            assert_eq!(judged, Vec::<&str>::new(), "{sent:?}, {settings}");
+            drop(of_project);
+            let _of_another = leave_no_room(Some(Uuid::new_v4())).await?;
+            world.try_again().await?;
+            let judged = world.statuses_of(monitor).await?;
+            assert_eq!(judged, ["down"], "{sent:?}, {settings}");
+        }
     }
     Ok(())
 }

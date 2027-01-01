@@ -93,6 +93,8 @@ pub use ou_workers::receiving_coverage;
 pub mod receiving_heartbeat;
 pub mod records;
 mod requests_at_once;
+#[cfg(any(test, feature = "testkit"))]
+pub use requests_at_once::leave_no_room;
 pub mod retry_hints;
 mod root_cause;
 pub mod schedule;

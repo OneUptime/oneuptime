@@ -397,6 +397,20 @@ impl PgMonitorEvaluator {
                 return Err(EvaluationError::Refused(refusals::MONITOR_NOT_FOUND));
             }
         }
+        self.evaluate_incoming_of(monitor, monitor_id, request, skipped, now, guard)
+            .await
+    }
+
+    /// [`Self::evaluate_incoming_held`] once its `monitor` is read.
+    async fn evaluate_incoming_of(
+        &self,
+        monitor: CheckedMonitor,
+        monitor_id: Uuid,
+        request: &Value,
+        skipped: Option<&SkippedIncomingRequestsNote>,
+        now: DateTime<Utc>,
+        guard: &EvaluationLockGuard,
+    ) -> Result<Evaluation, EvaluationError> {
         let is_incoming = monitor.identity.monitor_type == INCOMING_REQUEST;
         let only_check =
             request.get("onlyCheckForIncomingRequestReceivedAt") == Some(&Value::Bool(true));
@@ -495,9 +509,11 @@ impl PgMonitorEvaluator {
         let request = out_of_the_way(length, read).await;
         drop(text);
         let request = request.unwrap_or_else(|| json!({}));
+        // It may wait for memory, and so comes before the look at when the last request came.
+        let monitor = self.checked_monitor(monitor_id, None).await?;
         let request = self.as_checked_by(check, monitor_id, request, now).await;
         let evaluated = self
-            .evaluate_incoming_held(monitor_id, &request, None, None, now, guard)
+            .evaluate_incoming_of(monitor, monitor_id, &request, None, now, guard)
             .await?;
         Ok(ControlFlow::Break(evaluated))
     }

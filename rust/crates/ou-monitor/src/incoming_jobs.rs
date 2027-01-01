@@ -50,6 +50,7 @@ pub use crate::monitor_sweep::{
 };
 use crate::probe_store::ACTIVE_SUBSCRIPTION_STATUSES;
 use crate::records::{criteria_of_steps, steps_of_row, MessageKey};
+use crate::requests_at_once::{read_with_steps, Room, LENGTH_OF_STEPS, STEPS_UP_TO};
 use crate::telemetry_monitor::ProbeStatusMonitorEvaluator;
 use crate::waiting_messages::{id_of_message, MessagePlace};
 use async_trait::async_trait;
@@ -628,14 +629,15 @@ impl IncomingRequestPendingJob {
         let Some(monitor) = found else {
             return Ok(false);
         };
-        let steps: Option<Value> = sqlx::query_scalar(
-            r#"SELECT "monitorSteps" FROM "Monitor" WHERE "_id" = $1 AND "deletedAt" IS NULL"#,
-        )
-        .bind(monitor.monitor_id)
-        .fetch_optional(&self.pool)
-        .await
-        .map_err(retry)?
-        .flatten();
+        let sql = format!(
+            r#"SELECT "projectId", {STEPS_UP_TO} FROM "Monitor" {LENGTH_OF_STEPS}
+               WHERE "_id" = $1 AND "deletedAt" IS NULL"#
+        );
+        let read = read_with_steps(&self.pool, Room::for_steps(), &sql, monitor.monitor_id);
+        let Some((row, _room)) = read.await? else {
+            return Ok(false);
+        };
+        let steps: Option<Value> = row.try_get("monitorSteps").map_err(retry)?;
         Ok(steps.as_ref().is_some_and(steps_configure_grouping))
     }
 
@@ -745,6 +747,10 @@ impl IncomingRequestPendingJob {
         error: IngestError,
         remove_through_on_skip: bool,
     ) -> Result<(), IngestError> {
+        // It was not judged at all: it stays the first in line, and its job comes again.
+        if matches!(error, IngestError::NotItsTurn(_)) {
+            return Err(error);
+        }
         if matches!(error, IngestError::Dropped(_)) {
             let newest = self
                 .pending_store

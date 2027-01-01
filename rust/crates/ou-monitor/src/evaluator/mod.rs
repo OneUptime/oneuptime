@@ -437,7 +437,7 @@ impl Evaluation {
 }
 
 /// The monitor a check is for, as read from Node's `Monitor` table.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 struct CheckedMonitor {
     project_id: Uuid,
     identity: MonitorIdentity,
@@ -446,6 +446,8 @@ struct CheckedMonitor {
     /// The site it is at itself, for its metrics.
     site: Option<MetricSite>,
     steps: Value,
+    /// The memory that they take.
+    _room: Room,
     monitoring_interval: Option<String>,
     current_status: Option<Uuid>,
     first_measured_at: Option<DateTime<Utc>>,

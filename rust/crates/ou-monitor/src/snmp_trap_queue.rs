@@ -11,6 +11,7 @@
 use crate::device_names::DeviceNames;
 use crate::evaluator::{EvaluationError, PgMonitorEvaluator};
 use crate::records::MessageKey;
+use crate::requests_at_once::ROOM_WITHIN;
 use crate::snmp_trap_routing::{
     file_snmp_trap, judge_snmp_trap, trap_of_device, SenderSearch, Senders, SnmpTrapHistory,
     TrapEvaluation,
@@ -406,8 +407,13 @@ impl WaitingSnmpTraps {
                 continue;
             };
             let is_busy = matches!(error, EvaluationError::Locked(_));
-            if is_young && is_busy {
-                wait = wait.max(BUSY_MONITOR_TRIED_AGAIN_AFTER);
+            // It did not fail: others take the memory that the monitor's settings need, or its time.
+            let waits_for = match error {
+                EvaluationError::NoRoom(_) => Some(ROOM_WITHIN),
+                _ => (is_young && is_busy).then_some(BUSY_MONITOR_TRIED_AGAIN_AFTER),
+            };
+            if let Some(not_for) = waits_for {
+                wait = wait.max(not_for);
                 left.push(evaluation);
                 continue;
             }

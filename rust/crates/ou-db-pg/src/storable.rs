@@ -203,10 +203,31 @@ impl Type<Postgres> for StoredJson {
 
 impl<'r> Decode<'r, Postgres> for StoredJson {
     fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
+        let StoredJsonText(text) = StoredJsonText::decode(value)?;
+        Ok(Self(read_stored_json(text)?))
+    }
+}
+
+/// The text of what a `json` or `jsonb` column holds, for who looks at it before it is read as
+/// [`StoredJson`]. serde_json's own `&RawValue` refuses some of what people may have written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StoredJsonText<'r>(pub &'r str);
+
+impl Type<Postgres> for StoredJsonText<'_> {
+    fn type_info() -> PgTypeInfo {
+        StoredJson::type_info()
+    }
+
+    fn compatible(ty: &PgTypeInfo) -> bool {
+        StoredJson::compatible(ty)
+    }
+}
+
+impl<'r> Decode<'r, Postgres> for StoredJsonText<'r> {
+    fn decode(value: PgValueRef<'r>) -> Result<Self, BoxDynError> {
         let sent = value.as_str()?;
         // PostgreSQL writes a version before the text of a `jsonb` that it sends as binary.
-        let text = sent.strip_prefix('\u{1}').unwrap_or(sent);
-        Ok(Self(read_stored_json(text)?))
+        Ok(Self(sent.strip_prefix('\u{1}').unwrap_or(sent)))
     }
 }
 
