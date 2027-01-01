@@ -1340,7 +1340,7 @@ describe("what AI may do, set where the agent runs", () => {
 
     expect(raw["profiles"]).toEqual(["xcp-ng-ai-agent"]);
     expect(raw["cap_drop"]).toEqual(["ALL"]);
-    expect(raw["security_opt"]).toEqual(["no-new-privileges:true"]);
+    expect(raw["security_opt"]).toEqual(["no-new-privileges=true"]);
     expect(service.user).toBe("1000:1000");
     expect(service.volumes).toEqual([
       {

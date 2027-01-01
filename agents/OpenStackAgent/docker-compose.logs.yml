@@ -22,7 +22,7 @@ services:
     cap_add:
       - DAC_READ_SEARCH
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - ./otel-collector-logs-files.yaml:/etc/otelcol-contrib/config.yaml:ro
       # Kolla-Ansible keeps its logs in this Docker volume, which its containers see

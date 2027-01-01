@@ -18,7 +18,7 @@ services:
     cap_drop:
       - ALL
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     volumes:
       - ./otel-collector-traces.yaml:/etc/otelcol-contrib/config.yaml:ro
     # On this machine's loopback alone, because OSProfiler's driver posts plain HTTP and
