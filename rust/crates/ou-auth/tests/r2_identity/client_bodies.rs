@@ -216,14 +216,17 @@ async fn the_verification_page_sends_its_token_as_an_object_id() -> TestResult {
     app.store.upsert_user(account).await?;
     app.store.save_email_verification_token(link).await?;
 
-    // The accounts app's verification page, as Node writes it.
-    let verify = json!({
-        "data": { "token": { "_type": "ObjectID", "value": TOKEN } },
-        "miscDataProps": {},
-    });
-    let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
-    assert_eq!(status, StatusCode::OK, "{answer}");
-    assert!(app.account(ADA).await?.is_email_verified);
+    // The accounts app's verification page, as it opens and once the password is typed.
+    let typed = json!({ "password": password() });
+    for (given, is_verified) in [(json!({}), false), (typed, true)] {
+        let verify = json!({
+            "data": { "token": { "_type": "ObjectID", "value": TOKEN } },
+            "miscDataProps": given,
+        });
+        let (status, _, answer) = app.post("/api/identity/verify-email", verify).await?;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(app.account(ADA).await?.is_email_verified, is_verified);
+    }
     Ok(())
 }
 

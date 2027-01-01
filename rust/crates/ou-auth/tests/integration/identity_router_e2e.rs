@@ -869,8 +869,10 @@ async fn e2e_core_auth_first_account_sessions_totp_invitations_and_reseller(
     let mailed = hosted_app.state.after_answer.wait();
     tokio::time::timeout(std::time::Duration::from_secs(30), mailed).await?;
     let ver_tok = emailed_token(&hosted_app.mailer, "/accounts/verify-email/")?;
+    let given = json!({"password": passphrase("Violet")});
+    let verify = json!({"token": ver_tok, "miscDataProps": given});
     let (st, _, _) = hosted_app
-        .post_json("/api/identity/verify-email", json!({"token": ver_tok}), &[])
+        .post_json("/api/identity/verify-email", verify, &[])
         .await?;
     assert_eq!(st, StatusCode::OK);
     let (st, _, _) = hosted_app

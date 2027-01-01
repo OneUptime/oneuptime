@@ -42,7 +42,7 @@ Klik på dit billede øverst til højre, og vælg **Brugerprofil**. Siden **Over
 
 Klik på **Rediger Bruger**, og ret det, du har brug for:
 
-- **E-mail**: den adresse, du logger ind med. Hvis du ændrer den, sender OneUptime et link til den nye adresse, og din adresse ændres, når du åbner det. Indtil da logger du ind med den nuværende, og **Annuller ændring** stopper ændringen. En hovedadministrators egen adresse ændres med det samme. Udløber linket, sender **Send link igen** et nyt. Hver gang din adresse ændres, sender OneUptime en e-mail til den adresse, du havde.
+- **E-mail**: den adresse, du logger ind med. Hvis du ændrer den, sender OneUptime et link til den nye adresse, og din adresse ændres, når du åbner det i en browser, hvor du er logget ind. Indtil da logger du ind med den nuværende, og **Annuller ændring** stopper ændringen. En hovedadministrators egen adresse ændres med det samme. Udløber linket, sender **Send link igen** et nyt. Hver gang din adresse ændres, sender OneUptime en e-mail til den adresse, du havde.
 - **Fulde navn**: det navn, dit team ser overalt i OneUptime.
 - **Tidszone**: den tidszone, dashboardet viser og læser tider i, og den, der bruges til tiderne i notifikationer til dig.
 - **Tidsformat**: **12 timer** (5.14 PM) eller **24 timer** (17.14), for alle tider, dashboardet viser, også i diagrammerne, og for tiderne i notifikationer til dig. **Automatisk (fra din browser)**, standardvalget, følger din browser i dashboardet, og notifikationer bruger så 12 timer, bortset fra de to, der altid har skrevet deres tider med 24 timer: påmindelsen om en vagt og et trin i en sikkerhedssag, der ikke længere holder.
@@ -81,7 +81,7 @@ En ny adgangskode logger alle enheder ud af din konto, og ethvert nulstillingsli
 
 Alle sider, der angiver en adgangskode, kræver det samme: tilmelding, nulstillingslinket fra **Glemt adgangskode?**, denne side og en serveradministrators **Angiv adgangskode**. En adgangskode, du har angivet før denne regel, virker fortsat, indtil du ændrer den.
 
-Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny.
+Indtil en ny kontos adresse er bekræftet, kan ingen logge ind med dens adgangskode. I den browser, du tilmeldte dig i, bekræfter linket i e-mailen fra OneUptime den med det samme. I alle andre browsere beder siden om den adgangskode, du valgte: indtast den, eller klik på **Bekræft uden adgangskode**, som fjerner den. Logger du først ind på en anden måde, f.eks. med Google, Microsoft, SSO eller et login-link, bekræfter det din adresse og fjerner også adgangskoden, fordi en anden kan have valgt den. OneUptime sender dig en e-mail, når det sker, og med **Glemt adgangskode?** angiver du en ny.
 
 ### Tilføj en adgangsnøgle
 
@@ -224,7 +224,7 @@ Den adresse har allerede en OneUptime-konto, så tilmeldingen oprettede og ændr
 :::
 
 :::details Min e-mailadresse er ikke ændret
-Din adresse ændres først, når du åbner linket, som OneUptime sendte til den nye adresse. Linket virker i 24 timer: Er det udløbet, står det på din profil, og **Send link igen** sender et nyt. Bruger en anden konto allerede den adresse, står det i e-mailen dertil, og din adresse forbliver, som den er.
+Din adresse ændres først, når du åbner linket, som OneUptime sendte til den nye adresse, og kun i en browser, hvor du er logget ind på din konto. Linket virker i 24 timer: Er det udløbet, står det på din profil, og **Send link igen** sender et nyt. Bruger en anden konto allerede den adresse, står det i e-mailen dertil, og din adresse forbliver, som den er.
 :::
 
 :::details Jeg fik en e-mail om, at min e-mailadresse er ændret

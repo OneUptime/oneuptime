@@ -83,7 +83,7 @@ impl AttemptLimits {
 
     /// The answer to an attempt at `bucket` for `account` from `client` that
     /// is refused, or `None` for one that may go on.
-    async fn refusal(
+    pub(crate) async fn refusal(
         &self,
         bucket: IdentityRateLimitBucket,
         account: &str,

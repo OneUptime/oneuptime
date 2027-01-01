@@ -42,7 +42,7 @@ Clique na sua foto, no canto superior direito, e escolha **Perfil do usuário**.
 
 Clique em **Editar: Usuário** e mude o que precisar:
 
-- **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
+- **E-mail**: o endereço com que você entra. Se você o mudar, o OneUptime envia um link para o novo endereço, e o seu endereço muda assim que você o abrir em um navegador em que esteja conectado. Até lá, você entra com o atual, e **Cancelar alteração** interrompe a alteração. O endereço de um administrador principal muda na hora. Se o link expirar, **Enviar o link novamente** envia um novo. Sempre que o seu endereço muda, o OneUptime envia um e-mail para o endereço que você tinha.
 - **Nome completo**: o nome que sua equipe vê em todo o OneUptime.
 - **Fuso horário**: o fuso horário em que o painel mostra e lê os horários, e o dos horários nas notificações enviadas a você.
 - **Formato da hora**: **12 horas** (5:14 PM) ou **24 horas** (17:14), para todos os horários que o painel mostra, gráficos incluídos, e para os horários nas notificações enviadas a você. **Automático (do seu navegador)**, o padrão, segue o seu navegador no painel, e as notificações usam então 12 horas, exceto as duas que sempre escreveram seus horários no formato de 24 horas: o lembrete de um turno de plantão e a notificação de uma etapa de caso de segurança que deixou de se sustentar.
@@ -81,7 +81,7 @@ Uma nova senha desconecta todos os dispositivos da sua conta, e qualquer link de
 
 Toda página que define uma senha pede o mesmo: o cadastro, o link de redefinição de **Esqueceu a senha?**, esta página e **Definir senha** de um administrador do servidor. Uma senha definida antes desta regra continua funcionando até você trocá-la.
 
-Enquanto o endereço de uma conta nova não é confirmado, ninguém consegue entrar com a senha dela. Se você entrar antes de outra forma, por exemplo com Google, Microsoft, SSO ou um link de acesso, isso confirma seu endereço e remove a senha, porque outra pessoa pode tê-la escolhido. O OneUptime avisa você por e-mail quando isso acontece, e em **Esqueceu a senha?** você define uma nova.
+Enquanto o endereço de uma conta nova não é confirmado, ninguém consegue entrar com a senha dela. No navegador em que você se cadastrou, o link que o OneUptime envia por e-mail confirma o endereço na hora. Em qualquer outro navegador, a página pede a senha que você escolheu: digite-a ou clique em **Verificar sem senha**, que a remove. Se você entrar antes de outra forma, por exemplo com Google, Microsoft, SSO ou um link de acesso, isso confirma seu endereço e também remove a senha, porque outra pessoa pode tê-la escolhido. O OneUptime avisa você por e-mail quando isso acontece, e em **Esqueceu a senha?** você define uma nova.
 
 ### Adicionar uma chave de acesso
 
@@ -224,7 +224,7 @@ Esse endereço já tem uma conta no OneUptime, então o cadastro não criou nem 
 :::
 
 :::details Meu endereço de e-mail não mudou
-O seu endereço só muda quando você abre o link que o OneUptime enviou para o novo endereço. O link funciona por 24 horas: depois que expira, o seu perfil avisa, e **Enviar o link novamente** envia um novo. Se outra conta já usa esse endereço, o e-mail enviado para lá diz isso, e o seu endereço continua como está.
+O seu endereço só muda quando você abre o link que o OneUptime enviou para o novo endereço, e somente em um navegador em que esteja conectado à sua conta. O link funciona por 24 horas: depois que expira, o seu perfil avisa, e **Enviar o link novamente** envia um novo. Se outra conta já usa esse endereço, o e-mail enviado para lá diz isso, e o seu endereço continua como está.
 :::
 
 :::details Recebi um e-mail dizendo que meu endereço de e-mail foi alterado

@@ -42,7 +42,7 @@ Fai clic sulla tua foto in alto a destra e scegli **Profilo utente**. La pagina 
 
 Fai clic su **Modifica: Utente** e cambia ciò che ti serve:
 
-- **E-mail**: l'indirizzo con cui accedi. Se lo cambi, OneUptime invia un link al nuovo indirizzo, e il tuo indirizzo cambia quando lo apri. Fino ad allora accedi con quello attuale, e **Annulla modifica** ferma la modifica. L'indirizzo di un amministratore principale cambia subito. Se il link scade, **Invia di nuovo il link** ne invia uno nuovo. Ogni volta che il tuo indirizzo cambia, OneUptime invia un'e-mail all'indirizzo che avevi.
+- **E-mail**: l'indirizzo con cui accedi. Se lo cambi, OneUptime invia un link al nuovo indirizzo, e il tuo indirizzo cambia quando lo apri in un browser in cui hai effettuato l'accesso. Fino ad allora accedi con quello attuale, e **Annulla modifica** ferma la modifica. L'indirizzo di un amministratore principale cambia subito. Se il link scade, **Invia di nuovo il link** ne invia uno nuovo. Ogni volta che il tuo indirizzo cambia, OneUptime invia un'e-mail all'indirizzo che avevi.
 - **Nome completo**: il nome che il tuo team vede in tutto OneUptime.
 - **Fuso orario**: il fuso orario in cui la dashboard mostra e legge gli orari, e quello degli orari nelle notifiche che ti vengono inviate.
 - **Formato dell'ora**: **12 ore** (5:14 PM) o **24 ore** (17:14), per ogni orario che la dashboard mostra, grafici compresi, e per gli orari nelle notifiche che ti vengono inviate. **Automatico (dal tuo browser)**, l'impostazione predefinita, segue il tuo browser nella dashboard, e le notifiche usano allora le 12 ore, tranne le due che hanno sempre scritto i loro orari nel formato a 24 ore: il promemoria di un turno di reperibilità e la notifica di un passaggio di un caso di sicurezza che non regge più.
@@ -81,7 +81,7 @@ Una nuova password disconnette tutti i dispositivi dal tuo account, e qualsiasi 
 
 Ogni pagina che imposta una password chiede lo stesso: la registrazione, il link di reimpostazione di **Password dimenticata?**, questa pagina e **Imposta password** di un amministratore del server. Una password impostata prima di questa regola continua a funzionare finché non la cambi.
 
-Finché l'indirizzo di un nuovo account non è confermato, nessuno può accedere con la sua password. Se prima accedi in un altro modo, ad esempio con Google, Microsoft, SSO o un link di accesso, questo conferma il tuo indirizzo e rimuove la password, perché potrebbe averla scelta qualcun altro. OneUptime ti avvisa via email quando succede, e con **Password dimenticata?** ne imposti una nuova.
+Finché l'indirizzo di un nuovo account non è confermato, nessuno può accedere con la sua password. Nel browser in cui ti sei registrato, il link che OneUptime ti invia via email lo conferma subito. In qualsiasi altro browser la pagina chiede la password che hai scelto: inseriscila, oppure fai clic su **Verifica senza password**, che la rimuove. Se prima accedi in un altro modo, ad esempio con Google, Microsoft, SSO o un link di accesso, questo conferma il tuo indirizzo e rimuove anche la password, perché potrebbe averla scelta qualcun altro. OneUptime ti avvisa via email quando succede, e con **Password dimenticata?** ne imposti una nuova.
 
 ### Aggiungere una passkey
 
@@ -224,7 +224,7 @@ Quell'indirizzo ha già un account OneUptime, quindi la registrazione non ha cre
 :::
 
 :::details Il mio indirizzo e-mail non è cambiato
-Il tuo indirizzo cambia solo quando apri il link che OneUptime ha inviato al nuovo indirizzo. Il link funziona per 24 ore: una volta scaduto, il tuo profilo lo indica, e **Invia di nuovo il link** ne invia uno nuovo. Se un altro account usa già quell'indirizzo, l'e-mail inviata lì lo dice, e il tuo indirizzo resta com'è.
+Il tuo indirizzo cambia solo quando apri il link che OneUptime ha inviato al nuovo indirizzo, e solo in un browser in cui hai effettuato l'accesso al tuo account. Il link funziona per 24 ore: una volta scaduto, il tuo profilo lo indica, e **Invia di nuovo il link** ne invia uno nuovo. Se un altro account usa già quell'indirizzo, l'e-mail inviata lì lo dice, e il tuo indirizzo resta com'è.
 :::
 
 :::details Ho ricevuto un'e-mail che dice che il mio indirizzo e-mail è stato cambiato

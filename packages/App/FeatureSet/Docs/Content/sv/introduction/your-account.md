@@ -42,7 +42,7 @@ Klicka på din bild uppe till höger och välj **Användarprofil**. Sidan **Öve
 
 Klicka på **Redigera Användare** och ändra det du behöver:
 
-- **E-post**: adressen du loggar in med. Om du ändrar den skickar OneUptime en länk till den nya adressen, och din adress ändras när du öppnar den. Tills dess loggar du in med den nuvarande, och **Avbryt ändring** stoppar ändringen. En huvudadministratörs egen adress ändras direkt. Om länken går ut skickar **Skicka länken igen** en ny. Varje gång din adress ändras mejlar OneUptime adressen du hade.
+- **E-post**: adressen du loggar in med. Om du ändrar den skickar OneUptime en länk till den nya adressen, och din adress ändras när du öppnar den i en webbläsare där du är inloggad. Tills dess loggar du in med den nuvarande, och **Avbryt ändring** stoppar ändringen. En huvudadministratörs egen adress ändras direkt. Om länken går ut skickar **Skicka länken igen** en ny. Varje gång din adress ändras mejlar OneUptime adressen du hade.
 - **Fullständigt namn**: namnet som ditt team ser överallt i OneUptime.
 - **Tidszon**: tidszonen som instrumentpanelen visar och läser tider i, och den som används för tiderna i aviseringar till dig.
 - **Tidsformat**: **12 timmar** (5:14 PM) eller **24 timmar** (17:14), för alla tider som instrumentpanelen visar, även i diagrammen, och för tiderna i aviseringar till dig. **Automatiskt (från din webbläsare)**, standardvalet, följer din webbläsare i instrumentpanelen, och aviseringar använder då 12 timmar, utom de två som alltid har skrivit sina tider med 24 timmar: påminnelsen om ett jourpass och ett steg i ett säkerhetsärende som inte längre håller.
@@ -81,7 +81,7 @@ Ett nytt lösenord loggar ut alla enheter från ditt konto, och varje återstäl
 
 Alla sidor som anger ett lösenord kräver samma sak: registreringen, återställningslänken från **Glömt lösenord?**, den här sidan och en serveradministratörs **Ange lösenord**. Ett lösenord som du angav före den här regeln fortsätter att fungera tills du ändrar det.
 
-Innan adressen till ett nytt konto har bekräftats kan ingen logga in med dess lösenord. Loggar du först in på ett annat sätt, till exempel med Google, Microsoft, SSO eller en inloggningslänk, bekräftar det din adress och tar bort lösenordet, eftersom någon annan kan ha valt det. OneUptime mejlar dig när det händer, och med **Glömt lösenord?** anger du ett nytt.
+Innan adressen till ett nytt konto har bekräftats kan ingen logga in med dess lösenord. I webbläsaren där du registrerade dig bekräftar länken i mejlet från OneUptime den direkt. I alla andra webbläsare frågar sidan efter lösenordet du valde: ange det, eller klicka på **Verifiera utan lösenord**, som tar bort det. Loggar du först in på ett annat sätt, till exempel med Google, Microsoft, SSO eller en inloggningslänk, bekräftar det din adress och tar också bort lösenordet, eftersom någon annan kan ha valt det. OneUptime mejlar dig när det händer, och med **Glömt lösenord?** anger du ett nytt.
 
 ### Lägg till en passnyckel
 
@@ -224,7 +224,7 @@ Den adressen har redan ett OneUptime-konto, så registreringen skapade och ändr
 :::
 
 :::details Min e-postadress har inte ändrats
-Din adress ändras först när du öppnar länken som OneUptime skickade till den nya adressen. Länken fungerar i 24 timmar: när den har gått ut står det i din profil, och **Skicka länken igen** skickar en ny. Om ett annat konto redan använder adressen står det i mejlet som skickades dit, och din adress förblir som den är.
+Din adress ändras först när du öppnar länken som OneUptime skickade till den nya adressen, och bara i en webbläsare där du är inloggad på ditt konto. Länken fungerar i 24 timmar: när den har gått ut står det i din profil, och **Skicka länken igen** skickar en ny. Om ett annat konto redan använder adressen står det i mejlet som skickades dit, och din adress förblir som den är.
 :::
 
 :::details Jag fick ett mejl om att min e-postadress har ändrats

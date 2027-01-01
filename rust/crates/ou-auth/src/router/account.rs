@@ -70,7 +70,8 @@ pub(super) async fn handle_login_with_magic_link(
 /// The answer carries what lets the "check your email" page ask for the
 /// email again without a session: a resend token naming this sign-up's
 /// attempt, never an account (`verificationEmailResendToken`), and how soon
-/// it may (`verificationEmailResendAvailableInSeconds`).
+/// it may (`verificationEmailResendAvailableInSeconds`). The browser keeps that token too
+/// ([`sign_up_cookie`]): with it, the emailed link verifies the address by itself.
 ///
 /// With the test-only seam on ([`AuthConfig::exposes_verification_code_for_e2e`]),
 /// the address is acted on before the answer, and a new address's answer
@@ -214,6 +215,9 @@ pub(super) async fn handle_signup(
         let welcome_token = Uuid::new_v4().to_string();
         let key = &state.config.token_signing_key;
         let token = generate_sign_up_resend_token(key, email, &attempt_id, Utc::now());
+        let is_our_page =
+            !SameOriginRequest::is_foreign_page_request_to_host(&headers, Some(&state.rp.rp_id));
+        let kept = is_our_page.then(|| sign_up_cookie(&token, meta.cookie_protocol));
         let mut answer = json!({
             "emailVerificationRequired": true,
             "verificationEmailResendToken": token,
@@ -242,7 +246,7 @@ pub(super) async fn handle_signup(
             });
         }
         let answer = json!({ "_miscData": answer });
-        return Ok((StatusCode::OK, Json(answer)).into_response());
+        return Ok(json_with_cookies(StatusCode::OK, answer, kept.as_slice()));
     }
 
     if let Some(existing) = state.store.find_user_by_email(email).await? {
@@ -1206,11 +1210,83 @@ pub(super) async fn email_sign_in_link(
     Ok(())
 }
 
+/// What the browser that signs up keeps until the address is verified: `token`, which names the
+/// sign-up, for as long as that works. It goes to the verification alone. Only our own page gets
+/// it: another site's can have a browser sign up too, with a password that it chose.
+fn sign_up_cookie(token: &str, protocol: HttpProtocol) -> BuiltCookie {
+    BuiltCookie::new(cookie_names::USER_SIGN_UP, token, protocol)
+        .http_only(true)
+        .same_site(SameSite::Strict)
+        .path(cookie_names::VERIFY_EMAIL_PATH)
+        .max_age(VERIFICATION_EMAIL_RESEND_TOKEN_EXPIRY_SECONDS)
+}
+
+/// Whether the browser that sent `headers` is the one that signed `user` up, and so chose the
+/// password ([`sign_up_cookie`]). A sign-up that found the account there already did not.
+async fn is_from_where_it_was_signed_up(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    user: &UserRecord,
+) -> Result<bool, AuthError> {
+    let key = &state.config.token_signing_key;
+    let cookies = request_cookies(headers);
+    let kept = cookies.get(cookie_names::USER_SIGN_UP);
+    let Some(sign_up) = kept.and_then(|token| verify_sign_up_resend_token(key, token, Utc::now()))
+    else {
+        return Ok(false);
+    };
+    let attempt = sign_up_attempt::read(&*state.challenges, &sign_up.attempt_id).await?;
+    Ok(attempt.is_some_and(|attempt| {
+        attempt.kind == SignUpAttemptKind::NewAccount
+            && attempt.user_id.eq_ignore_ascii_case(&user.id)
+    }))
+}
+
+/// Why `given` does not show that whoever sent it chose the password that `user` was signed up
+/// with, or `None` when it is that password. Each try counts as one at the sign-in: who reads the
+/// mailbox has no more guesses at it here.
+async fn sign_up_password_refusal(
+    state: &IdentityAppState,
+    user: &UserRecord,
+    given: &str,
+    client_ip: Option<&str>,
+) -> Result<Option<Response>, AuthError> {
+    let client = ClientIp(client_ip.map(str::to_string));
+    let refused = state.attempt_limits.refusal(
+        IdentityRateLimitBucket::Login,
+        &user.email,
+        client.as_rate_limit_key(),
+    );
+    if let Some(refusal) = refused.await {
+        return Ok(Some(refusal));
+    }
+    let proof = PasswordHash::verify_with_rotation(
+        given,
+        &user.password_hash,
+        user.password_salt.as_deref(),
+        &state.config.encryption_secret,
+        state.config.previous_encryption_secret.as_deref(),
+    )?;
+    let wrong = || AuthError::BadData(SIGN_UP_PASSWORD_WRONG_MESSAGE.to_string());
+    Ok((!proof.matched).then(|| wrong().into_response()))
+}
+
 /// Node's `/verify-email`: the link a new account's welcome carries
 /// (`EmailVerificationToken`), while it works, verifies the address it was
 /// sent to, for the account it was sent for.
+///
+/// The link alone turns on no password that may be somebody else's
+/// ([`may_have_a_strangers_password`]): anyone can sign up with another person's address, and
+/// that person is emailed a genuine link. It takes the browser that signed up, or the password
+/// (`miscDataProps.password`). Anything else is answered `passwordRequired`, and the link goes on
+/// working: a mail scanner that opens it confirms nothing. Who does not know the password goes on
+/// without it (`miscDataProps.withoutPassword`), and it is gone (`passwordRemoved`).
+///
+/// Nor does the link alone move an account to a new address: whoever asked for that need not be
+/// who reads the mailbox. It takes a browser signed in to the account (`signInRequired`).
 pub(super) async fn handle_verify_email(
     State(state): State<Arc<IdentityAppState>>,
+    headers: HeaderMap,
     meta: RequestMeta,
     Json(body): Json<Value>,
 ) -> Result<Response, AuthError> {
@@ -1245,6 +1321,11 @@ pub(super) async fn handle_verify_email(
                         EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string(),
                     ));
                 }
+            }
+            if !is_signed_in_to(&state, &headers, &link.user_id).await? {
+                let waiting = json!({ "signInRequired": true, "email": link.email });
+                let answer = Json(json!({ "_miscData": waiting }));
+                return Ok((StatusCode::OK, answer).into_response());
             }
             let told = |change: &ConfirmedEmailChange| {
                 let mail = mail_to_address_left(change, &meta.origin)?;
@@ -1283,12 +1364,39 @@ pub(super) async fn handle_verify_email(
             EMAIL_CHANGE_ADDRESS_TAKEN_MESSAGE.to_string(),
         ));
     }
+    let was_verified = user.is_email_verified;
+    let mut answer = json!({ "email": user.email });
+    let mut spent = Vec::new();
+    if may_have_a_strangers_password(state.store.as_ref(), &user).await? {
+        let given = &body["miscDataProps"];
+        if given["withoutPassword"] == true {
+            let secret = &state.config.encryption_secret;
+            confirm_address_in(state.store.as_ref(), secret, &mut user).await?;
+            answer["passwordRemoved"] = json!(true);
+        } else if is_from_where_it_was_signed_up(&state, &headers, &user).await? {
+            let path = cookie_names::VERIFY_EMAIL_PATH;
+            let name = cookie_names::USER_SIGN_UP;
+            let removal = BuiltCookie::removal(name, path, meta.cookie_protocol, true);
+            spent.push(removal.same_site(SameSite::Strict));
+        } else if given["password"].is_null() {
+            answer["passwordRequired"] = json!(true);
+            let answer = Json(json!({ "_miscData": answer }));
+            return Ok((StatusCode::OK, answer).into_response());
+        } else {
+            let password = request_fields::password(given, "password")?;
+            let client_ip = meta.client_ip.as_deref();
+            let refused = sign_up_password_refusal(&state, &user, password, client_ip);
+            if let Some(refusal) = refused.await? {
+                return Ok(refusal);
+            }
+        }
+    }
     let read = user.clone();
     user.is_email_verified = true;
     state.store.update_user(&read, &user).await?;
     // The link keeps working until it expires: a mail scanner often opens it before its reader
     // does, who is then told that their address is verified. It can do nothing else.
-    if !read.is_email_verified {
+    if !was_verified {
         state
             .mailer
             .send(AccountMail {
@@ -1299,8 +1407,8 @@ pub(super) async fn handle_verify_email(
             })
             .await;
     }
-    let answer = json!({ "_miscData": { "email": user.email } });
-    Ok((StatusCode::OK, Json(answer)).into_response())
+    let answer = json!({ "_miscData": answer });
+    Ok(json_with_cookies(StatusCode::OK, answer, &spent))
 }
 
 /// What tells the address an account left that it did

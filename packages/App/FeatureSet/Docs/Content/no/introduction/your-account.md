@@ -42,7 +42,7 @@ Klikk på bildet ditt øverst til høyre, og velg **Brukerprofil**. Siden **Over
 
 Klikk på **Rediger Bruker**, og endre det du trenger:
 
-- **E-post**: adressen du logger inn med. Endrer du den, sender OneUptime en lenke til den nye adressen, og adressen din endres når du åpner den. Frem til da logger du inn med den nåværende, og **Avbryt endring** stopper endringen. En hovedadministrators egen adresse endres med en gang. Utløper lenken, sender **Send lenken på nytt** en ny. Hver gang adressen din endres, sender OneUptime en e-post til adressen du hadde.
+- **E-post**: adressen du logger inn med. Endrer du den, sender OneUptime en lenke til den nye adressen, og adressen din endres når du åpner den i en nettleser der du er logget inn. Frem til da logger du inn med den nåværende, og **Avbryt endring** stopper endringen. En hovedadministrators egen adresse endres med en gang. Utløper lenken, sender **Send lenken på nytt** en ny. Hver gang adressen din endres, sender OneUptime en e-post til adressen du hadde.
 - **Fullt navn**: navnet teamet ditt ser overalt i OneUptime.
 - **Tidssone**: tidssonen dashbordet viser og leser tider i, og den som brukes for tidene i varslinger til deg.
 - **Tidsformat**: **12 timer** (5:14 PM) eller **24 timer** (17:14), for alle tider dashbordet viser, også i diagrammene, og for tidene i varslinger til deg. **Automatisk (fra nettleseren din)**, standardvalget, følger nettleseren din i dashbordet, og varslinger bruker da 12 timer, bortsett fra de to som alltid har skrevet tidene sine med 24 timer: påminnelsen om en vakt og et trinn i en sikkerhetssak som ikke lenger holder.
@@ -81,7 +81,7 @@ Et nytt passord logger alle enheter ut av kontoen din, og enhver tilbakestilling
 
 Alle sider som angir et passord, krever det samme: registrering, tilbakestillingslenken fra **Glemt passord?**, denne siden og en serveradministrators **Angi passord**. Et passord du anga før denne regelen, fortsetter å virke til du endrer det.
 
-Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt.
+Inntil adressen til en ny konto er bekreftet, kan ingen logge inn med passordet. I nettleseren du registrerte deg i, bekrefter lenken i e-posten fra OneUptime den med en gang. I alle andre nettlesere ber siden om passordet du valgte: Skriv det inn, eller klikk på **Bekreft uten passord**, som fjerner det. Logger du først inn på en annen måte, for eksempel med Google, Microsoft, SSO eller en innloggingslenke, bekrefter det adressen din og fjerner også passordet, fordi noen andre kan ha valgt det. OneUptime sender deg en e-post når det skjer, og med **Glemt passord?** angir du et nytt.
 
 ### Legg til en passnøkkel
 
@@ -224,7 +224,7 @@ Den adressen har allerede en OneUptime-konto, så registreringen opprettet og en
 :::
 
 :::details E-postadressen min har ikke endret seg
-Adressen din endres først når du åpner lenken OneUptime sendte til den nye adressen. Lenken virker i 24 timer: Har den utløpt, står det på profilen din, og **Send lenken på nytt** sender en ny. Bruker en annen konto allerede den adressen, står det i e-posten som ble sendt dit, og adressen din forblir som den er.
+Adressen din endres først når du åpner lenken OneUptime sendte til den nye adressen, og bare i en nettleser der du er logget inn på kontoen din. Lenken virker i 24 timer: Har den utløpt, står det på profilen din, og **Send lenken på nytt** sender en ny. Bruker en annen konto allerede den adressen, står det i e-posten som ble sendt dit, og adressen din forblir som den er.
 :::
 
 :::details Jeg fikk en e-post om at e-postadressen min er endret

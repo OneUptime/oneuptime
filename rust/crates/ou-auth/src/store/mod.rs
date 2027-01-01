@@ -210,6 +210,11 @@ impl std::fmt::Debug for UserRecord {
 }
 
 impl UserRecord {
+    /// Whether somebody chose its password, rather than OneUptime, whose nobody knows.
+    pub(crate) fn has_chosen_password(&self) -> bool {
+        !self.password_hash.is_empty() && !self.is_password_generated
+    }
+
     /// How its person reads a time in an email that is written in English.
     pub fn email_reader(&self) -> EmailReader<'_> {
         EmailReader {

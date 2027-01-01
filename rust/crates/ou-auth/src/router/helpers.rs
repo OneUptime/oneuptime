@@ -210,6 +210,32 @@ pub(super) async fn authenticate_session(
     Ok((user, session))
 }
 
+/// Whether the browser that sent `headers` is signed in to the account `user_id`: by its access
+/// token, or once that has run out by the refresh token that renews it.
+pub(super) async fn is_signed_in_to(
+    state: &IdentityAppState,
+    headers: &HeaderMap,
+    user_id: &str,
+) -> Result<bool, AuthError> {
+    let is_theirs = |id: &str| id.eq_ignore_ascii_case(user_id);
+    match authenticate_session(state, headers).await {
+        Ok((user, _)) => return Ok(is_theirs(&user.id)),
+        Err(AuthError::NotAuthenticated(_)) => {}
+        Err(error) => return Err(error),
+    }
+    let cookies = request_cookies(headers);
+    let Some(token) = cookies.get(cookie_names::USER_REFRESH_TOKEN) else {
+        return Ok(false);
+    };
+    let live = state.store.find_live_session_by_refresh_token(token);
+    let Some(session) = live.await?.filter(|session| is_theirs(&session.user_id)) else {
+        return Ok(false);
+    };
+    let lengths = state.session_lengths().await?;
+    let (ends_at, _) = session_end(&SessionFacts::of(&session), lengths.as_ref());
+    Ok(Utc::now() < ends_at.min(session.refresh_token_expires_at))
+}
+
 /// `AccessTokenService.refreshUserAllPermissions`, which Node's sign-ins
 /// call before they make the session: `user`'s permissions built again in
 /// every project they are in, for every server. A failure fails the

@@ -289,7 +289,18 @@
     "continueToSignIn": "Fortsett til innlogging",
     "linkInvalidTitle": "Denne bekreftelseslenken er ikke lenger gyldig",
     "requestNewLinkDescription": "Hvis lenken din har utløpt eller har sluttet å fungere, kan vi sende deg en ny på e-post.",
-    "tryAgain": "Prøv igjen"
+    "tryAgain": "Prøv igjen",
+    "passwordTitle": "Bekreft e-postadressen din",
+    "passwordDescription": "Skriv inn passordet du valgte da du registrerte deg med {{email}}.",
+    "passwordButton": "Bekreft e-postadressen",
+    "wrongPassword": "Det er ikke passordet som ble valgt ved registreringen. Sjekk det og prøv igjen, eller bekreft e-postadressen din uten det.",
+    "withoutPasswordDescription": "Kan du ikke passordet? Du kan bekrefte e-postadressen din uten det. Passordet som ble valgt ved registreringen, slutter da å virke, også for andre som kjenner det.",
+    "withoutPasswordButton": "Bekreft uten passord",
+    "passwordRemovedDescription": "Passordet som ble valgt ved registreringen, virker ikke lenger.",
+    "choosePasswordButton": "Velg et nytt passord",
+    "signInNeededTitle": "Logg inn for å endre e-postadressen din",
+    "signInNeededDescription": "Denne lenken endrer e-postadressen til en OneUptime-konto til {{email}}. Hvis kontoen er din, logger du inn med den nåværende e-postadressen i denne nettleseren og åpner lenken på nytt.",
+    "signInNeededNotYours": "Hvis du ikke har bedt om dette, kan du lukke siden. Ingenting er endret."
   },
   "resendVerificationEmail": {
     "button": "Send bekreftelses-e-posten på nytt",

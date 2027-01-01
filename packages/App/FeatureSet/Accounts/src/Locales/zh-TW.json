@@ -289,7 +289,18 @@
     "continueToSignIn": "繼續登入",
     "linkInvalidTitle": "此驗證連結已失效",
     "requestNewLinkDescription": "如果您的連結已過期或無法使用，我們可以透過電子郵件寄送新的連結給您。",
-    "tryAgain": "重試"
+    "tryAgain": "重試",
+    "passwordTitle": "驗證您的電子郵件",
+    "passwordDescription": "請輸入您使用 {{email}} 註冊時設定的密碼。",
+    "passwordButton": "驗證電子郵件",
+    "wrongPassword": "這不是註冊時設定的密碼。請檢查後重試，或者不使用密碼驗證您的電子郵件。",
+    "withoutPasswordDescription": "不知道密碼？您可以不使用密碼驗證電子郵件。註冊時設定的密碼隨後將失效，知道該密碼的其他人也無法再使用它。",
+    "withoutPasswordButton": "不使用密碼驗證",
+    "passwordRemovedDescription": "註冊時設定的密碼已失效。",
+    "choosePasswordButton": "設定新密碼",
+    "signInNeededTitle": "請登入以變更您的電子郵件地址",
+    "signInNeededDescription": "此連結會將一個 OneUptime 帳戶的電子郵件地址變更為 {{email}}。如果該帳戶是您的，請在此瀏覽器中使用其目前的電子郵件地址登入，然後再次開啟此連結。",
+    "signInNeededNotYours": "如果這不是您要求的，可以關閉此頁面。沒有任何變更。"
   },
   "resendVerificationEmail": {
     "button": "重新寄送驗證郵件",

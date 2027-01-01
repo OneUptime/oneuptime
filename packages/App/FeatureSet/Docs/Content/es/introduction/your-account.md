@@ -42,7 +42,7 @@ Haz clic en tu foto, arriba a la derecha, y elige **Perfil de usuario**. La pág
 
 Haz clic en **Editar Usuario** y cambia lo que necesites:
 
-- **Correo electrónico**: la dirección con la que inicias sesión. Si la cambias, OneUptime envía un enlace a la nueva dirección, y tu dirección cambia cuando lo abres. Hasta entonces inicias sesión con la actual, y **Cancelar cambio** detiene el cambio. La dirección propia de un administrador principal cambia de inmediato. Si el enlace caduca, **Volver a enviar el enlace** envía uno nuevo. Cada vez que cambia tu dirección, OneUptime envía un correo a la dirección que tenías.
+- **Correo electrónico**: la dirección con la que inicias sesión. Si la cambias, OneUptime envía un enlace a la nueva dirección, y tu dirección cambia cuando lo abres en un navegador en el que tienes la sesión iniciada. Hasta entonces inicias sesión con la actual, y **Cancelar cambio** detiene el cambio. La dirección propia de un administrador principal cambia de inmediato. Si el enlace caduca, **Volver a enviar el enlace** envía uno nuevo. Cada vez que cambia tu dirección, OneUptime envía un correo a la dirección que tenías.
 - **Nombre completo**: el nombre que tu equipo ve en todo OneUptime.
 - **Zona horaria**: la zona horaria en la que el panel muestra y lee las horas, y la de las horas de las notificaciones que se te envían.
 - **Formato de hora**: **12 horas** (5:14 PM) o **24 horas** (17:14), para todas las horas que muestra el panel, también en sus gráficos, y para las horas de las notificaciones que se te envían. **Automático (según tu navegador)**, el valor predeterminado, sigue a tu navegador en el panel, y las notificaciones usan entonces 12 horas, salvo dos que siempre han escrito sus horas en 24 horas: el recordatorio de un turno de guardia y el aviso de un paso de un caso de seguridad que dejó de sostenerse.
@@ -81,7 +81,7 @@ Una contraseña nueva cierra la sesión de tu cuenta en todos los dispositivos, 
 
 Todas las páginas que definen una contraseña piden lo mismo: el registro, el enlace de restablecimiento de **¿Olvidó su contraseña?**, esta página y **Definir contraseña** de un administrador del servidor. Una contraseña que definiste antes de esta regla sigue funcionando hasta que la cambies.
 
-Hasta que se confirma la dirección de una cuenta nueva, nadie puede iniciar sesión con su contraseña. Si antes inicias sesión de otra forma, por ejemplo con Google, Microsoft, SSO o un enlace de inicio de sesión, eso confirma tu dirección y elimina la contraseña, porque podría haberla elegido otra persona. OneUptime te avisa por correo electrónico cuando ocurre, y con **¿Olvidó su contraseña?** defines una nueva.
+Hasta que se confirma la dirección de una cuenta nueva, nadie puede iniciar sesión con su contraseña. En el navegador en el que te registraste, el enlace que OneUptime te envía por correo la confirma de inmediato. En cualquier otro navegador, la página pide la contraseña que elegiste: introdúcela o haz clic en **Verificar sin contraseña**, que la elimina. Si antes inicias sesión de otra forma, por ejemplo con Google, Microsoft, SSO o un enlace de inicio de sesión, eso confirma tu dirección y también elimina la contraseña, porque podría haberla elegido otra persona. OneUptime te avisa por correo electrónico cuando ocurre, y con **¿Olvidó su contraseña?** defines una nueva.
 
 ### Añadir una llave de acceso
 
@@ -224,7 +224,7 @@ Esa dirección ya tiene una cuenta de OneUptime, así que el registro no creó n
 :::
 
 :::details Mi dirección de correo electrónico no ha cambiado
-Tu dirección cambia solo cuando abres el enlace que OneUptime envió a la nueva dirección. El enlace funciona durante 24 horas: cuando caduca, tu perfil lo indica, y **Volver a enviar el enlace** envía uno nuevo. Si otra cuenta ya usa esa dirección, el correo enviado allí lo dice, y tu dirección se queda como está.
+Tu dirección cambia solo cuando abres el enlace que OneUptime envió a la nueva dirección, y solo en un navegador en el que tienes la sesión iniciada en tu cuenta. El enlace funciona durante 24 horas: cuando caduca, tu perfil lo indica, y **Volver a enviar el enlace** envía uno nuevo. Si otra cuenta ya usa esa dirección, el correo enviado allí lo dice, y tu dirección se queda como está.
 :::
 
 :::details Recibí un correo que dice que se cambió mi dirección de correo electrónico

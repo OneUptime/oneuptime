@@ -289,7 +289,18 @@
     "continueToSignIn": "Weiter zur Anmeldung",
     "linkInvalidTitle": "Dieser Bestätigungslink ist nicht mehr gültig",
     "requestNewLinkDescription": "Wenn Ihr Link abgelaufen ist oder nicht mehr funktioniert, können wir Ihnen per E-Mail einen neuen senden.",
-    "tryAgain": "Erneut versuchen"
+    "tryAgain": "Erneut versuchen",
+    "passwordTitle": "Bestätigen Sie Ihre E-Mail-Adresse",
+    "passwordDescription": "Geben Sie das Passwort ein, das Sie bei der Registrierung mit {{email}} gewählt haben.",
+    "passwordButton": "E-Mail-Adresse bestätigen",
+    "wrongPassword": "Das ist nicht das Passwort, das bei der Registrierung gewählt wurde. Prüfen Sie es und versuchen Sie es erneut, oder bestätigen Sie Ihre E-Mail-Adresse ohne das Passwort.",
+    "withoutPasswordDescription": "Sie kennen das Passwort nicht? Sie können Ihre E-Mail-Adresse auch ohne es bestätigen. Das bei der Registrierung gewählte Passwort funktioniert dann nicht mehr, auch nicht für andere, die es kennen.",
+    "withoutPasswordButton": "Ohne Passwort bestätigen",
+    "passwordRemovedDescription": "Das bei der Registrierung gewählte Passwort funktioniert nicht mehr.",
+    "choosePasswordButton": "Neues Passwort wählen",
+    "signInNeededTitle": "Melden Sie sich an, um Ihre E-Mail-Adresse zu ändern",
+    "signInNeededDescription": "Dieser Link ändert die E-Mail-Adresse eines OneUptime-Kontos in {{email}}. Wenn das Konto Ihnen gehört, melden Sie sich in diesem Browser mit seiner aktuellen E-Mail-Adresse an und öffnen Sie den Link dann erneut.",
+    "signInNeededNotYours": "Wenn Sie das nicht angefordert haben, können Sie diese Seite schließen. Es wurde nichts geändert."
   },
   "resendVerificationEmail": {
     "button": "Bestätigungs-E-Mail erneut senden",

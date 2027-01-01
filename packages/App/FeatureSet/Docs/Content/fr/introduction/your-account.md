@@ -42,7 +42,7 @@ Cliquez sur votre photo en haut à droite et choisissez **Profil utilisateur**. 
 
 Cliquez sur **Modifier : Utilisateur** et changez ce dont vous avez besoin :
 
-- **E-mail** : l'adresse avec laquelle vous vous connectez. Si vous la changez, OneUptime envoie un lien à la nouvelle adresse, et votre adresse change dès que vous l'ouvrez. D'ici là, vous vous connectez avec l'adresse actuelle, et **Annuler la modification** arrête la modification. L'adresse d'un administrateur principal change aussitôt. Si le lien expire, **Renvoyer le lien** en envoie un nouveau. Chaque fois que votre adresse change, OneUptime écrit à l'adresse que vous aviez.
+- **E-mail** : l'adresse avec laquelle vous vous connectez. Si vous la changez, OneUptime envoie un lien à la nouvelle adresse, et votre adresse change dès que vous l'ouvrez dans un navigateur où vous êtes connecté. D'ici là, vous vous connectez avec l'adresse actuelle, et **Annuler la modification** arrête la modification. L'adresse d'un administrateur principal change aussitôt. Si le lien expire, **Renvoyer le lien** en envoie un nouveau. Chaque fois que votre adresse change, OneUptime écrit à l'adresse que vous aviez.
 - **Nom complet** : le nom que votre équipe voit partout dans OneUptime.
 - **Fuseau horaire** : le fuseau dans lequel le tableau de bord affiche et lit les heures, et celui des heures indiquées dans les notifications qui vous sont envoyées.
 - **Format de l'heure** : **12 heures** (5:14 PM) ou **24 heures** (17:14), pour toutes les heures que le tableau de bord affiche, graphiques compris, et pour les heures des notifications qui vous sont envoyées. **Automatique (selon votre navigateur)**, le réglage par défaut, suit votre navigateur dans le tableau de bord, et les notifications sont alors au format 12 heures, sauf les deux qui ont toujours écrit leurs heures au format 24 heures : le rappel d'une permanence d'astreinte, et la notification d'une étape d'un dossier de sécurité qui ne tient plus.
@@ -81,7 +81,7 @@ Un nouveau mot de passe déconnecte tous les appareils de votre compte, et tout 
 
 Toutes les pages qui définissent un mot de passe demandent la même chose : l'inscription, le lien de réinitialisation de **Mot de passe oublié ?**, cette page et **Définir le mot de passe** d'un administrateur du serveur. Un mot de passe défini avant cette règle continue de fonctionner jusqu'à ce que vous le changiez.
 
-Tant que l'adresse d'un nouveau compte n'est pas confirmée, personne ne peut se connecter avec son mot de passe. Si vous vous connectez d'abord autrement, par exemple avec Google, Microsoft, le SSO ou un lien de connexion, cela confirme votre adresse et supprime le mot de passe, car quelqu'un d'autre a pu le choisir. OneUptime vous envoie alors un e-mail, et **Mot de passe oublié ?** permet d'en définir un nouveau.
+Tant que l'adresse d'un nouveau compte n'est pas confirmée, personne ne peut se connecter avec son mot de passe. Dans le navigateur où vous vous êtes inscrit, le lien que OneUptime vous envoie par e-mail la confirme aussitôt. Dans tout autre navigateur, la page demande le mot de passe que vous avez choisi : saisissez-le, ou cliquez sur **Vérifier sans mot de passe**, qui le supprime. Si vous vous connectez d'abord autrement, par exemple avec Google, Microsoft, le SSO ou un lien de connexion, cela confirme votre adresse et supprime aussi le mot de passe, car quelqu'un d'autre a pu le choisir. OneUptime vous envoie alors un e-mail, et **Mot de passe oublié ?** permet d'en définir un nouveau.
 
 ### Ajouter une clé d'accès
 
@@ -224,7 +224,7 @@ Cette adresse a déjà un compte OneUptime, donc l'inscription n'a rien créé n
 :::
 
 :::details Mon adresse e-mail n'a pas changé
-Votre adresse ne change qu'une fois ouvert le lien envoyé par OneUptime à la nouvelle adresse. Le lien fonctionne pendant 24 heures. Une fois qu'il a expiré, votre profil l'indique, et **Renvoyer le lien** en envoie un nouveau. Si un autre compte utilise déjà cette adresse, l'e-mail envoyé à celle-ci le dit, et votre adresse reste telle quelle.
+Votre adresse ne change qu'une fois ouvert le lien envoyé par OneUptime à la nouvelle adresse, et seulement dans un navigateur où vous êtes connecté à votre compte. Le lien fonctionne pendant 24 heures. Une fois qu'il a expiré, votre profil l'indique, et **Renvoyer le lien** en envoie un nouveau. Si un autre compte utilise déjà cette adresse, l'e-mail envoyé à celle-ci le dit, et votre adresse reste telle quelle.
 :::
 
 :::details J'ai reçu un e-mail indiquant que mon adresse e-mail a été modifiée

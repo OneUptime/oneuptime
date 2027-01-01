@@ -7,6 +7,17 @@ use tokio::sync::oneshot;
 /// A sign-in that goes on. It is through once this is dropped, however it ended.
 type SignInUnderWay = oneshot::Sender<()>;
 
+/// Whether the password of `user`'s account may be somebody else's: it was chosen while the
+/// address waited to be confirmed, and nobody ever signed in with it. Anyone can sign up with
+/// another person's address.
+pub(super) async fn may_have_a_strangers_password(
+    store: &dyn IdentityStore,
+    user: &UserRecord,
+) -> Result<bool, AuthError> {
+    let is_waiting = user.has_chosen_password() && !user.is_email_verified;
+    Ok(is_waiting && !store.has_been_signed_in_to(&user.id).await?)
+}
+
 /// Confirms the address of `user`'s account where it still waits for that. Whoever signs in has
 /// just proved that the address is theirs: a provider vouches for it, or a link emailed to it was
 /// opened.
@@ -41,8 +52,7 @@ pub(super) async fn confirm_address_in(
         return Ok(false);
     }
     let read = user.clone();
-    let has_chosen_password = !user.password_hash.is_empty() && !user.is_password_generated;
-    let loses_password = has_chosen_password && !store.has_been_signed_in_to(&user.id).await?;
+    let loses_password = may_have_a_strangers_password(store, user).await?;
     if loses_password {
         // One nobody knows, as an account a provider makes has.
         let salt = PasswordHash::generate_salt();

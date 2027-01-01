@@ -42,7 +42,7 @@ Klik rechtsboven op uw foto en kies **Gebruikersprofiel**. De pagina **Overzicht
 
 Klik op **Gebruiker bewerken** en wijzig wat u nodig hebt:
 
-- **E-mail**: het adres waarmee u inlogt. Als u het wijzigt, stuurt OneUptime een link naar het nieuwe adres, en uw adres verandert zodra u die opent. Tot die tijd logt u in met het huidige adres, en **Wijziging annuleren** stopt de wijziging. Het eigen adres van een hoofdbeheerder verandert meteen. Verloopt de link, dan stuurt **Link opnieuw versturen** een nieuwe. Telkens wanneer uw adres verandert, stuurt OneUptime een e-mail naar het adres dat u had.
+- **E-mail**: het adres waarmee u inlogt. Als u het wijzigt, stuurt OneUptime een link naar het nieuwe adres, en uw adres verandert zodra u die opent in een browser waarin u bent ingelogd. Tot die tijd logt u in met het huidige adres, en **Wijziging annuleren** stopt de wijziging. Het eigen adres van een hoofdbeheerder verandert meteen. Verloopt de link, dan stuurt **Link opnieuw versturen** een nieuwe. Telkens wanneer uw adres verandert, stuurt OneUptime een e-mail naar het adres dat u had.
 - **Volledige naam**: de naam die uw team overal in OneUptime ziet.
 - **Tijdzone**: de tijdzone waarin het dashboard tijden toont en leest, en die van de tijden in meldingen aan u.
 - **Tijdnotatie**: **12 uur** (5:14 PM) of **24 uur** (17:14), voor elke tijd die het dashboard toont, ook in de grafieken, en voor de tijden in meldingen aan u. **Automatisch (van uw browser)**, de standaard, volgt in het dashboard uw browser, en meldingen gebruiken dan 12 uur, behalve de twee die hun tijden altijd al in de 24-uursnotatie schreven: de herinnering voor een oproepdienst en de melding over een stap van een beveiligingszaak die geen stand meer houdt.
@@ -81,7 +81,7 @@ Een nieuw wachtwoord meldt elk apparaat af bij uw account, en elke al verzonden 
 
 Elke pagina waar u een wachtwoord instelt, vraagt hetzelfde: aanmelden, de resetlink van **Wachtwoord vergeten?**, deze pagina en **Wachtwoord instellen** van een serverbeheerder. Een wachtwoord dat u vóór deze regel hebt ingesteld, blijft werken tot u het wijzigt.
 
-Zolang het adres van een nieuw account niet is bevestigd, kan niemand met het wachtwoord ervan inloggen. Logt u eerst op een andere manier in, bijvoorbeeld met Google, Microsoft, SSO of een inloglink, dan bevestigt dat uw adres en wordt het wachtwoord verwijderd, omdat iemand anders het kan hebben gekozen. OneUptime stuurt u dan een e-mail, en met **Wachtwoord vergeten?** stelt u een nieuw wachtwoord in.
+Zolang het adres van een nieuw account niet is bevestigd, kan niemand met het wachtwoord ervan inloggen. In de browser waarin u zich hebt geregistreerd, bevestigt de link die OneUptime u mailt het meteen. In elke andere browser vraagt de pagina om het wachtwoord dat u hebt gekozen: voer het in, of klik op **Bevestigen zonder wachtwoord**, waarmee het wordt verwijderd. Logt u eerst op een andere manier in, bijvoorbeeld met Google, Microsoft, SSO of een inloglink, dan bevestigt dat uw adres en wordt ook het wachtwoord verwijderd, omdat iemand anders het kan hebben gekozen. OneUptime stuurt u dan een e-mail, en met **Wachtwoord vergeten?** stelt u een nieuw wachtwoord in.
 
 ### Een passkey toevoegen
 
@@ -224,7 +224,7 @@ Dat adres heeft al een OneUptime-account, dus het registreren heeft niets aangem
 :::
 
 :::details Mijn e-mailadres is niet gewijzigd
-Uw adres verandert pas zodra u de link opent die OneUptime naar het nieuwe adres stuurde. De link werkt 24 uur: is hij verlopen, dan staat dat in uw profiel, en **Link opnieuw versturen** stuurt een nieuwe. Gebruikt een ander account dat adres al, dan staat dat in de e-mail die daarheen ging, en blijft uw adres zoals het is.
+Uw adres verandert pas zodra u de link opent die OneUptime naar het nieuwe adres stuurde, en alleen in een browser waarin u bij uw account bent ingelogd. De link werkt 24 uur: is hij verlopen, dan staat dat in uw profiel, en **Link opnieuw versturen** stuurt een nieuwe. Gebruikt een ander account dat adres al, dan staat dat in de e-mail die daarheen ging, en blijft uw adres zoals het is.
 :::
 
 :::details Ik kreeg een e-mail dat mijn e-mailadres is gewijzigd

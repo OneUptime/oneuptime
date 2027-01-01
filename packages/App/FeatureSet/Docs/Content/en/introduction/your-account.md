@@ -42,7 +42,7 @@ Click your picture at the top right and choose **User Profile**. The **Overview*
 
 Click **Edit User** and change what you need:
 
-- **Email**: the address you sign in with. If you change it, OneUptime emails a link to the new address, and your address changes once you open it. Until then you sign in with your current one, and **Cancel Change** stops the change. A master admin's own address changes at once. If the link expires, **Send Link Again** sends a new one. Whenever your address changes, OneUptime emails the address you had.
+- **Email**: the address you sign in with. If you change it, OneUptime emails a link to the new address, and your address changes once you open it in a browser where you are signed in. Until then you sign in with your current one, and **Cancel Change** stops the change. A master admin's own address changes at once. If the link expires, **Send Link Again** sends a new one. Whenever your address changes, OneUptime emails the address you had.
 - **Full Name**: the name your team sees across OneUptime.
 - **Timezone**: the time zone the dashboard shows and reads times in, and the one used for the times in notifications sent to you.
 - **Time Format**: **12-hour** (5:14 PM) or **24-hour** (17:14), for every time the dashboard shows, its charts included, and for the times in notifications sent to you. **Automatic (from your browser)**, the default, follows your browser in the dashboard, and notifications are then 12-hour, but for the two that always wrote their times on a 24-hour clock: an on-call shift's reminder, and a security case's step that stopped holding.
@@ -81,7 +81,7 @@ A new password signs every device out of your account, and any password reset li
 
 Every page that sets a password asks the same: signing up, the reset link from **Forgot password?**, this page, and a server admin's **Set Password**. A password you set before this rule keeps working until you change it.
 
-Until the address of a new account is confirmed, nobody can sign in with its password. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one.
+Until the address of a new account is confirmed, nobody can sign in with its password. In the browser you signed up in, the link OneUptime emails you confirms it at once. In any other browser, the page asks for the password you chose: enter it, or click **Verify Without Password**, which removes it. If you sign in another way first, such as with Google, Microsoft, SSO or a sign-in link, that confirms your address and removes the password too, because somebody else could have chosen it. OneUptime emails you when it does, and **Forgot password?** sets a new one.
 
 ### Add a passkey
 
@@ -224,7 +224,7 @@ That address already has a OneUptime account, so signing up created and changed 
 :::
 
 :::details My email address has not changed
-Your address changes only once you open the link OneUptime sent to the new address. The link works for 24 hours: once it has expired, your profile says so, and **Send Link Again** sends a new one. If another account already uses that address, the email sent there says so, and your address stays as it is.
+Your address changes only once you open the link OneUptime sent to the new address, and only in a browser where you are signed in to your account. The link works for 24 hours: once it has expired, your profile says so, and **Send Link Again** sends a new one. If another account already uses that address, the email sent there says so, and your address stays as it is.
 :::
 
 :::details I got an email saying my email address was changed

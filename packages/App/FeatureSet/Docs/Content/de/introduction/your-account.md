@@ -42,7 +42,7 @@ Klicken Sie oben rechts auf Ihr Bild und wählen Sie **Benutzerprofil**. Die Sei
 
 Klicken Sie auf **Benutzer bearbeiten** und ändern Sie, was Sie brauchen:
 
-- **E-Mail**: die Adresse, mit der Sie sich anmelden. Wenn Sie sie ändern, sendet OneUptime einen Link an die neue Adresse, und Ihre Adresse ändert sich, sobald Sie ihn öffnen. Bis dahin melden Sie sich mit der bisherigen an, und **Änderung abbrechen** beendet die Änderung. Die eigene Adresse eines Master-Admins ändert sich sofort. Läuft der Link ab, sendet **Link erneut senden** einen neuen. Sobald sich Ihre Adresse ändert, sendet OneUptime eine E-Mail an die bisherige Adresse.
+- **E-Mail**: die Adresse, mit der Sie sich anmelden. Wenn Sie sie ändern, sendet OneUptime einen Link an die neue Adresse, und Ihre Adresse ändert sich, sobald Sie ihn in einem Browser öffnen, in dem Sie angemeldet sind. Bis dahin melden Sie sich mit der bisherigen an, und **Änderung abbrechen** beendet die Änderung. Die eigene Adresse eines Master-Admins ändert sich sofort. Läuft der Link ab, sendet **Link erneut senden** einen neuen. Sobald sich Ihre Adresse ändert, sendet OneUptime eine E-Mail an die bisherige Adresse.
 - **Vollständiger Name**: der Name, den Ihr Team überall in OneUptime sieht.
 - **Zeitzone**: die Zeitzone, in der das Dashboard Zeiten anzeigt und liest, und die für die Zeiten in Benachrichtigungen an Sie verwendet wird.
 - **Zeitformat**: **12 Stunden** (5:14 PM) oder **24 Stunden** (17:14), für jede Zeit, die das Dashboard anzeigt, auch in seinen Diagrammen, und für die Zeiten in Benachrichtigungen an Sie. **Automatisch (aus Ihrem Browser)**, die Voreinstellung, folgt im Dashboard Ihrem Browser, und Benachrichtigungen verwenden dann das 12-Stunden-Format, außer den beiden, die ihre Zeiten schon immer im 24-Stunden-Format geschrieben haben: der Erinnerung an eine Bereitschaftsschicht und der Benachrichtigung, dass ein Schritt eines Sicherheitsfalls nicht mehr hält.
@@ -81,7 +81,7 @@ Ein neues Passwort meldet jedes Gerät von Ihrem Konto ab, und jeder bereits ges
 
 Jede Seite, auf der ein Passwort festgelegt wird, verlangt dasselbe: die Registrierung, der Link zum Zurücksetzen über **Passwort vergessen?**, diese Seite und **Passwort festlegen** eines Serveradministrators. Ein Passwort, das Sie vor dieser Regel festgelegt haben, funktioniert weiter, bis Sie es ändern.
 
-Solange die Adresse eines neuen Kontos nicht bestätigt ist, kann sich niemand mit seinem Passwort anmelden. Melden Sie sich zuerst auf einem anderen Weg an, etwa mit Google, Microsoft, SSO oder einem Anmeldelink, bestätigt das Ihre Adresse und entfernt das Passwort, denn jemand anderes könnte es gewählt haben. OneUptime schreibt Ihnen dann eine E-Mail, und über **Passwort vergessen?** legen Sie ein neues fest.
+Solange die Adresse eines neuen Kontos nicht bestätigt ist, kann sich niemand mit seinem Passwort anmelden. In dem Browser, in dem Sie sich registriert haben, bestätigt der Link in der E-Mail von OneUptime sie sofort. In jedem anderen Browser fragt die Seite nach dem Passwort, das Sie gewählt haben: Geben Sie es ein, oder klicken Sie auf **Ohne Passwort bestätigen**, dann wird es entfernt. Melden Sie sich zuerst auf einem anderen Weg an, etwa mit Google, Microsoft, SSO oder einem Anmeldelink, bestätigt das Ihre Adresse und entfernt das Passwort ebenfalls, denn jemand anderes könnte es gewählt haben. OneUptime schreibt Ihnen dann eine E-Mail, und über **Passwort vergessen?** legen Sie ein neues fest.
 
 ### Einen Passkey hinzufügen
 
@@ -224,7 +224,7 @@ Diese Adresse hat bereits ein OneUptime-Konto, daher hat die Registrierung nicht
 :::
 
 :::details Meine E-Mail-Adresse hat sich nicht geändert
-Ihre Adresse ändert sich erst, wenn Sie den Link öffnen, den OneUptime an die neue Adresse gesendet hat. Der Link funktioniert 24 Stunden lang: Ist er abgelaufen, zeigt Ihr Profil das an, und **Link erneut senden** sendet einen neuen. Nutzt bereits ein anderes Konto diese Adresse, steht das in der E-Mail dorthin, und Ihre Adresse bleibt, wie sie ist.
+Ihre Adresse ändert sich erst, wenn Sie den Link öffnen, den OneUptime an die neue Adresse gesendet hat, und nur in einem Browser, in dem Sie bei Ihrem Konto angemeldet sind. Der Link funktioniert 24 Stunden lang: Ist er abgelaufen, zeigt Ihr Profil das an, und **Link erneut senden** sendet einen neuen. Nutzt bereits ein anderes Konto diese Adresse, steht das in der E-Mail dorthin, und Ihre Adresse bleibt, wie sie ist.
 :::
 
 :::details Ich habe eine E-Mail erhalten, dass meine E-Mail-Adresse geändert wurde

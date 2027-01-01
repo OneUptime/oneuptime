@@ -31,6 +31,7 @@ use account::*;
 use helpers::*;
 use oidc::*;
 use private_users::*;
+use proved_address::{confirm_address_in, may_have_a_strangers_password};
 use saml::*;
 use sessions::*;
 use social::*;
@@ -42,10 +43,11 @@ use crate::account_links::{
     INCOMPLETE_VERIFICATION_LINK_MESSAGE, MAGIC_LINK_EXPIRY_MINUTES, MAGIC_LINK_INVALID_MESSAGE,
     MAGIC_LINK_TURNED_OFF_MESSAGE, REGISTRATION_LINK_EXPIRY_DAYS, RESET_LINK_EXPIRED_MESSAGE,
     RESET_LINK_INVALID_MESSAGE, RESET_PASSWORD_LINK_EXPIRY_DAYS, SET_PASSWORD_LINK_EXPIRY_DAYS,
-    STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE, STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE,
-    STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE, UNVERIFIED_SIGN_IN_MESSAGE,
-    VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE, VERIFICATION_LINK_EXPIRED_MESSAGE,
-    VERIFICATION_LINK_INVALID_MESSAGE, VERIFY_EMAIL_LINK_EXPIRY_DAYS,
+    SIGN_UP_PASSWORD_WRONG_MESSAGE, STATUS_PAGE_MAGIC_LINK_NOT_AVAILABLE_MESSAGE,
+    STATUS_PAGE_MAGIC_LINK_SSO_REQUIRED_MESSAGE, STATUS_PAGE_MAGIC_LINK_TURNED_OFF_MESSAGE,
+    UNVERIFIED_SIGN_IN_MESSAGE, VERIFICATION_EMAIL_RESEND_INVALID_MESSAGE,
+    VERIFICATION_LINK_EXPIRED_MESSAGE, VERIFICATION_LINK_INVALID_MESSAGE,
+    VERIFY_EMAIL_LINK_EXPIRY_DAYS,
 };
 use crate::account_mail::{
     mask_email_address, AccountMail, AccountMailKind, AccountMailer, AccountSecurityEvent,
@@ -68,7 +70,7 @@ use crate::crypto_tokens::{
     generate_backup_codes, generate_opaque_token, generate_totp_secret, hash_backup_code,
     parse_cookie_header, totp_otp_url, BuiltCookie, CredentialGuard,
     DashboardPrivateUserSessionClaims, DecodeOptions, FormPrivateUserSessionClaims, JsonWebToken,
-    JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims,
+    JsonWebTokenPurpose, MasterAdminTwoFactorRequirement, PasswordHash, ResellerClaims, SameSite,
     SessionSignOutClaims, SsoSignInClaims, StatusPageSessionClaims, StatusPageSignOutClaims,
     TwoFactorRequirementAccount, UserSessionClaims, UserSessionCookieInput,
     DEFAULT_ACCESS_TOKEN_LIFETIME_SECONDS, SIGN_IN_AUTHENTICATOR_APP_NAME,
@@ -174,8 +176,8 @@ use ou_runtime::app_metrics::access::{count_auth_attempt, AuthMethod};
 use ou_security::disposable_email::{domain_of, DISPOSABLE_EMAIL_SIGN_IN_TITLE};
 use ou_security::email_domain_blocklist;
 use ou_security::{
-    build_rate_limit_response, ip_allowlist_allows, CaptchaVerifier, IdentityRateLimitBucket,
-    SameOriginRequest,
+    build_rate_limit_response, ip_allowlist_allows, CaptchaVerifier, ClientIp,
+    IdentityRateLimitBucket, SameOriginRequest,
 };
 use ou_wire::pagination::{DEFAULT_LIMIT, LIMIT_PER_PROJECT};
 use serde::{Deserialize, Serialize};
@@ -1054,7 +1056,6 @@ fn user_webauthn_routes() -> Router<Arc<IdentityAppState>> {
 
 #[cfg(test)]
 mod tests {
-    use super::proved_address::confirm_address_in;
     use super::*;
 
     /// Two sign-ins that both found one live link: only the first to spend

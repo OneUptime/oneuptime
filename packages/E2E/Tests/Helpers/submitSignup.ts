@@ -190,6 +190,9 @@ const submitSignup: SubmitSignupFunction = async (data: {
     );
   }
 
+  // The link alone is enough in the browser that signed up: nobody is asked for the password.
+  await expect(page.getByTestId("verify-email-success")).toBeVisible();
+
   await page.goto(
     URL.fromString(BASE_URL.toString()).addRoute("/accounts/login").toString(),
   );

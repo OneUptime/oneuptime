@@ -289,7 +289,18 @@
     "continueToSignIn": "继续登录",
     "linkInvalidTitle": "此验证链接已失效",
     "requestNewLinkDescription": "如果您的链接已过期或无法使用，我们可以通过电子邮件向您发送新的链接。",
-    "tryAgain": "重试"
+    "tryAgain": "重试",
+    "passwordTitle": "验证您的电子邮件",
+    "passwordDescription": "请输入您使用 {{email}} 注册时设置的密码。",
+    "passwordButton": "验证电子邮件",
+    "wrongPassword": "这不是注册时设置的密码。请检查后重试，或者不使用密码验证您的电子邮件。",
+    "withoutPasswordDescription": "不知道密码？您可以不使用密码验证电子邮件。注册时设置的密码随后将失效，知道该密码的其他人也无法再使用它。",
+    "withoutPasswordButton": "不使用密码验证",
+    "passwordRemovedDescription": "注册时设置的密码已失效。",
+    "choosePasswordButton": "设置新密码",
+    "signInNeededTitle": "请登录以更改您的电子邮件地址",
+    "signInNeededDescription": "此链接会将一个 OneUptime 帐户的电子邮件地址更改为 {{email}}。如果该帐户是您的，请在此浏览器中使用其当前的电子邮件地址登录，然后再次打开此链接。",
+    "signInNeededNotYours": "如果这不是您请求的，可以关闭此页面。没有任何更改。"
   },
   "resendVerificationEmail": {
     "button": "重新发送验证邮件",
