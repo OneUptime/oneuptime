@@ -3,7 +3,11 @@ import {
   requestPasskeyEnrolment,
   verifySecurityKeyEnrolment,
 } from "../api/auth";
-import { getServerUrl } from "../storage/serverUrl";
+import {
+  getServerUrl,
+  isConnectedTo,
+  SERVER_CHANGED_MESSAGE,
+} from "../storage/serverUrl";
 import { openAppAuthSession, PasskeyAuthSessionOutcome } from "./authSession";
 import {
   createPasskeyEnrolmentRequest,
@@ -51,8 +55,10 @@ export async function enrolPasskey(
     password: data.password,
   });
 
+  const serverUrl: string = await getServerUrl();
+
   const request: PasskeyEnrolmentRequest = await createPasskeyEnrolmentRequest(
-    await getServerUrl(),
+    serverUrl,
     handOffId,
   );
 
@@ -84,6 +90,14 @@ export async function enrolPasskey(
 
   if (callback.status !== "success") {
     return { status: callback.status };
+  }
+
+  /*
+   * The password is for the server it was typed for: the app can have been
+   * connected to another one while the browser was open.
+   */
+  if (!(await isConnectedTo(serverUrl))) {
+    throw new Error(SERVER_CHANGED_MESSAGE);
   }
 
   onProgress("verifying");

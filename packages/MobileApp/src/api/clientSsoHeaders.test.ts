@@ -43,6 +43,8 @@ import { describe, expect, test, beforeEach } from "@jest/globals";
  * and Android - so every test is expected to hold under both Jest projects.
  */
 
+const SERVER_URL: string = "https://test.oneuptime.local";
+
 const SSO_TOKENS_HEADER: string = "x-sso-tokens";
 const GLOBAL_SSO_TOKEN_HEADER: string = "x-global-sso-token";
 
@@ -282,7 +284,15 @@ beforeEach(async () => {
   await AsyncStorage.clear();
   await clearAllSsoTokens();
   await clearTokens();
-  await setServerUrl("https://test.oneuptime.local");
+  await setServerUrl(SERVER_URL);
+
+  // Single sign-on proves something about a session: they go out with one.
+  await storeTokens({
+    accessToken: "access-token",
+    refreshToken: "refresh-token",
+    refreshTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+    serverUrl: SERVER_URL,
+  });
 });
 
 describe("x-global-sso-token", () => {
@@ -489,6 +499,7 @@ describe("the SSO headers sit alongside the normal auth headers", () => {
       accessToken: "access-token-value",
       refreshToken: "refresh-token-value",
       refreshTokenExpiresAt: new Date(Date.now() + 86400000).toISOString(),
+      serverUrl: SERVER_URL,
     });
     await storeGlobalSsoToken(globalToken());
     await storeSsoToken(PROJECT_A, projectToken(PROJECT_A));
@@ -640,6 +651,18 @@ describe("every request carries them, not just the first", () => {
     await clearAllSsoTokens();
     await get();
 
+    expect(headerOf(lastRequest(), GLOBAL_SSO_TOKEN_HEADER)).toBeUndefined();
+    expect(headerOf(lastRequest(), SSO_TOKENS_HEADER)).toBeUndefined();
+  });
+
+  test("they go out with the session they belong to, and not without one", async () => {
+    await storeGlobalSsoToken(globalToken());
+    await storeSsoToken(PROJECT_A, projectToken(PROJECT_A));
+    await clearTokens();
+
+    await get();
+
+    expect(headerOf(lastRequest(), "Authorization")).toBeUndefined();
     expect(headerOf(lastRequest(), GLOBAL_SSO_TOKEN_HEADER)).toBeUndefined();
     expect(headerOf(lastRequest(), SSO_TOKENS_HEADER)).toBeUndefined();
   });

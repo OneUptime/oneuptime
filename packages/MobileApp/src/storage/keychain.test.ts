@@ -4,6 +4,7 @@ import {
   clearTokens,
   clearTokensIfCurrent,
   getCachedAccessToken,
+  getCachedAccessTokenFor,
   getSignInRevision,
   getTokenRevision,
   getTokens,
@@ -40,6 +41,7 @@ const STORAGE_KEY: string = "com.oneuptime.oncall.tokens";
 const SERVER_URL_STORAGE_KEY: string = "oneuptime_server_url";
 
 const SELF_HOSTED_URL: string = "https://oneuptime.acme.internal";
+const CLOUD_URL: string = "https://oneuptime.com";
 
 /*
  * A factory rather than a shared constant so that a test which stores a session
@@ -51,6 +53,7 @@ function makeTokens(overrides: Partial<StoredTokens> = {}): StoredTokens {
     accessToken: "access-token",
     refreshToken: "refresh-token",
     refreshTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+    serverUrl: CLOUD_URL,
     ...overrides,
   };
 }
@@ -304,6 +307,134 @@ describe("the session and the server URL are kept apart", () => {
     await clearTokens();
 
     expect(await getServerUrl()).toBe(SELF_HOSTED_URL);
+  });
+});
+
+/*
+ * A SESSION SAYS WHICH SERVER ISSUED IT, and is handed out for that one.
+ *
+ * The address the app is connected to can change while a session is stored,
+ * so a request is signed by what the session says, never by the address.
+ */
+describe("getCachedAccessTokenFor: the token for the server that issued it", () => {
+  test.each([
+    ["the server itself", CLOUD_URL],
+    ["a path on it", `${CLOUD_URL}/api/incident/get-list`],
+    ["a path with a query", `${CLOUD_URL}/api/incident?limit=10`],
+    ["its name in capitals", "https://OneUptime.com/api/incident"],
+    ["its own port written out", "https://oneuptime.com:443/api/incident"],
+  ])("is given for %s", async (_: string, url: string) => {
+    await storeTokens(makeTokens());
+
+    expect(getCachedAccessTokenFor(url)).toBe("access-token");
+  });
+
+  test.each([
+    ["another server", "https://oneuptime.acme.internal/api/incident"],
+    ["a name that only begins the same", "https://oneuptime.com.example/api"],
+    ["a name that only ends the same", "https://not-oneuptime.com/api"],
+    [
+      "its name as what is signed in with",
+      "https://oneuptime.com@other.example",
+    ],
+    ["another port", "https://oneuptime.com:8443/api/incident"],
+    ["the same name without encryption", "http://oneuptime.com/api/incident"],
+    ["a path alone", "/api/incident"],
+    ["nothing", ""],
+  ])("is not given for %s", async (_: string, url: string) => {
+    await storeTokens(makeTokens());
+
+    expect(getCachedAccessTokenFor(url)).toBeNull();
+  });
+
+  test("a server served under a path is told from its neighbour", async () => {
+    await storeTokens(makeTokens({ serverUrl: "https://host.example/one" }));
+
+    expect(getCachedAccessTokenFor("https://host.example/one/api")).toBe(
+      "access-token",
+    );
+    expect(getCachedAccessTokenFor("https://host.example/two/api")).toBeNull();
+    expect(getCachedAccessTokenFor("https://host.example/one-two")).toBeNull();
+    expect(getCachedAccessTokenFor("https://host.example/api")).toBeNull();
+  });
+
+  test("nobody signed in: none, for any server", async () => {
+    expect(getCachedAccessTokenFor(CLOUD_URL)).toBeNull();
+
+    await storeTokens(makeTokens());
+    await clearTokens();
+
+    expect(getCachedAccessTokenFor(CLOUD_URL)).toBeNull();
+  });
+});
+
+describe("a session stored before it said which server issued it", () => {
+  // What an app that is updated finds, as the version before wrote it.
+  const BEFORE: Record<string, string> = {
+    accessToken: "access-token",
+    refreshToken: "refresh-token",
+    refreshTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+  };
+
+  beforeEach(async () => {
+    await setServerUrl(SELF_HOSTED_URL);
+    await SecureStore.setItemAsync(STORAGE_KEY, JSON.stringify(BEFORE));
+  });
+
+  test("is of the server the app is connected to, and is kept as such", async () => {
+    expect(await getTokens()).toEqual({
+      ...BEFORE,
+      serverUrl: SELF_HOSTED_URL,
+    });
+    expect(await persistedSession()).toEqual({
+      ...BEFORE,
+      serverUrl: SELF_HOSTED_URL,
+    });
+    expect(getCachedAccessTokenFor(SELF_HOSTED_URL)).toBe("access-token");
+  });
+
+  test("stays that server's when the app is connected to another", async () => {
+    await getTokens();
+    await setServerUrl(CLOUD_URL);
+
+    expect((await getTokens())?.serverUrl).toBe(SELF_HOSTED_URL);
+    expect(getCachedAccessTokenFor(CLOUD_URL)).toBeNull();
+  });
+
+  test("a renewal that began by reading it still stores what it brings back", async () => {
+    /*
+     * Else the first renewal after an update would be taken for one that a
+     * sign-out had outlived, and everybody would be signed out by it.
+     */
+    const revision: number = getTokenRevision();
+    await getTokens();
+
+    expect(
+      await storeRenewedTokens(
+        makeTokens({ accessToken: "renewed", serverUrl: SELF_HOSTED_URL }),
+        revision,
+      ),
+    ).toBe(true);
+    expect(getCachedAccessToken()).toBe("renewed");
+  });
+
+  test("a sign-in that lands meanwhile is not written over", async () => {
+    const newer: StoredTokens = makeTokens({ accessToken: "newer-sign-in" });
+    const reading: Promise<StoredTokens | null> = getTokens();
+    await storeTokens(newer);
+    await reading;
+
+    expect(await persistedSession()).toEqual(newer);
+    expect(getCachedAccessToken()).toBe("newer-sign-in");
+  });
+
+  test("a store that cannot be written leaves them signed in", async () => {
+    jest
+      .mocked(SecureStore.setItemAsync)
+      .mockRejectedValueOnce(new Error("storage failure"));
+
+    expect((await getTokens())?.accessToken).toBe("access-token");
+    expect(getCachedAccessTokenFor(SELF_HOSTED_URL)).toBe("access-token");
   });
 });
 

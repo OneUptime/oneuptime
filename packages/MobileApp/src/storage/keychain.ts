@@ -5,6 +5,7 @@ import {
   setSecureItem,
   type SecureItemKey,
 } from "./secureStore";
+import { getServerUrl, isOnServer } from "./serverUrl";
 
 const STORAGE_KEY: SecureItemKey = SECURE_ITEM_KEYS.TOKENS;
 
@@ -12,10 +13,18 @@ export interface StoredTokens {
   accessToken: string;
   refreshToken: string;
   refreshTokenExpiresAt: string;
+  /*
+   * The server that issued them, and the only one they are ever sent to.
+   * Not read off the app's address (./serverUrl) when they are used: that
+   * can be another server's by then.
+   */
+  serverUrl: string;
 }
 
-// In-memory cache for fast synchronous access
-let cachedAccessToken: string | null = null;
+// What fast synchronous access needs of them, in memory.
+type CachedSession = Pick<StoredTokens, "accessToken" | "serverUrl">;
+
+let cachedSession: CachedSession | null = null;
 
 // Counts every write of the tokens: a sign-in's, a renewal's and a sign-out's.
 let tokenRevision: number = 0;
@@ -39,7 +48,17 @@ function queueTokenMutation(operation: () => Promise<void>): Promise<void> {
 }
 
 export function getCachedAccessToken(): string | null {
-  return cachedAccessToken;
+  return cachedSession?.accessToken ?? null;
+}
+
+/*
+ * The access token a request to `url` is signed with: none when the address
+ * is not on the server that issued it.
+ */
+export function getCachedAccessTokenFor(url: string): string | null {
+  return cachedSession && isOnServer(url, cachedSession.serverUrl)
+    ? cachedSession.accessToken
+    : null;
 }
 
 /*
@@ -59,7 +78,10 @@ export function getSignInRevision(): number {
 // Writes the tokens; the count and the cache change before anything is awaited.
 function writeTokens(tokens: StoredTokens): Promise<void> {
   tokenRevision++;
-  cachedAccessToken = tokens.accessToken;
+  cachedSession = {
+    accessToken: tokens.accessToken,
+    serverUrl: tokens.serverUrl,
+  };
   return queueTokenMutation(async (): Promise<void> => {
     await setSecureItem(STORAGE_KEY, JSON.stringify(tokens));
   });
@@ -99,6 +121,31 @@ export async function storeRenewedTokens(
   return true;
 }
 
+/*
+ * Tokens without a server were stored by an earlier version of the app. They
+ * are taken to be of the one it is connected to, which that version sent
+ * them to as well. Written back at once, so that they stay that server's
+ * when the app is connected to another - unless something has written the
+ * tokens since `revision`. Not a write that counts (tokenRevision): a
+ * renewal that started from these tokens still stores what it brings back.
+ */
+async function nameTheirServer(
+  tokens: StoredTokens,
+  revision: number,
+): Promise<StoredTokens> {
+  const named: StoredTokens = { ...tokens, serverUrl: await getServerUrl() };
+
+  await queueTokenMutation(async (): Promise<void> => {
+    if (revision === tokenRevision) {
+      await setSecureItem(STORAGE_KEY, JSON.stringify(named));
+    }
+  }).catch((): void => {
+    // Good for this run of the app; the next read tries again.
+  });
+
+  return named;
+}
+
 export async function getTokens(): Promise<StoredTokens | null> {
   const readRevision: number = tokenRevision;
   await tokenMutations;
@@ -106,20 +153,26 @@ export async function getTokens(): Promise<StoredTokens | null> {
 
   if (!value) {
     if (readRevision === tokenRevision) {
-      cachedAccessToken = null;
+      cachedSession = null;
     }
     return null;
   }
 
   try {
-    const tokens: StoredTokens = JSON.parse(value);
+    const stored: StoredTokens = JSON.parse(value);
+    const tokens: StoredTokens = stored.serverUrl
+      ? stored
+      : await nameTheirServer(stored, readRevision);
     if (readRevision === tokenRevision) {
-      cachedAccessToken = tokens.accessToken;
+      cachedSession = {
+        accessToken: tokens.accessToken,
+        serverUrl: tokens.serverUrl,
+      };
     }
     return tokens;
   } catch {
     if (readRevision === tokenRevision) {
-      cachedAccessToken = null;
+      cachedSession = null;
     }
     return null;
   }
@@ -127,7 +180,7 @@ export async function getTokens(): Promise<StoredTokens | null> {
 
 export async function clearTokens(): Promise<void> {
   tokenRevision++;
-  cachedAccessToken = null;
+  cachedSession = null;
   await queueTokenMutation(async (): Promise<void> => {
     await deleteSecureItem(STORAGE_KEY);
   });
@@ -135,7 +188,7 @@ export async function clearTokens(): Promise<void> {
 
 /** Compare ownership and enqueue removal atomically before another login can write. */
 export async function clearTokensIfCurrent(accessToken: string): Promise<void> {
-  if (cachedAccessToken !== accessToken) {
+  if (getCachedAccessToken() !== accessToken) {
     return;
   }
   /*

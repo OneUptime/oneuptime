@@ -27,7 +27,12 @@ import {
   setServerPairingHandler,
   subscribeToDeepLinks,
 } from "./deepLinking";
-import { getServerUrl, setServerUrl } from "../storage/serverUrl";
+import { getTokens, type StoredTokens } from "../storage/keychain";
+import {
+  getServerUrl,
+  isSameServerUrl,
+  setServerUrl,
+} from "../storage/serverUrl";
 import { validateServerUrl } from "../api/auth";
 import {
   flushOfflineMutationQueue,
@@ -105,6 +110,7 @@ export default function RootNavigator({
     isLoading,
     needsServerUrl,
     setNeedsServerUrl,
+    cancelTwoFactor,
     logout,
   } = useAuth();
   const { activeProject } = useProject();
@@ -156,8 +162,56 @@ export default function RootNavigator({
     };
   }, [navigationRef]);
 
-  // Handle `oneuptime://connect?server=<url>` QR / server pairing links.
-  useEffect((): (() => void) => {
+  /*
+   * Handle `oneuptime://connect?server=<url>` QR / server pairing links.
+   *
+   * A session belongs to the server it was made on, so whoever is signed in
+   * is asked to sign out of it before the app moves. Whether somebody is,
+   * the store says: a sign-in is stored while the app still shows its
+   * sign-in screens (its backup codes come first), and can finish while the
+   * new server is being reached. A link that starts the app waits, parked
+   * with the others, until the stored session has been read.
+   */
+  useEffect((): (() => void) | undefined => {
+    if (isLoading) {
+      return undefined;
+    }
+
+    const readSession: () => Promise<StoredTokens | null> =
+      async (): Promise<StoredTokens | null> => {
+        return await getTokens().catch((): null => {
+          return null;
+        });
+      };
+
+    const askToSwitch: (
+      session: StoredTokens | null,
+      serverUrl: string,
+    ) => void = (session: StoredTokens | null, serverUrl: string): void => {
+      // Theirs already: nobody is signed out for it.
+      if (session && isSameServerUrl(session.serverUrl, serverUrl)) {
+        Alert.alert("Server connected", `Connected to ${serverUrl}.`);
+        return;
+      }
+
+      Alert.alert(
+        "Switch server?",
+        `Sign out of your current workspace and connect to ${serverUrl}?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Switch Server",
+            style: "destructive",
+            onPress: (): void => {
+              void logout().then((): Promise<void> => {
+                return applyServerPairing(serverUrl);
+              });
+            },
+          },
+        ],
+      );
+    };
+
     const applyServerPairing: (serverUrl: string) => Promise<void> = async (
       serverUrl: string,
     ): Promise<void> => {
@@ -179,6 +233,16 @@ export default function RootNavigator({
         return;
       }
 
+      // Somebody can have signed in while the server was being reached.
+      const session: StoredTokens | null = await readSession();
+
+      if (session) {
+        askToSwitch(session, serverUrl);
+        return;
+      }
+
+      // A second step still waiting holds a password for the last server.
+      cancelTwoFactor();
       await setServerUrl(serverUrl);
       setNeedsServerUrl(false);
 
@@ -197,35 +261,26 @@ export default function RootNavigator({
     };
 
     setServerPairingHandler((serverUrl: string): void => {
-      if (isAuthenticated) {
+      void readSession().then((session: StoredTokens | null): void => {
+        if (session || isAuthenticated) {
+          askToSwitch(session, serverUrl);
+          return;
+        }
+
         Alert.alert(
-          "Switch server?",
-          `Sign out of your current workspace and connect to ${serverUrl}?`,
+          "Connect to server?",
+          `Connect OneUptime to ${serverUrl}?`,
           [
             { text: "Cancel", style: "cancel" },
             {
-              text: "Switch Server",
-              style: "destructive",
+              text: "Connect",
               onPress: (): void => {
-                void logout().then((): Promise<void> => {
-                  return applyServerPairing(serverUrl);
-                });
+                void applyServerPairing(serverUrl);
               },
             },
           ],
         );
-        return;
-      }
-
-      Alert.alert("Connect to server?", `Connect OneUptime to ${serverUrl}?`, [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Connect",
-          onPress: (): void => {
-            void applyServerPairing(serverUrl);
-          },
-        },
-      ]);
+      });
     });
 
     processPendingDeepLink();
@@ -233,7 +288,14 @@ export default function RootNavigator({
     return (): void => {
       setServerPairingHandler(null);
     };
-  }, [isAuthenticated, logout, navigationRef, setNeedsServerUrl]);
+  }, [
+    isAuthenticated,
+    isLoading,
+    cancelTwoFactor,
+    logout,
+    navigationRef,
+    setNeedsServerUrl,
+  ]);
 
   /*
    * Whether this is a new install's first launch, decided now - before

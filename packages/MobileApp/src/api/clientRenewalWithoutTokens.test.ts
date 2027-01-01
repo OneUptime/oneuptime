@@ -260,6 +260,7 @@ async function signedIn(heardAgoMs: number): Promise<void> {
     accessToken: server.accessToken,
     refreshToken: OLD_REFRESH_TOKEN,
     refreshTokenExpiresAt: new Date(nowMs + 30 * DAY).toISOString(),
+    serverUrl: SERVER_URL,
   };
   await storeTokens(signedInTokens);
 }

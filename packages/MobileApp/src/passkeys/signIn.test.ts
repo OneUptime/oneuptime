@@ -15,7 +15,12 @@ jest.mock("../storage/keychain", () => {
   };
 });
 jest.mock("../storage/serverUrl", () => {
-  return { getServerUrl: jest.fn() };
+  return {
+    ...jest.requireActual<typeof import("../storage/serverUrl")>(
+      "../storage/serverUrl",
+    ),
+    getServerUrl: jest.fn(),
+  };
 });
 jest.mock("./authSession", () => {
   return { openPasskeyAuthSession: jest.fn() };
@@ -81,6 +86,7 @@ test("signs into the captured self-hosted server with PKCE and stores the comple
     accessToken: "access",
     refreshToken: "refresh",
     refreshTokenExpiresAt: session.refreshTokenExpiresAt,
+    serverUrl: request.serverOrigin,
   });
 });
 

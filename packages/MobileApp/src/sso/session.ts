@@ -24,6 +24,7 @@
 
 import { exchangeSsoCode } from "../api/sso";
 import { storeTokens } from "../storage/keychain";
+import { isConnectedTo, SERVER_CHANGED_MESSAGE } from "../storage/serverUrl";
 import { storeGlobalSsoToken, storeSsoToken } from "../storage/ssoTokens";
 import { getFriendlyErrorMessage } from "../utils/error";
 import {
@@ -103,6 +104,11 @@ export async function completeSsoLoginFromUrl(
     // One code per sign-in, redeemed or not.
     await clearPendingSsoHandOff();
 
+    // Started on a server the app has left: its session is of no use here.
+    if (!(await isConnectedTo(handOff.serverUrl))) {
+      return { status: "error", message: SERVER_CHANGED_MESSAGE };
+    }
+
     let redeemed: SsoCallbackSuccess;
 
     try {
@@ -116,7 +122,7 @@ export async function completeSsoLoginFromUrl(
       return { status: "error", message: getFriendlyErrorMessage(error) };
     }
 
-    return persistSsoSignIn(redeemed);
+    return persistSsoSignIn(redeemed, handOff.serverUrl);
   }
 
   /*
@@ -128,7 +134,7 @@ export async function completeSsoLoginFromUrl(
   }
 
   try {
-    return await persistSsoSignIn(parsed);
+    return await persistSsoSignIn(parsed, handOff.serverUrl);
   } finally {
     await clearPendingSsoHandOff();
   }
@@ -140,8 +146,9 @@ export async function completeSsoLoginFromUrl(
  */
 async function persistSsoSignIn(
   signIn: SsoCallbackSuccess,
+  serverUrl: string,
 ): Promise<CompleteSsoLoginOutcome> {
-  await storeTokens(signIn.tokens);
+  await storeTokens({ ...signIn.tokens, serverUrl });
 
   if (signIn.globalSsoToken) {
     await storeGlobalSsoToken(signIn.globalSsoToken);

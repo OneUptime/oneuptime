@@ -41,6 +41,7 @@ const SESSION: StoredTokens = {
   accessToken: "access-token",
   refreshToken: "refresh-token",
   refreshTokenExpiresAt: "2099-01-01T00:00:00.000Z",
+  serverUrl: "https://oneuptime.acme.internal",
 };
 
 /*

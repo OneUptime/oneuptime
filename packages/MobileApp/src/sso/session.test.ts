@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import * as SecureStore from "expo-secure-store";
 import { clearTokens, getTokens, type StoredTokens } from "../storage/keychain";
+import { setServerUrl } from "../storage/serverUrl";
 import {
   clearAllSsoTokens,
   getCachedGlobalSsoToken,
@@ -214,6 +215,7 @@ beforeEach(async () => {
   await clearAllSsoTokens();
   await clearTokens();
   await clearPendingSsoHandOff();
+  await setServerUrl(SERVER_URL);
 
   /*
    * A callback is taken only for the sign-in the app started (#9989). Most
@@ -262,6 +264,8 @@ describe("A Global SSO callback", () => {
     expect(stored!.accessToken).toBe("access-token-abc");
     expect(stored!.refreshToken).toBe("refresh-token-def");
     expect(stored!.refreshTokenExpiresAt).toBe("2026-12-31T23:59:59.000Z");
+    // Of the server the sign-in started on: they are sent to no other.
+    expect(stored!.serverUrl).toBe(SERVER_URL);
   });
 
   test("persists the global SSO token", async () => {
@@ -867,6 +871,40 @@ describe("A one-time code, from a server that hands back codes", () => {
     });
     expect((await getTokens())!.accessToken).toBe("access-token-from-the-code");
     expect(Object.keys(await getSsoTokens())).toEqual(["project-42"]);
+  });
+
+  test("what it brings is the session of the server that redeemed it", async () => {
+    const request: SsoHandOffRequest = await startWithHandOff();
+
+    exchange().mockResolvedValue(redeemed());
+
+    await completeSsoLoginFromUrl(
+      buildCallbackUrl({ code: CODE, state: request.state }),
+    );
+
+    expect(await getTokens()).toEqual({
+      ...redeemed().tokens,
+      serverUrl: SERVER_URL,
+    });
+  });
+
+  test("for a server the app has left meanwhile is not redeemed, and the person is told", async () => {
+    const request: SsoHandOffRequest = await startWithHandOff();
+
+    exchange().mockResolvedValue(redeemed());
+    await setServerUrl("https://oneuptime.other.example");
+
+    const outcome: CompleteSsoLoginOutcome = await completeSsoLoginFromUrl(
+      buildCallbackUrl({ code: CODE, state: request.state }),
+    );
+
+    expect(outcome).toEqual({
+      status: "error",
+      message:
+        "Your server changed during sign-in. Please try again on the selected server.",
+    });
+    expect(exchange()).not.toHaveBeenCalled();
+    await expectNothingStored();
   });
 
   test("ends the sign-in: the same code is not redeemed twice", async () => {

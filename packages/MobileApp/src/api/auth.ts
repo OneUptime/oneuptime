@@ -3,7 +3,11 @@ import apiClient, {
   closeSessionRenewals,
   waitForSessionRenewal,
 } from "./client";
-import { getServerUrl } from "../storage/serverUrl";
+import {
+  getServerUrl,
+  isConnectedTo,
+  SERVER_CHANGED_MESSAGE,
+} from "../storage/serverUrl";
 import {
   storeTokens,
   getTokens,
@@ -225,6 +229,12 @@ function credentialPayload(
   };
 }
 
+// An identity route's answer, and the server that gave it: the session's own.
+interface IdentityAnswer {
+  serverUrl: string;
+  data: Record<string, unknown>;
+}
+
 /*
  * Every second step re-submits the email and password, because there is no
  * session yet: /login answered the password step with a list of factors and
@@ -238,7 +248,7 @@ async function postIdentity(
    * than who it is for (`mobileHandOff`, #9817).
    */
   extra?: Record<string, unknown>,
-): Promise<Record<string, unknown>> {
+): Promise<IdentityAnswer> {
   const serverUrl: string = await getServerUrl();
 
   const response: AxiosResponse = await apiClient.post(
@@ -254,7 +264,16 @@ async function postIdentity(
     } as Record<string, unknown>,
   );
 
-  return response.data as Record<string, unknown>;
+  /*
+   * The app was connected to another server while this one was answering. A
+   * session of this one is of no use there; and a second step it asks for
+   * would be answered there, with the password this one was given.
+   */
+  if (!(await isConnectedTo(serverUrl))) {
+    throw new Error(SERVER_CHANGED_MESSAGE);
+  }
+
+  return { serverUrl, data: response.data as Record<string, unknown> };
 }
 
 type MiscData = Record<string, unknown>;
@@ -300,9 +319,10 @@ function codeList(value: unknown): Array<string> {
  * a login is finished. A route that stored tokens itself and forgot one of
  * them would sign the user in until the first refresh and then drop them.
  */
-async function completeSession(
-  responseData: Record<string, unknown>,
-): Promise<LoginResponse> {
+async function completeSession({
+  serverUrl,
+  data: responseData,
+}: IdentityAnswer): Promise<LoginResponse> {
   const misc: MiscData = miscDataOf(responseData);
 
   const accessToken: string = String(misc["accessToken"] || "");
@@ -316,6 +336,7 @@ async function completeSession(
       accessToken,
       refreshToken,
       refreshTokenExpiresAt,
+      serverUrl,
     });
   }
 
@@ -335,10 +356,11 @@ export async function login(
   email: string,
   password: string,
 ): Promise<LoginResponse> {
-  const responseData: Record<string, unknown> = await postIdentity(
+  const answer: IdentityAnswer = await postIdentity(
     "login",
     credentialPayload(email, password),
   );
+  const responseData: Record<string, unknown> = answer.data;
 
   const misc: MiscData = miscDataOf(responseData);
 
@@ -383,7 +405,7 @@ export async function login(
     };
   }
 
-  return await completeSession(responseData);
+  return await completeSession(answer);
 }
 
 /**
@@ -400,16 +422,13 @@ export async function verifyTotpAuth(data: {
   twoFactorAuthId: string;
   code: string;
 }): Promise<LoginResponse> {
-  const responseData: Record<string, unknown> = await postIdentity(
-    "verify-totp-auth",
-    {
-      ...credentialPayload(data.email, data.password),
-      code: data.code,
-      twoFactorAuthId: data.twoFactorAuthId,
-    },
-  );
+  const answer: IdentityAnswer = await postIdentity("verify-totp-auth", {
+    ...credentialPayload(data.email, data.password),
+    code: data.code,
+    twoFactorAuthId: data.twoFactorAuthId,
+  });
 
-  return await completeSession(responseData);
+  return await completeSession(answer);
 }
 
 /**
@@ -425,15 +444,12 @@ export async function verifyBackupCode(data: {
   password: string;
   backupCode: string;
 }): Promise<LoginResponse> {
-  const responseData: Record<string, unknown> = await postIdentity(
-    "verify-backup-code",
-    {
-      ...credentialPayload(data.email, data.password),
-      backupCode: data.backupCode,
-    },
-  );
+  const answer: IdentityAnswer = await postIdentity("verify-backup-code", {
+    ...credentialPayload(data.email, data.password),
+    backupCode: data.backupCode,
+  });
 
-  return await completeSession(responseData);
+  return await completeSession(answer);
 }
 
 /**
@@ -449,16 +465,13 @@ export async function verifyTotpEnrolment(data: {
   twoFactorAuthId: string;
   code: string;
 }): Promise<LoginResponse> {
-  const responseData: Record<string, unknown> = await postIdentity(
-    "verify-totp-enrolment",
-    {
-      ...credentialPayload(data.email, data.password),
-      code: data.code,
-      twoFactorAuthId: data.twoFactorAuthId,
-    },
-  );
+  const answer: IdentityAnswer = await postIdentity("verify-totp-enrolment", {
+    ...credentialPayload(data.email, data.password),
+    code: data.code,
+    twoFactorAuthId: data.twoFactorAuthId,
+  });
 
-  return await completeSession(responseData);
+  return await completeSession(answer);
 }
 
 /**
@@ -471,13 +484,13 @@ export async function requestPasskeyEnrolment(data: {
   email: string;
   password: string;
 }): Promise<string> {
-  const responseData: Record<string, unknown> = await postIdentity(
+  const answer: IdentityAnswer = await postIdentity(
     "security-key-enrolment-options",
     credentialPayload(data.email, data.password),
     { mobileHandOff: true },
   );
 
-  const handOffId: unknown = (responseData || {})["handOffId"];
+  const handOffId: unknown = (answer.data || {})["handOffId"];
 
   if (typeof handOffId !== "string" || !handOffId) {
     throw new Error(
@@ -500,7 +513,7 @@ export async function verifySecurityKeyEnrolment(data: {
   password: string;
   credential: Record<string, unknown>;
 }): Promise<LoginResponse> {
-  const responseData: Record<string, unknown> = await postIdentity(
+  const answer: IdentityAnswer = await postIdentity(
     "verify-security-key-enrolment",
     {
       ...credentialPayload(data.email, data.password),
@@ -508,7 +521,7 @@ export async function verifySecurityKeyEnrolment(data: {
     },
   );
 
-  return await completeSession(responseData);
+  return await completeSession(answer);
 }
 
 /**
@@ -598,6 +611,9 @@ export async function requestPasswordReset(email: string): Promise<void> {
  * names, and nothing is renewed ahead; so the revoke always carries the
  * refresh token the server holds, and nothing a renewal brings back is
  * written after the tokens are cleared.
+ *
+ * The revoke goes to the server that issued the session, whatever the app
+ * is connected to by then: no other can end it, or is to see its token.
  */
 export async function logout(): Promise<void> {
   closeSessionRenewals();
@@ -605,12 +621,11 @@ export async function logout(): Promise<void> {
   try {
     await waitForSessionRenewal();
 
-    const serverUrl: string = await getServerUrl();
     const tokens: StoredTokens | null = await getTokens();
 
     if (tokens?.refreshToken) {
       await apiClient.post(
-        `${serverUrl}/identity/logout`,
+        `${tokens.serverUrl}/identity/logout`,
         { refreshToken: tokens.refreshToken },
         { baseURL: "" },
       );

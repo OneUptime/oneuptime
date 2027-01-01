@@ -5,7 +5,12 @@ import { useNavigation } from "@react-navigation/native";
 import { AuthStackParamList } from "../../navigation/types";
 import { spacing } from "../../theme";
 import { useAuth } from "../../hooks/useAuth";
-import { getServerUrl, setServerUrl } from "../../storage/serverUrl";
+import { getTokens, type StoredTokens } from "../../storage/keychain";
+import {
+  getServerUrl,
+  isSameServerUrl,
+  setServerUrl,
+} from "../../storage/serverUrl";
 import { validateServerUrl } from "../../api/auth";
 import { parseServerPairingUrl } from "../../auth/serverPairing";
 import AuthLayout, {
@@ -32,7 +37,7 @@ interface ServerUrlScreenProps {
 export default function ServerUrlScreen(
   props?: ServerUrlScreenProps,
 ): React.JSX.Element {
-  const { setNeedsServerUrl } = useAuth();
+  const { setNeedsServerUrl, cancelTwoFactor, logout } = useAuth();
   const navigation: ServerUrlNavigationProp =
     useNavigation<ServerUrlNavigationProp>();
   const prefillServerUrl: string | undefined =
@@ -100,6 +105,20 @@ export default function ServerUrlScreen(
         return;
       }
 
+      /*
+       * A sign-in left behind this screen ends with the server it was made
+       * on: its session, stored before its backup codes are shown, and a
+       * second step still waiting, which holds its password.
+       */
+      const session: StoredTokens | null = await getTokens().catch((): null => {
+        return null;
+      });
+
+      if (session && !isSameServerUrl(session.serverUrl, normalizedUrl)) {
+        await logout();
+      }
+
+      cancelTwoFactor();
       await setServerUrl(normalizedUrl);
       setNeedsServerUrl(false);
       /*

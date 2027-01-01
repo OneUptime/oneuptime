@@ -322,6 +322,7 @@ beforeEach(async () => {
     accessToken: OLD_ACCESS_TOKEN,
     refreshToken: OLD_REFRESH_TOKEN,
     refreshTokenExpiresAt: REFRESH_EXPIRES_AT,
+    serverUrl: SERVER_URL,
   });
 
   /*
@@ -458,6 +459,7 @@ describe("when the refresh fails", () => {
       accessToken: "the-next-users-access-token",
       refreshToken: "the-next-users-refresh-token",
       refreshTokenExpiresAt: REFRESH_EXPIRES_AT,
+      serverUrl: SERVER_URL,
     });
 
     const second: ArmedRefresh = armRefresh();
