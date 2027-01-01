@@ -2921,27 +2921,37 @@ async fn telemetry_source_map_validation_storage_hydration_and_cleanup() -> Test
         sm_content
     );
 
-    // find_by re-hydrates & inflates content transparently when requested
-    let found = h
-        .service
-        .find_by(
-            tbl,
-            row(json!({ "_id": sm_id.to_string() })),
-            Some(&row(
-                json!({ "_id": true, "bundlePath": true, "content": true }),
-            )),
-            None,
-            0,
-            1,
-            &owner,
-            false,
-        )
-        .await?;
-    let hydrated = found.rows.first().ok_or("missing hydrated map")?;
-    assert_eq!(
-        hydrated.get("content").and_then(Value::as_str),
-        Some(sm_content.as_str())
-    );
+    // find_by re-hydrates & inflates content transparently when requested, whether the columns it
+    // is found by are not named or said to be left out.
+    for left_out in [None, Some(json!(false)), Some(Value::Null)] {
+        let mut select = row(json!({ "_id": true, "bundlePath": true, "content": true }));
+        let found_by = ["projectId", "serviceId", "contentHash"];
+        for column in found_by {
+            select.extend(left_out.clone().map(|value| (column.to_string(), value)));
+        }
+        let found = h
+            .service
+            .find_by(
+                tbl,
+                row(json!({ "_id": sm_id.to_string() })),
+                Some(&select),
+                None,
+                0,
+                1,
+                &owner,
+                false,
+            )
+            .await?;
+        let hydrated = found.rows.first().ok_or("missing hydrated map")?;
+        assert_eq!(
+            hydrated.get("content").and_then(Value::as_str),
+            Some(sm_content.as_str()),
+            "{left_out:?}"
+        );
+        for column in found_by {
+            assert_eq!(hydrated.get(column), None, "{left_out:?}");
+        }
+    }
 
     // Deleting the sole referencing TelemetrySourceMap cleans up TelemetrySourceMapContent!
     h.service

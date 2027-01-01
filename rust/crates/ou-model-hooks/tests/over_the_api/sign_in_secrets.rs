@@ -20,6 +20,33 @@ async fn setup_master_key(server: &Server, admin_id: &str) -> TestResult<Caller>
     Ok(Caller::with_key(admin_id, &raw_key))
 }
 
+/// What the app's own page and the list of apps answer `caller`, who asks for the setup address of
+/// `app` and says that `column` is to be `left_out`.
+async fn ask_for_address_without(
+    server: &Server,
+    caller: &Caller,
+    app: &str,
+    column: &str,
+    left_out: &Value,
+) -> TestResult<[Value; 2]> {
+    let select = json!({ "_id": true, "twoFactorOtpUrl": true, column: left_out });
+    let item_path = format!("/user-totp-auth/{app}/get-item");
+    let item = json!({ "select": select });
+    let (item_status, item) = server.ask(caller, Method::POST, &item_path, item).await?;
+    assert_eq!(item_status, StatusCode::OK, "{item}");
+    let list = json!({ "select": select, "query": { "_id": app } });
+    let (list_status, list) = server
+        .ask(caller, Method::POST, "/user-totp-auth/get-list", list)
+        .await?;
+    assert_eq!(list_status, StatusCode::OK, "{list}");
+    let rows = [item, list["data"][0].clone()];
+    for row in &rows {
+        assert_eq!(row["_id"], json!(app), "{row}");
+        assert_eq!(row.get(column), None, "left out: {row}");
+    }
+    Ok(rows)
+}
+
 #[tokio::test]
 async fn password_hashes_and_totp_setup_uris_cannot_be_read_or_filtered_over_the_api() -> TestResult
 {
@@ -87,6 +114,13 @@ async fn password_hashes_and_totp_setup_uris_cannot_be_read_or_filtered_over_the
         );
     }
 
+    let stored_address: String = sqlx::query_scalar(
+        r#"SELECT "twoFactorOtpUrl" FROM "UserTotpAuth" WHERE "_id" = $1::uuid"#,
+    )
+    .bind(totp_id)
+    .fetch_one(&server.pool)
+    .await?;
+
     // Confirm the authenticator via root update (mirrors verification flow) and verify DB cleared it.
     let totp_table = find_table("UserTotpAuth").ok_or("UserTotpAuth")?;
     let update = UpdateBy::by_id(
@@ -112,6 +146,35 @@ async fn password_hashes_and_totp_setup_uris_cannot_be_read_or_filtered_over_the
         ("admin", &admin),
         ("master_key", &master_key),
     ];
+
+    // A row that still holds an address, as a server of an older release leaves it, shows it while
+    // the app is not confirmed and to its owner alone, also when the request leaves out whose the
+    // app is or whether it is confirmed.
+    for is_confirmed in [true, false] {
+        server
+            .run(
+                r#"UPDATE "UserTotpAuth" SET "twoFactorOtpUrl" = $1, "isVerified" = $2::boolean
+                   WHERE "_id" = $3::uuid"#,
+                &[&stored_address, &is_confirmed.to_string(), totp_id],
+            )
+            .await?;
+        for (who, caller) in callers {
+            let shown = (!is_confirmed && who == "person").then(|| json!(created_url));
+            for column in ["isVerified", "userId"] {
+                for left_out in [json!(false), Value::Null] {
+                    for row in
+                        ask_for_address_without(&server, caller, totp_id, column, &left_out).await?
+                    {
+                        assert_eq!(
+                            row.get("twoFactorOtpUrl"),
+                            shown.as_ref(),
+                            "{who}, confirmed: {is_confirmed}, {column}: {left_out}"
+                        );
+                    }
+                }
+            }
+        }
+    }
 
     for (who, caller) in callers {
         // Selecting User.password (and sibling secrets) via get-item and get-list is refused with 422.

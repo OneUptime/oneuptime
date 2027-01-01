@@ -506,7 +506,7 @@ pub struct SelectPlan {
 /// Whether a select reads what it names: `false` and `null` leave it out, anything else reads it.
 /// The compiler, the permission checks and what is left out of the rows ask the same question, so
 /// a column one of them reads is never one another takes for left out.
-pub(crate) fn is_selected(selected: &Value) -> bool {
+pub fn is_selected(selected: &Value) -> bool {
     !matches!(selected, Value::Null | Value::Bool(false))
 }
 

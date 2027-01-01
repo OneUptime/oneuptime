@@ -13,6 +13,7 @@
 //!   inflates `"compressedContent"` from `"TelemetrySourceMapContent"`.
 //! - On delete: cleans up unreferenced `"TelemetrySourceMapContent"` rows.
 
+use crate::common::{read_too, reads};
 use crate::js;
 use async_trait::async_trait;
 use ou_db_pg::relation_id::read_consistent;
@@ -451,9 +452,7 @@ impl ModelHooks for TelemetrySourceMapHooks {
     ) -> Result<OnFind, DbError> {
         let wants_content = match find_by.select.as_ref() {
             None => true,
-            Some(select) => select
-                .get("content")
-                .is_some_and(|v| !v.is_null() && *v != Value::Bool(false)),
+            Some(select) => reads(select, "content"),
         };
 
         let mut added_project_id = false;
@@ -462,18 +461,9 @@ impl ModelHooks for TelemetrySourceMapHooks {
 
         if wants_content {
             if let Some(select) = find_by.select.as_mut() {
-                if !select.contains_key("projectId") {
-                    select.insert("projectId".to_string(), Value::Bool(true));
-                    added_project_id = true;
-                }
-                if !select.contains_key("serviceId") {
-                    select.insert("serviceId".to_string(), Value::Bool(true));
-                    added_service_id = true;
-                }
-                if !select.contains_key("contentHash") {
-                    select.insert("contentHash".to_string(), Value::Bool(true));
-                    added_content_hash = true;
-                }
+                added_project_id = read_too(select, "projectId");
+                added_service_id = read_too(select, "serviceId");
+                added_content_hash = read_too(select, "contentHash");
             }
         }
 

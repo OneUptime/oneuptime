@@ -575,8 +575,18 @@ impl World {
         columns: &[&str],
         props: &InteractionProps,
     ) -> TestResult<Map<String, Value>> {
+        let select = columns.iter().map(|name| (name.to_string(), json!(true)));
+        self.selected(row, select.collect(), props).await
+    }
+
+    /// What `select` asks for of a probe's row, as `props` reads it.
+    async fn selected(
+        &self,
+        row: Uuid,
+        select: Map<String, Value>,
+        props: &InteractionProps,
+    ) -> TestResult<Map<String, Value>> {
         let query = Map::from_iter([("_id".to_string(), json!(row))]);
-        let select = Map::from_iter(columns.iter().map(|name| (name.to_string(), json!(true))));
         let table = find_table(ROW).ok_or("no MonitorProbe table")?;
         let found = self
             .svc
@@ -650,6 +660,16 @@ async fn a_probes_last_check_hides_credentials_and_customers_data_from_every_rea
         assert_eq!(read["lastMonitoringLog"], seen);
         // The monitor is read to know what to hide, and told only to those who ask for it.
         assert_eq!(read.get("monitorId"), None);
+        // To say that it is left out is not to ask for it.
+        for left_out in [json!(false), Value::Null] {
+            let select = Map::from_iter([
+                ("lastMonitoringLog".to_string(), json!(true)),
+                ("monitorId".to_string(), left_out),
+            ]);
+            let read = world.selected(row, select, reader).await?;
+            assert_eq!(read["lastMonitoringLog"], seen);
+            assert_eq!(read.get("monitorId"), None);
+        }
         let asked = ["monitorId", "lastMonitoringLog"];
         let read = world.last_check(row, &asked, reader).await?;
         assert_eq!(read["lastMonitoringLog"], seen);

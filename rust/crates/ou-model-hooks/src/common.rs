@@ -1,6 +1,6 @@
 //! Shared helpers used across `ou-model-hooks` modules (`#16440` / `R2-T2-14`).
 
-use ou_db_pg::PgRow;
+use ou_db_pg::{is_selected, PgRow};
 use serde_json::{Map, Value};
 
 /// A stored row as a write leaves its `columns`. None where the write leaves them as they are:
@@ -23,6 +23,21 @@ pub fn select_of<S: AsRef<str>>(columns: &[S]) -> Map<String, Value> {
         .iter()
         .map(|column| (column.as_ref().to_string(), Value::Bool(true)))
         .collect()
+}
+
+/// Whether `select` reads `column`: one it names with `false` or `null` is left out.
+pub(crate) fn reads(select: &Map<String, Value>, column: &str) -> bool {
+    select.get(column).is_some_and(is_selected)
+}
+
+/// Has `select` read `column` too, for a hook that judges the rows by it. Says whether the caller
+/// left it out, by not naming it or by saying so: it is theirs to see only if they asked for it.
+pub(crate) fn read_too(select: &mut Map<String, Value>, column: &str) -> bool {
+    let is_added = !reads(select, column);
+    if is_added {
+        select.insert(column.to_string(), Value::Bool(true));
+    }
+    is_added
 }
 
 #[cfg(test)]

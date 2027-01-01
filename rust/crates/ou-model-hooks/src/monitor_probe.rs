@@ -14,6 +14,7 @@
 //! - On create/update/delete success: the monitor says again whether a probe checks it, and its
 //!   owners are told when that changed ([`refresh_probe_flags`]).
 
+use crate::common::{read_too, reads};
 use crate::deps::HookCache;
 use crate::probe_flags::{self, ProbesNews};
 use crate::probe_pending_work;
@@ -595,16 +596,9 @@ impl ModelHooks for MonitorProbeHooks {
             return Ok(OnFind::new(find_by));
         }
 
-        let mut added_monitor_id = false;
-        if let Some(select) = find_by.select.as_mut() {
-            let asks_for_log = select
-                .get("lastMonitoringLog")
-                .is_some_and(|v| !v.is_null() && *v != Value::Bool(false));
-            if asks_for_log && !select.contains_key("monitorId") {
-                select.insert("monitorId".to_string(), Value::Bool(true));
-                added_monitor_id = true;
-            }
-        }
+        let added_monitor_id = find_by.select.as_mut().is_some_and(|select| {
+            reads(select, "lastMonitoringLog") && read_too(select, "monitorId")
+        });
 
         Ok(OnFind::with_carry_forward(
             find_by,
