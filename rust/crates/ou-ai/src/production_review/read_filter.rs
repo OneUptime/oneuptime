@@ -11,8 +11,8 @@
 //! - the incidents it lists are asked of the incidents themselves, as the reader, in one read
 //!   for the whole answer: each one the reader may not read leaves the review, with the counts
 //!   and the points of OneUptime AI's read that rest on it;
-//! - a reader who may not read Data Security's findings reads every Sensitive data point without
-//!   what production knows of it, and with the severity its own sensitivity gives it;
+//! - a reader who may not read all of Data Security's findings reads every Sensitive data point
+//!   without what production knows of it, and with the severity its own sensitivity gives it;
 //! - where that left something out, the outcome's sentence is written again from what is left.
 //!
 //! The comment already posted on the pull request is left alone: it was the code host's. The
