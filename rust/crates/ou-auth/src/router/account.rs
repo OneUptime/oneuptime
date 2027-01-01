@@ -1286,10 +1286,8 @@ pub(super) async fn handle_verify_email(
     let read = user.clone();
     user.is_email_verified = true;
     state.store.update_user(&read, &user).await?;
-    let _ = state
-        .store
-        .delete_email_verification_token(&link.token)
-        .await;
+    // The link keeps working until it expires: a mail scanner often opens it before its reader
+    // does, who is then told that their address is verified. It can do nothing else.
     if !read.is_email_verified {
         state
             .mailer
