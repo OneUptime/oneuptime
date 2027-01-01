@@ -26,16 +26,17 @@ use ou_db_pg::server_products::ServerProducts;
 use ou_db_pg::testing::RecordedChannels;
 use ou_db_pg::workspace_messaging::{WorkspaceEventType, WorkspaceUpdateKind};
 use ou_db_pg::{
-    CreateBy, DbError, InteractionProps, PgHookRegistry, PgService, PgServiceConfig, PlanType,
-    SqlxPgExecutor, UserGlobalAccessPermission, UserPermission, UserTenantAccessPermission,
+    CreateBy, DbError, InteractionProps, PermissionScope, PgHookRegistry, PgService,
+    PgServiceConfig, PlanType, SqlxPgExecutor, UserGlobalAccessPermission, UserPermission,
+    UserTenantAccessPermission,
 };
 use ou_domain_incidents::draft_context::DraftContextReader;
 use ou_domain_incidents::hooks::{register_model_hooks, IncidentsHookDeps};
 use ou_domain_incidents::pg::{PgIncidentsStore, PgOnCallStore};
 use ou_domain_incidents::postmortem_drafts::PostmortemDrafter;
 use ou_domain_incidents::state::{
-    IncidentsDomainState, IncidentsSharedParts, ManualClock, RecordingNotificationDispatcher,
-    ReferenceTranscriptProvider,
+    AiDraftProvider, DraftKind, DraftRequest, IncidentsDomainState, IncidentsSharedParts,
+    ManualClock, NoteAudience, RecordingNotificationDispatcher, ReferenceTranscriptProvider,
 };
 use ou_domain_incidents::{build_router, LiveAiDraftProvider};
 use ou_model_hooks::record_entries::RecordFeeds;
@@ -1423,87 +1424,108 @@ impl World {
     }
 }
 
+/// The requests made of a stand-in for Slack, each after the token it was made with.
+type SlackRequests = Arc<Mutex<Vec<String>>>;
+
+impl World {
+    /// Drafts of a project whose Slack has the channel C1, to which `records`, each a table and
+    /// an id, post; and what Slack is asked.
+    async fn drafts_with_slack(
+        &self,
+        records: &[(&str, &str)],
+    ) -> Result<(LiveAiDraftProvider, SlackRequests), Box<dyn std::error::Error>> {
+        // Slack's API: two pages of the channel's history, the newest message first.
+        let asked = SlackRequests::default();
+        let seen = Arc::clone(&asked);
+        let slack = Router::new().route(
+            "/conversations.history",
+            axum::routing::post(move |headers: axum::http::HeaderMap, form: String| {
+                let seen = Arc::clone(&seen);
+                async move {
+                    let token = headers
+                        .get("authorization")
+                        .and_then(|value| value.to_str().ok())
+                        .unwrap_or_default();
+                    let is_second_page = form.contains("cursor=next");
+                    seen.lock().push(format!("{token} {form}"));
+                    axum::Json(if is_second_page {
+                        json!({ "ok": true, "messages": [
+                            { "ts": "1772687700.000100", "user": "U1", "username": "Priya", "text": "Pool at 100%" },
+                        ] })
+                    } else {
+                        json!({ "ok": true, "response_metadata": { "next_cursor": "next" }, "messages": [
+                            { "ts": "1772688000.000200", "user": "U2", "text": "", "attachments": [{ "text": "Raised the limit" }] },
+                            { "ts": "1772687900.000200", "user": "U2", "text": " " },
+                        ] })
+                    })
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        let api = format!("http://{}", listener.local_addr()?);
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, slack).await;
+        });
+
+        let (service, _) = self.drafter()?;
+        let table = ou_db_pg::find_table("WorkspaceProjectAuthToken").ok_or("no table")?;
+        let token = json!({
+            "projectId": PROJ, "authToken": "xoxb-1", "workspaceType": "Slack",
+            "workspaceProjectId": "T1", "miscData": { "botUserId": "B1" },
+        });
+        service
+            .create(
+                table,
+                token.as_object().cloned().unwrap_or_default(),
+                &InteractionProps::root(),
+                Vec::new(),
+            )
+            .await?;
+        for (table, record) in records {
+            self.run(&format!(
+                r#"UPDATE "{table}" SET "postUpdatesToWorkspaceChannels" = '[{{"workspaceType": "Slack", "id": "C1", "name": "inc-1"}}]'
+                    WHERE "_id" = '{record}'"#
+            ))
+            .await?;
+        }
+        let drafts = LiveAiDraftProvider::new(self.llm.clone(), self.pool.clone())
+            .with_encryption_secret("test-secret")
+            .with_slack_client(ou_notifications::slack::SlackClient::new(api, false));
+        Ok((drafts, asked))
+    }
+
+    /// The data of the draft of `kind` of `record` that `drafts` writes for `reader`.
+    async fn data_of_draft(
+        &self,
+        drafts: &LiveAiDraftProvider,
+        kind: DraftKind,
+        record: &str,
+        reader: InteractionProps,
+    ) -> Result<String, Box<dyn std::error::Error>> {
+        drafts
+            .generate_draft(&DraftRequest {
+                project_id: PROJ.to_string(),
+                kind,
+                record_id: record.to_string(),
+                record_title: "API Outage".to_string(),
+                template: None,
+                reader,
+                llm_provider_id: None,
+            })
+            .await?;
+        Ok(prompt_of(&self.asked()?).1.to_string())
+    }
+}
+
 /// What people said in the incident's Slack channel since it began is in its drafts, for a
 /// reader of its internal notes.
 #[tokio::test]
 async fn a_draft_reads_what_was_said_in_the_incidents_channel() -> TestResult {
     let w = ou_testkit::or_skip!(World::new().await?);
-    // Slack's API: two pages of the channel's history, the newest message first.
-    let asked = Arc::new(Mutex::new(Vec::<String>::new()));
-    let seen = Arc::clone(&asked);
-    let slack = Router::new().route(
-        "/conversations.history",
-        axum::routing::post(move |headers: axum::http::HeaderMap, form: String| {
-            let seen = Arc::clone(&seen);
-            async move {
-                let token = headers
-                    .get("authorization")
-                    .and_then(|value| value.to_str().ok())
-                    .unwrap_or_default();
-                let is_second_page = form.contains("cursor=next");
-                seen.lock().push(format!("{token} {form}"));
-                axum::Json(if is_second_page {
-                    json!({ "ok": true, "messages": [
-                        { "ts": "1772687700.000100", "user": "U1", "username": "Priya", "text": "Pool at 100%" },
-                    ] })
-                } else {
-                    json!({ "ok": true, "response_metadata": { "next_cursor": "next" }, "messages": [
-                        { "ts": "1772688000.000200", "user": "U2", "text": "", "attachments": [{ "text": "Raised the limit" }] },
-                        { "ts": "1772687900.000200", "user": "U2", "text": " " },
-                    ] })
-                })
-            }
-        }),
-    );
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
-    let api = format!("http://{}", listener.local_addr()?);
-    let server = tokio::spawn(async move {
-        let _ = axum::serve(listener, slack).await;
-    });
-
-    let (service, _) = w.drafter()?;
-    let table = ou_db_pg::find_table("WorkspaceProjectAuthToken").ok_or("no table")?;
-    let token = json!({
-        "projectId": PROJ, "authToken": "xoxb-1", "workspaceType": "Slack",
-        "workspaceProjectId": "T1", "miscData": { "botUserId": "B1" },
-    });
-    service
-        .create(
-            table,
-            token.as_object().cloned().unwrap_or_default(),
-            &InteractionProps::root(),
-            Vec::new(),
-        )
-        .await?;
-    w.run(&format!(
-        r#"UPDATE "Incident" SET "postUpdatesToWorkspaceChannels" = '[{{"workspaceType": "Slack", "id": "C1", "name": "inc-1"}}]'
-            WHERE "_id" = '{INC_1}'"#
-    ))
-    .await?;
-
-    let drafts = LiveAiDraftProvider::new(w.llm.clone(), w.pool.clone())
-        .with_encryption_secret("test-secret")
-        .with_slack_client(ou_notifications::slack::SlackClient::new(api, false));
-    let draft = |reader: InteractionProps| {
-        let drafts = drafts.clone();
-        async move {
-            use ou_domain_incidents::state::{AiDraftProvider, DraftKind, DraftRequest};
-            drafts
-                .generate_draft(&DraftRequest {
-                    project_id: PROJ.to_string(),
-                    kind: DraftKind::IncidentPostmortem,
-                    record_id: INC_1.to_string(),
-                    record_title: "API Outage".to_string(),
-                    template: None,
-                    reader,
-                    llm_provider_id: None,
-                })
-                .await
-        }
-    };
-    draft(InteractionProps::root()).await?;
-    let prompt = w.asked()?;
-    let (_, data) = prompt_of(&prompt);
+    let (drafts, asked) = w.drafts_with_slack(&[("Incident", INC_1)]).await?;
+    let postmortem = DraftKind::IncidentPostmortem;
+    let root = InteractionProps::root();
+    let data = w.data_of_draft(&drafts, postmortem, INC_1, root).await?;
     let first = data
         .find("Priya: Pool at 100%")
         .ok_or("the first message")?;
@@ -1522,16 +1544,95 @@ async fn a_draft_reads_what_was_said_in_the_incidents_channel() -> TestResult {
     );
 
     // Someone who may not read the incident's internal notes gets a draft without it.
-    draft(InteractionProps {
+    let grace = InteractionProps {
         user_id: Some(GRACE.to_string()),
         tenant_id: Some(PROJ.to_string()),
         ..InteractionProps::default()
-    })
-    .await?;
-    let prompt = w.asked()?;
-    assert!(!prompt_of(&prompt).1.contains("Priya: Pool at 100%"));
+    };
+    let data = w.data_of_draft(&drafts, postmortem, INC_1, grace).await?;
+    assert!(!data.contains("Priya: Pool at 100%"));
     assert_eq!(asked.lock().len(), 2);
-    server.abort();
+    Ok(())
+}
+
+/// A permission to read internal notes may reach those of some incidents alone, and never those of
+/// a private one that the reader does not own. The channel of an incident, and of an episode, is in
+/// the drafts of those who may read its internal notes, and Slack is asked for nobody else. Here
+/// neither has an internal note that would tell.
+#[tokio::test]
+async fn a_records_channel_is_drafted_from_only_for_readers_of_its_internal_notes() -> TestResult {
+    let w = ou_testkit::or_skip!(World::new().await?);
+    let posting = [("Incident", INC_1), ("IncidentEpisode", EP_1)];
+    let (drafts, asked) = w.drafts_with_slack(&posting).await?;
+    w.run(&format!(
+        r#"DELETE FROM "IncidentInternalNote";
+           DELETE FROM "IncidentEpisodeInternalNote";
+           INSERT INTO "IncidentOwnerUser" ("projectId", "incidentId", "userId", "version")
+           VALUES ('{PROJ}', '{INC_1}', '{ADA}', 1);
+           INSERT INTO "IncidentEpisodeOwnerUser" ("projectId", "incidentEpisodeId", "userId", "version")
+           VALUES ('{PROJ}', '{EP_1}', '{ADA}', 1);"#
+    ))
+    .await?;
+    let other_label = Uuid::new_v4().to_string();
+    let of_incident = (
+        "Incident",
+        INC_1,
+        "ReadProjectIncident",
+        "ReadIncidentInternalNote",
+    );
+    let of_episode = (
+        "IncidentEpisode",
+        EP_1,
+        "ReadIncidentEpisode",
+        "ReadIncidentEpisodeInternalNote",
+    );
+    for (kind, (table, record, of_record, permission)) in [
+        (DraftKind::IncidentPostmortem, of_incident),
+        (DraftKind::IncidentNote(NoteAudience::Public), of_incident),
+        (DraftKind::IncidentNote(NoteAudience::Internal), of_incident),
+        (DraftKind::EpisodePostmortem, of_episode),
+    ] {
+        let every = UserPermission::allow(permission);
+        let labelled = |label: &str| every.clone().with_labels([label.to_string()]);
+        let but_labelled = UserPermission::block(permission).with_labels([LABEL_1.to_string()]);
+        let owned = every.clone().with_scope(PermissionScope::Owned);
+        for (is_private, user, mut permissions, is_read) in [
+            (false, GRACE, vec![every.clone()], true),
+            (false, GRACE, vec![labelled(LABEL_1)], true),
+            (false, ADA, vec![owned.clone()], true),
+            (false, GRACE, vec![labelled(&other_label)], false),
+            (false, GRACE, vec![every.clone(), but_labelled], false),
+            (false, GRACE, vec![owned], false),
+            (false, GRACE, Vec::new(), false),
+            (true, GRACE, vec![every.clone()], false),
+            (true, ADA, vec![every], true),
+        ] {
+            w.run(&format!(
+                r#"UPDATE "{table}" SET "isPrivate" = {is_private} WHERE "_id" = '{record}'"#
+            ))
+            .await?;
+            permissions.push(UserPermission::allow(of_record));
+            let held = UserTenantAccessPermission {
+                permissions,
+                is_sso_sign_in_awaited: false,
+            };
+            let reader = InteractionProps {
+                tenant_id: Some(PROJ.to_string()),
+                user_id: Some(user.to_string()),
+                user_tenant_access_permission: HashMap::from([(PROJ.to_string(), held.clone())]),
+                ..InteractionProps::default()
+            };
+            asked.lock().clear();
+            let data = w.data_of_draft(&drafts, kind, record, reader).await?;
+            let is_in_draft = data.contains("Priya: Pool at 100%");
+            let is_asked = !asked.lock().is_empty();
+            assert_eq!(
+                (is_in_draft, is_asked),
+                (is_read, is_read),
+                "{kind:?} of a private record: {is_private}, for {user} with {held:?}"
+            );
+        }
+    }
     Ok(())
 }
 

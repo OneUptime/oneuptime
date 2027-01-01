@@ -182,24 +182,40 @@ impl<'a> DraftContextReader<'a> {
         }
     }
 
-    /// What was said in the channels of a record (`postUpdatesToWorkspaceChannels`) since it
-    /// began.
-    async fn channel_messages(&self, record: &sqlx::postgres::PgRow) -> Vec<DraftChannelMessage> {
+    /// What was said in the channels of the record `id` (`postUpdatesToWorkspaceChannels`) since
+    /// it began, for a reader of its internal notes: a permission to read internal notes may
+    /// reach those of other records alone.
+    async fn channel_messages(
+        &self,
+        tables: &RecordTables,
+        id: Uuid,
+        record: &sqlx::postgres::PgRow,
+    ) -> Result<Vec<DraftChannelMessage>, DomainError> {
         let (Some(messaging), Ok(project_id), Ok(Some(channels))) = (
             self.channels,
             record.try_get::<Uuid, _>("projectId"),
             record.try_get::<Option<Value>, _>("postUpdatesToWorkspaceChannels"),
         ) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
-        messaging
+        let notes = find_table(tables.internal_notes).ok_or_else(|| {
+            DomainError::Internal(format!("{} table metadata missing", tables.internal_notes))
+        })?;
+        let note = json!({ tables.key: id, "projectId": project_id });
+        match self.service.would_read(notes, &note, self.reader).await {
+            Ok(true) => {}
+            Ok(false) | Err(DbError::NotAuthorized(_)) => return Ok(Vec::new()),
+            Err(err) => return Err(DomainError::from(err)),
+        }
+        let messages = messaging
             .channel_messages(
                 &project_id.to_string(),
                 &channels,
                 CHANNEL_MESSAGE_LIMIT,
                 time(record, "createdAt"),
             )
-            .await
+            .await;
+        Ok(messages
             .into_iter()
             .map(|message| DraftChannelMessage {
                 text: message.text,
@@ -207,7 +223,7 @@ impl<'a> DraftContextReader<'a> {
                 username: message.username,
                 timestamp: message.timestamp,
             })
-            .collect()
+            .collect())
     }
 
     /// An incident's data (`buildIncidentContext`), its calls with it for a postmortem
@@ -238,10 +254,7 @@ impl<'a> DraftContextReader<'a> {
 
         let internal_notes = self.notes(&INCIDENT, incident_id, false).await?;
         let public_notes = self.notes(&INCIDENT, incident_id, true).await?;
-        let channel_messages = match internal_notes {
-            Some(_) => self.channel_messages(&row).await,
-            None => Vec::new(),
-        };
+        let channel_messages = self.channel_messages(&INCIDENT, incident_id, &row).await?;
         let mut data = IncidentDraftData {
             title: text(&row, "title"),
             description: text(&row, "description"),
@@ -372,10 +385,9 @@ impl<'a> DraftContextReader<'a> {
             return Ok(None);
         };
         let internal_notes = self.notes(&INCIDENT_EPISODE, episode_id, false).await?;
-        let channel_messages = match internal_notes {
-            Some(_) => self.channel_messages(&row).await,
-            None => Vec::new(),
-        };
+        let channel_messages = self
+            .channel_messages(&INCIDENT_EPISODE, episode_id, &row)
+            .await?;
         Ok(Some(EpisodeDraftData {
             episode_number: row
                 .try_get::<Option<i32>, _>("episodeNumber")
