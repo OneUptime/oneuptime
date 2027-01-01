@@ -116,7 +116,7 @@ Um incidente privado não aparece em nenhuma página de status e não notifica n
 - **No Slack e no Microsoft Teams**, um 📣 ou 📢 numa mensagem do canal dele salva a mensagem como nota privada, e a confirmação diz por quê.
 - **Pela API, por fluxos de trabalho e pelo OneUptime AI**, uma nota pública nele é recusada com a mesma frase, e uma mudança de estado enviada com uma é recusada por inteiro, então o estado não muda. Os lembretes de notas públicas de uma regra de SLA esperam até ele voltar a ser público; os lembretes privados são publicados como sempre.
 
-As notas públicas publicadas antes de o incidente se tornar privado ficam. Você ainda pode lê-las, editá-las e excluí-las, mas nada oferece avisar os assinantes sobre elas. Torne o incidente público de novo, e elas voltam a aparecer nas páginas de status dele, e novas notas públicas podem ser adicionadas. Os episódios de incidente funcionam da mesma forma.
+As notas públicas publicadas antes de o incidente se tornar privado ficam. Você ainda pode lê-las, editá-las e excluí-las, mas nada oferece avisar os assinantes sobre elas. Torne o incidente público de novo e ative **Visível na página de status**, e elas voltam a aparecer nas páginas de status dele, e novas notas públicas podem ser adicionadas. Os episódios de incidente funcionam da mesma forma.
 
 ## Anexos nas notas
 

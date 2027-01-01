@@ -48,12 +48,9 @@ impl RecordHooks {
         let declared_by_hand = declared_by_hand(create_by.misc_data_props.get("declaredByHand"))?;
         let data = &mut create_by.data;
 
-        // A private incident is shown on no status page, and tells no subscriber
-        // (`StatusPageVisibility.normalizeWrite`).
         let is_private = data.get("isPrivate").filter(|value| !value.is_null());
         if is_private.is_some_and(|value| to_stored_boolean(Some(value)) != Some(false)) {
-            data.insert("isVisibleOnStatusPage".to_string(), json!(false));
-            data.insert(NOTIFIES_SUBSCRIBERS_ON_CREATE.to_string(), json!(false));
+            hide_from_status_pages(RuleRecordKind::Incident, data);
         }
         hold_created_notification(data, names.owner_notified_column);
 
@@ -1090,10 +1087,13 @@ pub(super) fn first_state_row(record: Record, created: &PgRow, is_first: bool) -
     ]);
     if record == Record::Incident {
         // The switch as the created incident holds it: its column's default when the create
-        // did not write it, as Node reads the row the database returns.
-        let notifies = created
-            .get(NOTIFIES_SUBSCRIBERS_ON_CREATE)
-            .is_none_or(|switch| !js::is_falsy(Some(switch)));
+        // did not write it, as Node reads the row the database returns. One that is private, if
+        // only until its project's privacy rules are read, has told nobody.
+        let is_private = created.get("isPrivate") == Some(&Value::Bool(true));
+        let notifies = !is_private
+            && created
+                .get(NOTIFIES_SUBSCRIBERS_ON_CREATE)
+                .is_none_or(|switch| !js::is_falsy(Some(switch)));
         row.insert(
             "shouldStatusPageSubscribersBeNotified".to_string(),
             json!(notifies),

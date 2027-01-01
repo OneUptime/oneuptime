@@ -1551,6 +1551,102 @@ async fn privacy_rules_make_new_incidents_and_alerts_private_pg() -> TestResult 
     Ok(())
 }
 
+/// What a privacy rule makes private is on no status page and tells no subscriber, as what somebody
+/// creates private is. It is on none either once somebody makes it public.
+#[tokio::test]
+async fn what_a_privacy_rule_hides_is_on_no_status_page_once_it_is_public_pg() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let pool = &pool;
+    ensure_ou_jobs_table(pool).await?;
+    let p = seed_project(pool).await?;
+    let service = build_service(pool)?;
+    let root = InteractionProps::root();
+
+    for (record, title_pattern, tells, told) in [
+        (
+            "Incident",
+            "incidentTitlePattern",
+            "shouldStatusPageSubscribersBeNotifiedOnIncidentCreated",
+            "subscriberNotificationStatusOnIncidentCreated",
+        ),
+        (
+            "IncidentEpisode",
+            "episodeTitlePattern",
+            "shouldStatusPageSubscribersBeNotifiedOnEpisodeCreated",
+            "subscriberNotificationStatusOnEpisodeCreated",
+        ),
+    ] {
+        let rule = obj(json!({
+            "projectId": p.project_id,
+            "name": "Payroll stays private",
+            "isEnabled": true,
+            title_pattern: "Payroll.*",
+        }));
+        let rules = table(&format!("{record}PrivacyRule"))?;
+        service.create(rules, rule, &root, Vec::new()).await?;
+
+        let seen = format!(
+            r#"SELECT "isPrivate", "isVisibleOnStatusPage", "{tells}", "{told}",
+                      "subscriberNotificationStatusMessage"
+               FROM "{record}" WHERE "_id" = $1"#
+        );
+        type Seen = (bool, bool, bool, String, Option<String>);
+        let mut made = Vec::new();
+        for (title, is_private) in [
+            ("Payroll export failed", false),
+            ("Somebody was let go", true),
+            ("Disk almost full", false),
+        ] {
+            let data = obj(json!({
+                "projectId": p.project_id,
+                "title": title,
+                "incidentSeverityId": p.sev_high,
+                "isPrivate": is_private,
+                "isVisibleOnStatusPage": true,
+                tells: true,
+            }));
+            let created = service
+                .create(table(record)?, data, &root, Vec::new())
+                .await?
+                .record;
+            let id = id_of(&created)?;
+            let written: Seen = sqlx::query_as(sqlx::AssertSqlSafe(seen.as_str()))
+                .bind(id)
+                .fetch_one(pool)
+                .await?;
+            let answered = created.get("isVisibleOnStatusPage");
+            assert_eq!(answered, Some(&json!(written.1)), "{record}: {title}");
+            made.push((id, written));
+        }
+        let [(by_rule, hidden), (_, by_somebody), (_, shown)] = made.as_slice() else {
+            return Err("three of each".into());
+        };
+        assert_eq!(hidden, by_somebody, "{record}");
+        let (is_private, is_shown, tells_subscribers, status, _) = hidden;
+        assert_eq!(
+            (*is_private, *is_shown, *tells_subscribers, status.as_str()),
+            (true, false, false, "Skipped"),
+            "{record}"
+        );
+        let pending = (false, true, true, "Pending".to_string(), None);
+        assert_eq!(*shown, pending, "{record}");
+
+        let changed = service.update_one_by(
+            table(record)?,
+            obj(json!({ "_id": by_rule })),
+            obj(json!({ "isPrivate": false })),
+            &root,
+        );
+        changed.await?;
+        let (is_private, is_shown, ..): Seen = sqlx::query_as(sqlx::AssertSqlSafe(seen.as_str()))
+            .bind(by_rule)
+            .fetch_one(pool)
+            .await?;
+        assert_eq!((is_private, is_shown), (false, false), "{record}");
+    }
+    Ok(())
+}
+
 // ============================================================================
 // #14419: AlertIncidentRule immediate, grouping, and delayed wait
 // ============================================================================

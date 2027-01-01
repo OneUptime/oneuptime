@@ -116,7 +116,7 @@ En privat incident finns inte på någon statussida och meddelar inga prenumeran
 - **I Slack och Microsoft Teams** sparar en 📣 eller 📢 på ett meddelande i dess kanal meddelandet som en privat anteckning, och bekräftelsen säger varför.
 - **Via API:et, arbetsflöden och OneUptime AI** avvisas en offentlig anteckning på den med samma mening, och en tillståndsändring som skickas med en sådan avvisas helt, så tillståndet ändras inte. En SLA-regels påminnelser om offentliga anteckningar väntar tills den är offentlig igen; dess privata påminnelser publiceras som vanligt.
 
-Offentliga anteckningar som publicerades innan incidenten gjordes privat finns kvar. Du kan fortfarande läsa, redigera och ta bort dem, men inget erbjuder att meddela prenumeranter om dem. Gör incidenten offentlig igen, så visas de på dess statussidor igen och nya offentliga anteckningar kan läggas till. Incidentepisoder fungerar på samma sätt.
+Offentliga anteckningar som publicerades innan incidenten gjordes privat finns kvar. Du kan fortfarande läsa, redigera och ta bort dem, men inget erbjuder att meddela prenumeranter om dem. Gör incidenten offentlig igen och slå på **Synlig på statussidan**, så visas de på dess statussidor igen och nya offentliga anteckningar kan läggas till. Incidentepisoder fungerar på samma sätt.
 
 ## Bilagor på anteckningar
 

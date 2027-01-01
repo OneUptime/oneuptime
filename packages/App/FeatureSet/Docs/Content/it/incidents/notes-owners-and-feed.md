@@ -116,7 +116,7 @@ Un incidente privato non è su nessuna pagina di stato e non avvisa nessun iscri
 - **In Slack e Microsoft Teams**, un 📣 o 📢 su un messaggio del suo canale salva il messaggio come nota privata, e la conferma dice perché.
 - **Tramite l'API, i flussi di lavoro e OneUptime AI**, una nota pubblica su di esso viene rifiutata con la stessa frase, e un cambio di stato inviato con una nota pubblica viene rifiutato per intero, quindi lo stato non cambia. I promemoria delle note pubbliche di una regola SLA aspettano che torni pubblico; i suoi promemoria privati vengono pubblicati come sempre.
 
-Le note pubbliche pubblicate prima che l'incidente diventasse privato restano. Si possono ancora leggere, modificare ed eliminare, ma nulla propone di avvisarne gli iscritti. Rendendo di nuovo pubblico l'incidente, tornano sulle sue pagine di stato e si possono aggiungere nuove note pubbliche. Gli episodi di incidente funzionano allo stesso modo.
+Le note pubbliche pubblicate prima che l'incidente diventasse privato restano. Si possono ancora leggere, modificare ed eliminare, ma nulla propone di avvisarne gli iscritti. Rendendo di nuovo pubblico l'incidente e attivando **Visibile sulla pagina di stato**, tornano sulle sue pagine di stato e si possono aggiungere nuove note pubbliche. Gli episodi di incidente funzionano allo stesso modo.
 
 ## Allegati delle note
 

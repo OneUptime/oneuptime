@@ -586,6 +586,20 @@ fn the_first_state_row_carries_what_the_record_was_created_with() {
     );
     assert_eq!(later["rootCause"], json!("Disk full"));
     assert!(!later.contains_key("startsAt"));
+    // One that is private until its project's privacy rules are read keeps its switch, and has
+    // told nobody yet.
+    let mut private = incident.clone();
+    private.insert(NOTIFIES_SUBSCRIBERS_ON_CREATE.to_string(), json!(true));
+    private.insert("isPrivate".to_string(), json!(true));
+    let unread = first_state_row(Record::Incident, &private, true);
+    assert_eq!(
+        unread["shouldStatusPageSubscribersBeNotified"],
+        json!(false)
+    );
+    assert_eq!(
+        unread["subscriberNotificationStatusMessage"],
+        json!(SUBSCRIBERS_SKIPPED_ON_STATE_CHANGE_MESSAGE)
+    );
     let alert = row(json!({"_id": "a", "projectId": "p", "currentAlertStateId": "s"}));
     assert_eq!(
         first_state_row(Record::Alert, &alert, true),

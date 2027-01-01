@@ -116,7 +116,7 @@ Een privé-incident staat op geen enkele statuspagina en stuurt geen enkele abon
 - **In Slack en Microsoft Teams** slaat een 📣 of 📢 op een bericht in het kanaal het bericht op als privénotitie, en de bevestiging zegt waarom.
 - **Via de API, workflows en OneUptime AI** wordt een openbare notitie erbij geweigerd met dezelfde zin, en een statuswijziging die met zo'n notitie wordt verstuurd, wordt in zijn geheel geweigerd, dus de status verandert niet. De herinneringen voor openbare notities van een SLA-regel wachten tot het weer openbaar is; de privéherinneringen worden gewoon geplaatst.
 
-Openbare notities die zijn geplaatst voordat het incident privé werd, blijven. Je kunt ze nog steeds lezen, bewerken en verwijderen, maar niets biedt aan abonnees erover te informeren. Maak het incident weer openbaar, dan verschijnen ze weer op de statuspagina's en kunnen er nieuwe openbare notities worden toegevoegd. Incidentepisodes werken op dezelfde manier.
+Openbare notities die zijn geplaatst voordat het incident privé werd, blijven. Je kunt ze nog steeds lezen, bewerken en verwijderen, maar niets biedt aan abonnees erover te informeren. Maak het incident weer openbaar en zet **Zichtbaar op statuspagina** aan, dan verschijnen ze weer op de statuspagina's en kunnen er nieuwe openbare notities worden toegevoegd. Incidentepisodes werken op dezelfde manier.
 
 ## Bijlagen bij notities
 

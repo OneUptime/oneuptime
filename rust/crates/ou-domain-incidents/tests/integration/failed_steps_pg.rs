@@ -349,10 +349,11 @@ fn the_owners_of_a_device_own_its_incident_once_they_can_be_read() -> TestResult
     })
 }
 
-/// A line of a project where another record names one that was private when it was created, as it
-/// would name one that was not.
+/// A line of a project where another record names one that was private when it was created, or the
+/// first line of its state timeline says that no subscriber hears of it, as it would of one that
+/// was not.
 fn as_of_an_open_one(line: &str) -> String {
-    [
+    let named = [
         (" (private incident)", ": Checkout is slow"),
         (" (private episode)", ": Checkout is slow"),
         (
@@ -363,7 +364,19 @@ fn as_of_an_open_one(line: &str) -> String {
     .iter()
     .fold(line.to_string(), |line, (private, open)| {
         line.replace(private, open)
-    })
+    });
+    if !line.starts_with("IncidentStateTimeline ") {
+        return named;
+    }
+    named
+        .replace(
+            r#""shouldStatusPageSubscribersBeNotified":false"#,
+            r#""shouldStatusPageSubscribersBeNotified":true"#,
+        )
+        .replace(
+            "Notifications skipped as subscribers are not to be notified for this incident state change.",
+            "Notification already sent when the incident was created. So, incident state change notification is skipped.",
+        )
 }
 
 /// Until its project's privacy rules are read, a record is private and no channel hears of it; its
@@ -525,6 +538,14 @@ fn a_record_whose_privacy_rules_are_never_read_stays_private_and_says_why() -> T
                     && line.contains("**Private:** OneUptime could not read")
             };
             assert_eq!(contents.iter().filter(says_why).count(), 1, "{create:?}");
+            // Whoever makes it public later does not show it on a status page with that.
+            let private = |line: &&String| {
+                line.starts_with(&format!("{table} ")) && line.contains(r#""isPrivate":true"#)
+            };
+            let private: Vec<&String> = contents.iter().filter(private).collect();
+            assert_eq!(private.len(), 1, "{create:?}");
+            let is_shown = private[0].contains(r#""isVisibleOnStatusPage":true"#);
+            assert!(!is_shown, "{create:?}");
             assert_eq!(server.waiting_jobs().await?.len(), 0, "{create:?}");
             // What its episode is told of later is not left for the next record's runs.
             run_once(&server, &failing).await?;

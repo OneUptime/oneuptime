@@ -682,11 +682,7 @@ impl ModelHooks for EpisodeHooks {
         if self.episode == EpisodeRecord::Incident {
             let is_private = data.get("isPrivate").filter(|value| !value.is_null());
             if is_private.is_some_and(|value| to_stored_boolean(Some(value)) != Some(false)) {
-                data.insert("isVisibleOnStatusPage".to_string(), json!(false));
-                data.insert(
-                    NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE.to_string(),
-                    json!(false),
-                );
+                hide_from_status_pages(RuleRecordKind::IncidentEpisode, data);
             }
             if !is_set(data, "declaredAt") {
                 data.insert("declaredAt".to_string(), json!(now_text()));

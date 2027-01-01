@@ -842,6 +842,30 @@ pub(super) fn decide_subscribers(
     }
 }
 
+/// What a private incident, or episode of incidents, is created with: it is shown on no status
+/// page, and tells no subscriber (`StatusPageVisibility.normalizeWrite`). An alert, and an episode
+/// of alerts, are on none as it is.
+pub(super) fn hide_from_status_pages(kind: RuleRecordKind, data: &mut PgRow) {
+    let (switch, status_column, skipped) = match kind {
+        RuleRecordKind::Incident => (
+            NOTIFIES_SUBSCRIBERS_ON_CREATE,
+            "subscriberNotificationStatusOnIncidentCreated",
+            SUBSCRIBERS_SKIPPED_ON_CREATE_MESSAGE,
+        ),
+        RuleRecordKind::IncidentEpisode => (
+            NOTIFIES_SUBSCRIBERS_ON_EPISODE_CREATE,
+            "subscriberNotificationStatusOnEpisodeCreated",
+            SUBSCRIBERS_SKIPPED_ON_EPISODE_CREATE_MESSAGE,
+        ),
+        RuleRecordKind::Alert
+        | RuleRecordKind::AlertEpisode
+        | RuleRecordKind::ScheduledMaintenance => return,
+    };
+    data.insert("isVisibleOnStatusPage".to_string(), json!(false));
+    data.insert(switch.to_string(), json!(false));
+    decide_subscribers(data, switch, status_column, skipped, false);
+}
+
 /// An incident's or an alert's own record (`IncidentService`, `AlertService`).
 pub(super) struct RecordHooks {
     record: Record,

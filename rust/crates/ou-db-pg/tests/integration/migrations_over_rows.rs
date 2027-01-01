@@ -601,3 +601,51 @@ async fn no_monitor_keeps_the_cookies_of_a_request_it_received_before() -> TestR
     }
     Ok(())
 }
+
+/// What a privacy rule hid before this release kept "Visible on Status Page" on. The migration
+/// switches it off, as making a record private does, and leaves what is public as it is: also one
+/// that somebody shows again before the migration runs once more.
+#[tokio::test]
+async fn what_a_privacy_rule_hid_before_has_no_mark_for_the_status_pages() -> TestResult {
+    let (_db, pool) = ou_testkit::or_skip!(ou_db_pg::testing::fresh_pool().await?);
+    let migration = rust_schema_migrations()
+        .into_iter()
+        .find(|migration| migration.name == "HideWhatPrivacyRulesMadePrivate")
+        .ok_or("no such migration")?;
+    for table in ["Incident", "IncidentEpisode"] {
+        let described = find_pg_table(table).ok_or("no such table")?;
+        for (id, is_private, is_shown) in [
+            (1, json!(true), true),
+            (2, json!(true), false),
+            (3, json!(false), true),
+            (4, Value::Null, true),
+            (5, json!(false), false),
+        ] {
+            let id = Uuid::from_u128(id << 104);
+            let mut row = any_record(described, id, id, |column| !column.nullable);
+            row.insert("isPrivate".to_string(), is_private);
+            row.insert("isVisibleOnStatusPage".to_string(), json!(is_shown));
+            store_record(&pool, table, &row).await?;
+        }
+        let run = || sqlx::raw_sql(AssertSqlSafe(migration.sql.clone())).execute(&pool);
+        let shown = || {
+            sqlx::query_scalar::<_, bool>(AssertSqlSafe(format!(
+                r#"SELECT "isVisibleOnStatusPage" FROM public."{table}" ORDER BY "_id""#
+            )))
+            .fetch_all(&pool)
+        };
+        run().await?;
+        assert_eq!(shown().await?, [false, false, true, true, false], "{table}");
+
+        sqlx::query(AssertSqlSafe(format!(
+            r#"UPDATE public."{table}" SET "isPrivate" = FALSE, "isVisibleOnStatusPage" = TRUE
+               WHERE "_id" = $1"#
+        )))
+        .bind(Uuid::from_u128(1 << 104))
+        .execute(&pool)
+        .await?;
+        run().await?;
+        assert_eq!(shown().await?, [true, false, true, true, false], "{table}");
+    }
+    Ok(())
+}

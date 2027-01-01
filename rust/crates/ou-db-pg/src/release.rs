@@ -421,6 +421,7 @@ fn newest_migrations() -> Vec<SqlMigration> {
         migration!(timestamp: 1_809_359_190_000, name: "OwnersAndPrivacyByMonitorType"),
         migration!(timestamp: 1_809_359_195_000, name: "ForgetCookiesOfReceivedRequests"),
         migration!(timestamp: 1_809_359_222_000, name: "GlobalRecordsHaveNoProject"),
+        migration!(timestamp: 1_809_359_240_000, name: "HideWhatPrivacyRulesMadePrivate"),
     ]
 }
 
